@@ -1,6 +1,6 @@
 use super::{
     COPY_LIMIT, CopyLimit, Damage, DamageRectsPool, DeviceRect, FrameDamages, FrameWindow, Held,
-    OwnSake, START_COPY_LIMIT, Since,
+    OwnSake, SWAPCHAIN_COPY_LIMIT, Since,
 };
 use crate::{draw_pass::op_draw_bounds, scene::DrawOpKind, scenes::SceneView};
 
@@ -52,18 +52,24 @@ impl ClearedImages {
         whole_when_lighter(damages.since(kept, frame, pool), frame, pool)
     }
 
-    // Whether the composition target keeps a copy of `frame`, which changes
-    // `since` against the frame presented before, for the swapchain images
-    // that may still arrive holding no frame. The copy of a first frame pays
-    // only when the next frames change a part of the window, which that frame
-    // cannot tell: below `START_COPY_LIMIT` the second frame decides, drawn
-    // whole once more.
-    pub(crate) fn unseen_keep_copy(since: &Since, frame: &FrameWindow<'_>) -> bool {
-        if since.own_sake == Some(OwnSake::NoFrame) {
-            !START_COPY_LIMIT.exceeds(frame)
+    // Whether the composition target is to keep a copy of `frame`, which
+    // changes `since` against the frame before, for the other images of its
+    // swapchain. The copy of a frame drawn whole for its image's sake, the
+    // first one or one over stand-ins after a landing, pays only when the next
+    // frames change a part of the window, which that frame cannot tell.
+    pub(crate) fn swapchain_keeps_copy(since: &Since, frame: &FrameWindow<'_>) -> bool {
+        if since.own_sake.is_some() {
+            !SWAPCHAIN_COPY_LIMIT.exceeds(frame)
         } else {
             keeps_copy(since, frame)
         }
+    }
+
+    // Whether it is to keep one of `frame` because that draws over stand-ins
+    // once a pipeline landed: the images that hold a frame from before the
+    // landing would each draw the window again.
+    pub(crate) fn catches_up(since: &Since, frame: &FrameWindow<'_>) -> bool {
+        since.own_sake == Some(OwnSake::StandIns) && Self::swapchain_keeps_copy(since, frame)
     }
 
     /// Hands the frame just copied into the composition target to the

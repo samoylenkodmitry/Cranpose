@@ -141,10 +141,13 @@ enum Scene {
     // from the first frame on: the window's first frames draw whole with
     // its placeholder.
     EarlyShader,
-    // Three window-wide boxes under a layer painted by a shader no other
-    // test draws: a page that costs more drawn whole than copied, whose
+    // Six window-wide boxes under a layer painted by a shader no other test
+    // draws: a page whose drawing costs more than a copy and its memory, whose
     // first frames draw whole with the placeholder.
     LayeredEarlyShader,
+    // The same with three boxes: a page that costs more drawn whole than
+    // copied, but too little to pay for the memory of a copy.
+    MediumEarlyShader,
     // A layer painted by a shader whose compile outlasts a few frames, at
     // the spot from the first frame on.
     SlowShader,
@@ -525,6 +528,7 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::SwappedSiblings
         | Scene::SlowShaderAndSpot
         | Scene::LayeredEarlyShader
+        | Scene::MediumEarlyShader
         | Scene::NestedSiblings
         | Scene::FlatSiblings
         | Scene::StatusOverParagraph => return None,
@@ -629,7 +633,9 @@ fn Changing(scene: Scene, step: MutableState<u32>) {
         | Scene::GrazingCornerL
         | Scene::SwappedSiblings => Spots(scene, step),
         Scene::WallCursor => WallCursor(step),
-        Scene::SlowShaderAndSpot | Scene::LayeredEarlyShader => ShaderScene(scene, step),
+        Scene::SlowShaderAndSpot | Scene::LayeredEarlyShader | Scene::MediumEarlyShader => {
+            ShaderScene(scene, step);
+        }
         Scene::MovedCaster => {
             let [x, y, width, height] = SPOT;
             Box(
@@ -774,11 +780,15 @@ const SLOW_SHADER_BATCH_STRIDE: u32 = 1000;
 // The scenes with a layer painted by a shader no other test draws.
 #[composable]
 fn ShaderScene(scene: Scene, step: MutableState<u32>) {
-    if matches!(scene, Scene::SlowShaderAndSpot) {
-        SlowShaderAndSpot(step);
-        return;
-    }
-    for layer in 0..3 {
+    let (layers, shader) = match scene {
+        Scene::LayeredEarlyShader => (6, "layered early"),
+        Scene::MediumEarlyShader => (3, "medium early"),
+        _ => {
+            SlowShaderAndSpot(step);
+            return;
+        }
+    };
+    for layer in 0..layers {
         Box(
             rect_modifier([0.0, 0.0, WIDTH as f32, HEIGHT as f32]).background(shade(layer)),
             BoxSpec::default(),
@@ -786,8 +796,8 @@ fn ShaderScene(scene: Scene, step: MutableState<u32>) {
         );
     }
     Box(
-        spot().graphics_layer(|| GraphicsLayer {
-            render_effect: Some(unseen_shader("layered early")),
+        spot().graphics_layer(move || GraphicsLayer {
+            render_effect: Some(unseen_shader(shader)),
             ..Default::default()
         }),
         BoxSpec::default(),
@@ -2805,6 +2815,33 @@ fn a_kept_texture_takes_no_copy_after_a_landing() {
     let mut harness = Harness::new(renderer, Scene::LayeredEarlyShader, 1.0, Keeper::Texture);
     frames_until_the_shader_is_drawn(&mut harness, 0, |label, stats| {
         assert!(!copies_a_window(stats), "{label}");
+    });
+}
+
+// A page of medium weight that draws a placeholder while its shader compiles:
+// the images that hold a frame from before the landing draw the window whole.
+// No frame takes a copy or its window of memory.
+#[test]
+fn images_behind_a_landing_on_a_page_of_medium_weight_draw_it_whole() {
+    let Some((_lock, renderer)) = support::headless_renderer_parts_compiling_in_background_for(
+        wgpu::TextureFormat::Rgba8Unorm,
+    )
+    .map_err(|err| eprintln!("skipping (headless WGPU init failed): {err}"))
+    .ok() else {
+        return;
+    };
+    let mut harness = Harness::new(
+        renderer,
+        Scene::MediumEarlyShader,
+        1.0,
+        Keeper::Swapchain(DIRECT),
+    );
+    frames_until_the_shader_is_drawn(&mut harness, 0, |label, stats| {
+        assert_eq!(
+            (stats.copy_pixels, stats.offscreen_pool_bytes),
+            (0, 0),
+            "{label}"
+        );
     });
 }
 

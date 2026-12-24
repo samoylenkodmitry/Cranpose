@@ -115,7 +115,7 @@ impl PresentDamage {
                         &self.frame_damages,
                         &mut self.pool,
                     );
-                    if alone || !catches_up(&over, frame) {
+                    if alone || !ClearedImages::catches_up(&over, frame) {
                         return Some(
                             FrameDamagePlan::new(damage, Keeper::Image(image), held)
                                 .over(over, &mut self.pool),
@@ -137,9 +137,9 @@ impl PresentDamage {
                 // An image that comes without a frame while more such images
                 // may follow takes the frame whole.
                 let lighter = whole_when_lighter(damage.clone(), frame, &mut self.pool);
-                let keeping = ClearedImages::unseen_keep_copy(&lighter, frame);
+                let keeping = ClearedImages::swapchain_keeps_copy(&lighter, frame);
                 self.cleared.catch_up_from =
-                    catches_up(&lighter, frame).then_some(frame.packet.frame_id);
+                    ClearedImages::catches_up(&lighter, frame).then_some(frame.packet.frame_id);
                 self.pool.give_damage(lighter.damage);
                 self.pool.give_damage(lighter.stand_ins);
                 (damage, keeping, Some(image))
@@ -154,14 +154,6 @@ impl PresentDamage {
         let keeper = Keeper::Cleared { keeping, image };
         Some(FrameDamagePlan::new(since, keeper, held).whole(&mut self.pool))
     }
-}
-
-// Whether the composition target keeps a copy of `frame`, which draws a page
-// that costs more drawn whole than copied whole over stand-ins once a
-// pipeline landed, for the swapchain images that hold a frame from before
-// it: each such image would otherwise draw the whole window again.
-fn catches_up(since: &Since, frame: &FrameWindow<'_>) -> bool {
-    since.own_sake == Some(OwnSake::StandIns) && keeps_copy(since, frame)
 }
 
 // The targets a window frame keeps its pixels in.
@@ -469,13 +461,14 @@ impl GpuRenderer {
                     &frame,
                     &mut self.damage.pool,
                 );
-                if catches_up(&damage, &frame) {
+                let keeps = keeps_copy(&damage, &frame);
+                if keeps && damage.own_sake == Some(OwnSake::StandIns) {
                     self.damage.cleared.catch_up_from = Some(packet.frame_id);
                 }
                 // A culled packet holds the draws of a part of the window:
                 // one that needs the whole window goes back unchanged, and
                 // the whole packet decides.
-                if keeps_copy(&damage, &frame) || packet.culled.is_some() {
+                if keeps || packet.culled.is_some() {
                     let keeper = Keeper::Composition {
                         image: swapchain_image,
                     };
