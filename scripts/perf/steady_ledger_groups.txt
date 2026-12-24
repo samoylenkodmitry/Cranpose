@@ -21,6 +21,8 @@ node 1.0 bind_at.* @ crates/cranpose-ui/src/layout/layout_child_measure_state(\.
 # The tables that find a node by its id.
 node-ids 0 @ crates/cranpose-core/src/memory_applier\.rs:
 node-ids 0 @ crates/cranpose-core/src/collections/id_pages\.rs:
+node-ids 0 @ crates/cranpose-core/src/stable_index\.rs:
+node-ids 0 @ crates/cranpose-core/src/node_marks\.rs:
 
 parent-lists 0.4 @ crates/cranpose-ui/src/layout/layout_child_measure_state(\.rs|/)
 parent-lists 0.4 update_children.* @ crates/cranpose-ui/src/widgets/nodes/layout_node/tree_node\.rs:
