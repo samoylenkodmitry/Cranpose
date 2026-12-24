@@ -127,7 +127,7 @@ fn test_global_snapshot_enter() {
     let _guard = reset_runtime();
     let snapshot = GlobalSnapshot::new(SnapshotId(1), SnapshotIdSet::new());
 
-    set_current_snapshot(None);
+    replace_current_snapshot(None);
     snapshot.enter(|| {
         let current = current_snapshot();
         assert!(current.is_some());

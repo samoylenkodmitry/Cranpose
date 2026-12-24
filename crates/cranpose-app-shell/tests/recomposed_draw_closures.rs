@@ -1,8 +1,8 @@
 // A recomposition makes the draw closures of its modifiers again. A closure
 // literal that captured the same values as before leaves what its node drew.
 // One that captured another value, or a value that cannot be compared, draws
-// again. A draw that reads what a layout or a scroll left in a state follows
-// that state, with no recomposition.
+// again. A draw that reads what a layout, a scroll or another draw left in a
+// state follows that state, with no recomposition.
 
 use std::{
     cell::{Cell, RefCell},
@@ -10,7 +10,10 @@ use std::{
 };
 
 use cranpose_app_shell::AppShell;
-use cranpose_core::{MutableState, mutableStateOf, remember};
+use cranpose_core::{
+    MutableState, State, current_runtime_handle, derivedStateOf, mutableStateOf, remember,
+    run_in_mutable_snapshot,
+};
 use cranpose_foundation::{
     lazy::{LazyItems, LazyListScope, LazyListState, rememberLazyListState},
     text::TextFieldState,
@@ -435,6 +438,102 @@ fn a_composable_hears_a_layout_once() {
     shell.update();
     assert_eq!(drawn(), [0.0; 0], "the same layout wakes no one");
     assert!(!shell.needs_redraw());
+}
+
+// What one draw of a scene leaves for the draws around it.
+#[derive(Clone, Copy, PartialEq)]
+struct LeftByDraw {
+    written: MutableState<f32>,
+    applied: MutableState<f32>,
+    sum: State<f32>,
+}
+
+fn remember_left_by_draw() -> LeftByDraw {
+    remember(|| {
+        let written = mutableStateOf(0.0);
+        let applied = mutableStateOf(0.0);
+        LeftByDraw {
+            written,
+            applied,
+            sum: derivedStateOf(move || written.get() + applied.get()),
+        }
+    })
+    .with(|left| *left)
+}
+
+#[composable]
+fn ReadersOfDraw(left: LeftByDraw) {
+    Tile(tile().draw_behind(move |scope| draw_level(scope, left.written.get())));
+    Tile(tile().draw_behind(move |scope| draw_level(scope, left.applied.get())));
+    Tile(tile().draw_behind(move |scope| draw_level(scope, left.sum.get())));
+    Tile(tile().graphics_layer_block(move |layer| {
+        DRAWN.with_borrow_mut(|drawn| drawn.push(-left.sum.get()));
+        layer.alpha = 0.5;
+    }));
+}
+
+// The tile in the middle writes with `write` while it draws.
+#[composable(no_skip)]
+fn WriterAmongReaders(handles: Handles, left: LeftByDraw, write: fn(LeftByDraw, f32)) {
+    Column(Modifier::empty(), ColumnSpec::default(), move || {
+        ReadersOfDraw(left);
+        Tile(tile().draw_behind(move |scope| {
+            let level = handles.level.get();
+            write(left, level);
+            draw_level(scope, 50.0 + level);
+        }));
+        ReadersOfDraw(left);
+    });
+}
+
+fn write_here(left: LeftByDraw, level: f32) {
+    left.written.set(level);
+    run_in_mutable_snapshot(|| left.applied.set(10.0 * level))
+        .expect("no other snapshot wrote the state");
+}
+
+fn write_from_a_thread(left: LeftByDraw, level: f32) {
+    let runtime = current_runtime_handle().expect("the shell runs");
+    let ui = runtime.dispatcher();
+    std::thread::spawn(move || ui.post(move || write_here(left, level)))
+        .join()
+        .expect("the thread posts its writes");
+}
+
+// The first scene of a writer among readers, once they all followed it. The
+// next change draws the writer alone, whose writes ask for a frame that draws
+// each reader once.
+fn first_scene(write: fn(LeftByDraw, f32)) -> Vec<f32> {
+    let (mut shell, handles, _) = shell_with(remember_left_by_draw, move |handles, left| {
+        WriterAmongReaders(handles, left, write);
+    });
+    let first = drawn();
+    shell.update();
+    drawn();
+
+    set_level(&mut shell, handles, 2.0);
+    assert_eq!(drawn(), [52.0]);
+    assert!(shell.has_pending_ui(), "the writes ask for a frame");
+    shell.update();
+    assert_eq!(drawn(), [2.0, 20.0, 22.0, -22.0].repeat(2));
+
+    shell.update();
+    assert_eq!(drawn(), [0.0; 0]);
+    assert!(!shell.has_pending_ui());
+    first
+}
+
+#[test]
+fn a_draw_follows_what_another_draw_of_the_scene_writes() {
+    let first = first_scene(write_here);
+    assert_eq!(first[..4], [0.0; 4]);
+    assert_eq!(first[4..9], [51.0, 1.0, 10.0, 11.0, -11.0]);
+}
+
+#[test]
+fn a_scene_shows_one_value_of_a_state_that_a_thread_writes_meanwhile() {
+    let first = first_scene(write_from_a_thread);
+    assert_eq!(first[..9], [0.0, 0.0, 0.0, 0.0, 51.0, 0.0, 0.0, 0.0, 0.0]);
 }
 
 #[composable]
