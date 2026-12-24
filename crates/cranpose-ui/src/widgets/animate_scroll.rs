@@ -5,7 +5,7 @@
 use cranpose_foundation::{ScrollId, lazy::LazyListState};
 
 use crate::{
-    fling_animation::{SettleAnimation, SpringParams},
+    fling_animation::{SCROLL_TO_SPRING, SettleAnimation},
     scroll::ScrollState,
 };
 
@@ -170,7 +170,7 @@ fn animate<S: SpringTarget>(state: S, goal: Goal<S::Landing>) {
     // This spring does not pass its target, so the frame that comes as close
     // as no pixel shows goes to the end.
     let settle =
-        SettleAnimation::new(runtime, SpringParams::SCROLL_TO).resting_within(state.half_pixel());
+        SettleAnimation::new(&runtime, SCROLL_TO_SPRING).resting_within(state.half_pixel());
     let stop = settle.clone();
     let id = state.start_run(move || stop.cancel());
     let spring = settle.clone();

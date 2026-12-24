@@ -347,27 +347,15 @@ impl TextGlyphAtlas {
     }
 
     // The entry of `glyph` if the atlas holds it.
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[inline]
     pub(super) fn entry(&mut self, glyph: &AtlasGlyph) -> Option<GlyphAtlasEntry> {
         let key = (glyph.key, glyph.color);
         if let Some(entry) = self.recent.get(glyph.key.glyph_id, &key) {
             return Some(entry);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.entry_miss(glyph.key, glyph.color)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let entry = *self
-                .entries
-                .get(&GlyphAtlasSlotKey::new(glyph.key, glyph.color))?;
-            self.recent.put(glyph.key.glyph_id, key, entry);
-            Some(entry)
-        }
+        self.entry_miss(glyph.key, glyph.color)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[cold]
     #[inline(never)]
     fn entry_miss(&mut self, mask: GlyphMaskKey, color: Color) -> Option<GlyphAtlasEntry> {

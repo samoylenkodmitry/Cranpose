@@ -649,6 +649,10 @@ impl RuntimeShader {
             return;
         }
         self.specialization_mut().exact = exact;
+        #[cfg(all(target_arch = "wasm32", feature = "web-gpu-shaders"))]
+        if exact {
+            crate::look_program::enable_shared_programs();
+        }
     }
 
     /// Whether the shader declared its specialization exact.

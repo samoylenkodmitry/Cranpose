@@ -6,7 +6,9 @@ use std::{
     process::{Command, Stdio},
 };
 
-use cranpose_gl_templates::{MacroKind, Template, compact, module_templates};
+use cranpose_gl_templates::{
+    MacroKind, ShortNames, Template, compact, module_templates, rust_source,
+};
 use cranpose_ui_graphics::framework_shaders as wgsl;
 use support::{expand, expand_source};
 
@@ -228,7 +230,7 @@ fn the_written_source_puts_each_template_together_from_its_pieces_without_indent
         .take(2)
         .map(|(name, source)| (*name, module_templates(source).expect("generates")))
         .collect();
-    let source = cranpose_gl_templates::rust_source(&modules);
+    let source = rust_source(&modules, &ShortNames::default()).expect("a source");
     let mut pieces = std::collections::BTreeMap::new();
     for line in source.lines().filter(|line| line.starts_with("const P")) {
         let (name, literal) = line
@@ -313,22 +315,41 @@ fn every_compacted_template_expands_and_compiles_as_gles300() {
     } else {
         has_glslang()
     };
-    for &(module, source) in wgsl::MODULES.iter().chain(wgsl::RUNTIME_MODULES.iter()) {
-        let templates =
-            module_templates(source).unwrap_or_else(|error| panic!("{module}: {error}"));
-        for template in &templates {
-            let compacted = compact(&template.generated.glsl);
-            let cases = assignments(template);
-            for (case_index, constants) in cases.iter().take(3).enumerate() {
-                let name = format!("{module} {} case={case_index}", template.entry_point);
-                let glsl = expand_source(template, compacted.clone(), constants)
-                    .unwrap_or_else(|error| panic!("{name} failed expand: {error}"));
-                if validate {
-                    compile_with_glslang(&name, template.stage, &glsl);
-                }
+    let modules: Vec<(&str, Vec<Template>)> = wgsl::MODULES
+        .iter()
+        .chain(wgsl::RUNTIME_MODULES.iter())
+        .map(|&(module, source)| {
+            let templates = module_templates(source);
+            (
+                module,
+                templates.unwrap_or_else(|error| panic!("{module}: {error}")),
+            )
+        })
+        .collect();
+    let compiles = &|names: &ShortNames, module: &str, template: &Template| {
+        let compacted = compact(&names.shorten(&template.generated.glsl));
+        for (case, constants) in assignments(template).iter().take(3).enumerate() {
+            let name = format!("{module} {} case={case}", template.entry_point);
+            let glsl = expand_source(template, compacted.clone(), constants)
+                .unwrap_or_else(|error| panic!("{name} failed expand: {error}"));
+            if validate {
+                compile_with_glslang(&name, template.stage, &glsl);
             }
         }
-    }
+    };
+    let names = [ShortNames::default(), ShortNames::of_glsl(&modules)];
+    std::thread::scope(|scope| {
+        for (names, (module, templates)) in names
+            .iter()
+            .flat_map(|names| modules.iter().map(move |module| (names, module)))
+        {
+            scope.spawn(move || {
+                for template in templates {
+                    compiles(names, module, template);
+                }
+            });
+        }
+    });
 }
 
 /// An integer constant picked by `select` decides a comparison, as a brush

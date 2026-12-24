@@ -327,7 +327,7 @@ impl GlassSpecializationKey {
         shader.set_override("GLASS_INTERIOR_GUARD", 1.0);
         shader.set_override(GLASS_OPTICAL_STAGE_OVERRIDE, f64::from(stage));
         let flag = |on: bool| f64::from(u8::from(on));
-        shader.set_override("GLASS_CONTENT_MASK_MODE", flag(content_mask));
+        shader.set_override(GLASS_CONTENT_MASK_OVERRIDE, flag(content_mask));
         shader.set_override("GLASS_FACE_TONE_MODE", flag(face_tone));
         for (name, value) in [
             ("GLASS_REFRACTION_MODE", refraction_mode.map(f64::from)),
@@ -414,6 +414,10 @@ fn glass_substrates(
 /// (uniform [`GLASS_OPTICAL_STAGE_UNIFORM`]): each stage of an edge lens
 /// compiles only its own path. Unset, the shader reads the uniform.
 pub const GLASS_OPTICAL_STAGE_OVERRIDE: &str = "GLASS_OPTICAL_STAGE";
+
+/// The `i32` override that tells whether a folded material cuts the content of
+/// a glass to its shape. Unset, the shader reads the uniform.
+pub const GLASS_CONTENT_MASK_OVERRIDE: &str = "GLASS_CONTENT_MASK_MODE";
 
 /// The fold raised when a material's dispersion is zero.
 pub const GLASS_DISPERSION_OFF_FLAG: &str = "GLASS_DISPERSION_OFF";

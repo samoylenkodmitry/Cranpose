@@ -3,7 +3,7 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 use cranpose_core::{DefaultScheduler, Runtime};
 
 use crate::{
-    fling_animation::{FlingAnimation, SettleAnimation, SpringParams},
+    fling_animation::{FlingAnimation, OVERSCROLL_SPRING, SettleAnimation},
     scroll::OverscrollEffect,
 };
 
@@ -229,7 +229,7 @@ const BOUNCE_TOLERANCE_PT: f32 = 5.0;
 fn overscroll_bounce_back_matches_recorded_ios_release_trace() {
     let runtime = Runtime::new(Arc::new(DefaultScheduler));
     let handle = runtime.handle();
-    let settle = SettleAnimation::new(handle.clone(), SpringParams::OVERSCROLL_BOUNCE);
+    let settle = SettleAnimation::new(&handle, OVERSCROLL_SPRING);
     let position = Rc::new(Cell::new(BOUNCE_START_OFFSET));
     let position_for_scroll = Rc::clone(&position);
 

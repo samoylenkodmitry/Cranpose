@@ -71,6 +71,43 @@ fn draw_shape_params_for_primitive_returns_transformed_rect_shape() {
 }
 
 #[test]
+fn a_round_rect_takes_the_smaller_axis_scale_for_its_corners() {
+    let bounds = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 80.0,
+        height: 40.0,
+    };
+    let shape = draw_shape_params_for_primitive(
+        &DrawPrimitive::RoundRect {
+            rect: bounds,
+            brush: Brush::solid(Color::BLACK),
+            radii: CornerRadii::uniform(10.0),
+            stroke: None,
+        },
+        bounds,
+        &GraphicsLayer {
+            scale_x: 2.0,
+            scale_y: 0.5,
+            ..Default::default()
+        },
+        None,
+        BlendMode::SrcOver,
+    )
+    .expect("round rect shape");
+
+    let radii = shape.shape.expect("rounded shape").radii();
+    for radius in [
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    ] {
+        assert!((radius - 5.0).abs() < 1e-6, "{radii:?}");
+    }
+}
+
+#[test]
 fn draw_shape_params_for_primitive_resolves_blended_round_rect() {
     let shape = draw_shape_params_for_primitive(
         &DrawPrimitive::Blend {

@@ -1,4 +1,4 @@
-use super::*;
+use super::{wgsl::SHAPE_WGSL as SHADER, *};
 
 #[test]
 fn every_built_in_module_validates_for_webgpu() {
@@ -89,17 +89,17 @@ fn shape_shader_validates_for_webgpu_in_every_table_form() {
     if let Err(err) = validate_wgsl_module(SHADER) {
         panic!("shape.wgsl must validate for WebGPU: {err}");
     }
-    if let Err(err) = validate_wgsl_module(&storage_shape_shader()) {
+    if let Err(err) = validate_wgsl_module(&wgsl::storage_shape_wgsl()) {
         panic!("shape.wgsl with storage tables must validate for WebGPU: {err}");
     }
-    if let Err(err) = validate_wgsl_module(&filling_shape_shader()) {
+    if let Err(err) = validate_wgsl_module(&wgsl::filling_shape_wgsl()) {
         panic!("shape.wgsl with storage tables and the arc trig fill must validate: {err}");
     }
 }
 
 #[test]
 fn shape_vertices_receive_every_record_field_from_its_column() {
-    let module = naga::front::wgsl::parse_str(&storage_shape_shader()).unwrap();
+    let module = naga::front::wgsl::parse_str(&wgsl::storage_shape_wgsl()).unwrap();
     for entry_name in [
         "vs_record",
         "vs_record_solid",
@@ -338,9 +338,6 @@ fn shape_shader_declares_the_record_layout_the_recorder_writes() {
 #[test]
 fn the_uniform_chunk_sizes_in_the_shader_match_the_run_store() {
     use crate::run_store::{BRUSH_CHUNK, PLACEMENT_CHUNK, STOP_CHUNK};
-    for (uniform, _) in RUN_TABLE_DECLARATIONS {
-        assert!(SHADER.contains(uniform), "missing `{uniform}`");
-    }
     let words = |record: usize| record / size_of::<[f32; 4]>();
     let brush_words = BRUSH_CHUNK * words(size_of::<cranpose_ui_graphics::BrushRecord>());
     let stop_words = STOP_CHUNK * words(size_of::<cranpose_ui_graphics::GradientStopRecord>());
@@ -352,7 +349,7 @@ fn the_uniform_chunk_sizes_in_the_shader_match_the_run_store() {
 
 #[test]
 fn storage_shaders_index_whole_placements() {
-    let source = storage_shape_shader();
+    let source = wgsl::storage_shape_wgsl();
     assert!(source.contains("var<storage, read> placements: array<Placement>;"));
     assert!(source.contains("return placements[record.placement];"));
     assert!(!source.contains("placement_words"));

@@ -334,34 +334,22 @@ impl TextResources {
         true
     }
 
-    fn glyph_atlas_entry_for_cached(
-        &mut self,
-        glyph: &AtlasGlyph,
-        frame_stats: &FrameStats,
-    ) -> Option<GlyphAtlasEntry> {
-        let entry = self.glyph_atlas.entry(glyph)?;
-        frame_stats.record_text_glyph_atlas_hits(1);
-        Some(entry)
-    }
-
     /// Writes the glyphs the pass placed in the atlas to its texture, ahead
     /// of the submit that draws them.
     pub(crate) fn flush_glyph_uploads(&mut self, upload: &mut FrameUploads<'_>) {
         self.glyph_atlas.flush_uploads(upload.queue, upload.stats);
     }
 
-    // The atlas entry of `glyph` of `run`, its mask uploaded when the atlas
-    // lacks it. An atlas that fills is reset and the run fails.
-    #[cfg_attr(not(target_arch = "wasm32"), cold, inline(never))]
+    // The atlas entry of `glyph` of `run`, which the atlas lacks: uploads its
+    // mask. An atlas that fills is reset and the run fails.
+    #[cold]
+    #[inline(never)]
     pub(super) fn glyph_atlas_entry_for(
         &mut self,
         glyph: &AtlasGlyph,
         run: RunToPlace<'_>,
         upload: &mut FrameUploads<'_>,
     ) -> Option<GlyphAtlasEntry> {
-        if let Some(entry) = self.glyph_atlas_entry_for_cached(glyph, upload.stats) {
-            return Some(entry);
-        }
         let mask = self
             .glyph_mask_cache
             .mask_under(&glyph.key, run.typefaces)?;
@@ -398,18 +386,14 @@ impl TextResources {
         mut entries: SliceSink<'_, GlyphAtlasEntry>,
         upload: &mut FrameUploads<'_>,
     ) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
         let needed = cached_glyph_run.map_or(collected_run.len(), |run| run.iter().len());
-        #[cfg(not(target_arch = "wasm32"))]
         entries.reserve(needed);
         let mut emptied_largest = false;
         for _ in 0..2 {
             let gen_before = self.glyph_atlas.generation();
             entries.clear();
-            #[cfg(not(target_arch = "wasm32"))]
             let mut hits = 0u32;
             let mut place = |glyph: &AtlasGlyph| {
-                #[cfg(not(target_arch = "wasm32"))]
                 let entry = match self.glyph_atlas.entry(glyph) {
                     Some(entry) => {
                         hits = hits.saturating_add(1);
@@ -417,8 +401,6 @@ impl TextResources {
                     }
                     None => self.glyph_atlas_entry_for(glyph, run, upload)?,
                 };
-                #[cfg(target_arch = "wasm32")]
-                let entry = self.glyph_atlas_entry_for(glyph, run, upload)?;
                 entries.push(entry);
                 Some(())
             };
@@ -426,7 +408,6 @@ impl TextResources {
                 Some(run) => run.iter().try_for_each(|glyph| place(&glyph)),
                 None => collected_run.iter().try_for_each(place),
             };
-            #[cfg(not(target_arch = "wasm32"))]
             if hits > 0 {
                 upload.stats.record_text_glyph_atlas_hits(hits);
             }

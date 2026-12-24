@@ -1,3 +1,5 @@
+// robot-class: parallel. Its clock only ends a wait.
+
 use std::time::Duration;
 
 use crate::{
@@ -25,8 +27,12 @@ const EMPTY_BACKGROUND: [u8; 3] = [10, 10, 15];
 const TAB_BAR_BOTTOM: u32 = 120;
 /// How much of the window may show empty around an eye inside a room.
 const EMPTY_AROUND_THE_EYE: f32 = 0.02;
-/// How long a key may be held for the eye to turn or walk where it should.
-const LONGEST_HOLD: Duration = Duration::from_secs(8);
+/// A frame of the room costs much without a GPU. The eye turns and walks a
+/// frame of up to a tenth of a second in full, so the room takes long ones.
+const FRAME: Duration = Duration::from_millis(48);
+/// For how many frames a key may be held for the eye to turn or walk where it
+/// should: 8 seconds of the room's clock.
+const LONGEST_HOLD: usize = 168;
 
 pub(crate) fn main() {
     let _ = env_logger::try_init();
@@ -152,7 +158,7 @@ fn press_for(robot: &Robot, key: &str, held: Duration) {
     if let Err(err) = robot.send_key(key) {
         robot_exit::fail(robot, &format!("key {key}: {err}"));
     }
-    std::thread::sleep(held);
+    robot_shot::wait_in_frames(robot, held, FRAME);
     if let Err(err) = robot.release_key(key) {
         robot_exit::fail(robot, &format!("releasing {key}: {err}"));
     }
@@ -160,10 +166,7 @@ fn press_for(robot: &Robot, key: &str, held: Duration) {
 
 /// Lets the camera walk between the screen and the room.
 fn walk(robot: &Robot) {
-    std::thread::sleep(WALK);
-    if let Err(err) = robot.pump_frames(3) {
-        robot_exit::fail(robot, &format!("pump frames: {err}"));
-    }
+    robot_shot::wait_in_frames(robot, WALK, FRAME);
 }
 
 /// Clicks the button on the shape from a distance field, where it shows on
@@ -249,7 +252,8 @@ fn click_wall_tab(robot: &Robot, label: &str) {
     if let Err(err) = robot.click(x + width * 0.5, y + height * 0.5) {
         robot_exit::fail(robot, &format!("click the wall's tab {label:?}: {err}"));
     }
-    robot_shot::settle(robot, 500);
+    // The room behind the tab moves, so the app does not go idle.
+    robot_shot::wait_in_frames(robot, Duration::from_millis(500), FRAME);
 }
 
 /// Steps the eye into the room behind the east wall with that room's own
@@ -302,9 +306,7 @@ fn walk_through_the_wall(robot: &Robot, shots: &std::path::Path) {
     }
     walk(robot);
     click_wall_tab(robot, "Room");
-    // E turns the eye right, so what it shows moves left. Held keys are
-    // checked frame by frame: a busy host draws fewer, longer frames, and
-    // the room walks a frame at most a tenth of a second.
+    // E turns the eye right, so what it shows moves left.
     let turned = hold_key_until(robot, "e", |(x, _, width, _)| {
         x + width * 0.5 <= WINDOW_MIDDLE + 40.0
     });
@@ -347,15 +349,10 @@ fn hold_key_until(
     if let Err(err) = robot.send_key(key) {
         robot_exit::fail(robot, &format!("key {key}: {err}"));
     }
-    let start = std::time::Instant::now();
-    let shown = loop {
-        if let Some(bounds) = nested_counter(robot).filter(|&bounds| reached(bounds)) {
-            break Some(bounds);
-        }
-        if start.elapsed() > LONGEST_HOLD {
-            break None;
-        }
-    };
+    let shown = (0..LONGEST_HOLD).find_map(|_| {
+        robot_shot::wait_in_frames(robot, FRAME, FRAME);
+        nested_counter(robot).filter(|&bounds| reached(bounds))
+    });
     if let Err(err) = robot.release_key(key) {
         robot_exit::fail(robot, &format!("releasing {key}: {err}"));
     }

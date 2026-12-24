@@ -2,8 +2,7 @@ use std::{ops::Range, rc::Rc};
 
 use cranpose_ui::{Brush, DrawCommand};
 use cranpose_ui_graphics::{
-    Color, ColorFilter, CommandRecording, CornerRadii, DrawPlacement, DrawPrimitive, GraphicsLayer,
-    Size,
+    Color, ColorFilter, CommandRecording, CornerRadii, DrawPlacement, GraphicsLayer, Size,
 };
 
 pub use crate::graph::quad_bounds;
@@ -192,21 +191,6 @@ pub fn scale_corner_radii(radii: CornerRadii, scale: f32) -> CornerRadii {
         bottom_right: radii.bottom_right * scale,
         bottom_left: radii.bottom_left * scale,
     }
-}
-
-/// Records `command` at `size` and returns the primitives that `placement` draws, or an empty
-/// list when the command has no part for that placement.
-pub fn primitives_for_placement(
-    command: &DrawCommand,
-    placement: DrawPlacement,
-    size: Size,
-) -> Vec<DrawPrimitive> {
-    let Some(split) = placement_split(command, placement) else {
-        return Vec::new();
-    };
-    let mut recording = CommandRecording::default();
-    let segments = record_with(command, split, size, &mut recording);
-    recording.primitives(segments).collect()
 }
 
 /// Records `command` into the recording `storage` gives, one the caller
