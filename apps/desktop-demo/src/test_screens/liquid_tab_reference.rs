@@ -122,7 +122,7 @@ fn initial_destination() -> usize {
         .unwrap_or(0)
 }
 
-fn initial_tint_amount() -> GlassTintAmount {
+pub(super) fn initial_tint_amount() -> GlassTintAmount {
     std::env::var("REFERENCE_MATERIAL_PROFILE")
         .ok()
         .map_or_default(|value| {

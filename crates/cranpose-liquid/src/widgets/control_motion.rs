@@ -8,6 +8,7 @@ use cranpose_core::{
     RuntimeHandle, State, internal::FrameCallbackRegistration, with_current_composer,
 };
 use cranpose_macros::composable;
+use cranpose_ui_graphics::accessibility::platform_accessibility_options;
 
 use crate::motion::Press;
 
@@ -49,7 +50,12 @@ impl ControlContactMotion {
         (channels[0].state(), channels[1].state())
     }
 
+    // With less motion a control keeps its resting look under a finger, as a
+    // tapped switch of iOS 27.2 does.
     pub(super) fn pressed(self: &Rc<Self>, press: Press, event_time: Option<u64>) {
+        if press.is_down() && platform_accessibility_options().reduce_motion {
+            return;
+        }
         let time = event_time.or_else(|| self.runtime.last_frame_time_nanos());
         drop(self.pending_release.take());
         match press {

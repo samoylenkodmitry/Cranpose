@@ -2,7 +2,7 @@ use cranpose_foundation::text::TextFieldState;
 use cranpose_macros::composable;
 use cranpose_ui::{
     Modifier,
-    text::{SpanStyle, TextStyle},
+    text::{FontWeight, SpanStyle, TextStyle},
     widgets::{
         BasicTextFieldDecorated, BasicTextFieldOptions, Box, BoxSpec, CaretHandle, Row, RowSpec,
         Text,
@@ -15,6 +15,8 @@ use crate::{
     material::{Glass, LiquidModifierExt},
     theme::{liquid_colors, liquid_typography},
 };
+
+const HEIGHT: f32 = 44.0;
 
 /// Configuration for [`LiquidSearchField`].
 #[derive(Clone, Debug, PartialEq)]
@@ -56,7 +58,7 @@ pub fn LiquidSearchField(modifier: Modifier, state: TextFieldState, spec: Liquid
     let base = if spec.on_glass {
         let mut glass = spec
             .glass
-            .unwrap_or_else(|| super::glass_surface::control_surface_material(foreground));
+            .unwrap_or_else(|| super::glass_surface::floating_material(foreground, HEIGHT));
         if let Some(color) = spec.foreground {
             let frost = glass.adaptive_frost;
             glass = glass.adaptive_frost(color, frost);
@@ -74,7 +76,9 @@ pub fn LiquidSearchField(modifier: Modifier, state: TextFieldState, spec: Liquid
             })
     };
 
-    let body = typography.body;
+    // Native's text on glass is of a medium weight, the placeholder too.
+    let mut body = typography.body;
+    body.span_style.font_weight = Some(FontWeight::MEDIUM);
     let field_style = TextStyle {
         span_style: SpanStyle {
             color: Some(foreground),
@@ -96,7 +100,7 @@ pub fn LiquidSearchField(modifier: Modifier, state: TextFieldState, spec: Liquid
         state,
         modifier
             .then(base)
-            .height_in(44.0, f32::INFINITY)
+            .height_in(HEIGHT, f32::INFINITY)
             .padding_symmetric(11.0, 0.0)
             .role(cranpose_ui::SemanticsWidgetRole::SearchField)
             .content_description(placeholder.clone()),

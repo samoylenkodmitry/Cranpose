@@ -3,6 +3,9 @@
 //! [`LiquidModifierExt::glass_effect`] — the analogue of SwiftUI's
 //! `.glassEffect(_:in:)`.
 
+mod accessible;
+mod tint;
+
 use std::cell::RefCell;
 
 use cranpose_ui::{Modifier, current_density};
@@ -549,6 +552,9 @@ pub struct Glass {
     pub tint_transmission: Option<f32>,
     /// Optional sharp/blurred pane blend, separate from the color tint.
     pub tint_amount: Option<GlassTintAmount>,
+    // Whether the theme's tint amount replaces the default one, at which the
+    // pane and the tone were fitted.
+    pub(crate) follows_tint: bool,
     /// Diffuse pane kernel reach in dp; its Gaussian standard deviation is half this value.
     pub pane_blur_radius: f32,
     /// Blur radius of the pane's transmitted image in dp, zero for a sharp one.
@@ -647,6 +653,7 @@ impl Glass {
             tint: None,
             tint_transmission: None,
             tint_amount: None,
+            follows_tint: false,
             pane_blur_radius: 8.0,
             pane_image_blur_radius: 0.0,
             blur_radius: None,
@@ -1207,31 +1214,6 @@ impl ResolvedGlass {
         }
     }
 
-    /// The same glass as a flat surface, for a person who asked the system
-    /// for less transparency: the surface color with no blur, no refraction
-    /// and no spectrum, the shape and the shadow as they were.
-    pub(crate) fn without_transparency(mut self, colors: &LiquidColors) -> Self {
-        self.tint = colors.surface;
-        self.tint_transmission = None;
-        self.tint_amount = None;
-        self.backdrop_blur = None;
-        self.face_tone = None;
-        self.contour_highlight = None;
-        self.specular_highlight = None;
-        self.adaptive_tone = false;
-        self.blur_radius_dp = 0.0;
-        self.saturation = 1.0;
-        self.refraction_depth = 0.0;
-        self.refraction_depth_dp = None;
-        self.dispersion = 0.0;
-        self.edge_spectrum = None;
-        self.transmission_refraction = 0.0;
-        self.meniscus_absorption = 0.0;
-        self.rim_reflection = 0.0;
-        self.adaptive_frost = 0.0;
-        self
-    }
-
     fn clips_in_shader(&self) -> bool {
         self.key_fill.and_then(GlassKeyFill::uniforms).is_some()
     }
@@ -1722,11 +1704,8 @@ impl LiquidModifierExt for Modifier {
     ) -> Modifier {
         let colors = crate::theme::liquid_colors();
         let options = cranpose_services::local_accessibility_options().current();
-        let resolved = if options.reduce_transparency {
-            glass.resolve(&colors).without_transparency(&colors)
-        } else {
-            glass.resolve(&colors)
-        };
+        let glass = tint::themed(glass, crate::theme::liquid_glass_tint_amount());
+        let resolved = accessible::accessible(glass.resolve(&colors), &colors, options);
         let shape = resolved.shape;
 
         let mut modifier = self;
@@ -1898,7 +1877,3 @@ fn shadow_bits(shadow: GlassShadow) -> [u32; 7] {
 #[cfg(test)]
 #[path = "tests/material_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "tests/material_transparency_tests.rs"]
-mod transparency_tests;

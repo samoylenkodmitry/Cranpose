@@ -213,6 +213,7 @@ class NativeControlTests: ReferenceUITests {
         field.tap()
         print("FOCUSED SEARCH: \(app.debugDescription)")
         app.typeText("Library")
+        capture("search-typed", app: app)
         print("EDITED SEARCH: \(app.debugDescription)")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "value == %@", "Library")).firstMatch.exists)
         app.terminate()
@@ -463,6 +464,37 @@ class NativeControlTests: ReferenceUITests {
                 capture("control-\(component)-\(scheme)-checkerboard-0", app: app)
                 app.terminate()
             }
+        }
+    }
+
+    // The faces of a surface over flat colors, which give its tone.
+    func testLightCardTones() { captureTones("card", scheme: "light") }
+    func testDarkCardTones() { captureTones("card", scheme: "dark") }
+    func testLightSearchTones() { captureTones("search", scheme: "light") }
+    func testDarkSearchTones() { captureTones("search", scheme: "dark") }
+    func testDarkButtonTones() { captureTones("button", scheme: "dark") }
+    func testDarkProminentTones() { captureTones("prominent-button", scheme: "dark") }
+
+    // The alert on a plain screen, one with three actions and the field over
+    // the checkerboard.
+    func testAlertsAndFields() {
+        for (component, backdrop, value) in [("alert", "solid", "0"), ("alert", "solid", "2"),
+                                             ("confirmation", "solid", "0"),
+                                             ("search", "checkerboard", "0")] {
+            for scheme in ["light", "dark"] {
+                let app = launchControl(component, scheme: scheme, backdrop: backdrop, value: value)
+                capture("control-\(component)-\(scheme)-\(backdrop)-\(value)", app: app)
+                app.terminate()
+            }
+        }
+    }
+
+    private func captureTones(_ component: String, scheme: String) {
+        for backdrop in ["gray-0", "gray-0.25", "gray-0.5", "gray-0.75", "gray-1",
+                         "rgb-1,0.23,0.19", "rgb-0.2,0.78,0.35", "rgb-0,0.48,1"] {
+            let app = launchControl(component, scheme: scheme, backdrop: backdrop)
+            capture("control-\(component)-\(scheme)-\(backdrop)-0", app: app)
+            app.terminate()
         }
     }
 

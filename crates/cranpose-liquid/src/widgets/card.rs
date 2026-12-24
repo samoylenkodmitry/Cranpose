@@ -11,9 +11,10 @@ use cranpose_ui::{
 use cranpose_ui_graphics::{Brush, CornerRadii, Rect};
 
 use crate::{
-    material::{LiquidModifierExt, LiquidShape},
+    material::LiquidModifierExt,
     motion::LiquidMotion,
     theme::{liquid_colors, liquid_typography, local_in_list_section},
+    widgets::glass_surface::card_surface_material,
 };
 
 const CARD_RADIUS: f32 = 20.0;
@@ -70,10 +71,7 @@ pub fn Card(modifier: Modifier, content: impl FnMut() + 'static) {
 #[composable]
 pub fn LiquidCard(modifier: Modifier, content: impl FnMut() + 'static) {
     let colors = liquid_colors();
-    let base = Modifier::empty().glass_effect(
-        super::glass_surface::card_surface_material(colors.label)
-            .shape(LiquidShape::RoundedRect(CARD_RADIUS)),
-    );
+    let base = Modifier::empty().glass_effect(card_surface_material(colors.label, CARD_RADIUS));
     Box(modifier.then(base), BoxSpec::default(), content);
 }
 
