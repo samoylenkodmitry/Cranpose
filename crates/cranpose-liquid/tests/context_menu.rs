@@ -860,5 +860,9 @@ fn a_press_grows_a_tile_whose_menu_opened_without_a_press_before() {
     robot.mouse_up();
     frames(&mut robot, 600);
     assert_eq!(tile_width(&mut robot), TILE.width);
-    assert_eq!(shown(&mut robot, "Taps 1"), 1, "the press still taps");
+    assert_eq!(
+        placed_text(&mut robot, "Taps 1").len(),
+        1,
+        "the press still taps"
+    );
 }
