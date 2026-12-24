@@ -183,6 +183,21 @@ pub(super) fn snapshot_node_data(
     Ok((data, window_transform))
 }
 
+// The slices of node `node_id`, collected again where its modifiers changed.
+pub(super) fn fresh_slices(tree: &mut MemoryApplier, node_id: NodeId) -> Rc<ModifierNodeSlices> {
+    if let Ok(slices) = tree.with_node::<LayoutNode, _>(node_id, |node| {
+        node.update_modifier_slices();
+        node.modifier_slices_snapshot()
+    }) {
+        return slices;
+    }
+    tree.with_node::<SubcomposeLayoutNode, _>(node_id, |node| {
+        node.update_modifier_slices();
+        node.modifier_slices_snapshot()
+    })
+    .unwrap_or_default()
+}
+
 struct RuntimeNodeMetadata {
     #[cfg(feature = "inspection")]
     modifier: Modifier,

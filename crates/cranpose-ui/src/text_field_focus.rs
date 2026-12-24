@@ -168,6 +168,13 @@ pub trait FocusedTextFieldHandler {
     fn caret_geometry(&self) -> Option<ImeCaretGeometry> {
         None
     }
+    /// The line of the caret in the coordinates of the field's node, as laid out
+    /// last. With a selection, the caret is at the end of it that moved last.
+    /// `None` when the handler cannot tell it.
+    fn caret_rect(&self) -> Option<cranpose_ui_graphics::Rect> {
+        None
+    }
+
     /// The field's window bounds in logical pixels, for platforms that
     /// place a native editor over the field (Android autofill). `None`
     /// before the field is laid out.
@@ -385,6 +392,11 @@ impl TextFieldFocusState {
             .and_then(|handler| handler.caret_geometry())
     }
 
+    pub(crate) fn focused_caret_rect(&self) -> Option<cranpose_ui_graphics::Rect> {
+        self.focused_handler()
+            .and_then(|handler| handler.caret_rect())
+    }
+
     fn focused_window_bounds(&self) -> Option<cranpose_ui_graphics::Rect> {
         self.focused_handler()
             .and_then(|handler| handler.window_bounds())
@@ -425,6 +437,7 @@ pub fn request_focus(
     }
 
     crate::cursor_animation::start_cursor_blink();
+    crate::caret_reveal::ask_caret_reveal();
 
     if show_keyboard {
         crate::text_input_session::notify_text_input_focus_gained();

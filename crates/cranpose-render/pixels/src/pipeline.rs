@@ -11,6 +11,7 @@ use cranpose_render_common::{
     primitive_emit::resolve_clip,
     scene_store::{ItemRef, LayerEntry, LayerRef, SceneStore},
     space::scene_of,
+    style_shared::{apply_layer_geometry_to_brush, apply_layer_to_brush, apply_layer_to_color},
     text_decoration::{visit_text_backgrounds, visit_text_lines},
     text_paint::resolve_text_color_without_gradient_fallback,
     text_raster::GlyphInk,
@@ -24,7 +25,6 @@ use crate::{
     draw::TextRaster,
     rewrite::Met,
     scene::{Inherited, ItemCounts, PassedDown, RasterScene, Subtree, TextDraw},
-    style::{apply_layer_geometry_to_brush, apply_layer_to_brush, apply_layer_to_color},
     surface::{SurfacePlacement, scales_and_moves},
 };
 
@@ -321,8 +321,6 @@ mod space;
 #[cfg(test)]
 use backdrop_blur::extract_backdrop_blur;
 use backdrop_blur::{is_backdrop_effect_supported, push_backdrop_blur_of};
-#[cfg(test)]
-pub(crate) use draw_child::push_draw_primitive;
 use draw_child::{render_draw_child, render_owned_leaf};
 pub(crate) use in_place::{Changed, InPlaceUpdate, PushRoot, UpdatedReach};
 use layer_shadow::{push_layer_shadow, push_shadow_passes};

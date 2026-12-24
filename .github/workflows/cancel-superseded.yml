@@ -20,7 +20,8 @@ name: Cancel superseded runs
 # waits behind it. When two merges land within minutes, the first run is the one
 # nobody needs: the push cancels it while it is young
 # (`scripts/ci/cancel_young_main_runs.sh`). The push also starts the heavy lane
-# when that is due (`scripts/ci/start_heavy_if_due.sh`).
+# when that is due (`scripts/ci/start_heavy_if_due.sh`), and it deletes the caches
+# that newer ones replaced (`scripts/ci/drop_replaced_caches.sh`).
 on:
   pull_request:
     types: [closed]
@@ -68,11 +69,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci/cancel_pr_runs.sh --repo "$GITHUB_REPOSITORY" --closed
-      - name: Cancel the older runs that failed or have worked for under ten minutes
+      - name: Cancel the older runs that failed or have worked for under four minutes
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci/cancel_young_main_runs.sh --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
+      - name: Delete the caches that newer ones replaced
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/drop_replaced_caches.sh --repo "$GITHUB_REPOSITORY"
 
   # One at a time: of two pushes seconds apart the second must see the run that
   # the first one started.

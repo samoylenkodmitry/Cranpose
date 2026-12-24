@@ -1,122 +1,68 @@
-use crate::robot_launch;
+// A scroll through a list composes few of its items anew, because an item that
+// enters takes the slots of one that left. Every item that composes starts one
+// effect.
 
-use std::time::Duration;
+use crate::{
+    robot_exit, robot_launch,
+    robot_page::{drag_by, item_counts, pass, ItemCounts},
+};
 
-use cranpose_testing::find_text_in_semantics;
+use cranpose::Robot;
 
-const MAX_NEW_COMPOSES_DURING_SCROLL: usize = 200;
-const MIN_RETAINED_SLOTS_AFTER_ROUNDTRIP: usize = 1;
+const LIST_MIDDLE: (f32, f32) = (450.0, 400.0);
+// The items composed anew that a scroll by so many drags may cost.
+const SCROLLS: [(usize, usize); 2] = [(5, 100), (10, 200)];
+// A list between two rows shows one or two items more than one at rest.
+const PARTLY_SHOWN: usize = 2;
+
+fn checked_counts(robot: &Robot) -> ItemCounts {
+    let _ = robot.wait_for_idle();
+    let counts = item_counts(robot, "Lifecycle totals:");
+    if counts.composes != counts.effects {
+        robot_exit::fail(robot, "an item composed without its effect");
+    }
+    counts
+}
+
+fn check_alive(robot: &Robot, start: &ItemCounts, now: &ItemCounts) {
+    let (alive, most) = (now.alive(), start.alive() + PARTLY_SHOWN);
+    if alive == 0 || alive > most {
+        robot_exit::fail(robot, &format!("{alive} items are alive, and {most} fit at most"));
+    }
+}
 
 pub(crate) fn main() {
     env_logger::init();
-    println!("=== Content-Type Reuse Robot Test ===");
+    println!("=== Content-Type Reuse Test ===");
 
-    robot_launch::launch("Content-Type Reuse Test", 900, 700).with_test_driver(|robot| {
-            println!("✓ App launched");
-            std::thread::sleep(Duration::from_millis(200));
-
-            let read_stats = || -> Option<(usize, usize, usize)> {
-                if let Some((_, _, _, _, text)) = cranpose_testing::find_text_by_prefix_in_semantics(
-                    &robot,
-                    "Lifecycle totals: C=",
-                ) {
-                    let parts: Vec<&str> = text.split_whitespace().collect();
-                    if parts.len() >= 4 {
-                        let c = parts[2].strip_prefix("C=")?.parse().ok()?;
-                        let e = parts[3].strip_prefix("E=")?.parse().ok()?;
-                        let d = parts[4].strip_prefix("D=")?.parse().ok()?;
-                        return Some((c, e, d));
-                    }
+    robot_launch::launch("Content-Type Reuse Test", 900, 700)
+        .with_test_driver(|robot| {
+            robot_exit::arm_timeout(50);
+            let start = checked_counts(&robot);
+            if start.disposes != 0 {
+                robot_exit::fail(&robot, "the first screen disposed an item");
+            }
+            for (drags, most) in SCROLLS {
+                let before = checked_counts(&robot);
+                for _ in 0..drags {
+                    drag_by(&robot, LIST_MIDDLE, -300.0);
                 }
-                None
-            };
-
-            println!("\n--- Step 1: Initial state ---");
-            let initial_stats = read_stats();
-            if let Some((c, e, d)) = initial_stats {
-                println!("  Initial: Composes={c} Effects={e} Disposes={d}");
-                assert_eq!(c, e, "Composes should equal effects");
-                assert_eq!(d, 0, "No disposes initially");
-            }
-            let initial_composes = initial_stats.map_or(0, |(c, _, _)| c);
-
-            println!("\n--- Step 2: Extended scroll (triggers content-type reuse) ---");
-
-            if let Some((x, y, w, h)) = find_text_in_semantics(&robot, "Item #0") {
-                let center_x = x + w / 2.0;
-                let center_y = y + h / 2.0;
-
-                let start = std::time::Instant::now();
-                for _ in 0..10 {
-                    robot
-                        .drag(center_x, center_y + 100.0, center_x, center_y - 200.0)
-                        .ok();
-                    std::thread::sleep(Duration::from_millis(50));
+                let after = checked_counts(&robot);
+                let composed = after.composes - before.composes;
+                println!("{drags} drags composed {composed} items anew");
+                if composed == 0 || composed >= most {
+                    robot_exit::fail(
+                        &robot,
+                        &format!("{drags} drags composed {composed} items, not 1 to {most}"),
+                    );
                 }
-                let scroll_time = start.elapsed();
-                std::thread::sleep(Duration::from_millis(100));
-
-                println!("  Scroll time: {scroll_time:?}");
+                check_alive(&robot, &start, &after);
             }
-
-            let after_scroll = read_stats();
-            if let Some((c, e, d)) = after_scroll {
-                println!(
-                    "  After extended scroll: Composes={c} Effects={e} Disposes={d}"
-                );
-
-                let new_composes = c - initial_composes;
-                println!("  New composes during scroll: {new_composes}");
-
-                assert!(
-                    new_composes < MAX_NEW_COMPOSES_DURING_SCROLL,
-                    "Too many composes during scroll: {new_composes} (expected <{MAX_NEW_COMPOSES_DURING_SCROLL})",
-                );
-                assert_eq!(c, e, "Composes should equal effects");
+            for _ in 0..10 {
+                drag_by(&robot, LIST_MIDDLE, 250.0);
             }
-
-            println!("\n--- Step 3: Scroll back ---");
-            if let Some((x, y, w, h)) = find_text_in_semantics(&robot, "Item #") {
-                let center_x = x + w / 2.0;
-                let center_y = y + h / 2.0;
-
-                for _ in 0..10 {
-                    robot
-                        .drag(center_x, center_y - 50.0, center_x, center_y + 200.0)
-                        .ok();
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-
-            let final_stats = read_stats();
-            if let Some((c, e, d)) = final_stats {
-                println!("\n=== FINAL RESULTS ===");
-                println!("  Total composes: {c}");
-                println!("  Total effects: {e}");
-                println!("  Total disposes: {d}");
-
-                assert_eq!(c, e, "Composes should equal effects after round trip");
-
-                let retained_slots = c.saturating_sub(d);
-                if d > 0 {
-                    let reuse_ratio = retained_slots as f64 / c as f64 * 100.0;
-                    println!("  Slot retention rate: {reuse_ratio:.1}%");
-                } else {
-                    println!("  No disposes observed (all items retained in pool). 100% retention.");
-                }
-                assert!(
-                    retained_slots >= MIN_RETAINED_SLOTS_AFTER_ROUNDTRIP,
-                    "No reusable slots survived the round trip: composes={c} disposes={d}"
-                );
-
-                println!("\n=== CONTENT-TYPE REUSE VALIDATION PASSED ===");
-            } else {
-                println!("  Could not read final stats");
-            }
-
-            println!("\n✓ Content-type reuse test PASSED!");
-            robot.exit().ok();
+            check_alive(&robot, &start, &checked_counts(&robot));
+            pass(&robot, "a scroll takes the slots of the items that left");
         })
         .run(desktop_app::app::lazy_list::lazy_list_example);
 }

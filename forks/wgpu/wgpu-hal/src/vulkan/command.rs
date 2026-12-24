@@ -4,7 +4,10 @@ use ash::vk;
 use core::{mem, ops::Range};
 use hashbrown::hash_map::Entry;
 
-const ALLOCATION_GRANULARITY: u32 = 16;
+/// The most command buffers that one call allocates. A pool starts with one and
+/// doubles: a driver may take tens of kilobytes for a command buffer that
+/// records nothing (25 KB on a Mali-G31), and most pools record two to four.
+const MAX_ALLOCATION_BATCH: u32 = 16;
 const DST_IMAGE_LAYOUT: vk::ImageLayout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
 
 /// The layout for `usage`. Identical to [`conv::derive_image_layout`] except that
@@ -348,15 +351,17 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
     unsafe fn begin_encoding(&mut self, label: crate::Label) -> Result<(), crate::DeviceError> {
         if self.free.is_empty() {
+            let count = self.allocated.clamp(1, MAX_ALLOCATION_BATCH);
             let vk_info = vk::CommandBufferAllocateInfo::default()
                 .command_pool(self.raw)
-                .command_buffer_count(ALLOCATION_GRANULARITY);
+                .command_buffer_count(count);
             let cmd_buf_vec = unsafe {
                 self.device
                     .raw
                     .allocate_command_buffers(&vk_info)
                     .map_err(super::map_host_device_oom_err)?
             };
+            self.allocated += count;
             self.free.extend(cmd_buf_vec);
         }
         let raw = self.free.pop().unwrap();

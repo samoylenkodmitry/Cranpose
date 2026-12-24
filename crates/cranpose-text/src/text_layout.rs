@@ -288,6 +288,45 @@ pub struct PositionedGlyph {
     pub offset: usize,
 }
 
+// The pen along a run without offsets or spacing.
+struct PlainPen {
+    // Where the cluster starts whose glyphs the pen places.
+    x: f32,
+    y: f32,
+    // Pixels a design unit.
+    scale: f32,
+    // That cluster, where its next glyph goes and its width so far.
+    cluster: Option<(u32, f32, f32)>,
+}
+
+impl PlainPen {
+    #[inline]
+    fn place(&mut self, id: GlyphId, advance_units: i32, cluster: u32) -> PositionedGlyph {
+        let step = font_units(advance_units) * self.scale;
+        let x = match &mut self.cluster {
+            Some((placed, next, width)) if *placed == cluster => {
+                let at = *next;
+                *next = at + step;
+                *width += step;
+                at
+            }
+            slot => {
+                if let Some((_, _, width)) = *slot {
+                    self.x += width;
+                }
+                *slot = Some((cluster, self.x + step, step));
+                self.x
+            }
+        };
+        PositionedGlyph {
+            id,
+            x,
+            y: self.y,
+            offset: usize::try_from(cluster).unwrap_or(usize::MAX),
+        }
+    }
+}
+
 impl GlyphRun<'_> {
     /// Each glyph with the position of its origin in the layout, left to
     /// right.
@@ -321,88 +360,39 @@ impl GlyphRun<'_> {
 
     /// Visits each glyph with the position of its origin in the layout, left to
     /// right.
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[inline]
     pub fn for_each_position(&self, mut visit: impl FnMut(PositionedGlyph)) {
-        #[cfg(target_arch = "wasm32")]
-        {
-            for glyph in self.positions() {
-                visit(glyph);
-            }
+        let run = &self.run;
+        if self.offsets.is_some() || run.spacing != 0.0 || run.word_spacing != 0.0 {
+            self.for_each_positioned_slow(&mut visit);
+            return;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let run = &self.run;
-            if self.offsets.is_some() || run.spacing != 0.0 || run.word_spacing != 0.0 {
-                self.for_each_positioned_slow(visit);
-                return;
-            }
-            let baseline = self.baseline - run.baseline_shift;
-            let scale = run.scale(self.typeface);
-            let mut emit = |pen: &mut f32,
-                            current: &mut Option<(u32, f32, f32)>,
-                            id,
-                            advance_units: i32,
-                            cluster: u32| {
-                let step = font_units(advance_units) * scale;
-                let x = match current {
-                    Some((prev, next_x, width)) if *prev == cluster => {
-                        let at = *next_x;
-                        *next_x = at + step;
-                        *width += step;
-                        at
-                    }
-                    slot => {
-                        if let Some((_, _, width)) = *slot {
-                            *pen += width;
-                        }
-                        let at = *pen;
-                        *slot = Some((cluster, at + step, step));
-                        at
-                    }
-                };
-                visit(PositionedGlyph {
-                    id,
-                    x,
-                    y: baseline,
-                    offset: usize::try_from(cluster).unwrap_or(usize::MAX),
-                });
-            };
-            match self.glyphs {
-                RunGlyphs::Inline { glyphs, clusters } => {
-                    let mut pen = self.pen;
-                    let mut current = None;
-                    for (glyph, &cluster) in glyphs.iter().zip(clusters.iter()) {
-                        emit(
-                            &mut pen,
-                            &mut current,
-                            glyph.id(),
-                            glyph.advance_units(),
-                            u32::from(cluster),
-                        );
-                    }
+        let mut pen = PlainPen {
+            x: self.pen,
+            y: self.baseline - run.baseline_shift,
+            scale: run.scale(self.typeface),
+            cluster: None,
+        };
+        match self.glyphs {
+            RunGlyphs::Inline { glyphs, clusters } => {
+                for (glyph, &cluster) in glyphs.iter().zip(clusters.iter()) {
+                    let cluster = u32::from(cluster);
+                    visit(pen.place(glyph.id(), glyph.advance_units(), cluster));
                 }
-                RunGlyphs::Packed(glyphs) => {
-                    let mut pen = self.pen;
-                    let mut current = None;
-                    for glyph in glyphs {
-                        emit(
-                            &mut pen,
-                            &mut current,
-                            glyph.id(),
-                            glyph.advance_units(),
-                            glyph.cluster(),
-                        );
-                    }
-                }
-                RunGlyphs::Full(_) => self.for_each_positioned_slow(visit),
             }
+            RunGlyphs::Packed(glyphs) => {
+                for glyph in glyphs {
+                    visit(pen.place(glyph.id(), glyph.advance_units(), glyph.cluster()));
+                }
+            }
+            RunGlyphs::Full(_) => self.for_each_positioned_slow(&mut visit),
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    // One copy for all callers: runs with offsets or spacing are rare.
     #[cold]
     #[inline(never)]
-    fn for_each_positioned_slow(&self, mut visit: impl FnMut(PositionedGlyph)) {
+    fn for_each_positioned_slow(&self, visit: &mut dyn FnMut(PositionedGlyph)) {
         for glyph in self.positions() {
             visit(glyph);
         }
@@ -411,11 +401,6 @@ impl GlyphRun<'_> {
     /// Whether any glyph in this run carries a per-glyph positioning offset.
     pub fn has_offsets(&self) -> bool {
         self.offsets.is_some()
-    }
-
-    /// The number of glyphs in this run.
-    pub fn glyph_len(&self) -> usize {
-        self.glyphs.len()
     }
 
     /// The text the run draws.
@@ -794,6 +779,11 @@ impl TextLayout {
             return line.text.start();
         };
         self.offset_in_run(run, local - run.left())
+    }
+
+    /// The number of glyphs the layout holds, those its lines leave out too.
+    pub fn glyph_count(&self) -> usize {
+        self.body.glyphs.len()
     }
 
     /// The glyph runs of `line`, left to right.

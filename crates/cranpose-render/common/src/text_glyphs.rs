@@ -252,7 +252,6 @@ impl SpanPaints {
     }
 
     // The sole span's paint when the whole text shares one style.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn single(&self) -> Option<&SpanPaint> {
         match self.paints.as_slice() {
             [(_, paint)] => Some(paint),
@@ -278,23 +277,27 @@ pub(crate) struct PlacedGlyph<'a> {
     pub(crate) paint: &'a SpanPaint,
 }
 
+// The paint over `offset` and the key of its masks of glyph 0. `span` keeps the
+// last one found.
 #[inline]
-fn resolve_span<'a>(
+fn resolve_span<'a, 's>(
     paints: &'a SpanPaints,
-    span: &mut Option<(&'a Range<usize>, &'a SpanPaint, GlyphMaskKey)>,
+    span: &'s mut Option<(&'a Range<usize>, &'a SpanPaint, GlyphMaskKey)>,
     typeface: &Typeface,
     (size, scale): (f32, f32),
     offset: usize,
-) -> (&'a SpanPaint, GlyphMaskKey) {
-    match *span {
-        Some((range, paint, key)) if range.contains(&offset) => (paint, key),
-        _ => {
-            let (range, paint) = paints.span_at(offset);
-            let key = paint.mask_key(typeface, size, scale);
-            *span = Some((range, paint, key));
-            (paint, key)
-        }
+) -> (&'a SpanPaint, &'s GlyphMaskKey) {
+    if span
+        .as_ref()
+        .is_some_and(|(range, ..)| !range.contains(&offset))
+    {
+        *span = None;
     }
+    let (_, paint, key) = span.get_or_insert_with(|| {
+        let (range, paint) = paints.span_at(offset);
+        (range, paint, paint.mask_key(typeface, size, scale))
+    });
+    (paint, key)
 }
 
 // Calls `visit` with each glyph `layout` draws, placed in whole device pixels
@@ -306,53 +309,30 @@ pub(crate) fn visit_placed_glyphs<'a>(
     scale: f32,
     mut visit: impl FnMut(PlacedGlyph<'a>),
 ) {
-    #[cfg(not(target_arch = "wasm32"))]
     let single_paint = paints.single();
     for line in 0..layout.line_count() {
         for run in layout.glyph_runs(line) {
             let size = run.size * scale;
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let fixed_y = (!run.has_offsets())
-                    .then(|| whole::to_i32(whole::round(run.baseline() * scale)));
-                let fixed =
-                    single_paint.map(|paint| (paint, paint.mask_key(run.typeface, size, scale)));
-                let mut span: Option<(&Range<usize>, &SpanPaint, GlyphMaskKey)> = None;
-                run.for_each_position(|glyph| {
-                    let (paint, key) = match fixed {
-                        Some(fixed) => fixed,
-                        None => resolve_span(
-                            paints,
-                            &mut span,
-                            run.typeface,
-                            (size, scale),
-                            glyph.offset,
-                        ),
-                    };
-                    visit(PlacedGlyph {
-                        typeface: run.typeface,
-                        key: key.with_glyph(glyph.id),
-                        x: whole::to_i32(whole::round(glyph.x * scale)),
-                        y: fixed_y.unwrap_or_else(|| whole::to_i32(whole::round(glyph.y * scale))),
-                        paint,
-                    });
+            let fixed_y =
+                (!run.has_offsets()).then(|| whole::to_i32(whole::round(run.baseline() * scale)));
+            let fixed =
+                single_paint.map(|paint| (paint, paint.mask_key(run.typeface, size, scale)));
+            let mut span: Option<(&Range<usize>, &SpanPaint, GlyphMaskKey)> = None;
+            run.for_each_position(|glyph| {
+                let (paint, key) = match &fixed {
+                    Some((paint, key)) => (*paint, key),
+                    None => {
+                        resolve_span(paints, &mut span, run.typeface, (size, scale), glyph.offset)
+                    }
+                };
+                visit(PlacedGlyph {
+                    typeface: run.typeface,
+                    key: key.with_glyph(glyph.id),
+                    x: whole::to_i32(whole::round(glyph.x * scale)),
+                    y: fixed_y.unwrap_or_else(|| whole::to_i32(whole::round(glyph.y * scale))),
+                    paint,
                 });
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                let mut span: Option<(&Range<usize>, &SpanPaint, GlyphMaskKey)> = None;
-                for glyph in run.positions() {
-                    let (paint, key) =
-                        resolve_span(paints, &mut span, run.typeface, (size, scale), glyph.offset);
-                    visit(PlacedGlyph {
-                        typeface: run.typeface,
-                        key: key.with_glyph(glyph.id),
-                        x: whole::to_i32(whole::round(glyph.x * scale)),
-                        y: whole::to_i32(whole::round(glyph.y * scale)),
-                        paint,
-                    });
-                }
-            }
+            });
         }
     }
 }

@@ -1,7 +1,14 @@
-use cranpose_gl_templates::{first_screen_glsl, module_templates, rust_source};
+use cranpose_gl_templates::{
+    ShortNames, Template, first_screen_glsl, module_templates, rust_source,
+};
 use cranpose_ui_graphics::framework_shaders::{MODULES, RUNTIME_MODULES, SOURCES_KEY};
 
 const BLIT: &str = "1080x2340|app|BLIT|blit_vs|blit_fs|BLIT_UNMASKED_NEAREST=1";
+
+// The source of `modules` in a debug build.
+fn long_names(modules: &[(&str, Vec<Template>)]) -> String {
+    rust_source(modules, &ShortNames::default()).expect("the GLSL names each resource")
+}
 
 // The file's first `count` fields.
 fn fields(mut file: &str, count: usize) -> Option<Vec<&str>> {
@@ -131,7 +138,7 @@ fn runtime_short_circuit_locals_collapse_to_inline_operators() {
     );
 
     let templates = module_templates(wgsl).unwrap();
-    let generated = rust_source(&[("LOGIC", templates)]);
+    let generated = long_names(&[("LOGIC", templates)]);
     assert!(
         !sets_a_local_by_branches(&generated),
         "template kept a branch for an operator:\n{generated}"
@@ -164,7 +171,7 @@ fn blur_clamp_and_vibrancy_mask_drop_dead_branches_and_keep_balanced_parens() {
 
     let (_, blur_wgsl) = MODULES.iter().find(|(name, _)| *name == "BLUR").unwrap();
     let blur_templates = module_templates(blur_wgsl).unwrap();
-    let blur_src = rust_source(&[("BLUR", blur_templates)]);
+    let blur_src = long_names(&[("BLUR", blur_templates)]);
     assert!(
         blur_src.contains("CP_BLUR_TILE_MODE == 2"),
         "missing mirror #if guard"
@@ -181,7 +188,7 @@ fn blur_clamp_and_vibrancy_mask_drop_dead_branches_and_keep_balanced_parens() {
     for &(name, source) in MODULES.iter().chain(RUNTIME_MODULES.iter()) {
         if let Ok(templates) = module_templates(source) {
             for template in templates {
-                let text = rust_source(&[(name, vec![template.clone()])]);
+                let text = long_names(&[(name, vec![template.clone()])]);
                 let opens = text.bytes().filter(|&b| b == b'(').count();
                 let closes = text.bytes().filter(|&b| b == b')').count();
                 assert_eq!(

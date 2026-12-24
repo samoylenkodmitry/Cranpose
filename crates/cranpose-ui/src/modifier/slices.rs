@@ -26,7 +26,7 @@ use super::{ModifierChainHandle, Point, coordinator_rect::CoordinatorRect};
 use crate::{
     draw::DrawCommand,
     text::{TextLayoutOptions, TextStyle},
-    text_field_modifier_node::TextPanResolver,
+    text_field_pan::TextPanResolver,
     text_field_presentation::TextFieldLayoutHandle,
 };
 
@@ -199,7 +199,7 @@ struct FieldText {
     content: crate::text::AnnotatedString,
     style: TextStyle,
     layout: TextFieldLayoutHandle,
-    pan: Option<TextPanResolver>,
+    pan: TextPanResolver,
     coordinator: CoordinatorRect,
 }
 
@@ -695,16 +695,16 @@ impl ModifierNodeSlices {
         }
     }
 
-    /// Returns the horizontal pan resolver for single-line text fields.
+    /// Returns the resolver of how far a text field moves its text, or `None` when the node has
+    /// no text field.
     ///
-    /// The resolver takes the content viewport width (px) and returns the
-    /// horizontal scroll offset that keeps the cursor visible. Renderers
-    /// subtract this offset from the text origin so the glyphs pan together
-    /// with the cursor and selection.
+    /// The resolver takes the size of the content viewport and returns the scroll offset that
+    /// keeps the cursor visible. Renderers subtract this offset from the text origin, so the
+    /// glyphs move together with the cursor and the selection.
     #[inline]
     pub fn text_pan_resolver(&self) -> Option<TextPanResolver> {
         match self.primary.text()? {
-            TextSliceRef::Field(field) => field.pan.clone(),
+            TextSliceRef::Field(field) => Some(Rc::clone(&field.pan)),
             _ => None,
         }
     }
@@ -725,10 +725,8 @@ impl ModifierNodeSlices {
         self.rare().is_some_and(|rare| rare.follows_window)
     }
 
-    /// The write target for a scroll container's composited window rect, if this
-    /// node carries a `report_window_rect` modifier. The layout pass writes the
-    /// node's true on-screen viewport rect here so a `BringIntoViewResponder`
-    /// can scroll a focused field's caret above the soft keyboard.
+    /// Where the layout pass writes the place of this node in the window, if the
+    /// node carries a `report_window_rect` modifier.
     pub fn viewport_window_rect(&self) -> Option<&Rc<dyn crate::modifier_nodes::WindowRectSink>> {
         self.rare()?.viewport_window_rect.as_ref()
     }
@@ -756,7 +754,7 @@ impl ModifierNodeSlices {
         let (layout, pan) = match text {
             TextSliceRef::Field(field) => (
                 field.layout.measured_layout(&field.style),
-                field.pan.clone(),
+                Some(Rc::clone(&field.pan)),
             ),
             text => (text.text_layout()?.measured_layout()?, None),
         };

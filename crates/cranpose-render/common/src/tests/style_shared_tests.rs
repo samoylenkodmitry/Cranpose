@@ -1,12 +1,21 @@
 use std::rc::Rc;
 
 use cranpose_ui::DrawCommandFn;
-use cranpose_ui_graphics::{DrawPlacement, DrawScope, DrawScopeDefault, Rect};
+use cranpose_ui_graphics::{DrawPlacement, DrawPrimitive, DrawScope, DrawScopeDefault, Rect};
 
 use super::*;
 
 fn recorded_command(record: impl Fn(&mut dyn DrawScope) + 'static) -> DrawCommandFn {
     Rc::new(move |scope: &mut DrawScopeDefault| record(scope))
+}
+
+fn primitives_for_placement(
+    command: &DrawCommand,
+    placement: DrawPlacement,
+    size: Size,
+) -> Vec<DrawPrimitive> {
+    recording_for_placement_reusing(command, placement, size, Rc::default)
+        .map_or_default(|(recording, segments)| recording.primitives(segments).collect())
 }
 
 fn rect_at(x: f32) -> Rect {
@@ -66,18 +75,20 @@ fn unmatched_placement_leaves_recording_storage_untouched() {
 }
 
 #[test]
-fn recorded_markers_still_split_content_placements() {
+fn the_last_recorded_marker_splits_content_placements() {
     let with_content = recorded_command(|scope| {
         scope.draw_rect_at(rect_at(1.0), Brush::solid(Color::WHITE));
         scope.draw_content();
         scope.draw_rect_at(rect_at(2.0), Brush::solid(Color::WHITE));
+        scope.draw_content();
+        scope.draw_rect_at(rect_at(3.0), Brush::solid(Color::WHITE));
     });
     let command = DrawCommand::WithContent(with_content);
     let size = Size::new(10.0, 10.0);
     let behind = primitives_for_placement(&command, DrawPlacement::Behind, size);
-    assert_eq!(rect_xs(&behind), [1.0]);
+    assert_eq!(rect_xs(&behind), [1.0, 2.0]);
     let overlay = primitives_for_placement(&command, DrawPlacement::Overlay, size);
-    assert_eq!(rect_xs(&overlay), [2.0]);
+    assert_eq!(rect_xs(&overlay), [3.0]);
 }
 
 #[test]

@@ -110,6 +110,10 @@ async fn select_with_pointer(scope: PointerInputScope, gesture: Rc<SelectionGest
             loop {
                 let event = events.await_pointer_event().await;
                 if event.is_consumed() {
+                    // A control in the content took the press.
+                    if event.kind == PointerEventKind::Up {
+                        gesture.on_cancel();
+                    }
                     continue;
                 }
                 match event.kind {
@@ -149,7 +153,7 @@ fn selection_menu(registrar: &SelectionRegistrar, gesture: &Rc<SelectionGesture>
         line_top: line.y,
         line_bottom: line.y + line.height,
     };
-    LiquidTextMenu(anchor, true, None, items);
+    LiquidTextMenu(anchor, true, items);
 }
 
 /// Leaves the `Text` inside `content` out of the enclosing
