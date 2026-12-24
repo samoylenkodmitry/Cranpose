@@ -3,6 +3,8 @@ use cranpose_render_common::{
     Renderer, RendererCapabilities, scene_store::OverlayLayer, text_fonts::TextFonts,
 };
 use cranpose_ui_graphics::Size;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 use crate::{
     HeldFramePacket, PresentBackend, PresentOutcome, Scene, SyncPresenter, WgpuRenderer,
@@ -406,7 +408,7 @@ impl Renderer for WgpuRenderer {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn build_while_idle(&mut self) -> bool {
+    fn build_while_idle(&mut self, deadline: Instant) -> bool {
         self.settle_ready_pending();
         let PresentBackend::Sync(sync) = &mut self.backend else {
             return false;
@@ -415,7 +417,7 @@ impl Renderer for WgpuRenderer {
         if renderer
             .pipelines
             .compiler
-            .build_while_idle(&renderer.device, &renderer.queue)
+            .build_while_idle(&renderer.device, &renderer.queue, deadline)
         {
             return true;
         }

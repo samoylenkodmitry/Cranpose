@@ -8,6 +8,9 @@ use std::sync::{
 };
 
 #[cfg(target_arch = "wasm32")]
+use web_time::Instant;
+
+#[cfg(target_arch = "wasm32")]
 use super::{Job, PipelineCompiler, WorkerRole};
 #[cfg(target_arch = "wasm32")]
 use crate::frame_packet::SceneMotion;
@@ -316,9 +319,16 @@ impl PipelineCompiler {
         }
     }
 
-    // While the page draws no frames: reads which builds landed, or starts as
-    // many as may run at once. Returns whether one still waits.
-    pub(crate) fn build_while_idle(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+    // While the page draws no frames: reads which builds landed, or starts
+    // builds. The start of one takes the page's thread, 8-24 ms on a Huawei
+    // Mate 20 X, so only the first may pass `deadline`. Returns whether one
+    // still waits.
+    pub(crate) fn build_while_idle(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        deadline: Instant,
+    ) -> bool {
         if let Some(at_once) = self.builds_at_once(device) {
             let mut builds = self.read_landed(device);
             if builds.read > 0 {
@@ -330,6 +340,9 @@ impl PipelineCompiler {
             {
                 self.build_beside_frames(job, device);
                 builds.linking += 1;
+                if Instant::now() >= deadline {
+                    break;
+                }
             }
             return builds.linking > 0;
         }

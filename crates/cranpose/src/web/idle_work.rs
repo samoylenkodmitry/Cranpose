@@ -175,7 +175,7 @@ impl IdleWork {
         // A frame asked for since runs first, and its end asks again.
         let builds_wait = self.stands_still.get()
             && !self.frame_pending.get()
-            && app.renderer().build_while_idle();
+            && app.renderer().build_while_idle(deadline);
         if app.renderer().needs_frame_warmup() {
             (self.request_frame)();
             self.stands_still.set(false);

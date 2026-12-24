@@ -56,14 +56,14 @@ fn constant_sets() -> Vec<Vec<(&'static str, f64)>> {
             .enumerate()
             .map(|(place, name)| (*name, on(place)))
             .collect();
-        for (name, count) in [
-            ("GLASS_OPTICAL_STAGE", 5),
-            ("GLASS_REFRACTION_MODE", 4),
-            ("GLASS_CONTENT_MASK_MODE", 3),
-            ("GLASS_KEY_FILL_MODE", 3),
-            ("GLASS_FACE_TONE_MODE", 3),
+        for (name, modes) in [
+            ("GLASS_OPTICAL_STAGE", &[-1, 0, 1, 2, 3][..]),
+            ("GLASS_REFRACTION_MODE", &[-1, 0, 1, 2]),
+            ("GLASS_CONTENT_MASK_MODE", &[-1, 0, 1]),
+            ("GLASS_KEY_FILL_MODE", &[-1, 0, 1]),
+            ("GLASS_FACE_TONE_MODE", &[-1, 0, 1]),
         ] {
-            constants.push((name, f64::from((index % count) as i32 - 1)));
+            constants.push((name, f64::from(modes[index % modes.len()])));
         }
         constants
     });
