@@ -792,6 +792,23 @@ struct LayoutNodeMeasure {
     children: ReboundChildren,
 }
 
+impl LayoutNodeMeasure {
+    #[inline]
+    fn bind(node: &LayoutNode, pass: (ChildPass, &LayoutBuilderState)) -> Self {
+        let parts = Rc::clone(node.layout_parts());
+        let (chain, children) = {
+            let mut runtime_state = parts.runtime_state().borrow_mut();
+            let chain = runtime_state.bind_node(node);
+            (chain, runtime_state.rebind_children(&node.children, pass))
+        };
+        Self {
+            parts,
+            chain,
+            children,
+        }
+    }
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "the bottom-up pass, the chain measure and the subcompose measure in their files"
@@ -1023,15 +1040,13 @@ impl LayoutBuilderState {
             return Ok(None);
         };
         let visited = applier.with_node::<LayoutNode, _>(node_id, |node| {
-            let parts = Rc::clone(node.layout_parts());
-            let mut runtime_state = parts.runtime_state().borrow_mut();
-            let chain = runtime_state.bind_node(node);
-            let children =
-                runtime_state.rebind_children(&node.children, (ChildPass::Intrinsics, self));
-            drop(runtime_state);
-            (parts, chain, children)
+            LayoutNodeMeasure::bind(node, (ChildPass::Intrinsics, self))
         });
-        let (parts, chain, children) = match visited {
+        let LayoutNodeMeasure {
+            parts,
+            chain,
+            children,
+        } = match visited {
             Ok(bound) => bound,
             Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => return Ok(None),
             Err(err) => return Err(err),
@@ -1092,7 +1107,8 @@ impl LayoutBuilderState {
             parts.activate_cache(self.cache_epoch);
             if query.reuses()
                 && !Node::layout_dirty(node)
-                && let Some(cached) = parts.reuse_measurement(constraints)
+                && parts.reuse_measurement(constraints)
+                && let Some(cached) = parts.held_measurement()
             {
                 node.clear_needs_measure();
                 node.clear_needs_layout();
@@ -1100,18 +1116,7 @@ impl LayoutBuilderState {
             }
             parts.cache().clear_measurement();
         }
-        let parts = Rc::clone(node.layout_parts());
-        let (chain, children) = {
-            let mut runtime_state = parts.runtime_state().borrow_mut();
-            let chain = runtime_state.bind_node(node);
-            let pass = (ChildPass::Measure, self);
-            (chain, runtime_state.rebind_children(&node.children, pass))
-        };
-        LayoutNodeVisit::Measure(LayoutNodeMeasure {
-            parts,
-            chain,
-            children,
-        })
+        LayoutNodeVisit::Measure(LayoutNodeMeasure::bind(node, (ChildPass::Measure, self)))
     }
 }
 

@@ -232,7 +232,7 @@ fn read_sources(
     for (index, (source, offset)) in sources.iter().enumerate() {
         encoder.copy_buffer_to_buffer(source, *offset, &readback, index as u64 * 16, 16);
     }
-    belt.flush_queued(device, queue);
+    belt.flush_queued(queue);
     belt.finish();
     let copies = belt.take_before_passes().map(wgpu::CommandEncoder::finish);
     let submission = queue.submit(copies.into_iter().chain([encoder.finish()]));
@@ -363,7 +363,9 @@ fn check_written_uploads(
         ]),
         ..super::FrameUploadAllocators::default()
     };
-    allocators.buffers.batch_queued(batched);
+    allocators
+        .buffers
+        .batch_queued(batched.then(|| device.clone()));
     let odd: Vec<u8> = (1..=13).collect();
     let large_len =
         usize::try_from(MIN_UPLOAD_BUFFER_BYTES).expect("min upload buffer fits in usize") * 2;

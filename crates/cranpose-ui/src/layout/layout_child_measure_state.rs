@@ -6,9 +6,9 @@ use std::{cell::Cell, rc::Rc};
 use cranpose_core::{NodeId, NodeIdCell};
 use cranpose_ui_layout::{Constraints, FlexParentData, ParentData};
 
-use super::{CacheQuery, LayoutBuilderState, LayoutRuntimeState, MeasuredNode};
+use super::{CacheQuery, LayoutBuilderState, LayoutRuntimeState};
 use crate::{
-    modifier::{Point, SharedParentData},
+    modifier::{Point, SharedParentData, Size},
     render_state::AppContext,
     widgets::nodes::{IntrinsicKind, LayoutCells, LayoutParts, node_pool_limit::KEPT_CHILD_ROOM},
 };
@@ -528,20 +528,18 @@ impl LayoutParts {
         &self,
         pass: &Rc<LayoutBuilderState>,
         constraints: Constraints,
-    ) -> Option<MeasuredNode> {
+    ) -> Option<Size> {
         let record = self.record();
         let measures = record.measures();
-        if !record.force_remeasure()
-            && let Some(cached) = if measures {
-                self.reuse_measurement(constraints)
-            } else {
-                self.cached_measurement(constraints)
-            }
-        {
-            if measures {
+        if !record.force_remeasure() {
+            if !measures {
+                if let Some(cached) = self.cached_measurement(constraints) {
+                    return Some(cached.size);
+                }
+            } else if self.reuse_measurement(constraints) {
                 record.set_has_measured_constraints(true);
+                return Some(self.seen_size());
             }
-            return Some(cached);
         }
         // The child's own measure does not ask the cache again after this ask
         // missed.
@@ -557,7 +555,7 @@ impl LayoutParts {
                     self.store_kept_measurement(constraints);
                 }
                 record.set_has_measured_constraints(measures);
-                Some(measured)
+                Some(measured.size)
             }
             Err(err) => {
                 if measures {

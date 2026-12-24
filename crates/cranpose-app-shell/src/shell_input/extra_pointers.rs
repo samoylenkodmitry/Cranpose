@@ -521,6 +521,7 @@ where
     ) -> bool {
         self.activate();
         self.note_focus_moved_by_keyboard(false);
+        self.surface_mut().reader_press = None;
         let state = self.surface_mut().independent_pointers.entry(pointer);
         let first = state.buttons == PointerButtons::NONE;
         let at = state.at;

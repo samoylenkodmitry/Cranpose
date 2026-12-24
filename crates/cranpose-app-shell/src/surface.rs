@@ -66,6 +66,10 @@ pub struct RootSurface<R: Renderer> {
     // looked: a layer that moves moves the window bounds of what it holds.
     seen_layer_moves: u64,
     pub(crate) modal_focus: Vec<(NodeId, Option<NodeId>)>,
+    // The control a screen reader last pressed, until a pointer presses. A
+    // reader presses controls that have no focus, so this one is the opener
+    // of a modal that opens while nothing has focus.
+    pub(crate) reader_press: Option<NodeId>,
     // The node focused in this window when the platform last moved window
     // focus: the node it takes back when it becomes active again.
     pub(crate) held_focus: Option<NodeId>,
@@ -129,6 +133,7 @@ impl<R: Renderer> RootSurface<R> {
             semantics_moved: false,
             seen_layer_moves: 0,
             modal_focus: Vec::new(),
+            reader_press: None,
             held_focus: None,
             frames: 0,
             key_moved_focus_at: None,
