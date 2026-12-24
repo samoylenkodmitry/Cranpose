@@ -42,15 +42,17 @@ fn has_own_node(id: u32) -> bool {
     id.is_multiple_of(3)
 }
 
-// A part's remembered state: its stamp, and one in `live` while it lives.
+// A part's remembered state: its stamp. It names its part in `dropped` when
+// it goes.
 struct Stamp {
+    part: u32,
     born: u32,
-    live: Rc<Cell<usize>>,
+    dropped: Rc<RefCell<Vec<u32>>>,
 }
 
 impl Drop for Stamp {
     fn drop(&mut self) {
-        self.live.set(self.live.get() - 1);
+        self.dropped.borrow_mut().push(self.part);
     }
 }
 
@@ -60,7 +62,7 @@ struct Shared {
     // The stamp that each part took last.
     stamps: RefCell<BTreeMap<u32, u32>>,
     births: Cell<u32>,
-    live: Rc<Cell<usize>>,
+    dropped: Rc<RefCell<Vec<u32>>>,
 }
 
 #[derive(Clone)]
@@ -81,10 +83,10 @@ impl Screen {
         let born = self.0.births.get() + 1;
         self.0.births.set(born);
         self.0.stamps.borrow_mut().insert(id, born);
-        self.0.live.set(self.0.live.get() + 1);
         Stamp {
+            part: id,
             born,
-            live: Rc::clone(&self.0.live),
+            dropped: Rc::clone(&self.0.dropped),
         }
     }
 }
@@ -254,6 +256,14 @@ impl Parts {
         self.put(id, content);
     }
 
+    // The parts from `id` on, in the order in which they compose.
+    fn in_order(&self, id: u32, out: &mut Vec<u32>) {
+        out.push(id);
+        for part in &self.model[&id].parts {
+            self.in_order(*part, out);
+        }
+    }
+
     fn expected(&self, id: u32, out: &mut String) {
         let content = &self.model[&id];
         let born = self.screen.0.stamps.borrow()[&id];
@@ -328,11 +338,20 @@ fn compose_random_parts(seed: u64, passes: usize) {
             "a part that stays keeps its state: {at}"
         );
         assert_eq!(
-            parts.screen.0.live.get(),
-            parts.model.len(),
+            parts.screen.0.dropped.borrow().len() + parts.model.len(),
+            parts.added as usize,
             "a part that leaves drops its state: {at}"
         );
     }
+    parts.screen.0.dropped.borrow_mut().clear();
+    drop(composition);
+    let mut order = Vec::new();
+    parts.in_order(ROOT, &mut order);
+    assert_eq!(
+        *parts.screen.0.dropped.borrow(),
+        order,
+        "the states go in the order of the parts: seed {seed:#x}"
+    );
 }
 
 #[test]
@@ -399,5 +418,6 @@ fn a_table_whose_parts_come_and_go_reaches_a_steady_size() {
             ));
         }
     }
-    assert_eq!(sizes[1], sizes[19], "the table grows with each round");
+    // The first rounds fill the lists; the sizes of two late ones tell.
+    assert_eq!(sizes[9], sizes[19], "the table grows with each round");
 }
