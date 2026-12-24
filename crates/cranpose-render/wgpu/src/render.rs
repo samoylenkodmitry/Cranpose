@@ -31,7 +31,7 @@ use crate::{
     lazy_resource::Pending,
     offscreen::{COMPOSITION_BYTES_PER_PIXEL, OffscreenTarget},
     output_conversion::OutputConverter,
-    pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler},
+    pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler, SceneBuilds},
     rrect_shadow::{SHADOW_QUAD_CORNERS, ShadowInstance},
     run_store::{PlacementData, RunBufferMode, RunDrawCall, RunStore, StoredTables},
     scene::{ImageDraw, RunDraw, SnapAnchor, TextDraw},
@@ -524,7 +524,7 @@ impl GpuRenderer {
                 recorder,
                 #[cfg(not(target_arch = "wasm32"))]
                 landing: pipeline_compiler.landing(),
-                scenes: pipeline_compiler.for_scenes(adapter_backend, &device),
+                scenes: SceneBuilds::new(&pipeline_compiler, adapter_backend, &device),
                 compiler: pipeline_compiler,
                 built_at_frame_start: 0,
                 drew_placeholder: Cell::new(false),

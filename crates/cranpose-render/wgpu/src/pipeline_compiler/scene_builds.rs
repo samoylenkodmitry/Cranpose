@@ -19,30 +19,32 @@ pub(crate) struct SceneBuilds {
     left_out: Cell<[bool; 2]>,
 }
 
-impl PipelineCompiler {
+impl SceneBuilds {
     #[cfg_attr(
         not(target_arch = "wasm32"),
         expect(unused_variables, reason = "native builds compile on threads")
     )]
-    pub(crate) fn for_scenes(&self, backend: wgpu::Backend, device: &wgpu::Device) -> SceneBuilds {
-        let compiler = self.clone();
+    pub(crate) fn new(
+        compiler: &PipelineCompiler,
+        backend: wgpu::Backend,
+        device: &wgpu::Device,
+    ) -> Self {
+        let compiler = compiler.clone();
         #[cfg(target_arch = "wasm32")]
         let compiler = if backend == wgpu::Backend::Gl && !device.has_parallel_shader_compile() {
-            Self {
+            PipelineCompiler {
                 builds: super::WebBuilds::PacedInBackground,
                 ..compiler
             }
         } else {
             compiler
         };
-        SceneBuilds {
+        Self {
             compiler,
             left_out: Cell::default(),
         }
     }
-}
 
-impl SceneBuilds {
     pub(crate) fn compiler(&self) -> &PipelineCompiler {
         &self.compiler
     }
