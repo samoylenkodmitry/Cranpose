@@ -275,7 +275,7 @@ impl LayoutBuilderState {
         self.complete_lines(node_id, parts, &mut measured);
         cache.store_held_measurement(
             constraints,
-            measured,
+            &measured,
             measurement.hold,
             measurement.ignores_child_sizes,
         );

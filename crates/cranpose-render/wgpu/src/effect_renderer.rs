@@ -33,6 +33,7 @@ mod chained_substrates;
 mod composite;
 mod glass_interior;
 mod offscreen_targets;
+mod projective_variant;
 mod readiness;
 mod reserved_uniforms;
 mod scratch_targets;
@@ -49,6 +50,7 @@ pub(crate) use blur_region::{BlurInput, BlurRegion};
 pub(crate) use capture_substrates::CaptureSubstrates;
 use chained_substrates::ChainedSubstrates;
 use glass_interior::GlassInteriorPipeline;
+use projective_variant::ProjectiveVariant;
 use reserved_uniforms::ReservedShaderUniforms;
 use scratch_targets::acquire_recorded_effect_scratch_textures_into;
 pub(crate) use scratch_targets::{
@@ -169,9 +171,9 @@ pub(crate) struct EffectRenderer {
     blit_pipeline_dst_out: [FixedPipeline; CompositeVariant::COUNT],
     blit_uniform_bind_group_layout: wgpu::BindGroupLayout,
     projective_blit_shader: SharedShader,
-    projective_blit_pipeline: [FixedPipeline; CompositeVariant::COUNT],
-    projective_blit_pipeline_src: [FixedPipeline; CompositeVariant::COUNT],
-    projective_blit_pipeline_dst_out: [FixedPipeline; CompositeVariant::COUNT],
+    projective_blit_pipeline: [FixedPipeline; ProjectiveVariant::COUNT],
+    projective_blit_pipeline_src: [FixedPipeline; ProjectiveVariant::COUNT],
+    projective_blit_pipeline_dst_out: [FixedPipeline; ProjectiveVariant::COUNT],
 
     pub effect_texture_bind_group_layout: wgpu::BindGroupLayout,
     pub effect_uniform_bind_group_layout: wgpu::BindGroupLayout,
@@ -265,6 +267,10 @@ struct ProjectiveBlitUniforms {
     /// `x`: the quad's depth, its place in a pass that lays opaque
     /// interiors down first.
     depth: [f32; 4],
+    // The rounded clip in the surface's pixels, read by the rounded
+    // variants alone.
+    mask_rect: [f32; 4],
+    mask_radii: [f32; 4],
 }
 
 #[repr(C)]
@@ -506,6 +512,8 @@ pub(crate) struct ProjectiveCompositeItem<'a> {
     pub alpha: f32,
     pub blend_mode: BlendMode,
     pub sample_mode: CompositeSampleMode,
+    // The child's rounded clip in the surface's pixels.
+    pub rounded_mask: Option<RoundedCompositeMask>,
     /// The clip of the layers above the child, in target pixels. A tilted
     /// child's quad reaches wherever its transform sends it; this is what
     /// keeps it inside the layer that clips it.
@@ -520,7 +528,7 @@ pub(crate) struct PreparedProjectiveComposite {
     vertices: BufferUpload,
     vertex_count: u32,
     blend_mode: BlendMode,
-    variant: CompositeVariant,
+    variant: ProjectiveVariant,
     scissor: Option<(u32, u32, u32, u32)>,
 }
 
@@ -606,15 +614,12 @@ fn projective_pipeline_job(
     shader: &SharedShader,
     surface_format: wgpu::TextureFormat,
     blend: wgpu::BlendState,
-    variant: CompositeVariant,
+    variant: ProjectiveVariant,
 ) -> FixedPipelineJob {
     let device = device.clone();
     let cache = cache.cloned();
     let shader = shader.clone();
-    let constants = [(
-        "PROJECTIVE_TEXELS",
-        if variant.sampling { 1.0 } else { 0.0 },
-    )];
+    let constants = variant.constants();
     Box::new(move || {
         let stages = shader.stages(("projective_blit_vs", "projective_blit_fs"), &constants);
         crate::render::create_render_pipeline_logged(
@@ -637,7 +642,7 @@ fn projective_pipeline_job(
                         }],
                     })],
                     // `projective_blit_vs` reads no override constants; only
-                    // the fragment stage reads `PROJECTIVE_TEXELS`.
+                    // the fragment stage reads them.
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -660,7 +665,7 @@ fn projective_pipeline_job(
                     cull_mode: None,
                     ..Default::default()
                 },
-                depth_stencil: variant.depth.overlay_state(),
+                depth_stencil: variant.composite.depth.overlay_state(),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
@@ -958,7 +963,7 @@ impl EffectRenderer {
     fn projective_pipeline_target(
         &self,
         blend_mode: BlendMode,
-        variant: CompositeVariant,
+        variant: ProjectiveVariant,
     ) -> (&FixedPipeline, &'static str, wgpu::BlendState) {
         match blend_mode {
             BlendMode::Src => (
@@ -983,7 +988,7 @@ impl EffectRenderer {
         &self,
         device: &wgpu::Device,
         blend_mode: BlendMode,
-        variant: CompositeVariant,
+        variant: ProjectiveVariant,
     ) -> FixedPipelineJob {
         let (_, label, blend) = self.projective_pipeline_target(blend_mode, variant);
         projective_pipeline_job(
@@ -997,23 +1002,24 @@ impl EffectRenderer {
         )
     }
 
-    /// The projective blit pipeline for a composite, or `None` while it
-    /// compiles.
+    // The projective blit pipeline for a composite. While it compiles, the
+    // plain one of a rounded clip draws the layer with square corners, and the
+    // composite is left out where that one is missing too.
     fn projective_blit_pipeline(
         &self,
         device: &wgpu::Device,
         blend_mode: BlendMode,
-        variant: CompositeVariant,
+        variant: ProjectiveVariant,
     ) -> Option<&wgpu::RenderPipeline> {
         let (resource, _, _) = self.projective_pipeline_target(blend_mode, variant);
-        let pipeline =
-            resource.when_ready(&self.recorder, &self.compiler, self.adapter_backend, || {
-                self.projective_pipeline_job(device, blend_mode, variant)
-            });
-        if pipeline.is_none() {
-            self.note_skipped(resource);
+        let own = resource.when_ready(&self.recorder, &self.compiler, self.adapter_backend, || {
+            self.projective_pipeline_job(device, blend_mode, variant)
+        });
+        if own.is_some() {
+            return own;
         }
-        pipeline
+        self.note_skipped(resource);
+        self.built_plain_projective(blend_mode, variant)
     }
 
     pub(crate) fn merge_and_reset_debug_counters(&mut self, stats: &FrameStats) {

@@ -389,6 +389,11 @@ impl LayoutBody {
     }
 
     #[inline]
+    pub(crate) fn first_face(&self) -> Option<&Typeface> {
+        self.first_face.as_ref().or_else(|| self.faces().first())
+    }
+
+    #[inline]
     pub(crate) fn faces(&self) -> &[Typeface] {
         if let Some(face) = self.first_face.as_ref() {
             std::slice::from_ref(face)

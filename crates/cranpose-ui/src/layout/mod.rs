@@ -1107,7 +1107,8 @@ impl LayoutBuilderState {
             parts.activate_cache(self.cache_epoch);
             if query.reuses()
                 && !Node::layout_dirty(node)
-                && let Some(cached) = parts.reuse_measurement(constraints)
+                && parts.reuse_measurement(constraints)
+                && let Some(cached) = parts.held_measurement()
             {
                 node.clear_needs_measure();
                 node.clear_needs_layout();

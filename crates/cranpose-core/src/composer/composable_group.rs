@@ -1,11 +1,11 @@
 use std::{cell::Cell, hash::Hash, rc::Rc};
 
-use super::{GroupScopeEntry, PendingMovable, SlotHostPassGuard, scope_frame};
+use super::{
+    GroupScopeEntry, PendingMovable, SlotHostPassGuard, below_group::BelowGroup, scope_frame,
+};
 use crate::{
     BodyRun, Composer, Key, NodeId, RecomposeOptions, RecomposeScope, RetentionMode, ScopeId,
-    SlotsHost, explicit_group_key_seed,
-    retention::RetainKey,
-    slot::{GroupStart, GroupStartKind},
+    SlotsHost, explicit_group_key_seed, retention::RetainKey, slot::GroupStart,
 };
 
 /// A group a composable call opened; [`ComposableGroup::close`] ends it
@@ -22,16 +22,6 @@ pub struct ComposableGroup<'a> {
     below: BelowGroup,
     completed: bool,
     body: Cell<Body>,
-}
-
-// What an open group changes for what composes in it.
-#[derive(Clone, Copy, Default, PartialEq)]
-struct BelowGroup {
-    // It composes reused content, under which every group runs its body.
-    forces_content: bool,
-    // It changed its place or came back: the nodes that stay in it take their
-    // places in the parent again.
-    moved: bool,
 }
 
 /// Whether a composable call's parameters changed since its body last ran,
@@ -174,9 +164,7 @@ impl Drop for ComposableGroup<'_> {
                 }
             }
         }
-        if self.below != BelowGroup::default() {
-            self.composer.leave_below(self.below);
-        }
+        self.composer.leave_below(self.below);
         if let Some(pass) = self.pass.take()
             && self.completed
             && let Err(err) = self.composer.finish_slot_host_pass(&pass.host)
@@ -300,27 +288,6 @@ impl Composer {
         (started, placeholder_for)
     }
 
-    #[inline]
-    fn enter_moved_group(&self, kind: GroupStartKind) -> bool {
-        let moved = matches!(kind, GroupStartKind::Moved | GroupStartKind::Restored);
-        if moved {
-            let depth = &self.core.moved_depth;
-            depth.set(depth.get() + 1);
-        }
-        moved
-    }
-
-    #[inline(never)]
-    fn leave_below(&self, below: BelowGroup) {
-        if below.forces_content {
-            self.leave_forced_content();
-        }
-        if below.moved {
-            let depth = &self.core.moved_depth;
-            depth.set(depth.get().saturating_sub(1));
-        }
-    }
-
     // Opens a group; returns its scope, `None` for one whose body makes it
     // when it first needs one, and what it changes for what composes in it.
     #[inline(never)]
@@ -337,21 +304,18 @@ impl Composer {
             scope,
             kind,
         } = self.start_group(host, key, parent_node);
-        let moved = self.enter_moved_group(kind);
         if scope.is_none()
             && !key.exact
             && scope_frame::may_defer(options, kind)
             && self.defers_scopes_here()
         {
             self.push_deferred_scope((group, anchor), kind, parent_node);
-            let below = BelowGroup {
-                forces_content: false,
-                moved,
-            };
+            let below = BelowGroup::of(kind);
+            self.enter_below(below);
             return (None, below);
         }
         let scope_ref = self.scope_for_started_group(host, group, scope);
-        let forces_content = self.enter_group_scope(
+        let below = self.enter_group_scope(
             &scope_ref,
             &GroupScopeEntry {
                 options,
@@ -361,10 +325,6 @@ impl Composer {
                 parent_hint: parent_node,
             },
         );
-        let below = BelowGroup {
-            forces_content,
-            moved,
-        };
         (Some(scope_ref), below)
     }
 
@@ -386,7 +346,6 @@ impl Composer {
             },
             placeholder_for,
         ) = self.start_movable_group(host, id, parent_node, lookup);
-        let moved = self.enter_moved_group(kind);
         let scope_ref = self.scope_for_started_group(host, group, scope);
         if let Some(movable_key) = placeholder_for {
             let parent_scope = {
@@ -404,7 +363,7 @@ impl Composer {
                 },
             );
         }
-        let forces_content = self.enter_group_scope(
+        let below = self.enter_group_scope(
             &scope_ref,
             &GroupScopeEntry {
                 options,
@@ -414,10 +373,6 @@ impl Composer {
                 parent_hint: parent_node,
             },
         );
-        let below = BelowGroup {
-            forces_content,
-            moved,
-        };
         (Some(scope_ref), placeholder_for.is_none(), below)
     }
 
