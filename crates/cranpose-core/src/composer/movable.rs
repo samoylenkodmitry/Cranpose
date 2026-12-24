@@ -98,8 +98,8 @@ impl Composer {
                         .core
                         .commands
                         .borrow()
-                        .disposals
-                        .has_staged_retained(retain_key));
+                        .queued()
+                        .is_some_and(|queue| queue.disposals.has_staged_retained(retain_key)));
             if !retained_now {
                 site.woken = false;
                 waiting.push((host_key, site));
@@ -182,8 +182,8 @@ impl Composer {
                         .core
                         .commands
                         .borrow()
-                        .disposals
-                        .has_staged_retained(retain_key));
+                        .queued()
+                        .is_some_and(|queue| queue.disposals.has_staged_retained(retain_key)));
             if self.core.shared_state.has_pending_movable(dropped.id) && retained_now {
                 deferred.push(dropped);
                 continue;
@@ -192,6 +192,7 @@ impl Composer {
                 self.core
                     .commands
                     .borrow_mut()
+                    .queue_mut()
                     .disposals
                     .take_staged_retained_movable(dropped.id, dropped.owner_host)
             } else {
