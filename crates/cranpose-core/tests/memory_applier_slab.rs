@@ -354,13 +354,18 @@ fn typed_slab_partial_block_churn_never_rehouses_kept_nodes() {
 }
 
 fn assert_child_labels(applier: &MemoryApplier, ids: &[NodeId]) {
-    assert_eq!(applier.len(), ids.len() + 1);
+    assert_eq!(
+        applier.len(),
+        ids.len() + 1,
+        "applier must hold the root plus every emitted child"
+    );
     for (i, &id) in ids.iter().enumerate() {
         assert_eq!(
             applier
                 .typed_ref::<SlabTestNode>(id)
                 .map(|n| n.label.as_str()),
-            Some(format!("node-{i}").as_str())
+            Some(format!("node-{i}").as_str()),
+            "child {i} ({id:?}) must keep its expected label"
         );
     }
 }

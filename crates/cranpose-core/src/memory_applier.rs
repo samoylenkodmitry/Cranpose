@@ -55,7 +55,7 @@ impl Drop for MemoryApplierState {
         if self.active_dense_loans > 0
             && let Some(loan_id) = self.loan_id
         {
-            let _ = lent_node::take_orphaned_loans(loan_id);
+            let _: u32 = lent_node::take_orphaned_loans(loan_id);
         }
     }
 }
