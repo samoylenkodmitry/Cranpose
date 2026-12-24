@@ -523,8 +523,7 @@ impl SlotsHost {
     pub(crate) fn debug_stats(&self) -> SlotTableDebugStats {
         self.settle_for_introspection();
         let inner = self.inner.borrow();
-        let pending = inner.active_pass.and_then(|_| inner.pass_state.as_deref());
-        let local = inner.table.debug_stats_with_pending(pending);
+        let local = inner.table.debug_stats();
         let lifecycle = inner.lifecycle.debug_stats();
         let retention = inner
             .runtime_state

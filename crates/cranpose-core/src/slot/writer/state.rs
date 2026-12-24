@@ -1,9 +1,7 @@
 use std::rc::Rc;
 
 use super::{
-    super::{
-        BranchFolds, DetachedSubtree, NodeRecord, SlotPassMode, SlotTable, branch_folds::mix_fold,
-    },
+    super::{BranchFolds, DetachedSubtree, SlotPassMode, SlotTable, branch_folds::mix_fold},
     frames::{GroupFrameStack, RootFrame},
 };
 use crate::{AnchorId, collections::map::HashMap};
@@ -11,15 +9,6 @@ use crate::{AnchorId, collections::map::HashMap};
 pub(crate) struct SlotWriteSessionState {
     pub(in crate::slot) root: RootFrame,
     pub(in crate::slot) group_stack: GroupFrameStack,
-    // The node records open groups emitted after records of their child
-    // groups, in emission order: the last ones are the top frame's, as many
-    // as its node cursor stands past its group's records. A group's own
-    // records sit ahead of its children's, so one such record put in place
-    // moves every record of those children, and a group that emits a node
-    // among each of many children, as a column of rows does, would move them
-    // all again for each. The records join their group's segment together
-    // when its body finishes.
-    pub(in crate::slot) late_nodes: Vec<NodeRecord>,
     pub(in crate::slot) has_pending_ancestor_spans: bool,
     slow_begin_mask: u8,
     payload_location_refreshes: HashMap<AnchorId, usize>,
@@ -54,7 +43,6 @@ impl SlotWriteSessionState {
         Self {
             root: RootFrame::default(),
             group_stack: GroupFrameStack::default(),
-            late_nodes: Vec::new(),
             has_pending_ancestor_spans: false,
             slow_begin_mask: 0,
             payload_location_refreshes: HashMap::default(),
@@ -91,7 +79,6 @@ impl SlotWriteSessionState {
     pub(crate) fn reset_for_pass(&mut self, mode: SlotPassMode) {
         self.root.reset(matches!(mode, SlotPassMode::Compose));
         self.group_stack.clear();
-        self.late_nodes.clear();
         self.has_pending_ancestor_spans = false;
         self.slow_begin_mask = 0;
         self.payload_location_refreshes.clear();
@@ -281,39 +268,6 @@ impl SlotWriteSessionState {
             }
         }
         deltas
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(in crate::slot) fn pending_late_nodes_by_anchor(
-        &self,
-        table: &SlotTable,
-    ) -> Vec<(AnchorId, &[NodeRecord])> {
-        if self.late_nodes.is_empty() {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        let mut end = self.late_nodes.len();
-        for depth in (0..self.group_stack.len()).rev() {
-            if end == 0 {
-                break;
-            }
-            let frame = &self.group_stack[depth];
-            let Some(group_index) = table.open_group_index(frame.group_anchor, frame.group_index)
-            else {
-                break;
-            };
-            let waiting = frame
-                .node_cursor
-                .saturating_sub(table.group_node_len_at(group_index))
-                .min(end);
-            if waiting > 0 {
-                let start = end - waiting;
-                out.push((frame.group_anchor, &self.late_nodes[start..end]));
-                end = start;
-            }
-        }
-        out
     }
 
     fn update_compaction_hint(&mut self) {
