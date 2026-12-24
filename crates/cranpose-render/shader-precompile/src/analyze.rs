@@ -100,6 +100,11 @@ pub(crate) fn analyze_runtime_shader(
     source: &str,
     constants: &[(&str, f64)],
 ) -> Result<AnalyzedShader, String> {
+    specialize(analyze_facts(name, source)?, constants)
+}
+
+// The shader as its text stands, with every constant open.
+pub(crate) fn analyze_facts(name: &str, source: &str) -> Result<AnalyzedShader, String> {
     let module = parse_module(name, source)?;
     let entry = |stage: ShaderStage, ep_name: &str| {
         module
@@ -117,7 +122,7 @@ pub(crate) fn analyze_runtime_shader(
             "`{name}` is missing required fragment entry point `effect_fs`"
         ));
     };
-    finalize_analyzed(name, source, module, Some(fragment_index), constants)
+    analyze_module(name, source, module, Some(fragment_index))
 }
 
 pub(crate) fn analyze_module_entries(
@@ -146,7 +151,8 @@ pub(crate) fn analyze_module_entries(
         .entry_points
         .iter()
         .position(|ep| ep.stage == ShaderStage::Fragment && ep.name == "effect_fs");
-    finalize_analyzed(name, source, module, fragment_index, constants)
+    let analyzed = analyze_module(name, source, module, fragment_index)?;
+    specialize(analyzed, constants)
 }
 
 fn parse_module(name: &str, source: &str) -> Result<naga::Module, String> {
@@ -154,12 +160,11 @@ fn parse_module(name: &str, source: &str) -> Result<naga::Module, String> {
         .map_err(|err| format!("WGSL parse error in `{name}`: {err}"))
 }
 
-fn finalize_analyzed(
+fn analyze_module(
     name: &str,
     source: &str,
     module: naga::Module,
     fragment_index: Option<usize>,
-    constants: &[(&str, f64)],
 ) -> Result<AnalyzedShader, String> {
     let info = validate_module(name, &module)?;
     let position_independent = fragment_index.is_some_and(|index| {
@@ -167,17 +172,33 @@ fn finalize_analyzed(
     });
     let sizes_input =
         fragment_index.is_some() && cranpose_shader_passes::queries_input_size(&module);
-    let source_hash = cranpose_ui_graphics::runtime_shader_source_hash(source);
-    let (sorted_constants, overrides_hash) = canonicalize_overrides(constants);
-    let (module, info) = specialize_and_fold(name, module, info, &sorted_constants)?;
     Ok(AnalyzedShader {
         name: name.to_owned(),
-        source_hash,
-        overrides_hash,
+        source_hash: cranpose_ui_graphics::runtime_shader_source_hash(source),
+        overrides_hash: 0,
         module,
         info,
         position_independent,
         sizes_input,
+    })
+}
+
+fn specialize(
+    analyzed: AnalyzedShader,
+    constants: &[(&str, f64)],
+) -> Result<AnalyzedShader, String> {
+    let (sorted_constants, overrides_hash) = canonicalize_overrides(constants);
+    let (module, info) = specialize_and_fold(
+        &analyzed.name,
+        analyzed.module,
+        analyzed.info,
+        &sorted_constants,
+    )?;
+    Ok(AnalyzedShader {
+        overrides_hash,
+        module,
+        info,
+        ..analyzed
     })
 }
 

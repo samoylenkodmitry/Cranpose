@@ -145,7 +145,7 @@ readonly LAYOUTS=(
     "scene-lower-fresh scene_lower scene_lower::steady_frames --steady-ledger"
 )
 # The screens of the framebuffer_frame bench that get a row.
-readonly FRAMEBUFFER_ROWS=(dashboard falling_rings)
+readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills)
 # The layout whose start gets a row of its own, a layout node.
 readonly START_ROW=wall-t20
 # The layouts whose counted frames an A/B also runs under callgrind, beside
@@ -168,7 +168,7 @@ readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
 # The bytes --heap-spread moves the heap by: a page, a few pages, and past
 # the bits a hash of a small block's address mixes first.
 readonly HEAP_SHIFTS="0 4096 12288 65536 1048576"
-readonly FORMAT=13
+readonly FORMAT=14
 # BUILD names how this script builds a base; a kept base of another is
 # built again.
 readonly BUILD=3

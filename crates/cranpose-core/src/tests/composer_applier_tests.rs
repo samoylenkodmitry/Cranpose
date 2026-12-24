@@ -350,6 +350,7 @@ fn memory_applier_dump_tree_reports_stale_physical_mapping() {
         NodeId(42),
         memory_applier::DenseSlot::boxed(4_096),
         RecycleOrigin::Cold,
+        memory_applier::NodeVirtuality::Concrete,
     );
 
     let tree = applier.dump_tree(Some(NodeId(42)));
@@ -450,6 +451,7 @@ fn memory_applier_shared_read_rejects_missing_and_removed_nodes() {
         NodeId(42),
         memory_applier::DenseSlot::boxed(4_096),
         RecycleOrigin::Cold,
+        memory_applier::NodeVirtuality::Concrete,
     );
     assert!(matches!(
         applier.get_ref(NodeId(42)),

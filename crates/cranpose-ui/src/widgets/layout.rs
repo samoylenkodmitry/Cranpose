@@ -297,6 +297,28 @@ enum Emitted {
     MadeReadingLocals,
 }
 
+// Fills the shell that an emit made into its layout node. Out of line, so the
+// update of a node that is there already stays in line where an emit runs it.
+#[inline(never)]
+fn fill_layout_node(
+    node: &mut LayoutNode,
+    shell: cranpose_core::RecyclableShell,
+    modifier: &mut dyn NodeModifier,
+    policy: &dyn PolicyUpdate,
+    environment: &LayoutEnvironment,
+) -> Emitted {
+    node.fill(policy.held(), *environment, shell);
+    modifier.fill_modifier(node);
+    if node
+        .modifier_capabilities()
+        .contains(NodeCapabilities::MODIFIER_LOCALS)
+    {
+        Emitted::MadeReadingLocals
+    } else {
+        Emitted::Made
+    }
+}
+
 // Emits and updates a layout node; returns it, the composition locals its
 // modifier provides and whether it holds children. The node keeps the policy
 // it holds while `policy` equals it. One body for every policy and modifier,
@@ -315,8 +337,7 @@ fn emit_layout_node(
             cranpose_core::RecyclableEmit::Reused => {
                 modifier.set_on(node);
                 policy.update(node);
-                node.set_density(environment.density);
-                node.set_layout_direction(environment.direction);
+                node.set_environment(&environment);
                 if node.children.is_empty() {
                     Emitted::KeptEmpty
                 } else {
@@ -324,16 +345,7 @@ fn emit_layout_node(
                 }
             }
             cranpose_core::RecyclableEmit::New(shell) => {
-                node.fill(policy.held(), environment, shell);
-                modifier.fill_modifier(node);
-                if node
-                    .modifier_capabilities()
-                    .contains(NodeCapabilities::MODIFIER_LOCALS)
-                {
-                    Emitted::MadeReadingLocals
-                } else {
-                    Emitted::Made
-                }
+                fill_layout_node(node, shell, modifier, policy, &environment)
             }
         },
     );
@@ -345,8 +357,7 @@ fn emit_layout_node(
             if let Err(err) = composer.with_node_mut(id, |node: &mut LayoutNode| {
                 modifier.set_on(node);
                 policy.update(node);
-                node.set_density(environment.density);
-                node.set_layout_direction(environment.direction);
+                node.set_environment(&environment);
             }) {
                 debug_assert!(false, "failed to update Layout node: {err}");
             }

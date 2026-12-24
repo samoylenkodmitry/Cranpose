@@ -17,12 +17,12 @@ use crate::{
 };
 
 // A layer composite a scene draws with: the blit of a surface on its
-// parent's pixel grid, through a rounded mask or not, or the projective blit
-// of a flat surface's whole texels.
+// parent's pixel grid, or the projective blit of a flat surface's whole texels,
+// each through a rounded mask or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LayerComposite {
     GridBlit { masked: bool },
-    FlatProjective,
+    FlatProjective { masked: bool },
 }
 
 // A source-over pipeline, without a depth buffer, that a scene draws with.
@@ -35,7 +35,7 @@ enum Family {
 }
 
 impl Family {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::TurnedText,
         Self::Shadow,
         Self::Image {
@@ -56,7 +56,8 @@ impl Family {
         },
         Self::Composite(LayerComposite::GridBlit { masked: false }),
         Self::Composite(LayerComposite::GridBlit { masked: true }),
-        Self::Composite(LayerComposite::FlatProjective),
+        Self::Composite(LayerComposite::FlatProjective { masked: false }),
+        Self::Composite(LayerComposite::FlatProjective { masked: true }),
     ];
 
     fn bit(self) -> u16 {
@@ -68,7 +69,7 @@ impl Family {
                 rounded,
             } => 2 + u16::from(alpha_mask) + 2 * u16::from(rounded),
             Self::Composite(LayerComposite::GridBlit { masked }) => 6 + u16::from(masked),
-            Self::Composite(LayerComposite::FlatProjective) => 8,
+            Self::Composite(LayerComposite::FlatProjective { masked }) => 8 + u16::from(masked),
         }
     }
 }
@@ -147,11 +148,11 @@ impl SceneFamilies {
             }
             let on_grid = uniform_scale_translation(child.transform)
                 .is_some_and(|(uniform, _)| (uniform - child.surface_scale).abs() <= 1e-4);
+            let masked = child.corner_radii.is_some();
             if on_grid {
-                let masked = child.corner_radii.is_some();
                 self.insert(Family::Composite(LayerComposite::GridBlit { masked }));
             } else if renders_flat(layer, child) {
-                self.insert(Family::Composite(LayerComposite::FlatProjective));
+                self.insert(Family::Composite(LayerComposite::FlatProjective { masked }));
             }
         }
     }

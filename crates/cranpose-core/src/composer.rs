@@ -19,6 +19,7 @@ use crate::{
     slot::{FinishGroupResult, GroupStartKind, RootNodeIds},
 };
 
+mod below_group;
 mod composable_group;
 pub(crate) mod detach;
 mod movable;
