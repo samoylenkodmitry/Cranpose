@@ -12,13 +12,14 @@ use super::AccessibilityRect;
 // The window bounds of each node a scene draws, by node.
 pub(crate) type WindowBounds = HashMap<NodeId, Rect>;
 
-// Replaces `bounds` with the window bounds of each node `scene` draws,
-// keeping its capacity.
-pub(crate) fn place(scene: &impl RenderScene, bounds: &mut WindowBounds) {
-    bounds.clear();
+// The window bounds of each node `scene` draws, in a map with room for
+// `nodes` of them.
+pub(crate) fn of_scene(scene: &impl RenderScene, nodes: usize) -> WindowBounds {
+    let mut bounds = WindowBounds::with_capacity_and_hasher(nodes, Default::default());
     scene.node_window_bounds(&mut |node_id, rect| {
         bounds.insert(node_id, rect);
     });
+    bounds
 }
 
 // `node`'s bounds in the window: where the scene draws it, else where layout

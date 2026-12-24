@@ -2143,8 +2143,8 @@ fn semantics_tree_derives_roles_from_configuration() -> Result<(), NodeError> {
 
     assert!(matches!(root.role, SemanticsRole::Button));
 
-    assert_eq!(root.actions.len(), 1);
-    assert!(matches!(root.actions[0], SemanticsAction::Click { .. }));
+    assert!(root.clickable);
+    assert!(root.clickable);
 
     assert_eq!(root.description.as_deref(), Some("My Button"));
 
@@ -2370,7 +2370,7 @@ fn semantics_tree_carries_the_controls_a_canvas_published() -> Result<(), NodeEr
     assert_eq!(root.details().on_click_label.as_deref(), Some("Launch"));
     assert_eq!(root.selected, Some(true));
     assert!(root.enabled);
-    assert_eq!(root.actions.len(), 1);
+    assert!(root.clickable);
 
     assert_eq!(root.details().custom_actions.len(), 1);
     assert_eq!(root.details().custom_actions[0].label, "Pause");
@@ -2545,8 +2545,6 @@ fn measure_layout_debug_allocation_stats_cover_layout_semantics_and_modifier_sto
     assert!(stats.semantics_child_capacity >= stats.semantics_child_count);
     assert_eq!(stats.semantics_description_count, 3);
     assert!(stats.semantics_description_bytes >= "rootbuttonleaf".len());
-    assert_eq!(stats.semantics_action_count, 1);
-    assert!(stats.semantics_action_capacity >= stats.semantics_action_count);
     assert!(stats.semantics_heap_bytes >= stats.semantics_description_bytes);
 
     let layout_only_stats = measurements
@@ -2662,7 +2660,7 @@ fn semantics_configuration_merges_multiple_modifiers() -> Result<(), NodeError> 
     let root = semantics_tree.root();
 
     assert_eq!(root.description.as_deref(), Some("first"));
-    assert_eq!(root.actions.len(), 1);
+    assert!(root.clickable);
 
     Ok(())
 }

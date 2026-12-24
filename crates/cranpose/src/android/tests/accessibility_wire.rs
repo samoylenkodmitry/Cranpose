@@ -354,8 +354,8 @@ fn records_carry_every_field_java_reads() {
         AccessibilityElement {
             node_id: NodeId(4),
             label: "Tab\tand%".into(),
-            value: Some("line\nnext\r".into()),
             details: Some(Box::new(AccessibilityDetails {
+                value: Some("line\nnext\r".into()),
                 state_description: Some("On".into()),
                 click_label: Some("Toggle".into()),
                 custom_actions: vec!["Pause".into(), "Re\u{1f}sume".into()],
@@ -491,8 +491,8 @@ fn the_record_carries_a_field_selection_in_utf16_units_and_nothing_for_the_rest(
         AccessibilityElement {
             node_id: NodeId(4),
             label: "Note".into(),
-            value: Some("añb😀c".into()),
             details: Some(Box::new(AccessibilityDetails {
+                value: Some("añb😀c".into()),
                 text_selection: Some((8, 3)),
                 ..Default::default()
             })),
@@ -747,10 +747,12 @@ fn the_record_flags_a_control_that_says_something_new() {
 fn the_record_places_a_tab_in_its_group() {
     let mut tab = save_button(NodeId(8));
     tab.selected = Some(true);
-    tab.collection_item = Some(CollectionItem {
-        position: 2,
-        count: 5,
-        horizontal: true,
+    tab.update_details(|details| {
+        details.collection_item = Some(CollectionItem {
+            position: 2,
+            count: 5,
+            horizontal: true,
+        });
     });
 
     let payload = encode_elements(&[tab, save_button(NodeId(9))], 1.0);
