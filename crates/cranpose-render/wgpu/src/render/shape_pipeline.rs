@@ -389,10 +389,10 @@ impl KeyWriter {
     }
 }
 
-/// Unpacks what [`KeyWriter`] packed, low bit first.
-/// The bits a key's shape kinds take: one per fragment kind.
+// The bits a key's shape kinds take: one per fragment kind.
 const KIND_BITS: u32 = FRAGMENT_KIND_TRAPEZOID + 1;
 
+// Unpacks what [`KeyWriter`] packed, low bit first.
 struct KeyReader(u64);
 
 impl KeyReader {

@@ -117,3 +117,65 @@ fn a_plain_layer_bounds_a_rect_as_its_corners_do() {
         }
     }
 }
+
+#[test]
+fn a_layer_turns_a_rect_about_its_transform_origin() {
+    use cranpose_ui_graphics::{
+        GraphicsLayer, TransformOrigin, layer_transform::apply_layer_to_rect,
+    };
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 40.0,
+    };
+    let turned = GraphicsLayer {
+        rotation_z: 90.0,
+        ..Default::default()
+    };
+
+    let about_center = apply_layer_to_rect(rect, rect, &turned);
+    assert!((about_center.width - 40.0).abs() < 0.01, "{about_center:?}");
+    assert!(
+        (about_center.height - 100.0).abs() < 0.01,
+        "{about_center:?}"
+    );
+
+    let about_corner = apply_layer_to_rect(
+        rect,
+        rect,
+        &GraphicsLayer {
+            transform_origin: TransformOrigin::new(0.0, 0.0),
+            ..turned
+        },
+    );
+    assert!((about_corner.x + 40.0).abs() < 0.01, "{about_corner:?}");
+    assert!(about_corner.y.abs() < 0.01, "{about_corner:?}");
+}
+
+#[test]
+fn a_nearer_camera_changes_the_bounds_of_a_tilted_layer() {
+    use cranpose_ui_graphics::{GraphicsLayer, layer_transform::apply_layer_to_rect};
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 60.0,
+    };
+    let [near, far] = [8.0, 24.0].map(|camera_distance| {
+        apply_layer_to_rect(
+            rect,
+            rect,
+            &GraphicsLayer {
+                rotation_y: 25.0,
+                camera_distance,
+                ..Default::default()
+            },
+        )
+    });
+    let delta = (near.x - far.x).abs()
+        + (near.y - far.y).abs()
+        + (near.width - far.width).abs()
+        + (near.height - far.height).abs();
+    assert!(delta > 0.05, "near {near:?}, far {far:?}");
+}
