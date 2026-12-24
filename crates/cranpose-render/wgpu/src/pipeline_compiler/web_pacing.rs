@@ -277,6 +277,19 @@ impl PipelineCompiler {
         }
     }
 
+    // Whether each build holds the browser's GPU process, so a screen that
+    // needs several shows whole after their sum.
+    #[cfg(feature = "gl-templates")]
+    pub(crate) fn builds_hold_page(&self, device: &wgpu::Device) -> bool {
+        self.builds == WebBuilds::Paced && self.builds_at_once(device).is_none()
+    }
+
+    // Whether a frame misses a program that no build was started for.
+    #[cfg(feature = "gl-templates")]
+    pub(crate) fn misses_programs(&self) -> bool {
+        self.paced.borrow().demanded.misses()
+    }
+
     // Reads which of the builds beside the page's frames landed since the
     // last call. A landing counts once, whoever reads it.
     pub(crate) fn read_landed(&self, device: &wgpu::Device) -> wgpu::ProgramLinks {
