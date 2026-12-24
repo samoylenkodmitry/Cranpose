@@ -440,6 +440,11 @@ fn the_opening_offers_the_first_words_to_a_letter() {
     let mut tab = tab.at_rest();
     assert_eq!(tab.words(), "Type over me. Every copy changes.");
     let hung = tab.settle();
+    assert_eq!(
+        tab.shell.next_event_time(),
+        None,
+        "the selected words hold a timer"
+    );
     tab.key(Key::DirectionDown, "");
     let fallen = tab.settle();
     assert!(
