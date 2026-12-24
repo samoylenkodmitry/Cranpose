@@ -256,6 +256,37 @@ fn recycling_skipped_slot_restores_cursor_exact_activation() {
 }
 
 #[test]
+fn recycling_slots_from_the_middle_keeps_the_order_of_the_others() {
+    let mut state = SubcomposeState::default();
+    for (slot, node) in (0..7).zip(0..) {
+        state.register_active(SlotId::new(slot), &[NodeId(node)], &[]);
+    }
+
+    state.begin_pass();
+    assert!(state.activate_current_active_slot(SlotId::new(0)).is_some());
+    let disposed = state.recycle_active_slots_where(|slot| slot.raw() % 3 != 2);
+    assert!(disposed.nodes().is_empty());
+    assert_eq!(
+        state.active_slots(),
+        [SlotId::new(0), SlotId::new(2), SlotId::new(5)]
+    );
+    assert_eq!(state.active_slot_cursor(), 1);
+    assert_eq!(
+        state.reusable(),
+        [NodeId(1), NodeId(3), NodeId(4), NodeId(6)]
+    );
+
+    state.register_active(SlotId::new(5), &[NodeId(5)], &[]);
+    state.register_active(SlotId::new(9), &[NodeId(9)], &[]);
+    assert_eq!(
+        state.active_slots(),
+        [0, 5, 9, 2].map(SlotId::new),
+        "a slot takes the place of the cursor"
+    );
+    assert_eq!(state.active_slot_cursor(), 3);
+}
+
+#[test]
 fn current_active_slot_activation_rejects_invalidated_scopes() {
     let runtime = TestRuntime::new();
     let scope = RecomposeScope::new_for_test(runtime.handle());
