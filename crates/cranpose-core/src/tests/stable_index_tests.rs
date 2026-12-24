@@ -54,7 +54,15 @@ fn releasing_counts_a_generation_and_setting_a_slot_keeps_it() {
         "a retired generation stays until pruned"
     );
 
-    assert_eq!(index.set_slot(NodeId(9), second, RecycleOrigin::Warm), 1);
+    assert_eq!(
+        index.set_slot(
+            NodeId(9),
+            second,
+            RecycleOrigin::Warm,
+            NodeVirtuality::Concrete,
+        ),
+        1
+    );
     assert_eq!(index.slot(NodeId(9)), Some(second));
     assert_eq!(index.generation(NodeId(9)), 1);
     assert_eq!(index.live(), 1);
@@ -189,7 +197,12 @@ fn window_recenters_over_active_ids_after_page_churn_while_root_lives() {
 
     // Touching the old root below `low_base` must not cap future upward growth.
     let new_root = DenseSlot::slab(0, 9999);
-    index.set_slot(NodeId(0), new_root, RecycleOrigin::Warm);
+    index.set_slot(
+        NodeId(0),
+        new_root,
+        RecycleOrigin::Warm,
+        NodeVirtuality::Concrete,
+    );
     assert_eq!(index.slot(NodeId(0)), Some(new_root));
 
     for id in 4369..4500usize {
@@ -250,7 +263,6 @@ fn sparse_far_entries_do_not_retrigger_recenter_and_leave_future_ids_unblocked()
         );
     }
 }
-
 #[test]
 fn sequential_fresh_append_respects_retired_tail_and_far_cap_limit() {
     let mut index = StableIndex::default();
@@ -266,7 +278,12 @@ fn sequential_fresh_append_respects_retired_tail_and_far_cap_limit() {
     assert!(index.release(NodeId(63)).is_some());
     assert_eq!(index.generation(NodeId(63)), 1);
     assert_eq!(
-        index.set_slot(NodeId(63), DenseSlot::slab(0, 163), RecycleOrigin::Warm),
+        index.set_slot(
+            NodeId(63),
+            DenseSlot::slab(0, 163),
+            RecycleOrigin::Warm,
+            NodeVirtuality::Concrete,
+        ),
         1
     );
     assert_eq!(index.live(), 64);
@@ -307,4 +324,27 @@ fn sequential_fresh_append_respects_retired_tail_and_far_cap_limit() {
     assert_eq!(index.slot(far_id), Some(replaced_far));
     assert_eq!(index.live(), 4097);
     assert_eq!(index.occupied(), 4097);
+}
+
+#[test]
+fn release_saturates_at_gen_mask_and_disallows_reuse_without_wrapping_to_zero() {
+    let mut index = StableIndex::default();
+    let id = NodeId(4);
+    let slot = DenseSlot::slab(0, 0);
+    index.insert_fresh(id, slot);
+    // Advance to the last reusable generation (GEN_MASK - 1), then release to GEN_MASK.
+    index.update(id, |entry| {
+        entry.meta = GEN_MASK - 1;
+    });
+    assert!(index.release(id).is_some());
+    assert_eq!(index.generation(id), GEN_MASK);
+    assert!(
+        !index.can_reuse_retired(id),
+        "exhausted generation must not allow reuse"
+    );
+
+    // Releasing an exhausted id must saturate rather than wrap back to 0.
+    assert!(index.release(id).is_none());
+    assert_eq!(index.generation(id), GEN_MASK);
+    assert!(!index.can_reuse_retired(id));
 }
