@@ -1888,9 +1888,13 @@ fn a_fling_that_a_policy_moves_a_little_rests_on_its_target() {
         "{last} in place of {}",
         target.get()
     );
-    // The first frame starts the clock. A spring would speed up first.
+    // The first frame starts the clock. A spring would speed up first. Steps
+    // under half a pixel wait until they add up, so the end comes in jerks.
+    let end = steps.iter().rposition(|&step| step > 1.0).expect("a move");
     assert!(
-        steps[2..].windows(2).all(|pair| pair[1] <= pair[0] + 0.01),
+        steps[2..end]
+            .windows(2)
+            .all(|pair| pair[1] <= pair[0] + 0.01),
         "the fling only slows down: {:?}",
         &steps[..12]
     );
