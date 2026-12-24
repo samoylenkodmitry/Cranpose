@@ -269,8 +269,8 @@ const SWAPCHAIN_START_FRAMES: u32 = SWAPCHAIN_IMAGES as u32;
 const COPY_AFTER: u32 = 1;
 
 // The frames images that come cleared take whole before one takes a part:
-// the first, which the renderer copies.
-const CLEARED_START_FRAMES: u32 = START_FRAMES;
+// the first, and the one after it, which the renderer copies.
+const CLEARED_START_FRAMES: u32 = START_FRAMES + COPY_AFTER;
 
 // The steps `Scene::MovedThenStill` moves the page: enough frames in a row
 // that change most of the window for the back-off to skip 64 frames, on a
@@ -2634,8 +2634,9 @@ fn copies_a_window(stats: &RenderStatsSnapshot) -> bool {
 /// The bytes of the renderer's copy of a window.
 const COPY_BYTES: u64 = WIDTH as u64 * HEIGHT as u64 * 4;
 
-/// Draws still frames into images that come cleared until the renderer
-/// keeps a copy and a frame draws nothing over it: the pooled bytes then.
+// Draws still frames into images that come cleared until the renderer keeps a
+// copy and a frame draws nothing over it: the pooled bytes then. The first
+// frame is a start's first picture and waits for no copy.
 fn keep_a_copy(harness: &mut Harness) -> u64 {
     let mut pool = 0;
     for index in 0..=CLEARED_START_FRAMES {
@@ -2643,10 +2644,7 @@ fn keep_a_copy(harness: &mut Harness) -> u64 {
         let stats = frame.stats;
         let label = format!("still frame {index}: {stats:?}");
         support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
-        assert!(
-            copies_a_window(&stats),
-            "{label}: the copy starts with the first frame"
-        );
+        assert_eq!(copies_a_window(&stats), index >= START_FRAMES, "{label}");
         pool = stats.offscreen_pool_bytes;
     }
     pool
@@ -2887,7 +2885,7 @@ fn a_sparse_many_item_page_keeps_a_copy_into_cleared_images() {
         let frame = harness.frame(step);
         let label = format!("step {step}: {:?}", frame.stats);
         support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
-        if step >= START_FRAMES {
+        if step >= CLEARED_START_FRAMES {
             assert!(
                 frame.stats.repainted_pixels < whole,
                 "{label}: expected partial repaint into kept copy"
