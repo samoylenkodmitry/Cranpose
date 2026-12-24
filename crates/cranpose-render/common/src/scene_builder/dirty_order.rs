@@ -8,22 +8,37 @@ use crate::scene_store::SceneStore;
 
 // The dirty nodes of an update. The update of a record may rewrite or drop
 // the records beneath it, so the nodes whose records lie nearest the root go
-// first. Those at one depth keep the order they came in, in which a layout
-// pass names siblings together: they share what the records above them pass
-// down.
+// first. Those at one depth keep the order they came in: a layout pass and
+// the sets of nodes to draw again name siblings together, which share what
+// the records above them pass down.
 #[derive(Default)]
 pub(crate) struct DirtyOrder {
     places: Vec<Place>,
+    // The node that goes first.
+    first: Option<Link>,
     // The nodes at each depth, the nearest to the root first.
     chains: Vec<Option<Chain>>,
 }
 
-// A dirty node and the place of the next one at its depth: a later place,
-// so never the first.
+// A dirty node and the one that goes after it.
 #[derive(Clone, Copy)]
 struct Place {
     node: NodeId,
-    next: Option<NonZeroUsize>,
+    next: Option<Link>,
+}
+
+// An index into the places, kept one higher: no link takes no room.
+#[derive(Clone, Copy)]
+struct Link(NonZeroUsize);
+
+impl Link {
+    fn to(index: usize) -> Self {
+        Self(NonZeroUsize::MIN.saturating_add(index))
+    }
+
+    fn index(self) -> usize {
+        self.0.get() - 1
+    }
 }
 
 impl Place {
@@ -32,26 +47,16 @@ impl Place {
     }
 }
 
-// The places of the first and the last node at one depth.
+// The first and the last node at one depth.
 #[derive(Clone, Copy)]
 struct Chain {
-    first: usize,
-    last: usize,
-}
-
-impl Chain {
-    fn of_one(place: usize) -> Self {
-        Self {
-            first: place,
-            last: place,
-        }
-    }
+    first: Link,
+    last: Link,
 }
 
 impl DirtyOrder {
     pub(super) fn clear(&mut self) {
         self.places.clear();
-        self.chains.clear();
     }
 
     pub(super) fn push(&mut self, node: NodeId) {
@@ -76,41 +81,49 @@ impl DirtyOrder {
         store: &SceneStore,
         parent_of: impl Fn(NodeId) -> Option<RecordId>,
     ) {
-        let Self { places, chains } = self;
-        chains.clear();
-        if places.len() == 1 {
-            chains.push(Some(Chain::of_one(0)));
-            return;
+        if self.places.len() < 2 {
+            self.first = self.places.first().map(|_| Link::to(0));
+        } else {
+            self.chain(store, parent_of);
         }
+    }
+
+    fn chain(&mut self, store: &SceneStore, parent_of: impl Fn(NodeId) -> Option<RecordId>) {
+        let Self {
+            places,
+            first,
+            chains,
+        } = self;
+        chains.clear();
         let mut depths = Depths::default();
-        for place in 0..places.len() {
-            let Some(parent) = parent_of(places[place].node) else {
+        for index in 0..places.len() {
+            let Some(parent) = parent_of(places[index].node) else {
                 continue;
             };
             let depth = depths.of(store, parent);
             if chains.len() <= depth {
                 chains.resize(depth + 1, None);
             }
+            let link = Link::to(index);
             if let Some(chain) = &mut chains[depth] {
-                places[chain.last].next = NonZeroUsize::new(place);
-                chain.last = place;
+                places[chain.last.index()].next = Some(link);
+                chain.last = link;
             } else {
-                chains[depth] = Some(Chain::of_one(place));
+                chains[depth] = Some(Chain {
+                    first: link,
+                    last: link,
+                });
             }
+        }
+        *first = None;
+        for chain in chains.iter().rev().flatten() {
+            places[chain.last.index()].next = first.replace(chain.first);
         }
     }
 
     pub(super) fn nodes(&self) -> impl Iterator<Item = NodeId> {
-        let along = |chain: &Chain| {
-            successors(Some(self.places[chain.first]), |place| {
-                place.next.map(|next| self.places[next.get()])
-            })
-        };
-        self.chains
-            .iter()
-            .flatten()
-            .flat_map(along)
-            .map(|place| place.node)
+        let place = |link: Link| self.places[link.index()];
+        successors(self.first.map(place), move |last| last.next.map(place)).map(|place| place.node)
     }
 }
 

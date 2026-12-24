@@ -31,12 +31,15 @@ impl DirtyNodeSet {
         self.dirty_nodes.drain().collect()
     }
 
+    // Moves the nodes, sorted, into `output`: a scene that updates them in
+    // the order of the tree does less than one that follows the set's own.
     pub(super) fn take_dirty_nodes_into(&mut self, output: &mut Vec<NodeId>) {
         output.clear();
         if self.dirty_nodes.is_empty() {
             return;
         }
         output.extend(self.dirty_nodes.drain());
+        output.sort_unstable();
     }
 
     // Gives back the room a burst of nodes took.
