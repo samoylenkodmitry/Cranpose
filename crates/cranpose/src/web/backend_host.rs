@@ -327,6 +327,8 @@ pub(super) async fn start_backend(
     )]
     surface_dirty: &Rc<Cell<bool>>,
 ) -> Result<BackendStart, JsValue> {
+    #[cfg(feature = "renderer-wgpu")]
+    let _answers = super::first_screen_webgpu::Answers;
     let preference = requested_web_backend(window);
     let resolved = resolve_web_backend(canvas, preference).await?;
     match resolved {

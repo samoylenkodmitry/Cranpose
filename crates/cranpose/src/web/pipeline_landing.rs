@@ -202,7 +202,9 @@ impl PipelineLanding {
         }
         *self.stage.borrow_mut() = Stage::Cold;
         renderer.begin_first_frame();
-        if !self.build_first_screen(renderer, surface_size) {
+        let built = self.build_first_screen(renderer, surface_size);
+        super::first_screen_webgpu::asked_for_first_screen();
+        if !built {
             return;
         }
         // Chrome sends WebGPU calls to its GPU process at a microtask
@@ -324,10 +326,6 @@ impl PipelineLanding {
         self.visited_warmed.set(false);
     }
 
-    pub(super) fn draws_on_webgpu(&self) -> bool {
-        self.target.borrow().target.adapter_backend == wgpu::Backend::BrowserWebGpu
-    }
-
     // Queues previously visited screens and one-shot background probes only
     // after the first visible frame presents.
     pub(crate) fn warm_visited_after_first_present(&self, renderer: &mut WgpuRenderer) {
@@ -341,7 +339,7 @@ impl PipelineLanding {
         if visited.is_empty() {
             return;
         }
-        if self.draws_on_webgpu() {
+        if self.target.borrow().target.adapter_backend == wgpu::Backend::BrowserWebGpu {
             renderer.compile_pipelines_in_background();
         }
         renderer.warm_visited_pipelines(&visited);

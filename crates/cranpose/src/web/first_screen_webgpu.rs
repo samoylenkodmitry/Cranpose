@@ -14,11 +14,11 @@
 // and no more. The snippet asks for the features and the limits that the app
 // asked for in the recording run, as far as this adapter has them.
 //
-// The calls answer until the app has started, on WebGPU or without it
-// (`app_started`). An app on WebGPU has asked for its first screen by then. It
-// asks for the recorded one while they answer (`answers`): its own records
-// outlast an update and can name another screen. The page then holds none of
-// its objects, and destroys a device that the app did not take.
+// The calls answer until the app has asked for its first screen
+// (`asked_for_first_screen`) or has started without WebGPU (`Answers`). The app
+// asks for the recorded one while they do (`answers`): its own records outlast
+// an update and can name another screen. The page then holds none of its
+// objects, and destroys a device that the app did not take.
 // The page drops a device that has less than the app asks for, or that was
 // lost before the app took it. The app then gets a fresh adapter, as one that
 // gave a device gives no other.
@@ -63,7 +63,7 @@ function startsOnWebGpu() {
     const found = stored("cranpose_webgpu_probe_v1");
     return /Android/.test(navigator.userAgent) ? found === `${navigator.userAgent}\nok` : found !== `${navigator.userAgent}\nnull`;
 }
-function answerNoMore() {
+export function firstScreenOver() {
     answers = false;
     putBack?.forEach((put) => put());
     putBack = null;
@@ -102,7 +102,7 @@ function open() {
             delete adapter.requestDevice;
             taken = true;
             if (!lost && has(device, asked)) return Promise.resolve(device);
-            answerNoMore();
+            firstScreenOver();
             device.destroy();
             return ask(options).then((next) => next.requestDevice(asked));
         };
@@ -165,9 +165,9 @@ if (startsOnWebGpu()) {
 export function firstScreenAnswers() {
     return answers && taken;
 }
-export function appStarted(onWebGpu) {
-    answerNoMore();
-    if (!__cranposeFirstScreenWebGpu || !onWebGpu) return;
+export function firstScreenAsked() {
+    firstScreenOver();
+    if (!__cranposeFirstScreenWebGpu) return;
     compiled.then(() => {
         try { localStorage.setItem(COMPILED_KEY, __cranposeFirstScreenWebGpu.build); } catch (_) {}
     });
@@ -179,9 +179,21 @@ extern "C" {
     #[wasm_bindgen(js_name = firstScreenAnswers)]
     pub(super) fn answers() -> bool;
 
-    // Ends the page's answers, as the app has its renderer or none. One that
-    // draws on WebGPU leaves the next start of this build to the browser's
-    // cache.
-    #[wasm_bindgen(js_name = appStarted)]
-    pub(super) fn app_started(on_webgpu: bool);
+    // Ends the page's answers, once the app asked for its first screen's
+    // pipelines.
+    #[wasm_bindgen(js_name = firstScreenAsked)]
+    pub(super) fn asked_for_first_screen();
+
+    #[wasm_bindgen(js_name = firstScreenOver)]
+    fn answer_no_more();
+}
+
+// The page's answers during the start of the app. They end with it, also when
+// the app starts without WebGPU or fails.
+pub(super) struct Answers;
+
+impl Drop for Answers {
+    fn drop(&mut self) {
+        answer_no_more();
+    }
 }
