@@ -299,9 +299,10 @@ enum Emitted {
 
 // Emits and updates a layout node; returns it, the composition locals its
 // modifier provides and whether it holds children. The node keeps the policy
-// it holds while `policy` equals it. One body for every policy and modifier,
-// inlined into its two callers, which are out of line themselves.
-#[inline]
+// it holds while `policy` equals it. One out-of-line body for every policy
+// and modifier, with `emit_node_with` inlined inside so `(modifier, policy,
+// environment)` stays in registers across the reuse check with no stack spill.
+#[inline(never)]
 fn emit_layout_node(
     composer: &cranpose_core::Composer,
     modifier: &mut dyn NodeModifier,
@@ -309,16 +310,15 @@ fn emit_layout_node(
     environment: LayoutEnvironment,
 ) -> (NodeId, Vec<cranpose_core::ProvidedValue>, HeldChildren) {
     let provided = modifier.provided_locals();
-    let mut state = (&mut *modifier, policy, environment);
     let (id, emitted) = composer.emit_recyclable_node_with(
-        &mut state,
+        (&mut *modifier, policy, environment),
         |state| LayoutNode::fresh(state.1.held(), state.2),
-        |state, node: &mut LayoutNode, emit| match emit {
+        |(modifier, policy, environment), node: &mut LayoutNode, emit| match emit {
             cranpose_core::RecyclableEmit::Reused => {
-                state.0.set_on(node);
-                state.1.update(node);
-                node.set_density(state.2.density);
-                node.set_layout_direction(state.2.direction);
+                modifier.set_on(node);
+                policy.update(node);
+                node.set_density(environment.density);
+                node.set_layout_direction(environment.direction);
                 if node.children.is_empty() {
                     Emitted::KeptEmpty
                 } else {
@@ -327,9 +327,9 @@ fn emit_layout_node(
             }
             cranpose_core::RecyclableEmit::New(shell) => {
                 if shell == cranpose_core::RecyclableShell::Pooled {
-                    node.fill_pooled(state.1.held(), state.2);
+                    node.fill_pooled(policy.held(), environment);
                 }
-                state.0.fill_modifier(node);
+                modifier.fill_modifier(node);
                 if node
                     .modifier_capabilities()
                     .contains(NodeCapabilities::MODIFIER_LOCALS)
