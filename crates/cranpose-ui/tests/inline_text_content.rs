@@ -245,3 +245,48 @@ fn an_id_without_content_shows_its_alternate_text() {
     );
     assert_eq!(layout.lines, ["aba b c"]);
 }
+
+#[test]
+fn content_shrinks_with_a_text_that_shrinks_to_fit() {
+    let text = AnnotatedString::builder()
+        .append("abcd")
+        .append_inline_content("known", ALTERNATE);
+    let options = TextLayoutOptions {
+        overflow: TextOverflow::ScaleDown {
+            min_font_size_sp: 1.0,
+        },
+        soft_wrap: false,
+        ..TextLayoutOptions::default()
+    };
+    let placeholder = room(4.0, FONT_SIZE_SP, PlaceholderVerticalAlign::Top);
+    let layout = laid_out(text, placeholder, options, 4.0 * CHAR_WIDTH);
+
+    assert_eq!(
+        place(&layout, CONTENT),
+        Some([2.0 * CHAR_WIDTH, 0.0, 2.0 * CHAR_WIDTH, 0.5 * FONT_SIZE_SP]),
+        "half of the text and half of the room fill the width"
+    );
+}
+
+#[test]
+fn a_string_added_to_another_brings_the_room_of_its_content() {
+    let with_room = AnnotatedString::builder()
+        .append("ab")
+        .append_inline_content("given", ALTERNATE)
+        .append("cd")
+        .to_annotated_string()
+        .with_placeholders(|_, _| Some(room(2.0, 5.0, PlaceholderVerticalAlign::Top)));
+    let content_starts = |text: Builder, chars: f32| {
+        let placeholder = room(3.0, 5.0, PlaceholderVerticalAlign::Top);
+        let layout = laid_out(text, placeholder, TextLayoutOptions::default(), 200.0);
+        let sides = place(&layout, CONTENT).map(|[left, _, width, _]| (left, width));
+        assert_eq!(sides, Some((chars * CHAR_WIDTH, 3.0 * CHAR_WIDTH)));
+    };
+
+    let content = |text: Builder| text.append_inline_content("known", ALTERNATE);
+    let text = || AnnotatedString::builder().append("x");
+    content_starts(content(text().append_annotated(&with_room)), 7.0);
+    let part = text().append_annotated_subsequence(&with_room, 1..7);
+    content_starts(content(part), 4.0);
+    content_starts(content(text()).append_annotated(&with_room), 1.0);
+}

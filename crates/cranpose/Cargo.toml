@@ -35,6 +35,9 @@ southeast-asian-line-breaks = ["cranpose-ui/southeast-asian-line-breaks"]
 # layers and paints, and the pictures of `CBDT` and `sbix`. Without it a color
 # font draws its outlines in the color of the text.
 color-glyphs = ["cranpose-render-common/color-glyphs"]
+# Wrap Japanese headings, and other text whose line break keeps phrases whole,
+# between phrases (BudouX, a model of 20 KB).
+japanese-phrase-line-breaks = ["cranpose-ui/japanese-phrase-line-breaks"]
 # Fonts an app installs while it runs, such as a font pack it downloads:
 # `install_font_file`.
 installed-fonts = [

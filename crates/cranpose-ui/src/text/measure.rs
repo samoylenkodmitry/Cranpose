@@ -454,7 +454,7 @@ impl TextService {
             }
         }
         let (text, style) = scaled_drawing(text, &style, factor);
-        PreparedTextLayout::new(&text, style, best, frame)
+        PreparedTextLayout::new(&text, style, best, frame).scaled_by(factor)
     }
 
     // One layout of `text` in `style` in `frame`, with sizes in `units`, with
@@ -852,6 +852,11 @@ pub(crate) fn placeholder_rects(
     let units = host_units();
     let frame = TextFrame::drawn(size, options);
     let prepared = prepare_borrowed(text, style, frame, units);
+    // The room of a text that shrank to fit shrank with it.
+    let units = TextUnits {
+        factor: units.factor * prepared.factor(),
+        ..units
+    };
     crate::render_state::with_text_service(|service| {
         service.with_paragraphs((text, style), frame, units, |input, _, _| {
             input.placeholder_rects(&prepared.layout)

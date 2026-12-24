@@ -23,7 +23,8 @@ pub use annotated_string::{
     StringAnnotation,
 };
 pub use cranpose_text::{
-    AdvanceRounding, FontFeatureSettings, Placeholder, PlaceholderVerticalAlign, SharedTextStyle,
+    AdvanceRounding, FontFeatureSettings, LineBreak, LineBreakStrategy, LineBreakStrictness,
+    Placeholder, PlaceholderVerticalAlign, SharedTextStyle, WordBreak,
 };
 pub use decoration::{Shadow, TextDecoration};
 pub use draw_scope_text::{
@@ -42,8 +43,7 @@ pub use measure::{
     wrapped_line_ranges,
 };
 pub use paragraph::{
-    Hyphens, LineBreak, ResolvedTextDirection, TextAlign, TextDirection, TextIndent,
-    resolve_text_direction,
+    Hyphens, ResolvedTextDirection, TextAlign, TextDirection, TextIndent, resolve_text_direction,
 };
 pub use shared_plain_text::{shared_plain_annotated_string, shared_plain_render_string};
 pub use shared_text::SharedText;

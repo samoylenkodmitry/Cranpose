@@ -56,6 +56,7 @@ localization-formatting = ["localization", "cranpose-localization/formatting"]
 southeast-asian-line-breaks = ["cranpose-text/southeast-asian-line-breaks"]
 # Static text that advances by whole pixels, as Android lays it out.
 whole-advances = ["cranpose-text/whole-advances"]
+japanese-phrase-line-breaks = ["cranpose-text/japanese-phrase-line-breaks"]
 # `Hyphens.Auto` with the dictionaries an app registers.
 text-hyphenation = ["cranpose-text/hyphenation"]
 # `Hyphens.Auto` with the dictionaries of every language built in.

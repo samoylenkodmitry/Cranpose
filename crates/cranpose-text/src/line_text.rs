@@ -64,11 +64,10 @@ pub(crate) fn indent(input: &LayoutInput<'_>, offset: usize) -> f32 {
 }
 
 // The indent of the line of `text` starting at `offset`: `first` where a
-// paragraph starts, else `rest`. Out of line, so that the breaker and the
-// layouter share one copy of the test.
-#[inline(never)]
+// paragraph starts, else `rest`.
 pub(crate) fn paragraph_indent(text: &str, offset: usize, first: f32, rest: f32) -> f32 {
-    if starts_paragraph(text, offset) {
+    // Most text has no indent, so no line of it looks at the text before it.
+    if first.to_bits() != rest.to_bits() && starts_paragraph(text, offset) {
         first
     } else {
         rest

@@ -559,6 +559,9 @@ impl AnnotatedString {
                 }
                 placeholder.is_none()
             });
+            if let Some(own) = paragraphs {
+                own.placeholders.sort_by_key(|held| held.range.start);
+            }
             content.hash = styled_render_hash(&styled.text, &styled.extras);
         }
         Self {

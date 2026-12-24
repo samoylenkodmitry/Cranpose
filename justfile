@@ -1009,6 +1009,7 @@ test-features-ui:
     cargo test --profile ci -p cranpose-text --features whole-advances --test text_engine advance_rounding
     cargo test --profile ci -p cranpose-ui --features whole-advances --test integration static_text_advances
     cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/whole-advances,cranpose-ui/whole-advances -- -D warnings
+    cargo test --profile ci -p cranpose-text --features japanese-phrase-line-breaks --test text_engine line_break
 
 test-features-platform:
     # The pixel host alone builds the scene store without window damage.

@@ -787,6 +787,20 @@ impl BuiltLines {
         }
     }
 
+    // The width of the widest line where the spaces of justified lines shrink
+    // to keep them within `width`.
+    pub(crate) fn widest_shrunk(&self, width: f32) -> f32 {
+        let shown = |line: &LayoutLine| {
+            let most = if line.flags.stretches() {
+                width
+            } else {
+                f32::INFINITY
+            };
+            (line.width + line.indent).min(most)
+        };
+        self.lines.iter().map(shown).fold(0.0, f32::max)
+    }
+
     pub(crate) fn store_into(&self, dst: &mut BodyLines, ctx: SingleLineContext) {
         dst.store(&self.lines, &self.runs, ctx);
     }
