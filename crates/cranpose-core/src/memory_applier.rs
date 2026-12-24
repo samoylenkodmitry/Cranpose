@@ -13,14 +13,16 @@ use crate::{
 
 mod applier_impl;
 mod debug_stats;
+mod dense_slot;
 mod lent_node;
 mod node_slab;
 mod typed_nodes;
 mod typed_ops;
 pub use debug_stats::MemoryApplierDebugStats;
+pub(crate) use dense_slot::{DenseSlot, PooledShell};
 pub use lent_node::LentNode;
 use lent_node::TypedRestore;
-pub(crate) use node_slab::{DenseSlot, NodeSlabs, PooledShell, SlabTier};
+pub(crate) use node_slab::{NodeSlabs, SlabTier};
 pub use typed_nodes::TypedNodes;
 pub(crate) use typed_ops::EmittedNode;
 
