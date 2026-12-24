@@ -13,20 +13,27 @@ use cranpose_ui_graphics::GraphicsLayer;
 use crate::scene_probe::{fresh_graph, initial_graph, painted_text, picture, update_scene};
 
 const VIEWPORT: Size = Size::new(240.0, 160.0);
+const ABOVE: f32 = 200.0;
 
 #[derive(Clone, Copy)]
 struct States {
     scroll: ScrollState,
+    // The height of the spacer above the rows.
+    above: MutableState<f32>,
     rows: MutableState<Vec<u64>>,
-    // What every third row writes beside its number.
     turn: MutableState<u32>,
+}
+
+// What the row `id` writes: every third one names the turn too.
+fn label(id: u64, turn: u32) -> String {
+    let turn = if id.is_multiple_of(3) { turn } else { 0 };
+    format!("row {id} turn {turn}")
 }
 
 // The row `id`: a label, a plain box, a box around a label or a faded label.
 // The first two draw in the layer of the column.
 fn row(id: u64, turn: u32) {
-    let turn = if id % 3 == 0 { turn } else { 0 };
-    let text = format!("row {id} turn {turn}");
+    let text = label(id, turn);
     let fill = Color(0.3, id as f32 / 64.0, 0.9, 1.0);
     let boxed = Modifier::empty().size_points(90.0, 14.0).background(fill);
     match id % 4 {
@@ -54,6 +61,7 @@ fn row(id: u64, turn: u32) {
 struct Frame {
     name: &'static str,
     scroll: f32,
+    above: f32,
     turn: u32,
     rows: Vec<u64>,
 }
@@ -62,11 +70,16 @@ fn frames() -> Vec<Frame> {
     let frame = |name, scroll, turn, rows| Frame {
         name,
         scroll,
+        above: ABOVE,
         turn,
         rows,
     };
     vec![
-        frame("all rows move", 10.0, 0, (0..8).collect()),
+        frame("the column scrolls", 10.0, 0, (0..8).collect()),
+        Frame {
+            above: ABOVE + 7.0,
+            ..frame("the rows move down", 10.0, 0, (0..8).collect())
+        },
         frame(
             "rows move, turn round and two leave",
             20.0,
@@ -118,16 +131,22 @@ fn children_that_move_and_leave_in_one_frame_draw_in_the_order_of_a_fresh_scene(
     let slot = Rc::clone(&states);
     let mut composition = run_test_composition(move || {
         let scroll = cranpose_core::remember(|| ScrollState::new(0.0)).with(|state| *state);
+        let above = cranpose_core::rememberMutableStateOf(|| ABOVE);
         let rows = cranpose_core::rememberMutableStateOf(|| (0..8).collect::<Vec<u64>>());
         let turn = cranpose_core::rememberMutableStateOf(|| 0_u32);
-        slot.set(Some(States { scroll, rows, turn }));
+        slot.set(Some(States {
+            scroll,
+            above,
+            rows,
+            turn,
+        }));
         Column(
             Modifier::empty()
                 .size(VIEWPORT)
                 .vertical_scroll(scroll, false),
             ColumnSpec::default(),
             move || {
-                Spacer(Modifier::empty().size_points(10.0, 200.0));
+                Spacer(Modifier::empty().size_points(10.0, above.get()));
                 for id in rows.get() {
                     cranpose_core::key(id, || row(id, turn.get()));
                 }
@@ -139,6 +158,7 @@ fn children_that_move_and_leave_in_one_frame_draw_in_the_order_of_a_fresh_scene(
     let states = states.get().expect("states");
     for frame in frames() {
         states.scroll.scroll_to(frame.scroll);
+        states.above.set(frame.above);
         states.turn.set(frame.turn);
         states.rows.set(frame.rows.clone());
         update_scene(&mut composition, root, VIEWPORT, &mut graph);
@@ -153,12 +173,7 @@ fn children_that_move_and_leave_in_one_frame_draw_in_the_order_of_a_fresh_scene(
         let labels = frame.rows.iter().filter(|&id| id % 4 != 1);
         assert_eq!(
             painted,
-            labels
-                .map(|&id| {
-                    let turn = if id % 3 == 0 { frame.turn } else { 0 };
-                    format!("row {id} turn {turn}")
-                })
-                .collect::<Vec<_>>(),
+            labels.map(|&id| label(id, frame.turn)).collect::<Vec<_>>(),
             "{}: the rows paint in the order of the column",
             frame.name
         );

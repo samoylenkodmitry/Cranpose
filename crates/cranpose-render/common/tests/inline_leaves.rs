@@ -7,14 +7,13 @@ use std::cell::Cell;
 
 use cranpose_core::MutableState;
 use cranpose_render_common::{
-    graph::ProjectiveTransform,
     graph_scene::Scene,
     scene_store::{ItemRef, LayerRef},
 };
 use cranpose_ui::{
     Box, BoxSpec, Color, Column, ColumnSpec, Modifier, Size, Text, TextStyle, run_test_composition,
 };
-use cranpose_ui_graphics::{CompositingStrategy, DrawPrimitive, GraphicsLayer, RoundedCornerShape};
+use cranpose_ui_graphics::{CompositingStrategy, GraphicsLayer, RoundedCornerShape};
 
 use crate::scene_probe::{fresh_graph, initial_graph, picture, update_scene};
 

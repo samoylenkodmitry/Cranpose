@@ -35,7 +35,7 @@ fn demotes_a_leaf(
     scratch: &TranslateChildrenScratch,
 ) -> bool {
     let mut placed = scratch.placed_fresh.iter();
-    scratch.records_changed && placed.any(|placed| demotes(applier, store, placed, ownership))
+    scratch.may_demote && placed.any(|placed| demotes(applier, store, placed, ownership))
 }
 
 fn demotes(
@@ -162,6 +162,8 @@ pub(super) struct PreparedMixedBranch {
     pub(super) before_own: OwnDrawsStamp,
     pub(super) size: cranpose_ui::Size,
     pub(super) geometry: TranslateGeometry,
+    // Whether the step gave the container another content offset.
+    pub(super) content_moved: bool,
     // Whether the node draws anything of its own around its children.
     pub(super) own_draws: bool,
 }
@@ -212,7 +214,7 @@ pub(super) fn prepare_mixed_branch(
         inputs,
         &mut branch.geometry,
     );
-    store.set_content_offset(container, branch.geometry.content_offset);
+    branch.content_moved = store.set_content_offset(container, branch.geometry.content_offset);
     apply_translated_container_placement(
         store,
         container,
@@ -251,14 +253,18 @@ pub(super) fn reconcile_mixed_branch(
         );
         owned_mutated = updated;
         if all_ok {
-            owned_mutated |= move_kept_children_in_place(
-                applier,
-                store,
-                container,
-                &children,
-                dirty_nodes,
-                scratch,
-            );
+            // A child that lies where it lay has nothing to take from an
+            // unmoved container beneath which no node reads its origin.
+            if scratch.moves || prepared.content_moved || prepared.geometry.child_abs().is_some() {
+                owned_mutated |= move_kept_children_in_place(
+                    applier,
+                    store,
+                    container,
+                    &children,
+                    dirty_nodes,
+                    scratch,
+                );
+            }
             return ReconciledMixedBranch::KeptInOrder {
                 old_range: prepared.old_range.clone(),
                 owned_mutated,

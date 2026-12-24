@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
-use cranpose_ui::{LayoutNode, Rect};
+use cranpose_ui::{LayoutNode, Point, Size};
 
 use super::{
     PlacedGeometry, SnapshotChildren, child_identity, placed_geometry_in,
@@ -55,10 +55,13 @@ pub(super) struct TranslateChildrenScratch {
     // Whether the container places all the children it held, in their order,
     // and no others.
     pub(super) in_order: bool,
-    // Whether a kept record, and whether a kept owned leaf, asks for more
-    // than a move.
-    pub(super) records_changed: bool,
+    // Whether a kept leaf record asks for more than a move: the container may
+    // own it now.
+    pub(super) may_demote: bool,
+    // Whether a kept owned leaf asks for more than a move.
     pub(super) leaves_changed: bool,
+    // Whether a child that stays lies elsewhere now or takes its text again.
+    pub(super) moves: bool,
     // Every child the container held, once they are out of order.
     held: HeldIndex,
     pub(super) leaving_owned_nodes: Vec<NodeId>,
@@ -75,77 +78,93 @@ impl TranslateChildrenScratch {
         fresh_children: SnapshotChildren<'_>,
         dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     ) -> Option<()> {
-        collect_placed_fresh(applier, fresh_children, &mut self.placed_fresh);
+        let mut layouts = applier.typed_nodes::<LayoutNode>();
         let held = HeldChildren::of(store, container);
         let mut next = held.in_range(children_range.clone());
         let mut fresh_slices = false;
         let mut in_order = true;
-        let mut records_changed = false;
+        let mut may_demote = false;
         let mut leaves_changed = false;
-        for (index, placed) in self.placed_fresh.iter_mut().enumerate() {
+        let mut moves = false;
+        self.placed_fresh.clear();
+        for id in (0..fresh_children.len()).filter_map(|index| fresh_children.get(index)) {
+            let Some(geometry) = placed_geometry_in(&mut layouts, applier, id) else {
+                continue;
+            };
             let mut old = None;
             if in_order {
-                old = next.next().filter(|&child| held.is(child, placed.id));
+                old = next.next().filter(|&child| held.is(child, id));
                 if old.is_none() {
                     in_order = false;
-                    self.held.fill(held, children_range.clone(), index)?;
+                    let paired = self.placed_fresh.len();
+                    self.held.fill(held, children_range.clone(), paired)?;
                 }
             }
             if !in_order {
-                old = self.held.find(placed.id);
+                old = self.held.find(id);
             }
-            let Some(child) = old else {
-                fresh_slices = true;
-                continue;
-            };
-            placed.old = old;
-            placed.kept = held.kept(child, placed, dirty_nodes)?;
-            if placed.kept != KeptChild::Moved {
-                fresh_slices |= placed.kept == KeptChild::Retexted;
-                match child {
-                    OldChild::Record(_) => records_changed = true,
-                    OldChild::Owned(_) => leaves_changed = true,
+            let mut kept = KeptChild::Left;
+            if let Some(child) = old {
+                kept = held.kept(child, (id, geometry.size), dirty_nodes)?;
+                moves |= kept == KeptChild::Retexted || !held.lies_at(child, geometry.position);
+                if kept != KeptChild::Moved {
+                    fresh_slices |= kept == KeptChild::Retexted;
+                    match child {
+                        OldChild::Record(item) => may_demote |= held.is_leaf(item),
+                        OldChild::Owned(_) => leaves_changed = true,
+                    }
                 }
+            } else {
+                fresh_slices = true;
             }
+            self.placed_fresh.push(PlacedChild {
+                id,
+                geometry,
+                old,
+                kept,
+            });
         }
         if in_order && next.next().is_some() {
             in_order = false;
-            self.held
-                .fill(held, children_range, self.placed_fresh.len())?;
+            let paired = self.placed_fresh.len();
+            self.held.fill(held, children_range, paired)?;
         }
         self.fresh_slices = fresh_slices;
         self.in_order = in_order;
-        self.records_changed = records_changed;
+        self.may_demote = may_demote;
         self.leaves_changed = leaves_changed;
+        self.moves = moves;
         Some(())
     }
 
     // The children the container held that its node places no more.
     pub(super) fn leaving(&self) -> impl Iterator<Item = OldChild> {
-        let held = if self.in_order {
-            0
+        let held: &[HeldChild] = if self.in_order {
+            &[]
         } else {
-            self.held.children.len()
+            &self.held.children
         };
-        let children = self.held.children[..held].iter();
-        children
-            .zip(&self.held.kept)
-            .filter_map(|(&child, &kept)| (!kept).then_some(child))
+        held.iter()
+            .filter_map(|held| (!held.kept).then_some(held.child))
     }
 }
 
 const MATCH_SEARCHES: usize = 16;
 
+struct HeldChild {
+    id: NodeId,
+    child: OldChild,
+    // Whether the node still places it.
+    kept: bool,
+}
+
 // The children a container held, found by their nodes in the order the node
 // places them now.
 #[derive(Default)]
 struct HeldIndex {
-    children: Vec<OldChild>,
-    ids: Vec<NodeId>,
-    // Whether the node still places each of them.
-    kept: Vec<bool>,
-    // The smallest and the largest of `ids`: most children that enter are
-    // newer than both.
+    children: Vec<HeldChild>,
+    // The smallest and the largest of their nodes: most children that enter
+    // are newer than both.
     lowest: NodeId,
     highest: NodeId,
     // Where the next child is looked for first.
@@ -160,20 +179,17 @@ impl HeldIndex {
     // which came in order. `None` when one of them has no node.
     #[inline(never)]
     fn fill(&mut self, held: HeldChildren<'_>, range: Range<usize>, paired: usize) -> Option<()> {
+        let (mut lowest, mut highest) = (NodeId(usize::MAX), NodeId(0));
         self.children.clear();
-        self.children.extend(held.in_range(range));
-        self.ids.clear();
-        self.lowest = NodeId(usize::MAX);
-        self.highest = NodeId(0);
-        for &child in &self.children {
+        for child in held.in_range(range) {
             let id = held.node(child)?;
-            self.lowest = self.lowest.min(id);
-            self.highest = self.highest.max(id);
-            self.ids.push(id);
+            lowest = lowest.min(id);
+            highest = highest.max(id);
+            let kept = self.children.len() < paired;
+            self.children.push(HeldChild { id, child, kept });
         }
-        self.kept.clear();
-        self.kept.resize(paired, true);
-        self.kept.resize(self.children.len(), false);
+        self.lowest = lowest;
+        self.highest = highest;
         self.cursor = paired;
         self.searches = 0;
         self.index_by_id.clear();
@@ -183,23 +199,26 @@ impl HeldIndex {
     // The child of the node `id`, which stays; `None` for one that enters.
     #[inline(never)]
     fn find(&mut self, id: NodeId) -> Option<OldChild> {
-        let index = if self.ids.get(self.cursor) == Some(&id) {
+        let next = self.children.get(self.cursor);
+        let index = if next.is_some_and(|held| held.id == id) {
             self.cursor
         } else if id < self.lowest || id > self.highest {
             return None;
         } else if self.searches < MATCH_SEARCHES {
             self.searches += 1;
-            self.ids.iter().position(|&held| held == id)?
+            self.children.iter().position(|held| held.id == id)?
         } else {
             if self.index_by_id.is_empty() {
-                let ids = self.ids.iter().enumerate();
-                self.index_by_id.extend(ids.map(|(index, &id)| (id, index)));
+                let children = self.children.iter().enumerate();
+                self.index_by_id
+                    .extend(children.map(|(index, held)| (held.id, index)));
             }
             *self.index_by_id.get(&id)?
         };
         self.cursor = index + 1;
-        self.kept[index] = true;
-        Some(self.children[index])
+        let held = &mut self.children[index];
+        held.kept = true;
+        Some(held.child)
     }
 }
 
@@ -243,12 +262,28 @@ impl<'a> HeldChildren<'a> {
         self.node(child) == Some(id)
     }
 
-    // The rect the child's node took before the step.
+    fn is_leaf(self, item: Item) -> bool {
+        item.as_child()
+            .is_some_and(|record| self.store.kind(record) == RecordKind::Leaf)
+    }
+
+    // The size the child's node took before the step.
     #[inline]
-    fn node_rect(self, child: OldChild) -> Option<Rect> {
+    fn size(self, child: OldChild) -> Option<Size> {
         match child {
-            OldChild::Record(item) => Some(self.store.layer(item.as_child()?).node_rect()),
-            OldChild::Owned(leaf) => Some(self.leaves[leaf as usize].node_rect()),
+            OldChild::Record(item) => Some(self.store.layer(item.as_child()?).size()),
+            OldChild::Owned(leaf) => Some(self.leaves[leaf as usize].size()),
+        }
+    }
+
+    // Whether the child's node lay at `position` before the step.
+    #[inline]
+    fn lies_at(self, child: OldChild, position: Point) -> bool {
+        match child {
+            OldChild::Record(item) => item
+                .as_child()
+                .is_some_and(|record| self.store.origin_in_parent(record) == position),
+            OldChild::Owned(leaf) => self.leaves[leaf as usize].origin() == position,
         }
     }
 
@@ -269,17 +304,17 @@ impl<'a> HeldChildren<'a> {
         }
     }
 
-    // What the step does with `child`, which the node places as `placed`.
+    // What the step does with `child`, whose node `id` takes `size` now.
     // `None` when the child changed its size and no update named it.
     #[inline]
     fn kept(
         self,
         child: OldChild,
-        placed: &PlacedChild,
+        (id, size): (NodeId, Size),
         dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     ) -> Option<KeptChild> {
-        let fits = Rect::from_size(placed.geometry.size) == self.node_rect(child)?;
-        Some(match dirty_nodes.get_mut(&placed.id) {
+        let fits = size == self.size(child)?;
+        Some(match dirty_nodes.get_mut(&id) {
             None if !fits => return None,
             None => KeptChild::Moved,
             Some(kind @ (NodeUpdate::Moved | NodeUpdate::MovedLayer)) if !fits => {
@@ -287,7 +322,7 @@ impl<'a> HeldChildren<'a> {
                 KeptChild::Left
             }
             Some(NodeUpdate::Moved) => {
-                dirty_nodes.remove(&placed.id);
+                dirty_nodes.remove(&id);
                 KeptChild::Moved
             }
             // The child moves with the others; the walk beneath the container
@@ -323,23 +358,4 @@ impl Iterator for OldChildren<'_> {
             .next()
             .map(|index| OldChild::Record(self.items[index]))
     }
-}
-
-fn collect_placed_fresh(
-    applier: &MemoryApplier,
-    fresh_children: SnapshotChildren<'_>,
-    placed_fresh: &mut Vec<PlacedChild>,
-) {
-    placed_fresh.clear();
-    let mut layouts = applier.typed_nodes::<LayoutNode>();
-    fresh_children.for_each(|id| {
-        if let Some(geometry) = placed_geometry_in(&mut layouts, applier, id) {
-            placed_fresh.push(PlacedChild {
-                id,
-                geometry,
-                old: None,
-                kept: KeptChild::Left,
-            });
-        }
-    });
 }
