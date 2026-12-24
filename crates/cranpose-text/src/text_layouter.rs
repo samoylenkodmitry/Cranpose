@@ -31,8 +31,8 @@ use crate::{
     script::Script,
     shaped_glyphs::ShapedGlyphs,
     shaped_item::{
-        Piece, ShapedItem, face_index, hold_placeholders, hyphen, item_at, part_glyphs,
-        set_cluster, shape_inserted, shape_item, spaced_width,
+        Piece, ShapedItem, face_index, hyphen, item_at, part_glyphs, set_cluster, shape_inserted,
+        shape_item, spaced_width,
     },
     shaper::Shaper,
     text_layout::{LayoutLine, TextLayout, WidthRange},
@@ -515,8 +515,8 @@ impl TextLayouter {
                     },
                 });
             });
-        if !input.placeholders.is_empty() {
-            hold_placeholders(input, resolver, faces, &mut self.items, &mut self.glyphs);
+        if let Some(placeholders) = input.placeholders {
+            placeholders.hold(input, resolver, (faces, &mut self.items, &mut self.glyphs));
         }
         // Glyphs spaced closer than their advances overlap past a line's ends.
         if self.items.iter().any(|item| item.spacing < 0.0) {

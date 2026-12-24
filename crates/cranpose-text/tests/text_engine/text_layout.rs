@@ -310,7 +310,7 @@ fn a_layout_names_the_bold_and_the_italic_its_faces_lack() {
     let input = |spans| LayoutInput {
         text,
         spans,
-        placeholders: &[],
+        placeholders: None,
         paragraph: &paragraph,
         lengths: ParagraphLengths::default(),
         min_width: 0.0,
@@ -426,7 +426,7 @@ fn assert_laying_out_into_one_layout_matches_new_ones(
         let layout_input = LayoutInput {
             text,
             spans: &spans,
-            placeholders: &[],
+            placeholders: None,
             paragraph: &paragraph,
             lengths: ParagraphLengths::default(),
             min_width: 0.0,
@@ -602,7 +602,7 @@ fn a_layout_from_the_glyphs_of_another_size_gives_what_a_new_one_gives() {
     let at_small = LayoutInput {
         text,
         spans: &small,
-        placeholders: &[],
+        placeholders: None,
         paragraph: &paragraph,
         lengths: ParagraphLengths::default(),
         min_width: 0.0,
@@ -611,7 +611,7 @@ fn a_layout_from_the_glyphs_of_another_size_gives_what_a_new_one_gives() {
     };
     let at_large = LayoutInput {
         spans: &large,
-        placeholders: &[],
+        placeholders: None,
         ..at_small
     };
     let mut layouter = TextLayouter::default();
@@ -654,7 +654,7 @@ fn a_layout_from_the_glyphs_of_another_width_gives_what_a_new_one_gives() {
         let input = |(max_width, options)| LayoutInput {
             text,
             spans: &spans,
-            placeholders: &[],
+            placeholders: None,
             paragraph: &paragraph,
             lengths: ParagraphLengths::default(),
             min_width: 0.0,
@@ -733,7 +733,7 @@ fn short_and_long_glyph_runs_preserve_glyph_positions_and_ink_reach_across_reuse
             let input = LayoutInput {
                 text: sample,
                 spans: &spans,
-                placeholders: &[],
+                placeholders: None,
                 paragraph: &paragraph,
                 lengths: ParagraphLengths::default(),
                 min_width: 0.0,

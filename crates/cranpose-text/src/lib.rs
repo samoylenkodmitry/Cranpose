@@ -55,12 +55,15 @@ pub mod multi_paragraph;
 pub mod paragraph;
 mod paragraph_intrinsics;
 mod paragraph_measures;
+mod paragraph_placeholders;
 /// Room left in a line of text for content that is not text.
 pub mod placeholder;
+mod placeholder_box;
 mod plain_chars;
 mod plain_glyphs;
 mod plain_kerning;
 mod render_body;
+mod replaced_text;
 /// What texts gave up, kept for the texts that change next.
 pub mod retired;
 /// Writing systems and the script runs of text.
@@ -114,13 +117,14 @@ pub use itemizer::{Itemizer, TextItem};
 pub use layout_input::{AdvanceRounding, LayoutInput, ParagraphLengths};
 pub use layout_options::{TextLayoutOptions, TextOptions, TextOverflow};
 pub use line_box::{FontExtent, LineBox, line_box, paragraph_line_box};
-pub use multi_paragraph::{MultiParagraph, MultiParagraphInput};
+pub use multi_paragraph::{MultiParagraph, MultiParagraphInput, ParagraphInput};
 pub use paragraph::{
     Hyphens, LineBreak, ResolvedTextDirection, TextAlign, TextDirection, TextIndent,
     resolve_text_direction,
 };
 pub use paragraph_intrinsics::ParagraphIntrinsics;
-pub use placeholder::{Placeholder, PlaceholderBox, PlaceholderVerticalAlign};
+pub use paragraph_placeholders::ParagraphPlaceholders;
+pub use placeholder::{Placeholder, PlaceholderVerticalAlign};
 pub use retired::Retired;
 pub use script::Script;
 pub use shaped_glyphs::{GlyphOffset, ShapedGlyph, ShapedGlyphs};

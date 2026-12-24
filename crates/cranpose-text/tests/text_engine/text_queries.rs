@@ -33,7 +33,7 @@ fn layout_between(
         &LayoutInput {
             text,
             spans,
-            placeholders: &[],
+            placeholders: None,
             paragraph: &paragraph,
             lengths: ParagraphLengths::default(),
             min_width,

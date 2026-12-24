@@ -8,8 +8,8 @@ use std::{
 use cranpose_core::collections::pass_aged::{IDLE_PASSES, PassAgedCache};
 use cranpose_text::{
     AdvanceRounding, CaretDirection, FontExtent, FontFamily, FontFamilyResolver, FontRequest,
-    FontStyle, FontWeight, LayoutInput, MultiParagraphInput, ParagraphIntrinsics, Placeholder,
-    RangeStyle, RenderString, Retired, TextLayout, TextLayouter, paragraph_line_box,
+    FontStyle, FontWeight, LayoutInput, MultiParagraphInput, ParagraphIntrinsics, RenderString,
+    Retired, TextLayout, TextLayouter, paragraph_line_box,
 };
 use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom, Point, Rect, Size};
 
@@ -19,7 +19,6 @@ use super::{
     layout_cache::{CacheAdmission, Cached, LayoutCache, Miss},
     layout_input::{ParagraphSpans, SharedLengths, TextUnits},
     layout_options::{TextLayoutOptions, TextOverflow},
-    paragraph_inputs::paragraph_inputs,
     scaled_drawing::scaled_drawing,
     short_plain_interner::{SHORT_PLAIN_MAX_BYTES, ShortPlainInterner},
     style::TextStyle,
@@ -499,7 +498,7 @@ impl TextService {
         let spans = paragraph.spans(&fonts);
         let input = paragraph.input(
             (text.text(), style),
-            (&spans, &[]),
+            &spans,
             frame,
             self.shared_lengths(style, frame, units),
         );
@@ -517,12 +516,17 @@ impl TextService {
         units: TextUnits,
         lay_out: impl FnOnce(&MultiParagraphInput<'_>, &mut TextLayouter, &FontFamilyResolver) -> R,
     ) -> R {
-        let lengths = (units, self.shared_lengths(style, frame, units));
+        let shared = self.shared_lengths(style, frame, units);
         let fonts = self.fonts.borrow();
         let input = MultiParagraphInput {
             text,
             style,
-            paragraph: &paragraph_inputs(frame, lengths, &fonts),
+            paragraph: &|text, style, lay_out| {
+                let paragraph = ParagraphSpans::new(text, style, units);
+                let spans = paragraph.spans(&fonts);
+                lay_out(&paragraph.input((text.text(), style), &spans, frame, shared));
+            },
+            sp: &|size| units.sp(size),
         };
         lay_out(&input, &mut self.layouter.borrow_mut(), &fonts)
     }
@@ -846,15 +850,13 @@ pub(crate) fn placeholder_rects(
     size: Size,
 ) -> Vec<Option<Rect>> {
     let units = host_units();
-    let prepared = prepare_borrowed(text, style, TextFrame::drawn(size, options), units);
-    let spans = ParagraphSpans::new(text, style, units);
-    let grid = units.density.density();
-    let rect = |held: &RangeStyle<Placeholder>| {
-        let placeholder = spans.placeholder_box(held)?;
-        let layout = &prepared.layout;
-        layout.placeholder_rect(held.range.start, &placeholder, grid)
-    };
-    text.placeholders().iter().map(rect).collect()
+    let frame = TextFrame::drawn(size, options);
+    let prepared = prepare_borrowed(text, style, frame, units);
+    crate::render_state::with_text_service(|service| {
+        service.with_paragraphs((text, style), frame, units, |input, _, _| {
+            input.placeholder_rects(&prepared.layout)
+        })
+    })
 }
 
 /// The byte offset of the caret nearest to the point (`x`, `y`) of `text`

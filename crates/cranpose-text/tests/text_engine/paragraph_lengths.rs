@@ -238,7 +238,7 @@ fn mixed_sizes(mode: LineHeightMode, trim: LineHeightTrim) -> TextLayout {
         &LayoutInput {
             text,
             spans: &spans,
-            placeholders: &[],
+            placeholders: None,
             paragraph: &paragraph,
             lengths: ParagraphLengths {
                 line_height: Some(24.0),

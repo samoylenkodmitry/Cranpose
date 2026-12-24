@@ -1,6 +1,6 @@
 use std::{ops::Range, sync::Arc};
 
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::{Rect, whole};
 use smallvec::SmallVec;
 
 use crate::{
@@ -14,6 +14,8 @@ use crate::{
     line_text::LineDepth,
     paragraph::TextAlign,
     paragraph_intrinsics::ParagraphIntrinsics,
+    placeholder::Placeholder,
+    replaced_text::ReplacedText,
     shaped_glyphs::ShapedGlyphs,
     style::{ParagraphStyle, TextStyle},
     synthesized_style::SynthesizedStyle,
@@ -33,6 +35,11 @@ pub struct MultiParagraph {
         fn(&MultiParagraphInput<'_>, &mut TextLayouter, &FontFamilyResolver) -> ParagraphIntrinsics,
 }
 
+/// Calls its last argument with the input that lays a text out in a style as
+/// one paragraph, whatever paragraph styles the text holds.
+pub type ParagraphInput<'a> =
+    dyn Fn(&AnnotatedString, &TextStyle, &mut dyn FnMut(&LayoutInput<'_>)) + 'a;
+
 /// What a [`MultiParagraph`] lays out.
 #[derive(Clone, Copy)]
 pub struct MultiParagraphInput<'a> {
@@ -40,10 +47,32 @@ pub struct MultiParagraphInput<'a> {
     pub text: &'a AnnotatedString,
     /// The style of the whole text, under the styles of its paragraphs.
     pub style: &'a TextStyle,
-    /// Calls its last argument with the input that lays a text out in a
-    /// style as one paragraph, whatever paragraph styles the text holds. The
-    /// widths, the options and the least height count for the whole text.
-    pub paragraph: &'a dyn Fn(&AnnotatedString, &TextStyle, &mut dyn FnMut(&LayoutInput<'_>)),
+    /// The widths, the options and the least height that it gives count for
+    /// the whole text.
+    pub paragraph: &'a ParagraphInput<'a>,
+    /// The pixels of a size in sp.
+    pub sp: &'a dyn Fn(f32) -> f32,
+}
+
+impl MultiParagraphInput<'_> {
+    /// Where each placeholder of the text sits in `layout`, which lays this
+    /// out, in text order; `None` for one that the line limit or an ellipsis
+    /// cuts off. Compose's `placeholderRects`.
+    pub fn placeholder_rects(&self, layout: &TextLayout) -> Vec<Option<Rect>> {
+        let placeholders = self.text.placeholders();
+        let mut rects = Vec::new();
+        (self.paragraph)(self.text, self.style, &mut |whole| {
+            let replaced = ReplacedText::new(whole, placeholders, self.sp);
+            let rect = |placeholder: &RangeStyle<Placeholder>| {
+                let mut boxes = replaced.boxes.iter();
+                let held =
+                    boxes.find(|held| replaced.spans[held.span].range == placeholder.range)?;
+                layout.placeholder_rect(placeholder.range.start, held, whole.lengths.grid)
+            };
+            rects = placeholders.iter().map(rect).collect();
+        });
+        rects
+    }
 }
 
 impl MultiParagraph {
@@ -99,6 +128,19 @@ impl StyledParagraph {
                 align: own.item.text_align,
             })
             .collect()
+    }
+
+    // Lays the paragraph out with `lay_out` as `input` asks, with room for its
+    // placeholders.
+    fn lay_out(&self, input: &MultiParagraphInput<'_>, lay_out: &mut dyn FnMut(&LayoutInput<'_>)) {
+        (input.paragraph)(&self.text, &self.style, &mut |own| {
+            let placeholders = self.text.placeholders();
+            if placeholders.is_empty() {
+                lay_out(own);
+            } else {
+                ReplacedText::new(own, placeholders, input.sp).lay_out(own, lay_out);
+            }
+        });
     }
 }
 
@@ -156,7 +198,7 @@ fn stacked_layout(
     if let [only] = &paragraphs[..]
         && only.align == TextAlign::Unspecified
     {
-        (input.paragraph)(&only.text, &only.style, &mut |only| {
+        only.lay_out(input, &mut |only| {
             layout = layouter.layout(only, resolver);
         });
         return layout;
@@ -179,7 +221,7 @@ fn stacked_layout(
             let last = paragraphs.len() - 1;
             for (index, paragraph) in paragraphs.iter().enumerate() {
                 let mut part = TextLayout::default();
-                (input.paragraph)(&paragraph.text, &paragraph.style, &mut |own| {
+                paragraph.lay_out(input, &mut |own| {
                     let own = LayoutInput {
                         options: TextLayoutOptions {
                             min_lines: 1,
@@ -218,7 +260,7 @@ fn widest_intrinsics(
         max_intrinsic_width: 0.0,
     };
     for paragraph in StyledParagraph::all_of(input) {
-        (input.paragraph)(&paragraph.text, &paragraph.style, &mut |own| {
+        paragraph.lay_out(input, &mut |own| {
             let own = layouter.intrinsics(own, resolver);
             widest = ParagraphIntrinsics {
                 min_intrinsic_width: widest.min_intrinsic_width.max(own.min_intrinsic_width),

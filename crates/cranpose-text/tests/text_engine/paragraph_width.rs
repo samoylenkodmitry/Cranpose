@@ -23,7 +23,7 @@ fn layout(
         &LayoutInput {
             text,
             spans: &spans,
-            placeholders: &[],
+            placeholders: None,
             paragraph: &ParagraphStyle::default(),
             lengths: ParagraphLengths {
                 grid,

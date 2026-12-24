@@ -122,7 +122,7 @@ pub(crate) fn plain_input<'a>(text: &'a str, spans: &'a [ShapingSpan<'a>]) -> La
     LayoutInput {
         text,
         spans,
-        placeholders: &[],
+        placeholders: None,
         paragraph: &PLAIN,
         lengths: ParagraphLengths::default(),
         min_width: 0.0,

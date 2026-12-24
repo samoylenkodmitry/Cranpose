@@ -27,7 +27,7 @@ fn layout(
         &LayoutInput {
             text,
             spans: &spans,
-            placeholders: &[],
+            placeholders: None,
             paragraph: &paragraph,
             lengths: ParagraphLengths::default(),
             min_width: 0.0,
@@ -177,7 +177,7 @@ fn a_relayout_at_a_wider_width_hyphenates_only_the_words_wider_than_its_lines() 
     let input = |max_width| LayoutInput {
         text,
         spans: &spans,
-        placeholders: &[],
+        placeholders: None,
         paragraph: &paragraph,
         lengths: ParagraphLengths::default(),
         min_width: 0.0,

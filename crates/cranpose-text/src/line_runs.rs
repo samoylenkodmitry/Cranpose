@@ -7,7 +7,6 @@ use crate::{
     layout_input::{LayoutInput, ParagraphLengths},
     line_box::FontExtent,
     shaped_item::{Piece, scale},
-    shaping_span::ShapingSpan,
     text_layout::LineRun,
     typeface::Typeface,
 };
@@ -74,34 +73,6 @@ pub(crate) fn line_extent(
     layout: &LayoutBody,
     start: usize,
 ) -> FontExtent {
-    // One test a line, so a text with no placeholder pays nothing for them.
-    if pieces.is_empty() || !input.placeholders.is_empty() {
-        return rare_extent(pieces, input, resolver, layout, start);
-    }
-    pieces
-        .iter()
-        .fold(FontExtent::new(0.0, 0.0, 0.0), |line, piece| {
-            line.holding(piece_extent(piece, layout), piece.baseline_shift)
-        })
-}
-
-// The extent of the typeface of `piece` at the size its text asks for.
-#[inline]
-fn piece_extent(piece: &Piece, layout: &LayoutBody) -> FontExtent {
-    font_extent(&layout.faces()[piece.face], piece.advances.of_line())
-}
-
-// The extent of a line with no text or in a text with placeholders, whose room
-// a line holds too.
-#[inline(never)]
-fn rare_extent(
-    pieces: &[Piece],
-    input: &LayoutInput<'_>,
-    resolver: &FontFamilyResolver,
-    layout: &LayoutBody,
-    start: usize,
-) -> FontExtent {
-    let none = FontExtent::new(0.0, 0.0, 0.0);
     if pieces.is_empty() {
         let span = input
             .spans
@@ -113,20 +84,18 @@ fn rare_extent(
                 let face = resolver.resolve(span.font)?;
                 Some(font_extent(face, scale(span, face)))
             })
-            .unwrap_or(none);
+            .unwrap_or(FontExtent::NONE);
     }
-    pieces.iter().fold(none, |line, piece| {
-        let face = piece_extent(piece, layout);
-        let line = line.holding(face, piece.baseline_shift);
-        // An ellipsis stands at the text it replaces and holds none of it.
-        let holds = |span: &ShapingSpan<'_>| {
-            !piece.text.is_empty() && span.range.contains(&piece.text.start)
-        };
-        let mut placeholders = input.placeholders.iter();
-        let held = placeholders.find(|held| input.spans.get(held.span).is_some_and(holds));
-        held.map_or(line, |held| {
-            let widened = held.line_extent(face, input.lengths.grid);
-            line.holding(widened, piece.baseline_shift)
-        })
+    if let Some(placeholders) = input.placeholders {
+        return placeholders.line_extent(input, pieces, layout);
+    }
+    pieces.iter().fold(FontExtent::NONE, |line, piece| {
+        line.holding(piece_extent(piece, layout), piece.baseline_shift)
     })
+}
+
+// The extent of the typeface of `piece` at the size its text asks for.
+#[inline]
+pub(crate) fn piece_extent(piece: &Piece, layout: &LayoutBody) -> FontExtent {
+    font_extent(&layout.faces()[piece.face], piece.advances.of_line())
 }

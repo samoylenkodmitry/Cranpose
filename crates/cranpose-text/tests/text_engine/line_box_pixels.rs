@@ -41,7 +41,7 @@ fn layout(
         &LayoutInput {
             text,
             spans: &spans,
-            placeholders: &[],
+            placeholders: None,
             paragraph: &ParagraphStyle {
                 line_height: TextUnit::Sp(sizes.line_height),
                 line_height_style: Some(line_height_style),

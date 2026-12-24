@@ -6,7 +6,6 @@ pub(crate) mod layout_cache;
 mod layout_input;
 /// Text measurement, line wrapping and cursor hit testing.
 pub mod measure;
-mod paragraph_inputs;
 mod prepared_text_layout;
 pub(crate) mod recent_values;
 mod returning_texts;

@@ -3,13 +3,10 @@ use std::ops::Range;
 use crate::{
     advance_scale::{AdvanceScale, round_advances},
     bidi_level::BidiLevel,
-    font_family_resolver::FontFamilyResolver,
-    index_range::narrow,
     itemizer::TextItem,
     layout_input::LayoutInput,
-    placeholder::PLACEHOLDER_GLYPH,
     script::Script,
-    shaped_glyphs::{BreakBefore, ShapedGlyph, ShapedGlyphs},
+    shaped_glyphs::{ShapedGlyph, ShapedGlyphs},
     shaper::Shaper,
     shaping_span::ShapingSpan,
     typeface::Typeface,
@@ -175,46 +172,6 @@ pub(crate) fn part_glyphs(
     };
     shape_item(shaper, input, &reshaped, (input.text, part), glyphs);
     start..glyphs.len()
-}
-
-// Puts a glyph that draws nothing in place of the glyphs of each of `items`
-// that a placeholder of `input` takes the place of, in the typeface its span
-// asks for. The room of a placeholder is the spacing of its first item's
-// glyph, which any width takes exactly.
-#[inline(never)]
-pub(crate) fn hold_placeholders(
-    input: &LayoutInput<'_>,
-    resolver: &FontFamilyResolver,
-    faces: &mut crate::small_one::SmallOneWord<Typeface>,
-    items: &mut [ShapedItem],
-    glyphs: &mut ShapedGlyphs,
-) {
-    for placeholder in input.placeholders {
-        let Some(span) = input.spans.get(placeholder.span) else {
-            continue;
-        };
-        for item in items
-            .iter_mut()
-            .filter(|item| item.span == placeholder.span)
-        {
-            let start = glyphs.len();
-            glyphs.push_plain(ShapedGlyph::new(
-                PLACEHOLDER_GLYPH,
-                narrow(item.text.start),
-                0,
-                BreakBefore::Safe,
-            ));
-            item.glyphs = start..glyphs.len();
-            item.spacing = if item.text.start == span.range.start {
-                placeholder.width
-            } else {
-                0.0
-            };
-            if let Some(face) = resolver.resolve(span.font) {
-                item.face = face_index(faces, face);
-            }
-        }
-    }
 }
 
 // The index of `face` in `faces`, added when missing.

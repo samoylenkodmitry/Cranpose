@@ -97,6 +97,13 @@ pub struct FontExtent {
 }
 
 impl FontExtent {
+    // The extent of no text.
+    pub(crate) const NONE: Self = Self {
+        ascent: 0.0,
+        descent: 0.0,
+        line_gap: 0.0,
+    };
+
     /// Creates an extent from `ascent`, `descent` and `line_gap`, all in the same unit.
     pub fn new(ascent: f32, descent: f32, line_gap: f32) -> Self {
         Self {

@@ -2,10 +2,9 @@ use std::ops::Range;
 
 use cranpose_text::{
     AdvanceRounding, FontFamily, FontFamilyResolver, FontFeatureSettings, FontRequest, FontStyle,
-    FontWeight, LayoutInput, ParagraphLengths, Placeholder, PlaceholderBox, RangeStyle,
-    ShapingSpan,
+    FontWeight, LayoutInput, ParagraphLengths, ShapingSpan,
 };
-use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, whole};
+use cranpose_ui_graphics::DEFAULT_FONT_SIZE;
 use smallvec::SmallVec;
 
 use super::{AnnotatedString, SpanStyle, TextMotion, TextStyle, TextUnit, text_frame::TextFrame};
@@ -21,7 +20,7 @@ pub(crate) struct TextUnits {
 
 impl TextUnits {
     // A size in sp, in pixels.
-    fn sp(self, sp: f32) -> f32 {
+    pub(crate) fn sp(self, sp: f32) -> f32 {
         self.density.font_scale_curve().sp_to_dp(sp) * self.factor
     }
 }
@@ -142,20 +141,19 @@ impl<'a> ParagraphSpans<'a> {
         }
     }
 
-    // The input that lays `text`, as `engine_text` gives it, out in its
-    // style: `spans`, these with their typefaces, and `placeholders` in
-    // `frame`, by the lengths that the whole text shares.
+    // The input that lays `text` out in its style in `frame`: `spans`, these
+    // with their typefaces, by the lengths that the whole text shares.
     pub(crate) fn input<'b>(
         &self,
         (text, style): (&'b str, &'b TextStyle),
-        (spans, placeholders): (&'b [ShapingSpan<'b>], &'b [PlaceholderBox]),
+        spans: &'b [ShapingSpan<'b>],
         frame: TextFrame,
         shared: SharedLengths,
     ) -> LayoutInput<'b> {
         LayoutInput {
             text,
             spans,
-            placeholders,
+            placeholders: None,
             paragraph: &style.paragraph_style,
             lengths: ParagraphLengths {
                 advances: match style.paragraph_style.text_motion {
@@ -200,28 +198,6 @@ impl<'a> ParagraphSpans<'a> {
             .collect()
     }
 
-    // The room of `held`, a placeholder of the text, in pixels: as wide as the
-    // whole device pixels it takes. `None` inside another placeholder.
-    pub(crate) fn placeholder_box(&self, held: &RangeStyle<Placeholder>) -> Option<PlaceholderBox> {
-        let span = self
-            .stretches
-            .iter()
-            .position(|stretch| stretch.text == held.range)?;
-        let size = self.stretches[span].style.size;
-        let length = |unit: TextUnit| match unit {
-            TextUnit::Sp(sp) if sp.is_finite() => self.units.sp(sp).max(0.0),
-            TextUnit::Em(em) if em.is_finite() => (em * size).max(0.0),
-            _ => 0.0,
-        };
-        let grid = self.lengths.grid;
-        Some(PlaceholderBox {
-            span,
-            width: whole::ceil(length(held.item.width) * grid) / grid,
-            height: length(held.item.height),
-            align: held.item.placeholder_vertical_align,
-        })
-    }
-
     // How far above the line's baseline a stretch's baseline sits, in
     // pixels: Compose's `BaselineShiftSpan`, the shift times the ascent of
     // the font the stretch asks for, cut to whole device pixels.
@@ -252,7 +228,7 @@ fn stretches<'a>(
     base: ShapingStyle<'a>,
     units: TextUnits,
 ) -> SmallVec<[Stretch<'a>; 1]> {
-    if text.span_styles().is_empty() && text.placeholders().is_empty() {
+    if text.span_styles().is_empty() {
         return SmallVec::from_buf([Stretch {
             text: 0..text.text().len(),
             style: base,
@@ -261,8 +237,8 @@ fn stretches<'a>(
     spanned_stretches(text, base, units)
 }
 
-// `stretches` of a text with span styles or placeholders. Out of line, as
-// most text has none.
+// `stretches` of a text with span styles. Out of line, as most text has
+// none.
 #[inline(never)]
 fn spanned_stretches<'a>(
     text: &'a AnnotatedString,
@@ -270,22 +246,9 @@ fn spanned_stretches<'a>(
     units: TextUnits,
 ) -> SmallVec<[Stretch<'a>; 1]> {
     let stretch = |text: Range<usize>, style: ShapingStyle<'a>| Stretch { text, style };
-    let mut boundaries = text.span_boundaries();
-    let placeholders = text.placeholders();
-    if !placeholders.is_empty() {
-        let edges = placeholders.iter().map(|placeholder| &placeholder.range);
-        // A placeholder is one stretch, whatever spans end inside it.
-        boundaries.retain(|edge| {
-            let mut inside = edges.clone().filter(|range| range.start < *edge);
-            inside.all(|range| range.end <= *edge)
-        });
-        boundaries.extend(edges.flat_map(|range| [range.start, range.end]));
-        boundaries.sort_unstable();
-        boundaries.dedup();
-    }
+    let boundaries = text.span_boundaries();
     let mut stretches: SmallVec<[Stretch<'a>; 1]> =
         SmallVec::with_capacity(boundaries.len().saturating_sub(1));
-    let mut after_placeholder = false;
     for edges in boundaries.windows(2) {
         let range = edges[0]..edges[1];
         let style = text
@@ -293,14 +256,8 @@ fn spanned_stretches<'a>(
             .iter()
             .filter(|span| span.range.start <= range.start && range.end <= span.range.end)
             .fold(base, |style, span| style.over(&span.item, units));
-        let apart = std::mem::replace(
-            &mut after_placeholder,
-            placeholders.iter().any(|held| held.range == range),
-        );
         match stretches.last_mut() {
-            Some(last) if last.style == style && !apart && !after_placeholder => {
-                last.text.end = range.end;
-            }
+            Some(last) if last.style == style => last.text.end = range.end,
             _ => stretches.push(stretch(range, style)),
         }
     }
