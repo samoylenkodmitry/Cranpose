@@ -13,6 +13,8 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use cranpose_ui_graphics::{FxHashMap, PrecompiledShader};
 
 use crate::lazy_resource::LazyGpuResource;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::pipeline_disk_cache::SPIRV_HEADER_WORDS;
 
 mod framework_runtime_shaders {
     include!(concat!(env!("OUT_DIR"), "/framework_runtime_shaders.rs"));
@@ -234,13 +236,13 @@ fn precompiled_module_key(
                 .is_some_and(|b| !b.is_empty()),
             wgpu::Backend::Vulkan => precompiled
                 .spirv
-                .as_deref()
-                .is_some_and(|b| b.len() >= 20 && b.len().is_multiple_of(4)),
+                .as_ref()
+                .is_some_and(|words| words.holds(SPIRV_HEADER_WORDS)),
             wgpu::Backend::Noop => {
                 precompiled
                     .spirv
-                    .as_deref()
-                    .is_some_and(|b| !b.is_empty() && b.len().is_multiple_of(4))
+                    .as_ref()
+                    .is_some_and(|words| words.holds(1))
                     || precompiled.wgsl.as_deref().is_some_and(|w| !w.is_empty())
             }
             _ => false,

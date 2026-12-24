@@ -26,6 +26,15 @@ readonly WORKER_CPU_PERCENT_BESIDE_CI=25
 # to 0.34 of a core. Beside CI the holder takes two thirds of the workers'
 # share and the others the rest, so the sum stays.
 readonly HOLDER_SLICE="${WORKER_SLICE%.slice}first.slice"
+# At most this many shared commands outside CI work at once; the others wait in
+# the order in which they came (worker_slot.py). On 2026-12-24 seven checkouts
+# built beside the jobs of CI on samarch-1, and its 12 CPUs had a load of 91.
+# The workers on macm3 have a queue of their own, so macOS has no limit here.
+WORKER_SLOTS="${CRANPOSE_WORKER_SLOTS:-}"
+if [ -z "$WORKER_SLOTS" ] && [ "$(uname 2>/dev/null)" = "Linux" ]; then
+    WORKER_SLOTS=3
+fi
+readonly WORKER_SLOTS
 # Every job of CI that works under the shared lock holds this file shared.
 readonly HOST_CI_WORK_FILE="$HOST_CAPACITY_LOCK_FILE.ci"
 # The watch of worker_first.sh holds this file shared while its holder works. The
@@ -79,6 +88,24 @@ ci_works() (
     exec 5>"$HOST_CI_WORK_FILE" || exit
     ! host_capacity_flock -n -x 5
 )
+
+# Waits for a slot and holds it on fd 3. Call it before any wait for the host
+# lock: a worker in the line must not keep a measurement from the host. A command
+# inside a lock works in the slot of the command around it. One that first waits
+# for fatlto.lock works alone behind it, so it takes no slot from the others.
+worker_takes_slot() {
+    if [ "${GITHUB_ACTIONS:-}" = "true" ] || [ -z "$WORKER_SLOTS" ] \
+        || [ -n "${CRANPOSE_HOST_LOCK_HELD:-}${CRANPOSE_WORKER_FIRST:-}" ]; then
+        return 0
+    fi
+    local ticket="$HOST_CAPACITY_LOCK_FILE.worker-$$"
+    exec 3>"$ticket" || return
+    python3 "$1/worker_slot.py" 3 "$ticket" "$HOST_CAPACITY_LOCK_FILE.workers" "$WORKER_SLOTS"
+}
+
+worker_leaves_slot() {
+    exec 3>&-
+}
 
 # Sets WORKER_PREFIX to the words that start a command with a worker's share.
 # shellcheck disable=SC2034 # with_host_lock.sh reads it
