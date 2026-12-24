@@ -307,7 +307,7 @@ impl DesktopAccessibilityBridge {
             Action::Click => {
                 let element = self.element_for(target)?;
                 return (element.enabled && element.clickable)
-                    .then_some((element.node_id, element.canvas_key));
+                    .then_some((element.node_id, element.canvas_key()));
             }
             Action::Focus => self.pending_focus.push(target),
             Action::Expand => self.pending_expansions.push((target, true)),
@@ -389,7 +389,7 @@ impl DesktopAccessibilityBridge {
             let Some(element) = self.element_for(target) else {
                 continue;
             };
-            let (node_id, canvas_key) = (element.node_id, element.canvas_key);
+            let (node_id, canvas_key) = (element.node_id, element.canvas_key());
             let named = accessibility::reader_actions(element).len();
             ran |= accessibility::run_reader_action(shell, |root| {
                 accessibility::perform_listed_action(root, node_id, canvas_key, named, index)
@@ -539,7 +539,7 @@ fn tree_update(
         }
     };
     for (index, (id, element)) in ids.iter().zip(elements).enumerate() {
-        let mut below = if element.canvas_key.is_none() {
+        let mut below = if element.canvas_key().is_none() {
             nested.remove(&Some(element.node_id)).unwrap_or_default()
         } else {
             Vec::new()
@@ -548,7 +548,7 @@ fn tree_update(
             replaced.was[index].is_some_and(|old| replaced.elements[old] == *element)
                 && old_nested
                     .get(&Some(element.node_id))
-                    .filter(|_| element.canvas_key.is_none())
+                    .filter(|_| element.canvas_key().is_none())
                     .map_or(below.is_empty(), |old_below| *old_below == below)
         });
         if unchanged {
@@ -598,7 +598,7 @@ fn nested_children(
 ) -> HashMap<Option<cranpose_core::NodeId>, Vec<NodeId>> {
     let containers: HashSet<cranpose_core::NodeId> = elements
         .iter()
-        .filter(|element| element.canvas_key.is_none())
+        .filter(|element| element.canvas_key().is_none())
         .map(|element| element.node_id)
         .collect();
     let mut nested: HashMap<Option<cranpose_core::NodeId>, Vec<NodeId>> = HashMap::default();
@@ -873,7 +873,8 @@ fn text_run_owner(id: NodeId) -> Option<(i32, usize)> {
 /// where the user asks. A control that is not a field, or one that holds a
 /// secret, has none.
 fn text_run_nodes(field_id: i32, element: &AccessibilityElement) -> Vec<(NodeId, Node)> {
-    let (Some(value), Some(_)) = (&element.value, element.details().text_selection) else {
+    let details = element.details();
+    let (Some(value), Some(_)) = (&details.value, details.text_selection) else {
         return Vec::new();
     };
     (0u32..)
@@ -929,8 +930,8 @@ fn text_position(
 /// Puts the caret, or the picked stretch of text, on the accesskit node of an
 /// editable field, in the characters of its text runs.
 fn apply_text_selection(node: &mut Node, field_id: i32, element: &AccessibilityElement) {
-    let (Some(value), Some((anchor, focus))) = (&element.value, element.details().text_selection)
-    else {
+    let details = element.details();
+    let (Some(value), Some((anchor, focus))) = (&details.value, details.text_selection) else {
         return;
     };
     let runs = text_runs(value);
@@ -966,7 +967,7 @@ fn selection_chars(
         None => i32::try_from(target.0).ok()?,
     };
     let element = snapshot.element(field_id)?;
-    let value = element.value.as_deref()?;
+    let value = element.details().value.as_deref()?;
     let runs = text_runs(value);
     if let Some((_, index)) = text_run_owner(target) {
         runs.get(index)?;

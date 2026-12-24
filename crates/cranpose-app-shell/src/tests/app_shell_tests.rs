@@ -67,7 +67,7 @@ where
     R::Error: Debug,
 {
     fn find(node: &cranpose_ui::SemanticsNode, name: &str) -> Option<NodeId> {
-        if !node.actions.is_empty() && node.accessibility_label().as_deref() == Some(name) {
+        if node.clickable && node.accessibility_label().as_deref() == Some(name) {
             return Some(node.node_id);
         }
         node.children.iter().find_map(|child| find(child, name))
@@ -2854,7 +2854,7 @@ fn a_text_field_named_by_the_app_keeps_that_name() {
     let tree = shell.semantics_tree().expect("a semantics tree");
     let field = find_editable_semantics(tree.root()).expect("the field is in the tree");
     assert_eq!(field.description.as_deref(), Some("Folder name"));
-    assert_eq!(field.text.as_deref(), Some("Milk"));
+    assert_eq!(field.details().text.as_deref(), Some("Milk"));
 }
 
 #[test]

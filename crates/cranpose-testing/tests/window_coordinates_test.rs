@@ -244,11 +244,14 @@ fn decorated_field_exposes_pasted_text_to_accessibility() {
     shell.update();
     let tree = shell.semantics_tree().expect("field semantics");
     let field = find(tree.root(), &|node| node.details().editable_text).expect("editable field");
-    assert!(field.text.as_deref().is_some_and(|text| text.contains('Z')));
     assert!(
-        !field.actions.is_empty(),
-        "the editable field exposes its actions"
+        field
+            .details()
+            .text
+            .as_deref()
+            .is_some_and(|text| text.contains('Z'))
     );
+    assert!(field.clickable, "the editable field can be clicked");
     assert_eq!(
         editable_fields(tree.root()),
         1,
