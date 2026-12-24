@@ -6,12 +6,15 @@ use std::{
     process::Command,
 };
 
+use cranpose_ui_graphics::PrecompiledWords;
 use naga::back::spv;
 
 use crate::analyze::{AnalyzedShader, fnv1a_bytes};
 
 pub(crate) struct SpirvEntry {
     pub(crate) path: PathBuf,
+    // The same words as an app carries them.
+    pub(crate) packed_path: PathBuf,
     pub(crate) library_hash: u64,
 }
 
@@ -330,8 +333,14 @@ fn compile_one_spv(
     }
     let final_bytes = fs::read(&spv_path)
         .map_err(|err| format!("read `{}` failed: {err}", spv_path.display()))?;
+    let packed_path = spv_path.with_extension("words");
+    if !packed_path.exists() {
+        fs::write(&packed_path, PrecompiledWords::pack(&final_bytes))
+            .map_err(|err| format!("write `{}` failed: {err}", packed_path.display()))?;
+    }
     Ok(SpirvEntry {
         path: spv_path,
+        packed_path,
         library_hash: fnv1a_bytes(&final_bytes),
     })
 }

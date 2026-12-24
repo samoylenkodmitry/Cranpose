@@ -457,14 +457,8 @@ pub use crate::{
     },
 };
 
-fn bytes_to_le_words(bytes: &[u8]) -> Vec<u32> {
-    bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&chunk| u32::from_le_bytes(chunk))
-        .collect()
-}
+// The words before the first instruction of a SPIR-V module.
+pub(crate) const SPIRV_HEADER_WORDS: usize = 5;
 
 pub(crate) fn create_passthrough_shader_module(
     device: &wgpu::Device,
@@ -498,25 +492,21 @@ pub(crate) fn create_passthrough_shader_module(
             }
         }
         wgpu::Backend::Vulkan => {
-            let bytes = precompiled
+            let words = precompiled
                 .spirv
-                .as_deref()
-                .filter(|b| b.len() >= 20 && b.len().is_multiple_of(4))?;
+                .as_ref()
+                .filter(|words| words.holds(SPIRV_HEADER_WORDS))?;
             wgpu::ShaderModuleDescriptorPassthrough {
                 label: Some("RuntimeShader Precompiled SPIR-V"),
-                spirv: Some(Cow::Owned(bytes_to_le_words(bytes))),
+                spirv: Some(Cow::Owned(words.to_words())),
                 ..Default::default()
             }
         }
         wgpu::Backend::Noop => {
-            if let Some(bytes) = precompiled
-                .spirv
-                .as_deref()
-                .filter(|b| !b.is_empty() && b.len().is_multiple_of(4))
-            {
+            if let Some(words) = precompiled.spirv.as_ref().filter(|words| words.holds(1)) {
                 wgpu::ShaderModuleDescriptorPassthrough {
                     label: Some("RuntimeShader Precompiled Custom Binary"),
-                    spirv: Some(Cow::Owned(bytes_to_le_words(bytes))),
+                    spirv: Some(Cow::Owned(words.to_words())),
                     ..Default::default()
                 }
             } else {
@@ -562,21 +552,19 @@ pub(crate) fn create_precompiled_stage_passthrough_module(
                 ..Default::default()
             }
         }
-        (wgpu::Backend::Vulkan, PrecompiledStagePayload::BinaryWords(bytes))
-            if bytes.len() >= 20 && bytes.len().is_multiple_of(4) =>
+        (wgpu::Backend::Vulkan, PrecompiledStagePayload::BinaryWords(words))
+            if words.holds(SPIRV_HEADER_WORDS) =>
         {
             wgpu::ShaderModuleDescriptorPassthrough {
                 label: Some("Fixed Shader Precompiled SPIR-V"),
-                spirv: Some(Cow::Owned(bytes_to_le_words(bytes.as_ref()))),
+                spirv: Some(Cow::Owned(words.to_words())),
                 ..Default::default()
             }
         }
-        (wgpu::Backend::Noop, PrecompiledStagePayload::BinaryWords(bytes))
-            if !bytes.is_empty() && bytes.len().is_multiple_of(4) =>
-        {
+        (wgpu::Backend::Noop, PrecompiledStagePayload::BinaryWords(words)) if words.holds(1) => {
             wgpu::ShaderModuleDescriptorPassthrough {
                 label: Some("Fixed Shader Precompiled Custom Binary"),
-                spirv: Some(Cow::Owned(bytes_to_le_words(bytes.as_ref()))),
+                spirv: Some(Cow::Owned(words.to_words())),
                 ..Default::default()
             }
         }
@@ -597,12 +585,19 @@ pub(crate) fn create_vulkan_spirv_passthrough_module(
     device: &wgpu::Device,
     bytes: &[u8],
 ) -> Option<wgpu::ShaderModule> {
-    if bytes.len() < 20 || !bytes.len().is_multiple_of(4) {
+    if bytes.len() < SPIRV_HEADER_WORDS * 4 || !bytes.len().is_multiple_of(4) {
         return None;
     }
     let desc = wgpu::ShaderModuleDescriptorPassthrough {
         label: Some("Cached Folded SPIR-V Stage"),
-        spirv: Some(std::borrow::Cow::Owned(bytes_to_le_words(bytes))),
+        spirv: Some(std::borrow::Cow::Owned(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&chunk| u32::from_le_bytes(chunk))
+                .collect(),
+        )),
         ..Default::default()
     };
     Some(create_validated_passthrough_module(device, desc))

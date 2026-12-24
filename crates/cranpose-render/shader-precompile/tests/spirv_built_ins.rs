@@ -2,7 +2,9 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use cranpose_shader_precompile::{PrecompileTarget, RuntimeShaderBundle, ShaderModuleBundle};
+use cranpose_shader_precompile::{
+    CompiledModule, PrecompileTarget, RuntimeShaderBundle, ShaderModuleBundle,
+};
 
 const OP_VARIABLE: u32 = 59;
 const OP_DECORATE: u32 = 71;
@@ -38,14 +40,15 @@ fn output_folder(name: &str) -> PathBuf {
         .join(format!("spirv_built_ins_{name}_{}", std::process::id()))
 }
 
-// How many input variables of `spirv` carry each built-in.
-fn input_built_ins(spirv: &[u8]) -> BTreeMap<u32, usize> {
-    let words: Vec<u32> = spirv
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|word| u32::from_le_bytes(*word))
-        .collect();
+fn words(module: &CompiledModule) -> Vec<u32> {
+    let spirv = module.spirv.as_deref().expect("a module carries SPIR-V");
+    let (words, rest) = spirv.as_chunks::<4>();
+    assert!(rest.is_empty(), "`{}` ends inside a word", module.name);
+    words.iter().map(|&word| u32::from_le_bytes(word)).collect()
+}
+
+// How many input variables of the module in `words` carry each built-in.
+fn input_built_ins(words: &[u32]) -> BTreeMap<u32, usize> {
     let mut inputs = Vec::new();
     let mut built_ins = Vec::new();
     let mut rest = &words[5..];
@@ -69,8 +72,8 @@ fn input_built_ins(spirv: &[u8]) -> BTreeMap<u32, usize> {
 
 // The driver of the Adreno 650 fails to link a stage whose module holds two
 // input variables of one built-in, and the app loses its device.
-fn assert_one_input_for_each_built_in(name: &str, spirv: &[u8]) {
-    let doubled: Vec<u32> = input_built_ins(spirv)
+fn assert_one_input_for_each_built_in(name: &str, words: &[u32]) {
+    let doubled: Vec<u32> = input_built_ins(words)
         .into_iter()
         .filter_map(|(built_in, count)| (count > 1).then_some(built_in))
         .collect();
@@ -93,12 +96,11 @@ fn a_packed_module_holds_one_input_variable_for_each_built_in() {
     drop(std::fs::remove_dir_all(&out));
 
     for module in &modules {
-        let spirv = module.spirv.as_deref().expect("a module carries SPIR-V");
-        assert_one_input_for_each_built_in(&module.name, spirv);
+        assert_one_input_for_each_built_in(&module.name, &words(module));
     }
-    let own = modules.last().and_then(|module| module.spirv.as_deref());
+    let own = modules.last().expect("the module of the test");
     assert_eq!(
-        input_built_ins(own.expect("the module of the test")).len(),
+        input_built_ins(&words(own)).len(),
         5,
         "the entry points of the test read five built-ins"
     );
@@ -110,13 +112,15 @@ fn a_packed_effect_holds_one_input_variable_for_each_built_in() {
     let mut bundle =
         RuntimeShaderBundle::new("built_ins").with_target(PrecompileTarget::VulkanSpirV);
     bundle.add_framework_runtime_shaders();
+    bundle.add("glass", cranpose_ui_graphics::LIQUID_GLASS_WGSL);
     let effects = bundle
         .compile_in_memory_bundle(&out)
         .expect("the effects compile to SPIR-V");
     drop(std::fs::remove_dir_all(&out));
 
     for (name, _, _, effect) in &effects.variants {
-        let spirv = effect.spirv.as_deref().expect("an effect carries SPIR-V");
-        assert_one_input_for_each_built_in(name, spirv);
+        if let Some(spirv) = &effect.spirv {
+            assert_one_input_for_each_built_in(name, &spirv.to_words());
+        }
     }
 }

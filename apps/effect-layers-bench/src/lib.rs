@@ -23,6 +23,6 @@ pub use report::{
 pub use web::{render_effect_delayed_reuse, render_effect_reference, run_effect_launch};
 #[cfg(any(feature = "renderer-wgpu", feature = "web"))]
 pub use wgpu_shell::{
-    FirstFrameMode, SettleState, StepMemory, frame_sample_from_stats, init_effect_shell,
-    record_wgpu_step, step_outcome,
+    FirstFrameMode, ReuseState, SettleState, StepMemory, frame_sample_from_stats,
+    init_effect_shell, record_wgpu_step, step_outcome,
 };

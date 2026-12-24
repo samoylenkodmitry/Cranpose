@@ -106,25 +106,16 @@ fi
 # `--shared` builds instead of the robot suite's own build step.
 enable_local_sccache
 
-# A measurement that waits holds back every later build of the host. Outside
-# CI it would stop the jobs of CI behind the one that works now.
-leave_the_host_to_ci() {
-  if [[ "${GITHUB_ACTIONS:-}" != "true" ]] && ci_works; then
-    echo "with_host_lock: a job of CI works here, so no measurement outside CI starts; run it on a quiet host" >&2
-    exit 75
-  fi
-}
-
 flock_mode="-s"
 fail_on_timeout=0
 if [[ "$mode" == "exclusive" ]]; then
-  leave_the_host_to_ci
+  if measurement_leaves_host; then exit 75; fi
   flock_mode="-x"
   fail_on_timeout=1
   host_capacity_turnstile_hold
-  # A job of CI may have worked again before it opened the turnstile.
-  leave_the_host_to_ci
+  if measurement_leaves_host; then exit 75; fi
 else
+  worker_takes_slot "$SCRIPT_DIR"
   host_capacity_shared_admission
 fi
 
@@ -203,7 +194,7 @@ trap 'forward_cancel INT 130' INT
 
 set -m
 (
-  exec 4>&- 7>&- 8>&- 9>&-
+  exec 3>&- 4>&- 7>&- 8>&- 9>&-
   # Catch TERM/INT so the recovery shell waits for its foreground command to
   # finish cleaning up before exiting and never starts an unwrapped rerun.
   # execve(2) resets caught signals to SIG_DFL for the child command itself.

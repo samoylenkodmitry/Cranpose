@@ -116,8 +116,13 @@ pub(crate) struct ComposerStacks {
 /// such as a deep first composition.
 const SPARE_STACK_CAPACITY: usize = 256;
 
+// A layout that composes its items while it measures has a composer for itself
+// and one for the item, and a layout of that kind in the item has two more.
+// Each of them takes its own stacks.
+const SPARE_STACKS: usize = 4;
+
 fn spare_composer_stacks() -> ComposerStacks {
-    crate::thread_state::try_runtimes(|state| state.spare_composer_stacks.take())
+    crate::thread_state::try_runtimes(|state| state.spare_composer_stacks.borrow_mut().pop())
         .flatten()
         .unwrap_or_default()
 }
@@ -146,7 +151,12 @@ fn recycle_composer_stacks(mut stacks: ComposerStacks) {
     slot_hosts.clear();
     parent_stack.clear();
     scope_stack.clear();
-    crate::thread_state::try_runtimes(|state| state.spare_composer_stacks.set(Some(stacks)));
+    crate::thread_state::try_runtimes(|state| {
+        let mut spare = state.spare_composer_stacks.borrow_mut();
+        if spare.len() < SPARE_STACKS {
+            spare.push(stacks);
+        }
+    });
 }
 
 pub(crate) struct ComposerCore {

@@ -60,13 +60,86 @@ impl PrecompiledStageKey {
     }
 }
 
+/// The 32-bit words of a SPIR-V module or of another backend's binary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrecompiledWords {
+    /// Four little-endian bytes for each word.
+    Plain(Cow<'static, [u8]>),
+    /// One to five bytes for each word, from [`Self::pack`]. Most words of
+    /// SPIR-V are small numbers, so a module takes about half the space.
+    Packed(Cow<'static, [u8]>),
+}
+
+impl PrecompiledWords {
+    /// The bytes of [`Self::Packed`] for the little-endian words in `plain`:
+    /// seven bits of a word in each byte, the lowest first, with the top bit
+    /// set where the word goes on.
+    pub fn pack(plain: &[u8]) -> Vec<u8> {
+        let mut packed = Vec::with_capacity(plain.len());
+        for mut word in little_endian_words(plain) {
+            while word >= GOES_ON.into() {
+                packed.push(word.to_le_bytes()[0] | GOES_ON);
+                word >>= PACKED_BITS;
+            }
+            packed.push(word.to_le_bytes()[0]);
+        }
+        packed
+    }
+
+    /// Whether these bytes are at least `count` words, the last one whole.
+    pub fn holds(&self, count: usize) -> bool {
+        match self {
+            Self::Plain(bytes) => bytes.len().is_multiple_of(4) && bytes.len() / 4 >= count,
+            Self::Packed(bytes) => {
+                bytes.last().is_none_or(|&byte| byte < GOES_ON)
+                    && last_bytes(bytes).take(count).count() == count
+            }
+        }
+    }
+
+    /// The words as a driver reads them.
+    pub fn to_words(&self) -> Vec<u32> {
+        match self {
+            Self::Plain(bytes) => little_endian_words(bytes).collect(),
+            Self::Packed(bytes) => unpack(bytes),
+        }
+    }
+}
+
+const PACKED_BITS: u32 = 7;
+const GOES_ON: u8 = 1 << PACKED_BITS;
+
+fn little_endian_words(bytes: &[u8]) -> impl Iterator<Item = u32> + use<'_> {
+    let (words, _) = bytes.as_chunks::<4>();
+    words.iter().map(|&word| u32::from_le_bytes(word))
+}
+
+fn last_bytes(packed: &[u8]) -> impl Iterator<Item = &u8> {
+    packed.iter().filter(|&&byte| byte < GOES_ON)
+}
+
+fn unpack(packed: &[u8]) -> Vec<u32> {
+    let mut words = Vec::with_capacity(last_bytes(packed).count());
+    let (mut word, mut shift) = (0, 0);
+    for &byte in packed {
+        word |= u32::from(byte & !GOES_ON).wrapping_shl(shift);
+        if byte < GOES_ON {
+            words.push(word);
+            (word, shift) = (0, 0);
+        } else {
+            shift += PACKED_BITS;
+        }
+    }
+    words
+}
+
 /// Target-specific bytecode or folded source carried by a [`PrecompiledStage`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PrecompiledStagePayload {
     /// Apple Metal `.metallib` AIR archive bytes.
     MetalLib(Cow<'static, [u8]>),
-    /// Little-endian 4-byte-aligned SPIR-V or external backend binary words.
-    BinaryWords(Cow<'static, [u8]>),
+    /// SPIR-V or external backend binary words.
+    BinaryWords(PrecompiledWords),
     /// Folded WGSL source for WebGPU or custom WGSL backends.
     Wgsl(Cow<'static, str>),
 }
@@ -97,8 +170,8 @@ pub struct PrecompiledShader {
     pub fragment_entry: Cow<'static, str>,
     /// Precompiled Apple Metal library bytes (`.metallib`, AIR bytecode).
     pub metallib: Option<Cow<'static, [u8]>>,
-    /// Precompiled Vulkan SPIR-V bytecode (little-endian 32-bit words).
-    pub spirv: Option<Cow<'static, [u8]>>,
+    /// Precompiled Vulkan SPIR-V bytecode.
+    pub spirv: Option<PrecompiledWords>,
     /// Pre-folded, compacted WGSL source for WebGPU targets (dead branches and
     /// unused helpers already pruned from specialized override constants).
     pub wgsl: Option<Cow<'static, str>>,

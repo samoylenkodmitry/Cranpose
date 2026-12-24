@@ -1,7 +1,7 @@
 use cranpose_ui_graphics::whole;
 use cranpose_ui_layout::{
-    Axis, Constraints, MeasurePolicy, MeasureResult, MeasureScope, ParentData, Placement,
-    bias_offset, round_to_px,
+    Axis, Constraints, FlexParentData, MeasurePolicy, MeasureResult, MeasureScope, ParentData,
+    Placement, bias_offset, round_to_px,
 };
 
 use super::{
@@ -420,7 +420,7 @@ impl FlexMeasurePolicy {
         let mut shares = WeightShares::new(remaining_main, weights, self.density);
         let mut max_cross_size = 0.0_f32;
         for (child, measurable) in children.iter_mut().zip(measurables) {
-            let data = &child.data;
+            let data = child.data;
             if !data.has_weight() {
                 continue;
             }
@@ -460,7 +460,7 @@ impl FlexMeasurePolicy {
     fn push_placement(
         &self,
         placeable: &cranpose_ui_layout::Placeable,
-        data: &ParentData,
+        data: FlexParentData,
         (main_pos, container_cross, before_baseline, container_width): (f32, f32, f32, f32),
         placements: &mut Vec<Placement>,
     ) {
@@ -631,7 +631,7 @@ impl FlexMeasurePolicy {
         }
         let mut stack: [FlexChild; SMALL_LIMIT] = std::array::from_fn(|_| FlexChild::default());
         for (slot, child) in stack.iter_mut().zip(measurables) {
-            let data = child.parent_data();
+            let data = child.flex_parent_data();
             if data.has_weight() {
                 return None;
             }
@@ -687,7 +687,7 @@ impl FlexMeasurePolicy {
     fn cross_axis_position(
         &self,
         placeable: &cranpose_ui_layout::Placeable,
-        parent_data: &ParentData,
+        parent_data: FlexParentData,
         container_cross: f32,
         before_baseline: f32,
     ) -> f32 {
@@ -741,20 +741,18 @@ fn child_main_range(
 
 /// The weight of a child that shares the main axis by weight.
 fn child_weight(measurable: MeasurableRef<'_>) -> Option<f32> {
-    measurable
-        .flex_parent_data()
-        .map(|data| data.weight)
-        .filter(|weight| *weight > 0.0)
+    let data = measurable.flex_parent_data();
+    data.has_weight().then_some(data.weight)
 }
 
 /// The measured children with their parent data: every child, once both
 /// measuring passes ran, since each child is fixed or weighted.
 fn measured(
     children: &[FlexChild],
-) -> impl Iterator<Item = (&cranpose_ui_layout::Placeable, &ParentData)> {
+) -> impl Iterator<Item = (&cranpose_ui_layout::Placeable, FlexParentData)> {
     children
         .iter()
-        .filter_map(|child| Some((child.placeable.as_ref()?, &child.data)))
+        .filter_map(|child| Some((child.placeable.as_ref()?, child.data)))
 }
 
 #[derive(Clone, Copy)]
@@ -789,6 +787,11 @@ impl MeasurePolicy for FlexMeasurePolicy {
         MeasureResult::new(measurement, placements)
     }
 
+    /// A child's weight, or where it sits across the row or column.
+    fn reads_parent_data_change(&self, before: &ParentData, after: &ParentData) -> bool {
+        FlexParentData::from(before) != FlexParentData::from(after)
+    }
+
     /// A row or column of unweighted children holds while each child holds
     /// under the main-axis space the ones before it leave, the spacing
     /// after each keeps its full width, and the bounds still fit the sum.
@@ -810,7 +813,7 @@ impl MeasurePolicy for FlexMeasurePolicy {
         let mut total_main = 0.0_f32;
         let mut cross_size = 0.0_f32;
         for measurable in measurables {
-            if measurable.parent_data().has_weight() {
+            if measurable.flex_parent_data().has_weight() {
                 return None;
             }
             let (child, hold) = measurable.measured_hold()?;
@@ -884,7 +887,7 @@ impl MeasurePolicy for FlexMeasurePolicy {
         let mut has_weighted = false;
         children.reserve(measurables.len());
         for child in measurables {
-            let data = child.parent_data();
+            let data = child.flex_parent_data();
             if data.has_weight() {
                 has_weighted = true;
             }

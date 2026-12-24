@@ -29,7 +29,7 @@ use cranpose_ui_graphics::{
 use web_time::Instant;
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::lazy_resource::LazyGpuResource;
+use crate::{lazy_resource::LazyGpuResource, pipeline_disk_cache::SPIRV_HEADER_WORDS};
 
 mod framework_fixed_shaders {
     include!(concat!(env!("OUT_DIR"), "/framework_fixed_shaders.rs"));
@@ -332,12 +332,10 @@ fn payload_matches_native_device(
     }
     match (backend, payload) {
         (wgpu::Backend::Metal, PrecompiledStagePayload::MetalLib(bytes)) => !bytes.is_empty(),
-        (wgpu::Backend::Vulkan, PrecompiledStagePayload::BinaryWords(bytes)) => {
-            bytes.len() >= 20 && bytes.len().is_multiple_of(4)
+        (wgpu::Backend::Vulkan, PrecompiledStagePayload::BinaryWords(words)) => {
+            words.holds(SPIRV_HEADER_WORDS)
         }
-        (wgpu::Backend::Noop, PrecompiledStagePayload::BinaryWords(bytes)) => {
-            !bytes.is_empty() && bytes.len().is_multiple_of(4)
-        }
+        (wgpu::Backend::Noop, PrecompiledStagePayload::BinaryWords(words)) => words.holds(1),
         (wgpu::Backend::Noop, PrecompiledStagePayload::Wgsl(source)) => !source.is_empty(),
         _ => false,
     }

@@ -9,6 +9,7 @@
 //! module in `OUT_DIR` whose helpers return precompiled `RuntimeShader`s.
 
 mod analyze;
+mod bundle_emit;
 mod external;
 mod framework;
 mod inventory;
@@ -26,8 +27,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use analyze::analyze_runtime_shader;
-use cranpose_ui_graphics::FxHashSet;
+use analyze::{analyze_facts, analyze_runtime_shader};
+use bundle_emit::{
+    GeneratedBundle, emit_metallib_rs, emit_spirv_rs, emit_web_wgsl_rs, emit_wgsl_only_rs,
+};
 pub use external::{
     ExternalShaderInput, ExternalShaderOutput, ExternalStageInput, ExternalStageOutput,
     ExternalStageTarget,
@@ -122,6 +125,25 @@ pub struct CompiledBundle {
     pub binary_archive_archs: Vec<String>,
 }
 
+impl CompiledBundle {
+    fn with_facts(mut self, facts: &[analyze::AnalyzedShader]) -> Self {
+        for (name, source_hash, overrides_hash, shader) in compile_in_memory_wgsl_only(facts) {
+            self.shaders
+                .push((name.clone(), source_hash, shader.clone()));
+            self.variants
+                .push((name, source_hash, overrides_hash, shader));
+        }
+        self
+    }
+}
+
+// The target that a bundle was compiled for, its source and its archive.
+type EmittedTarget = (
+    PrecompileTarget,
+    GeneratedBundle,
+    Option<BinaryArchiveOutput>,
+);
+
 struct ShaderInput {
     name: String,
     wgsl: String,
@@ -138,6 +160,8 @@ pub struct RuntimeShaderBundle {
     metal_pipeline_descriptors: Vec<MetalPipelineDescriptor>,
     binary_archive_out_dir: Option<PathBuf>,
     shaders: Vec<ShaderInput>,
+    // the name and the text of each shader without a module of its own
+    facts: Vec<(String, String)>,
 }
 
 impl RuntimeShaderBundle {
@@ -150,6 +174,7 @@ impl RuntimeShaderBundle {
             metal_pipeline_descriptors: Vec::new(),
             binary_archive_out_dir: None,
             shaders: Vec::new(),
+            facts: Vec::new(),
         }
     }
 
@@ -233,6 +258,18 @@ impl RuntimeShaderBundle {
         self
     }
 
+    /// Adds what the renderer reads of a WGSL text before it draws with it
+    /// ([`cranpose_ui_graphics::PrecompiledShader::position_independent`] and
+    /// `sizes_input`), without a compiled module.
+    ///
+    /// Use it in place of [`Self::add`] for a text whose draws all set its
+    /// constants: they take the modules of [`Self::add_specialized`], and a
+    /// module of the whole text is code that no draw asks for.
+    pub fn add_facts(&mut self, name: impl Into<String>, wgsl: impl Into<String>) -> &mut Self {
+        self.facts.push((name.into(), wgsl.into()));
+        self
+    }
+
     /// Adds a pre-configured [`cranpose_ui_graphics::RuntimeShader`] (its WGSL
     /// source and active override constants) to the bundle.
     pub fn add_runtime_shader(
@@ -265,6 +302,13 @@ impl RuntimeShaderBundle {
             .collect()
     }
 
+    fn analyze_facts(&self) -> Result<Vec<analyze::AnalyzedShader>, String> {
+        self.facts
+            .iter()
+            .map(|(name, wgsl)| analyze_facts(name, wgsl))
+            .collect()
+    }
+
     /// Validates, precompiles into `cache_dir`, and returns in-memory
     /// `(name, source_hash, PrecompiledShader)` tuples for runtime/test use.
     pub fn compile_in_memory(
@@ -277,6 +321,13 @@ impl RuntimeShaderBundle {
     /// Validates, precompiles into `cache_dir`, and returns both in-memory
     /// shaders and any offline native Apple GPU binary archive produced.
     pub fn compile_in_memory_bundle(&self, cache_dir: &Path) -> Result<CompiledBundle, String> {
+        let facts = self.analyze_facts()?;
+        Ok(self
+            .compile_modules_in_memory(cache_dir)?
+            .with_facts(&facts))
+    }
+
+    fn compile_modules_in_memory(&self, cache_dir: &Path) -> Result<CompiledBundle, String> {
         fs::create_dir_all(cache_dir)
             .map_err(|err| format!("create `{}` failed: {err}", cache_dir.display()))?;
         let analyzed = self.analyze_all()?;
@@ -318,7 +369,8 @@ impl RuntimeShaderBundle {
         mut compile: impl FnMut(&ExternalShaderInput<'_>) -> Result<ExternalShaderOutput, String>,
     ) -> Result<CompiledBundle, String> {
         let analyzed = self.analyze_all()?;
-        external::compile_in_memory(&analyzed, &mut compile)
+        let facts = self.analyze_facts()?;
+        Ok(external::compile_in_memory(&analyzed, &mut compile)?.with_facts(&facts))
     }
 
     /// Validates, specializes, compiles each shader with `compile`, and writes
@@ -329,7 +381,8 @@ impl RuntimeShaderBundle {
         mut compile: impl FnMut(&ExternalShaderInput<'_>) -> Result<ExternalShaderOutput, String>,
     ) -> Result<PrecompileReport, String> {
         let analyzed = self.analyze_all()?;
-        external::build_into(&self.name, out_dir, &analyzed, &mut compile)
+        let facts = self.analyze_facts()?;
+        external::build_into(&self.name, out_dir, &analyzed, &facts, &mut compile)
     }
 
     /// Validates, precompiles, and writes `$OUT_DIR/<name>.rs`.
@@ -344,9 +397,11 @@ impl RuntimeShaderBundle {
         fs::create_dir_all(out_dir)
             .map_err(|err| format!("create `{}` failed: {err}", out_dir.display()))?;
         let analyzed = self.analyze_all()?;
+        let facts = self.analyze_facts()?;
         let generated_rs = out_dir.join(format!("{}.rs", self.name));
-        let (effective, code, archive) = if analyzed.is_empty() {
-            (PrecompileTarget::WgslOnly, emit_empty_rs(), None)
+        let (effective, generated, archive) = if analyzed.is_empty() {
+            let empty = GeneratedBundle::without_archive(Vec::new());
+            (PrecompileTarget::WgslOnly, empty, None)
         } else {
             self.emit_target(resolve_target(self.target, &analyzed), out_dir, &analyzed)?
         };
@@ -361,12 +416,12 @@ impl RuntimeShaderBundle {
             }
             None => (None, Vec::new()),
         };
-        fs::write(&generated_rs, code)
+        fs::write(&generated_rs, generated.finish(&facts))
             .map_err(|err| format!("write `{}` failed: {err}", generated_rs.display()))?;
         Ok(PrecompileReport {
             generated_rs,
             target: effective,
-            shader_count: analyzed.len(),
+            shader_count: analyzed.len() + facts.len(),
             binary_archive,
             binary_archive_archs,
         })
@@ -377,7 +432,7 @@ impl RuntimeShaderBundle {
         resolved: PrecompileTarget,
         out_dir: &Path,
         analyzed: &[analyze::AnalyzedShader],
-    ) -> Result<(PrecompileTarget, String, Option<BinaryArchiveOutput>), String> {
+    ) -> Result<EmittedTarget, String> {
         match resolved {
             PrecompileTarget::IosMetal
             | PrecompileTarget::IosSimulatorMetal
@@ -533,7 +588,9 @@ fn compile_in_memory_spirv(
                     vertex_entry: Cow::Borrowed("fullscreen_vs"),
                     fragment_entry: Cow::Borrowed("effect_fs"),
                     metallib: None,
-                    spirv: Some(Cow::Owned(bytes)),
+                    spirv: Some(cranpose_ui_graphics::PrecompiledWords::Plain(Cow::Owned(
+                        bytes,
+                    ))),
                     wgsl: None,
                     library_hash: entry.library_hash,
                     metal_binary_archive: false,
@@ -678,264 +735,13 @@ fn emit_apple(
     out_dir: &Path,
     analyzed: &[analyze::AnalyzedShader],
     archive_spec: &MetalArchiveSpec<'_>,
-) -> Result<(PrecompileTarget, String, Option<BinaryArchiveOutput>), String> {
+) -> Result<EmittedTarget, String> {
     ensure_apple_toolchain(sdk, target)?;
     let lib = metal::compile_metallib(sdk, bundle_name, out_dir, analyzed)?;
     let archive =
         metal_archive::compile_binary_archive(sdk, bundle_name, out_dir, &lib, archive_spec)?;
     let code = emit_metallib_rs(bundle_name, analyzed, &lib, archive.as_ref());
     Ok((target, code, archive))
-}
-
-pub(crate) fn emit_no_archive_consts(out: &mut String) {
-    out.push_str(
-        "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
-         pub const BINARY_ARCHIVE_FILE: Option<&str> = None;\n\
-         #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
-         pub const BINARY_ARCHIVE_ARCHS: &[&str] = &[];\n",
-    );
-}
-
-pub(crate) fn emit_empty_rs() -> String {
-    let mut out = String::new();
-    emit_no_archive_consts(&mut out);
-    out.push_str(
-        "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
-         pub fn precompiled(_name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> { None }\n\
-         #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
-         pub fn precompiled_variant(_source_hash: u64, _overrides_hash: u64) -> Option<cranpose_ui_graphics::PrecompiledShader> { None }\n\
-         #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
-         pub fn precompiled_variants() -> Vec<(u64, u64, cranpose_ui_graphics::PrecompiledShader)> { Vec::new() }\n",
-    );
-    out
-}
-
-pub(crate) struct GeneratedEntry {
-    name: String,
-    source_hash: u64,
-    overrides_hash: u64,
-    expr: String,
-}
-
-pub(crate) fn emit_lookup_fns(out: &mut String, entries: &[GeneratedEntry]) {
-    out.push_str(
-        "const ENTRIES: &[(&str, u64, u64, cranpose_ui_graphics::PrecompiledShader)] = &[\n",
-    );
-    let mut seen = FxHashSet::default();
-    let mut unique_indices = Vec::with_capacity(entries.len());
-    for (idx, entry) in entries.iter().enumerate() {
-        out.push_str(&format!(
-            "    ({:?}, 0x{:016x}u64, 0x{:016x}u64, {}),\n",
-            entry.name, entry.source_hash, entry.overrides_hash, entry.expr
-        ));
-        if seen.insert((entry.source_hash, entry.overrides_hash)) {
-            unique_indices.push(idx);
-        }
-    }
-    out.push_str("];\nconst UNIQUE_VARIANTS: &[usize] = &[");
-    for idx in unique_indices {
-        out.push_str(&format!("{idx}, "));
-    }
-    out.push_str(
-        "];\n\
-         #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
-         pub fn precompiled(name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> {\n\
-         \x20   ENTRIES.iter().find(|e| e.0 == name).map(|e| (e.1, e.3.clone()))\n\
-         }\n\
-         #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
-         pub fn precompiled_variant(source_hash: u64, overrides_hash: u64) -> Option<cranpose_ui_graphics::PrecompiledShader> {\n\
-         \x20   ENTRIES.iter().find(|e| e.1 == source_hash && e.2 == overrides_hash).map(|e| e.3.clone())\n\
-         }\n\
-         #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
-         pub fn precompiled_variants() -> Vec<(u64, u64, cranpose_ui_graphics::PrecompiledShader)> {\n\
-         \x20   UNIQUE_VARIANTS.iter().map(|&idx| {\n\
-         \x20       let (_, source_hash, overrides_hash, ref precompiled) = ENTRIES[idx];\n\
-         \x20       (source_hash, overrides_hash, precompiled.clone())\n\
-         \x20   }).collect()\n\
-         }\n",
-    );
-}
-
-pub(crate) struct PrecompiledExpr<'a> {
-    pub(crate) vertex_entry: &'a str,
-    pub(crate) fragment_entry: &'a str,
-    pub(crate) metallib: &'a str,
-    pub(crate) spirv: &'a str,
-    pub(crate) wgsl: &'a str,
-    pub(crate) library_hash: u64,
-    pub(crate) metal_binary_archive: bool,
-}
-
-fn format_precompiled_expr(
-    fields: &PrecompiledExpr<'_>,
-    shader: &analyze::AnalyzedShader,
-) -> String {
-    format!(
-        "cranpose_ui_graphics::PrecompiledShader {{\n\
-         \x20           vertex_entry: std::borrow::Cow::Borrowed({:?}),\n\
-         \x20           fragment_entry: std::borrow::Cow::Borrowed({:?}),\n\
-         \x20           metallib: {},\n\
-         \x20           spirv: {},\n\
-         \x20           wgsl: {},\n\
-         \x20           library_hash: 0x{:016x}u64,\n\
-         \x20           metal_binary_archive: {},\n\
-         \x20           position_independent: {},\n\
-         \x20           sizes_input: {},\n\
-         \x20       }}",
-        fields.vertex_entry,
-        fields.fragment_entry,
-        fields.metallib,
-        fields.spirv,
-        fields.wgsl,
-        fields.library_hash,
-        fields.metal_binary_archive,
-        shader.position_independent,
-        shader.sizes_input,
-    )
-}
-
-pub(crate) fn generated_entry(
-    shader: &analyze::AnalyzedShader,
-    fields: &PrecompiledExpr<'_>,
-) -> GeneratedEntry {
-    GeneratedEntry {
-        name: shader.name.clone(),
-        source_hash: shader.source_hash,
-        overrides_hash: shader.overrides_hash,
-        expr: format_precompiled_expr(fields, shader),
-    }
-}
-
-fn emit_wgsl_only_rs(analyzed: &[analyze::AnalyzedShader]) -> String {
-    let mut out = String::new();
-    emit_no_archive_consts(&mut out);
-    let fields = PrecompiledExpr {
-        vertex_entry: "fullscreen_vs",
-        fragment_entry: "effect_fs",
-        metallib: "None",
-        spirv: "None",
-        wgsl: "None",
-        library_hash: 0,
-        metal_binary_archive: false,
-    };
-    let entries: Vec<GeneratedEntry> = analyzed
-        .iter()
-        .map(|shader| generated_entry(shader, &fields))
-        .collect();
-    emit_lookup_fns(&mut out, &entries);
-    out
-}
-
-fn emit_metallib_rs(
-    bundle_name: &str,
-    analyzed: &[analyze::AnalyzedShader],
-    lib: &metal::MetalLibOutput,
-    archive: Option<&BinaryArchiveOutput>,
-) -> String {
-    let mut out = String::new();
-    out.push_str(&format!(
-        "const METALLIB: &[u8] = include_bytes!({:?});\n",
-        lib.path.to_string_lossy()
-    ));
-    match archive {
-        Some(built) => {
-            let filename = binary_archive_filename(bundle_name);
-            out.push_str(&format!(
-                "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\npub const BINARY_ARCHIVE_FILE: Option<&str> = Some({filename:?});\n"
-            ));
-            out.push_str(&format!(
-                "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\npub const BINARY_ARCHIVE_ARCHS: &[&str] = &{:?};\n",
-                built.archs
-            ));
-        }
-        None => emit_no_archive_consts(&mut out),
-    }
-    let has_binary_archive = archive.is_some();
-    let entries: Vec<GeneratedEntry> = analyzed
-        .iter()
-        .zip(&lib.fragment_entries)
-        .map(|(shader, frag)| {
-            let fields = PrecompiledExpr {
-                vertex_entry: &lib.vertex_entry,
-                fragment_entry: frag,
-                metallib: "Some(std::borrow::Cow::Borrowed(METALLIB))",
-                spirv: "None",
-                wgsl: "None",
-                library_hash: lib.library_hash,
-                metal_binary_archive: has_binary_archive,
-            };
-            generated_entry(shader, &fields)
-        })
-        .collect();
-    emit_lookup_fns(&mut out, &entries);
-    out
-}
-
-#[derive(Clone, Copy)]
-enum PayloadField {
-    SpirV,
-    WebWgsl,
-}
-
-fn emit_per_shader_rs(
-    analyzed: &[analyze::AnalyzedShader],
-    files: &[Option<(&Path, u64)>],
-    payload: PayloadField,
-) -> String {
-    let mut out = String::new();
-    emit_no_archive_consts(&mut out);
-    let include_macro = match payload {
-        PayloadField::SpirV => "include_bytes!",
-        PayloadField::WebWgsl => "include_str!",
-    };
-    let generated: Vec<GeneratedEntry> = analyzed
-        .iter()
-        .zip(files)
-        .map(|(shader, file)| {
-            let expr = file.map(|(path, _)| {
-                format!(
-                    "Some(std::borrow::Cow::Borrowed({include_macro}({:?})))",
-                    path.to_string_lossy()
-                )
-            });
-            let (spirv, wgsl) = match (payload, expr.as_deref()) {
-                (PayloadField::SpirV, Some(expr)) => (expr, "None"),
-                (PayloadField::WebWgsl, Some(expr)) => ("None", expr),
-                (_, None) => ("None", "None"),
-            };
-            let fields = PrecompiledExpr {
-                vertex_entry: "fullscreen_vs",
-                fragment_entry: "effect_fs",
-                metallib: "None",
-                spirv,
-                wgsl,
-                library_hash: file.map_or(0, |(_, hash)| hash),
-                metal_binary_archive: false,
-            };
-            generated_entry(shader, &fields)
-        })
-        .collect();
-    emit_lookup_fns(&mut out, &generated);
-    out
-}
-
-fn emit_spirv_rs(analyzed: &[analyze::AnalyzedShader], entries: &[spirv::SpirvEntry]) -> String {
-    let files: Vec<Option<(&Path, u64)>> = entries
-        .iter()
-        .map(|e| Some((e.path.as_path(), e.library_hash)))
-        .collect();
-    emit_per_shader_rs(analyzed, &files, PayloadField::SpirV)
-}
-
-fn emit_web_wgsl_rs(
-    analyzed: &[analyze::AnalyzedShader],
-    entries: &[Option<wgsl::WebWgslEntry>],
-) -> String {
-    let files: Vec<Option<(&Path, u64)>> = entries
-        .iter()
-        .map(|entry| entry.as_ref().map(|e| (e.path.as_path(), e.library_hash)))
-        .collect();
-    emit_per_shader_rs(analyzed, &files, PayloadField::WebWgsl)
 }
 
 // The directory Cargo gives a build script for its generated code.
