@@ -129,9 +129,10 @@ impl TranslateChildrenScratch {
                 kept,
             });
         }
-        if !self.leaving.is_empty() || walk.peek().is_some() {
+        self.leaving.extend(walk);
+        if !self.leaving.is_empty() {
             in_order = false;
-            self.settle_leaving(held, walk)?;
+            self.settle_leaving(held)?;
         }
         self.fresh_slices = fresh_slices;
         self.in_order = in_order;
@@ -176,21 +177,15 @@ impl TranslateChildrenScratch {
         Some(child)
     }
 
-    // Adds the `rest` of the children, which the node places no more, to
-    // `leaving` and takes those it places out of order out of it. `None` when
-    // a child that leaves has no node.
+    // Takes the children the node places out of order out of `leaving`.
+    // `None` when a child that leaves has no node.
     #[inline(never)]
-    fn settle_leaving(
-        &mut self,
-        held: HeldChildren<'_>,
-        rest: Peekable<OldChildren<'_>>,
-    ) -> Option<()> {
+    fn settle_leaving(&mut self, held: HeldChildren<'_>) -> Option<()> {
         let Self {
             leaving,
             out_of_order,
             ..
         } = self;
-        leaving.extend(rest);
         if leaving.len() == out_of_order.len() {
             leaving.clear();
             return Some(());
