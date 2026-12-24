@@ -270,5 +270,6 @@ fn a_lens_that_meets_a_shape_draws_without_it_until_both_land() {
     assert!(first == before, "the lens keeps its picture");
     assert!(renderer.needs_frame_warmup(), "the shape is still to come");
     let landed = support::capture_graph_settled(&mut renderer, &meeting, SIZE, SIZE).pixels;
+    drop(renderer);
     assert!(landed != before, "the shape comes with its program");
 }

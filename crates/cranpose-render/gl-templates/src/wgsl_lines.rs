@@ -13,7 +13,7 @@
 // The other side stays as a block, so a function still returns on each way
 // through it.
 
-use std::{fmt::Write as _, ops::Range};
+use std::ops::Range;
 
 use naga::{Block, Span, Statement};
 
@@ -69,7 +69,7 @@ pub fn wgsl_with_lines(prelude: &str, parts: &[&str]) -> Result<Vec<String>, Str
     for constant in macros(&module)? {
         if let Some(default) = constant.default {
             let default = default.replace(MACRO, "");
-            let _ = writeln!(lines, "//#define {} {default}", constant.name);
+            lines.extend(["//#define ", &constant.name, " ", &default, "\n"]);
         }
     }
     let mut end = prelude.len();
@@ -77,10 +77,10 @@ pub fn wgsl_with_lines(prelude: &str, parts: &[&str]) -> Result<Vec<String>, Str
         let start = end;
         end += part.len();
         let mut text = std::mem::take(&mut lines);
-        write_part(source, start..end, &regions, &mut text);
-        text
+        write_part(source, start..end, &regions, &mut text)?;
+        Ok(text)
     });
-    Ok(marked.collect())
+    marked.collect()
 }
 
 // What a condition puts before the name of each constant.
@@ -173,7 +173,7 @@ impl Pass<'_, '_> {
         let mut end = text.end;
         if let Some((or_else, side)) = text.reject {
             end = side.end;
-            let is_block = self.source[side.clone()].starts_with('{');
+            let is_block = self.source.as_bytes().get(side.start) == Some(&b'{');
             let mut side_stays = self.side(reject, side, when_reject.clone())?;
             if is_block {
                 side_stays = Condition::ALWAYS;
@@ -270,8 +270,10 @@ fn word(source: &str, from: usize, expected: &str) -> Option<Range<usize>> {
 
 // The next block in the text from `from`, with its braces.
 fn braces(source: &str, from: usize) -> Result<Range<usize>, String> {
-    let open = source[from..]
-        .find('{')
+    let open = source
+        .bytes()
+        .skip(from)
+        .position(|byte| byte == b'{')
         .ok_or_else(|| format!("no block after {from}"))?
         + from;
     Ok(open..enclosing_end(source, open + 1)? + 1)
@@ -292,7 +294,16 @@ fn enclosing_end(source: &str, from: usize) -> Result<usize, String> {
 }
 
 // Writes the text at `part` with a line at each end of the `regions` inside it.
-fn write_part(source: &str, part: Range<usize>, regions: &[Region], out: &mut String) {
+fn write_part(
+    source: &str,
+    part: Range<usize>,
+    regions: &[Region],
+    out: &mut String,
+) -> Result<(), String> {
+    let text_at = |range: Range<usize>| {
+        let text = source.get(range.clone());
+        text.ok_or_else(|| format!("no whole characters at {range:?}"))
+    };
     // Where one region ends and another starts, the end comes first. Of two
     // that start together, the longer one opens first and closes last.
     let mut lines: Vec<(usize, bool, usize, String)> = regions
@@ -300,7 +311,7 @@ fn write_part(source: &str, part: Range<usize>, regions: &[Region], out: &mut St
         .filter(|region| {
             part.contains(&region.text.start)
                 && !region.when.is_always()
-                && !source[region.text.clone()].trim().is_empty()
+                && text_at(region.text.clone()).is_ok_and(|text| !text.trim().is_empty())
         })
         .flat_map(|region| {
             let Range { start, end } = region.text;
@@ -314,7 +325,7 @@ fn write_part(source: &str, part: Range<usize>, regions: &[Region], out: &mut St
     lines.sort_by_key(|&(offset, opens, nesting, _)| (offset, opens, nesting));
     let mut written = part.start;
     for (offset, _, _, line) in lines {
-        out.push_str(source[written..offset].trim_matches([' ', '\n']));
+        out.push_str(text_at(written..offset)?.trim_matches([' ', '\n']));
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
@@ -322,5 +333,6 @@ fn write_part(source: &str, part: Range<usize>, regions: &[Region], out: &mut St
         out.push('\n');
         written = offset;
     }
-    out.push_str(source[written..part.end].trim_start_matches([' ', '\n']));
+    out.push_str(text_at(written..part.end)?.trim_start_matches([' ', '\n']));
+    Ok(())
 }
