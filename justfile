@@ -1145,6 +1145,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/perf/tests/test_publish.py
     python3 scripts/perf/release_tag_test.py
     python3 scripts/perf/nightly_test.py
+    python3 scripts/perf/adreno_start_test.py
     python3 scripts/perf/report_test.py
     python3 scripts/perf/propose_versions_test.py
     COMMANDS
@@ -2026,6 +2027,10 @@ perf-mi-tv output apks:
 # Compare the latest release with main on the attached Android device.
 perf-nightly serial output apks="":
     python3 scripts/perf/nightly.py --serial {{quote(serial)}} --output {{quote(output)}} {{if apks == "" { "" } else { "--apks " + quote(apks) }}}
+
+# One first start of `apk` on the Adreno tablet: red on a lost device or no frame.
+perf-adreno-start serial apk:
+    python3 scripts/perf/adreno_start.py --serial {{quote(serial)}} --apk {{quote(apk)}}
 
 # Every framework's app on the phone: the builds in `apks` (APP.apk, from
 # benchmarks/compose-vs-cranpose/build_apps.sh) beside Cranpose's latest
