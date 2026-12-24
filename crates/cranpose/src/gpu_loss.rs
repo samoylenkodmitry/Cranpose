@@ -187,10 +187,15 @@ impl LossSignal {
         if self.device_was_steady() {
             self.recoveries = 0;
         }
-        if self.recoveries >= MAX_RECOVERIES {
-            return RecoveryStep::Exhausted;
+        // The app draws on until it is gone, and each of its frames reports the
+        // same lost device: it gives up once.
+        if self.recoveries > MAX_RECOVERIES {
+            return RecoveryStep::Healthy;
         }
         self.recoveries += 1;
+        if self.recoveries > MAX_RECOVERIES {
+            return RecoveryStep::Exhausted;
+        }
         self.generation += 1;
         self.recovered_at = Some(Instant::now());
         self.drew = false;
