@@ -157,7 +157,9 @@ enum Scene {
     // Many small non-overlapping tiles covering well under two windows of
     // pixels, plus a small spot that changes colour each step.
     SparseGrid,
-    // The same tiles on a ground that changes colour each step.
+    // So many rows of a hundred dots each, plus that spot.
+    DotRows(u32),
+    // The tiles on a ground that changes colour each step.
     FadingGrid,
     // The same under a layer painted by a shader no other test draws, at the
     // spot from step 1 on.
@@ -477,6 +479,22 @@ fn growing_star(scope: &mut dyn DrawScope, step: u32) {
     );
 }
 
+// Rows of a hundred dots of 2 by 2 points, 3 points apart.
+fn dot_rows(scope: &mut dyn DrawScope, rows: u32) {
+    for index in 0..rows * 100 {
+        let (row, column) = (index / 100, index % 100);
+        scope.draw_rect_at(
+            Rect {
+                x: 8.0 + column as f32 * 3.0,
+                y: 8.0 + row as f32 * 3.0,
+                width: 2.0,
+                height: 2.0,
+            },
+            Brush::solid(shade(index % 5)),
+        );
+    }
+}
+
 /// The modifier of the box `scene` changes at a step; `None` for a scene
 /// that changes no box.
 fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
@@ -487,7 +505,8 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::UnderLiquidGlass
         | Scene::GlassOnce
         | Scene::MovedThenStill
-        | Scene::SparseGrid => spot().background(shade(step.get())),
+        | Scene::SparseGrid
+        | Scene::DotRows(_) => spot().background(shade(step.get())),
         Scene::Arc => arc_drawn_again(SPOT, step, 30.0),
         Scene::Gradient => spot().draw_behind(move |scope| gradient(scope, step.get())),
         Scene::ShrunkClip => spot().draw_behind(move |scope| shrunk_clip(scope, step.get())),
@@ -1125,6 +1144,22 @@ fn SparseTiles() {
     }
 }
 
+// What `scene` shows under the part of the page that changes.
+#[composable]
+fn Resting(scene: Scene, step: MutableState<u32>) {
+    match scene {
+        Scene::SparseGrid | Scene::FadingGrid | Scene::FadingGridUnderShader => SparseTiles(),
+        Scene::DotRows(rows) => {
+            let dots = Modifier::empty()
+                .fill_max_size()
+                .draw_behind(move |scope| dot_rows(scope, rows));
+            Box(dots, BoxSpec::default(), || {});
+        }
+        Scene::BareSpinner => {}
+        _ => Cards(scene, step),
+    }
+}
+
 #[composable]
 fn Page(scene: Scene, step: MutableState<u32>) {
     let ground = if matches!(scene, Scene::FadingGrid | Scene::FadingGridUnderShader) {
@@ -1136,14 +1171,7 @@ fn Page(scene: Scene, step: MutableState<u32>) {
         Modifier::empty().fill_max_size().background(ground),
         BoxSpec::default(),
         move || {
-            if matches!(
-                scene,
-                Scene::SparseGrid | Scene::FadingGrid | Scene::FadingGridUnderShader
-            ) {
-                SparseTiles();
-            } else if scene != Scene::BareSpinner {
-                Cards(scene, step);
-            }
+            Resting(scene, step);
             Changing(scene, step);
             match scene {
                 Scene::UnderBlur => {
@@ -2895,6 +2923,25 @@ fn a_sparse_many_item_page_keeps_a_copy_into_cleared_images() {
                 "{label}: expected composition copy into cleared image"
             );
         }
+    }
+}
+
+// A start draws a page of up to 6,000 items whole twice for images that come
+// cleared: its first frame keeps no copy, and the second one, which changes a
+// spot, takes it. It draws a heavier page whole once and keeps that frame.
+#[test]
+fn a_start_draws_a_page_past_six_thousand_items_whole_once_for_cleared_images() {
+    for (rows, drawn_whole) in [(59, CLEARED_START_FRAMES), (61, START_FRAMES)] {
+        let Some(start) = start(Scene::DotRows(rows), Keeper::Cleared, &[], 4) else {
+            return;
+        };
+        assert_eq!(start.drawn_whole, drawn_whole, "{rows} rows");
+        assert_eq!(
+            start.first_copies,
+            drawn_whole == START_FRAMES,
+            "{rows} rows"
+        );
+        assert!(start.last_copies, "{rows} rows: each image takes the copy");
     }
 }
 

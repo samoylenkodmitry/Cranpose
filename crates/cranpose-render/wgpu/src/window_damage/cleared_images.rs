@@ -1,6 +1,6 @@
 use super::{
-    COPY_LIMIT, CopyLimit, Damage, DamageRectsPool, DeviceRect, FrameDamages, FrameWindow, Held,
-    OwnSake, SWAPCHAIN_COPY_LIMIT, Since,
+    COPY_LIMIT, CopyLimit, Damage, DamageRectsPool, DeviceRect, FIRST_COPY_LIMIT, FrameDamages,
+    FrameWindow, Held, OwnSake, SWAPCHAIN_COPY_LIMIT, Since,
 };
 use crate::{draw_pass::op_draw_bounds, scene::DrawOpKind, scenes::SceneView};
 
@@ -8,10 +8,11 @@ use crate::{draw_pass::op_draw_bounds, scene::DrawOpKind, scenes::SceneView};
 // not know: images that come cleared, and the images a swapchain hands out
 // while one may come holding no frame. From the first frame that changes a
 // small part of a page past `COPY_LIMIT`, the composition target keeps the
-// frame, draws only what changes, and is copied whole into each image. On a
-// swapchain it keeps the first frame of a page past `SWAPCHAIN_COPY_LIMIT` too,
-// for the images that hold none. The first frame that changes most of the
-// window draws straight into its image again and lets the target go.
+// frame, draws only what changes, and is copied whole into each image. It
+// keeps the first frame of a page past `FIRST_COPY_LIMIT` too, and on a
+// swapchain that of a page past `SWAPCHAIN_COPY_LIMIT`, for the images that
+// hold none. The first frame that changes most of the window draws straight
+// into its image again and lets the target go.
 #[derive(Default)]
 pub(crate) struct ClearedImages {
     /// The frame drawn straight into an image last.
@@ -35,9 +36,10 @@ impl ClearedImages {
     ) -> (Since, bool) {
         let since = self.copied_damage(damages, self.kept.as_ref(), frame, pool);
         // The first picture of a start waits for no copy, which a page that
-        // then holds still never reads. The next frame takes one if it needs it.
+        // then holds still never reads. The next frame takes one if it needs
+        // it, unless the page is too heavy to draw whole a second time.
         let first = since.own_sake == Some(OwnSake::NoFrame);
-        let keeping = !first && keeps_copy(&since, frame);
+        let keeping = keeps_copy(&since, frame) && !(first && FIRST_COPY_LIMIT.exceeds(frame));
         (since, keeping)
     }
 
