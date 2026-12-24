@@ -14,7 +14,9 @@ use cranpose_render_common::{
     graph::ProjectiveTransform, graph_scene::RenderDiagnostics, scene_store::SceneStore,
 };
 
-use super::{ContentStyle, LightSource, RasterTraversalContext, populate_draws_from_graph};
+use super::{
+    ContentStyle, LightSource, RasterTraversalContext, WalkLight, populate_draws_from_graph,
+};
 use crate::{
     damage::{expand_for_backdrop_blurs, merge_areas},
     draw::{ClipBounds, TextRaster},
@@ -31,7 +33,7 @@ struct Repush<'a> {
     // the pushes change. It lies in `scene` while a subtree pushes.
     rewrite: &'a mut Option<Box<Rewrite>>,
     diagnostics: &'a RenderDiagnostics,
-    light: LightSource,
+    light: &'a WalkLight<'a>,
     scale: f32,
     text: &'a TextRaster,
 }
@@ -153,7 +155,7 @@ impl InPlaceUpdate<'_> {
             scene,
             rewrite,
             diagnostics,
-            light,
+            light: &WalkLight::Window(light),
             scale,
             text,
         };

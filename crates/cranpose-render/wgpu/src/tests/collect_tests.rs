@@ -144,10 +144,14 @@ fn phase_draw(x: f32, phase: PrimitivePhase, recorded: bool) -> RenderNode {
     }
 }
 
-fn walk_settings() -> WalkSettings<'static> {
+fn walk_light() -> WalkLight<'static> {
+    WalkLight::Window(ShadowLight::for_window(100.0, 100.0, 1.0, 1.0))
+}
+
+fn walk_settings<'a>(light: &'a WalkLight<'a>) -> WalkSettings<'a> {
     WalkSettings {
         raster_scale: RasterScale::Exact(1.0),
-        light: ShadowLight::for_window(100.0, 100.0, 1.0, 1.0),
+        light,
         wants_pixel_sensitive: false,
         update: SceneUpdate::default(),
         in_space: false,
@@ -284,6 +288,7 @@ fn isolated_layers_snap_their_own_text_and_translating_text_descendants() {
                 ..Default::default()
             };
             let store = SceneStore::from_layer(&layer);
+            let light = walk_light();
             let mut scenes = FrameScenes::default();
             let mut parent = scenes.open_root();
             collect_isolated_child(
@@ -295,7 +300,7 @@ fn isolated_layers_snap_their_own_text_and_translating_text_descendants() {
                     rounding: None,
                     snap_anchor: None,
                     translated,
-                    settings: &walk_settings(),
+                    settings: &walk_settings(&light),
                     cull: None,
                 },
                 MeshChildren::new(),
@@ -493,13 +498,14 @@ fn a_rounded_layer_its_parent_clip_holds_draws_in_place_whatever_the_float_sums(
         children: vec![shapes_run(vec![white_rect(rect(0.0, 0.0, 218.33333, 4.0))])],
         ..Default::default()
     };
+    let light = walk_light();
     let panel = WalkContext {
         offset: Point::default(),
         visual_clip: Some(rect(900.0, 204.33334, 380.0, 147.66666)),
         rounding: None,
         snap_anchor: None,
         translated: false,
-        settings: &walk_settings(),
+        settings: &walk_settings(&light),
         cull: None,
     };
     assert!(matches!(

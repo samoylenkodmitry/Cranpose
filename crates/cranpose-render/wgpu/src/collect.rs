@@ -38,6 +38,7 @@ mod rigid_snap;
 mod rounded_clip_corners;
 mod shown;
 mod space_children;
+mod walk_light;
 use backdrop_space::{push_backdrop_child, resting_glass_effects};
 pub(crate) use child_extras::{ChildExtras, ExtrasIndex};
 use layer_motion::HeldRaster;
@@ -61,6 +62,7 @@ use shown::{
 };
 pub(crate) use shown::{ShownArea, ShownRecord};
 use space_children::collect_space_children;
+use walk_light::WalkLight;
 
 const AFFINE_TOLERANCE: f32 = 1e-4;
 
@@ -165,7 +167,7 @@ struct WalkContext<'s> {
 struct WalkSettings<'s> {
     raster_scale: RasterScale,
     /// The window's shadow light, in the coordinates this walk collects in.
-    light: ShadowLight,
+    light: &'s WalkLight<'s>,
     /// Whether an isolated ancestor decides its snapping by whether this
     /// walk finds text or an image. Only then does the walk look for them,
     /// in what it draws and in subtrees that draw nothing.
@@ -386,14 +388,11 @@ pub(crate) fn collect_root(
     if let Some(shown) = shown.as_deref_mut() {
         scenes.lend_shown(shown);
     }
+    let window = root.local_bounds();
+    let light = ShadowLight::for_window(window.width, window.height, 1.0, root_scale);
     let settings = WalkSettings {
         raster_scale: RasterScale::Exact(root_scale),
-        light: ShadowLight::for_window(
-            root.local_bounds().width,
-            root.local_bounds().height,
-            1.0,
-            root_scale,
-        ),
+        light: &WalkLight::Window(light),
         wants_pixel_sensitive: false,
         update,
         in_space: false,
@@ -476,20 +475,6 @@ fn push_backdrop_layer(
     });
 }
 
-/// The walk's light seen from `layer`'s own space, which an isolated
-/// layer's content is collected in.
-// The light in the layer that `to_parent` places in the walk of `context`.
-fn light_in_layer(
-    to_parent: ProjectiveTransform,
-    graphics: &GraphicsLayer,
-    context: &WalkContext<'_>,
-) -> ShadowLight {
-    let scale = uniform_scale_translation(to_parent)
-        .map_or_else(|| layer_uniform_scale(graphics), |(scale, _)| scale);
-    let origin = to_parent.map_point(Point::default());
-    context.settings.light.in_space(origin.x, origin.y, scale)
-}
-
 /// The key of what `layer` draws. A layer whose content changed in update
 /// `update` and in the one before gets a key of this update alone instead
 /// of a hash of its content: the content is new, so the cache treats it as
@@ -564,7 +549,7 @@ fn isolated_child(
     }
     let content_settings = WalkSettings {
         raster_scale,
-        light: light_in_layer(transform, graphics, context),
+        light: &context.settings.light.within(&transform, graphics),
         wants_pixel_sensitive: context.settings.wants_pixel_sensitive
             || (!context.translated && context.snap_anchor.is_none()),
         update: context.settings.update,
@@ -912,7 +897,7 @@ fn push_direct_layer_shadow(
         child_bounds,
         child_bounds,
         shadow_clip,
-        context.settings.light,
+        context.settings.light.seen(),
     );
     assign_shadow_anchor(scene, shadows_before, child_anchor);
 }
@@ -938,21 +923,21 @@ fn collect_isolated_child(
             && direct_translation(to_parent).is_some()
             && layer_has_pixel_sensitive_subtree(child);
     }
-    let shadow_clip = resolve_clip(
-        context.visual_clip,
-        child
-            .clip_to_bounds()
-            .then(|| transform.bounds_for_rect(visit.bounds)),
-    );
     let shadows_before = out.bank().shadow_mark();
-    push_layer_shadow(
-        out.bank(),
-        visit.graphics,
-        visit.bounds,
-        child_bounds,
-        shadow_clip,
-        context.settings.light,
-    );
+    if layer_casts_shadow(visit.graphics) {
+        let shadow_clip = resolve_clip(
+            context.visual_clip,
+            child.clip_to_bounds().then_some(child_bounds),
+        );
+        push_layer_shadow(
+            out.bank(),
+            visit.graphics,
+            visit.bounds,
+            child_bounds,
+            shadow_clip,
+            context.settings.light.seen(),
+        );
+    }
     let shown = surface_space(visit, transform, context);
     let has_pixel_sensitive_subtree = isolated_child(
         visit,
