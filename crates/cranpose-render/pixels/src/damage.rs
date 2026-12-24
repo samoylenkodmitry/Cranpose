@@ -206,6 +206,7 @@ fn same_text(old: &TextDraw, new: &TextDraw) -> bool {
         color,
         layer_paint,
         text_style,
+        spread: _,
         scale,
         clip,
     } = old;

@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
-use cranpose_render_common::{text_fonts::TextFonts, text_raster::GlyphInk};
+use cranpose_render_common::{
+    glyph_reach::InkSpread, text_fonts::TextFonts, text_raster::GlyphInk,
+};
 use cranpose_ui::{PreparedTextLayout, TextStyle, text::SharedTextStyle};
 use cranpose_ui_graphics::{Color, Rect};
 
@@ -31,10 +33,12 @@ pub(crate) fn text_draw(
     let mut style = style;
     style.span_style.font_size = cranpose_ui::text::TextUnit::Sp(font_size);
     let prepared = laid_out(text, &style, rect.width);
+    let text = prepared.render_text();
     TextDraw {
         rect,
         snap_anchor: None,
-        text: prepared.render_text(),
+        spread: InkSpread::of_text(&style, text.span_styles(), &prepared.layout),
+        text,
         layout: prepared.layout.clone(),
         ink: GlyphInk::Painted,
         color,

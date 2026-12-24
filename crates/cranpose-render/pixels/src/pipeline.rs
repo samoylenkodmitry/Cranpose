@@ -2,6 +2,7 @@ use std::{borrow::Cow, ops::Range, sync::Arc};
 
 use cranpose_core::NodeId;
 use cranpose_render_common::{
+    glyph_reach::InkSpread,
     graph::{ProjectiveTransform, TextPrimitiveNode},
     graph_scene::RenderDiagnostics,
     layer_composition::folded_layer_alpha,
@@ -203,21 +204,21 @@ fn push_text_style_draws(
             scene,
             node,
             placement,
-            (paint.color, node.text_style.clone()),
+            (paint.color, node.text_style.clone(), paint.spread),
         );
     } else {
         push_decorated_text(scene, node, placement);
     }
 }
 
-// The glyphs of `node` in `color` and `style`. They take the layer's paint
-// where their colors resolve. The paint reaches the colors of the style and
-// the spans as well as this one.
+// The glyphs of `node` in `color` and `style`, with ink up to `spread` past
+// their outlines. They take the layer's paint where their colors resolve. The
+// paint reaches the colors of the style and the spans as well as this one.
 fn push_glyphs(
     scene: &mut RasterScene,
     node: &TextPrimitiveNode,
     placement: TextPlacement<'_>,
-    (color, style): (Color, SharedTextStyle),
+    (color, style, spread): (Color, SharedTextStyle, InkSpread),
 ) {
     scene.push_text(TextDraw {
         rect: apply_layer_to_rect(placement.text_rect, placement.bounds, placement.layer),
@@ -227,6 +228,7 @@ fn push_glyphs(
         color: color.srgb_8bit(),
         layer_paint: TextDraw::layer_paint_of(placement.layer),
         text_style: style,
+        spread,
         scale: layer_uniform_scale(placement.layer),
         ink: GlyphInk::Painted,
         clip: placement.clip,
@@ -289,6 +291,7 @@ fn push_decorated_text(
             layout: layout.clone(),
             color: Color::TRANSPARENT,
             layer_paint: None,
+            spread: InkSpread::of_text(&shadow_text_style, text.span_styles(), layout),
             text_style: SharedTextStyle::new(shadow_text_style),
             scale: layer_uniform_scale(node_layer),
             ink: GlyphInk::Hidden,
@@ -296,7 +299,13 @@ fn push_decorated_text(
         });
     }
 
-    push_glyphs(scene, node, placement, (text_color, transformed_text_style));
+    let spread = InkSpread::of_text(&transformed_text_style, text.span_styles(), layout);
+    push_glyphs(
+        scene,
+        node,
+        placement,
+        (text_color, transformed_text_style, spread),
+    );
 
     visit_text_lines(
         layout,
