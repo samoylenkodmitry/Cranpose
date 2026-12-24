@@ -209,6 +209,33 @@ fn a_kept_tab_comes_back_after_a_restart() {
 }
 
 #[test]
+fn a_kept_screen_restored_above_a_newer_one_comes_back_after_a_restart() {
+    let _serial = serial();
+    fresh_store();
+    let mut app = App::new(true);
+    app.navigate(Screen::Detail(2));
+    app.drafts.set(Screen::Detail(2), 4);
+    app.nav().navigate_with(
+        Screen::Settings,
+        NavOptions::new()
+            .pop_up_to(Screen::Home, false)
+            .save_state(),
+    );
+    app.host.settle();
+    app.nav()
+        .navigate_with(Screen::Detail(2), NavOptions::new().restore_state());
+    app.host.settle();
+    let stack = [Screen::Home, Screen::Settings, Screen::Detail(2)];
+    assert_eq!(app.nav().back_stack(), stack);
+    save();
+    drop(app);
+
+    let app = App::new(true);
+    assert_eq!(app.nav().back_stack(), stack);
+    assert_eq!(app.drafts.of(Screen::Detail(2)), Some(4));
+}
+
+#[test]
 fn a_back_stack_saved_by_an_older_build_restores() {
     let _serial = serial();
     let store = fresh_store();

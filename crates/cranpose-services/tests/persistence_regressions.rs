@@ -496,3 +496,51 @@ fn changing_key_or_storage_retires_previous_state_and_restores_target() {
     assert_eq!(store_a.get("k").as_deref(), Some("7"));
     assert_eq!(store_b.get("k").as_deref(), Some("99"));
 }
+
+#[test]
+fn a_scope_that_comes_to_save_elsewhere_retires_the_state_and_restores_the_target() {
+    let _guard = serial();
+    let store_a: PreferencesRef = Arc::new(MemoryPreferences::new());
+    let store_b: PreferencesRef = Arc::new(MemoryPreferences::new());
+    store_b.set("tab/k", "99").expect("seed store b");
+
+    let slot = Cell::new(None::<MutableState<u32>>);
+    let mut composition = Composition::new(MemoryApplier::new());
+    let mut render = |around: SaveableStorage, own: SaveableStorage| {
+        composition
+            .render(location_key(file!(), line!(), column!()), || {
+                let scope = SaveableScope::current()
+                    .child("tab")
+                    .with_storage(around.clone());
+                ProvideSaveableScope(scope, || {
+                    slot.set(Some(rememberSaveable(
+                        "k",
+                        own.clone(),
+                        Saver::of_display(),
+                        || 1_u32,
+                    )));
+                });
+            })
+            .expect("render in the scope");
+        slot.get().expect("the state")
+    };
+    let in_a = SaveableStorage::Store(Arc::clone(&store_a));
+    let in_b = SaveableStorage::Store(Arc::clone(&store_b));
+
+    render(in_a.clone(), SaveableStorage::Scope).set(7);
+    let state = render(in_b.clone(), SaveableStorage::Scope);
+    assert_eq!(state.get(), 99);
+    state.set(100);
+    // The storage the call names is the one its scope has.
+    assert_eq!(render(in_b.clone(), in_b).get(), 100);
+    let state = render(SaveableStorage::InMemory, SaveableStorage::Scope);
+    assert_eq!(state.get(), 1);
+    state.set(5);
+    assert_eq!(
+        run_durable_saves(Duration::from_secs(5)),
+        DurableSaveOutcome::Completed
+    );
+    assert_eq!(store_a.get("tab/k").as_deref(), Some("7"));
+    assert_eq!(store_b.get("tab/k").as_deref(), Some("100"));
+    assert_eq!(render(in_a, SaveableStorage::Scope).get(), 7);
+}

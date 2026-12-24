@@ -437,15 +437,6 @@ impl SaveableStorage {
     pub fn store(store: impl PreferencesStore + 'static) -> Self {
         Self::Store(Arc::new(store))
     }
-
-    fn resolve(&self, scope: &SaveableScope) -> Option<PreferencesRef> {
-        match self {
-            Self::Scope => scope.preferences_store(),
-            Self::InMemory => None,
-            Self::Preferences => Some(preferences()),
-            Self::Store(store) => Some(Arc::clone(store)),
-        }
-    }
 }
 
 impl From<PreferencesRef> for SaveableStorage {
@@ -483,9 +474,10 @@ impl PartialEq for SaveableStorage {
 impl Eq for SaveableStorage {}
 
 struct SaveableSlot<T: Clone + 'static> {
-    namespace: Option<Rc<str>>,
+    // With the storage in use: a scope around the call may come to save
+    // elsewhere.
+    scope: SaveableScope,
     key: String,
-    storage: SaveableStorage,
     state: cranpose_core::MutableState<T>,
     _registration: crate::durable_save::SaveableRegistration,
 }
@@ -516,33 +508,28 @@ pub fn rememberSaveable<T>(
 where
     T: Clone + 'static,
 {
-    let scope = SaveableScope::current();
+    let scope = SaveableScope::current().with_storage(storage);
     let slot = cranpose_core::remember(|| std::cell::RefCell::new(None::<SaveableSlot<T>>));
     slot.with(|cell| {
         let mut guard = cell.borrow_mut();
         if let Some(existing) = guard.as_ref()
-            && existing.namespace.as_deref() == scope.namespace()
+            && existing.scope == scope
             && existing.key == key
-            && existing.storage == storage
         {
             return existing.state;
         }
         // Drop any previous registration first so its final value retires
         // under the previous key/store before restoring the replacement.
         *guard = None;
-        let store = storage.resolve(&scope);
-        let full_key = scope.key(key);
-        let restored = crate::durable_save::saved(store.as_ref(), &full_key)
+        let restored = scope
+            .restore(key)
             .and_then(|stored| saver.restore(&stored))
             .unwrap_or_else(initial);
         let state = cranpose_core::mutableStateOfNeverEqual(restored);
-        let registration = crate::durable_save::register_local(store, full_key, move || {
-            state.try_with(|value| saver.save(value))
-        });
+        let registration = scope.register(key, move || state.try_with(|value| saver.save(value)));
         *guard = Some(SaveableSlot {
-            namespace: scope.namespace.clone(),
+            scope,
             key: key.to_owned(),
-            storage,
             state,
             _registration: registration,
         });
