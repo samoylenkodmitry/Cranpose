@@ -4,8 +4,6 @@
 // the largest of theirs. So the looks that wait share few programs, and each
 // look's own program comes after them.
 
-use std::cmp::Reverse;
-
 use cranpose_ui_graphics::RuntimeShader;
 
 use super::{
@@ -36,6 +34,9 @@ impl SharedProgram {
 
     // This program with the features of `look` too, in `most` code at most.
     fn with(&self, look: &RuntimeShader, most: usize) -> Option<Self> {
+        if look.source_hash() != self.shader.source_hash() {
+            return None;
+        }
         let mut shader = self.shader.clone();
         for &constant in self.shader.overrides() {
             if !holds(look.overrides(), constant) {
@@ -51,15 +52,15 @@ impl SharedProgram {
     }
 }
 
-// The programs that draw the `looks` of one text: each look, the largest
-// first, joins the first program that has room for it.
+// The programs that draw the `looks`: each look, the largest first, joins the
+// first program of its text that has room for it.
 fn shared_programs(looks: &[RuntimeShader]) -> Vec<SharedProgram> {
     let mut alone: Vec<_> = looks.iter().filter_map(SharedProgram::of).collect();
-    alone.sort_by_key(|program| Reverse(program.code));
-    let largest = alone.first().map_or(0, |program| program.code);
-    let most = largest + largest / SHARED_GROWTH;
+    let largest = |looks: &[SharedProgram]| (0..looks.len()).max_by_key(|&at| looks[at].code);
+    let most = largest(&alone).map_or(0, |at| alone[at].code + alone[at].code / SHARED_GROWTH);
     let mut shared: Vec<SharedProgram> = Vec::new();
-    for look in alone {
+    while let Some(at) = largest(&alone) {
+        let look = alone.swap_remove(at);
         let joined = shared.iter_mut().find_map(|program| {
             let joined = program.with(&look.shader, most)?;
             Some((program, joined))
@@ -114,18 +115,8 @@ impl ShaderPipelineCache {
         if self.waiting.is_empty() || self.compiler.misses_programs() {
             return;
         }
-        let mut waiting = std::mem::take(&mut self.waiting);
-        waiting.retain(|look| !self.comes_next(self.key(look)));
-        while let Some(source) = waiting.first().map(RuntimeShader::source_hash) {
-            let (looks, others) = waiting
-                .into_iter()
-                .partition(|look| look.source_hash() == source);
-            waiting = others;
-            self.queue_looks(looks);
-        }
-    }
-
-    fn queue_looks(&mut self, looks: Vec<RuntimeShader>) {
+        let mut looks = std::mem::take(&mut self.waiting);
+        looks.retain(|look| !self.comes_next(self.key(look)));
         for program in shared_programs(&looks) {
             if program.looks > 1 {
                 let key = self.key(&program.shader);
