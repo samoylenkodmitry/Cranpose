@@ -56,7 +56,7 @@ use node_records::NodeRecords;
 pub use overlay_layer::OverlayLayer;
 pub use owned_leaves::OwnedLeaf;
 use owned_leaves::OwnedLeaves;
-pub(crate) use owned_leaves::{NodeLocation, OwnedLeafFlags, OwnedLeafRef};
+pub(crate) use owned_leaves::{DrawnAs, NodeLocation, OwnedLeafFlags, OwnedLeafRef};
 pub use placement::Placement;
 pub use reach::{BLUR_PIXEL_SLACK, Extent, Reach, ShadowCaster};
 pub use record_seed::RecordSeed;

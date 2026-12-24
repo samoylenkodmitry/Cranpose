@@ -4,13 +4,15 @@
 
 use std::ops::Range;
 
-use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
+use cranpose_core::{MemoryApplier, NodeId, RecordId};
 use cranpose_ui::{ModifierNodeSlices, Point, Size, widgets::LayoutState};
 
 use super::{
     DrawTarget, GraphChanges, GroupPaint, Inherited, OwnDraws, ParentOrigin, SnapshotNodeData,
     TranslateAncestorContext, TranslateGeometry, WrapperPlacement, Wrapping, clear_wrapper_draws,
-    collect_wrapper_chain, hit_test_from_slices,
+    collect_wrapper_chain,
+    dirty_nodes::DirtyNodes,
+    hit_test_from_slices,
     kept_children::{HeldChildren, TranslateChildrenScratch},
     layer_and_node_bounds, layer_identity, modifier_slices_have_origin_sinks,
     owned_leaf::LeafOwnership,
@@ -25,7 +27,6 @@ use super::{
     wrapper_bounds, wrapper_levels, write_node_content, write_wrapper_chain,
 };
 use crate::{
-    NodeUpdate,
     graph::{HitTestNode, graphics_layers_read_alike},
     scene_store::{
         Item, LayerRef, MotionState, OwnDrawsStamp, OwnedLeaf, RecordKind, SceneStore,
@@ -37,7 +38,7 @@ pub(super) fn translate_tracking_hits(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
     layer: RecordId,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
     ancestors: TranslateAncestorContext<'_>,
 ) -> Option<GraphChanges> {
     let held = holds_hit_geometry(store.layer(layer));
@@ -69,7 +70,7 @@ fn prepare_translate_layer(
     applier: &MemoryApplier,
     store: &mut SceneStore,
     (container, wrapping): (RecordId, Wrapping),
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
     ancestors: TranslateAncestorContext<'_>,
     data: &SnapshotNodeData<'_>,
     scratch: &mut TranslateScratch,
@@ -122,7 +123,7 @@ fn try_translate_scrolled_layer(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
     container: RecordId,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
     ancestors: TranslateAncestorContext<'_>,
 ) -> bool {
     let Some(node_id) = layer_identity(store.layer(container)) else {
@@ -146,7 +147,7 @@ fn try_translate_bare_layer(
     store: &mut SceneStore,
     node_id: NodeId,
     container: RecordId,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
     ancestors: TranslateAncestorContext<'_>,
 ) -> bool {
     with_translate_scratch(|scratch| {
@@ -229,7 +230,7 @@ fn try_translate_wrapped_layer(
     store: &mut SceneStore,
     node_id: NodeId,
     container: RecordId,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
     ancestors: TranslateAncestorContext<'_>,
 ) -> bool {
     with_translate_scratch(|scratch| {
