@@ -6,8 +6,8 @@ use std::{
 
 use cranpose_core::NodeId;
 use cranpose_foundation::{
-    DelegatableNode, ModifierNode, ModifierNodeContext, ModifierNodeElement, NodeCapabilities,
-    NodeState,
+    DelegatableNode, InvalidationKind, ModifierNode, ModifierNodeContext, ModifierNodeElement,
+    NodeCapabilities, NodeState,
 };
 use cranpose_ui_graphics::{ColorFilter, layer_transform::GraphicsLayerDiff};
 
@@ -95,8 +95,18 @@ fn hash_graphics_layer<H: Hasher>(state: &mut H, layer: &GraphicsLayer) {
     layer.blend_mode.hash(state);
 }
 
+// Where the content of a layer shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum LayerContent {
+    // Where layout put it.
+    InPlace,
+    // On meshes that stand in the frame of the node.
+    OnMesh,
+}
+
 pub(crate) struct GraphicsLayerNode {
     layer: GraphicsLayer,
+    content: LayerContent,
     layer_resolver: Option<Rc<dyn Fn() -> GraphicsLayer>>,
     node_id: Rc<Cell<Option<NodeId>>>,
     state: NodeState,
@@ -106,6 +116,7 @@ impl GraphicsLayerNode {
     pub(crate) fn new(layer: GraphicsLayer) -> Self {
         Self {
             layer,
+            content: LayerContent::InPlace,
             layer_resolver: None,
             node_id: Rc::new(Cell::new(None)),
             state: NodeState::new(),
@@ -115,10 +126,15 @@ impl GraphicsLayerNode {
     pub(crate) fn new_lazy(layer_resolver: Rc<dyn Fn() -> GraphicsLayer>) -> Self {
         Self {
             layer: GraphicsLayer::default(),
+            content: LayerContent::InPlace,
             layer_resolver: Some(layer_resolver),
             node_id: Rc::new(Cell::new(None)),
             state: NodeState::new(),
         }
+    }
+
+    pub(crate) fn content(&self) -> LayerContent {
+        self.content
     }
 
     #[cfg(test)]
@@ -179,6 +195,20 @@ impl GraphicsLayerNode {
         }
     }
 
+    fn set_content(&mut self, content: LayerContent) {
+        if std::mem::replace(&mut self.content, content) != content {
+            self.place_again();
+        }
+    }
+
+    // The measure of a node places content that breaks its constraints by
+    // where the content shows.
+    fn place_again(&self) {
+        if let Some(node_id) = self.node_id.get() {
+            crate::render_state::schedule_measure_repass(node_id);
+        }
+    }
+
     pub(crate) fn set_lazy(&mut self, layer_resolver: Rc<dyn Fn() -> GraphicsLayer>) {
         let changed = self
             .layer_resolver
@@ -200,9 +230,15 @@ impl DelegatableNode for GraphicsLayerNode {
 impl ModifierNode for GraphicsLayerNode {
     fn on_attach(&mut self, context: &mut dyn ModifierNodeContext) {
         attach_draw_observer(&self.node_id, context);
+        if self.content == LayerContent::OnMesh {
+            context.invalidate(InvalidationKind::Layout);
+        }
     }
 
     fn on_detach(&mut self) {
+        if self.content == LayerContent::OnMesh {
+            self.place_again();
+        }
         detach_draw_observer(&self.node_id);
     }
 }
@@ -256,11 +292,22 @@ impl ModifierNodeElement for GraphicsLayerElement {
 #[derive(Clone)]
 pub(crate) struct LazyGraphicsLayerElement {
     layer_resolver: Rc<dyn Fn() -> GraphicsLayer>,
+    content: LayerContent,
 }
 
 impl LazyGraphicsLayerElement {
     pub(crate) fn new(layer_resolver: Rc<dyn Fn() -> GraphicsLayer>) -> Self {
-        Self { layer_resolver }
+        Self {
+            layer_resolver,
+            content: LayerContent::InPlace,
+        }
+    }
+
+    pub(crate) fn on_mesh(layer_resolver: Rc<dyn Fn() -> GraphicsLayer>) -> Self {
+        Self {
+            layer_resolver,
+            content: LayerContent::OnMesh,
+        }
     }
 }
 
@@ -291,10 +338,14 @@ impl ModifierNodeElement for LazyGraphicsLayerElement {
     type Node = GraphicsLayerNode;
 
     fn create(&self) -> Self::Node {
-        GraphicsLayerNode::new_lazy(Rc::clone(&self.layer_resolver))
+        GraphicsLayerNode {
+            content: self.content,
+            ..GraphicsLayerNode::new_lazy(Rc::clone(&self.layer_resolver))
+        }
     }
 
     fn update(&self, node: &mut Self::Node) {
+        node.set_content(self.content);
         node.set_lazy(Rc::clone(&self.layer_resolver));
     }
 

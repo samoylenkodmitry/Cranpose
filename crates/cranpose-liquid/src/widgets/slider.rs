@@ -123,8 +123,7 @@ pub fn LiquidSlider(modifier: Modifier, value: f32, on_change: impl Fn(f32) + 's
                     let lens_for_thumb = material_progress;
                     let thumb_shape = Rc::clone(&shape);
                     let thumb_axis = Rc::clone(&lens_axis);
-                    let thumb = Modifier::empty()
-                        .required_size(Size::new(node_w, node_h))
+                    let thumb = super::control_lens::lens_node(Size::new(node_w, node_h))
                         .offset((THUMB_WIDTH - node_w) * 0.5, (SLIDER_HEIGHT - node_h) * 0.5)
                         .graphics_layer(move || {
                             let lens = lens_for_thumb.get();
@@ -149,8 +148,7 @@ pub fn LiquidSlider(modifier: Modifier, value: f32, on_change: impl Fn(f32) + 's
 
                     let lens_for_layer = lens_progress;
                     let physics_axis = Rc::clone(&lens_axis);
-                    let lens = Modifier::empty()
-                        .required_size(Size::new(node_w, node_h))
+                    let lens = super::control_lens::lens_node(Size::new(node_w, node_h))
                         .offset(0.0, (SLIDER_HEIGHT - node_h) * 0.5)
                         .graphics_layer(move || GraphicsLayer {
                             translation_x: thumb_x + (THUMB_WIDTH - node_w) * 0.5,

@@ -6,7 +6,10 @@ use cranpose_foundation::{PLAIN_WORDS_MAX, PlainElement, PlainLayout};
 use cranpose_ui_layout::{AlignmentLines, Constraints, ConstraintsHold, WrappedHold};
 use smallvec::SmallVec;
 
-use super::coordinator_node::{CoordinatorNodes, DirectLayoutKind, Source};
+use super::{
+    apparent_size::Centered,
+    coordinator_node::{CoordinatorNodes, DirectLayoutKind, Source},
+};
 use crate::{
     modifier::{Point, Size},
     modifier_nodes::{
@@ -151,6 +154,17 @@ impl DirectMeasure {
             alignment_lines,
             hold,
             moved: false,
+        }
+    }
+
+    // Centers what the policy measured on the size that keeps `constraints`,
+    // which the policy may have broken. The links around it, none a required
+    // size, then keep theirs.
+    #[inline(never)]
+    pub(super) fn center_on(&mut self, constraints: Constraints, density: f32) {
+        if let Some(centered) = Centered::of(self.size, constraints, density) {
+            self.size = centered.size;
+            self.move_content(centered.offset);
         }
     }
 

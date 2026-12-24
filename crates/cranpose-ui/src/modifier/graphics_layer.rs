@@ -77,15 +77,17 @@ impl Modifier {
     ///   [`PointerEvent::global_position`](crate::modifier::PointerEvent::global_position),
     ///   which no layer transform touches.
     pub fn graphics_layer(self, layer: impl Fn() -> GraphicsLayer + 'static) -> Self {
-        self.lazy_graphics_layer(Rc::new(layer))
+        self.lazy_graphics_layer(LazyGraphicsLayerElement::new(Rc::new(layer)))
     }
 
     #[inline(never)]
-    fn lazy_graphics_layer(self, layer: Rc<dyn Fn() -> GraphicsLayer>) -> Self {
-        let modifier = Self::with_element(LazyGraphicsLayerElement::new(layer))
-            .with_inspector_metadata(inspector_metadata("graphicsLayer", |info| {
+    fn lazy_graphics_layer(self, layer: LazyGraphicsLayerElement) -> Self {
+        let modifier = Self::with_element(layer).with_inspector_metadata(inspector_metadata(
+            "graphicsLayer",
+            |info| {
                 info.add_property("lazy", "true");
-            }));
+            },
+        ));
         self.then(modifier)
     }
 
@@ -166,7 +168,8 @@ impl Modifier {
     /// or a size the parent does not hold, moves or sizes it. Content point
     /// `(x, y)` from that content's corner shows where the mesh's texture
     /// coordinate is `(x / width, y / height)`. The surface's transform places the mesh in
-    /// the node's frame, which starts where layout placed the node. The
+    /// the node's frame, which starts where layout placed the node, also for
+    /// content larger than the place that the node's parent gives it. The
     /// content stays live and takes pointer input where it shows on the
     /// mesh. The frames of the node's children lie in its content: x and y
     /// in its content's pixels, z into it (see
@@ -217,11 +220,13 @@ impl Modifier {
     /// # let _ = twice;
     /// ```
     pub fn mesh_surfaces(self, surfaces: impl Fn() -> MeshSurfaces + 'static) -> Self {
-        self.graphics_layer(move || GraphicsLayer {
-            space: Some(Arc::new(LayerSpace::Surface(surfaces()))),
-            clip: true,
-            ..GraphicsLayer::DEFAULT
-        })
+        self.lazy_graphics_layer(LazyGraphicsLayerElement::on_mesh(Rc::new(move || {
+            GraphicsLayer {
+                space: Some(Arc::new(LayerSpace::Surface(surfaces()))),
+                clip: true,
+                ..GraphicsLayer::DEFAULT
+            }
+        })))
     }
 
     /// Moves the 3D frames beneath this node by `transform`, in the node's

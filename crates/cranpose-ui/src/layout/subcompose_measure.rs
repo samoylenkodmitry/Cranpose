@@ -28,6 +28,7 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(crate) enum SubcomposeChainPlan {
     Bypass {
+        density: f32,
         offset: Point,
         moved_coordinators: bool,
     },
@@ -39,6 +40,16 @@ pub(crate) enum SubcomposeChainPlan {
         density: f32,
         offset: Point,
     },
+}
+
+impl SubcomposeChainPlan {
+    pub(super) fn density(&self) -> f32 {
+        match *self {
+            Self::Bypass { density, .. }
+            | Self::Direct { density, .. }
+            | Self::General { density, .. } => density,
+        }
+    }
 }
 
 pub(crate) struct SubcomposeMeasureStart {
@@ -160,6 +171,7 @@ impl LayoutBuilderState {
             SubcomposeChainPlan::Bypass {
                 offset,
                 moved_coordinators,
+                ..
             } => {
                 let (result, composed) = self.subcompose_policy_result(
                     node_handle,
@@ -201,6 +213,7 @@ impl LayoutBuilderState {
                 }
                 let mut measure =
                     DirectMeasure::of_policy(result.size, result.alignment_lines, None);
+                measure.center_on(entry.inner, density);
                 let (content_offset, moved_coordinators) = {
                     let runtime_state = parts.runtime_state().borrow();
                     runtime_state
@@ -350,9 +363,9 @@ impl LayoutBuilderState {
                         measured_children,
                     ) {
                         Ok(measured) => {
-                            let size = measured.size_for_parent();
+                            let size = measured.size;
                             Placeable::value(size.width, size.height, child_id)
-                                .with_alignment_lines(measured.alignment_lines_for_parent())
+                                .with_alignment_lines(measured.alignment_lines)
                         }
                         Err(err) => {
                             measured_children.borrow_mut().clear_last_measured();
@@ -843,9 +856,5 @@ fn merge_alignment_lines(
     child: &MeasuredNode,
     policy_position: Point,
 ) {
-    target.merge(
-        child
-            .alignment_lines_for_parent()
-            .translated(policy_position.y),
-    );
+    target.merge(child.alignment_lines.translated(policy_position.y));
 }

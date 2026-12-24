@@ -341,10 +341,11 @@ pub trait LayoutModifierNode: ModifierNode {
 
     /// The incoming constraints the last measure of this node, which gave
     /// `size` under `constraints`, holds for: every constraints inside give
-    /// the same result. `wrapped` is what the content this node wraps
-    /// measured. `None`, the default, holds for `constraints` alone; a node
-    /// that tells must give the range its own measure keeps its result and
-    /// hands its content constraints that `wrapped` holds for.
+    /// the same result and keep `size` within them. `wrapped` is what the
+    /// content this node wraps measured. `None`, the default, holds for
+    /// `constraints` alone; a node that tells must give the range its own
+    /// measure keeps its result and hands its content constraints that
+    /// `wrapped` holds for.
     fn measure_hold(
         &self,
         _density: f32,

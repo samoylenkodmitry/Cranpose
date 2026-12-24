@@ -1,3 +1,4 @@
+mod apparent_size;
 mod borrowed_tree;
 mod bottom_up;
 mod cache_query;
@@ -35,6 +36,8 @@ mod unplaced_nodes;
 
 use std::{cell::RefCell, mem::size_of, rc::Rc};
 
+pub(crate) use apparent_size::AnsweredSizes;
+use apparent_size::Centered;
 pub(crate) use borrowed_tree::BorrowedTree;
 use cache_query::CacheQuery;
 use cranpose_core::{
@@ -54,7 +57,7 @@ use layout_node_data::role_from_modifier_slices;
 pub(crate) use layout_runtime_state::LayoutRuntimeState;
 use layout_tree_build::build_layout_tree;
 use live_layout_node::{LiveLayoutNode, live_layout_node};
-use placed_children::PlacedChildren;
+use placed_children::{PlacedChildren, with_own_size};
 pub use semantics_tree::{
     SemanticsAction, SemanticsCallback, SemanticsNode, SemanticsPlacement, SemanticsRole,
     SemanticsText, SemanticsTree,
@@ -641,6 +644,7 @@ pub fn measure_layout_with_options(
     let measured = builder
         .state
         .measure_root(root, normalize_constraints(constraints))?;
+    let measured = with_own_size(&applier.borrow(), root, measured);
     stages.reached();
 
     let (layout_tree, semantics) =
@@ -953,6 +957,7 @@ impl LayoutBuilderState {
             measured_children,
         }: SubcomposeMeasureStart,
     ) -> Result<MeasuredNode, NodeError> {
+        let density = plan.density();
         let subcompose_measure::SubcomposeChainMeasurement {
             size,
             offset,
@@ -993,11 +998,17 @@ impl LayoutBuilderState {
         node_handle.recycle_placed_roots(placed_roots);
         node_handle.recycle_placement_scratch(placements);
 
-        let measured = MeasuredNode::new(size, offset).with_alignment_lines(
-            alignment_lines
+        let mut measured = MeasuredNode {
+            size,
+            offset,
+            alignment_lines: alignment_lines
                 .translated(offset.y)
                 .with_overrides(explicit_lines),
-        );
+            own_size: OwnSize::AsSeen,
+        };
+        if let Some(centered) = self.center_node(node_id, size, constraints, density) {
+            measured = measured.centered(centered);
+        }
         cache.store_measurement(constraints, measured, prev_size);
         Ok(measured)
     }
@@ -1113,59 +1124,37 @@ impl LayoutBuilderState {
     }
 }
 
-// What a parent sees of a node that it measured. 32 bits wide, as the fields
-// beside it: a copy of `MeasuredNode` has no padding to move on its own.
+// The size of a measured node itself, beside the one that its parent sees. 32
+// bits wide, as the fields of `MeasuredNode`: a copy of it has no padding to
+// move on its own.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 #[repr(u32)]
-pub(crate) enum ParentView {
+pub(crate) enum OwnSize {
     #[default]
-    Measured,
-    // A window root takes no room in its parent.
-    Nothing,
+    AsSeen,
+    // The parent sees another one: none of a window root, and the nearest one
+    // that keeps the constraints of a node that breaks them.
+    InLayoutState,
 }
 
+// What a parent sees of a node that it measured.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct MeasuredNode {
     pub(crate) size: Size,
     pub(crate) offset: Point,
     pub(crate) alignment_lines: AlignmentLines,
-    pub(crate) parent_view: ParentView,
+    pub(crate) own_size: OwnSize,
 }
 
 impl MeasuredNode {
-    fn new(size: Size, offset: Point) -> Self {
-        Self {
-            size,
-            offset,
-            alignment_lines: AlignmentLines::default(),
-            parent_view: ParentView::Measured,
-        }
-    }
-
-    fn with_window_root(mut self, window_root: bool) -> Self {
-        if window_root {
-            self.parent_view = ParentView::Nothing;
-        }
+    // The node on the size that its parent sees.
+    fn centered(mut self, centered: Centered) -> Self {
+        self.offset.x += centered.offset.x;
+        self.offset.y += centered.offset.y;
+        self.alignment_lines = self.alignment_lines.translated(centered.offset.y);
+        self.size = centered.size;
+        self.own_size = OwnSize::InLayoutState;
         self
-    }
-
-    fn with_alignment_lines(mut self, alignment_lines: AlignmentLines) -> Self {
-        self.alignment_lines = alignment_lines;
-        self
-    }
-
-    pub(crate) fn alignment_lines_for_parent(&self) -> AlignmentLines {
-        match self.parent_view {
-            ParentView::Measured => self.alignment_lines,
-            ParentView::Nothing => AlignmentLines::default(),
-        }
-    }
-
-    pub(crate) fn size_for_parent(&self) -> Size {
-        match self.parent_view {
-            ParentView::Measured => self.size,
-            ParentView::Nothing => Size::default(),
-        }
     }
 
     pub(crate) fn size(&self) -> Size {
