@@ -4,26 +4,68 @@ use compact_str::CompactString;
 use cranpose_ui_graphics::FxHasher;
 
 use crate::{
-    LinkKey, ParagraphStyle, Placeholder, RangeStyle, SpanStyle, StringAnnotation,
+    LinkKey, MultiParagraph, ParagraphStyle, Placeholder, RangeStyle, SpanStyle, StringAnnotation,
     style::hash_text_unit,
 };
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct RenderExtras {
     pub(crate) span_styles: Vec<RangeStyle<SpanStyle>>,
-    pub(crate) paragraph_styles: Vec<RangeStyle<ParagraphStyle>>,
     pub(crate) string_annotations: Vec<RangeStyle<StringAnnotation>>,
     pub(crate) links: Vec<RangeStyle<LinkKey>>,
+    pub(crate) paragraphs: Option<Box<OwnParagraphs>>,
+}
+
+// The paragraph styles and the placeholders of a string, with what lays such a
+// string out.
+#[derive(Debug, Clone)]
+pub(crate) struct OwnParagraphs {
+    pub(crate) styles: Vec<RangeStyle<ParagraphStyle>>,
     pub(crate) placeholders: Vec<RangeStyle<Placeholder>>,
+    pub(crate) layout: MultiParagraph,
+}
+
+impl OwnParagraphs {
+    // No styles and no placeholders, for the caller to add some.
+    pub(crate) fn laid_out_by(layout: MultiParagraph) -> Box<Self> {
+        Box::new(Self {
+            styles: Vec::new(),
+            placeholders: Vec::new(),
+            layout,
+        })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.styles.is_empty() && self.placeholders.is_empty()
+    }
+
+    fn hash_into(&self, hasher: &mut FxHasher) {
+        self.styles.len().hash(hasher);
+        for paragraph in &self.styles {
+            paragraph.range.hash(hasher);
+            paragraph.item.render_hash().hash(hasher);
+        }
+        for placeholder in &self.placeholders {
+            placeholder.range.hash(hasher);
+            hash_text_unit(placeholder.item.width, hasher);
+            hash_text_unit(placeholder.item.height, hasher);
+            placeholder.item.placeholder_vertical_align.hash(hasher);
+        }
+    }
+}
+
+impl PartialEq for OwnParagraphs {
+    fn eq(&self, other: &Self) -> bool {
+        self.styles == other.styles && self.placeholders == other.placeholders
+    }
 }
 
 impl RenderExtras {
     fn is_empty(&self) -> bool {
         self.span_styles.is_empty()
-            && self.paragraph_styles.is_empty()
             && self.string_annotations.is_empty()
             && self.links.is_empty()
-            && self.placeholders.is_empty()
+            && self.paragraphs.is_none()
     }
 }
 
@@ -91,17 +133,9 @@ pub(crate) fn styled_render_hash(text: &str, extras: &RenderExtras) -> u64 {
         span.range.hash(&mut hasher);
         span.item.render_hash().hash(&mut hasher);
     }
-    extras.paragraph_styles.len().hash(&mut hasher);
-    for paragraph in &extras.paragraph_styles {
-        paragraph.range.hash(&mut hasher);
-        paragraph.item.render_hash().hash(&mut hasher);
-    }
-    for placeholder in &extras.placeholders {
-        placeholder.range.hash(&mut hasher);
-        hash_text_unit(placeholder.item.width, &mut hasher);
-        hash_text_unit(placeholder.item.height, &mut hasher);
-        let align = placeholder.item.placeholder_vertical_align;
-        align.hash(&mut hasher);
+    match &extras.paragraphs {
+        Some(own) => own.hash_into(&mut hasher),
+        None => 0_usize.hash(&mut hasher),
     }
     hasher.finish()
 }

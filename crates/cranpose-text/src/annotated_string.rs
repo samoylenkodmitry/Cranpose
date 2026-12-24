@@ -3,8 +3,9 @@ use std::{ops::Range, rc::Rc, sync::Arc};
 use crate::{
     ParagraphStyle, SpanStyle,
     annotated_string_builder::clamp_subsequence_range,
+    multi_paragraph::MultiParagraph,
     placeholder::Placeholder,
-    render_body::{RenderBody, RenderExtras, plain_render_hash, styled_render_hash},
+    render_body::{OwnParagraphs, RenderBody, RenderExtras, plain_render_hash, styled_render_hash},
 };
 
 /// Mirrors Jetpack Compose's `LinkAnnotation` sealed class.
@@ -209,9 +210,12 @@ impl RenderString {
 
     /// Paragraph styles with the byte ranges they cover.
     pub fn paragraph_styles(&self) -> &[RangeStyle<ParagraphStyle>] {
-        self.body
-            .extras()
-            .map_or(&[], |extras| &extras.paragraph_styles)
+        self.own_paragraphs().map_or(&[], |own| &own.styles)
+    }
+
+    // The paragraph styles and the placeholders, `None` without any.
+    pub(crate) fn own_paragraphs(&self) -> Option<&OwnParagraphs> {
+        self.body.extras()?.paragraphs.as_deref()
     }
 
     /// Tag and value annotations with the byte ranges they cover.
@@ -230,9 +234,7 @@ impl RenderString {
     /// The room left in the text for content that is not text, with the
     /// byte ranges it takes the place of, in text order.
     pub fn placeholders(&self) -> &[RangeStyle<Placeholder>] {
-        self.body
-            .extras()
-            .map_or(&[], |extras| &extras.placeholders)
+        self.own_paragraphs().map_or(&[], |own| &own.placeholders)
     }
 
     /// Whether this string carries plain `text` with no styles, annotations or links.
@@ -280,10 +282,18 @@ impl RenderString {
             slice.to_string(),
             RenderExtras {
                 span_styles: clip_range_styles(self.span_styles(), start, end),
-                paragraph_styles: clip_range_styles(self.paragraph_styles(), start, end),
                 string_annotations: clip_range_styles(self.string_annotations(), start, end),
                 links: clip_range_styles(self.links(), start, end),
-                placeholders: clip_range_styles(self.placeholders(), start, end),
+                paragraphs: self
+                    .own_paragraphs()
+                    .map(|own| {
+                        Box::new(OwnParagraphs {
+                            styles: clip_range_styles(&own.styles, start, end),
+                            placeholders: clip_range_styles(&own.placeholders, start, end),
+                            layout: own.layout,
+                        })
+                    })
+                    .filter(|own| !own.is_empty()),
             },
         )
     }
@@ -491,47 +501,10 @@ impl AnnotatedString {
         self.content.paragraph_styles()
     }
 
-    /// The paragraphs of the text in order with no gap, each with the
-    /// paragraph styles around it merged from the outermost in and the
-    /// default style where there is none, as Compose's
-    /// `normalizedParagraphStyles` splits a text. An empty range of a style
-    /// is an empty paragraph.
-    pub fn normalized_paragraph_styles(&self) -> Vec<RangeStyle<ParagraphStyle>> {
-        let (len, styles) = (self.len(), self.paragraph_styles());
-        let mut edges: Vec<usize> = styles
-            .iter()
-            .flat_map(|style| [style.range.start, style.range.end])
-            .chain([0, len])
-            .filter(|&edge| edge <= len)
-            .collect();
-        edges.sort_unstable();
-        edges.dedup();
-        let paragraph = |range: Range<usize>| RangeStyle {
-            item: styles
-                .iter()
-                .filter(|around| {
-                    let around = &around.range;
-                    let holds = around.start <= range.start && range.end <= around.end;
-                    holds && (range.start < around.end || *around == range)
-                })
-                .fold(ParagraphStyle::default(), |style, around| {
-                    style.merge(&around.item)
-                }),
-            range,
-        };
-        let mut paragraphs = Vec::with_capacity(edges.len());
-        for (index, &edge) in edges.iter().enumerate() {
-            if styles.iter().any(|style| style.range == (edge..edge)) {
-                paragraphs.push(paragraph(edge..edge));
-            }
-            if let Some(&end) = edges.get(index + 1) {
-                paragraphs.push(paragraph(edge..end));
-            }
-        }
-        if paragraphs.is_empty() {
-            paragraphs.push(paragraph(0..0));
-        }
-        paragraphs
+    /// What lays this text out when its paragraphs have styles of their own
+    /// or it holds placeholders; `None` for any other text.
+    pub fn multi_paragraph(&self) -> Option<MultiParagraph> {
+        self.content.own_paragraphs().map(|own| own.layout)
     }
 
     /// Tag and value annotations with the byte ranges they cover.
@@ -567,7 +540,7 @@ impl AnnotatedString {
             let text = styled.text.as_str();
             let RenderExtras {
                 string_annotations,
-                placeholders,
+                paragraphs,
                 ..
             } = &mut styled.extras;
             string_annotations.retain(|annotation| {
@@ -577,7 +550,9 @@ impl AnnotatedString {
                 let alternate_text = text.get(annotation.range.clone()).unwrap_or_default();
                 let placeholder = place(&annotation.item.annotation, alternate_text);
                 if let Some(item) = placeholder {
-                    placeholders.push(RangeStyle {
+                    let own = paragraphs
+                        .get_or_insert_with(|| OwnParagraphs::laid_out_by(MultiParagraph::STACKED));
+                    own.placeholders.push(RangeStyle {
                         item,
                         range: annotation.range.clone(),
                     });

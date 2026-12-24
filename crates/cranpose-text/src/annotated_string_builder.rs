@@ -6,7 +6,8 @@ use crate::{
         AnnotatedString, INLINE_CONTENT_TAG, LinkAnnotation, LinkKey, RangeStyle, RenderString,
         StringAnnotation, count_overlapping_ranges,
     },
-    render_body::RenderExtras,
+    multi_paragraph::MultiParagraph,
+    render_body::{OwnParagraphs, RenderExtras},
 };
 
 /// A builder to construct `AnnotatedString`.
@@ -14,7 +15,7 @@ use crate::{
 pub struct Builder {
     text: String,
     span_styles: Vec<RangeStyle<SpanStyle>>,
-    paragraph_styles: Vec<RangeStyle<ParagraphStyle>>,
+    paragraphs: Option<Box<OwnParagraphs>>,
     string_annotations: Vec<RangeStyle<StringAnnotation>>,
     link_annotations: Vec<RangeStyle<LinkAnnotation>>,
     style_stack: smallvec::SmallVec<[StyleStackRecord; 4]>,
@@ -142,12 +143,17 @@ impl Builder {
             range.clone(),
             target_offset,
         );
-        append_clipped_ranges(
-            &mut self.paragraph_styles,
-            annotated.paragraph_styles(),
-            range.clone(),
-            target_offset,
-        );
+        if let Some(own) = annotated.render_string().own_paragraphs() {
+            let paragraphs = self
+                .paragraphs
+                .get_or_insert_with(|| OwnParagraphs::laid_out_by(own.layout));
+            append_clipped_ranges(
+                &mut paragraphs.styles,
+                &own.styles,
+                range.clone(),
+                target_offset,
+            );
+        }
         append_clipped_ranges(
             &mut self.string_annotations,
             annotated.string_annotations(),
@@ -207,7 +213,10 @@ impl Builder {
     /// Applies the given `ParagraphStyle` to any appended text until a corresponding `pop` is called.
     pub fn push_paragraph_style(mut self, style: ParagraphStyle) -> Self {
         Self::push_open_range(
-            &mut self.paragraph_styles,
+            &mut self
+                .paragraphs
+                .get_or_insert_with(|| OwnParagraphs::laid_out_by(MultiParagraph::STACKED))
+                .styles,
             &mut self.style_stack,
             StyleType::Paragraph,
             self.text.len(),
@@ -293,7 +302,11 @@ impl Builder {
         let index = record.index();
         match record.style_type() {
             StyleType::Span => self.span_styles[index].range.end = end,
-            StyleType::Paragraph => self.paragraph_styles[index].range.end = end,
+            StyleType::Paragraph => {
+                if let Some(paragraphs) = &mut self.paragraphs {
+                    paragraphs.styles[index].range.end = end;
+                }
+            }
             StyleType::StringAnnotation => self.string_annotations[index].range.end = end,
             StyleType::LinkAnnotation => self.link_annotations[index].range.end = end,
         }
@@ -333,10 +346,9 @@ impl Builder {
                 self.text,
                 RenderExtras {
                     span_styles: self.span_styles,
-                    paragraph_styles: self.paragraph_styles,
                     string_annotations: self.string_annotations,
                     links,
-                    placeholders: Vec::new(),
+                    paragraphs: self.paragraphs.filter(|own| !own.is_empty()),
                 },
             ),
             handlers,

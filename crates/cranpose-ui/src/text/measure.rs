@@ -8,8 +8,8 @@ use std::{
 use cranpose_core::collections::pass_aged::{IDLE_PASSES, PassAgedCache};
 use cranpose_text::{
     AdvanceRounding, CaretDirection, FontExtent, FontFamily, FontFamilyResolver, FontRequest,
-    FontStyle, FontWeight, ParagraphIntrinsics, Placeholder, RangeStyle, RenderString, Retired,
-    TextLayout, TextLayouter, paragraph_line_box,
+    FontStyle, FontWeight, LayoutInput, MultiParagraphInput, ParagraphIntrinsics, Placeholder,
+    RangeStyle, RenderString, Retired, TextLayout, TextLayouter, paragraph_line_box,
 };
 use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom, Point, Rect, Size};
 
@@ -19,10 +19,10 @@ use super::{
     layout_cache::{CacheAdmission, Cached, LayoutCache, Miss},
     layout_input::{ParagraphSpans, SharedLengths, TextUnits},
     layout_options::{TextLayoutOptions, TextOverflow},
+    paragraph_inputs::paragraph_inputs,
     scaled_drawing::scaled_drawing,
     short_plain_interner::{SHORT_PLAIN_MAX_BYTES, ShortPlainInterner},
     style::TextStyle,
-    styled_paragraphs::{StyledParagraphs, TextInput},
     text_frame::TextFrame,
     text_key::TextKey,
 };
@@ -370,18 +370,13 @@ impl TextService {
         let slot = Rc::get_mut(&mut spare)?;
         let style = source.shared_style();
         source.with_annotated(|text| {
-            self.with_input(
-                text,
-                &style,
-                frame,
-                units,
-                |layouter, input, fonts| match input {
-                    TextInput::Whole(input) => {
-                        layouter.layout_into(input, fonts, &mut slot.layout);
-                    }
-                    TextInput::Paragraphs(stack) => slot.layout = stack.layout(layouter, fonts),
-                },
-            );
+            if text.multi_paragraph().is_some() {
+                slot.layout = self.layout(text, &style, frame, (units, None));
+            } else {
+                self.with_input(text, &style, frame, units, |layouter, input, fonts| {
+                    layouter.layout_into(input, fonts, &mut slot.layout);
+                });
+            }
             slot.retext(text, style, frame);
         });
         Some(spare)
@@ -472,13 +467,21 @@ impl TextService {
         frame: TextFrame,
         (units, shaped): (TextUnits, Option<&TextLayout>),
     ) -> TextLayout {
-        self.with_input(text, style, frame, units, |layouter, input, fonts| {
-            match (input, shaped) {
-                (TextInput::Whole(input), Some(shaped)) => layouter.relayout(input, fonts, shaped),
-                (TextInput::Whole(input), None) => layouter.layout(input, fonts),
-                (TextInput::Paragraphs(stack), _) => stack.layout(layouter, fonts),
-            }
-        })
+        if let Some(paragraphs) = text.multi_paragraph() {
+            return self.with_paragraphs((text, style), frame, units, |input, layouter, fonts| {
+                paragraphs.layout(input, layouter, fonts)
+            });
+        }
+        self.with_input(
+            text,
+            style,
+            frame,
+            units,
+            |layouter, input, fonts| match shaped {
+                Some(shaped) => layouter.relayout(input, fonts, shaped),
+                None => layouter.layout(input, fonts),
+            },
+        )
     }
 
     // Runs `lay_out` on the layouter with the input of `text` in `style` in
@@ -489,11 +492,8 @@ impl TextService {
         style: &TextStyle,
         frame: TextFrame,
         units: TextUnits,
-        lay_out: impl FnOnce(&mut TextLayouter, TextInput<'_>, &FontFamilyResolver) -> R,
+        lay_out: impl FnOnce(&mut TextLayouter, &LayoutInput<'_>, &FontFamilyResolver) -> R,
     ) -> R {
-        if !text.paragraph_styles().is_empty() || !text.placeholders().is_empty() {
-            return self.with_paragraphs((text, style), frame, units, lay_out);
-        }
         let paragraph = ParagraphSpans::new(text, style, units);
         let fonts = self.fonts.borrow();
         let spans = paragraph.spans(&fonts);
@@ -503,27 +503,28 @@ impl TextService {
             frame,
             self.shared_lengths(style, frame, units),
         );
-        let layouter = &mut self.layouter.borrow_mut();
-        lay_out(layouter, TextInput::Whole(&input), &fonts)
+        lay_out(&mut self.layouter.borrow_mut(), &input, &fonts)
     }
 
-    // `with_input` for a text with styles for paragraphs of its own or
-    // placeholders. Out of line, as most text has neither.
+    // Runs `lay_out` with the input of a text that has paragraph styles or
+    // placeholders of its own, as `with_input` does for any other. Out of
+    // line, as most text has none.
     #[inline(never)]
     fn with_paragraphs<R>(
         &self,
         (text, style): (&AnnotatedString, &TextStyle),
         frame: TextFrame,
         units: TextUnits,
-        lay_out: impl FnOnce(&mut TextLayouter, TextInput<'_>, &FontFamilyResolver) -> R,
+        lay_out: impl FnOnce(&MultiParagraphInput<'_>, &mut TextLayouter, &FontFamilyResolver) -> R,
     ) -> R {
-        let shared = self.shared_lengths(style, frame, units);
+        let lengths = (units, self.shared_lengths(style, frame, units));
         let fonts = self.fonts.borrow();
-        let paragraphs = StyledParagraphs::of(text, style);
-        paragraphs.with_stack((frame, units, shared), &fonts, |stack| {
-            let layouter = &mut self.layouter.borrow_mut();
-            lay_out(layouter, TextInput::Paragraphs(stack), &fonts)
-        })
+        let input = MultiParagraphInput {
+            text,
+            style,
+            paragraph: &paragraph_inputs(frame, lengths, &fonts),
+        };
+        lay_out(&input, &mut self.layouter.borrow_mut(), &fonts)
     }
 
     // What the whole of a text in `style` with sizes in `units` lays out by in
@@ -559,16 +560,15 @@ impl TextService {
             return found;
         }
         let frame = TextFrame::unbounded(TextLayoutOptions::default());
-        let found = self.with_input(
-            text,
-            style,
-            frame,
-            units,
-            |layouter, input, fonts| match input {
-                TextInput::Whole(input) => layouter.intrinsics(input, fonts),
-                TextInput::Paragraphs(stack) => stack.intrinsics(layouter, fonts),
-            },
-        );
+        let found = if let Some(paragraphs) = text.multi_paragraph() {
+            self.with_paragraphs((text, style), frame, units, |input, layouter, fonts| {
+                paragraphs.intrinsics(input, layouter, fonts)
+            })
+        } else {
+            self.with_input(text, style, frame, units, |layouter, input, fonts| {
+                layouter.intrinsics(input, fonts)
+            })
+        };
         if let Some(key) = key {
             self.intrinsics.borrow_mut().push(key, found);
         }

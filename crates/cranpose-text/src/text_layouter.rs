@@ -25,7 +25,7 @@ use crate::{
     line_hold::{fitting_hold, wrapped_hold},
     line_runs::{line_extent, place_runs},
     line_text::{LineDepth, LineEdges, LineText, before_hard_break, indent},
-    paragraph::{LineBreak, ResolvedTextDirection, TextAlign},
+    paragraph::{LineBreak, ResolvedTextDirection},
     paragraph_intrinsics::ParagraphIntrinsics,
     paragraph_measures::ParagraphMeasures,
     script::Script,

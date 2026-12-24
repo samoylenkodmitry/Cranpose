@@ -49,12 +49,12 @@ mod line_flags;
 mod line_hold;
 mod line_runs;
 mod line_text;
+/// Paragraphs in styles of their own, one below another.
+pub mod multi_paragraph;
 /// Paragraph settings: alignment, direction, line breaking, hyphenation and indent.
 pub mod paragraph;
 mod paragraph_intrinsics;
 mod paragraph_measures;
-/// Paragraphs in styles of their own, one below another.
-pub mod paragraph_stack;
 /// Room left in a line of text for content that is not text.
 pub mod placeholder;
 mod plain_chars;
@@ -114,12 +114,12 @@ pub use itemizer::{Itemizer, TextItem};
 pub use layout_input::{AdvanceRounding, LayoutInput, ParagraphLengths};
 pub use layout_options::{TextLayoutOptions, TextOptions, TextOverflow};
 pub use line_box::{FontExtent, LineBox, line_box, paragraph_line_box};
+pub use multi_paragraph::{MultiParagraph, MultiParagraphInput};
 pub use paragraph::{
     Hyphens, LineBreak, ResolvedTextDirection, TextAlign, TextDirection, TextIndent,
     resolve_text_direction,
 };
 pub use paragraph_intrinsics::ParagraphIntrinsics;
-pub use paragraph_stack::{ParagraphStack, StackedParagraph};
 pub use placeholder::{Placeholder, PlaceholderBox, PlaceholderVerticalAlign};
 pub use retired::Retired;
 pub use script::Script;

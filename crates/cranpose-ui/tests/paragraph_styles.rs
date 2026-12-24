@@ -3,8 +3,8 @@ use std::rc::Rc;
 use cranpose_ui::{
     AppContext, PreparedTextLayout, TextLayoutOptions, TextOverflow, prepare_text_layout,
     text::{
-        AnnotatedString, LineBreak, ParagraphStyle, TextAlign, TextDirection, TextIndent,
-        TextStyle, TextUnit,
+        AnnotatedString, LineBreak, LineHeightStyle, LineHeightTrim, ParagraphStyle, TextAlign,
+        TextDirection, TextIndent, TextStyle, TextUnit,
     },
 };
 
@@ -241,44 +241,44 @@ fn a_nested_style_splits_the_paragraph_around_it_and_an_empty_one_is_a_line() {
     };
     let tall = ParagraphStyle {
         line_height: TextUnit::Sp(30.0),
+        line_height_style: Some(LineHeightStyle {
+            trim: LineHeightTrim::None,
+            ..LineHeightStyle::default()
+        }),
         ..ParagraphStyle::default()
     };
     let text = AnnotatedString::builder()
         .append("a")
-        .push_paragraph_style(centered.clone())
+        .push_paragraph_style(centered)
         .append("bb")
         .push_paragraph_style(tall.clone())
         .append("c")
         .pop()
         .append("d")
         .pop()
-        .push_paragraph_style(tall.clone())
+        .push_paragraph_style(tall)
         .pop()
-        .append("e")
+        .append("eeee")
         .to_annotated_string();
 
-    let paragraphs: Vec<_> = text
-        .normalized_paragraph_styles()
-        .into_iter()
-        .map(|paragraph| (paragraph.range, paragraph.item))
-        .collect();
+    let lines = AppContext::new().enter(|| {
+        let options = TextLayoutOptions::default();
+        line_places(&laid_out(&text, &contract_style(), options, 100.0))
+    });
 
-    let plain = ParagraphStyle::default();
-    let both = centered.merge(&tall);
+    let lefts_and_heights: Vec<_> = lines
+        .iter()
+        .map(|(text, [left, _, top, _, bottom])| (text.as_str(), left / CHAR_WIDTH, bottom - top))
+        .collect();
     assert_eq!(
-        paragraphs,
+        lefts_and_heights,
         [
-            (0..1, plain.clone()),
-            (1..3, centered.clone()),
-            (3..4, both),
-            (4..5, centered),
-            (5..5, tall),
-            (5..6, plain),
+            ("a", 0.0, FONT_SIZE_SP),
+            ("bb", 1.0, FONT_SIZE_SP),
+            ("c", 1.5, 30.0),
+            ("d", 1.5, FONT_SIZE_SP),
+            ("", 0.0, 30.0),
+            ("eeee", 0.0, FONT_SIZE_SP),
         ]
     );
-    let prepared = AppContext::new().enter(|| {
-        let options = TextLayoutOptions::default();
-        laid_out(&text, &contract_style(), options, 100.0)
-    });
-    assert_eq!(layout_lines(&prepared), ["a", "bb", "c", "d", "", "e"]);
 }

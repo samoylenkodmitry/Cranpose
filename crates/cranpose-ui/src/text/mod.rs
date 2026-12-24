@@ -6,6 +6,7 @@ pub(crate) mod layout_cache;
 mod layout_input;
 /// Text measurement, line wrapping and cursor hit testing.
 pub mod measure;
+mod paragraph_inputs;
 mod prepared_text_layout;
 pub(crate) mod recent_values;
 mod returning_texts;
@@ -13,7 +14,6 @@ mod scaled_drawing;
 pub(crate) mod shared_plain_text;
 mod shared_text;
 mod short_plain_interner;
-mod styled_paragraphs;
 #[cfg(any(test, feature = "test-helpers"))]
 mod test_fonts;
 pub(crate) mod text_frame;

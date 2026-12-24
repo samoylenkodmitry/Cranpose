@@ -1,4 +1,4 @@
-use std::{borrow::Cow, ops::Range};
+use std::ops::Range;
 
 use cranpose_text::{
     AdvanceRounding, FontFamily, FontFamilyResolver, FontFeatureSettings, FontRequest, FontStyle,
@@ -243,38 +243,6 @@ impl<'a> ParagraphSpans<'a> {
             typeface.line_metrics().ascent * stretch.size / f32::from(typeface.units_per_em());
         (ascent * stretch.baseline_shift * grid).trunc() / grid
     }
-}
-
-// The text of `text` as the engine takes it: with the object replacement
-// character in place of the alternate text of each placeholder. The control
-// characters after it keep the offsets, as they join what they follow.
-pub(crate) fn engine_text(text: &AnnotatedString) -> Cow<'_, str> {
-    if text.placeholders().is_empty() {
-        Cow::Borrowed(text.text())
-    } else {
-        Cow::Owned(replaced_text(text))
-    }
-}
-
-#[inline(never)]
-fn replaced_text(text: &AnnotatedString) -> String {
-    const REPLACEMENT: char = '\u{fffc}';
-    let mut replaced = String::with_capacity(text.len());
-    let mut copied = 0;
-    for placeholder in text.placeholders() {
-        let range = &placeholder.range;
-        replaced.push_str(text.text().get(copied..range.start).unwrap_or_default());
-        if range.len() >= REPLACEMENT.len_utf8() {
-            replaced.push(REPLACEMENT);
-        }
-        replaced.extend(std::iter::repeat_n(
-            '\u{1}',
-            range.end.saturating_sub(replaced.len()),
-        ));
-        copied = range.end;
-    }
-    replaced.push_str(text.text().get(copied..).unwrap_or_default());
-    replaced
 }
 
 // The stretches of `text` between its span boundaries with the settings
