@@ -86,8 +86,9 @@ lto = "fat"
 codegen-units = 1
 
 # For size: the crates that shape and read fonts, and those that run at the
-# start. cranpose-text lays out a changed line each frame. At 2 it takes 88 KB
-# more, which the ESP32-S3 image has no room for under its limit.
+# start. cranpose-text lays out a changed line each frame, but level 2 takes
+# 88 KB more, past the limit of the ESP32-S3 image, and ran that line's frame
+# on the ES3C35P 0.7% faster and the busier screen 0.1%.
 [profile.release.package.cranpose-text]
 opt-level = "z"
 [profile.release.package.cranpose-services]
