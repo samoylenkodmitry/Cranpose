@@ -196,6 +196,18 @@ fn typed_slab_recycle_and_compact() {
     assert_eq!(regrown.reused, 1);
 }
 
+fn assert_compacted_tail(applier: &MemoryApplier, tail_id: NodeId) {
+    assert_eq!(applier.len(), 2);
+    assert_eq!(applier.tombstone_count(), 0);
+    assert_eq!(applier.capacity(), 2);
+    assert_eq!(
+        applier
+            .typed_ref::<SlabTestNode>(tail_id)
+            .map(|n| n.label.as_str()),
+        Some("node-699")
+    );
+}
+
 #[test]
 fn typed_slab_frees_empty_middle_chunks_and_compacts_after_rest() {
     let mut composition = Composition::new(MemoryApplier::new());
@@ -204,22 +216,35 @@ fn typed_slab_frees_empty_middle_chunks_and_compacts_after_rest() {
     assert_eq!(ids.len(), 700);
     let tail_id = ids[699];
 
-    // Remove the middle chunks' nodes while keeping the root and tail node alive,
-    // then rest the recycle pool so empty middle chunks are released immediately.
-    {
-        let mut applier = composition.applier_mut();
-        for &id in &ids[..699] {
-            applier.remove(id).expect("remove interior slab node");
-        }
-        applier.trim_recycled_nodes();
-        assert_eq!(applier.len(), 2);
-        assert_eq!(applier.tombstone_count(), 0);
-        assert_eq!(applier.capacity(), 2);
-        assert_eq!(
-            applier
-                .typed_ref::<SlabTestNode>(tail_id)
-                .map(|n| n.label.as_str()),
-            Some("node-699")
-        );
+    let mut applier = composition.applier_mut();
+    for &id in &ids[..699] {
+        applier.remove(id).expect("remove interior slab node");
     }
+    applier.trim_recycled_nodes();
+    assert_compacted_tail(&applier, tail_id);
+}
+
+#[test]
+fn typed_slab_compacts_after_idle_recycle_frames() {
+    let mut composition = Composition::new(MemoryApplier::new());
+    let reused_hits = Rc::new(Cell::new(0u32));
+    let ids = compose_children(&mut composition, 700, &reused_hits);
+    let tail_id = ids[699];
+
+    let mut applier = composition.applier_mut();
+    for &id in &ids[..699] {
+        applier.remove(id).expect("remove interior slab node");
+    }
+    assert_eq!(applier.len(), 2);
+    assert!(applier.debug_recycled_node_count() > 0);
+    assert!(applier.capacity() > 2);
+
+    for _ in 0..512 {
+        applier.end_recycle_frame();
+        if applier.debug_recycled_node_count() == 0 {
+            break;
+        }
+    }
+    assert_eq!(applier.debug_recycled_node_count(), 0);
+    assert_compacted_tail(&applier, tail_id);
 }

@@ -328,8 +328,13 @@ impl MemoryApplier {
     /// buffers for the records that an entering group parks aside keep a long tail's room only
     /// while consecutive frames park such tails. A shell calls it at the end of each frame.
     pub fn end_recycle_frame(&mut self) {
-        let state = &mut self.state;
-        state.recycle_pools.end_frame(&mut state.slabs);
+        let released = {
+            let state = &mut self.state;
+            state.recycle_pools.end_frame(&mut state.slabs)
+        };
+        if released {
+            self.compact();
+        }
         crate::slot::SpareTails::end_frame();
     }
 
@@ -662,12 +667,7 @@ impl MemoryApplier {
         if let Some(slot) = self.state.stable_index.low_slot(id)
             && let Some(index) = slot.primary_index()
         {
-            return self
-                .state
-                .slabs
-                .primary_ref()
-                .node_ref(index)
-                .ok_or(NodeError::Missing { id });
+            return self.state.slabs.primary_ref().node_ref_result(index, id);
         }
         self.node_ref_slow(id)
     }
@@ -716,9 +716,7 @@ impl MemoryApplier {
                 .state
                 .slabs
                 .primary_ref()
-                .node_ref(index)
-                .map(|node| (node, generation))
-                .ok_or(NodeError::Missing { id });
+                .node_ref_with_generation(index, id, generation);
         }
         self.node_ref_with_generation_slow(id)
     }

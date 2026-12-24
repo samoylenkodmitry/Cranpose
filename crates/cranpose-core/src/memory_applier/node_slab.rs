@@ -3,7 +3,7 @@ use std::{
     mem::size_of,
 };
 
-use crate::{Node, NodeId, RecyclePools, stable_index::StableIndex};
+use crate::{Node, NodeError, NodeId, RecyclePools, stable_index::StableIndex};
 
 #[cfg(target_pointer_width = "32")]
 const SLAB_CHUNK_LEN: usize = 64;
@@ -125,49 +125,25 @@ fn allocated_small_chunk<N>(len: usize) -> Box<[Option<N>]> {
 
 #[cold]
 #[inline(never)]
-fn remove_chunk_free_slots(
-    chunk_index: usize,
-    chunks_len: usize,
-    free_slots: &mut Vec<u32>,
-    active_chunk: &mut Option<usize>,
-    empty_chunks: &mut Vec<usize>,
-) {
-    let chunk_len = u32::try_from(SLAB_CHUNK_LEN).expect("slab chunk length fits u32");
-    let start = u32::try_from(chunk_index).expect("slab chunk index fits u32") * chunk_len;
-    let end = start + chunk_len;
-    free_slots.retain(|&slot| slot < start || slot >= end);
-    if *active_chunk == Some(chunk_index) {
-        *active_chunk = None;
-    }
-    if chunk_index + 1 < chunks_len {
-        empty_chunks.push(chunk_index);
-    }
-}
-
-#[cold]
-#[inline(never)]
 fn trim_slab_after_pop(
     chunks_len: usize,
     free_slots: &mut Vec<u32>,
     active_chunk: &mut Option<usize>,
-    empty_chunks: &mut Vec<usize>,
 ) {
     let limit = u32::try_from(chunks_len * SLAB_CHUNK_LEN).expect("slab limit fits u32");
     free_slots.retain(|&slot| slot < limit);
-    empty_chunks.retain(|&chunk| chunk < chunks_len);
     if active_chunk.is_some_and(|active| active >= chunks_len) {
         *active_chunk = None;
     }
 }
 
 pub(crate) struct TypedSlab<N: Node + 'static> {
-    chunks: Vec<Option<Box<[Option<N>; SLAB_CHUNK_LEN]>>>,
+    chunks: Vec<Box<[Option<N>; SLAB_CHUNK_LEN]>>,
     // Chunk 0 while it holds fewer than `SLAB_CHUNK_LEN` slots (`8 -> 32 -> 128`
     // on 64-bit, `8 -> 32` on 32-bit); emptied once promoted into `chunks[0]`,
     // keeping steady-state lookups on fixed-size `chunks` with no extra check.
     first_small: Box<[Option<N>]>,
     meta: Vec<ChunkMeta>,
-    empty_chunks: Vec<usize>,
     free_slots: Vec<u32>,
     active_chunk: Option<usize>,
 }
@@ -178,7 +154,6 @@ impl<N: Node + 'static> Default for TypedSlab<N> {
             chunks: Vec::new(),
             first_small: Box::default(),
             meta: Vec::new(),
-            empty_chunks: Vec::new(),
             free_slots: Vec::new(),
             active_chunk: None,
         }
@@ -208,7 +183,7 @@ impl<N: Node + 'static> TypedSlab<N> {
             let chunk_index = idx / SLAB_CHUNK_LEN;
             let offset = idx % SLAB_CHUNK_LEN;
             self.meta[chunk_index].occupied += 1;
-            let slot = if let Some(Some(chunk)) = self.chunks.get_mut(chunk_index) {
+            let slot = if let Some(chunk) = self.chunks.get_mut(chunk_index) {
                 &mut chunk[offset]
             } else {
                 &mut self.first_small[offset]
@@ -227,7 +202,7 @@ impl<N: Node + 'static> TypedSlab<N> {
     #[inline]
     fn alloc_fresh_slot(&mut self) -> (u32, &mut Option<N>) {
         if let Some(index) = self.active_chunk
-            && self.chunks.get(index).is_some_and(Option::is_some)
+            && index < self.chunks.len()
         {
             let offset = usize::from(self.meta[index].cursor);
             if offset < SLAB_CHUNK_LEN {
@@ -235,10 +210,7 @@ impl<N: Node + 'static> TypedSlab<N> {
                 self.meta[index].occupied += 1;
                 let slot_index =
                     u32::try_from(index * SLAB_CHUNK_LEN + offset).expect("slab slot overflow");
-                let chunk = self.chunks[index]
-                    .as_deref_mut()
-                    .expect("active chunk present");
-                return (slot_index, &mut chunk[offset]);
+                return (slot_index, &mut self.chunks[index][offset]);
             }
         }
         self.alloc_fresh_slot_slow()
@@ -263,35 +235,20 @@ impl<N: Node + 'static> TypedSlab<N> {
                     self.grow_first_small(target);
                 } else {
                     self.promote_first_small();
-                    let chunk = self.chunks[0].as_deref_mut().expect("promoted chunk 0");
-                    return (slot_index, &mut chunk[offset]);
+                    return (slot_index, &mut self.chunks[0][offset]);
                 }
             }
             return (slot_index, &mut self.first_small[offset]);
         }
-        while let Some(index) = self.empty_chunks.pop() {
-            if self.chunks.get(index).is_some_and(Option::is_none) {
-                self.chunks[index] = Some(allocated_chunk());
-                self.meta[index] = ChunkMeta {
-                    cursor: 1,
-                    occupied: 1,
-                };
-                self.active_chunk = Some(index);
-                let slot_index = u32::try_from(index * SLAB_CHUNK_LEN).expect("slab slot overflow");
-                let chunk = self.chunks[index].as_deref_mut().expect("reused chunk");
-                return (slot_index, &mut chunk[0]);
-            }
-        }
         let index = self.chunks.len();
-        self.chunks.push(Some(allocated_chunk()));
+        self.chunks.push(allocated_chunk());
         self.meta.push(ChunkMeta {
             cursor: 1,
             occupied: 1,
         });
         self.active_chunk = Some(index);
         let slot_index = u32::try_from(index * SLAB_CHUNK_LEN).expect("slab slot overflow");
-        let chunk = self.chunks[index].as_deref_mut().expect("pushed chunk");
-        (slot_index, &mut chunk[0])
+        (slot_index, &mut self.chunks[index][0])
     }
 
     #[cold]
@@ -311,7 +268,7 @@ impl<N: Node + 'static> TypedSlab<N> {
             *dst = src.take();
         }
         self.first_small = Box::default();
-        self.chunks.push(Some(chunk));
+        self.chunks.push(chunk);
         self.active_chunk = Some(0);
     }
 
@@ -319,7 +276,7 @@ impl<N: Node + 'static> TypedSlab<N> {
     pub(crate) fn slot_ref(&self, index: u32) -> Option<&N> {
         let idx = index as usize;
         if let Some(chunk) = self.chunks.get(idx / SLAB_CHUNK_LEN) {
-            return chunk.as_deref()?[idx % SLAB_CHUNK_LEN].as_ref();
+            return chunk[idx % SLAB_CHUNK_LEN].as_ref();
         }
         self.first_small.get(idx)?.as_ref()
     }
@@ -328,7 +285,7 @@ impl<N: Node + 'static> TypedSlab<N> {
     pub(crate) fn slot_mut(&mut self, index: u32) -> Option<&mut N> {
         let idx = index as usize;
         if let Some(chunk) = self.chunks.get_mut(idx / SLAB_CHUNK_LEN) {
-            return chunk.as_deref_mut()?[idx % SLAB_CHUNK_LEN].as_mut();
+            return chunk[idx % SLAB_CHUNK_LEN].as_mut();
         }
         self.first_small.get_mut(idx)?.as_mut()
     }
@@ -337,7 +294,7 @@ impl<N: Node + 'static> TypedSlab<N> {
     pub(crate) fn take_slot_temporarily(&mut self, index: u32) -> Option<N> {
         let idx = index as usize;
         if let Some(chunk) = self.chunks.get_mut(idx / SLAB_CHUNK_LEN) {
-            return chunk.as_deref_mut()?[idx % SLAB_CHUNK_LEN].take();
+            return chunk[idx % SLAB_CHUNK_LEN].take();
         }
         self.first_small.get_mut(idx)?.take()
     }
@@ -345,7 +302,7 @@ impl<N: Node + 'static> TypedSlab<N> {
     #[inline]
     pub(crate) fn put_back_slot(&mut self, index: u32, node: N) {
         let idx = index as usize;
-        let slot = if let Some(Some(chunk)) = self.chunks.get_mut(idx / SLAB_CHUNK_LEN) {
+        let slot = if let Some(chunk) = self.chunks.get_mut(idx / SLAB_CHUNK_LEN) {
             &mut chunk[idx % SLAB_CHUNK_LEN]
         } else if let Some(slot) = self.first_small.get_mut(idx) {
             slot
@@ -362,14 +319,14 @@ impl<N: Node + 'static> TypedSlab<N> {
         let chunk_index = idx / SLAB_CHUNK_LEN;
         let offset = idx % SLAB_CHUNK_LEN;
         let node = if let Some(chunk) = self.chunks.get_mut(chunk_index) {
-            chunk.as_deref_mut()?[offset].take()?
+            chunk[offset].take()?
         } else {
             self.first_small.get_mut(idx)?.take()?
         };
         let meta = &mut self.meta[chunk_index];
         meta.occupied = meta.occupied.saturating_sub(1);
-        if meta.occupied == 0 {
-            self.release_empty_chunk(chunk_index);
+        if meta.occupied == 0 && chunk_index + 1 == self.meta.len() {
+            self.pop_empty_trailing_chunks();
         } else {
             self.free_slots.push(index);
         }
@@ -378,35 +335,25 @@ impl<N: Node + 'static> TypedSlab<N> {
 
     #[cold]
     #[inline(never)]
-    fn release_empty_chunk(&mut self, chunk_index: usize) {
+    fn pop_empty_trailing_chunks(&mut self) {
         if self.chunks.is_empty() {
-            self.first_small = Box::default();
-            self.meta.clear();
-            self.free_slots.clear();
-            self.active_chunk = None;
+            if self.meta.last().is_some_and(|meta| meta.occupied == 0) {
+                self.first_small = Box::default();
+                self.meta.clear();
+                self.free_slots.clear();
+                self.active_chunk = None;
+            }
             return;
         }
-        self.chunks[chunk_index] = None;
-        self.meta[chunk_index] = ChunkMeta::default();
-        remove_chunk_free_slots(
-            chunk_index,
+        while self.meta.last().is_some_and(|meta| meta.occupied == 0) {
+            self.chunks.pop();
+            self.meta.pop();
+        }
+        trim_slab_after_pop(
             self.chunks.len(),
             &mut self.free_slots,
             &mut self.active_chunk,
-            &mut self.empty_chunks,
         );
-        if chunk_index + 1 == self.chunks.len() {
-            while self.chunks.last().is_some_and(Option::is_none) {
-                self.chunks.pop();
-                self.meta.pop();
-            }
-            trim_slab_after_pop(
-                self.chunks.len(),
-                &mut self.free_slots,
-                &mut self.active_chunk,
-                &mut self.empty_chunks,
-            );
-        }
     }
 
     fn compact_into_fresh_chunks(
@@ -424,7 +371,7 @@ impl<N: Node + 'static> TypedSlab<N> {
         let mut moved = |old_index: u32, kind: CompactionSlot| -> Option<u32> {
             let idx = old_index as usize;
             let mut node = if let Some(chunk) = self.chunks.get_mut(idx / SLAB_CHUNK_LEN) {
-                chunk.as_deref_mut()?[idx % SLAB_CHUNK_LEN].take()?
+                chunk[idx % SLAB_CHUNK_LEN].take()?
             } else {
                 self.first_small.get_mut(idx)?.take()?
             };
@@ -452,6 +399,14 @@ impl<N: Node + 'static> TypedSlab<N> {
 
 // `Any` comes first, so a slab upcasts to `dyn Any` with no call.
 pub(crate) trait ErasedNodeSlab: Any {
+    fn node_ref_result(&self, index: u32, id: NodeId) -> Result<&dyn Node, NodeError>;
+    fn node_ref_with_generation(
+        &self,
+        index: u32,
+        id: NodeId,
+        generation: u32,
+    ) -> Result<(&dyn Node, u32), NodeError>;
+    fn node_mut_result(&mut self, index: u32, id: NodeId) -> Result<&mut dyn Node, NodeError>;
     fn node_ref(&self, index: u32) -> Option<&dyn Node>;
     // The parent of the node at `index`, in one call: a walk up the tree
     // reads it at every step.
@@ -463,7 +418,6 @@ pub(crate) trait ErasedNodeSlab: Any {
     fn remove_into_boxed(&mut self, index: u32) -> Option<Box<dyn Node>>;
     fn slot_heap_bytes(&self, index: u32) -> usize;
     fn free_slot_count(&self) -> usize;
-    fn empty_chunk_count(&self) -> usize;
     fn compact_chunks(
         &mut self,
         slab_id: u8,
@@ -473,6 +427,35 @@ pub(crate) trait ErasedNodeSlab: Any {
 }
 
 impl<N: Node + 'static> ErasedNodeSlab for TypedSlab<N> {
+    #[inline]
+    fn node_ref_result(&self, index: u32, id: NodeId) -> Result<&dyn Node, NodeError> {
+        match self.slot_ref(index) {
+            Some(node) => Ok(node as &dyn Node),
+            None => Err(NodeError::Missing { id }),
+        }
+    }
+
+    #[inline]
+    fn node_ref_with_generation(
+        &self,
+        index: u32,
+        id: NodeId,
+        generation: u32,
+    ) -> Result<(&dyn Node, u32), NodeError> {
+        match self.slot_ref(index) {
+            Some(node) => Ok((node as &dyn Node, generation)),
+            None => Err(NodeError::Missing { id }),
+        }
+    }
+
+    #[inline]
+    fn node_mut_result(&mut self, index: u32, id: NodeId) -> Result<&mut dyn Node, NodeError> {
+        match self.slot_mut(index) {
+            Some(node) => Ok(node as &mut dyn Node),
+            None => Err(NodeError::Missing { id }),
+        }
+    }
+
     #[inline]
     fn node_ref(&self, index: u32) -> Option<&dyn Node> {
         self.slot_ref(index).map(|node| node as &dyn Node)
@@ -517,10 +500,6 @@ impl<N: Node + 'static> ErasedNodeSlab for TypedSlab<N> {
         self.free_slots.len()
     }
 
-    fn empty_chunk_count(&self) -> usize {
-        self.empty_chunks.len()
-    }
-
     fn compact_chunks(
         &mut self,
         slab_id: u8,
@@ -534,6 +513,23 @@ impl<N: Node + 'static> ErasedNodeSlab for TypedSlab<N> {
 struct EmptySlab;
 
 impl ErasedNodeSlab for EmptySlab {
+    fn node_ref_result(&self, _index: u32, id: NodeId) -> Result<&dyn Node, NodeError> {
+        Err(NodeError::Missing { id })
+    }
+
+    fn node_ref_with_generation(
+        &self,
+        _index: u32,
+        id: NodeId,
+        _generation: u32,
+    ) -> Result<(&dyn Node, u32), NodeError> {
+        Err(NodeError::Missing { id })
+    }
+
+    fn node_mut_result(&mut self, _index: u32, id: NodeId) -> Result<&mut dyn Node, NodeError> {
+        Err(NodeError::Missing { id })
+    }
+
     fn node_ref(&self, _index: u32) -> Option<&dyn Node> {
         None
     }
@@ -563,10 +559,6 @@ impl ErasedNodeSlab for EmptySlab {
     }
 
     fn free_slot_count(&self) -> usize {
-        0
-    }
-
-    fn empty_chunk_count(&self) -> usize {
         0
     }
 
@@ -944,15 +936,6 @@ impl NodeSlabs {
                 .other_slabs
                 .iter()
                 .map(|slab| slab.free_slot_count())
-                .sum::<usize>()
-    }
-
-    pub(crate) fn empty_chunk_count(&self) -> usize {
-        self.primary.empty_chunk_count()
-            + self
-                .other_slabs
-                .iter()
-                .map(|slab| slab.empty_chunk_count())
                 .sum::<usize>()
     }
 

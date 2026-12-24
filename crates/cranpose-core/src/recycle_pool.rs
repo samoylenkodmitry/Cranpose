@@ -120,10 +120,12 @@ impl RecyclePools {
     }
 
     // A frame ends for every pool.
-    pub(crate) fn end_frame(&mut self, slabs: &mut NodeSlabs) {
+    pub(crate) fn end_frame(&mut self, slabs: &mut NodeSlabs) -> bool {
+        let mut released = false;
         for (_, pool) in &mut self.entries {
-            pool.end_frame(slabs);
+            released |= pool.end_frame(slabs);
         }
+        released
     }
 
     // The tree rests: every pool lets its shells go.
@@ -319,13 +321,17 @@ impl RecyclePool {
 
     // Lets the oldest shells go until the pool holds `kept`: the shells of
     // nodes made fresh first, then the returned ones, then the warm ones.
-    fn give_back_past(&mut self, kept: usize, slabs: &mut NodeSlabs) {
+    fn give_back_past(&mut self, kept: usize, slabs: &mut NodeSlabs) -> bool {
         let mut excess = self.len().saturating_sub(kept);
+        if excess == 0 {
+            return false;
+        }
         for list in [&mut self.cold, &mut self.returning, &mut self.warm] {
             let dropped = excess.min(list.len());
             drop_oldest(list, list.len() - dropped, slabs);
             excess -= dropped;
         }
+        true
     }
 
     // A frame ends: the pool keeps as many shells as its recent frames
@@ -333,23 +339,24 @@ impl RecyclePool {
     // shell, when the pool keeps as many as when it last settled and holds
     // no more, leaves it as it is: a returned shell grows a list's room to
     // at most twice its shells, which a compaction keeps.
-    fn end_frame(&mut self, slabs: &mut NodeSlabs) {
+    fn end_frame(&mut self, slabs: &mut NodeSlabs) -> bool {
         let took = self.demand.frame != 0;
         self.demand.end_frame();
         let kept = self.kept();
         if !took && kept == self.settled_kept && self.len() <= kept {
-            return;
+            return false;
         }
-        self.settle(kept, slabs);
+        self.settle(kept, slabs)
     }
 
     // Lets the oldest shells past `kept` go and gives back the room the
     // lists do not need.
     #[inline]
-    fn settle(&mut self, kept: usize, slabs: &mut NodeSlabs) {
-        self.give_back_past(kept, slabs);
+    fn settle(&mut self, kept: usize, slabs: &mut NodeSlabs) -> bool {
+        let released = self.give_back_past(kept, slabs);
         self.compact(kept);
         self.settled_kept = kept;
+        released
     }
 
     // The tree rests: the pool lets every shell, its prototype and the room

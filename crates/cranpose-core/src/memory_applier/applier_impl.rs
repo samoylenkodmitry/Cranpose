@@ -45,12 +45,7 @@ impl Applier for MemoryApplier {
         if let Some(slot) = self.state.stable_index.low_slot(id)
             && let Some(index) = slot.primary_index()
         {
-            return self
-                .state
-                .slabs
-                .primary_mut()
-                .node_mut(index)
-                .ok_or(NodeError::Missing { id });
+            return self.state.slabs.primary_mut().node_mut_result(index, id);
         }
         self.node_mut_slow(id)
     }
@@ -137,19 +132,15 @@ impl Applier for MemoryApplier {
     fn compact(&mut self) {
         let live_count = self.state.live_count;
         let tombstone_count = self.tombstone_count();
-        let empty_chunks = self.state.slabs.empty_chunk_count();
         let capacity = live_count + tombstone_count;
-        if tombstone_count == 0 && empty_chunks == 0 {
+        if tombstone_count == 0 {
             self.prune_stable_generations();
             return;
         }
-        if empty_chunks == 0
-            && capacity > Self::EAGER_COMPACT_NODE_LEN
-            && tombstone_count < live_count
-        {
+        if capacity > Self::EAGER_COMPACT_NODE_LEN && tombstone_count < live_count {
             return;
         }
-        if tombstone_count >= live_count || empty_chunks > 0 {
+        if tombstone_count >= live_count {
             let state = &mut self.state;
             state
                 .slabs
