@@ -1,5 +1,5 @@
 use std::{
-    any::{Any, TypeId, type_name_of_val},
+    any::{TypeId, type_name_of_val},
     cell::RefCell,
     num::NonZeroU32,
     rc::Rc,
@@ -10,28 +10,25 @@ use cranpose_core::NodeId;
 use cranpose_foundation::InvalidationKind;
 use cranpose_foundation::{
     BasicModifierNodeContext, ModifierInvalidations, ModifierNode, ModifierNodeChain,
-    ModifierNodeContext, NodeCapabilities, PlainElement as _,
+    ModifierNodeContext, NodeCapabilities,
 };
 
 use super::{
-    DimensionConstraint, EdgeInsets, LayoutProperties, Modifier, ModifierInspectorRecord,
-    ModifierLocalAncestorResolver, ModifierLocalToken, Point, ResolvedModifiers,
+    Modifier, ModifierInspectorRecord, ModifierLocalAncestorResolver, ModifierLocalToken,
+    ResolvedModifiers,
     element_match::{self, ElementMatch},
-    layout_data::LayoutDataNode,
     local::ModifierLocalManager,
     modifier_debug_enabled,
     offset::OffsetPxNode,
     packed::Packed,
     packed_chain::{PACKED_CHAIN_CODEC, match_packed_for_set, packed_of_chain},
 };
+mod resolution;
 mod shared_parent_data;
 pub(crate) use shared_parent_data::SharedParentData;
 
 use crate::{
-    modifier_nodes::{
-        AlignmentElement, FillDirection, FillElement, GraphicsLayerNode, LayerContent,
-        OffsetElement, PaddingElement, SizeElement, WeightElement,
-    },
+    modifier_nodes::{FillElement, GraphicsLayerNode, LayerContent, SizeElement},
     text_modifier_node::TextModifierElement,
 };
 
@@ -683,12 +680,7 @@ impl ModifierChainHandle {
     /// The padding, layout properties and offset of the chain, worked out
     /// from its layout nodes.
     pub fn resolved_modifiers(&self) -> ResolvedModifiers {
-        let resolution = self.resolution(NodeCapabilities::LAYOUT);
-        let mut resolved = ResolvedModifiers::default();
-        resolved.set_padding(resolution.padding);
-        resolved.set_layout_properties(resolution.layout);
-        resolved.set_offset(resolution.offset);
-        resolved
+        resolution::resolve_modifiers(&self.chain)
     }
 
     /// What the chain tells the parent's measure policy about its node.
@@ -772,42 +764,11 @@ impl ModifierChainHandle {
         snapshot
     }
 
-    // One walk over the chain's nodes of `kind`, from the outermost in.
-    fn resolution(&self, kind: NodeCapabilities) -> Resolution {
-        let mut resolution = Resolution {
-            direction: self.chain.layout_direction(),
-            ..Resolution::default()
-        };
-        self.chain
-            .for_each_forward_matching(kind, |node_ref| match node_ref.plain_words() {
-                Some((fns, words)) => resolution.take_plain(fns, &words),
-                None => {
-                    node_ref.with_node(|node| resolution.take(node.as_any()));
-                }
-            });
-        resolution
-    }
-
     // Works out again the fill fractions of the chain's parent data, after
     // an update in place: of the elements one takes, only a fill enters the
     // parent data, so every other part of the data stands.
     fn resolve_fills(&mut self) {
-        let mut fill_width = None;
-        let mut fill_height = None;
-        self.chain
-            .for_each_forward_matching(NodeCapabilities::PARENT_DATA, |node_ref| {
-                if let Some(fill) = node_ref.plain::<FillElement>() {
-                    let (horizontal, vertical) = fill.fills();
-                    if horizontal {
-                        fill_width.get_or_insert_with(|| fill.fraction());
-                    }
-                    if vertical {
-                        fill_height.get_or_insert_with(|| fill.fraction());
-                    }
-                }
-            });
-        let width = fill_width.unwrap_or_default();
-        let height = fill_height.unwrap_or_default();
+        let (width, height) = resolution::resolve_fill_fractions(&self.chain);
         let current = self.parent_data();
         let data = current.read(|current| {
             (current.fill_width_fraction != width || current.fill_height_fraction != height).then(
@@ -823,172 +784,17 @@ impl ModifierChainHandle {
         }
     }
 
-    /// Works out the chain's parent data again, from its parent data nodes.
+    // Works out the chain's parent data again, from its parent data nodes.
     fn resolve(&mut self) {
         // Most chains hold none: theirs is the default data, kept as none.
         if !self.chain.has_capability(NodeCapabilities::PARENT_DATA) {
             self.with_rare_mut((), |rare| rare.parent_data = SharedParentData::default());
             return;
         }
-        let Resolution {
-            layout,
-            fill_width,
-            fill_height,
-            layout_data,
-            ..
-        } = self.resolution(NodeCapabilities::PARENT_DATA);
-        let weight = layout.weight.unwrap_or_default();
-        let data = cranpose_ui_layout::ParentData {
-            weight: weight.weight,
-            fill: weight.fill,
-            box_alignment: layout.box_alignment,
-            row_alignment: layout.row_alignment,
-            row_baseline: layout.row_baseline,
-            column_alignment: layout.column_alignment,
-            fill_width_fraction: fill_width.unwrap_or_default(),
-            fill_height_fraction: fill_height.unwrap_or_default(),
-            layout_data,
-        };
+        let data = resolution::resolve_parent_data(&self.chain);
         let current = self.parent_data();
         if !current.read(|current| *current == data) {
             self.set_parent_data(data);
-        }
-    }
-}
-
-/// What a walk over a chain's layout nodes, from the outermost in, gathers
-/// for its resolved modifiers and parent data. Of each kind the parent reads,
-/// the outermost node wins, as Compose folds `modifyParentData` from the
-/// innermost node out.
-#[derive(Default)]
-struct Resolution {
-    layout: LayoutProperties,
-    padding: EdgeInsets,
-    // The direction the chain's node reads, which mirrors its offsets.
-    direction: crate::LayoutDirection,
-    offset: Point,
-    fill_width: Option<f32>,
-    fill_height: Option<f32>,
-    layout_data: Option<Rc<dyn cranpose_ui_layout::LayoutData>>,
-}
-
-impl Resolution {
-    // Takes in the next plain element of the walk, of the type `fns`
-    // tells, from its `words`.
-    fn take_plain(&mut self, fns: &cranpose_foundation::PlainFns, words: &[u32]) {
-        // One type lookup an element: each `read` asks for it again.
-        let kind = fns.element_type();
-        if kind == TypeId::of::<PaddingElement>() {
-            self.padding += PaddingElement::from_words(words).padding();
-        } else if kind == TypeId::of::<SizeElement>() {
-            apply_size_node(&mut self.layout, &SizeElement::from_words(words));
-        } else if kind == TypeId::of::<FillElement>() {
-            self.take_fill(&FillElement::from_words(words));
-        } else if kind == TypeId::of::<WeightElement>() {
-            self.layout
-                .weight
-                .get_or_insert_with(|| WeightElement::from_words(words).layout_weight());
-        } else if kind == TypeId::of::<AlignmentElement>() {
-            apply_alignment(&mut self.layout, &AlignmentElement::from_words(words));
-        } else if kind == TypeId::of::<OffsetElement>() {
-            let delta = OffsetElement::from_words(words).offset(self.direction);
-            self.offset.x += delta.x;
-            self.offset.y += delta.y;
-        }
-    }
-
-    /// Takes in the next node of the walk.
-    fn take(&mut self, node: &dyn Any) {
-        if self.layout_data.is_none()
-            && let Some(data) = node.downcast_ref::<LayoutDataNode>()
-        {
-            self.layout_data = Some(Rc::clone(data.data()));
-        }
-    }
-
-    fn take_fill(&mut self, fill: &FillElement) {
-        apply_fill_node(&mut self.layout, fill);
-        let (horizontal, vertical) = fill.fills();
-        if horizontal {
-            self.fill_width.get_or_insert_with(|| fill.fraction());
-        }
-        if vertical {
-            self.fill_height.get_or_insert_with(|| fill.fraction());
-        }
-    }
-}
-// Sets the alignments a parent reads from `element` that no outer one set.
-fn apply_alignment(layout: &mut LayoutProperties, element: &AlignmentElement) {
-    if layout.box_alignment.is_none() {
-        layout.box_alignment = element.in_box();
-    }
-    if layout.column_alignment.is_none() {
-        layout.column_alignment = element.in_column();
-    }
-    // A row alignment and a baseline alignment both set where a Row child
-    // sits across it: the outer one of either kind wins.
-    if layout.row_alignment.is_none() && !layout.row_baseline {
-        layout.row_alignment = element.in_row();
-        layout.row_baseline = element.on_row_baseline();
-    }
-}
-
-fn apply_size_node(layout: &mut LayoutProperties, node: &SizeElement) {
-    apply_size_axis(
-        node.min_width(),
-        node.max_width(),
-        node.enforce_incoming(),
-        &mut layout.width,
-        &mut layout.min_width,
-        &mut layout.max_width,
-    );
-    apply_size_axis(
-        node.min_height(),
-        node.max_height(),
-        node.enforce_incoming(),
-        &mut layout.height,
-        &mut layout.min_height,
-        &mut layout.max_height,
-    );
-}
-
-/// One axis of a size node: a range keeps its two bounds, a fixed side sets
-/// the dimension, and a required size sets both.
-fn apply_size_axis(
-    min: Option<f32>,
-    max: Option<f32>,
-    enforce_incoming: bool,
-    dimension: &mut DimensionConstraint,
-    min_slot: &mut Option<f32>,
-    max_slot: &mut Option<f32>,
-) {
-    let fixed = min == max;
-    if let (true, Some(size)) = (fixed, max.or(min)) {
-        *dimension = DimensionConstraint::Points(size);
-    }
-    if fixed && enforce_incoming {
-        return;
-    }
-    if let Some(min) = min {
-        *min_slot = Some(min);
-    }
-    if let Some(max) = max {
-        *max_slot = Some(max);
-    }
-}
-
-fn apply_fill_node(layout: &mut LayoutProperties, node: &FillElement) {
-    let fraction = node.fraction();
-    match node.direction() {
-        FillDirection::Horizontal => {
-            layout.width = DimensionConstraint::Fraction(fraction);
-        }
-        FillDirection::Vertical => {
-            layout.height = DimensionConstraint::Fraction(fraction);
-        }
-        FillDirection::Both => {
-            layout.width = DimensionConstraint::Fraction(fraction);
-            layout.height = DimensionConstraint::Fraction(fraction);
         }
     }
 }

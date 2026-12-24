@@ -1,7 +1,10 @@
 use cranpose_foundation::{InvalidationKind, ModifierInvalidation, NodeCapabilities};
 
 use super::*;
-use crate::{modifier::Color, modifier_nodes::PaddingElement};
+use crate::{
+    modifier::{Color, EdgeInsets, Point},
+    modifier_nodes::PaddingElement,
+};
 
 #[test]
 fn attaches_padding_node_and_invalidates_layout() {
