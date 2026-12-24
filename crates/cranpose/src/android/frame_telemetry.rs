@@ -515,10 +515,7 @@ impl AndroidFrameTelemetry {
             self.present_margin_us.push(us(frame.margin_ns));
             self.present_return_to_display_us
                 .push(us(frame.shown_ns - frame.present.present_returned_ns));
-            let bucket = usize::try_from(frame.present.queued_behind)
-                .map_or(QUEUED_BEHIND_BUCKETS - 1, |depth| {
-                    depth.min(QUEUED_BEHIND_BUCKETS - 1)
-                });
+            let bucket = frame.present.queued_behind.min(QUEUED_BEHIND_BUCKETS - 1);
             self.queued_behind[bucket] += 1;
         }
     }

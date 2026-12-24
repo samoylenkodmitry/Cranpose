@@ -10,6 +10,10 @@
 //!
 //! `cranpose-first-screen-code order MODULE` puts the functions of MODULE that
 //! are alike next to each other, so it compresses better.
+//!
+//! `cranpose-first-screen-code early DOCUMENT MODULE` makes the page DOCUMENT ask
+//! for MODULE, a file in its folder, while the browser still reads it. A document
+//! that may load another module stays as it is.
 
 #![allow(
     clippy::print_stderr,
@@ -17,9 +21,11 @@
     reason = "a command-line tool prints its result"
 )]
 
-use std::{fs, io, process::ExitCode, time::Instant};
+use std::{fs, io, path::Path, process::ExitCode, time::Instant};
 
-use cranpose_first_screen_code::{Error, Moved, mark_blocks, move_branches, order_functions};
+use cranpose_first_screen_code::{
+    Error, Moved, mark_blocks, move_branches, order_functions, request_early,
+};
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -27,9 +33,10 @@ fn main() -> ExitCode {
         ["mark", module, marked] => mark(module, marked),
         ["move", module, marks] => move_unrun(module, marks),
         ["order", module] => order(module),
+        ["early", document, module] => early(document, module),
         _ => {
             eprintln!(
-                "usage: cranpose-first-screen-code mark MODULE MARKED | move MODULE MARKS | order MODULE"
+                "usage: cranpose-first-screen-code mark MODULE MARKED | move MODULE MARKS | order MODULE | early DOCUMENT MODULE"
             );
             return ExitCode::from(2);
         }
@@ -100,5 +107,28 @@ fn order(module: &str) -> Done {
             Ok(())
         }
         Err(error) => Err(format!("{module}: {error}")),
+    }
+}
+
+fn early(document: &str, module: &str) -> Done {
+    let folder = Path::new(document)
+        .parent()
+        .unwrap_or_else(|| Path::new(""));
+    let from_page = Path::new(module)
+        .strip_prefix(folder)
+        .map_err(|_| format!("{module} is not in the folder of {document}"))?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let page = named(document, fs::read_to_string(document))?;
+    match request_early(&page, &from_page) {
+        Ok(asks) => {
+            named(document, fs::write(document, asks))?;
+            println!("{document}: asks for {from_page} while the browser reads it");
+            Ok(())
+        }
+        Err(error) => {
+            println!("{document} stays as it is: {error}");
+            Ok(())
+        }
     }
 }
