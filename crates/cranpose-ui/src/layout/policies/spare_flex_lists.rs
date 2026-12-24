@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use cranpose_ui_layout::ParentData;
+use cranpose_ui_layout::FlexParentData;
 
 use crate::thread_state;
 
@@ -8,7 +8,7 @@ use crate::thread_state;
 // and, once measured, its placeable.
 #[derive(Default)]
 pub(super) struct FlexChild {
-    pub(super) data: ParentData,
+    pub(super) data: FlexParentData,
     pub(super) placeable: Option<cranpose_ui_layout::Placeable>,
 }
 

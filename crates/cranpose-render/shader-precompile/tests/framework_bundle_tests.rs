@@ -49,20 +49,22 @@ fn framework_runtime_shaders_compile_to_spirv_and_metallib() {
             .map_or_else(|| panic!("missing variant `{name}`"), |(_, _, _, pre)| pre)
     };
     for (name, _, _, pre) in &spv.variants {
-        let Some(spirv) = pre.spirv.as_deref() else {
+        let Some(spirv) = &pre.spirv else {
             continue;
         };
-        assert!(
-            spirv.len() >= 20 && spirv.len() % 4 == 0,
-            "valid SPIR-V for `{name}`"
-        );
+        assert!(spirv.holds(5), "valid SPIR-V for `{name}`");
     }
-    let size_of = |name: &str| variant(name).spirv.as_deref().map_or(0, <[u8]>::len);
+    let size_of = |name: &str| {
+        variant(name)
+            .spirv
+            .as_ref()
+            .map_or(0, |spirv| spirv.to_words().len())
+    };
     let whole_len = size_of("whole_glass");
     let folded_len = size_of("folded_glass");
     assert!(
         folded_len > 0 && folded_len * 2 < whole_len,
-        "the folded glass ({folded_len} B) must be under half of the whole one ({whole_len} B)"
+        "the folded glass ({folded_len} words) must be under half of the whole one ({whole_len} words)"
     );
 
     // The texts whose draws all set constants.

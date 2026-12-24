@@ -2,7 +2,8 @@ use std::{cell::Cell, rc::Rc};
 
 use cranpose_core::MutableState;
 use cranpose_ui::{
-    Alignment, Box, BoxSpec, Column, ColumnSpec, Modifier, Row, RowSpec, Size, VerticalAlignment,
+    Alignment, Box, BoxSpec, Column, ColumnSpec, HorizontalAlignment, Modifier, Row, RowSpec, Size,
+    VerticalAlignment,
 };
 
 use crate::{directional_layout::tagged, text_measured_layout_integration::layout_composition};
@@ -112,5 +113,71 @@ fn the_outermost_alignment_of_a_child_wins() {
         tagged(layout.root(), "in row").rect.y,
         140.0,
         "the row starts at 100 and is 50 high"
+    );
+}
+
+// Where `parent` puts a child of 10 by 10 whose modifier goes from the first
+// one to the second one.
+fn places(parent: impl Fn(Rc<dyn Fn()>) + 'static, modifiers: [Modifier; 2]) -> [(f32, f32); 2] {
+    let state: Rc<Cell<Option<MutableState<usize>>>> = Rc::default();
+    let state_handle = Rc::clone(&state);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let shown =
+            cranpose_core::remember(|| cranpose_core::mutableStateOf(0)).with(|state| *state);
+        state_handle.set(Some(shown));
+        let modifiers = modifiers.clone();
+        parent(Rc::new(move || {
+            Box(
+                modifiers[shown.value()]
+                    .clone()
+                    .size_points(10.0, 10.0)
+                    .content_description("child"),
+                BoxSpec::default(),
+                || {},
+            );
+        }));
+    });
+    [0, 1].map(|at| {
+        state.get().expect("the state of the modifier").set(at);
+        while composition.process_invalid_scopes().expect("recompose") {}
+        let layout = layout_composition(&mut composition, Size::new(200.0, 200.0));
+        let rect = tagged(layout.root(), "child").rect;
+        (rect.x, rect.y)
+    })
+}
+
+#[test]
+fn a_child_that_changes_its_alignment_moves() {
+    let in_row = |alignment| Modifier::empty().alignInRow(alignment);
+    let row = |child: Rc<dyn Fn()>| {
+        Row(
+            Modifier::empty().height(50.0),
+            RowSpec::default(),
+            move || child(),
+        );
+    };
+    assert_eq!(
+        places(
+            row,
+            [VerticalAlignment::Top, VerticalAlignment::Bottom].map(in_row)
+        ),
+        [(0.0, 0.0), (0.0, 40.0)],
+        "in a row"
+    );
+    let in_column = |alignment| Modifier::empty().alignInColumn(alignment);
+    let column = |child: Rc<dyn Fn()>| {
+        Column(
+            Modifier::empty().width(50.0),
+            ColumnSpec::default(),
+            move || child(),
+        );
+    };
+    assert_eq!(
+        places(
+            column,
+            [HorizontalAlignment::Start, HorizontalAlignment::End].map(in_column)
+        ),
+        [(0.0, 0.0), (40.0, 0.0)],
+        "in a column"
     );
 }
