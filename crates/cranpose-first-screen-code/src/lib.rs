@@ -11,6 +11,9 @@
 //!
 //! [`order_functions`] needs no marks. It puts functions that are alike next
 //! to each other, so the module that the browser downloads is smaller.
+//!
+//! [`request_early`] works on the page's document. The browser asks for the
+//! module while it reads the document.
 
 mod alike;
 mod blocks;
@@ -22,6 +25,7 @@ mod mark;
 mod move_branches;
 mod order_functions;
 mod outline;
+mod request_early;
 mod sections;
 mod types;
 
@@ -29,3 +33,4 @@ pub use error::Error;
 pub use mark::{MARKS_EXPORT, mark_blocks};
 pub use move_branches::{Moved, move_branches};
 pub use order_functions::order_functions;
+pub use request_early::request_early;

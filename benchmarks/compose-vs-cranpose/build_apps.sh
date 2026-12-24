@@ -234,7 +234,8 @@ wasm_page() {
 # (scripts/web/recording_failed.sh). A second recording then finds the branches
 # that its first screen does not run and moves them out of the functions that it
 # runs (scripts/web/move_unrun_branches.sh). At last functions that are alike move
-# next to each other (scripts/web/order_functions.sh).
+# next to each other (scripts/web/order_functions.sh) and the page asks for its
+# module while the browser reads the document (scripts/web/request_early.sh).
 # Its app reads the whole workspace, which moves every night, so no earlier
 # build stands in for it.
 cranpose_page() {
@@ -256,6 +257,8 @@ cranpose_page() {
             "cranpose-web: recording its first screen failed; the page builds its pipelines in its first frame"
     fi
     "$here/../../scripts/web/order_functions.sh" "$here/../.." "$here/browser-dist/cranpose/pkg/perf_compare_bg.wasm"
+    "$here/../../scripts/web/request_early.sh" "$here/../.." "$here/browser-dist/cranpose/index.html" \
+        "$here/browser-dist/cranpose/pkg/perf_compare_bg.wasm"
 }
 
 # Dioxus's page draws with the web page's CSS, which names Roboto beside it.
