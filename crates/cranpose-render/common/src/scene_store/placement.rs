@@ -156,7 +156,7 @@ impl SceneStore {
     #[inline]
     pub fn origin(&self, id: RecordId) -> Point {
         let index = id.index();
-        match self.tree[index].transform {
+        match self.transform_id(index) {
             Some(transform) => self.transforms[transform.index()]
                 .as_translation()
                 .unwrap_or_else(|| self.placed_origin(index)),
@@ -199,7 +199,7 @@ impl SceneStore {
     /// The transform from `id` to its parent's content.
     #[inline(always)]
     pub fn transform_to_parent(&self, id: RecordId) -> ProjectiveTransform {
-        match self.tree[id.index()].transform {
+        match self.transform_id(id.index()) {
             Some(transform) => self.transforms[transform.index()],
             None => {
                 let origin = self.placed_origin(id.index());
@@ -215,7 +215,7 @@ impl SceneStore {
     /// Where `id` sits in its parent's layer.
     #[inline(always)]
     pub fn placement(&self, id: RecordId) -> Placement {
-        match self.tree[id.index()].transform {
+        match self.transform_id(id.index()) {
             Some(transform) => Placement::By(self.transforms[transform.index()]),
             None => Placement::At(self.placed_origin(id.index())),
         }
@@ -244,7 +244,7 @@ impl SceneStore {
                 ProjectiveTransform::translation(origin.x, origin.y),
             )
         });
-        let entry = self.tree[index].transform;
+        let entry = self.transform_id(index);
         let unchanged = !moved
             && match (entry, transform) {
                 (Some(entry), Some(transform)) => {
@@ -266,14 +266,14 @@ impl SceneStore {
         }
         match (transform, entry) {
             (None, Some(old)) => {
-                self.tree[index].transform = None;
+                self.take_transform_id(index);
                 self.transforms.remove(old.index());
             }
             (None, None) => {}
             (Some(transform), Some(old)) => self.transforms[old.index()] = transform,
             (Some(transform), None) => {
                 let entry = TransformId::from_index(self.transforms.insert(transform));
-                self.tree[index].transform = Some(entry);
+                self.give_transform_id(index, entry);
             }
         }
         true

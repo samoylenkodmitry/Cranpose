@@ -34,16 +34,11 @@ impl GraphicsLayerWrite {
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl SceneStore {
     #[inline]
-    fn record_map_key(index: usize) -> u32 {
-        u32::try_from(index).expect("scene record index fits in u32")
-    }
-
-    #[inline]
     pub(super) fn props_id(&self, index: usize) -> Option<PropsId> {
         if !self.tree[index].flags.contains(RecordFlags::HAS_PROPS) {
             return None;
         }
-        self.record_props.get(&Self::record_map_key(index)).copied()
+        self.side(index).props
     }
 
     #[inline]
@@ -54,16 +49,7 @@ impl SceneStore {
         {
             return None;
         }
-        self.held_graphics_layer_id(index)
-    }
-
-    // Out of line: most records hold no graphics layer, and every walk asks
-    // each of them.
-    #[inline(never)]
-    fn held_graphics_layer_id(&self, index: usize) -> Option<GraphicsLayerId> {
-        self.record_graphics_layers
-            .get(&Self::record_map_key(index))
-            .copied()
+        self.side(index).graphics_layer
     }
 
     /// The properties of `id`, when it has any.
@@ -90,15 +76,17 @@ impl SceneStore {
     // `index`.
     pub(super) fn drop_props(&mut self, index: usize) {
         let flags = self.tree[index].flags;
-        let key = Self::record_map_key(index);
-        if flags.contains(RecordFlags::HAS_PROPS)
-            && let Some(entry) = self.record_props.remove(&key)
-        {
+        let held = RecordFlags::HAS_PROPS | RecordFlags::HAS_GRAPHICS_LAYER;
+        if flags.only(held) == RecordFlags::default() {
+            return;
+        }
+        let (props, layer) = self.edit_side(index, |side| {
+            (side.props.take(), side.graphics_layer.take())
+        });
+        if let Some(entry) = props {
             self.props.remove(entry.index());
         }
-        if flags.contains(RecordFlags::HAS_GRAPHICS_LAYER)
-            && let Some(slot) = self.record_graphics_layers.remove(&key)
-        {
+        if let Some(slot) = layer {
             self.space_layers -= u32::from(self.graphics_layers[slot.index()].space.is_some());
             self.graphics_layers.remove(slot.index());
         }
@@ -113,8 +101,8 @@ impl SceneStore {
     // and layer bounds, from them.
     fn sync_props_flags(&mut self, index: usize) {
         let props = self
-            .record_props
-            .get(&Self::record_map_key(index))
+            .side(index)
+            .props
             .map(|entry| &self.props[entry.index()]);
         let bounds = props.is_some_and(|props| props.layer_bounds.is_some());
         let flags = self.tree[index]
@@ -239,17 +227,12 @@ impl SceneStore {
             }
         }
         if let Some(slot) = slot_update {
-            let key = Self::record_map_key(index);
+            self.edit_side(index, |side| side.graphics_layer = slot);
             let flags = self.tree[index].flags;
-            self.tree[index].flags = match slot {
-                Some(slot) => {
-                    self.record_graphics_layers.insert(key, slot);
-                    flags.with(RecordFlags::HAS_GRAPHICS_LAYER)
-                }
-                None => {
-                    self.record_graphics_layers.remove(&key);
-                    flags.without(RecordFlags::HAS_GRAPHICS_LAYER)
-                }
+            self.tree[index].flags = if slot.is_some() {
+                flags.with(RecordFlags::HAS_GRAPHICS_LAYER)
+            } else {
+                flags.without(RecordFlags::HAS_GRAPHICS_LAYER)
             };
         }
         #[cfg(feature = "window-damage")]
@@ -295,7 +278,9 @@ impl SceneStore {
 
     // Changes the properties of `id` with `edit`, starting from defaults
     // when it has none, for the scene builder, which notes the change
-    // itself. Properties left at their defaults go.
+    // itself. Properties left at their defaults go. Out of line: most
+    // records have no properties, and none of their writes calls this.
+    #[inline(never)]
     pub(crate) fn edit_props(&mut self, id: RecordId, edit: impl FnOnce(&mut LayerProps)) {
         let index = id.index();
         let entry = self.props_id(index);
@@ -318,28 +303,27 @@ impl SceneStore {
         let before = inputs(props);
         edit(props);
         let after = inputs(props);
-        let key = Self::record_map_key(index);
         let presence_changed = match (entry, props.is_default(), fresh) {
             (Some(entry), true, _) => {
                 self.props.remove(entry.index());
-                self.record_props.remove(&key);
+                self.edit_side(index, |side| side.props = None);
                 true
             }
             (None, false, Some(props)) => {
-                self.record_props
-                    .insert(key, PropsId::from_index(self.props.insert(props)));
+                let entry = PropsId::from_index(self.props.insert(props));
+                self.edit_side(index, |side| side.props = Some(entry));
                 true
             }
             _ => false,
         };
-        if presence_changed {
+        let inputs_changed = before != after;
+        if presence_changed || inputs_changed {
             self.sync_props_flags(index);
         }
-        // The other flags and the facts follow from the inputs alone.
-        if before == after {
+        // The facts follow from the inputs alone.
+        if !inputs_changed {
             return;
         }
-        self.sync_props_flags(index);
         #[cfg(feature = "window-damage")]
         let children_changed = before.1 != after.1 || before.2 != after.2;
         #[cfg(not(feature = "window-damage"))]

@@ -22,10 +22,10 @@
 use std::{collections::VecDeque, num::NonZeroU32, ops::Range, sync::Arc};
 
 use cranpose_core::SceneUpdate;
-use cranpose_ui_graphics::{Color, CornerRadii, DrawPrimitive, Rect, ShapeRecorder};
+use cranpose_ui_graphics::{Color, CornerRadii, Rect, ShapeRecorder};
 
 use super::{
-    Item, ItemKind, SceneStore,
+    Item, ItemKind, RecordedShapes, SceneStore, ShapeRef,
     slab::{ChunkedSlab, Slab},
 };
 
@@ -94,10 +94,10 @@ pub struct ShapeRun {
     // Inline case: low 24 bits hold `segments.start`, high 8 bits hold
     // `segments.len()`. Overflow case: index into `ShapeChunks::overflow`.
     span: u32,
-    coverage: Rect,
+    pub(super) coverage: Rect,
     // A hash of what the shapes draw, which the chunk's other shapes leave
     // alone, from what recorded them.
-    print: u64,
+    pub(super) print: u64,
 }
 
 const _: () = assert!(size_of::<ShapeRun>() <= 32, "ShapeRun stays at most 32 B");
@@ -218,56 +218,6 @@ impl ShapeRun {
             });
             *self = Self::from_overflow_slot(slot, self.coverage, self.print);
         }
-    }
-}
-
-/// A shape item as a reader sees it: shapes recorded into a chunk that
-/// other items share.
-#[derive(Clone, Copy)]
-pub struct ShapeRef<'a> {
-    recorder: &'a Arc<ShapeRecorder>,
-    coverage: Rect,
-    segments_start: u32,
-    segments_end: u32,
-    shapes: u32,
-    print: u64,
-}
-
-impl<'a> ShapeRef<'a> {
-    /// The recorder of the chunk the shapes sit in, which a packet leases.
-    pub fn recorder(self) -> &'a Arc<ShapeRecorder> {
-        self.recorder
-    }
-
-    /// The segments of the chunk the shapes take.
-    pub fn segments(self) -> Range<u32> {
-        self.segments_start..self.segments_end
-    }
-
-    /// How many shapes the item draws.
-    #[inline]
-    pub fn shape_count(self) -> u32 {
-        self.shapes
-    }
-
-    /// The rect the item's pixels lie within, in its record's space; `None`
-    /// for an item that draws nothing.
-    #[inline]
-    pub fn coverage(self) -> Option<Rect> {
-        (self.shapes > 0).then_some(self.coverage)
-    }
-
-    /// A hash of what the item draws, which the other items of its chunk
-    /// leave alone.
-    #[inline]
-    pub fn print(self) -> u64 {
-        self.print
-    }
-
-    /// The primitives the item draws, in order.
-    pub fn primitives(self) -> impl Iterator<Item = DrawPrimitive> + 'a {
-        self.recorder
-            .shape_primitives_in(&(self.segments_start..self.segments_end))
     }
 }
 
@@ -801,8 +751,25 @@ impl ShapeChunks {
                 .sum::<usize>()
     }
 
-    fn recorder(&self, chunk: ChunkId) -> &Arc<ShapeRecorder> {
-        &self.chunks[chunk.index()].recorder
+    // Whether `run` draws any shape.
+    #[inline]
+    pub(super) fn draws(&self, run: &ShapeRun) -> bool {
+        match run.overflow_slot() {
+            Some(slot) => self.overflow[slot].shapes > 0,
+            None => (run.chunk_and_shapes.get() >> SHAPE_COUNT_SHIFT) != 0,
+        }
+    }
+
+    // The shapes of `run`; `None` when it draws none.
+    #[inline]
+    pub(super) fn recorded(&self, run: &ShapeRun) -> Option<RecordedShapes<'_>> {
+        let (chunk, count, segments) = run.resolve(&self.overflow);
+        (count > 0).then(|| RecordedShapes {
+            recorder: &self.chunks[chunk.index()].recorder,
+            segments,
+            count,
+            coverage: run.coverage,
+        })
     }
 }
 
@@ -934,26 +901,15 @@ impl SceneStore {
     #[cfg(feature = "window-damage")]
     #[inline]
     pub(crate) fn shapes_coverage(&self, item: Item) -> Option<Rect> {
-        let run = &self.shape_runs[item.index()];
-        let non_empty = match run.overflow_slot() {
-            Some(slot) => self.shape_chunks.overflow[slot].shapes > 0,
-            None => (run.chunk_and_shapes.get() >> SHAPE_COUNT_SHIFT) != 0,
-        };
-        non_empty.then_some(run.coverage)
+        self.shapes(item).coverage()
     }
 
     /// The shapes of a shape item.
     #[inline]
     pub fn shapes(&self, item: Item) -> ShapeRef<'_> {
-        let run = &self.shape_runs[item.index()];
-        let (chunk, shapes, segments) = run.resolve(&self.shape_chunks.overflow);
         ShapeRef {
-            recorder: self.shape_chunks.recorder(chunk),
-            coverage: run.coverage,
-            segments_start: segments.start,
-            segments_end: segments.end,
-            shapes,
-            print: run.print,
+            run: &self.shape_runs[item.index()],
+            chunks: &self.shape_chunks,
         }
     }
 

@@ -80,16 +80,20 @@ impl RunDraw {
     }
 
     // A run of the shapes of a shape item, in the chunk the store shares
-    // among its shape items.
-    pub(crate) fn of_shapes(shape: ShapeRef<'_>, placement: Placement) -> Self {
-        Self::with_bounds_and_records(
-            Arc::clone(shape.recorder()),
+    // among its shape items; `None` for an item that draws nothing.
+    pub(crate) fn of_shapes(
+        shape: ShapeRef<'_>,
+        placement: impl FnOnce() -> Placement,
+    ) -> Option<Self> {
+        let shapes = shape.recorded()?;
+        Some(Self::with_bounds_and_records(
+            Arc::clone(shapes.recorder),
             RunKey::Print(shape.print()),
-            shape.segments(),
-            shape.shape_count(),
-            shape.coverage(),
-            placement,
-        )
+            shapes.segments,
+            shapes.count,
+            Some(shapes.coverage),
+            placement(),
+        ))
     }
 
     fn with_bounds_and_records(

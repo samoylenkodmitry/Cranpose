@@ -47,7 +47,7 @@ pub(super) fn translate_tracking_hits(
 // Whether `layer` or a record beneath it handles pointers, or it is a
 // space.
 pub(super) fn holds_hit_geometry(layer: LayerRef<'_>) -> bool {
-    layer.has_hit_targets() || layer.graphics_layer().space.is_some()
+    layer.has_hit_targets() || layer.in_space()
 }
 
 enum BareTranslatePrep {

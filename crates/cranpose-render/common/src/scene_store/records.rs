@@ -50,7 +50,8 @@ pub(crate) enum OwnReachState {
 // What the store keeps of a row in one byte beside its flags. Bits 0..2 hold
 // subtree reach. Bits 2..4 hold own-draw reach. Bit 4 marks whether the cached
 // own-draw reach is current. Bit 5 marks a row whose raster cache hashes an
-// update carried forward.
+// update carried forward. Bit 6 marks a row whose side record holds a
+// transform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
 pub(crate) struct RowStates(u8);
@@ -58,6 +59,25 @@ pub(crate) struct RowStates(u8);
 impl RowStates {
     pub(crate) const EMPTY: Self = Self(0);
     const HASHES_CARRIED: u8 = 1 << 5;
+    const HAS_TRANSFORM: u8 = 1 << 6;
+
+    #[inline]
+    pub(crate) fn has_transform(self) -> bool {
+        self.0 & Self::HAS_TRANSFORM != 0
+    }
+
+    #[inline]
+    pub(crate) fn mark_has_transform(&mut self) {
+        self.0 |= Self::HAS_TRANSFORM;
+    }
+
+    // Whether the row had a transform, which it then forgets.
+    #[inline]
+    pub(crate) fn take_has_transform(&mut self) -> bool {
+        let had = self.has_transform();
+        self.0 &= !Self::HAS_TRANSFORM;
+        had
+    }
 
     #[inline]
     pub(crate) fn hashes_carried(self) -> bool {
@@ -236,7 +256,7 @@ pub(crate) struct TreeRecord {
     pub(crate) content_rev: SceneUpdate,
     pub(crate) place_rev: SceneUpdate,
     pub(crate) subtree_rev: SceneUpdate,
-    pub(crate) transform: Option<TransformId>,
+    pub(crate) side: Option<SideId>,
 }
 
 // Without window damage a record keeps no reach, and two geometry rows fill
@@ -362,6 +382,9 @@ impl RecordNode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SideId(NonZeroU32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PropsId(NonZeroU32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,6 +412,7 @@ macro_rules! slot_id {
     };
 }
 
+slot_id!(SideId);
 slot_id!(PropsId);
 slot_id!(TransformId);
 slot_id!(GraphicsLayerId);

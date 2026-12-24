@@ -403,7 +403,7 @@ fn work_out_own_draw_facts(layer: LayerRef<'_>) -> OwnDrawFacts {
                 run.summary.has_text || run.summary.has_pixel_sensitive,
                 run.summary.has_non_shadow,
             ),
-            ItemRef::Shape(shape) => (false, shape.shape_count() > 0),
+            ItemRef::Shape(shape) => (false, shape.coverage().is_some()),
             ItemRef::Layer(_) | ItemRef::Leaf(_) => return,
         };
         facts.pixel_sensitive |= pixel_sensitive;
@@ -444,14 +444,14 @@ fn work_out_child_facts(layer: LayerRef<'_>) -> ChildFacts {
         | RecordFlags::TRANSLATED_CONTENT
         | RecordFlags::CASTS_SHADOW;
     let own_flat = flags.only(non_flat) == RecordFlags::default()
-        && layer.store.tree[layer.id.index()].transform.is_none()
+        && !layer.store.tree[layer.id.index()].states.has_transform()
         && layer
             .props()
             .is_none_or(|props| !isolation_active(props.isolation));
     let mut facts = ChildFacts {
         hit_targets: layer.hit_test().is_some(),
         origin_sinks: flags.contains(RecordFlags::ORIGIN_SINKS),
-        space: layer.graphics_layer().space.is_some(),
+        space: layer.in_space(),
         flat_retainable: own_flat,
         subtree_items: 0,
     };
@@ -482,7 +482,7 @@ fn work_out_child_facts(layer: LayerRef<'_>) -> ChildFacts {
     let mut facts = ChildFacts {
         hit_targets: layer.hit_test().is_some(),
         origin_sinks: layer.flags().contains(RecordFlags::ORIGIN_SINKS),
-        space: layer.graphics_layer().space.is_some(),
+        space: layer.in_space(),
     };
     for child in layer.children() {
         let child = child_facts(child);

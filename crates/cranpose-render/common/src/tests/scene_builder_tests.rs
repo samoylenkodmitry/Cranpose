@@ -526,7 +526,7 @@ fn a_draw_before_the_graphics_layer_wraps_the_clipped_layer_in_the_parents_space
     assert!(
         card.items().any(|item| match item {
             ItemRef::Run(run) => run.summary.has_non_shadow,
-            ItemRef::Shape(shape) => shape.shape_count() > 0,
+            ItemRef::Shape(shape) => shape.coverage().is_some(),
             ItemRef::Draw(draw) => !matches!(draw.primitive, DrawPrimitive::Shadow(_)),
             ItemRef::Layer(_) | ItemRef::Leaf(_) | ItemRef::Text(_) => false,
         }),
