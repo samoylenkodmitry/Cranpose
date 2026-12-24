@@ -44,6 +44,13 @@ pub(crate) struct Marks {
 }
 
 impl Marks {
+    pub(super) fn tracking(tracks_redrawn_reach: bool) -> Self {
+        Self {
+            tracks_redrawn_reach,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn clear(&mut self) {
         self.pool.clear();
         self.redrawn.clear();
