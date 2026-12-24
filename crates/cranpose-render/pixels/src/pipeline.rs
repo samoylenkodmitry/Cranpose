@@ -795,24 +795,30 @@ fn push_layer_entries(
                 continue;
             }
         }
-        let inherited = *for_children.get_or_insert_with(|| {
-            note_passed_down(
-                scene,
-                record,
-                PassedDown {
-                    transform: *transform,
-                    paint: mapping.paint.clone().into_owned(),
-                    clip: visual_clip,
-                    snap_anchor: translated_snap_anchor,
-                    translated: effective_translated_content_context,
-                    framed: frame_root && content_follows_offset(layer),
-                    in_space,
-                },
-                context,
-                passed_down_before,
-                reuse.as_ref(),
-            )
-        });
+        // Not `get_or_insert_with`, whose closure stays a call of its own.
+        let inherited = match for_children {
+            Some(inherited) => inherited,
+            None => {
+                let inherited = note_passed_down(
+                    scene,
+                    record,
+                    PassedDown {
+                        transform: *transform,
+                        paint: mapping.paint.clone().into_owned(),
+                        clip: visual_clip,
+                        snap_anchor: translated_snap_anchor,
+                        translated: effective_translated_content_context,
+                        framed: frame_root && content_follows_offset(layer),
+                        in_space,
+                    },
+                    context,
+                    passed_down_before,
+                    reuse.as_ref(),
+                );
+                for_children = Some(inherited);
+                inherited
+            }
+        };
         populate_draws_from_graph(
             subtree,
             scene,
