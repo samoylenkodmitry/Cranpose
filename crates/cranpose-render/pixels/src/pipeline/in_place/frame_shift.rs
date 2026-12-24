@@ -9,7 +9,7 @@ use cranpose_core::{RecordId, RecordRef};
 use cranpose_render_common::scene_store::{ItemKind, LayerRef, SceneStore};
 use cranpose_ui_graphics::{Point, Rect};
 
-use super::{Repush, session};
+use super::{Repush, passed_down_by, session};
 use crate::{
     frame::Frame,
     pipeline::{RasterTraversalContext, layer_raster_mapping, layer_snap_anchors},
@@ -159,6 +159,25 @@ impl Repush<'_> {
             self.scene.frames.set_anchor(position, moved);
         }
         true
+    }
+
+    // Ends the chance of the container above `record` to be a frame, after a
+    // push of `record` that passed over a node its clip cut away: a shift
+    // would bring that node into view without its items.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn forget_frame_above(&mut self, store: &SceneStore, record: RecordId) {
+        let mut above = store.parent(record);
+        while let Some(container) = above {
+            let entry = passed_down_by(self.scene, store, container);
+            if let Some(passed) = entry.and_then(|at| self.scene.passed_down.get_mut(at)) {
+                if !passed.translated {
+                    return;
+                }
+                passed.framed = false;
+            }
+            above = store.parent(container);
+        }
     }
 
     // Forgets the frames whose container lies in the subtree of the record at

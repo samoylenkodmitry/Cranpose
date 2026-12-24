@@ -26,7 +26,7 @@ use super::{ModifierChainHandle, Point, coordinator_rect::CoordinatorRect};
 use crate::{
     draw::DrawCommand,
     text::{TextLayoutOptions, TextStyle},
-    text_field_modifier_node::TextPanResolver,
+    text_field_pan::TextPanResolver,
     text_field_presentation::TextFieldLayoutHandle,
 };
 

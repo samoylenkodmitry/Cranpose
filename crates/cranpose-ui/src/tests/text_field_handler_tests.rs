@@ -37,7 +37,7 @@ fn focused_state(
         CaretGeometryRefs {
             window: Rc::default(),
             content_origin: Rc::default(),
-            scroll_offset: Rc::new(Cell::new(0.0)),
+            pan: Rc::default(),
             wrap_width: Rc::new(Cell::new(None)),
             presentation: Rc::default(),
             style: TextStyle::default(),

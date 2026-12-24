@@ -9,8 +9,7 @@
 use smallvec::SmallVec;
 
 use super::{
-    DetachedGroup, DetachedSubtree, GroupKey, SlotTable, SlotWriteSession,
-    segments::{NodeSegment, PayloadSegment, extract_subtree_segment},
+    DetachedGroup, DetachedSubtree, GroupKey, SlotTable, SlotWriteSession, runs::split_dense_runs,
     small_u64_map::SmallU64Map,
 };
 use crate::{
@@ -355,20 +354,16 @@ impl DetachedSubtree {
     #[inline(never)]
     fn split_range(&mut self, index: usize, end: usize) -> Self {
         let mut groups = self.groups.drain(index..end).collect::<Vec<_>>();
-        let payloads = extract_subtree_segment::<PayloadSegment, _, _, _>(
-            &mut self.groups,
-            &self.group_side,
-            &mut self.payloads,
-            index,
-            &mut groups,
-        );
-        let nodes = extract_subtree_segment::<NodeSegment, _, _, _>(
-            &mut self.groups,
-            &self.group_side,
-            &mut self.nodes,
-            index,
-            &mut groups,
-        );
+        let later = &mut self.groups[index..];
+        let payloads = split_dense_runs(&mut self.payloads, &mut groups, later, |group| {
+            let len = group.payload_len;
+            (&mut group.payload_start, len)
+        });
+        let side = &self.group_side;
+        let nodes = split_dense_runs(&mut self.nodes, &mut groups, later, |group| {
+            let len = side.node_len(group);
+            (&mut group.node_start, len)
+        });
         let group_side = self.group_side.take_rare_for_groups(&groups, &nodes);
         let source_origin = if nodes.iter().any(|node| {
             let id = node.source_id();

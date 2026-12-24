@@ -17,6 +17,7 @@ use cranpose_ui::{
 use super::{
     copies::Copies,
     fall::{rememberFall, Fall, RunFall},
+    focus::take_focus,
     gallery::rememberGallery,
     gold_seam::GoldSeam,
     hanging::Hanging,
@@ -29,6 +30,7 @@ use super::{
     ripples::{rememberRipples, Ripples, RunRipples},
     stage::{Stage, StageOrigin},
     view::{rememberView, View},
+    visit::{rememberVisit, Visit},
     wall::Wall,
     wind_slider::WindSlider,
 };
@@ -60,6 +62,7 @@ pub(crate) fn DrosteTab() {
     let ripples = rememberRipples(view);
     RunRipples(ripples.clone());
     let loose = rememberLoose();
+    let visit = rememberVisit();
     FireLoose(loose.clone(), !fall.is_moving() && !ripples.is_running());
     let focus = remember(FocusRequester::new).with(FocusRequester::clone);
     // The wall takes the keys from the start, without a click.
@@ -68,16 +71,17 @@ pub(crate) fn DrosteTab() {
         let focus = focus.clone();
         LaunchedEffect((), async move |_| take_focus(&focus));
     }
-    let typed = fall.clone();
+    let (first_typed, typed) = (fall.clone(), fall.clone());
     BoxWithConstraints(
         Modifier::empty()
             .fill_max_size()
             .clip_to_bounds()
             .background(Color(0.11, 0.10, 0.10, 1.0))
-            .on_key_event(move |event| {
+            .on_preview_key_event(move |event| {
                 key_ends.end();
-                take_key(event, &typed)
+                key_ends.is_awaiting_words() && take_key(event, &first_typed)
             })
+            .on_key_event(move |event| take_key(event, &typed))
             .pointer_input((), move |scope: PointerInputScope| {
                 let opening = touch_ends.clone();
                 async move { end_at_touch(scope, opening).await }
@@ -94,6 +98,7 @@ pub(crate) fn DrosteTab() {
                     loose: loose.clone(),
                     focus: focus.clone(),
                     fall: fall.clone(),
+                    visit,
                 };
                 key((size.width.to_bits(), size.height.to_bits()), move || {
                     Endless(size, view, words, hands);
@@ -141,12 +146,7 @@ struct Hands {
     loose: Loose,
     focus: FocusRequester,
     fall: Fall,
-}
-
-fn take_focus(focus: &FocusRequester) {
-    if let Err(error) = focus.request_focus() {
-        log::warn!("the wall could not take the keys: {error:?}");
-    }
+    visit: Visit,
 }
 
 // The copies of the wall on a stage of `size`.
@@ -159,7 +159,7 @@ fn Endless(size: Size, view: View, words: TextFieldState, hands: Hands) {
     );
     let copies = remember(move || Rc::new(Copies::new(plan, size, view.wind.get_non_reactive())))
         .with(Rc::clone);
-    let gallery = rememberGallery(plan, density);
+    let gallery = rememberGallery(plan, density, hands.visit);
     PlayOpening(hands.opening.clone(), gallery.clone());
     let origin = remember(StageOrigin::default).with(Clone::clone);
     let numbering = {
@@ -209,9 +209,9 @@ fn Endless(size: Size, view: View, words: TextFieldState, hands: Hands) {
                         );
                     },
                 );
-                let slab = gallery.clone();
+                let (slab, keys) = (gallery.clone(), hands.opening.legend.clone());
                 Hanging(plan, Rc::clone(&copies), view, plan.legend, move || {
-                    Legend(plan, words, slab.clone());
+                    Legend(plan, words, &keys, slab.clone());
                 });
                 let (slab, hold) = (gallery.clone(), (Rc::clone(&copies), origin.clone()));
                 Hanging(plan, Rc::clone(&copies), view, plan.slider, move || {

@@ -30,7 +30,7 @@ fn menu_button_consumes_the_tap_and_runs_the_action() {
         let ran = Rc::clone(&ran);
         Rc::new(move || ran.set(true))
     };
-    let modifier = menu_item_pointer_input("Copy", action, Rc::new(Cell::new(false)));
+    let modifier = menu_item_pointer_input("Copy", action);
     let (handler, _slices) = button_handler(&modifier);
 
     let press = down(5.0, 5.0);
@@ -58,7 +58,7 @@ fn menu_button_release_without_press_is_consumed_but_inert() {
         let ran = Rc::clone(&ran);
         Rc::new(move || ran.set(true))
     };
-    let modifier = menu_item_pointer_input("Cut", action, Rc::new(Cell::new(false)));
+    let modifier = menu_item_pointer_input("Cut", action);
     let (handler, _slices) = button_handler(&modifier);
 
     let release = up(5.0, 5.0);
@@ -68,24 +68,6 @@ fn menu_button_release_without_press_is_consumed_but_inert() {
         "a release on the menu is consumed so it never hits the field"
     );
     assert!(!ran.get(), "a release with no matching press must not act");
-}
-
-#[test]
-fn menu_button_accepts_release_from_a_continuous_press() {
-    let _app_context = crate::render_state::app_context_test_scope();
-    let ran = Rc::new(Cell::new(false));
-    let action: Rc<dyn Fn()> = {
-        let ran = Rc::clone(&ran);
-        Rc::new(move || ran.set(true))
-    };
-    let modifier = menu_item_pointer_input("Copy", action, Rc::new(Cell::new(true)));
-    let (handler, _slices) = button_handler(&modifier);
-
-    let release = up(5.0, 5.0);
-    handler(release.clone());
-
-    assert!(release.is_consumed());
-    assert!(ran.get());
 }
 
 #[test]

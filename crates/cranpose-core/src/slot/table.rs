@@ -1,7 +1,7 @@
 use super::{
     AnchorRegistry, DeferredDrop, GroupRecord, GroupSideData, MovableIndex, NodeRecord,
     PayloadAnchorRegistry, SlotLifecycleCoordinator, SlotWriteSessionState,
-    debug::SlotTableDiagnostics, payload_store::PayloadStore,
+    debug::SlotTableDiagnostics, payload_store::PayloadStore, runs::RunList,
 };
 use crate::collections::growth_slack::GrowthSlack;
 
@@ -49,7 +49,7 @@ pub struct SlotTable {
     pub(super) group_side: GroupSideData,
     pub(super) source_interner: super::types::NodeSourceInterner,
     pub(super) payloads: PayloadStore,
-    pub(super) nodes: Vec<NodeRecord>,
+    pub(super) nodes: RunList<NodeRecord>,
     pub(super) anchors: AnchorRegistry,
     pub(super) payload_anchors: PayloadAnchorRegistry,
     pub(super) movables: MovableIndex,
@@ -69,7 +69,7 @@ impl SlotTable {
             group_side: GroupSideData::default(),
             source_interner: super::types::NodeSourceInterner::default(),
             payloads: PayloadStore::default(),
-            nodes: Vec::new(),
+            nodes: RunList::default(),
             anchors: AnchorRegistry::new(),
             payload_anchors: PayloadAnchorRegistry::new(),
             movables: MovableIndex::default(),
@@ -116,7 +116,8 @@ impl SlotTable {
         self.explicit_keys.shrink_to_fit();
         self.group_side.shrink_to_fit();
         self.source_interner.shrink_to_fit();
-        self.payloads.compact();
+        self.payloads.compact(&mut self.groups);
+        self.pack_nodes();
         self.nodes.shrink_to_fit();
         self.anchors.shrink_to_fit();
         self.payload_anchors.shrink_to_fit();
@@ -135,13 +136,42 @@ impl SlotTable {
         self.payload_anchors.trim_growth_slack();
     }
 
+    // Ends a pass: once more places than entries are vacant in a list of
+    // what the groups own, the runs move together.
+    #[inline]
+    pub(super) fn pack_after_pass(&mut self) {
+        if self.payloads.has_vacant_places() | self.nodes.has_vacant_places() {
+            self.pack_lists_that_pay();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn pack_lists_that_pay(&mut self) {
+        if self.payloads.ends_pass(self.groups.len()) {
+            self.payloads.pack(&mut self.groups);
+        }
+        if self.nodes.ends_pass(self.groups.len()) {
+            self.pack_nodes();
+        }
+    }
+
+    fn pack_nodes(&mut self) {
+        let side = &self.group_side;
+        self.nodes.pack(&mut self.groups, |group| {
+            let len = side.node_len(group);
+            (&mut group.node_start, len)
+        });
+    }
+
     pub(crate) fn take_effect_drops(&mut self) -> Vec<DeferredDrop> {
-        self.payloads.take_effect_drops()
+        self.payloads.take_effect_drops(payload_runs(&self.groups))
     }
 
     pub(crate) fn take_all_drops(&mut self) -> Vec<DeferredDrop> {
         let mut drops = Vec::with_capacity(self.payloads.len());
-        self.payloads.drain_rev_drops(|drop| drops.push(drop));
+        self.payloads
+            .drain_rev_drops(payload_runs(&self.groups), |drop| drops.push(drop));
         self.groups.clear();
         self.explicit_keys.clear();
         self.group_side.clear();
@@ -153,6 +183,14 @@ impl SlotTable {
         self.movables.clear();
         drops
     }
+}
+
+// The runs of remembered values, in the order in which the composition made
+// them.
+fn payload_runs(groups: &[GroupRecord]) -> impl DoubleEndedIterator<Item = (u32, u32)> + '_ {
+    groups
+        .iter()
+        .map(|group| (group.payload_start, group.payload_len))
 }
 
 impl Default for SlotTable {

@@ -142,7 +142,8 @@ fn a_layer_shadow_draws_skias_ambient_then_spot_pass() {
     };
 
     let light = ShadowLight::for_window(200.0, 200.0, 1.0, 1.0);
-    push_layer_shadow(scene.bank(), &layer, bounds, bounds, None, light);
+    let unpainted = (light, &GraphicsLayer::DEFAULT);
+    push_layer_shadow(scene.bank(), &layer, bounds, bounds, None, unpainted);
 
     let geometry = layer_shadow_geometry(
         &layer,

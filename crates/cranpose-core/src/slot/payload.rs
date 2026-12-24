@@ -1,13 +1,6 @@
 use super::{
-    GroupPayloadRange, GroupRange, GroupRecord, PayloadAnchor, PayloadKind, PayloadRange,
-    PayloadRecord, PayloadSlabs, PayloadType, PayloadValue, SlotTable, SlotWriteSessionState,
-    ValueSlotId,
-    segments::{
-        PayloadSegment, SegmentItems, extract_subtree_segment, group_segment_len,
-        group_segment_len_checked, group_segment_range_checked, group_segment_start,
-        group_segment_subrange_at, insert_group_segment_item,
-        move_subtree_segment_to_earlier_group, remove_group_segment_range, restore_subtree_segment,
-    },
+    DetachedGroup, GroupRange, PayloadAnchor, PayloadKind, PayloadRecord, PayloadSlabs,
+    PayloadType, PayloadValue, SlotTable, SlotWriteSessionState, ValueSlotId, checked_usize_to_u32,
 };
 use crate::{AnchorId, retention::RetentionManager};
 
@@ -105,50 +98,16 @@ fn payload_init_reused() -> ! {
 }
 
 impl SlotTable {
-    fn group_payload_start_at(&self, group_index: usize) -> usize {
-        group_segment_start::<PayloadSegment>(&self.groups, group_index)
-    }
-
     pub(super) fn group_payload_len_at(&self, group_index: usize) -> usize {
-        group_segment_len::<PayloadSegment>(&self.groups, &self.group_side, group_index)
+        self.groups[group_index].payload_len as usize
     }
 
-    fn group_payload_range_checked_at(&self, group_index: usize) -> Option<PayloadRange> {
-        group_segment_range_checked::<PayloadSegment>(
-            &self.groups,
-            &self.group_side,
-            self.payloads.len(),
-            group_index,
-        )
-    }
-
-    fn group_payload_len_checked_at(&self, group_index: usize, operation: &'static str) -> usize {
-        group_segment_len_checked::<PayloadSegment>(
-            &self.groups,
-            &self.group_side,
-            self.payloads.len(),
-            group_index,
-            operation,
-        )
-    }
-
-    pub(in crate::slot) fn group_payload_subrange_at(
-        &self,
-        group_index: usize,
-        start: usize,
-        end: usize,
-    ) -> GroupPayloadRange {
-        GroupPayloadRange::from_range(
-            group_segment_subrange_at::<PayloadSegment>(
-                &self.groups,
-                &self.group_side,
-                self.payloads.len(),
-                group_index,
-                start,
-                end,
-            ),
-            start,
-        )
+    // The place of the run of the group at `group_index`: its start and its
+    // length.
+    fn payload_run_at(&self, group_index: usize) -> (u32, u32) {
+        self.groups
+            .get(group_index)
+            .map_or((0, 0), |group| (group.payload_start, group.payload_len))
     }
 
     fn insert_group_payload(
@@ -157,71 +116,13 @@ impl SlotTable {
         payload_index: usize,
         payload: PayloadRecord,
     ) {
-        self.note_run_insert();
-        self.record_segment_range_update_from(group_index);
-        insert_group_segment_item::<PayloadSegment, _>(
-            &mut self.groups,
-            &mut self.group_side,
-            &mut self.payloads,
-            group_index,
-            payload_index,
-            payload,
-        );
-    }
-
-    fn remove_group_payload_range(
-        &mut self,
-        payload_range: GroupPayloadRange,
-    ) -> Vec<PayloadRecord> {
-        if !payload_range.is_empty() {
-            self.record_segment_range_update_from(payload_range.group_index());
-        }
-        remove_group_segment_range::<PayloadSegment, _>(
-            &mut self.groups,
-            &mut self.group_side,
-            &mut self.payloads,
-            payload_range.into_inner(),
-        )
-    }
-
-    fn extract_payload_segment_for_groups<G: AsRef<GroupRecord> + AsMut<GroupRecord>>(
-        &mut self,
-        removed_group_index: usize,
-        removed_groups: &mut [G],
-    ) -> Vec<PayloadRecord> {
-        if removed_groups
-            .iter()
-            .any(|group| group.as_ref().payload_len > 0)
-        {
-            let active_span = self.groups.len().saturating_sub(removed_group_index);
-            self.record_segment_range_update_span(active_span + removed_groups.len());
-        }
-        extract_subtree_segment::<PayloadSegment, _, _, _>(
-            &mut self.groups,
-            &self.group_side,
-            &mut self.payloads,
-            removed_group_index,
-            removed_groups,
-        )
-    }
-
-    fn restore_payload_segment_for_groups<G: AsMut<GroupRecord>>(
-        &mut self,
-        insert_group_index: usize,
-        groups: &mut [G],
-        payloads: Vec<PayloadRecord>,
-    ) {
-        if !payloads.is_empty() {
-            let active_span = self.groups.len().saturating_sub(insert_group_index);
-            self.record_segment_range_update_span(active_span + groups.len());
-        }
-        restore_subtree_segment::<PayloadSegment, _, _>(
-            &mut self.groups,
-            &mut self.payloads,
-            insert_group_index,
-            groups,
-            payloads,
-        );
+        let group = &mut self.groups[group_index];
+        let len = group.payload_len;
+        let offset = u32::try_from(payload_index).map_or(len, |index| index.min(len));
+        group.payload_start = self
+            .payloads
+            .insert(group.payload_start, len, offset, payload);
+        group.payload_len = checked_usize_to_u32(len as usize + 1, "group payload length");
     }
 
     pub(super) fn allocate_payload_anchor(&mut self) -> Option<PayloadAnchor> {
@@ -232,13 +133,14 @@ impl SlotTable {
         &self,
         group_index: usize,
     ) -> impl Iterator<Item = &PayloadRecord> + '_ {
-        let Some(range) = self.group_payload_range_checked_at(group_index) else {
+        let (start, len) = self.payload_run_at(group_index);
+        let run = self.payloads.run(start, len);
+        if run.is_none() {
             log::error!(
-                "slot table ignored payload record read for corrupt payload segment at group index {group_index}"
+                "slot table ignored the payload records of group {group_index} outside their list"
             );
-            return self.payloads.range(0..0);
-        };
-        self.payloads.range(range.as_range())
+        }
+        run.into_iter().flatten()
     }
 
     #[cfg(test)]
@@ -258,9 +160,9 @@ impl SlotTable {
         payload_len: usize,
         init: &PayloadInit<'_>,
     ) -> Option<usize> {
-        let start = self.group_payload_start_at(group_index);
-        self.payloads
-            .range(start + from_index..start + payload_len)
+        self.group_payload_records_at(group_index)
+            .take(payload_len)
+            .skip(from_index)
             .position(|payload| init.matches(payload))
             .map(|offset| from_index + offset)
     }
@@ -271,9 +173,9 @@ impl SlotTable {
         found_index: usize,
         cursor_index: usize,
     ) {
-        let start = self.group_payload_start_at(group_index);
+        let run = self.payload_run_at(group_index);
         self.payloads
-            .rotate_items_right(start + cursor_index..start + found_index + 1, 1);
+            .rotate_to_cursor(run, found_index, cursor_index);
     }
 
     fn group_payload_absolute_index(
@@ -281,8 +183,9 @@ impl SlotTable {
         group_index: usize,
         payload_index: usize,
     ) -> Option<usize> {
-        let range = self.group_payload_range_checked_at(group_index)?;
-        (payload_index < range.len()).then(|| range.start() + payload_index)
+        let group = self.groups.get(group_index)?;
+        (payload_index < group.payload_len as usize)
+            .then(|| group.payload_start as usize + payload_index)
     }
 
     #[cfg(any(test, debug_assertions))]
@@ -399,7 +302,7 @@ impl SlotTable {
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,
     ) -> (ValueSlotId, Option<usize>, Option<PayloadLocationRefresh>) {
-        let payload_len = self.group_payload_len_checked_at(group_index, "value payload cursor");
+        let payload_len = self.group_payload_len_at(group_index);
         let payload_index = if payload_index > payload_len {
             log::error!(
                 "slot table clamped payload cursor {payload_index} to payload length {payload_len} for owner {owner:?}"
@@ -478,19 +381,10 @@ impl SlotTable {
             );
             return;
         };
-        let Some(range) = self.group_payload_range_checked_at(group_index) else {
-            log::error!(
-                "slot table ignored payload-location activation for corrupt payload segment at group index {group_index}"
-            );
-            return;
-        };
-        let Some(payload_index) = range.start().checked_add(index) else {
-            log::error!(
-                "slot table ignored payload-location activation for overflowing payload index {index} in group index {group_index}"
-            );
-            return;
-        };
-        let Some(payload_record) = self.payloads.get(payload_index) else {
+        let Some(payload_record) = self
+            .group_payload_absolute_index(group_index, index)
+            .and_then(|place| self.payloads.get(place))
+        else {
             log::error!(
                 "slot table ignored payload-location activation for missing payload index {index} in group index {group_index}"
             );
@@ -512,23 +406,20 @@ impl SlotTable {
             );
             return;
         };
-        let Some(range) = self.group_payload_range_checked_at(group_index) else {
-            log::error!(
-                "slot table ignored payload-location refresh for corrupt payload segment at group index {group_index}"
-            );
-            return;
-        };
-        let payload_span = range.len().saturating_sub(start);
+        let payload_span = self.group_payload_len_at(group_index).saturating_sub(start);
         if payload_span == 0 {
             return;
         }
-        for (offset, payload) in self
-            .payloads
-            .range(range.start() + start..range.as_range().end)
-            .enumerate()
-        {
+        let (run_start, run_len) = self.payload_run_at(group_index);
+        let Some(run) = self.payloads.run(run_start, run_len) else {
+            log::error!(
+                "slot table ignored payload-location refresh for a run outside its list at group index {group_index}"
+            );
+            return;
+        };
+        for (index, payload) in run.enumerate().skip(start) {
             self.payload_anchors
-                .set_active(payload.anchor(), owner, start + offset);
+                .set_active(payload.anchor(), owner, index);
         }
         self.diagnostics
             .record_payload_location_refresh(payload_span);
@@ -559,60 +450,20 @@ impl SlotTable {
                 continue;
             };
             let owner = group.anchor;
-            let Some(range) = self.group_payload_range_checked_at(group_index) else {
+            let Some(run) = self.payloads.run(group.payload_start, group.payload_len) else {
                 log::error!(
-                    "slot table ignored payload-location range refresh for corrupt payload segment at group index {group_index}"
+                    "slot table ignored payload-location range refresh for a run outside its list at group index {group_index}"
                 );
                 continue;
             };
-            payload_span += range.len();
-            for (index, payload) in self.payloads.range(range.as_range()).enumerate() {
+            payload_span += group.payload_len as usize;
+            for (index, payload) in run.enumerate() {
                 self.payload_anchors
                     .set_active(payload.anchor(), owner, index);
             }
         }
         self.diagnostics
             .record_payload_location_range_refresh(group_span, payload_span);
-    }
-
-    pub(super) fn remove_payload_range(
-        &mut self,
-        owner: AnchorId,
-        payload_range: GroupPayloadRange,
-    ) -> Vec<PayloadRecord> {
-        let Some(owner_index) = self.active_group_index(owner) else {
-            log::error!("slot table ignored payload removal for stale owner anchor {owner:?}");
-            return Vec::new();
-        };
-        if payload_range.group_index() != owner_index {
-            log::error!(
-                "slot table ignored payload removal for owner {owner:?}: range group index {} does not match owner group index {owner_index}",
-                payload_range.group_index()
-            );
-            return Vec::new();
-        }
-        if payload_range.is_empty() {
-            return Vec::new();
-        }
-        let Some(current_range) = self.group_payload_range_checked_at(owner_index) else {
-            log::error!(
-                "slot table ignored payload removal for corrupt payload segment at group index {owner_index}"
-            );
-            return Vec::new();
-        };
-        let requested_range = payload_range.into_inner().as_range();
-        let current_range = current_range.as_range();
-        if requested_range.start < current_range.start || requested_range.end > current_range.end {
-            log::error!(
-                "slot table ignored payload removal for owner {owner:?}: requested range {requested_range:?} is outside current group payload range {current_range:?}"
-            );
-            return Vec::new();
-        }
-        let start_offset = payload_range.start_offset();
-        let removed = self.remove_group_payload_range(payload_range);
-        self.invalidate_payload_anchors(&removed);
-        self.refresh_group_payload_anchor_locations(owner, start_offset);
-        removed
     }
 
     pub(super) fn remove_payload_tail_at_cursor(
@@ -624,66 +475,55 @@ impl SlotTable {
             log::error!("slot table ignored payload-tail removal for stale owner anchor {owner:?}");
             return Vec::new();
         };
-        let payload_len = self.group_payload_len_checked_at(owner_index, "payload tail cleanup");
-        if payload_cursor >= payload_len {
+        let run = self.payload_run_at(owner_index);
+        let Some(kept) = u32::try_from(payload_cursor)
+            .ok()
+            .filter(|&kept| kept < run.1)
+        else {
             return Vec::new();
-        }
-
-        let payload_range =
-            self.group_payload_subrange_at(owner_index, payload_cursor, payload_len);
-        self.remove_payload_range(owner, payload_range)
-    }
-
-    fn extract_payloads_for_groups<G: AsRef<GroupRecord> + AsMut<GroupRecord>>(
-        &mut self,
-        removed_group_index: usize,
-        removed_groups: &mut [G],
-        clear_locations: bool,
-    ) -> Vec<PayloadRecord> {
-        let removed = self.extract_payload_segment_for_groups(removed_group_index, removed_groups);
-        if clear_locations {
-            self.mark_payload_anchors_detached(&removed);
-        }
+        };
+        let mut removed = Vec::with_capacity((run.1 - kept) as usize);
+        self.payloads.take_from(run, kept, &mut removed);
+        self.groups[owner_index].payload_len = kept;
+        self.invalidate_payload_anchors(&removed);
         removed
     }
 
-    pub(super) fn detach_payloads_for_groups<G: AsRef<GroupRecord> + AsMut<GroupRecord>>(
+    // Takes the records of `groups`, which just left the table, in their
+    // order. Each group's start names its place in the returned list.
+    pub(super) fn detach_payloads_for_groups(
         &mut self,
-        removed_group_index: usize,
-        removed_groups: &mut [G],
+        groups: &mut [DetachedGroup],
     ) -> Vec<PayloadRecord> {
-        self.extract_payloads_for_groups(removed_group_index, removed_groups, true)
-    }
-
-    pub(super) fn move_payloads_to_earlier_group(
-        &mut self,
-        insert_group_index: usize,
-        moving_group_index: usize,
-        moving_group_len: usize,
-    ) -> usize {
-        let moved_payload_count = move_subtree_segment_to_earlier_group::<PayloadSegment, _>(
-            &mut self.groups,
-            &self.group_side,
-            &mut self.payloads,
-            insert_group_index,
-            moving_group_index,
-            moving_group_len,
-        );
-        if moved_payload_count > 0 {
-            self.record_segment_range_update_span(
-                moving_group_index + moving_group_len - insert_group_index,
-            );
+        let count = groups
+            .iter()
+            .map(|group| group.payload_len as usize)
+            .sum::<usize>();
+        let mut detached = Vec::with_capacity(count);
+        for group in groups.iter_mut().filter(|group| group.payload_len > 0) {
+            let start = checked_usize_to_u32(detached.len(), "detached payload start");
+            self.payloads
+                .take_from((group.payload_start, group.payload_len), 0, &mut detached);
+            group.payload_start = start;
         }
-        moved_payload_count
+        self.mark_payload_anchors_detached(&detached);
+        detached
     }
 
-    pub(super) fn restore_payloads_for_groups<G: AsMut<GroupRecord>>(
+    // Puts the records of `groups`, which come back, into the list: the
+    // starts name places in `payloads`.
+    pub(super) fn restore_payloads_for_groups(
         &mut self,
-        insert_group_index: usize,
-        groups: &mut [G],
+        groups: &mut [DetachedGroup],
         payloads: Vec<PayloadRecord>,
     ) {
-        self.restore_payload_segment_for_groups(insert_group_index, groups, payloads);
+        if payloads.is_empty() {
+            return;
+        }
+        let start = self.payloads.push_run(payloads);
+        for group in groups.iter_mut().filter(|group| group.payload_len > 0) {
+            group.payload_start += start;
+        }
     }
 
     pub(crate) fn compact_payload_anchor_registry_storage(

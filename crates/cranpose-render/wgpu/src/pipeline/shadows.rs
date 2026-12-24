@@ -8,6 +8,7 @@ use cranpose_render_common::{
     graph::ProjectiveTransform,
     layer_shadow::{LayerShadowGeometry, ShadowLight, layer_shadow_geometry, turned_layer_shadow},
     layer_transform::{apply_layer_to_rect, layer_uniform_scale},
+    style_shared::apply_layer_to_color,
 };
 use cranpose_ui_graphics::{
     BlendMode, Brush, CornerRadii, DrawPrimitive, GraphicsLayer, LayerShape, Point, Recorded, Rect,
@@ -36,7 +37,7 @@ pub(crate) fn push_layer_shadow(
     layer_bounds: Rect,
     transformed_bounds: Rect,
     clip: Option<Rect>,
-    light: ShadowLight,
+    (light, paint): (ShadowLight, &GraphicsLayer),
 ) {
     if !layer_casts_shadow(layer) {
         return;
@@ -52,7 +53,7 @@ pub(crate) fn push_layer_shadow(
         }
     };
     let geometry = layer_shadow_geometry(layer, transformed_bounds, caster, light);
-    push_shadow_passes(scene, geometry, clip);
+    push_shadow_passes(scene, geometry, clip, paint);
 }
 
 // The shadow of a layer of `bounds` that `transform` places in the box
@@ -63,16 +64,27 @@ pub(crate) fn push_isolated_layer_shadow(
     (bounds, placed): (Rect, Rect),
     transform: ProjectiveTransform,
     clip: Option<Rect>,
-    light: ShadowLight,
+    (light, paint): (ShadowLight, &GraphicsLayer),
 ) {
     match turned_layer_shadow(layer, bounds, transform, light) {
-        Some(geometry) => push_shadow_passes(scene, geometry, clip),
-        None => push_layer_shadow(scene, layer, bounds, placed, clip, light),
+        Some(geometry) => push_shadow_passes(scene, geometry, clip, paint),
+        None => push_layer_shadow(scene, layer, bounds, placed, clip, (light, paint)),
     }
 }
 
-fn push_shadow_passes(scene: &mut SceneBank, geometry: LayerShadowGeometry, clip: Option<Rect>) {
+fn push_shadow_passes(
+    scene: &mut SceneBank,
+    geometry: LayerShadowGeometry,
+    clip: Option<Rect>,
+    paint: &GraphicsLayer,
+) {
+    let painted = paint.alpha < 1.0 || paint.color_filter.is_some();
     for (shadow, color) in geometry.passes() {
+        let color = if painted {
+            apply_layer_to_color(color, paint)
+        } else {
+            color
+        };
         scene.push_rrect_shadow(RRectShadowDraw {
             shadow,
             color,

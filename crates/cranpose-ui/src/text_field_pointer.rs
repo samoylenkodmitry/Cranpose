@@ -1,0 +1,338 @@
+//! The pointer input of a text field, after Compose. A mouse selects from its
+//! press on. A finger leaves its drag to the scrollers until it has rested for
+//! the long press time: then it selects by words. Its tap places the caret.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use cranpose_foundation::{
+    PointerEvent, PointerEventKind,
+    gesture_constants::LONG_PRESS_TIMEOUT_NANOS,
+    nodes::input::prelude::{TapGesture, TapGestureEvent},
+    text::{TextFieldLineLimits, TextFieldState, TextRange},
+};
+use cranpose_ui_graphics::Point;
+use cranpose_ui_layout::Axis;
+
+use crate::{
+    modifier::{DragAfterLongPress, LongPress, OnDrag, RunningDragGesture},
+    tap_counter::TapCounter,
+    text::TextStyle,
+    text_field_lines::FieldLines,
+    text_field_modifier_node::{TextFieldRefs, request_pointer_focus},
+    text_field_pan::PanTarget,
+    text_input_session::{notify_text_input_focus_gained, without_keyboard},
+    text_selection::{
+        SelectionAnchor, SelectionGranularity, resolve_selection_tap_count,
+        tap_selection_granularity,
+    },
+};
+
+// What the composition of a field follows of the fingers on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct FieldTouch {
+    // The taps so far.
+    pub(crate) taps: u32,
+    // Where in the window the finger is that selects after its long press.
+    pub(crate) selecting: Option<Point>,
+}
+
+// The gesture on a field, kept while the field builds its handler anew.
+#[derive(Default)]
+pub(crate) struct FieldGesture {
+    // What the press selected whose drag selects.
+    anchor: Cell<Option<SelectionAnchor>>,
+    presses: TapCounter,
+    tap: Cell<TapGesture>,
+    // Where in the field the finger went down.
+    down: Cell<Point>,
+    // Both are made for the first finger that needs them.
+    hold: RefCell<Option<Rc<LongPress>>>,
+    pan: RefCell<Option<Rc<RunningDragGesture>>>,
+}
+
+pub(crate) struct FieldPointer {
+    pub(crate) state: TextFieldState,
+    pub(crate) refs: TextFieldRefs,
+    pub(crate) line_limits: TextFieldLineLimits,
+    pub(crate) style: TextStyle,
+    pub(crate) modal_depth: usize,
+}
+
+impl FieldPointer {
+    pub(crate) fn handler(self) -> Rc<dyn Fn(PointerEvent)> {
+        let pointer = Rc::new(self);
+        if let Some(hold) = &*pointer.refs.gesture.hold.borrow() {
+            hold.set_on_drag(Self::on_hold(&pointer));
+        }
+        Rc::new(move |event| Self::handle(&pointer, &event))
+    }
+
+    fn handle(pointer: &Rc<Self>, event: &PointerEvent) {
+        let gesture = &pointer.refs.gesture;
+        let tapped = gesture.ends_tap(event);
+        pointer.feed_hold(event);
+        match event.kind {
+            PointerEventKind::Down => {
+                if event.source.is_touch_like() && !pointer.repeats_tap(event) {
+                    gesture.anchor.set(None);
+                    gesture.down.set(event.position);
+                    Self::rest(pointer, event);
+                } else {
+                    gesture.anchor.set(Some(pointer.press(event)));
+                    event.consume();
+                }
+            }
+            PointerEventKind::Move => {
+                if let Some(anchor) = gesture.anchor.get()
+                    && *pointer.refs.is_focused.borrow()
+                {
+                    pointer.extend(anchor, event.position);
+                    event.consume();
+                }
+            }
+            PointerEventKind::Up if tapped => {
+                if gesture.anchor.take().is_none() {
+                    pointer.press(event);
+                }
+                pointer.refs.touch.update(|touch| {
+                    touch.taps = touch.taps.wrapping_add(1);
+                });
+                event.consume();
+            }
+            // The long press that takes the press for the field cancels it for
+            // all that follow it, the field too.
+            PointerEventKind::Up | PointerEventKind::Cancel if !gesture.holds() => {
+                gesture.anchor.set(None);
+            }
+            _ => {}
+        }
+        pointer.feed_pan(event);
+    }
+
+    // Whether the press of `event` follows a tap at the same place within the
+    // time of a double tap.
+    fn repeats_tap(&self, event: &PointerEvent) -> bool {
+        self.refs
+            .gesture
+            .presses
+            .count_at(event.uptime(), event.position)
+            > 1
+    }
+
+    // Takes the focus and selects what the press of `event` asks for: the first
+    // one places the caret, and the ones that follow it select more and more.
+    fn press(&self, event: &PointerEvent) -> SelectionAnchor {
+        self.focus();
+        let presses = &self.refs.gesture.presses;
+        let uptime = event.uptime();
+        let pos = self.offset_at(event.position);
+        let selection = self.state.selection();
+        let in_selection =
+            !selection.collapsed() && pos >= selection.min() && pos <= selection.max();
+        let count = resolve_selection_tap_count(
+            presses.count_at(uptime, event.position),
+            presses.last_count(),
+            in_selection,
+            presses.in_place(event.position),
+        );
+        presses.record(uptime, event.position, count);
+        self.select(pos, tap_selection_granularity(count))
+    }
+
+    fn focus(&self) {
+        self.refs.direct_manipulation.set(true);
+        request_pointer_focus(
+            self.state,
+            &self.refs,
+            self.line_limits,
+            &self.style,
+            self.modal_depth,
+        );
+        self.redraw();
+    }
+
+    // Selects the unit of `granularity` at `pos`.
+    fn select(&self, pos: usize, granularity: SelectionGranularity) -> SelectionAnchor {
+        let anchor = self
+            .state
+            .with_text(|text| SelectionAnchor::at(text, pos, granularity));
+        self.state.edit(|buffer| match granularity {
+            SelectionGranularity::Caret => buffer.place_cursor_before_char(pos),
+            _ => buffer.select(TextRange::new(anchor.start, anchor.end)),
+        });
+        anchor
+    }
+
+    // Extends the selection of `anchor` to the pointer at `position`. A finger
+    // that went down past the end of a line leaves the caret there until it
+    // reaches a word.
+    fn extend(&self, anchor: SelectionAnchor, position: Point) {
+        let pos = self.offset_at(position);
+        let caret_rests = anchor.start == anchor.end && anchor.start == pos;
+        let selection = if caret_rests {
+            TextRange::new(pos, pos)
+        } else {
+            self.state.with_text(|text| anchor.dragged_to(text, pos))
+        };
+        self.state.set_selection(selection);
+        crate::request_render_invalidation();
+    }
+
+    // The place of `position`, a point of the field, in its text laid out.
+    fn text_point(&self, position: Point) -> Point {
+        let content = self.refs.content_origin.borrow().origin();
+        Point {
+            x: (position.x - content.x + self.refs.pan.offset()).max(0.0),
+            y: (position.y - content.y).max(0.0),
+        }
+    }
+
+    // The offset in the text under `position`: the hit on the shown text,
+    // mapped back to the text.
+    fn offset_at(&self, position: Point) -> usize {
+        let at = self.text_point(position);
+        let presentation = self.refs.presentation.get(self.state);
+        presentation.to_source(crate::text::offset_for_position_wrapped(
+            presentation.text(),
+            &self.style,
+            self.refs.wrap_width.get(),
+            at.x,
+            at.y,
+        ))
+    }
+
+    fn redraw(&self) {
+        if let Some(node) = self.refs.node_id.get() {
+            crate::schedule_draw_repass(node);
+        }
+        crate::request_render_invalidation();
+    }
+
+    // Begins to wait for the long press of the finger that went down.
+    fn rest(pointer: &Rc<Self>, event: &PointerEvent) {
+        let hold = Rc::clone(
+            pointer
+                .refs
+                .gesture
+                .hold
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    let on_hold = Self::on_hold(pointer);
+                    Rc::new(LongPress::new(LONG_PRESS_TIMEOUT_NANOS, on_hold))
+                }),
+        );
+        hold.set_node(pointer.refs.focus_node.get());
+        LongPress::on_event(&hold, event);
+    }
+
+    // Gives the long press the events after the one that began it.
+    fn feed_hold(&self, event: &PointerEvent) {
+        if event.kind == PointerEventKind::Down {
+            return;
+        }
+        let hold = self.refs.gesture.hold.borrow().clone();
+        if let Some(hold) = hold {
+            LongPress::on_event(&hold, event);
+        }
+    }
+
+    // The steps of a long press on the field of `pointer`.
+    fn on_hold(pointer: &Rc<Self>) -> OnDrag {
+        let pointer = Rc::downgrade(pointer);
+        Rc::new(move |step| {
+            let Some(pointer) = pointer.upgrade() else {
+                return;
+            };
+            let at = match step {
+                // The keyboard waits for the end: it may move the text under the
+                // finger, and a browser opens it for the lift of a finger alone.
+                DragAfterLongPress::Start(at) => {
+                    without_keyboard(|| pointer.select_held());
+                    Some(at)
+                }
+                DragAfterLongPress::Drag(at) => Some(at),
+                DragAfterLongPress::End(_) => {
+                    if *pointer.refs.is_focused.borrow() {
+                        notify_text_input_focus_gained();
+                    }
+                    None
+                }
+                DragAfterLongPress::Cancel => None,
+            };
+            pointer.refs.touch.update(|touch| touch.selecting = at);
+        })
+    }
+
+    // Selects the word under the finger that rested, or places the caret at the
+    // end of its line where no text is under it.
+    fn select_held(&self) {
+        self.focus();
+        let down = self.refs.gesture.down.get();
+        let pos = self.offset_at(down);
+        let anchor = if self.has_text_at(down) {
+            self.select(pos, SelectionGranularity::Word)
+        } else {
+            SelectionAnchor {
+                granularity: SelectionGranularity::Word,
+                ..self.select(pos, SelectionGranularity::Caret)
+            }
+        };
+        self.refs.gesture.anchor.set(Some(anchor));
+    }
+
+    fn has_text_at(&self, position: Point) -> bool {
+        let at = self.text_point(position);
+        let presentation = self.refs.presentation.get(self.state);
+        let wrap_width = self.refs.wrap_width.get();
+        FieldLines::of(&presentation.shown, &self.style, wrap_width).cover(at)
+    }
+
+    // Moves the text that is longer than its single line with a finger or a
+    // wheel.
+    fn feed_pan(&self, event: &PointerEvent) {
+        let starts = matches!(
+            event.kind,
+            PointerEventKind::Down | PointerEventKind::Scroll
+        ) && self.refs.pan.can_scroll();
+        let mut pan = self.refs.gesture.pan.borrow_mut();
+        if starts && pan.is_none() {
+            let target = PanTarget {
+                pan: Rc::clone(&self.refs.pan),
+                field: Rc::clone(&self.refs.node_id),
+            };
+            *pan = Some(Rc::new(RunningDragGesture::of_node(
+                Rc::clone(&self.refs.focus_node),
+                Axis::Horizontal,
+                Rc::new(target),
+            )));
+        }
+        let running = pan.clone();
+        drop(pan);
+        if running.is_some_and(|pan| pan.takes(event)) {
+            event.consume();
+        }
+    }
+}
+
+impl FieldGesture {
+    // Whether `event` ends the tap of a finger. A press that a scroller takes or
+    // that moves past the touch slop is none.
+    fn ends_tap(&self, event: &PointerEvent) -> bool {
+        if event.kind == PointerEventKind::Down && !event.source.is_touch_like() {
+            self.tap.take();
+            return false;
+        }
+        let mut tap = self.tap.get();
+        let step = tap.handle_event(event);
+        self.tap.set(tap);
+        matches!(step, TapGestureEvent::Tapped(_)) && !self.holds()
+    }
+
+    // Whether a long press on the field has not ended.
+    fn holds(&self) -> bool {
+        self.hold.borrow().as_ref().is_some_and(|hold| hold.drags())
+    }
+}

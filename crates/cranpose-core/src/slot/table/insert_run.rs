@@ -1,5 +1,5 @@
-// Records after an insertion point wait aside in a parked tail so every later
-// insert lands at the end of the table's vectors without shifting them. As the
+// Groups after an insertion point wait aside in a parked tail so every later
+// insert lands at the end of the table's groups without shifting them. As the
 // composition pass moves forward, matching existing groups stream one by one
 // from the front of the parked tail back into the table, skipped subtrees
 // stream in one slice, and unvisited trailing children detach directly from
@@ -7,26 +7,19 @@
 // when a random-access operation settles the run.
 
 use super::{
-    super::{
-        DetachedGroup, DetachedSubtree, GroupKey, GroupRecord, NodeRecord, checked_usize_to_i64,
-        checked_usize_to_u32,
-        segments::{
-            GroupSegment, NodeSegment, PayloadSegment, offset_detached_group_segment_starts,
-            shift_group_segment_starts_from,
-        },
-    },
+    super::{DetachedGroup, DetachedSubtree, GroupKey, GroupRecord},
     SlotTable,
     spare_tails::ParkedTailStorage,
 };
 use crate::AnchorId;
 
-// Small tails stay in place until `PARK_AFTER_INSERTS` records have entered;
-// larger tails park sooner once `inserts * tail_len >= PARK_SHIFT_WORK`, after
-// at least `MIN_PARK_INSERTS` records so short single-row inserts never pay
-// park/unpark overhead.
-const PARK_AFTER_INSERTS: u32 = 16;
-const MIN_PARK_INSERTS: u32 = 4;
-const PARK_SHIFT_WORK: usize = 4096;
+// Small tails stay in place until `PARK_AFTER_INSERTS` groups have entered;
+// larger tails park sooner once `inserts * tail_len >= PARK_SHIFT_WORK`. Each
+// insert moves the tail once, and a park moves it out and back, so a tail
+// never parks before `MIN_PARK_INSERTS`.
+const PARK_AFTER_INSERTS: u32 = 8;
+const MIN_PARK_INSERTS: u32 = 2;
+const PARK_SHIFT_WORK: usize = 2048;
 const PARKED_SIBLING_CACHE_THRESHOLD: usize = 16;
 
 #[cold]
@@ -83,35 +76,8 @@ impl ParkedTailStorage {
 
     fn clear_for_recycle(&mut self) {
         self.groups.clear();
-        self.nodes.clear();
-        self.payload_order.clear();
         self.sibling_keys.clear();
         self.sibling_keys_parent = None;
-    }
-
-    fn slice_end_cursors(&self, group_count: usize) -> (usize, usize) {
-        match self.groups.get(self.group_cursor + group_count) {
-            Some(after) => (
-                (after.node_start as usize).saturating_sub(self.node_start),
-                (after.payload_start as usize).saturating_sub(self.payload_start),
-            ),
-            None => (self.nodes.len(), self.payload_order.len()),
-        }
-    }
-
-    fn segment_deltas(&self, active_nodes: usize, active_payloads: usize) -> (i64, i64) {
-        (
-            start_delta(
-                active_nodes,
-                self.node_start + self.node_cursor,
-                NodeSegment::NAME,
-            ),
-            start_delta(
-                active_payloads,
-                self.payload_start + self.payload_cursor,
-                PayloadSegment::NAME,
-            ),
-        )
     }
 }
 
@@ -223,45 +189,6 @@ impl SlotTable {
     pub(in crate::slot) fn parked_groups(&self) -> &[GroupRecord] {
         self.parked_tail()
             .map_or(&[], ParkedTailStorage::remaining_groups)
-    }
-
-    pub(in crate::slot) fn parked_payload_count(&self) -> usize {
-        self.parked_tail().map_or(0, |tail| {
-            tail.payload_order.len().saturating_sub(tail.payload_cursor)
-        })
-    }
-
-    pub(in crate::slot) fn parked_node_count(&self) -> usize {
-        self.parked_tail()
-            .map_or(0, |tail| tail.nodes.len().saturating_sub(tail.node_cursor))
-    }
-
-    pub(in crate::slot) fn parked_group_payload_slots(&self, parked_offset: usize) -> &[u32] {
-        let Some(tail) = self.parked_tail() else {
-            return &[];
-        };
-        let Some(group) = tail.remaining_groups().get(parked_offset) else {
-            return &[];
-        };
-        bounded_slice(
-            &tail.payload_order,
-            (group.payload_start as usize).saturating_sub(tail.payload_start),
-            group.payload_len as usize,
-        )
-    }
-
-    pub(in crate::slot) fn parked_group_nodes(&self, parked_offset: usize) -> &[NodeRecord] {
-        let Some(tail) = self.parked_tail() else {
-            return &[];
-        };
-        let Some(group) = tail.remaining_groups().get(parked_offset) else {
-            return &[];
-        };
-        bounded_slice(
-            &tail.nodes,
-            (group.node_start as usize).saturating_sub(tail.node_start),
-            self.group_side.node_len(group) as usize,
-        )
     }
 
     pub(in crate::slot) fn parked_anchor_logical_index(&self, anchor: AnchorId) -> Option<usize> {
@@ -408,8 +335,8 @@ impl SlotTable {
         ParkedChildLookup::Absent
     }
 
-    // Moves the front group of the parked tail (and its own payloads and
-    // direct nodes) onto the end of the active table.
+    // Moves the front group of the parked tail onto the end of the active
+    // table.
     #[inline(never)]
     pub(in crate::slot) fn stream_front_group(&mut self) -> Option<AnchorId> {
         let InsertRun::Parked(tail) = &mut self.insert_run else {
@@ -418,27 +345,9 @@ impl SlotTable {
         if tail.is_empty() {
             return None;
         }
-        let mut group = tail.groups[tail.group_cursor].take_for_stream();
+        let group = tail.groups[tail.group_cursor].take_for_stream();
         tail.group_cursor += 1;
         let new_group_index = self.groups.len();
-        let payload_len = group.payload_len as usize;
-        let new_payload_start = self.payloads.len();
-        if payload_len > 0 {
-            let end = tail.payload_cursor + payload_len;
-            self.payloads
-                .extend_order_from_slice(&tail.payload_order[tail.payload_cursor..end]);
-            tail.payload_cursor = end;
-        }
-        group.payload_start = checked_usize_to_u32(new_payload_start, "group payload start");
-        let node_len = self.group_side.node_len(&group) as usize;
-        let new_node_start = self.nodes.len();
-        if node_len > 0 {
-            let end = tail.node_cursor + node_len;
-            self.nodes
-                .extend_from_slice(&tail.nodes[tail.node_cursor..end]);
-            tail.node_cursor = end;
-        }
-        group.node_start = checked_usize_to_u32(new_node_start, "group node start");
         let anchor = group.anchor;
         self.groups.push(group);
         self.anchors.move_active(anchor, new_group_index);
@@ -471,9 +380,6 @@ impl SlotTable {
             return;
         }
         let base = self.groups.len();
-        let (node_end, payload_end) = tail.slice_end_cursors(rem);
-        let (node_delta, payload_delta) =
-            tail.segment_deltas(self.nodes.len(), self.payloads.len());
         let end_cursor = tail.group_cursor + rem;
         if end_cursor == tail.groups.len() {
             self.groups.extend(tail.groups.drain(tail.group_cursor..));
@@ -485,18 +391,9 @@ impl SlotTable {
             }
             tail.group_cursor = end_cursor;
         }
-        self.nodes
-            .extend_from_slice(&tail.nodes[tail.node_cursor..node_end]);
-        self.payloads
-            .extend_order_from_slice(&tail.payload_order[tail.payload_cursor..payload_end]);
-        tail.node_cursor = node_end;
-        tail.payload_cursor = payload_end;
-        let became_empty = tail.is_empty();
-        if became_empty {
+        if tail.is_empty() {
             self.finish_empty_parked_run();
         }
-        shift_group_segment_starts_from::<NodeSegment, _>(&mut self.groups, base, node_delta);
-        shift_group_segment_starts_from::<PayloadSegment, _>(&mut self.groups, base, payload_delta);
         for (index, g) in (base..self.groups.len()).zip(&self.groups[base..]) {
             self.anchors.move_active(g.anchor, index);
         }
@@ -511,81 +408,35 @@ impl SlotTable {
         parent: AnchorId,
     ) -> Vec<DetachedSubtree> {
         let mut detached = Vec::new();
-        loop {
-            let (span, root_node_count, node_end, payload_end, orig_node_start, orig_payload_start) = {
-                let InsertRun::Parked(tail) = &self.insert_run else {
-                    break;
-                };
-                let Some(front) = tail.remaining_groups().first() else {
-                    break;
-                };
-                if front.parent_anchor != parent {
-                    break;
-                }
-                let span = front.subtree_len as usize;
-                if span == 0 || span > tail.remaining_group_count() {
-                    self.settle_insert_run();
-                    break;
-                }
-                let (node_end, payload_end) = tail.slice_end_cursors(span);
-                (
-                    span,
-                    front.subtree_node_count,
-                    node_end,
-                    payload_end,
-                    tail.node_start + tail.node_cursor,
-                    tail.payload_start + tail.payload_cursor,
-                )
+        while let Some(front) = self.front_parked_group() {
+            if front.parent_anchor != parent {
+                break;
+            }
+            let (span, root_node_count) = (front.subtree_len as usize, front.subtree_node_count);
+            if span == 0 || span > self.parked_group_count() {
+                self.settle_insert_run();
+                break;
+            }
+            let InsertRun::Parked(tail) = &mut self.insert_run else {
+                break;
             };
-
-            let (mut removed_groups, removed_payloads, removed_nodes, became_empty) = {
-                let InsertRun::Parked(tail) = &mut self.insert_run else {
-                    break;
-                };
-                let explicit_keys = &mut self.explicit_keys;
-                let mut groups = Vec::with_capacity(span);
-                let end_cursor = tail.group_cursor + span;
-                for slot in &mut tail.groups[tail.group_cursor..end_cursor] {
+            let explicit_keys = &mut self.explicit_keys;
+            let end_cursor = tail.group_cursor + span;
+            let groups = tail.groups[tail.group_cursor..end_cursor]
+                .iter_mut()
+                .map(|slot| {
                     let record = slot.take_for_stream();
                     let explicit = if record.has_explicit_key() {
                         explicit_keys.remove(record.anchor)
                     } else {
                         None
                     };
-                    groups.push(DetachedGroup::new(record, explicit));
-                }
-                let payloads = self
-                    .payloads
-                    .vacate_parked_order(&tail.payload_order[tail.payload_cursor..payload_end]);
-                let nodes = tail.nodes[tail.node_cursor..node_end].to_vec();
-                tail.group_cursor = end_cursor;
-                tail.node_cursor = node_end;
-                tail.payload_cursor = payload_end;
-                (groups, payloads, nodes, tail.is_empty())
-            };
-
-            let payload_start_delta =
-                checked_usize_to_i64(orig_payload_start, "detached payload segment start");
-            offset_detached_group_segment_starts::<PayloadSegment, _>(
-                &mut removed_groups,
-                -payload_start_delta,
-            );
-            let node_start_delta =
-                checked_usize_to_i64(orig_node_start, "detached node segment start");
-            offset_detached_group_segment_starts::<NodeSegment, _>(
-                &mut removed_groups,
-                -node_start_delta,
-            );
-            self.mark_payload_anchors_detached(&removed_payloads);
-            let subtree = self.finish_detached_subtree(
-                parent,
-                removed_groups,
-                removed_payloads,
-                removed_nodes,
-                root_node_count,
-                None,
-            );
-            detached.push(subtree);
+                    DetachedGroup::new(record, explicit)
+                })
+                .collect();
+            tail.group_cursor = end_cursor;
+            let became_empty = tail.is_empty();
+            detached.push(self.finish_detached_subtree(parent, groups, root_node_count, None));
             if became_empty {
                 self.finish_empty_parked_run();
                 break;
@@ -598,49 +449,25 @@ impl SlotTable {
     #[inline(never)]
     fn park_run_tail(&mut self, tail_anchor: AnchorId) {
         let tail_start = self.active_group_index(tail_anchor);
-        let Some((tail_start, node_start, payload_start)) = tail_start
-            .and_then(|start| Some((start, self.groups.get(start)?)))
-            .map(|(start, first)| {
-                (
-                    start,
-                    first.node_start as usize,
-                    first.payload_start as usize,
-                )
-            })
-            .filter(|&(_, nodes, payloads)| {
-                nodes <= self.nodes.len() && payloads <= self.payloads.len()
-            })
-        else {
+        let Some(tail_start) = tail_start.filter(|&start| start < self.groups.len()) else {
             // Nothing follows the cursor, or the anchor left its place.
             self.insert_run = InsertRun::None;
             return;
         };
-        let tail_len = (self.groups.len() - tail_start).max(self.payloads.len() - payload_start);
-        let mut storage = spare_parked_tail(tail_len);
+        let mut storage = spare_parked_tail(self.groups.len() - tail_start);
         debug_assert!(
-            storage.groups.is_empty()
-                && storage.nodes.is_empty()
-                && storage.payload_order.is_empty()
-                && storage.sibling_keys.is_empty(),
+            storage.groups.is_empty() && storage.sibling_keys.is_empty(),
             "spare parked tail must be cleared before reuse"
         );
         storage.groups.extend(self.groups.drain(tail_start..));
-        storage.nodes.extend(self.nodes.drain(node_start..));
-        self.payloads
-            .split_off_order_into(payload_start, &mut storage.payload_order);
         storage.group_cursor = 0;
-        storage.node_cursor = 0;
-        storage.payload_cursor = 0;
         storage.group_start = tail_start;
-        storage.node_start = node_start;
-        storage.payload_start = payload_start;
         storage.stale = self.arm_parked_index_guard();
         storage.sibling_keys_parent = None;
         self.insert_run = InsertRun::Parked(storage);
     }
 
-    // Puts the remaining parked records back after the cursor and moves their
-    // starts past them.
+    // Puts the remaining parked groups back after the cursor.
     #[cold]
     #[inline(never)]
     fn unpark_run_tail(&mut self, mut tail: Box<ParkedTailStorage>) {
@@ -655,31 +482,12 @@ impl SlotTable {
         let orig_start = tail.group_start + tail.group_cursor;
         let write_indexes = base < orig_start
             || !self.note_groups_returned(saved_stale, orig_start, base - orig_start);
-        let (node_delta, payload_delta) =
-            tail.segment_deltas(self.nodes.len(), self.payloads.len());
         self.groups.extend(tail.groups.drain(tail.group_cursor..));
-        self.nodes
-            .extend_from_slice(&tail.nodes[tail.node_cursor..]);
-        self.payloads
-            .extend_order_from_slice(&tail.payload_order[tail.payload_cursor..]);
         tail.clear_for_recycle();
         recycle_parked_tail(tail);
-        shift_group_segment_starts_from::<NodeSegment, _>(&mut self.groups, base, node_delta);
-        shift_group_segment_starts_from::<PayloadSegment, _>(&mut self.groups, base, payload_delta);
         if write_indexes {
             // Writes any earlier stale indexes and the returned groups' ones.
             self.refresh_group_indexes_from(base);
         }
     }
-}
-
-// How far the parked records' starts move: from where they began to the end
-// of the active records.
-fn start_delta(run_end: usize, parked_start: usize, field: &'static str) -> i64 {
-    checked_usize_to_i64(run_end, field) - checked_usize_to_i64(parked_start, field)
-}
-
-fn bounded_slice<T>(slice: &[T], start: usize, len: usize) -> &[T] {
-    let end = start.saturating_add(len).min(slice.len());
-    slice.get(start..end).unwrap_or(&[])
 }

@@ -2,8 +2,12 @@
 //! detector inside the nested scroll containers around the scroller. Its end
 //! stops the gesture's motions.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
+use cranpose_core::NodeId;
 use cranpose_foundation::{PointerEvent, PointerId};
 use cranpose_ui_layout::Axis;
 
@@ -19,18 +23,18 @@ use crate::{
 // The first pointer that goes down holds the gesture, and the others pass by until it lifts: a
 // second finger, and the other controller of a headset.
 #[derive(Default)]
-struct Holder(Option<PointerId>);
+struct Holder(Cell<Option<PointerId>>);
 
 impl Holder {
     // Whether `event` is for the gesture: it comes from the holder, or from any pointer while none
     // holds. A down takes the hold, and an up or a cancel of the holder gives it back.
-    fn admits(&mut self, event: &PointerEvent) -> bool {
-        if self.0.is_some_and(|held| held != event.id) {
+    fn admits(&self, event: &PointerEvent) -> bool {
+        if self.0.get().is_some_and(|held| held != event.id) {
             return false;
         }
         match event.kind {
-            PointerEventKind::Down => self.0 = Some(event.id),
-            PointerEventKind::Up | PointerEventKind::Cancel => self.0 = None,
+            PointerEventKind::Down => self.0.set(Some(event.id)),
+            PointerEventKind::Up | PointerEventKind::Cancel => self.0.set(None),
             _ => {}
         }
         true
@@ -128,52 +132,28 @@ where
     })
 }
 
-// Feeds the pointer events of `scope` to the detector of `gesture`, inside the
-// nested scroll containers of `parent`.
+// Feeds the pointer events of `scope` to `gesture`, inside the nested scroll
+// containers of `parent`.
 fn run_drag_gesture(
     scope: PointerInputScope,
-    gesture: DragGesture<Rc<dyn ScrollTarget>>,
+    mut gesture: DragGesture<Rc<dyn ScrollTarget>>,
     parent: Option<NestedScrollParent>,
 ) -> impl Future<Output = ()> {
-    let DragGesture {
-        target,
-        axis,
-        reverse_input,
-        motion_context,
-        guard,
-    } = gesture;
-    let target = match parent {
-        Some(parent) => Rc::new(NestedTarget {
-            target,
+    if let Some(parent) = parent {
+        gesture.target = Rc::new(NestedTarget {
+            target: gesture.target,
             parent,
-            axis,
-        }),
-        None => target,
-    };
-    let gesture_state = Rc::new(RefCell::new(ScrollGestureState::default()));
-    let detector = ScrollGestureDetector::new(
-        Rc::clone(&gesture_state),
-        Rc::clone(&target),
-        axis,
-        reverse_input,
-        motion_context.overscroll(),
-        motion_context.clone(),
-        scope.node_id(),
-    );
-    let lifetime = ScrollGestureLifetime {
-        gesture_state,
-        target,
-        motion_context,
-    };
+            axis: gesture.axis,
+        });
+    }
+    let gesture = RunningDragGesture::new(gesture, scope.node_id());
 
     async move {
-        let _lifetime = lifetime;
         scope
             .await_pointer_event_scope(|await_scope| async move {
-                let mut holder = Holder::default();
                 loop {
                     let event = await_scope.await_pointer_event().await;
-                    if holder.admits(&event) && detector.takes(&event, axis, guard.as_deref()) {
+                    if gesture.takes(&event) {
                         event.consume();
                     }
                 }
@@ -182,7 +162,73 @@ fn run_drag_gesture(
     }
 }
 
-fn claim_scroll_pointer(node_id: Option<cranpose_core::NodeId>, pointer: PointerId) {
+// A drag gesture that takes events. Its end stops its motions.
+pub(crate) struct RunningDragGesture {
+    detector: ScrollGestureDetector,
+    axis: Axis,
+    guard: Option<Rc<dyn Fn() -> bool>>,
+    holder: Holder,
+    _lifetime: ScrollGestureLifetime,
+}
+
+impl RunningDragGesture {
+    fn new(gesture: DragGesture<Rc<dyn ScrollTarget>>, node: Rc<Cell<Option<NodeId>>>) -> Self {
+        let DragGesture {
+            target,
+            axis,
+            reverse_input,
+            motion_context,
+            guard,
+        } = gesture;
+        let gesture_state = Rc::new(RefCell::new(ScrollGestureState::default()));
+        Self {
+            detector: ScrollGestureDetector::new(
+                Rc::clone(&gesture_state),
+                Rc::clone(&target),
+                axis,
+                reverse_input,
+                motion_context.overscroll(),
+                motion_context.clone(),
+                node,
+            ),
+            axis,
+            guard,
+            holder: Holder::default(),
+            _lifetime: ScrollGestureLifetime {
+                gesture_state,
+                target,
+                motion_context,
+            },
+        }
+    }
+
+    // The gesture of a node that takes its pointer input itself. Its scroller
+    // stops at its edges and does not stretch there.
+    pub(crate) fn of_node(
+        node: Rc<Cell<Option<NodeId>>>,
+        axis: Axis,
+        target: Rc<dyn ScrollTarget>,
+    ) -> Self {
+        let motion_context = ScrollMotionContext::new();
+        // The stretch of an edge never passes this.
+        motion_context.overscroll().set_dimension(f32::MIN_POSITIVE);
+        let gesture = DragGesture {
+            target,
+            axis,
+            reverse_input: false,
+            motion_context,
+            guard: None,
+        };
+        Self::new(gesture, node)
+    }
+
+    // Feeds `event` to the gesture and says whether the gesture takes it.
+    pub(crate) fn takes(&self, event: &PointerEvent) -> bool {
+        self.holder.admits(event) && self.detector.takes(event, self.axis, self.guard.as_deref())
+    }
+}
+
+fn claim_scroll_pointer(node_id: Option<NodeId>, pointer: PointerId) {
     if let (Some(context), Some(node_id)) = (crate::render_state::current_app_context(), node_id) {
         context.claim_pointer_keeping_owner(node_id, pointer);
     }
