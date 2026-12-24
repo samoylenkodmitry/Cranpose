@@ -227,7 +227,7 @@ impl<N: Node + 'static> TypedSlab<N> {
     #[inline]
     fn alloc_fresh_slot(&mut self) -> (u32, &mut Option<N>) {
         if let Some(index) = self.active_chunk
-            && let Some(Some(chunk)) = self.chunks.get_mut(index)
+            && self.chunks.get(index).is_some_and(Option::is_some)
         {
             let offset = usize::from(self.meta[index].cursor);
             if offset < SLAB_CHUNK_LEN {
@@ -235,6 +235,9 @@ impl<N: Node + 'static> TypedSlab<N> {
                 self.meta[index].occupied += 1;
                 let slot_index =
                     u32::try_from(index * SLAB_CHUNK_LEN + offset).expect("slab slot overflow");
+                let chunk = self.chunks[index]
+                    .as_deref_mut()
+                    .expect("active chunk present");
                 return (slot_index, &mut chunk[offset]);
             }
         }
