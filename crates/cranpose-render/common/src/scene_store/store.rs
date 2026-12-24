@@ -14,8 +14,8 @@ use cranpose_ui_graphics::CommandRecording;
 use super::{
     ChildOrder, ChunkedSlab, Facts, GeoRecord, HashCache, Item, ItemKind, ItemLists, Journal,
     JournalEntry, JournalRead, LayerProps, LayerRef, NodeRecords, OwnedLeaves, Reach, RecordEvent,
-    RecordEvents, RecordFlags, RecordKind, RecordNode, RecordSeed, RowStates, ShapeChunks,
-    ShapeRun, Slab, Span, SpanPool, TreeRecord, WarmRecord, recordings::Recordings,
+    RecordEvents, RecordFlags, RecordKind, RecordNode, RecordSeed, RowStates, SceneStamp,
+    ShapeChunks, ShapeRun, Slab, Span, SpanPool, TreeRecord, WarmRecord, recordings::Recordings,
 };
 #[cfg(feature = "window-damage")]
 use super::{ReachState, own_marks};
@@ -522,7 +522,7 @@ impl SceneStore {
         own_marks::pend_inserted(self, id.index());
         self.log(RecordEvent::Inserted, id);
         if self.journal.follows_stamps() {
-            self.journal.stamp(self.record_ref(id));
+            self.journal.stamp(SceneStamp::Record(self.record_ref(id)));
         }
         id
     }

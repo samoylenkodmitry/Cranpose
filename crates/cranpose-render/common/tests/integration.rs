@@ -18,6 +18,7 @@ mod inline_leaves;
 mod layer_and_raster_rules;
 mod layer_property_updates;
 mod lazy_trim_scene;
+mod leaf_stamps;
 mod mesh_surface_hits;
 mod mesh_surfaces_owner;
 mod moved_children;
