@@ -299,6 +299,7 @@ Package the executable in an app bundle. Create `ios/Info.plist`:
     <key>LSRequiresIPhoneOS</key><true/>
     <key>UILaunchScreen</key><dict/>
     <key>CADisableMinimumFrameDurationOnPhone</key><true/>
+    <key>UIApplicationSupportsIndirectInputEvents</key><true/>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key><false/>
@@ -319,6 +320,9 @@ Package the executable in an app bundle. Create `ios/Info.plist`:
 An iPhone with a ProMotion display draws the app at up to 120 Hz only with
 `CADisableMinimumFrameDurationOnPhone`. The app draws at most 60 frames a
 second without it.
+A click of a mouse's right button on an iPad, or one with Control held, reaches
+the app as a secondary click only with `UIApplicationSupportsIndirectInputEvents`.
+Without it the app hears a finger.
 With an Apple Silicon simulator open, run from `my-app`:
 
 ```sh
@@ -518,6 +522,7 @@ The app carries these lines. The project template has them:
 | --- | --- | --- |
 | Web | `static HEAP: cranpose::web::Heap` as the `#[global_allocator]` of `src/lib.rs`, as in [Run in a browser](#run-in-a-browser) | The first screen of a heavy page grew the WebAssembly memory 26 times in place of 3,903. |
 | iOS | `CADisableMinimumFrameDurationOnPhone` set to true in `Info.plist`, as in [Run on iOS](#run-on-ios) | An iPhone with a ProMotion display draws the app at up to 120 Hz in place of 60. |
+| iOS | `UIApplicationSupportsIndirectInputEvents` set to true in `Info.plist`, as in [Run on iOS](#run-on-ios) | A right click or a Control-click on an iPad opens a context menu in place of an ordinary tap. |
 
 Cranpose Build runs these steps:
 

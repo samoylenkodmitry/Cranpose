@@ -9,6 +9,7 @@
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>CADisableMinimumFrameDurationOnPhone</key><true/>
+<key>UIApplicationSupportsIndirectInputEvents</key><true/>
 <key>UIViewControllerBasedStatusBarAppearance</key><true/>
 <key>UILaunchScreen</key><dict/>
 <key>UISupportedInterfaceOrientations</key><array>

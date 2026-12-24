@@ -20,6 +20,9 @@ from desktop_access import LinuxAdapter, MacAdapter, NativeAdapter, WindowsAdapt
 from desktop_robot import run_checks, wait_for
 from ios_robot import verify_recovery_log, verify_summary
 
+TOUCH = ios_robot.SUITES['touch']
+POINTER = ios_robot.SUITES['pointer']
+
 
 class FixtureAdapter(NativeAdapter):
     def __init__(self):
@@ -175,7 +178,7 @@ class DesktopContractTests(unittest.TestCase):
 
 class IosContractTests(unittest.TestCase):
     def test_accepts_complete_run(self):
-        verify_summary(self.summary())
+        verify_summary(self.summary(), TOUCH.tests)
 
     def test_rejects_partial_skipped_failed_or_expected_failures(self):
         for key, value in [('passedTests', 2), ('failedTests', 1), ('skippedTests', 1),
@@ -184,14 +187,14 @@ class IosContractTests(unittest.TestCase):
                 summary = copy.copy(self.summary())
                 summary[key] = value
                 with self.assertRaises(AssertionError):
-                    verify_summary(summary)
+                    verify_summary(summary, TOUCH.tests)
         with self.assertRaises(AssertionError):
-            verify_summary({})
+            verify_summary({}, TOUCH.tests)
 
     @staticmethod
-    def summary():
-        return {'passedTests': 8, 'failedTests': 0, 'skippedTests': 0,
-                'expectedFailures': 0, 'totalTestCount': 8, 'result': 'Passed'}
+    def summary(suite=TOUCH):
+        return {'passedTests': suite.tests, 'failedTests': 0, 'skippedTests': 0,
+                'expectedFailures': 0, 'totalTestCount': suite.tests, 'result': 'Passed'}
 
     @staticmethod
     def valid_recovery_log(pid=42, recoveries=6):
@@ -241,7 +244,7 @@ esac
         return dict(IosContractTests.summary(), passedTests=6, failedTests=2, result='Failed',
                     testFailures=[self.FAILURE])
 
-    def run_main(self, runs, expected=subprocess.CalledProcessError):
+    def run_main(self, runs, expected=subprocess.CalledProcessError, options=(), log=None):
         """Runs main() with `runs`, each an (exit status, summary) pair, as xcodebuild's runs in order.
         Returns the report, the number of runs that happened and the error main raised, if any. Keeps
         the calls of `xcrun` in `self.calls`, with the folder of the run as `FOLDER`."""
@@ -255,13 +258,13 @@ esac
             xcrun.write_text(self.XCRUN)
             xcrun.chmod(0o755)
             Path(f'{xcrun}.runtimes').write_text(json.dumps(self.RUNTIMES))
-            Path(f'{xcrun}.log').write_text(IosContractTests.valid_recovery_log())
+            Path(f'{xcrun}.log').write_text(IosContractTests.valid_recovery_log() if log is None else log)
             folder = Path(root) / 'cranpose-ios-robot-mac-1'
             (folder / 'devices').mkdir(parents=True)
             (folder / 'left-by-a-killed-job').touch()
             output = Path(root) / 'out'
             canned = [(subprocess.CompletedProcess([], status), summary) for status, summary in runs]
-            argv = ['ios_robot.py', '--app', str(app), '--output', str(output)]
+            argv = ['ios_robot.py', '--app', str(app), '--output', str(output), *options]
             environment = {'PATH': f"{root}:{os.environ['PATH']}", 'RUNNER_NAME': 'mac-1'}
             raised = None
             with patch.object(sys, 'argv', argv), patch.dict(os.environ, environment), \
@@ -284,8 +287,16 @@ esac
                 self.assertTrue(all(call.startswith('simctl --set FOLDER/devices ') for call in self.calls))
                 verbs = [call.split(' ', 3)[3] for call in self.calls]
                 self.assertEqual((verbs[0], verbs[-1]), ('delete all', 'delete all'))
-                self.assertIn(f'create Cranpose robot {ios_robot.DEVICE_TYPE} ios-26-10', verbs)
+                self.assertIn(f'create Cranpose robot {TOUCH.device_type} ios-26-10', verbs)
                 self.assertIn('install OWN FOLDER/Demo.app', verbs)
+
+    def test_the_pointer_suite_runs_on_an_ipad_and_loses_no_gpu(self):
+        report, runs, raised = self.run_main(
+            [(0, IosContractTests.summary(POINTER))], options=['--suite', 'pointer'], log='')
+        self.assertIsNone(raised)
+        self.assertEqual((report['status'], runs), ('passed', 1))
+        self.assertIn('iPad', POINTER.device_type)
+        self.assertTrue(any(f'create Cranpose robot {POINTER.device_type} ' in call for call in self.calls))
 
     def test_a_passing_run_is_not_repeated(self):
         report, runs, raised = self.run_main([(0, IosContractTests.summary())])
@@ -320,7 +331,7 @@ class IosPrepareTests(unittest.TestCase):
 
     @staticmethod
     def simulator():
-        simulator = ios_robot.Simulator(Path('own'))
+        simulator = ios_robot.Simulator(Path('own'), TOUCH)
         simulator.device = 'UDID'
         return simulator
 
