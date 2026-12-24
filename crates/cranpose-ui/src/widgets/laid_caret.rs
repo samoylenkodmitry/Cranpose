@@ -51,8 +51,8 @@ impl LaidCaret {
     // the field's coordinates with the padding and scroll of `metrics`.
     pub(super) fn tip(self, metrics: &TextFieldHandleMetrics) -> Point {
         Point {
-            x: metrics.padding_left + self.x - metrics.scroll_offset,
-            y: metrics.padding_top + self.bottom,
+            x: metrics.padding_left + self.x - metrics.scroll_offset.x,
+            y: metrics.padding_top + self.bottom - metrics.scroll_offset.y,
         }
     }
 }

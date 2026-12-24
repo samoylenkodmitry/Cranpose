@@ -4,6 +4,8 @@
 // the headline paints its letters again, the button takes a fresh coat
 // under the pointer, and a click on it scrolls the article to the next
 // section.
+//
+// robot-class: parallel. It waits for frames and asserts no time.
 
 use std::path::Path;
 

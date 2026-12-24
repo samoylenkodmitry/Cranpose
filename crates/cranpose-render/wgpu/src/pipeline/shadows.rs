@@ -8,14 +8,14 @@ use cranpose_render_common::{
     graph::ProjectiveTransform,
     layer_shadow::{LayerShadowGeometry, ShadowLight, layer_shadow_geometry, turned_layer_shadow},
     layer_transform::{apply_layer_to_rect, layer_uniform_scale},
-    style_shared::apply_layer_to_color,
+    style_shared::{apply_layer_to_color, scale_corner_radii},
 };
 use cranpose_ui_graphics::{
     BlendMode, Brush, CornerRadii, DrawPrimitive, GraphicsLayer, LayerShape, Point, Recorded, Rect,
     RoundedCornerShape, ShadowPrimitive, ShapeRecorder, Trapezoid,
 };
 
-use super::{loose_shape, style::scale_corner_radii};
+use super::loose_shape;
 use crate::{
     scene::{
         LayerRoundedClip, Placement, RRectShadowDraw, RunDraw, ShadowDraw, ShadowOwner, SnapAnchor,

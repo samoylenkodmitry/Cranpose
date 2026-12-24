@@ -50,7 +50,7 @@ pub(crate) struct FieldGesture {
     down: Cell<Point>,
     // Both are made for the first finger that needs them.
     hold: RefCell<Option<Rc<LongPress>>>,
-    pan: RefCell<Option<Rc<RunningDragGesture>>>,
+    pan: RefCell<Option<(Axis, Rc<RunningDragGesture>)>>,
 }
 
 pub(crate) struct FieldPointer {
@@ -184,9 +184,10 @@ impl FieldPointer {
     // The place of `position`, a point of the field, in its text laid out.
     fn text_point(&self, position: Point) -> Point {
         let content = self.refs.content_origin.borrow().origin();
+        let pan = self.refs.pan.offset();
         Point {
-            x: (position.x - content.x + self.refs.pan.offset()).max(0.0),
-            y: (position.y - content.y).max(0.0),
+            x: (position.x - content.x + pan.x).max(0.0),
+            y: (position.y - content.y + pan.y).max(0.0),
         }
     }
 
@@ -290,30 +291,40 @@ impl FieldPointer {
         FieldLines::of(&presentation.shown, &self.style, wrap_width).cover(at)
     }
 
-    // Moves the text that is longer than its single line with a finger or a
-    // wheel.
+    // Moves the text that is longer than its field with a finger or a wheel.
     fn feed_pan(&self, event: &PointerEvent) {
         let starts = matches!(
             event.kind,
             PointerEventKind::Down | PointerEventKind::Scroll
         ) && self.refs.pan.can_scroll();
-        let mut pan = self.refs.gesture.pan.borrow_mut();
-        if starts && pan.is_none() {
-            let target = PanTarget {
-                pan: Rc::clone(&self.refs.pan),
-                field: Rc::clone(&self.refs.node_id),
-            };
-            *pan = Some(Rc::new(RunningDragGesture::of_node(
-                Rc::clone(&self.refs.focus_node),
-                Axis::Horizontal,
-                Rc::new(target),
-            )));
-        }
-        let running = pan.clone();
-        drop(pan);
-        if running.is_some_and(|pan| pan.takes(event)) {
+        let axis = if self.line_limits.is_single_line() {
+            Axis::Horizontal
+        } else {
+            Axis::Vertical
+        };
+        let held = self.refs.gesture.pan.borrow().clone();
+        let running = match held {
+            Some((built_for, gesture)) if built_for == axis => Some(gesture),
+            _ => starts.then(|| self.new_pan(axis)),
+        };
+        if running.is_some_and(|gesture| gesture.takes(event)) {
             event.consume();
         }
+    }
+
+    // Makes the gesture that moves the text along `axis` and keeps it.
+    fn new_pan(&self, axis: Axis) -> Rc<RunningDragGesture> {
+        let target = PanTarget {
+            pan: Rc::clone(&self.refs.pan),
+            field: Rc::clone(&self.refs.node_id),
+        };
+        let gesture = Rc::new(RunningDragGesture::of_node(
+            Rc::clone(&self.refs.focus_node),
+            axis,
+            Rc::new(target),
+        ));
+        *self.refs.gesture.pan.borrow_mut() = Some((axis, Rc::clone(&gesture)));
+        gesture
     }
 }
 

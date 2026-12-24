@@ -115,8 +115,10 @@ fn window_pos_to_offset(
         y: window_pos.y + y_bias,
         ..window_pos
     });
-    let local_x = (local.x - metrics.padding_left + metrics.scroll_offset).max(0.0);
-    let local_y = (local.y - 0.5 * metrics.line_height - metrics.padding_top).max(0.0);
+    let local_x = (local.x - metrics.padding_left + metrics.scroll_offset.x).max(0.0);
+    let local_y = (local.y - 0.5 * metrics.line_height - metrics.padding_top
+        + metrics.scroll_offset.y)
+        .max(0.0);
     crate::text::offset_for_position_wrapped(text, style, metrics.wrap_width, local_x, local_y)
 }
 /// Edits text through a retained [`TextFieldState`]. `modifier` controls the
