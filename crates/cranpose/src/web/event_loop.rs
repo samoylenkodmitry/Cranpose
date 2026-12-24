@@ -387,7 +387,12 @@ pub async fn run(
         },
         &surface_dirty,
     )
-    .await?;
+    .await;
+    #[cfg(feature = "renderer-wgpu")]
+    super::first_screen_webgpu::app_started(
+        matches!(&started, Ok(BackendStart::Wgpu(wgpu)) if wgpu.landing.draws_on_webgpu()),
+    );
+    let started = started?;
     // Register the canvas after backend startup: a GPU-to-CPU fallback replaces
     // the element in the DOM, and floating windows must follow the live canvas.
     super::frame_host::follow(&canvas);

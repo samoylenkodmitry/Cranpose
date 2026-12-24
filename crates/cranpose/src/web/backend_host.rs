@@ -316,21 +316,6 @@ async fn recover_wgpu_start_error(
 }
 
 pub(super) async fn start_backend(
-    window: &web_sys::Window,
-    canvas: &mut HtmlCanvasElement,
-    settings: &AppSettings,
-    metrics: CanvasMetrics,
-    surface_dirty: &Rc<Cell<bool>>,
-) -> Result<BackendStart, JsValue> {
-    let started = open_backend(window, canvas, settings, metrics, surface_dirty).await;
-    #[cfg(feature = "renderer-wgpu")]
-    super::first_screen_webgpu::app_started(
-        matches!(&started, Ok(BackendStart::Wgpu(wgpu)) if wgpu.landing.draws_on_webgpu()),
-    );
-    started
-}
-
-async fn open_backend(
     #[allow(unused_variables, reason = "only needed when wgpu feature is enabled")]
     window: &web_sys::Window,
     canvas: &mut HtmlCanvasElement,
