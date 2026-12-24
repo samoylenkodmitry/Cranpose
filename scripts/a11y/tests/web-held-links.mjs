@@ -189,6 +189,19 @@ for (const when of ["link", "draw"]) {
     }
 }
 
+// A picture of the page and the programs of glasses that it shows. A program that
+// lands meanwhile asks for another picture. On a machine too slow for that the
+// program does not count.
+async function countedPicture(cdp, name) {
+    let data, before, after, tries = 3;
+    do {
+        before = (await cdp.evaluate("links")).glasses;
+        data = await picture(cdp, name);
+        after = (await cdp.evaluate("links")).glasses;
+    } while (after !== before && --tries > 0);
+    return { data, glasses: before };
+}
+
 // Clicks for the later screen and hands back after how many programs of glasses
 // it was whole, with what the page noted from its start until it came to rest.
 async function laterScreen(cdp, name) {
@@ -197,7 +210,7 @@ async function laterScreen(cdp, name) {
         await cdp.send("Input.dispatchMouseEvent", { type, x: 90, y: 45, button: "left", clickCount: 1 });
     }
     const noted = await settled(cdp, async () => {
-        const data = await picture(cdp, `${name}.png`), { glasses } = await cdp.evaluate("links");
+        const { data, glasses } = await countedPicture(cdp, `${name}.png`);
         if (data !== shots.at(-1)?.data) shots.push({ data, glasses: glasses - before });
     });
     let first = shots.length - 1;
