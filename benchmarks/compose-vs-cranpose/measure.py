@@ -347,7 +347,7 @@ def parse_snap(lines):
     process = 0
     threads = {}
     for line in lines:
-        if not line.startswith(('STAT ', 'TASK ')):
+        if not line.startswith(('STAT ', 'TASK ', 'SPEED ')):
             break
         if line.startswith('STAT ') and len(line) > 5:
             process += parse_stat(line[5:])[1]
@@ -356,6 +356,48 @@ def parse_snap(lines):
             name, ticks = parse_stat(line[5:])
             threads[tid] = (name, ticks)
     return process, threads
+
+
+def cpu_cycles(lines, ticks_per_s):
+    """The cycles the processes of the block at the start of `lines` (as
+    `parse_snap` reads it) spent since they started, by the cores that share a
+    clock, and the share of their CPU time whose clock the kernel told. None
+    where it told none.
+
+    A process's own ticks are the time that `parse_snap` counts, so the cycles
+    are of the same time as the milliseconds. Its threads tell the clocks. The
+    kernel drops a thread's clocks with the thread and keeps its ticks in the
+    process. That time counts at the mean clock of the process's living
+    threads, on the same cores in the same shares. A process with no thread
+    that ran long enough to tell a clock counts as all the others together."""
+    processes = []
+    for line in lines:
+        if not line.startswith(('STAT ', 'TASK ', 'SPEED ')):
+            break
+        if line.startswith('STAT ') and len(line) > 5:
+            processes.append((parse_stat(line[5:])[1], {}))
+        elif line.startswith('SPEED ') and processes:
+            fields = line.split()[2:]
+            processes[-1][1].update({cores: (int(ticks), int(at_khz)) for cores, ticks, at_khz
+                                     in zip(fields[::3], fields[1::3], fields[2::3])})
+    everywhere = {}
+    for _, clocks in processes:
+        for cores, (ticks, at_khz) in clocks.items():
+            seen = everywhere.get(cores, (0, 0))
+            everywhere[cores] = (seen[0] + ticks, seen[1] + at_khz)
+    if not sum(ticks for ticks, _ in everywhere.values()):
+        return None
+    cycles = dict.fromkeys(sorted(everywhere), 0.0)
+    told = 0
+    for spent, clocks in processes:
+        living = sum(ticks for ticks, _ in clocks.values())
+        told += min(living, spent)
+        if not living:
+            clocks, living = everywhere, sum(ticks for ticks, _ in everywhere.values())
+        for cores, (_, at_khz) in clocks.items():
+            cycles[cores] += spent / ticks_per_s * at_khz * 1e3 / living
+    spent = sum(ticks for ticks, _ in processes)
+    return cycles, told / spent if spent else 1.0
 
 
 PENDING = 9223372036854775807
@@ -1124,6 +1166,7 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     t1 = float(next(line for line in lines if line.startswith('T1 ')).split()[1])
     whole_index = next(i for i, line in enumerate(lines) if line == 'WHOLE')
     whole_cpu, whole_threads = parse_snap(lines[whole_index + 1:])
+    cycles, clock_told = cpu_cycles(lines[whole_index + 1:], args.clock_ticks) or (None, None)
     # The counters were read at `t1`, as close past the run's end as the
     # script reads them; the frames count up to the end itself, so every leg
     # spans `run_s` seconds from its start command.
@@ -1158,6 +1201,15 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
         cpu_pct=100.0 * cpu_s / elapsed,
         cpu_cores=cpu_s / elapsed,
         cpu_ms_per_frame=1000.0 * cpu_s / stats['frames'] if stats['frames'] else None,
+        # The same CPU time in cycles, where the kernel tells each thread's
+        # clocks: a phone runs the same work longer at a lower clock. A core of
+        # another kind does another amount of work in a cycle, so the cycles of
+        # each kind stand beside the sum.
+        cpu_mcycles_per_frame=(sum(cycles.values()) / 1e6 / stats['frames']
+                               if cycles is not None and stats['frames'] else None),
+        cpu_mcycles_by_cores=({cores: round(spent / 1e6) for cores, spent in cycles.items()}
+                              if cycles is not None else None),
+        cpu_clock_told=clock_told,
         # The GPU's active cycles per frame presented, where the phone has the
         # Mali reader: work a frame that no clock changes.
         gpu_mcycles_per_frame=active / 1e6 / stats['frames'] if active is not None and stats['frames'] else None,

@@ -18,6 +18,7 @@ METRICS = [
     ('interval_max_ms', 'Worst frame interval (ms)', '{:.0f}'),
     ('cpu_pct', 'App CPU (% of one core)', '{:.0f}'),
     ('cpu_ms_per_frame', 'App CPU per frame (ms)', '{:.2f}'),
+    ('cpu_mcycles_per_frame', 'App CPU per frame (million cycles)', '{:.2f}'),
     ('gpu_mhz', 'Mean GPU clock (MHz)', '{:.0f}'),
     ('cpu_big_mhz', 'Mean big-core clock (MHz)', '{:.0f}'),
     ('desired_to_ready_p50_ms', 'Desired timestamp → ready p50 (ms)', '{:.1f}'),

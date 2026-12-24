@@ -215,6 +215,46 @@ fn the_latest_night_lists_each_scenario_of_the_start_chosen_with_both_builds() {
     );
 }
 
+/// A night on a phone that tells its CPU's clocks: `cycles` of the release and
+/// of main in million a frame, where the milliseconds rose from 32 to 37.
+fn night_with_cycles(cycles: [f64; 2]) -> Vec<String> {
+    let medians = |cpu_ms: f64, cycles: f64| serde_json::json!({"fps": 60.0, "cpu_ms_per_frame": cpu_ms, "cpu_mcycles_per_frame": cycles});
+    let start = serde_json::json!({
+        "summary": {"cranpose-release": medians(32.0, cycles[0]), "cranpose": medians(37.0, cycles[1])},
+        "verdicts": {"fps": "same", "cpu_mcycles_per_frame": "better"}
+    });
+    let index = serde_json::json!({"runs": [{
+        "file": "runs/n.json", "kind": "nightly", "started_at": "2026-12-25T01:30:00+00:00",
+        "device": "EVR-AL00", "main": "ddddddddd444", "release": "v0.33.0",
+        "protocol": {"run_s": 10, "starts": ["first", "second"]},
+        "subjects": [{"name": "cranpose-release", "label": "v0.33.0"}, {"name": "cranpose", "label": "ddddddddd"}],
+        "scenarios": {"feed": {"legs": 8, "starts": {"first": start, "second": start}}}
+    }]});
+    labels_of(&index.to_string(), FrameSource::Files(Rc::default()))
+}
+
+#[test]
+fn the_nightly_table_says_where_less_work_took_longer_on_a_slower_clock() {
+    let less_work = night_with_cycles([64.5, 55.7]);
+    let row = after(&less_work, "app MiB", "feed");
+    assert_eq!(
+        less_work[row + 4..row + 8],
+        ["37.0", "32.0", "55.7", "64.5"],
+        "main's milliseconds and cycles over the release's: {less_work:?}"
+    );
+    let line = "less work on a slower clock";
+    assert!(shows(&less_work, line), "{less_work:?}");
+    assert!(shows(&less_work, "CPU M cycles per frame"), "{less_work:?}");
+
+    let more_work = night_with_cycles([64.5, 74.2]);
+    assert!(!shows(&more_work, line), "{more_work:?}");
+    let untold = labels();
+    assert!(
+        !shows(&untold, "CPU M cycles") && !shows(&untold, "CPU M cycles per frame"),
+        "a night whose phone told no clocks: {untold:?}"
+    );
+}
+
 #[test]
 fn a_card_shows_one_start_at_a_time_as_its_chips_choose() {
     let mut robot = dashboard();
