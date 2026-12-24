@@ -190,8 +190,8 @@ class IosContractTests(unittest.TestCase):
 
     @staticmethod
     def summary():
-        return {'passedTests': 7, 'failedTests': 0, 'skippedTests': 0,
-                'expectedFailures': 0, 'totalTestCount': 7, 'result': 'Passed'}
+        return {'passedTests': 8, 'failedTests': 0, 'skippedTests': 0,
+                'expectedFailures': 0, 'totalTestCount': 8, 'result': 'Passed'}
 
     @staticmethod
     def valid_recovery_log(pid=42, recoveries=6):
@@ -238,7 +238,7 @@ esac
         {'platform': 'watchOS', 'version': '27.0', 'identifier': 'watchos-27-0'}]}
 
     def failed_summary(self):
-        return dict(IosContractTests.summary(), passedTests=4, failedTests=2, result='Failed',
+        return dict(IosContractTests.summary(), passedTests=6, failedTests=2, result='Failed',
                     testFailures=[self.FAILURE])
 
     def run_main(self, runs, expected=subprocess.CalledProcessError):
@@ -307,7 +307,7 @@ esac
     def test_a_failure_of_the_app_fails_the_robot_at_once(self):
         blank = dict(self.failed_summary(), testFailures=[
             self.FAILURE, {'failureText': 'XCTAssertTrue failed - The app drew no screen in 90 seconds'}])
-        skipped = dict(IosContractTests.summary(), passedTests=6, skippedTests=1)
+        skipped = dict(IosContractTests.summary(), passedTests=7, skippedTests=1)
         for status, summary in ((65, blank), (0, skipped)):
             with self.subTest(status=status):
                 report, runs, _ = self.run_main([(status, summary), (0, IosContractTests.summary())],
