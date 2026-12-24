@@ -30,7 +30,7 @@ fn framework_with_a_glass(name: &str, target: PrecompileTarget) -> RuntimeShader
 fn framework_runtime_shaders_compile_to_spirv_and_metallib() {
     let dir = framework_test_dir("precompile_test");
 
-    let mut spv_bundle = framework_with_a_glass("framework_spv", PrecompileTarget::VulkanSpirV);
+    let spv_bundle = framework_with_a_glass("framework_spv", PrecompileTarget::VulkanSpirV);
     let spv = spv_bundle
         .compile_in_memory_bundle(&dir.join("spv"))
         .expect("framework runtime shaders must compile to SPIR-V");

@@ -136,7 +136,7 @@ fn assert_lands_on(
     );
     support::capture_graph_settled(renderer, graph, SIZE, SIZE);
     let landed = support::capture_graph(renderer, graph, SIZE, SIZE);
-    assert_eq!(color_in(&landed, place), color);
+    assert_eq!(color_in(&landed, place), color, "the new look has landed");
 }
 
 #[test]
@@ -268,7 +268,7 @@ fn a_lens_that_meets_a_shape_draws_without_it_until_both_land() {
     support::wait_for_background_compiler_idle();
     let first = support::capture_graph(&mut renderer, &meeting, SIZE, SIZE).pixels;
     assert!(first == before, "the lens keeps its picture");
-    assert!(renderer.needs_frame_warmup());
+    assert!(renderer.needs_frame_warmup(), "the shape is still to come");
     let landed = support::capture_graph_settled(&mut renderer, &meeting, SIZE, SIZE).pixels;
     assert!(landed != before, "the shape comes with its program");
 }
