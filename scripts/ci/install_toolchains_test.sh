@@ -43,13 +43,15 @@ export FAKE_LOG="$work_dir/log" FAKE_FAILS="$work_dir/fails"
 run() {
     : > "$FAKE_LOG"
     echo "$1" > "$FAKE_FAILS"
+    shift
     local status=0
-    PATH="$work_dir/bin:$PATH" CRANPOSE_TOOLCHAIN_INSTALL_ATTEMPTS=3 CRANPOSE_TOOLCHAIN_RETRY_SECS=0 bash "$SCRIPT" > /dev/null 2>&1 || status=$?
+    PATH="$work_dir/bin:$PATH" CRANPOSE_TOOLCHAIN_INSTALL_ATTEMPTS=3 CRANPOSE_TOOLCHAIN_RETRY_SECS=0 bash "$SCRIPT" "$@" > /dev/null 2>&1 || status=$?
     echo "$(wc -l < "$FAKE_LOG" | tr -d ' ') installs, exit $status"
 }
 
 export FAKE_INSTALLED='clippy-aarch64-apple-darwin\nrustfmt-aarch64-apple-darwin\nrust-src\n'
 expect "toolchains that hold every component install nothing" "0 installs, exit 0" "$(run 0)"
+expect "a component that only the caller asks for goes into the nightly" "1 installs, exit 0" "$(run 0 rustc-dev)"
 export FAKE_INSTALLED='rustfmt-aarch64-apple-darwin\nrust-src\n'
 expect "a missing component installs the stable toolchain only" "1 installs, exit 0" "$(run 0)"
 export FAKE_INSTALLED=''
