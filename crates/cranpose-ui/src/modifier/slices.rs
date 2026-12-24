@@ -10,17 +10,17 @@ mod drawn_text;
 mod outer_layer;
 mod primary;
 mod snapshot;
+pub(crate) mod storage;
 
 pub use drawn_text::DrawnText;
 use outer_layer::OuterLayer;
 pub use outer_layer::OuterLayerSlice;
 pub(crate) use primary::MultiSlice;
 use primary::{PrimarySlice, TextSlice, TextSliceRef};
-pub use snapshot::{ModifierSlicesRef, collect_modifier_slices, collect_slices_from_modifier};
-pub(crate) use snapshot::{
-    SlicesSnapshot, SlicesSource, SlicesStorage, TextFieldSliceCollector, collect_slices_aside,
-    collect_text_field_slice,
-};
+pub(crate) use snapshot::{TextFieldSliceCollector, collect_text_field_slice};
+pub use snapshot::{collect_modifier_slices, collect_slices_from_modifier};
+pub use storage::ModifierSlicesRef;
+pub(crate) use storage::{SlicesSnapshot, SlicesSource, collect_slices_aside};
 
 use super::{ModifierChainHandle, Point, coordinator_rect::CoordinatorRect};
 use crate::{
@@ -940,7 +940,7 @@ impl ModifierNodeSlices {
 
     // Whether the chain gave nothing: no draws, text, layer, clip, shape or
     // rare part.
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.primary.is_empty()
     }
 

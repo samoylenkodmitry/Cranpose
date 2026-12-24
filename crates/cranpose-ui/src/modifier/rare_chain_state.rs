@@ -1,17 +1,28 @@
 //! Sparse thread-local storage for rare per-chain state on `ModifierChainHandle`.
 
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, rc::Rc};
 
 use cranpose_foundation::ModifierInvalidations;
 
-use super::{ModifierLocalsHandle, SharedParentData};
+use super::{ModifierLocalsHandle, ModifierNodeSlices, SharedParentData};
 
 #[derive(Default)]
 pub(super) struct RareChainState {
     pub(super) pending_invalidations: ModifierInvalidations,
     pub(super) modifier_locals: Option<ModifierLocalsHandle>,
     pub(super) parent_data: SharedParentData,
+    pub(super) modifier_slices: Option<Rc<ModifierNodeSlices>>,
     pub(super) debug_logging: bool,
+}
+
+impl RareChainState {
+    pub(super) fn is_empty(&self) -> bool {
+        self.pending_invalidations.is_empty()
+            && self.modifier_locals.is_none()
+            && !self.parent_data.is_some()
+            && self.modifier_slices.is_none()
+            && !self.debug_logging
+    }
 }
 
 pub(crate) struct RareChainStates {
@@ -49,12 +60,10 @@ impl RareChainStates {
             .and_then(Option::as_mut)
     }
 
-    pub(super) fn free(&mut self, id: NonZeroU32) {
+    pub(super) fn free(&mut self, id: NonZeroU32) -> Option<RareChainState> {
         let slot = id.get() - 1;
-        if let Some(entry) = self.entries.get_mut(slot as usize)
-            && entry.take().is_some()
-        {
-            self.free.push(slot);
-        }
+        let removed = self.entries.get_mut(slot as usize)?.take()?;
+        self.free.push(slot);
+        Some(removed)
     }
 }

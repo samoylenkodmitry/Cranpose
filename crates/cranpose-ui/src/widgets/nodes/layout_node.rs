@@ -16,8 +16,7 @@ mod tree_node;
 use crate::{
     layout::LayoutRuntimeState,
     modifier::{
-        Modifier, ModifierChainHandle, ModifierLocalsHandle, ModifierNodeSlices, Point,
-        ResolvedModifiers, Size,
+        Modifier, ModifierChainHandle, ModifierLocalsHandle, Point, ResolvedModifiers, Size,
     },
     render_state::AppContext,
     widgets::{
@@ -130,7 +129,6 @@ pub struct LayoutNode {
 
     id: NodeIdCell,
     parent: NodeIdCell,
-    modifier_slices: crate::modifier::SlicesStorage,
     // The node's modifier nodes, with the elements of the modifier last set:
     // the node keeps no modifier of its own.
     modifier_chain: ModifierChainHandle,
@@ -141,8 +139,8 @@ pub struct LayoutNode {
 
 #[cfg(not(feature = "inspection"))]
 const _: () = assert!(
-    size_of::<LayoutNode>() <= 112,
-    "LayoutNode stays at most 112 B"
+    size_of::<LayoutNode>() <= 88,
+    "LayoutNode stays at most 88 B"
 );
 
 #[expect(
@@ -261,7 +259,6 @@ impl LayoutNode {
             owner_context_id,
             id,
             parent,
-            modifier_slices: _,
             modifier_chain,
             #[cfg(feature = "inspection")]
             source_trace,
@@ -327,7 +324,6 @@ impl LayoutNode {
             parent: NodeIdCell::new(None),
             id: NodeIdCell::new(None),
             owner_context_id: Cell::new(None),
-            modifier_slices: crate::modifier::SlicesStorage::default(),
             parts,
         }
     }
@@ -340,40 +336,6 @@ impl LayoutNode {
     /// Returns the modifier that was last set on this node.
     pub fn modifier(&self) -> Modifier {
         self.modifier_chain.modifier()
-    }
-
-    /// Collects the node's modifier slices when its modifier chain changed after the last
-    /// collection. A scene calls it, so that reads find current slices.
-    #[inline]
-    pub fn update_modifier_slices(&mut self) {
-        if self.flag(FLAG_SLICES_STALE) {
-            let source = crate::modifier::SlicesSource {
-                chain: self.modifier_chain.chain(),
-                parts: &self.parts,
-                density: self.density().density(),
-            };
-            self.modifier_slices.collect(&source);
-            self.set_flag(FLAG_SLICES_STALE, false);
-        }
-    }
-
-    fn slices_source(&self) -> crate::modifier::SlicesSource<'_> {
-        crate::modifier::SlicesSource {
-            chain: self.modifier_chain.chain(),
-            parts: &self.parts,
-            density: self.density().density(),
-        }
-    }
-
-    /// Whether the node's modifier chain changed after its modifier slices were last
-    /// collected.
-    pub fn modifier_slices_stale(&self) -> bool {
-        self.flag(FLAG_SLICES_STALE)
-    }
-
-    #[inline]
-    pub(crate) fn mark_modifier_slices_dirty(&self) {
-        self.set_flag(FLAG_SLICES_STALE, true);
     }
 
     #[cfg(test)]
@@ -790,26 +752,6 @@ impl LayoutNode {
                 },
             );
         }
-    }
-
-    /// Borrows the node's current modifier slices without allocating a shared `Rc`. After its
-    /// chain changed and before the next scene collects them, it collects them for
-    /// this read alone.
-    pub fn modifier_slices(&self) -> crate::modifier::ModifierSlicesRef<'_> {
-        if self.flag(FLAG_SLICES_STALE) {
-            return crate::modifier::ModifierSlicesRef::aside(&self.slices_source());
-        }
-        self.modifier_slices.borrow()
-    }
-
-    /// Returns the draw commands, pointer input handlers, text and graphics layer data collected
-    /// from the modifier nodes. After its chain changed and before the next scene
-    /// collects them, it collects them for this read alone.
-    pub fn modifier_slices_snapshot(&mut self) -> Rc<ModifierNodeSlices> {
-        if self.flag(FLAG_SLICES_STALE) {
-            return crate::modifier::collect_slices_aside(&self.slices_source());
-        }
-        self.modifier_slices.get()
     }
 
     /// Returns a clone of the current layout state.

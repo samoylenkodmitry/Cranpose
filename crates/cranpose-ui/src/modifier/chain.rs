@@ -77,11 +77,13 @@ const _: () = assert!(
 impl Drop for ModifierChainHandle {
     fn drop(&mut self) {
         if let Some(id) = self.rare.take() {
+            let mut removed = None;
             let _: Option<()> = crate::thread_state::try_with(|state| {
                 if let Ok(mut rare_states) = state.rare_chain_states.try_borrow_mut() {
-                    rare_states.free(id);
+                    removed = rare_states.free(id);
                 }
             });
+            drop(removed);
         }
     }
 }
@@ -241,6 +243,38 @@ impl ModifierChainHandle {
                     .expect("allocated rare chain slot exists"),
             )
         })
+    }
+
+    #[inline]
+    pub(crate) fn cached_modifier_slices(&self) -> Option<Rc<super::ModifierNodeSlices>> {
+        self.with_rare(None, |rare| rare.modifier_slices.clone())
+    }
+
+    #[inline]
+    pub(crate) fn take_cached_modifier_slices(&mut self) -> Option<Rc<super::ModifierNodeSlices>> {
+        let id = self.rare?;
+        let mut taken = None;
+        let mut freed = None;
+        crate::thread_state::with(|state| {
+            let mut states = state.rare_chain_states.borrow_mut();
+            let empty = if let Some(rare) = states.entry_mut(id) {
+                taken = rare.modifier_slices.take();
+                rare.is_empty()
+            } else {
+                false
+            };
+            if empty {
+                freed = states.free(id);
+                self.rare = None;
+            }
+        });
+        drop(freed);
+        taken
+    }
+
+    pub(crate) fn set_cached_modifier_slices(&mut self, slices: Rc<super::ModifierNodeSlices>) {
+        let replaced = self.with_rare_or_insert(|rare| rare.modifier_slices.replace(slices));
+        drop(replaced);
     }
 
     // The entries an update in place changed since the last call, one bit

@@ -279,7 +279,6 @@ impl Node for LayoutNode {
             owner_context_id,
             id,
             parent,
-            modifier_slices,
             modifier_chain,
             #[cfg(feature = "inspection")]
                 source_trace: _,
@@ -295,7 +294,6 @@ impl Node for LayoutNode {
         }
         *modifier_chain =
             ModifierChainHandle::detached_unrevised(LayoutEnvironment::default().direction);
-        *modifier_slices = crate::modifier::SlicesStorage::default();
         parent.set(None);
         semantics_reach.set(super::PackedSemanticsReach::NONE);
         flags.set(flags.get() & super::FLAG_IS_VIRTUAL);

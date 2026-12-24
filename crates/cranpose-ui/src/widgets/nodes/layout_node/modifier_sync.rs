@@ -6,7 +6,10 @@ use cranpose_foundation::{
 
 use super::{LayoutNode, ModifierApply, resolve_modifier_local_from_parent_chain};
 use crate::{
-    modifier::{InPlaceUpdate, Modifier, ModifierLocalToken},
+    modifier::{
+        InPlaceUpdate, Modifier, ModifierLocalToken, ModifierNodeSlices, ModifierSlicesRef,
+        SlicesSource, collect_slices_aside, slice_storage,
+    },
     text_modifier_node::TextModifierElement,
 };
 
@@ -314,5 +317,87 @@ impl LayoutNode {
         self.dispatch_chain_update(&context.take_invalidations(), prev_caps, true);
         self.parts.clear_cache();
         self.request_semantics_update();
+    }
+
+    /// Collects the node's modifier slices when its modifier chain changed after the last
+    /// collection. A scene calls it, so that reads find current slices.
+    #[inline]
+    pub fn update_modifier_slices(&mut self) {
+        if self.flag(super::FLAG_SLICES_STALE) {
+            if slice_storage::can_synthesize_slices_inline(self.modifier_chain.chain()) {
+                drop(self.modifier_chain.take_cached_modifier_slices());
+            } else {
+                self.update_shared_modifier_slices();
+            }
+            self.set_flag(super::FLAG_SLICES_STALE, false);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn update_shared_modifier_slices(&mut self) {
+        let slot = self.modifier_chain.take_cached_modifier_slices();
+        let source = self.slices_source();
+        let shared = slice_storage::collect_shared_slices(slot, &source);
+        self.modifier_chain.set_cached_modifier_slices(shared);
+    }
+
+    fn slices_source(&self) -> SlicesSource<'_> {
+        SlicesSource {
+            chain: self.modifier_chain.chain(),
+            parts: &self.parts,
+            density: self.density().density(),
+        }
+    }
+
+    /// Whether the node's modifier chain changed after its modifier slices were last
+    /// collected.
+    pub fn modifier_slices_stale(&self) -> bool {
+        self.flag(super::FLAG_SLICES_STALE)
+    }
+
+    #[inline]
+    pub(crate) fn mark_modifier_slices_dirty(&self) {
+        self.set_flag(super::FLAG_SLICES_STALE, true);
+    }
+
+    /// Borrows the node's current modifier slices without allocating a shared `Rc`. After its
+    /// chain changed and before the next scene collects them, it collects them for
+    /// this read alone.
+    pub fn modifier_slices(&self) -> ModifierSlicesRef<'_> {
+        if self.flag(super::FLAG_SLICES_STALE) {
+            return ModifierSlicesRef::aside(&self.slices_source());
+        }
+        if let Some(shared) = self.modifier_chain.cached_modifier_slices() {
+            return ModifierSlicesRef::from_shared(shared);
+        }
+        slice_storage::try_collect_inline_slices(self.modifier_chain.chain(), &self.parts)
+            .map_or_else(
+                || ModifierSlicesRef::aside(&self.slices_source()),
+                ModifierSlicesRef::inline,
+            )
+    }
+
+    /// Returns the draw commands, pointer input handlers, text and graphics layer data collected
+    /// from the modifier nodes. After its chain changed and before the next scene
+    /// collects them, it collects them for this read alone.
+    pub fn modifier_slices_snapshot(&mut self) -> Rc<ModifierNodeSlices> {
+        if self.flag(super::FLAG_SLICES_STALE) {
+            return collect_slices_aside(&self.slices_source());
+        }
+        if let Some(shared) = self.modifier_chain.cached_modifier_slices() {
+            return shared;
+        }
+        let shared = match slice_storage::try_collect_inline_slices(
+            self.modifier_chain.chain(),
+            &self.parts,
+        ) {
+            Some(slices) if slices.is_empty() => return slice_storage::shared_empty_slices(),
+            Some(slices) => Rc::new(slices),
+            None => collect_slices_aside(&self.slices_source()),
+        };
+        self.modifier_chain
+            .set_cached_modifier_slices(Rc::clone(&shared));
+        shared
     }
 }
