@@ -14,6 +14,7 @@ use crate::{
     text_field_modifier_node::TextFieldRefs,
     text_field_pointer::FieldTouch,
     text_field_presentation::{FieldPresentation, PresentationCache},
+    widgets::text_selection_menu::MenuPlace,
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -138,19 +139,19 @@ impl TextFieldHandleController {
     }
 
     // What an entry of the field's menu does: `action`, which acts on the
-    // field that holds the focus, and closes the menu that `open` shows. The
+    // field that holds the focus, and closes the menu that `place` shows. The
     // menu shows until the frame after its field lost the focus: a press on it
     // before that frame would reach another field.
     pub(crate) fn menu_action(
         &self,
-        open: MutableState<bool>,
-        action: fn(),
+        place: MutableState<Option<MenuPlace>>,
+        action: impl Fn() + 'static,
     ) -> impl Fn() + 'static {
         let controller = self.clone();
         move || {
             if controller.field_holds_focus() {
                 action();
-                open.set(false);
+                place.set(None);
             }
         }
     }

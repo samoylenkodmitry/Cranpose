@@ -83,7 +83,6 @@ impl<'a, T> SliceSink<'a, T> {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn reserve(&mut self, needed: usize) {
         if let Self::Vec(vec) = self {
             vec.reserve(needed.saturating_sub(vec.len()));

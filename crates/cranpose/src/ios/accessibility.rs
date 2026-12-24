@@ -578,7 +578,7 @@ impl IosAccessibilityBridge {
             let Some(element) = self.element_for(element_id) else {
                 continue;
             };
-            changed |= shell.accessibility_activate(element.node_id, element.canvas_key);
+            changed |= shell.accessibility_activate(element.node_id, element.canvas_key());
         }
         changed
     }
@@ -686,7 +686,7 @@ impl IosAccessibilityBridge {
         for (element_id, index) in pending {
             let Some((node_id, canvas_key)) = self
                 .element_for(element_id)
-                .map(|element| (element.node_id, element.canvas_key))
+                .map(|element| (element.node_id, element.canvas_key()))
             else {
                 continue;
             };
@@ -783,6 +783,7 @@ impl IosAccessibilityBridge {
                 &element.label,
                 element.details().click_label.as_deref(),
                 element
+                    .details()
                     .value
                     .as_deref()
                     .filter(|_| !element.details().password),
