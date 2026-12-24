@@ -862,6 +862,7 @@ impl LayoutModifierNode for ScrollNode {
 
         let max_scroll = if self.axis.is_vertical() {
             (placeable.height() - height).max(0.0)
+                + crate::caret_reveal::room_past_end(self.state.id() as usize)
         } else {
             (placeable.width() - width).max(0.0)
         };

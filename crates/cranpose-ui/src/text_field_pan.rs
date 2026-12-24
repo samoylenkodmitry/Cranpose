@@ -129,7 +129,7 @@ impl FieldPan {
 
     // The end of `selection` that moved last, which the text follows as in
     // Compose.
-    fn moved_end(&self, selection: TextRange) -> usize {
+    pub(crate) fn moved_end(&self, selection: TextRange) -> usize {
         let (seen, end) = self.selection.get();
         if seen == selection {
             return end;
