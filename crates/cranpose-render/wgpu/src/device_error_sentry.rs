@@ -283,16 +283,16 @@ fn survive_gpu_errors_enabled() -> bool {
     !cranpose_core::DIAGNOSTICS.survive_gpu_errors.equals("0")
 }
 
-// What `create` made on `device`, or the validation error wgpu reported for
-// it, which the sentry then never hears; `Err(None)` when the device has not
-// reported yet. A native device reports the error as it creates, so the
-// scope's result is ready when popped.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn validated<T>(
+// What `create` made on `device`, or the error of the kind `filter` that wgpu
+// reported for it, which the sentry then never hears; `Err(None)` when the
+// device has not reported yet. A native device and WebGL report the error as
+// they create, so the scope's result is ready when popped.
+pub(crate) fn created<T>(
     device: &wgpu::Device,
+    filter: wgpu::ErrorFilter,
     create: impl FnOnce() -> T,
 ) -> Result<T, Option<wgpu::Error>> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = device.push_error_scope(filter);
     let made = create();
     let mut popped = std::pin::pin!(scope.pop());
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());

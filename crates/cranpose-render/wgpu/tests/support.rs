@@ -480,6 +480,19 @@ pub(crate) fn headless_renderer_parts() -> Result<(MutexGuard<'static, ()>, Wgpu
     Ok((lock, renderer))
 }
 
+pub(crate) fn headless_renderer_parts_on(
+    backends: wgpu::Backends,
+) -> Result<(MutexGuard<'static, ()>, WgpuRenderer), String> {
+    let lock = lock_gpu_test();
+    let renderer = create_headless_renderer_configured(
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        wgpu::Limits::default(),
+        backends,
+        device::Pipelines::Inline,
+    )?;
+    Ok((lock, renderer))
+}
+
 pub(crate) fn headless_renderer_parts_with_display_format(
     format: wgpu::TextureFormat,
 ) -> Result<(MutexGuard<'static, ()>, WgpuRenderer), String> {

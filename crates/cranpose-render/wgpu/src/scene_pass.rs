@@ -830,17 +830,28 @@ fn app_pipeline_job<const N: usize>(
             fragment: (&built.module, fragment),
             fragment_constants: &[],
         };
-        Some(create_scene_pipeline(
-            &device,
-            cache.as_ref(),
-            spec.label,
-            (&layout, stages),
-            (
-                &color_target(format, spec.color),
-                depth_state(&spec, false),
-                spec.samples,
-            ),
-        ))
+        let build = || {
+            create_scene_pipeline(
+                &device,
+                cache.as_ref(),
+                spec.label,
+                (&layout, stages),
+                (
+                    &color_target(format, spec.color),
+                    depth_state(&spec, false),
+                    spec.samples,
+                ),
+            )
+        };
+        if backend != wgpu::Backend::Gl {
+            return Some(build());
+        }
+        // The pipeline writes the shader's GLSL, which not every shader has.
+        crate::device_error_sentry::created(&device, wgpu::ErrorFilter::Internal, build)
+            .inspect_err(|error| {
+                log::warn!("{}: a shader that has no GLSL: {error:?}", spec.label);
+            })
+            .ok()
     }
 }
 

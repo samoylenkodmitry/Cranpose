@@ -374,8 +374,11 @@ impl ModuleFacts {
     };
 }
 
-fn target_of(backend: wgpu::Backend) -> AppShaderTarget {
-    if backend == wgpu::Backend::Gl {
+// The GLSL of an effect is written once here, so that a shader without one is
+// refused before a frame counts on it. The pipelines of a scene's shader tell
+// that themselves as they are built.
+fn target_of(kind: AppShaderKind, backend: wgpu::Backend) -> AppShaderTarget {
+    if backend == wgpu::Backend::Gl && kind == AppShaderKind::Effect {
         AppShaderTarget::Gl
     } else {
         AppShaderTarget::NotGl
@@ -401,7 +404,7 @@ fn check_shader(
     kind: AppShaderKind,
     backend: wgpu::Backend,
 ) -> Result<CheckedShader<'_>, AppShaderError> {
-    let shader = cranpose_shader_passes::AppShader::parse(text, kind, target_of(backend))?;
+    let shader = cranpose_shader_passes::AppShader::parse(text, kind, target_of(kind, backend))?;
     let facts = shader.facts;
     if backend == wgpu::Backend::Noop {
         return Ok(CheckedShader {
@@ -427,7 +430,7 @@ fn check_shader(
     kind: AppShaderKind,
     backend: wgpu::Backend,
 ) -> Result<CheckedShader<'_>, AppShaderError> {
-    let target = target_of(backend);
+    let target = target_of(kind, backend);
     #[cfg(feature = "gl-templates")]
     let facts = cranpose_shader_passes::check_app_shader(text, kind, target)?;
     #[cfg(not(feature = "gl-templates"))]
