@@ -15,9 +15,13 @@ pub(crate) fn uses_present_thread(
     }
 }
 
-// The rule on this device.
+// The rule on this device. The device loss drill loses the device within a
+// frame of the present thread, so it runs with one on any device.
 #[cfg(target_os = "android")]
 pub(crate) fn presents_on_thread() -> bool {
+    if crate::gpu_loss::LossDrill::asked() {
+        return true;
+    }
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     uses_present_thread(PresentThreadSetting::read(), cores)
 }

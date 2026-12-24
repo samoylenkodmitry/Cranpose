@@ -164,7 +164,7 @@ pub use precompiled_shader::{
     PRECOMPILED_COMPILER_NAGA_MSL, PRECOMPILED_COMPILER_NAGA_SPV, PRECOMPILED_COMPILER_NAGA_WGSL,
     PRECOMPILED_TARGET_IOS_METAL, PRECOMPILED_TARGET_IOS_SIM_METAL, PRECOMPILED_TARGET_MACOS_METAL,
     PRECOMPILED_TARGET_VULKAN_SPIRV, PRECOMPILED_TARGET_WEB_WGSL, PrecompiledShader,
-    PrecompiledStage, PrecompiledStageKey, PrecompiledStagePayload,
+    PrecompiledStage, PrecompiledStageKey, PrecompiledStagePayload, PrecompiledWords,
 };
 pub use record::*;
 pub use render_effect::*;

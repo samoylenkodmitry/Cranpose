@@ -7,7 +7,8 @@ use std::{
 };
 
 use cranpose_ui_graphics::{
-    PrecompiledStage, PrecompiledStageKey, PrecompiledStagePayload, framework_shaders,
+    PrecompiledStage, PrecompiledStageKey, PrecompiledStagePayload, PrecompiledWords,
+    framework_shaders,
 };
 use naga::ShaderStage;
 
@@ -76,7 +77,7 @@ impl CompiledModule {
         let payload = if let Some(bytes) = self.metallib {
             PrecompiledStagePayload::MetalLib(Cow::Owned(bytes))
         } else if let Some(bytes) = self.spirv {
-            PrecompiledStagePayload::BinaryWords(Cow::Owned(bytes))
+            PrecompiledStagePayload::BinaryWords(PrecompiledWords::Plain(Cow::Owned(bytes)))
         } else if let Some(source) = self.wgsl {
             PrecompiledStagePayload::Wgsl(Cow::Owned(source))
         } else {
