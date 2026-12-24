@@ -238,6 +238,9 @@
 # from the hosted A/B of the walk that takes slots out of the active list on
 # main 2c401f244.
 # row             metric                    budget     spread   (3 runs)
+# The wall-t20-a11y rows come from one hosted A/B (run 51632879953) at the
+# commit after the one that adds them, on main a04220d7a, with the spreads of
+# the wall-t20 rows. They count the wall with its semantics tree read once.
 # The falling_rings rows come from one hosted A/B (run 51416993471) at the
 # commit that adds them on 618b597f9; the spreads are those of dashboard,
 # without its realloc and malloc ones.
@@ -305,7 +308,45 @@ wall-t20-start   held:slots                     53          0
 wall-t20-start   held:scene                    179          0
 wall-t20-start   held:app                        0          0
 wall-t20-start   held:other                      2          0
+wall-t20-start   group:semantics              0.00       0.00
+wall-t20-start   held:semantics                  0          0
 wall-t20-start   instructions             11600.29       0.52
+wall-t20-a11y    malloc                       2.05       0.00
+wall-t20-a11y    realloc                      0.13       0.00
+wall-t20-a11y    live                         0.00       0.00
+wall-t20-a11y    copied                         78          0
+wall-t20-a11y    realloc_bytes                  68          0
+wall-t20-a11y    peak_malloc                  3.00       0.00
+wall-t20-a11y    instructions            278787.00       0.52
+wall-t20-a11y-start malloc                       3.86       0.01
+wall-t20-a11y-start realloc                      0.01       0.00
+wall-t20-a11y-start live                         3.46       0.01
+wall-t20-a11y-start copied                        295          0
+wall-t20-a11y-start realloc_bytes                 366          0
+wall-t20-a11y-start group:node                   1.01       0.00
+wall-t20-a11y-start group:parent-lists           0.40       0.00
+wall-t20-a11y-start group:policies               0.00       0.00
+wall-t20-a11y-start group:semantics              0.40       0.00
+wall-t20-a11y-start group:modifiers              0.80       0.00
+wall-t20-a11y-start group:text                   0.64       0.01
+wall-t20-a11y-start group:app                    0.40       0.00
+wall-t20-a11y-start group:node-ids               0.01       0.00
+wall-t20-a11y-start group:slots                  0.20       0.00
+wall-t20-a11y-start group:scene                  0.01       0.00
+wall-t20-a11y-start group:other                  0.00       0.00
+wall-t20-a11y-start held                          767          0
+wall-t20-a11y-start held:node                     264          0
+wall-t20-a11y-start held:node-ids                  16          0
+wall-t20-a11y-start held:parent-lists              11          0
+wall-t20-a11y-start held:policies                   0          0
+wall-t20-a11y-start held:semantics                161          0
+wall-t20-a11y-start held:modifiers                 30          0
+wall-t20-a11y-start held:text                      49          0
+wall-t20-a11y-start held:slots                     53          0
+wall-t20-a11y-start held:scene                    179          0
+wall-t20-a11y-start held:app                        0          0
+wall-t20-a11y-start held:other                      2          0
+wall-t20-a11y-start instructions             12454.00       0.52
 patchwork-t17    malloc                    8180.25       0.00
 patchwork-t17    realloc                     16.57       0.00
 patchwork-t17    live                        11.82       0.00

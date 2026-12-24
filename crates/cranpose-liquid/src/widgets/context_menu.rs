@@ -17,8 +17,8 @@ use cranpose_foundation::{
 };
 use cranpose_macros::composable;
 use cranpose_ui::{
-    DragAfterLongPress, Key, KeyEvent, KeyEventType, Modifier, PointerButton, PointerButtons,
-    PointerEvent, PointerEventKind, Rect, Size,
+    DragAfterLongPress, Key, KeyEvent, KeyEventType, Modifier, PointerButton, PointerEvent,
+    PointerEventKind, Rect, Size,
     widgets::{Box, BoxSpec, Popup},
 };
 use cranpose_ui_graphics::{Brush, Color, Dp, GraphicsLayer, Point, Shadow};
@@ -221,14 +221,6 @@ impl MenuStates {
     }
 }
 
-// Whether `event` presses the secondary button with no other button held: the
-// first press of a gesture, as Compose's context menu detector takes it. A
-// secondary press while the primary is held leaves that press to click.
-fn starts_with_secondary_press(event: &PointerEvent) -> bool {
-    event.kind == PointerEventKind::ButtonDown(PointerButton::Secondary)
-        && event.buttons == PointerButtons::NONE.with(PointerButton::Secondary)
-}
-
 #[derive(Clone)]
 struct PressElement {
     states: Rc<MenuStates>,
@@ -258,7 +250,7 @@ fn press_dispatch(states: Rc<MenuStates>) -> Rc<dyn Fn(PointerEvent)> {
     Rc::new(move |event: PointerEvent| {
         let at = event.global_position;
         match event.kind {
-            _ if starts_with_secondary_press(&event) && !event.is_consumed() => {
+            _ if event.is_secondary_click() && !event.is_consumed() => {
                 held.set(true);
                 states.gesture.hold(at);
                 states.open(Opened::At(at));

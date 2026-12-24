@@ -76,6 +76,8 @@ mod tap_count_test;
 mod teardown_survivor_state_test;
 mod test_tag_test;
 mod test_window;
+mod text_context_menu_test;
+mod text_field_alignment_test;
 mod text_field_caret_moves_test;
 mod text_field_drag_test;
 mod text_field_graphemes_test;

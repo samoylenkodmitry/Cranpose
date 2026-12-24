@@ -1,70 +1,34 @@
-use crate::robot_launch;
+// A walk over three pages of the demo: the counter follows its button, and each
+// tab opens its page.
 
-use std::time::Duration;
-
-use cranpose::Robot;
 use desktop_app::app;
 
-fn wait_for_content(robot: &Robot, expected: &str, attempts: usize, delay: Duration) -> bool {
-    for _ in 0..attempts {
-        if robot.validate_content(expected).is_ok() {
-            return true;
-        }
-        std::thread::sleep(delay);
-    }
-    false
-}
+use crate::{
+    robot_exit, robot_launch,
+    robot_page::{pass, press, see, see_no_more},
+};
 
 pub(crate) fn main() {
-    println!("Launching app with robot control...");
+    env_logger::init();
+    println!("=== Robot Demo ===");
 
     robot_launch::launch("Robot Demo", 800, 600)
         .with_test_driver(|robot| {
-            println!("App launched! Starting robot interactions in 1 second...");
-            std::thread::sleep(Duration::from_secs(1));
-
-            let _ = wait_for_content(&robot, "Increment", 10, Duration::from_millis(200));
-
-            println!("Clicking increment button 5 times...");
-            for i in 1..=5 {
-                println!("  Click {i}/5");
-                robot.click(150.0, 560.0).expect("Failed to click");
-                std::thread::sleep(Duration::from_millis(300));
+            robot_exit::arm_timeout(50);
+            see(&robot, "Counter: 0");
+            for presses in 1..=5 {
+                press(&robot, "Increment");
+                see(&robot, &format!("Counter: {presses}"));
             }
-
-            println!("Switching to Async Runtime tab...");
-            robot.click(400.0, 50.0).expect("Failed to click tab");
-            if wait_for_content(&robot, "Async Runtime Demo", 10, Duration::from_millis(200)) {
-                println!("Tab ready (Async Runtime Demo found)");
-            } else {
-                println!("Tab switched (Async Runtime Demo not found)");
-            }
-            std::thread::sleep(Duration::from_secs(1));
-
-            println!("Switching to Modifiers Showcase tab...");
-            robot.click(800.0, 50.0).expect("Failed to click tab");
-            if wait_for_content(&robot, "Select Showcase", 10, Duration::from_millis(200)) {
-                println!("Tab ready (Modifiers Showcase found)");
-            } else {
-                println!("Tab switched (Modifiers Showcase not found)");
-            }
-            std::thread::sleep(Duration::from_secs(1));
-
-            println!("Going back to Counter App tab...");
-            robot.click(70.0, 50.0).expect("Failed to click tab");
-            if wait_for_content(&robot, "Increment", 10, Duration::from_millis(200)) {
-                println!("Tab ready (Counter App found)");
-            } else {
-                println!("Tab switched (Counter App not found)");
-            }
-
-            println!("Demo complete! Keeping window open for 1 more seconds...");
-            std::thread::sleep(Duration::from_secs(1));
-
-            println!("Shutting down...");
-            robot.exit().expect("Failed to exit");
+            press(&robot, "Async Runtime");
+            see(&robot, "Async Runtime Demo");
+            press(&robot, "Modifiers Showcase");
+            see(&robot, "Select Showcase");
+            see_no_more(&robot, "Async Runtime Demo");
+            press(&robot, "Counter App");
+            press(&robot, "Increment");
+            see_no_more(&robot, "Select Showcase");
+            pass(&robot, "the counter counts and the tabs open their pages");
         })
-        .run(|| {
-            app::combined_app_with_initial_tab(Some(app::DemoTab::Counter));
-        });
+        .run(|| app::combined_app_with_initial_tab(Some(app::DemoTab::Counter)));
 }

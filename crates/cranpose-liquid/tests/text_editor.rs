@@ -7,7 +7,9 @@ use cranpose_foundation::text::TextFieldState;
 use cranpose_liquid::prelude::*;
 use cranpose_testing::create_headless_robot_test;
 use cranpose_ui::{
-    Key, KeyEvent, Modifier, Point, PointerSource, Size, execute_draw_commands,
+    Key, KeyEvent, Modifier, Point, PointerSource, Size,
+    clipboard_session::clipboard_write_text,
+    execute_draw_commands,
     widgets::{Column, ColumnSpec},
 };
 use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, Rect};
@@ -156,8 +158,14 @@ fn small_targets(robot: &mut Robot, x: f32, y: f32) -> Vec<Rect> {
         .collect()
 }
 
+fn copy_a_word(robot: &mut Robot) {
+    let app = robot.shell_mut().app_context();
+    app.enter(|| clipboard_write_text("Grace"));
+}
+
+// Whether the menu of the caret is open, after `copy_a_word`.
 fn caret_menu(robot: &mut Robot) -> bool {
-    robot.find_by_text("Select all").exists()
+    robot.find_by_text("Paste").exists()
 }
 
 #[test]
@@ -165,6 +173,7 @@ fn a_tap_shows_no_handle_and_a_tap_on_the_caret_opens_its_menu() {
     // At the start of the text of the editor and of the field under it.
     for (x, y, line_bottom) in [(6.0, 20.0, 31.0), (8.0, 137.0, 150.0)] {
         let (mut robot, state, accent) = screen("Ada");
+        copy_a_word(&mut robot);
         robot.shell_mut().set_pointer_source(PointerSource::Touch);
         tap(&mut robot, x, y);
         robot.wait_for_motion();
@@ -196,6 +205,7 @@ fn a_tap_shows_no_handle_and_a_tap_on_the_caret_opens_its_menu() {
 // one tap by `source` in it.
 fn focused_empty_field(source: PointerSource) -> Robot {
     let (mut robot, ..) = screen("");
+    copy_a_word(&mut robot);
     robot.shell_mut().set_pointer_source(source);
     tap(&mut robot, 8.0, 137.0);
     robot.wait_for_motion();

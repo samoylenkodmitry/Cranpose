@@ -90,7 +90,7 @@ pub fn move_branches(wasm: &[u8], marks: &[u8]) -> Result<Moved, Error> {
     moved.wasm = sections.written();
     Validator::new()
         .validate_all(&moved.wasm)
-        .map_err(Error::Moved)?;
+        .map_err(Error::Written)?;
     Ok(moved)
 }
 

@@ -17,10 +17,10 @@
 //! `free` calls, the bytes its reallocs kept and the nodes it left, then
 //! those of the counted frames.
 //!
-//! `--semantics-every=N` reads the semantics tree after every Nth frame of
-//! the warm-up and of the counted frames, as an accessibility bridge that
-//! publishes the tree once a second does: from the first read on, layout
-//! notes each node it changes for the next one.
+//! `--semantics-every=N` reads the semantics tree at the end of the start and
+//! after every Nth frame of the warm-up and of the counted frames, as an
+//! accessibility bridge that publishes the tree once a second does: from the
+//! first read on, layout notes each node it changes for the next one.
 //!
 //! Under valgrind, the stacks that hold `start` or `steady_frames` place a
 //! copy or a block in its phase.
@@ -264,8 +264,9 @@ fn frames_arg(name: &str) -> usize {
 fn start(
     window: DesktopWindow,
     options: PresentOptions,
+    semantics_every: usize,
 ) -> (AppShell<WgpuRenderer>, Option<PresentSurface>) {
-    if options.images > 0 {
+    let (mut shell, surface) = if options.images > 0 {
         let mut renderer = DesktopWindow::new_renderer();
         let mut surface = PresentSurface::new(&mut renderer, window.size, options);
         let mut shell = window.new_shell(renderer);
@@ -273,7 +274,12 @@ fn start(
         (shell, Some(surface))
     } else {
         (window.start(), None)
+    };
+    if semantics_every != 0 {
+        shell.set_semantics_enabled(true);
+        read_semantics(&mut shell, 0, semantics_every);
     }
+    (shell, surface)
 }
 
 // The most `malloc` calls one frame made: a burst every few frames shows
@@ -326,12 +332,9 @@ fn main() {
         force_full_repaint,
         print_stats,
     };
-    let (mut shell, mut surface) = start(window, options);
+    let (mut shell, mut surface) = start(window, options, semantics_every);
     let started = region.change();
     let nodes = shell.debug_runtime_leak_stats().applier_stats.nodes_len;
-    if semantics_every != 0 {
-        shell.set_semantics_enabled(true);
-    }
     for frame in 0..warmup {
         if let Some(surface) = surface.as_mut() {
             surface.frame(&mut shell);

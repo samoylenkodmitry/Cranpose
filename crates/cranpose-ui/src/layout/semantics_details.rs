@@ -15,6 +15,8 @@ use super::{SemanticsNode, Size, modal_takes_space};
 pub struct SemanticsDetails {
     /// What the control says about itself after its name.
     pub state_description: Option<String>,
+    /// Direct activation callback for keyboard and assistive technology.
+    pub on_click: Option<SemanticsCustomAction>,
     /// What activating the control does, as a verb phrase a reader reads out.
     pub on_click_label: Option<String>,
     /// What this control does when a screen reader asks for its long press.
@@ -36,6 +38,8 @@ pub struct SemanticsDetails {
     pub canvas_children: Vec<CanvasSemanticsNode>,
     /// Whether this node is a field a person types into.
     pub editable_text: bool,
+    /// The text an editable field holds.
+    pub text: Option<String>,
     /// Whether an editable field accepts line breaks, independent of its current text.
     pub multiline: bool,
     /// Whether this subtree makes content outside it unavailable to assistive technology.
@@ -114,6 +118,7 @@ impl SemanticsDetails {
     /// Details with nothing set: what a node that holds none reports.
     pub const NONE: Self = Self {
         state_description: None,
+        on_click: None,
         on_click_label: None,
         on_long_click: None,
         on_long_click_label: None,
@@ -124,6 +129,7 @@ impl SemanticsDetails {
         custom_actions: Vec::new(),
         canvas_children: Vec::new(),
         editable_text: false,
+        text: None,
         multiline: false,
         is_modal: false,
         selectable_group: false,
@@ -172,6 +178,7 @@ impl SemanticsDetails {
     ) {
         let Self {
             state_description,
+            on_click,
             on_click_label,
             on_long_click,
             on_long_click_label,
@@ -182,6 +189,7 @@ impl SemanticsDetails {
             custom_actions,
             canvas_children,
             editable_text,
+            text,
             multiline,
             is_modal,
             selectable_group,
@@ -207,6 +215,7 @@ impl SemanticsDetails {
             test_tags_as_resource_id,
         } = self;
         *state_description = config.state_description.take();
+        *on_click = config.on_click.take();
         *on_click_label = new_on_click_label;
         *on_long_click = config.on_long_click.take();
         *on_long_click_label = config.on_long_click_label.take();
@@ -217,6 +226,7 @@ impl SemanticsDetails {
         *custom_actions = std::mem::take(&mut config.custom_actions);
         *canvas_children = std::mem::take(&mut config.canvas_children);
         *editable_text = config.is_editable_text;
+        *text = config.text.take();
         *multiline = config.multiline;
         *is_modal = new_modal.is_active();
         *selectable_group = config.selectable_group;
@@ -252,7 +262,7 @@ fn has_configuration_details(
         content_description: _,
         state_description,
         on_click_label: _,
-        on_click: _,
+        on_click,
         on_long_click,
         on_long_click_label,
         on_magic_tap,
@@ -266,7 +276,7 @@ fn has_configuration_details(
         is_clickable: _,
         is_editable_text,
         multiline,
-        text: _,
+        text,
         text_selection,
         custom_actions,
         canvas_children,
@@ -297,6 +307,7 @@ fn has_configuration_details(
     } = config;
     [
         state_description.is_some(),
+        on_click.is_some(),
         resolved_on_click_label.is_some(),
         on_long_click.is_some(),
         on_long_click_label.is_some(),
@@ -307,6 +318,7 @@ fn has_configuration_details(
         !custom_actions.is_empty(),
         !canvas_children.is_empty(),
         *is_editable_text,
+        text.is_some(),
         *multiline,
         modal.is_active(),
         *selectable_group,

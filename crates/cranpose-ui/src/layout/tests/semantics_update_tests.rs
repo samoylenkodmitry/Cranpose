@@ -1001,8 +1001,8 @@ fn in_place_update_and_refresh_clear_stale_semantics_fields() -> Result<(), Node
             fresh.full.children[0].details()
         );
         assert_eq!(
-            updated.full.children[0].actions.len(),
-            fresh.full.children[0].actions.len()
+            updated.full.children[0].clickable,
+            fresh.full.children[0].clickable
         );
         assert_eq!(
             updated.full.children[0].description,
