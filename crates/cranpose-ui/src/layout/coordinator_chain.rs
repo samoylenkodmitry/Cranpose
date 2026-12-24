@@ -105,6 +105,15 @@ impl ChainMeasureTrace {
         inside[index] = constraints;
     }
 
+    // The constraints of the coordinator `index` inside the outermost one.
+    fn inside(&self, index: usize) -> Constraints {
+        let inside = self.inside.borrow();
+        inside
+            .get(index)
+            .copied()
+            .unwrap_or_else(|| Constraints::tight(0.0, 0.0))
+    }
+
     pub(super) fn inner_size(&self) -> Option<Size> {
         self.policy.get().map(|(_, size)| size)
     }
@@ -622,18 +631,11 @@ impl CoordinatorChain {
                 hold,
             };
         } else if let CoordinatorNodes::Many(nodes) = &self.nodes {
-            let inside = trace.inside.borrow();
             let asked = fixed.map_or(nodes.len(), |index| index + 1);
             for (index, node) in nodes[..asked].iter().enumerate().rev() {
                 let (constraints, size) = match index.checked_sub(1) {
                     None => (outer_constraints, outer_size),
-                    Some(index) => (
-                        inside
-                            .get(index)
-                            .copied()
-                            .unwrap_or_else(|| Constraints::tight(0.0, 0.0)),
-                        node.measured_size.get(),
-                    ),
+                    Some(index) => (trace.inside(index), node.measured_size.get()),
                 };
                 let hold = node
                     .source
