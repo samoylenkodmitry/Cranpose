@@ -333,9 +333,15 @@ impl MemoryApplier {
             state.recycle_pools.end_frame(&mut state.slabs)
         };
         if released {
-            self.compact();
+            self.compact_after_recycle_drop();
         }
         crate::slot::SpareTails::end_frame();
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn compact_after_recycle_drop(&mut self) {
+        self.compact();
     }
 
     /// Lets every pooled recycled node go, and the room the pools took: the tree rests, and its
