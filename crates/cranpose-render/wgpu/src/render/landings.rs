@@ -39,6 +39,7 @@ impl GpuRenderer {
             .set_limit_budget(limit, packet.memory_budget);
         self.pipelines.drew_placeholder.set(false);
         self.pipelines.stand_ins.clear_frame_log();
+        self.pipelines.start_landing_frame();
         self.effect_renderer.clear_skipped_pending();
         let landing = self
             .pipelines
@@ -294,6 +295,13 @@ impl super::RendererPipelines {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = (effects, update);
+    }
+
+    fn start_landing_frame(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(landing) = &self.landing {
+            landing.start_frame();
+        }
     }
 
     pub(super) fn clear_awaited_landing(&self) {

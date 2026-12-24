@@ -793,6 +793,7 @@ impl RendererPipelines {
         stats
             .placeholder_draws
             .set(stats.placeholder_draws.get() + 1);
+        self.compiler.note_missed(deps);
         self.stand_ins.note_many(deps);
         self.await_landing_over_stand_ins();
     }
@@ -806,6 +807,7 @@ impl RendererPipelines {
         deps: &[PendingPipeline],
         pixels: u64,
     ) {
+        self.compiler.note_missed(deps);
         self.stand_ins.note_many(deps);
         stats
             .kept_stand_in_pixels
@@ -899,8 +901,13 @@ impl RendererPipelines {
     /// Asks for the frame after the next pipeline lands: this one drew
     /// something in place of what that pipeline draws.
     fn await_landing(&self, dep: PendingPipeline) {
-        self.stand_ins.note(dep);
+        self.note_left_out(dep);
         self.await_landing_over_stand_ins();
+    }
+
+    pub(crate) fn note_left_out(&self, dep: PendingPipeline) {
+        self.compiler.note_missed(std::slice::from_ref(&dep));
+        self.stand_ins.note(dep);
     }
 
     pub(super) fn deferred_fill_due(&self, warmup_due_in: Option<web_time::Duration>) -> bool {

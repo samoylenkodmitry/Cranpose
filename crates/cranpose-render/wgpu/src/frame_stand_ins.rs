@@ -96,7 +96,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 &renderer.device,
                 sample_mode,
                 item.rounded_mask,
-                &mut |blit| renderer.pipelines.stand_ins.note(blit),
+                &mut |blit| renderer.pipelines.note_left_out(blit),
             );
         }
         draws
