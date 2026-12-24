@@ -1006,6 +1006,9 @@ test-features-ui:
     cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/hyphenation-embedded,cranpose-ui/text-hyphenation-embedded -- -D warnings
     cargo test --profile ci -p cranpose-ui --features southeast-asian-line-breaks --test integration thai_line_breaks
     cargo clippy -p cranpose-ui --all-targets --features southeast-asian-line-breaks -- -D warnings
+    cargo test --profile ci -p cranpose-text --features whole-advances --test text_engine advance_rounding
+    cargo test --profile ci -p cranpose-ui --features whole-advances --test integration static_text_advances
+    cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/whole-advances,cranpose-ui/whole-advances -- -D warnings
 
 test-features-platform:
     # The pixel host alone builds the scene store without window damage.
@@ -1013,6 +1016,9 @@ test-features-platform:
     cargo test --profile ci -p cranpose-render-common --features color-glyphs --test integration color_glyphs
     cargo test --profile ci -p cranpose-render-wgpu --features color-glyphs --test integration text_images_in_a_list
     cargo clippy -p cranpose-render-common --all-targets --features color-glyphs -- -D warnings
+    cargo test --profile ci -p cranpose-render-common --features font-hinting --test integration font_hinting
+    cargo test --profile ci -p cranpose-render-wgpu --features font-hinting --test integration font_hinting
+    cargo clippy -p cranpose-text -p cranpose-render-common -p cranpose-render-wgpu --all-targets --features cranpose-text/font-hinting,cranpose-render-common/font-hinting,cranpose-render-wgpu/font-hinting -- -D warnings
     cargo test --profile ci -p cranpose-render-pixels --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
     cargo test --profile ci -p cranpose-render-wgpu --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
     cargo clippy -p cranpose-render-pixels -p cranpose-render-wgpu --all-targets --features cranpose-render-pixels/installed-fonts,cranpose-render-wgpu/installed-fonts,cranpose-app-shell/installed-fonts -- -D warnings

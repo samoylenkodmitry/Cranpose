@@ -7,7 +7,7 @@ use std::{
 };
 
 use cranpose_core::{NodeId, NodeIdCell};
-use cranpose_ui_layout::{Constraints, FlexParentData, ParentData, Placement};
+use cranpose_ui_layout::{AlignmentLines, Constraints, FlexParentData, ParentData};
 use smallvec::SmallVec;
 
 use super::{
@@ -30,7 +30,8 @@ use layout_child_frame::PlacedZIndexChange;
 pub(super) use layout_child_frame::{ChildPass, LayoutChildFrame};
 pub(super) use parent_data::DeferredParentDataDrop;
 use parent_data::{ParentDataWrite, write_parent_data_entry};
-pub(super) use placements::{index_placements, inherited_alignment_lines, placement_for_child};
+use placements::merge_child_lines;
+pub(super) use placements::{ChildPlacements, inherited_alignment_lines};
 
 pub(super) struct LayoutChildBinding<'a> {
     pub(super) parts: &'a Rc<LayoutParts>,
@@ -42,6 +43,16 @@ pub(super) struct LayoutChildBinding<'a> {
     pub(super) dirty: bool,
     // Only nodes below the child are dirty.
     pub(super) descendant_dirty: bool,
+}
+
+// Where the last measure of its parent left a child.
+#[derive(Clone, Copy)]
+pub(super) enum InParent {
+    // The measure did not reach the child.
+    Nowhere,
+    Placed,
+    // Measured, but given no place.
+    AtOrigin,
 }
 
 // Bit flags packed into the upper 12 bits of `LayoutChildMeasureState::revision_and_flags`.
@@ -208,15 +219,6 @@ impl LayoutChildMeasureState {
     }
 
     #[inline]
-    pub(super) fn take_measured_this_pass(&self) -> bool {
-        let was = self.measured_this_pass();
-        if was {
-            self.set_measured_this_pass(false);
-        }
-        was
-    }
-
-    #[inline]
     pub(super) fn has_in_parent(&self) -> bool {
         self.flag(FLAG_HAS_IN_PARENT)
     }
@@ -251,17 +253,18 @@ impl LayoutChildMeasureState {
         self.set_flag(FLAG_HAS_MEASURED_CONSTRAINTS, value);
     }
 
-    pub(super) fn mark_in_parent_placed(&self) {
-        self.revision_and_flags
-            .set((self.revision_and_flags.get() | FLAG_HAS_IN_PARENT) & !FLAG_IN_PARENT_ZERO);
-    }
-    pub(super) fn mark_in_parent_origin(&self) {
-        self.revision_and_flags
-            .set(self.revision_and_flags.get() | FLAG_HAS_IN_PARENT | FLAG_IN_PARENT_ZERO);
-    }
-    pub(super) fn clear_in_parent(&self) {
-        self.revision_and_flags
-            .set(self.revision_and_flags.get() & !(FLAG_HAS_IN_PARENT | FLAG_IN_PARENT_ZERO));
+    // Ends the measure of the parent for the child, which stands at
+    // `in_parent` from here on.
+    #[inline]
+    pub(super) fn settle(&self, in_parent: InParent) {
+        let bits = match in_parent {
+            InParent::Nowhere => 0,
+            InParent::Placed => FLAG_HAS_IN_PARENT,
+            InParent::AtOrigin => FLAG_HAS_IN_PARENT | FLAG_IN_PARENT_ZERO,
+        };
+        let kept = self.revision_and_flags.get()
+            & !(FLAG_MEASURED_THIS_PASS | FLAG_HAS_IN_PARENT | FLAG_IN_PARENT_ZERO);
+        self.revision_and_flags.set(kept | bits);
     }
 
     // The child the record is of.
@@ -650,13 +653,8 @@ impl LayoutParts {
                 self.cached_measurement(constraints)
             }
         {
-            // A measure clears the placed flag the parent's placement sets
-            // again; a child it no longer places then leaves the scene.
             if measures {
                 record.set_has_measured_constraints(true);
-                if let Some(state) = self.layout_node_state() {
-                    state.clear_placed(Some(record.child_id()), &pass.context);
-                }
             }
             return Some(cached);
         }
@@ -748,44 +746,43 @@ impl LayoutRuntimeState {
         })
     }
 
-    // Places the children the last measure measured and notes in each
-    // child's record where the measure placed it; a child it did not
-    // measure keeps nothing.
-    pub(super) fn place_measured_children(
+    // Places the children where the last measure put them, notes that in each
+    // child's record and gives the baselines of the placed ones. A child that
+    // the measure did not place leaves the screen.
+    pub(super) fn settle_children(
         &self,
         parent: (NodeId, &Rc<LayoutParts>),
         context: &AppContext,
-        placements: &[Placement],
-        placement_indices: &[usize],
-    ) {
-        let child_states = self.child_states();
-        for (index, child) in child_states.iter().enumerate() {
+        mut placements: ChildPlacements<'_>,
+    ) -> AlignmentLines {
+        let mut lines = AlignmentLines::default();
+        for child in self.child_states().iter() {
             let record = child.record();
-            if !record.take_measured_this_pass() {
-                record.clear_in_parent();
+            let offset = if record.measured_this_pass() {
+                child.cache().held_offset()
+            } else {
                 child.unplace(context);
-                continue;
-            }
-            let Some(offset) = child.cache().held_offset() else {
-                record.clear_in_parent();
+                None
+            };
+            let Some(offset) = offset else {
+                record.settle(InParent::Nowhere);
                 continue;
             };
             let child_id = record.child_id();
-            let placement = placement_for_child(placements, placement_indices, index, child_id);
-            if let Some(placement) = placement {
-                let position = Point {
-                    x: placement.x + offset.x,
-                    y: placement.y + offset.y,
-                };
-                child.place_at(parent, child_id, position, placement.z_index, context);
-                record.mark_in_parent_placed();
-            } else {
-                // The measure of a subcomposed child that its cache answers
-                // leaves the child placed.
+            let Some(placement) = placements.of(child_id) else {
                 child.unplace(context);
-                record.mark_in_parent_origin();
-            }
+                record.settle(InParent::AtOrigin);
+                continue;
+            };
+            let position = Point {
+                x: placement.x + offset.x,
+                y: placement.y + offset.y,
+            };
+            child.place_at(parent, child_id, position, placement.z_index, context);
+            record.settle(InParent::Placed);
+            merge_child_lines(&mut lines, child, placement);
         }
+        lines
     }
 }
 

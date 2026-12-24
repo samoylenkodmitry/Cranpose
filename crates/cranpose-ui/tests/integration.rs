@@ -5,6 +5,8 @@ mod bottom_up_layout;
 mod cjk_line_breaks;
 mod constant_modifier_builders;
 mod constant_modifier_closures;
+mod content_breaks_constraints;
+mod content_measured_twice;
 mod content_order;
 mod coordinator_changes;
 mod debug_and_draw_scopes;
@@ -49,6 +51,9 @@ mod semantics_hint;
 mod semantics_recorder_tree;
 mod shadow_api_integration;
 mod static_density_integration;
+#[cfg(feature = "whole-advances")]
+mod static_text_advances;
+mod subcompose_child_left_out;
 mod subcompose_disposal;
 mod subcomposed_parents;
 mod subcomposed_recompose_order;

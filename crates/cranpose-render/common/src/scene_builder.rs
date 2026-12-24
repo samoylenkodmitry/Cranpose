@@ -33,6 +33,7 @@ pub(crate) use hit_graph::HitGraphState;
 use hit_graph::rebuild_tracking_hits;
 mod inline_leaf;
 use inline_leaf::update_dirty_inline;
+mod kept_children;
 mod layer_shape;
 use layer_shape::{shaped_graphics_layer, shaped_outer_graphics_layer};
 mod node_data;
@@ -55,7 +56,7 @@ use parent_origin::ParentOrigin;
 mod text_node;
 mod translate_geometry;
 use translate_geometry::{
-    KeptChild, TranslateGeometry, move_kept_child, publish_node_geometry, translate_retained_child,
+    TranslateGeometry, move_kept_child, publish_node_geometry, translate_retained_child,
 };
 mod translate_layer;
 mod translate_owned;
@@ -834,7 +835,7 @@ fn publish_content_geometry(
         });
     }
     for child in layer.children() {
-        if child.has_origin_sinks() && child.graphics_layer().space.is_none() {
+        if child.has_origin_sinks() && !child.in_space() {
             publish_content_geometry(applier, child, child.transform_to_parent().then(to_window));
         }
     }

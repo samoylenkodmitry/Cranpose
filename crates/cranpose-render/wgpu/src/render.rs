@@ -150,7 +150,7 @@ pub(crate) fn text_logical_geometry_for_draw(
     text_draw: &TextDraw,
     root_scale: f32,
 ) -> Option<(Rect, f32)> {
-    if text_draw.is_empty()
+    if !text_draw.has_glyphs()
         || text_draw.rect.width <= 0.0
         || text_draw.rect.height <= 0.0
         || !root_scale.is_finite()
@@ -556,7 +556,7 @@ impl GpuRenderer {
             sampled_targets: SampledTargets::default(),
             scene_pass: cache.scene_pass(composition_format),
             depth_gate,
-            text: TextResources::new(text_glyph_atlas, copy_free),
+            text: TextResources::new(text_glyph_atlas, copy_free, init.font_hinting),
             viewport_uniforms: ViewportUniforms::default(),
             run_store,
             retained_chunks: crate::retained_pass::RetainedPassCache::default(),

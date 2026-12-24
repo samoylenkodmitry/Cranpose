@@ -22,6 +22,7 @@ mod intrinsics_test;
 mod keyboard_actions_test;
 mod keyboard_focus_test;
 mod keyboard_routing_test;
+mod large_mesh_picture_test;
 mod layer_translation_hit_test;
 mod layout_modifier_test;
 mod lazy_content_padding_test;

@@ -1,9 +1,6 @@
 use crate::{
-    layout_input::LayoutInput,
-    shaped_glyphs::ShapedGlyph,
-    shaped_item::{ShapedItem, scale},
-    text_layout::font_units,
-    typeface::Typeface,
+    advance_scale::AdvanceScale, layout_input::LayoutInput, shaped_glyphs::ShapedGlyph,
+    shaped_item::ShapedItem, typeface::Typeface,
 };
 
 // The widths of a paragraph's clusters in text order, as running sums, so the
@@ -140,14 +137,10 @@ fn each_cluster_glyph(
     mut add: impl FnMut(u32, f32, f32),
 ) {
     for item in items {
-        let scale = scale(&input.spans[item.span], &faces[item.face]);
+        let scale = AdvanceScale::of(input, item.span, &faces[item.face]);
         let glyphs = &glyphs[item.glyphs.clone()];
         let mut add_glyph = |glyph: &ShapedGlyph| {
-            add(
-                glyph.cluster,
-                font_units(glyph.advance) * scale,
-                item.spacing,
-            );
+            add(glyph.cluster, scale.pixels(glyph.advance), item.spacing);
         };
         if item.level.is_rtl() {
             glyphs.iter().rev().for_each(&mut add_glyph);

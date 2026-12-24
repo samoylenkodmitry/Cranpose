@@ -65,16 +65,20 @@ share_cpu_with_ci() {
 }
 
 ci_work_begins() {
-    worker_slice_available || return 0
     exec 4>"$HOST_CI_WORK_FILE" && host_capacity_flock -s 4
     share_cpu_with_ci >/dev/null
 }
 
 ci_work_ends() {
-    worker_slice_available || return 0
     exec 4>&-
     share_cpu_with_ci >/dev/null
 }
+
+# Whether a job of CI works under the shared lock now.
+ci_works() (
+    exec 5>"$HOST_CI_WORK_FILE" || exit
+    ! host_capacity_flock -n -x 5
+)
 
 # Sets WORKER_PREFIX to the words that start a command with a worker's share.
 # shellcheck disable=SC2034 # with_host_lock.sh reads it

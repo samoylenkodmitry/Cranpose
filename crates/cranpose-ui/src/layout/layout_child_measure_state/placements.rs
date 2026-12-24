@@ -1,4 +1,5 @@
-// Placement indexing and alignment line inheritance across measured children.
+// The placements of a measure and what a parent takes from the children they
+// place.
 
 use std::rc::Rc;
 
@@ -6,110 +7,93 @@ use cranpose_core::NodeId;
 use cranpose_ui_graphics::shared_sort::sort_positions;
 use cranpose_ui_layout::{AlignmentLines, Placement};
 
-use crate::{modifier::Point, widgets::nodes::LayoutParts};
+use crate::widgets::nodes::LayoutParts;
 
-fn placement_position(placement: Option<&Placement>) -> Point {
-    placement.map_or_default(|placement| Point {
-        x: placement.x,
-        y: placement.y,
-    })
+// The placements of one measure, read child by child in the order of the
+// children.
+pub(in crate::layout) struct ChildPlacements<'a> {
+    placements: &'a [Placement],
+    // The placement of the next child, while they stand in the children's
+    // order.
+    next: usize,
+    // The positions in `placements` by child id, once a child stands out of
+    // order. Empty before that.
+    sorted: &'a mut Vec<usize>,
 }
 
+impl<'a> ChildPlacements<'a> {
+    #[inline]
+    pub(in crate::layout) fn new(placements: &'a [Placement], sorted: &'a mut Vec<usize>) -> Self {
+        sorted.clear();
+        Self {
+            placements,
+            next: 0,
+            sorted,
+        }
+    }
+
+    // The placement of `child`, which stands behind the children asked for
+    // before it.
+    #[inline]
+    pub(super) fn of(&mut self, child: NodeId) -> Option<&'a Placement> {
+        if self.sorted.is_empty() {
+            let placement = self.placements.get(self.next)?;
+            if placement.node_id == child {
+                self.next += 1;
+                return Some(placement);
+            }
+        }
+        self.of_sorted(child)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn of_sorted(&mut self, child: NodeId) -> Option<&'a Placement> {
+        let placements = self.placements;
+        if self.sorted.is_empty() {
+            self.sorted.extend(0..placements.len());
+            // The sort every caller shares: a sort of its own for these
+            // positions costs a 32-bit board 9.6 KB of flash.
+            sort_positions(self.sorted, &mut |a, b| {
+                (placements[a].node_id, a).cmp(&(placements[b].node_id, b))
+            });
+        }
+        let first = self
+            .sorted
+            .partition_point(|&index| placements[index].node_id < child);
+        placements
+            .get(*self.sorted.get(first)?)
+            .filter(|placement| placement.node_id == child)
+    }
+}
+
+// Adds the baselines of `child`, which `placement` places, to those of its
+// parent.
+#[inline]
+pub(super) fn merge_child_lines(
+    lines: &mut AlignmentLines,
+    child: &LayoutParts,
+    placement: &Placement,
+) {
+    if let Some(child_lines) = child.cache().held_alignment_lines() {
+        lines.merge(child_lines.translated(placement.y));
+    }
+}
+
+// The baselines that a measure takes from the children it placed, for a
+// modifier around it that asks for them before the children are placed.
 pub(in crate::layout) fn inherited_alignment_lines(
     child_states: &[Rc<LayoutParts>],
-    placements: &[Placement],
-    placement_indices: &mut Vec<usize>,
+    mut placements: ChildPlacements<'_>,
 ) -> AlignmentLines {
-    if child_states.is_empty() {
-        return AlignmentLines::default();
-    }
-    placement_indices.clear();
-    if placements.len() == child_states.len() {
-        let mut lines = AlignmentLines::default();
-        let mut in_order = true;
-        for (child, placement) in child_states.iter().zip(placements) {
-            let record = child.record();
-            if placement.node_id != record.child_id() {
-                in_order = false;
-                break;
-            }
-            if record.measured_this_pass()
-                && let Some(child_lines) = child.cache().held_alignment_lines()
-            {
-                lines.merge(child_lines.translated(placement.y));
-            }
-        }
-        if in_order {
-            return lines;
-        }
-    }
-    inherited_alignment_lines_indexed(child_states, placements, placement_indices)
-}
-
-#[cold]
-#[inline(never)]
-fn inherited_alignment_lines_indexed(
-    child_states: &[Rc<LayoutParts>],
-    placements: &[Placement],
-    placement_indices: &mut Vec<usize>,
-) -> AlignmentLines {
-    fill_sorted_placement_indices(placements, placement_indices);
     let mut lines = AlignmentLines::default();
-    for (index, child) in child_states.iter().enumerate() {
+    for child in child_states {
         let record = child.record();
-        if !record.measured_this_pass() {
-            continue;
-        }
-        if let Some(child_lines) = child.cache().held_alignment_lines() {
-            let placement =
-                placement_for_child(placements, placement_indices, index, record.child_id());
-            lines.merge(child_lines.translated(placement_position(placement).y));
+        if record.measured_this_pass()
+            && let Some(placement) = placements.of(record.child_id())
+        {
+            merge_child_lines(&mut lines, child, placement);
         }
     }
     lines
-}
-
-// Leaves `placement_indices` empty when `placements` follow the children
-// in their order, which `placement_for_child` then reads by position, and
-// otherwise fills it with the placements' positions by child id.
-pub(in crate::layout) fn index_placements(
-    child_states: &[Rc<LayoutParts>],
-    placements: &[Placement],
-    placement_indices: &mut Vec<usize>,
-) {
-    placement_indices.clear();
-    let in_child_order = placements.len() == child_states.len()
-        && placements
-            .iter()
-            .zip(child_states)
-            .all(|(placement, child)| placement.node_id == child.record().child_id());
-    if !in_child_order {
-        fill_sorted_placement_indices(placements, placement_indices);
-    }
-}
-
-fn fill_sorted_placement_indices(placements: &[Placement], placement_indices: &mut Vec<usize>) {
-    placement_indices.extend(0..placements.len());
-    // The sort every caller shares: a sort of its own for these positions
-    // costs a 32-bit board 9.6 KB of flash.
-    sort_positions(placement_indices, &mut |a, b| {
-        (placements[a].node_id, a).cmp(&(placements[b].node_id, b))
-    });
-}
-
-pub(in crate::layout) fn placement_for_child<'a>(
-    placements: &'a [Placement],
-    indices: &[usize],
-    child_index: usize,
-    node_id: NodeId,
-) -> Option<&'a Placement> {
-    let index = if indices.is_empty() {
-        child_index
-    } else {
-        let first = indices.partition_point(|&index| placements[index].node_id < node_id);
-        *indices.get(first)?
-    };
-    placements
-        .get(index)
-        .filter(|placement| placement.node_id == node_id)
 }

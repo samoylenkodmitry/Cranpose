@@ -1,5 +1,7 @@
+import contextlib
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -59,6 +61,7 @@ class DisplayProblemsTest(unittest.TestCase):
 
     def observed(self, shown, ambient):
         with patch.object(desktop, 'display_state', return_value=shown), \
+                patch.object(desktop, 'covered_display', contextlib.nullcontext), \
                 patch.object(desktop, 'ambient_fps', return_value=ambient):
             return desktop.observe_display(Path("stage"), "start")
 
@@ -72,6 +75,7 @@ class DisplayProblemsTest(unittest.TestCase):
         # composites a second; every leg before it had seen a quiet display.
         reads = iter([10.7, 2.1])
         with patch.object(desktop, 'display_state', return_value=state()), \
+                patch.object(desktop, 'covered_display', contextlib.nullcontext), \
                 patch.object(desktop, 'ambient_fps', side_effect=lambda stage, label: next(reads)):
             observed, problems = desktop.observe_display(Path("stage"), "end")
         self.assertEqual(problems, [])
@@ -80,6 +84,7 @@ class DisplayProblemsTest(unittest.TestCase):
     def test_a_display_that_moves_in_every_read_is_refused_with_its_quietest_rate(self):
         reads = iter([59.8, 31.0, 44.0])
         with patch.object(desktop, 'display_state', return_value=state()), \
+                patch.object(desktop, 'covered_display', contextlib.nullcontext), \
                 patch.object(desktop, 'ambient_fps', side_effect=lambda stage, label: next(reads)):
             observed, problems = desktop.observe_display(Path("stage"), "start")
         self.assertEqual(observed['ambient_fps'], [59.8, 31.0, 44.0])
@@ -110,6 +115,51 @@ class DisplayProblemsTest(unittest.TestCase):
         stopped = {'displays': [display()], 'link': {'hz': 0.0, 'nominal_hz': 60.0, 'max_gap_ms': 0.0}}
         self.assertEqual(desktop.display_problems(stopped),
                          ['its display link ticked 0.0 times a second, not the 60 its mode asks for'])
+
+
+class CoveredDisplayTest(unittest.TestCase):
+    """`covered_display` with a stand-in for `open` first on the path, which
+    writes what FrameCount reports and runs until it is stopped."""
+
+    def covered(self, report, inside):
+        with tempfile.TemporaryDirectory() as folder:
+            stage = Path(folder)
+            stand_in = stage / 'open'
+            stand_in.write_text(f'''#!{sys.executable}
+import json, os, sys, time
+from pathlib import Path
+stage = Path({folder!r})
+(stage / 'pid').write_text(str(os.getpid()))
+(stage / 'owner').write_text(sys.argv[sys.argv.index('--cover') + 1])
+Path(sys.argv[sys.argv.index('--out') + 1]).write_text(json.dumps({report!r}))
+time.sleep(60)
+''')
+            stand_in.chmod(0o755)
+            with patch.dict(os.environ, PATH=f'{folder}{os.pathsep}{os.environ["PATH"]}'):
+                try:
+                    with desktop.covered_display(stage):
+                        inside(int((stage / 'pid').read_text()))
+                finally:
+                    with self.assertRaises(ProcessLookupError, msg='the cover is gone'):
+                        os.kill(int((stage / 'pid').read_text()), 0)
+            return int((stage / 'owner').read_text())
+
+    def test_the_cover_lasts_as_long_as_the_leg_and_belongs_to_this_process(self):
+        owner = self.covered({'covered': True}, lambda pid: os.kill(pid, 0))
+        self.assertEqual(owner, os.getpid())
+
+    def test_the_cover_goes_with_a_leg_that_fails(self):
+        def fail(_pid):
+            raise RuntimeError('the leg failed')
+
+        with self.assertRaisesRegex(RuntimeError, 'the leg failed'):
+            self.covered({'covered': True}, fail)
+
+    def test_no_leg_runs_under_a_window_that_stays_above_the_cover(self):
+        ran = []
+        with self.assertRaisesRegex(RuntimeError, 'stays above the cover'):
+            self.covered({'error': "another app's window stays above the cover"}, ran.append)
+        self.assertEqual(ran, [])
 
 
 class DisplayLegTest(unittest.TestCase):

@@ -67,7 +67,7 @@ impl HitGraphState {
             transform_to_parent: layer.transform_to_parent(),
             clip_rect: layer.clip_rect(),
             shape: layer.graphics_layer().shape,
-            space: layer.graphics_layer().space.is_some(),
+            space: layer.in_space(),
         }
     }
 

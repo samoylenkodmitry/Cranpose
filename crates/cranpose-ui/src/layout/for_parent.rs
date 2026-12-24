@@ -6,8 +6,9 @@ use crate::{
     widgets::nodes::{HoldUse, LayoutParts, NodeCache, WatchedHold},
 };
 
-// What a parent's policy reads of a child's measurement: the size and the
-// baselines, and the offset it places the child by.
+// What a parent's policy reads of a child's measurement under constraints that
+// stay the same: the size and the baselines, and the offset it places the
+// child by.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct ForParent {
     size: Size,
@@ -65,9 +66,9 @@ impl ForParent {
     #[inline]
     fn of(measured: &MeasuredNode) -> Self {
         Self {
-            size: measured.size_for_parent(),
+            size: measured.size,
             offset: measured.offset,
-            alignment_lines: measured.alignment_lines_for_parent(),
+            alignment_lines: measured.alignment_lines,
         }
     }
 

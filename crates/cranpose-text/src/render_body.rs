@@ -1,4 +1,4 @@
-use tinystr::TinyAsciiStr;
+use compact_str::CompactString;
 
 use crate::{LinkKey, ParagraphStyle, RangeStyle, SpanStyle, StringAnnotation};
 
@@ -16,15 +16,11 @@ pub(crate) struct StyledRenderString {
     pub(crate) extras: RenderExtras,
 }
 
-#[cfg(target_pointer_width = "64")]
-type InlineAscii = TinyAsciiStr<15>;
-#[cfg(not(target_pointer_width = "64"))]
-type InlineAscii = TinyAsciiStr<7>;
-
+// A text of up to 24 bytes, 12 where a pointer takes four, lies in the body
+// itself beside its length.
 #[derive(Debug, Clone)]
 pub(crate) enum RenderBody {
-    Inline(InlineAscii),
-    Plain(String),
+    Plain(CompactString),
     Styled(Box<StyledRenderString>),
 }
 
@@ -35,25 +31,8 @@ const _: () = assert!(
 
 impl RenderBody {
     #[inline]
-    pub(crate) fn from_str_plain(text: &str) -> Self {
-        match InlineAscii::try_from_str(text) {
-            Ok(inline) => Self::Inline(inline),
-            Err(_) => Self::Plain(text.to_owned()),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn from_owned_plain(text: String) -> Self {
-        match InlineAscii::try_from_str(&text) {
-            Ok(inline) => Self::Inline(inline),
-            Err(_) => Self::Plain(text),
-        }
-    }
-
-    #[inline]
     pub(crate) fn as_str(&self) -> &str {
         match self {
-            Self::Inline(inline) => inline.as_str(),
             Self::Plain(text) => text.as_str(),
             Self::Styled(styled) => styled.text.as_str(),
         }
@@ -62,7 +41,7 @@ impl RenderBody {
     #[inline]
     pub(crate) fn extras(&self) -> Option<&RenderExtras> {
         match self {
-            Self::Inline(_) | Self::Plain(_) => None,
+            Self::Plain(_) => None,
             Self::Styled(styled) => Some(&styled.extras),
         }
     }

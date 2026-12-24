@@ -128,8 +128,7 @@ fn stroked_and_fake_bold_glyph_masks_match_pinned_references() {
             size: 18.0,
             raster: GlyphRaster {
                 stroke: Some(2.0),
-                embolden: 0.0,
-                skew: 0.0,
+                ..GlyphRaster::default()
             },
             fixture: include_bytes!("fixtures/glyph_masks/stroke_18.bin"),
         },
@@ -139,8 +138,7 @@ fn stroked_and_fake_bold_glyph_masks_match_pinned_references() {
             size: 48.0,
             raster: GlyphRaster {
                 stroke: Some(3.8),
-                embolden: 0.0,
-                skew: 0.0,
+                ..GlyphRaster::default()
             },
             fixture: include_bytes!("fixtures/glyph_masks/stroke_48.bin"),
         },
@@ -149,9 +147,8 @@ fn stroked_and_fake_bold_glyph_masks_match_pinned_references() {
             ch: 'R',
             size: 18.0,
             raster: GlyphRaster {
-                stroke: None,
                 embolden: fake_bold_embolden(18.0),
-                skew: 0.0,
+                ..GlyphRaster::default()
             },
             fixture: include_bytes!("fixtures/glyph_masks/fake_bold_18.bin"),
         },
@@ -160,9 +157,8 @@ fn stroked_and_fake_bold_glyph_masks_match_pinned_references() {
             ch: 'R',
             size: 48.0,
             raster: GlyphRaster {
-                stroke: None,
                 embolden: fake_bold_embolden(48.0),
-                skew: 0.0,
+                ..GlyphRaster::default()
             },
             fixture: include_bytes!("fixtures/glyph_masks/fake_bold_48.bin"),
         },
@@ -269,7 +265,7 @@ fn a_stroke_over_itself_leaves_no_hole_and_keeps_its_weight() {
             let raster = GlyphRaster {
                 stroke,
                 embolden,
-                skew: 0.0,
+                ..GlyphRaster::default()
             };
             let (mut weight, mut true_weight) = (0.0, 0.0);
             for ch in "R&@8%xWS".chars() {

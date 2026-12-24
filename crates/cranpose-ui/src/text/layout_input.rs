@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use cranpose_text::{
-    FontFamily, FontFamilyResolver, FontFeatureSettings, FontRequest, FontStyle, FontWeight,
-    ParagraphLengths, ShapingSpan,
+    AdvanceRounding, FontFamily, FontFamilyResolver, FontFeatureSettings, FontRequest, FontStyle,
+    FontWeight, ParagraphLengths, ShapingSpan,
 };
 use cranpose_ui_graphics::DEFAULT_FONT_SIZE;
 use smallvec::SmallVec;
@@ -120,7 +120,9 @@ impl<'a> ParagraphSpans<'a> {
             line_height: length(paragraph.line_height),
             first_line_indent: length(indent.first_line).unwrap_or(0.0),
             rest_line_indent: length(indent.rest_line).unwrap_or(0.0),
+            min_height: 0.0,
             grid: units.density.density(),
+            advances: AdvanceRounding::None,
         };
         Self {
             stretches,

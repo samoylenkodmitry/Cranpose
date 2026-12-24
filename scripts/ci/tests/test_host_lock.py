@@ -324,6 +324,23 @@ class HostLockProcesses(unittest.TestCase):
         self.assert_success(second)
         self.assertTrue(entered.exists())
 
+    def test_a_measurement_outside_ci_does_not_wait_behind_a_job_of_ci(self):
+        outside = {key: value for key, value in self.env.items() if key != "GITHUB_ACTIONS"}
+        for label, real_flock in self.available_backends():
+            with self.subTest(backend=label):
+                self.select_backend(real_flock)
+                entered = self.root / f"entered-{label}"
+                job, release = self.holder("--shared")
+                refused = self.start("--exclusive", TOUCH, entered, env=dict(outside, PATH=self.env["PATH"]))
+                output, _ = refused.communicate(timeout=PATIENCE_SECS)
+                self.assertEqual(refused.returncode, 75, output)
+                self.assertFalse(entered.exists(), "The measurement ran beside the job")
+                self.assert_success(self.start("--shared", ""))
+                release.touch()
+                self.assert_success(job)
+                self.assert_success(self.start("--exclusive", TOUCH, entered, env=dict(outside, PATH=self.env["PATH"])))
+                self.assertTrue(entered.exists())
+
     def test_builds_that_arrive_later_do_not_pass_a_waiting_measurement(self):
         for label, real_flock in self.available_backends():
             with self.subTest(backend=label):
@@ -1131,6 +1148,8 @@ class HostLockProcesses(unittest.TestCase):
                 worker_code, info, unused, unused, ready, int(sig or signal.SIGTERM),
             )
             self.wait_file(ready)
+            # The worker can be ready before the launcher has written its pid.
+            self.wait_until(lambda: worker_pid_file.exists() and worker_pid_file.read_text())
             worker_pid = int(worker_pid_file.read_text().strip())
             self.assert_lock_held()
             queued = self.start_queued_exclusive(queued_entered)

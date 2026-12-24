@@ -1,5 +1,7 @@
 // The text engine on the repository's fonts.
 
+#[cfg(feature = "whole-advances")]
+mod advance_rounding;
 mod default_tracking;
 mod font_family_resolver;
 mod font_feature;

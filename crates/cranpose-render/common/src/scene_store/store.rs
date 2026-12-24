@@ -33,8 +33,7 @@ pub struct SceneStore {
     pub(super) geo: Vec<GeoRecord>,
     pub(super) warm: Vec<WarmRecord>,
     pub(super) rare_content_offsets: cranpose_ui_graphics::FxHashMap<u32, [f32; 2]>,
-    pub(super) record_props: cranpose_ui_graphics::FxHashMap<u32, super::PropsId>,
-    pub(super) record_graphics_layers: cranpose_ui_graphics::FxHashMap<u32, super::GraphicsLayerId>,
+    pub(super) sides: Slab<super::SideRecord>,
     pub(super) generations: Vec<u32>,
     // The generation a new row starts at: past every one a cleared store
     // or a cut row gave out.
@@ -104,8 +103,7 @@ impl SceneStore {
             geo: Vec::new(),
             warm: Vec::new(),
             rare_content_offsets: Default::default(),
-            record_props: Default::default(),
-            record_graphics_layers: Default::default(),
+            sides: Slab::default(),
             generations: Vec::new(),
             generation_floor: 0,
             free_rows: Vec::new(),
@@ -471,8 +469,7 @@ impl SceneStore {
         self.owned_leaves.clear();
         #[cfg(feature = "window-damage")]
         self.marks.clear();
-        self.record_props.clear();
-        self.record_graphics_layers.clear();
+        self.sides.clear();
         self.props.clear();
         self.graphics_layers.clear();
         self.space_layers = 0;
@@ -525,7 +522,7 @@ impl SceneStore {
             content_rev: update,
             place_rev: update,
             subtree_rev: update,
-            transform: None,
+            side: None,
         };
         let warm = WarmRecord::new(seed.node);
         let id = match self.free_rows.pop() {
@@ -589,7 +586,7 @@ impl SceneStore {
         self.hashes.remove(index);
         self.drop_rare_content_offset(index);
         self.drop_props(index);
-        if let Some(transform) = self.tree[index].transform.take() {
+        if let Some(transform) = self.take_transform_id(index) {
             self.transforms.remove(transform.index());
         }
         self.generations[index] = self.generations[index].wrapping_add(1);

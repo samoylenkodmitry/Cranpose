@@ -14,6 +14,14 @@ pub(super) fn node_size(rest: Size, held: Size, padding: f32) -> Size {
     )
 }
 
+// The node of a lens: larger than the control around it, whose top start it
+// shares.
+pub(super) fn lens_node(size: Size) -> Modifier {
+    Modifier::empty()
+        .wrap_content_size(Alignment::TOP_START, true)
+        .required_size(size)
+}
+
 #[composable]
 pub(super) fn WhiteControlThumb(modifier: Modifier, size: Size) {
     let face = Modifier::empty()

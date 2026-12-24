@@ -924,7 +924,7 @@ impl DrawModifierNode for TextFieldModifierNode {
                 }
             }
 
-            if selection.collapsed() && crate::cursor_animation::is_cursor_visible() {
+            if crate::cursor_animation::draws_caret(!selection.collapsed()) {
                 let pos = presentation.to_shown(selection.start);
                 let lines = FieldLines::of(&presentation.shown, &style, measured_wrap_width.get());
                 let caret = lines.caret(pos, crate::text_selection::LineAffinity::Upstream);

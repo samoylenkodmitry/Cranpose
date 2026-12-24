@@ -669,6 +669,7 @@ fn hash_text(hasher: &mut FxHasher, draw: &TextDraw) {
         color,
         layer_paint: _,
         text_style,
+        spread: _,
         scale,
         clip,
     } = draw;

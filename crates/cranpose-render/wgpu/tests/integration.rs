@@ -47,6 +47,7 @@ mod every_screen_pipelines;
 mod first_screen_pipelines;
 mod folded_stages;
 mod font_feature_settings_pixels;
+mod font_hinting;
 mod foreground_pass_batching;
 mod frame_driven_layer;
 mod frames_while_compiling;
@@ -95,6 +96,7 @@ mod mesh_surface_soft_shadow;
 mod metal_kept_surface;
 #[cfg(target_os = "macos")]
 mod metal_present;
+mod mirrored_layers;
 mod nested_composite_order;
 mod nested_level_labels;
 mod nested_rotated_relayout;

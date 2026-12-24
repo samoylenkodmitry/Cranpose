@@ -32,7 +32,6 @@ make_profile() {
 old=202608010000
 target="$root/targets/runner"
 mkdir -p "$target"
-printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$target/CACHEDIR.TAG"
 make_profile "$target/debug" "$old"
 make_profile "$target/release"
 make_profile "$target/aarch64-linux-android/debug" "$old"
@@ -40,8 +39,8 @@ make_profile "$target/aarch64-linux-android/release" "$old"
 # A unit the last job built into an otherwise old profile directory.
 printf 'x\n' > "$target/aarch64-linux-android/release/build/crate/0123abcd/fresh"
 touch "$target/aarch64-linux-android/release/build/crate/0123abcd"
-mkdir -p "$root/plain/debug/deps"
-touch -t "$old" "$root/plain/debug/deps" "$root/plain/debug"
+mkdir -p "$target/package/crate"
+touch -t "$old" "$target/package/crate" "$target/package"
 
 echo "trim_ci_target.sh"
 "$TRIM" "$target" 3 100 2> "$root/trim.log"
@@ -50,7 +49,7 @@ gone "an old triple's profile directory goes" "$target/aarch64-linux-android/deb
 kept "a profile directory built today stays" "$target/release/deps/libcrate.rlib"
 kept "a profile directory with one unit built today stays" \
     "$target/aarch64-linux-android/release/deps/libcrate.rlib"
-kept "the target's cache tag stays" "$target/CACHEDIR.TAG"
+kept "a directory of no cargo profile stays" "$target/package/crate"
 make_profile "$target/debug"
 dd if=/dev/zero of="$target/debug/deps/older-units.rlib" bs=1048576 count=3 2> /dev/null
 "$TRIM" "$target" 3 4 2>> "$root/trim.log"
@@ -58,9 +57,6 @@ kept "a target under the limit keeps all it built today" "$target/debug/deps/lib
 "$TRIM" "$target" 3 2 2>> "$root/trim.log"
 gone "over the limit the largest profile directory goes" "$target/debug"
 kept "a smaller one stays once the rest is under the limit" "$target/release/deps/libcrate.rlib"
-kept "the cache tag stays over the limit too" "$target/CACHEDIR.TAG"
-"$TRIM" "$root/plain" 3 0 2>> "$root/trim.log"
-kept "a directory without cargo's cache tag stays" "$root/plain/debug/deps"
 if "$TRIM" "$root/missing" 3 0 2>> "$root/trim.log"; then
     ok "a target not made yet is no error"
 else

@@ -729,6 +729,10 @@ pub fn embed(transform: ProjectiveTransform) -> Mat4 {
 
 /// The scene a layer shows, or `None`.
 pub fn scene_of(layer: LayerRef<'_>) -> Option<&Scene3d> {
+    // A walk asks each record it passes.
+    if !layer.store().holds_space() {
+        return None;
+    }
     match layer.graphics_layer().space.as_deref()? {
         LayerSpace::Scene(scene) => Some(scene),
         LayerSpace::Surface(_) | LayerSpace::Transform(_) => None,

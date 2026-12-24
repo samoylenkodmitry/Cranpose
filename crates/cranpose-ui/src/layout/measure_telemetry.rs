@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use cranpose_core::NodeId;
 use cranpose_ui_layout::Constraints;
 use web_time::Instant;
@@ -55,28 +57,55 @@ pub(super) fn log_layout_measure_telemetry(root: NodeId, stages: &LayoutStages) 
     );
 }
 
-pub(super) fn log_node_measure_telemetry(
-    kind: &'static str,
-    node_id: NodeId,
-    constraints: Constraints,
-    (measured, children): (&MeasuredNode, impl FnOnce() -> usize),
-    (threshold_ms, start): (f64, Instant),
-) {
-    let size = measured.size;
-    let total_ms = start.elapsed().as_secs_f64() * 1000.0;
-    if total_ms < threshold_ms {
-        return;
-    }
-    let children = children();
+// The telemetry of each node's measure in one pass.
+pub(super) struct NodeMeasureTelemetry {
+    threshold_ms: f64,
+    // How the subcompose node measured last came to its measurement.
+    subcompose_kind: Cell<&'static str>,
+}
 
-    log::warn!(
-        "[layout-node-telemetry] kind={kind} node={} total_ms={total_ms:.2} constraints=({:.1},{:.1},{:.1},{:.1}) size=({:.1},{:.1}) children={children}",
-        node_id,
-        constraints.min_width,
-        constraints.max_width,
-        constraints.min_height,
-        constraints.max_height,
-        size.width,
-        size.height,
-    );
+impl NodeMeasureTelemetry {
+    pub(super) fn from_diagnostics() -> Option<Self> {
+        layout_measure_telemetry_threshold_ms().map(|threshold_ms| Self {
+            threshold_ms,
+            subcompose_kind: Cell::new("subcompose"),
+        })
+    }
+
+    pub(super) fn note_subcompose(&self, kind: &'static str) {
+        self.subcompose_kind.set(kind);
+    }
+
+    // Logs the measure of `node_id` that began at `start`, if it took long.
+    // `node` reads whether it is a layout node, and its placed children.
+    pub(super) fn log(
+        &self,
+        node_id: NodeId,
+        constraints: Constraints,
+        (measured, node): (&MeasuredNode, impl FnOnce() -> (bool, usize)),
+        start: Instant,
+    ) {
+        let size = measured.size;
+        let total_ms = start.elapsed().as_secs_f64() * 1000.0;
+        if total_ms < self.threshold_ms {
+            return;
+        }
+        let (layout, children) = node();
+        let kind = if layout {
+            "layout"
+        } else {
+            self.subcompose_kind.get()
+        };
+
+        log::warn!(
+            "[layout-node-telemetry] kind={kind} node={} total_ms={total_ms:.2} constraints=({:.1},{:.1},{:.1},{:.1}) size=({:.1},{:.1}) children={children}",
+            node_id,
+            constraints.min_width,
+            constraints.max_width,
+            constraints.min_height,
+            constraints.max_height,
+            size.width,
+            size.height,
+        );
+    }
 }

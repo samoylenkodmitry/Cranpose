@@ -162,7 +162,7 @@ pub(crate) fn child_reach_in_parent(
 ) -> Reach {
     let idx = child.index();
     let row = &store.tree[idx];
-    if row.transform.is_none() && !row.flags.contains(RecordFlags::HAS_GRAPHICS_LAYER) {
+    if !row.states.has_transform() && !row.flags.contains(RecordFlags::HAS_GRAPHICS_LAYER) {
         let [px, py] = store.geo[idx].placement;
         let (ox, oy) = match row.kind {
             RecordKind::Leaf => (px + parent_content_offset.x, py + parent_content_offset.y),

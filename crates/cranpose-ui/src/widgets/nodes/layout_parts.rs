@@ -153,8 +153,8 @@ impl LayoutParts {
         self.layout_state.set_size(node_id, size, context);
     }
 
-    // Clears the placed flag of node `node_id`, whose parts these are, at the
-    // start of a layout pass.
+    // Clears the placed flag of node `node_id`, whose parts these are: it
+    // leaves the scene unless this pass places it again.
     #[cfg_attr(not(target_os = "espidf"), inline)]
     pub(crate) fn clear_placed(&self, node_id: Option<NodeId>, context: &AppContext) {
         self.layout_state.clear_placed(node_id, context);
@@ -175,11 +175,9 @@ impl LayoutParts {
     // `node_size`, as `CoordinatorRect` names it; `None` before layout placed
     // it.
     pub(crate) fn placed_coordinator_rect(&self, ordinal: usize, node_size: Size) -> Option<Rect> {
-        self.runtime_state.borrow().placed_coordinator_rect(
-            ordinal,
-            node_size,
-            self.layout_state.content_offset(),
-        )
+        self.runtime_state
+            .borrow()
+            .placed_coordinator_rect(ordinal, node_size, || self.layout_state.content_offset())
     }
 }
 
