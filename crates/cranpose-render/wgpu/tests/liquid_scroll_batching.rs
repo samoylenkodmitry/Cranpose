@@ -4,6 +4,7 @@ use cranpose_liquid::{
     Glass, GlassDynamics, GlassSurface, LiquidCard, LiquidColors, LiquidTheme, LiquidThemeSpec,
     SchemeMode,
 };
+use cranpose_render_wgpu::GpuMemoryBudget;
 use cranpose_ui::{Box, BoxSpec, Color, Modifier, Text, TextStyle};
 use cranpose_ui_graphics::{Brush, GraphicsLayer, Rect, RenderEffect};
 
@@ -77,6 +78,43 @@ fn scrolled_liquid_cards_share_one_stage_and_reuse_unclipped_backdrops() {
     assert!(
         stats.pass_count <= 4,
         "solid LiquidCard scroll must stay at or below four render passes: {stats:?}"
+    );
+}
+
+// The last frame of cards that scroll with a band of color under each, and how
+// many of its panes the renderer took from the frames before it.
+fn scrolled_with_bands(budget: GpuMemoryBudget) -> Option<(Vec<u8>, u32)> {
+    let Ok((_lock, mut renderer)) =
+        support::headless_renderer_parts_with_display_format(wgpu::TextureFormat::Rgba8Unorm)
+    else {
+        return None;
+    };
+    renderer.set_memory_budget(budget);
+    let mut pixels = Vec::new();
+    let sample = run_scroll_scene(
+        renderer,
+        ScrollScene::LiquidCards(LiquidBackdrop::Bands, RowControl::Plain),
+        6,
+        11,
+        |device, queue, texture| pixels = support::read_texture(device, queue, texture),
+    );
+    Some((pixels, sample.stats.layer_cache_hits_by_kind[1]))
+}
+
+#[test]
+fn a_card_that_scrolls_with_its_backdrop_keeps_a_pane_like_a_fresh_one() {
+    let Some((kept, hits)) = scrolled_with_bands(GpuMemoryBudget::default()) else {
+        return;
+    };
+    let (fresh, misses) =
+        scrolled_with_bands(GpuMemoryBudget::new(0)).expect("the renderer started once before");
+    assert_eq!(misses, 0, "a renderer without memory keeps no pane");
+    assert!(hits > 0, "the cards draw their panes anew in each frame");
+    // The shader rounds in another way at another place of the page.
+    let most = kept.iter().zip(&fresh).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(
+        most <= Some(1),
+        "a kept pane differs from a fresh one by {most:?}"
     );
 }
 
