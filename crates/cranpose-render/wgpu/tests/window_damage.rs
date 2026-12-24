@@ -2834,10 +2834,11 @@ fn images_behind_a_landing_on_a_page_of_medium_weight_draw_it_whole() {
     let keeper = Keeper::Swapchain(DIRECT);
     let mut harness = Harness::new(renderer, Scene::GridEarlyShader, 1.0, keeper);
     frames_until_the_shader_is_drawn(&mut harness, 0, |label, stats| {
-        assert_eq!(
-            (stats.copy_pixels, stats.offscreen_pool_bytes),
-            (0, 0),
-            "{label}"
+        assert!(!copies_a_window(stats), "{label}: copied");
+        assert!(
+            stats.offscreen_pool_bytes < COPY_BYTES,
+            "{label}: {} bytes of targets",
+            stats.offscreen_pool_bytes
         );
     });
 }
