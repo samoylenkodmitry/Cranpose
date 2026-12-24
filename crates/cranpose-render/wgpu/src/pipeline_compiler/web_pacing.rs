@@ -263,7 +263,7 @@ impl PipelineCompiler {
     // How many builds run beside the page's frames at once. None where one
     // holds the browser's GPU process: a fence behind each paces those. Until
     // a WebGPU browser compiles in the background, each holds the page.
-    fn builds_at_once(&self, device: &wgpu::Device) -> Option<usize> {
+    pub(super) fn builds_at_once(&self, device: &wgpu::Device) -> Option<usize> {
         let holds_page = self.is_webgpu && !self.compiling_in_background.get();
         if holds_page || device.serializes_background_compiles() {
             Some(1)

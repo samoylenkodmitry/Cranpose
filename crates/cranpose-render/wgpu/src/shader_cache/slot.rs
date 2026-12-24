@@ -440,7 +440,10 @@ impl PipelineSlot {
 
     pub(super) fn mark_queued(&mut self, epoch: u64, lane: CompileLane) {
         self.queued_epoch = epoch;
-        if matches!(lane, CompileLane::Demanded | CompileLane::Covered) {
+        if matches!(
+            lane,
+            CompileLane::StandIn | CompileLane::Demanded | CompileLane::Covered
+        ) {
             self.demanded_epoch = epoch;
         }
     }

@@ -615,6 +615,7 @@ impl GpuRenderer {
         }
         self.stage_frame_uploads(recorder);
         self.depth_gate.end_frame();
+        self.effect_renderer.shader_cache.queue_waiting();
         self.pipelines.end_frame(scene_motion);
         self.viewport_uniforms.uploads.finish_frame();
         self.run_store.finish_frame();

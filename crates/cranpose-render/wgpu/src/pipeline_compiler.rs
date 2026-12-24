@@ -673,6 +673,18 @@ impl PipelineCompiler {
         self.clone()
     }
 
+    // Whether each build holds the page's frames, so the frame that needs
+    // several of them waits for their sum.
+    pub(crate) fn builds_hold_page(&self, device: &wgpu::Device) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return self.builds == WebBuilds::Paced && self.builds_at_once(device).is_none();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = device;
+            false
+        }
+    }
+
     /// Whether a pipeline queued now is built ahead of the draw that needs it: on the
     /// compiler's threads where they run, on WebGL at a frame's end, and elsewhere on the
     /// web at the end of a frame drawn while none has shown whole yet.

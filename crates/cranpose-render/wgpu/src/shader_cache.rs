@@ -149,6 +149,7 @@ pub(crate) struct ShaderPipelineCache {
     /// The pipelines draws asked for, each noted once for the next launches.
     noted: FxHashSet<PipelineKey>,
     last_looks: LastLooks,
+    waiting: WaitingLooks,
     /// The pipelines this build's launches drew, which the loaded driver
     /// cache holds: a draw builds one in its frame as a cache hit.
     #[cfg(not(target_arch = "wasm32"))]
@@ -205,6 +206,7 @@ impl ShaderPipelineCache {
             after_first_frame: Vec::new(),
             noted: FxHashSet::default(),
             last_looks: LastLooks::default(),
+            waiting: WaitingLooks::default(),
             #[cfg(not(target_arch = "wasm32"))]
             cached: FxHashSet::default(),
             #[cfg(target_arch = "wasm32")]
@@ -642,7 +644,9 @@ impl ShaderPipelineCache {
             return (self.holds_key(stand_in) || !self.ready(stand_in))
                 .then(|| self.pending_for(stand_in));
         }
-        self.demand(shader, key, lane);
+        if !self.waits_with_others(shader, key, lane) {
+            self.demand(shader, key, lane);
+        }
         Some(self.pending_for(key))
     }
 
@@ -711,12 +715,18 @@ impl ShaderPipelineCache {
         {
             return (key, own_fit, None);
         }
-        self.demand(shader, key, CompileLane::Demanded);
+        let stand_in = self.stand_in_for(key, shader);
+        let lane = if stand_in.is_some() {
+            CompileLane::Covered
+        } else {
+            CompileLane::Demanded
+        };
+        self.demand(shader, key, lane);
         // A shared stand-in, queued ahead of the recorded pipelines, draws a
         // first screen while its materials' own pipelines compile. A draw
         // that did not ask whether it is ready waits for it, already queued
         // and shared, rather than start a compile of its own.
-        match self.stand_in_for(key, shader) {
+        match stand_in {
             Some(index) => (
                 self.stand_ins[index].key,
                 ShaderPipelineFit::Fallback,
@@ -867,6 +877,7 @@ struct StandIn {
 mod last_looks;
 mod slot;
 mod validation;
+mod waiting_looks;
 mod warm_up;
 pub(crate) use last_looks::LastLook;
 use last_looks::LastLooks;
@@ -877,6 +888,7 @@ use validation::holds;
 pub(crate) use validation::{
     BuiltAppShader, create_shaded_shader_module, create_volume_shader_module,
 };
+use waiting_looks::WaitingLooks;
 
 #[cfg(test)]
 #[path = "tests/shader_cache_tests.rs"]
