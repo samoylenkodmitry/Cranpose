@@ -103,22 +103,6 @@ impl FlexMeasuredChild {
     }
 }
 
-// A measured child of a FlowRow or FlowColumn in whole device pixels.
-#[derive(Clone, Copy)]
-pub(super) struct FlowChild {
-    pub(super) node_id: NodeId,
-    pub(super) width_px: f32,
-    pub(super) height_px: f32,
-}
-
-impl FlowChild {
-    pub(super) const ZERO: Self = Self {
-        node_id: NodeId(0),
-        width_px: 0.0,
-        height_px: 0.0,
-    };
-}
-
 trait SpareBuffer: Default {
     fn clear_items(&mut self);
     fn heap_bytes(&self) -> usize;
@@ -150,13 +134,13 @@ impl SpareBuffer for FlexLists {
     }
 }
 
-impl SpareBuffer for Vec<FlowChild> {
+impl SpareBuffer for Vec<f32> {
     fn clear_items(&mut self) {
         self.clear();
     }
 
     fn heap_bytes(&self) -> usize {
-        self.capacity() * size_of::<FlowChild>()
+        self.capacity() * size_of::<f32>()
     }
 }
 
@@ -232,19 +216,19 @@ impl SpareFlexLists {
     }
 }
 
-// Thread-reused child buffers for FlowRow and FlowColumn over 4 children.
-pub(crate) struct SpareFlow(SparePool<Vec<FlowChild>, 64, { 64 * 1024 }>);
+// Thread-reused child width buffers for RTL FlowRow and FlowColumn over 4 children.
+pub(crate) struct SpareFlow(SparePool<Vec<f32>, 64, { 64 * 1024 }>);
 
 impl SpareFlow {
     pub(crate) const fn new() -> Self {
         Self(SparePool::new())
     }
 
-    pub(super) fn take() -> Vec<FlowChild> {
+    pub(super) fn take() -> Vec<f32> {
         thread_state::with(|state| state.spare_flow_lists.0.take_buf())
     }
 
-    pub(super) fn give(children: Vec<FlowChild>) {
-        thread_state::with(|state| state.spare_flow_lists.0.give_buf(children));
+    pub(super) fn give(widths: Vec<f32>) {
+        thread_state::with(|state| state.spare_flow_lists.0.give_buf(widths));
     }
 }
