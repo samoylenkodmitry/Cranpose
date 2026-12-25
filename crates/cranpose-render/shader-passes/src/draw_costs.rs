@@ -42,6 +42,19 @@ pub struct TimedDraw<'a> {
     pub done: &'a [Duration],
 }
 
+/// A part of a draw that a submit of its own drew after a frame.
+#[derive(Clone, Copy, Debug)]
+pub struct TimedBand {
+    /// The hash of the shader's source.
+    pub source: u64,
+    /// The pixels of the part.
+    pub pixels: u64,
+    /// The time after which the GPU was still at work on it, or zero.
+    pub at_work: Duration,
+    /// The time after which the GPU was found done with it.
+    pub done: Duration,
+}
+
 /// Decides into how many submits a draw of an app's shader goes.
 pub trait DrawCosts: Send + Sync {
     /// Takes up what earlier launches learned: the bytes that
@@ -60,6 +73,10 @@ pub trait DrawCosts: Send + Sync {
     /// Learns from the time that `draw` took. Returns all that is known, for
     /// the next launch, where that is new.
     fn learn(&self, draw: TimedDraw<'_>) -> Option<Vec<u8>>;
+
+    /// Learns from one band of a draw as [`learn`](Self::learn) does from a
+    /// draw.
+    fn learn_band(&self, band: TimedBand) -> Option<Vec<u8>>;
 }
 
 /// [`DrawCosts`] by the estimate of each module and the time of its draws.
@@ -163,6 +180,13 @@ impl EstimatedDrawCosts {
         let most = weights.max().unwrap_or(0);
         self.heaviest.store(most, Ordering::Relaxed);
     }
+
+    // Notes `pace`. Returns all that is known where that changed something.
+    fn note(&self, known: &mut Known, pace: ShaderPace) -> Option<Vec<u8>> {
+        let changed = known.note(pace);
+        self.weigh(known);
+        changed.then(|| known.to_bytes())
+    }
 }
 
 impl DrawCosts for EstimatedDrawCosts {
@@ -233,14 +257,34 @@ impl DrawCosts for EstimatedDrawCosts {
             // a shader fast and never slow.
             Some(pace_over(operations, whole)).filter(|&least| least > taken)
         })?;
-        let changed = known.note(ShaderPace {
+        let pace = ShaderPace {
             source: draw.source,
             operations_per_ms: told,
-        });
-        self.weigh(&known);
-        let bytes = changed.then(|| known.to_bytes());
-        drop(known);
-        bytes
+        };
+        self.note(&mut known, pace)
+    }
+
+    fn learn_band(&self, band: TimedBand) -> Option<Vec<u8>> {
+        let mut known = self.known();
+        let taken = known.pace(band.source);
+        let cost = known.shader(band.source)?;
+        let operations = cost.operations.saturating_mul(band.pixels);
+        // The time at work proves the shader slow and the time done proves it
+        // fast.
+        let least = pace_over(operations, band.done);
+        let most = pace_over(operations, band.at_work);
+        let told = if least > taken {
+            least
+        } else if band.at_work >= TELLING && most < taken {
+            most
+        } else {
+            return None;
+        };
+        let pace = ShaderPace {
+            source: band.source,
+            operations_per_ms: told,
+        };
+        self.note(&mut known, pace)
     }
 }
 

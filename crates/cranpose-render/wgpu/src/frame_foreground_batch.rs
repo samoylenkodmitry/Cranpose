@@ -923,13 +923,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         &mut self,
         root: SceneView<'_>,
         node: &FgNode,
-        surface: SurfaceRender,
+        mut surface: SurfaceRender,
     ) -> Result<Option<ResolvedComposite>, String> {
         let (parent, child) = root.child_of(node.layer, node.child_index);
         let z = child.z_index;
         let (source, waiting) = match self.surface_through_effect(
             (child, parent.effect(child)),
-            &surface,
+            &mut surface,
             node.frame.snap,
             z,
             node.scale,

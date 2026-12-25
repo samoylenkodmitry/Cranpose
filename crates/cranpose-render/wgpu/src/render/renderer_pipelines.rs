@@ -770,11 +770,17 @@ impl RendererPipelines {
     // Notes a kept shader output left to the fill of a later frame: a
     // stand-in that frame replaces, as if a pipeline it waited for landed.
     pub(crate) fn note_deferred_fill(&self, stats: &FrameStats, deferral: Deferral) {
-        let target = self.stand_ins.next_deferral();
-        self.note_placeholder(stats, PendingPipeline::deferred_fill(target));
+        self.note_painting(stats);
         if self.stand_ins.deferred.get() != Some(Deferral::NextFrame) {
             self.stand_ins.deferred.set(Some(deferral));
         }
+    }
+
+    // Notes an output that the GPU paints after the frame: a stand-in until
+    // the end of that painting makes a fill due.
+    pub(crate) fn note_painting(&self, stats: &FrameStats) {
+        let target = self.stand_ins.next_deferral();
+        self.note_placeholder(stats, PendingPipeline::deferred_fill(target));
     }
 
     /// Notes an effect drawn as its placeholder, or a draw left out, while

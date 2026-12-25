@@ -725,12 +725,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if !self.shader_draws_or_paces(effect, shader, place.size, pixels) {
             return Some(self.shader_placeholder(child, shader, place));
         }
+        let input = self.transparent_input(shader);
+        let source = (self.renderer).transparent_source(self.recorder, (width, height), input);
+        let heavy = self.is_heavy(shader, place.size);
+        if heavy
+            && let Some(painted) = self.painted_kept_shader((child, effect), place, key, &source)
+        {
+            return Some(painted);
+        }
         self.renderer
             .frame_stats
             .record_layer_cache_miss(&key, width, height);
         let kept = Rc::new(self.renderer.acquire_retained_surface(width, height));
-        let input = self.transparent_input(shader);
-        let source = (self.renderer).transparent_source(self.recorder, (width, height), input);
         let mark = self.renderer.stand_in_mark();
         self.apply_effect_into(
             &source,
@@ -748,6 +754,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if final_pixels {
             let gpu = (&*self.renderer.device, &*self.renderer.queue);
             self.renderer.layer_cache.disk.drew(gpu, key);
+            if heavy && let Some(node) = child.node_id {
+                self.keep_whole_painting(node, key, place.surface_rect);
+            }
         }
         Some(composite_kept_shader(child, place, key, kept, None))
     }
@@ -940,6 +949,7 @@ pub(super) enum ShaderPlacement {
 }
 
 // Where a layer that its shader alone draws goes.
+#[derive(Clone, Copy)]
 pub(super) struct ShaderPlace {
     pub(super) z: usize,
     pub(super) surface_rect: DeviceRect,
@@ -951,6 +961,27 @@ pub(super) struct ShaderPlace {
     pub(super) scale: f32,
     pub(super) snap: Point,
     pub(super) rounded_mask: Option<RoundedCompositeMask>,
+}
+
+impl ShaderPlace {
+    // This place with an earlier picture of `rect` in it, at the size it has.
+    pub(super) fn of_earlier(mut self, rect: DeviceRect) -> Self {
+        if let ShaderPlacement::Grid(dest) = &mut self.placement {
+            *dest = moved_with(*dest, self.surface_rect, rect);
+        }
+        self.surface_rect = rect;
+        self.size = rect.pixel_size();
+        self
+    }
+}
+
+// Where `rect` of a layer lands when `known` of it lands at `dest`.
+pub(super) fn moved_with(dest: DeviceRect, known: DeviceRect, rect: DeviceRect) -> DeviceRect {
+    DeviceRect {
+        x: dest.x + rect.x - known.x,
+        y: dest.y + rect.y - known.y,
+        ..rect
+    }
 }
 
 // The input of a layer its shader alone draws: nothing.

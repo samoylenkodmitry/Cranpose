@@ -35,6 +35,7 @@ mod composite;
 mod draw_rows;
 mod glass_interior;
 mod offscreen_targets;
+mod painting_draw;
 mod projective_variant;
 mod readiness;
 mod reserved_uniforms;
@@ -52,6 +53,7 @@ pub(crate) use blur_region::{BlurInput, BlurRegion};
 pub(crate) use capture_substrates::CaptureSubstrates;
 use chained_substrates::ChainedSubstrates;
 use glass_interior::GlassInteriorPipeline;
+pub(crate) use painting_draw::PaintingDraw;
 use projective_variant::ProjectiveVariant;
 use reserved_uniforms::ReservedShaderUniforms;
 use scratch_targets::acquire_recorded_effect_scratch_textures_into;
@@ -1754,14 +1756,10 @@ impl EffectRenderer {
     ) -> bool {
         let mut padded = [0.0f32; RuntimeShader::MAX_UNIFORMS];
         ReservedShaderUniforms {
-            placement: [0.0; 4],
-            layer_pixel_rect: target.layer_pixel_rect,
             substrate_regions: options.substrate_regions,
             source_region: options.source_region,
-            mask: None,
             logical_size: options.source_logical_size,
-            alpha: 1.0,
-            input_size: target.source.input_size(),
+            ..ReservedShaderUniforms::of_layer(target.layer_pixel_rect, target.source.input_size())
         }
         .write_padded(shader, &mut padded);
         let uniform = recorder.upload_uniform(

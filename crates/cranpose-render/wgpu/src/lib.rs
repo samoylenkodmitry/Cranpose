@@ -79,6 +79,7 @@ mod next_backend;
 mod offscreen;
 mod opaque_prefix;
 mod output_conversion;
+mod paintings;
 mod pending_pipelines;
 mod pipeline;
 mod pipeline_compiler;
@@ -524,8 +525,7 @@ impl WgpuRenderer {
     ) -> Result<PresentOutcome, WgpuRendererError> {
         let result =
             self.render_frame(texture, view, width, height, frame::ImageContent::Untracked);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.service_pending_background_work();
+        self.end_frame(&result);
         result
     }
 
@@ -577,11 +577,21 @@ impl WgpuRenderer {
     ///
     /// Before [`init_gpu`](Self::init_gpu) there is no queue, and the image is
     /// released without being shown.
-    pub fn present(&self, frame: wgpu::SurfaceTexture) {
+    pub fn present(&mut self, frame: wgpu::SurfaceTexture) {
         apple_pool::drain_after(|| match self.sync_gpu_renderer() {
             Some(gpu_renderer) => render::frame_history::present(&gpu_renderer.queue, frame),
             None => log::debug!("surface image released: the renderer has no GPU queue"),
         });
+        self.end_frame(&Ok(PresentOutcome::Presented));
+    }
+
+    // Does the work that waits for the end of a frame, which came to `result`.
+    fn end_frame(&mut self, result: &Result<PresentOutcome, WgpuRendererError>) {
+        if let PresentBackend::Sync(sync) = &mut self.backend {
+            let motion = result.as_ref().ok().copied();
+            sync.renderer
+                .advance_painting(motion.and_then(paintings::PageMotion::of));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.service_pending_background_work();
     }
@@ -616,8 +626,7 @@ impl WgpuRenderer {
                 images,
             }),
         );
-        #[cfg(not(target_arch = "wasm32"))]
-        self.service_pending_background_work();
+        self.end_frame(&result);
         result
     }
 
@@ -636,8 +645,7 @@ impl WgpuRenderer {
             texture.height(),
             frame::ImageContent::Cleared,
         );
-        #[cfg(not(target_arch = "wasm32"))]
-        self.service_pending_background_work();
+        self.end_frame(&result);
         result
     }
 
@@ -715,7 +723,11 @@ impl WgpuRenderer {
         let outcome = sync
             .renderer
             .shows(&mut sync.submit, &packet, (width, height));
-        self.frontend.finish_shows(packet, outcome)
+        let shown = self.frontend.finish_shows(packet, outcome);
+        if shown {
+            self.end_frame(&Ok(PresentOutcome::Unchanged));
+        }
+        shown
     }
 
     /// Render the current scene into an RGBA pixel buffer for robot tests.

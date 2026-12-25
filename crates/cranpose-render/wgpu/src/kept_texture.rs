@@ -38,8 +38,7 @@ impl WgpuRenderer {
             images: 1,
         });
         let result = self.render_frame(texture, view, texture.width(), texture.height(), image);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.service_pending_background_work();
+        self.end_frame(&result);
         result
     }
 }

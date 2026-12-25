@@ -144,7 +144,7 @@ impl DeviceRect {
         }
     }
 
-    fn pixel_size(self) -> (u32, u32) {
+    pub(crate) fn pixel_size(self) -> (u32, u32) {
         (
             (self.width.ceil().max(1.0)) as u32,
             (self.height.ceil().max(1.0)) as u32,
@@ -2371,11 +2371,12 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 self.render_child_surface(pass, child, z, grid, shown)?
             }
         };
-        let Some(surface) = resolved else {
+        let Some(mut surface) = resolved else {
             return Ok(());
         };
+        let through = (child, effect);
         let (source, waiting) =
-            match self.surface_through_effect((child, effect), &surface, snap, z, scale, shown)? {
+            match self.surface_through_effect(through, &mut surface, snap, z, scale, shown)? {
                 ThroughEffect::Tail(composite) => {
                     pass.pending.push(composite);
                     return Ok(());
@@ -2654,6 +2655,9 @@ mod foreground_batch;
 
 #[path = "frame_kept_shader_batch.rs"]
 mod kept_shader_batch;
+
+#[path = "frame_effect_output.rs"]
+mod effect_output;
 
 #[path = "frame_stand_ins.rs"]
 mod stand_ins;

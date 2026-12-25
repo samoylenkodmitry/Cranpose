@@ -459,14 +459,19 @@ impl Renderer for WgpuRenderer {
 
     fn awaits_pipelines(&self) -> bool {
         match &self.backend {
-            PresentBackend::Sync(sync) => sync.renderer.pipelines.awaits_pipelines(),
+            PresentBackend::Sync(sync) => {
+                sync.renderer.pipelines.awaits_pipelines()
+                    || sync.renderer.layer_cache.paintings.at_work()
+            }
             #[cfg(not(target_arch = "wasm32"))]
             PresentBackend::Threaded(handle) => {
                 let status = handle.status();
-                status
-                    .drew_placeholder
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                    && status.landing_is(crate::pipeline_compiler::Landing::unsettled)
+                let loaded = |flag: &std::sync::atomic::AtomicBool| {
+                    flag.load(std::sync::atomic::Ordering::Relaxed)
+                };
+                loaded(&status.paints)
+                    || loaded(&status.drew_placeholder)
+                        && status.landing_is(crate::pipeline_compiler::Landing::unsettled)
             }
             PresentBackend::None => false,
         }

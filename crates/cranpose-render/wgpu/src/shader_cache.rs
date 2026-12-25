@@ -151,7 +151,7 @@ pub(crate) struct ShaderPipelineCache {
     /// The pipelines draws asked for, each noted once for the next launches.
     noted: FxHashSet<PipelineKey>,
     last_looks: LastLooks,
-    heavy_draws: HeavyDraws,
+    pub(crate) heavy_draws: HeavyDraws,
     // The looks that no frame could draw yet and no build was asked for.
     #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
     waiting: Vec<cranpose_ui_graphics::look_program::LookProgram>,

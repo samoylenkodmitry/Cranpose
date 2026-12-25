@@ -149,6 +149,9 @@ impl GpuRenderer {
     }
 
     pub(crate) fn needs_frame_warmup(&self) -> bool {
+        if self.layer_cache.paintings.at_work() {
+            return true;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.pipelines.barrier_active() {
             return self.pipelines.placeholder_awaits_frame()

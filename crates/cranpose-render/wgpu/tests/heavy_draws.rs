@@ -17,17 +17,21 @@ use cranpose_ui_graphics::{
 use crate::support;
 
 thread_local! {
-    static PHASE: Cell<Option<MutableState<f32>>> = const { Cell::new(None) };
+    pub(crate) static PHASE: Cell<Option<MutableState<f32>>> = const { Cell::new(None) };
     // Where a card stands that no shader reads.
-    static AWAY: Cell<Option<MutableState<f32>>> = const { Cell::new(None) };
+    pub(crate) static AWAY: Cell<Option<MutableState<f32>>> = const { Cell::new(None) };
+    // The width of the painted layer.
+    pub(crate) static SPAN: Cell<Option<MutableState<f32>>> = const { Cell::new(None) };
 }
 
-const WIDTH: u32 = 480;
-const HEIGHT: u32 = 360;
+pub(crate) const WIDTH: u32 = 480;
+pub(crate) const HEIGHT: u32 = 360;
 
 // Where a page draws with the shader.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Page {
+pub(crate) enum Page {
+    // Nowhere. The layer of the next page shows its content.
+    Bare,
     // On a layer between a page and a card that covers a part of it.
     Layer,
     // There too, by a shader that may draw in the page's own pass.
@@ -42,7 +46,7 @@ enum Page {
     Space,
 }
 
-const PAGES: [Page; 6] = [
+pub(crate) const PAGES: [Page; 6] = [
     Page::Layer,
     Page::Tail,
     Page::Swatches,
@@ -54,7 +58,7 @@ const PAGES: [Page; 6] = [
 // Two loops around the shader's work run it once. The module of a light shader
 // tells that, and the module of a heavy one leaves it open.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Weight {
+pub(crate) enum Weight {
     Light,
     Heavy,
 }
@@ -115,15 +119,17 @@ fn Card(at: (f32, f32), size: (f32, f32), color: Color) {
 }
 
 #[composable]
-fn Painted(effect: RenderEffect) {
+fn Painted(effect: Option<RenderEffect>) {
+    let span = rememberMutableStateOf(|| 400.0f32);
+    SPAN.with(|slot| slot.set(Some(span)));
     let layer = GraphicsLayer {
-        render_effect: Some(effect),
+        render_effect: effect,
         ..GraphicsLayer::default()
     };
     Box(
         Modifier::empty()
             .offset(30.0, 20.0)
-            .then(sized(400.0, 300.0))
+            .then(sized(span.get(), 300.0))
             .graphics_layer_value(layer)
             .background(Color(0.9, 0.8, 0.2, 1.0)),
         BoxSpec::default(),
@@ -170,7 +176,7 @@ fn PaintedMesh(effect: RenderEffect) {
                 solid: true,
             });
         Box(surface, BoxSpec::default(), move || {
-            Painted(effect.clone());
+            Painted(Some(effect.clone()));
         });
     });
 }
@@ -193,7 +199,8 @@ fn Scene(page: Page, weight: Weight, opacity: f32) {
         move || {
             Card((10.0, 10.0), (300.0, 200.0), Color(0.95, 0.95, 0.9, 1.0));
             match page {
-                Page::Layer | Page::Tail => Painted(paint()),
+                Page::Bare => Painted(None),
+                Page::Layer | Page::Tail => Painted(Some(paint())),
                 Page::Swatches => {
                     for swatch in 0..2 {
                         let layer = GraphicsLayer {
@@ -211,7 +218,7 @@ fn Scene(page: Page, weight: Weight, opacity: f32) {
                         );
                     }
                 }
-                Page::Chain => Painted(RenderEffect::blur(4.0).then(paint())),
+                Page::Chain => Painted(Some(RenderEffect::blur(4.0).then(paint()))),
                 Page::Backdrops => {
                     for pane in 0..3 {
                         Box(
@@ -232,9 +239,12 @@ fn Scene(page: Page, weight: Weight, opacity: f32) {
     );
 }
 
-type Shown = (Page, Weight, f32);
+pub(crate) type Shown = (Page, Weight, f32);
 
-fn shell(renderer: WgpuRenderer, (page, weight, opacity): Shown) -> AppShell<WgpuRenderer> {
+pub(crate) fn shell(
+    renderer: WgpuRenderer,
+    (page, weight, opacity): Shown,
+) -> AppShell<WgpuRenderer> {
     let mut shell = AppShell::new(
         renderer,
         location_key(file!(), line!(), column!()),
@@ -252,6 +262,17 @@ fn first_frame(shown: Shown) -> (RenderStatsSnapshot, CapturedFrame) {
     support::update_and_capture(&mut shell(renderer, shown), WIDTH, HEIGHT)
 }
 
+// Some GPUs blend a color into a page before they round it. A heavy draw rounds
+// in its own texture first, so its colors may be one step off.
+pub(crate) fn assert_same(told: &str, light: &[u8], heavy: &[u8]) {
+    let differing = support::pixels_differing_beyond(WIDTH, light, heavy, 1);
+    assert!(
+        differing.is_empty(),
+        "{told}: {}",
+        support::describe_differing(&differing)
+    );
+}
+
 #[test]
 fn a_draw_too_long_for_one_submit_keeps_its_picture() {
     let see_through = PAGES.map(|page| (page, 0.6));
@@ -266,13 +287,8 @@ fn a_draw_too_long_for_one_submit_keeps_its_picture() {
             split.submit_count > whole.submit_count + 1,
             "{page:?}: {split:?}"
         );
-        let differing = support::differing_pixels(WIDTH, &picture.pixels, &cut.pixels);
-        assert!(
-            differing.is_empty(),
-            "{page:?} at {opacity} in {} submits: {}",
-            split.submit_count,
-            support::describe_differing(&differing)
-        );
+        let told = format!("{page:?} at {opacity} in {} submits", split.submit_count);
+        assert_same(&told, &picture.pixels, &cut.pixels);
     }
 }
 
@@ -295,7 +311,7 @@ fn a_draw_that_proved_fast_is_one_submit_again() {
     assert!(heavy[0].0 > light[0].0 + 1, "no draw told its time yet");
     let settled = heavy[5].0;
     assert_eq!(settled, light[5].0, "three rounds a pixel are fast");
-    assert!(light[5].1 == heavy[5].1, "the same picture");
+    assert_same("the last frame", &light[5].1, &heavy[5].1);
 }
 
 #[test]
@@ -318,7 +334,7 @@ fn a_heavy_draw_over_still_content_is_kept() {
         assert!(light[0].1 != light[3].1, "{page:?}: the card moves");
         assert!(heavy[0].0 > 0, "{page:?}: the first frame draws the shader");
         for (at, (light, heavy)) in light.iter().zip(&heavy).enumerate() {
-            assert!(light.1 == heavy.1, "{page:?}: the same picture {at}");
+            assert_same(&format!("{page:?} in frame {at}"), &light.1, &heavy.1);
         }
         // What the first draw told of the GPU's pace moves no kept picture.
         let again = heavy[1..].iter().map(|frame| frame.0).collect::<Vec<_>>();

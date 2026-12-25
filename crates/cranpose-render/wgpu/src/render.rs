@@ -22,7 +22,7 @@ use crate::{
     frame::{ImageContent, Repaint, StageSideScratch},
     frame_graph::{
         BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, UploadAllocatorSpec,
-        UploadMode, WgpuFrameGraph, WgpuFrameGraphExecutor,
+        UploadMode, WgpuFrameGraph,
     },
     frame_packet::{CancelReason, FramePacket, PresentOutcome, RenderReturns},
     geometry::{anchored_device_rect, canonicalize_device_coordinate, snap_delta_for_anchor},
@@ -894,7 +894,10 @@ impl GpuRenderer {
             texture: None,
             image: ImageContent::Untracked,
         };
-        self.render(submit, viewport, packet, surface_epoch, returns, output)?;
+        let paints = self.begin_capture();
+        let drawn = self.render(submit, viewport, packet, surface_epoch, returns, output);
+        self.end_capture(paints);
+        drawn?;
         if returns.outcome != PresentOutcome::Presented {
             return Err(format!(
                 "Screenshot rendering did not complete: {:?}",
@@ -1485,6 +1488,7 @@ mod glyph_atlas;
 mod glyph_table;
 mod glyph_writer;
 mod landings;
+mod painting;
 mod pool_sizes;
 mod renderer_pipelines;
 #[cfg(not(target_arch = "wasm32"))]
