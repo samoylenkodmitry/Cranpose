@@ -63,7 +63,7 @@ SUITES = {
 
 
 class Simulator:
-    """A new device for `suite` on the newest iOS runtime, in a device set of its own under `folder`."""
+    """A new device for `suite` on the newest iOS runtime that has one, in a device set of its own under `folder`."""
 
     def __init__(self, folder, suite):
         self.folder = folder
@@ -81,7 +81,8 @@ class Simulator:
     def create(self):
         self.device_set.mkdir(parents=True)
         runtimes = json.loads(self.simctl('list', 'runtimes', 'available', '--json'))['runtimes']
-        runtime = max((r for r in runtimes if r['platform'] == 'iOS'),
+        runtime = max((r for r in runtimes if any(
+                           device['identifier'] == self.suite.device_type for device in r['supportedDeviceTypes'])),
                       key=lambda r: [int(part) for part in r['version'].split('.')])
         self.device = self.simctl('create', 'Cranpose robot', self.suite.device_type, runtime['identifier']).strip()
 
@@ -147,6 +148,8 @@ def run_tests(simulator, output, attempt):
             timeout=FIRST_RUN_SECONDS if attempt == 1 else RERUN_SECONDS)
     summary = json.loads(command('xcrun', 'xcresulttool', 'get', 'test-results', 'summary',
                                  '--path', str(results)))
+    if not summary.get('totalTestCount'):
+        print('no test ran; the end of its log:', (output / f'xcodebuild-{attempt}.log').read_text()[-3000:], sep='\n')
     return result, summary
 
 

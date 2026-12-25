@@ -237,10 +237,14 @@ case "$*" in
     *'log show'*) cat "$0.log" ;;
 esac
 """
+    ROBOT_DEVICES = [{'identifier': TOUCH.device_type}, {'identifier': POINTER.device_type}]
     RUNTIMES = {'runtimes': [
-        {'platform': 'iOS', 'version': '26.5', 'identifier': 'ios-26-5'},
-        {'platform': 'iOS', 'version': '26.10', 'identifier': 'ios-26-10'},
-        {'platform': 'watchOS', 'version': '27.0', 'identifier': 'watchos-27-0'}]}
+        {'platform': 'iOS', 'version': '26.5', 'identifier': 'ios-26-5', 'supportedDeviceTypes': ROBOT_DEVICES},
+        {'platform': 'iOS', 'version': '26.10', 'identifier': 'ios-26-10-one-phone',
+         'supportedDeviceTypes': [{'identifier': 'one-phone'}]},
+        {'platform': 'iOS', 'version': '26.10', 'identifier': 'ios-26-10', 'supportedDeviceTypes': ROBOT_DEVICES},
+        {'platform': 'watchOS', 'version': '27.0', 'identifier': 'watchos-27-0',
+         'supportedDeviceTypes': [{'identifier': 'watch'}]}]}
 
     def failed_summary(self):
         return dict(IosContractTests.summary(), passedTests=6, failedTests=2, result='Failed',

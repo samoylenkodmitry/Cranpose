@@ -411,12 +411,14 @@ jobs:
           if-no-files-found: ignore
 
   # XCTest drives the demo's accessibility tree in an iPhone simulator that the
-  # job creates and deletes, on the macm3 runners beside the build: on some
-  # nights GitHub has no free hosted Mac.
+  # job creates and deletes, on one of our Macs: on some nights GitHub has no
+  # free hosted one. A runner carries `ios-simulator` while its Xcode can test
+  # in a simulator. An update of Xcode takes that away until an administrator
+  # runs `sudo xcodebuild -runFirstLaunch`.
   ios-simulator:
     name: demo accessibility in the iOS simulator
     needs: apple-apps
-    runs-on: [self-hosted, macOS, ARM64, "${{ inputs.mac || 'cranpose-night' }}", recent-repo]
+    runs-on: [self-hosted, macOS, ARM64, ios-simulator]
     timeout-minutes: 180
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "2400"
