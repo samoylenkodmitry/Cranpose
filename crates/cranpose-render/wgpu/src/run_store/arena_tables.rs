@@ -5,8 +5,8 @@ use super::{
     ArcTrigFill, ArenaChunk, ArenaGeneration, BODY_BUFFER, BRUSH_BUFFER, BRUSH_CHUNK, BUFFER_COUNT,
     CURVE_BUFFER, ELEMENT_SIZES, FrameCommandRecorder, FrameCommandStats, INITIAL_ARENA_RECORDS,
     INITIAL_BRUSHES, INITIAL_PLACEMENTS, INITIAL_STOPS, MAX_POOLED_GENERATIONS, MapRequests,
-    MappedPool, PLACEMENT_CHUNK, RECORD_CHUNK, RunBufferMode, STOP_CHUNK, UploadMode,
-    UploadPlacement, align_u64_to, place_upload,
+    MappedPool, PLACEMENT_CHUNK, RunBufferMode, STOP_CHUNK, UploadMode, UploadPlacement,
+    align_u64_to, place_upload,
 };
 use crate::idle_pool::RecentPeak;
 
@@ -61,13 +61,9 @@ const INITIAL_ARENA_CAPACITIES: [usize; BUFFER_COUNT] = [
     INITIAL_PLACEMENTS,
 ];
 
-const UNIFORM_CHUNKS: [usize; BUFFER_COUNT] = [
-    RECORD_CHUNK,
-    RECORD_CHUNK,
-    BRUSH_CHUNK,
-    STOP_CHUNK,
-    PLACEMENT_CHUNK,
-];
+// The elements a uniform block binds of each table. Record bodies and curves
+// bind as vertex buffers (`set_vertex_buffer`), so no block bounds them.
+const UNIFORM_CHUNKS: [usize; BUFFER_COUNT] = [0, 0, BRUSH_CHUNK, STOP_CHUNK, PLACEMENT_CHUNK];
 
 impl ArenaTables {
     pub(super) fn new(
@@ -381,16 +377,12 @@ impl ArenaTables {
 }
 
 // The binding sizes an arena starts with: zero for record vertex buffers
-// (bound with `set_vertex_buffer`, not in the bind group), one element a
-// table for storage bindings, which grow with the tables, and the fixed
-// windows of uniform ones.
+// (not in the bind group), one element a table for storage bindings, which
+// grow with the tables, and the fixed windows of uniform ones.
 fn first_bindings(mode: RunBufferMode) -> [u64; BUFFER_COUNT] {
     std::array::from_fn(|index| {
-        if index == BODY_BUFFER || index == CURVE_BUFFER {
-            return 0;
-        }
         let elements = if mode.storage {
-            1
+            UNIFORM_CHUNKS[index].min(1)
         } else {
             UNIFORM_CHUNKS[index]
         };

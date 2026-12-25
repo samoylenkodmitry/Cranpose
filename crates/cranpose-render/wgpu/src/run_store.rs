@@ -20,7 +20,6 @@ use crate::{
     scene::RunDraw,
 };
 
-pub(crate) const RECORD_CHUNK: usize = 128;
 pub(crate) const BRUSH_CHUNK: usize = 256;
 pub(crate) const STOP_CHUNK: usize = 256;
 pub(crate) const PLACEMENT_CHUNK: usize = 64; // 10 KB of a WebGL 2 block's sure 16 KB
@@ -798,7 +797,6 @@ impl RunStore {
         }
         self.staging.fits(
             self.mode,
-            1,
             run.tables().brushes().len().min(BRUSH_CHUNK),
             run.tables().stops().len().min(STOP_CHUNK),
         )
@@ -834,13 +832,13 @@ impl RunStore {
         let (staging, tables) = (&mut self.staging, run.tables());
         let (placement_index, folded_offset) =
             staging.prepare_placement(run, (root_scale, turn, shift, skip));
-        let (record_limit, mut taken, mut skipped) = (mode.arena_records(), 0u32, 0u32);
+        let (mut taken, mut skipped) = (0u32, 0u32);
         for segment in run.segment_records() {
             if skipped + segment.count <= from {
                 skipped += segment.count;
                 continue;
             }
-            if from + taken >= window.end || staging.bodies.len() >= record_limit {
+            if from + taken >= window.end {
                 break;
             }
             let key = key_for(segment);
@@ -848,9 +846,7 @@ impl RunStore {
             staging.arcs |= segment_holds_arcs(segment);
             let skip_in_segment = from.saturating_sub(skipped);
             skipped = skipped.max(from);
-            let available = (segment.count - skip_in_segment)
-                .min(window.end - (from + taken))
-                .min((record_limit - staging.bodies.len()) as u32);
+            let available = (segment.count - skip_in_segment).min(window.end - (from + taken));
             let slice_start = (segment.start + skip_in_segment) as usize;
             let slice_end = slice_start + available as usize;
             let records_start = staging.bodies.len() as u32;

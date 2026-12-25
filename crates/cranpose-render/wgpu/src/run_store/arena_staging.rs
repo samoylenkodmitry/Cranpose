@@ -4,8 +4,8 @@ use cranpose_ui_graphics::{
 };
 
 use super::{
-    BRUSH_CHUNK, DrawnSegment, PLACEMENT_CHUNK, PlacementData, RECORD_CHUNK, RunBufferMode,
-    RunDrawCall, STOP_CHUNK,
+    BRUSH_CHUNK, DrawnSegment, PLACEMENT_CHUNK, PlacementData, RunBufferMode, RunDrawCall,
+    STOP_CHUNK,
     occlusion_cut::OcclusionCut,
     painted_stops,
     record_frame::{frame_strokes, frames_strokes, joined_vertices},
@@ -131,18 +131,11 @@ impl ArenaStaging {
         u32::try_from(self.bodies.len()).expect("arena chunk records fit in u32")
     }
 
-    pub(super) fn fits(
-        &self,
-        mode: RunBufferMode,
-        records: usize,
-        brushes: usize,
-        stops: usize,
-    ) -> bool {
+    pub(super) fn fits(&self, mode: RunBufferMode, brushes: usize, stops: usize) -> bool {
         if mode.storage {
             return true;
         }
-        self.bodies.len() + records <= RECORD_CHUNK
-            && self.brushes.len() + brushes <= BRUSH_CHUNK
+        self.brushes.len() + brushes <= BRUSH_CHUNK
             && self.stops.len() + stops <= STOP_CHUNK
             && self.placements.len() < PLACEMENT_CHUNK
     }
