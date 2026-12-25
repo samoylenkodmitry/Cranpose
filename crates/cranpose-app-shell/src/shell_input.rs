@@ -1270,16 +1270,7 @@ where
         not(target_arch = "wasm32")
     ))]
     pub fn set_primary_selection(&mut self, text: &str) {
-        use arboard::{LinuxClipboardKind, SetExtLinux};
-        if let Some(ref mut clipboard) = self.app.clipboard {
-            let result = clipboard
-                .set()
-                .clipboard(LinuxClipboardKind::Primary)
-                .text(text.to_string());
-            if let Err(e) = result {
-                log::debug!("Primary selection set failed: {e:?}");
-            }
-        }
+        self.app.clipboard.set_text(text);
     }
 
     /// Copies `text` to the Linux PRIMARY selection, which a middle click pastes. Does nothing
@@ -1298,16 +1289,7 @@ where
         not(target_arch = "wasm32")
     ))]
     pub fn get_primary_selection(&mut self) -> Option<String> {
-        use arboard::{GetExtLinux, LinuxClipboardKind};
-        if let Some(ref mut clipboard) = self.app.clipboard {
-            clipboard
-                .get()
-                .clipboard(LinuxClipboardKind::Primary)
-                .text()
-                .ok()
-        } else {
-            None
-        }
+        self.app.clipboard.text()
     }
 
     /// Returns `None` always, because this build has no PRIMARY selection.

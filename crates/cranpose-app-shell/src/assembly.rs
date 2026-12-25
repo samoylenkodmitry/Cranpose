@@ -119,7 +119,7 @@ where
             modifiers: None,
             rotary_scroll_factor: DEFAULT_ROTARY_SCROLL_FACTOR_DP,
             #[cfg(all(feature = "clipboard-native", target_os = "linux"))]
-            clipboard: arboard::Clipboard::new().ok(),
+            clipboard: crate::system_clipboard::PrimaryClipboard::default(),
             dev_options: DevOptions::default(),
             inspector: None,
             fps_monitor: fps_monitor::FpsMonitor::new(),

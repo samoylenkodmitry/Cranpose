@@ -80,6 +80,15 @@ impl RobotTurn<'_> {
         event_loop: &dyn ActiveEventLoop,
         now: Instant,
     ) -> std::ops::ControlFlow<()> {
+        let Some(first_command) = app
+            .robot
+            .controller
+            .as_mut()
+            .and_then(RobotController::next_command)
+        else {
+            return std::ops::ControlFlow::Continue(());
+        };
+        app.run_post_frame0_now();
         let registry = Rc::clone(&app.native_window_registry);
         let primary_visible = app.primary_visible();
         let Some(window) = app.window.clone() else {
@@ -111,7 +120,8 @@ impl RobotTurn<'_> {
             visual_dirty: false,
             now,
         };
-        while let Some(command) = turn.controller.next_command() {
+        let mut pending = Some(first_command);
+        while let Some(command) = pending.take().or_else(|| turn.controller.next_command()) {
             match turn.run(command) {
                 std::ops::ControlFlow::Continue(()) => {}
                 std::ops::ControlFlow::Break(RobotStop::Exit) => {
