@@ -12,6 +12,7 @@ pub(crate) struct WeightShares {
 }
 
 impl WeightShares {
+    #[cfg(test)]
     pub(crate) fn new(
         remaining: f32,
         weights: impl Iterator<Item = f32> + Clone,

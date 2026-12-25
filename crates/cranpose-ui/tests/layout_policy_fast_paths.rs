@@ -525,7 +525,7 @@ enum IdlePrefetch {
 }
 
 fn settle_and_render_texts(
-    context: &AppContext,
+    context: &Rc<AppContext>,
     composition: &mut Composition<MemoryApplier>,
     viewport: Size,
 ) -> Vec<(String, f32)> {
