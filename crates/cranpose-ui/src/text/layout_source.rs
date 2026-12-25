@@ -61,7 +61,7 @@ impl SharedTextContent<'_> {
         }
     }
 
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(super) fn shared_render_string(&self) -> Arc<RenderString> {
         match self {
             Self::Annotated(text) => Arc::clone(text.render_string()),
@@ -102,7 +102,7 @@ impl<'a> LayoutSource<'a> {
         }
     }
 
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(super) fn shared_render_string(&self) -> Arc<RenderString> {
         match self {
             Self::Borrowed { text, .. } => Arc::clone(text.render_string()),
@@ -110,6 +110,7 @@ impl<'a> LayoutSource<'a> {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn annotated(&self) -> AnnotatedRef<'a> {
         match self {
             Self::Borrowed { text, .. }
@@ -140,6 +141,7 @@ impl<'a> LayoutSource<'a> {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn shared_style(&self) -> SharedTextStyle {
         match self {
             Self::Borrowed { style, .. } => SharedTextStyle::new((*style).clone()),

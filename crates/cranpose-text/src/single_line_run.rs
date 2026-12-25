@@ -62,7 +62,7 @@ fn is_compact_run(line: &LayoutLine, run: &LineRun, ctx: SingleLineContext) -> b
 }
 
 impl SingleLineRun {
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn new(size: f32, baseline: f32, text_end: u16, level: BidiLevel) -> Self {
         Self {
             size,
@@ -110,7 +110,7 @@ impl SingleLineRun {
         })
     }
 
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn level(self) -> BidiLevel {
         if (self.flags_and_rtl & SINGLE_RTL_BIT) != 0 {
             BidiLevel::RTL
@@ -119,12 +119,12 @@ impl SingleLineRun {
         }
     }
 
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn flags(self) -> LineFlags {
         LineFlags::from_raw(self.flags_and_rtl & !SINGLE_RTL_BIT)
     }
 
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn line(self, height: f32, widest: f32) -> LayoutLine {
         LayoutLine {
             text: IndexRange::from(0..usize::from(self.text_end)),
@@ -142,7 +142,7 @@ impl SingleLineRun {
         }
     }
 
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn run(self, ctx: SingleLineContext) -> LineRun {
         LineRun {
             text: IndexRange::from(0..usize::from(self.text_end)),

@@ -1,6 +1,6 @@
 use crate::{
     bidi_level::BidiLevel,
-    glyph_ink::{InkReach, line_band},
+    glyph_ink::InkReach,
     glyph_scratch::GlyphScratch,
     laid_glyphs::LaidGlyphs,
     layout_body::LayoutBody,
@@ -57,6 +57,7 @@ fn is_compact_one_line(
 // Returns `false` when the paragraph needs `Small`/`SingleExtra` line storage
 // (e.g. `min_height` taller than the line, indents, spacing, placeholders, or
 // mixed bidi levels).
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(crate) fn try_fill(
     input: &LayoutInput<'_>,
     piece: &Piece,
@@ -90,14 +91,15 @@ pub(crate) fn try_fill(
     }
 
     let baseline = (line_pixels.baseline - line_pixels.trim_top) / grid;
-    let band = || line_band(std::slice::from_ref(piece), std::slice::from_ref(face));
-    let reach = InkReach::of_line(baseline, bottom.layout, (extent, band));
+    let reach = InkReach::of_line(
+        baseline,
+        bottom.layout,
+        extent,
+        (std::slice::from_ref(piece), std::slice::from_ref(face)),
+    );
     scratch.shaper.note_ink_reach(reach);
 
-    if layout.glyphs.len() != scratch.glyphs.len() {
-        layout.glyphs = LaidGlyphs::new_in(scratch.glyphs, std::mem::take(scratch.spare_glyphs));
-    }
-    scratch.glyphs.end_text();
+    sync_glyphs(layout, scratch.glyphs, scratch.spare_glyphs);
 
     layout.advance = line_pixels.height / grid;
     layout.widest = piece.width;
@@ -118,17 +120,37 @@ pub(crate) fn try_fill(
             .extras()
             .is_none_or(crate::body_lines::LayoutBodyExtras::is_empty)
     );
-    let slack = input.lengths.fit_slack();
-    layout.set_hold(
-        scratch
-            .pending_hold
-            .map(|hold| slack.map_or(hold, |slack| hold.less(slack))),
-    );
+    finish_hold_and_align(input, scratch.pending_hold, layout);
+    true
+}
 
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(crate) fn sync_glyphs(
+    layout: &mut LayoutBody,
+    glyphs: &mut GlyphScratch,
+    spare_glyphs: &mut LaidGlyphs,
+) {
+    // A relayout that added no glyphs keeps those it took.
+    if layout.glyphs.len() != glyphs.len() {
+        layout.glyphs = LaidGlyphs::new_in(glyphs, std::mem::take(spare_glyphs));
+    }
+    glyphs.end_text();
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(crate) fn finish_hold_and_align(
+    input: &LayoutInput<'_>,
+    pending_hold: Option<WidthRange>,
+    layout: &mut LayoutBody,
+) {
+    let slack = input.lengths.fit_slack();
+    layout.set_hold(pending_hold.map(|hold| slack.map_or(hold, |slack| hold.less(slack))));
+    // New lines start at their indents, unstretched.
     let align = input.paragraph.text_align;
     if !layout.keeps_lines_at_indent(align) {
         let width = layout.width_between(input.min_width, input.max_width);
         layout.align_lines(width, align);
     }
-    true
 }

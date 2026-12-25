@@ -268,18 +268,20 @@ impl LastLineBox {
     // The box of the line of `inputs` at `edges`. A line after the first
     // takes the box of the line before it, unless each line of the text is
     // worked out for itself.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(crate) fn of(&mut self, inputs: LineBoxInputs, edges: &LineEdges) -> LinePixels {
+        let each = edges.first || inputs.for_each_line();
         if let Some((kept, pixels)) = &self.0[0]
-            && (kept.same(&inputs) || !(edges.first || inputs.for_each_line()))
+            && (kept.same(&inputs) || !each)
         {
             return *pixels;
         }
-        if (edges.first || inputs.for_each_line())
-            && let Some((kept, pixels)) = self.0[1]
+        if each
+            && let Some((kept, pixels)) = &self.0[1]
             && kept.same(&inputs)
         {
-            self.0[1] = self.0[0];
-            self.0[0] = Some((kept, pixels));
+            let pixels = *pixels;
+            self.0.swap(0, 1);
             return pixels;
         }
         let pixels = inputs.pixels();

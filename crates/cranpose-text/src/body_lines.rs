@@ -640,14 +640,11 @@ impl BodyLines {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(crate) fn store_single(&mut self, single: SingleLineRun, ctx: SingleLineContext) {
         self.assert_unshared_cache_refs();
         if let Self::Small { small, .. } = self {
-            small.lines.clear();
-            small.lines.push(single.line(ctx.height, ctx.widest));
-            small.runs.clear();
-            small.runs.push(single.run(ctx));
-            small.extras.faces.clear();
+            store_single_small(small, single, ctx);
             return;
         }
         let (meta, id) = (self.meta(), self.id());
@@ -821,6 +818,14 @@ impl BodyLines {
             small.runs.shrink_to_fit();
         }
     }
+}
+
+#[inline(never)]
+fn store_single_small(small: &mut SmallManyLines, single: SingleLineRun, ctx: SingleLineContext) {
+    small.lines.clear();
+    small.lines.push(single.line(ctx.height, ctx.widest));
+    small.runs.clear();
+    small.runs.push(single.run(ctx));
 }
 
 // Reusable scratch buffers `TextLayouter` populates before committing a

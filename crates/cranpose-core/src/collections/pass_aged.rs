@@ -83,7 +83,8 @@ where
 
     /// Returns the hash `self` indexes `key` by, for [`Self::find_mut_hashed`],
     /// [`Self::push_hashed`], and [`Self::insert_absent_hashed`].
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn hash_key<Q>(&self, key: &Q) -> u64
     where
         K: Borrow<Q>,
@@ -113,7 +114,8 @@ where
 
     /// The value under `key`, whose hash from [`Self::hash_key`] is `hash`,
     /// marked used in the current pass.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn find_mut_hashed<Q>(&mut self, hash: u64, key: &Q) -> Option<&mut V>
     where
         K: Borrow<Q>,
@@ -168,6 +170,7 @@ where
         self.insert_new(hash, key, value)
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn insert_new(&mut self, hash: u64, key: K, value: V) -> Option<(K, V)> {
         // Read before the eviction, whose key may take the same tag slot.
         let again = self.left.contains(hash);

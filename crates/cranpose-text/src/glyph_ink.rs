@@ -39,11 +39,12 @@ impl InkReach {
     pub(crate) fn of_line(
         baseline: f32,
         height: f32,
-        (fonts, band): (FontExtent, impl FnOnce() -> FontExtent),
+        fonts: FontExtent,
+        (pieces, faces): (&[Piece], &[Typeface]),
     ) -> Self {
         let cuts =
             |extent: FontExtent| baseline < extent.ascent || height - baseline < extent.descent;
-        if cuts(fonts) && cuts(band()) {
+        if cuts(fonts) && cuts(line_band(pieces, faces)) {
             Self::Lines
         } else {
             Self::Within

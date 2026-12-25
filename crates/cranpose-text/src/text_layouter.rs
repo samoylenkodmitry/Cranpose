@@ -9,7 +9,7 @@ use crate::{
     break_finder::find_breaks,
     ellipsis_at::{ELLIPSIS, EllipsisAt, EllipsisCut, ellipsis_at, take_rest_of_paragraph},
     font_family_resolver::FontFamilyResolver,
-    glyph_ink::{InkReach, line_band},
+    glyph_ink::InkReach,
     glyph_scratch::GlyphScratch,
     index_range::narrow,
     itemizer::{Itemizer, TextItem},
@@ -205,11 +205,12 @@ impl TextLayouter {
             .filter(|&line| line <= wrap.width);
         // A lone item that fits with no ellipsis is the line, and needs no
         // cluster widths.
-        if let Some(line) = fits.filter(|&line| line <= fitting || ellipsis_at(&options).is_none())
+        let ellipsis = ellipsis_at(&options);
+        if let Some(line) = fits.filter(|&line| line <= fitting || ellipsis.is_none())
             && let Some(piece) = lone.take()
         {
             let mut hold = fitting_hold(&options, line);
-            if ellipsis_at(&options).is_some() {
+            if ellipsis.is_some() {
                 hold.narrow(line, f32::INFINITY);
             }
             self.pending_hold = Some(hold);
@@ -374,12 +375,7 @@ impl TextLayouter {
     // glyphs and at least the paragraph's least height, and its lines align
     // across the paragraph's width.
     fn finish_lines(&mut self, input: &LayoutInput<'_>, bottom: f32, layout: &mut LayoutBody) {
-        // A relayout that added no glyphs keeps those it took.
-        if layout.glyphs.len() != self.glyphs.len() {
-            layout.glyphs =
-                LaidGlyphs::new_in(&self.glyphs, std::mem::take(&mut self.spare_glyphs));
-        }
-        self.glyphs.end_text();
+        one_line::sync_glyphs(layout, &mut self.glyphs, &mut self.spare_glyphs);
         let ParagraphLengths {
             grid, min_height, ..
         } = input.lengths;
@@ -392,17 +388,7 @@ impl TextLayouter {
         self.built.store_into(&mut layout.lines, line_ctx);
         layout.set_shaped(self.pending_shaped);
         layout.set_line_width(input.lengths.whole_width(layout.widest));
-        let slack = input.lengths.fit_slack();
-        layout.set_hold(
-            self.pending_hold
-                .map(|hold| slack.map_or(hold, |slack| hold.less(slack))),
-        );
-        // New lines start at their indents, unstretched.
-        let align = input.paragraph.text_align;
-        if !layout.keeps_lines_at_indent(align) {
-            let width = layout.width_between(input.min_width, input.max_width);
-            layout.align_lines(width, align);
-        }
+        one_line::finish_hold_and_align(input, self.pending_hold, layout);
     }
 
     // The widest paragraph of the text measured last on one line, with its
@@ -678,9 +664,13 @@ impl TextLayouter {
             flags: edges.flags,
         });
         layout.widest = layout.widest.max(width + line.indent);
-        let band = || line_band(&self.pieces, layout.faces());
         let height = bottom.layout - top.layout;
-        let reach = InkReach::of_line(baseline - top.layout, height, (extent, band));
+        let reach = InkReach::of_line(
+            baseline - top.layout,
+            height,
+            extent,
+            (&self.pieces, layout.faces()),
+        );
         (bottom, reach)
     }
 
