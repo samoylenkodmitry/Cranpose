@@ -336,9 +336,14 @@ JSON
     fi
 
     # Both workflows green (with an earlier failed Rust run superseded by a green one)
-    # after 1 transient curl 92 failure must succeed.
-    cat > "$T7/green.json" <<'JSON'
-{"workflow_runs":[
+    # after 1 transient curl 92 failure must succeed, in an answer longer than
+    # the arguments of a command may be on Linux and on macOS.
+    {
+        printf '{"workflow_runs":[{"id":4,"name":"'
+        head -c 1200000 /dev/zero | tr '\0' 'x'
+        printf '"},'
+    } > "$T7/green.json"
+    cat >> "$T7/green.json" <<'JSON'
   {"id":1,"name":"Rust","event":"push","status":"completed","conclusion":"failure","created_at":"2026-11-30T01:00:00Z"},
   {"id":2,"name":"Rust","event":"push","status":"completed","conclusion":"success","created_at":"2026-11-30T02:00:00Z"},
   {"id":3,"name":"heavy (self-hosted)","event":"workflow_dispatch","status":"completed","conclusion":"success","created_at":"2026-11-30T02:05:00Z"}

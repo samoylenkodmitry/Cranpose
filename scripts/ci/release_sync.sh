@@ -79,11 +79,13 @@ check_commit_ci() {
         attempt=$(( attempt + 1 ))
     done
 
-    python3 - "$commit" "$response" <<'PY'
+    # Linux takes 128 KB in one argument, which ten runs of a commit fill, so
+    # the answer goes in through standard input.
+    python3 /dev/fd/3 "$commit" <<< "$response" 3<<'PY'
 import json, sys
 
 commit = sys.argv[1]
-payload = json.loads(sys.argv[2])
+payload = json.load(sys.stdin)
 runs = payload.get("workflow_runs") or []
 required = ("Rust", "heavy (self-hosted)")
 
