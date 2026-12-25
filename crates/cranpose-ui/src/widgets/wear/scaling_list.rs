@@ -411,7 +411,7 @@ impl WearScalingListScope {
     // The declared items. One that repeats the key of an item above it has
     // no key, so each of the two composes its own content.
     fn into_content(mut self) -> WearScalingListContent {
-        let mut keys = HashSet::default();
+        let mut keys: HashSet<u64> = HashSet::default();
         for item in &mut self.items {
             if item.key.is_some_and(|key| !keys.insert(key)) {
                 item.key = None;
