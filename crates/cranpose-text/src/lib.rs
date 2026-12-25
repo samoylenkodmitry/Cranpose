@@ -93,6 +93,7 @@ pub mod style;
 pub mod synthesized_style;
 /// A paragraph laid out in lines, and Compose's `TextLayoutResult` queries.
 pub mod text_layout;
+mod text_layout_body;
 /// Laying paragraphs out in lines.
 pub mod text_layouter;
 /// A font loaded for text: Compose's `Typeface`.
@@ -146,6 +147,7 @@ pub use style::{
 };
 pub use synthesized_style::SynthesizedStyle;
 pub use text_layout::{CaretDirection, GlyphRun, PositionedGlyph, TextLayout};
+pub use text_layout_body::TextLayoutBody;
 pub use text_layouter::TextLayouter;
 pub use typeface::{
     DecorationMetrics, FontBytes, FontFamilyKey, LineMetrics, Synthesis, Typeface, TypefaceError,

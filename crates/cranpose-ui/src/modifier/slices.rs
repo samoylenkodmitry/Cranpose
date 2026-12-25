@@ -749,19 +749,7 @@ impl ModifierNodeSlices {
     /// measured yet.
     #[inline]
     pub fn drawn_text(&self, node_size: Size) -> Option<DrawnText> {
-        let text = self.primary.text()?;
-        let (layout, pan) = match text {
-            TextSliceRef::Field(field) => (
-                field.layout.measured_layout(&field.style),
-                Some(Rc::clone(&field.pan)),
-            ),
-            text => (text.text_layout()?.measured_layout()?, None),
-        };
-        Some(DrawnText {
-            rect: text.rect(node_size),
-            pan,
-            layout,
-        })
+        drawn_text::drawn_text_for_slice(self.primary.text()?, node_size)
     }
 
     /// Returns the graphics layer that the layer modifiers of the chain combine into, or `None`

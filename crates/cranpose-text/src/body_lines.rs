@@ -44,19 +44,27 @@ pub(crate) struct SingleLineContext {
     pub(crate) glyph_len: usize,
 }
 
+// Bit 7 of `SingleLineRun::flags_and_rtl`: `LineFlags` only uses bits 0..=4.
+const SINGLE_RTL_BIT: u8 = 1 << 7;
+
 // Compact inline form for the common single-line, single-run paragraph without
 // extra letter/word spacing, baseline shift, horizontal run offset, indent or
-// justification stretch: 24 B total in `BodyLines`.
+// justification stretch: 16 B so `BodyLines` keeps `meta: u16` + `id: u32`
+// inline within 24 B.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SingleLineRun {
     pub(crate) size: f32,
     pub(crate) baseline: f32,
     pub(crate) left: f32,
     text_end: u16,
-    visible_end: u16,
-    level: BidiLevel,
-    flags: LineFlags,
+    trailing_spaces: u8,
+    flags_and_rtl: u8,
 }
+
+const _: () = assert!(
+    size_of::<SingleLineRun>() <= 16,
+    "SingleLineRun stays at most 16 B"
+);
 
 fn is_compact_line(line: &LayoutLine, ctx: SingleLineContext) -> bool {
     line.text.start() == 0
@@ -86,26 +94,55 @@ fn is_compact_run(line: &LayoutLine, run: &LineRun, ctx: SingleLineContext) -> b
 impl SingleLineRun {
     fn try_from_single(line: LayoutLine, run: LineRun, ctx: SingleLineContext) -> Option<Self> {
         let text_end = u16::try_from(line.text.end()).ok()?;
-        let visible_end = u16::try_from(line.visible_end).ok()?;
-        if !is_compact_line(&line, ctx) || !is_compact_run(&line, &run, ctx) {
+        let trailing = line.text.end().checked_sub(line.visible_end as usize)?;
+        let trailing_spaces = u8::try_from(trailing).ok()?;
+        if line.level.value() > 1
+            || !is_compact_line(&line, ctx)
+            || !is_compact_run(&line, &run, ctx)
+        {
             return None;
         }
+        let raw_flags = line.flags.to_raw();
+        debug_assert_eq!(
+            raw_flags & SINGLE_RTL_BIT,
+            0,
+            "LineFlags does not use SINGLE_RTL_BIT"
+        );
+        let flags_and_rtl = raw_flags
+            | if line.level.is_rtl() {
+                SINGLE_RTL_BIT
+            } else {
+                0
+            };
         Some(Self {
             size: run.size,
             baseline: line.baseline,
             left: line.left,
             text_end,
-            visible_end,
-            level: line.level,
-            flags: line.flags,
+            trailing_spaces,
+            flags_and_rtl,
         })
+    }
+
+    #[inline]
+    fn level(self) -> BidiLevel {
+        if (self.flags_and_rtl & SINGLE_RTL_BIT) != 0 {
+            BidiLevel::RTL
+        } else {
+            BidiLevel::LTR
+        }
+    }
+
+    #[inline]
+    fn flags(self) -> LineFlags {
+        LineFlags::from_raw(self.flags_and_rtl & !SINGLE_RTL_BIT)
     }
 
     #[inline]
     pub(crate) fn line(self, height: f32, widest: f32) -> LayoutLine {
         LayoutLine {
             text: IndexRange::from(0..usize::from(self.text_end)),
-            visible_end: u32::from(self.visible_end),
+            visible_end: u32::from(self.text_end - u16::from(self.trailing_spaces)),
             runs: IndexRange::from(0..1),
             top: 0.0,
             baseline: self.baseline,
@@ -114,8 +151,8 @@ impl SingleLineRun {
             indent: 0.0,
             width: widest,
             stretch: 0.0,
-            level: self.level,
-            flags: self.flags,
+            level: self.level(),
+            flags: self.flags(),
         }
     }
 
@@ -130,7 +167,7 @@ impl SingleLineRun {
             spaces: 0,
             word_spacing: 0.0,
             baseline_shift: 0.0,
-            level: self.level,
+            level: self.level(),
             x: 0.0,
             width: ctx.widest,
             shift: 0.0,
@@ -251,21 +288,26 @@ impl Deref for RunSlice<'_> {
 pub(crate) enum BodyLines {
     Empty {
         meta: u16,
+        id: u32,
     },
     Single {
         meta: u16,
+        id: u32,
         single: SingleLineRun,
     },
     SingleExtra {
         meta: u16,
+        id: u32,
         extra: Box<SingleWithExtras>,
     },
     Small {
         meta: u16,
+        id: u32,
         small: Box<SmallManyLines>,
     },
     Large {
         meta: u16,
+        id: u32,
         large: Box<LargeLines>,
     },
 }
@@ -275,14 +317,14 @@ const _: () = assert!(size_of::<BodyLines>() <= 24, "BodyLines stays at most 24 
 impl Default for BodyLines {
     #[inline]
     fn default() -> Self {
-        Self::Empty { meta: 0 }
+        Self::Empty { meta: 0, id: 0 }
     }
 }
 
 macro_rules! body_meta {
     ($lines:expr) => {
         match $lines {
-            BodyLines::Empty { meta }
+            BodyLines::Empty { meta, .. }
             | BodyLines::Single { meta, .. }
             | BodyLines::SingleExtra { meta, .. }
             | BodyLines::Small { meta, .. }
@@ -291,32 +333,56 @@ macro_rules! body_meta {
     };
 }
 
+macro_rules! body_id {
+    ($lines:expr) => {
+        match $lines {
+            BodyLines::Empty { id, .. }
+            | BodyLines::Single { id, .. }
+            | BodyLines::SingleExtra { id, .. }
+            | BodyLines::Small { id, .. }
+            | BodyLines::Large { id, .. } => id,
+        }
+    };
+}
+
 impl Clone for BodyLines {
     fn clone(&self) -> Self {
         match self {
-            Self::Empty { meta } => Self::Empty { meta: *meta },
-            Self::Single { meta, single } => Self::Single {
+            Self::Empty { meta, id } => Self::Empty {
                 meta: *meta,
+                id: *id,
+            },
+            Self::Single { meta, id, single } => Self::Single {
+                meta: *meta,
+                id: *id,
                 single: *single,
             },
-            Self::SingleExtra { meta, extra } if extra.extras.is_empty() => {
-                extra
-                    .single
-                    .map_or(Self::Empty { meta: *meta }, |single| Self::Single {
+            Self::SingleExtra { meta, id, extra } if extra.extras.is_empty() => {
+                extra.single.map_or(
+                    Self::Empty {
                         meta: *meta,
+                        id: *id,
+                    },
+                    |single| Self::Single {
+                        meta: *meta,
+                        id: *id,
                         single,
-                    })
+                    },
+                )
             }
-            Self::SingleExtra { meta, extra } => Self::SingleExtra {
+            Self::SingleExtra { meta, id, extra } => Self::SingleExtra {
                 meta: *meta,
+                id: *id,
                 extra: extra.clone(),
             },
-            Self::Small { meta, small } => Self::Small {
+            Self::Small { meta, id, small } => Self::Small {
                 meta: *meta,
+                id: *id,
                 small: small.clone(),
             },
-            Self::Large { meta, large } => Self::Large {
+            Self::Large { meta, id, large } => Self::Large {
                 meta: *meta,
+                id: *id,
                 large: large.clone(),
             },
         }
@@ -343,6 +409,16 @@ impl BodyLines {
     }
 
     #[inline]
+    pub(crate) fn id(&self) -> u32 {
+        *body_id!(self)
+    }
+
+    #[inline]
+    pub(crate) fn set_id(&mut self, id: u32) {
+        *body_id!(self) = id;
+    }
+
+    #[inline]
     pub(crate) fn extras(&self) -> Option<&LayoutBodyExtras> {
         match self {
             Self::Empty { .. } | Self::Single { .. } => None,
@@ -365,10 +441,11 @@ impl BodyLines {
     #[inline]
     pub(crate) fn extras_mut(&mut self) -> &mut LayoutBodyExtras {
         match self {
-            Self::Empty { meta } => {
-                let meta = *meta;
+            Self::Empty { meta, id } => {
+                let (meta, id) = (*meta, *id);
                 *self = Self::SingleExtra {
                     meta,
+                    id,
                     extra: Box::default(),
                 };
                 let Self::SingleExtra { extra, .. } = self else {
@@ -376,10 +453,11 @@ impl BodyLines {
                 };
                 &mut extra.extras
             }
-            Self::Single { meta, single } => {
-                let (meta, single) = (*meta, *single);
+            Self::Single { meta, id, single } => {
+                let (meta, id, single) = (*meta, *id, *single);
                 *self = Self::SingleExtra {
                     meta,
+                    id,
                     extra: Box::new(SingleWithExtras {
                         single: Some(single),
                         extras: LayoutBodyExtras::default(),
@@ -412,6 +490,11 @@ impl BodyLines {
             Self::SingleExtra { extra, .. } => extra.single.as_mut(),
             _ => None,
         }
+    }
+
+    #[inline]
+    pub(crate) fn is_single(&self) -> bool {
+        matches!(self, Self::Single { .. })
     }
 
     #[inline]
@@ -612,8 +695,8 @@ impl BodyLines {
             | Self::Single { .. }
             | Self::SingleExtra { .. }
             | Self::Large { .. } => {
-                let meta = self.meta();
-                *self = Self::Empty { meta };
+                let (meta, id) = (self.meta(), self.id());
+                *self = Self::Empty { meta, id };
             }
         }
     }
@@ -644,16 +727,17 @@ impl BodyLines {
             small.extras.faces = extra_faces;
             return;
         }
-        let meta = self.meta();
+        let (meta, id) = (self.meta(), self.id());
         if lines.len() == 1
             && runs.len() == 1
             && let Some(single) = SingleLineRun::try_from_single(lines[0], runs[0], ctx)
         {
             *self = if extra_faces.is_empty() {
-                Self::Single { meta, single }
+                Self::Single { meta, id, single }
             } else {
                 Self::SingleExtra {
                     meta,
+                    id,
                     extra: Box::new(SingleWithExtras {
                         single: Some(single),
                         extras: LayoutBodyExtras {
@@ -672,6 +756,7 @@ impl BodyLines {
             small.extras.faces = extra_faces;
             *self = Self::Small {
                 meta,
+                id,
                 small: Box::new(small),
             };
             return;
@@ -679,6 +764,7 @@ impl BodyLines {
         let storage = build_large_storage(lines, runs);
         *self = Self::Large {
             meta,
+            id,
             large: Box::new(LargeLines {
                 storage,
                 extras: LayoutBodyExtras {
@@ -691,14 +777,14 @@ impl BodyLines {
 
     // Promotes `Single`/`SingleExtra` into `Small` when a single line is justified in place.
     pub(crate) fn promote_many(&mut self, ctx: SingleLineContext) {
-        let (meta, single, extras) = match std::mem::take(self) {
-            Self::Single { meta, single } => (meta, single, LayoutBodyExtras::default()),
-            Self::SingleExtra { meta, extra } => {
+        let (meta, id, single, extras) = match std::mem::take(self) {
+            Self::Single { meta, id, single } => (meta, id, single, LayoutBodyExtras::default()),
+            Self::SingleExtra { meta, id, extra } => {
                 let Some(single) = extra.single else {
-                    *self = Self::SingleExtra { meta, extra };
+                    *self = Self::SingleExtra { meta, id, extra };
                     return;
                 };
-                (meta, single, extra.extras)
+                (meta, id, single, extra.extras)
             }
             other => {
                 *self = other;
@@ -713,6 +799,7 @@ impl BodyLines {
         small.runs.push(single.run(ctx));
         *self = Self::Small {
             meta,
+            id,
             small: Box::new(small),
         };
     }

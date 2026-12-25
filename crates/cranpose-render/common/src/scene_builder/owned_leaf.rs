@@ -133,7 +133,7 @@ fn text_contained(_store: &SceneStore, _item: Item, _size: Size) -> bool {
 pub(super) fn write_owned_leaf_items(
     store: &mut SceneStore,
     (list, own): (&mut Vec<Item>, &mut OwnDraws<'_>),
-    (node_id, text): (NodeId, Option<&TextNodeParts>),
+    (node_id, text): (NodeId, Option<&mut TextNodeParts>),
     data: &SnapshotNodeData<'_>,
     recorded_start: usize,
 ) -> (OwnedLeaf, Reach) {
@@ -240,11 +240,11 @@ fn append_owned_leaf(
     data: &SnapshotNodeData<'_>,
 ) {
     let item_start = sink.list.len();
-    let text = leaf_text(node_id, data);
+    let mut text = leaf_text(node_id, data);
     let (leaf, leaf_reach) = write_owned_leaf_items(
         store,
         (sink.list, &mut OwnDraws::none()),
-        (node_id, text.as_ref()),
+        (node_id, text.as_mut()),
         data,
         item_start,
     );
@@ -443,8 +443,8 @@ fn try_retext_owned_leaf(
     }
     let origin = data.layout_state.position();
     let size = data.layout_state.size();
-    let parts = TextNodeParts::of(node_id, slices, size);
-    if !refresh_text_node(store.text_mut(parent, item), &parts) {
+    let mut parts = TextNodeParts::of(node_id, slices, size);
+    if !refresh_text_node(store.text_mut(parent, item), &mut parts) {
         return None;
     }
     let contained = text_contained(store, item, size);
@@ -527,7 +527,7 @@ fn rewrite_owned_leaf(
     node_id: NodeId,
     data: &SnapshotNodeData<'_>,
 ) -> bool {
-    let text = leaf_text(node_id, data);
+    let mut text = leaf_text(node_id, data);
     if drawn_item_count(data, text.as_ref()) != leaf.item_len() {
         return false;
     }
@@ -546,7 +546,7 @@ fn rewrite_owned_leaf(
     let (new_leaf, _) = write_owned_leaf_items(
         store,
         (&mut new_items, &mut own),
-        (node_id, text.as_ref()),
+        (node_id, text.as_mut()),
         data,
         leaf.item_start(),
     );

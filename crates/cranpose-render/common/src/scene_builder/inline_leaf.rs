@@ -267,7 +267,7 @@ fn retext_inline(
     let Some(text) = drawn_text(store, record) else {
         return false;
     };
-    if !refresh_text_node(text, &TextNodeParts::of(node_id, slices, size)) {
+    if !refresh_text_node(text, &mut TextNodeParts::of(node_id, slices, size)) {
         return false;
     }
     place_inline(store, record, data, context);

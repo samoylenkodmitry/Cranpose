@@ -41,9 +41,6 @@ impl TextNodeParts {
     }
 }
 
-// Brings `container`, a layer no wrapper holds, to its node's layout in
-// `data`: a label that drew its text alone takes its text and place where
-// it is, any other layer the full update.
 // Brings `container`, the layer of a leaf that drew its node's text and
 // nothing else, to the node's layout in `data`, as a label a resize moves:
 // writes the text into the text the layer drew and places the layer,
@@ -72,8 +69,8 @@ pub(super) fn translate_leaf_text(
         return Some(false);
     };
     let before_own = translated.own_draws(store.layer(container), || true);
-    let parts = TextNodeParts::of(translated.node_id, slices, layout_state.size());
-    if !refresh_text_node(drawn_text(store, container)?, &parts) {
+    let mut parts = TextNodeParts::of(translated.node_id, slices, layout_state.size());
+    if !refresh_text_node(drawn_text(store, container)?, &mut parts) {
         return None;
     }
     // A label holds no records beneath it, so only its own slices publish.
@@ -138,59 +135,61 @@ pub(super) fn drawn_text(
     (item.kind() == ItemKind::Text).then(|| store.text_mut(record, item))
 }
 
-pub(super) fn text_node_from_parts(parts: &TextNodeParts) -> Option<TextPrimitiveNode> {
-    let drawn = parts.drawn.as_ref()?;
-    let placement = TextPlacement::of(drawn);
-    let prepared = &drawn.layout;
-    let visual_style = &prepared.visual_style;
-    let font_size = visual_style.resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE);
-    Some(TextPrimitiveNode::new(crate::graph::TextPrimitiveSpec {
-        node_id: parts.node_id,
+fn text_primitive_from_drawn(node_id: NodeId, drawn: DrawnText) -> TextPrimitiveNode {
+    let placement = TextPlacement::of(&drawn);
+    let font_size = drawn
+        .visual_style
+        .resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE);
+    let paint = TextPaintCache::of_text(
+        &drawn.visual_style,
+        drawn.text.span_styles(),
+        (font_size, &drawn.layout),
+    );
+    TextPrimitiveNode::new(crate::graph::TextPrimitiveSpec {
+        node_id,
         rect: placement.rect,
-        render_text: prepared.render_text(),
-        layout: prepared.layout.clone(),
-        text_style: visual_style.clone(),
+        render_text: drawn.text,
+        layout: drawn.layout,
+        text_style: drawn.visual_style,
         font_size,
         overflow: placement.overflow,
         clip: placement.clip,
-        paint: TextPaintCache::of_text(
-            visual_style,
-            prepared.text.span_styles(),
-            (font_size, &prepared.layout),
-        ),
-    }))
+        paint,
+    })
+}
+
+pub(super) fn text_node_from_parts(parts: &mut TextNodeParts) -> Option<TextPrimitiveNode> {
+    Some(text_primitive_from_drawn(
+        parts.node_id,
+        parts.drawn.take()?,
+    ))
 }
 
 // Writes the text of `parts` into `drawn`, the text its node drew before: a
 // style that stays keeps its paint, for the same text and for another without
 // spans, as a ticker shows each frame. False, leaving `drawn` as it was, when
 // the node draws no text now.
-pub(super) fn refresh_text_node(drawn: &mut TextPrimitiveNode, parts: &TextNodeParts) -> bool {
-    let Some(text) = parts.drawn.as_ref() else {
+pub(super) fn refresh_text_node(drawn: &mut TextPrimitiveNode, parts: &mut TextNodeParts) -> bool {
+    let Some(text) = parts.drawn.take() else {
         return false;
     };
-    let prepared = &text.layout;
-    let same_text = Arc::ptr_eq(&drawn.render_text, &prepared.text);
-    let keeps_paint = drawn.text_style.ptr_eq(&prepared.visual_style)
+    let same_text = Arc::ptr_eq(&drawn.render_text, &text.text);
+    let keeps_paint = drawn.text_style.ptr_eq(&text.visual_style)
         && (same_text
-            || (drawn.render_text.span_styles().is_empty()
-                && prepared.text.span_styles().is_empty()))
-        && drawn.paint.suits(&prepared.layout);
+            || (drawn.render_text.span_styles().is_empty() && text.text.span_styles().is_empty()))
+        && drawn.paint.suits(&text.layout);
     if !keeps_paint {
-        let Some(text) = text_node_from_parts(parts) else {
-            return false;
-        };
-        *drawn = text;
+        *drawn = text_primitive_from_drawn(parts.node_id, text);
         return true;
     }
+    let placement = TextPlacement::of(&text);
     if !same_text {
-        drawn.render_text = prepared.render_text();
+        drawn.render_text = text.text;
     }
-    let placement = TextPlacement::of(text);
     drawn.rect = placement.rect;
     drawn.set_clip(placement.clip);
     drawn.set_overflow(placement.overflow);
-    drawn.layout = prepared.layout.clone();
+    drawn.layout = text.layout;
     true
 }
 
@@ -206,8 +205,8 @@ impl TextPlacement {
     // the scene takes it.
     #[inline]
     fn of(text: &DrawnText) -> Self {
-        let (text_rect, prepared) = (text.rect, &text.layout);
-        let overflow = prepared.overflow();
+        let text_rect = text.rect;
+        let overflow = text.overflow;
         let pan = text
             .pan
             .as_ref()
@@ -218,8 +217,8 @@ impl TextPlacement {
         let rect = Rect {
             x: text_rect.x - moved.x,
             y: text_rect.y - moved.y,
-            width: prepared.layout.width(),
-            height: prepared.size().height,
+            width: text.layout.width(),
+            height: text.layout.height(),
         };
         let text_bounds = Rect {
             height: text_rect.height.max(0.0),
@@ -230,8 +229,8 @@ impl TextPlacement {
         let overflows = || {
             rect.width > text_bounds.width
                 || rect.height > text_bounds.height
-                || prepared.layout.did_overflow_width()
-                || prepared.layout.did_overflow_height()
+                || text.layout.did_overflow_width()
+                || text.layout.did_overflow_height()
         };
         let clip = (pan.is_some() || (overflow != TextOverflow::Visible && overflows()))
             .then(|| pad_clip_rect(text_bounds));

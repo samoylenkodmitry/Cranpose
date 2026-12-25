@@ -47,6 +47,14 @@ impl LineFlags {
         }
     }
 
+    pub(crate) fn to_raw(self) -> u8 {
+        self.0
+    }
+
+    pub(crate) fn from_raw(raw: u8) -> Self {
+        Self(raw)
+    }
+
     pub(crate) fn set_align(&mut self, align: TextAlign) {
         let shown = self.0 & (ELLIPSIZED | PARAGRAPH_GOES_ON);
         let number = ALIGNS.iter().position(|&own| own == align);

@@ -1,3 +1,5 @@
+use cranpose_ui_graphics::Point;
+
 use super::*;
 use crate::{
     font_scale::FontScaleCurve,

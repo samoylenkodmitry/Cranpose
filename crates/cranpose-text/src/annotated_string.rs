@@ -167,6 +167,12 @@ impl RenderString {
         }
     }
 
+    /// Whether this string holds plain text with no span styles or annotations.
+    #[inline]
+    pub fn is_plain_text(&self) -> bool {
+        matches!(self.body, RenderBody::Plain(_))
+    }
+
     // The bytes the string's text has room for, when it has no styles or
     // annotations; `None` otherwise.
     pub(crate) fn plain_capacity(&self) -> Option<usize> {

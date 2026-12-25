@@ -34,17 +34,16 @@ use crate::{
 pub struct TextLayout {
     // The lines and glyphs, shared by the copies aligned at other widths
     // while their lines keep their places.
-    body: Arc<LayoutBody>,
-    width: f32,
+    pub(crate) body: Arc<LayoutBody>,
+    pub(crate) width: f32,
     // The width the lines wrap at.
-    wrap: f32,
-    did_overflow_width: bool,
+    pub(crate) wrap: f32,
+    pub(crate) did_overflow_width: bool,
     // Whether a glyph asks a bold or an italic of a face that lacks it.
     // Kept beside the body, so the paint of a text that asks none does not
     // load the body.
-    synthesizes: bool,
-    has_glyphs: bool,
-    id: u32,
+    pub(crate) synthesizes: bool,
+    pub(crate) has_glyphs: bool,
 }
 
 const _: () = assert!(
@@ -67,15 +66,12 @@ impl PartialEq for TextLayout {
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
 // A new id for a layout whose glyphs or positions changed.
-fn next_id() -> u32 {
+pub(crate) fn next_id() -> u32 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed).max(1)
 }
 
-// How far the glyphs of `body`, in the places its lines now take, reach, as
-// `TextLayout::glyph_reach` gives it; `reach` tells whether a glyph may put
-// ink past its advance or its typeface's lines.
-#[inline]
-fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
+// Updates `body.glyph_reach` in place from its lines and any ink past them.
+pub(crate) fn update_glyph_reach(body: &mut LayoutBody, reach: InkReach) {
     let (left, right) = body.lines_reach();
     let lines = Rect {
         x: left,
@@ -83,10 +79,22 @@ fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
         width: right - left,
         height: 0.0,
     };
-    if !may_ink_past_lines(body, reach) {
-        return lines;
+    body.glyph_reach = if may_ink_past_lines(body, reach) {
+        find_ink_past_lines(body, (left, right), reach).map_or(lines, |past| lines.union(past))
+    } else {
+        lines
+    };
+}
+
+// Aligns `body`'s lines for `width` and `align`, refreshing its glyph reach
+// and id when any line actually moved.
+#[inline(never)]
+pub(crate) fn align_body_in_place(body: &mut LayoutBody, width: f32, align: TextAlign) {
+    if body.align_lines(width, align) {
+        let ink_reach = body.ink_reach();
+        update_glyph_reach(body, ink_reach);
+        body.set_id(next_id());
     }
-    find_ink_past_lines(body, (left, right), reach).map_or(lines, |past| lines.union(past))
 }
 
 // Widths from `min` up to but not including `max`.
@@ -439,10 +447,11 @@ impl TextLayout {
         body.set_synthesized(synthesized);
         self.synthesizes = synthesized != SynthesizedStyle::default();
         self.has_glyphs = body.glyphs.len() > 0;
+        body.set_draw_flags((self.synthesizes, self.has_glyphs));
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
-        body.glyph_reach = glyph_reach(body, ink_reach);
-        self.id = next_id();
+        update_glyph_reach(body, ink_reach);
+        body.set_id(next_id());
     }
 
     /// Whether another layout, a copy or one aligned at other widths, holds
@@ -461,7 +470,7 @@ impl TextLayout {
     /// or aligned again takes a new one, so a renderer keys what it drew of
     /// a layout by it; a clone keeps it.
     pub fn id(&self) -> u32 {
-        self.id
+        self.body.id()
     }
 
     /// Whether the text laid out again between `min_width` and `max_width`,
@@ -476,10 +485,7 @@ impl TextLayout {
     // the comparisons of a fresh layout change, and a layout without one
     // stands only for the width it wraps at.
     fn holds_wrap(&self, wrap: f32) -> bool {
-        match self.body.hold() {
-            Some(hold) => hold.min <= wrap && wrap < hold.max,
-            None => wrap.to_bits() == self.wrap.to_bits(),
-        }
+        self.body.holds_wrap(self.wrap, wrap)
     }
 
     /// The width the paragraph takes laid out between `min_width` and
@@ -498,25 +504,8 @@ impl TextLayout {
     /// widest line is wider than that one: its width is then the one it
     /// wraps at, and moves with it.
     pub fn max_widths_kept(&self, min_width: f32) -> (f32, f32) {
-        let body = &self.body;
-        if !body.follows_max() {
-            (f32::NEG_INFINITY, f32::INFINITY)
-        } else if self.width >= body.content_width.max(min_width) {
-            (self.width, f32::INFINITY)
-        } else if let Some(hold) = body
-            .hold()
-            .filter(|_| body.line_width().max(min_width) <= self.wrap)
-        {
-            let low = hold.min.max(self.width);
-            let high = hold.max.min(body.content_width).next_down();
-            if low <= high {
-                (low, high)
-            } else {
-                (self.wrap, self.wrap)
-            }
-        } else {
-            (self.wrap, self.wrap)
-        }
+        self.body
+            .max_widths_kept_at(min_width, self.wrap, self.width)
     }
 
     /// Places the lines across the width the paragraph takes between
@@ -560,12 +549,7 @@ impl TextLayout {
     // that moves none then saves no registers.
     #[inline(never)]
     fn move_lines(&mut self, align: TextAlign) {
-        let body = Arc::make_mut(&mut self.body);
-        if body.align_lines(self.width, align) {
-            // Moved across, the glyphs and the lines' heights stay.
-            body.glyph_reach = glyph_reach(body, body.ink_reach());
-            self.id = next_id();
-        }
+        align_body_in_place(Arc::make_mut(&mut self.body), self.width, align);
     }
 
     /// The paragraph's width: its max intrinsic width rounded up to whole
@@ -635,7 +619,7 @@ impl TextLayout {
     /// the font of one gives no box for it. Found at the first call and
     /// kept with the lines, which copies of the layout share.
     pub fn outline_box(&self) -> Option<Rect> {
-        outline_box_cached(self.id, &self.body)
+        outline_box_cached(self.body.id(), &self.body)
     }
 
     /// Whether the text had more lines than the line limit: Compose's

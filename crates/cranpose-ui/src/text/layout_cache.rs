@@ -1,29 +1,178 @@
 use std::rc::Rc;
 
 use cranpose_core::collections::pass_aged::PassAgedCache;
+use cranpose_text::TextLayoutBody;
 use cranpose_ui_graphics::MemoryHeadroom;
-use smallvec::{SmallVec, smallvec};
 
 use super::{
     TextAlign, measure::PreparedTextLayout, returning_texts::ReturningTexts, style::TextStyle,
     text_frame::TextFrame, text_key::TextKey,
 };
 
-/// Prepared layouts kept across nodes. Each node keeps its own, so this
-/// serves the items a list composes again, a few screens of them.
+// Prepared layouts kept across nodes. Each node keeps its own, so this serves
+// the items a list composes again, a few screens of them.
 const TEXT_PREPARED_CACHE_CAPACITY: usize = 1024;
-// Layouts kept for one text at different widths.
-const WIDTHS_PER_TEXT: usize = 2;
 // Layouts of draw scopes' text kept until a pass draws none of them, the
 // last drawn taking the place of the one drawn longest ago.
 const DRAWN_LAYOUTS: usize = 8;
 
-// The layouts of one text at different widths, the newest first.
-type Widths = SmallVec<[Rc<PreparedTextLayout>; WIDTHS_PER_TEXT]>;
+// One cached layout entry: a compact single-pointer `TextLayoutBody` plus its
+// wrap width for standard unconstrained-height layouts, or a full
+// `Rc<PreparedTextLayout>` when custom overflow / `ScaleDown` / finite
+// `max_height` applies.
+#[derive(Clone)]
+pub(super) enum CachedEntry {
+    Compact { wrap: f32, body: TextLayoutBody },
+    Prepared(Rc<PreparedTextLayout>),
+}
+
+const _: () = assert!(
+    size_of::<CachedEntry>() <= 16,
+    "CachedEntry stays at most 16 B"
+);
+
+impl CachedEntry {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn is_held_alone(&self) -> bool {
+        match self {
+            Self::Compact { body, .. } => !body.shares_lines(),
+            Self::Prepared(prepared) => Rc::strong_count(prepared) == 1,
+        }
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn matches(&self, frame: TextFrame) -> bool {
+        match self {
+            Self::Compact { wrap, body } => {
+                frame.max_height.to_bits() == f32::INFINITY.to_bits()
+                    && body.holds_wrap(*wrap, (frame.min_width, frame.max_width))
+            }
+            Self::Prepared(prepared) => prepared.holds(frame),
+        }
+    }
+}
+
+// Up to two cached layouts of one text at different widths, newest first.
+// Single-width entries and common two-width entries (two held compact bodies or
+// two prepared layouts) sit inline in 24 B with zero heap allocation, keeping
+// `PassAgedCache` slots at the exact same size as `SmallVec<[Rc; 2]>`.
+enum Widths {
+    One(CachedEntry),
+    TwoHeldCompact([TextLayoutBody; 2]),
+    TwoPrepared([Rc<PreparedTextLayout>; 2]),
+    Two(Box<[CachedEntry; 2]>),
+}
+
+const _: () = assert!(size_of::<Widths>() <= 24, "Widths stays at most 24 B");
+
+impl Widths {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn find(&self, frame: TextFrame) -> Option<CachedEntry> {
+        match self {
+            Self::One(entry) => entry.matches(frame).then(|| entry.clone()),
+            Self::TwoHeldCompact(pair) => {
+                if frame.max_height.to_bits() != f32::INFINITY.to_bits() {
+                    return None;
+                }
+                let target = (frame.min_width, frame.max_width);
+                pair.iter()
+                    .find(|body| body.holds_wrap(f32::NAN, target))
+                    .map(|body| CachedEntry::Compact {
+                        wrap: f32::NAN,
+                        body: body.clone(),
+                    })
+            }
+            Self::TwoPrepared(pair) => pair
+                .iter()
+                .find(|prepared| prepared.holds(frame))
+                .map(|prepared| CachedEntry::Prepared(Rc::clone(prepared))),
+            Self::Two(pair) => pair.iter().find(|entry| entry.matches(frame)).cloned(),
+        }
+    }
+
+    // Puts `newest` first among the layouts of one text, keeping at most two.
+    // Out of line, as only a text laid out at another width gets here.
+    #[inline(never)]
+    fn push_front(&mut self, newest: CachedEntry) {
+        match self {
+            Self::Two(pair) => {
+                let prev = std::mem::replace(&mut pair[0], newest);
+                pair[1] = prev;
+            }
+            Self::TwoHeldCompact(pair) => match newest {
+                CachedEntry::Compact { body, .. } if body.has_hold() => {
+                    let prev = std::mem::replace(&mut pair[0], body);
+                    pair[1] = prev;
+                }
+                newest => {
+                    let first = CachedEntry::Compact {
+                        wrap: f32::NAN,
+                        body: pair[0].clone(),
+                    };
+                    *self = Self::Two(Box::new([newest, first]));
+                }
+            },
+            Self::TwoPrepared(pair) => match newest {
+                CachedEntry::Prepared(newest) => {
+                    let prev = std::mem::replace(&mut pair[0], newest);
+                    pair[1] = prev;
+                }
+                newest => {
+                    let first = CachedEntry::Prepared(Rc::clone(&pair[0]));
+                    *self = Self::Two(Box::new([newest, first]));
+                }
+            },
+            Self::One(prev) => {
+                *self = match (&*prev, newest) {
+                    (
+                        CachedEntry::Compact { body: prev, .. },
+                        CachedEntry::Compact { body: next, .. },
+                    ) if prev.has_hold() && next.has_hold() => {
+                        Self::TwoHeldCompact([next, prev.clone()])
+                    }
+                    (CachedEntry::Prepared(prev), CachedEntry::Prepared(newest)) => {
+                        Self::TwoPrepared([newest, Rc::clone(prev)])
+                    }
+                    (prev, newest) => Self::Two(Box::new([newest, prev.clone()])),
+                };
+            }
+        }
+    }
+
+    // The newest layout of a text the full cache let go, when the cache alone
+    // held it on a heap with `headroom` to spare.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn take_held_alone(self, headroom: MemoryHeadroom) -> Option<CachedEntry> {
+        if headroom != MemoryHeadroom::Ample {
+            return None;
+        }
+        let first = match self {
+            Self::One(entry) => entry,
+            Self::TwoHeldCompact([first, _]) => CachedEntry::Compact {
+                wrap: f32::NAN,
+                body: first,
+            },
+            Self::TwoPrepared([first, _]) => CachedEntry::Prepared(first),
+            Self::Two(pair) => {
+                let [first, _] = *pair;
+                first
+            }
+        };
+        first.is_held_alone().then_some(first)
+    }
+}
+
+// Outcome of offering a newly laid-out entry to `LayoutCache::keep`.
+pub(super) struct KeptMiss {
+    pub(super) stored: bool,
+    pub(super) evicted: Option<CachedEntry>,
+}
 
 // What the cache holds of a text for a frame.
 pub(super) enum Cached {
-    // A layout that breaks into the same lines, aligned to the frame.
+    // A compact body aligned to the frame, with zero `Rc<PreparedTextLayout>` allocation.
+    Compact(TextLayoutBody),
+    // A full prepared layout that breaks into the same lines, aligned to the frame.
     Held(Rc<PreparedTextLayout>),
     Missed(Miss),
 }
@@ -64,7 +213,7 @@ pub(super) struct LayoutCache {
     headroom: MemoryHeadroom,
     // Room for the layouts a pass's start ages out, which `begin_pass`
     // lends and `give_back` returns empty.
-    aged: Vec<Rc<PreparedTextLayout>>,
+    aged: Vec<CachedEntry>,
 }
 
 impl LayoutCache {
@@ -109,64 +258,89 @@ impl LayoutCache {
         let Some(widths) = self.kept.get_mut(&key) else {
             return Cached::Missed(Miss::Absent);
         };
-        let Some(held) = widths
-            .iter()
-            .find(|prepared| prepared.holds(frame))
-            .map(Rc::clone)
-        else {
-            return Cached::Missed(Miss::OtherWidths);
-        };
-        let aligned = held.at_widths((frame.min_width, frame.max_width), align, None);
-        if !Rc::ptr_eq(&aligned, &held) {
-            remember(widths, &aligned);
+        let target = (frame.min_width, frame.max_width);
+        match widths.find(frame) {
+            None => Cached::Missed(Miss::OtherWidths),
+            Some(CachedEntry::Compact { body, .. }) => {
+                let aligned = body.aligned_at(target, align);
+                if !aligned.ptr_eq(&body) {
+                    let wrap = aligned.wrap_width(target.0, target.1);
+                    widths.push_front(CachedEntry::Compact {
+                        wrap,
+                        body: aligned.clone(),
+                    });
+                }
+                Cached::Compact(aligned)
+            }
+            Some(CachedEntry::Prepared(held)) => {
+                let aligned = held.at_widths(target, align, None);
+                if !Rc::ptr_eq(&aligned, &held) {
+                    widths.push_front(CachedEntry::Prepared(Rc::clone(&aligned)));
+                }
+                Cached::Held(aligned)
+            }
         }
-        Cached::Held(aligned)
     }
 
-    // Puts `prepared`, laid out for `key` after `miss`, beside the layouts
+    // Puts `entry`, laid out for `key` after `miss`, beside the layouts
     // of `key` at other widths, or keeps it as `admission` says when the
-    // cache held none. Returns the layout of the text that a full cache let
-    // go for it, when the cache alone held that layout.
+    // cache held none. Returns whether `kept` stored `entry` and any layout
+    // a full cache let go for it when the cache alone held that layout.
     pub(super) fn keep(
         &mut self,
         key: TextKey,
-        prepared: &Rc<PreparedTextLayout>,
+        entry: &CachedEntry,
         (miss, admission): (Miss, CacheAdmission),
-    ) -> Option<Rc<PreparedTextLayout>> {
+    ) -> KeptMiss {
         if let Miss::OtherWidths = miss {
-            if let Some(widths) = self.kept.get_mut(&key) {
-                remember(widths, prepared);
-            }
-            return None;
+            let stored = if let Some(widths) = self.kept.get_mut(&key) {
+                widths.push_front(entry.clone());
+                true
+            } else {
+                false
+            };
+            return KeptMiss {
+                stored,
+                evicted: None,
+            };
         }
         match admission {
             CacheAdmission::First => {}
-            _ if self.headroom == MemoryHeadroom::Tight => return None,
+            _ if self.headroom == MemoryHeadroom::Tight => {
+                return KeptMiss {
+                    stored: false,
+                    evicted: None,
+                };
+            }
             CacheAdmission::Changed | CacheAdmission::Drawn => {
                 let hash = key.mixed_hash();
                 if !self.returning.contains(hash) {
                     self.returning.put(hash);
-                    if admission == CacheAdmission::Drawn {
+                    if admission == CacheAdmission::Drawn
+                        && let CachedEntry::Prepared(prepared) = entry
+                    {
                         self.drawn.push(key, Rc::clone(prepared));
                     }
-                    return None;
+                    return KeptMiss {
+                        stored: false,
+                        evicted: None,
+                    };
                 }
             }
         }
-        self.keep_first(key, prepared)
+        KeptMiss {
+            stored: true,
+            evicted: self.keep_first(key, entry),
+        }
     }
 
-    // Keeps `prepared` as the one layout of `key`; returns the layout a full
+    // Keeps `entry` as the one layout of `key`; returns the layout a full
     // cache let go for it, as `keep` does. Out of line: a text drawn anew
     // each frame stops before it.
     #[inline(never)]
-    fn keep_first(
-        &mut self,
-        key: TextKey,
-        prepared: &Rc<PreparedTextLayout>,
-    ) -> Option<Rc<PreparedTextLayout>> {
-        let (_, mut widths) = self.kept.push(key, smallvec![Rc::clone(prepared)])?;
-        held_alone(&mut widths, self.headroom)
+    fn keep_first(&mut self, key: TextKey, entry: &CachedEntry) -> Option<CachedEntry> {
+        let (_, widths) = self.kept.push(key, Widths::One(entry.clone()))?;
+        widths.take_held_alone(self.headroom)
     }
 
     // Starts a layout pass on a host with `headroom`. It drops the drawn
@@ -178,10 +352,10 @@ impl LayoutCache {
         &mut self,
         idle_passes: u64,
         headroom: MemoryHeadroom,
-    ) -> Vec<Rc<PreparedTextLayout>> {
+    ) -> Vec<CachedEntry> {
         let aged = &mut self.aged;
-        self.kept.begin_pass(idle_passes, |mut widths| {
-            aged.extend(held_alone(&mut widths, headroom));
+        self.kept.begin_pass(idle_passes, |widths| {
+            aged.extend(widths.take_held_alone(headroom));
         });
         self.drawn.begin_pass();
         self.returning.begin_pass(idle_passes);
@@ -190,30 +364,9 @@ impl LayoutCache {
     }
 
     // Takes back the room `begin_pass` lent, empty, for the next pass.
-    pub(super) fn give_back(&mut self, aged: Vec<Rc<PreparedTextLayout>>) {
+    pub(super) fn give_back(&mut self, aged: Vec<CachedEntry>) {
         self.aged = aged;
     }
-}
-
-// The first layout of `widths`, the layouts of a text the full cache let
-// go, when the cache alone held it on a heap with `headroom` to spare. The
-// layouts at other widths drop: a copy aligned at another width shares the
-// first one's lines, which would keep both waiting among the retired
-// layouts. A text still draws most layouts let go by a full cache; those
-// drop with no more work, as everything does on a tight heap.
-fn held_alone(widths: &mut Widths, headroom: MemoryHeadroom) -> Option<Rc<PreparedTextLayout>> {
-    let alone = widths
-        .first()
-        .is_some_and(|first| Rc::strong_count(first) == 1);
-    (alone && headroom == MemoryHeadroom::Ample).then(|| widths.swap_remove(0))
-}
-
-// Puts `prepared` first among the layouts of one text, keeping the newest.
-// Out of line, as only a text laid out at another width gets here.
-#[inline(never)]
-fn remember(widths: &mut Widths, prepared: &Rc<PreparedTextLayout>) {
-    widths.truncate(WIDTHS_PER_TEXT - 1);
-    widths.insert(0, Rc::clone(prepared));
 }
 
 // The layouts of draw scopes' text the last pass drew, and the pass now.
@@ -277,7 +430,7 @@ impl DrawnLayouts {
     }
 }
 
-// forwards on purpose: a pass whose texts drew what they drew before drops
+// Out of line on purpose: a pass whose texts drew what they drew before drops
 // none, and inlined the drops take room in the code each pass runs.
 #[inline(never)]
 fn drop_undrawn(slots: &mut Vec<DrawnLayout>, pass: u64) {
