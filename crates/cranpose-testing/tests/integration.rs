@@ -8,6 +8,7 @@ mod async_image_test;
 mod bring_into_view_spec_test;
 mod button_clickable_test;
 mod caret_above_keyboard_test;
+mod child_placed_twice_test;
 mod click_keys_test;
 mod composition_switching_test;
 mod dialog_test;

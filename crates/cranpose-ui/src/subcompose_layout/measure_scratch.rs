@@ -32,6 +32,7 @@ pub(crate) struct MeasuredSlots {
     next_place: usize,
     last_index: Option<usize>,
     seen_bits: u64,
+    placed_twice: bool,
     by_node: HashMap<NodeId, usize>,
     by_node_active: bool,
 }
@@ -151,6 +152,11 @@ impl MeasuredSlots {
         self.placed_count < self.entries.len()
     }
 
+    // Whether the pass placed a child more than once, which this forgets.
+    pub(crate) fn take_placed_twice(&mut self) -> bool {
+        std::mem::take(&mut self.placed_twice)
+    }
+
     pub(crate) fn mark_placed(&mut self, child: (NodeId, u32)) {
         let _: Option<&MeasuredNode> = self.take_placed(child);
     }
@@ -166,7 +172,9 @@ impl MeasuredSlots {
         }) {
             self.next_place = index + 1;
             let entry = &mut self.entries[index];
-            if !entry.placed {
+            if entry.placed {
+                self.placed_twice = true;
+            } else {
                 entry.placed = true;
                 self.placed_count += 1;
             }
@@ -185,7 +193,9 @@ impl MeasuredSlots {
         let index = self.find_index(child_id, node_generation)?;
         self.next_place = index + 1;
         let entry = self.entries.get_mut(index)?;
-        if !entry.placed {
+        if entry.placed {
+            self.placed_twice = true;
+        } else {
             entry.placed = true;
             self.placed_count += 1;
         }
