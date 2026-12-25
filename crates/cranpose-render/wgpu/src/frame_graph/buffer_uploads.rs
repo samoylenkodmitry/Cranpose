@@ -1,3 +1,4 @@
+use super::belt::Belt;
 #[cfg(any(target_arch = "wasm32", test))]
 use crate::idle_pool::RecentPeak;
 
@@ -10,7 +11,7 @@ const SHARED_WRITE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Default)]
 pub(crate) struct BufferUploads {
-    belt: Option<wgpu::util::StagingBelt>,
+    belt: Option<Belt>,
     before_passes: Option<wgpu::CommandEncoder>,
     frame_bytes: u64,
     retained_workload: u64,
@@ -102,9 +103,9 @@ impl BufferUploads {
             return 0;
         }
         let encoder = encoder.unwrap_or_else(|| before_passes_in(&mut self.before_passes, device));
-        let belt = self.belt.get_or_insert_with(|| {
-            wgpu::util::StagingBelt::new(device.clone(), STAGING_CHUNK_BYTES)
-        });
+        let belt = self
+            .belt
+            .get_or_insert_with(|| Belt::new(device, STAGING_CHUNK_BYTES));
         const ALIGNMENT: wgpu::BufferSize = match wgpu::BufferSize::new(wgpu::COPY_BUFFER_ALIGNMENT)
         {
             Some(size) => size,

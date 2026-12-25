@@ -1,3 +1,4 @@
+mod belt;
 mod buffer_uploads;
 #[cfg(test)]
 pub(crate) mod checked_submit;

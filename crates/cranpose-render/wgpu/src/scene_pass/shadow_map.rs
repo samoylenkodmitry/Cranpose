@@ -3,6 +3,7 @@
 // targets cached by size.
 
 use super::{DEPTH_FORMAT, SCENE_DEPTH_FORMAT, SHADOW_MAP_SIZE, ScenePipelineParts};
+use crate::owned::Owned;
 
 const MAX_HALF_MASKS: usize = 8;
 const HALF_MASK_IDLE_FRAMES: u8 = 4;
@@ -26,15 +27,15 @@ pub(super) struct SoftShadowMaskParts {
 
 pub(crate) struct HalfShadowMask {
     pub(crate) size: (u32, u32),
-    pub(crate) color_view: wgpu::TextureView,
-    pub(crate) depth_view: wgpu::TextureView,
+    pub(crate) color_view: Owned<wgpu::TextureView>,
+    pub(crate) depth_view: Owned<wgpu::TextureView>,
     pub(crate) scene_group: wgpu::BindGroup,
     idle: u8,
 }
 
 /// The depth of a scene's shadow casters as its light sees them.
 pub(crate) struct ShadowMap {
-    pub(crate) view: wgpu::TextureView,
+    pub(crate) view: Owned<wgpu::TextureView>,
     pub(crate) group: wgpu::BindGroup,
     half_masks: Vec<HalfShadowMask>,
 }
@@ -177,24 +178,22 @@ pub(super) fn depth_texture(
     device: &wgpu::Device,
     label: &'static str,
     side: u32,
-) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: side,
-                height: side,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            texture_binding_view_dimension: None,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
-        .create_view(&wgpu::TextureViewDescriptor::default())
+) -> Owned<wgpu::TextureView> {
+    Owned::view_of(&device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        texture_binding_view_dimension: None,
+        format: DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    }))
 }
 
 pub(super) fn shadow_group(
@@ -299,32 +298,28 @@ pub(super) fn ensure_half_mask(
         height: size.1,
         depth_or_array_layers: 1,
     };
-    let color_view = device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("Scene Half Shadow Mask"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            texture_binding_view_dimension: None,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
-        .create_view(&wgpu::TextureViewDescriptor::default());
-    let depth_view = device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("Scene Half Shadow Depth"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            texture_binding_view_dimension: None,
-            format: SCENE_DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        })
-        .create_view(&wgpu::TextureViewDescriptor::default());
+    let color_view = Owned::view_of(&device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Scene Half Shadow Mask"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        texture_binding_view_dimension: None,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    }));
+    let depth_view = Owned::view_of(&device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Scene Half Shadow Depth"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        texture_binding_view_dimension: None,
+        format: SCENE_DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    }));
     let soft = parts.soft_mask(device);
     let scene_group = soft_mask_shadow_group(
         device,

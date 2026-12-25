@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub(crate) enum Retired {
     Buffer(wgpu::Buffer),
     Texture(wgpu::Texture),
@@ -57,30 +58,38 @@ pub(crate) fn destroy() {
     });
 }
 
-// Holds a texture made by the renderer. The drop of its last clone retires the
-// texture.
+// Holds a texture or a buffer made by the renderer. The drop of its last clone
+// retires it.
 #[derive(Clone)]
-pub(crate) struct TextureOwner {
-    _texture: Option<Arc<OwnedTexture>>,
+pub(crate) struct Owner {
+    _object: Option<Arc<OwnedObject>>,
 }
 
-impl TextureOwner {
-    pub(crate) fn of(texture: &wgpu::Texture) -> Self {
-        Self {
-            _texture: Some(Arc::new(OwnedTexture(texture.clone()))),
-        }
+impl Owner {
+    pub(crate) fn of_texture(texture: &wgpu::Texture) -> Self {
+        Self::of(Retired::Texture(texture.clone()))
+    }
+
+    pub(crate) fn of_buffer(buffer: &wgpu::Buffer) -> Self {
+        Self::of(Retired::Buffer(buffer.clone()))
     }
 
     // The owner of a texture that the renderer did not make and never retires.
     pub(crate) fn none() -> Self {
-        Self { _texture: None }
+        Self { _object: None }
+    }
+
+    fn of(object: Retired) -> Self {
+        Self {
+            _object: Some(Arc::new(OwnedObject(object))),
+        }
     }
 }
 
-struct OwnedTexture(wgpu::Texture);
+struct OwnedObject(Retired);
 
-impl Drop for OwnedTexture {
+impl Drop for OwnedObject {
     fn drop(&mut self) {
-        Retired::Texture(self.0.clone()).retire();
+        self.0.clone().retire();
     }
 }

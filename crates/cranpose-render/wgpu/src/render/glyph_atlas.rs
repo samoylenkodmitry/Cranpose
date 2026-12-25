@@ -16,6 +16,7 @@ use super::{
 use crate::{
     geometry::SegmentTransform,
     gpu_stats::{self},
+    owned::Owned,
     shared_shader::SharedShader,
 };
 
@@ -123,9 +124,8 @@ pub(super) struct GlyphSamplers<'a> {
 
 struct AtlasGpu {
     texture: wgpu::Texture,
-    _view: wgpu::TextureView,
-    texel_bind_group: Rc<wgpu::BindGroup>,
-    filtered_bind_group: Rc<wgpu::BindGroup>,
+    texel_bind_group: Rc<Owned<wgpu::BindGroup>>,
+    filtered_bind_group: Rc<Owned<wgpu::BindGroup>>,
 }
 
 pub(super) struct TextGlyphAtlas {
@@ -233,9 +233,9 @@ impl TextGlyphAtlas {
             return;
         }
         let texture = Self::create_texture(&self.device, self.size);
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = Owned::view_of(&texture);
         let bind = |label: &'static str, sampler: &wgpu::Sampler| {
-            Rc::new(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout: &self.image_layout,
                 entries: &[
@@ -248,14 +248,14 @@ impl TextGlyphAtlas {
                         resource: wgpu::BindingResource::Sampler(sampler),
                     },
                 ],
-            }))
+            });
+            Rc::new(view.shared_with(group))
         };
         let texel_bind_group = bind("Text Glyph Atlas Bind Group", &self.nearest_sampler);
         let filtered_bind_group =
             bind("Filtered Text Glyph Atlas Bind Group", &self.linear_sampler);
         self.gpu = Some(AtlasGpu {
             texture,
-            _view: view,
             texel_bind_group,
             filtered_bind_group,
         });
@@ -296,7 +296,7 @@ impl TextGlyphAtlas {
     /// The atlas bound for glyphs drawn under `transform`: texel for texel
     /// on the pixel grid, filtered once a transform turns the glyph quads
     /// off it. Requires [`Self::prepare`] before binding.
-    pub(crate) fn bind_group(&self, transform: SegmentTransform) -> Rc<wgpu::BindGroup> {
+    pub(crate) fn bind_group(&self, transform: SegmentTransform) -> Rc<Owned<wgpu::BindGroup>> {
         let gpu = self
             .gpu
             .as_ref()

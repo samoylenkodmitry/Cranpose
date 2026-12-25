@@ -9,11 +9,16 @@ pub(crate) fn retire_buffer(buffer: wgpu::Buffer) {
 pub(crate) fn destroy() {}
 
 #[derive(Clone)]
-pub(crate) struct TextureOwner;
+pub(crate) struct Owner;
 
-impl TextureOwner {
+impl Owner {
     #[inline]
-    pub(crate) fn of(_texture: &wgpu::Texture) -> Self {
+    pub(crate) fn of_texture(_texture: &wgpu::Texture) -> Self {
+        Self
+    }
+
+    #[inline]
+    pub(crate) fn of_buffer(_buffer: &wgpu::Buffer) -> Self {
         Self
     }
 
