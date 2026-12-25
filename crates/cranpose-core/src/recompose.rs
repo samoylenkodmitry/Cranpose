@@ -1,7 +1,7 @@
 use smallvec::SmallVec;
 
 use crate::{
-    ChildPlace, Composer, ComposerCore, DirtyBubble, NodeError, NodeId, RecomposeScope,
+    ChildPlace, Command, Composer, ComposerCore, DirtyBubble, NodeError, NodeId, RecomposeScope,
     debug_scope_invalidation_sources, debug_scope_label,
     slot::{RootBefore, SlotWriteSession},
 };
