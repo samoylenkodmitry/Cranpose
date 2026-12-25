@@ -40,7 +40,7 @@ impl PackedNodeId {
             .map(|id| NodeId(id as usize))
     }
 
-    /// Whether this packed id matches `id` without constructing an `Option<NodeId>`.
+    // Whether this packed id matches `id` without constructing an `Option<NodeId>`.
     #[inline]
     pub(crate) const fn matches(self, id: Option<NodeId>) -> bool {
         match id {

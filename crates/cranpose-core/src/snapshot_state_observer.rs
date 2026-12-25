@@ -232,17 +232,18 @@ impl SnapshotStateObserverInner {
     {
         let scope_key = owned_scope_index_key(&scope);
         let existing_entry = self.find_scope_entry_by_key(scope_key, &scope);
-        let mut callback = Some(move |scope_any: &dyn Any| {
+        let callback = move |scope_any: &dyn Any| {
             if let Some(typed) = scope_any.downcast_ref::<T>() {
                 on_value_changed_for_scope(typed);
             }
-        });
-        if let Some(entry) = existing_entry.as_ref() {
-            let cb = callback
-                .take()
-                .expect("existing-entry callback must be present before block");
-            self.prepare_existing_entry(entry, &scope, cb);
-        }
+        };
+        let pending_new = match existing_entry.as_ref() {
+            Some(entry) => {
+                self.prepare_existing_entry(entry, &scope, callback);
+                None
+            }
+            None => Some((scope, callback)),
+        };
 
         let prev_depth = self.read_targets.begin();
         struct ActiveObservationGuard<'a> {
@@ -268,15 +269,8 @@ impl SnapshotStateObserverInner {
 
         if let Some(entry) = existing_entry.as_ref() {
             self.finish_existing_observation(prev_depth, scope_key, entry);
-        } else if let Some(cb) = callback
-            && !self.read_targets.is_slot_empty(prev_depth)
-        {
-            let on_changed = if size_of_val(&cb) == 0 {
-                self.capture_free_callback(cb)
-            } else {
-                Rc::new(cb)
-            };
-            self.insert_observed_entry(prev_depth, scope_key, Box::new(scope), on_changed);
+        } else if let Some((scope, cb)) = pending_new {
+            self.finish_new_observation(prev_depth, scope_key, scope, cb);
         }
 
         guard.clear_on_drop = false;
@@ -285,33 +279,68 @@ impl SnapshotStateObserverInner {
         result
     }
 
-    fn prepare_existing_entry<T, C>(&self, entry: &Rc<RefCell<ScopeEntry>>, scope: &T, callback: C)
+    #[inline(never)]
+    fn prepare_existing_entry<T, C>(&self, entry: &RefCell<ScopeEntry>, scope: &T, callback: C)
     where
         T: Any + Clone + 'static,
         C: Fn(&dyn Any) + 'static,
     {
-        let same = entry
-            .borrow_mut()
-            .update_scope_if_same_callback::<T, C>(scope);
-        if size_of_val(&callback) == 0 {
-            if !same {
-                let shared = self.capture_free_callback(callback);
-                let old = std::mem::replace(&mut entry.borrow_mut().on_changed, shared);
-                drop(old);
+        let prev = {
+            let mut entry_mut = entry.borrow_mut();
+            entry_mut.update_scope(scope);
+            if size_of_val(&callback) == 0 {
+                if (&*entry_mut.on_changed as &dyn Any).is::<C>() {
+                    return;
+                }
+                drop(entry_mut);
+                self.replace_entry_callback(entry, self.capture_free_callback(callback));
+                return;
             }
+            if let Some(stored) = Rc::get_mut(&mut entry_mut.on_changed)
+                .and_then(|stored| (stored as &mut dyn Any).downcast_mut::<C>())
+            {
+                std::mem::replace(stored, callback)
+            } else {
+                drop(entry_mut);
+                self.replace_entry_callback(entry, Rc::new(callback));
+                return;
+            }
+        };
+        drop(prev);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn replace_entry_callback(
+        &self,
+        entry: &RefCell<ScopeEntry>,
+        fresh: Rc<dyn ScopeChangedCallback>,
+    ) {
+        let old = std::mem::replace(&mut entry.borrow_mut().on_changed, fresh);
+        drop(old);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_new_observation<T, C>(
+        &self,
+        prev_depth: usize,
+        scope_key: OwnedScopeIndexKey,
+        scope: T,
+        callback: C,
+    ) where
+        T: Any + 'static,
+        C: Fn(&dyn Any) + 'static,
+    {
+        if self.read_targets.is_slot_empty(prev_depth) {
             return;
         }
-        let updated = entry
-            .borrow_mut()
-            .update_scope_reusing_callback(scope, callback);
-        match updated {
-            Ok(old_value) => drop(old_value),
-            Err(callback) => {
-                let fresh: Rc<dyn ScopeChangedCallback> = Rc::new(callback);
-                let old = std::mem::replace(&mut entry.borrow_mut().on_changed, fresh);
-                drop(old);
-            }
-        }
+        let on_changed = if size_of_val(&callback) == 0 {
+            self.capture_free_callback(callback)
+        } else {
+            Rc::new(callback)
+        };
+        self.insert_observed_entry(prev_depth, scope_key, Box::new(scope), on_changed);
     }
 
     #[inline(never)]
@@ -339,6 +368,7 @@ impl SnapshotStateObserverInner {
         }
     }
 
+    #[cold]
     #[inline(never)]
     fn insert_observed_entry(
         &self,
@@ -440,6 +470,7 @@ impl SnapshotStateObserverInner {
         callback
     }
 
+    #[inline(never)]
     fn find_scope_entry_by_key<T>(
         &self,
         key: OwnedScopeIndexKey,
@@ -643,20 +674,18 @@ impl SnapshotStateObserverInner {
     }
 
     fn replace_observed_ids(&self, entry: &Rc<RefCell<ScopeEntry>>, collected: &mut ObservedIds) {
-        let (entry_id, previous) = {
-            let mut entry_mut = entry.borrow_mut();
-            if entry_mut.observed.same_ids(collected) {
-                entry_mut.observed.take_leases(collected);
-                collected.clear();
-                return;
-            }
-            let entry_id = entry_mut.id;
-            let previous = std::mem::replace(&mut entry_mut.observed, collected.take_sized());
-            (entry_id, previous)
-        };
-        self.unregister_observed_ids(entry_id, &previous);
-        drop(previous);
-        self.register_observed_ids(entry_id, entry, &entry.borrow().observed);
+        let mut entry_mut = entry.borrow_mut();
+        if entry_mut.observed.same_ids(collected) {
+            entry_mut.observed.take_leases(collected);
+            collected.clear();
+            return;
+        }
+        let entry_id = entry_mut.id;
+        let previous = std::mem::replace(&mut entry_mut.observed, collected.take_sized());
+        let detached = self.unregister_observed_ids(entry_id, &previous);
+        self.register_observed_ids(entry_id, entry, &entry_mut.observed);
+        drop(entry_mut);
+        drop((previous, detached));
     }
 
     fn register_observed_ids(
@@ -672,27 +701,29 @@ impl SnapshotStateObserverInner {
         }
     }
 
-    fn unregister_observed_ids(&self, entry_id: usize, observed: &ObservedIds) {
+    fn unregister_observed_ids(
+        &self,
+        entry_id: usize,
+        observed: &ObservedIds,
+    ) -> SmallVec<[Rc<RefCell<ScopeEntry>>; MAX_OBSERVED_STATES]> {
         let mut detached = SmallVec::<[Rc<RefCell<ScopeEntry>>; MAX_OBSERVED_STATES]>::new();
-        {
-            let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
-            let mut emptied = SmallVec::<[ObjectId; MAX_OBSERVED_STATES]>::new();
-            for state_id in observed.iter() {
-                if let Some(scopes) = observed_to_scopes.get_mut(&state_id) {
-                    if let Ok(pos) = scopes.binary_search_by_key(&entry_id, |(id, _)| *id) {
-                        detached.push(scopes.remove(pos).1);
-                    }
-                    if scopes.is_empty() {
-                        emptied.push(state_id);
-                    }
+        let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
+        let mut emptied = SmallVec::<[ObjectId; MAX_OBSERVED_STATES]>::new();
+        for state_id in observed.iter() {
+            if let Some(scopes) = observed_to_scopes.get_mut(&state_id) {
+                if let Ok(pos) = scopes.binary_search_by_key(&entry_id, |(id, _)| *id) {
+                    detached.push(scopes.remove(pos).1);
+                }
+                if scopes.is_empty() {
+                    emptied.push(state_id);
                 }
             }
-            for state_id in emptied {
-                observed_to_scopes.remove(&state_id);
-            }
-            shrink_map_if_sparse(&mut observed_to_scopes, Self::MIN_RETAINED_SCOPE_CAPACITY);
         }
-        drop(detached);
+        for state_id in emptied {
+            observed_to_scopes.remove(&state_id);
+        }
+        shrink_map_if_sparse(&mut observed_to_scopes, Self::MIN_RETAINED_SCOPE_CAPACITY);
+        detached
     }
 
     fn unregister_entry(&self, entry: &Rc<RefCell<ScopeEntry>>) {
@@ -701,8 +732,8 @@ impl SnapshotStateObserverInner {
             let observed = std::mem::replace(&mut entry_mut.observed, ObservedIds::new());
             (entry_mut.id, observed)
         };
-        self.unregister_observed_ids(entry_id, &observed);
-        drop(observed);
+        let detached = self.unregister_observed_ids(entry_id, &observed);
+        drop((observed, detached));
     }
 }
 
@@ -805,30 +836,6 @@ impl ScopeEntry {
         T: Any + 'static,
     {
         Self::with_observed(id, Box::new(scope), on_changed, ObservedIds::new())
-    }
-
-    fn update_scope_if_same_callback<T, F>(&mut self, new_scope: &T) -> bool
-    where
-        T: Any + Clone + 'static,
-        F: Fn(&dyn Any) + 'static,
-    {
-        self.update_scope(new_scope);
-        (&*self.on_changed as &dyn Any).is::<F>()
-    }
-
-    fn update_scope_reusing_callback<T, F>(&mut self, new_scope: &T, callback: F) -> Result<F, F>
-    where
-        T: Any + Clone + 'static,
-        F: Fn(&dyn Any) + 'static,
-    {
-        self.update_scope(new_scope);
-        if let Some(stored) = Rc::get_mut(&mut self.on_changed)
-            .and_then(|stored| (stored as &mut dyn Any).downcast_mut::<F>())
-        {
-            Ok(std::mem::replace(stored, callback))
-        } else {
-            Err(callback)
-        }
     }
 
     #[cfg(test)]

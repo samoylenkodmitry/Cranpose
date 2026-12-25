@@ -175,28 +175,53 @@ impl SlotTable {
     ) -> Option<FoundNodeRecord> {
         let records = self.group_node_records_at(group_index);
         let at_cursor = records.get(node_cursor)?;
-        if let Some(target_id) = self.source_interner.lookup(mixed_source) {
-            if at_cursor.source_id() == target_id
-                && skip_matches == 0
-                && record_allows_in_place_reuse(at_cursor, child_groups_before)
-            {
-                return Some(FoundNodeRecord::in_place(node_cursor, at_cursor));
-            }
-            return find_matching_record(records, node_cursor, skip_matches, |record| {
-                record.source_id() == target_id
-            });
+        let Some(target_id) = self.source_interner.lookup(mixed_source) else {
+            return self.peek_spilled_node_for_emit_at(
+                records,
+                node_cursor,
+                at_cursor,
+                mixed_source,
+                child_groups_before,
+                skip_matches,
+            );
+        };
+        if skip_matches == 0 && at_cursor.source_id() == target_id {
+            return Some(peek_record_at_cursor(
+                node_cursor,
+                at_cursor,
+                child_groups_before,
+            ));
         }
+        find_matching_record(records, node_cursor, skip_matches, |record| {
+            record.source_id() == target_id
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn peek_spilled_node_for_emit_at(
+        &self,
+        records: &[NodeRecord],
+        node_cursor: usize,
+        at_cursor: &NodeRecord,
+        mixed_source: crate::Key,
+        child_groups_before: u32,
+        skip_matches: usize,
+    ) -> Option<FoundNodeRecord> {
         if !self.source_interner.is_full() {
             return None;
         }
-        if self
-            .group_side
-            .node_source(at_cursor, &self.source_interner)
-            == mixed_source
-            && skip_matches == 0
-            && record_allows_in_place_reuse(at_cursor, child_groups_before)
+        if skip_matches == 0
+            && self
+                .group_side
+                .node_source(at_cursor, &self.source_interner)
+                == mixed_source
         {
-            return Some(FoundNodeRecord::in_place(node_cursor, at_cursor));
+            return Some(peek_record_at_cursor(
+                node_cursor,
+                at_cursor,
+                child_groups_before,
+            ));
         }
         find_matching_record(records, node_cursor, skip_matches, |record| {
             self.group_side.node_source(record, &self.source_interner) == mixed_source
@@ -304,12 +329,22 @@ impl SlotTable {
 }
 
 #[inline]
-fn record_allows_in_place_reuse(record: &NodeRecord, child_groups_before: u32) -> bool {
-    record.lifecycle() == super::NodeLifecycle::Active
-        && !record.has_spilled_child_groups()
-        && u32::from(record.inline_child_groups_before()) == child_groups_before
+fn peek_record_at_cursor(
+    node_cursor: usize,
+    at_cursor: &NodeRecord,
+    child_groups_before: u32,
+) -> FoundNodeRecord {
+    if at_cursor.lifecycle() == super::NodeLifecycle::Active
+        && !at_cursor.has_spilled_child_groups()
+        && u32::from(at_cursor.inline_child_groups_before()) == child_groups_before
+    {
+        FoundNodeRecord::in_place(node_cursor, at_cursor)
+    } else {
+        FoundNodeRecord::adopt(node_cursor, at_cursor)
+    }
 }
 
+#[inline(never)]
 fn find_matching_record(
     records: &[NodeRecord],
     from_index: usize,
