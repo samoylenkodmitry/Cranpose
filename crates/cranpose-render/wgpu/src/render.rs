@@ -1426,12 +1426,14 @@ pub(crate) mod blend_modes;
 pub(crate) use blend_modes::{blend_state_for_mode, supported_blend_mode};
 pub(crate) mod clip_scissor;
 mod glyph_draws;
+mod glyph_instance;
 pub(crate) mod pipeline_builds;
 mod stage_telemetry;
 pub(crate) use glyph_draws::{
-    GlyphDrawCmd, GlyphDrawStep, GlyphDraws, GlyphInstance, GlyphInstances, GlyphKind, GlyphQuads,
-    GlyphQuadsSet, RunViewport, SharedGlyphs, defer_retained_glyph_runs, group_glyph_kinds,
+    GlyphDrawCmd, GlyphDrawStep, GlyphDraws, GlyphInstances, GlyphKind, GlyphQuads, GlyphQuadsSet,
+    RunViewport, SharedGlyphs, defer_retained_glyph_runs, group_glyph_kinds,
 };
+pub(crate) use glyph_instance::GlyphInstance;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pipeline_builds::mark_thread_off_frame;
 pub(crate) use pipeline_builds::{
@@ -1510,11 +1512,12 @@ use glyph_atlas::{
     GlyphSamplers, TEXT_GLYPH_ATLAS_MIN_SIZE, TextGlyphAtlas, create_glyph_atlas_pipeline,
 };
 use glyph_draws::{
-    GLYPH_QUAD_CORNERS, GlyphExtent, TurnedGlyph, glyph_cut_edges, glyph_instance_spec,
-    glyph_rect_aligned, shared_glyph_clip, turned_glyph_spec,
+    GlyphExtent, glyph_cut_edges, glyph_instance_spec, glyph_rect_aligned, shared_glyph_clip,
+    turned_glyph_spec,
 };
+use glyph_instance::{GLYPH_QUAD_CORNERS, TurnedGlyph};
 use image_draws::{
-    ImageBindGroups, ImageBinding, ImageUvRect, ImageVariant, create_image_pipeline, sampling_under,
+    ImageBindGroups, ImageBinding, ImageVariant, create_image_pipeline, sampling_under,
 };
 #[cfg(test)]
 pub(crate) use shape_pipeline::ShapeVariant;

@@ -10,8 +10,9 @@ use cranpose_text::{GlyphId, Typeface};
 use cranpose_ui_graphics::{BlendMode, Color};
 
 use super::{
-    GlyphInstance, GlyphQuads, ImageUvRect, PassDepth, TurnedGlyph, blend_state_for_mode,
+    GlyphInstance, GlyphQuads, PassDepth, TurnedGlyph, blend_state_for_mode,
     create_render_pipeline_logged,
+    glyph_instance::AtlasTexels,
     glyph_table::{GlyphPlace, GlyphStyle, GlyphStyleKey, GlyphTable},
 };
 use crate::{
@@ -36,7 +37,10 @@ pub(super) const GLYPH_ATLAS_PIPELINES: [&str; 6] = [
     "glyph/atlas/turned/depth",
 ];
 
-const _: () = assert!(TEXT_GLYPH_ATLAS_MAX_SIZE <= u16::MAX as u32);
+const _: () = assert!(
+    TEXT_GLYPH_ATLAS_MAX_SIZE <= AtlasTexels::MAX_SIDE,
+    "a glyph's row names its first texel in 14 bits an axis"
+);
 
 const TEXT_GLYPH_ATLAS_PADDING: u32 = 1;
 
@@ -161,8 +165,8 @@ impl TextGlyphAtlas {
         samplers: GlyphSamplers<'_>,
         size: u32,
     ) -> Self {
-        // The side stays a power of two, whose texel is exact: see
-        // [`TextGlyphAtlas::texel`].
+        // The side stays a power of two: a glyph's row names it by the power, and
+        // the share that a texel is of it is exact.
         let device_max = device.limits().max_texture_dimension_2d.max(1);
         let max_size = TEXT_GLYPH_ATLAS_MAX_SIZE.min(1 << device_max.ilog2());
         let size = size
@@ -327,13 +331,6 @@ impl TextGlyphAtlas {
     // Whether a reset makes the atlas no larger.
     pub(super) fn is_largest(&self) -> bool {
         self.size == self.max_size
-    }
-
-    /// One texel's share of the atlas side. The side is a power of two, so
-    /// this reciprocal is exact and a coordinate times it is the coordinate
-    /// divided by the side: a glyph's quad takes eight of them.
-    pub(crate) fn texel(&self) -> f32 {
-        (self.size() as f32).recip()
     }
 
     // The style whose glyphs are those of `key`: see [`GlyphTable::style`].
@@ -526,28 +523,5 @@ impl TextGlyphAtlas {
         }
         self.pending.clear();
         self.pending_coverage.clear();
-    }
-}
-
-/// `entry`'s rect in an atlas whose texel is `texel` of its side, an
-/// exact power of two: the products are the quotients by the side.
-pub(super) fn glyph_atlas_uv_rect(entry: GlyphAtlasEntry, texel: f32) -> ImageUvRect {
-    let min = [entry.x as f32 * texel, entry.y as f32 * texel];
-    let max = [
-        (entry.x + entry.width) as f32 * texel,
-        (entry.y + entry.height) as f32 * texel,
-    ];
-    let center_min = [
-        (entry.x as f32 + 0.5) * texel,
-        (entry.y as f32 + 0.5) * texel,
-    ];
-    let center_max = [
-        (entry.x as f32 + entry.width as f32 - 0.5).max(entry.x as f32 + 0.5) * texel,
-        (entry.y as f32 + entry.height as f32 - 0.5).max(entry.y as f32 + 0.5) * texel,
-    ];
-    ImageUvRect {
-        min,
-        max,
-        sample_bounds: [center_min[0], center_min[1], center_max[0], center_max[1]],
     }
 }

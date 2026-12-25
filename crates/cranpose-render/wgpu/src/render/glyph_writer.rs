@@ -7,7 +7,8 @@ use cranpose_ui_graphics::Color;
 
 use super::{
     GlyphInstance, GlyphRunBounds,
-    glyph_atlas::{TextGlyphAtlas, glyph_atlas_uv_rect},
+    glyph_atlas::TextGlyphAtlas,
+    glyph_instance::AtlasTexels,
     glyph_table::{GlyphPlace, GlyphStyle, GlyphStyleKey},
 };
 use crate::gpu_stats::FrameStats;
@@ -18,11 +19,10 @@ pub(super) struct GlyphWriter<'a> {
     pub(super) masks: &'a mut GlyphMaskCache,
     pub(super) stats: &'a mut FrameStats,
     pub(super) quads: &'a mut Vec<GlyphInstance>,
+    // The first texel of the atlas.
+    pub(super) atlas_texels: AtlasTexels,
     // Where the text's top left corner sits, in the space of the quads.
     pub(super) origin: [f32; 2],
-    // One atlas texel's share of the atlas side: see
-    // [`TextGlyphAtlas::texel`].
-    pub(super) texel: f32,
     // What the glyphs written cover from the origin.
     pub(super) bounds: GlyphRunBounds,
     // Whether the atlas had no room for a glyph.
@@ -75,7 +75,8 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
         }
     }
 
-    #[inline]
+    // Out of line: a text places its glyphs in several loops.
+    #[inline(never)]
     fn draw(&mut self, style: &WrittenStyle, typeface: &Typeface, glyph: GlyphId, at: (i32, i32)) {
         if style.color[3] <= 0.0 {
             return;
@@ -91,18 +92,10 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
         let x = at.0 + i32::from(place.left);
         let y = at.1 + i32::from(place.top);
         self.bounds.add([x, y], place.ink);
-        let uv = glyph_atlas_uv_rect(entry, self.texel);
-        let left = self.origin[0] + x as f32;
-        let top = self.origin[1] + y as f32;
         self.quads.push(GlyphInstance {
-            rect: [
-                left,
-                top,
-                left + f32::from(entry.width),
-                top + f32::from(entry.height),
-            ],
-            uv: [uv.min[0], uv.min[1], uv.max[0], uv.max[1]],
-            uv_bounds: uv.sample_bounds,
+            place: [self.origin[0] + x as f32, self.origin[1] + y as f32],
+            texels: self.atlas_texels.moved(entry.x, entry.y),
+            size: [entry.width, entry.height],
             color: style.color,
         });
     }

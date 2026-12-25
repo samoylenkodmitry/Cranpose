@@ -10,8 +10,8 @@ use crate::{
     mesh_fallback::MeshBlend,
     pipeline_compiler::CompileLane,
     render::{
-        GlyphDrawCmd, GlyphInstance, GlyphInstances, GlyphKind, GlyphQuads, GlyphQuadsSet,
-        GpuRenderer, ImageVariant, PassDepth, RendererPipelines, TurnedGlyph,
+        GlyphDrawCmd, GlyphInstances, GlyphKind, GlyphQuads, GlyphQuadsSet, GpuRenderer,
+        ImageVariant, PassDepth, RendererPipelines, TurnedGlyph,
     },
 };
 
@@ -335,7 +335,10 @@ impl RendererPipelines {
             if !stood_in.is_empty() {
                 instant.lay_glyphs(
                     (GlyphKind::Plain, stood_in),
-                    glyphs.plain.iter().map(GlyphInstance::instant_corners),
+                    glyphs
+                        .plain
+                        .iter()
+                        .map(|glyph| glyph.quad().instant_corners()),
                 );
             }
         }

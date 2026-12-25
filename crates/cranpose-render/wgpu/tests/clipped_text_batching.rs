@@ -1,9 +1,14 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use cranpose_render_common::{
+    graph::{LayerNode, PrimitiveNode, ProjectiveTransform, RenderNode},
+    layer_transform::layer_transform_to_parent,
+};
 use cranpose_ui::text::{SpanStyle, TextUnit};
+use cranpose_ui_graphics::{GraphicsLayer, Point, Rect, Size};
 use support::page::*;
 
-use crate::support;
+use crate::{shared_test_support, support};
 
 const FRAME_WIDTH: u32 = 240;
 const FRAME_HEIGHT: u32 = 250;
@@ -119,5 +124,102 @@ fn labels_their_boxes_clip_draw_together_as_their_scissors_drew_them() {
     assert!(
         held_stats.draw_calls < LABELS.len() as u32,
         "the clipped labels draw together, not one call each: {held_stats:?}"
+    );
+}
+
+const FADED_PAGE: (u32, u32) = (160, 80);
+const FADED_CARD: Size = Size {
+    width: 60.0,
+    height: 20.0,
+};
+const FADED_PLACE: Point = Point { x: 40.4, y: 20.3 };
+const FADED_SCALE: f32 = 2.0;
+const PAN: f32 = 1.0;
+
+// A faded card of twice its size in a panned page. It draws in a surface of
+// its own, whose pixels lie between those of its text. The text shows within
+// `clip`, in the points of the card.
+fn faded_card(clip: Rect) -> LayerNode {
+    let bounds = Rect::from_size(FADED_CARD);
+    let ink = Rect::from_origin_size(Point::new(2.0, 2.0), Size::new(56.0, 16.0));
+    let RenderNode::Primitive(mut text) = support::text_node(1, "MNWHMNWHMNWH", ink, 9.0) else {
+        panic!("a text is one primitive")
+    };
+    let PrimitiveNode::Text(primitive) = &mut text.node else {
+        panic!("a text is one primitive")
+    };
+    primitive.set_clip(Some(clip));
+    let graphics = GraphicsLayer {
+        alpha: 0.7,
+        scale_x: FADED_SCALE,
+        scale_y: FADED_SCALE,
+        ..GraphicsLayer::default()
+    };
+    let card = shared_test_support::layer_node(
+        bounds,
+        layer_transform_to_parent(bounds, FADED_PLACE, &graphics),
+        graphics,
+        vec![
+            support::solid_rect(bounds, Color(0.2, 0.22, 0.3, 1.0)),
+            RenderNode::Primitive(text),
+        ],
+    );
+    let (width, height) = FADED_PAGE;
+    let mut page = shared_test_support::layer_node(
+        Rect::from_size(Size::new(width as f32, height as f32)),
+        ProjectiveTransform::translation(PAN, 0.0),
+        GraphicsLayer::default(),
+        vec![RenderNode::Layer(Box::new(card))],
+    );
+    page.translated_content_context = true;
+    support::page_graph(width, height, vec![RenderNode::Layer(Box::new(page))])
+}
+
+// The device pixel at which the point `at` of the card lies. The card grows
+// about its center.
+fn on_page(at: Point) -> Point {
+    let grown = |at: f32, size: f32| (at - size / 2.0).mul_add(FADED_SCALE, size / 2.0);
+    Point::new(
+        PAN + FADED_PLACE.x + grown(at.x, FADED_CARD.width),
+        FADED_PLACE.y + grown(at.y, FADED_CARD.height),
+    )
+}
+
+#[test]
+fn a_clip_cuts_a_text_between_the_pixels_at_its_edges() {
+    let mut renderer = support::headless_renderer().expect("GPU required");
+    let (width, height) = FADED_PAGE;
+    let mut shown_in = |right: f32, bottom: f32| {
+        let page = faded_card(Rect::from_size(Size::new(right, bottom)));
+        support::capture_graph_settled(&mut renderer, &page, width, height).pixels
+    };
+    let cut_at = Point::new(33.0, 8.5);
+    let whole = shown_in(FADED_CARD.width, FADED_CARD.height);
+    let empty = shown_in(1.0, 1.0);
+    let cut = shown_in(cut_at.x, cut_at.y);
+    let edge = on_page(cut_at);
+    let (mut kept, mut dropped) = (0, 0);
+    for (index, pixel) in cut.as_chunks::<4>().0.iter().enumerate() {
+        let index_in_row = index % width as usize;
+        let (x, y) = (
+            index_in_row as f32 + 0.5,
+            (index / width as usize) as f32 + 0.5,
+        );
+        let (whole, empty) = (
+            &whole.as_chunks::<4>().0[index],
+            &empty.as_chunks::<4>().0[index],
+        );
+        let ink = usize::from(whole != empty);
+        if x < edge.x - 1.0 && y < edge.y - 1.0 {
+            assert_eq!(pixel, whole, "({x}, {y}) lies within the clip");
+            kept += ink;
+        } else if x > edge.x + 1.0 || y > edge.y + 1.0 {
+            assert_eq!(pixel, empty, "({x}, {y}) lies past the clip");
+            dropped += ink;
+        }
+    }
+    assert!(
+        kept > 0 && dropped > 0,
+        "the clip cuts the ink: {kept}, {dropped}"
     );
 }

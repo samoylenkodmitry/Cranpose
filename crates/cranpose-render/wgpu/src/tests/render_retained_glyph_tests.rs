@@ -14,10 +14,8 @@ use crate::{
     draw_pass::{PassSegment, PassTarget, SegmentLayout},
     geometry::SegmentTransform,
     render::{
-        glyph_atlas::{GlyphAtlasEntry, glyph_atlas_uv_rect},
-        glyph_table::GlyphStyleKey,
-        text_glyph_cache::TextGlyphRunCacheKey,
-        text_resources::TextResources,
+        glyph_atlas::GlyphAtlasEntry, glyph_instance::AtlasTexels, glyph_table::GlyphStyleKey,
+        text_glyph_cache::TextGlyphRunCacheKey, text_resources::TextResources,
     },
     scene::DrawnText,
     scenes::{SceneBank, SceneView, test_layers::WrittenLayer},
@@ -59,13 +57,12 @@ const WHITE: GlyphAtlasEntry = GlyphAtlasEntry {
     height: 2,
 };
 
-// A white 2×2 glyph at `x` of an atlas with texels of `texel`.
-fn quad_at(x: f32, texel: f32) -> GlyphInstance {
-    let uv = glyph_atlas_uv_rect(WHITE, texel);
+// A white 2×2 glyph at `x` of an atlas of `side` texels a side.
+fn quad_at(x: f32, side: u32) -> GlyphInstance {
     GlyphInstance {
-        rect: [x, 0.0, x + 2.0, 2.0],
-        uv: [uv.min[0], uv.min[1], uv.max[0], uv.max[1]],
-        uv_bounds: uv.sample_bounds,
+        place: [x, 0.0],
+        texels: AtlasTexels::of_atlas(side).moved(WHITE.x, WHITE.y),
+        size: [WHITE.width, WHITE.height],
         color: [1.0; 4],
     }
 }
@@ -86,7 +83,7 @@ fn retain_quad(
 // atlas the renderer holds now.
 fn queue_glyph(renderer: &mut GpuRenderer, key: u64, x: f32, commands: &mut Vec<GlyphDrawCmd>) {
     let key = TextGlyphRunCacheKey(key);
-    let quad = quad_at(0.0, renderer.text.glyph_atlas.texel());
+    let quad = quad_at(0.0, renderer.text.glyph_atlas.size());
     let run = renderer
         .text
         .retained_text_glyph_run(key)
@@ -225,7 +222,7 @@ fn queued_glyph_draw_keeps_its_quads_after_cache_eviction() {
     renderer.text.glyph_gpu_run_cache = BoundedLruCache::with_capacity_at_least_one(1);
     let mut commands = Vec::new();
     queue_glyph(&mut renderer, 1, 0.0, &mut commands);
-    let moved = quad_at(4.0, renderer.text.glyph_atlas.texel());
+    let moved = quad_at(4.0, renderer.text.glyph_atlas.size());
     let kept = retain_quad(&mut renderer, TextGlyphRunCacheKey(2), moved);
     assert!(kept.is_some());
     assert!(
@@ -382,7 +379,7 @@ fn a_draw_samples_as_it_asks_on_the_pixel_grid_and_filtered_off_it() {
 #[test]
 fn a_retained_run_no_frame_draws_gives_its_quads_back() {
     let (_lock, mut renderer) = test_renderer();
-    let quad = quad_at(0.0, renderer.text.glyph_atlas.texel());
+    let quad = quad_at(0.0, renderer.text.glyph_atlas.size());
     for key in [1, 2].map(TextGlyphRunCacheKey) {
         let kept = retain_quad(&mut renderer, key, quad);
         assert!(kept.is_some());
@@ -829,11 +826,11 @@ fn a_slanted_line_whose_corner_reaches_a_held_label_draws_after_it() {
 #[test]
 fn shared_glyphs_inside_their_scissor_draw_unclipped_within_their_bounds() {
     let glyphs = [(1.0, 1.0), (4.5, 2.0)].map(|(x, y)| GlyphInstance {
-        rect: [x, y, x + 2.0, y + 2.0],
-        ..quad_at(x, 1.0)
+        place: [x, y],
+        ..quad_at(x, 512)
     });
     let extent = glyphs.iter().fold(GlyphExtent::EMPTY, |mut extent, glyph| {
-        extent.add(glyph.rect);
+        extent.add(glyph.rect());
         extent
     });
     let identity = ViewportUniformParams {

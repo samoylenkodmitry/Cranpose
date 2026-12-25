@@ -21,6 +21,7 @@ use super::{
     ViewportUniformParams, draw_rect_is_visible_in_viewport,
     glyph_atlas::TextGlyphAtlas,
     glyph_cut_edges,
+    glyph_instance::AtlasTexels,
     glyph_writer::GlyphWriter,
     log_text_atlas_fallback, sampling_under,
     text_glyph_cache::{
@@ -237,14 +238,14 @@ impl TextResources {
         let hinting = self.glyph_mask_cache.static_hinting();
         let mut emptied_largest = false;
         for _ in 0..2 {
-            let texel = self.glyph_atlas.texel();
+            let atlas_texels = AtlasTexels::of_atlas(self.glyph_atlas.size());
             let mut writer = GlyphWriter {
+                atlas_texels,
                 atlas: &mut self.glyph_atlas,
                 masks: &mut self.glyph_mask_cache,
                 stats: upload.stats,
                 quads,
                 origin,
-                texel,
                 bounds: GlyphRunBounds::EMPTY,
                 full: false,
             };
