@@ -16,7 +16,8 @@ use super::{
     loss_drill::{FrameLoss, FrameLossObserver},
 };
 use crate::{
-    frame_pacer::{DisplayedFrame, EarlyTick, FramePacer, FrameStartMode, VsyncWake, untaken_tick},
+    displayed_frame::DisplayedFrame,
+    frame_pacer::{EarlyTick, FramePacer, FrameStartMode, VsyncWake, untaken_tick},
     gpu_loss::{LossDrill, LossSignal},
 };
 

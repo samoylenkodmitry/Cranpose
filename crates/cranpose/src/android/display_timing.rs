@@ -19,7 +19,7 @@ use std::sync::{Arc, mpsc::Sender};
 use ash::vk;
 use wgpu::hal::{Surface as _, api::Vulkan};
 
-use crate::frame_pacer::{DisplayedFrame, PresentLog};
+use crate::displayed_frame::{DisplayedFrame, PresentLog};
 
 /// Tags every present with a present time and hands on the records the
 /// swapchain returns for earlier ones.

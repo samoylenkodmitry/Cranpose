@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    frame_pacer::DisplayedFrame,
+    displayed_frame::DisplayedFrame,
     vsync_period::{MAX_VSYNC_PERIOD_NS, MIN_VSYNC_PERIOD_NS},
 };
 
