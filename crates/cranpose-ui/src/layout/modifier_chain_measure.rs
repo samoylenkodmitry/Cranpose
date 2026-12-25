@@ -407,6 +407,10 @@ impl LayoutBuilderState {
         placements: ChildPlacements<'_>,
     ) -> Outcome {
         let Some(start_revision) = parent.start_revision else {
+            parent
+                .parts
+                .layout_state()
+                .set_places_children_with_z_index(false);
             return Outcome::Stands;
         };
         if self.child_error.is_set() || parent.parts.cache().revision() != start_revision {
