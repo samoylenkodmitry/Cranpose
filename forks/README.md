@@ -911,6 +911,11 @@ creates no acceleration structure. An engine that builds the fork without
 `wgpu`'s default features, as Cranpose does, gets ray queries and
 acceleration structures only when it names `ray-tracing`.
 
+Such a build has no ray tracing error in `CommandEncoderError` either. A
+command that fails for ray tracing gives `MissingFeatures`, so the texts and
+the copies of `BuildAccelerationStructureError` and `RayTracingPassError`
+leave the binary.
+
 ### naga's SPIR-V writer formats no opcode name
 
 naga 31 checks the word count of each SPIR-V instruction it writes, and the
