@@ -84,6 +84,23 @@ pub(crate) struct SharedText<'a> {
     pub(crate) style: &'a SharedTextStyle,
 }
 
+pub(super) enum AnnotatedRef<'a> {
+    Borrowed(&'a AnnotatedString),
+    Owned(AnnotatedString),
+}
+
+impl std::ops::Deref for AnnotatedRef<'_> {
+    type Target = AnnotatedString;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(text) => text,
+            Self::Owned(text) => text,
+        }
+    }
+}
+
 impl<'a> LayoutSource<'a> {
     #[inline]
     pub(super) fn render_string(&self) -> &RenderString {
@@ -101,7 +118,7 @@ impl<'a> LayoutSource<'a> {
         }
     }
 
-    pub(super) fn with_annotated<R>(&self, f: impl FnOnce(&AnnotatedString) -> R) -> R {
+    pub(super) fn annotated(&self) -> AnnotatedRef<'a> {
         match self {
             Self::Borrowed { text, .. }
             | Self::Shared {
@@ -111,7 +128,7 @@ impl<'a> LayoutSource<'a> {
                         ..
                     },
                 ..
-            } => f(text),
+            } => AnnotatedRef::Borrowed(text),
             Self::Shared {
                 text:
                     SharedText {
@@ -119,10 +136,7 @@ impl<'a> LayoutSource<'a> {
                         ..
                     },
                 ..
-            } => {
-                let annotated = AnnotatedString::from(Arc::clone(render));
-                f(&annotated)
-            }
+            } => AnnotatedRef::Owned(AnnotatedString::from(Arc::clone(render))),
         }
     }
 

@@ -335,18 +335,13 @@ impl<'a> NodeSlices<'a> {
                 ordinal,
                 parts,
             } => {
-                let layout = node.with_node(|node| {
-                    node.as_any()
-                        .downcast_ref::<TextModifierNode>()?
-                        .measured_layout()
-                })?;
                 let rect = parts
                     .and_then(|parts| parts.placed_coordinator_rect(ordinal as usize, node_size))
                     .unwrap_or_else(|| Rect::from_size(node_size));
-                Some(DrawnText {
-                    rect,
-                    pan: None,
-                    layout,
+                node.with_node(|node| {
+                    node.as_any()
+                        .downcast_ref::<TextModifierNode>()?
+                        .drawn_text(rect)
                 })
             }
             Slices::Shared(shared) => shared.drawn_text(node_size),
@@ -470,7 +465,10 @@ impl<'a> ChainSlices<'a> {
 }
 
 #[inline]
-fn classify_non_empty_draw_chain(chain: &ModifierNodeChain) -> ChainSlices<'_> {
+fn classify_chain(chain: &ModifierNodeChain) -> ChainSlices<'_> {
+    if !chain_has_slice_work(chain) {
+        return ChainSlices::Empty;
+    }
     if let Some(words) = packed_words_of_chain(chain) {
         return if has_single_background(words) {
             ChainSlices::SingleBackground(words)
@@ -482,14 +480,6 @@ fn classify_non_empty_draw_chain(chain: &ModifierNodeChain) -> ChainSlices<'_> {
         Some((node, ordinal)) => ChainSlices::SingleText { node, ordinal },
         None => ChainSlices::General,
     }
-}
-
-#[inline]
-fn classify_chain(chain: &ModifierNodeChain) -> ChainSlices<'_> {
-    if !chain_has_slice_work(chain) {
-        return ChainSlices::Empty;
-    }
-    classify_non_empty_draw_chain(chain)
 }
 
 // Synthesizes a standalone `ModifierNodeSlices` for a single-background packed
@@ -549,8 +539,8 @@ impl DensitySource {
 }
 
 // Refreshes a node's cached slices when `freshness` is stale.
-#[cfg(not(target_arch = "wasm32"))]
-#[inline]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(crate) fn update_node_slices(
     modifier_chain: &mut ModifierChainHandle,
     parts: &Rc<LayoutParts>,
@@ -560,27 +550,7 @@ pub(crate) fn update_node_slices(
     if !freshness.is_stale() {
         return false;
     }
-    let (chain, cached) = modifier_chain.split_for_slices_mut();
-    if matches!(classify_chain(chain), ChainSlices::General) {
-        update_shared_slice_slot(chain, cached, parts, density.resolve());
-    } else {
-        clear_cached_slice_slot(cached);
-    }
-    true
-}
-
-#[cfg(target_arch = "wasm32")]
-#[inline(never)]
-pub(crate) fn update_node_slices(
-    modifier_chain: &mut ModifierChainHandle,
-    parts: &Rc<LayoutParts>,
-    density: DensitySource,
-    freshness: SlicesFreshness,
-) -> bool {
-    if !freshness.is_stale() {
-        return false;
-    }
-    let _ = refresh_node_slices(modifier_chain, parts, density, freshness);
+    let _ = refresh_node_slices(modifier_chain, parts, density, SlicesFreshness::Stale);
     true
 }
 
@@ -612,27 +582,8 @@ fn update_shared_slice_slot<'a>(
 
 // Refreshes stale slices if needed and returns a borrowed `NodeSlices` view
 // directly in one pass.
-#[cfg(not(target_arch = "wasm32"))]
-#[inline]
-pub(crate) fn refresh_node_slices<'a>(
-    modifier_chain: &'a mut ModifierChainHandle,
-    parts: &'a Rc<LayoutParts>,
-    density: DensitySource,
-    freshness: SlicesFreshness,
-) -> NodeSlices<'a> {
-    if freshness.is_stale() {
-        return refresh_stale_node_slices(modifier_chain, parts, density);
-    }
-    let (chain, cached) = modifier_chain.split_for_slices_mut();
-    match cached {
-        Some(shared) => NodeSlices::from_shared(shared),
-        None if !chain.capabilities().intersects(NodeCapabilities::DRAW) => NodeSlices::EMPTY,
-        None => refresh_uncached_draw_slices(chain, cached, parts, density),
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(crate) fn refresh_node_slices<'a>(
     modifier_chain: &'a mut ModifierChainHandle,
     parts: &'a Rc<LayoutParts>,
@@ -642,53 +593,30 @@ pub(crate) fn refresh_node_slices<'a>(
     let (chain, cached) = modifier_chain.split_for_slices_mut();
     match (freshness.is_stale(), cached) {
         (false, Some(shared)) => NodeSlices::from_shared(shared),
-        (stale, cached) => match classify_chain(chain).into_inline_slices(parts) {
-            Some(slices) => {
-                if stale {
-                    clear_cached_slice_slot(cached);
-                }
-                slices
+        (false, cached) => {
+            if !chain.capabilities().intersects(NodeCapabilities::DRAW) {
+                NodeSlices::EMPTY
+            } else {
+                refresh_uncached_or_stale_slices(chain, cached, parts, density, false)
             }
-            None => NodeSlices::from_shared(update_shared_slice_slot(
-                chain,
-                cached,
-                parts,
-                density.resolve(),
-            )),
-        },
+        }
+        (true, cached) => refresh_uncached_or_stale_slices(chain, cached, parts, density, true),
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[inline(never)]
-fn refresh_uncached_draw_slices<'a>(
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
+fn refresh_uncached_or_stale_slices<'a>(
     chain: &'a ModifierNodeChain,
     cached: &'a mut Option<Rc<ModifierNodeSlices>>,
     parts: &'a Rc<LayoutParts>,
     density: DensitySource,
+    clear_if_inline: bool,
 ) -> NodeSlices<'a> {
-    match classify_non_empty_draw_chain(chain).into_inline_slices(parts) {
-        Some(inline) => inline,
-        None => NodeSlices::from_shared(update_shared_slice_slot(
-            chain,
-            cached,
-            parts,
-            density.resolve(),
-        )),
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[inline(never)]
-fn refresh_stale_node_slices<'a>(
-    modifier_chain: &'a mut ModifierChainHandle,
-    parts: &'a Rc<LayoutParts>,
-    density: DensitySource,
-) -> NodeSlices<'a> {
-    let (chain, cached) = modifier_chain.split_for_slices_mut();
     match classify_chain(chain).into_inline_slices(parts) {
         Some(slices) => {
-            clear_cached_slice_slot(cached);
+            if clear_if_inline {
+                clear_cached_slice_slot(cached);
+            }
             slices
         }
         None => NodeSlices::from_shared(update_shared_slice_slot(
@@ -701,8 +629,8 @@ fn refresh_stale_node_slices<'a>(
 }
 
 // Reads a node's slices for scene lowering without mutating the cache.
-#[cfg(not(target_arch = "wasm32"))]
-#[inline]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(crate) fn read_node_slices<'a>(
     modifier_chain: &'a ModifierChainHandle,
     parts: &'a Rc<LayoutParts>,
@@ -724,28 +652,7 @@ pub(crate) fn read_node_slices<'a>(
     read_uncached_node_slices(modifier_chain.chain(), parts, density)
 }
 
-#[cfg(target_arch = "wasm32")]
-#[inline(never)]
-pub(crate) fn read_node_slices<'a>(
-    modifier_chain: &'a ModifierChainHandle,
-    parts: &'a Rc<LayoutParts>,
-    density: DensitySource,
-    freshness: SlicesFreshness,
-) -> NodeSlicesGuard<'a> {
-    if !freshness.is_stale()
-        && let Some(shared) = modifier_chain.cached_modifier_slices()
-    {
-        return NodeSlices::from_shared(shared).into_guard();
-    }
-    let chain = modifier_chain.chain();
-    classify_chain(chain).into_inline_slices(parts).map_or_else(
-        || read_slices_aside(chain, parts, density),
-        NodeSlices::into_guard,
-    )
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
 fn read_uncached_node_slices<'a>(
     chain: &'a ModifierNodeChain,
     parts: &'a Rc<LayoutParts>,

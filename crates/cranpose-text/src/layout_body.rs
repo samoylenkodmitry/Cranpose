@@ -41,11 +41,11 @@ pub(crate) struct LayoutBody {
     // The widest line with its indent.
     pub(crate) widest: f32,
     pub(crate) height: f32,
+    // The first line's height before the paragraph's edges trim it.
+    pub(crate) advance: f32,
     // What the width the lines wrap at follows: the max intrinsic width
     // rounded up to whole device pixels.
     pub(crate) content_width: f32,
-    // The id the layout's glyphs and line positions go by.
-    pub(crate) id: u32,
 }
 
 const _: () = assert!(
@@ -60,7 +60,7 @@ impl PartialEq for LayoutBody {
             && self.glyph_reach == other.glyph_reach
             && self.widest == other.widest
             && self.height == other.height
-            && self.advance() == other.advance()
+            && self.advance == other.advance
             && self.hold() == other.hold()
             && self.content_width == other.content_width
             && self.line_width() == other.line_width()
@@ -83,8 +83,8 @@ impl Default for LayoutBody {
             glyph_reach: Rect::default(),
             widest: 0.0,
             height: 0.0,
+            advance: 0.0,
             content_width: 0.0,
-            id: 0,
         }
     }
 }
@@ -220,22 +220,18 @@ impl LayoutBody {
     }
 
     #[inline]
-    pub(crate) fn advance(&self) -> f32 {
-        self.lines
-            .extras()
-            .and_then(|extras| extras.advance)
-            .unwrap_or(self.height)
+    pub(crate) fn id(&self) -> u32 {
+        self.lines.id()
     }
 
     #[inline]
-    pub(crate) fn set_advance(&mut self, advance: f32) {
-        if advance.to_bits() == self.height.to_bits() {
-            if let Some(extras) = self.lines.extras_mut_if_present() {
-                extras.advance = None;
-            }
-        } else {
-            self.lines.extras_mut().advance = Some(advance);
-        }
+    pub(crate) fn set_id(&mut self, id: u32) {
+        self.lines.set_id(id);
+    }
+
+    #[inline]
+    pub(crate) fn advance(&self) -> f32 {
+        self.advance
     }
 
     #[inline]
@@ -528,8 +524,9 @@ impl LayoutBody {
         self.glyph_reach = Rect::default();
         self.widest = 0.0;
         self.height = 0.0;
+        self.advance = 0.0;
         self.content_width = 0.0;
-        self.id = 0;
+        self.set_id(0);
         self.set_flags(0);
     }
 

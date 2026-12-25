@@ -24,7 +24,8 @@ pub struct DrawnText {
 }
 
 impl DrawnText {
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn from_prepared(
         rect: Rect,
         pan: Option<TextPanResolver>,

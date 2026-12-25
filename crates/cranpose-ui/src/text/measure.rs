@@ -63,6 +63,11 @@ pub struct TextMetrics {
     pub line_count: usize,
 }
 
+enum SingleLayoutOp<'a> {
+    New(Option<ShapedGlyphSource<'a>>),
+    Into(&'a mut TextLayout),
+}
+
 /// The app's fonts and the text engine its text lays out with, and the
 /// layouts and intrinsic widths recent passes used.
 pub(crate) struct TextService {
@@ -151,6 +156,7 @@ impl TextService {
     // The layout of `source` in `frame` with sizes in `units`: returns a
     // single-pointer `TextLayoutBody` when `allow_compact` is true and the
     // frame has no custom height limit or `ScaleDown` overflow.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn prepare_layout(
         &self,
         source: LayoutSource<'_>,
@@ -193,18 +199,17 @@ impl TextService {
         missed: Option<(TextKey, Miss)>,
         allow_compact: bool,
     ) -> PreparedLayout {
+        let annotated = source.annotated();
         let scales = frame.options.overflow.scale_down_min_font_size_sp();
         let layout = if let Some(min_font_size_sp) = scales {
             let style = source.shared_style();
-            let prepared = source.with_annotated(|text| {
-                Rc::new(self.lay_out_scaled_down(
-                    text,
-                    style,
-                    frame,
-                    (units, source.shaped()),
-                    min_font_size_sp,
-                ))
-            });
+            let prepared = Rc::new(self.lay_out_scaled_down(
+                &annotated,
+                style,
+                frame,
+                (units, source.shaped()),
+                min_font_size_sp,
+            ));
             self.keep_missed_entry(
                 missed,
                 &CachedEntry::Prepared(Rc::clone(&prepared)),
@@ -212,12 +217,9 @@ impl TextService {
             );
             return PreparedLayout::Prepared(prepared);
         } else {
-            self.lay_out_retired_body(&source, frame, units)
+            self.lay_out_retired_body(&annotated, &source, frame, units)
                 .unwrap_or_else(|| {
-                    let style = source.style();
-                    source.with_annotated(|text| {
-                        self.layout(text, style, frame, (units, source.shaped()))
-                    })
+                    self.layout(&annotated, source.style(), frame, (units, source.shaped()))
                 })
         };
         let can_compact = allow_compact
@@ -242,8 +244,7 @@ impl TextService {
             layout
         };
         let style = source.shared_style();
-        let prepared = source
-            .with_annotated(|text| Rc::new(PreparedTextLayout::new(text, style, layout, frame)));
+        let prepared = Rc::new(PreparedTextLayout::new(&annotated, style, layout, frame));
         self.keep_missed_entry(
             missed,
             &CachedEntry::Prepared(Rc::clone(&prepared)),
@@ -252,6 +253,7 @@ impl TextService {
         PreparedLayout::Prepared(prepared)
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn keep_missed_entry(
         &self,
         missed: Option<(TextKey, Miss)>,
@@ -267,6 +269,11 @@ impl TextService {
                 self.retire_evicted(evicted);
             }
         }
+    }
+
+    // Retires only the replaced string when the cache held no layout.
+    pub(crate) fn retire_text(&self, text: AnnotatedString) {
+        self.retired_strings.borrow_mut().retire_text(text);
     }
 
     // Retires a compact `TextLayoutBody` and its replaced string for the next
@@ -362,13 +369,15 @@ impl TextService {
 
     // Reuses a retired unshared `TextLayoutBody` in place for a changed text,
     // with zero `Rc<PreparedTextLayout>` or line/glyph buffer allocation.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn lay_out_retired_body(
         &self,
+        text: &AnnotatedString,
         source: &LayoutSource<'_>,
         frame: TextFrame,
         units: TextUnits,
     ) -> Option<TextLayout> {
-        if source.shaped().is_some() {
+        if source.shaped().is_some() || text.multi_paragraph().is_some() {
             return None;
         }
         let spare = self
@@ -376,16 +385,13 @@ impl TextService {
             .borrow_mut()
             .take(|body| !body.shares_lines())?;
         let mut layout = TextLayout::from_owned_body(spare);
-        let style = source.style();
-        source.with_annotated(|text| {
-            if text.multi_paragraph().is_some() {
-                layout = self.layout(text, style, frame, (units, None));
-            } else {
-                self.with_input(text, style, frame, units, |layouter, input, fonts| {
-                    layouter.layout_into(input, fonts, &mut layout);
-                });
-            }
-        });
+        self.layout_single_paragraph(
+            text,
+            source.style(),
+            frame,
+            units,
+            SingleLayoutOp::Into(&mut layout),
+        );
         Some(layout)
     }
 
@@ -467,17 +473,36 @@ impl TextService {
                 paragraphs.layout(input, layouter, fonts)
             });
         }
+        self.layout_single_paragraph(text, style, frame, units, SingleLayoutOp::New(shaped))
+            .expect("SingleLayoutOp::New returns a layout")
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn layout_single_paragraph(
+        &self,
+        text: &AnnotatedString,
+        style: &TextStyle,
+        frame: TextFrame,
+        units: TextUnits,
+        op: SingleLayoutOp<'_>,
+    ) -> Option<TextLayout> {
         self.with_input(
             text,
             style,
             frame,
             units,
-            |layouter, input, fonts| match shaped {
-                Some(ShapedGlyphSource::Layout(shaped)) => layouter.relayout(input, fonts, shaped),
-                Some(ShapedGlyphSource::Body(shaped)) => {
-                    layouter.relayout_from_body(input, fonts, shaped)
+            |layouter, input, fonts| match op {
+                SingleLayoutOp::New(Some(ShapedGlyphSource::Layout(shaped))) => {
+                    Some(layouter.relayout(input, fonts, shaped))
                 }
-                None => layouter.layout(input, fonts),
+                SingleLayoutOp::New(Some(ShapedGlyphSource::Body(shaped))) => {
+                    Some(layouter.relayout_from_body(input, fonts, shaped))
+                }
+                SingleLayoutOp::New(None) => Some(layouter.layout(input, fonts)),
+                SingleLayoutOp::Into(layout) => {
+                    layouter.layout_into(input, fonts, layout);
+                    None
+                }
             },
         )
     }

@@ -56,7 +56,8 @@ fn compact_size(body: &TextLayoutBody, (min_width, max_width): (f32, f32)) -> Si
     )
 }
 
-#[inline]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn compact_kept_size_and_widths(
     body: &TextLayoutBody,
     (min_width, max_width): (f32, f32),
@@ -384,7 +385,8 @@ impl TextLayoutCache {
 
     // The layout whose size the node takes, while it stands for the fonts
     // and the scale of `now`.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn measured_entry(&self, now: LayoutStamp) -> Option<MeasuredEntry<'_>> {
         match self.cache_part() {
             Self::OneBody {
@@ -499,6 +501,7 @@ impl TextLayoutCache {
 
     // The size of the layout held for `bounds` and the max widths that keep
     // it; `None` when the cache holds none.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn find_kept(
         &self,
         bounds: TextBounds,
@@ -525,7 +528,8 @@ impl TextLayoutCache {
     // which nothing else holds, realigned in place where it breaks into the
     // same lines there, as a width that animates asks for each frame, or one
     // that stands for the bounds as it is. `None` when none does.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn measure_in(
         &mut self,
         bounds: TextBounds,
@@ -545,18 +549,23 @@ impl TextLayoutCache {
                     return None;
                 }
                 let current = compact_widths(*flags, *max_width);
-                let held = match inline_kind(bounds.widths) {
-                    Some(next_fixed) if body.try_align_in_place(current, bounds.widths, align) => {
-                        *max_width = bounds.widths.1;
-                        if next_fixed {
-                            *flags |= BODY_FLAG_FIXED_WIDTH;
-                        } else {
-                            *flags &= !BODY_FLAG_FIXED_WIDTH;
+                let exact = current.0.to_bits() == bounds.widths.0.to_bits()
+                    && current.1.to_bits() == bounds.widths.1.to_bits();
+                let held = exact
+                    || match inline_kind(bounds.widths) {
+                        Some(next_fixed)
+                            if body.try_align_in_place(current, bounds.widths, align) =>
+                        {
+                            *max_width = bounds.widths.1;
+                            if next_fixed {
+                                *flags |= BODY_FLAG_FIXED_WIDTH;
+                            } else {
+                                *flags &= !BODY_FLAG_FIXED_WIDTH;
+                            }
+                            true
                         }
-                        true
-                    }
-                    _ => compact_kept_size_and_widths(body, current, bounds).is_some(),
-                };
+                        _ => compact_kept_size_and_widths(body, current, bounds).is_some(),
+                    };
                 if held {
                     *flags |= BODY_FLAG_MEASURED;
                     Some(MeasuredEntry::Compact {
@@ -575,6 +584,7 @@ impl TextLayoutCache {
     // Drops the layouts of `replaced`, a text the node shows no more, and
     // keeps the widths it measured them between. They retire in the text
     // service of `context`.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn retire(
         &mut self,
         replaced: AnnotatedString,
@@ -601,7 +611,7 @@ impl TextLayoutCache {
             }
             _ => {
                 if let Some(context) = context {
-                    context.text.retire(replaced, None);
+                    context.text.retire_text(replaced);
                 }
             }
         }
@@ -619,7 +629,8 @@ impl TextLayoutCache {
     // Attempts to hold a compact `body` inline in `OneBody` with zero
     // `Rc<PreparedTextLayout>` allocation. Returns `Err(body)` when the cache
     // already holds a layout or `widths`/`now` cannot sit inline.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn try_push_front_compact(
         &mut self,
         widths: (f32, f32),
@@ -724,27 +735,12 @@ impl TextLayoutCache {
     #[cold]
     #[inline(never)]
     pub(super) fn promote_measured_body(&mut self, layout: Rc<PreparedTextLayout>) {
-        let target = self.cache_part_mut();
-        if let Self::OneBody {
-            flags,
-            stamp,
-            max_width,
-            ..
-        } = *target
-        {
-            let widths = compact_widths(flags, max_width);
-            *target = Self::Many(Box::new(KeptLayouts {
-                layouts: smallvec![KeptLayout {
-                    min_width: widths.0,
-                    stamp: LayoutStamp(u32::from(stamp)),
-                    layout,
-                }],
-                measured: if (flags & BODY_FLAG_MEASURED) != 0 {
-                    Measured::Kept(0)
-                } else {
-                    Measured::Nothing
-                },
-            }));
+        let Some((measured, stamp, widths, _)) = self.take_one_body() else {
+            return;
+        };
+        self.push_front(widths.0, stamp, layout, None);
+        if measured {
+            self.mark_latest_measured();
         }
     }
 

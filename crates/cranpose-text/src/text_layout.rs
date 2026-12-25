@@ -93,7 +93,7 @@ pub(crate) fn align_body_in_place(body: &mut LayoutBody, width: f32, align: Text
     if body.align_lines(width, align) {
         let ink_reach = body.ink_reach();
         update_glyph_reach(body, ink_reach);
-        body.id = next_id();
+        body.set_id(next_id());
     }
 }
 
@@ -450,7 +450,7 @@ impl TextLayout {
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
         update_glyph_reach(body, ink_reach);
-        body.id = next_id();
+        body.set_id(next_id());
     }
 
     /// Whether another layout, a copy or one aligned at other widths, holds
@@ -469,7 +469,7 @@ impl TextLayout {
     /// or aligned again takes a new one, so a renderer keys what it drew of
     /// a layout by it; a clone keeps it.
     pub fn id(&self) -> u32 {
-        self.body.id
+        self.body.id()
     }
 
     /// Whether the text laid out again between `min_width` and `max_width`,
@@ -618,7 +618,7 @@ impl TextLayout {
     /// the font of one gives no box for it. Found at the first call and
     /// kept with the lines, which copies of the layout share.
     pub fn outline_box(&self) -> Option<Rect> {
-        outline_box_cached(self.body.id, &self.body)
+        outline_box_cached(self.body.id(), &self.body)
     }
 
     /// Whether the text had more lines than the line limit: Compose's

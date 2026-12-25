@@ -410,6 +410,8 @@ impl TextModifierNode {
         cache.push_front(min_width, now, prepared, promoted_prev);
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn drawn_from_entry(
         &self,
         entry: &MeasuredEntry<'_>,
@@ -509,7 +511,9 @@ impl TextModifierNode {
 
     // The text drawn for `rect` without allocating an `Rc<PreparedTextLayout>`
     // when the cache holds a compact `TextLayoutBody`.
-    fn drawn_text(&self, rect: cranpose_ui_graphics::Rect) -> Option<crate::DrawnText> {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(crate) fn drawn_text(&self, rect: cranpose_ui_graphics::Rect) -> Option<crate::DrawnText> {
         let now = LayoutStamp::now();
         self.with_cache(|cache| {
             let entry = cache.measured_entry(now)?;
@@ -518,18 +522,44 @@ impl TextModifierNode {
         .or_else(|| self.drawn_anew(now, rect))
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn ensure_measured(&self, cache: &mut TextLayoutCache, now: LayoutStamp) -> bool {
+        let Some(bounds) = cache.measured_bounds() else {
+            return false;
+        };
+        let align = self.style.paragraph_style.text_align;
+        if cache.measure_in(bounds, now, align).is_none() {
+            self.lay_out(cache, bounds, now);
+            cache.mark_latest_measured();
+        }
+        true
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn take_or_promote_measured(
+        &self,
+        cache: &mut TextLayoutCache,
+        now: LayoutStamp,
+    ) -> Option<Rc<PreparedTextLayout>> {
+        match cache.measured_entry(now)? {
+            MeasuredEntry::Compact { widths, body } => {
+                let layout = self.materialize_compact(body, widths, cache.rare());
+                cache.promote_measured_body(Rc::clone(&layout));
+                Some(layout)
+            }
+            MeasuredEntry::Prepared(layout) => Some(Rc::clone(layout)),
+        }
+    }
+
     #[inline(never)]
     fn drawn_anew(
         &self,
         now: LayoutStamp,
         rect: cranpose_ui_graphics::Rect,
     ) -> Option<crate::DrawnText> {
-        let align = self.style.paragraph_style.text_align;
         self.with_cache_mut(|cache| {
-            let bounds = cache.measured_bounds()?;
-            if cache.measure_in(bounds, now, align).is_none() {
-                self.lay_out(cache, bounds, now);
-                cache.mark_latest_measured();
+            if !self.ensure_measured(cache, now) {
+                return None;
             }
             let entry = cache.measured_entry(now)?;
             Some(self.drawn_from_entry(&entry, cache.rare(), rect))
@@ -538,18 +568,10 @@ impl TextModifierNode {
 
     // The layout the node measured, whose size it takes; `None` before it
     // measures.
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    pub(crate) fn measured_layout(&self) -> Option<Rc<PreparedTextLayout>> {
+    fn measured_layout(&self) -> Option<Rc<PreparedTextLayout>> {
         let now = LayoutStamp::now();
-        self.with_cache_mut(|cache| match cache.measured_entry(now)? {
-            MeasuredEntry::Compact { widths, body } => {
-                let layout = self.materialize_compact(body, widths, cache.rare());
-                cache.promote_measured_body(Rc::clone(&layout));
-                Some(layout)
-            }
-            MeasuredEntry::Prepared(layout) => Some(Rc::clone(layout)),
-        })
-        .or_else(|| self.measured_anew(now))
+        self.with_cache_mut(|cache| self.take_or_promote_measured(cache, now))
+            .or_else(|| self.measured_anew(now))
     }
 
     // The layout of the text in the bounds the node measured in last, for a
@@ -557,22 +579,11 @@ impl TextModifierNode {
     // such a node before it draws it.
     #[inline(never)]
     fn measured_anew(&self, now: LayoutStamp) -> Option<Rc<PreparedTextLayout>> {
-        let align = self.style.paragraph_style.text_align;
         self.with_cache_mut(|cache| {
-            let bounds = cache.measured_bounds()?;
-            if cache.measure_in(bounds, now, align).is_none() {
-                self.lay_out(cache, bounds, now);
-                cache.mark_latest_measured();
+            if !self.ensure_measured(cache, now) {
+                return None;
             }
-            let entry = cache.measured_entry(now)?;
-            Some(match entry {
-                MeasuredEntry::Compact { widths, body } => {
-                    let layout = self.materialize_compact(body, widths, cache.rare());
-                    cache.promote_measured_body(Rc::clone(&layout));
-                    layout
-                }
-                MeasuredEntry::Prepared(layout) => Rc::clone(layout),
-            })
+            self.take_or_promote_measured(cache, now)
         })
     }
 

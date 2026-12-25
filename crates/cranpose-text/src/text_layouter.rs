@@ -66,7 +66,6 @@ pub struct TextLayouter {
     line_box: LastLineBox,
     pending_hold: Option<WidthRange>,
     pending_shaped: usize,
-    pending_advance: f32,
     #[cfg(feature = "hyphenation")]
     hyphens: HyphenBreaks,
 }
@@ -168,8 +167,7 @@ impl TextLayouter {
         layout: &mut LayoutBody,
     ) -> f32 {
         let options = input.options.normalized();
-        (self.pending_shaped, self.pending_hold, self.pending_advance) =
-            (self.glyphs.len(), None, 0.0);
+        (self.pending_shaped, self.pending_hold) = (self.glyphs.len(), None);
         layout.glyphs = shaped
             .and_then(LayoutBody::shaped_glyphs)
             .cloned()
@@ -373,12 +371,11 @@ impl TextLayouter {
     pub(crate) fn finish_paragraphs(
         &mut self,
         (built, glyphs): (BuiltLines, ShapedGlyphs),
-        (hold, advance): (Option<WidthRange>, f32),
+        hold: Option<WidthRange>,
         (input, bottom): (&LayoutInput<'_>, f32),
         layout: &mut LayoutBody,
     ) {
-        (self.pending_shaped, self.pending_hold, self.pending_advance) =
-            (glyphs.len(), hold, advance);
+        (self.pending_shaped, self.pending_hold) = (glyphs.len(), hold);
         self.built = built;
         *self.glyphs = glyphs;
         self.finish_lines(input, bottom, layout);
@@ -404,7 +401,6 @@ impl TextLayouter {
         };
         let line_ctx = layout.line_context();
         self.built.store_into(&mut layout.lines, line_ctx);
-        layout.set_advance(self.pending_advance);
         layout.set_shaped(self.pending_shaped);
         layout.set_line_width(input.lengths.whole_width(layout.widest));
         let slack = input.lengths.fit_slack();
@@ -654,7 +650,7 @@ impl TextLayouter {
             0.0
         };
         if edges.first {
-            self.pending_advance = line_box.height / grid;
+            layout.advance = line_box.height / grid;
         }
         // Whole device pixels add up exactly; each edge is divided once.
         let baseline = (top.pixels + line_box.baseline - trim_top) / grid;

@@ -119,6 +119,7 @@ impl LayoutCache {
     // What the cache holds of `key` for `frame`, laid out as `admission`
     // says: a layout that breaks into the same lines, aligned to its widths,
     // or layouts at other widths only, or nothing.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn cached(
         &mut self,
         key: TextKey,
@@ -183,6 +184,7 @@ impl LayoutCache {
     // of `key` at other widths, or keeps it as `admission` says when the
     // cache held none. Returns the layout of the text that a full cache let
     // go for it, when the cache alone held that layout.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn keep(
         &mut self,
         key: TextKey,
@@ -228,6 +230,7 @@ impl LayoutCache {
     // pass asked for in the last `idle_passes`. Returns, in room that
     // `give_back` takes back, the layouts of those texts that the cache
     // alone held, which a tight heap drops too.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn begin_pass(
         &mut self,
         idle_passes: u64,

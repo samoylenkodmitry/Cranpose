@@ -136,7 +136,8 @@ impl TextLayoutBody {
     reason = "compact body conversion in its own module"
 )]
 impl TextLayout {
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(crate) fn from_arc_and_widths(
         body: Arc<LayoutBody>,
         (min_width, max_width): (f32, f32),
@@ -159,7 +160,8 @@ impl TextLayout {
     /// Packs `self` into a single-pointer [`TextLayoutBody`] when every
     /// width-dependent field can be reconstructed bit-for-bit from `widths`.
     /// Returns `Err(self)` unchanged otherwise.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn into_compact_body(
         self,
         (min_width, max_width): (f32, f32),
