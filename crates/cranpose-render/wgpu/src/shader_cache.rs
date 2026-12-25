@@ -13,7 +13,7 @@ use slot::{PipelineFactory, ShaderSource, SharedRuntimeStore};
 pub(crate) use validation::{ModuleFacts, RuntimeShaderModule};
 
 use crate::{
-    draw_cost::{DrawCosts, DrawSplit},
+    draw_cost::{DrawSplit, HeavyDraws},
     lazy_resource::LazyGpuResource,
     pending_pipelines::PendingPipeline,
     pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler, QueueState},
@@ -151,7 +151,7 @@ pub(crate) struct ShaderPipelineCache {
     /// The pipelines draws asked for, each noted once for the next launches.
     noted: FxHashSet<PipelineKey>,
     last_looks: LastLooks,
-    costs: DrawCosts,
+    heavy_draws: HeavyDraws,
     // The looks that no frame could draw yet and no build was asked for.
     #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
     waiting: Vec<cranpose_ui_graphics::look_program::LookProgram>,
@@ -211,7 +211,7 @@ impl ShaderPipelineCache {
             after_first_frame: Vec::new(),
             noted: FxHashSet::default(),
             last_looks: LastLooks::default(),
-            costs: DrawCosts::new(recorder.clone()),
+            heavy_draws: HeavyDraws::new(recorder.clone()),
             #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
             waiting: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -528,19 +528,29 @@ impl ShaderPipelineCache {
     // to be fast on the devices it ships for.
     fn note_cost(&mut self, shader: &RuntimeShader) {
         let mut own = crate::effect_renderer::framework_shader_sources();
-        if !own.any(|source| source == shader.source())
-            && let Some(facts) = self.known_facts(shader)
-        {
-            self.costs
+        if !own.any(|source| source == shader.source()) {
+            let facts = self.known_facts(shader).unwrap_or(ModuleFacts::UNKNOWN);
+            self.heavy_draws
                 .note_shader(shader.source_hash(), facts.operations);
         }
+    }
+
+    // Whether a draw of a shader that was drawn before could split.
+    #[inline]
+    pub(crate) fn may_split(&self) -> bool {
+        self.heavy_draws.may_split()
     }
 
     // How the draw of `shader` over `area` splits, where the GPU takes too
     // long for it. The shader's pipeline came from `get_or_create`.
     #[inline]
     pub(crate) fn split(&self, shader: &RuntimeShader, area: TargetRect) -> Option<DrawSplit> {
-        self.costs.split(shader.source_hash(), area)
+        self.heavy_draws.split(shader.source_hash(), area)
+    }
+
+    // Takes up what earlier launches learned from the app's heavy draws.
+    pub(crate) fn resume_draw_costs(&self, earlier: Vec<u8>) {
+        self.heavy_draws.resume(earlier);
     }
 
     fn is_ready_without_queueing_state(&self, key: PipelineKey) -> bool {

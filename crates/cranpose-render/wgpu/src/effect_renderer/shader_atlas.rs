@@ -56,12 +56,6 @@ pub(crate) struct PreparedShaderDraw {
     pub(crate) split: Option<Box<DrawSplit>>,
 }
 
-impl PreparedShaderDraw {
-    pub(crate) fn scissor(&self) -> Option<TargetRect> {
-        self.scissor
-    }
-}
-
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "shader atlas batching in its file"
@@ -214,32 +208,36 @@ impl EffectRenderer {
             }
             let count = u32::try_from(prepared.len()).unwrap_or(u32::MAX);
             let viewport = (target.width, target.height);
+            let bounds = AtlasViewportBounds::WithinTarget;
             let mut passes = 0;
-            // Draws that stay whole share a pass, up to the next one that splits.
-            for run in prepared.chunk_by(|a, b| a.split.is_none() && b.split.is_none()) {
-                if let [draw] = run
-                    && let Some(split) = &draw.split
-                    && let Some(item) = draw_items.next()
-                {
-                    let pass = (target, (label, &target.view, load_op));
-                    let texture = atlas_texture(&item);
-                    passes +=
-                        self.encode_prepared_rows(recorder, device, pass, (draw, split), texture);
-                } else {
+            let mut rest = prepared.iter();
+            loop {
+                // Draws that stay whole share a pass, up to one that splits.
+                let split = {
                     let mut raw_pass = recorder.begin_color_pass(label, &target.view, load_op);
-                    let mut pass = TrackedPass::new(
-                        &mut raw_pass,
-                        viewport,
-                        AtlasViewportBounds::WithinTarget,
-                    );
-                    for (draw, item) in run.iter().zip(&mut *draw_items) {
-                        let scissor = draw.scissor.unwrap_or((0, 0, viewport.0, viewport.1));
+                    let mut pass = TrackedPass::new(&mut raw_pass, viewport, bounds);
+                    loop {
+                        let Some((draw, item)) = rest.next().zip(draw_items.next()) else {
+                            break None;
+                        };
                         let texture = atlas_texture(&item);
+                        if draw.split.is_some() {
+                            break Some((draw, texture));
+                        }
+                        let scissor = draw.scissor.unwrap_or((0, 0, viewport.0, viewport.1));
                         self.draw_prepared_shader_rect(&mut pass, draw, texture, scissor);
                     }
-                    passes += 1;
-                }
+                };
+                passes += 1;
+                let Some((draw, texture)) = split else {
+                    break;
+                };
                 load_op = wgpu::LoadOp::Load;
+                let pass = ((label, &target.view, load_op), viewport, bounds);
+                passes += self.encode_prepared_rows(recorder, device, pass, draw, texture);
+                if rest.len() == 0 {
+                    break;
+                }
             }
             self.debug_effects
                 .set(self.debug_effects.get().saturating_add(count));

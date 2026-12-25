@@ -95,14 +95,14 @@ fn submit_with_timing(
     let pass_labels = take_render_pass_labels();
     if finish_ms + submit_ms >= threshold_ms {
         let pass_total: u32 = pass_labels.iter().map(|(_, count)| count).sum();
-        let mut split = String::new();
-        for (label, count) in &pass_labels {
-            use std::fmt::Write;
-            let _ = write!(split, " [{label}]={count}");
-        }
+        let split = pass_labels
+            .iter()
+            .map(|(label, count)| format!("[{label}]={count}"))
+            .collect::<Vec<_>>()
+            .join(" ");
         log::warn!(
             "[wgpu-render-stage:submit] finish_ms={finish_ms:.3} submit_ms={submit_ms:.3} \
-             upload_writes={upload_writes} passes={pass_total}{split}"
+             upload_writes={upload_writes} passes={pass_total} {split}"
         );
     }
     (submission, upload_writes)

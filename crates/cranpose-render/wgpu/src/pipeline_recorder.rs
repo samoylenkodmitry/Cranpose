@@ -12,10 +12,7 @@ use std::sync::{
 
 use web_time::{Duration, Instant};
 
-use crate::{
-    draw_cost::Pace,
-    pipeline_records::{Recorded, RecordedPipelines, ShaderPipelineRecord},
-};
+use crate::pipeline_records::{Recorded, RecordedPipelines, ShaderPipelineRecord};
 
 /// How long after a renderer's first frame its draws are its first screen's.
 pub(crate) const FIRST_SCREEN_SPAN: Duration = Duration::from_secs(2);
@@ -263,24 +260,9 @@ impl PipelineRecorder {
         }
     }
 
-    // Takes up the pace that an earlier launch told.
-    pub(crate) fn resume_pace(&self, pace: Option<Pace>) {
-        let mut drawn = self.drawn();
-        drawn.pace = drawn.pace.or(pace);
-    }
-
-    pub(crate) fn pace(&self) -> Option<Pace> {
-        self.drawn().pace
-    }
-
-    // Notes how fast the GPU runs heavy draws. A pace near the known one
-    // leaves the records as they are.
-    pub(crate) fn note_pace(&self, pace: Pace) {
-        let known = &mut self.drawn().pace;
-        if known.is_some_and(|Pace(known)| pace.0.abs_diff(known) <= known / 4) {
-            return;
-        }
-        *known = Some(pace);
+    // Keeps what the heavy draws of the app's shaders told.
+    pub(crate) fn note_draw_costs(&self, known: Vec<u8>) {
+        self.drawn().draw_costs = known;
         self.changed();
     }
 

@@ -15,7 +15,7 @@ use crate::{
         BUILD_KEY_LEN, PERSIST_LOCK, file_header_bytes, file_path, write_atomic_parts,
     },
     pipeline_recorder::PipelineRecorder,
-    pipeline_records::{PipelineRecords, Recorded, ShaderPipelineRecord},
+    pipeline_records::{PipelineRecords, Recorded, ShaderPipelineRecord, last_learned},
 };
 
 const RECORDED_LAUNCHES: u8 = 4;
@@ -54,7 +54,7 @@ fn merge_records(base: &PipelineRecords, on_disk: PipelineRecords) -> PipelineRe
         shapes: merge_recorded_entries(&base.shapes, on_disk.shapes),
         shaders,
         fixed: merge_recorded_entries(&base.fixed, on_disk.fixed),
-        pace: on_disk.pace.or(base.pace),
+        draw_costs: last_learned(&on_disk.draw_costs, &base.draw_costs).to_vec(),
         from_other_build: false,
     }
 }
@@ -142,7 +142,7 @@ fn write_file(job: &mut WatcherJob) {
     let path = &job.path;
     let previous = &job.previous;
     let recorder = &job.recorder;
-    let pace = recorder.pace().or(previous.pace);
+    let draw_costs = last_learned(&recorder.drawn().draw_costs, &previous.draw_costs).to_vec();
     let blob = cache
         .and_then(|cache| {
             crate::pipeline_disk_cache::note_whole_read();
@@ -172,7 +172,7 @@ fn write_file(job: &mut WatcherJob) {
             let fixed = recent(&drawn.fixed, &prev_fixed);
             let count = shapes.len() + shaders.len() + fixed.len();
             (
-                file_header_bytes(job.build_key, &shapes, &shaders, &fixed, pace),
+                file_header_bytes(job.build_key, &shapes, &shaders, &fixed, &draw_costs),
                 count,
             )
         } else {
@@ -183,7 +183,13 @@ fn write_file(job: &mut WatcherJob) {
             };
             let count = previous.shapes.len() + shaders.len() + prev_fixed.len();
             (
-                file_header_bytes(job.build_key, &previous.shapes, &shaders, &prev_fixed, pace),
+                file_header_bytes(
+                    job.build_key,
+                    &previous.shapes,
+                    &shaders,
+                    &prev_fixed,
+                    &draw_costs,
+                ),
                 count,
             )
         }

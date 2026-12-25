@@ -369,13 +369,16 @@ fn kept_module(
     )
 }
 
+// The operations a pixel of a shader whose module nobody read: many, because a
+// draw that splits without need costs one frame, and its time corrects this.
+const UNREAD: u64 = 1 << 17;
+
 impl ModuleFacts {
-    // Facts that hold of any shader, and no work: a shader without a module
-    // draws nothing.
+    // Facts that hold of any shader.
     pub(super) const UNKNOWN: Self = Self {
         position_independent: false,
         sizes_input: true,
-        operations: 0,
+        operations: UNREAD,
     };
 }
 

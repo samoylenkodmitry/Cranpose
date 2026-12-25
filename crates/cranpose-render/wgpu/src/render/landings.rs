@@ -201,9 +201,10 @@ impl GpuRenderer {
 
     // Queues visited-screen records on the warm-up lane for idle compilation.
     pub(crate) fn warm_visited(&mut self, records: &[u8]) {
-        let records =
+        let mut records =
             crate::pipeline_records::decode_visited(records, self.pipelines.adapter_backend);
-        self.pipelines.recorder.resume_pace(records.pace);
+        let learned = std::mem::take(&mut records.draw_costs);
+        self.effect_renderer.shader_cache.resume_draw_costs(learned);
         if records.shapes.is_empty() && records.shaders.is_empty() && records.fixed.is_empty() {
             return;
         }

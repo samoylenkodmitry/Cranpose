@@ -382,7 +382,7 @@ impl DevicePipelineCache {
             return cache;
         }
         let recorder = PipelineRecorder::default();
-        recorder.resume_pace(records.pace);
+        recorder.drawn().draw_costs.clone_from(&records.draw_costs);
         let watcher = pipeline_disk_cache::spawn_persist_watcher(
             cache.clone(),
             #[cfg(vulkan_spirv_cache)]

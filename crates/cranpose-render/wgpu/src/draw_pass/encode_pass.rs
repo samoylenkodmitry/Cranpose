@@ -190,9 +190,6 @@ impl GpuRenderer {
         };
         batches.clear();
         scratch.batches = batches;
-        for (descriptor, painted) in scratch.ahead.drain(..) {
-            recorder.release_transient_offscreen(descriptor, painted);
-        }
         result
     }
 
@@ -216,25 +213,54 @@ impl GpuRenderer {
             crate::anv_fast_clear::PreClearPass::new(target, layout, depth),
             &mut load_op,
         );
-        let draw_result = {
-            let frame = PassFrame {
-                size: (target.width, target.height),
-                depth,
-            };
-            let bounds = self.surface_atlases.viewport_bounds();
-            let mut pass = self.begin_scene_pass(recorder, label, target, load_op, depth);
-            let mut tracked = TrackedPass::new(&mut pass, frame.size, bounds);
-            self.anv_fast_clear.draw_pre_clear(&mut tracked, &pre_clear);
-            self.draw_batches(
-                &mut tracked,
-                frame,
-                (batches, segments),
-                PassCmds::from_scratch(scratch),
-                (buffers, &scratch.pending_retained),
-            )
+        let mut pre_clear = Some(pre_clear);
+        let frame = PassFrame {
+            size: (target.width, target.height),
+            depth,
         };
-        self.anv_fast_clear.finish_pass(&self.device, &pre_clear);
-        draw_result
+        let bounds = self.surface_atlases.viewport_bounds();
+        let (mut whole, mut parts) = batches.split_at(scratch.first_split.unwrap_or(batches.len()));
+        // A shader that takes the GPU too long for one submit ends the pass,
+        // because no submit ends within one. A pass with a runtime shader has
+        // no depth buffer that the next pass would miss.
+        loop {
+            let draw_result = {
+                let mut pass = self.begin_scene_pass(recorder, label, target, load_op, depth);
+                let mut tracked = TrackedPass::new(&mut pass, frame.size, bounds);
+                if let Some(pre_clear) = &pre_clear {
+                    self.anv_fast_clear.draw_pre_clear(&mut tracked, pre_clear);
+                }
+                self.draw_batches(
+                    &mut tracked,
+                    frame,
+                    (whole, segments),
+                    PassCmds::from_scratch(scratch),
+                    (buffers, &scratch.pending_retained),
+                )
+            };
+            if let Some(pre_clear) = pre_clear.take() {
+                self.anv_fast_clear.finish_pass(&self.device, &pre_clear);
+            }
+            draw_result?;
+            let Some((Batch::Shader(slot, prepared), rest)) = parts.split_first() else {
+                return Ok(());
+            };
+            load_op = wgpu::LoadOp::Load;
+            let passes = self.effect_renderer.encode_prepared_rows(
+                recorder,
+                &self.device,
+                ((label, target.view, load_op), frame.size, bounds),
+                prepared,
+                slot.bind_group(segments)?,
+            );
+            recorder.record_passes(passes);
+            if rest.is_empty() {
+                return Ok(());
+            }
+            recorder.record_pass();
+            let next = rest.iter().position(|batch| batch.split().is_some());
+            (whole, parts) = rest.split_at(next.unwrap_or(rest.len()));
+        }
     }
 
     pub(crate) fn pass_uses_depth(&self, segments: PassSegments<'_>) -> bool {
@@ -322,7 +348,6 @@ impl GpuRenderer {
                 | Batch::Arena { .. }
                 | Batch::RetainedShapes(_)
                 | Batch::Shader(..)
-                | Batch::Ahead(_)
                 | Batch::Instant(..) => {}
             }
         }
@@ -552,7 +577,6 @@ impl GpuRenderer {
                 }
                 Batch::Composite(..)
                 | Batch::Shader(..)
-                | Batch::Ahead(_)
                 | Batch::Projective(..)
                 | Batch::Instant(..) => {
                     self.draw_layer(pass, frame, batch, segments, buffers)?;
@@ -632,16 +656,6 @@ impl GpuRenderer {
                 prepared,
                 slot.bind_group(segments)?,
             ),
-            Batch::Ahead(ahead) => {
-                let (painted, prepared) = &**ahead;
-                let texture = painted.cached_bind_group();
-                self.effect_renderer.draw_prepared_composite(
-                    pass,
-                    (&self.device, target_size),
-                    prepared,
-                    texture.ok_or("a shader drawn ahead without its bind group")?,
-                );
-            }
             Batch::Projective(slot, prepared) => {
                 self.effect_renderer.draw_prepared_projective_composite(
                     pass,

@@ -249,13 +249,14 @@ fn first_frame(shown: Shown) -> (RenderStatsSnapshot, CapturedFrame) {
 
 #[test]
 fn a_draw_too_long_for_one_submit_keeps_its_picture() {
-    for page in PAGES {
-        let (whole, picture) = first_frame((page, Weight::Light, 1.0));
+    let see_through = PAGES.map(|page| (page, 0.6));
+    for (page, opacity) in PAGES.map(|page| (page, 1.0)).into_iter().chain(see_through) {
+        let (whole, picture) = first_frame((page, Weight::Light, opacity));
         assert!(
             support::distinct_colors(&picture.pixels) > 500,
             "{page:?} shows its shader"
         );
-        let (split, cut) = first_frame((page, Weight::Heavy, 1.0));
+        let (split, cut) = first_frame((page, Weight::Heavy, opacity));
         assert!(
             split.submit_count > whole.submit_count + 1,
             "{page:?}: {split:?}"
@@ -263,24 +264,10 @@ fn a_draw_too_long_for_one_submit_keeps_its_picture() {
         let differing = support::differing_pixels(WIDTH, &picture.pixels, &cut.pixels);
         assert!(
             differing.is_empty(),
-            "{page:?} in {} submits: {}",
+            "{page:?} at {opacity} in {} submits: {}",
             split.submit_count,
             support::describe_differing(&differing)
         );
-    }
-}
-
-#[test]
-fn a_see_through_draw_in_rows_stays_within_one_step() {
-    for page in PAGES {
-        let (whole, picture) = first_frame((page, Weight::Light, 0.6));
-        let (split, cut) = first_frame((page, Weight::Heavy, 0.6));
-        assert!(
-            split.submit_count > whole.submit_count,
-            "{page:?}: {split:?}"
-        );
-        let label = format!("{page:?}");
-        support::page_pair::assert_within_one_lsb(&label, WIDTH, &picture.pixels, &cut.pixels);
     }
 }
 

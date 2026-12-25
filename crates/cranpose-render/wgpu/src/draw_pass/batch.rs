@@ -1,15 +1,13 @@
-use std::rc::Rc;
-
 use cranpose_ui_graphics::BlendMode;
 
 use super::{
     PassScratch, PassSegment, ResolvedComposite, pass_segment::PassSegments, tracked_pass::DrawKind,
 };
 use crate::{
+    draw_cost::DrawSplit,
     effect_renderer::{PreparedCompositeDraw, PreparedProjectiveComposite, PreparedShaderDraw},
     idle_pool::FrameScratch,
     instant_triangles::InstantDraw,
-    offscreen::OffscreenTarget,
     render::{PassDepth, RunStage, StoreRunBatch, TargetRect},
     retained_pass::RetainedChunkKey,
     run_store::RunDrawCall,
@@ -156,8 +154,6 @@ pub(super) enum Batch {
     },
     Composite(CompositeSlot, PreparedCompositeDraw),
     Shader(CompositeSlot, PreparedShaderDraw),
-    // What a shader too long for one submit drew into a target of its own.
-    Ahead(Box<(Rc<OffscreenTarget>, PreparedCompositeDraw)>),
     Projective(CompositeSlot, PreparedProjectiveComposite),
     Instant(Option<CompositeSlot>, InstantDraw),
     RetainedShapes(u32),
@@ -176,6 +172,14 @@ impl Batch {
         }
     }
 
+    // How a shader's batch splits that takes the GPU too long for one submit.
+    pub(super) fn split(&self) -> Option<&DrawSplit> {
+        match self {
+            Self::Shader(_, prepared) => prepared.split.as_deref(),
+            _ => None,
+        }
+    }
+
     pub(super) fn kind(&self) -> DrawKind {
         match self {
             Self::StoreRun { .. } | Self::Arena { .. } | Self::RetainedShapes(_) => {
@@ -184,9 +188,7 @@ impl Batch {
             Self::Images { .. } => DrawKind::Images,
             Self::Glyphs { .. } | Self::RetainedGlyphs(_) => DrawKind::Glyphs,
             Self::Shadows { .. } => DrawKind::Shadows,
-            Self::Composite(..) | Self::Shader(..) | Self::Ahead(_) | Self::Projective(..) => {
-                DrawKind::Layers
-            }
+            Self::Composite(..) | Self::Shader(..) | Self::Projective(..) => DrawKind::Layers,
             Self::Instant(..) => DrawKind::StandIns,
         }
     }

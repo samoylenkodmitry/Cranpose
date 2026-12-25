@@ -163,7 +163,7 @@ fn merge_records_keeps_sibling_entries_without_promoting_old_build_shaders() {
             age: 0,
             first_screen: false,
         }],
-        pace: None,
+        draw_costs: Vec::new(),
         from_other_build: false,
     };
     let on_disk = PipelineRecords {
@@ -182,7 +182,7 @@ fn merge_records_keeps_sibling_entries_without_promoting_old_build_shaders() {
             age: 0,
             first_screen: true,
         }],
-        pace: None,
+        draw_costs: Vec::new(),
         from_other_build: false,
     };
 
