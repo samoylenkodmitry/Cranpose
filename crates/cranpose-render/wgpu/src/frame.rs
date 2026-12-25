@@ -6,7 +6,6 @@ use std::{
     sync::Arc,
 };
 
-use cranpose_core::NodeId;
 use cranpose_render_common::{graph::quad_bounds, raster_cache::LayerRasterCacheKey};
 use cranpose_ui_graphics::{
     BlendMode, Color, FrontPolygon, MAX_SUBSTRATES, Point, Rect, RenderEffect, RuntimeShader,
@@ -34,7 +33,7 @@ use crate::{
     opaque_prefix::{OpaquePrefix, PageFill, PrefixContext, opaque_cover_z, page_fill_color},
     pending_pipelines::RetainedPixels,
     render::{GpuRenderer, admission_gate::AdmissionGate},
-    scene::{BackdropLayer, DrawOp, EffectLayer, draw_op_z},
+    scene::{DrawOp, EffectLayer, draw_op_z},
     scenes::SceneView,
     scissor::scissor_in_target,
 };
@@ -1393,9 +1392,7 @@ fn region_tuple((x, y, width, height): TexelRect) -> (f32, f32, f32, f32) {
 /// a shader after a blur reads its input in the result texture and finds
 /// the substrate there.
 use capture::CaptureScratch;
-use stage_plan::{
-    AtlasView, ResolveStages, StageLayout, StagePlanScratch, expanded_backdrop_rect, to_rect,
-};
+use stage_plan::{AtlasView, ResolveStages, StageLayout, StagePlanScratch, to_rect};
 
 /// What a stage renders beside its capture atlas: the texture holding the
 /// blurred regions, per atlas member the downscaled slot its blur wrote,
@@ -2031,11 +2028,11 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             return;
         }
         let backdrop = &pass.layer.backdrop_layers()[index];
-        let Some(item) = plan_backdrop(backdrop, z, pass.scale, window, pass.capture_bounds())
+        let Some(mut item) = plan_backdrop(backdrop, z, pass.scale, window, pass.capture_bounds())
         else {
             return;
         };
-        if self.backdrop_draws_now(&item) {
+        if self.backdrop_draws_now(&mut item) {
             stages.push(item);
         } else if let Some(placeholder) = self.backdrop_placeholder(&item, pass.scale) {
             pass.pending.push(placeholder);

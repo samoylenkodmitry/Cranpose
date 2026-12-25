@@ -127,7 +127,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if cache_keys_use_pending
             && items
                 .iter()
-                .any(|item| item.node_id.is_some() && item.batched.is_some())
+                .any(|item| item.node_id.is_some() && item.is_kept())
         {
             ensure_sorted_by_key(pass.pending, composite_z);
         }
@@ -146,7 +146,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         cache_keys_use_pending: bool,
     ) -> Option<LayerRasterCacheKey> {
         let node_id = item.node_id?;
-        let effect = item.batched?;
+        let input_hash = item.input_hash()?;
         if !cache_keys_use_pending {
             return None;
         }
@@ -170,18 +170,19 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return None;
         }
         layout.hash(&mut hasher);
-        let [x, y, width, height] = if layout == 0
-            || effect.shader().is_none()
-            || effect.substrates().contains(&SubstrateSpec::Mean)
-        {
-            item.layer_pixel_rect()
-        } else {
+        let in_slot = layout != 0
+            && item.batched.is_some_and(|effect| {
+                effect.shader().is_some() && !effect.substrates().contains(&SubstrateSpec::Mean)
+            });
+        let [x, y, width, height] = if in_slot {
             [0.0, 0.0, item.capture_rect.width, item.capture_rect.height]
+        } else {
+            item.layer_pixel_rect()
         };
         Some(LayerRasterCacheKey::backdrop_effect(
             Some(node_id),
             hasher.finish(),
-            effect.input_hash(),
+            input_hash,
             Rect {
                 x,
                 y,
@@ -392,14 +393,15 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             effect: backdrop,
             rounded_mask: grid_rounded_mask(child, snap, scale),
             batched: batched_effect(backdrop),
+            heavy: false,
             stage: 0,
             support: Some(support),
         };
-        if !self.backdrop_draws_now(&item) {
+        if !self.backdrop_draws_now(&mut item) {
             return Ok(self.backdrop_placeholder(&item, scale));
         }
         let cache_keys_use_pending = backdrop_cache_keys_use_pending(pass);
-        if cache_keys_use_pending && item.node_id.is_some() && item.batched.is_some() {
+        if cache_keys_use_pending && item.node_id.is_some() && item.is_kept() {
             ensure_sorted_by_key(pass.pending, composite_z);
         }
         if item

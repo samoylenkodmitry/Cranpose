@@ -65,8 +65,6 @@ pub(crate) struct PassScratch {
     pub(super) current_segment: u32,
     pub(super) next_composite: u32,
     pub(super) composite_draws: u32,
-    // The first batch that takes the GPU too long for one submit.
-    pub(super) first_split: Option<usize>,
 }
 
 /// Where the image draws an item appends start in a pass's scratch.
@@ -95,7 +93,6 @@ impl PassScratch {
         self.current_segment = 0;
         self.next_composite = 0;
         self.composite_draws = 0;
-        self.first_split = None;
     }
 
     // Opens a frame: stand-in triangles keep their storage only while

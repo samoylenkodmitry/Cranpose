@@ -18,6 +18,8 @@ use crate::support;
 
 thread_local! {
     static PHASE: Cell<Option<MutableState<f32>>> = const { Cell::new(None) };
+    // Where a card stands that no shader reads.
+    static AWAY: Cell<Option<MutableState<f32>>> = const { Cell::new(None) };
 }
 
 const WIDTH: u32 = 480;
@@ -60,7 +62,7 @@ enum Weight {
 fn shader(page: Page, weight: Weight, opacity: f32, phase: f32) -> RuntimeShader {
     // A shader that reads its position in the target draws in a pass of its own.
     let pixel = match page {
-        Page::Tail | Page::Swatches => "floor(input.uv * region.zw)",
+        Page::Tail | Page::Swatches | Page::Backdrops => "floor(input.uv * region.zw)",
         _ => "input.position.xy",
     };
     let bound = match weight {
@@ -182,6 +184,8 @@ fn Scene(page: Page, weight: Weight, opacity: f32) {
         shader.set_batched_source(page == Page::Backdrops);
         RenderEffect::runtime_shader(shader)
     };
+    let away = rememberMutableStateOf(|| 0.0f32);
+    AWAY.with(|slot| slot.set(Some(away)));
     let ground = Color(0.2, 0.3, 0.25, 1.0);
     Box(
         sized(WIDTH as f32, HEIGHT as f32).background(ground),
@@ -223,6 +227,7 @@ fn Scene(page: Page, weight: Weight, opacity: f32) {
                 Page::Space => PaintedMesh(paint()),
             }
             Card((200.0, 160.0), (160.0, 90.0), Color(0.3, 0.8, 0.5, 1.0));
+            Card((445.0, away.get()), (30.0, 40.0), Color(0.9, 0.5, 0.1, 1.0));
         },
     );
 }
@@ -291,4 +296,32 @@ fn a_draw_that_proved_fast_is_one_submit_again() {
     let settled = heavy[5].0;
     assert_eq!(settled, light[5].0, "three rounds a pixel are fast");
     assert!(light[5].1 == heavy[5].1, "the same picture");
+}
+
+#[test]
+fn a_heavy_draw_over_still_content_is_kept() {
+    // The draws of the shader and the picture of each frame while a card moves
+    // that the shader does not read.
+    let frames = |page, weight| {
+        let (_lock, renderer) = support::headless_renderer_parts().expect("the test needs a GPU");
+        let mut shell = shell(renderer, (page, weight, 0.6));
+        let away = AWAY.with(Cell::get).expect("the page is composed");
+        let frames = (0..4u8).map(|frame| {
+            shell.debug_enter_app_context(|| away.set(f32::from(frame) * 30.0));
+            let (stats, frame) = support::update_and_capture(&mut shell, WIDTH, HEIGHT);
+            (stats.effect_applies, frame.pixels)
+        });
+        frames.collect::<Vec<_>>()
+    };
+    for page in [Page::Layer, Page::Tail, Page::Chain, Page::Backdrops] {
+        let (light, heavy) = (frames(page, Weight::Light), frames(page, Weight::Heavy));
+        assert!(light[0].1 != light[3].1, "{page:?}: the card moves");
+        assert!(heavy[0].0 > 0, "{page:?}: the first frame draws the shader");
+        for (at, (light, heavy)) in light.iter().zip(&heavy).enumerate() {
+            assert!(light.1 == heavy.1, "{page:?}: the same picture {at}");
+        }
+        // What the first draw told of the GPU's pace moves no kept picture.
+        let again = heavy[1..].iter().map(|frame| frame.0).collect::<Vec<_>>();
+        assert_eq!(again, [0; 3], "{page:?}: later frames draw no shader");
+    }
 }

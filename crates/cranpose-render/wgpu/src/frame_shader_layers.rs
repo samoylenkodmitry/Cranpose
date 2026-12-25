@@ -147,18 +147,54 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 .position_independent(shader)
     }
 
-    // Whether a child's runtime shader can draw in the final pass over the
-    // child's content: the shader must apply the child's clip and alpha
-    // itself unless the child has neither.
+    // Whether a child's runtime shader can draw over `size` pixels in the
+    // final pass over the child's content: the shader must apply the child's
+    // clip and alpha itself unless the child has neither, and the GPU must be
+    // done with it in one submit.
     pub(super) fn shader_tail_composites(
         &mut self,
         child: &ChildLayer,
         shader: &RuntimeShader,
+        size: (u32, u32),
     ) -> bool {
         let plain = child.alpha >= 1.0 && child.corner_radii.is_none();
         child.blend_mode == BlendMode::SrcOver
             && (plain || shader.batched_source())
             && self.shader_only_atlas_eligible(shader)
+            && !self.is_heavy(shader, size)
+    }
+
+    pub(super) fn is_heavy(&mut self, shader: &RuntimeShader, size: (u32, u32)) -> bool {
+        let cache = &mut self.renderer.effect_renderer.shader_cache;
+        cache.is_heavy(shader, size)
+    }
+
+    // Whether a shader of `effect` over `size` pixels takes the GPU too long
+    // for one submit.
+    pub(super) fn effect_is_heavy(&mut self, effect: &RenderEffect, size: (u32, u32)) -> bool {
+        match effect {
+            RenderEffect::Shader { shader } => self.is_heavy(shader, size),
+            RenderEffect::Chain { first, second } => {
+                self.effect_is_heavy(first, size) || self.effect_is_heavy(second, size)
+            }
+            _ => false,
+        }
+    }
+
+    // Whether the effect of `child`, a child of `layer` at `scale`, takes the
+    // GPU so long that the child resolves alone, in no batch.
+    pub(super) fn child_is_heavy(
+        &mut self,
+        (layer, child): (SceneView<'_>, &ChildLayer),
+        scale: f32,
+    ) -> bool {
+        let Some(effect) = layer.effect(child) else {
+            return false;
+        };
+        child_surface_rect((layer, child), scale).is_some_and(|rect| {
+            let rect = DeviceRect::from_logical(rect, scale * child.surface_scale);
+            self.effect_is_heavy(effect, rect.snap_out().pixel_size())
+        })
     }
 
     /// The child's shader drawn in the final pass over its surface: `None`
@@ -178,14 +214,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         let dest = surface.grid_dest?;
         let visible = dest.intersect(visible)?;
-        if !self.shader_tail_composites(child, shader) {
+        let source_size = surface.pixel_size();
+        if !self.shader_tail_composites(child, shader, source_size) {
             return None;
         }
         if surface.region.is_some() && !shader.batched_source() {
             return None;
         }
         let layer_pixel_rect = layer_pixel_rect(child, surface.rect, surface.scale);
-        let source_size = surface.pixel_size();
         if !self.effect_draws_now(effect, source_size) {
             return Some(None);
         }
@@ -348,11 +384,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     ) -> bool {
         shader.substrates().is_empty()
             && (surface.region.is_none() || shader.batched_source())
-            && self
-                .renderer
-                .effect_renderer
-                .shader_cache
-                .position_independent(shader)
+            && self.shader_only_atlas_eligible(shader)
+            && !self.is_heavy(shader, surface.pixel_size())
     }
 
     pub(super) fn should_bake_foreground_shader(
@@ -512,7 +545,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         {
             return Some(kept);
         }
-        if !self.shader_tail_composites(child, shader) {
+        if !self.shader_tail_composites(child, shader, place.size) {
             return None;
         }
         if !self.shader_draws_or_paces(effect, shader, place.size, 1) {
@@ -551,12 +584,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         source_size: (u32, u32),
         budget_pixels: u64,
     ) -> bool {
-        if self
-            .renderer
-            .effect_renderer
-            .shader_cache
-            .is_ready_without_queueing(shader)
-        {
+        let cache = &self.renderer.effect_renderer.shader_cache;
+        if cache.is_ready_without_queueing(shader) && !cache.is_planned_blind(shader) {
             return true;
         }
         let already_queued = self.renderer.effect_renderer.shader_cache.is_queued(shader);

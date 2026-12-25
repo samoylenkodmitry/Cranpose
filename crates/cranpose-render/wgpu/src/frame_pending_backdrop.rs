@@ -2,7 +2,7 @@
 
 use cranpose_core::NodeId;
 use cranpose_render_common::raster_cache::LayerRasterCacheKey;
-use cranpose_ui_graphics::{RenderEffect, RuntimeShader, expand_rect};
+use cranpose_ui_graphics::{RenderEffect, RenderHash, RuntimeShader, expand_rect};
 
 use super::{
     BatchedEffect, CompositeSlot, CompositeSource, DeviceRect, Window, batched_effect,
@@ -26,6 +26,9 @@ pub(super) struct PendingBackdrop<'a> {
     pub(super) effect: &'a RenderEffect,
     pub(super) rounded_mask: Option<RoundedCompositeMask>,
     pub(super) batched: Option<BatchedEffect<'a>>,
+    // Whether the effect's shader takes the GPU too long for a pass that
+    // others share: it draws into a texture of its own.
+    pub(super) heavy: bool,
     pub(super) stage: usize,
     pub(super) support: Option<DeviceRect>,
 }
@@ -45,7 +48,22 @@ impl PendingBackdrop<'_> {
     // Whether `shader`, drawing last in the effect, draws in the final pass
     // composited over what is beneath rather than into a texture first.
     pub(super) fn composites_tail(&self, shader: &RuntimeShader) -> bool {
-        (self.rounded_mask.is_none() && self.alpha >= 1.0) || shader.batched_source()
+        !self.heavy
+            && ((self.rounded_mask.is_none() && self.alpha >= 1.0) || shader.batched_source())
+    }
+
+    // Whether the cache keeps the output.
+    pub(super) fn is_kept(&self) -> bool {
+        self.batched.is_some() || self.heavy
+    }
+
+    // The effect's part of the key under which the cache keeps the output, or
+    // `None` for an output that it never keeps.
+    pub(super) fn input_hash(&self) -> Option<u64> {
+        match self.batched {
+            Some(effect) => Some(effect.input_hash()),
+            None => self.heavy.then(|| self.effect.render_hash()),
+        }
     }
 
     pub(super) fn layer_pixel_rect(&self) -> [f32; 4] {
@@ -110,6 +128,7 @@ pub(super) fn plan_backdrop<'a>(
             .rounded_clip
             .map(|clip| rounded_mask(clip, snap, scale)),
         batched: batched_effect(&backdrop.effect),
+        heavy: false,
         stage: 0,
         support,
     })

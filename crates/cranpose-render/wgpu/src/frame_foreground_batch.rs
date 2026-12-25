@@ -172,7 +172,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     if !pass.can_draw_in_place(child) {
                         isolated_flat += 1;
                     }
-                } else if self.can_batch_nested_children(content) {
+                } else if self.can_batch_nested_children(content, scale * child.surface_scale) {
                     nested_containers += 1;
                     if !pass.can_draw_in_place(child) {
                         isolated_nested += 1;
@@ -238,11 +238,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         run
     }
 
-    // Whether the children of `content`, and theirs, batch.
-    fn can_batch_nested_children(&mut self, content: SceneView<'_>) -> bool {
+    // Whether the children of `content`, drawn at `scale`, and theirs batch.
+    fn can_batch_nested_children(&mut self, content: SceneView<'_>, scale: f32) -> bool {
         content.children().iter().all(|child| {
             if composites_nothing(content, child) {
                 return true;
+            }
+            if self.child_is_heavy((content, child), scale) {
+                return false;
             }
             if let Some(RenderEffect::Shader { shader }) = content.effect(child)
                 && draws_nothing(content.content(child))
@@ -254,7 +257,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             !child.in_place
                 && is_plain_content_container(content, child)
                 && can_read_atlas_surface(content, child)
-                && self.can_batch_nested_children(content.content(child))
+                && self
+                    .can_batch_nested_children(content.content(child), scale * child.surface_scale)
         })
     }
 
@@ -273,7 +277,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         plan_scratch: &mut ForegroundPlanScratch,
     ) {
         let layer = pass.layer;
-        if !layer.mesh(child).is_empty() || composites_nothing(layer, child) {
+        if self.child_is_heavy((layer, child), scale) {
             return;
         }
         let frame = ChildFrame::of(child, scale, target);
@@ -323,7 +327,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
         if nesting != NestingPlan::FlattenNested
             || !can_read_atlas_surface(layer, child)
-            || !self.can_batch_nested_children(content)
+            || !self.can_batch_nested_children(content, scale * child.surface_scale)
         {
             return;
         }
@@ -604,7 +608,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return true;
         }
         match layer.effect(child) {
-            Some(RenderEffect::Shader { shader }) => !self.shader_tail_composites(child, shader),
+            Some(RenderEffect::Shader { shader }) => {
+                !self.shader_tail_composites(child, shader, place.size)
+            }
             _ => false,
         }
     }

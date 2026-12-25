@@ -458,10 +458,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             self.renderer
                 .frame_stats
                 .record_layer_cache_miss(&key, width, height);
+            // One that takes the GPU long is kept from its first draw.
+            let gate = if self.effect_is_heavy(effect, (width, height)) {
+                AdmissionGate::rendered
+            } else {
+                AdmissionGate::copied
+            };
             let admits = self.renderer.gates.observe_node(
                 (node_id, NodeGate::Effect),
                 key,
-                AdmissionGate::copied,
+                gate,
                 &mut self.renderer.frame_txn,
             );
             if admits && self.renderer.layer_cache.fits(width, height) {
