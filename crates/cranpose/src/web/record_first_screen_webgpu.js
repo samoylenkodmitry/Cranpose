@@ -36,7 +36,8 @@ globalThis.__cranposeFirstScreenRecorder = (() => {
         const take = GPUCanvasContext.prototype.getCurrentTexture;
         GPUCanvasContext.prototype.getCurrentTexture = function () {
             const { id, width, height } = this.canvas;
-            record.canvas ??= { id, width, height };
+            const logical = pixels => Math.round(pixels / devicePixelRatio);
+            record.canvas ??= { id, width: logical(width), height: logical(height) };
             return take.call(this);
         };
     }

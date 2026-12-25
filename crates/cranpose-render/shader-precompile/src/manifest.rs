@@ -1,5 +1,5 @@
 // Build-time `CRANPOSE_SHADER_MANIFEST` JSON loader, captured pipeline-record
-// decoder (`CPF2`/`CPV1` + `RSP5`), and combined bundle builder for runtime and
+// decoder (`CPF3`/`CPV1` + `RSP5`), and combined bundle builder for runtime and
 // general WGSL modules.
 
 use std::{
@@ -21,7 +21,7 @@ use crate::{
 /// Schema version accepted by [`load_shader_manifest`].
 pub const SHADER_MANIFEST_VERSION: u32 = 1;
 
-const FIRST_SCREEN_MAGIC: &[u8; 4] = b"CPF2";
+const FIRST_SCREEN_MAGIC: &[u8; 4] = b"CPF3";
 const VISITED_MAGIC: &[u8; 4] = b"CPV1";
 const RECORDS_SECTION_MAGIC: &[u8; 4] = b"RSP5";
 
@@ -43,7 +43,7 @@ pub struct ShaderManifest {
     /// Deduplicated WGSL modules extracted from application and dependency crates.
     #[serde(default)]
     pub modules: Vec<ShaderManifestModule>,
-    /// Optional binary file holding captured `CPF2`/`CPV1` pipeline records.
+    /// Optional binary file holding captured `CPF3`/`CPV1` pipeline records.
     #[serde(default)]
     pub pipeline_records: Option<PathBuf>,
     /// Optional explicit Apple Metal pipeline descriptors for `metal-tt`.
@@ -160,7 +160,7 @@ pub fn load_shader_manifest(path: &Path) -> Result<ShaderManifest, String> {
     Ok(manifest)
 }
 
-/// Parses captured runtime shader override records from concatenated `CPF2`
+/// Parses captured runtime shader override records from concatenated `CPF3`
 /// (first-screen) and `CPV1` (visited-screen) binary pipeline-record sections.
 pub fn parse_captured_shader_records(bytes: &[u8]) -> Result<Vec<CapturedShaderVariant>, String> {
     if bytes.is_empty() {
@@ -174,7 +174,7 @@ pub fn parse_captured_shader_records(bytes: &[u8]) -> Result<Vec<CapturedShaderV
             // Skip 8-byte key layout + 1-byte backend + 4-byte width + 4-byte height.
             after
                 .get(17..)
-                .ok_or_else(|| "truncated CPF2 pipeline records header".to_owned())?
+                .ok_or_else(|| "truncated CPF3 pipeline records header".to_owned())?
         } else if let Some(after) = cursor.strip_prefix(VISITED_MAGIC.as_slice()) {
             // Skip 8-byte key layout + 1-byte backend.
             after

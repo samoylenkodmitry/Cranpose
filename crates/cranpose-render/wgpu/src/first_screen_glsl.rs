@@ -97,8 +97,8 @@ pub fn list_first_screen_stages() {
 
 /// The WebGL stages listed since [`list_first_screen_stages`], a line each
 /// as `cranpose-first-screen-glsl` reads them, and ends the listing. The first
-/// screen on a canvas of `size` pixels draws with them; `None` where it may
-/// not. The canvas's `id` is `canvas`, empty where a page must not make the
+/// screen on a canvas of `size` logical pixels draws with them; `None` where it
+/// may not. The canvas's `id` is `canvas`, empty where a page must not make the
 /// canvas's context ahead of its app.
 pub fn first_screen_stages(size: Option<(u32, u32)>, canvas: &str) -> String {
     let listed = LISTED

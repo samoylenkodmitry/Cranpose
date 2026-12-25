@@ -843,11 +843,12 @@ impl WgpuRenderer {
 
     /// Builds now the pipelines one set in `records` names: sets
     /// [`Self::first_screen_pipelines`] wrote, one after another, each at the
-    /// size its first frame drew. A web page calls this as its renderer
+    /// logical size its first frame drew. A web page calls this as its renderer
     /// starts, so the browser compiles them while the page composes its
     /// first screen. Of the sets drawn on this renderer's backend by a build
     /// with the same layout of pipeline keys, the one drawn nearest to
-    /// `viewport` pixels builds: a phone's screen and a desktop window's
+    /// `viewport` logical pixels builds, the last of two as near: a phone's
+    /// screen and a desktop window's
     /// draw with different pipelines, and a frame that waits for pipelines
     /// it does not draw with comes later. A renderer that does not draw on
     /// the calling thread builds nothing.

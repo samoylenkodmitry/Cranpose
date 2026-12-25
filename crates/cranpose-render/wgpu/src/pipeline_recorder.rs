@@ -46,7 +46,9 @@ struct RecorderState {
 #[derive(Default)]
 struct FirstScreen {
     started: Option<Instant>,
-    /// The size of the target the first frame drew to.
+    /// The size of the target the first frame drew to, in logical pixels: a
+    /// phone and a desktop window with as many device pixels lay out
+    /// otherwise.
     viewport: (u32, u32),
     over: bool,
 }
@@ -108,6 +110,15 @@ impl Drop for FirstScreenClock {
 /// and whether its first screen drew with each.
 pub(crate) type Drawn = RecordedPipelines<&'static str>;
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a target's side is a positive whole number of pixels"
+)]
+fn logical_pixels(device: u32, scale: f32) -> u32 {
+    (device as f32 / scale).round().max(1.0) as u32
+}
+
 impl PipelineRecorder {
     pub(crate) fn during_demand<T>(&self, build: impl FnOnce() -> T) -> T {
         let started = Instant::now();
@@ -117,12 +128,13 @@ impl PipelineRecorder {
     }
 
     /// Starts the first screen with the renderer's first frame, which draws
-    /// to a target of `viewport` pixels.
-    pub(crate) fn begin_frame(&self, viewport: (u32, u32)) {
+    /// to a target of `width` and `height` pixels, `scale` of them to a
+    /// logical one.
+    pub(crate) fn begin_frame(&self, (width, height): (u32, u32), scale: f32) {
         let mut first_screen = self.first_screen();
         if first_screen.started.is_none() {
             first_screen.started = Some(Instant::now());
-            first_screen.viewport = viewport;
+            first_screen.viewport = (logical_pixels(width, scale), logical_pixels(height, scale));
         }
     }
 

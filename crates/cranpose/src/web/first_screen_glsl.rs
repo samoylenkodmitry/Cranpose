@@ -28,8 +28,8 @@
 //
 // Once the file is in, and the app has not started, the snippet makes the
 // canvas's WebGL2 context and links the programs of the first screen
-// recorded at the size nearest the canvas's: the browser's GPU process links
-// them while the page still reads its wasm. The GL backend takes them from
+// recorded at the logical size nearest the canvas's: the browser's GPU process
+// links them while the page still reads its wasm. The GL backend takes them from
 // the context's `linkedPrograms` (`AdapterContext::take_linked_program` of
 // `forks/wgpu/wgpu-hal`). A read of the context waits for every link before
 // it, as a new canvas size does, so the snippet enables the extensions, makes
@@ -100,7 +100,7 @@ function linkFirstScreen(bytes) {
     if (!width || !height) return;
     const distance = (size) => {
         const [drawnWidth, drawnHeight] = size.split("x");
-        return Math.abs(Math.log(drawnWidth / width)) + Math.abs(Math.log(drawnHeight / height));
+        return Math.abs(Math.log(drawnWidth / box.width)) + Math.abs(Math.log(drawnHeight / box.height));
     };
     const nearest = Math.min(...programs.flatMap(({ sizes }) => sizes.map(distance)));
     const own = programs.filter(({ sizes }) => sizes.some((size) => distance(size) === nearest));
