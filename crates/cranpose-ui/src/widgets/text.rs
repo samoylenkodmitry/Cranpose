@@ -13,7 +13,7 @@ use crate::{
     density::Density,
     modifier::Modifier,
     text::{SharedTextStyle, TextLayoutOptions, TextOptions, TextOverflow, TextStyle},
-    text_modifier_node::{TextModifierElement, TextModifierNode, shared_text_style},
+    text_modifier_node::{TextModifierElement, shared_text_style},
     widgets::{
         layout::{ModifierApply, NodeModifier},
         nodes::LayoutNode,
@@ -145,6 +145,29 @@ impl StaticText {
     // `SPARE_ROOM_KEPT` bytes past the text gives the rest back first.
     fn into_annotated_with(self, mode: PlainTextMode) -> crate::text::AnnotatedString {
         let context = crate::render_state::current_app_context();
+        self.into_annotated_in(mode, context.as_deref())
+    }
+
+    pub(crate) fn into_annotated_in_updated(
+        self,
+        context: Option<&crate::render_state::AppContext>,
+    ) -> crate::text::AnnotatedString {
+        self.into_annotated_in(PlainTextMode::Updated, context)
+    }
+
+    pub(crate) fn into_plain_render(
+        self,
+        context: Option<&crate::render_state::AppContext>,
+    ) -> Arc<crate::text::RenderString> {
+        self.into_annotated_in(PlainTextMode::Updated, context)
+            .into_render_string()
+    }
+
+    fn into_annotated_in(
+        self,
+        mode: PlainTextMode,
+        context: Option<&crate::render_state::AppContext>,
+    ) -> crate::text::AnnotatedString {
         match self {
             Self::Owned(mut text) => {
                 if text.capacity() - text.len() > SPARE_ROOM_KEPT {
@@ -353,23 +376,22 @@ impl TextNodeModifier {
     // through the modifier. The node takes the text: the modifier compares
     // it no more.
     fn show_in(&mut self, node: &LayoutNode) -> Option<bool> {
-        let last = node.node_after(&self.modifier)?;
-        let mut last = last.borrow_mut();
-        let text_node = last.as_any_mut().downcast_mut::<TextModifierNode>()?;
-        let same_look = text_node.looks(&self.style, self.options, self.density);
-        if same_look && text_node.reads(&self.text) {
-            return Some(false);
-        }
-        if cfg!(feature = "inspection") {
-            return None;
-        }
-        let shown = std::mem::take(&mut self.text).into_annotated();
-        if same_look {
-            text_node.show_text(shown, &self.style);
-        } else {
-            text_node.show(shown, &self.style, self.options, self.density);
-        }
-        Some(true)
+        node.with_text_node_after(&self.modifier, |text_node| {
+            let same_look = text_node.looks(&self.style, self.options, self.density);
+            if same_look && text_node.reads(&self.text) {
+                return Some(false);
+            }
+            if cfg!(feature = "inspection") {
+                return None;
+            }
+            if same_look {
+                text_node.show_static_text(std::mem::take(&mut self.text), &self.style);
+            } else {
+                let shown = std::mem::take(&mut self.text).into_annotated();
+                text_node.show(shown, &self.style, self.options, self.density);
+            }
+            Some(true)
+        })?
     }
 }
 
@@ -404,22 +426,29 @@ mod static_text {
 
     use super::{StaticText, TextNodeModifier, text_layout_inputs};
     use crate::{
-        composable,
         modifier::Modifier,
         text::{SharedTextStyle, TextLayoutOptions},
         widgets::layout::{LayoutEnvironment, compose_empty_layout},
     };
 
-    // Composes in its caller's group, as an inline composable: a fixed text
-    // reads no state, and its node holds what a later composition compares,
-    // so it keeps no group, scope or parameters of its own.
-    #[composable(no_skip)]
+    // Composes in its caller's group without an extra composer scope: a fixed
+    // text reads no state, and its node holds what a later composition compares,
+    // recording the `Text` source trace only when inspection is enabled.
+    #[track_caller]
+    #[expect(non_snake_case, reason = "names follow Compose's casing")]
     pub(super) fn Text(
         text: StaticText,
         modifier: Modifier,
         style: SharedTextStyle,
         options: TextLayoutOptions,
     ) -> NodeId {
+        #[cfg(feature = "inspection")]
+        let _cranpose_source_scope = cranpose_core::__inline_source_scope(
+            "Text",
+            file!(),
+            line!(),
+            env!("CARGO_MANIFEST_DIR"),
+        );
         let (style, options) = text_layout_inputs(style, options);
         let environment = LayoutEnvironment::current();
         compose_empty_layout(

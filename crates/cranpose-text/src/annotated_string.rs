@@ -158,8 +158,8 @@ impl RenderString {
         }
     }
 
-    // Borrowed `text` with no styles, annotations or links, kept inline when short.
-    pub(crate) fn plain_str(text: &str) -> Self {
+    /// Creates a plain string from borrowed `text`, stored inline when short.
+    pub fn plain_str(text: &str) -> Self {
         let hash = plain_render_hash(text);
         Self {
             body: RenderBody::Plain(text.into()),
@@ -173,9 +173,9 @@ impl RenderString {
         matches!(self.body, RenderBody::Plain(_))
     }
 
-    // The bytes the string's text has room for, when it has no styles or
-    // annotations; `None` otherwise.
-    pub(crate) fn plain_capacity(&self) -> Option<usize> {
+    /// Heap byte capacity of this plain string, `Some(0)` when stored inline,
+    /// or `None` when it carries styles or annotations.
+    pub fn plain_capacity(&self) -> Option<usize> {
         match &self.body {
             RenderBody::Plain(text) if text.is_heap_allocated() => Some(text.capacity()),
             RenderBody::Plain(_) => Some(0),
@@ -183,8 +183,8 @@ impl RenderString {
         }
     }
 
-    // Makes a plain string hold `text`, reusing existing heap room when present.
-    pub(crate) fn refill_plain(&mut self, text: &str) {
+    /// Refills a plain string in place with `text`, reusing existing heap room when present.
+    pub fn refill_plain(&mut self, text: &str) {
         match &mut self.body {
             RenderBody::Plain(buf) if buf.is_heap_allocated() => {
                 buf.clear();

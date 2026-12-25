@@ -1,8 +1,9 @@
 use std::ops::Range;
 
 use crate::{
-    advance_scale::{AdvanceScale, round_advances},
+    advance_scale::{AdvanceScale, letter_spacing, round_advances},
     bidi_level::BidiLevel,
+    glyph_ink::InkReach,
     itemizer::TextItem,
     layout_input::LayoutInput,
     script::Script,
@@ -229,5 +230,58 @@ pub(crate) fn cluster_index(glyphs: &[ShapedGlyph], offset: usize, level: BidiLe
         glyphs.partition_point(|glyph| glyph.text_offset() > offset)
     } else {
         glyphs.partition_point(|glyph| glyph.text_offset() < offset)
+    }
+}
+
+#[inline]
+pub(crate) fn push_item_record(
+    items: &mut Vec<ShapedItem>,
+    glyphs: &ShapedGlyphs,
+    faces: &mut crate::small_one::SmallOneWord<Typeface>,
+    input: &LayoutInput<'_>,
+    item: &TextItem<'_>,
+    start: usize,
+) -> f32 {
+    let spacing = if item.script.takes_letter_spacing() {
+        let span = &input.spans[item.span];
+        let asked = span.letter_spacing;
+        let spacing = asked.unwrap_or_else(|| item.typeface.tracking(span.size));
+        letter_spacing(input, span.size, spacing)
+    } else {
+        0.0
+    };
+    items.push(ShapedItem {
+        text: item.range.clone(),
+        glyphs: start..glyphs.len(),
+        face: face_index(faces, item.typeface),
+        span: item.span,
+        level: item.level,
+        paragraph_level: item.paragraph_level,
+        script: item.script,
+        spacing,
+    });
+    spacing
+}
+
+pub(crate) fn push_new_item(
+    (shaper, items, glyphs, faces): (
+        &mut Shaper,
+        &mut Vec<ShapedItem>,
+        &mut ShapedGlyphs,
+        &mut crate::small_one::SmallOneWord<Typeface>,
+    ),
+    input: &LayoutInput<'_>,
+    item: &TextItem<'_>,
+) {
+    let start = glyphs.len();
+    shape_item(
+        shaper,
+        input,
+        item,
+        (input.text, 0..input.text.len()),
+        glyphs,
+    );
+    if push_item_record(items, glyphs, faces, input, item, start) < 0.0 {
+        shaper.note_ink_reach(InkReach::Lines);
     }
 }

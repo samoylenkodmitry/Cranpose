@@ -179,10 +179,10 @@ fn delegates(node: &dyn ModifierNode) -> bool {
     delegates
 }
 
-/// Matches `element`, at `new_pos` of the rebuilt tail, against the old
-/// entries: one of its type and key that can
-/// take it is updated and marked for `new_pos`, and `None` is returned;
-/// otherwise the element's new entry is, attached when `attach`.
+// Matches `element`, at `new_pos` of the rebuilt tail, against the old
+// entries: one of its type and key that can
+// take it is updated and marked for `new_pos`, and `None` is returned;
+// otherwise the element's new entry is, attached when `attach`.
 fn reconcile_element(
     element: DynModifierElement,
     new_pos: usize,
@@ -512,9 +512,9 @@ impl ModifierNodeChain {
         Some(fast_path_failed_at.unwrap_or(old_len))
     }
 
-    /// Rebuilds the chain from `fail_idx` for the elements in `scratch`:
-    /// each takes over an old entry of its type and key, wherever it was,
-    /// or gets a node of its own; old entries nothing took over detach.
+    // Rebuilds the chain from `fail_idx` for the elements in `scratch`:
+    // each takes over an old entry of its type and key, wherever it was,
+    // or gets a node of its own; old entries nothing took over detach.
     fn rebuild_tail(
         &mut self,
         fail_idx: usize,
@@ -647,6 +647,31 @@ impl ModifierNodeChain {
             ChainEntries::OneNode { node, .. } => Some(f(&*node.borrow())),
             _ => None,
         }
+    }
+
+    /// Passes the node at `index` (or the sole `OneNode` entry when `index` is
+    /// `None`) mutably to `f` when no entry reads modifier locals.
+    #[inline]
+    pub fn with_node_mut_without_locals<T: ModifierNode + 'static, R>(
+        &self,
+        index: Option<usize>,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Option<R> {
+        let node = match index {
+            None => self.entries.single_node_without_locals()?,
+            Some(index) => {
+                if self
+                    .entries
+                    .capabilities()
+                    .contains(NodeCapabilities::MODIFIER_LOCALS)
+                {
+                    return None;
+                }
+                self.entries.node_rc(index)?
+            }
+        };
+        let mut guard = node.borrow_mut();
+        guard.as_any_mut().downcast_mut::<T>().map(f)
     }
 
     /// Returns whether the chain holds a single non-delegating node entry.

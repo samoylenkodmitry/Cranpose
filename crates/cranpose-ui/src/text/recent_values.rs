@@ -28,9 +28,12 @@ impl<T, const N: usize> RecentValues<T, N> {
     // The kept value `matches` accepts.
     pub(crate) fn find(&mut self, matches: impl Fn(&T) -> bool) -> Option<&T> {
         let index = self.position(matches)?;
-        let to = index.saturating_sub(1);
-        self.order.swap(index, to);
-        Some(&self.slots[usize::from(self.order[to])])
+        if index > 0 {
+            let to = index - 1;
+            self.order.swap(index, to);
+            return Some(&self.slots[usize::from(self.order[to])]);
+        }
+        Some(&self.slots[usize::from(self.order[0])])
     }
 
     // Keeps `value` first, in the slot of the last kept one when the list is

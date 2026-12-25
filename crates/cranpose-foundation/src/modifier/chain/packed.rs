@@ -808,6 +808,20 @@ impl ChainEntries {
     }
 
     #[inline]
+    pub(super) fn single_node_without_locals(&self) -> Option<&Rc<RefCell<dyn ModifierNode>>> {
+        match self {
+            Self::OneNode { header, node, .. }
+                if !header
+                    .capabilities()
+                    .contains(NodeCapabilities::MODIFIER_LOCALS) =>
+            {
+                Some(node)
+            }
+            _ => None,
+        }
+    }
+
+    #[inline]
     pub(super) fn sole_node_with_plain_layout(
         &self,
         node_type: TypeId,

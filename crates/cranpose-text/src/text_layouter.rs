@@ -3,7 +3,7 @@ use std::ops::Range;
 use cranpose_ui_graphics::{MemoryHeadroom, whole};
 
 use crate::{
-    advance_scale::{AdvanceScale, letter_spacing},
+    advance_scale::AdvanceScale,
     bidi_level::{BidiLevel, reorder_visually},
     body_lines::BuiltLines,
     break_finder::find_breaks,
@@ -15,7 +15,7 @@ use crate::{
     itemizer::{Itemizer, TextItem},
     laid_glyphs::LaidGlyphs,
     layout_body::LayoutBody,
-    layout_input::{LayoutInput, ParagraphLengths},
+    layout_input::LayoutInput,
     layout_options::TextLayoutOptions,
     line_balancer::LineBalancer,
     line_box::{LastLineBox, LineBoxInputs},
@@ -33,8 +33,8 @@ use crate::{
     script::Script,
     shaped_glyphs::ShapedGlyphs,
     shaped_item::{
-        Piece, ShapedItem, face_index, hyphen, item_at, part_glyphs, set_cluster, shape_inserted,
-        shape_item, spaced_width,
+        Piece, ShapedItem, hyphen, item_at, part_glyphs, push_item_record, push_new_item,
+        set_cluster, shape_inserted, spaced_width,
     },
     shaper::Shaper,
     text_layout::{LayoutLine, TextLayout, WidthRange},
@@ -42,6 +42,9 @@ use crate::{
 };
 #[cfg(feature = "hyphenation")]
 use crate::{hyphen_breaks::HyphenBreaks, hyphenator::Hyphenator};
+
+#[path = "text_layouter/ascii.rs"]
+mod ascii;
 
 /// Lays paragraphs out. Keeps its itemizer, shaper, line breaker and scratch
 /// storage from one layout to the next.
@@ -379,7 +382,7 @@ impl TextLayouter {
                 LaidGlyphs::new_in(&self.glyphs, std::mem::take(&mut self.spare_glyphs));
         }
         self.glyphs.end_text();
-        let ParagraphLengths {
+        let crate::layout_input::ParagraphLengths {
             grid, min_height, ..
         } = input.lengths;
         layout.height = if min_height > bottom {
@@ -475,50 +478,48 @@ impl TextLayouter {
         self.shaper.take_ink_reach();
         // A glyph takes at least a byte of text, so the glyphs grow once.
         self.glyphs.reserve(input.text.len());
+        if shaped.is_none()
+            && let Some(item) = Self::plain_ascii_item(input, resolver)
+        {
+            push_new_item(
+                (&mut self.shaper, &mut self.items, &mut self.glyphs, faces),
+                input,
+                &item,
+            );
+            return;
+        }
         let text = input.text;
         let (shaper, items, glyphs) = (&mut self.shaper, &mut self.items, &mut self.glyphs);
         let direction = input.paragraph.text_direction;
         let mut taken = shaped.map(|shaped| (shaped.body(), 0));
-        self.itemizer
-            .itemize(text, direction, input.spans, resolver, |item| {
-                let start = glyphs.len();
-                match &mut taken {
-                    Some((body, from)) => {
-                        *from = body.take_shaped_glyphs(*from, &item.range, glyphs);
-                        shaper.note_ink_reach(body.ink_reach());
-                        shaper.note_synthesis(&item, &input.spans[item.span]);
-                    }
-                    None => {
-                        shape_item(shaper, input, &item, (text, 0..text.len()), glyphs);
-                    }
+        self.itemizer.itemize(
+            text,
+            direction,
+            input.spans,
+            resolver,
+            |item| match &mut taken {
+                Some((body, from)) => {
+                    let start = glyphs.len();
+                    *from = body.take_shaped_glyphs(*from, &item.range, glyphs);
+                    shaper.note_ink_reach(body.ink_reach());
+                    shaper.note_synthesis(&item, &input.spans[item.span]);
+                    push_item_record(items, glyphs, faces, input, &item, start);
                 }
-                items.push(ShapedItem {
-                    text: item.range,
-                    glyphs: start..glyphs.len(),
-                    face: face_index(faces, item.typeface),
-                    span: item.span,
-                    level: item.level,
-                    paragraph_level: item.paragraph_level,
-                    script: item.script,
-                    spacing: if item.script.takes_letter_spacing() {
-                        let span = &input.spans[item.span];
-                        let asked = span.letter_spacing;
-                        let spacing = asked.unwrap_or_else(|| item.typeface.tracking(span.size));
-                        letter_spacing(input, span.size, spacing)
-                    } else {
-                        0.0
-                    },
-                });
-            });
+                None => {
+                    push_new_item((shaper, items, &mut *glyphs, faces), input, &item);
+                }
+            },
+        );
         if let Some(placeholders) = input.placeholders {
             placeholders.hold(input, resolver, (faces, &mut self.items, &mut self.glyphs));
         }
         // Glyphs spaced closer than their advances overlap past a line's ends.
-        if self.items.iter().any(|item| item.spacing < 0.0) {
+        if shaped.is_some() && self.items.iter().any(|item| item.spacing < 0.0) {
             self.shaper.note_ink_reach(InkReach::Lines);
         }
     }
 
+    // Fast path checked inside `shape`; build_lines follows.
     fn build_lines(
         &mut self,
         input: &LayoutInput<'_>,
