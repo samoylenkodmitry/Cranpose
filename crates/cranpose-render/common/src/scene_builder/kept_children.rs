@@ -77,6 +77,17 @@ pub(super) struct TranslateChildrenScratch {
 }
 
 impl TranslateChildrenScratch {
+    // Takes the children of a container as they are, none of them read.
+    pub(super) fn leave(&mut self) {
+        self.placed_fresh.clear();
+        self.leaving.clear();
+        self.fresh_slices = false;
+        self.in_order = true;
+        self.may_demote = false;
+        self.leaves_changed = false;
+        self.moves = false;
+    }
+
     // Pairs the children the node places now, `fresh_children`, with those in
     // `children_range` of the items the container holds. `None` when the step
     // cannot keep them: the container must be lowered again.
@@ -353,7 +364,9 @@ impl<'a> HeldChildren<'a> {
             // The child moves with the others; the walk beneath the container
             // then gives it its new layer properties or draws where it now lies.
             Some(NodeUpdate::Layer | NodeUpdate::Draws) if fits => KeptChild::Moved,
-            Some(NodeUpdate::Content) if self.text_alone(child) => KeptChild::Retexted,
+            Some(NodeUpdate::Content | NodeUpdate::Resized) if self.text_alone(child) => {
+                KeptChild::Retexted
+            }
             Some(_) => KeptChild::Left,
         })
     }

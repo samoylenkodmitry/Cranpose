@@ -93,6 +93,9 @@ pub enum NodeUpdate {
     /// Its layout, children or draw commands changed: the scene records it
     /// again.
     Content,
+    /// Its own size or place changed, while its children stay the same and lie
+    /// where they lay in it: the scene records it again and looks at no child.
+    Resized,
     /// Only its draws changed: state they read, or a draw modifier updated
     /// in place, such as a background's color. Its layer keeps its children
     /// and records the node's draws again.
@@ -109,16 +112,17 @@ pub enum NodeUpdate {
 
 impl NodeUpdate {
     /// The update a node named with both `self` and `other` needs: content
-    /// wins over the others, draws with any other change need the content,
-    /// and a move with a layer change moves the layer with its new
-    /// properties.
+    /// wins over the others, a new size takes draws and a move with it, draws
+    /// with any other change need the content, and a move with a layer change
+    /// moves the layer with its new properties.
     #[must_use]
     pub fn merge(self, other: Self) -> Self {
-        use NodeUpdate::{Content, Draws, Layer, Moved, MovedLayer};
+        use NodeUpdate::{Content, Draws, Layer, Moved, MovedLayer, Resized};
         match (self, other) {
             (Content, _) | (_, Content) => Content,
             (Draws, Draws) => Draws,
-            (Draws, _) | (_, Draws) => Content,
+            (Resized, Resized | Draws | Moved) | (Draws | Moved, Resized) => Resized,
+            (Draws | Resized, _) | (_, Draws | Resized) => Content,
             (Moved, Moved) => Moved,
             (Layer, Layer) => Layer,
             (Moved | Layer | MovedLayer, Moved | Layer | MovedLayer) => MovedLayer,

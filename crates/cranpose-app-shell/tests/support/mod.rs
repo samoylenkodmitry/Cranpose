@@ -83,6 +83,15 @@ fn items_signature(layer: LayerRef<'_>, out: &mut Vec<String>) {
             }
         }
     }
+    for leaf in layer.owned_leaves() {
+        out.push(format!(
+            "owned {:?} {:?} {:?} {:?}",
+            leaf.node_id(),
+            leaf.origin(),
+            leaf.size(),
+            leaf.item_range()
+        ));
+    }
 }
 
 pub(crate) fn signature_of(root: Option<LayerRef<'_>>) -> Option<Vec<String>> {
