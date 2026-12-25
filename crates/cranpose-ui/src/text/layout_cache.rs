@@ -53,30 +53,28 @@ impl CachedEntry {
 }
 
 // Up to two cached layouts of one text at different widths, newest first.
-// Single-width entries sit inline in 24 B with zero heap allocation, keeping
-// `PassAgedCache` slots at the exact same size as `SmallVec<[Rc; 2]>`.
+// Single-width entries and two prepared layouts sit inline in 24 B with zero
+// heap allocation, keeping `PassAgedCache` slots at the exact same size as
+// `SmallVec<[Rc; 2]>`.
 enum Widths {
     One(CachedEntry),
+    TwoPrepared([Rc<PreparedTextLayout>; 2]),
     Two(Box<[CachedEntry; 2]>),
 }
 
 const _: () = assert!(size_of::<Widths>() <= 24, "Widths stays at most 24 B");
 
 impl Widths {
-    #[inline]
-    fn as_slice(&self) -> &[CachedEntry] {
-        match self {
-            Self::One(entry) => std::slice::from_ref(entry),
-            Self::Two(pair) => pair.as_slice(),
-        }
-    }
-
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn find(&self, frame: TextFrame) -> Option<CachedEntry> {
-        self.as_slice()
-            .iter()
-            .find(|entry| entry.matches(frame))
-            .cloned()
+        match self {
+            Self::One(entry) => entry.matches(frame).then(|| entry.clone()),
+            Self::TwoPrepared(pair) => pair
+                .iter()
+                .find(|prepared| prepared.holds(frame))
+                .map(|prepared| CachedEntry::Prepared(Rc::clone(prepared))),
+            Self::Two(pair) => pair.iter().find(|entry| entry.matches(frame)).cloned(),
+        }
     }
 
     // Puts `newest` first among the layouts of one text, keeping at most two.
@@ -88,9 +86,23 @@ impl Widths {
                 let prev = std::mem::replace(&mut pair[0], newest);
                 pair[1] = prev;
             }
+            Self::TwoPrepared(pair) => match newest {
+                CachedEntry::Prepared(newest) => {
+                    let prev = std::mem::replace(&mut pair[0], newest);
+                    pair[1] = prev;
+                }
+                newest => {
+                    let first = CachedEntry::Prepared(Rc::clone(&pair[0]));
+                    *self = Self::Two(Box::new([newest, first]));
+                }
+            },
             Self::One(prev) => {
-                let prev = prev.clone();
-                *self = Self::Two(Box::new([newest, prev]));
+                *self = match (&*prev, newest) {
+                    (CachedEntry::Prepared(prev), CachedEntry::Prepared(newest)) => {
+                        Self::TwoPrepared([newest, Rc::clone(prev)])
+                    }
+                    (prev, newest) => Self::Two(Box::new([newest, prev.clone()])),
+                };
             }
         }
     }
@@ -104,6 +116,7 @@ impl Widths {
         }
         let first = match self {
             Self::One(entry) => entry,
+            Self::TwoPrepared([first, _]) => CachedEntry::Prepared(first),
             Self::Two(pair) => {
                 let [first, _] = *pair;
                 first
