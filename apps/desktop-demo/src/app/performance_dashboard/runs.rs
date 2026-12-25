@@ -87,6 +87,10 @@ pub struct PerfProtocol {
     // latency polls).
     #[serde(default)]
     pub present_clock: Option<u32>,
+    // Whether an Android device wrote back to its flash what it held in
+    // memory before each start.
+    #[serde(default)]
+    pub written_back: bool,
     // Graphics driver logged by MangoHud and Linux DRM fdinfo.
     #[serde(default)]
     pub driver: Option<String>,

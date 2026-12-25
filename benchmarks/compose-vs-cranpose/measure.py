@@ -295,6 +295,13 @@ class Device:
         if 'Success' not in result:
             raise RuntimeError(f'pm clear {package} failed: {result.strip()}')
 
+    def write_back(self):
+        """Has the device write to its flash what it still holds in memory, as
+        the last step before a start. An app's start creates files, and the
+        file system holds that up while it writes many others: 3 of 12 first
+        starts on a Mi TV Stick waited for 0.5 to 1 s, none of 8 after this."""
+        self.shell('sync')
+
 
 # Hardware clock ceilings of the Kirin 980 domains the window samples, in the
 # units sysfs reports: GPU in Hz, CPU clusters in kHz.
@@ -639,12 +646,13 @@ def memory_mb(memory):
 
 
 def ready_to_launch(device):
-    """Stops every app of the comparison, wakes the screen and empties the
-    log, as each launch starts."""
+    """Stops every app of the comparison, wakes the screen, empties the log
+    and leaves nothing for the flash to write, as each launch starts."""
     device.shell('sh', '-c', '; '.join(f'am force-stop {spec["package"]}' for spec in APPS.values()))
     time.sleep(1.0)
     device.shell('input', 'keyevent', 'KEYCODE_WAKEUP')
     device.adb('logcat', '-c')
+    device.write_back()
 
 
 def app_start_args(app, scenario, extra):
@@ -1031,6 +1039,7 @@ class PageTarget:
         device.shell('am', 'force-stop', CHROME)
         time.sleep(1.0)
         device.shell('input', 'keyevent', 'KEYCODE_WAKEUP')
+        device.write_back()
         self.mark = self.server.mark()
 
     def start_args(self, scenario, extras):

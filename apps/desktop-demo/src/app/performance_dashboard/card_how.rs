@@ -130,6 +130,18 @@ fn phone_first_frame(run: &PerfRun) -> String {
     text
 }
 
+fn phone_disk(run: &PerfRun) -> &'static str {
+    if run.protocol.written_back {
+        "Disk: before each launch the device writes to its flash what it still holds in memory \
+         (sync), the same for every app and page. A launch creates files. Android holds it up while \
+         it writes many of its own."
+    } else {
+        "Disk: this run did not have the device write what it still held in memory before a \
+         launch (before protocol.written_back). A launch could wait for those writes, on the Mi TV \
+         Stick for up to a second."
+    }
+}
+
 fn phone_clock(run: &PerfRun) -> &'static str {
     if run.protocol.present_clock.unwrap_or(1) >= EXACT_PRESENT_CLOCK {
         "Clock: the phone tells its two clocks at one moment, so every frame counts from the start \
@@ -361,6 +373,7 @@ pub(super) fn nightly_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
              frames in every launch."
                 .to_string(),
             phone_first_frame(run),
+            phone_disk(run).to_string(),
             phone_clock(run).to_string(),
             "Repeat: just perf-nightly SERIAL OUTPUT".to_string(),
         ],
@@ -556,6 +569,7 @@ fn browser_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
         page_first_frame(run).to_string(),
     ];
     if !desktop {
+        lines.push(phone_disk(run).to_string());
         lines.push(phone_clock(run).to_string());
         lines.push(
             "Marks: 2 attempts means the browser hid the page in the first launch or stopped its \
@@ -587,6 +601,7 @@ fn android_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
              dumpsys meminfo, and clocks from sysfs."
                 .to_string(),
             phone_first_frame(run),
+            phone_disk(run).to_string(),
             phone_clock(run).to_string(),
             "Repeat: just perf-frameworks SERIAL OUTPUT APKS".to_string(),
         ],
