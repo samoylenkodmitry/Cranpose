@@ -1,11 +1,17 @@
 use super::{
     CheckedU32Delta, DetachedGroup, FoundNodeRecord, GroupRecord, NodeRecord, NodeSlotUpdate,
-    PeekNodeOutcome, SlotTable, checked_u32_delta, checked_usize_to_i64, checked_usize_to_u32,
+    SlotTable, checked_u32_delta, checked_usize_to_i64, checked_usize_to_u32,
     table::mutation::AncestorSpans,
 };
 use crate::AnchorId;
 #[cfg(test)]
 use crate::NodeId;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::slot) enum InPlaceReuse {
+    Allowed,
+    Disabled,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct NodeRecordWrite {
@@ -172,42 +178,34 @@ impl SlotTable {
         mixed_source: crate::Key,
         child_groups_before: u32,
         skip_matches: usize,
-        moved_depth: &std::cell::Cell<u32>,
-    ) -> PeekNodeOutcome {
+        in_place: InPlaceReuse,
+    ) -> Option<FoundNodeRecord> {
         let records = self.group_node_records_at(group_index);
-        let Some(at_cursor) = records.get(node_cursor) else {
-            return PeekNodeOutcome::Missing;
-        };
+        let at_cursor = records.get(node_cursor)?;
         if let Some(target_id) = self.source_interner.lookup(mixed_source) {
             if at_cursor.source_id() == target_id
                 && skip_matches == 0
+                && in_place == InPlaceReuse::Allowed
                 && record_allows_in_place_reuse(at_cursor, child_groups_before)
-                && moved_depth.get() == 0
             {
-                return PeekNodeOutcome::InPlace(
-                    FoundNodeRecord::new(node_cursor, at_cursor),
-                    at_cursor.parent_id,
-                );
+                return Some(FoundNodeRecord::in_place(node_cursor, at_cursor));
             }
             return find_matching_record(records, node_cursor, skip_matches, |record| {
                 record.source_id() == target_id
             });
         }
         if !self.source_interner.is_full() {
-            return PeekNodeOutcome::Missing;
+            return None;
         }
         if self
             .group_side
             .node_source(at_cursor, &self.source_interner)
             == mixed_source
             && skip_matches == 0
+            && in_place == InPlaceReuse::Allowed
             && record_allows_in_place_reuse(at_cursor, child_groups_before)
-            && moved_depth.get() == 0
         {
-            return PeekNodeOutcome::InPlace(
-                FoundNodeRecord::new(node_cursor, at_cursor),
-                at_cursor.parent_id,
-            );
+            return Some(FoundNodeRecord::in_place(node_cursor, at_cursor));
         }
         find_matching_record(records, node_cursor, skip_matches, |record| {
             self.group_side.node_source(record, &self.source_interner) == mixed_source
@@ -326,14 +324,14 @@ fn find_matching_record(
     from_index: usize,
     mut remaining: usize,
     mut matches: impl FnMut(&NodeRecord) -> bool,
-) -> PeekNodeOutcome {
+) -> Option<FoundNodeRecord> {
     for (index, record) in records.iter().enumerate().skip(from_index) {
         if matches(record) {
             if remaining == 0 {
-                return PeekNodeOutcome::Adopt(FoundNodeRecord::new(index, record));
+                return Some(FoundNodeRecord::adopt(index, record));
             }
             remaining -= 1;
         }
     }
-    PeekNodeOutcome::Missing
+    None
 }

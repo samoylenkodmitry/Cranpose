@@ -183,9 +183,6 @@ pub(crate) struct ComposerCore {
     // Where the next node goes that the restarted scope emits outside a
     // node of its own.
     pub(crate) recompose_place: Cell<crate::ChildPlace>,
-    // How many open groups of the restarted scope changed their place or came
-    // back: the nodes that stay in them take their places in the parent again.
-    pub(crate) moved_depth: Cell<u32>,
     // The scope whose body runs again from its own invalidation: the bodies
     // that run below it run because it called them, with the arguments it
     // worked out.
@@ -307,7 +304,6 @@ impl ComposerCore {
             phase: Cell::new(crate::Phase::Compose),
             recompose_parent_hint: Cell::new(None),
             recompose_place: Cell::new(crate::ChildPlace::Last),
-            moved_depth: Cell::new(0),
             restarted_scope: RefCell::new(None),
             root_render_requested: Cell::new(false),
             locals_changed: Cell::new(false),
@@ -355,7 +351,6 @@ impl ComposerCore {
             phase,
             recompose_parent_hint,
             recompose_place,
-            moved_depth,
             restarted_scope,
             root_render_requested,
             locals_changed,
@@ -390,7 +385,6 @@ impl ComposerCore {
         phase.set(crate::Phase::Compose);
         recompose_parent_hint.set(None);
         recompose_place.set(crate::ChildPlace::Last);
-        moved_depth.set(0);
         *restarted_scope.get_mut() = None;
         root_render_requested.set(false);
         locals_changed.set(false);

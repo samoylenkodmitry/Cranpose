@@ -288,21 +288,21 @@ impl SnapshotStateObserverInner {
         T: Any + Clone + 'static,
         C: Fn(&dyn Any) + 'static,
     {
+        let same = entry
+            .borrow_mut()
+            .update_scope_if_same_callback::<T, C>(scope);
         if size_of_val(&callback) == 0 {
-            if !entry
-                .borrow_mut()
-                .update_scope_if_same_callback::<T, C>(scope)
-            {
+            if !same {
                 let shared = self.capture_free_callback(callback);
                 let old = std::mem::replace(&mut entry.borrow_mut().on_changed, shared);
                 drop(old);
             }
             return;
         }
-        match entry
+        let updated = entry
             .borrow_mut()
-            .update_scope_reusing_callback(scope, callback)
-        {
+            .update_scope_reusing_callback(scope, callback);
+        match updated {
             Ok(old_value) => drop(old_value),
             Err(callback) => {
                 let fresh: Rc<dyn ScopeChangedCallback> = Rc::new(callback);

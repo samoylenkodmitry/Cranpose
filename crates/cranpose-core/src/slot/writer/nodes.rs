@@ -194,34 +194,50 @@ impl SlotTable {
 /// A node record of the open group that a node emitted again may adopt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FoundNodeRecord {
+    pub(crate) id: NodeId,
     index: u32,
     pub(crate) generation: u32,
-    pub(crate) id: NodeId,
-}
-
-impl FoundNodeRecord {
-    #[inline]
-    pub(in crate::slot) fn new(index: usize, record: &NodeRecord) -> Self {
-        Self {
-            index: checked_usize_to_u32(index, "found node record index"),
-            generation: record.generation,
-            id: record.id(),
-        }
-    }
-}
-
-// Result of inspecting the open group's node records before emitting a node.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PeekNodeOutcome {
-    Missing,
-    Adopt(FoundNodeRecord),
-    InPlace(FoundNodeRecord, PackedNodeId),
+    slot_parent: PackedNodeId,
+    pub(crate) in_place: bool,
 }
 
 const _: () = assert!(
-    size_of::<PeekNodeOutcome>() <= 24,
-    "PeekNodeOutcome stays compact"
+    size_of::<FoundNodeRecord>() <= 24,
+    "FoundNodeRecord stays compact"
 );
+const _: () = assert!(
+    size_of::<Option<FoundNodeRecord>>() == size_of::<FoundNodeRecord>(),
+    "Option<FoundNodeRecord> uses the in_place niche"
+);
+
+impl FoundNodeRecord {
+    #[inline]
+    pub(in crate::slot) fn in_place(index: usize, record: &NodeRecord) -> Self {
+        Self {
+            id: record.id(),
+            index: checked_usize_to_u32(index, "found node record index"),
+            generation: record.generation,
+            slot_parent: record.parent_id,
+            in_place: true,
+        }
+    }
+
+    #[inline]
+    pub(in crate::slot) fn adopt(index: usize, record: &NodeRecord) -> Self {
+        Self {
+            id: record.id(),
+            index: checked_usize_to_u32(index, "found node record index"),
+            generation: record.generation,
+            slot_parent: PackedNodeId::NONE,
+            in_place: false,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn matches_attached_parent(self, parent_id: Option<NodeId>) -> bool {
+        self.in_place && parent_id == self.slot_parent.get()
+    }
+}
 
 impl SlotWriteSession<'_> {
     fn open_node_group(&self) -> Option<(usize, usize)> {
@@ -279,36 +295,35 @@ impl SlotWriteSession<'_> {
         &mut self,
         source: crate::Key,
         skip_matches: usize,
-        moved_depth: &std::cell::Cell<u32>,
-    ) -> PeekNodeOutcome {
-        let Some(frame) = self.state.group_stack.last() else {
-            return PeekNodeOutcome::Missing;
-        };
+    ) -> Option<FoundNodeRecord> {
+        let frame = self.state.group_stack.last()?;
         if frame.old_node_len == 0 {
-            return PeekNodeOutcome::Missing;
+            return None;
         }
-        let Some(group_index) = self
+        let group_index = self
             .table
-            .open_group_index(frame.group_anchor, frame.group_index)
-        else {
-            return PeekNodeOutcome::Missing;
-        };
+            .open_group_index(frame.group_anchor, frame.group_index)?;
         let (node_cursor, ended_children) = (frame.node_cursor, frame.ended_children);
         let mixed = self.state.mix_branch_fold(source);
-        let outcome = self.table.peek_node_for_emit_at(
+        let in_place = if self.state.moved_depth() == 0 {
+            super::super::nodes::InPlaceReuse::Allowed
+        } else {
+            super::super::nodes::InPlaceReuse::Disabled
+        };
+        let found = self.table.peek_node_for_emit_at(
             group_index,
             node_cursor,
             mixed,
             ended_children,
             skip_matches,
-            moved_depth,
-        );
-        if matches!(outcome, PeekNodeOutcome::InPlace(..))
+            in_place,
+        )?;
+        if found.in_place
             && let Some(frame) = self.state.group_stack.last_mut()
         {
             frame.advance_node_cursor();
         }
-        outcome
+        Some(found)
     }
 
     pub(crate) fn rewind_node_cursor(&mut self) {

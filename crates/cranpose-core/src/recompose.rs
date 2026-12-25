@@ -137,7 +137,7 @@ impl Composer {
             let parent_hint = scope.parent_hint();
             let previous_hint = self.core.recompose_parent_hint.replace(parent_hint);
             let previous_place = self.core.recompose_place.replace(place);
-            let previous_moved_depth = self.core.moved_depth.replace(0);
+            let previous_moved_depth = self.core.branch_folds.replace_moved_depth(0);
             let previous_restarted = self.core.restarted_scope.replace(Some(scope.clone()));
             struct HintGuard<'a> {
                 core: &'a ComposerCore,
@@ -150,7 +150,9 @@ impl Composer {
                 fn drop(&mut self) {
                     self.core.recompose_parent_hint.set(self.previous);
                     self.core.recompose_place.set(self.previous_place);
-                    self.core.moved_depth.set(self.previous_moved_depth);
+                    self.core
+                        .branch_folds
+                        .set_moved_depth(self.previous_moved_depth);
                     *self.core.restarted_scope.borrow_mut() = self.previous_restarted.take();
                 }
             }

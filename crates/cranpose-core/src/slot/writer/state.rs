@@ -300,6 +300,11 @@ impl SlotWriteSessionState {
         mix_fold(fold, key)
     }
 
+    #[inline]
+    pub(in crate::slot) fn moved_depth(&self) -> u32 {
+        self.folds.moved_depth()
+    }
+
     pub(in crate::slot) fn current_parent_anchor(&self) -> AnchorId {
         self.group_stack
             .last()

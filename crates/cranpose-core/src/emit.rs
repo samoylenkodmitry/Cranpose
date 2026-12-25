@@ -4,11 +4,9 @@ use smallvec::SmallVec;
 use crate::recycled_node::take_once;
 use crate::{
     Applier, CHILD_LIST_INLINE, ChildList, ChildPlace, Command, Composer, DirtyBubble,
-    MutableState, Node, NodeError, NodeId, OwnedMutableState, PackedNodeId, ParentAttachMode,
-    ParentFrame, PassCommands, RecyclableShell, debug_scope_label, join_made_children,
-    memory_applier::EmittedNode,
-    recycled_node::emit_recyclable_into_applier,
-    slot::{NodeSlotUpdate, PeekNodeOutcome},
+    MutableState, Node, NodeError, NodeId, OwnedMutableState, ParentAttachMode, ParentFrame,
+    PassCommands, RecyclableShell, debug_scope_label, join_made_children,
+    memory_applier::EmittedNode, recycled_node::emit_recyclable_into_applier, slot::NodeSlotUpdate,
 };
 
 #[derive(Clone, Copy)]
@@ -67,16 +65,12 @@ impl Composer {
     ) -> (NodeId, R) {
         let mut skip = 0;
         loop {
-            let (found, committed_parent) = match self.with_slot_session_mut(|slots| {
-                slots.peek_node_for_emit(source, skip, &self.core.moved_depth)
-            }) {
-                PeekNodeOutcome::Missing => {
-                    return self.emit_new_node::<N, R>(source, |applier, mount_parent| {
-                        insert_node(state, applier, mount_parent)
-                    });
-                }
-                PeekNodeOutcome::InPlace(found, slot_parent) => (found, Some(slot_parent)),
-                PeekNodeOutcome::Adopt(found) => (found, None),
+            let Some(found) =
+                self.with_slot_session_mut(|slots| slots.peek_node_for_emit(source, skip))
+            else {
+                return self.emit_new_node::<N, R>(source, |applier, mount_parent| {
+                    insert_node(state, applier, mount_parent)
+                });
             };
             let id = found.id;
             let stale_root = self.stale_root_parent_id();
@@ -95,7 +89,9 @@ impl Composer {
             };
             let Some(node) = node else {
                 drop(applier);
-                self.rewind_for_reuse_retry(committed_parent);
+                if found.in_place {
+                    self.rewind_for_reuse_retry();
+                }
                 skip += 1;
                 continue;
             };
@@ -105,9 +101,11 @@ impl Composer {
             let parent = self.attach_reused_node(id, node);
             let result = on_reuse(state, node);
             drop(applier);
-            if !matches!((parent, committed_parent), (ReusedParent::Attached(p), Some(expected)) if p == expected.get())
-            {
-                self.finish_reused_node(found, parent, source, committed_parent);
+            if !matches!(
+                parent,
+                ReusedParent::Attached(parent_id) if found.matches_attached_parent(parent_id)
+            ) {
+                self.finish_reused_node(found, parent, source);
             }
             return (id, result);
         }
@@ -115,14 +113,12 @@ impl Composer {
 
     #[cold]
     #[inline(never)]
-    fn rewind_for_reuse_retry(&self, in_place: Option<PackedNodeId>) {
-        if in_place.is_some() {
-            #[expect(
-                clippy::redundant_closure_for_method_calls,
-                reason = "the method path is not general over the session lifetime"
-            )]
-            self.with_slot_session_mut(|slots| slots.rewind_node_cursor());
-        }
+    fn rewind_for_reuse_retry(&self) {
+        #[expect(
+            clippy::redundant_closure_for_method_calls,
+            reason = "the method path is not general over the session lifetime"
+        )]
+        self.with_slot_session_mut(|slots| slots.rewind_node_cursor());
     }
 
     #[inline(never)]
@@ -131,7 +127,6 @@ impl Composer {
         found: crate::slot::FoundNodeRecord,
         parent: ReusedParent,
         source: crate::Key,
-        in_place_parent: Option<PackedNodeId>,
     ) {
         let id = found.id;
         let parent_id = match parent {
@@ -140,13 +135,11 @@ impl Composer {
                 self.attach_reused_without_parent_frame(id, existing_parent)
             }
         };
-        if let Some(committed_parent) = in_place_parent
-            && parent_id == committed_parent.get()
-        {
+        if found.matches_attached_parent(parent_id) {
             return;
         }
         let recorded = self.with_slot_session_mut(|slots| {
-            if in_place_parent.is_some() {
+            if found.in_place {
                 slots.rewind_node_cursor();
             }
             slots.adopt_node_record(found, parent_id, source)
@@ -232,7 +225,7 @@ impl Composer {
         }
         drop(parent_stack);
         let existing_parent = node.parent();
-        if self.core.moved_depth.get() == 0
+        if self.core.branch_folds.moved_depth() == 0
             && let Some(parent_hint) = self.core.recompose_parent_hint.get()
             && existing_parent == Some(parent_hint)
             && parent_hint != id
@@ -277,9 +270,9 @@ impl Composer {
                 None => Some(self.core.recompose_place.get()),
                 // The parent holds a kept node where it was before its group
                 // moved.
-                Some(existing) if existing == parent_hint => {
-                    (self.core.moved_depth.get() > 0).then(|| self.core.recompose_place.get())
-                }
+                Some(existing) if existing == parent_hint => (self.core.branch_folds.moved_depth()
+                    > 0)
+                .then(|| self.core.recompose_place.get()),
                 Some(_) => return Some(parent_hint),
             };
             if let Some(place) = place {
