@@ -18,7 +18,6 @@ the rest of the run does, and the frames of every second are kept.
 import argparse
 import bisect
 import contextlib
-import hashlib
 import json
 import math
 import os
@@ -36,6 +35,7 @@ HERE = Path(__file__).resolve().parent
 # file by its path.
 sys.path[:0] = [str(HERE), str(HERE.parent.parent / 'scripts')]
 from android_robot_device import device_lock  # noqa: E402  (the shared per-device lock)
+from kept_build import kept_build  # noqa: E402
 from timelines import STARTS  # noqa: E402,F401  (STARTS: the harnesses' starts)
 import versions  # noqa: E402
 APPS = {
@@ -255,6 +255,11 @@ class Device:
         # `adb shell` joins its arguments into one command line for the
         # device's shell: quote each, so a layer name with spaces stays one.
         return self.adb('shell', *(shlex.quote(arg) for arg in args), timeout=timeout, check=check)
+
+    def shell_command(self, *args):
+        """The command on this machine that runs `args` on the device, for a
+        caller that reads its output as it comes."""
+        return ['adb', '-s', self.serial, 'shell', *(shlex.quote(arg) for arg in args)]
 
     def apk_bytes(self, app):
         package = APPS[app]['package']
@@ -768,18 +773,11 @@ def current_mali_cycles(abi):
     """The Mali cycle reader for devices of `abi`, built again when its source
     changed since the kept build; None, with the reason printed, where it does
     not build."""
-    source = HERE / 'mali_cycles'
-    digest = hashlib.sha256((source / 'mali_cycles.cpp').read_bytes()
-                            + (source / 'CMakeLists.txt').read_bytes()).hexdigest()
     folder = MALI_CYCLES_BUILD / abi
-    built = folder / 'source-sha256'
-    if not built.exists() or built.read_text().strip() != digest:
-        result = subprocess.run(['sh', str(source / 'build.sh'), abi, str(folder)],
-                                capture_output=True, text=True)
-        if result.returncode:
-            print(f'mali_cycles did not build, so the legs read no GPU cycles: {result.stderr.strip()[-300:]}',
-                  flush=True)
-            return None
+    failure = kept_build(HERE / 'mali_cycles', ['mali_cycles.cpp', 'CMakeLists.txt'], folder, abi)
+    if failure:
+        print(f'{failure}; the legs read no GPU cycles', flush=True)
+        return None
     return folder / 'mali_cycles'
 
 

@@ -123,7 +123,7 @@ class StartsApartTest(unittest.TestCase):
 
         args = SimpleNamespace(max_pairs=4, load='heavy', extra='', output=Path('results'))
         with patch.object(ab.AppTarget, 'reset', reset), patch.object(ab, 'measure_run', measure_run):
-            scenario = ab.compare_scenario(None, 'gauntlet', ['cranpose-release', 'cranpose'], args)
+            scenario = ab.compare_scenario(None, 'gauntlet', ['cranpose-release', 'cranpose'], args, False)
         self.assertEqual(events[:6], [('reset', 'cranpose-release'), ('first', 'cranpose-release'),
                                       ('second', 'cranpose-release'), ('reset', 'cranpose'),
                                       ('first', 'cranpose'), ('second', 'cranpose')])

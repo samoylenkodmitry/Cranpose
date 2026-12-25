@@ -46,11 +46,13 @@ class SharedApksTest(unittest.TestCase):
                 with patch.object(sys, 'argv', argv), patch.object(frameworks, 'Device', BenchmarkDevice), \
                         patch.object(frameworks, 'device_lock', lambda _: contextlib.nullcontext()), \
                         patch.object(frameworks.AppTarget, 'reset', lambda *_: None), \
+                        patch.object(frameworks, 'stage_watch', lambda _: False), \
                         patch.object(frameworks, 'measure_run', side_effect=launches):
                     frameworks.main()
                 report = json.loads((output / 'frameworks.json').read_text())
                 self.assertEqual({s['name']: s['apk_sha256'] for s in report['subjects']},
                                  {name: hashlib.sha256(name.encode()).hexdigest() for name in ('compose', 'views')})
+                self.assertNotIn('first_frame_reader', report['protocol'], 'its first frames are first presents')
                 scenario = report['scenarios'][0]
                 self.assertEqual(scenario['extras'], f'--ei tier {tier}')
                 self.assertEqual(scenario['app_bytes'], {'compose': 7, 'views': 5})

@@ -1811,11 +1811,67 @@ fn every_phone_card_tells_whether_its_first_frames_compare_with_a_newer_run() {
         [
             "The method changed on 2026-12-23",
             "this run puts every frame too early",
+            // A page in a phone's browser tells its first picture itself.
+            "First frame: the first present that shows content",
+            "First frame: the first present of any kind",
         ]
         .map(|text| labels.iter().filter(|label| label.contains(text)).count())
     };
-    assert_eq!(cards(r#", "present_clock": 2"#), [3, 0]);
-    assert_eq!(cards(""), [0, 3]);
+    assert_eq!(cards(r#", "present_clock": 2"#), [3, 0, 0, 2]);
+    assert_eq!(
+        cards(r#", "present_clock": 2, "first_frame_reader": 5"#),
+        [3, 0, 2, 0]
+    );
+    assert_eq!(cards(""), [0, 3, 0, 2]);
+}
+
+#[test]
+fn the_trend_marks_the_night_from_which_first_frames_have_content() {
+    let night = |day: u32, protocol: &str, blank: &str| {
+        format!(
+            r#"{{"file": "runs/{day}.json", "kind": "nightly", "started_at": "2026-12-{day}T04:00:00+00:00",
+              "device": "EVR-AL00", "protocol": {{"run_s": 10, "starts": ["first", "second"]{protocol}}},
+              "subjects": [{{"name": "cranpose-release", "label": "v0.33.1"}}, {{"name": "cranpose", "label": "Cranpose"}}],
+              "scenarios": {{"gauntlet": {{"legs": 4, "starts": {{
+                "first": {{"summary": {{
+                  "cranpose-release": {{"fps": 55.0, "first_frame_s": 0.33{blank}}},
+                  "cranpose": {{"fps": 55.0, "first_frame_s": 0.31{blank}}}}}}},
+                "second": {{"summary": {{"cranpose-release": {{"fps": 56.0}}, "cranpose": {{"fps": 56.0}}}}}}
+              }}}}}}}}"#
+        )
+    };
+    let any_present = |day| night(day, "", "");
+    let content = |day| night(day, r#", "first_frame_reader": 5"#, r#", "blank_s": 0.1"#);
+    let marks = |nights: &[String]| {
+        let index = format!(r#"{{"runs": [{}]}}"#, nights.join(","));
+        let mut robot = dashboard_of(&index, FrameSource::Files(Rc::default()));
+        let mark = "The upright line marks a change of the method: from ";
+        let marked = |robot: &mut RobotTestRule<TestRenderer>| {
+            robot
+                .get_all_text()
+                .iter()
+                .find_map(|label| label.strip_prefix(mark).map(|rest| rest[..10].to_string()))
+        };
+        assert_eq!(marked(&mut robot), None, "the frame rate kept its method");
+        choose(&mut robot, "first frame ms", 0);
+        marked(&mut robot)
+    };
+    assert_eq!(
+        marks(&[any_present(24), any_present(25), content(26), content(27)]),
+        Some("2026-12-26".to_string())
+    );
+    assert_eq!(marks(&[any_present(24), any_present(25)]), None);
+    assert_eq!(marks(&[content(26), content(27)]), None);
+    // How long the window stayed empty is a metric of its own from there on.
+    let offers = |night: String| {
+        let labels = labels_of(
+            &format!(r#"{{"runs": [{night}]}}"#),
+            FrameSource::Files(Rc::default()),
+        );
+        shows(&labels, "empty window ms")
+    };
+    assert!(offers(content(26)), "a run with the span offers it");
+    assert!(!offers(any_present(25)), "a run without it does not");
 }
 
 #[test]

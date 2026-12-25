@@ -5,6 +5,10 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+// `FIRST_FRAME_READER_VERSION` of the benchmark's `browser.py` from which an
+// Android app's first frame is its first present with content.
+const CONTENT_FIRST_FRAME_READER: u32 = 5;
+
 /// `index.json` on the perf-data branch.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PerfIndex {
@@ -72,9 +76,10 @@ pub struct PerfProtocol {
     #[serde(default)]
     pub update_reader: Option<u32>,
     // What a leg's first frame reads: `FIRST_FRAME_READER_VERSION` of the
-    // benchmark's `browser.py` (3 = a page's first picture of the app; 2 = on
-    // Linux, the first present with more than one color; before them, the
-    // app's own first-frame line).
+    // benchmark's `browser.py` (5 = on Android, an app's first present with
+    // content; 3 = a page's first picture of the app; 2 = on Linux, the first
+    // present with more than one color; before them, the app's own first-frame
+    // line).
     #[serde(default)]
     pub first_frame_reader: Option<u32>,
     // How an Android run puts its presents on the clock of the start command
@@ -433,6 +438,12 @@ pub(super) struct MeasuredSummary {
 }
 
 impl PerfRun {
+    // Whether an installed app's first frame is its first present with
+    // content. An older run on a phone counted an empty present too.
+    pub(super) fn counts_from_content(&self) -> bool {
+        self.protocol.first_frame_reader.unwrap_or(1) >= CONTENT_FIRST_FRAME_READER
+    }
+
     /// The day the run started, as its start time writes it.
     pub(super) fn date(&self) -> &str {
         self.started_at.get(..10).unwrap_or(&self.started_at)

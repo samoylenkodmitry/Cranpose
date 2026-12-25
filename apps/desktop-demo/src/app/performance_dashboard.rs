@@ -452,7 +452,22 @@ fn Trend(palette: Palette, nightly: Rc<Vec<PerfRun>>, scenario: MutableState<Str
                 })
                 .collect();
             let dates = nightly.iter().map(|run| run.date().to_string()).collect();
-            render_line_chart(palette, dates, series(0), series(1), regressed);
+            let changed = (measured == Metric::FirstFrame)
+                .then(|| content_first_night(&nightly))
+                .flatten();
+            render_line_chart(palette, dates, series(0), series(1), regressed, changed);
+            if let Some(night) = changed {
+                Text(
+                    format!(
+                        "The upright line marks a change of the method: from {} on, an app's first \
+                         frame is its first with content. The nights before counted an empty \
+                         window. The step there is no change of speed.",
+                        nightly[night].date()
+                    ),
+                    Modifier::empty(),
+                    text_style(12.0, palette.open, None),
+                );
+            }
             Row(
                 Modifier::empty().fill_max_width(),
                 RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(14.0)),
@@ -473,6 +488,13 @@ fn Trend(palette: Palette, nightly: Rc<Vec<PerfRun>>, scenario: MutableState<Str
             );
         }),
     );
+}
+
+// The first of `nightly` that counts first frames from their content, when an
+// earlier one did not.
+fn content_first_night(nightly: &[PerfRun]) -> Option<usize> {
+    let night = nightly.iter().position(PerfRun::counts_from_content)?;
+    (night > 0).then_some(night)
 }
 
 // A coloured dot and its name.
@@ -600,13 +622,15 @@ fn render_chips(
 }
 
 // The release's and main's value night by night, `dates` under the first
-// and the last, a confirmed regression marked on main's.
+// and the last, a confirmed regression marked on main's. An upright line
+// stands before the night that `changed` the method; no line crosses it.
 fn render_line_chart(
     palette: Palette,
     dates: Vec<String>,
     release: Vec<f32>,
     main: Vec<f32>,
     regressed: Vec<bool>,
+    changed: Option<usize>,
 ) {
     let peak = release
         .iter()
@@ -630,10 +654,20 @@ fn render_line_chart(
                 },
                 y: axis.y(size.height, f64::from(value)),
             };
+            if let Some(night) = changed {
+                let x = (at(night - 1, 0.0).x + at(night, 0.0).x) / 2.0;
+                scope.draw_line(
+                    Brush::solid(palette.open),
+                    Point { x, y: 0.0 },
+                    Point { x, y: size.height },
+                    Stroke::new(1.0),
+                );
+            }
             for series in [(&release, palette.baseline), (&main, palette.accent)] {
                 let mut line = Path::new();
                 let mut started = false;
                 for (index, value) in series.0.iter().enumerate() {
+                    started &= changed != Some(index);
                     if !value.is_finite() {
                         started = false;
                         continue;
