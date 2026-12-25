@@ -199,6 +199,7 @@ pub use grid::{
 };
 use item_cache::{
     LazyMeasuredItemCache, end_lazy_cache_pass, note_candidate_miss, note_repeated_key,
+    unchanged_item,
 };
 pub(crate) use item_roots::root_measurements;
 use item_roots::{RootMeasurements, measure_item_roots};
@@ -392,25 +393,13 @@ fn measure_lazy_list_item(
     let was_reused = scope.was_last_slot_reused().unwrap_or(false);
     inputs.state.record_composition(was_reused);
 
-    let cache = inputs.measured_item_cache.borrow();
-    let has_cached_item = cache.get(&item_context, &root_children).is_some();
-    let mut remove_cache_entry = !has_cached_item && cache.contains_index(index);
-    drop(cache);
-
-    if has_cached_item {
-        if !scope.children_need_relayout(&root_children) {
-            let cache = inputs.measured_item_cache.borrow();
-            if let Some(cached) = cache.get(&item_context, &root_children) {
-                let item = cached.item.clone();
-                drop(cache);
-                return item;
-            }
-            drop(cache);
-        }
-        remove_cache_entry = true;
-    }
-    if remove_cache_entry {
-        inputs.measured_item_cache.borrow_mut().remove(index);
+    if let Some(item) = unchanged_item(
+        scope,
+        inputs.measured_item_cache,
+        &item_context,
+        &root_children,
+    ) {
+        return item;
     }
 
     let item = measure_lazy_list_children(

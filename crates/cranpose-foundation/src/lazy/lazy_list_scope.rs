@@ -5,7 +5,10 @@
 //!
 //! Based on JC's `LazyLayoutIntervalContent` pattern.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
 
 use cranpose_core::collections::map::HashMap;
 
@@ -293,8 +296,9 @@ pub struct LazyListIntervalContent {
     /// The indices of the sticky headers, ascending.
     header_indices: Vec<usize>,
     range_index: RefCell<Option<RangeKeyIndex>>,
-    // The items found to repeat the key of another item.
-    repeated_keys: RefCell<Vec<usize>>,
+    // The items found to repeat the key of another item, unset until there
+    // is one: each key asked for reads this.
+    repeated_keys: OnceCell<RefCell<Vec<usize>>>,
 }
 
 /// The slot ids of one range of items mapped to their indices: the nearest
@@ -313,7 +317,7 @@ impl LazyListIntervalContent {
             total_count: 0,
             header_indices: Vec::new(),
             range_index: RefCell::new(None),
-            repeated_keys: RefCell::new(Vec::new()),
+            repeated_keys: OnceCell::new(),
         }
     }
 
@@ -355,25 +359,14 @@ impl LazyListIntervalContent {
     pub fn get_key(&self, index: usize) -> LazyLayoutKey {
         if let Some((interval, local_index)) = self.find_interval(index)
             && let Some(key_fn) = &interval.key
+            && !self
+                .repeated_keys
+                .get()
+                .is_some_and(|repeated| names_item(repeated, index))
         {
-            return self.user_key(index, key_fn, local_index);
+            return LazyLayoutKey::User(key_fn(local_index));
         }
         LazyLayoutKey::Index(index)
-    }
-
-    // Out of line, so a list without keys pays for no more than the lookup
-    // of the interval.
-    #[inline(never)]
-    fn user_key(
-        &self,
-        index: usize,
-        key_fn: &Rc<dyn Fn(usize) -> u64>,
-        local_index: usize,
-    ) -> LazyLayoutKey {
-        if self.repeated_keys.borrow().contains(&index) {
-            return LazyLayoutKey::Index(index);
-        }
-        LazyLayoutKey::User(key_fn(local_index))
     }
 
     /// Notes that the item at `index` repeats the key of another item. From
@@ -389,7 +382,10 @@ impl LazyListIntervalContent {
                 "item {index} of a lazy list repeats the key of another item, so its index is its key: give each item a key of its own to keep its state when the list changes"
             );
         });
-        self.repeated_keys.borrow_mut().push(index);
+        self.repeated_keys
+            .get_or_init(RefCell::default)
+            .borrow_mut()
+            .push(index);
         self.invalidate_cache();
     }
 
@@ -516,6 +512,11 @@ impl LazyListIntervalContent {
         }
         None
     }
+}
+
+#[cold]
+fn names_item(repeated: &RefCell<Vec<usize>>, index: usize) -> bool {
+    repeated.borrow().contains(&index)
 }
 
 impl Default for LazyListIntervalContent {

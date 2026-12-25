@@ -9,6 +9,7 @@ use cranpose_foundation::lazy::{
 use cranpose_ui_layout::Axis;
 
 use super::{LazyItemMeasureContext, LazyListItemMeasureInputs};
+use crate::subcompose_layout::SubcomposeMeasureScopeImpl;
 
 // The most items the kept list of placed items has room for; a larger one
 // grew in a pass that placed far more items than the list shows.
@@ -121,10 +122,6 @@ impl LazyMeasuredItemCache {
     ) -> Option<&CachedLazyMeasuredItem> {
         self.candidate(item)
             .filter(|cached| cached.item.roots.node_ids == *node_ids)
-    }
-
-    pub(super) fn contains_index(&self, index: usize) -> bool {
-        self.entries.contains_key(&index)
     }
 
     pub(super) fn candidate(
@@ -244,6 +241,26 @@ pub(super) fn note_repeated_key(inputs: &LazyListItemMeasureInputs<'_>, index: u
         content.note_repeated_key(index);
     }
     repeats
+}
+
+// The item that `cache` holds for `context`, where its slot composed to the
+// same children and none of them needs a new layout. Any other item it holds
+// at that index leaves the cache.
+pub(super) fn unchanged_item(
+    scope: &mut SubcomposeMeasureScopeImpl<'_>,
+    cache: &RefCell<LazyMeasuredItemCache>,
+    context: &LazyItemMeasureContext,
+    children: &SmallNodeVec,
+) -> Option<LazyListMeasuredItem> {
+    let held = cache.borrow().get(context, children).is_some();
+    if held && !scope.children_need_relayout(children) {
+        let cache = cache.borrow();
+        return cache
+            .get(context, children)
+            .map(|cached| cached.item.clone());
+    }
+    cache.borrow_mut().remove(context.index);
+    None
 }
 
 // Notes that `cache` held no measurement of the item at `index` to keep, and
