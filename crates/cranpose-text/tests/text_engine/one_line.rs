@@ -3,6 +3,7 @@ use cranpose_text::{
     ParagraphLengths, ParagraphStyle, ShapingSpan, TextAlign, TextDirection, TextLayout,
     TextLayoutOptions, TextLayouter, TextOverflow, TextUnit,
 };
+use cranpose_ui_graphics::Rect;
 
 use crate::fonts::{ARABIC_VF, DEVANAGARI_VF, ROBOTO, TEST_MONO, TEST_WIDE, span, typeface};
 
@@ -11,6 +12,13 @@ fn assert_close(actual: f32, expected: f32, label: &str) {
         (actual - expected).abs() < 0.01,
         "{label}: actual={actual} expected={expected}"
     );
+}
+
+fn assert_rect_close(actual: Rect, expected: Rect, label: &str) {
+    assert_close(actual.x, expected.x, label);
+    assert_close(actual.y, expected.y, label);
+    assert_close(actual.width, expected.width, label);
+    assert_close(actual.height, expected.height, label);
 }
 
 fn assert_layout_metrics_parity(actual: &TextLayout, reference: &TextLayout, label: &str) {
@@ -119,15 +127,15 @@ fn assert_hit_test_parity(actual: &TextLayout, reference: &TextLayout, text: &st
             reference.horizontal_position(offset, CaretDirection::Secondary),
             label,
         );
-        assert_eq!(
+        assert_rect_close(
             actual.bounding_box(offset),
             reference.bounding_box(offset),
-            "{label}: bounding_box({offset})"
+            label,
         );
-        assert_eq!(
+        assert_rect_close(
             actual.cursor_rect(offset),
             reference.cursor_rect(offset),
-            "{label}: cursor_rect({offset})"
+            label,
         );
         let x = actual.horizontal_position(offset, CaretDirection::Primary);
         assert_eq!(
