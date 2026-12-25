@@ -111,7 +111,9 @@ impl LayoutNode {
         {
             self.set_flag(super::FLAG_SLICES_STALE, true);
         }
-        self.parts.cache().mark_modifier_and_parent_data_dirty();
+        if previous.is_some() {
+            self.parts.cache().mark_modifier_and_parent_data_dirty();
+        }
         self.modifier_chain
             .move_to_node_on_mount(previous, id, mode)
     }

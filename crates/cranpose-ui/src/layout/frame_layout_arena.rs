@@ -9,24 +9,11 @@ use super::alignment_line_reads::OpenChains;
 pub(crate) struct FrameLayoutArena {
     // The placement lists of the measures that ran, for the next ones to take.
     lists: Vec<Vec<Placement>>,
-    // Lazy scratch index lists used only when children are placed out of order.
-    sorted_indices: Vec<Vec<usize>>,
     // The nodes the dirty bubbles started from, which a pass takes.
     pub(super) dirty_roots: Vec<NodeId>,
     /// The marks a pass that starts from the dirty nodes cleared.
     pub(super) cleared_marks: Vec<(NodeId, crate::widgets::nodes::LayoutDirt)>,
     pub(super) open_chains: OpenChains,
-}
-
-impl FrameLayoutArena {
-    pub(super) fn take_sorted_indices(&mut self) -> Vec<usize> {
-        self.sorted_indices.pop().unwrap_or_default()
-    }
-
-    pub(super) fn return_sorted_indices(&mut self, mut indices: Vec<usize>) {
-        indices.clear();
-        self.sorted_indices.push(indices);
-    }
 }
 
 #[cfg(test)]

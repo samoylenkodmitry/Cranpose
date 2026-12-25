@@ -1,12 +1,8 @@
 // The placements of a measure, for the children that they place.
 
-use std::cell::RefCell;
-
 use cranpose_core::NodeId;
 use cranpose_ui_graphics::shared_sort::sort_positions;
 use cranpose_ui_layout::Placement;
-
-use super::super::frame_layout_arena::FrameLayoutArena;
 
 // The placements of one measure, read child by child in the order of the
 // children.
@@ -15,23 +11,18 @@ pub(in crate::layout) struct ChildPlacements<'a> {
     // The placement of the next child, while they stand in the children's
     // order.
     next: usize,
-    // The positions in `placements` by child id, acquired lazily from `arena`
-    // only once a child stands out of order.
+    // The positions in `placements` by child id, acquired lazily from the UI
+    // thread's scratch buffer only once a child stands out of order.
     sorted: Option<Vec<usize>>,
-    arena: Option<&'a RefCell<FrameLayoutArena>>,
 }
 
 impl<'a> ChildPlacements<'a> {
     #[inline]
-    pub(in crate::layout) fn new(
-        placements: &'a [Placement],
-        arena: Option<&'a RefCell<FrameLayoutArena>>,
-    ) -> Self {
+    pub(in crate::layout) fn new(placements: &'a [Placement]) -> Self {
         Self {
             placements,
             next: 0,
             sorted: None,
-            arena,
         }
     }
 
@@ -54,10 +45,8 @@ impl<'a> ChildPlacements<'a> {
     fn of_sorted(&mut self, child: NodeId) -> Option<&'a Placement> {
         let placements = self.placements;
         let sorted = self.sorted.get_or_insert_with(|| {
-            let mut indices = self
-                .arena
-                .and_then(|arena| arena.try_borrow_mut().ok())
-                .map_or_else(Vec::new, |mut arena| arena.take_sorted_indices());
+            let mut indices =
+                crate::thread_state::with(|state| state.sorted_placement_indices.take());
             indices.clear();
             indices.extend(0..placements.len());
             // The sort every caller shares: a sort of its own for these
@@ -78,17 +67,16 @@ impl Drop for ChildPlacements<'_> {
     #[inline]
     fn drop(&mut self) {
         if let Some(sorted) = self.sorted.take() {
-            return_sorted(self.arena, sorted);
+            return_sorted(sorted);
         }
     }
 }
 
 #[cold]
 #[inline(never)]
-fn return_sorted(arena: Option<&RefCell<FrameLayoutArena>>, sorted: Vec<usize>) {
-    if let Some(arena) = arena
-        && let Ok(mut arena) = arena.try_borrow_mut()
-    {
-        arena.return_sorted_indices(sorted);
-    }
+fn return_sorted(mut sorted: Vec<usize>) {
+    sorted.clear();
+    let _: Option<()> = crate::thread_state::try_with(|state| {
+        state.sorted_placement_indices.set(sorted);
+    });
 }

@@ -6,8 +6,8 @@ use std::{cell::RefCell, rc::Rc};
 use cranpose_ui_layout::{Constraints, MeasurePolicy, ParentData};
 
 use super::{
-    LayoutBuilderState, SubcomposeChainPlan, apparent_size::AnsweredSizes,
-    coordinator_chain::CoordinatorChain, layout_child_measure_state::LayoutChildren,
+    SubcomposeChainPlan, apparent_size::AnsweredSizes, coordinator_chain::CoordinatorChain,
+    layout_child_measure_state::LayoutChildren,
 };
 use crate::{
     modifier::{Rect as GeometryRect, SharedParentData, Size},
@@ -210,8 +210,8 @@ impl LayoutRuntimeState {
         NextLayoutChild::End
     }
 
-    pub(super) fn sync_node(&mut self, node: &LayoutNode, pass: &LayoutBuilderState) {
-        self.coordinator_chain.sync(node, pass);
+    pub(super) fn sync_node(&mut self, node: &LayoutNode) {
+        self.coordinator_chain.sync(node);
     }
 
     pub(crate) fn bind_subcompose(

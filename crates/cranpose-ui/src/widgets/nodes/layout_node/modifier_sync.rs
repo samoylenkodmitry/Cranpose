@@ -232,15 +232,17 @@ impl LayoutNode {
         };
         let (sync_kind, modifier_local_invalidations) =
             reconcile(&mut self.modifier_chain, &mut resolver, &mut context);
-        match sync_kind {
-            ChainSyncKind::Full
-            | ChainSyncKind::InPlace(crate::modifier::InPlaceReach::Resolved) => {
-                self.parts.cache().mark_modifier_and_parent_data_dirty();
+        if !is_unattached_fill {
+            match sync_kind {
+                ChainSyncKind::Full
+                | ChainSyncKind::InPlace(crate::modifier::InPlaceReach::Resolved) => {
+                    self.parts.cache().mark_modifier_and_parent_data_dirty();
+                }
+                ChainSyncKind::InPlace(crate::modifier::InPlaceReach::Measure) => {
+                    self.parts.cache().mark_modifier_dirty();
+                }
+                ChainSyncKind::InPlace(crate::modifier::InPlaceReach::Node) => {}
             }
-            ChainSyncKind::InPlace(crate::modifier::InPlaceReach::Measure) => {
-                self.parts.cache().mark_modifier_dirty();
-            }
-            ChainSyncKind::InPlace(crate::modifier::InPlaceReach::Node) => {}
         }
         if is_unattached_fill {
             let curr_caps = self.modifier_capabilities();

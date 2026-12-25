@@ -73,7 +73,7 @@ impl OpenChains {
         };
         let mut lines = AlignmentLines::default();
         if let Some(node) = live_layout_node(applier, content.node) {
-            let mut placements = ChildPlacements::new(&content.placements, None);
+            let mut placements = ChildPlacements::new(&content.placements);
             node.for_each_child(|child_id| {
                 if let Some(child) = live_layout_node(applier, child_id)
                     && child.parts().record().measured_this_pass()

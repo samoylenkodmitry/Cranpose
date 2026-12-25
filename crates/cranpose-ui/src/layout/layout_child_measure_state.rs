@@ -18,6 +18,7 @@ mod layout_children;
 mod parent_data;
 mod placements;
 
+pub(super) use bind::sync_layout_children_into;
 use layout_children::ListAddress;
 pub(super) use layout_children::{ChildPass, LayoutChildren};
 pub(super) use parent_data::DeferredParentDataDrop;
@@ -46,10 +47,10 @@ pub(super) enum InParent {
 }
 
 // Bit flags packed into the upper bits of `LayoutChildMeasureState::revision_and_flags`.
-const REVISION_MASK: u32 = (1 << 17) - 1;
-// Above the 16-bit revision of a layout node's cache: the record of a child
+const REVISION_MASK: u32 = (1 << 16) - 1;
+// Above the 15-bit revision of a layout node's cache: the record of a child
 // that is no layout node equals no cache, so each sync reads the child's node.
-const READ_NODE_REVISION: u32 = 1 << 16;
+const READ_NODE_REVISION: u32 = 1 << 15;
 const FLAGS_SHIFT: u32 = 20;
 const FLAG_READ_INTRINSICS_THIS_PASS: u32 = 1 << FLAGS_SHIFT;
 const FLAG_IN_PARENT_ZERO: u32 = 1 << (FLAGS_SHIFT + 2);

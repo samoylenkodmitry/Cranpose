@@ -291,6 +291,9 @@ impl LayoutNode {
         environment: LayoutEnvironment,
     ) -> Self {
         let parts = Self::new_parts(measure_policy);
+        if is_virtual {
+            parts.cache().mark_children_dirty();
+        }
         let density_id = crate::density::intern_density(environment.density);
         let mut node = Self::without_modifier_with_chain(
             parts,
@@ -594,12 +597,12 @@ impl LayoutNode {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn clear_needs_measure(&self) {
         self.parts.cache().clear_needs_measure();
     }
 
-    /// Clears the node's layout flag and its descendants': a layout pass
-    /// visited them.
+    #[cfg(test)]
     pub(crate) fn clear_needs_layout(&self) {
         self.parts.cache().clear_layout_dirt();
     }

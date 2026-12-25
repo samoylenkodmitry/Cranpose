@@ -4,10 +4,14 @@
 
 use std::rc::Rc;
 
-use cranpose_core::{Node, NodeError, NodeId};
+use cranpose_core::{MemoryApplier, Node, NodeError, NodeId};
 use cranpose_ui_layout::Constraints;
 
-use super::{CacheQuery, LayoutBuilderState, MeasuredNode, keep_measurement::KeptNode};
+use super::{
+    CacheQuery, LayoutBuilderState, MeasuredNode,
+    keep_measurement::KeptNode,
+    layout_child_measure_state::{DeferredParentDataDrop, sync_layout_children_into},
+};
 use crate::widgets::nodes::{LayoutNode, LayoutParts};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,18 +39,36 @@ enum PartsVisit {
     reason = "node visit and direct-parts dispatch live in their own module"
 )]
 impl LayoutBuilderState {
-    pub(super) fn sync_node_modifiers(&self, node: &LayoutNode) {
+    // Syncs dirty modifier coordinators and dirty child records of `node` under
+    // one `runtime_state` mutable borrow without a second `MemoryApplier` lookup.
+    #[inline(never)]
+    pub(super) fn sync_dirty_node(
+        &self,
+        applier: &MemoryApplier,
+        node: &LayoutNode,
+        dropped_parent_data: &mut DeferredParentDataDrop,
+    ) {
         let parts = node.layout_parts();
-        if !parts.cache().modifier_dirty() {
-            return;
-        }
+        let cache = parts.cache();
         let mut runtime_state = parts.runtime_state().borrow_mut();
-        runtime_state.sync_node(node, self);
-        if !Node::is_virtual(node) {
-            parts.cache().clear_modifier_dirty();
+        if cache.modifier_dirty() {
+            runtime_state.sync_node(node);
+            if !Node::is_virtual(node) {
+                cache.clear_modifier_dirty();
+            }
+        }
+        if cache.children_dirty() {
+            sync_layout_children_into(
+                applier,
+                node,
+                parts,
+                &mut runtime_state,
+                dropped_parent_data,
+            );
         }
     }
 
+    #[inline]
     fn visit_parts(
         &self,
         parts: &Rc<LayoutParts>,
@@ -67,7 +89,7 @@ impl LayoutBuilderState {
             && cache.epoch() >= self.cache_floor
             && let Some(measured) = parts.cached_measurement(constraints)
         {
-            if !cache.children_dirty() && parts.runtime_state().borrow().children.is_none() {
+            if cache.is_clean_leaf() {
                 parts.store_kept_measurement(constraints);
                 cache.clear_layout_dirt();
                 return PartsVisit::Cached(measured);
@@ -87,23 +109,29 @@ impl LayoutBuilderState {
         PartsVisit::Measure
     }
 
+    #[inline]
     pub(super) fn visit_layout_node(
         &self,
-        node: &mut LayoutNode,
+        applier: &MemoryApplier,
+        node: &LayoutNode,
         constraints: Constraints,
         query: CacheQuery,
+        dropped_parent_data: &mut DeferredParentDataDrop,
     ) -> LayoutNodeVisit {
         let keep = if Node::is_virtual(node) {
             KeepCheck::Forbid
         } else {
             KeepCheck::Allow
         };
-        match self.visit_parts(node.layout_parts(), constraints, query, keep) {
+        let parts = node.layout_parts();
+        match self.visit_parts(parts, constraints, query, keep) {
             PartsVisit::Cached(measured) => LayoutNodeVisit::Cached(measured),
             PartsVisit::Keep(kept) => LayoutNodeVisit::Keep(kept),
             PartsVisit::Measure => {
-                self.sync_node_modifiers(node);
-                LayoutNodeVisit::Measure(Rc::clone(node.layout_parts()))
+                if !parts.cache().is_direct_ready() {
+                    self.sync_dirty_node(applier, node, dropped_parent_data);
+                }
+                LayoutNodeVisit::Measure(Rc::clone(parts))
             }
         }
     }

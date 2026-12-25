@@ -43,7 +43,7 @@ impl LayoutBuilderState {
         kind: IntrinsicKind,
     ) -> Result<f32, NodeError> {
         let runtime_state = parts.runtime_state().borrow();
-        let chain = runtime_state.coordinator_chain.cached_inputs(self);
+        let chain = runtime_state.coordinator_chain.cached_inputs();
         let child_states = runtime_state.child_states();
         let has_children = !child_states.is_empty();
         let _child_errors = has_children.then(|| self.child_error.enter());
@@ -82,25 +82,19 @@ impl LayoutBuilderState {
         node_id: NodeId,
         kind: IntrinsicKind,
     ) -> Result<Option<f32>, NodeError> {
-        let Ok(mut applier) = self.applier.try_borrow() else {
+        let Ok(applier) = self.applier.try_borrow() else {
             return Ok(None);
         };
-        let parts = match applier.with_node::<LayoutNode, _>(node_id, |node| {
-            self.sync_node_modifiers(node);
-            Rc::clone(node.layout_parts())
-        }) {
-            Ok(parts) => parts,
-            Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => return Ok(None),
-            Err(err) => return Err(err),
+        let Some(node) = applier.typed_ref::<LayoutNode>(node_id) else {
+            return Ok(None);
         };
-        if parts.cache().children_dirty() {
-            let mut dropped_parent_data = DeferredParentDataDrop::default();
-            self.sync_layout_children(&applier, (node_id, &parts), &mut dropped_parent_data);
-            drop(applier);
-            dropped_parent_data.finish();
-        } else {
-            drop(applier);
+        let parts = Rc::clone(node.layout_parts());
+        let mut dropped_parent_data = DeferredParentDataDrop::default();
+        if !parts.cache().is_direct_ready() {
+            self.sync_dirty_node(&applier, node, &mut dropped_parent_data);
         }
+        drop(applier);
+        dropped_parent_data.finish();
         self.layout_parts_intrinsic(&parts, kind).map(Some)
     }
 }

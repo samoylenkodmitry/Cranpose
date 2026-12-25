@@ -31,13 +31,16 @@ const HAS_MEASUREMENT_BIT: u8 = 1 << 6;
 const EMPTY_BIT: u8 = 1 << 7;
 const DIRT_BITS_MASK: u8 =
     DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | DIRT_DESC_LAYOUT_BIT | DIRT_DESC_MEASURE_BIT;
-const REVISION_MASK: u32 = (1 << 16) - 1;
+const REVISION_MASK: u32 = (1 << 15) - 1;
 // Mirrored on `LayoutParts` so unchanged layout nodes bypass `MemoryApplier`
-// lookups, coordinator sync and child rebinding on steady frames.
+// lookups, coordinator sync and child rebinding on steady frames, and kept
+// leaves check emptiness without borrowing `runtime_state`.
+const HAS_CHILDREN_BIT: u32 = 1 << 15;
 const CHILDREN_DIRTY_BIT: u32 = 1 << 16;
 const MODIFIER_DIRTY_BIT: u32 = 1 << 17;
 const PARENT_DATA_DIRTY_BIT: u32 = 1 << 18;
 const DIRECT_SYNC_MASK: u32 = CHILDREN_DIRTY_BIT | MODIFIER_DIRTY_BIT;
+const INITIAL_SYNC_DIRTY_BITS: u32 = MODIFIER_DIRTY_BIT | PARENT_DATA_DIRTY_BIT;
 const ALL_SYNC_DIRTY_BITS: u32 = CHILDREN_DIRTY_BIT | MODIFIER_DIRTY_BIT | PARENT_DATA_DIRTY_BIT;
 // Set while the node gets other constraints than at its measure before: its
 // hold is of use.
@@ -106,9 +109,10 @@ pub(crate) struct MeasuredHold {
 pub(crate) struct NodeCache {
     words: Cell<MeasurementWords>,
     cold: Cell<Option<Box<ColdMeasurement>>>,
-    // Bits 0..16: `revision` (counts clears and drops so a parent's record
-    // detects recycled parts); bits 16..19: mirrored children/modifier/parent-data
-    // sync-dirty flags; bits 19..22: the hold's flags; bits 22..24:
+    // Bits 0..15: `revision` (counts clears and drops so a parent's record
+    // detects recycled parts); bit 15: whether the node has bound children;
+    // bits 16..19: mirrored children/modifier/parent-data sync-dirty flags;
+    // bits 19..22: the hold's flags; bits 22..24:
     // whether the node has an offset and whether its baselines were read;
     // bits 24..32: `LayoutDirt`, intrinsic/ignore, and cache occupancy flags.
     revision_and_flags: Cell<u32>,
@@ -123,7 +127,7 @@ impl Default for NodeCache {
             words: Cell::default(),
             cold: Cell::default(),
             revision_and_flags: Cell::new(
-                ALL_SYNC_DIRTY_BITS
+                INITIAL_SYNC_DIRTY_BITS
                     | (u32::from(DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | EMPTY_BIT) << FLAGS_SHIFT),
             ),
             epoch: Cell::new(0),
@@ -230,6 +234,7 @@ impl NodeCache {
         self.update_bits(0, u32::from(DIRT_LAYOUT_BIT) << FLAGS_SHIFT);
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) fn clear_needs_measure(&self) {
         self.update_bits(u32::from(DIRT_MEASURE_BIT) << FLAGS_SHIFT, 0);
@@ -298,12 +303,26 @@ impl NodeCache {
         let revision = self.revision_and_flags.get() & REVISION_MASK;
         let flags = DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | EMPTY_BIT;
         self.revision_and_flags
-            .set(revision | ALL_SYNC_DIRTY_BITS | (u32::from(flags) << FLAGS_SHIFT));
+            .set(revision | INITIAL_SYNC_DIRTY_BITS | (u32::from(flags) << FLAGS_SHIFT));
     }
 
     #[inline]
     pub(crate) fn is_direct_ready(&self) -> bool {
         (self.revision_and_flags.get() & DIRECT_SYNC_MASK) == 0
+    }
+
+    #[inline]
+    pub(crate) fn is_clean_leaf(&self) -> bool {
+        (self.revision_and_flags.get() & (CHILDREN_DIRTY_BIT | HAS_CHILDREN_BIT)) == 0
+    }
+
+    #[inline]
+    pub(crate) fn set_has_children(&self, has_children: bool) {
+        if has_children {
+            self.update_bits(0, HAS_CHILDREN_BIT);
+        } else {
+            self.update_bits(HAS_CHILDREN_BIT, 0);
+        }
     }
 
     #[inline]

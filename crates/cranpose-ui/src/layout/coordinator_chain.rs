@@ -433,9 +433,9 @@ pub(super) struct CoordinatorChain {
 }
 
 impl CoordinatorChain {
-    pub(super) fn sync(&mut self, node: &LayoutNode, pass: &LayoutBuilderState) {
+    pub(super) fn sync(&mut self, node: &LayoutNode) {
         let density_id = node.density_id();
-        let density = pass.density(density_id);
+        let density = crate::density::density_by_id(density_id);
         let chain = node.modifier_chain();
         let at = PrepareAt {
             density: density.density(),
@@ -457,8 +457,8 @@ impl CoordinatorChain {
     }
 
     #[inline]
-    pub(super) fn cached_inputs(&self, pass: &LayoutBuilderState) -> ModifierChainInputs {
-        let density = pass.density(self.state.density_id);
+    pub(super) fn cached_inputs(&self) -> ModifierChainInputs {
+        let density = crate::density::density_by_id(self.state.density_id);
         let flags = self.state.flags.get();
         let offset = if (flags & CHAIN_HAS_OFFSET_BIT) != 0 {
             self.nodes.offset()
@@ -735,16 +735,6 @@ impl CoordinatorChain {
     #[inline]
     pub(super) fn is_direct(&self) -> bool {
         self.state.flag(CHAIN_ALL_DIRECT_BIT)
-    }
-
-    #[inline]
-    pub(super) fn direct_nodes(&self) -> &CoordinatorNodes {
-        &self.nodes
-    }
-
-    #[inline]
-    pub(super) fn note_moved(&self) {
-        self.state.enable_flag(CHAIN_MOVED_BIT);
     }
 
     // The constraints that a direct chain gives its measure policy. `held`
