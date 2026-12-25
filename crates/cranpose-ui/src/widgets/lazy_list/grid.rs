@@ -835,13 +835,11 @@ fn measure_grid_viewport(
         .measured_item_cache
         .borrow_mut()
         .begin_pass(frame.axis, available, &|slot| scope.slot_is_retained(slot));
-    let near_lines = state.nearest_range();
+    let (first_line, near_lines) = state.first_item_and_nearest_range();
     let last = lines.line(near_lines.end.saturating_sub(1));
     let near = lines.line(near_lines.start).first..last.first + last.count;
     if line_count > 0 {
-        let first = lines
-            .line(state.first_visible_item_index_non_reactive())
-            .first;
+        let first = lines.line(first_line).first;
         state.update_scroll_position_if_item_moved(line_count, |slot_id| {
             content
                 .index_by_last_known(slot_id, first, near.clone())

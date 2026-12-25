@@ -681,9 +681,8 @@ fn measure_list_viewport(
         .begin_pass(frame.axis, frame.item_cross_axis_size, &|slot| {
             scope.slot_is_retained(slot)
         });
-    let near = state.nearest_range();
+    let (first, near) = state.first_item_and_nearest_range();
     if items_count > 0 {
-        let first = state.first_visible_item_index_non_reactive();
         state.update_scroll_position_if_item_moved(items_count, |slot_id| {
             content.index_by_last_known(slot_id, first, near.clone())
         });

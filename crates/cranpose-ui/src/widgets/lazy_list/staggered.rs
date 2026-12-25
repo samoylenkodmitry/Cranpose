@@ -324,9 +324,8 @@ fn measure_staggered_viewport(
         .borrow_mut()
         .begin_pass(frame.axis, available, &|slot| scope.slot_is_retained(slot));
     let count = content.item_count();
-    let near = state.nearest_range();
+    let (first, near) = state.first_item_and_nearest_range();
     if count > 0 {
-        let first = state.first_visible_item_index_non_reactive();
         state.update_scroll_position_if_item_moved(count, |slot_id| {
             content.index_by_last_known(slot_id, first, near.clone())
         });

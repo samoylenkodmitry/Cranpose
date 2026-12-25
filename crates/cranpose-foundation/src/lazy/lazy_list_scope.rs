@@ -355,17 +355,25 @@ impl LazyListIntervalContent {
     pub fn get_key(&self, index: usize) -> LazyLayoutKey {
         if let Some((interval, local_index)) = self.find_interval(index)
             && let Some(key_fn) = &interval.key
-            && !self.repeats_key(index)
         {
-            return LazyLayoutKey::User(key_fn(local_index));
+            return self.user_key(index, key_fn, local_index);
         }
         LazyLayoutKey::Index(index)
     }
 
-    #[inline]
-    fn repeats_key(&self, index: usize) -> bool {
-        let repeated = self.repeated_keys.borrow();
-        !repeated.is_empty() && repeated.contains(&index)
+    // Out of line, so a list without keys pays for no more than the lookup
+    // of the interval.
+    #[inline(never)]
+    fn user_key(
+        &self,
+        index: usize,
+        key_fn: &Rc<dyn Fn(usize) -> u64>,
+        local_index: usize,
+    ) -> LazyLayoutKey {
+        if self.repeated_keys.borrow().contains(&index) {
+            return LazyLayoutKey::Index(index);
+        }
+        LazyLayoutKey::User(key_fn(local_index))
     }
 
     /// Notes that the item at `index` repeats the key of another item. From
