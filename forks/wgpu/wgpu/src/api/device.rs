@@ -641,11 +641,13 @@ impl Device {
     /// Asks the browser for the render pipelines that compile in the
     /// background ([`Self::compile_pipelines_in_background`]). Returns a
     /// future that resolves once the page holds every one of them compiled
-    /// before the browser's GPU process answered; `None` when none
-    /// compiles. Chrome hands the page a compiled pipeline only after the
-    /// page sent its GPU process a call. A frame drawn right after a long
-    /// task finds pipelines compiled long before still compiling, unless
-    /// the page awaited this future first.
+    /// before the browser's GPU process answered, also where the page hands
+    /// out promises of its own for them; `None` when none compiles. The
+    /// future waits for no pipeline that still compiles then. Chrome hands
+    /// the page a compiled pipeline only after the page sent its GPU process
+    /// a call. A frame drawn right after a long task finds pipelines
+    /// compiled long before still compiling, unless the page awaited this
+    /// future first.
     #[cfg(webgpu)]
     pub fn deliver_background_pipelines(
         &self,
