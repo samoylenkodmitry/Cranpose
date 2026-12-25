@@ -120,6 +120,15 @@ struct DrawTimes {
     done: Vec<Duration>,
 }
 
+impl DrawTimes {
+    // Notes that a part is done. Returns the times of all `parts` after the
+    // last one.
+    fn part_done(&mut self, parts: usize) -> Option<Vec<Duration>> {
+        self.done.push(self.submitted?.elapsed());
+        (self.done.len() == parts).then(|| std::mem::take(&mut self.done))
+    }
+}
+
 impl DrawClock {
     pub(crate) fn submitted(self: &Arc<Self>, queue: &wgpu::Queue) {
         self.times().submitted.get_or_insert_with(Instant::now);
@@ -128,20 +137,14 @@ impl DrawClock {
     }
 
     fn part_done(&self) {
-        let mut times = self.times();
-        let Some(submitted) = times.submitted else {
+        let Some(done) = self.times().part_done(self.parts) else {
             return;
         };
-        times.done.push(submitted.elapsed());
-        if times.done.len() < self.parts {
-            return;
-        }
         let known = self.costs.learn(TimedDraw {
             source: self.source,
             size: self.size,
-            done: &times.done,
+            done: &done,
         });
-        drop(times);
         if let Some(known) = known {
             self.recorder.note_draw_costs(known);
         }
