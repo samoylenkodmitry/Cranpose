@@ -7,6 +7,7 @@
 //! [`set_platform_sockets`].
 
 use std::{
+    io::{self, ErrorKind},
     net::SocketAddr,
     sync::{Arc, OnceLock},
 };
@@ -46,6 +47,21 @@ pub enum SocketError {
     /// The supplied hostname or socket address was invalid.
     #[error("invalid socket address: {0}")]
     InvalidAddress(String),
+}
+
+impl From<io::Error> for SocketError {
+    fn from(err: io::Error) -> Self {
+        match err.kind() {
+            ErrorKind::WouldBlock => Self::WouldBlock,
+            ErrorKind::TimedOut => Self::TimedOut,
+            ErrorKind::NotConnected
+            | ErrorKind::BrokenPipe
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::UnexpectedEof => Self::Closed,
+            _ => Self::Io(err.to_string()),
+        }
+    }
 }
 
 /// An in-flight asynchronous DNS lookup.
