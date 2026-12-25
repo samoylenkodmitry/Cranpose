@@ -687,6 +687,8 @@ impl DormantWatcher {
             "cranpose-pl-cache",
             Some(PERSIST_STACK_BYTES),
             move || {
+                crate::fast_cores::use_every_core();
+                crate::fast_cores::FramePriority::Behind.apply_to_current_thread();
                 if let Some(job) = thread_slot
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
