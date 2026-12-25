@@ -1441,7 +1441,8 @@ pub use pipeline_builds::{pipelines_created, pipelines_created_off_frame};
 pub(crate) use stage_telemetry::{
     instant_ms, should_log_wgpu_render_stage, timed_stage_ms, timed_stage_start,
 };
-pub(crate) use text_resources::{GlyphCmdSink, TextResources};
+pub(crate) use text_glyph_cache::GlyphCmdSink;
+pub(crate) use text_resources::TextResources;
 pub(crate) mod admission_gate;
 pub(crate) mod frame_txn;
 mod glyph_atlas;

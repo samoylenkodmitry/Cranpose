@@ -1,19 +1,20 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::rc::Rc;
 use std::{
     cell::Cell,
     hash::{Hash, Hasher},
-    rc::Rc,
 };
 
 use cranpose_core::{collections::bounded_lru::BoundedLruCache, hash::default as default_hash};
 use cranpose_ui_graphics::Rect;
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::glyph_draws::unclipped_glyph_bounds;
 use super::{
-    GlyphCmdSink, GlyphDrawCmd, GlyphExtent, GlyphInstance, GlyphInstances, GlyphQuads, TargetRect,
-    TurnedGlyph, ViewportUniformParams,
+    GlyphDrawCmd, GlyphExtent, GlyphInstance, GlyphInstances, GlyphQuads, TargetRect, TurnedGlyph,
+    ViewportUniformParams,
     glyph_atlas::TextGlyphAtlas,
-    glyph_cut_edges,
-    glyph_draws::unclipped_glyph_bounds,
-    glyph_rect_aligned, scissor_rect_for_layer, shared_glyph_clip,
+    glyph_cut_edges, glyph_rect_aligned, scissor_rect_for_layer, shared_glyph_clip,
     text_item_cache::{
         CachedPlainAlignment, ExactHit, ExactPlainDraw, MAX_EXACT_ORIGIN, TextItemCache,
     },
@@ -168,7 +169,188 @@ pub(super) struct GlyphEmitOut<'a, 'b> {
     pub(super) hit_stats: Option<&'a FrameStats>,
 }
 
+// Where shared glyph draw commands append, letting a caller coalesce directly
+// into held front commands from `merge_from` on.
+pub(crate) struct GlyphCmdSink<'a> {
+    pub(crate) cmds: &'a mut Vec<GlyphDrawCmd>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) merge_from: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) merged_bounds: Option<TargetRect>,
+}
+
+impl<'a> GlyphCmdSink<'a> {
+    #[inline]
+    pub(crate) fn new(cmds: &'a mut Vec<GlyphDrawCmd>) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let merge_from = cmds.len();
+        Self {
+            cmds,
+            #[cfg(not(target_arch = "wasm32"))]
+            merge_from,
+            #[cfg(not(target_arch = "wasm32"))]
+            merged_bounds: None,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(crate) fn with_merge_from(cmds: &'a mut Vec<GlyphDrawCmd>, merge_from: usize) -> Self {
+        Self {
+            cmds,
+            merge_from,
+            merged_bounds: None,
+        }
+    }
+}
+
+pub(super) fn within_edges(covered: [f32; 4], edges: Option<[f32; 4]>) -> bool {
+    edges.is_none_or(|edges| {
+        covered[0] >= edges[0]
+            && covered[1] >= edges[1]
+            && covered[2] <= edges[2]
+            && covered[3] <= edges[3]
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn rect_inset_contains(outer: [f32; 4], inner: [f32; 4]) -> bool {
+    inner[0] >= outer[0] + 1.0
+        && inner[1] >= outer[1] + 1.0
+        && inner[2] <= outer[2] - 1.0
+        && inner[3] <= outer[3] - 1.0
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn reach_within_viewport_and_clip(
+    reach: Rect,
+    clip: Option<Rect>,
+    viewport: ViewportUniformParams,
+    root_scale: f32,
+) -> bool {
+    let [ox, oy] = viewport.offset;
+    let valid = viewport.transform.is_identity()
+        && (1e-4..=1e4).contains(&root_scale)
+        && reach.width > 0.0
+        && reach.height > 0.0
+        && ox.abs() < 65_536.0
+        && oy.abs() < 65_536.0
+        && viewport.width <= 65_536
+        && viewport.height <= 65_536;
+    if !valid {
+        return false;
+    }
+    let inner = [
+        reach.x,
+        reach.y,
+        reach.x + reach.width,
+        reach.y + reach.height,
+    ];
+    let vp = [
+        ox,
+        oy,
+        ox + viewport.width as f32,
+        oy + viewport.height as f32,
+    ];
+    if !rect_inset_contains(vp, inner) {
+        return false;
+    }
+    clip.is_none_or(|clip| {
+        clip.width > 0.0
+            && clip.height > 0.0
+            && rect_inset_contains(
+                [
+                    clip.x * root_scale,
+                    clip.y * root_scale,
+                    (clip.x + clip.width) * root_scale,
+                    (clip.y + clip.height) * root_scale,
+                ],
+                inner,
+            )
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+pub(super) enum PreparedScissor {
+    Unclipped,
+    Clipped(TargetRect),
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy)]
+pub(super) struct PreparedScissor(pub(super) TargetRect);
+
+impl PreparedScissor {
+    #[cfg_attr(target_arch = "wasm32", inline)]
+    pub(super) fn of(
+        text_draw: &TextDraw,
+        reach: Rect,
+        viewport: ViewportUniformParams,
+        root_scale: f32,
+    ) -> Option<Self> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if reach_within_viewport_and_clip(reach, text_draw.clip(), viewport, root_scale) {
+            return Some(Self::Unclipped);
+        }
+        let scissor = text_draw_scissor(text_draw, reach, root_scale, viewport)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        return Some(Self::Clipped(scissor));
+        #[cfg(target_arch = "wasm32")]
+        Some(Self(scissor))
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline)]
+    pub(super) fn resolve(
+        self,
+        text_draw: &TextDraw,
+        reach: Rect,
+        viewport: ViewportUniformParams,
+        root_scale: f32,
+    ) -> Option<TargetRect> {
+        #[cfg(not(target_arch = "wasm32"))]
+        match self {
+            Self::Clipped(scissor) => Some(scissor),
+            Self::Unclipped => text_draw_scissor(text_draw, reach, root_scale, viewport),
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (text_draw, reach, viewport, root_scale);
+            Some(self.0)
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline)]
+    pub(super) fn cut_edges_and_whole(
+        self,
+        clip: Option<Rect>,
+        reach: Rect,
+        viewport: ViewportUniformParams,
+        root_scale: f32,
+    ) -> (Option<[f32; 4]>, bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let scissor = match self {
+            Self::Unclipped => return (None, true),
+            Self::Clipped(scissor) => scissor,
+        };
+        #[cfg(target_arch = "wasm32")]
+        let scissor = self.0;
+        let edges = glyph_cut_edges(clip, scissor, viewport, root_scale);
+        let covered = [
+            reach.x,
+            reach.y,
+            reach.x + reach.width,
+            reach.y + reach.height,
+        ];
+        (
+            edges,
+            viewport.transform.is_identity() && within_edges(covered, edges),
+        )
+    }
+}
+
 pub(super) enum SharedGlyphScissor {
+    #[cfg(not(target_arch = "wasm32"))]
     Unclipped([f32; 4]),
     Clipped(GlyphExtent, TargetRect),
 }
@@ -181,38 +363,49 @@ fn push_shared_glyph_cmd(
     transform: &SegmentTransform,
     out: &mut GlyphCmdSink<'_>,
 ) {
-    let atlas_ref = atlas.bind_group_ref(*transform);
-    if out.cmds.len() > out.merge_from
-        && let Some(last) = out.cmds.last_mut()
-        && last.try_merge_shared_range((range.clone(), kind), scissor, bounds, atlas_ref)
+    #[cfg(not(target_arch = "wasm32"))]
     {
-        out.merged_bounds = Some(bounds);
-        return;
+        let atlas_ref = atlas.bind_group_ref(*transform);
+        if out.cmds.len() > out.merge_from
+            && let Some(last) = out.cmds.last_mut()
+            && last.try_merge_shared_range((range.clone(), kind), scissor, bounds, atlas_ref)
+        {
+            out.merged_bounds = Some(bounds);
+            return;
+        }
+        out.cmds.push(GlyphDrawCmd::shared(
+            (range, kind),
+            scissor,
+            bounds,
+            Rc::clone(atlas_ref),
+        ));
     }
+    #[cfg(target_arch = "wasm32")]
     out.cmds.push(GlyphDrawCmd::shared(
         (range, kind),
         scissor,
         bounds,
-        Rc::clone(atlas_ref),
+        atlas.bind_group(*transform),
     ));
 }
 
 pub(super) fn record_shared_glyph_cmd(
     atlas: &TextGlyphAtlas,
     (range, kind): (std::ops::Range<usize>, GlyphQuads),
-    (scissor, viewport): (SharedGlyphScissor, &ViewportUniformParams),
+    (scissor, viewport): (SharedGlyphScissor, ViewportUniformParams),
     glyph_cmds: &mut GlyphCmdSink<'_>,
 ) -> Option<ExactPlainDraw> {
     if range.is_empty() {
         return None;
     }
     let (clip, bounds) = match scissor {
+        #[cfg(not(target_arch = "wasm32"))]
         SharedGlyphScissor::Unclipped(covered) => {
             (None, unclipped_glyph_bounds(covered, viewport.offset))
         }
         SharedGlyphScissor::Clipped(extent, scissor) => {
             if viewport.transform.is_identity() {
-                shared_glyph_clip(extent, scissor, *viewport)
+                shared_glyph_clip(extent, scissor, viewport)
             } else {
                 (None, scissor)
             }
@@ -453,7 +646,7 @@ pub(super) fn emit_cut_run(
     }
     let drawn = (range.clone(), kind);
     let scissor = SharedGlyphScissor::Clipped(extent, cut.scissor);
-    match record_shared_glyph_cmd(atlas, drawn, (scissor, &viewport), out.cmds) {
+    match record_shared_glyph_cmd(atlas, drawn, (scissor, viewport), out.cmds) {
         None => CutDraw::Nothing,
         Some(_) if turned => CutDraw::Turned(range),
         Some(exact) => CutDraw::Plain(range, exact),

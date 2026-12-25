@@ -94,7 +94,9 @@ pub(super) struct GlyphTable {
     // No slots until a text draws.
     slots: Vec<Slot>,
     last_style: u32,
+    #[cfg(not(target_arch = "wasm32"))]
     mru_style: Option<(GlyphStyleKey, GlyphStyle)>,
+    #[cfg(not(target_arch = "wasm32"))]
     mru_luminance: Option<([u32; 3], TextLuminance)>,
 }
 
@@ -108,7 +110,8 @@ impl GlyphTable {
 
     // The number of the style `key`, the same until [`Self::clear`] while
     // a frame draws no more styles than the table keeps.
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
     pub(super) fn style(&mut self, key: GlyphStyleKey) -> GlyphStyle {
         if let Some((held, style)) = self.mru_style
             && held == key
@@ -118,6 +121,7 @@ impl GlyphTable {
         self.style_slow(key)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline(never)]
     fn style_slow(&mut self, key: GlyphStyleKey) -> GlyphStyle {
         let style = match self.styles.iter().rev().find(|(held, _)| *held == key) {
@@ -128,7 +132,16 @@ impl GlyphTable {
         style
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn style(&mut self, key: GlyphStyleKey) -> GlyphStyle {
+        match self.styles.iter().rev().find(|(held, _)| *held == key) {
+            Some((_, style)) => *style,
+            None => self.add_style(key),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
     pub(super) fn luminance(&mut self, color: Color) -> TextLuminance {
         let rgb = [color.0.to_bits(), color.1.to_bits(), color.2.to_bits()];
         if let Some((held, luminance)) = self.mru_luminance
@@ -139,12 +152,20 @@ impl GlyphTable {
         self.compute_luminance(rgb, color)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[cold]
     #[inline(never)]
     fn compute_luminance(&mut self, rgb: [u32; 3], color: Color) -> TextLuminance {
         let luminance = TextLuminance::of_color(color);
         self.mru_luminance = Some((rgb, luminance));
         luminance
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub(super) fn luminance(&mut self, color: Color) -> TextLuminance {
+        let _ = self;
+        TextLuminance::of_color(color)
     }
 
     #[cold]
@@ -187,6 +208,9 @@ impl GlyphTable {
     // Forgets every style, and with it the places of its glyphs.
     pub(super) fn clear(&mut self) {
         self.styles.clear();
-        self.mru_style = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.mru_style = None;
+        }
     }
 }

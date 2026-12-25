@@ -70,7 +70,8 @@ fn device_bounds_in_viewport(rect: [f32; 4], offset: [f32; 2]) -> [f32; 4] {
 
 // Target pixels covered by an unclipped glyph run whose `covered` box
 // (`[left, top, right, bottom]`) is already proven inside the target and clip.
-#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
 pub(super) fn unclipped_glyph_bounds(covered: [f32; 4], offset: [f32; 2]) -> TargetRect {
     target_rect_from_device_bounds(device_bounds_in_viewport(covered, offset))
 }
@@ -691,7 +692,7 @@ impl GlyphDrawCmd {
     // Merges a contiguous shared instance range of the same atlas, scissor,
     // and quad pipeline into `self`, extending its instance range and unioning
     // bounds.
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(target_arch = "wasm32", inline)]
     pub(super) fn try_merge_shared_range(
         &mut self,
         (range, next_quads): (std::ops::Range<usize>, GlyphQuads),

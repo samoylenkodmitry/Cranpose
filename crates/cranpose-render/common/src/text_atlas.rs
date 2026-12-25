@@ -4,12 +4,11 @@
 use cranpose_text::{FontHinting, GlyphId, Typeface};
 use cranpose_ui::{Color, text::TextMotion};
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::text_glyphs::place_single_paint_glyphs;
 use crate::{
     glyph_mask::GlyphMaskKey,
-    text_glyphs::{
-        DrawGlyphs, SolidPaint, SpanPaints, place_multi_paint_glyphs, place_single_paint_glyphs,
-        visit_span_styles,
-    },
+    text_glyphs::{DrawGlyphs, SolidPaint, SpanPaints, place_glyphs, visit_span_styles},
     text_raster::TextRasterRequest,
 };
 
@@ -71,6 +70,7 @@ pub fn draw_solid_text(
     {
         return false;
     }
+    #[cfg(not(target_arch = "wasm32"))]
     if request.text.is_plain() {
         let Some(paint) = SolidPaint::of(&request.style.span_style, &request, hinting) else {
             return false;
@@ -81,8 +81,8 @@ pub fn draw_solid_text(
     draw_solid_spanned_text(request, hinting, to)
 }
 
-#[cold]
-#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), cold, inline(never))]
+#[cfg_attr(target_arch = "wasm32", inline)]
 fn draw_solid_spanned_text(
     request: TextRasterRequest<'_>,
     hinting: FontHinting,
@@ -99,11 +99,7 @@ fn draw_solid_spanned_text(
         },
     );
     if solid {
-        if let Some(paint) = paints.single() {
-            place_single_paint_glyphs(request.layout, paint, request.scale, SolidText(to));
-        } else {
-            place_multi_paint_glyphs(request.layout, &paints, request.scale, SolidText(to));
-        }
+        place_glyphs(request.layout, &paints, request.scale, SolidText(to));
     }
     solid
 }
