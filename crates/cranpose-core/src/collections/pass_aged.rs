@@ -75,10 +75,21 @@ where
 
     /// Drops every entry and gives back the storage they took.
     pub fn clear(&mut self) {
-        self.slots = LinkedSlots::new();
+        self.slots = LinkedSlots::with_hasher(self.slots.hasher().clone());
         self.once = Order::default();
         self.again = Order::default();
         self.left.clear();
+    }
+
+    /// Returns the hash `self` indexes `key` by, for [`Self::find_mut_hashed`],
+    /// [`Self::push_hashed`], and [`Self::insert_absent_hashed`].
+    #[inline]
+    pub fn hash_key<Q>(&self, key: &Q) -> u64
+    where
+        K: Borrow<Q>,
+        Q: Hash + ?Sized,
+    {
+        self.slots.hash(key)
     }
 
     /// The value under `key`, marked used in the current pass.
@@ -97,7 +108,18 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        let slot = self.slots.find(key)?;
+        self.find_mut_hashed(self.hash_key(key), key)
+    }
+
+    /// The value under `key`, whose hash from [`Self::hash_key`] is `hash`,
+    /// marked used in the current pass.
+    #[inline]
+    pub fn find_mut_hashed<Q>(&mut self, hash: u64, key: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+        Q: Eq + ?Sized,
+    {
+        let slot = self.slots.find_hashed(hash, key)?;
         Some(self.use_again(slot))
     }
 
@@ -121,11 +143,32 @@ where
     /// Stores `value` under `key`, returning the entry it replaced or the
     /// one it pushed out of a full cache.
     pub fn push(&mut self, key: K, value: V) -> Option<(K, V)> {
-        let hash = self.slots.hash(&key);
+        let hash = self.hash_key(&key);
+        self.push_hashed(hash, key, value)
+    }
+
+    /// Stores `value` under `key`, whose hash from [`Self::hash_key`] is `hash`,
+    /// returning the entry it replaced or the one it pushed out of a full cache.
+    pub fn push_hashed(&mut self, hash: u64, key: K, value: V) -> Option<(K, V)> {
         if let Some(slot) = self.slots.find_hashed(hash, &key) {
             let old = std::mem::replace(self.use_again(slot), value);
             return Some((key, old));
         }
+        self.insert_new(hash, key, value)
+    }
+
+    /// Stores `value` under `key`, whose hash from [`Self::hash_key`] is `hash`
+    /// and which is not currently in the cache, returning any entry it pushed
+    /// out of a full cache.
+    pub fn insert_absent_hashed(&mut self, hash: u64, key: K, value: V) -> Option<(K, V)> {
+        debug_assert!(
+            self.slots.find_hashed(hash, &key).is_none(),
+            "insert_absent_hashed requires key to be absent"
+        );
+        self.insert_new(hash, key, value)
+    }
+
+    fn insert_new(&mut self, hash: u64, key: K, value: V) -> Option<(K, V)> {
         // Read before the eviction, whose key may take the same tag slot.
         let again = self.left.contains(hash);
         let evicted = if self.slots.len() >= self.cap.get() {

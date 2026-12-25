@@ -2,11 +2,12 @@ use cranpose_ui_graphics::Rect;
 
 use crate::{
     bidi_level::BidiLevel,
-    body_lines::{BodyLines, RunSlice, SingleLineContext},
+    body_lines::{BodyLines, RunSlice},
     glyph_ink::InkReach,
     index_range::{narrow, widen},
     laid_glyphs::{LaidGlyphs, RunGlyphs},
     paragraph::TextAlign,
+    single_line_run::SingleLineContext,
     small_one::{SmallOne, SmallOneWord},
     synthesized_style::SynthesizedStyle,
     text_layout::{GlyphRun, LayoutLine, LineRun, WidthRange},

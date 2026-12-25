@@ -27,6 +27,7 @@ use crate::{
     line_hold::{fitting_hold, wrapped_hold},
     line_runs::{line_extent, place_runs},
     line_text::{LineDepth, LineEdges, LineText, before_hard_break, indent},
+    one_line::{self, OneLineScratch},
     paragraph::{Hyphens, ResolvedTextDirection, TextAlign},
     paragraph_intrinsics::ParagraphIntrinsics,
     paragraph_measures::ParagraphMeasures,
@@ -204,7 +205,7 @@ impl TextLayouter {
             .filter(|&line| line <= wrap.width);
         // A lone item that fits with no ellipsis is the line, and needs no
         // cluster widths.
-        if let Some(line) = fits.filter(|&line| line <= fitting)
+        if let Some(line) = fits.filter(|&line| line <= fitting || ellipsis_at(&options).is_none())
             && let Some(piece) = lone.take()
         {
             let mut hold = fitting_hold(&options, line);
@@ -591,6 +592,23 @@ impl TextLayouter {
         width: f32,
         layout: &mut LayoutBody,
     ) {
+        let paragraph_level = self.paragraph_level(input, 0);
+        if one_line::try_fill(
+            input,
+            &piece,
+            OneLineScratch {
+                paragraph_level,
+                pending_shaped: self.pending_shaped,
+                pending_hold: self.pending_hold,
+                line_box: &mut self.line_box,
+                shaper: &mut self.shaper,
+                glyphs: &mut self.glyphs,
+                spare_glyphs: &mut self.spare_glyphs,
+            },
+            layout,
+        ) {
+            return;
+        }
         self.built.clear();
         self.pieces.clear();
         self.pieces.push(piece);

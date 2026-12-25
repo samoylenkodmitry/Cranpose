@@ -215,3 +215,96 @@ fn text_of_mixed_font_sizes_wraps_without_losing_text() {
     assert_eq!(layout.line_end(layout.line_count() - 1), text.text().len());
     assert!(!prepared.did_overflow());
 }
+
+#[test]
+fn clipped_and_visible_overflowing_labels_preserve_metrics_hit_testing_and_max_height() {
+    let _app_context = crate::render_state::app_context_test_scope();
+    let text = "Overflowing single line label";
+    for overflow in [TextOverflow::Clip, TextOverflow::Visible] {
+        for max_lines in [1, 3] {
+            let options = TextLayoutOptions {
+                overflow,
+                soft_wrap: false,
+                max_lines,
+                min_lines: 2,
+            };
+            let prepared = prepare(text, &sized(10.0), options, Some(42.0));
+            assert_eq!(prepared.layout.line_count(), 1);
+            assert_eq!(prepared.layout.line_end(0), text.len());
+            assert_eq!(prepared.metrics().line_count, 2);
+            assert_eq!(prepared.metrics().height, 20.0);
+            assert_eq!(prepared.size().width, 42.0);
+            assert!(prepared.layout.width() > 42.0);
+            assert!(prepared.layout.did_overflow_width());
+            assert!(!prepared.layout.did_overflow_height());
+            assert!(prepared.did_overflow());
+            assert_eq!(
+                prepared.layout.offset_for_position(
+                    prepared.layout.line_right(0),
+                    prepared.layout.line_baseline(0)
+                ),
+                text.len()
+            );
+        }
+    }
+
+    let frame = TextFrame {
+        min_width: 0.0,
+        max_width: 42.0,
+        max_height: 15.0,
+        options: TextLayoutOptions {
+            overflow: TextOverflow::Clip,
+            soft_wrap: false,
+            max_lines: 1,
+            min_lines: 1,
+        },
+    };
+    let bounded = crate::render_state::with_text_service(|service| {
+        service.prepare(
+            LayoutSource::Borrowed {
+                text: &AnnotatedString::from(text),
+                style: &sized(10.0),
+            },
+            frame,
+            (host_units(), CacheAdmission::First),
+        )
+    });
+    assert_eq!(bounded.layout.line_count(), 1);
+    assert_eq!(bounded.size().width, 42.0);
+    assert!(bounded.did_overflow());
+}
+
+#[test]
+fn shared_render_string_first_admission_hits_shared_cache_on_repeats() {
+    let _app_context = crate::render_state::app_context_test_scope();
+    let style = SharedTextStyle::new(sized(10.0));
+    let options = TextLayoutOptions {
+        overflow: TextOverflow::Clip,
+        soft_wrap: false,
+        max_lines: 1,
+        min_lines: 1,
+    };
+    let frame = TextFrame::up_to(Some(36.0), options);
+    let render_first = AnnotatedString::from("420").into_render_string();
+    let render_second = AnnotatedString::from("420").into_render_string();
+    let shared_first = SharedText {
+        text: SharedTextContent::Render(&render_first),
+        style: &style,
+    };
+    let shared_second = SharedText {
+        text: SharedTextContent::Render(&render_second),
+        style: &style,
+    };
+
+    let first = match prepare_shared_compact(&shared_first, frame, CacheAdmission::First) {
+        PreparedLayout::Compact(body) => body,
+        PreparedLayout::Prepared(_) => panic!("unconstrained height uses compact layout"),
+    };
+    let second = match prepare_shared_compact(&shared_second, frame, CacheAdmission::First) {
+        PreparedLayout::Compact(body) => body,
+        PreparedLayout::Prepared(_) => panic!("unconstrained height uses compact layout"),
+    };
+
+    assert!(first.ptr_eq(&second));
+    assert!(first.width_between(0.0, 36.0) > 0.0);
+}

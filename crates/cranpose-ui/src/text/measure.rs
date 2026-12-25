@@ -204,37 +204,52 @@ impl TextService {
         missed: Option<(TextKey, Miss)>,
         form: LayoutForm,
     ) -> PreparedLayout {
-        let annotated = source.annotated();
-        let entry =
-            if let Some(min_font_size_sp) = frame.options.overflow.scale_down_min_font_size_sp() {
-                CachedEntry::Prepared(Rc::new(self.lay_out_scaled_down(
-                    &annotated,
-                    source.shared_style(),
-                    frame,
-                    (units, source.shaped()),
-                    min_font_size_sp,
-                )))
+        let render = source.render_string();
+        let entry = if let Some(min_font_size_sp) =
+            frame.options.overflow.scale_down_min_font_size_sp()
+        {
+            let annotated = source.annotated();
+            CachedEntry::Prepared(Rc::new(self.lay_out_scaled_down(
+                &annotated,
+                source.shared_style(),
+                frame,
+                (units, source.shaped()),
+                min_font_size_sp,
+            )))
+        } else {
+            let is_multi_paragraph =
+                !render.paragraph_styles().is_empty() || !render.placeholders().is_empty();
+            let layout = if is_multi_paragraph {
+                let annotated = source.annotated();
+                self.layout(&annotated, source.style(), frame, (units, source.shaped()))
             } else {
-                let layout = self
-                    .lay_out_retired_body(&annotated, &source, frame, units)
+                self.lay_out_retired_body(render, source.style(), frame, (units, source.shaped()))
                     .unwrap_or_else(|| {
-                        self.layout(&annotated, source.style(), frame, (units, source.shaped()))
-                    });
-                if form == LayoutForm::Compact
-                    && admission != CacheAdmission::Drawn
-                    && frame.max_height.to_bits() == f32::INFINITY.to_bits()
-                {
-                    let (wrap, body) = layout.into_body_with_wrap();
-                    CachedEntry::Compact { wrap, body }
-                } else {
-                    CachedEntry::Prepared(Rc::new(PreparedTextLayout::new(
-                        &annotated,
-                        source.shared_style(),
-                        layout,
-                        frame,
-                    )))
-                }
+                        self.layout_single_paragraph(
+                            render,
+                            source.style(),
+                            frame,
+                            units,
+                            SingleLayoutOp::New(source.shaped()),
+                        )
+                        .expect("SingleLayoutOp::New returns a layout")
+                    })
             };
+            if form == LayoutForm::Compact
+                && admission != CacheAdmission::Drawn
+                && frame.max_height.to_bits() == f32::INFINITY.to_bits()
+            {
+                let (wrap, body) = layout.into_body_with_wrap();
+                CachedEntry::Compact { wrap, body }
+            } else {
+                CachedEntry::Prepared(Rc::new(PreparedTextLayout::new(
+                    source.shared_render_string(),
+                    source.shared_style(),
+                    layout,
+                    frame,
+                )))
+            }
+        };
         self.keep_missed_entry(missed, &entry, admission);
         match entry {
             CachedEntry::Compact { body, .. } => PreparedLayout::Compact(body),
@@ -364,12 +379,12 @@ impl TextService {
     // with zero `Rc<PreparedTextLayout>` or line/glyph buffer allocation.
     fn lay_out_retired_body(
         &self,
-        text: &AnnotatedString,
-        source: &LayoutSource<'_>,
+        text: &RenderString,
+        style: &TextStyle,
         frame: TextFrame,
-        units: TextUnits,
+        (units, shaped): (TextUnits, Option<&TextLayout>),
     ) -> Option<TextLayout> {
-        if source.shaped().is_some() || text.multi_paragraph().is_some() {
+        if shaped.is_some() {
             return None;
         }
         let spare = self
@@ -377,13 +392,7 @@ impl TextService {
             .borrow_mut()
             .take(|body| !body.shares_lines())?;
         let mut layout = TextLayout::from_owned_body(spare);
-        self.layout_single_paragraph(
-            text,
-            source.style(),
-            frame,
-            units,
-            SingleLayoutOp::Into(&mut layout),
-        );
+        self.layout_single_paragraph(text, style, frame, units, SingleLayoutOp::Into(&mut layout));
         Some(layout)
     }
 
@@ -417,7 +426,7 @@ impl TextService {
         let min_factor = (min_font_size_sp.min(base) / base).clamp(0.0, 1.0);
         let bounded = frame.max_width.is_finite() || frame.max_height.is_finite();
         if fits(&full) || !bounded || min_factor >= 1.0 {
-            return PreparedTextLayout::new(text, style, full, frame);
+            return PreparedTextLayout::new(Arc::clone(text.render_string()), style, full, frame);
         }
         // Each size takes the glyphs of the first: shaping is the same at
         // every size.
@@ -443,7 +452,8 @@ impl TextService {
             }
         }
         let (text, style) = scaled_drawing(text, &style, factor);
-        PreparedTextLayout::new(&text, style, best, frame).scaled_by(factor)
+        PreparedTextLayout::new(Arc::clone(text.render_string()), style, best, frame)
+            .scaled_by(factor)
     }
 
     // One layout of `text` in `style` in `frame`, with sizes in `units`, with
@@ -460,13 +470,19 @@ impl TextService {
                 paragraphs.layout(input, layouter, fonts)
             });
         }
-        self.layout_single_paragraph(text, style, frame, units, SingleLayoutOp::New(shaped))
-            .expect("SingleLayoutOp::New returns a layout")
+        self.layout_single_paragraph(
+            text.render_string(),
+            style,
+            frame,
+            units,
+            SingleLayoutOp::New(shaped),
+        )
+        .expect("SingleLayoutOp::New returns a layout")
     }
 
     fn layout_single_paragraph(
         &self,
-        text: &AnnotatedString,
+        text: &RenderString,
         style: &TextStyle,
         frame: TextFrame,
         units: TextUnits,
@@ -492,7 +508,7 @@ impl TextService {
     // `frame`, with sizes in `units`.
     fn with_input<R>(
         &self,
-        text: &AnnotatedString,
+        text: &RenderString,
         style: &TextStyle,
         frame: TextFrame,
         units: TextUnits,
@@ -527,7 +543,7 @@ impl TextService {
             text,
             style,
             paragraph: &|text, style, lay_out| {
-                let paragraph = ParagraphSpans::new(text, style, units);
+                let paragraph = ParagraphSpans::new(text.render_string(), style, units);
                 let spans = paragraph.spans(&fonts);
                 lay_out(&paragraph.input((text.text(), style), &spans, frame, shared));
             },
@@ -563,9 +579,13 @@ impl TextService {
             TextLayoutOptions::default(),
             units,
         );
-        if let Some(key) = key
-            && let Some(found) = self.intrinsics.borrow_mut().get(&key).copied()
-        {
+        let hashed = key.map(|key| {
+            let mut intrinsics = self.intrinsics.borrow_mut();
+            let hash = intrinsics.hash_key(&key);
+            let found = intrinsics.find_mut_hashed(hash, &key).copied();
+            (key, hash, found)
+        });
+        if let Some((_, _, Some(found))) = hashed {
             return found;
         }
         let frame = TextFrame::unbounded(TextLayoutOptions::default());
@@ -574,12 +594,18 @@ impl TextService {
                 paragraphs.intrinsics(input, layouter, fonts)
             })
         } else {
-            self.with_input(text, style, frame, units, |layouter, input, fonts| {
-                layouter.intrinsics(input, fonts)
-            })
+            self.with_input(
+                text.render_string(),
+                style,
+                frame,
+                units,
+                |layouter, input, fonts| layouter.intrinsics(input, fonts),
+            )
         };
-        if let Some(key) = key {
-            self.intrinsics.borrow_mut().push(key, found);
+        if let Some((key, hash, _)) = hashed {
+            self.intrinsics
+                .borrow_mut()
+                .insert_absent_hashed(hash, key, found);
         }
         found
     }
@@ -612,7 +638,7 @@ impl TextService {
     // any text: its advance, baseline and edges. `None` with no font.
     pub(super) fn line_box(&self, style: &TextStyle, units: TextUnits) -> Option<LineBox> {
         let extent = self.extent(style, units)?;
-        let empty = AnnotatedString::from("");
+        let empty = RenderString::default();
         let paragraph = ParagraphSpans::new(&empty, style, units);
         let asked = paragraph.lengths.line_height.unwrap_or(f32::NAN);
         Some(paragraph_line_box(
