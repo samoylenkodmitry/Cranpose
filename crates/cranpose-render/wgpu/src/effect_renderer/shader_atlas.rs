@@ -56,6 +56,13 @@ pub(crate) struct PreparedShaderDraw {
     pub(crate) split: Option<Box<DrawSplit>>,
 }
 
+impl PreparedShaderDraw {
+    // The part of a target of `size` that the draw may touch.
+    pub(super) fn scissor_in(&self, size: (u32, u32)) -> TargetRect {
+        self.scissor.unwrap_or((0, 0, size.0, size.1))
+    }
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "shader atlas batching in its file"
@@ -175,7 +182,7 @@ impl EffectRenderer {
         draw: &PreparedShaderDraw,
         texture: &wgpu::BindGroup,
     ) {
-        let scissor = draw.scissor.unwrap_or((0, 0, viewport.0, viewport.1));
+        let scissor = draw.scissor_in(viewport);
         self.draw_prepared_shader_rect(pass, draw, texture, scissor);
         pass.set_viewport(viewport);
     }
@@ -224,7 +231,7 @@ impl EffectRenderer {
                         if draw.split.is_some() {
                             break Some((draw, texture));
                         }
-                        let scissor = draw.scissor.unwrap_or((0, 0, viewport.0, viewport.1));
+                        let scissor = draw.scissor_in(viewport);
                         self.draw_prepared_shader_rect(&mut pass, draw, texture, scissor);
                     }
                 };

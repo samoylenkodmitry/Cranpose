@@ -47,61 +47,72 @@ impl EffectRenderer {
         (shader, scissor): (&RuntimeShader, Option<TargetRect>),
         bind: impl Fn(&mut wgpu::RenderPass<'_>),
     ) {
-        let (label, view, mut load_op) = pass;
         let split = if self.shader_cache.may_split() {
             let area = scissor.unwrap_or_else(|| {
-                let target = view.texture();
+                let target = pass.1.texture();
                 (0, 0, target.width(), target.height())
             });
             self.shader_cache.split(shader, area)
         } else {
             None
         };
-        let mut part = 0;
-        loop {
-            {
-                let mut pass = recorder.begin_color_pass(label, view, load_op);
-                bind(&mut pass);
-                let rows = split.as_ref().map(|split| split.rows(part));
-                if let Some((x, y, width, height)) = rows.or(scissor) {
-                    pass.set_scissor_rect(x, y, width, height);
-                }
-                pass.draw(0..4, 0..1);
+        let parts = (split.as_ref(), scissor);
+        let passes = encode_parts(recorder, device, pass, parts, &mut |pass, rows| {
+            bind(pass);
+            if let Some((x, y, width, height)) = rows {
+                pass.set_scissor_rect(x, y, width, height);
             }
-            let Some(split) = &split else { return };
-            recorder.cut(device, &split.clock);
-            part += 1;
-            if part == split.parts {
-                // The caller counts one.
-                return recorder.record_passes(part - 1);
-            }
-            load_op = wgpu::LoadOp::Load;
-        }
+            pass.draw(0..4, 0..1);
+        });
+        // The caller counts one.
+        recorder.record_passes(passes - 1);
     }
 
-    // Draws `prepared` in the parts of its split into a pass of their own
-    // each over `target`. Returns the passes encoded.
+    // Draws `prepared` in the parts of its split, in a pass of its own each.
+    // Returns the passes encoded.
     #[cold]
     #[inline(never)]
     pub(crate) fn encode_prepared_rows<C: FrameCommandRecorder>(
         &self,
         recorder: &mut C,
         device: &wgpu::Device,
-        ((label, view, load_op), viewport, bounds): (QuadPass<'_>, (u32, u32), AtlasViewportBounds),
+        (pass, viewport, bounds): (QuadPass<'_>, (u32, u32), AtlasViewportBounds),
         prepared: &PreparedShaderDraw,
         texture: &wgpu::BindGroup,
     ) -> u32 {
-        let Some(split) = &prepared.split else {
-            return 0;
-        };
-        for part in 0..split.parts {
-            let mut raw_pass = recorder.begin_color_pass(label, view, load_op);
-            let mut pass = TrackedPass::new(&mut raw_pass, viewport, bounds);
-            self.draw_prepared_shader_rect(&mut pass, prepared, texture, split.rows(part));
-            drop(pass);
-            drop(raw_pass);
-            recorder.cut(device, &split.clock);
+        let whole = prepared.scissor_in(viewport);
+        let parts = (prepared.split.as_deref(), Some(whole));
+        encode_parts(recorder, device, pass, parts, &mut |pass, rows| {
+            let mut pass = TrackedPass::new(pass, viewport, bounds);
+            let rows = rows.unwrap_or(whole);
+            self.draw_prepared_shader_rect(&mut pass, prepared, texture, rows);
+        })
+    }
+}
+
+// Runs `draw` with the rows of each part of `split`, in a pass and a submit
+// of its own each. A draw that stays whole is one part, in the pass alone and
+// with `whole`. Returns the passes encoded.
+fn encode_parts<C: FrameCommandRecorder>(
+    recorder: &mut C,
+    device: &wgpu::Device,
+    (label, view, mut load_op): QuadPass<'_>,
+    (split, whole): (Option<&DrawSplit>, Option<TargetRect>),
+    draw: &mut dyn FnMut(&mut wgpu::RenderPass<'_>, Option<TargetRect>),
+) -> u32 {
+    let mut part = 0;
+    loop {
+        let rows = split.map(|split| split.rows(part));
+        draw(
+            &mut recorder.begin_color_pass(label, view, load_op),
+            rows.or(whole),
+        );
+        part += 1;
+        let Some(split) = split else { return part };
+        recorder.cut(device, &split.clock);
+        if part == split.parts {
+            return part;
         }
-        split.parts
+        load_op = wgpu::LoadOp::Load;
     }
 }
