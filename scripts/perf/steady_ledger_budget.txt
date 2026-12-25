@@ -132,6 +132,8 @@
 # the wgpu-core in-place lock/pass encoding and pre-sizing, UpdateLog lazy head,
 # inline slot explicit/movable/source storage, AnnotatedString::Builder reserve,
 # TextLayoutCache fixed-width inline slot and IdPages 256 on main 498113e76.
+# The instructions of the wall-t20-present rows come from GitHub's machine at
+# 26968fa1e, without the software GPU driver.
 # An A/B (`steady_ledger.sh --ab`) marks a value whose change passes its
 # spread here. callgrind counts one binary's instructions alike from run to
 # run, but hash maps keyed by addresses probe by where the heap lies, which
@@ -365,7 +367,7 @@ wall-t20-present live                          0.93      49.67
 wall-t20-present copied                       54635         86
 wall-t20-present realloc_bytes                 8763          2
 wall-t20-present peak_malloc                 159.00       3.00
-wall-t20-present instructions           42874185.00       0.00
+wall-t20-present instructions             668828.00       0.00
 wall-t20-present-start malloc                  2.94       0.01
 wall-t20-present-start realloc                 0.02       0.00
 wall-t20-present-start live                    2.47       0.01
@@ -394,7 +396,7 @@ wall-t20-present-start held:slots                53          0
 wall-t20-present-start held:scene               179          0
 wall-t20-present-start held:app                   0          0
 wall-t20-present-start held:other                 2          1
-wall-t20-present-start instructions        19955.53       0.52
+wall-t20-present-start instructions        12956.50       0.52
 patchwork-t17    malloc                    8180.25       0.00
 patchwork-t17    realloc                     16.57       0.00
 patchwork-t17    live                        11.82       0.00
