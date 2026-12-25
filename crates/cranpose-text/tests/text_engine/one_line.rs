@@ -284,10 +284,7 @@ fn overflowing_unwrapped_clip_and_visible_keep_single_line_parity_and_ellipses_s
             "{overflow:?}: {}",
             laid.line_right(0)
         );
-        assert!(
-            laid.clone().into_body().content_width() > 72.0,
-            "{overflow:?}"
-        );
+        assert!(laid.into_body().content_width() > 72.0, "{overflow:?}");
     }
 }
 
