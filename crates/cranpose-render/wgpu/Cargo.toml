@@ -277,6 +277,11 @@ path = "benches/occlusion_cut_scan.rs"
 harness = false
 
 [[bench]]
+name = "stand_ins"
+path = "benches/stand_ins.rs"
+harness = false
+
+[[bench]]
 name = "liquid_card_scroll"
 path = "benches/liquid_card_scroll.rs"
 harness = false
