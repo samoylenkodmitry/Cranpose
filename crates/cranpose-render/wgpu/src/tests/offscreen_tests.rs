@@ -101,23 +101,21 @@ fn a_target_s_texture_is_destroyed_once_its_last_holder_drops_it() {
     let target = OffscreenTarget::new(&device, wgpu::TextureFormat::Rgba8Unorm, 8, 8);
     let texture = target.texture().clone();
     let readable = || {
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let to = create_2d_texture(
-            &device,
-            texture.format(),
-            8,
-            8,
-            wgpu::TextureUsages::COPY_DST,
-            None,
-        );
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_texture(
-            texture.as_image_copy(),
-            to.as_image_copy(),
-            texture.size(),
-        );
-        queue.submit([encoder.finish()]);
-        pollster::block_on(scope.pop()).is_none()
+        crate::frame_graph::checked_submit::takes(&device, &queue, |encoder| {
+            let to = create_2d_texture(
+                &device,
+                texture.format(),
+                8,
+                8,
+                wgpu::TextureUsages::COPY_DST,
+                None,
+            );
+            encoder.copy_texture_to_texture(
+                texture.as_image_copy(),
+                to.as_image_copy(),
+                texture.size(),
+            );
+        })
     };
     let stand_in = target.standing_in_for((2, 2));
     drop(target);

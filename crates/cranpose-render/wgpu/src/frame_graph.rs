@@ -1,4 +1,6 @@
 mod buffer_uploads;
+#[cfg(test)]
+pub(crate) mod checked_submit;
 pub(crate) mod fence_profile;
 mod mapped_pool;
 pub(crate) mod pass_timing;
