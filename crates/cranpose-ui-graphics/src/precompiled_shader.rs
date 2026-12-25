@@ -187,4 +187,8 @@ pub struct PrecompiledShader {
     pub position_independent: bool,
     /// Build-time verified flag for whether the shader queries `textureDimensions` of its input.
     pub sizes_input: bool,
+    /// About how many operations the fragment stage runs for one pixel,
+    /// counted from the module at build time. The renderer cuts a draw that
+    /// this says a GPU needs too long for.
+    pub operations: u64,
 }

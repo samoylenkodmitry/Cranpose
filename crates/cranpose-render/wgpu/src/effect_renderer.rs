@@ -32,6 +32,7 @@ mod blur_region;
 mod capture_substrates;
 mod chained_substrates;
 mod composite;
+mod draw_rows;
 mod glass_interior;
 mod offscreen_targets;
 mod projective_variant;
@@ -1783,16 +1784,12 @@ impl EffectRenderer {
             &self.effect_linear_sampler,
         );
 
-        let mut pass =
-            recorder.begin_color_pass("Shader Effect Pass", target.dest_view, options.load_op);
-
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, texture_bind_group, &[]);
-        pass.set_bind_group(1, &uniform.bind_group, &[uniform.offset]);
-        if let Some((x, y, width, height)) = options.scissor {
-            pass.set_scissor_rect(x, y, width, height);
-        }
-        pass.draw(0..4, 0..1);
+        let pass = ("Shader Effect Pass", target.dest_view, options.load_op);
+        self.encode_shader_quad(recorder, device, pass, (shader, options.scissor), |pass| {
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, texture_bind_group, &[]);
+            pass.set_bind_group(1, &uniform.bind_group, &[uniform.offset]);
+        });
         true
     }
 

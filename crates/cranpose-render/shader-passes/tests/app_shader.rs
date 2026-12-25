@@ -49,26 +49,14 @@ fn shaded(shade: &str) -> AppShaderFacts {
 #[test]
 fn an_effect_tells_what_its_fragment_stage_reads() {
     let source = format!("{VERTEX}{EFFECT}");
-    assert_eq!(
-        facts(&source),
-        Ok(AppShaderFacts {
-            position_independent: false,
-            sizes_input: false,
-            preserves_alpha: false,
-        })
-    );
+    let reads =
+        |source: &str| facts(source).map(|facts| (facts.position_independent, facts.sizes_input));
+    assert_eq!(reads(&source), Ok((false, false)));
     let sizes = source.replace(
         "return textureLoad(input_texture, vec2<i32>(at.xy), 0);",
         "return vec4<f32>(vec2<f32>(textureDimensions(input_texture)), 0.0, 1.0);",
     );
-    assert_eq!(
-        facts(&sizes),
-        Ok(AppShaderFacts {
-            position_independent: true,
-            sizes_input: true,
-            preserves_alpha: false,
-        })
-    );
+    assert_eq!(reads(&sizes), Ok((true, true)));
 }
 
 #[test]

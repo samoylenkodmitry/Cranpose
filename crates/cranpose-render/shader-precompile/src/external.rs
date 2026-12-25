@@ -30,6 +30,8 @@ pub struct ExternalShaderInput<'a> {
     pub position_independent: bool,
     /// Whether the shader queries `textureDimensions` of its input texture.
     pub sizes_input: bool,
+    /// About how many operations the fragment stage runs for one pixel.
+    pub operations: u64,
 }
 
 /// Bytecode or source returned by an external offline shader compiler.
@@ -89,6 +91,7 @@ fn as_input(shader: &AnalyzedShader) -> ExternalShaderInput<'_> {
         info: &shader.info,
         position_independent: shader.position_independent,
         sizes_input: shader.sizes_input,
+        operations: shader.operations,
     }
 }
 
@@ -115,6 +118,7 @@ pub(crate) fn compile_in_memory(
                 metal_binary_archive: false,
                 position_independent: shader.position_independent,
                 sizes_input: shader.sizes_input,
+                operations: shader.operations,
             },
             ExternalShaderOutput::FoldedWgsl {
                 vertex_entry,
@@ -130,6 +134,7 @@ pub(crate) fn compile_in_memory(
                 metal_binary_archive: false,
                 position_independent: shader.position_independent,
                 sizes_input: shader.sizes_input,
+                operations: shader.operations,
             },
         };
         variants.push((

@@ -99,6 +99,7 @@ impl ShaderSource {
             .map(|pre| super::validation::ModuleFacts {
                 position_independent: pre.position_independent,
                 sizes_input: pre.sizes_input,
+                operations: pre.operations,
             });
         Self {
             text: Arc::from(text),

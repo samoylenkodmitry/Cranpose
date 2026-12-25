@@ -393,6 +393,7 @@ pub(crate) fn file_header_bytes(
     shapes: &[Recorded<u64>],
     shaders: &[Recorded<&ShaderPipelineRecord>],
     fixed: &[Recorded<&str>],
+    draw_costs: &[u8],
 ) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(4096);
     bytes.extend_from_slice(&build_key);
@@ -407,7 +408,7 @@ pub(crate) fn file_header_bytes(
         .copied()
         .filter(|shape| !shape.first_screen)
         .collect();
-    pipeline_records::encode(&other_shapes, shaders, fixed, &mut bytes)?;
+    pipeline_records::encode(&other_shapes, shaders, fixed, draw_costs, &mut bytes)?;
     Some(bytes)
 }
 

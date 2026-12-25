@@ -16,13 +16,19 @@ assert.ok(url && output, "pass the URL of the page and an output directory");
 
 const WASM_EVENTS = "disabled-by-default-devtools.timeline";
 const CODE_USED = "v8.wasm.moduleCacheHit";
-// Chrome keeps the compiled code some seconds after the page's last hot
-// function, which a loaded host moves.
-const VISITS_FOR_CODE = 5;
-const VISIT_MS = 5_000;
+// V8 gives a module to Chrome's code cache once its second compiler took the
+// functions that ran often. A page whose first screen stands still runs none
+// often enough, so it keeps nothing and loses nothing. These flags let the first
+// functions count, so the check sees whether Chrome can keep the code of a module
+// that the document asked for.
+const KEEP_CODE_EARLY = "--js-flags=--wasm-tiering-budget=1000,--wasm-caching-threshold=1";
+// Chrome writes the code while a visit lasts and after it, so the check comes back
+// until a visit uses it.
+const VISITS_FOR_CODE = 20;
+const VISIT_MS = 500;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-const { cdp, close } = await launchChrome(["--window-size=1000,800", ...GPU_FLAGS], output);
+const { cdp, close } = await launchChrome(["--window-size=1000,800", KEEP_CODE_EARLY, ...GPU_FLAGS], output);
 const { open, openWith } = pageRequests(cdp, url);
 let traced = [];
 let tracingEnded = null;
