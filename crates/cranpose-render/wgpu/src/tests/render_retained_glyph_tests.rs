@@ -5,6 +5,7 @@ use cranpose_render_common::{
     text_fonts::{TextFonts, default_typeface},
     text_mask_gamma::TextLuminance,
 };
+use cranpose_text::GlyphId;
 use cranpose_ui::text::{SharedTextStyle, TextLayoutOptions, TextStyle};
 use cranpose_ui_graphics::{Color, ImageSampling, Point};
 
@@ -1306,10 +1307,8 @@ fn coalesced_front_glyphs_preserve_painter_ordering_and_held_cap() {
     }
 }
 
-#[test]
-fn glyph_cmd_sink_coalesces_within_generation_and_splits_on_atlas_reset() {
-    let (_lock, mut renderer) = test_renderer();
-    let vp = test_viewport_128x32();
+fn sink_test_pair(first: (u64, &str), second: (u64, &str)) -> ((Rect, TextDraw), (Rect, TextDraw)) {
+    let style = plain_static_style();
     let rect_a = Rect {
         x: 6.0,
         y: 4.0,
@@ -1323,21 +1322,29 @@ fn glyph_cmd_sink_coalesces_within_generation_and_splits_on_atlas_reset() {
         height: 22.0,
     };
     let draw_a = styled_text_draw(
-        NodeId(400),
-        "A",
+        NodeId(first.0 as usize),
+        first.1,
         rect_a,
         Color::WHITE,
-        plain_static_style(),
+        style.clone(),
         None,
     );
     let draw_b = styled_text_draw(
-        NodeId(401),
-        "B",
+        NodeId(second.0 as usize),
+        second.1,
         rect_b,
         Color::WHITE,
-        plain_static_style(),
+        style,
         None,
     );
+    ((rect_a, draw_a), (rect_b, draw_b))
+}
+
+#[test]
+fn glyph_cmd_sink_coalesces_within_generation_and_splits_on_atlas_reset() {
+    let (_lock, mut renderer) = test_renderer();
+    let vp = test_viewport_128x32();
+    let ((rect_a, draw_a), (rect_b, draw_b)) = sink_test_pair((400, "A"), (401, "B"));
     let mut instances = GlyphInstances::default();
     let mut cmds = Vec::new();
 
@@ -1484,22 +1491,11 @@ fn glyph_table_mru_style_luminance_and_clear_reset_invariants() {
 fn turned_glyph_commands_never_coalesce_eagerly_in_sink() {
     let (_lock, mut renderer) = test_renderer();
     renderer.text.glyph_atlas.prepare();
-    let style = TextStyle::default();
-    let rect_a = Rect::new(20.0, 20.0, 80.0, 24.0);
-    let rect_b = Rect::new(140.0, 20.0, 80.0, 24.0);
-    let draw_a = styled_text_draw(
-        NodeId(410),
-        "TurnA",
-        rect_a,
-        Color::BLACK,
-        style.clone(),
-        None,
-    );
-    let draw_b = styled_text_draw(NodeId(411), "TurnB", rect_b, Color::BLACK, style, None);
+    let ((rect_a, draw_a), (rect_b, draw_b)) = sink_test_pair((410, "TurnA"), (411, "TurnB"));
     let turned_vp = ViewportUniformParams {
-        transform: crate::geometry::SegmentTransform::affine([0.866, -0.5, 0.5, 0.866], [0.0, 0.0])
+        transform: SegmentTransform::affine([0.866, -0.5, 0.5, 0.866], [0.0, 0.0])
             .expect("invertible rotation"),
-        ..ViewportUniformParams::for_size(400, 200)
+        ..test_viewport_128x32()
     };
 
     let mut instances = GlyphInstances::default();
