@@ -1,7 +1,7 @@
 //! What a layout node keeps between its measures: its children's records,
 //! its modifier coordinators and its measure policy.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 
 use cranpose_ui_layout::{Constraints, MeasurePolicy, ParentData};
 
@@ -11,7 +11,10 @@ use super::{
 };
 use crate::{
     modifier::{Rect as GeometryRect, SharedParentData, Size},
-    widgets::{held_policy::StoredMeasurePolicy, nodes::LayoutNode},
+    widgets::{
+        held_policy::StoredMeasurePolicy,
+        nodes::{LayoutNode, LayoutParts},
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -135,6 +138,7 @@ pub(super) enum NextLayoutChild {
     Refuse,
     Dirty {
         child_id: cranpose_core::NodeId,
+        parts: Rc<LayoutParts>,
         constraints: Constraints,
         parent_data: ParentDataRecord,
     },
@@ -198,6 +202,7 @@ impl LayoutRuntimeState {
             };
             return NextLayoutChild::Dirty {
                 child_id: record.child_id(),
+                parts: Rc::clone(state),
                 constraints,
                 parent_data: record.parent_data_record(),
             };

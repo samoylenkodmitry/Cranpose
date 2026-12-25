@@ -457,11 +457,6 @@ impl CoordinatorChain {
     }
 
     #[inline]
-    pub(super) fn has_valid_revision(&self) -> bool {
-        self.state.revision != 0 && self.state.revision != REVISION_OVERFLOW
-    }
-
-    #[inline]
     pub(super) fn cached_inputs(&self, pass: &LayoutBuilderState) -> ModifierChainInputs {
         let density = pass.density(self.state.density_id);
         let flags = self.state.flags.get();

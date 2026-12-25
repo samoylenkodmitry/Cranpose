@@ -56,6 +56,7 @@ enum NextSubcomposeChild {
     Refuse,
     Dirty {
         child_id: NodeId,
+        parts: Rc<LayoutParts>,
         child: ChangedChild,
     },
 }
@@ -89,6 +90,12 @@ impl ChildView {
     }
 }
 
+enum WatchedChild {
+    Skip,
+    Refuse,
+    Watch(Option<ForParent>),
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "kept measurement walk in its own module"
@@ -98,6 +105,58 @@ impl LayoutBuilderState {
         let applier = self.applier.try_borrow().ok()?;
         let node = live_layout_node(&applier, child_id)?;
         Some(ChildView::of(&node, parent))
+    }
+
+    fn read_layout_parent_data(
+        &self,
+        child_id: NodeId,
+    ) -> Option<crate::modifier::SharedParentData> {
+        let applier = self.applier.try_borrow().ok()?;
+        applier
+            .typed_ref::<LayoutNode>(child_id)
+            .map(LayoutNode::parent_data)
+    }
+
+    // Watches a dirty child of a kept layout parent: reads `LayoutParts`
+    // directly when the child is a layout node, borrowing `MemoryApplier` only
+    // if the child's own parent data is dirty or the child is a subcompose node.
+    fn watch_kept_layout_child(
+        &self,
+        parent: &LayoutParts,
+        (child_id, child_parts): (NodeId, &LayoutParts),
+        parent_data_record: super::layout_runtime_state::ParentDataRecord,
+        hold_use: HoldUse,
+    ) -> WatchedChild {
+        if child_parts.record().is_layout_node() {
+            let cache = child_parts.cache();
+            let dirt = cache.dirt();
+            let self_dirty = dirt.measure || dirt.layout;
+            if !self_dirty && !dirt.descendant.layout {
+                return WatchedChild::Skip;
+            }
+            if self_dirty && cache.parent_data_dirty() {
+                let Some(data) = self.read_layout_parent_data(child_id) else {
+                    return WatchedChild::Refuse;
+                };
+                if parent_data_record.reads_parent_data_change(parent.runtime_state(), &data) {
+                    return WatchedChild::Refuse;
+                }
+            }
+            return WatchedChild::Watch(ForParent::watch(child_parts, hold_use));
+        }
+        let Some(view) = self.read_child_view(child_id, hold_use) else {
+            return WatchedChild::Refuse;
+        };
+        let Some(view) = view else {
+            return WatchedChild::Skip;
+        };
+        let parent_data_changed = view.parent_data.as_ref().is_some_and(|data| {
+            parent_data_record.reads_parent_data_change(parent.runtime_state(), data)
+        });
+        if parent_data_changed {
+            return WatchedChild::Refuse;
+        }
+        WatchedChild::Watch(view.previous)
     }
 
     // Measures again the children of `node` that changed, at their last
@@ -124,7 +183,7 @@ impl LayoutBuilderState {
         let mut kept_for = KeptFor::Held;
         let mut index = 0usize;
         loop {
-            let (child_id, child_constraints, parent_data_record) = match parts
+            let (child_id, child_parts, child_constraints, parent_data_record) = match parts
                 .runtime_state()
                 .borrow()
                 .next_dirty_layout_child(&mut index)
@@ -133,28 +192,27 @@ impl LayoutBuilderState {
                 NextLayoutChild::Refuse => return Ok(None),
                 NextLayoutChild::Dirty {
                     child_id,
+                    parts,
                     constraints,
                     parent_data,
-                } => (child_id, constraints, parent_data),
+                } => (child_id, parts, constraints, parent_data),
             };
-            let Some(view) = self.read_child_view(child_id, hold_use) else {
-                return Ok(None);
+            let previous = match self.watch_kept_layout_child(
+                &parts,
+                (child_id, &child_parts),
+                parent_data_record,
+                hold_use,
+            ) {
+                WatchedChild::Skip => continue,
+                WatchedChild::Refuse => return Ok(None),
+                WatchedChild::Watch(previous) => previous,
             };
-            let Some(view) = view else {
-                continue;
-            };
-            let parent_data_changed = view.parent_data.as_ref().is_some_and(|data| {
-                parent_data_record.reads_parent_data_change(parts.runtime_state(), data)
-            });
-            if parent_data_changed {
-                return Ok(None);
-            }
             let child = ChangedChild {
-                previous: view.previous,
+                previous,
                 constraints: child_constraints,
             };
             kept_for = kept_for.min(self.remeasure_kept_child(
-                child_id,
+                (child_id, &child_parts),
                 child,
                 from_children,
                 RemeasuredAction::None,
@@ -187,13 +245,18 @@ impl LayoutBuilderState {
     ) -> Result<Option<MeasuredNode>, NodeError> {
         let mut index = 0usize;
         loop {
-            let (child_id, child) = match self.next_dirty_subcompose_child(node_id, &mut index) {
-                NextSubcomposeChild::End => break,
-                NextSubcomposeChild::Refuse => return Ok(None),
-                NextSubcomposeChild::Dirty { child_id, child } => (child_id, child),
-            };
+            let (child_id, child_parts, child) =
+                match self.next_dirty_subcompose_child(node_id, &mut index) {
+                    NextSubcomposeChild::End => break,
+                    NextSubcomposeChild::Refuse => return Ok(None),
+                    NextSubcomposeChild::Dirty {
+                        child_id,
+                        parts,
+                        child,
+                    } => (child_id, parts, child),
+                };
             let kept_for = self.remeasure_kept_child(
-                child_id,
+                (child_id, &child_parts),
                 child,
                 FromChildren::ALL,
                 RemeasuredAction::MarkWithoutPolicy,
@@ -240,6 +303,7 @@ impl LayoutBuilderState {
             return match view.cached_constraints.filter(|_| !view.self_dirty) {
                 Some(constraints) if !view.read_intrinsics => NextSubcomposeChild::Dirty {
                     child_id,
+                    parts: Rc::clone(node.parts()),
                     child: ChangedChild {
                         previous: view.previous,
                         constraints,
@@ -253,7 +317,7 @@ impl LayoutBuilderState {
 
     fn remeasure_kept_child(
         self: &Rc<Self>,
-        child_id: NodeId,
+        (child_id, child_parts): (NodeId, &Rc<LayoutParts>),
         child: ChangedChild,
         from_children: FromChildren,
         after: RemeasuredAction,
@@ -261,15 +325,19 @@ impl LayoutBuilderState {
         let Some(previous) = child.previous else {
             return Ok(KeptFor::Nothing);
         };
-        let measured = self.measure_node(child_id, child.constraints, CacheQuery::Ask)?;
+        let measured = if child_parts.record().is_layout_node()
+            && child_parts.cache().is_direct_ready()
+            && self.measure_telemetry.is_none()
+        {
+            self.measure_layout_parts(child_id, child_parts, child.constraints, CacheQuery::Ask)?
+        } else {
+            self.measure_node(child_id, child.constraints, CacheQuery::Ask)?
+        };
         if after == RemeasuredAction::MarkWithoutPolicy {
             self.mark_measured_without_policy(child_id);
         }
-        self.with_applier_result(|applier| {
-            let hold = live_layout_node(applier, child_id)
-                .map_or_default(|node| node.cache().watched_hold());
-            Ok(previous.keeps(&measured, hold, from_children))
-        })
+        let hold = child_parts.cache().watched_hold();
+        Ok(previous.keeps(&measured, hold, from_children))
     }
 
     // Marks a child a subcompose node measured again without its policy, so

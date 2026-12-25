@@ -526,7 +526,8 @@ impl LayoutBuilderState {
         let (parent_data, in_parent, hold) =
             live_layout_node(&applier, child).map_or_default(|child| {
                 (
-                    changed_itself.then(|| child.parent_data()),
+                    (changed_itself && child.cache().parent_data_dirty())
+                        .then(|| child.parent_data()),
                     child.has_in_parent(),
                     child.cache().watched_hold(),
                 )

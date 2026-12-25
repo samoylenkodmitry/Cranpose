@@ -24,6 +24,12 @@ pub(super) enum LayoutNodeVisit {
     Measure(Rc<LayoutParts>),
 }
 
+enum PartsVisit {
+    Cached(MeasuredNode),
+    Keep(KeptNode),
+    Measure,
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "node visit and direct-parts dispatch live in their own module"
@@ -36,7 +42,7 @@ impl LayoutBuilderState {
         }
         let mut runtime_state = parts.runtime_state().borrow_mut();
         runtime_state.sync_node(node, self);
-        if !Node::is_virtual(node) && runtime_state.coordinator_chain.has_valid_revision() {
+        if !Node::is_virtual(node) {
             parts.cache().clear_modifier_dirty();
         }
     }
@@ -47,11 +53,11 @@ impl LayoutBuilderState {
         constraints: Constraints,
         query: CacheQuery,
         keep: KeepCheck,
-    ) -> LayoutNodeVisit {
+    ) -> PartsVisit {
         let cache = parts.cache();
         if cache.is_plain_empty() {
             cache.set_epoch(self.cache_epoch);
-            return LayoutNodeVisit::Measure(Rc::clone(parts));
+            return PartsVisit::Measure;
         }
         let dirt = cache.dirt();
         if keep == KeepCheck::Allow
@@ -64,9 +70,9 @@ impl LayoutBuilderState {
             if !cache.children_dirty() && parts.runtime_state().borrow().children.is_none() {
                 parts.store_kept_measurement(constraints);
                 cache.clear_layout_dirt();
-                return LayoutNodeVisit::Cached(measured);
+                return PartsVisit::Cached(measured);
             }
-            return LayoutNodeVisit::Keep(KeptNode::new(parts, measured));
+            return PartsVisit::Keep(KeptNode::new(parts, measured));
         }
         parts.activate_cache(self.cache_epoch);
         if query.reuses()
@@ -75,10 +81,10 @@ impl LayoutBuilderState {
             && let Some(cached) = parts.held_measurement()
         {
             cache.clear_measure_and_layout_dirt();
-            return LayoutNodeVisit::Cached(cached);
+            return PartsVisit::Cached(cached);
         }
         cache.clear_measurement();
-        LayoutNodeVisit::Measure(Rc::clone(parts))
+        PartsVisit::Measure
     }
 
     pub(super) fn visit_layout_node(
@@ -92,11 +98,14 @@ impl LayoutBuilderState {
         } else {
             KeepCheck::Allow
         };
-        let visit = self.visit_parts(node.layout_parts(), constraints, query, keep);
-        if matches!(visit, LayoutNodeVisit::Measure(_)) {
-            self.sync_node_modifiers(node);
+        match self.visit_parts(node.layout_parts(), constraints, query, keep) {
+            PartsVisit::Cached(measured) => LayoutNodeVisit::Cached(measured),
+            PartsVisit::Keep(kept) => LayoutNodeVisit::Keep(kept),
+            PartsVisit::Measure => {
+                self.sync_node_modifiers(node);
+                LayoutNodeVisit::Measure(Rc::clone(node.layout_parts()))
+            }
         }
-        visit
     }
 
     // Measures a layout node directly from its synced `LayoutParts` without
@@ -110,9 +119,9 @@ impl LayoutBuilderState {
     ) -> Result<MeasuredNode, NodeError> {
         loop {
             match self.visit_parts(parts, constraints, query, KeepCheck::Allow) {
-                LayoutNodeVisit::Cached(measured) => return Ok(measured),
-                LayoutNodeVisit::Measure(_) => break,
-                LayoutNodeVisit::Keep(kept_node) => {
+                PartsVisit::Cached(measured) => return Ok(measured),
+                PartsVisit::Measure => break,
+                PartsVisit::Keep(kept_node) => {
                     if let Some(kept) = self.keep_measurement(constraints, kept_node)? {
                         return Ok(kept);
                     }

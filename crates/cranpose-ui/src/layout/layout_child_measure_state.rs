@@ -523,20 +523,26 @@ impl LayoutParts {
                 return Some(self.seen_size());
             }
         }
-        // The child's own measure does not ask the cache again after this ask
-        // missed.
-        let query = if force_remeasure {
-            CacheQuery::Ask
-        } else {
-            CacheQuery::Missed
-        };
         let child_id = record.child_id();
         let result = if record.is_layout_node()
             && self.cache().is_direct_ready()
             && pass.measure_telemetry.is_none()
         {
-            pass.measure_layout_parts(child_id, self, constraints, query)
+            if !force_remeasure {
+                self.activate_cache(pass.cache_epoch);
+                self.cache().clear_measurement();
+                pass.measure_changed_layout_parts(child_id, self, constraints)
+            } else {
+                pass.measure_layout_parts(child_id, self, constraints, CacheQuery::Ask)
+            }
         } else {
+            // The child's own measure does not ask the cache again after this ask
+            // missed.
+            let query = if force_remeasure {
+                CacheQuery::Ask
+            } else {
+                CacheQuery::Missed
+            };
             pass.measure_node(child_id, constraints, query)
         };
         match result {
