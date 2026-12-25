@@ -226,8 +226,10 @@ class IosRepeatTests(unittest.TestCase):
     replaced by a canned result."""
 
     FAILURE = {'failureText': 'Failed to launch io.cranpose.demo: Timed out attempting to launch app.'}
+    # An Xcode whose packages wait for an administrator says so before each answer.
     XCRUN = """#!/bin/sh
 echo "$*" >> "$0.calls"
+echo 'Install Failed: Authorisation is required to install the packages.' >&2
 case "$*" in
     *'list runtimes'*) cat "$0.runtimes" ;;
     *'list devices'*) echo '{"devices": {"iOS": [{"udid": "OWN", "state": "Booted"}]}}' ;;
