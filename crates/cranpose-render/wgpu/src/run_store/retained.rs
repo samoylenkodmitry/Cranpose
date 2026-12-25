@@ -141,6 +141,7 @@ pub(crate) fn place_staged_as_ordinary(
             bytemuck::cast_slice(&staged.placements),
         ],
         std::slice::from_ref(&(0..records)),
+        0,
     );
     store.arena.generations[placed.generation].arcs |= staged.arcs;
     store.arena.chunks.push(placed);

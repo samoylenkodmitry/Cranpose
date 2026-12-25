@@ -135,6 +135,42 @@ impl<'a> SceneView<'a> {
         self.part(&self.bank.children, |marks| marks.children)
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn glyph_count(self) -> usize {
+        let text_glyphs: usize = self
+            .texts()
+            .iter()
+            .map(|text| text.layout.glyph_count())
+            .sum();
+        let shadow_glyphs: usize = self
+            .shadow_draws()
+            .iter()
+            .filter(|draw| !draw.requires_surface())
+            .flat_map(|draw| draw.texts.iter())
+            .map(|text| text.layout.glyph_count())
+            .sum();
+        text_glyphs + shadow_glyphs
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn shape_record_count(self) -> usize {
+        let run_records: usize = self
+            .runs()
+            .iter()
+            .map(|run| run.record_count() as usize)
+            .sum();
+        let shadow_records: usize = self
+            .shadow_draws()
+            .iter()
+            .filter(|draw| !draw.requires_surface())
+            .filter_map(|draw| draw.shapes.as_ref())
+            .map(|shapes| shapes.record_count() as usize)
+            .sum();
+        run_records + shadow_records
+    }
+
     // The run a draw op of the layer names.
     #[inline]
     pub(crate) fn run(self, index: DrawIndex) -> &'a RunDraw {

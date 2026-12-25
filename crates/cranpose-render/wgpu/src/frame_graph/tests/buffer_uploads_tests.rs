@@ -215,3 +215,52 @@ fn a_write_too_large_for_a_block_keeps_its_turn() {
         uploads.reset();
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn bulk_upload_lands_whole_at_aligned_offsets() {
+    let (_lock, device, queue) = super::super::upload_test_device();
+    for (offset, len) in [
+        (0usize, BULK_UPLOAD_BYTES),
+        (256usize, BULK_UPLOAD_BYTES + 1_024),
+    ] {
+        let size = (offset + len) as u64;
+        let destination = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bytes: Vec<u8> = (0..len).map(|i| ((i * 31 + offset) % 251) as u8).collect();
+        let mut uploads = BufferUploads::default();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let written = uploads.write(
+            &device,
+            Some(&mut encoder),
+            &destination,
+            offset as u64,
+            &bytes,
+        );
+        encoder.copy_buffer_to_buffer(&destination, 0, &readback, 0, size);
+        uploads.finish();
+        let submission = queue.submit([encoder.finish()]);
+        uploads.recall();
+        crate::retired::destroy();
+        assert_eq!(written, len as u64);
+        let read = super::super::read_uploaded_bytes(&device, &readback, submission);
+        assert!(
+            read[..offset].iter().all(|&byte| byte == 0),
+            "prefix before offset {offset} stays zeroed"
+        );
+        assert!(
+            read[offset..] == bytes[..],
+            "bulk upload of {len} bytes at offset {offset} lands whole"
+        );
+    }
+}

@@ -138,6 +138,18 @@ impl ArenaStaging {
     }
 
     #[inline]
+    pub(super) fn needs_reserve(&self) -> bool {
+        self.bodies.capacity() == 0
+    }
+
+    pub(super) fn reserve_records(&mut self, records: usize) {
+        if records > 0 && self.bodies.is_empty() {
+            self.bodies.reserve(records);
+            self.curves.reserve(records);
+        }
+    }
+
+    #[inline]
     pub(super) fn record_count(&self) -> u32 {
         u32::try_from(self.bodies.len()).expect("arena chunk records fit in u32")
     }

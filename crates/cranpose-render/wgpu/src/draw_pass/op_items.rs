@@ -30,41 +30,98 @@ impl Texts {
     }
 }
 
+// Concrete item stream shared by full segments and single-op atlas members so
+// `PassPrep::items` and its helpers compile once instead of per iterator type.
+pub(super) struct PassItems<'a> {
+    scene: SceneView<'a>,
+    ops: &'a [DrawOp],
+    op_index: usize,
+    composites: &'a [ResolvedComposite],
+    pending: OpItems<'a>,
+    target_size: (u32, u32),
+    offset: [f32; 2],
+    scissor: Option<(u32, u32, u32, u32)>,
+    first_run_window: Option<FirstRun>,
+    texts: Texts,
+}
+
+impl<'a> PassItems<'a> {
+    pub(super) fn single_op(
+        scene: SceneView<'a>,
+        op: DrawOp,
+        window: Option<FirstRun>,
+        (viewport_rect, root_scale, texts): (Rect, f32, Texts),
+    ) -> Self {
+        Self {
+            scene,
+            ops: &[],
+            op_index: 0,
+            composites: &[],
+            pending: OpItems::of(scene, op, window, (viewport_rect, root_scale, texts)),
+            target_size: (0, 0),
+            offset: [0.0; 2],
+            scissor: None,
+            first_run_window: None,
+            texts,
+        }
+    }
+}
+
+impl<'a> Iterator for PassItems<'a> {
+    type Item = Item<'a>;
+
+    fn next(&mut self) -> Option<Item<'a>> {
+        loop {
+            if let Some(item) = self.pending.next() {
+                return Some(item);
+            }
+            let next_op = self.ops.get(self.op_index);
+            if let Some((composite, rest)) = self.composites.split_first()
+                && next_op.is_none_or(|op| composite.z_index <= op.z_index())
+            {
+                self.composites = rest;
+                if composite_visible(composite, self.target_size, self.offset, self.scissor) {
+                    return Some(Item::Composite(composite));
+                }
+                continue;
+            }
+            let op = *next_op?;
+            let window = (self.op_index == 0)
+                .then(|| self.first_run_window.take())
+                .flatten();
+            self.op_index += 1;
+            self.pending = OpItems::of(
+                self.scene,
+                op,
+                window,
+                (
+                    self.pending.viewport_rect,
+                    self.pending.root_scale,
+                    self.texts,
+                ),
+            );
+        }
+    }
+}
+
 pub(super) fn merge_items<'a>(
     segment: &PassSegment<'a>,
     viewport_rect: Rect,
     target_size: (u32, u32),
     texts: Texts,
-) -> impl Iterator<Item = Item<'a>> + use<'a> {
-    let scene = segment.scene;
-    let root_scale = segment.scale;
-    let mut ops = segment.ops.iter().enumerate().peekable();
-    let mut composites = segment.composites.iter().peekable();
-    let mut pending = OpItems::empty(viewport_rect, root_scale);
-    let offset = segment.offset;
-    let scissor = segment.scissor;
-    let first_run_window = segment.first_run_window.clone();
-    std::iter::from_fn(move || {
-        loop {
-            if let Some(item) = pending.next() {
-                return Some(item);
-            }
-            let next_z = ops.peek().map(|(_, op)| op.z_index());
-            if composites
-                .peek()
-                .is_some_and(|composite| next_z.is_none_or(|z| composite.z_index <= z))
-            {
-                let composite = composites.next().expect("peeked composite");
-                if composite_visible(composite, target_size, offset, scissor) {
-                    return Some(Item::Composite(composite));
-                }
-                continue;
-            }
-            let (op_index, op) = ops.next()?;
-            let window = (op_index == 0).then(|| first_run_window.clone()).flatten();
-            pending = OpItems::of(scene, *op, window, (viewport_rect, root_scale, texts));
-        }
-    })
+) -> PassItems<'a> {
+    PassItems {
+        scene: segment.scene,
+        ops: segment.ops,
+        op_index: 0,
+        composites: segment.composites,
+        pending: OpItems::empty(viewport_rect, segment.scale),
+        target_size,
+        offset: segment.offset,
+        scissor: segment.scissor,
+        first_run_window: segment.first_run_window.clone(),
+        texts,
+    }
 }
 
 /// What one op draws into a segment's viewport.
@@ -171,7 +228,11 @@ fn op_item(
 
 /// The draw bounds of `run` (see [`run_draw_bounds`]) when it draws into
 /// `viewport_rect`.
-fn visible_run_bounds(run: &RunDraw, viewport_rect: Rect, root_scale: f32) -> Option<Rect> {
+pub(super) fn visible_run_bounds(
+    run: &RunDraw,
+    viewport_rect: Rect,
+    root_scale: f32,
+) -> Option<Rect> {
     run_draw_bounds(run, root_scale).filter(|bounds| bounds.intersect(viewport_rect).is_some())
 }
 

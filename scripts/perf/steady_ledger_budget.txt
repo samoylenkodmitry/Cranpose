@@ -247,6 +247,10 @@
 # The wall-t20-a11y rows come from one hosted A/B (run 51632879953) at the
 # commit after the one that adds them, on main a04220d7a, with the spreads of
 # the wall-t20 rows. They count the wall with its semantics tree read once.
+# The wall-t20-present rows come from one hosted A/B (run 51819090844) at the
+# head of the arena pre-sizing change stacked on #3776, with the spreads of
+# ticker-present and wall-t20-start. They count the wall presented through the
+# 3-image swapchain path, including Frame 0 encode in wall-t20-present-start.
 # The falling_rings rows come from one hosted A/B (run 51416993471) at the
 # commit that adds them on 618b597f9; the spreads are those of dashboard,
 # without its realloc and malloc ones.
@@ -355,6 +359,42 @@ wall-t20-a11y-start held:scene                    179          0
 wall-t20-a11y-start held:app                        0          0
 wall-t20-a11y-start held:other                      2          0
 wall-t20-a11y-start instructions             12454.00       0.52
+wall-t20-present malloc                       89.22       0.25
+wall-t20-present realloc                      16.48       0.03
+wall-t20-present live                          0.93      49.67
+wall-t20-present copied                       54635         86
+wall-t20-present realloc_bytes                 8763          2
+wall-t20-present peak_malloc                 159.00       3.00
+wall-t20-present instructions           42874185.00       0.00
+wall-t20-present-start malloc                  2.94       0.01
+wall-t20-present-start realloc                 0.02       0.00
+wall-t20-present-start live                    2.47       0.01
+wall-t20-present-start copied                   252          1
+wall-t20-present-start realloc_bytes            334          0
+wall-t20-present-start group:node              1.01       0.00
+wall-t20-present-start group:parent-lists      0.40       0.00
+wall-t20-present-start group:policies          0.00       0.00
+wall-t20-present-start group:semantics         0.00       0.00
+wall-t20-present-start group:modifiers         0.40       0.00
+wall-t20-present-start group:text              0.44       0.01
+wall-t20-present-start group:app               0.40       0.00
+wall-t20-present-start group:node-ids          0.00       0.00
+wall-t20-present-start group:slots             0.20       0.00
+wall-t20-present-start group:scene             0.01       0.00
+wall-t20-present-start group:other             0.00       0.01
+wall-t20-present-start held                     573          1
+wall-t20-present-start held:node                248          0
+wall-t20-present-start held:node-ids             16          0
+wall-t20-present-start held:parent-lists         11          0
+wall-t20-present-start held:policies              0          0
+wall-t20-present-start held:semantics             0          0
+wall-t20-present-start held:modifiers            29          0
+wall-t20-present-start held:text                 34          0
+wall-t20-present-start held:slots                53          0
+wall-t20-present-start held:scene               179          0
+wall-t20-present-start held:app                   0          0
+wall-t20-present-start held:other                 2          1
+wall-t20-present-start instructions        19955.53       0.52
 patchwork-t17    malloc                    8180.25       0.00
 patchwork-t17    realloc                     16.57       0.00
 patchwork-t17    live                        11.82       0.00

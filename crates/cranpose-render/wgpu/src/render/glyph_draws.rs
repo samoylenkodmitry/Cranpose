@@ -365,6 +365,16 @@ impl GlyphInstances {
         self.parked.clear();
     }
 
+    #[inline]
+    pub(crate) fn needs_plain_reserve(&self) -> bool {
+        self.plain.capacity() == 0
+    }
+
+    #[inline]
+    pub(crate) fn reserve_plain(&mut self, additional: usize) {
+        self.plain.reserve(additional);
+    }
+
     /// Ends a frame: see [`FrameScratch::end_frame`]. Passes need the
     /// most glyphs at startup, when nothing is cached yet.
     pub(crate) fn end_frame(&mut self) {

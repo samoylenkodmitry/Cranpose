@@ -3,6 +3,8 @@ use super::belt::Belt;
 use crate::idle_pool::RecentPeak;
 
 const STAGING_CHUNK_BYTES: u64 = 256 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+const BULK_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
 const SHRINK_FACTOR: u64 = 4;
 const BURST_WINDOW_FRAMES: u32 = 30;
 // Chrome passes a write of more than this through shared memory of its own.
@@ -103,6 +105,13 @@ impl BufferUploads {
             return 0;
         }
         let encoder = encoder.unwrap_or_else(|| before_passes_in(&mut self.before_passes, device));
+        #[cfg(not(target_arch = "wasm32"))]
+        if bytes.len() >= BULK_UPLOAD_BYTES
+            && (bytes.len() as u64).is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+            && offset.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+        {
+            return write_bulk(device, encoder, destination, offset, bytes);
+        }
         let belt = self
             .belt
             .get_or_insert_with(|| Belt::new(device, STAGING_CHUNK_BYTES));
@@ -379,6 +388,38 @@ fn before_passes_in<'a>(
             label: Some("Frame Buffer Uploads"),
         })
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cold]
+#[inline(never)]
+fn write_bulk(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    destination: &wgpu::Buffer,
+    offset: u64,
+    bytes: &[u8],
+) -> u64 {
+    let size = bytes.len() as u64;
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Frame Bulk Upload Staging"),
+        size,
+        usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: true,
+    });
+    // A lost or destroyed device yields an invalid staging buffer whose
+    // mapped range returns `Err`; skip the copy so the frame reports
+    // the device failure instead of panicking.
+    let Ok(mut mapped) = staging.slice(..).get_mapped_range_mut() else {
+        crate::retired::retire_buffer(staging);
+        return 0;
+    };
+    mapped.copy_from_slice(bytes);
+    drop(mapped);
+    staging.unmap();
+    encoder.copy_buffer_to_buffer(&staging, 0, destination, offset, size);
+    crate::retired::retire_buffer(staging);
+    size
 }
 
 #[cfg(test)]
