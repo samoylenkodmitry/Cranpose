@@ -123,6 +123,10 @@ fn first_baseline(placeable: &cranpose_ui_layout::Placeable) -> Option<f32> {
     placeable.alignment_lines().first_baseline()
 }
 
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "intrinsic measurement lives in intrinsics.rs"
+)]
 impl FlexMeasurePolicy {
     /// A flex layout along `axis` on the device pixel grid of `density`.
     pub fn new(

@@ -439,7 +439,7 @@ fn weighted_row_distributes_rounding_remainder_on_device_pixel_grid() {
                         for (index, &weight) in weights.iter().enumerate() {
                             Box(
                                 Modifier::empty()
-                                    .weight(weight, true)
+                                    .weight(weight)
                                     .height(10.0)
                                     .content_description(format!("w_{index}")),
                                 BoxSpec::default(),
