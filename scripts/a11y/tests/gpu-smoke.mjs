@@ -764,6 +764,8 @@ async function pressCounts() {
 
 // On WebGPU, opening Liquid UI while its shaders compile in the background must
 // draw placeholders without spinning redraws, then replace them once compiled.
+// The compiles end when this check says so: a page that spins never comes to rest
+// before that, however slow the machine is.
 async function liquidPlaceholdersWhileCompiling() {
     logStep("(liquid-placeholders)");
     const start = cdp.logs.length;
@@ -777,6 +779,8 @@ async function liquidPlaceholdersWhileCompiling() {
         window.__resolvedPipelines = 0;
         window.__submitsDuringCompile = 0;
         window.__compiling = false;
+        window.__lastSubmitAt = performance.now();
+        const release = new Promise(resolve => { window.__endCompiles = resolve; });
         const origAsync = GPUDevice.prototype.createRenderPipelineAsync;
         GPUDevice.prototype.createRenderPipelineAsync = function(desc) {
             const pending = origAsync.call(this, desc);
@@ -784,20 +788,21 @@ async function liquidPlaceholdersWhileCompiling() {
             if (label.includes('RuntimeShader') || label.includes('Blur') || label.includes('Mean')) {
                 window.__heldPipelines++;
                 window.__compiling = true;
-                return pending.then(pipe => new Promise(resolve => setTimeout(() => {
+                return Promise.all([pending, release]).then(([pipe]) => {
                     window.__resolvedPipelines++;
                     if (window.__resolvedPipelines >= window.__heldPipelines) {
                         window.__compiling = false;
                         window.__drawnSubmitsAtResolve = window.__smokeProbe?.drawnSubmits ?? 0;
                     }
-                    resolve(pipe);
-                }, 400)));
+                    return pipe;
+                });
             }
             return pending;
         };
         const origSubmit = GPUQueue.prototype.submit;
         GPUQueue.prototype.submit = function(commandBuffers) {
             if (window.__compiling) window.__submitsDuringCompile++;
+            window.__lastSubmitAt = performance.now();
             return origSubmit.call(this, commandBuffers);
         };
     })()`);
@@ -811,14 +816,21 @@ async function liquidPlaceholdersWhileCompiling() {
         // hover still owes a frame hides a second frame of the opened tab.
         if (type === "mouseMoved") await pause(100);
     }
-    await pause(150);
+    await cdp.until("window.__heldPipelines > 0", 10000);
+    try {
+        await cdp.until("performance.now() - window.__lastSubmitAt > 500", 10000);
+    } catch {
+        errors.push("Liquid UI never came to rest while its shaders compiled");
+    }
     const stubPng = (await cdp.send("Page.captureScreenshot", { format: "png" })).data;
     const during = await cdp.evaluate(`({
         held: window.__heldPipelines,
         resolved: window.__resolvedPipelines,
         submits: window.__submitsDuringCompile,
     })`);
-    await cdp.until("window.__heldPipelines > 0 && window.__resolvedPipelines >= window.__heldPipelines", 10000);
+    if (during.resolved > 0) errors.push(`${during.resolved} compiles ended before the check let them`);
+    await cdp.evaluate("window.__endCompiles()");
+    await cdp.until("window.__resolvedPipelines >= window.__heldPipelines", 10000);
     const afterDrawnSubmits = await cdp.evaluate("window.__drawnSubmitsAtResolve ?? 0");
     await waitForSettledFrame("webgpu", { afterDrawnSubmits });
     const finalPng = (await cdp.send("Page.captureScreenshot", { format: "png" })).data;
@@ -828,8 +840,6 @@ async function liquidPlaceholdersWhileCompiling() {
         submits: window.__submitsDuringCompile,
     })`);
     await leave();
-    if (during.held === 0) errors.push("Liquid UI started no async shader/blur compiles");
-    if (during.submits > 3) errors.push(`Liquid UI spun ${during.submits} submits while shaders compiled`);
     if (stubPng === finalPng) errors.push("Liquid UI did not replace its placeholder frame after shaders compiled");
     errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
     results.push({ page: "(liquid-placeholders)", errors, console: cdp.logs.slice(start) });
