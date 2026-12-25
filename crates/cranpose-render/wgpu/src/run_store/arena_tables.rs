@@ -1,6 +1,8 @@
 // The frame's arena tables: the per-pass chunks small runs are copied
 // into, in generations a copied arena keeps and a mapped arena cycles.
 
+use std::ops::Range;
+
 use super::{
     ArcTrigFill, ArenaChunk, ArenaGeneration, BODY_BUFFER, BRUSH_BUFFER, BRUSH_CHUNK, BUFFER_COUNT,
     CURVE_BUFFER, ELEMENT_SIZES, FrameCommandRecorder, FrameCommandStats, INITIAL_ARENA_RECORDS,
@@ -39,12 +41,19 @@ pub(crate) struct ArenaTables {
 }
 
 fn grown_capacities(
+    mode: RunBufferMode,
     placements: &[UploadPlacement; BUFFER_COUNT],
     current: Option<&ArenaGeneration>,
 ) -> [u64; BUFFER_COUNT] {
     std::array::from_fn(|index| {
         let least = (INITIAL_ARENA_CAPACITIES[index] * ELEMENT_SIZES[index]) as u64;
         match placements[index] {
+            // Without storage buffers a page's first chunk ends at any count of
+            // records. The buffer takes a power of two of them, so the page's
+            // other chunks mostly fit and it does not grow again.
+            UploadPlacement::Grow(capacity) if !mode.storage && index < BRUSH_BUFFER => {
+                capacity.max(least).next_power_of_two()
+            }
             UploadPlacement::Grow(capacity) => capacity.max(least),
             UploadPlacement::At(_) => current
                 .map_or(least, |generation| generation.capacities[index])
@@ -94,6 +103,7 @@ impl ArenaTables {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         tables: [&[u8]; BUFFER_COUNT],
+        records: &[Range<u32>],
     ) -> ArenaChunk {
         if self.mode.storage {
             for index in BRUSH_BUFFER..BUFFER_COUNT {
@@ -132,7 +142,7 @@ impl ArenaTables {
             .any(|placement| matches!(placement, UploadPlacement::Grow(_)))
             || (stale && current.is_some_and(ArenaGeneration::placed));
         if grows {
-            let capacities = grown_capacities(&placements, current);
+            let capacities = grown_capacities(self.mode, &placements, current);
             let generation = self.open(device, layout, capacities);
             self.generations.push(generation);
         } else if stale && let Some(generation) = self.generations.last_mut() {
@@ -150,7 +160,7 @@ impl ArenaTables {
                 UploadPlacement::At(offset) if !grows => offset,
                 _ => 0,
             };
-            written += generation.write(table, offset, tables[table], upload);
+            written += generation.write(table, offset, (tables[table], records), upload);
             u32::try_from(offset).expect("a frame's arena tables fit a dynamic offset")
         });
         self.written += written;

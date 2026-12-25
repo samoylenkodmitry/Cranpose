@@ -42,16 +42,20 @@ impl<'a, 's, 'r> RunReach<'a, 's, 'r> {
         }
     }
 
+    #[inline]
+    pub(super) fn get(&mut self) -> Option<TargetRect> {
+        match self.reach {
+            Some(reach) => reach,
+            None => self.work_out(),
+        }
+    }
+
     // Out of line: inlined, it grows the large passes that ask it.
     #[inline(never)]
-    pub(super) fn get(&mut self) -> Option<TargetRect> {
-        let Self {
-            draw,
-            run,
-            bounds,
-            reach,
-        } = self;
-        *reach.get_or_insert_with(|| shape_reach(draw, *bounds, run, Clipping::Clipped))
+    fn work_out(&mut self) -> Option<TargetRect> {
+        let reach = shape_reach(self.draw, self.bounds, self.run, Clipping::Clipped);
+        self.reach = Some(reach);
+        reach
     }
 }
 

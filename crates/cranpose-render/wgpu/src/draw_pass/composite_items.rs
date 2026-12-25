@@ -78,7 +78,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         }
         self.unpainted.follow_shadow();
         if self.unpainted.misses(reach) {
-            self.open_place(renderer).filter(|_| self.depth.is_on())
+            self.place_ahead(renderer).filter(|_| self.depth.is_on())
         } else {
             self.cut_open_chunk(renderer, run.binding)
                 .filter(|_| self.depth.is_on())

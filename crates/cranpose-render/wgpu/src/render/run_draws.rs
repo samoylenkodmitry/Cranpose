@@ -9,7 +9,7 @@ use crate::{
     draw_pass::{RunCalls, TrackedPass},
     mesh_fallback::{MeshBlend, MeshRecords, PassMeshes, RunMeshes},
     pending_pipelines::PendingPipeline,
-    run_store::{ArcTrig, ArenaBinding, PlacementData, RunDrawCall},
+    run_store::{Appended, ArcTrig, ArenaBinding, PlacementData, RunDrawCall},
     scene::RunDraw,
     shape_pipelines::{DemandedPaint, PipelineDemand},
 };
@@ -52,6 +52,11 @@ impl GpuRenderer {
         self.run_store.open_arena_records()
     }
 
+    // The records the open arena chunk held at its last cut.
+    pub(crate) fn cut_arena_records(&self) -> u32 {
+        self.run_store.cut_arena_records()
+    }
+
     pub(crate) fn arena_accepts(&self, chunk: usize, run: &RunDraw) -> bool {
         self.run_store.arena_accepts(chunk, run)
     }
@@ -59,6 +64,8 @@ impl GpuRenderer {
     // Appends `window` of `run`'s records to the open arena chunk under `turn`,
     // `shift`, and `depth_skip`, recording needed pipelines in `pipelines`.
     // `clip` selects shader vs scissor clip testing (rounded clips stay in-shader).
+    // `oldest` gives the oldest draw since the chunk's last cut that the run may
+    // join.
     pub(crate) fn append_arena_run(
         &mut self,
         chunk: usize,
@@ -66,8 +73,12 @@ impl GpuRenderer {
         window: std::ops::Range<u32>,
         (at, depth_skip): (ArenaPlacement, u32),
         clip: SegmentClip,
-        (pipelines, mut depth_keys): (&mut PipelineDemand, Option<&mut PipelineDemand>),
-    ) -> u32 {
+        (pipelines, mut depth_keys, oldest): (
+            &mut PipelineDemand,
+            Option<&mut PipelineDemand>,
+            &mut dyn FnMut() -> usize,
+        ),
+    ) -> Appended {
         let placement = &run.placement;
         let ablation = self.ablation.shape;
         let (viewport, depth, turns, snap) = (at.space.viewport, at.depth, at.turns, at.snap);
@@ -94,7 +105,7 @@ impl GpuRenderer {
                 }
                 key(depth)
             },
-            pipelines,
+            (pipelines, oldest),
         )
     }
 
@@ -150,7 +161,7 @@ impl GpuRenderer {
     // Lays out as fallback triangles the arena draws in `range` of `draws`,
     // just cut or closed, whose shape pipelines still compile.
     pub(crate) fn mesh_arena_draws(
-        &self,
+        &mut self,
         viewport: ViewportUniformParams,
         range: std::ops::Range<usize>,
         draws: &[RunDrawCall],

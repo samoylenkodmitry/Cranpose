@@ -69,11 +69,16 @@ pub(crate) struct RunDrawCall {
     // interior worth laying down ahead of the paint.
     pub(crate) occluders: bool,
     pub(crate) arc_trig: ArcTrig,
+    // The kinds of shapes that the draws before it hold, back to the chunk's
+    // last cut.
+    older_kinds: u8,
 }
 
 impl RunDrawCall {
-    pub(super) fn new(segment: &DrawnSegment) -> Self {
+    // The draw of `segment`, after `last`.
+    pub(super) fn new(segment: &DrawnSegment, last: Option<&Self>) -> Self {
         Self {
+            older_kinds: last.map_or(0, |last| last.older_kinds | last.key.variant.kinds()),
             key: segment.key,
             band_class: segment.band_class,
             records: segment.records.clone(),
@@ -83,35 +88,60 @@ impl RunDrawCall {
         }
     }
 
+    // Takes `segment`, whose records come right after the draw's, if one
+    // pipeline draws both over the draw's strip.
     #[inline]
     pub(super) fn absorb(&mut self, segment: &DrawnSegment) -> bool {
-        if segment.key == self.key
-            && self.band_class == segment.band_class
-            && self.records.end == segment.records.start
-            && self.arc_trig == segment.arc_trig
-        {
+        let taken = self.records.end == segment.records.start
+            && self.draws_strip_of(segment)
+            && (self.key == segment.key || self.join_key(segment));
+        if taken {
             self.records.end = segment.records.end;
             self.occluders |= segment.occluders;
-            return true;
         }
-        self.absorb_joined(segment)
+        taken
     }
 
+    // Whether `segment` may join the draw out of order: it draws with the
+    // same pipeline over the same strip, or over a quad the strip holds.
+    #[inline]
+    pub(super) fn takes(&self, segment: &DrawnSegment) -> bool {
+        self.key == segment.key && self.draws_strip_of(segment)
+    }
+
+    #[inline]
+    fn draws_strip_of(&self, segment: &DrawnSegment) -> bool {
+        record_frame::joins(self.band_class, segment.band_class)
+            && self.arc_trig == segment.arc_trig
+    }
+
+    // Whether `segment` may join a draw out of order when this one is the last:
+    // one before it, which holds its kinds, or this one, once its records
+    // moved to one before it.
+    #[inline]
+    pub(super) fn follows_kind_of(&self, segment: &DrawnSegment) -> bool {
+        self.older_kinds & segment.key.variant.kinds() != 0
+            || self.records.end != segment.records.start
+    }
+
+    // Takes `segment`, whose records come after others than the draw's. Until
+    // the chunk's next cut the end of `records` counts them alone (see
+    // `RecordOrder`).
+    pub(super) fn take(&mut self, segment: &DrawnSegment) {
+        self.records.end += segment.records.end - segment.records.start;
+        self.occluders |= segment.occluders;
+    }
+
+    // Moves the draw to a pipeline that draws `segment`, of another key, too,
+    // if few enough records then take a pipeline above their own.
     #[cold]
     #[inline(never)]
-    fn absorb_joined(&mut self, segment: &DrawnSegment) -> bool {
-        if !record_frame::joins(self.band_class, segment.band_class)
-            || self.records.end != segment.records.start
-            || self.arc_trig != segment.arc_trig
-        {
+    fn join_key(&mut self, segment: &DrawnSegment) -> bool {
+        let joined = self.key.joined();
+        if segment.key.joined() != joined {
             return false;
         }
-        let joined = self.key.joined();
-        let plain = if segment.key == self.key {
-            self.plain
-        } else if segment.key.joined() != joined {
-            return false;
-        } else if self.key == joined {
+        let plain = if self.key == joined {
             self.plain + (segment.records.end - segment.records.start)
         } else {
             self.records.end - self.records.start
@@ -119,12 +149,8 @@ impl RunDrawCall {
         if plain > JOINED_PLAIN_RECORDS {
             return false;
         }
-        if segment.key != self.key {
-            self.key = joined;
-        }
+        self.key = joined;
         self.plain = plain;
-        self.records.end = segment.records.end;
-        self.occluders |= segment.occluders;
         true
     }
 

@@ -255,6 +255,11 @@ impl ShapeVariant {
         }
     }
 
+    // The kinds of shapes it draws, one bit each.
+    pub(crate) fn kinds(self) -> u8 {
+        self.kinds
+    }
+
     fn rounded(self) -> bool {
         self.clip == SegmentClip::Rounded
     }

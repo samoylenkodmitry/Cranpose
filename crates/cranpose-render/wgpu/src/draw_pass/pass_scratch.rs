@@ -1,7 +1,8 @@
 use super::{
-    HeldDraws, SegmentRun, Unpainted,
+    HeldDraws, SegmentRun,
     batch::{Batch, RetainedGlyphsBatch, RetainedShapesBatch},
     retained::{PendingRetained, span_held::SpanHeldDraws},
+    unpainted::RunPixels,
 };
 use crate::{
     idle_pool::{FrameScratch, IDLE_FRAMES},
@@ -52,7 +53,7 @@ pub(crate) struct PassScratch {
     pub(super) batches: FrameScratch<Batch>,
     pub(super) pipelines: PipelineDemand,
     pub(super) held: HeldDraws,
-    pub(super) unpainted: Unpainted,
+    pub(super) unpainted: Vec<RunPixels>,
     pub(crate) meshes: crate::mesh_fallback::PassMeshes,
     pub(super) instant: InstantTriangles,
     pub(super) pending_retained: FrameScratch<PendingRetained>,

@@ -42,6 +42,7 @@ mod occlusion_cut;
 mod paint;
 mod placement_data;
 mod record_frame;
+mod record_order;
 pub(crate) mod retained;
 mod run_buffer_mode;
 mod seen;
@@ -490,7 +491,7 @@ impl RunStore {
                 .last_mut()
                 .is_some_and(|last| last.absorb(&drawn))
             {
-                out.push(RunDrawCall::new(&drawn));
+                out.push(RunDrawCall::new(&drawn, None));
             }
         }
         self.ensure_strip_indices(device, &out[start..]);
@@ -662,6 +663,11 @@ impl RunStore {
         self.staging.record_count()
     }
 
+    // The records the open chunk held at its last cut.
+    pub(crate) fn cut_arena_records(&self) -> u32 {
+        self.staging.window()
+    }
+
     pub(crate) fn arena_accepts(&self, chunk: usize, run: &RunDraw) -> bool {
         debug_assert_eq!(
             chunk + 1,
@@ -686,7 +692,8 @@ impl RunStore {
         }
     }
 
-    // Copies `run` into the open chunk and returns how many records were taken.
+    // Copies `run` into the open chunk. `oldest` gives the oldest draw since
+    // the chunk's last cut that the run may join.
     pub(crate) fn append_arena(
         &mut self,
         chunk: usize,
@@ -694,8 +701,11 @@ impl RunStore {
         window: std::ops::Range<u32>,
         (root_scale, turn, shift, skip): (f32, SegmentTransform, [f32; 2], u32),
         mut key_for: impl FnMut(&RecordSegment) -> crate::render::ShapePipelineKey,
-        pipelines: &mut crate::shape_pipelines::PipelineDemand,
-    ) -> u32 {
+        (pipelines, oldest): (
+            &mut crate::shape_pipelines::PipelineDemand,
+            &mut dyn FnMut() -> usize,
+        ),
+    ) -> Appended {
         if STORES_RUNS && run.record_count() >= STORE_RUN_MIN_RECORDS {
             self.note_arena_run(run);
         }
@@ -708,7 +718,7 @@ impl RunStore {
         let (staging, tables) = (&mut self.staging, run.tables());
         let (placement_index, folded_offset) =
             staging.prepare_placement(run, (root_scale, turn, shift, skip));
-        let (mut taken, mut skipped) = (0u32, 0u32);
+        let (mut taken, mut skipped, mut newest) = (0u32, 0u32, 0usize);
         for segment in run.segment_records() {
             if skipped + segment.count <= from {
                 skipped += segment.count;
@@ -737,36 +747,14 @@ impl RunStore {
                 staging.extend_plain(tables, slice_start..slice_end, placement_index);
                 taken += available;
             } else {
-                let class_segments = mode
-                    .storage
-                    .then(|| band_class_segments(segment.band_class));
-                for index in slice_start..slice_end {
-                    let mut body = tables.shapes.bodies()[index];
-                    if body.brush != 0 {
-                        let Some(mapped) = staging.map_brush(
-                            tables,
-                            &run.placement,
-                            mode,
-                            (body.brush - 1) as usize,
-                        ) else {
-                            stopped = true;
-                            break;
-                        };
-                        body.brush = mapped;
-                    }
-                    body.placement = placement_index;
-                    staging.bodies.push(body);
-                    staging.curves.push(tables.shapes.curves()[index]);
-                    if fill_tracking == FillTracking::On {
-                        staging.fill.add_record(
-                            &tables.shapes.get(index).expect("recorded shape index"),
-                            run.placement.offset,
-                            root_scale,
-                            class_segments,
-                        );
-                    }
-                    taken += 1;
-                }
+                let room = staging.extend_brushed(
+                    run,
+                    slice_start..slice_end,
+                    (root_scale, band_class),
+                    (mode, fill_tracking, placement_index),
+                );
+                stopped = room < available;
+                taken += room;
             }
             if taken > segment_start {
                 let drawn = DrawnSegment::of(
@@ -776,14 +764,22 @@ impl RunStore {
                     segment,
                     ArcTrig::of(self.mode, self.trig_fill.as_ref(), segment),
                 );
-                staging.push_draw(&drawn, placement_index, fill_tracking);
+                // The run's own shapes may overlap: a later segment stays
+                // behind none of them.
+                let draw = staging.push_draw(&drawn, placement_index, fill_tracking, &mut || {
+                    oldest().max(newest)
+                });
+                newest = newest.max(draw);
                 pipelines.add(crate::shape_pipelines::DemandedPaint::of(key, segment));
             }
             if stopped || available < segment.count - skip_in_segment {
                 break;
             }
         }
-        taken
+        Appended {
+            records: taken,
+            newest,
+        }
     }
 
     pub(crate) fn recolor_last_arena_body(&mut self, color: [f32; 4]) {
@@ -793,8 +789,9 @@ impl RunStore {
     }
 
     pub(crate) fn arena_mesh_records(
-        &self,
+        &mut self,
     ) -> (crate::mesh_fallback::MeshRecords<'_>, &[PlacementData]) {
+        self.staging.lay_in_order();
         let staging = &self.staging;
         (
             crate::mesh_fallback::MeshRecords {
@@ -853,11 +850,19 @@ impl RunStore {
                 bytemuck::cast_slice(&self.staging.stops),
                 bytemuck::cast_slice(&self.staging.placements),
             ],
+            self.staging.ranges(),
         );
         self.arena.generations[placed.generation].arcs |= self.staging.arcs;
         self.arena.chunks[chunk] = placed;
         self.fill_stats.then_some(self.staging.fill)
     }
+}
+
+// What the open chunk took of a run: the count of its records, and the newest
+// of the chunk's draws since the last cut that holds one.
+pub(crate) struct Appended {
+    pub(crate) records: u32,
+    pub(crate) newest: usize,
 }
 
 pub(crate) fn run_has_shapes(run: &RunDraw) -> bool {
