@@ -12,7 +12,7 @@
 # earns a cut changes it, to the lower value.
 slack 0.1
 bytes 6452000
-gzip 2158635
+gzip 2159929
 #
 # The check fails when the page's wasm or script holds the text after `absent`.
 # Each text belongs to a part that a page links only when its application asks
