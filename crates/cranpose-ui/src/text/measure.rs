@@ -599,7 +599,7 @@ impl TextService {
                 style,
                 frame,
                 units,
-                |layouter, input, fonts| layouter.intrinsics(input, fonts),
+                TextLayouter::intrinsics,
             )
         };
         if let Some((key, hash, _)) = hashed {
