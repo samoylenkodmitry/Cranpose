@@ -711,6 +711,10 @@ impl Notifier for AndroidNotifier {
         });
     }
 
+    fn allowed(&self) -> bool {
+        call_android_activity_bool(&self.app, jni_str!("cranposeNotificationsAllowed"), false)
+    }
+
     fn notify(&self, request: NotifyRequest) {
         self.call(|env, activity| {
             let tag = env

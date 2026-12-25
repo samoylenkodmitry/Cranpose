@@ -63,6 +63,10 @@ pub trait Notifier: Send + Sync {
     /// Request permission to show notifications (idempotent; safe to call more
     /// than once).
     fn request_permission(&self);
+    /// Whether the app is currently allowed to post notifications.
+    fn allowed(&self) -> bool {
+        false
+    }
     /// Post (or replace, by id) a local notification.
     fn notify(&self, request: NotifyRequest);
     /// Remove a delivered or pending notification by id.
@@ -127,6 +131,10 @@ fn registered_notifier() -> NotifierRef {
 impl Notifier for PlatformNotifier {
     fn request_permission(&self) {
         registered_notifier().request_permission();
+    }
+
+    fn allowed(&self) -> bool {
+        registered_notifier().allowed()
     }
 
     fn notify(&self, request: NotifyRequest) {

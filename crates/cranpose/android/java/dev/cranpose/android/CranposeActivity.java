@@ -3398,6 +3398,19 @@ public class CranposeActivity extends NativeActivity {
         return cleaned.isEmpty() ? "file" : cleaned;
     }
 
+    /** Whether notifications are enabled for this app and POST_NOTIFICATIONS
+     * is granted on Android 13+. Called from Rust over JNI. */
+    public boolean cranposeNotificationsAllowed() {
+        NotificationManager manager =
+                (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null && !manager.areNotificationsEnabled()) {
+            return false;
+        }
+        return Build.VERSION.SDK_INT < 33
+                || checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                        == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
     /** Asks for POST_NOTIFICATIONS on Android 13+. Called from Rust over JNI. */
     public void cranposeNotifyRequestPermission() {
         if (Build.VERSION.SDK_INT >= 33
