@@ -160,18 +160,21 @@ static PLATFORM_POWER_MONITOR: ServiceRegistry<dyn PowerMonitor> = ServiceRegist
 /// Installs the platform power monitor.
 pub fn set_platform_power_monitor(monitor: PowerMonitorRef) {
     PLATFORM_POWER_MONITOR.set(monitor);
-    let has_observers = power_observers()
-        .lock()
-        .is_ok_and(|observers| !observers.is_empty());
-    if has_observers {
-        publish_power_state(power_state());
+    let observers = snapshot_power_observers();
+    if !observers.is_empty() {
+        let state = power_state();
+        for observer in observers {
+            observer(state);
+        }
     }
 }
 
 /// Removes the platform power monitor.
 pub fn clear_platform_power_monitor() {
     PLATFORM_POWER_MONITOR.clear();
-    if let Ok(mut observers) = power_observers().lock() {
+    if let Some(slot) = POWER_OBSERVERS.get()
+        && let Ok(mut observers) = slot.lock()
+    {
         observers.clear();
     }
 }
@@ -200,9 +203,22 @@ pub fn power_capabilities() -> PowerCapabilities {
 
 type PowerObserver = Arc<dyn Fn(PowerState) + Send + Sync>;
 
+static POWER_OBSERVERS: OnceLock<Mutex<Vec<(u64, PowerObserver)>>> = OnceLock::new();
+
 fn power_observers() -> &'static Mutex<Vec<(u64, PowerObserver)>> {
-    static SLOT: OnceLock<Mutex<Vec<(u64, PowerObserver)>>> = OnceLock::new();
-    SLOT.get_or_init(|| Mutex::new(Vec::new()))
+    POWER_OBSERVERS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn snapshot_power_observers() -> Vec<PowerObserver> {
+    let Some(slot) = POWER_OBSERVERS.get() else {
+        return Vec::new();
+    };
+    slot.lock().map_or_default(|observers| {
+        observers
+            .iter()
+            .map(|(_, observer)| Arc::clone(observer))
+            .collect()
+    })
 }
 
 static NEXT_OBSERVER: ProcessIds = ProcessIds::starting_at(1);
@@ -235,13 +251,7 @@ pub fn observe_power_state(
 /// Publishes a new power state. Platform backends call this whenever the OS
 /// reports a thermal or battery change, from whatever thread delivered it.
 pub fn publish_power_state(state: PowerState) {
-    let observers = power_observers().lock().map_or_default(|observers| {
-        observers
-            .iter()
-            .map(|(_, observer)| Arc::clone(observer))
-            .collect::<Vec<_>>()
-    });
-    for observer in observers {
+    for observer in snapshot_power_observers() {
         observer(state);
     }
 }
