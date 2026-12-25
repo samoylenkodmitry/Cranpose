@@ -301,7 +301,6 @@ impl LayoutBuilderState {
             measurement.hold,
             measurement.ignores_child_sizes,
         );
-        cache.clear_measure_and_layout_dirt();
         self.mark_invalidations(node_id, measurement.invalidations);
         measured
     }
@@ -449,15 +448,11 @@ impl LayoutBuilderState {
         } else {
             HeldLinks::AllAndPolicy
         };
-        let entry = coordinators.enter_direct(
-            constraints,
-            density,
-            initial_held,
-            DirectIntrinsicLeaf::Policy {
-                policy,
-                measurables: children,
-            },
-        );
+        let leaf = DirectIntrinsicLeaf::Policy {
+            policy,
+            measurables: children,
+        };
+        let entry = coordinators.enter_direct(constraints, density, initial_held, &leaf);
         let inner = policy.measure_into(scope, children, entry.inner, placements);
         // Asked once: only the node of a text answers with no hold at first,
         // and a direct chain has none.
@@ -654,11 +649,24 @@ fn measure_through_general_chain(
     let coordinators = &parent.runtime_state.coordinator_chain;
     let policy = parent.runtime_state.measure_policy();
     let trace = ChainMeasureTrace::default();
-    let mut frame = CoordinatorFrame::new(pass, policy, scope, children);
+    let local_leaf = !chain.window_root
+        && children.is_empty()
+        && parent.runtime_state.has_empty_measure_policy()
+        && coordinators.is_one_node();
+    let mut frame = if local_leaf {
+        CoordinatorFrame::new_local(policy, scope, children)
+    } else {
+        CoordinatorFrame::new(pass, policy, scope, children)
+    };
     frame.trace_to(&trace);
-    let (measured, alignment_lines) = pass.with_open_chain(parent.node_id, placements, || {
-        coordinators.measure(&frame, constraints)
-    });
+    let (measured, alignment_lines) = if local_leaf {
+        let measured = coordinators.measure(&frame, constraints);
+        (measured, frame.take_local_lines())
+    } else {
+        pass.with_open_chain(parent.node_id, placements, || {
+            coordinators.measure(&frame, constraints)
+        })
+    };
     let invalidations = frame.take_invalidations();
     let size = measured.size;
     let density = cranpose_ui_layout::MeasureScope::density(scope);

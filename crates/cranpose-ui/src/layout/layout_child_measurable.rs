@@ -10,8 +10,10 @@ use cranpose_ui_layout::{
 };
 
 use super::{
-    LayoutBuilderState, ModifierChainInputs, alignment_line_reads::lines_of_node, core::Placeable,
-    layout_child_measure_state::ChildPass,
+    LayoutBuilderState, ModifierChainInputs,
+    alignment_line_reads::lines_of_node,
+    core::Placeable,
+    layout_child_measure_state::{ChildFreshness, ChildPass},
 };
 use crate::{
     modifier::Size,
@@ -60,12 +62,14 @@ impl<'a> ChildMeasurableList<'a> {
     // state's borrow.
     pub(super) fn popup_layer(&self) -> Option<usize> {
         let last = self.children.last()?;
-        if last.cache().parent_data_dirty() {
-            self.pass.refresh_child_parent_data(last);
-        }
-        last.record()
-            .is_window_popup_layer()
-            .then_some(self.children.len() - 1)
+        let is_popup = match last.record().try_is_window_popup_layer() {
+            Some(is_popup) => is_popup,
+            None => {
+                self.pass.refresh_child_parent_data(last);
+                last.record().is_window_popup_layer()
+            }
+        };
+        is_popup.then_some(self.children.len() - 1)
     }
 
     // A child whose measure failed takes no room.
@@ -99,10 +103,14 @@ impl<'a> ChildMeasurableList<'a> {
             record.set_read_intrinsics_this_pass();
         }
         let cache = parts.cache();
-        if !parts.force_remeasure(self.pass)
-            && let Some(value) = cache.get_intrinsic(&kind)
-        {
-            return value;
+        match parts.child_freshness(self.pass) {
+            ChildFreshness::Clean => {
+                if let Some(value) = cache.get_intrinsic(&kind) {
+                    return value;
+                }
+            }
+            ChildFreshness::Stale => parts.activate_cache(self.pass.cache_epoch),
+            ChildFreshness::Empty | ChildFreshness::DescendantDirty => {}
         }
         let seen = self.reads_seen();
         let value = match parts.layout_intrinsic(self.pass, kind) {
@@ -207,17 +215,19 @@ impl MeasurableList for ChildMeasurableList<'_> {
 
     fn flex_parent_data(&self, index: usize) -> FlexParentData {
         let child = &self.children[index];
-        if child.cache().parent_data_dirty() {
-            self.pass.refresh_child_parent_data(child);
+        if let Some(data) = child.record().try_flex_parent_data() {
+            return data;
         }
+        self.pass.refresh_child_parent_data(child);
         child.record().flex_parent_data()
     }
 
     fn parent_data(&self, index: usize) -> ParentData {
         let child = &self.children[index];
-        if child.cache().parent_data_dirty() {
-            self.pass.refresh_child_parent_data(child);
+        if let Some(data) = child.record().try_parent_data() {
+            return data;
         }
+        self.pass.refresh_child_parent_data(child);
         child.record().parent_data()
     }
 }

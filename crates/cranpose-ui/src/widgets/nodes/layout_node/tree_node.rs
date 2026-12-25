@@ -90,10 +90,11 @@ impl LayoutNode {
         mode: MountInvalidations,
     ) -> ModifierInvalidations {
         let previous = self.id.replace(Some(id));
-        if let Some(existing) = previous
-            && let Some(owner_context_id) = self.owner_context_id.take()
-        {
-            unregister_layout_node(owner_context_id, existing);
+        if let Some(existing) = previous {
+            if let Some(owner_context_id) = self.owner_context_id.take() {
+                unregister_layout_node(owner_context_id, existing);
+            }
+            self.parts.mark_modifier_and_parent_data_dirty();
         }
         // The new entry holds the node's parent, capabilities and modifier
         // locals as they are now.
@@ -111,9 +112,6 @@ impl LayoutNode {
         {
             self.set_flag(super::FLAG_SLICES_STALE, true);
         }
-        if previous.is_some() {
-            self.parts.cache().mark_modifier_and_parent_data_dirty();
-        }
         self.modifier_chain
             .move_to_node_on_mount(previous, id, mode)
     }
@@ -122,13 +120,13 @@ impl LayoutNode {
 impl Node for LayoutNode {
     fn mount(&mut self) {
         self.modifier_chain.remount(self.id.get());
-        self.parts.cache().mark_modifier_and_parent_data_dirty();
+        self.parts.mark_modifier_and_parent_data_dirty();
         crate::modal_nodes::reach_changed(self.id.get());
     }
 
     fn unmount(&mut self) {
         self.modifier_chain.chain_mut().detach_nodes();
-        self.parts.cache().mark_modifier_and_parent_data_dirty();
+        self.parts.mark_modifier_and_parent_data_dirty();
     }
 
     fn set_node_id(&mut self, id: NodeId) {

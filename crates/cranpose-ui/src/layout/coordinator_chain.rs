@@ -77,12 +77,13 @@ enum CoordinatorLeaf<'a> {
         scope: &'a dyn cranpose_ui_layout::MeasureScope,
         measurables: Measurables<'a>,
     },
-    IntrinsicPolicy {
-        measure_policy: &'a dyn MeasurePolicy,
-        scope: &'a dyn cranpose_ui_layout::MeasureScope,
-        measurables: Measurables<'a>,
-    },
     Subcompose(&'a dyn SubcomposeCoordinatorLeaf),
+}
+
+enum ChainLines<'a> {
+    Open(&'a LayoutBuilderState),
+    Local(Cell<AlignmentLines>),
+    Ignore,
 }
 
 // What one measure of a chain gave its coordinators and its measure policy,
@@ -124,7 +125,7 @@ impl ChainMeasureTrace {
 }
 
 pub(super) struct CoordinatorFrame<'a> {
-    pass: &'a LayoutBuilderState,
+    lines: ChainLines<'a>,
     density: f32,
     invalidations: Cell<u8>,
     trace: Option<&'a ChainMeasureTrace>,
@@ -140,7 +141,26 @@ impl<'a> CoordinatorFrame<'a> {
     ) -> Self {
         let density = scope.density();
         Self {
-            pass,
+            lines: ChainLines::Open(pass),
+            density,
+            invalidations: Cell::new(0),
+            trace: None,
+            leaf: CoordinatorLeaf::Policy {
+                measure_policy,
+                scope,
+                measurables,
+            },
+        }
+    }
+
+    pub(super) fn new_local(
+        measure_policy: &'a dyn MeasurePolicy,
+        scope: &'a dyn cranpose_ui_layout::MeasureScope,
+        measurables: Measurables<'a>,
+    ) -> Self {
+        let density = scope.density();
+        Self {
+            lines: ChainLines::Local(Cell::new(AlignmentLines::default())),
             density,
             invalidations: Cell::new(0),
             trace: None,
@@ -153,18 +173,17 @@ impl<'a> CoordinatorFrame<'a> {
     }
 
     pub(super) fn for_intrinsic(
-        pass: &'a LayoutBuilderState,
         measure_policy: &'a dyn MeasurePolicy,
         scope: &'a dyn cranpose_ui_layout::MeasureScope,
         measurables: Measurables<'a>,
     ) -> Self {
         let density = scope.density();
         Self {
-            pass,
+            lines: ChainLines::Ignore,
             density,
             invalidations: Cell::new(0),
             trace: None,
-            leaf: CoordinatorLeaf::IntrinsicPolicy {
+            leaf: CoordinatorLeaf::Policy {
                 measure_policy,
                 scope,
                 measurables,
@@ -182,11 +201,30 @@ impl<'a> CoordinatorFrame<'a> {
         leaf: &'a dyn SubcomposeCoordinatorLeaf,
     ) -> Self {
         Self {
-            pass,
+            lines: ChainLines::Open(pass),
             density,
             invalidations: Cell::new(0),
             trace: None,
             leaf: CoordinatorLeaf::Subcompose(leaf),
+        }
+    }
+
+    #[inline]
+    fn note_link(&self, own: AlignmentLines, offset: f32) {
+        match &self.lines {
+            ChainLines::Open(pass) => pass.note_chain_link(own, offset),
+            ChainLines::Local(lines) => {
+                lines.set(lines.get().translated(offset).with_overrides(own));
+            }
+            ChainLines::Ignore => {}
+        }
+    }
+
+    #[inline]
+    pub(super) fn take_local_lines(&self) -> AlignmentLines {
+        match &self.lines {
+            ChainLines::Local(lines) => lines.get(),
+            ChainLines::Open(_) | ChainLines::Ignore => AlignmentLines::default(),
         }
     }
 
@@ -249,25 +287,43 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
                 scope,
                 measurables,
             } => {
-                let pass = self.frame.pass;
-                let mut placements = pass.take_chain_placements();
-                let measurement =
-                    measure_policy.measure_into(*scope, *measurables, constraints, &mut placements);
-                pass.note_chain_policy(placements, measurement.alignment_lines);
+                let measurement = match &self.frame.lines {
+                    ChainLines::Open(pass) => {
+                        let mut placements = pass.take_chain_placements();
+                        let measurement = measure_policy.measure_into(
+                            *scope,
+                            *measurables,
+                            constraints,
+                            &mut placements,
+                        );
+                        pass.note_chain_policy(placements, measurement.alignment_lines);
+                        measurement
+                    }
+                    ChainLines::Local(lines) => {
+                        let mut placements = Vec::new();
+                        let measurement = measure_policy.measure_into(
+                            *scope,
+                            *measurables,
+                            constraints,
+                            &mut placements,
+                        );
+                        lines.set(measurement.alignment_lines);
+                        measurement
+                    }
+                    ChainLines::Ignore => {
+                        let mut placements = Vec::new();
+                        measure_policy.measure_into(
+                            *scope,
+                            *measurables,
+                            constraints,
+                            &mut placements,
+                        )
+                    }
+                };
                 if let Some(trace) = self.frame.trace {
                     trace.policy.set(Some((constraints, measurement.size)));
                 }
                 measurement.size
-            }
-            CoordinatorLeaf::IntrinsicPolicy {
-                measure_policy,
-                scope,
-                measurables,
-            } => {
-                let mut placements = Vec::new();
-                measure_policy
-                    .measure_into(*scope, *measurables, constraints, &mut placements)
-                    .size
             }
             CoordinatorLeaf::Subcompose(leaf) => leaf.measure_leaf(constraints),
         }
@@ -336,11 +392,7 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
         if let Some(cell) = accumulated_offset {
             state.place(cell, accumulated);
         }
-        if !matches!(frame.leaf, CoordinatorLeaf::IntrinsicPolicy { .. }) {
-            frame
-                .pass
-                .note_chain_link(result.alignment_lines, local_offset.y);
-        }
+        frame.note_link(result.alignment_lines, local_offset.y);
 
         MeasuredLink {
             size: result.size,
@@ -353,11 +405,6 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
         else {
             return match &self.frame.leaf {
                 CoordinatorLeaf::Policy {
-                    measure_policy,
-                    measurables,
-                    ..
-                }
-                | CoordinatorLeaf::IntrinsicPolicy {
                     measure_policy,
                     measurables,
                     ..
@@ -390,15 +437,14 @@ impl Measurable for CoordinatorLink<'_, '_, '_> {
         if let Some(centered) = Centered::of(size, constraints, self.frame.density) {
             centering = centered.offset;
             size = centered.size;
-            if !matches!(self.frame.leaf, CoordinatorLeaf::IntrinsicPolicy { .. }) {
-                self.frame
-                    .pass
-                    .note_chain_link(AlignmentLines::default(), centering.y);
-            }
+            self.frame.note_link(AlignmentLines::default(), centering.y);
         }
         self.centering.set(centering);
-        Placeable::value(size.width, size.height, NodeId::default())
-            .with_alignment_lines_from(lines_of_chain_content)
+        let placeable = Placeable::value(size.width, size.height, NodeId::default());
+        match &self.frame.lines {
+            ChainLines::Open(_) => placeable.with_alignment_lines_from(lines_of_chain_content),
+            ChainLines::Local(_) | ChainLines::Ignore => placeable,
+        }
     }
 
     fn min_intrinsic_width(&self, height: f32) -> f32 {
@@ -737,20 +783,27 @@ impl CoordinatorChain {
         self.state.flag(CHAIN_ALL_DIRECT_BIT)
     }
 
+    #[inline]
+    pub(super) fn is_one_node(&self) -> bool {
+        self.nodes.is_one_node()
+    }
+
     // The constraints that a direct chain gives its measure policy. `held`
     // tells which holds `exit_direct` is to make.
+    #[inline]
     pub(super) fn enter_direct(
         &self,
         constraints: Constraints,
         density: f32,
         held: HeldLinks,
-        leaf: DirectIntrinsicLeaf<'_>,
+        leaf: &DirectIntrinsicLeaf<'_>,
     ) -> DirectEntry {
         DirectEntry::through(&self.nodes, constraints, density, held, leaf)
     }
 
     // Lets what the measure policy measured out through the links of
     // `entry`.
+    #[inline]
     pub(super) fn exit_direct(&self, entry: &DirectEntry, measure: &mut DirectMeasure) {
         measure.leave(&self.nodes, entry);
         if measure.moved {
@@ -761,7 +814,7 @@ impl CoordinatorChain {
     pub(super) fn direct_intrinsic(
         &self,
         density: f32,
-        leaf: DirectIntrinsicLeaf<'_>,
+        leaf: &DirectIntrinsicLeaf<'_>,
         kind: IntrinsicKind,
     ) -> f32 {
         direct_intrinsic(&self.nodes, density, leaf, kind)

@@ -234,7 +234,7 @@ impl LayoutBuilderState {
                 constraints,
                 density,
                 HeldLinks::None,
-                DirectIntrinsicLeaf::Zero,
+                &DirectIntrinsicLeaf::Zero,
             );
         let (result, composed) = self.subcompose_policy_result(
             node_handle,

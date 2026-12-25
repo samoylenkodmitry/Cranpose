@@ -134,13 +134,18 @@ impl LayoutBuilderState {
             if !self_dirty && !dirt.descendant.layout {
                 return WatchedChild::Skip;
             }
-            if self_dirty && cache.parent_data_dirty() {
+            if self_dirty && child_parts.record().parent_data_dirty() {
                 let Some(data) = self.read_layout_parent_data(child_id) else {
                     return WatchedChild::Refuse;
                 };
                 if parent_data_record.reads_parent_data_change(parent.runtime_state(), &data) {
                     return WatchedChild::Refuse;
                 }
+                let old = child_parts.record().set_parent_data(data);
+                child_parts
+                    .record()
+                    .mark_parent_data_synced(cache.revision());
+                drop(old);
             }
             return WatchedChild::Watch(ForParent::watch(child_parts, hold_use));
         }

@@ -81,32 +81,50 @@ impl LayoutBuilderState {
             cache.set_epoch(self.cache_epoch);
             return PartsVisit::Measure;
         }
-        let dirt = cache.dirt();
         if keep == KeepCheck::Allow
             && query == CacheQuery::Ask
-            && !dirt.measure
-            && !dirt.layout
+            && !cache.has_self_dirt()
             && cache.epoch() >= self.cache_floor
-            && let Some(measured) = parts.cached_measurement(constraints)
         {
             if cache.is_clean_leaf() {
-                parts.store_kept_measurement(constraints);
-                cache.clear_layout_dirt();
-                return PartsVisit::Cached(measured);
+                if parts.reuse_measurement(constraints)
+                    && let Some(measured) = parts.held_measurement()
+                {
+                    if cache.has_any_dirt() {
+                        cache.clear_layout_dirt();
+                    }
+                    return PartsVisit::Cached(measured);
+                }
+            } else if let Some(measured) = parts.cached_measurement(constraints) {
+                return PartsVisit::Keep(KeptNode::new(parts, measured));
             }
-            return PartsVisit::Keep(KeptNode::new(parts, measured));
         }
-        parts.activate_cache(self.cache_epoch);
-        if query.reuses()
-            && !dirt.any()
-            && parts.reuse_measurement(constraints)
-            && let Some(cached) = parts.held_measurement()
-        {
-            cache.clear_measure_and_layout_dirt();
-            return PartsVisit::Cached(cached);
+        match self.visit_parts_miss(parts, constraints, query) {
+            Some(cached) => PartsVisit::Cached(cached),
+            None => PartsVisit::Measure,
         }
-        cache.clear_measurement();
-        PartsVisit::Measure
+    }
+
+    #[inline(never)]
+    fn visit_parts_miss(
+        &self,
+        parts: &LayoutParts,
+        constraints: Constraints,
+        query: CacheQuery,
+    ) -> Option<MeasuredNode> {
+        let cache = parts.cache();
+        if query.reuses() && !cache.has_any_dirt() {
+            cache.activate(self.cache_epoch);
+            if parts.reuse_measurement(constraints)
+                && let Some(cached) = parts.held_measurement()
+            {
+                return Some(cached);
+            }
+            cache.clear_measurement();
+            return None;
+        }
+        cache.prepare_measure(self.cache_epoch);
+        None
     }
 
     #[inline]
@@ -182,8 +200,7 @@ impl LayoutBuilderState {
             return;
         };
         let old = record.set_parent_data(data);
-        record.sync_revision(child.cache().revision());
-        child.cache().clear_parent_data_dirty();
+        record.mark_parent_data_synced(child.cache().revision());
         drop(old);
     }
 }

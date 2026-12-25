@@ -31,6 +31,11 @@ const HAS_MEASUREMENT_BIT: u8 = 1 << 6;
 const EMPTY_BIT: u8 = 1 << 7;
 const DIRT_BITS_MASK: u8 =
     DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | DIRT_DESC_LAYOUT_BIT | DIRT_DESC_MEASURE_BIT;
+const SELF_DIRT_BITS_SHIFTED: u32 = u32::from(DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT) << FLAGS_SHIFT;
+const ANY_DIRT_BITS_SHIFTED: u32 = u32::from(DIRT_BITS_MASK) << FLAGS_SHIFT;
+const DESC_LAYOUT_BIT_SHIFTED: u32 = u32::from(DIRT_DESC_LAYOUT_BIT) << FLAGS_SHIFT;
+const PLAIN_EMPTY_MASK_SHIFTED: u32 = u32::from(EMPTY_BIT | INTRINSICS_READ_BIT) << FLAGS_SHIFT;
+const EMPTY_BIT_SHIFTED: u32 = u32::from(EMPTY_BIT) << FLAGS_SHIFT;
 const REVISION_MASK: u32 = (1 << 15) - 1;
 // Mirrored on `LayoutParts` so unchanged layout nodes bypass `MemoryApplier`
 // lookups, coordinator sync and child rebinding on steady frames, and kept
@@ -38,10 +43,9 @@ const REVISION_MASK: u32 = (1 << 15) - 1;
 const HAS_CHILDREN_BIT: u32 = 1 << 15;
 const CHILDREN_DIRTY_BIT: u32 = 1 << 16;
 const MODIFIER_DIRTY_BIT: u32 = 1 << 17;
-const PARENT_DATA_DIRTY_BIT: u32 = 1 << 18;
 const DIRECT_SYNC_MASK: u32 = CHILDREN_DIRTY_BIT | MODIFIER_DIRTY_BIT;
-const INITIAL_SYNC_DIRTY_BITS: u32 = MODIFIER_DIRTY_BIT | PARENT_DATA_DIRTY_BIT;
-const ALL_SYNC_DIRTY_BITS: u32 = CHILDREN_DIRTY_BIT | MODIFIER_DIRTY_BIT | PARENT_DATA_DIRTY_BIT;
+const INITIAL_SYNC_DIRTY_BITS: u32 = MODIFIER_DIRTY_BIT;
+const ALL_SYNC_DIRTY_BITS: u32 = CHILDREN_DIRTY_BIT | MODIFIER_DIRTY_BIT;
 // Set while the node gets other constraints than at its measure before: its
 // hold is of use.
 const CONSTRAINTS_MOVE_BIT: u32 = 1 << 19;
@@ -111,7 +115,7 @@ pub(crate) struct NodeCache {
     cold: Cell<Option<Box<ColdMeasurement>>>,
     // Bits 0..15: `revision` (counts clears and drops so a parent's record
     // detects recycled parts); bit 15: whether the node has bound children;
-    // bits 16..19: mirrored children/modifier/parent-data sync-dirty flags;
+    // bits 16..18: mirrored children/modifier sync-dirty flags;
     // bits 19..22: the hold's flags; bits 22..24:
     // whether the node has an offset and whether its baselines were read;
     // bits 24..32: `LayoutDirt`, intrinsic/ignore, and cache occupancy flags.
@@ -160,11 +164,13 @@ impl NodeCache {
         measured: &MeasuredNode,
         ignores_child_sizes: bool,
         hold_bits: u32,
+        extra_clear: u32,
     ) {
         let clear = CONSTRAINTS_MOVE_BIT
             | HOLDS_ALONE_BIT
             | HOLD_STAYS_BIT
             | HAS_NONZERO_OFFSET_BIT
+            | extra_clear
             | (u32::from(EMPTY_BIT | IGNORES_CHILD_SIZES_BIT) << FLAGS_SHIFT);
         let flags = HAS_MEASUREMENT_BIT
             | if ignores_child_sizes {
@@ -270,8 +276,23 @@ impl NodeCache {
     }
 
     #[inline]
+    pub(crate) fn has_self_dirt(&self) -> bool {
+        (self.revision_and_flags.get() & SELF_DIRT_BITS_SHIFTED) != 0
+    }
+
+    #[inline]
+    pub(crate) fn has_any_dirt(&self) -> bool {
+        (self.revision_and_flags.get() & ANY_DIRT_BITS_SHIFTED) != 0
+    }
+
+    #[inline]
+    pub(crate) fn has_descendant_layout_dirt(&self) -> bool {
+        (self.revision_and_flags.get() & DESC_LAYOUT_BIT_SHIFTED) != 0
+    }
+
+    #[inline]
     pub(crate) fn clear_measure_and_layout_dirt(&self) {
-        self.update_bits(u32::from(DIRT_BITS_MASK) << FLAGS_SHIFT, 0);
+        self.update_bits(ANY_DIRT_BITS_SHIFTED, 0);
     }
 
     // Reads or writes the cold parts, which stay until the node ends.
@@ -336,11 +357,6 @@ impl NodeCache {
     }
 
     #[inline]
-    pub(crate) fn parent_data_dirty(&self) -> bool {
-        (self.revision_and_flags.get() & PARENT_DATA_DIRTY_BIT) != 0
-    }
-
-    #[inline]
     pub(crate) fn mark_children_dirty(&self) {
         self.update_bits(0, CHILDREN_DIRTY_BIT);
     }
@@ -358,16 +374,6 @@ impl NodeCache {
     #[inline]
     pub(crate) fn clear_modifier_dirty(&self) {
         self.update_bits(MODIFIER_DIRTY_BIT, 0);
-    }
-
-    #[inline]
-    pub(crate) fn mark_modifier_and_parent_data_dirty(&self) {
-        self.update_bits(0, MODIFIER_DIRTY_BIT | PARENT_DATA_DIRTY_BIT);
-    }
-
-    #[inline]
-    pub(crate) fn clear_parent_data_dirty(&self) {
-        self.update_bits(PARENT_DATA_DIRTY_BIT, 0);
     }
 
     #[inline]
@@ -397,6 +403,19 @@ impl NodeCache {
         self.epoch.set(epoch);
         self.forget_intrinsics();
         self.clear_flags(HAS_MEASUREMENT_BIT | INTRINSICS_READ_BIT);
+    }
+
+    // Activates `epoch` and clears the current measurement in a single flag
+    // update before a fresh measure runs.
+    #[inline]
+    pub(crate) fn prepare_measure(&self, epoch: u32) {
+        if self.epoch.get() != epoch {
+            self.epoch.set(epoch);
+            self.forget_intrinsics();
+            self.clear_flags(HAS_MEASUREMENT_BIT | INTRINSICS_READ_BIT | IGNORES_CHILD_SIZES_BIT);
+        } else {
+            self.clear_flags(HAS_MEASUREMENT_BIT | IGNORES_CHILD_SIZES_BIT);
+        }
     }
 
     // Activates a cache that `is_plain_empty`: the epoch alone changes.
@@ -604,7 +623,7 @@ impl NodeCache {
     // Whether the cache holds nothing of an earlier epoch.
     #[inline]
     pub(crate) fn is_plain_empty(&self) -> bool {
-        (self.flags_byte() & (EMPTY_BIT | INTRINSICS_READ_BIT)) == EMPTY_BIT
+        (self.revision_and_flags.get() & PLAIN_EMPTY_MASK_SHIFTED) == EMPTY_BIT_SHIFTED
     }
 
     // Lets go of the measurement the cache holds, for a measure of the node
@@ -774,7 +793,7 @@ impl NodeCache {
             return;
         }
         self.write(constraints, &measured, None);
-        self.apply_stored_bits(&measured, false, 0);
+        self.apply_stored_bits(&measured, false, 0, 0);
     }
 
     // Keeps the measurement the cache holds, with its hold, for
@@ -814,7 +833,12 @@ impl NodeCache {
             }
         }
         self.write(constraints, measured, hold);
-        self.apply_stored_bits(measured, ignores_child_sizes, hold_bits);
+        self.apply_stored_bits(
+            measured,
+            ignores_child_sizes,
+            hold_bits,
+            ANY_DIRT_BITS_SHIFTED,
+        );
     }
 
     // Whether `hold` covers the hold before. It then leaves the parent's

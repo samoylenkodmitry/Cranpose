@@ -53,17 +53,16 @@ impl LayoutBuilderState {
         let value = if !chain.uses_chain {
             policy_intrinsic(policy, children, kind)
         } else if runtime_state.coordinator_chain.is_direct() {
-            runtime_state.coordinator_chain.direct_intrinsic(
-                chain.density.density(),
-                DirectIntrinsicLeaf::Policy {
-                    policy,
-                    measurables: children,
-                },
-                kind,
-            )
+            let leaf = DirectIntrinsicLeaf::Policy {
+                policy,
+                measurables: children,
+            };
+            runtime_state
+                .coordinator_chain
+                .direct_intrinsic(chain.density.density(), &leaf, kind)
         } else {
             let scope = crate::density::DensityMeasureScope::new(chain.density);
-            let frame = CoordinatorFrame::for_intrinsic(self, policy, &scope, children);
+            let frame = CoordinatorFrame::for_intrinsic(policy, &scope, children);
             runtime_state.coordinator_chain.intrinsic(&frame, kind)
         };
         drop(runtime_state);

@@ -337,8 +337,8 @@ impl LayoutNode {
     }
 
     #[inline]
-    pub(crate) fn has_children(&self) -> bool {
-        !self.children.is_empty()
+    pub(crate) fn children_is_empty(&self) -> bool {
+        self.children.is_empty()
     }
 
     #[inline]
@@ -491,7 +491,7 @@ impl LayoutNode {
         self.density_id = density_id;
         self.modifier_chain.set_layout_direction(direction);
         self.parts.clear_cache();
-        self.parts.cache().mark_modifier_and_parent_data_dirty();
+        self.parts.mark_modifier_and_parent_data_dirty();
         self.mark_modifier_slices_dirty();
         self.mark_needs_measure();
     }
@@ -892,7 +892,7 @@ impl LayoutNode {
 impl Drop for LayoutNode {
     fn drop(&mut self) {
         self.parts.cache().advance_revision();
-        self.parts.cache().mark_all_sync_dirty();
+        self.parts.mark_all_sync_dirty();
         if let (Some(id), Some(owner_context_id)) = (self.id.get(), self.owner_context_id.get()) {
             unregister_layout_node(owner_context_id, id);
         }

@@ -77,18 +77,6 @@ impl HeldLinks {
     pub(super) fn is_alone(self) -> bool {
         matches!(self, Self::Outer(_))
     }
-
-    #[inline]
-    pub(super) fn step(self, index: usize, stop: HoldStop) -> Self {
-        if self != Self::AllAndPolicy {
-            return self;
-        }
-        match stop {
-            HoldStop::PassThrough => Self::AllAndPolicy,
-            HoldStop::HoldsAlone => Self::Outer(index + 1),
-            HoldStop::NoHold => Self::None,
-        }
-    }
 }
 
 // The leaf beneath a direct chain when an `IntrinsicSize` modifier or an
@@ -119,7 +107,7 @@ impl DirectIntrinsicLeaf<'_> {
 pub(super) fn direct_intrinsic(
     nodes: &CoordinatorNodes,
     density: f32,
-    leaf: DirectIntrinsicLeaf<'_>,
+    leaf: &DirectIntrinsicLeaf<'_>,
     kind: IntrinsicKind,
 ) -> f32 {
     direct_intrinsic_from(nodes, 0, density, leaf, kind)
@@ -129,7 +117,7 @@ fn direct_intrinsic_from(
     nodes: &CoordinatorNodes,
     index: usize,
     density: f32,
-    leaf: DirectIntrinsicLeaf<'_>,
+    leaf: &DirectIntrinsicLeaf<'_>,
     kind: IntrinsicKind,
 ) -> f32 {
     let link = match nodes {
@@ -175,68 +163,19 @@ fn enter_intrinsic_link(
     words: &Words,
     outer: Constraints,
     density: f32,
-    (nodes, next_index, leaf): (&CoordinatorNodes, usize, DirectIntrinsicLeaf<'_>),
+    (nodes, next_index, leaf): (&CoordinatorNodes, usize, &DirectIntrinsicLeaf<'_>),
 ) -> Constraints {
     IntrinsicSizeElement::from_words(words).inner_constraints(outer, |kind| {
         direct_intrinsic_from(nodes, next_index, density, leaf, kind)
     })
 }
 
-#[inline]
-fn enter_link(
-    kind: DirectLayoutKind,
-    words: &Words,
-    outer: Constraints,
-    density: f32,
-    intrinsic_ctx: (&CoordinatorNodes, usize, DirectIntrinsicLeaf<'_>),
-) -> (Constraints, HoldStop) {
-    match kind {
-        DirectLayoutKind::Padding => (
-            PaddingElement::from_words(words).inner_constraints_prepared(outer),
-            HoldStop::PassThrough,
-        ),
-        DirectLayoutKind::Fill => {
-            let fill = FillElement::from_words(words);
-            let inner = fill.inner_constraints(outer, density);
-            let stop = if fill.holds_alone(outer) {
-                HoldStop::HoldsAlone
-            } else {
-                HoldStop::PassThrough
-            };
-            (inner, stop)
-        }
-        DirectLayoutKind::Size => {
-            let size = SizeElement::from_words(words);
-            let inner = size.inner_constraints_prepared(outer);
-            let stop = if size.holds_alone() {
-                HoldStop::HoldsAlone
-            } else {
-                HoldStop::PassThrough
-            };
-            (inner, stop)
-        }
-        DirectLayoutKind::IntrinsicSize => (
-            enter_intrinsic_link(words, outer, density, intrinsic_ctx),
-            HoldStop::NoHold,
-        ),
-        DirectLayoutKind::Offset
-        | DirectLayoutKind::FractionalOffset
-        | DirectLayoutKind::PassThrough
-        | DirectLayoutKind::Unsupported => (outer, HoldStop::PassThrough),
-    }
-}
-
-enum EntryBetween {
-    Inline,
-    OneMid(Constraints),
-    Many(SmallVec<[Constraints; 3]>),
-}
-
 // The constraints of a direct chain, from the node's own to the ones of its
-// measure policy. 1- and 2-link chains stay inline without touching `SmallVec`.
+// measure policy.
 pub(super) struct DirectEntry {
     outer: Constraints,
-    between: EntryBetween,
+    // What each link inside the outermost one was given.
+    between: SmallVec<[Constraints; 3]>,
     pub(super) inner: Constraints,
     density: f32,
     held: HeldLinks,
@@ -248,74 +187,89 @@ impl DirectEntry {
         constraints: Constraints,
         density: f32,
         held: HeldLinks,
-        leaf: DirectIntrinsicLeaf<'_>,
+        leaf: &DirectIntrinsicLeaf<'_>,
     ) -> Self {
+        let mut entry = Self {
+            outer: constraints,
+            between: SmallVec::new(),
+            inner: constraints,
+            density,
+            held,
+        };
         match nodes {
             CoordinatorNodes::OneDirect { kind, words, .. } => {
-                let (inner, stop) =
-                    enter_link(*kind, words, constraints, density, (nodes, 1, leaf));
-                Self {
-                    outer: constraints,
-                    between: EntryBetween::Inline,
-                    inner,
-                    density,
-                    held: held.step(0, stop),
-                }
+                entry.enter(0, *kind, words, nodes, leaf);
             }
             CoordinatorNodes::TwoDirect(pair) => {
                 let (k0, w0) = pair.unpack(0);
-                let (mid, stop0) = enter_link(k0, &w0, constraints, density, (nodes, 1, leaf));
-                let held = held.step(0, stop0);
+                entry.enter(0, k0, &w0, nodes, leaf);
+                entry.between.push(entry.inner);
                 let (k1, w1) = pair.unpack(1);
-                let (inner, stop1) = enter_link(k1, &w1, mid, density, (nodes, 2, leaf));
-                Self {
-                    outer: constraints,
-                    between: EntryBetween::OneMid(mid),
-                    inner,
-                    density,
-                    held: held.step(1, stop1),
-                }
+                entry.enter(1, k1, &w1, nodes, leaf);
             }
             CoordinatorNodes::Many(slice) => {
-                Self::through_many(nodes, slice, constraints, density, held, leaf)
+                for (index, node) in slice.iter().enumerate() {
+                    if index > 0 {
+                        entry.between.push(entry.inner);
+                    }
+                    if let Source::Direct { kind, words, .. } = &node.source {
+                        entry.enter(index, *kind, words, nodes, leaf);
+                    }
+                }
             }
-            _ => Self {
-                outer: constraints,
-                between: EntryBetween::Inline,
-                inner: constraints,
-                density,
-                held,
-            },
+            _ => {}
         }
+        entry
     }
 
-    fn through_many(
+    fn enter(
+        &mut self,
+        index: usize,
+        kind: DirectLayoutKind,
+        words: &Words,
         nodes: &CoordinatorNodes,
-        slice: &[super::coordinator_node::CoordinatorNode],
-        constraints: Constraints,
-        density: f32,
-        mut held: HeldLinks,
-        leaf: DirectIntrinsicLeaf<'_>,
-    ) -> Self {
-        let mut between: SmallVec<[Constraints; 3]> = SmallVec::new();
-        let mut inner = constraints;
-        for (index, node) in slice.iter().enumerate() {
-            if index > 0 {
-                between.push(inner);
+        leaf: &DirectIntrinsicLeaf<'_>,
+    ) {
+        let outer = self.inner;
+        let stop = match kind {
+            DirectLayoutKind::Padding => {
+                self.inner = PaddingElement::from_words(words).inner_constraints_prepared(outer);
+                HoldStop::PassThrough
             }
-            if let Source::Direct { kind, words, .. } = &node.source {
-                let (next, stop) =
-                    enter_link(*kind, words, inner, density, (nodes, index + 1, leaf));
-                inner = next;
-                held = held.step(index, stop);
+            DirectLayoutKind::Fill => {
+                let fill = FillElement::from_words(words);
+                self.inner = fill.inner_constraints(outer, self.density);
+                if fill.holds_alone(outer) {
+                    HoldStop::HoldsAlone
+                } else {
+                    HoldStop::PassThrough
+                }
             }
-        }
-        Self {
-            outer: constraints,
-            between: EntryBetween::Many(between),
-            inner,
-            density,
-            held,
+            DirectLayoutKind::Size => {
+                let size = SizeElement::from_words(words);
+                self.inner = size.inner_constraints_prepared(outer);
+                if size.holds_alone() {
+                    HoldStop::HoldsAlone
+                } else {
+                    HoldStop::PassThrough
+                }
+            }
+            DirectLayoutKind::IntrinsicSize => {
+                self.inner =
+                    enter_intrinsic_link(words, outer, self.density, (nodes, index + 1, leaf));
+                HoldStop::NoHold
+            }
+            DirectLayoutKind::Offset
+            | DirectLayoutKind::FractionalOffset
+            | DirectLayoutKind::PassThrough
+            | DirectLayoutKind::Unsupported => HoldStop::PassThrough,
+        };
+        if stop != HoldStop::PassThrough && self.held == HeldLinks::AllAndPolicy {
+            self.held = match stop {
+                HoldStop::HoldsAlone => HeldLinks::Outer(index + 1),
+                HoldStop::NoHold => HeldLinks::None,
+                HoldStop::PassThrough => unreachable!("checked above"),
+            };
         }
     }
 
@@ -327,14 +281,6 @@ impl DirectEntry {
     #[inline]
     pub(super) fn is_alone(&self) -> bool {
         self.held.is_alone()
-    }
-
-    #[inline]
-    fn mid(&self) -> &Constraints {
-        match &self.between {
-            EntryBetween::OneMid(mid) => mid,
-            _ => &self.outer,
-        }
     }
 }
 
@@ -389,7 +335,7 @@ impl DirectMeasure {
                 );
             }
             CoordinatorNodes::TwoDirect(pair) => {
-                let mid = entry.mid();
+                let mid = entry.between.first().unwrap_or(&entry.outer);
                 let (k1, w1) = pair.unpack(1);
                 self.leave_link((k1, &w1), (mid, inner), (entry.held.asks(1), density));
                 self.moved |= pair.inner_measured_size().replace(self.size) != self.size;
@@ -410,15 +356,12 @@ impl DirectMeasure {
         slice: &[super::coordinator_node::CoordinatorNode],
         entry: &DirectEntry,
     ) {
-        let EntryBetween::Many(between) = &entry.between else {
-            return;
-        };
         let mut inner = &entry.inner;
         let density = entry.density;
         for (index, node) in slice.iter().enumerate().rev() {
             let outer = index
                 .checked_sub(1)
-                .and_then(|i| between.get(i))
+                .and_then(|i| entry.between.get(i))
                 .unwrap_or(&entry.outer);
             if let Source::Direct { kind, words, .. } = &node.source {
                 self.leave_link(
@@ -438,7 +381,6 @@ impl DirectMeasure {
 
     // Lets the measure out through one link, given `outer` and giving `inner`
     // to its content. `asked`: whether the hold of the link is read.
-    #[inline]
     fn leave_link(
         &mut self,
         (kind, words): (DirectLayoutKind, &Words),

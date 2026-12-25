@@ -46,6 +46,15 @@ pub(super) enum InParent {
     AtOrigin,
 }
 
+// How fresh a child's measurement cache is for the current layout pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChildFreshness {
+    Empty,
+    Clean,
+    DescendantDirty,
+    Stale,
+}
+
 // Bit flags packed into the upper bits of `LayoutChildMeasureState::revision_and_flags`.
 const REVISION_MASK: u32 = (1 << 16) - 1;
 // Above the 15-bit revision of a layout node's cache: the record of a child
@@ -53,6 +62,9 @@ const REVISION_MASK: u32 = (1 << 16) - 1;
 const READ_NODE_REVISION: u32 = 1 << 15;
 const FLAGS_SHIFT: u32 = 20;
 const FLAG_READ_INTRINSICS_THIS_PASS: u32 = 1 << FLAGS_SHIFT;
+// Set when the child's modifiers may have changed its parent data since this
+// record last synced it, so parent-data reads check one word in `record`.
+const FLAG_PARENT_DATA_DIRTY: u32 = 1 << (FLAGS_SHIFT + 1);
 const FLAG_IN_PARENT_ZERO: u32 = 1 << (FLAGS_SHIFT + 2);
 const FLAG_LAYOUT_NODE: u32 = 1 << (FLAGS_SHIFT + 3);
 const FLAG_READ_INTRINSICS: u32 = 1 << (FLAGS_SHIFT + 5);
@@ -113,7 +125,7 @@ impl Default for LayoutChildMeasureState {
     fn default() -> Self {
         Self {
             node_id: NodeIdCell::new(None),
-            revision_and_flags: Cell::new(0),
+            revision_and_flags: Cell::new(FLAG_PARENT_DATA_DIRTY),
             holder: Cell::new(None),
         }
     }
@@ -157,8 +169,19 @@ impl LayoutChildMeasureState {
     }
 
     #[inline]
-    pub(super) fn sync_revision(&self, revision: u32) {
-        let kept = self.revision_and_flags.get() & !REVISION_MASK;
+    pub(super) fn parent_data_dirty(&self) -> bool {
+        self.flag(FLAG_PARENT_DATA_DIRTY)
+    }
+
+    #[inline]
+    pub(crate) fn mark_parent_data_dirty(&self) {
+        self.revision_and_flags
+            .set(self.revision_and_flags.get() | FLAG_PARENT_DATA_DIRTY);
+    }
+
+    #[inline]
+    pub(super) fn mark_parent_data_synced(&self, revision: u32) {
+        let kept = self.revision_and_flags.get() & !(REVISION_MASK | FLAG_PARENT_DATA_DIRTY);
         self.revision_and_flags
             .set(kept | (revision & REVISION_MASK));
     }
@@ -247,14 +270,42 @@ impl LayoutChildMeasureState {
     }
 
     #[inline]
+    pub(super) fn try_flex_parent_data(&self) -> Option<FlexParentData> {
+        let bits = self.revision_and_flags.get();
+        if (bits & (FLAG_HAS_FLEX_DATA | FLAG_PARENT_DATA_DIRTY)) == 0 {
+            return Some(FlexParentData::default());
+        }
+        if (bits & FLAG_PARENT_DATA_DIRTY) != 0 {
+            return None;
+        }
+        if (bits & FLAG_UNIT_WEIGHT) != 0 {
+            return Some(UNIT_WEIGHT);
+        }
+        Some(flex_parent_data_entry(self.table_key()))
+    }
+
+    #[inline]
     pub(super) fn flex_parent_data(&self) -> FlexParentData {
-        if !self.flag(FLAG_HAS_FLEX_DATA) {
+        let bits = self.revision_and_flags.get();
+        if (bits & FLAG_HAS_FLEX_DATA) == 0 {
             return FlexParentData::default();
         }
-        if self.flag(FLAG_UNIT_WEIGHT) {
+        if (bits & FLAG_UNIT_WEIGHT) != 0 {
             return UNIT_WEIGHT;
         }
         flex_parent_data_entry(self.table_key())
+    }
+
+    #[inline]
+    pub(super) fn try_parent_data(&self) -> Option<ParentData> {
+        let bits = self.revision_and_flags.get();
+        if (bits & (FLAG_HAS_PARENT_DATA | FLAG_PARENT_DATA_DIRTY)) == 0 {
+            return Some(ParentData::default());
+        }
+        if (bits & FLAG_PARENT_DATA_DIRTY) != 0 {
+            return None;
+        }
+        Some(self.read_parent_data_entry())
     }
 
     #[inline]
@@ -262,6 +313,12 @@ impl LayoutChildMeasureState {
         if !self.flag(FLAG_HAS_PARENT_DATA) {
             return ParentData::default();
         }
+        self.read_parent_data_entry()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn read_parent_data_entry(&self) -> ParentData {
         let key = self.table_key();
         crate::thread_state::with(|state| {
             state
@@ -275,10 +332,28 @@ impl LayoutChildMeasureState {
     }
 
     #[inline]
+    pub(super) fn try_is_window_popup_layer(&self) -> Option<bool> {
+        let bits = self.revision_and_flags.get();
+        if (bits & (FLAG_HAS_PARENT_DATA | FLAG_PARENT_DATA_DIRTY)) == 0 {
+            return Some(false);
+        }
+        if (bits & FLAG_PARENT_DATA_DIRTY) != 0 {
+            return None;
+        }
+        Some(self.read_window_popup_layer())
+    }
+
+    #[inline]
     pub(super) fn is_window_popup_layer(&self) -> bool {
         if !self.flag(FLAG_HAS_PARENT_DATA) {
             return false;
         }
+        self.read_window_popup_layer()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn read_window_popup_layer(&self) -> bool {
         let key = self.table_key();
         crate::thread_state::with(|state| {
             state
@@ -308,11 +383,23 @@ impl LayoutChildMeasureState {
             return self.clear_parent_data();
         };
         let flex_data = FlexParentData::from(parent_data);
-        self.set_flag(FLAG_HAS_FLEX_DATA, flex_data != FlexParentData::default());
-        self.set_flag(FLAG_UNIT_WEIGHT, flex_data == UNIT_WEIGHT);
+        let bits = self.revision_and_flags.get();
+        let had_entry = (bits & FLAG_HAS_PARENT_DATA) != 0;
+        let next_flags = FLAG_HAS_PARENT_DATA
+            | if flex_data != FlexParentData::default() {
+                FLAG_HAS_FLEX_DATA
+            } else {
+                0
+            }
+            | if flex_data == UNIT_WEIGHT {
+                FLAG_UNIT_WEIGHT
+            } else {
+                0
+            };
+        self.revision_and_flags
+            .set((bits & !(FLAG_HAS_FLEX_DATA | FLAG_UNIT_WEIGHT)) | next_flags);
         let key = self.table_key();
-        if !self.flag(FLAG_HAS_PARENT_DATA) {
-            self.set_flag(FLAG_HAS_PARENT_DATA, true);
+        if !had_entry {
             insert_parent_data_entry(key, data);
             return None;
         }
@@ -322,7 +409,10 @@ impl LayoutChildMeasureState {
     #[inline]
     fn clear_parent_data(&self) -> Option<SharedParentData> {
         if self.flag(FLAG_HAS_PARENT_DATA) {
-            self.set_flag(FLAG_HAS_PARENT_DATA | FLAG_HAS_FLEX_DATA, false);
+            self.set_flag(
+                FLAG_HAS_PARENT_DATA | FLAG_HAS_FLEX_DATA | FLAG_UNIT_WEIGHT,
+                false,
+            );
             remove_parent_data_entry(self.table_key())
         } else {
             None
@@ -344,21 +434,23 @@ impl LayoutChildMeasureState {
     fn release_taking_parent_data(&self) -> Option<SharedParentData> {
         let removed = self.clear_parent_data();
         self.holder.set(None);
-        self.revision_and_flags
-            .set(self.revision_and_flags.get() & (REVISION_MASK | FLAG_LAYOUT_NODE));
+        self.revision_and_flags.set(
+            (self.revision_and_flags.get() & (REVISION_MASK | FLAG_LAYOUT_NODE))
+                | FLAG_PARENT_DATA_DIRTY,
+        );
         removed
     }
 
     // Takes the record from its parent, as its node leaves the tree, and
     // makes it the record of a node no parent bound yet.
     pub(crate) fn start_over(&self) {
-        if self.revision_and_flags.get() == 0 && self.holder.get().is_none() {
+        if self.revision_and_flags.get() == FLAG_PARENT_DATA_DIRTY && self.holder.get().is_none() {
             self.node_id.set(None);
             return;
         }
         drop(self.release_taking_parent_data());
         self.node_id.set(None);
-        self.revision_and_flags.set(0);
+        self.revision_and_flags.set(FLAG_PARENT_DATA_DIRTY);
     }
 }
 
@@ -386,9 +478,9 @@ impl LayoutParts {
         }
         record.holder.set(Some(holder));
         record.node_id.set(Some(child_id));
-        let flags = record.revision_and_flags.get() & !(REVISION_MASK | FLAG_LAYOUT_NODE);
+        let flags = record.revision_and_flags.get()
+            & !(REVISION_MASK | FLAG_LAYOUT_NODE | FLAG_PARENT_DATA_DIRTY);
         let node = if binding.layout_node {
-            self.cache().clear_parent_data_dirty();
             FLAG_LAYOUT_NODE
         } else {
             READ_NODE_REVISION
@@ -406,30 +498,32 @@ impl LayoutParts {
     #[inline]
     fn is_still_bound(&self, (child_id, holder): (NodeId, ListAddress)) -> bool {
         let record = self.record();
-        let cache = self.cache();
         let bits = record.revision_and_flags.get();
-        !cache.parent_data_dirty()
-            && cache.revision() == bits & REVISION_MASK
+        (bits & (REVISION_MASK | FLAG_PARENT_DATA_DIRTY)) == self.cache().revision()
             && record.holder.get() == Some(holder)
             && record.node_id.get() == Some(child_id)
     }
 
-    // Prepares the child's cache for the pass, and tells whether the child
-    // measures again whatever its constraints are.
+    // Classifies how fresh the child's cache is for `pass`.
     #[inline]
-    pub(super) fn force_remeasure(&self, pass: &LayoutBuilderState) -> bool {
+    pub(super) fn child_freshness(&self, pass: &LayoutBuilderState) -> ChildFreshness {
         let cache = self.cache();
-        let dirt = cache.dirt();
-        let dirty = dirt.measure || dirt.layout;
-        let child_epoch = cache.epoch();
-        let stale = dirty
-            || (pass.cache_floor != 0
-                && (child_epoch == 0
-                    || child_epoch.wrapping_sub(pass.cache_floor) >= (1u32 << 31)));
-        if stale {
-            self.activate_cache(pass.cache_epoch);
+        if cache.is_plain_empty() {
+            cache.set_epoch(pass.cache_epoch);
+            return ChildFreshness::Empty;
         }
-        stale || dirt.descendant.layout
+        let child_epoch = cache.epoch();
+        if cache.has_self_dirt()
+            || (pass.cache_floor != 0
+                && (child_epoch == 0 || child_epoch.wrapping_sub(pass.cache_floor) >= (1u32 << 31)))
+        {
+            return ChildFreshness::Stale;
+        }
+        if cache.has_descendant_layout_dirt() {
+            ChildFreshness::DescendantDirty
+        } else {
+            ChildFreshness::Clean
+        }
     }
 
     // The child's layout state, which its parent's measure writes when the
@@ -513,8 +607,8 @@ impl LayoutParts {
     ) -> Option<Size> {
         let record = self.record();
         let measures = pass_kind == ChildPass::Measure;
-        let force_remeasure = self.force_remeasure(pass);
-        if !force_remeasure {
+        let freshness = self.child_freshness(pass);
+        if freshness == ChildFreshness::Clean {
             if !measures {
                 if let Some(cached) = self.cached_measurement(constraints) {
                     return Some(cached.size);
@@ -529,20 +623,28 @@ impl LayoutParts {
             && self.cache().is_direct_ready()
             && pass.measure_telemetry.is_none()
         {
-            if !force_remeasure {
-                self.activate_cache(pass.cache_epoch);
-                self.cache().clear_measurement();
-                pass.measure_changed_layout_parts(child_id, self, constraints)
-            } else {
-                pass.measure_layout_parts(child_id, self, constraints, CacheQuery::Ask)
+            match freshness {
+                ChildFreshness::Empty => {
+                    pass.measure_changed_layout_parts(child_id, self, constraints)
+                }
+                ChildFreshness::Clean | ChildFreshness::Stale => {
+                    self.cache().prepare_measure(pass.cache_epoch);
+                    pass.measure_changed_layout_parts(child_id, self, constraints)
+                }
+                ChildFreshness::DescendantDirty => {
+                    pass.measure_layout_parts(child_id, self, constraints, CacheQuery::Ask)
+                }
             }
         } else {
+            if freshness == ChildFreshness::Stale {
+                self.activate_cache(pass.cache_epoch);
+            }
             // The child's own measure does not ask the cache again after this ask
             // missed.
-            let query = if force_remeasure {
-                CacheQuery::Ask
-            } else {
+            let query = if freshness == ChildFreshness::Clean {
                 CacheQuery::Missed
+            } else {
+                CacheQuery::Ask
             };
             pass.measure_node(child_id, constraints, query)
         };
@@ -617,9 +719,6 @@ impl LayoutRuntimeState {
         let mut z_index_bits = 0;
         for child in self.child_states() {
             let record = child.record();
-            if child.cache().parent_data_dirty() {
-                pass.refresh_child_parent_data(child);
-            }
             let offset = if record.measured_this_pass() {
                 child.cache().held_offset()
             } else {

@@ -105,6 +105,18 @@ impl LayoutParts {
     }
 
     #[inline]
+    pub(crate) fn mark_modifier_and_parent_data_dirty(&self) {
+        self.cache.mark_modifier_dirty();
+        self.record.mark_parent_data_dirty();
+    }
+
+    #[inline]
+    pub(crate) fn mark_all_sync_dirty(&self) {
+        self.cache.mark_all_sync_dirty();
+        self.record.mark_parent_data_dirty();
+    }
+
+    #[inline]
     pub(crate) fn activate_cache(&self, epoch: u32) {
         self.cache.activate(epoch);
     }

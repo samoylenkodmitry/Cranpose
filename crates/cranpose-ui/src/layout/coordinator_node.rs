@@ -588,6 +588,11 @@ impl CoordinatorNodes {
         )
     }
 
+    #[inline]
+    pub(super) fn is_one_node(&self) -> bool {
+        matches!(self, Self::OneNode { .. })
+    }
+
     // The place of the outermost link that fixes the size in a chain of
     // several kinds of links.
     pub(super) fn outermost_fixed_size(&self) -> Option<usize> {
