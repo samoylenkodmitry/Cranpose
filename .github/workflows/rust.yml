@@ -2,19 +2,20 @@ name: Rust
 
 # Every pull_request job rejects fork heads before allocating a runner.
 #
-# `lint + gates`, `clippy + docs (linux)` and `dylint (linux)` need no GPU and no
-# device, so GitHub's machines take them. `.github/actions/checks-machine`
+# `lint + gates`, `clippy (linux)`, `docs (linux)` and `dylint (linux)` need no GPU
+# and no device, so GitHub's machines take them. `.github/actions/checks-machine`
 # prepares one. Its caches come from the pushes to main; a pull request only
-# reads them. The repository variable CRANPOSE_CHECKS_RUNNER sends the three to
+# reads them. The repository variable CRANPOSE_CHECKS_RUNNER sends the four to
 # other runners without a commit; samarch-1 takes them again with
 #   gh variable set CRANPOSE_CHECKS_RUNNER --body '["self-hosted","Linux","cranpose-linux"]'
 # and `gh variable delete CRANPOSE_CHECKS_RUNNER` sends them back to GitHub.
 #
 # The three wasm jobs run on `cranpose-wasm` runners, macm3's: a wasm build is
 # the same on every host, and samarch-1 has the one Linux GPU. The other three
-# jobs run on samarch-1. On main all nine run. A pull request that is no draft
-# runs the four that found faults before a merge:
-#   - `clippy + docs (linux)`: Linux clippy of the workspace and the robots, docs
+# jobs run on samarch-1. On main all ten run. A pull request that is no draft
+# runs the five that found faults before a merge:
+#   - `clippy (linux)`: Linux clippy of the workspace and the robots
+#   - `docs (linux)`: the documentation of the published crates with every feature
 #   - `dylint (linux)`: the type-aware lints of lints/
 #   - `tests (linux)`: workspace nextest, doctests, release cranpose-core
 #   - `wasm build (cpu)`: what a page of one text downloads. On main and with the
@@ -204,7 +205,7 @@ jobs:
         run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
 
   clippy-linux:
-    name: clippy + docs (linux)
+    name: clippy (linux)
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: ${{ fromJSON(vars.CRANPOSE_CHECKS_RUNNER || '["ubuntu-26.04"]') }}
     timeout-minutes: 65
@@ -247,11 +248,6 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         run: just clippy-robot
 
-      - name: Build documentation
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        # A broken intra-doc link fails here even on a docs-only pull request.
-        run: just doc
-
       - name: Keep the target for the next run
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && github.event_name == 'push' }}
         uses: ./.github/actions/checks-machine
@@ -261,6 +257,53 @@ jobs:
 
       - name: Remember that this tree passed
         if: ${{ success() && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
+
+  # Every feature is on here, so this build shares no unit with clippy's. A change
+  # in a low crate builds most of it again, which takes about as long as clippy.
+  docs-linux:
+    name: docs (linux)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    runs-on: ${{ fromJSON(vars.CRANPOSE_CHECKS_RUNNER || '["ubuntu-26.04"]') }}
+    timeout-minutes: 65
+    env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Skip work this exact tree already passed
+        id: memo
+        if: github.run_attempt == 1
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
+
+      - name: Prepare the machine
+        id: provision
+        if: steps.memo.outputs.passed != 'true'
+        uses: ./.github/actions/checks-machine
+        with:
+          check: docs
+
+      - name: Build documentation
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        # A broken intra-doc link fails here even on a docs-only pull request.
+        run: just doc
+
+      - name: Keep the target for the next run
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && github.event_name == 'push' }}
+        uses: ./.github/actions/checks-machine
+        with:
+          check: docs
+          save: "true"
+
+      - name: Remember that this tree passed
+        if: ${{ success() && steps.memo.outputs.passed != 'true' }}
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
 
