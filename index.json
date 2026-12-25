@@ -322700,6 +322700,376 @@
      }
     }
    }
+  },
+  {
+   "file": "runs/2026-12-25-frameworks-4fc6601f2-MiTV-AYFR0.json",
+   "kind": "frameworks",
+   "started_at": "2026-12-25T02:42:51+00:00",
+   "device": "MiTV-AYFR0",
+   "main": "4fc6601f20e271723770f65557f09a7dddec7876",
+   "release": "v0.32.0",
+   "subjects": [
+    {
+     "name": "avalonia",
+     "label": "Avalonia 12.2.1",
+     "source": "benchmarks/compose-vs-cranpose/avalonia-app/Gauntlet.cs"
+    },
+    {
+     "name": "compose",
+     "label": "Compose BOM 2026.12.00",
+     "source": "benchmarks/compose-vs-cranpose/shared-compose/dev/perfcompare/compose/Gauntlet.kt"
+    },
+    {
+     "name": "cranpose-release",
+     "label": "Cranpose v0.32.0",
+     "source": "benchmarks/compose-vs-cranpose/cranpose-app/src/screens/gauntlet.rs"
+    },
+    {
+     "name": "cranpose",
+     "label": "Cranpose 0.32.0 main 4fc6601f2",
+     "source": "benchmarks/compose-vs-cranpose/cranpose-app/src/screens/gauntlet.rs"
+    },
+    {
+     "name": "egui",
+     "label": "egui 0.38.0",
+     "source": "benchmarks/compose-vs-cranpose/egui-app/src/lib.rs"
+    },
+    {
+     "name": "flutter",
+     "label": "Flutter 3.51.0-1.0.pre-69",
+     "source": "benchmarks/compose-vs-cranpose/flutter-app/lib/main.dart"
+    },
+    {
+     "name": "lynx",
+     "label": "Lynx 4.2.0",
+     "source": "benchmarks/compose-vs-cranpose/lynx-app/page/src/Gauntlet.tsx"
+    },
+    {
+     "name": "maui",
+     "label": ".NET MAUI 10.0.110",
+     "source": "benchmarks/compose-vs-cranpose/maui-app/GauntletPage.cs"
+    },
+    {
+     "name": "nativescript",
+     "label": "NativeScript 9.1.4",
+     "source": "benchmarks/compose-vs-cranpose/nativescript-app/app/app.ts"
+    },
+    {
+     "name": "rn",
+     "label": "React Native 0.88.1",
+     "source": "benchmarks/compose-vs-cranpose/rn-app/src/Gauntlet.tsx"
+    },
+    {
+     "name": "slint",
+     "label": "Slint 1.19.1",
+     "source": "benchmarks/compose-vs-cranpose/slint-app/ui/gauntlet.slint"
+    },
+    {
+     "name": "views",
+     "label": "Views 1.4.0",
+     "source": "benchmarks/compose-vs-cranpose/views-app/app/src/main/java/dev/perfcompare/views/Gauntlet.kt"
+    },
+    {
+     "name": "web",
+     "label": "Web WebView 159.0.8154.107, Capacitor 9.1.0",
+     "source": "benchmarks/compose-vs-cranpose/web-app/src/gauntlet.ts"
+    }
+   ],
+   "duration_s": 750,
+   "protocol": {
+    "run_s": 10.0,
+    "starts": [
+     "first",
+     "second"
+    ],
+    "rounds": 1,
+    "present_clock": 2
+   },
+   "scenarios": {
+    "gauntlet": {
+     "legs": 24,
+     "app_bytes": {
+      "avalonia": 35763861,
+      "compose": 1322614,
+      "cranpose-release": 21671988,
+      "cranpose": 19729580,
+      "egui": 10497577,
+      "flutter": 25612964,
+      "lynx": 36316466,
+      "maui": 39409184,
+      "nativescript": 51089287,
+      "rn": 49129851,
+      "slint": 25323772,
+      "views": 296983,
+      "web": 867961
+     },
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "avalonia": {},
+        "compose": {
+         "fps": 11.3,
+         "first_frame_s": 1.8901762049645185,
+         "cpu_ms_per_frame": 130.79646017699116,
+         "cpu_cores": 1.4266409266588815,
+         "desired_to_present_p50_ms": 28.564416,
+         "janky_pct": 100.0,
+         "ram_mb": 118.7666015625,
+         "gpu_ram_mb": 43.296875
+        },
+        "cranpose-release": {
+         "fps": 54.0,
+         "first_frame_s": 0.6839887644164264,
+         "cpu_ms_per_frame": 22.796296296296298,
+         "cpu_cores": 1.191674733776497,
+         "desired_to_present_p50_ms": 32.587959,
+         "janky_pct": 1.484230055658627,
+         "ram_mb": 76.84375,
+         "gpu_ram_mb": 19.98046875
+        },
+        "cranpose": {
+         "fps": 55.3,
+         "first_frame_s": 0.5457148221321404,
+         "cpu_ms_per_frame": 20.34358047016275,
+         "cpu_cores": 1.0890609874074404,
+         "desired_to_present_p50_ms": 58.427875,
+         "janky_pct": 1.2681159420289856,
+         "ram_mb": 73.6826171875,
+         "gpu_ram_mb": 21.6328125
+        },
+        "egui": {
+         "fps": 32.7,
+         "first_frame_s": 0.96460967278108,
+         "cpu_ms_per_frame": 26.05504587155963,
+         "cpu_cores": 0.8239845261240603,
+         "desired_to_present_p50_ms": 43.680917,
+         "janky_pct": 64.7239263803681,
+         "ram_mb": 62.470703125,
+         "gpu_ram_mb": 16.98046875
+        },
+        "flutter": {
+         "fps": 28.5,
+         "first_frame_s": 1.5991079807281494,
+         "cpu_ms_per_frame": 69.43859649122807,
+         "cpu_cores": 1.912077294754812,
+         "desired_to_present_p50_ms": 26.844667,
+         "janky_pct": 64.78873239436619,
+         "ram_mb": 92.1162109375,
+         "gpu_ram_mb": 0.3671875
+        },
+        "lynx": {
+         "fps": 1.3,
+         "first_frame_s": 6.511784757021815,
+         "cpu_ms_per_frame": 1910.0,
+         "cpu_cores": 2.4511352417702406,
+         "desired_to_present_p50_ms": 26.194583,
+         "janky_pct": 83.33333333333333,
+         "ram_mb": 176.7099609375,
+         "gpu_ram_mb": 12.671875
+        },
+        "maui": {
+         "fps": 1.0,
+         "first_frame_s": 6.383951317984611,
+         "cpu_ms_per_frame": 1143.0,
+         "cpu_cores": 1.10541586075094,
+         "desired_to_present_p50_ms": 48.021208,
+         "janky_pct": 100.0,
+         "ram_mb": 242.3876953125,
+         "gpu_ram_mb": 76.203125
+        },
+        "nativescript": {
+         "fps": 8.8,
+         "first_frame_s": 3.849159208126366,
+         "cpu_ms_per_frame": 169.20454545454547,
+         "cpu_cores": 1.433108758403575,
+         "desired_to_present_p50_ms": 43.422959,
+         "janky_pct": 100.0,
+         "ram_mb": 145.8876953125,
+         "gpu_ram_mb": 23.33203125
+        },
+        "rn": {
+         "fps": 3.1,
+         "first_frame_s": 0.5643144729547203,
+         "cpu_ms_per_frame": 580.3225806451613,
+         "cpu_cores": 1.7936191426089227,
+         "desired_to_present_p50_ms": 32.67425,
+         "janky_pct": 30.0,
+         "ram_mb": 168.0341796875,
+         "gpu_ram_mb": 10.08984375
+        },
+        "slint": {
+         "fps": 17.1,
+         "first_frame_s": 1.600629239808768,
+         "cpu_ms_per_frame": 62.63157894736842,
+         "cpu_cores": 1.0327868852347712,
+         "desired_to_present_p50_ms": 40.25025,
+         "janky_pct": 100.0,
+         "ram_mb": 360.2783203125,
+         "gpu_ram_mb": 273.3515625
+        },
+        "views": {
+         "fps": 27.9,
+         "first_frame_s": 1.4423941737040877,
+         "cpu_ms_per_frame": 68.45878136200717,
+         "cpu_cores": 1.8295019157186048,
+         "desired_to_present_p50_ms": 28.227791,
+         "janky_pct": 71.22302158273381,
+         "ram_mb": 77.21484375,
+         "gpu_ram_mb": 14.4296875
+        },
+        "web": {
+         "fps": 10.7,
+         "first_frame_s": 1.4970589852891862,
+         "cpu_ms_per_frame": 115.51401869158879,
+         "cpu_cores": 1.189605389782954,
+         "desired_to_present_p50_ms": 18.040917,
+         "janky_pct": 97.16981132075472,
+         "ram_mb": 232.9306640625,
+         "gpu_ram_mb": 157.21484375
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "avalonia": "avalonia.apk did not install: Performing Streamed Install adb: failed to install /Users/s/actions-runner/Cranpose-device-mitv/_work/_temp/perf-nightly-51705857134-mitv/apks/avalonia.apk: Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]"
+       },
+       "disturbed": [],
+       "confirmed": []
+      },
+      "second": {
+       "summary": {
+        "avalonia": {},
+        "compose": {
+         "fps": 12.7,
+         "first_frame_s": 0.970148797146976,
+         "cpu_ms_per_frame": 121.10236220472441,
+         "cpu_cores": 1.4845559845746685,
+         "desired_to_present_p50_ms": 28.064208,
+         "janky_pct": 100.0,
+         "ram_mb": 112.630859375,
+         "gpu_ram_mb": 45.53125
+        },
+        "cranpose-release": {
+         "fps": 55.2,
+         "first_frame_s": 0.47483993880450726,
+         "cpu_ms_per_frame": 15.905797101449275,
+         "cpu_cores": 0.8718967229539387,
+         "desired_to_present_p50_ms": 43.55375,
+         "janky_pct": 1.2704174228675136,
+         "ram_mb": 71.7744140625,
+         "gpu_ram_mb": 19.11328125
+        },
+        "cranpose": {
+         "fps": 56.5,
+         "first_frame_s": 0.36947937216609716,
+         "cpu_ms_per_frame": 14.336283185840708,
+         "cpu_cores": 0.7788461538531284,
+         "desired_to_present_p50_ms": 49.359042,
+         "janky_pct": 0.7092198581560284,
+         "ram_mb": 66.2919921875,
+         "gpu_ram_mb": 18.16015625
+        },
+        "egui": {
+         "fps": 33.6,
+         "first_frame_s": 0.805017763748765,
+         "cpu_ms_per_frame": 25.297619047619047,
+         "cpu_cores": 0.8204633204736463,
+         "desired_to_present_p50_ms": 43.437,
+         "janky_pct": 63.582089552238806,
+         "ram_mb": 61.2138671875,
+         "gpu_ram_mb": 16.9765625
+        },
+        "flutter": {
+         "fps": 32.1,
+         "first_frame_s": 1.1398054892197251,
+         "cpu_ms_per_frame": 56.16822429906542,
+         "cpu_cores": 1.7437137330220362,
+         "desired_to_present_p50_ms": 27.805458,
+         "janky_pct": 60.9375,
+         "ram_mb": 89.384765625,
+         "gpu_ram_mb": 0.35546875
+        },
+        "lynx": {
+         "fps": 1.3,
+         "first_frame_s": 6.064314474817365,
+         "cpu_ms_per_frame": 2021.5384615384614,
+         "cpu_cores": 2.5589094449807535,
+         "desired_to_present_p50_ms": 26.156584,
+         "janky_pct": 83.33333333333333,
+         "ram_mb": 173.443359375,
+         "gpu_ram_mb": 11.66796875
+        },
+        "maui": {
+         "fps": 1.4,
+         "first_frame_s": 5.336597325280309,
+         "cpu_ms_per_frame": 845.0,
+         "cpu_cores": 1.1463178294242606,
+         "desired_to_present_p50_ms": 72.773209,
+         "janky_pct": 100.0,
+         "ram_mb": 248.9267578125,
+         "gpu_ram_mb": 80.41796875
+        },
+        "nativescript": {
+         "fps": 9.4,
+         "first_frame_s": 3.4828128409571946,
+         "cpu_ms_per_frame": 153.82978723404256,
+         "cpu_cores": 1.3863854266316002,
+         "desired_to_present_p50_ms": 44.945708,
+         "janky_pct": 100.0,
+         "ram_mb": 142.265625,
+         "gpu_ram_mb": 20.8515625
+        },
+        "rn": {
+         "fps": 7.6,
+         "first_frame_s": 0.4747714390978217,
+         "cpu_ms_per_frame": 228.02631578947367,
+         "cpu_cores": 1.7141444114958948,
+         "desired_to_present_p50_ms": 34.193041,
+         "janky_pct": 25.333333333333332,
+         "ram_mb": 161.46875,
+         "gpu_ram_mb": 9.96484375
+        },
+        "slint": {
+         "fps": 18.9,
+         "first_frame_s": 1.0010012071579695,
+         "cpu_ms_per_frame": 55.29100529100529,
+         "cpu_cores": 1.0077145612234695,
+         "desired_to_present_p50_ms": 35.734792,
+         "janky_pct": 100.0,
+         "ram_mb": 358.23828125,
+         "gpu_ram_mb": 273.34375
+        },
+        "views": {
+         "fps": 30.9,
+         "first_frame_s": 0.7498223069123924,
+         "cpu_ms_per_frame": 62.7831715210356,
+         "cpu_cores": 1.881668283209976,
+         "desired_to_present_p50_ms": 28.416708,
+         "janky_pct": 73.05194805194805,
+         "ram_mb": 77.6123046875,
+         "gpu_ram_mb": 14.66015625
+        },
+        "web": {
+         "fps": 13.0,
+         "first_frame_s": 1.004797494970262,
+         "cpu_ms_per_frame": 95.38461538461539,
+         "cpu_cores": 1.1787072243325138,
+         "desired_to_present_p50_ms": 18.888584,
+         "janky_pct": 99.2248062015504,
+         "ram_mb": 236.12890625,
+         "gpu_ram_mb": 158.83984375
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "avalonia": "avalonia.apk did not install: Performing Streamed Install adb: failed to install /Users/s/actions-runner/Cranpose-device-mitv/_work/_temp/perf-nightly-51705857134-mitv/apks/avalonia.apk: Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]"
+       },
+       "disturbed": [],
+       "confirmed": []
+      }
+     }
+    }
+   }
   }
  ]
 }
