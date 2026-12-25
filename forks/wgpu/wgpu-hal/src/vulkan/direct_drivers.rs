@@ -53,13 +53,12 @@ const VENDOR_AMD: u16 = 0x1002;
 const VENDOR_INTEL: u16 = 0x8086;
 
 /// File name prefixes of drivers tied to a specific PCI GPU vendor.
-const VENDOR_DRIVERS: [(&str, u16); 6] = [
+const VENDOR_DRIVERS: [(&str, u16); 5] = [
     ("libGLX_nvidia", VENDOR_NVIDIA),
     ("libvulkan_nouveau", VENDOR_NVIDIA),
     ("libvulkan_radeon", VENDOR_AMD),
     ("amdvlk", VENDOR_AMD),
     ("libvulkan_intel", VENDOR_INTEL),
-    ("libvulkan_intel_hasvk", VENDOR_INTEL),
 ];
 
 /// The first loader that offers `VK_LUNARG_direct_driver_loading`.
