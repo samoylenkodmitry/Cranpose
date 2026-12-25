@@ -37,6 +37,7 @@ pub enum Scenario {
     Deep,
     DeepLayer,
     Charts,
+    Counters,
     Flings,
     Workspace,
     Gauntlet,
@@ -47,7 +48,7 @@ pub enum Scenario {
 impl Scenario {
     // Each scenario with the name that a launch gives and the title of its
     // screen.
-    const ALL: [(Self, &'static str, &'static str); 20] = [
+    const ALL: [(Self, &'static str, &'static str); 21] = [
         (Self::Feed, "feed", "Cranpose · feed"),
         (Self::Ticker, "ticker", "Cranpose · ticker"),
         (Self::Particles, "particles", "Cranpose · particles"),
@@ -67,6 +68,7 @@ impl Scenario {
         (Self::Deep, "deep", "Cranpose · deep"),
         (Self::DeepLayer, "deep_layer", "Cranpose · deep + layers"),
         (Self::Charts, "charts", "Cranpose · charts"),
+        (Self::Counters, "counters", "Cranpose · counters"),
         (Self::Flings, "flings", "Cranpose · flings"),
         (Self::Workspace, "workspace", "Cranpose · trading workspace"),
         // Both apps title it alike: the two pictures are compared.
@@ -335,6 +337,9 @@ fn ScenarioScreen(launch: Launch) {
             screens::heavy::DeepScreen(layered, launch.depth, launch.chips);
         }
         Scenario::Charts => screens::charts::ChartsScreen(launch.charts),
+        Scenario::Counters => {
+            screens::counters::CountersScreen(launch.tile_columns, launch.tile_rows);
+        }
         Scenario::Flings => screens::flings::FlingsScreen(launch.flings),
         Scenario::Workspace => screens::workspace::WorkspaceFrame(launch.workspace, launch.still),
         Scenario::Gauntlet => screens::gauntlet::GauntletScreen(launch.gauntlet),
