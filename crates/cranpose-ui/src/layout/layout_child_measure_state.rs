@@ -844,7 +844,7 @@ impl LayoutChildren {
         if position == list.len() {
             list.push(Rc::clone(binding.parts));
         } else if !Rc::ptr_eq(&list[position], binding.parts) {
-            Self::bind_at(list, position, binding.parts);
+            Self::bind_at(this, list, position, binding.parts, dropped_data);
         }
         binding.parts.bind_child(
             child_id,
@@ -903,21 +903,42 @@ impl LayoutChildren {
     // child was, or as a new entry.
     #[inline(never)]
     fn bind_at(
+        this: &Rc<Self>,
         list: &mut SmallVec<[Rc<LayoutParts>; 2]>,
         position: usize,
         parts: &Rc<LayoutParts>,
+        dropped_data: &mut DeferredParentDataDrop,
     ) {
-        let from = match list[position..]
-            .iter()
-            .position(|child| Rc::ptr_eq(child, parts))
+        let record = parts.record();
+        // A child with strong count 1 is held only by its node and cannot sit
+        // in `list`. A child still bound to another parent can sit in `list`
+        // only when it returned before this parent rebound (`strong_count > 2`).
+        let maybe_in_list = Rc::strong_count(parts) > 1
+            && (record.is_of(this)
+                || !record.flag(FLAG_BOUND_FRAME)
+                || Rc::strong_count(parts) > 2);
+        if maybe_in_list
+            && let Some(offset) = list[position..]
+                .iter()
+                .position(|child| Rc::ptr_eq(child, parts))
         {
-            Some(offset) => position + offset,
-            None => {
-                list.push(Rc::clone(parts));
-                list.len() - 1
+            list.swap(position, position + offset);
+            return;
+        }
+        // An entry that already left this parent or whose node is gone needs
+        // no later match, so overwrite it in place without growing `list`.
+        let existing = &list[position];
+        let of_this = existing.record().is_of(this);
+        if !of_this || Rc::strong_count(existing) == 1 {
+            if of_this && let Some(old) = existing.record().release_taking_parent_data() {
+                dropped_data.defer(old);
             }
-        };
-        list.swap(position, from);
+            list[position] = Rc::clone(parts);
+            return;
+        }
+        list.push(Rc::clone(parts));
+        let last = list.len() - 1;
+        list.swap(position, last);
     }
 }
 
