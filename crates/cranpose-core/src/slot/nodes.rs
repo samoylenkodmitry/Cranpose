@@ -3,7 +3,7 @@ use super::{
     PeekNodeOutcome, ReuseLookupMode, SlotTable, checked_u32_delta, checked_usize_to_i64,
     checked_usize_to_u32, table::mutation::AncestorSpans,
 };
-use crate::{AnchorId, NodeId};
+use crate::AnchorId;
 
 #[derive(Clone, Copy)]
 pub(super) struct NodeRecordWrite {

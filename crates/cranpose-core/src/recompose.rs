@@ -196,7 +196,10 @@ impl Composer {
                 self.request_root_render();
             }
             if let Some(parent_hint) = scope.parent_hint().or_else(|| self.root()) {
-                self.queue_dirty_bubble(parent_hint, DirtyBubble::LAYOUT_AND_MEASURE);
+                self.queue_command(Command::BubbleDirty {
+                    node_id: parent_hint,
+                    bubble: DirtyBubble::LAYOUT_AND_MEASURE,
+                });
             }
             scope.mark_recomposed();
         }

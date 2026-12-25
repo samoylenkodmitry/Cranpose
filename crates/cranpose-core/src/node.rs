@@ -3,7 +3,8 @@ use std::any::{Any, TypeId};
 use smallvec::SmallVec;
 
 use crate::{
-    Applier, Composer, DirtyBubble, NodeError, NodeId, composer_context, with_current_composer,
+    Applier, Command, Composer, DirtyBubble, NodeError, NodeId, composer_context,
+    with_current_composer,
 };
 
 /// Runs `f` on the node `id` as an `N`, using the current composer. Returns an error if the node
