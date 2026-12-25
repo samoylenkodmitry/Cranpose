@@ -275,6 +275,10 @@ mod linux_theme_probe {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "subprocess test harness dispatches isolated theme case via test-private env marker"
+    )]
     fn theme_at_first_frame_matches_gnome_and_non_gnome_fallback() {
         if let Ok(case) = std::env::var(CASE_ENV) {
             run_child_case(&case);

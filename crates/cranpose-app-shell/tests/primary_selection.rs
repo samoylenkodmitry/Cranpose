@@ -72,6 +72,10 @@ mod linux_primary {
             "AppShell creation must not eagerly open the Linux PRIMARY clipboard"
         );
 
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test checks whether an X11 display is available before testing X11 selection ownership"
+        )]
         let has_display = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
         if !has_display {
             return;
@@ -125,6 +129,10 @@ mod linux_primary {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "subprocess test harness dispatches child process via test-private env marker"
+    )]
     fn primary_selection_is_lazy_and_persists_x11_ownership_for_middle_click_paste() {
         if std::env::var_os(CHILD_ENV).is_some() {
             run_child();
