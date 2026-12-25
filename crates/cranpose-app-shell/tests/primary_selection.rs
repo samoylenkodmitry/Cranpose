@@ -47,7 +47,7 @@ fn renderer() -> HitRenderer {
 mod linux_primary {
     use std::{cell::RefCell, fs, process::Command, rc::Rc};
 
-    use cranpose_core::{location_key, remember};
+    use cranpose_core::remember;
     use cranpose_ui::{BasicTextField, Modifier, Size, TextFieldState, TextStyle};
 
     use super::*;
