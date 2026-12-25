@@ -360,6 +360,7 @@ pub(crate) struct RunStore {
     empty_tables: EmptyRunTables,
     pub(crate) arena: ArenaTables,
     staging: ArenaStaging,
+    open_record_hint: usize,
     scratch_stops: Vec<GradientStopRecord>,
     strip_indices: [StripIndexBuffer; ARC_BUCKETS],
     frame: u64,
@@ -408,6 +409,7 @@ impl RunStore {
                 limits.max_storage_buffer_binding_size,
             ),
             staging: ArenaStaging::default(),
+            open_record_hint: 0,
             fill_stats: false,
             scratch_stops: Vec::new(),
             strip_indices: Default::default(),
@@ -520,6 +522,7 @@ impl RunStore {
         self.frame += 1;
         self.candidates.prune(self.frame);
         self.arena.chunks.clear();
+        self.open_record_hint = 0;
         let frame = self.frame;
         self.stored.retain(|_, run| {
             if frame - run.last_changed_frame > IDLE_FRAMES
@@ -652,10 +655,17 @@ impl RunStore {
         (stats, fill, entry.tables.bound())
     }
 
-    pub(crate) fn open_arena(&mut self) -> usize {
+    #[inline]
+    pub(crate) fn needs_record_hint(&self) -> bool {
+        self.staging.needs_reserve() || self.arena.needs_record_hint()
+    }
+
+    pub(crate) fn open_arena(&mut self, record_hint: usize) -> usize {
         let chunk = self.arena.chunks.len();
         self.arena.chunks.push(ArenaChunk::default());
         self.staging.clear();
+        self.staging.reserve_records(record_hint);
+        self.open_record_hint = record_hint;
         chunk
     }
 
@@ -828,6 +838,7 @@ impl RunStore {
         );
         self.arena.chunks.pop();
         self.staging.clear();
+        self.open_record_hint = 0;
     }
 
     pub(crate) fn close_arena(
@@ -836,6 +847,7 @@ impl RunStore {
         chunk: usize,
         out: &mut Vec<RunDrawCall>,
     ) -> Option<ShapeFill> {
+        let record_hint = std::mem::take(&mut self.open_record_hint);
         if self.staging.is_empty() {
             return None;
         }
@@ -851,6 +863,7 @@ impl RunStore {
                 bytemuck::cast_slice(&self.staging.placements),
             ],
             self.staging.ranges(),
+            record_hint,
         );
         self.arena.generations[placed.generation].arcs |= self.staging.arcs;
         self.arena.chunks[chunk] = placed;

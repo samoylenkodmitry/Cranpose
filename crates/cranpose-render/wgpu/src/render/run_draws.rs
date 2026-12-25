@@ -43,8 +43,8 @@ impl PlannedRunDraw {
     reason = "the draws of runs in their file"
 )]
 impl GpuRenderer {
-    pub(crate) fn open_arena(&mut self) -> usize {
-        self.run_store.open_arena()
+    pub(crate) fn open_arena(&mut self, record_hint: usize) -> usize {
+        self.run_store.open_arena(record_hint)
     }
 
     // The records the open arena chunk holds so far.

@@ -31,19 +31,6 @@ use crate::{
     scene::RunDraw,
 };
 
-// Distinct iterator wrapper so cold retained fallback calls to `PassPrep::items`
-// keep the hot `PassPrep::segment` instantiation single-caller and inlined.
-struct ColdItems<I>(I);
-
-impl<I: Iterator> Iterator for ColdItems<I> {
-    type Item = I::Item;
-
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        self.0.next()
-    }
-}
-
 #[expect(clippy::multiple_inherent_impl, reason = "retained replay in its file")]
 impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     #[inline]
@@ -81,12 +68,12 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 .flatten(),
             ..segment.clone()
         };
-        let mut items = ColdItems(merge_items(
+        let mut items = merge_items(
             &sub,
             viewport_rect,
             self.target_size(),
             Texts::under(&renderer.ablation),
-        ))
+        )
         .peekable();
         self.items(renderer, &mut items, run, scratch)
     }

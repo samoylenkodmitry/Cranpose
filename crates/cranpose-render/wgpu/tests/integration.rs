@@ -120,6 +120,7 @@ mod path_fill;
 mod pipeline_cache_lifecycle;
 mod pixel_local_shader_atlas;
 mod pixel_sensitive_collection;
+mod plain_ops_parity;
 mod precompiled_fixed_stages;
 mod precompiled_shader_parity;
 mod present_frames_in_flight;

@@ -42,21 +42,34 @@ pub(crate) struct ArenaTables {
 
 fn grown_capacities(
     mode: RunBufferMode,
+    max_storage_binding: u64,
     placements: &[UploadPlacement; BUFFER_COUNT],
     current: Option<&ArenaGeneration>,
+    record_hint: usize,
 ) -> [u64; BUFFER_COUNT] {
     std::array::from_fn(|index| {
         let least = (INITIAL_ARENA_CAPACITIES[index] * ELEMENT_SIZES[index]) as u64;
+        let floor = if index < BRUSH_BUFFER {
+            let hinted = (record_hint as u64).saturating_mul(ELEMENT_SIZES[index] as u64);
+            (if mode.storage {
+                hinted.min(max_storage_binding)
+            } else {
+                hinted
+            })
+            .max(least)
+        } else {
+            least
+        };
         match placements[index] {
             // Without storage buffers a page's first chunk ends at any count of
             // records. The buffer takes a power of two of them, so the page's
             // other chunks mostly fit and it does not grow again.
             UploadPlacement::Grow(capacity) if !mode.storage && index < BRUSH_BUFFER => {
-                capacity.max(least).next_power_of_two()
+                capacity.max(floor).next_power_of_two()
             }
-            UploadPlacement::Grow(capacity) => capacity.max(least),
+            UploadPlacement::Grow(capacity) => capacity.max(floor),
             UploadPlacement::At(_) => current
-                .map_or(least, |generation| generation.capacities[index])
+                .map_or(floor, |generation| generation.capacities[index])
                 .max(least),
         }
     })
@@ -98,12 +111,18 @@ impl ArenaTables {
         }
     }
 
+    #[inline]
+    pub(super) fn needs_record_hint(&self) -> bool {
+        self.generations.is_empty() && self.last_totals[BODY_BUFFER] == 0
+    }
+
     pub(super) fn place(
         &mut self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         tables: [&[u8]; BUFFER_COUNT],
         records: &[Range<u32>],
+        record_hint: usize,
     ) -> ArenaChunk {
         if self.mode.storage {
             for index in BRUSH_BUFFER..BUFFER_COUNT {
@@ -142,7 +161,13 @@ impl ArenaTables {
             .any(|placement| matches!(placement, UploadPlacement::Grow(_)))
             || (stale && current.is_some_and(ArenaGeneration::placed));
         if grows {
-            let capacities = grown_capacities(self.mode, &placements, current);
+            let capacities = grown_capacities(
+                self.mode,
+                self.max_storage_binding,
+                &placements,
+                current,
+                record_hint,
+            );
             let generation = self.open(device, layout, capacities);
             self.generations.push(generation);
         } else if stale && let Some(generation) = self.generations.last_mut() {
@@ -205,7 +230,7 @@ impl ArenaTables {
         });
         match taken {
             Some(mut generation) => {
-                generation.clear();
+                generation.clear(&self.recent);
                 if generation.bindings != self.bindings {
                     generation.rebind(device, layout, self.bindings);
                 }
@@ -365,7 +390,7 @@ impl ArenaTables {
             }
         }
         for generation in &mut self.generations {
-            generation.clear();
+            generation.clear(&self.recent);
         }
     }
     pub(crate) fn trim_idle(&mut self) {
