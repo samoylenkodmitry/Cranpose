@@ -101,14 +101,16 @@ pub struct InlineBackground<'a> {
 
 impl InlineBackground<'_> {
     /// The color the background fills with.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn color(&self) -> Color {
         decode_bg_color(self.words)
     }
 
     /// The rect the background fills in a node of `size`, with the radii of
     /// its corners when a corner shape rounds it.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn shape_in(&self, size: Size) -> (Rect, Option<CornerRadii>) {
         let ordinal = decode_bg_ordinal(self.words);
         let rect = if ordinal == 0 {
@@ -131,11 +133,10 @@ enum Slices<'a, S> {
         words: &'a [u32; PACKED_CHAIN_WORDS],
         parts: &'a LayoutParts,
     },
-    SoleText(SingleNodeRef<'a>),
-    PlacedText {
+    SingleText {
         node: SingleNodeRef<'a>,
         ordinal: u32,
-        parts: &'a LayoutParts,
+        parts: Option<&'a LayoutParts>,
     },
     Shared(S),
 }
@@ -149,15 +150,14 @@ impl<'a, S> Slices<'a, S> {
         match self {
             Self::Empty => Slices::Empty,
             Self::SingleBackground { words, parts } => Slices::SingleBackground { words, parts },
-            Self::SoleText(node) => Slices::SoleText(*node),
-            Self::PlacedText {
+            Self::SingleText {
                 node,
                 ordinal,
                 parts,
-            } => Slices::PlacedText {
+            } => Slices::SingleText {
                 node: *node,
                 ordinal: *ordinal,
-                parts,
+                parts: *parts,
             },
             Self::Shared(shared) => Slices::Shared(map(shared)),
         }
@@ -168,12 +168,11 @@ impl<'a, S> Slices<'a, S> {
         match self {
             Self::Empty => Slices::Empty,
             Self::SingleBackground { words, parts } => Slices::SingleBackground { words, parts },
-            Self::SoleText(node) => Slices::SoleText(node),
-            Self::PlacedText {
+            Self::SingleText {
                 node,
                 ordinal,
                 parts,
-            } => Slices::PlacedText {
+            } => Slices::SingleText {
                 node,
                 ordinal,
                 parts,
@@ -201,13 +200,12 @@ impl<'a> NodeSlices<'a> {
     }
 
     #[inline]
-    const fn sole_text(node: SingleNodeRef<'a>) -> Self {
-        Self(Slices::SoleText(node))
-    }
-
-    #[inline]
-    const fn placed_text(node: SingleNodeRef<'a>, ordinal: u32, parts: &'a LayoutParts) -> Self {
-        Self(Slices::PlacedText {
+    const fn from_single_text(
+        node: SingleNodeRef<'a>,
+        ordinal: u32,
+        parts: Option<&'a LayoutParts>,
+    ) -> Self {
+        Self(Slices::SingleText {
             node,
             ordinal,
             parts,
@@ -240,10 +238,7 @@ impl<'a> NodeSlices<'a> {
     pub fn general(&self) -> Option<&'a ModifierNodeSlices> {
         match self.0 {
             Slices::Shared(shared) => Some(shared),
-            Slices::Empty
-            | Slices::SingleBackground { .. }
-            | Slices::SoleText(_)
-            | Slices::PlacedText { .. } => None,
+            Slices::Empty | Slices::SingleBackground { .. } | Slices::SingleText { .. } => None,
         }
     }
 
@@ -273,7 +268,7 @@ impl<'a> NodeSlices<'a> {
         match self.0 {
             Slices::SingleBackground { .. } => 1,
             Slices::Shared(shared) => shared.draw_commands().len(),
-            Slices::Empty | Slices::SoleText(_) | Slices::PlacedText { .. } => 0,
+            Slices::Empty | Slices::SingleText { .. } => 0,
         }
     }
 
@@ -291,7 +286,7 @@ impl<'a> NodeSlices<'a> {
             Slices::Shared(shared) => {
                 !shared.draw_commands()[shared.outer_draw_command_count()..].is_empty()
             }
-            Slices::Empty | Slices::SoleText(_) | Slices::PlacedText { .. } => false,
+            Slices::Empty | Slices::SingleText { .. } => false,
         }
     }
 
@@ -299,10 +294,7 @@ impl<'a> NodeSlices<'a> {
     #[inline]
     pub fn all_draws_are_backgrounds(&self) -> bool {
         match self.0 {
-            Slices::Empty
-            | Slices::SingleBackground { .. }
-            | Slices::SoleText(_)
-            | Slices::PlacedText { .. } => true,
+            Slices::Empty | Slices::SingleBackground { .. } | Slices::SingleText { .. } => true,
             Slices::Shared(shared) => shared
                 .draw_commands()
                 .iter()
@@ -320,7 +312,7 @@ impl<'a> NodeSlices<'a> {
                 .iter()
                 .filter(|command| matches!(command, DrawCommand::Background(_)))
                 .count(),
-            Slices::Empty | Slices::SoleText(_) | Slices::PlacedText { .. } => 0,
+            Slices::Empty | Slices::SingleText { .. } => 0,
         }
     }
 
@@ -328,7 +320,7 @@ impl<'a> NodeSlices<'a> {
     #[inline]
     pub fn has_text(&self) -> bool {
         match self.0 {
-            Slices::SoleText(_) | Slices::PlacedText { .. } => true,
+            Slices::SingleText { .. } => true,
             Slices::Shared(shared) => shared.has_text(),
             Slices::Empty | Slices::SingleBackground { .. } => false,
         }
@@ -340,12 +332,25 @@ impl<'a> NodeSlices<'a> {
     pub fn drawn_text(&self, node_size: Size) -> Option<DrawnText> {
         match self.0 {
             Slices::Empty | Slices::SingleBackground { .. } => None,
-            Slices::SoleText(node) => drawn_text_from_single_node(node, None, node_size),
-            Slices::PlacedText {
+            Slices::SingleText {
                 node,
                 ordinal,
                 parts,
-            } => drawn_text_from_single_node(node, Some((ordinal, parts)), node_size),
+            } => {
+                let layout = node.with_node(|node| {
+                    node.as_any()
+                        .downcast_ref::<TextModifierNode>()?
+                        .measured_layout()
+                })?;
+                let rect = parts
+                    .and_then(|parts| parts.placed_coordinator_rect(ordinal as usize, node_size))
+                    .unwrap_or_else(|| Rect::from_size(node_size));
+                Some(DrawnText {
+                    rect,
+                    pan: None,
+                    layout,
+                })
+            }
             Slices::Shared(shared) => shared.drawn_text(node_size),
         }
     }
@@ -359,30 +364,6 @@ impl<'a> NodeSlices<'a> {
             _ => None,
         }
     }
-}
-
-#[inline]
-fn drawn_text_from_single_node(
-    node: SingleNodeRef<'_>,
-    placed: Option<(u32, &LayoutParts)>,
-    node_size: Size,
-) -> Option<DrawnText> {
-    let layout = node.with_node(|node| {
-        node.as_any()
-            .downcast_ref::<TextModifierNode>()?
-            .measured_layout()
-    })?;
-    let rect = match placed {
-        None => Rect::from_size(node_size),
-        Some((ordinal, parts)) => parts
-            .placed_coordinator_rect(ordinal as usize, node_size)
-            .unwrap_or_else(|| Rect::from_size(node_size)),
-    };
-    Some(DrawnText {
-        rect,
-        pan: None,
-        layout,
-    })
 }
 
 enum GuardShared<'a> {
@@ -414,7 +395,7 @@ const _: () = assert!(
     "NodeSlicesGuard stays at most 24 B"
 );
 
-impl<'a> NodeSlicesGuard<'a> {
+impl NodeSlicesGuard<'_> {
     #[inline]
     const fn owned_shared(slices: Rc<ModifierNodeSlices>) -> Self {
         Self(Slices::Shared(GuardShared::Owned(slices)))
@@ -467,10 +448,9 @@ fn find_inline_text_node(chain: &ModifierNodeChain) -> Option<(SingleNodeRef<'_>
 enum ChainSlices<'a> {
     Empty,
     SingleBackground(&'a [u32; PACKED_CHAIN_WORDS]),
-    SoleText(SingleNodeRef<'a>),
-    PlacedText {
+    SingleText {
         node: SingleNodeRef<'a>,
-        ordinal: u32,
+        ordinal: Option<u32>,
     },
     General,
 }
@@ -481,10 +461,11 @@ impl<'a> ChainSlices<'a> {
         match self {
             Self::Empty => Some(NodeSlices::EMPTY),
             Self::SingleBackground(words) => Some(NodeSlices::from_single_background(words, parts)),
-            Self::SoleText(node) => Some(NodeSlices::sole_text(node)),
-            Self::PlacedText { node, ordinal } => {
-                Some(NodeSlices::placed_text(node, ordinal, parts))
-            }
+            Self::SingleText { node, ordinal } => Some(NodeSlices::from_single_text(
+                node,
+                ordinal.unwrap_or(0),
+                ordinal.map(|_| parts),
+            )),
             Self::General => None,
         }
     }
@@ -500,8 +481,7 @@ fn classify_non_empty_draw_chain(chain: &ModifierNodeChain) -> ChainSlices<'_> {
         };
     }
     match find_inline_text_node(chain) {
-        Some((node, None)) => ChainSlices::SoleText(node),
-        Some((node, Some(ordinal))) => ChainSlices::PlacedText { node, ordinal },
+        Some((node, ordinal)) => ChainSlices::SingleText { node, ordinal },
         None => ChainSlices::General,
     }
 }
@@ -634,15 +614,25 @@ pub(crate) fn refresh_node_slices<'a>(
     match cached {
         Some(shared) => NodeSlices::from_shared(shared),
         None if !chain.capabilities().intersects(NodeCapabilities::DRAW) => NodeSlices::EMPTY,
-        None => match classify_non_empty_draw_chain(chain).into_inline_slices(parts) {
-            Some(inline) => inline,
-            None => NodeSlices::from_shared(update_shared_slice_slot(
-                chain,
-                cached,
-                parts,
-                density.resolve(),
-            )),
-        },
+        None => refresh_uncached_draw_slices(chain, cached, parts, density),
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
+fn refresh_uncached_draw_slices<'a>(
+    chain: &'a ModifierNodeChain,
+    cached: &'a mut Option<Rc<ModifierNodeSlices>>,
+    parts: &'a Rc<LayoutParts>,
+    density: DensitySource,
+) -> NodeSlices<'a> {
+    match classify_non_empty_draw_chain(chain).into_inline_slices(parts) {
+        Some(inline) => inline,
+        None => NodeSlices::from_shared(update_shared_slice_slot(
+            chain,
+            cached,
+            parts,
+            density.resolve(),
+        )),
     }
 }
 
@@ -680,19 +670,30 @@ pub(crate) fn read_node_slices<'a>(
         if let Some(shared) = modifier_chain.cached_modifier_slices() {
             return NodeSlices::from_shared(shared).into_guard();
         }
-        let chain = modifier_chain.chain();
-        if !chain.capabilities().intersects(NodeCapabilities::DRAW) {
+        if !modifier_chain
+            .chain()
+            .capabilities()
+            .intersects(NodeCapabilities::DRAW)
+        {
             return NodeSlices::EMPTY.into_guard();
         }
-        return classify_non_empty_draw_chain(chain)
-            .into_inline_slices(parts)
-            .map_or_else(
-                || read_slices_aside(chain, parts, density),
-                NodeSlices::into_guard,
-            );
     }
-    let chain = modifier_chain.chain();
-    classify_chain(chain).into_inline_slices(parts).map_or_else(
+    read_uncached_node_slices(modifier_chain.chain(), parts, density, freshness)
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
+fn read_uncached_node_slices<'a>(
+    chain: &'a ModifierNodeChain,
+    parts: &'a Rc<LayoutParts>,
+    density: DensitySource,
+    freshness: SlicesFreshness,
+) -> NodeSlicesGuard<'a> {
+    let classified = if freshness.is_stale() {
+        classify_chain(chain)
+    } else {
+        classify_non_empty_draw_chain(chain)
+    };
+    classified.into_inline_slices(parts).map_or_else(
         || read_slices_aside(chain, parts, density),
         NodeSlices::into_guard,
     )
