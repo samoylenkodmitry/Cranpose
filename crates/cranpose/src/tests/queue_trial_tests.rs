@@ -13,11 +13,11 @@ const STICK_AGAIN: Display = Display {
     ..STICK
 };
 
-const RATES_HZ: [i64; 3] = [60, 90, 120];
+const RATES_HZ: [usize; 3] = [60, 90, 120];
 
 // The same display with a shorter period.
-fn at(rate_hz: i64, display: Display) -> Display {
-    let scaled = |ns: i64| ns * 60 / rate_hz;
+fn at(rate_hz: usize, display: Display) -> Display {
+    let scaled = |ns: i64| ns * 60 / rate_hz as i64;
     Display {
         period: scaled(display.period),
         taken_before: scaled(display.taken_before),
@@ -147,7 +147,7 @@ fn a_frame_that_only_waits_for_an_image_leaves_the_queue() {
     ] {
         for seed in 0..20 {
             let mut launch = Launch::on(at(rate_hz, display), gpu_tenths, seed);
-            let shown = launch.refreshes(130);
+            let shown = launch.refreshes(130 * rate_hz / 60);
             assert_eq!(empty(&shown), 0, "{rate_hz} Hz, seed {seed}: {shown:?}");
             let last = launch.last_age(&shown);
             assert_eq!(last, Some(3), "{rate_hz} Hz, seed {seed}: {shown:?}");
@@ -223,7 +223,7 @@ fn a_frame_that_gives_the_others_a_period_stays() {
     for rate_hz in RATES_HZ {
         for seed in 0..20 {
             let mut launch = Launch::on(at(rate_hz, MATE), 8, seed);
-            launch.refreshes(60);
+            launch.refreshes(rate_hz);
             let mut shown = launch.refreshes(100);
             let ages = launch.ages(&shown);
             assert!(

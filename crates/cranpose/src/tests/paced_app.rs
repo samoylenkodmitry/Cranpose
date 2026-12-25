@@ -201,8 +201,22 @@ impl AnimatedApp {
         if (self.due || self.updates)
             && self.credit_back(now).is_none()
             && self.pacer.begin_frame(now, self.vsync, period)
-            && std::mem::take(&mut self.due)
         {
+            if let Some(tick) = self
+                .pacer
+                .started_tick_ns(self.last_tick, self.vsync, period)
+            {
+                self.last_tick = Some(tick);
+                self.due = true;
+            }
+            self.makes(now);
+        }
+        self.wake = self.next_wake(now).max(now + PASS_NS);
+    }
+
+    // The frame that starts at `now`. Without a tick it changes nothing.
+    fn makes(&mut self, now: i64) {
+        if std::mem::take(&mut self.due) {
             self.made.push_back(Made {
                 time: self.last_tick.expect("a due frame has ticked"),
                 started: now,
@@ -211,7 +225,6 @@ impl AnimatedApp {
             });
             self.draws();
         }
-        self.wake = self.next_wake(now).max(now + PASS_NS);
     }
 
     // When the renderer takes another frame, if it takes none at `now`.
@@ -221,10 +234,19 @@ impl AnimatedApp {
         in_flight.nth(FRAMES_IN_FLIGHT - 1)
     }
 
+    // When the loop wakes after a pass at `now`: by itself, or as the present
+    // thread returns the next frame, which it does once the frame is queued.
+    fn next_wake(&mut self, now: i64) -> i64 {
+        let queued = |frame: &Made| frame.drawn.map(|(queued, _)| queued);
+        let returned = self.made.iter().filter_map(queued).filter(|at| *at > now);
+        let returned = returned.min().unwrap_or(i64::MAX);
+        self.own_wake(now).min(returned)
+    }
+
     // When the loop wakes by itself after a pass at `now`: for the credit of a
     // due frame, for its slot, or for the next tick. It asks for the callback
     // of the next vsync where the pacer names no time.
-    fn next_wake(&mut self, now: i64) -> i64 {
+    fn own_wake(&mut self, now: i64) -> i64 {
         let (vsync, period) = (self.vsync, self.display.period);
         let own = if !self.due && !self.updates {
             let tick = self.pacer.early_tick(now, self.last_tick, vsync, period);

@@ -653,7 +653,7 @@ impl FramePacer {
             .slot_ns(now_ns, vsync_ns, vsync_period_ns)
             .filter(|slot_ns| {
                 let start_ns = slot_ns - head_start_ns - vsync_ns;
-                head_start_ns > 0 && start_ns < (FORESEEN_VSYNCS + 2) * vsync_period_ns
+                head_start_ns > 0 && foreseen(start_ns, vsync_period_ns)
             })?;
         Some(
             self.slot_after(last_tick_ns, now_ns, vsync_ns, vsync_period_ns)
@@ -679,6 +679,25 @@ impl FramePacer {
             Some(EarlyTick::At(_)) | None => vsync_ns,
         };
         untaken_tick(tick_ns, last_tick_ns)
+    }
+
+    // The time of the tick that a paced frame takes as it starts: that of its
+    // slot, unless the frame clock took it, at `last_tick_ns`. A slot opens
+    // [`SLOT_TOLERANCE_NS`] before its vsync, and the callback wakes the loop
+    // after the vsync. The present thread can wake it in between as it returns
+    // a frame. An update that needs no tick starts then. The callback would tick
+    // for a slot that is taken, and the frame that waits for it would lose a
+    // refresh. An unpaced frame takes no slot from the next one.
+    pub(crate) fn started_tick_ns(
+        &self,
+        last_tick_ns: Option<i64>,
+        vsync_ns: i64,
+        vsync_period_ns: i64,
+    ) -> Option<i64> {
+        self.stage.and_then(|stage| stage.level.depth())?;
+        self.started_slot_ns
+            .filter(|slot_ns| foreseen(slot_ns - vsync_ns, vsync_period_ns))
+            .and_then(|slot_ns| untaken_tick(slot_ns, last_tick_ns))
     }
 
     /// What wakes the loop for the next vsync: a timer while frames start
@@ -755,6 +774,11 @@ impl FramePacer {
         self.last_shown_ns
             .is_some_and(|shown| now_ns - shown <= vsync_period_ns * SHOWN_FRESH_VSYNCS)
     }
+}
+
+// Whether the last vsync still tells the time of one `after_ns` later.
+fn foreseen(after_ns: i64, vsync_period_ns: i64) -> bool {
+    after_ns < (FORESEEN_VSYNCS + 2) * vsync_period_ns
 }
 
 // `tick_ns`, unless the frame clock has ticked for it.
