@@ -13,7 +13,7 @@ use crate::{Error, alike::Runs, sections::holds_code_offsets};
 
 // How many orders are tried side by side. Each has a start of its own. The
 // compressed sizes of a page of 2 MB differ by up to 4 KB from start to start.
-// The smallest one of eight differs by up to 1.5 KB.
+// The smallest one of eight differs by 0.4 to 1.4 KB between sets of starts.
 const STARTS: usize = 8;
 
 /// `wasm` with its functions in an order in which alike ones are neighbors, so
