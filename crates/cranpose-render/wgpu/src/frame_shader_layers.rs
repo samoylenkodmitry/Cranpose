@@ -188,9 +188,20 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         (layer, child): (SceneView<'_>, &ChildLayer),
         scale: f32,
     ) -> bool {
-        let Some(effect) = layer.effect(child) else {
-            return false;
-        };
+        layer.effect(child).is_some_and(|effect| {
+            effect.contains_runtime_shader()
+                && self.shader_child_is_heavy((layer, child), effect, scale)
+        })
+    }
+
+    // Out of line: most effects hold no shader.
+    #[inline(never)]
+    fn shader_child_is_heavy(
+        &mut self,
+        (layer, child): (SceneView<'_>, &ChildLayer),
+        effect: &RenderEffect,
+        scale: f32,
+    ) -> bool {
         child_surface_rect((layer, child), scale).is_some_and(|rect| {
             let rect = DeviceRect::from_logical(rect, scale * child.surface_scale);
             self.effect_is_heavy(effect, rect.snap_out().pixel_size())

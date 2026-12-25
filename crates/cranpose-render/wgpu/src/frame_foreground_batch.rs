@@ -55,7 +55,7 @@ struct DirectSurfaceCandidate<'a> {
 }
 
 impl DirectSurfaceCandidate<'_> {
-    fn into_node(self, kind: FgNodeKind) -> FgNode {
+    fn node(&self, kind: FgNodeKind) -> FgNode {
         FgNode {
             layer: self.layer.layer(),
             parent: None,
@@ -322,7 +322,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         let content = layer.content(child);
         if content.children().is_empty() {
-            self.plan_flat_leaf(candidate, resolved, &mut plan_scratch.nodes);
+            self.plan_flat_leaf(&candidate, resolved, &mut plan_scratch.nodes);
             return;
         }
         if nesting != NestingPlan::FlattenNested
@@ -335,7 +335,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return;
         };
         let Some(parent_id) =
-            self.plan_direct_surface(candidate, plan, resolved, &mut plan_scratch.nodes)
+            self.plan_direct_surface(&candidate, plan, resolved, &mut plan_scratch.nodes)
         else {
             return;
         };
@@ -404,18 +404,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn plan_direct_surface(
         &mut self,
-        candidate: DirectSurfaceCandidate<'_>,
+        candidate: &DirectSurfaceCandidate<'_>,
         plan: SurfacePlan,
         resolved: &mut [Option<Resolved>],
         nodes: &mut Vec<FgNode>,
     ) -> Option<usize> {
-        if self.resolve_cached_shader_candidate(&candidate, &plan, resolved) {
+        if self.resolve_cached_shader_candidate(candidate, &plan, resolved) {
             return None;
         }
         let gate = self.batch_admission_gate(candidate.mode, candidate.scope);
         match self.source_decision((candidate.layer, candidate.child), &plan, gate) {
             SourceDecision::Cached(surface) => {
-                nodes.push(candidate.into_node(FgNodeKind::CachedSurface(surface)));
+                nodes.push(candidate.node(FgNodeKind::CachedSurface(surface)));
                 None
             }
             SourceDecision::Render(None) if candidate.mode == PlacementMode::InPlace => {
@@ -424,7 +424,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
             SourceDecision::Render(retain) => {
                 let id = nodes.len();
-                nodes.push(candidate.into_node(FgNodeKind::Surface {
+                nodes.push(candidate.node(FgNodeKind::Surface {
                     plan,
                     retain,
                     storage: SurfaceStorage::Atlas,
@@ -437,15 +437,15 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn plan_flat_leaf(
         &mut self,
-        candidate: DirectSurfaceCandidate<'_>,
+        candidate: &DirectSurfaceCandidate<'_>,
         resolved: &mut [Option<Resolved>],
         nodes: &mut Vec<FgNode>,
     ) {
-        let Some(plan) = self.direct_surface_plan(&candidate, resolved) else {
+        let Some(plan) = self.direct_surface_plan(candidate, resolved) else {
             return;
         };
         if !can_read_atlas_surface(candidate.layer, candidate.child) {
-            if self.resolve_cached_shader_candidate(&candidate, &plan, resolved) {
+            if self.resolve_cached_shader_candidate(candidate, &plan, resolved) {
                 return;
             }
             if let Some(RenderEffect::Shader { shader }) = candidate.layer.effect(candidate.child)
@@ -457,11 +457,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     AdmissionGate::rendered,
                 ) {
                     SourceDecision::Cached(surface) if surface.region.is_none() => {
-                        nodes.push(candidate.into_node(FgNodeKind::CachedSurface(surface)));
+                        nodes.push(candidate.node(FgNodeKind::CachedSurface(surface)));
                     }
                     SourceDecision::Cached(_) => {}
                     SourceDecision::Render(retain) => {
-                        nodes.push(candidate.into_node(FgNodeKind::Surface {
+                        nodes.push(candidate.node(FgNodeKind::Surface {
                             plan,
                             retain,
                             storage: SurfaceStorage::Standalone,
