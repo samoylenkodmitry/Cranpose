@@ -54,6 +54,11 @@ try {
     await cdp.until("motion.reports()");
     console.log("ok   each service finds the page's own part without a setup call");
 
+    const random = await cdp.evaluate("Array.from(services.random_bytes())");
+    assert.equal(random.length, 64);
+    assert.notDeepEqual(random.slice(0, 32), random.slice(32), "the browser gave the same bytes twice");
+    console.log("ok   a page has random bytes from the browser");
+
     await clear();
     assert.deepEqual(await use(), GONE, "a service came back after it was cleared");
     await open();

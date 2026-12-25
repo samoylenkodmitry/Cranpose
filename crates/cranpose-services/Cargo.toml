@@ -56,9 +56,10 @@ web-http = [
     "dep:web-sys",
 ]
 # What a page has for the services by itself: its player, its motion sensor, its
-# notifications, its vibration and its share sheet. `cranpose` turns it on for
-# a page, and an application links the parts that it asks for.
+# notifications, its vibration, its random bytes and its share sheet. `cranpose`
+# turns it on for a page, and an application links the parts that it asks for.
 web-services = [
+    "dep:getrandom",
     "dep:js-sys",
     "dep:wasm-bindgen",
     "dep:wasm-bindgen-futures",
@@ -105,6 +106,7 @@ open = { version = "5.4.5", optional = true }
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"], optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"], optional = true }
 js-sys = { version = "0.3.107", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 wasm-bindgen-futures = { version = "0.4.80", optional = true }
@@ -164,8 +166,10 @@ web-sys = { version = "0.3", features = [
     "Window",
 ], optional = true }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
 getrandom = "0.4"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = "1.0.3"
 # Parses the GitHub release feed `GitHubAppUpdater` reads. Not built for wasm32:
 # that checker only ever registers on desktop and iOS.

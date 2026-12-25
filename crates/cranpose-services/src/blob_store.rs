@@ -1,6 +1,6 @@
 //! Namespaced durable binary blob storage across platforms.
 //!
-//! Unlike [`crate::preferences`], which targets small string settings, a
+//! Unlike [`mod@crate::preferences`], which targets small string settings, a
 //! [`BlobStore`] holds arbitrary binary payloads such as encrypted databases,
 //! session keys, or cached media metadata. Keys and namespaces are strictly
 //! validated so backends can map them safely onto filesystem paths.
@@ -35,6 +35,12 @@ pub enum BlobStoreError {
     /// No durable blob store is available on this platform.
     #[error("blob store is not available on this platform")]
     Unavailable,
+}
+
+impl From<std::io::Error> for BlobStoreError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err.to_string())
+    }
 }
 
 /// Thread-safe, namespaced binary key/value storage.

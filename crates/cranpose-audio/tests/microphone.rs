@@ -8,7 +8,9 @@ use std::{
     time::Instant,
 };
 
-use cranpose_audio::backend::{self, InputFormat, InputPreset, Recorder};
+use cranpose_audio::backend::{
+    self, AudioInputBackend, AudioSource, InputFormat, InputPreset, Recorder,
+};
 use cranpose_services::{
     AudioError, MicrophoneAccess, MicrophonePermission, set_platform_microphone_access,
 };
@@ -40,6 +42,28 @@ impl MicrophoneAccess for Refused {
     fn prepare_recording(&self) -> Result<(), String> {
         self.prepared.fetch_add(1, Ordering::Relaxed);
         Ok(())
+    }
+}
+
+// A host's microphone, which hands out one block when it opens.
+struct OneBlock;
+
+struct Open;
+
+impl AudioSource for Open {}
+
+impl AudioInputBackend for OneBlock {
+    fn open(
+        &self,
+        mut recorder: Box<dyn Recorder>,
+        _preset: InputPreset,
+    ) -> Result<Box<dyn AudioSource>, AudioError> {
+        let format = InputFormat {
+            sample_rate: 48_000.0,
+            channels: 1,
+        };
+        recorder.record(&[0.0; 480], format, None);
+        Ok(Box::new(Open))
     }
 }
 
@@ -83,6 +107,24 @@ fn a_microphone_that_the_person_did_not_allow_opens_nothing() {
             assert_eq!(opened.err(), Some(AudioError::Unsupported));
         }
     }
+
+    // A host's own backend goes before the one of the build.
+    backend::set_platform_input(Arc::new(OneBlock));
+    assert!(backend::is_input_compiled());
+    let source = backend::open_microphone(
+        Box::new(Counting {
+            calls: Arc::clone(&calls),
+        }),
+        InputPreset::Generic,
+    )
+    .expect("the host's microphone opens");
+    assert!(source.is_running());
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    backend::clear_platform_input();
+    assert_eq!(
+        backend::is_input_compiled(),
+        cranpose_audio::has_device_backend()
+    );
 }
 
 // A runner has no microphone, and a Mac asks the person before the first recording, so the test
