@@ -421,6 +421,11 @@ impl NodeRecord {
     }
 
     #[inline]
+    pub(super) fn raw_id(self) -> u32 {
+        self.id
+    }
+
+    #[inline]
     pub(super) fn side_key(self) -> (u32, u32) {
         (self.id, self.generation)
     }

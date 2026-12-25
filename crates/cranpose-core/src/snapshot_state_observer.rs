@@ -169,8 +169,11 @@ struct OwnedScopeIndexKey {
     value_hash: u64,
 }
 
-type OwnedScopeBucket = SmallVec<[Rc<RefCell<ScopeEntry>>; 1]>;
-type ObservedScopeBucket = SmallVec<[(usize, Rc<RefCell<ScopeEntry>>); 2]>;
+type ScopeEntryRef = Rc<RefCell<ScopeEntry>>;
+type ObservedScope = (usize, ScopeEntryRef);
+type OwnedScopeBucket = SmallVec<[ScopeEntryRef; 1]>;
+type ObservedScopeBucket = SmallVec<[ObservedScope; 2]>;
+type MultiApplyBatch = (HashSet<usize>, SmallVec<[ObservedScope; 16]>);
 
 /// The shared `Rc` of each type of callback that captures nothing.
 type CaptureFreeCallbacks = SmallVec<[(TypeId, Rc<dyn ScopeChangedCallback>); 2]>;
@@ -581,11 +584,8 @@ impl SnapshotStateObserverInner {
     fn handle_apply_many(&self, modified: &[Rc<dyn StateObject>]) {
         let should_flush = {
             let observed_to_scopes = self.observed_to_scopes.borrow();
-            let mut first_scopes: Option<&[(usize, Rc<RefCell<ScopeEntry>>)]> = None;
-            let mut seen_and_batch: Option<(
-                HashSet<usize>,
-                SmallVec<[(usize, Rc<RefCell<ScopeEntry>>); 16]>,
-            )> = None;
+            let mut first_scopes: Option<&[ObservedScope]> = None;
+            let mut seen_and_batch: Option<MultiApplyBatch> = None;
             for state in modified {
                 let Some(scopes) = observed_to_scopes.get(&state.object_id()) else {
                     continue;

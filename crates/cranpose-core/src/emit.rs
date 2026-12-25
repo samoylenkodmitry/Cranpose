@@ -72,7 +72,7 @@ impl Composer {
                     insert_node(state, applier, mount_parent)
                 });
             };
-            let id = found.id;
+            let id = found.id();
             let stale_root = self.stale_root_parent_id();
             let mut applier = self.borrow_applier();
             if let Some(root_parent) = stale_root
@@ -89,7 +89,7 @@ impl Composer {
             };
             let Some(node) = node else {
                 drop(applier);
-                if found.in_place {
+                if found.is_in_place() {
                     self.rewind_for_reuse_retry();
                 }
                 skip += 1;
@@ -128,7 +128,7 @@ impl Composer {
         parent: ReusedParent,
         source: crate::Key,
     ) {
-        let id = found.id;
+        let id = found.id();
         let parent_id = match parent {
             ReusedParent::Attached(parent_id) => parent_id,
             ReusedParent::WithoutFrame(existing_parent) => {
@@ -139,7 +139,7 @@ impl Composer {
             return;
         }
         let recorded = self.with_slot_session_mut(|slots| {
-            if found.in_place {
+            if found.is_in_place() {
                 slots.rewind_node_cursor();
             }
             slots.adopt_node_record(found, parent_id, source)
