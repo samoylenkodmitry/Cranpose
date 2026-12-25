@@ -5,18 +5,11 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use cranpose_shader_passes::{DrawCosts, TimedBand, TimedDraw};
+use cranpose_shader_passes::{BandTime, DrawBands, DrawCosts, TimedDraw};
 use cranpose_ui_graphics::FxHashMap;
 use web_time::{Duration, Instant};
 
-use crate::{
-    paintings::{Band, Share},
-    pipeline_recorder::PipelineRecorder,
-    render::TargetRect,
-};
-
-// The bands of a first painting that take as long as one submit.
-const BANDS_A_SUBMIT: u64 = 50;
+use crate::{pipeline_recorder::PipelineRecorder, render::TargetRect};
 
 pub(crate) struct HeavyDraws {
     // `None` until the app draws with a shader of its own.
@@ -87,28 +80,15 @@ impl HeavyDraws {
         pixels >= *fewest
     }
 
-    // What the first band takes of a picture of `source` with `size` pixels:
-    // about two milliseconds.
-    pub(crate) fn first_share(&self, source: u64, size: (u32, u32)) -> Share {
-        let submits = self
-            .costs
-            .as_ref()
-            .map_or(1, |costs| costs.submits(source, size));
-        let pixels = u64::from(size.0) * u64::from(size.1);
-        Share::of(pixels / u64::from(submits) / BANDS_A_SUBMIT)
+    // The bands in which `source` paints a picture of `size` pixels.
+    pub(crate) fn bands(&self, source: u64, size: (u32, u32)) -> Option<Box<dyn DrawBands>> {
+        let costs = self.costs.as_ref()?;
+        Some(Arc::clone(costs).bands(source, size))
     }
 
-    // Learns the pace of `source` from a band that the GPU is done with.
-    pub(crate) fn band_done(&self, source: u64, band: &Band) {
-        let known = self.costs.as_ref().and_then(|costs| {
-            costs.learn_band(TimedBand {
-                source,
-                pixels: band.pixels,
-                at_work: band.at_work,
-                done: band.submitted.elapsed(),
-            })
-        });
-        if let Some(known) = known {
+    // Tells `bands` the time of the last one.
+    pub(crate) fn band_done(&self, bands: &mut dyn DrawBands, time: BandTime) {
+        if let Some(known) = bands.learn(time) {
             self.recorder.note_draw_costs(known);
         }
     }

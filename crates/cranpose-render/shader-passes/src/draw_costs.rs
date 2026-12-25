@@ -7,11 +7,13 @@
 
 use std::{
     sync::{
-        Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
+
+use crate::draw_bands::{BandTime, DrawBands, EstimatedBands, Share};
 
 // The operations that one submit runs while no draw of the device was timed.
 const SUBMIT_OPERATIONS: u64 = 1 << 32;
@@ -42,19 +44,6 @@ pub struct TimedDraw<'a> {
     pub done: &'a [Duration],
 }
 
-/// A part of a draw that a submit of its own drew after a frame.
-#[derive(Clone, Copy, Debug)]
-pub struct TimedBand {
-    /// The hash of the shader's source.
-    pub source: u64,
-    /// The pixels of the part.
-    pub pixels: u64,
-    /// The time after which the GPU was still at work on it, or zero.
-    pub at_work: Duration,
-    /// The time after which the GPU was found done with it.
-    pub done: Duration,
-}
-
 /// Decides into how many submits a draw of an app's shader goes.
 pub trait DrawCosts: Send + Sync {
     /// Takes up what earlier launches learned: the bytes that
@@ -74,9 +63,8 @@ pub trait DrawCosts: Send + Sync {
     /// the next launch, where that is new.
     fn learn(&self, draw: TimedDraw<'_>) -> Option<Vec<u8>>;
 
-    /// Learns from one band of a draw as [`learn`](Self::learn) does from a
-    /// draw.
-    fn learn_band(&self, band: TimedBand) -> Option<Vec<u8>>;
+    /// The bands of a picture of `size` pixels that `source` paints.
+    fn bands(self: Arc<Self>, source: u64, size: (u32, u32)) -> Box<dyn DrawBands>;
 }
 
 /// [`DrawCosts`] by the estimate of each module and the time of its draws.
@@ -93,6 +81,8 @@ struct Known {
     // The few shaders that the app drew with.
     shaders: Vec<ShaderCost>,
     paces: Vec<ShaderPace>,
+    // The share of a band for each shader that painted a picture.
+    shares: Vec<(u64, Share)>,
 }
 
 // How many operations, as `fragment_operations` counts them, a GPU ran in a
@@ -187,6 +177,42 @@ impl EstimatedDrawCosts {
         self.weigh(known);
         changed.then(|| known.to_bytes())
     }
+
+    // Keeps the share of `source` for its next painting. Returns whether this
+    // was its first one.
+    pub(crate) fn keep_share(&self, source: u64, share: Share) -> bool {
+        let mut known = self.known();
+        let before = known.shares.iter().position(|(of, _)| *of == source);
+        match before {
+            Some(at) => known.shares[at].1 = share,
+            None => known.shares.push((source, share)),
+        }
+        before.is_none()
+    }
+
+    // Learns from a band of `pixels` as `learn` does from a draw.
+    pub(crate) fn learn_band(&self, source: u64, pixels: u64, time: BandTime) -> Option<Vec<u8>> {
+        let mut known = self.known();
+        let taken = known.pace(source);
+        let cost = known.shader(source)?;
+        let operations = cost.operations.saturating_mul(pixels);
+        // The time at work proves the shader slow and the time done proves it
+        // fast.
+        let least = pace_over(operations, time.done);
+        let most = pace_over(operations, time.at_work);
+        let operations_per_ms = if least > taken {
+            least
+        } else if time.at_work >= TELLING && most < taken {
+            most
+        } else {
+            return None;
+        };
+        let pace = ShaderPace {
+            source,
+            operations_per_ms,
+        };
+        self.note(&mut known, pace)
+    }
 }
 
 impl DrawCosts for EstimatedDrawCosts {
@@ -264,27 +290,13 @@ impl DrawCosts for EstimatedDrawCosts {
         self.note(&mut known, pace)
     }
 
-    fn learn_band(&self, band: TimedBand) -> Option<Vec<u8>> {
-        let mut known = self.known();
-        let taken = known.pace(band.source);
-        let cost = known.shader(band.source)?;
-        let operations = cost.operations.saturating_mul(band.pixels);
-        // The time at work proves the shader slow and the time done proves it
-        // fast.
-        let least = pace_over(operations, band.done);
-        let most = pace_over(operations, band.at_work);
-        let told = if least > taken {
-            least
-        } else if band.at_work >= TELLING && most < taken {
-            most
-        } else {
-            return None;
-        };
-        let pace = ShaderPace {
-            source: band.source,
-            operations_per_ms: told,
-        };
-        self.note(&mut known, pace)
+    fn bands(self: Arc<Self>, source: u64, size: (u32, u32)) -> Box<dyn DrawBands> {
+        let submits = self.submits(source, size);
+        let known = self.known();
+        let share = known.shares.iter().find(|(of, _)| *of == source);
+        let share = share.map(|(_, share)| *share);
+        drop(known);
+        Box::new(EstimatedBands::new(self, (source, size), submits, share))
     }
 }
 

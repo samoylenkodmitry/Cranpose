@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use cranpose_shader_passes::{DrawCosts, EstimatedDrawCosts, TimedBand, TimedDraw};
+use cranpose_shader_passes::{DrawCosts, EstimatedDrawCosts, TimedDraw};
 
 const SIZE: (u32, u32) = (2000, 1000);
 const HEAVY: u64 = 60_000;
@@ -85,23 +85,4 @@ fn the_next_launch_starts_with_the_paces_of_this_one() {
     // The records of earlier launches may come after the first draws.
     assert_eq!(next.resume(&told), faster, "the newest pace holds");
     assert_eq!(next.submits(1, SIZE), 1, "a shader that proved fast");
-}
-
-#[test]
-fn one_band_of_a_draw_tells_the_pace_of_the_whole() {
-    // The submits of a whole draw after a band of a twentieth of it, which the
-    // GPU was seen at work on and then found done with.
-    let after = |at_work, done| {
-        let costs = costs();
-        let told = costs.learn_band(TimedBand {
-            source: 1,
-            pixels: 100_000,
-            at_work: Duration::from_millis(at_work),
-            done: Duration::from_millis(done),
-        });
-        (told.is_some(), costs.submits(1, SIZE))
-    };
-    assert_eq!(after(0, 16), (true, 4), "320 ms at most");
-    assert_eq!(after(400, 416), (true, 80), "8 s at least");
-    assert_eq!(after(0, 30_000), (false, 28), "a late look proves nothing");
 }

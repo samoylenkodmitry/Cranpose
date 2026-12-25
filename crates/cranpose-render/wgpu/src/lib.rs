@@ -588,9 +588,8 @@ impl WgpuRenderer {
     // Does the work that waits for the end of a frame, which came to `result`.
     fn end_frame(&mut self, result: &Result<PresentOutcome, WgpuRendererError>) {
         if let PresentBackend::Sync(sync) = &mut self.backend {
-            let motion = result.as_ref().ok().copied();
-            sync.renderer
-                .advance_painting(motion.and_then(paintings::PageMotion::of));
+            let outcome = result.as_ref().ok().copied();
+            sync.renderer.advance_painting(outcome);
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.service_pending_background_work();

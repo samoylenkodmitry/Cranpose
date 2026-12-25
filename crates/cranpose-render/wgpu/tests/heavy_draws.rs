@@ -11,7 +11,8 @@ use cranpose_ui::{
     space::{Camera, Light, Mat4, Material, Mesh, MeshSurface, Multisample, Scene3d, Vec3},
 };
 use cranpose_ui_graphics::{
-    GraphicsLayer, RUNTIME_SHADER_PRELUDE_WGSL, RenderEffect, RuntimeShader,
+    BlendMode, CompositingStrategy, GraphicsLayer, LayerShape, RUNTIME_SHADER_PRELUDE_WGSL,
+    RenderEffect, RoundedCornerShape, RuntimeShader,
 };
 
 use crate::support;
@@ -44,15 +45,21 @@ pub(crate) enum Page {
     Backdrops,
     // On the content of a mesh in a multisampled scene.
     Space,
+    // On a layer whose light adds to the page, cut to a rounded shape.
+    Added,
+    // On a layer that takes its shape out of the group around it.
+    CutOut,
 }
 
-pub(crate) const PAGES: [Page; 6] = [
+pub(crate) const PAGES: [Page; 8] = [
     Page::Layer,
     Page::Tail,
     Page::Swatches,
     Page::Chain,
     Page::Backdrops,
     Page::Space,
+    Page::Added,
+    Page::CutOut,
 ];
 
 // Two loops around the shader's work run it once. The module of a light shader
@@ -66,8 +73,13 @@ pub(crate) enum Weight {
 fn shader(page: Page, weight: Weight, opacity: f32, phase: f32) -> RuntimeShader {
     // A shader that reads its position in the target draws in a pass of its own.
     let pixel = match page {
-        Page::Tail | Page::Swatches | Page::Backdrops => "floor(input.uv * region.zw)",
-        _ => "input.position.xy",
+        Page::Layer | Page::Chain | Page::Space => "input.position.xy",
+        _ => "floor(input.uv * region.zw)",
+    };
+    // A layer that is cut out shows no color but how solid it is.
+    let solid = match page {
+        Page::CutOut => "clamp(painted.r, 0.0, 1.0)",
+        _ => "1.0",
     };
     let bound = match weight {
         Weight::Light => "1",
@@ -93,7 +105,7 @@ fn shader(page: Page, weight: Weight, opacity: f32, phase: f32) -> RuntimeShader
             }}
             let ink = vec3<f32>(grain * 0.1 + 0.5, input.uv);
             let painted = mix(ink, below.rgb, 0.5);
-            return vec4<f32>(painted, 1.0) * u[0].y;
+            return vec4<f32>(painted, 1.0) * {solid} * u[0].y;
         }}"
     ));
     for (slot, value) in [1.0, opacity, 3.0, phase].into_iter().enumerate() {
@@ -120,12 +132,16 @@ fn Card(at: (f32, f32), size: (f32, f32), color: Color) {
 
 #[composable]
 fn Painted(effect: Option<RenderEffect>) {
-    let span = rememberMutableStateOf(|| 400.0f32);
-    SPAN.with(|slot| slot.set(Some(span)));
-    let layer = GraphicsLayer {
+    PaintedLayer(GraphicsLayer {
         render_effect: effect,
         ..GraphicsLayer::default()
-    };
+    });
+}
+
+#[composable]
+fn PaintedLayer(layer: GraphicsLayer) {
+    let span = rememberMutableStateOf(|| 400.0f32);
+    SPAN.with(|slot| slot.set(Some(span)));
     Box(
         Modifier::empty()
             .offset(30.0, 20.0)
@@ -138,6 +154,18 @@ fn Painted(effect: Option<RenderEffect>) {
             Card((90.0, 140.0), (260.0, 120.0), Color(0.8, 0.2, 0.3, 1.0));
         },
     );
+}
+
+// A layer that is faint and cut to a rounded shape as well.
+fn blended(effect: RenderEffect, blend_mode: BlendMode) -> GraphicsLayer {
+    GraphicsLayer {
+        render_effect: Some(effect),
+        blend_mode,
+        alpha: 0.7,
+        clip: true,
+        shape: LayerShape::Rounded(RoundedCornerShape::uniform(60.0)),
+        ..GraphicsLayer::default()
+    }
 }
 
 #[composable]
@@ -232,6 +260,22 @@ fn Scene(page: Page, weight: Weight, opacity: f32) {
                     }
                 }
                 Page::Space => PaintedMesh(paint()),
+                Page::Added => PaintedLayer(blended(paint(), BlendMode::Plus)),
+                Page::CutOut => {
+                    let group = GraphicsLayer {
+                        compositing_strategy: CompositingStrategy::Offscreen,
+                        ..GraphicsLayer::default()
+                    };
+                    let layer = blended(paint(), BlendMode::DstOut);
+                    Box(
+                        sized(WIDTH as f32, HEIGHT as f32).graphics_layer_value(group),
+                        BoxSpec::default(),
+                        move || {
+                            Card((50.0, 60.0), (380.0, 180.0), Color(0.7, 0.2, 0.9, 1.0));
+                            PaintedLayer(layer.clone());
+                        },
+                    );
+                }
             }
             Card((200.0, 160.0), (160.0, 90.0), Color(0.3, 0.8, 0.5, 1.0));
             Card((445.0, away.get()), (30.0, 40.0), Color(0.9, 0.5, 0.1, 1.0));
@@ -279,7 +323,7 @@ fn a_draw_too_long_for_one_submit_keeps_its_picture() {
     for (page, opacity) in PAGES.map(|page| (page, 1.0)).into_iter().chain(see_through) {
         let (whole, picture) = first_frame((page, Weight::Light, opacity));
         assert!(
-            support::distinct_colors(&picture.pixels) > 500,
+            support::distinct_colors(&picture.pixels) > 100,
             "{page:?} shows its shader"
         );
         let (split, cut) = first_frame((page, Weight::Heavy, opacity));

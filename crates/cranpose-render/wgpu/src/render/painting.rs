@@ -1,14 +1,17 @@
 use std::rc::Rc;
 
-use web_time::{Duration, Instant};
+use cranpose_shader_passes::PageMotion;
+use web_time::Duration;
 
 use super::GpuRenderer;
 use crate::{
     fill_budget::Deferral,
     frame_graph::color_attachment,
+    frame_packet::PresentOutcome,
     layer_cache::Retained,
-    paintings::{Ask, Band, BandPlace, Job, PageMotion, Painted, Running},
+    paintings::{Ask, Band, Job, Painted, Running},
     pending_pipelines::RetainedPixels,
+    render::TargetRect,
 };
 
 // A host may end a frame twice. The second time finds the band just sent.
@@ -24,9 +27,9 @@ impl GpuRenderer {
     // done with all that came before. `motion` tells what the frame did, or is
     // `None` for a cancelled one.
     #[inline]
-    pub(crate) fn advance_painting(&mut self, motion: Option<PageMotion>) {
+    pub(crate) fn advance_painting(&mut self, outcome: Option<PresentOutcome>) {
         if self.layer_cache.paintings.at_work() {
-            crate::apple_pool::drain_after(|| self.advance_job(motion));
+            crate::apple_pool::drain_after(|| self.advance_job(outcome.and_then(motion_of)));
         }
     }
 
@@ -41,8 +44,8 @@ impl GpuRenderer {
             job.running = motion.and_then(|_| self.start_painting(&job.ask));
         }
         let Job {
-            ask,
             running: Some(running),
+            ..
         } = &mut *job
         else {
             self.ask_again();
@@ -51,16 +54,16 @@ impl GpuRenderer {
         if self.device_errors.lost() {
             return;
         }
-        if self.band_works_on(ask, running) {
+        if self.band_works_on(running, motion) {
             self.layer_cache.paintings.put_back(job);
             return;
         }
-        if running.place.is_done() {
-            self.finish_painting(*job);
-            return;
-        }
         if let Some(motion) = motion {
-            self.paint_band(running, motion);
+            let Some(area) = running.bands.next(motion) else {
+                self.finish_painting(*job);
+                return;
+            };
+            self.paint_band(running, area);
         }
         self.layer_cache.paintings.put_back(job);
     }
@@ -104,23 +107,20 @@ impl GpuRenderer {
             &ask.shader,
         )?;
         let size = ask.rect.pixel_size();
-        let source = ask.shader.source_hash();
         let draws = &self.effect_renderer.shader_cache.heavy_draws;
-        let share = self.layer_cache.paintings.share(source);
+        let bands = draws.bands(ask.shader.source_hash(), size)?;
         Some(Running {
-            share: share.unwrap_or_else(|| draws.first_share(source, size)),
             target: Rc::new(self.acquire_retained_surface(size.0, size.1)),
             draw,
-            place: BandPlace::new(size),
+            bands,
             band: None,
-            bands: 0,
-            started: Instant::now(),
+            starts: true,
         })
     }
 
     // Whether the GPU still works on the last band. The time of a band that
-    // is done sets the size of the next one.
-    fn band_works_on(&self, ask: &Ask, running: &mut Running) -> bool {
+    // is done sizes the next one.
+    fn band_works_on(&self, running: &mut Running, motion: Option<PageMotion>) -> bool {
         let Some(band) = running.band.as_mut() else {
             return false;
         };
@@ -128,26 +128,28 @@ impl GpuRenderer {
         if elapsed < SAME_FRAME {
             return true;
         }
-        // The submit of each frame looks for what the GPU is done with. A band
+        // The submit of a frame looks for what the GPU is done with. A band
         // done by then took nothing from the frame.
+        if motion != Some(PageMotion::Moves) {
+            drop(self.device.poll(wgpu::PollType::Poll));
+        }
         if !band.is_done() {
-            band.late += 1;
+            band.time.late += 1;
             drop(self.device.poll(wgpu::PollType::Poll));
             if !band.is_done() {
-                band.at_work = elapsed;
+                band.time.at_work = elapsed;
                 return true;
             }
         }
-        running.share.learn(band);
+        band.time.done = elapsed;
         let draws = &self.effect_renderer.shader_cache.heavy_draws;
-        draws.band_done(ask.shader.source_hash(), band);
+        draws.band_done(&mut *running.bands, band.time);
         running.band = None;
         false
     }
 
-    fn paint_band(&self, running: &mut Running, motion: PageMotion) {
-        let area = running.place.next(running.share.next(motion));
-        let load = if running.bands == 0 {
+    fn paint_band(&self, running: &mut Running, area: TargetRect) {
+        let load = if std::mem::take(&mut running.starts) {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
         } else {
             wgpu::LoadOp::Load
@@ -162,11 +164,7 @@ impl GpuRenderer {
         running.draw.draw_band(&mut pass, area);
         drop(pass);
         self.queue.submit([encoder.finish()]);
-        running.bands += 1;
-        running.band = Some(Band::submitted(
-            &self.queue,
-            u64::from(area.2) * u64::from(area.3),
-        ));
+        running.band = Some(Band::submitted(&self.queue));
         let bands = &self.frame_stats.effect_bands;
         bands.set(bands.get() + 1);
     }
@@ -175,15 +173,7 @@ impl GpuRenderer {
         let Some(running) = running else {
             return;
         };
-        let source = ask.shader.source_hash();
-        if self.layer_cache.paintings.keep_share(source, running.share) {
-            log::info!(
-                "[heavy draw] shader {source:x} painted in {} bands over {:.0} ms",
-                running.bands,
-                running.started.elapsed().as_secs_f64() * 1000.0,
-            );
-        }
-        let retained = Retained::surface(Rc::clone(&running.target), RetainedPixels::Final);
+        let retained = Retained::surface(running.target, RetainedPixels::Final);
         self.layer_cache.commit_insert(ask.key, retained, None);
         if ask.key.stable_id().is_none() {
             self.layer_cache
@@ -199,5 +189,14 @@ impl GpuRenderer {
             self.layer_cache.commit_remove(&before);
         }
         self.ask_again();
+    }
+}
+
+// What a frame of `outcome` did, or `None` for one that drew nothing it owed.
+fn motion_of(outcome: PresentOutcome) -> Option<PageMotion> {
+    match outcome {
+        PresentOutcome::Presented => Some(PageMotion::Moves),
+        PresentOutcome::Unchanged => Some(PageMotion::Rests),
+        PresentOutcome::NotRun | PresentOutcome::Cancelled(_) => None,
     }
 }

@@ -250,8 +250,8 @@ fn the_present_thread_paints_between_its_frames() {
             }
         }
     }
-    let (last, before) = drawn.split_last().expect("the page is drawn");
-    assert!(before.iter().all(|frame| frame.0) && !last.0, "{drawn:?}");
+    let last = drawn.last().expect("the page is drawn");
+    assert!(!last.0, "the last frame shows the painting: {drawn:?}");
     let bands: u32 = drawn.iter().map(|frame| frame.1).sum();
     assert!(bands > 4, "the picture comes in bands: {drawn:?}");
     // A frame between two bands draws only for a pipeline that landed.

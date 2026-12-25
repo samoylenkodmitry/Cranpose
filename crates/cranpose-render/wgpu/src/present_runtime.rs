@@ -16,7 +16,6 @@ use crate::{TestImages, test_target::TestTarget};
 use crate::{
     frame_packet::{CancelReason, FramePacket, PresentOutcome, PresentTimings, RenderReturns},
     gpu_target::GpuRendererInit,
-    paintings::PageMotion,
     present_queue::{PresentReceiver, PresentSender, TryRecvError, TrySendError},
     render::{FrameOutput, FrameSubmit, GpuRenderer, frame_history},
 };
@@ -865,8 +864,7 @@ impl PresentState {
     }
 
     fn finish_returns(&mut self, returns: RenderReturns) {
-        self.gpu_renderer
-            .advance_painting(PageMotion::of(returns.outcome));
+        self.gpu_renderer.advance_painting(Some(returns.outcome));
         *self
             .status
             .last_frame_stats
