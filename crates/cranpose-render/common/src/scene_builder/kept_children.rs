@@ -320,6 +320,7 @@ impl<'a> HeldChildren<'a> {
     }
 
     // Whether the child draws one text and nothing else.
+    #[inline]
     fn text_alone(self, child: OldChild) -> bool {
         match child {
             OldChild::Record(item) => item.as_child().is_some_and(|record| {

@@ -387,6 +387,7 @@ enum Wrapping {
     Bare,
 }
 
+#[inline]
 fn try_update_retained_layer(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
