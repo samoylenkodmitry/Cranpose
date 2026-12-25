@@ -215,15 +215,21 @@ impl GuestView {
     }
 
     fn complete_initial_present(&mut self) {
-        if !std::mem::replace(&mut self.initial_present_pending, false) {
-            return;
-        }
+        let was_pending = std::mem::replace(&mut self.initial_present_pending, false);
         #[cfg(any(
             target_arch = "wasm32",
             target_os = "zkvm",
             all(target_os = "hermit", target_vendor = "cranos")
         ))]
-        crate::gpu_memory_budget::refresh(self.shell.renderer());
+        if was_pending {
+            crate::gpu_memory_budget::refresh(self.shell.renderer());
+        }
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            target_os = "zkvm",
+            all(target_os = "hermit", target_vendor = "cranos")
+        )))]
+        let _ = was_pending;
     }
 
     fn draw_with(
