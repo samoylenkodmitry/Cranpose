@@ -63,10 +63,12 @@ pub trait Notifier: Send + Sync {
     /// Request permission to show notifications (idempotent; safe to call more
     /// than once).
     fn request_permission(&self);
-    /// Whether the app is currently allowed to post notifications.
-    fn allowed(&self) -> bool {
-        false
-    }
+    /// Whether a notification posted now may reach the person: `false` until
+    /// they allow it where the system asks them, and where the platform has no
+    /// notifications. A desktop system asks nobody, so the answer there is
+    /// `true`. On iOS it is the one the system gave at the launch, at the last
+    /// return to the foreground or to the last request.
+    fn allowed(&self) -> bool;
     /// Post (or replace, by id) a local notification.
     fn notify(&self, request: NotifyRequest);
     /// Remove a delivered or pending notification by id.
@@ -92,6 +94,9 @@ struct NoopNotifier;
 )))]
 impl Notifier for NoopNotifier {
     fn request_permission(&self) {}
+    fn allowed(&self) -> bool {
+        false
+    }
     fn notify(&self, _request: NotifyRequest) {}
     fn cancel(&self, _id: &str) {}
 }
@@ -244,6 +249,10 @@ $n.Item(1).AppendChild($t.CreateTextNode([string]$env:TOAST_BODY)) > $null; \
 
     impl Notifier for DesktopNotifier {
         fn request_permission(&self) {}
+
+        fn allowed(&self) -> bool {
+            true
+        }
 
         fn notify(&self, request: NotifyRequest) {
             spawn_silent(notify_command(&request));

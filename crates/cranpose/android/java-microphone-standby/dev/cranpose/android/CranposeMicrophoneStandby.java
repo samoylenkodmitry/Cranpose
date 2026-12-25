@@ -165,14 +165,9 @@ public final class CranposeMicrophoneStandby extends Service {
     }
 
     @Override
-    @SuppressWarnings("deprecation")
     public void onDestroy() {
         running = false;
-        if (Build.VERSION.SDK_INT >= 24) {
-            stopForeground(STOP_FOREGROUND_REMOVE);
-        } else {
-            stopForeground(true);
-        }
+        stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();
     }
 

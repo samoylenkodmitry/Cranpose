@@ -17,16 +17,20 @@ pub fn start() {
 }
 
 // Notifies, vibrates, shares and opens a sound. Returns what the share sheet
-// and the player answer, and whether the page has a motion sensor.
+// and the player answer, whether the page may notify and whether it has a
+// motion sensor.
 #[wasm_bindgen]
 pub fn use_services() -> String {
-    default_notifier().notify(NotifyRequest::new("id", "Title", "Body"));
+    let notifier = default_notifier();
+    notifier.request_permission();
+    notifier.notify(NotifyRequest::new("id", "Title", "Body"));
+    let notifies = notifier.allowed();
     default_haptics().vibrate(20, 255);
     let shared =
         default_share_sheet().share(ShareContent::file("a.txt", "text/plain", b"text".to_vec()));
     let opened = open_media(MediaItem::new("data:audio/wav;base64,"));
     let motion = device_motion_available();
-    format!("share {shared:?}, media {opened:?}, motion {motion}")
+    format!("share {shared:?}, media {opened:?}, notifies {notifies}, motion {motion}")
 }
 
 // Takes each service away.
