@@ -104,7 +104,7 @@ pub(crate) struct ShellApp {
     #[cfg(all(feature = "clipboard-native", target_os = "linux"))]
     pub(crate) clipboard: Option<arboard::Clipboard>,
     pub(crate) dev_options: DevOptions,
-    pub(crate) inspector_projector: Option<inspector::InspectorProjector>,
+    pub(crate) inspector: Option<inspector::InspectorCode>,
     pub(crate) fps_monitor: fps_monitor::FpsMonitor,
     pub(crate) text_input_routes: Rc<RefCell<TextInputRoutes>>,
     pub(crate) text_input_router_installed: bool,

@@ -121,7 +121,7 @@ where
             #[cfg(all(feature = "clipboard-native", target_os = "linux"))]
             clipboard: arboard::Clipboard::new().ok(),
             dev_options: DevOptions::default(),
-            inspector_projector: None,
+            inspector: None,
             fps_monitor: fps_monitor::FpsMonitor::new(),
             text_input_routes: Rc::new(RefCell::new(TextInputRoutes::default())),
             text_input_router_installed: false,
