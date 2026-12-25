@@ -326,8 +326,9 @@ fn measure_staggered_viewport(
     let count = content.item_count();
     let near = state.nearest_range();
     if count > 0 {
+        let first = state.first_visible_item_index_non_reactive();
         state.update_scroll_position_if_item_moved(count, |slot_id| {
-            content.get_index_by_slot_id_in_range(slot_id, near.clone())
+            content.index_by_last_known(slot_id, first, near.clone())
         });
     }
     let first_item = std::cell::Cell::new(None);

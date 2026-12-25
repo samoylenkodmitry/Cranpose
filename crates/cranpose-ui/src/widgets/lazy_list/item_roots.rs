@@ -3,9 +3,22 @@
 use std::{any::Any, rc::Rc};
 
 use cranpose_foundation::lazy::{LazyItemRoots, SmallNodeVec};
+use smallvec::SmallVec;
 
-use super::{LazyItemMeasureContext, RootMeasurements, lazy_list_child_constraints};
+use super::{LazyItemMeasureContext, lazy_list_child_constraints};
 use crate::{layout::MeasuredNode, modifier::Size, subcompose_layout::SubcomposeMeasureScopeImpl};
+
+// The measurements of all an item's roots, in the order of its roots: what
+// `LazyItemRoots::measurements` holds as `dyn Any`.
+pub(super) type RootMeasurements = SmallVec<[MeasuredNode; 4]>;
+
+// The measurement of each of `roots`, when the item holds one for each.
+pub(crate) fn root_measurements(roots: &LazyItemRoots) -> Option<&RootMeasurements> {
+    roots
+        .measurements
+        .as_ref()?
+        .downcast_ref::<RootMeasurements>()
+}
 
 // Measures `node_ids`, the roots of the item of `context`, into `room`, the
 // roots of an item the list let go of this pass, or into new roots where it

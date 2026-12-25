@@ -697,7 +697,6 @@ impl LazyGridLines<'_, '_, '_> {
             header.index = index;
             return header;
         }
-        let key = content.get_key(line.first).to_slot_id();
         let mut roots = LazyItemRoots::default();
         let mut measurements = RootMeasurements::new();
         let mut measured_cells = true;
@@ -738,7 +737,7 @@ impl LazyGridLines<'_, '_, '_> {
         roots.measurements = measured_cells.then(|| Rc::new(measurements) as Rc<dyn Any>);
         let mut measured = LazyListMeasuredItem::new(
             index,
-            key,
+            content.get_key(line.first).to_slot_id(),
             None,
             main_axis_size.max(1.0),
             cross_axis_size,
@@ -840,9 +839,12 @@ fn measure_grid_viewport(
     let last = lines.line(near_lines.end.saturating_sub(1));
     let near = lines.line(near_lines.start).first..last.first + last.count;
     if line_count > 0 {
+        let first = lines
+            .line(state.first_visible_item_index_non_reactive())
+            .first;
         state.update_scroll_position_if_item_moved(line_count, |slot_id| {
             content
-                .get_index_by_slot_id_in_range(slot_id, near.clone())
+                .index_by_last_known(slot_id, first, near.clone())
                 .map(|item| lines.line_of(item))
         });
     }

@@ -8,7 +8,7 @@ use cranpose_foundation::lazy::{
 };
 use cranpose_ui_layout::Axis;
 
-use super::LazyItemMeasureContext;
+use super::{LazyItemMeasureContext, LazyListItemMeasureInputs};
 
 // The most items the kept list of placed items has room for; a larger one
 // grew in a pass that placed far more items than the list shows.
@@ -218,6 +218,32 @@ impl LazyMeasuredItemCache {
     pub(super) fn record_uncached_measure(&mut self) {
         self.telemetry.uncached_measures += 1;
     }
+}
+
+// Whether the item at `index` repeats the key of another item the cache
+// holds. The content then keys it by its index.
+pub(super) fn note_repeated_key(inputs: &LazyListItemMeasureInputs<'_>, index: usize) -> bool {
+    let content = inputs.content;
+    let key = content.get_key(index);
+    if !key.is_user_key() {
+        return false;
+    }
+    let slot = key.to_slot_id();
+    let repeats = inputs
+        .measured_item_cache
+        .borrow()
+        .entries
+        .iter()
+        .any(|(&held, cached)| {
+            cached.item.key == slot
+                && held != index
+                && held < content.item_count()
+                && content.get_key(held) == key
+        });
+    if repeats {
+        content.note_repeated_key(index);
+    }
+    repeats
 }
 
 // Notes that `cache` held no measurement of the item at `index` to keep, and

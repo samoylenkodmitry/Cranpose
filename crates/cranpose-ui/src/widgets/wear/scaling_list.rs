@@ -96,7 +96,7 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{NodeId, remember};
+use cranpose_core::{NodeId, collections::map::HashSet, remember};
 use cranpose_foundation::lazy::LazyItems;
 use cranpose_ui_graphics::{CompositingStrategy, Point, Rect, Size};
 use cranpose_ui_layout::{
@@ -407,6 +407,20 @@ impl WearScalingListScope {
     pub fn count(&self) -> usize {
         self.items.len()
     }
+
+    // The declared items. One that repeats the key of an item above it has
+    // no key, so each of the two composes its own content.
+    fn into_content(mut self) -> WearScalingListContent {
+        let mut keys = HashSet::default();
+        for item in &mut self.items {
+            if item.key.is_some_and(|key| !keys.insert(key)) {
+                item.key = None;
+            }
+        }
+        WearScalingListContent {
+            items: Rc::new(self.items),
+        }
+    }
 }
 
 /// The item factories a list was built with.
@@ -556,14 +570,7 @@ where
 {
     let mut scope = WearScalingListScope::default();
     content(&mut scope);
-    WearScalingLazyColumnNode(
-        modifier,
-        state,
-        spec,
-        WearScalingListContent {
-            items: Rc::new(scope.items),
-        },
-    )
+    WearScalingLazyColumnNode(modifier, state, spec, scope.into_content())
 }
 
 /// What the last composition handed the measure policy.

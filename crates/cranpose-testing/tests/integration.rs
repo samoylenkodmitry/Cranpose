@@ -31,6 +31,7 @@ mod layout_modifier_test;
 mod lazy_content_padding_test;
 mod lazy_grid_test;
 mod lazy_moved_items_test;
+mod lazy_repeated_keys_test;
 mod lazy_staggered_grid_test;
 mod lazy_sticky_header_test;
 mod lifecycle_local_test;
