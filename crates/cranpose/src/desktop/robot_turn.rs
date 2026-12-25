@@ -27,7 +27,7 @@ use crate::{
     desktop::{
         event_loop::{
             App, NativeWindowSurface, device_loss, native_surface, native_surface_needs_frame,
-            post_frame0::PrimaryOriginSync, request_redraw_once,
+            request_redraw_once,
         },
         input::deliver_key_event,
     },
@@ -53,7 +53,6 @@ enum RobotStop {
 pub(in crate::desktop::event_loop) struct RobotTurn<'a> {
     app: &'a mut AppShell<WgpuRenderer>,
     window: &'a Arc<dyn Window>,
-    origin: PrimaryOriginSync<'a>,
     registry: &'a Rc<native_window::NativeWindowRegistry>,
     native_windows: &'a mut HashMap<WinitWindowId, NativeWindowSurface>,
     controller: &'a mut RobotController,
@@ -81,6 +80,15 @@ impl RobotTurn<'_> {
         event_loop: &dyn ActiveEventLoop,
         now: Instant,
     ) -> std::ops::ControlFlow<()> {
+        let Some(first_command) = app
+            .robot
+            .controller
+            .as_mut()
+            .and_then(RobotController::next_command)
+        else {
+            return std::ops::ControlFlow::Continue(());
+        };
+        app.run_post_frame0_now();
         let registry = Rc::clone(&app.native_window_registry);
         let primary_visible = app.primary_visible();
         let Some(window) = app.window.clone() else {
@@ -92,10 +100,6 @@ impl RobotTurn<'_> {
         let mut turn = RobotTurn {
             app: shell,
             window: &window,
-            origin: PrimaryOriginSync {
-                origin: &mut app.primary_screen_origin,
-                probe: &app.native_window_platform_probe,
-            },
             registry: &registry,
             native_windows: &mut app.native_windows,
             controller,
@@ -116,7 +120,8 @@ impl RobotTurn<'_> {
             visual_dirty: false,
             now,
         };
-        while let Some(command) = turn.controller.next_command() {
+        let mut pending = Some(first_command);
+        while let Some(command) = pending.take().or_else(|| turn.controller.next_command()) {
             match turn.run(command) {
                 std::ops::ControlFlow::Continue(()) => {}
                 std::ops::ControlFlow::Break(RobotStop::Exit) => {
@@ -135,8 +140,6 @@ impl RobotTurn<'_> {
     }
 
     fn run(&mut self, command: RobotCommand) -> std::ops::ControlFlow<RobotStop> {
-        self.origin
-            .sync_for_robot_command(&command, self.window, self.app);
         match command {
             RobotCommand::DriverPanicked(message) => {
                 return std::ops::ControlFlow::Break(RobotStop::DriverPanicked(message));

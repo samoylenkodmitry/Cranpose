@@ -34,15 +34,6 @@ fn initial_placeholder_is_skipped_on_headless_and_inline_wayland_only() {
     ));
 }
 
-#[test]
-fn primary_screen_origin_starts_dirty_and_marks_dirty_again() {
-    let mut origin = PrimaryScreenOrigin::default();
-    assert_eq!(origin, PrimaryScreenOrigin::Dirty);
-    origin = PrimaryScreenOrigin::Synced;
-    origin.mark_dirty();
-    assert_eq!(origin, PrimaryScreenOrigin::Dirty);
-}
-
 #[cfg(target_os = "linux")]
 mod linux_theme_probe {
     use std::{

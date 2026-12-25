@@ -5,9 +5,9 @@ use std::time::Duration;
 use cranpose_app_shell::AppShell;
 use cranpose_render_common::Renderer;
 use cranpose_render_wgpu::{GpuTarget, WgpuRenderer, WgpuTextSystem};
+use winit::window::Window;
 #[cfg(target_os = "linux")]
-use winit::dpi::PhysicalPosition;
-use winit::{event::WindowEvent, window::Window};
+use winit::{dpi::PhysicalPosition, event::WindowEvent};
 
 use super::{
     App, native_window_surface_origin,
@@ -16,10 +16,7 @@ use super::{
 #[cfg(target_os = "linux")]
 use crate::desktop::accessibility_options::OptionsSource;
 use crate::{
-    desktop::{
-        accessibility::DesktopAccessibilityBridge, accessibility_options::OptionsProbe,
-        x11_window_client::NativeWindowPlatformProbe,
-    },
+    desktop::{accessibility::DesktopAccessibilityBridge, accessibility_options::OptionsProbe},
     wgpu_surface::present_initial_placeholder_frame,
 };
 
@@ -33,33 +30,6 @@ pub(super) enum PostFrame0 {
     #[default]
     Pending,
     Done,
-}
-
-// Tracks whether the primary window's screen origin needs to be synced into
-// `AppShell` before dispatching a pointer event or creating a native window.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum PrimaryScreenOrigin {
-    #[default]
-    Dirty,
-    Synced,
-}
-
-impl PrimaryScreenOrigin {
-    pub(super) fn mark_dirty(&mut self) {
-        *self = Self::Dirty;
-    }
-
-    pub(super) fn sync_if_dirty(
-        &mut self,
-        platform_probe: &NativeWindowPlatformProbe,
-        window: &Arc<dyn Window>,
-        app: &mut AppShell<WgpuRenderer>,
-    ) {
-        if *self == Self::Dirty {
-            app.set_screen_origin(native_window_surface_origin(platform_probe, window));
-            *self = Self::Synced;
-        }
-    }
 }
 
 // Whether a newly constructed desktop renderer refreshes its GPU memory budget
@@ -178,67 +148,11 @@ pub(super) fn native_window_renderer(
     )
 }
 
-#[cfg(feature = "robot")]
-pub(super) struct PrimaryOriginSync<'a> {
-    pub(super) origin: &'a mut PrimaryScreenOrigin,
-    pub(super) probe: &'a NativeWindowPlatformProbe,
-}
-
-#[cfg(feature = "robot")]
-impl PrimaryOriginSync<'_> {
-    pub(super) fn sync_for_robot_command(
-        &mut self,
-        command: &crate::robot::RobotCommand,
-        window: &Arc<dyn Window>,
-        app: &mut AppShell<WgpuRenderer>,
-    ) {
-        use crate::robot::RobotCommand;
-        if matches!(
-            command,
-            RobotCommand::Click { .. }
-                | RobotCommand::MoveTo { .. }
-                | RobotCommand::MouseDown(..)
-                | RobotCommand::MouseUp(..)
-                | RobotCommand::MouseScroll { .. }
-                | RobotCommand::TouchDown { .. }
-                | RobotCommand::TouchMove { .. }
-                | RobotCommand::TouchUp { .. }
-                | RobotCommand::TimedSwipe(..)
-                | RobotCommand::MouseScrollAndWaitForFrame { .. }
-                | RobotCommand::MouseScrollSequenceAndWaitForFrames { .. }
-                | RobotCommand::TouchMoveAndWaitForFrame { .. }
-                | RobotCommand::CaptureInteractionKeyframes { .. }
-        ) {
-            self.origin.sync_if_dirty(self.probe, window, app);
-        }
-    }
-}
-
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "post-frame-0 startup work in its module"
 )]
 impl App {
-    pub(super) fn handle_primary_origin_event(&mut self, event: &WindowEvent) {
-        match event {
-            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                self.primary_screen_origin.mark_dirty();
-            }
-            WindowEvent::PointerMoved { .. }
-            | WindowEvent::MouseWheel { .. }
-            | WindowEvent::PointerButton { .. } => {
-                if let (Some(window), Some(app)) = (self.window.as_ref(), self.app.as_mut()) {
-                    self.primary_screen_origin.sync_if_dirty(
-                        &self.native_window_platform_probe,
-                        window,
-                        app,
-                    );
-                }
-            }
-            _ => {}
-        }
-    }
-
     pub(super) fn primary_frame_driver(&self) -> FrameDriver {
         match (self.settings.headless, self.robot.drives()) {
             (true, _) => FrameDriver::Headless,
@@ -296,10 +210,21 @@ impl App {
         if self.post_frame0 == PostFrame0::Done || self.primary_initial_present_pending {
             return;
         }
+        self.run_post_frame0_now();
+    }
+
+    pub(super) fn run_post_frame0_now(&mut self) {
+        if self.post_frame0 == PostFrame0::Done {
+            return;
+        }
         let (Some(window), Some(app)) = (self.window.as_ref(), self.app.as_mut()) else {
             return;
         };
         self.post_frame0 = PostFrame0::Done;
+        app.set_screen_origin(native_window_surface_origin(
+            &self.native_window_platform_probe,
+            window,
+        ));
         crate::gpu_memory_budget::refresh(app.renderer());
         #[cfg(target_os = "linux")]
         {
@@ -327,17 +252,19 @@ impl App {
             }
             crate::linux_network::register();
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = window;
     }
 
-    pub(super) fn sync_primary_screen_origin_for(&mut self, app: &mut AppShell<WgpuRenderer>) {
-        if let Some(window) = self.window.as_ref() {
-            self.primary_screen_origin.sync_if_dirty(
+    pub(super) fn sync_primary_origin_before_native_window(
+        &self,
+        app: &mut AppShell<WgpuRenderer>,
+    ) {
+        if self.post_frame0 == PostFrame0::Pending
+            && let Some(window) = self.window.as_ref()
+        {
+            app.set_screen_origin(native_window_surface_origin(
                 &self.native_window_platform_probe,
                 window,
-                app,
-            );
+            ));
         }
     }
 }

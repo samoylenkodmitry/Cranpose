@@ -1,7 +1,7 @@
-// On X11, the primary window's screen origin is synced lazily on the first
-// pointer event instead of eagerly at Frame 0: in-window popups position
-// accurately before any pointer event, and the very first click delivers a
-// valid `PointerEvent::screen_position` with zero prior `Moved`/`PointerMoved`.
+// On X11, the primary window's screen origin is read once in post-Frame-0
+// instead of eagerly before Frame 0: in-window popups position accurately before
+// any pointer event, and the very first click delivers a valid
+// `PointerEvent::screen_position` with zero prior `Moved`/`PointerMoved`.
 
 #![forbid(unsafe_code)]
 

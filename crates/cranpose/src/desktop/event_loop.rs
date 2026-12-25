@@ -494,7 +494,6 @@ struct App {
     device_loss: device_loss::DeviceLoss,
     primary_initial_present_pending: bool,
     post_frame0: post_frame0::PostFrame0,
-    primary_screen_origin: post_frame0::PrimaryScreenOrigin,
     /// Whether the primary window is on the screen transparent, waiting for
     /// its first frame with content (`macos_window::stage`).
     #[cfg(target_os = "macos")]
@@ -598,7 +597,6 @@ impl App {
             device_loss: device_loss::DeviceLoss::new(event_proxy),
             primary_initial_present_pending: false,
             post_frame0: post_frame0::PostFrame0::Pending,
-            primary_screen_origin: post_frame0::PrimaryScreenOrigin::Dirty,
             #[cfg(target_os = "macos")]
             primary_staged: false,
             gpu_start,
@@ -754,8 +752,6 @@ impl App {
         else {
             return false;
         };
-        self.primary_screen_origin
-            .sync_if_dirty(&self.native_window_platform_probe, window, app);
 
         let pointer = match action {
             PrimaryPointerGesturePollAction::Inactive => return false,
@@ -1655,7 +1651,7 @@ impl App {
             self.device_loss.handler(&self.event_proxy),
             surface_config.format,
         );
-        self.sync_primary_screen_origin_for(app);
+        self.sync_primary_origin_before_native_window(app);
         renderer.set_transparent_background(options.transparent);
         trace_step("renderer");
         let viewport = (
@@ -4542,7 +4538,6 @@ impl ApplicationHandler for App {
             return;
         }
         self.relay_primary_held_press(event_loop, &event);
-        self.handle_primary_origin_event(&event);
         let (redraw_gate, primary_update_mode) = self.primary_redraw_inputs();
         let Some(window) = &self.window else {
             return;
@@ -4618,6 +4613,10 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Moved(_) => {
                 self.vsync_interval = monitor_refresh_interval(window);
+                app.set_screen_origin(native_window_surface_origin(
+                    &self.native_window_platform_probe,
+                    window,
+                ));
             }
             WindowEvent::ThemeChanged(theme)
                 if self
