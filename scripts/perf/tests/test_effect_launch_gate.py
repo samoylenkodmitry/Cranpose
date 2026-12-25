@@ -384,7 +384,7 @@ class EffectLaunchGateCliTests(unittest.TestCase):
                 line for line in chk.stdout.splitlines() if line.startswith("linux-vulkan")
             ]
             self.assertEqual(len(verdict_lines), 20)
-            self.assertEqual(sum(line.endswith("ok") for line in verdict_lines), 14)
+            self.assertEqual(sum(line.endswith("ok") for line in verdict_lines), 18)
             self.assertEqual(sum(line.endswith("reported") for line in verdict_lines), 2)
 
     def test_budget_tracks_max_and_spread_across_repeats(self) -> None:
