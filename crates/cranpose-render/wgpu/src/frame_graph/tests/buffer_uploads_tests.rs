@@ -237,7 +237,9 @@ fn bulk_upload_lands_whole_at_aligned_offsets() {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bytes: Vec<u8> = (0..len).map(|i| ((i * 31 + offset) % 251) as u8).collect();
+        let bytes: Vec<u8> = (0..len)
+            .map(|i| u8::try_from((i * 31 + offset) % 251).expect("pattern byte fits u8"))
+            .collect();
         let mut uploads = BufferUploads::default();
         let mut encoder = device.create_command_encoder(&Default::default());
         let written = uploads.write(

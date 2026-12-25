@@ -122,22 +122,22 @@ fn plain_ops_direct_loop_matches_merge_items_pixels_and_batches() {
 const BULK_COLS: u32 = 200;
 const BULK_ROWS: u32 = 170;
 // 34,000 * 64 B = 2,176,000 B (> 2 MiB native bulk upload threshold).
-const BULK_RECTS: usize = (BULK_COLS * BULK_ROWS) as usize;
+const BULK_RECTS: u32 = BULK_COLS * BULK_ROWS;
 
-fn bulk_color_u8(index: usize) -> [u8; 4] {
+fn bulk_color_u8(index: u32) -> [u8; 4] {
     [
-        ((index * 37 + 29) % 200 + 40) as u8,
-        ((index * 73 + 53) % 200 + 40) as u8,
-        ((index * 113 + 97) % 200 + 40) as u8,
+        u8::try_from((index * 37 + 29) % 200 + 40).expect("red fits u8"),
+        u8::try_from((index * 73 + 53) % 200 + 40).expect("green fits u8"),
+        u8::try_from((index * 113 + 97) % 200 + 40).expect("blue fits u8"),
         255,
     ]
 }
 
-fn bulk_rect_graph(count: usize) -> LayerNode {
+fn bulk_rect_graph(count: u32) -> LayerNode {
     let primitives = (0..count)
         .map(|index| {
-            let x = (index as u32 % BULK_COLS) as f32;
-            let y = (index as u32 / BULK_COLS) as f32;
+            let x = (index % BULK_COLS) as f32;
+            let y = (index / BULK_COLS) as f32;
             let [r, g, b, a] = bulk_color_u8(index);
             DrawPrimitive::Rect {
                 rect: Rect {
@@ -183,8 +183,8 @@ fn bulk_copied_arena_upload_renders_every_record_accurately() {
     let large = bulk_rect_graph(BULK_RECTS);
     let first = support::capture_graph(&mut renderer, &large, BULK_COLS, BULK_ROWS);
     for index in [0, 1, 1024, BULK_RECTS / 2, BULK_RECTS - 2, BULK_RECTS - 1] {
-        let x = index as u32 % BULK_COLS;
-        let y = index as u32 / BULK_COLS;
+        let x = index % BULK_COLS;
+        let y = index / BULK_COLS;
         let actual = pixel_at(&first.pixels, x, y);
         let expect_u8 = bulk_color_u8(index);
         for channel in 0..4 {
