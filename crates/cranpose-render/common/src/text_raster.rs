@@ -1,18 +1,18 @@
 //! A laid-out text's glyphs rasterized into pixels: an image of the text's
 //! own, or a renderer's pixels painted over directly.
 
-use cranpose_text::{FontHinting, TextLayout};
+use cranpose_text::{FontHinting, GlyphId, TextLayout, Typeface};
 use cranpose_ui::{
     Color,
-    text::{TextMotion, TextStyle},
+    text::{Shadow, TextMotion, TextStyle},
 };
 use cranpose_ui_graphics::{Point, Rect, whole};
 
 use crate::{
-    glyph_mask::GlyphMaskCache,
+    glyph_mask::{GlyphMaskCache, GlyphMaskKey},
     layer_paint::LayerPaint,
     text_canvas::{CanvasPaint, PlacedMask, SolidInk, TextCanvas, TextPixelWindow, TextPixels},
-    text_glyphs::{SpanPaint, SpanPaints, StyledTextRef, visit_placed_glyphs},
+    text_glyphs::{DrawGlyphs, SpanPaint, SpanPaints, StyledTextRef, place_glyphs},
     text_shadow::shadow_blur_sigma,
 };
 
@@ -136,8 +136,7 @@ pub fn rasterize_text(
     }
     let mut paints = SpanPaints::default();
     paints.fill(request, hinting_in(&glyph_cache, request));
-    let solid = request.ink == GlyphInk::Painted
-        && paints.all(|paint| paint.solid_color().is_some() && paint.shadow.is_none());
+    let solid = request.ink == GlyphInk::Painted && paints.all(SpanPaint::is_solid);
     let width = whole::to_i32(whole::ceil(request.rect.width)).max(1);
     let height = whole::to_i32(whole::ceil(request.rect.height)).max(1);
     let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
@@ -166,7 +165,7 @@ pub fn paint_text(
     paints.fill(request, hinting_in(&glyph_cache, request));
     if request.motion() != TextMotion::Static
         || request.ink == GlyphInk::Hidden
-        || !paints.all(|paint| paint.solid_color().is_some() && paint.shadow.is_none())
+        || !paints.all(SpanPaint::is_solid)
     {
         return false;
     }
@@ -188,83 +187,134 @@ fn hinting_in(
 // Paints each glyph of `request` over `canvas`, which covers
 // `request.rect`, its mask from `glyph_cache` or from a cache of the call's
 // own when that is in use.
-fn paint_glyphs<'a>(
-    request: TextRasterRequest<'a>,
-    paints: &'a SpanPaints,
+fn paint_glyphs(
+    request: TextRasterRequest<'_>,
+    paints: &SpanPaints,
     glyph_cache: Option<&mut GlyphMaskCache>,
     canvas: &mut TextCanvas<'_>,
 ) {
     let mut scratch = None;
-    let cache = match glyph_cache {
+    let masks = match glyph_cache {
         Some(cache) => cache,
         None => scratch.insert(scratch_masks()),
     };
-    let motion = request.motion();
-    let (rect, scale) = (request.rect, request.scale);
-    let ink = match request.ink {
-        GlyphInk::Painted => 1.0,
-        GlyphInk::Hidden => 0.0,
-    };
-    let brush_rect = request.brush_rect();
-    let area = (canvas.width, canvas.height);
-    let canvas_paint = |span: &'a SpanPaint| {
-        let alpha = span.alpha * ink;
-        CanvasPaint {
-            brush: &span.brush,
-            alpha,
-            solid: SolidInk::of(&span.brush, alpha),
-            shadow: span.shadow,
-            brush_rect,
-            canvas_origin: Point::new(rect.x, rect.y),
-            scale,
-            static_motion: motion == TextMotion::Static,
-        }
-    };
-    // How far past a glyph's mask its shadow reaches, in pixels.
-    let margin = |span: &SpanPaint| {
-        span.shadow.map_or(0, |shadow| {
-            let reach = shadow.offset.x.abs().max(shadow.offset.y.abs()) * scale;
-            let blur = shadow_blur_sigma((shadow.blur_radius * scale).max(0.0)) * 3.0;
-            whole::to_i32(whole::ceil(reach + blur)) + 1
-        })
-    };
-    // The span paint of the glyph before as the canvas paints it, and its
-    // margin: a text's glyphs mostly share one.
-    let mut last: Option<(&'a SpanPaint, CanvasPaint<'a>, i32)> = None;
-    let (offset_x, offset_y) = if request.origin.x.to_bits() == rect.x.to_bits()
-        && request.origin.y.to_bits() == rect.y.to_bits()
+    let (origin, rect) = (request.origin, request.rect);
+    let offset = if origin.x.to_bits() == rect.x.to_bits() && origin.y.to_bits() == rect.y.to_bits()
     {
         (0, 0)
     } else {
-        origin_offset(request.origin, Point::new(rect.x, rect.y), motion)
+        origin_offset(origin, Point::new(rect.x, rect.y), request.motion())
     };
-    visit_placed_glyphs(request.layout, paints, scale, |glyph| {
-        let (x, y) = (glyph.x + offset_x, glyph.y + offset_y);
+    let painter = GlyphPainter {
+        request: &request,
+        brush_rect: request.brush_rect(),
+        offset,
+        masks,
+        canvas,
+    };
+    place_glyphs(request.layout, paints, request.scale, painter);
+}
+
+// Paints the glyphs of a text over a canvas.
+struct GlyphPainter<'p, 'c, 'a> {
+    request: &'p TextRasterRequest<'a>,
+    brush_rect: Rect,
+    // From the text's top left corner to the canvas's, in whole pixels.
+    offset: (i32, i32),
+    masks: &'p mut GlyphMaskCache,
+    canvas: &'p mut TextCanvas<'c>,
+}
+
+// What a painter's glyphs of one span share in one typeface and size.
+struct PainterStyle<'a> {
+    key: GlyphMaskKey,
+    paint: CanvasPaint<'a>,
+    // How far past a glyph's mask its shadow reaches, in pixels.
+    margin: i32,
+    #[cfg(feature = "color-glyphs")]
+    text_color: Color,
+}
+
+impl<'a> DrawGlyphs<'a> for GlyphPainter<'_, '_, '_> {
+    type Paint = SpanPaint;
+    type Style = PainterStyle<'a>;
+
+    #[inline]
+    fn style(
+        &mut self,
+        span: &'a SpanPaint,
+        typeface: &'a Typeface,
+        size: f32,
+        scale: f32,
+    ) -> PainterStyle<'a> {
+        let request = self.request;
+        let ink = match request.ink {
+            GlyphInk::Painted => 1.0,
+            GlyphInk::Hidden => 0.0,
+        };
+        let alpha = span.alpha * ink;
+        PainterStyle {
+            key: span.drawing.mask_key(typeface, size, scale),
+            paint: CanvasPaint {
+                brush: &span.brush,
+                alpha,
+                solid: SolidInk::of(&span.brush, alpha),
+                shadow: span.shadow,
+                brush_rect: self.brush_rect,
+                canvas_origin: Point::new(request.rect.x, request.rect.y),
+                scale,
+                static_motion: request.motion() == TextMotion::Static,
+            },
+            margin: span.shadow.map_or(0, |shadow| shadow_margin(shadow, scale)),
+            #[cfg(feature = "color-glyphs")]
+            text_color: span.text_color,
+        }
+    }
+
+    #[inline]
+    fn draw(
+        &mut self,
+        style: &PainterStyle<'a>,
+        typeface: &'a Typeface,
+        glyph: GlyphId,
+        at: (i32, i32),
+    ) {
+        let (x, y) = (at.0 + self.offset.0, at.1 + self.offset.1);
+        let area = (self.canvas.width, self.canvas.height);
+        let key = style.key.with_glyph(glyph);
         #[cfg(feature = "color-glyphs")]
-        if glyph.typeface.is_color()
-            && let Some(colored) = cache.colored(&glyph)
+        if typeface.is_color()
+            && let Some(colored) = self.masks.colored(key, typeface, style.text_color)
         {
             let placed = PlacedMask::at(&colored.mask, x, y);
-            if overlaps(placed, area, margin(glyph.paint)) {
-                let paint = canvas_paint(glyph.paint);
-                let opacity = glyph.paint.text_color.3 * ink;
-                let layer = (opacity, request.layer_paint);
-                canvas.paint_colors((placed, &colored.colors), &paint, layer);
+            if overlaps(placed, area, style.margin) {
+                let opacity = match self.request.ink {
+                    GlyphInk::Painted => style.text_color.3,
+                    GlyphInk::Hidden => 0.0,
+                };
+                let layer = (opacity, self.request.layer_paint);
+                self.canvas
+                    .paint_colors((placed, &colored.colors), &style.paint, layer);
             }
             return;
         }
-        let Some(mask) = cache.mask_of(glyph.key, glyph.typeface) else {
+        let Some(mask) = self.masks.mask_of(key, typeface) else {
             return;
         };
         let placed = PlacedMask::at(mask, x, y);
-        let (_, paint, margin) = match &last {
-            Some(found) if std::ptr::eq(found.0, glyph.paint) => found,
-            _ => &*last.insert((glyph.paint, canvas_paint(glyph.paint), margin(glyph.paint))),
-        };
-        if overlaps(placed, area, *margin) {
-            canvas.paint(placed, paint);
+        if overlaps(placed, area, style.margin) {
+            self.canvas.paint(placed, &style.paint);
         }
-    });
+    }
+}
+
+// How far `shadow` reaches past the glyph that casts it, in pixels.
+#[cold]
+#[inline(never)]
+fn shadow_margin(shadow: Shadow, scale: f32) -> i32 {
+    let reach = shadow.offset.x.abs().max(shadow.offset.y.abs()) * scale;
+    let blur = shadow_blur_sigma((shadow.blur_radius * scale).max(0.0)) * 3.0;
+    whole::to_i32(whole::ceil(reach + blur)) + 1
 }
 
 // One out-of-line copy of software rounding for the cold clipped-origin path,

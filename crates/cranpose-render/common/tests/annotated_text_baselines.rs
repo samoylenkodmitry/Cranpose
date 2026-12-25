@@ -3,8 +3,7 @@
 use std::rc::Rc;
 
 use cranpose_render_common::{
-    glyph_mask::{GlyphMask, GlyphMaskCache},
-    text_atlas::{AtlasGlyph, collect_solid_text_atlas_run},
+    glyph_mask::GlyphMaskCache,
     text_canvas::TextPixels,
     text_fonts::TextFonts,
     text_raster::{TextRasterRequest, rasterize_text},
@@ -18,6 +17,8 @@ use cranpose_ui::{
     },
 };
 use cranpose_ui_graphics::{Color, ImageBitmap, Rect};
+
+use crate::atlas_glyphs::{AtlasGlyph, atlas_glyphs};
 
 fn style(font_size: f32) -> TextStyle {
     TextStyle {
@@ -241,7 +242,7 @@ fn mixed_text(value: &str) -> AnnotatedString {
 }
 
 // `prepared` drawn as a bitmap and as atlas glyphs with their masks.
-fn render(prepared: &PreparedTextLayout) -> (ImageBitmap, Vec<(AtlasGlyph, GlyphMask)>) {
+fn render(prepared: &PreparedTextLayout) -> (ImageBitmap, Vec<AtlasGlyph>) {
     let rect = Rect {
         x: 0.0,
         y: 0.0,
@@ -260,17 +261,8 @@ fn render(prepared: &PreparedTextLayout) -> (ImageBitmap, Vec<(AtlasGlyph, Glyph
     let bitmap = rasterize_text(request, Some(&mut cache))
         .and_then(TextPixels::into_image)
         .expect("the styled text renders to a bitmap");
-    let mut glyphs = Vec::new();
-    collect_solid_text_atlas_run(request, &mut cache, &mut glyphs)
-        .expect("the styled text renders through the atlas");
-    let glyphs = glyphs
-        .into_iter()
-        .map(|glyph| {
-            let mask = cache.mask_under(&glyph.key, prepared.layout.typefaces());
-            let mask = mask.expect("a collected mask").clone();
-            (glyph, mask)
-        })
-        .collect();
+    let glyphs =
+        atlas_glyphs(request, &mut cache).expect("the styled text renders through the atlas");
     (bitmap, glyphs)
 }
 
@@ -299,9 +291,10 @@ fn bitmap_ink_bottoms(bitmap: &ImageBitmap, channel: usize) -> Vec<i32> {
     bottoms
 }
 
-fn atlas_ink_bottoms(glyphs: &[(AtlasGlyph, GlyphMask)], channel: usize) -> Vec<i32> {
+fn atlas_ink_bottoms(glyphs: &[AtlasGlyph], channel: usize) -> Vec<i32> {
     let mut bottoms = Vec::new();
-    for (glyph, mask) in glyphs {
+    for glyph in glyphs {
+        let mask = &glyph.mask;
         let color = [glyph.color.r(), glyph.color.g(), glyph.color.b()];
         if (0..3).any(|other| other != channel && color[other] >= color[channel]) {
             continue;

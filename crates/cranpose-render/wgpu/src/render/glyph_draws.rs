@@ -4,8 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use cranpose_ui_graphics::{Rect, whole};
 
 use super::{
-    CachedGpuTextGlyphRun, GlyphRunQuads, RendererPipelines, TargetRect, ViewportUniformParams,
-    ViewportUniforms, cached_text_glyph_instance, cached_text_glyph_quad_is_visible_in_viewport,
+    CachedGpuTextGlyphRun, RendererPipelines, TargetRect, ViewportUniformParams, ViewportUniforms,
     confined_scissor,
 };
 use crate::{
@@ -159,46 +158,6 @@ impl GlyphInstance {
             corner([left, bottom], [u_left, v_bottom]),
             corner([right, bottom], [u_right, v_bottom]),
         ]
-    }
-}
-
-/// Hands `sink` each quad of a glyph run at `source_raster_rect` that the
-/// viewport shows, as an instance cut to `cut` when the text is cut.
-#[inline]
-pub(super) fn for_each_visible_glyph(
-    source_raster_rect: Rect,
-    quads: GlyphRunQuads<'_>,
-    (clip, cut): (Option<Rect>, Option<[f32; 4]>),
-    viewport: ViewportUniformParams,
-    root_scale: f32,
-    mut sink: impl FnMut(GlyphInstance),
-) {
-    let whole_run_visible =
-        quads
-            .bounds
-            .within_viewport(source_raster_rect, clip, viewport, root_scale);
-    for quad in quads.iter() {
-        if !whole_run_visible
-            && !cached_text_glyph_quad_is_visible_in_viewport(
-                source_raster_rect,
-                &quad,
-                clip,
-                viewport,
-                root_scale,
-            )
-        {
-            continue;
-        }
-        let Some(glyph) = cached_text_glyph_instance(source_raster_rect, &quad) else {
-            continue;
-        };
-        let glyph = match cut {
-            Some(edges) => glyph.clipped_to(edges),
-            None => Some(glyph),
-        };
-        if let Some(glyph) = glyph {
-            sink(glyph);
-        }
     }
 }
 
@@ -425,10 +384,6 @@ impl GlyphInstances {
         self.parked.release(&mut self.plain, cmds)
     }
 
-    pub(super) fn lens(&self) -> (usize, usize) {
-        (self.plain.len(), self.turned.len())
-    }
-
     /// Moves the upright quads from `from` on by `shift` (see
     /// [`PlacementData::of`]).
     pub(crate) fn shift_plain(&mut self, from: usize, [x, y]: [f32; 2]) {
@@ -438,11 +393,6 @@ impl GlyphInstances {
             glyph.rect[2] += x;
             glyph.rect[3] += y;
         }
-    }
-
-    pub(super) fn truncate(&mut self, (plain, turned): (usize, usize)) {
-        self.plain.truncate(plain);
-        self.turned.truncate(turned);
     }
 }
 

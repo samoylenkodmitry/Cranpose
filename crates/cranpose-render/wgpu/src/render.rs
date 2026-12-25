@@ -1513,6 +1513,8 @@ pub(crate) use text_resources::TextResources;
 pub(crate) mod admission_gate;
 pub(crate) mod frame_txn;
 mod glyph_atlas;
+mod glyph_table;
+mod glyph_writer;
 mod landings;
 mod renderer_pipelines;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1572,12 +1574,11 @@ mod shadow_cache;
 pub(crate) use shadow_cache::{ShadowSurfaces, shadow_composite_mask, shadow_draw_bounds};
 mod shape_pipeline;
 use glyph_atlas::{
-    GlyphAtlasEntry, GlyphSamplers, TEXT_GLYPH_ATLAS_MIN_SIZE, TextGlyphAtlas,
-    create_glyph_atlas_pipeline, glyph_atlas_uv_rect,
+    GlyphSamplers, TEXT_GLYPH_ATLAS_MIN_SIZE, TextGlyphAtlas, create_glyph_atlas_pipeline,
 };
 use glyph_draws::{
-    GLYPH_QUAD_CORNERS, GlyphExtent, TurnedGlyph, for_each_visible_glyph, glyph_cut_edges,
-    glyph_instance_spec, glyph_rect_aligned, shared_glyph_clip, turned_glyph_spec,
+    GLYPH_QUAD_CORNERS, GlyphExtent, TurnedGlyph, glyph_cut_edges, glyph_instance_spec,
+    glyph_rect_aligned, shared_glyph_clip, turned_glyph_spec,
 };
 use image_draws::{
     ImageBindGroups, ImageBinding, ImageUvRect, ImageVariant, create_image_pipeline, sampling_under,
@@ -1589,10 +1590,8 @@ pub(crate) use shape_pipeline::{
     create_shape_pipeline,
 };
 use text_glyph_cache::{
-    CachedGpuTextGlyphRun, GlyphRunBounds, GlyphRunQuads, MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS,
-    RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES, TEXT_GLYPH_RUN_IDLE_FRAMES,
-    TextGlyphRunDraw, TextGlyphRunLookup, cached_text_glyph_instance,
-    cached_text_glyph_quad_is_visible_in_viewport, log_text_atlas_fallback,
+    CachedGpuTextGlyphRun, GlyphRunBounds, MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS,
+    RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES, log_text_atlas_fallback,
 };
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ pub mod charts;
 pub mod chat;
 #[cfg(feature = "chat")]
 mod chat_feed;
+pub mod counters;
 pub mod feed;
 pub mod flings;
 pub mod gauntlet;

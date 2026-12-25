@@ -39,6 +39,7 @@ model with every comparison because frame capacity varies by device.
 | `feed` | Endless `LazyColumn` of post cards that auto-scrolls. Each card has an avatar, 6 text blocks, a 24-bar gradient chart, and wrapping rows of chips and counters. Stable keys and content types. | 4 cards per row, everything at 0.3× size, 12,000 dp/s | Lazy composition, text layout |
 | `ticker` | Quote rows each read the frame time and recompose: price and percent text change, and the bar width changes. | 72 rows | Recomposition, text shaping |
 | `particles` | One canvas draws circles and rounded squares at positions computed from the frame time, read in the draw phase only. | 20,000 shapes | Draw recording, GPU fill |
+| `counters` | One canvas draws a grid of numbers, large dark and small pale ones by turns, all of them new in each frame. The Cranpose app alone draws it, for the steady-frame ledger. | 24 × 60 numbers | First drawing of a text |
 | `layers` | Tiles with text rotate, scale and fade through a graphics layer block that reads the frame time. Nothing recomposes or redraws. | 12 × 22 tiles | Animated transformed layers |
 | `blurs` | Cards each sit in a foreground blur layer whose radius follows the frame time inside the graphics-layer block, so every frame misses the blur cache. The Cranpose app alone draws it for the steady-frame ledger. | 4 × 6 cards | Foreground blur batch misses |
 | `blur_shader` | Cards chain a foreground blur with a rotated runtime tint shader inside the graphics-layer block, so every frame misses the cache and batches both blur and shader atlas passes. The Cranpose app alone draws it for the steady-frame ledger. | 4 × 6 cards | Foreground blur then shader batching |
@@ -65,6 +66,7 @@ Knobs:
   alpha at 1;
 - `blurs` (`blur_shader` / `backdrop_hit` / `backdrop_miss`): `--ei tcols` and `--ei trows` (default 6 × 11 cards);
 - `shadows`: `--ei tcols` and `--ei trows` (default 6 × 11 cards);
+- `counters`: `--ei tcols` and `--ei trows` (default 6 × 11 numbers);
 - `grid` and `grid_layer`: `--ei rows` and `--ei cols`;
 - `deep` and `deep_layer`: `--ei depth` and `--ei chips`;
 - `charts`: `--ei charts` and `--ei points` (default 12 charts of 100 points);

@@ -108,7 +108,8 @@ pub(crate) struct SolidInk {
 
 impl SolidInk {
     // `brush` at `alpha`; `None` for a brush that is no solid color or that
-    // paints nothing.
+    // paints nothing. Out of line: a text makes one a style.
+    #[inline(never)]
     pub(crate) fn of(brush: &Brush, alpha: f32) -> Option<Self> {
         let Brush::Solid(color) = brush else {
             return None;

@@ -1,6 +1,6 @@
-//! A text drawn again in a rect of another size takes its glyph run from the
-//! cache: a run places its glyphs from the text's origin, whatever the size
-//! of the rect around them.
+//! A text drawn again in a rect of another size takes its quads from the
+//! cache: they stand from the text's origin, whatever the size of the rect
+//! around them.
 
 use cranpose_render_common::{
     Renderer,
@@ -10,7 +10,7 @@ use cranpose_ui_graphics::{Color, GraphicsLayer, Rect, Size};
 
 use crate::{
     shared_test_support,
-    support::{self, text_node},
+    support::{self, text_node, text_node_in},
 };
 
 const WIDTH: u32 = 220;
@@ -67,7 +67,7 @@ fn runs_collected(renderer: &mut support::LockedRenderer, graph: &LayerNode) -> 
 }
 
 #[test]
-fn a_text_drawn_again_in_a_narrower_rect_reuses_its_glyph_run() {
+fn a_text_drawn_again_in_a_narrower_rect_reuses_its_quads() {
     let mut renderer = match support::headless_renderer_unencoded() {
         Ok(renderer) => renderer,
         Err(err) => {
@@ -98,16 +98,19 @@ fn a_text_drawn_again_in_a_narrower_rect_reuses_its_glyph_run() {
         text.rect = text_rect(150.0);
     }
     let (wide, collected) = draw(wide);
-    assert_eq!(collected, 1, "the first frame lays the text's run out");
+    assert_eq!(collected, 1, "the first frame writes the text's quads");
     let (narrow, collected) = draw(narrow);
-    assert_eq!(collected, 0, "a narrower rect takes the run from the cache");
+    assert_eq!(
+        collected, 0,
+        "a narrower rect takes the quads from the cache"
+    );
     assert!(wide == narrow, "the text paints the same pixels");
     let (_, collected) = draw(text_node(7, "Ticker 123.46", text_rect(150.0), 16.0));
-    assert_eq!(collected, 1, "a changed text lays its run out again");
+    assert_eq!(collected, 1, "a changed text writes its quads again");
 }
 
 #[test]
-fn a_frame_of_more_texts_than_the_cache_floor_keeps_every_run_for_the_next() {
+fn a_frame_of_many_texts_keeps_their_quads_for_the_next() {
     let mut renderer = match support::headless_renderer_unencoded() {
         Ok(renderer) => renderer,
         Err(err) => {
@@ -115,18 +118,42 @@ fn a_frame_of_more_texts_than_the_cache_floor_keeps_every_run_for_the_next() {
             return;
         }
     };
-    // More texts than the cache's floor of 1,024 runs: the first frame
-    // lays every run out, then sizes the cache to hold them.
     let frame = many_texts_frame(1_600);
     let first = runs_collected(&mut renderer, &frame);
-    assert!(first > 1_024, "the first frame lays out its runs: {first}");
+    assert_eq!(
+        first, 1_600,
+        "the first frame writes the quads of every text"
+    );
     let second = runs_collected(&mut renderer, &frame);
     let third = runs_collected(&mut renderer, &frame);
+    drop(renderer);
     assert_eq!(
         (second, third),
         (0, 0),
-        "later frames take every run from the cache"
+        "later frames take the quads of every text from the cache"
     );
+}
+
+#[test]
+fn a_text_in_a_clear_color_draws_no_quads() {
+    let mut renderer = match support::headless_renderer_unencoded() {
+        Ok(renderer) => renderer,
+        Err(err) => {
+            eprintln!("skipping a clear text: headless WGPU init failed: {err}");
+            return;
+        }
+    };
+    let mut quads_in = |color: Color| {
+        let text = text_node_in(color, 7, "Ticker 123.45", text_rect(200.0), 16.0);
+        renderer.scene_mut().describe(&page(vec![text]));
+        renderer
+            .capture_frame_with_scale(WIDTH, HEIGHT, 1.0)
+            .expect("frame renders");
+        let stats = renderer.last_frame_stats().expect("frame stats");
+        stats.text_glyph_atlas_hits
+    };
+    assert_eq!(quads_in(Color(1.0, 1.0, 1.0, 0.0)), 0);
+    assert_eq!(quads_in(Color(1.0, 1.0, 1.0, 0.5)), 12);
 }
 
 // At 13 sp, 10 'B' glyphs place 'H' at local x = 84.49999237, which crosses a
@@ -245,12 +272,11 @@ fn text_at_integer_origin_draws_same_bytes_after_cache_eviction() {
     let blank = page(vec![]);
 
     let (at_zero, collected) = draw(&at_zero_graph);
-    assert_eq!(collected, 1, "first frame collects run at origin 0");
+    assert_eq!(collected, 1, "the first frame writes the quads at origin 0");
     let (before_eviction, collected) = draw(&at_offset_graph);
-    assert_eq!(collected, 0, "moved text reuses cached glyph run");
+    assert_eq!(collected, 0, "a moved text takes its quads from the cache");
 
-    // Past the text item entries' 90 idle frames, which outlive the glyph
-    // runs' 30, so the returning text prepares its run anew.
+    // Past the 90 idle frames for which the cache keeps a text's quads.
     for _ in 0..95 {
         let _: (Vec<u8>, u32) = draw(&blank);
     }
@@ -259,7 +285,7 @@ fn text_at_integer_origin_draws_same_bytes_after_cache_eviction() {
     drop(renderer);
     assert_eq!(
         collected, 1,
-        "idle frames evict the cached glyph run so origin {BOUNDARY_ORIGIN_X} collects fresh"
+        "the text comes back to origin {BOUNDARY_ORIGIN_X} after its quads left the cache"
     );
     assert_eq!(
         after_eviction, before_eviction,
@@ -352,54 +378,83 @@ fn atlas_and_software_text_paths_draw_same_bytes_at_integer_origin() {
     );
 }
 
+const SIZE_COLUMNS: u32 = 8;
+const SIZES: u32 = SIZE_COLUMNS * 5;
+const SIZE_CELL: u32 = 64;
+const SIZES_WIDTH: u32 = SIZE_COLUMNS * SIZE_CELL;
+const SIZES_HEIGHT: u32 = SIZES / SIZE_COLUMNS * SIZE_CELL;
+
+// The index of the size that `cell` shows in `frame`: each moves on by a cell
+// in each frame.
+fn size_index(cell: u32, frame: u32) -> usize {
+    ((cell + frame) % SIZES) as usize
+}
+
+// Two letters in each cell, the upper one drawn first in every other frame.
+// They stand 1,024 glyph ids apart in their font, so a table of up to as many
+// slots holds one of them at a time.
+fn letters_frame(frame: u32) -> LayerNode {
+    let letters = |cell: u32| {
+        let mut letters = [("a", 0), ("\u{288}", 1)].map(|(letter, row)| {
+            let rect = Rect {
+                x: (cell % SIZE_COLUMNS * SIZE_CELL) as f32,
+                y: (cell / SIZE_COLUMNS * SIZE_CELL + row * SIZE_CELL / 2) as f32,
+                width: SIZE_CELL as f32,
+                height: (SIZE_CELL / 2) as f32,
+            };
+            let node = (frame * SIZES + cell) * 2 + row;
+            let size = 6.0 + size_index(cell, frame) as f32 * 0.5;
+            text_node(node as usize, letter, rect, size)
+        });
+        if frame % 2 == 1 {
+            letters.reverse();
+        }
+        letters
+    };
+    shared_test_support::layer_node(
+        Rect::from_size(Size::new(SIZES_WIDTH as f32, SIZES_HEIGHT as f32)),
+        ProjectiveTransform::identity(),
+        GraphicsLayer::default(),
+        (0..SIZES).flat_map(letters).collect(),
+    )
+}
+
+// Every text stands in a node of its own, so each frame looks all of its
+// glyphs up: in more styles than a frame remembers, and by the last frame in
+// more than there are slots for the places of glyphs.
 #[test]
-fn many_unique_texts_past_direct_admit_stay_cached_by_node_and_admit_repeated_runs() {
+fn a_text_in_one_of_many_styles_draws_alike_in_every_frame() {
     let mut renderer = match support::headless_renderer_unencoded() {
         Ok(renderer) => renderer,
         Err(err) => {
-            eprintln!("skipping past-direct-admit text runs: headless WGPU init failed: {err}");
+            eprintln!("skipping texts in many styles: headless WGPU init failed: {err}");
             return;
         }
     };
-    let columns = WIDTH as usize / 2;
-    let unique_count = 2_200usize;
-    let expected_first_runs = u32::try_from(unique_count + 2).expect("count fits in u32");
-    let cell = |index: usize| Rect {
-        x: (index % columns * 2) as f32,
-        y: ((index / columns) % (HEIGHT as usize / 2) * 2) as f32,
-        width: 2.0,
-        height: 2.0,
+    let mut draw = |frame: u32| {
+        renderer.scene_mut().describe(&letters_frame(frame));
+        renderer
+            .capture_frame_with_scale(SIZES_WIDTH, SIZES_HEIGHT, 1.0)
+            .expect("frame renders")
+            .pixels
     };
-    let mut nodes: Vec<RenderNode> = (0..unique_count)
-        .map(|index| text_node(index, &format!("u{index}"), cell(index), 2.0))
-        .collect();
-    // Three distinct nodes share one laid-out label past the direct-admission floor:
-    // the first records the key; the second admits it; the third hits the cache.
-    let repeated = text_node(unique_count, "repeat-label", cell(unique_count), 2.0);
-    nodes.push(repeated.clone());
-    for offset in 1..3 {
-        let id = unique_count + offset;
-        let mut copy = repeated.clone();
-        if let RenderNode::Primitive(entry) = &mut copy
-            && let PrimitiveNode::Text(text) = &mut entry.node
-        {
-            text.set_node_id(cranpose_core::NodeId(id));
-            text.rect = cell(id);
-        }
-        nodes.push(copy);
-    }
-    let frame = page(nodes);
-    let first = runs_collected(&mut renderer, &frame);
-    let second = runs_collected(&mut renderer, &frame);
-    let third = runs_collected(&mut renderer, &frame);
+    let frames: Vec<Vec<u8>> = (0..14).map(&mut draw).collect();
     drop(renderer);
-    assert_eq!(
-        first, expected_first_runs,
-        "repeated label past direct-admission floor should admit on second use and hit on third"
-    );
-    assert_eq!(
-        (second, third),
-        (0, 0),
-        "subsequent frames draw every node without re-collecting runs"
-    );
+
+    let mut first: Vec<Option<Vec<u8>>> = vec![None; SIZES as usize];
+    for (frame, pixels) in (0..).zip(&frames) {
+        for cell in 0..SIZES {
+            let mut shown = Vec::new();
+            for y in 0..SIZE_CELL {
+                let row = (cell / SIZE_COLUMNS * SIZE_CELL + y) * SIZES_WIDTH
+                    + cell % SIZE_COLUMNS * SIZE_CELL;
+                shown.extend_from_slice(&pixels[row as usize * 4..(row + SIZE_CELL) as usize * 4]);
+            }
+            let size = size_index(cell, frame);
+            match &first[size] {
+                Some(first) => assert!(*first == shown, "size {size} in frame {frame}"),
+                None => first[size] = Some(shown),
+            }
+        }
+    }
 }

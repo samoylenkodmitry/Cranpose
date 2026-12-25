@@ -25,6 +25,8 @@ struct ProbeState {
     alpha: f32,
     rotation_z: f32,
     phase: u32,
+    // How often the label stands in the text.
+    repeats: usize,
 }
 
 impl ProbeState {
@@ -38,6 +40,7 @@ impl ProbeState {
             alpha: 1.0,
             rotation_z: 0.0,
             phase: 0,
+            repeats: 1,
         }
     }
 }
@@ -77,7 +80,7 @@ fn TextReuseProbe(state: MutableState<ProbeState>) {
                     format!("Tick {:04} quote +1.23%", current.phase)
                 };
                 Text(
-                    label,
+                    label.repeat(current.repeats),
                     text_modifier.clone(),
                     TextStyle::from_span_style(SpanStyle {
                         color: Some(INK),
@@ -274,6 +277,35 @@ fn clip_change_matches_fresh_frame() {
     assert_eq!(
         frames[2].pixels, fresh[0].pixels,
         "changing a cached text's clip must match a fresh draw"
+    );
+}
+
+// A long text draws from quads in a GPU buffer, which cannot cut it to a clip
+// under a turn.
+#[test]
+fn a_long_text_under_a_turning_clip_keeps_its_quads_and_matches_fresh_frame() {
+    let before = ProbeState {
+        rotation_z: 20.0,
+        repeats: 4,
+        ..ProbeState::base()
+    };
+    let after = ProbeState {
+        rotation_z: 31.0,
+        ..before
+    };
+    let Some(frames) = render_sequence_with_stats(&[before, before, after], 1.0) else {
+        return;
+    };
+    let fresh = render_sequence(&[after], 1.0).expect("headless WGPU init failed mid-suite");
+    let (turned, stats) = &frames[2];
+    assert_ne!(frames[1].0.pixels, turned.pixels, "the turn moves the text");
+    assert_eq!(
+        turned.pixels, fresh[0].pixels,
+        "turning a long text's clip must match a fresh draw"
+    );
+    assert_eq!(
+        stats.text_glyph_runs_collected, 0,
+        "the turned text takes its quads from the cache"
     );
 }
 

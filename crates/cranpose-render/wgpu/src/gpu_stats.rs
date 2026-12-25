@@ -348,8 +348,8 @@ pub struct FrameStatsSnapshot {
     pub text_glyph_atlas_misses: u32,
     /// Pixels of the glyphs added to the glyph atlas.
     pub text_glyph_atlas_miss_pixels: u64,
-    /// Texts whose glyph runs the frame laid out again: a text drawn as it
-    /// was before takes its run from the cache.
+    /// Texts whose quads the frame wrote from their layouts: a text drawn as
+    /// it was before takes them from the cache.
     pub text_glyph_runs_collected: u32,
     /// Texts whose prepared glyph quads and draw command were reused directly
     /// from the text item cache.

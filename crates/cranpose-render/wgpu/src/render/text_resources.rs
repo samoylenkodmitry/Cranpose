@@ -9,50 +9,74 @@ use cranpose_core::{
     hash::default as default_hash,
 };
 use cranpose_render_common::{
-    glyph_mask::GlyphMaskCache,
-    text_atlas::{AtlasGlyph, collect_solid_text_atlas_run},
-    text_canvas::TextPixels,
+    glyph_mask::GlyphMaskCache, text_atlas::draw_solid_text, text_canvas::TextPixels,
     text_raster::rasterize_text,
 };
 use cranpose_ui_graphics::{FxHasher, ImageBitmap, ImageSampling, Point, Rect};
 
 use super::{
-    DrawSpace, FrameUploads, GlyphDrawCmd, GlyphExtent, GlyphInstances, GlyphQuads, GlyphRunBounds,
-    GlyphRunQuads, GlyphSamplers, ImageBatch, ImageTextures, MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS,
+    DrawSpace, FrameUploads, GlyphDrawCmd, GlyphExtent, GlyphInstance, GlyphInstances, GlyphQuads,
+    GlyphRunBounds, GlyphSamplers, ImageBatch, ImageTextures, MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS,
     PassDepth, RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES,
-    TEXT_GLYPH_RUN_IDLE_FRAMES, TextGlyphRunDraw, TextGlyphRunLookup, ViewportUniformParams,
-    draw_rect_is_visible_in_viewport,
-    glyph_atlas::{GlyphAtlasEntry, TextGlyphAtlas},
-    glyph_cut_edges, log_text_atlas_fallback, sampling_under,
+    ViewportUniformParams, draw_rect_is_visible_in_viewport,
+    glyph_atlas::TextGlyphAtlas,
+    glyph_cut_edges,
+    glyph_writer::GlyphWriter,
+    log_text_atlas_fallback, sampling_under,
     text_glyph_cache::{
-        CachedEmit, CachedGpuTextGlyphRun, CachedTextGlyphRun, DIRECT_ADMIT_TEXT_GLYPH_RUNS,
-        GlyphEmitOut, MAX_TEXT_GLYPH_MASK_CACHE_BYTES, MAX_TEXT_GLYPH_MASK_CACHE_ITEMS,
-        MIN_TEXT_GLYPH_RUN_CACHE_ITEMS, OUTGROWN_GLYPH_RUNS_SLOTS, RECENT_GLYPH_RUN_KEYS_SLOTS,
-        RunGlyphSource, RunToPlace, TextGlyphRunCacheKey, append_visible_glyphs,
-        emit_cached_text_run, emit_clipped_or_turned_from_slot, emit_exact_text_hit,
-        evict_idle_runs, keep_run_slices, record_shared_glyph_cmd, text_draw_scissor,
-        text_glyph_run_cache_key, text_image_raster_rect,
+        CachedEmit, CachedGpuTextGlyphRun, DRAWN_GLYPH_RUNS_SLOTS, GlyphEmitOut,
+        MAX_TEXT_GLYPH_MASK_CACHE_BYTES, MAX_TEXT_GLYPH_MASK_CACHE_ITEMS,
+        OUTGROWN_GLYPH_RUNS_SLOTS, RunCut, TextGlyphRunCacheKey, emit_cached_text_run,
+        emit_clipped_or_turned_from_slot, emit_cut_run, emit_exact_text_hit, evict_idle_runs,
+        record_shared_glyph_cmd, text_draw_scissor, text_glyph_run_cache_key,
+        text_image_raster_rect,
     },
     text_image_cache::{TextImageCache, TextImageCacheKey},
     text_item_cache::{
-        MAX_EXACT_ORIGIN, MAX_INDEXED_NODE_ID, StoreTextItem, TextItemCache, TextItemHit,
+        MAX_EXACT_ORIGIN, MAX_INDEXED_NODE_ID, RunQuads, StoreTextItem, TextItemCache, TextItemHit,
     },
     text_raster_geometry_at, text_raster_geometry_for_draw,
 };
 use crate::{
-    frame_graph::UploadMode,
-    glyph_run::{RunGlyphScratch, RunGlyphs},
-    glyph_run_arena::GlyphRunArena,
-    gpu_stats::FrameStats,
-    rc_slice_pool::{RcSlicePool, SliceSink},
-    scene::TextDraw,
+    frame_graph::UploadMode, glyph_run_arena::GlyphRunArena, gpu_stats::FrameStats, scene::TextDraw,
 };
+
+// A run drawn from the shared quads, and where.
+struct SharedRun<'a> {
+    text_draw: &'a TextDraw,
+    logical: Rect,
+    raster_rect: Rect,
+    bounds: GlyphRunBounds,
+    scissor: super::TargetRect,
+    // The edges that cut it: see [`glyph_cut_edges`].
+    edges: Option<[f32; 4]>,
+    quads: WrittenQuads,
+}
+
+// The list at whose end a run's quads were written, and the first of them.
+#[derive(Clone, Copy)]
+enum WrittenQuads {
+    // The frame's, from which they are drawn.
+    Frame(usize),
+    // The node cache's, which keeps them there when it takes the text.
+    Cache(usize),
+}
+
+fn within_edges(covered: [f32; 4], edges: Option<[f32; 4]>) -> bool {
+    edges.is_none_or(|edges| {
+        covered[0] >= edges[0]
+            && covered[1] >= edges[1]
+            && covered[2] <= edges[2]
+            && covered[3] <= edges[3]
+    })
+}
 
 pub(crate) struct TextResources {
     pub(super) image_cache: TextImageCache,
     pub(super) glyph_atlas: TextGlyphAtlas,
-    pub(super) glyph_run_cache: BoundedLruCache<TextGlyphRunCacheKey, CachedTextGlyphRun>,
-    recent_glyph_run_keys: RecentHashes<4>,
+    // The long runs drawn in the frames before: a run that comes back is
+    // retained, as one that changes each frame gains nothing from it.
+    drawn_glyph_runs: RecentHashes<4>,
     // The runs that filled an empty atlas of the largest size. A full atlas
     // is not reset for them again.
     outgrown_glyph_runs: RecentHashes<4>,
@@ -60,15 +84,15 @@ pub(crate) struct TextResources {
         BoundedLruCache<TextGlyphRunCacheKey, Rc<CachedGpuTextGlyphRun>>,
     pub(super) glyph_run_arena: GlyphRunArena,
     pub(super) glyph_run_frame: u64,
-    pub(super) glyph_runs_drawn: usize,
     pub(super) glyph_mask_cache: GlyphMaskCache,
-    pub(super) scratch_glyph_run: Vec<AtlasGlyph>,
-    pub(super) scratch_glyph_entries: Vec<GlyphAtlasEntry>,
-    pub(super) run_glyph_scratch: RunGlyphScratch,
-    spare_entries: RcSlicePool<GlyphAtlasEntry>,
-    glyph_runs_collected: usize,
     item_cache: TextItemCache,
     pub(crate) in_retained_span: bool,
+}
+
+// A retained run's quads are uploaded whole: under a turn only the shared
+// path cuts them to a clip.
+fn clip_needs_cut(text_draw: &TextDraw, viewport: ViewportUniformParams) -> bool {
+    !viewport.transform.is_identity() && text_draw.clip().is_some()
 }
 
 impl TextResources {
@@ -80,27 +104,18 @@ impl TextResources {
         Self {
             image_cache: TextImageCache::new(),
             glyph_atlas,
-            glyph_run_cache: BoundedLruCache::with_capacity_at_least_one(
-                MIN_TEXT_GLYPH_RUN_CACHE_ITEMS,
-            ),
-            recent_glyph_run_keys: RecentHashes::new(RECENT_GLYPH_RUN_KEYS_SLOTS),
+            drawn_glyph_runs: RecentHashes::new(DRAWN_GLYPH_RUNS_SLOTS),
             outgrown_glyph_runs: RecentHashes::new(OUTGROWN_GLYPH_RUNS_SLOTS),
             glyph_gpu_run_cache: BoundedLruCache::with_capacity_at_least_one(
                 MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS,
             ),
             glyph_run_arena: GlyphRunArena::new(copy_free),
             glyph_run_frame: 0,
-            glyph_runs_drawn: 0,
             glyph_mask_cache: GlyphMaskCache::with_capacity_at_least_one(
                 MAX_TEXT_GLYPH_MASK_CACHE_ITEMS,
             )
             .with_most_bytes(MAX_TEXT_GLYPH_MASK_CACHE_BYTES)
             .with_static_hinting(font_hinting),
-            scratch_glyph_run: Vec::new(),
-            scratch_glyph_entries: Vec::new(),
-            run_glyph_scratch: RunGlyphScratch::default(),
-            spare_entries: RcSlicePool::default(),
-            glyph_runs_collected: 0,
             item_cache: TextItemCache::default(),
             in_retained_span: false,
         }
@@ -129,36 +144,13 @@ impl TextResources {
         self.glyph_run_frame += 1;
         let frame = self.glyph_run_frame;
         self.glyph_atlas.begin_frame();
-        self.glyph_mask_cache.begin_frame();
         self.image_cache.begin_frame();
         self.item_cache.begin_frame(self.glyph_atlas.generation());
-        let demand = std::mem::take(&mut self.glyph_runs_drawn).saturating_mul(2);
-        self.glyph_run_cache.set_cap(
-            std::num::NonZeroUsize::new(demand.max(MIN_TEXT_GLYPH_RUN_CACHE_ITEMS))
-                .unwrap_or(std::num::NonZeroUsize::MIN),
-        );
         evict_idle_runs(
             &mut self.glyph_gpu_run_cache,
             frame,
             (TEXT_GLYPH_GPU_RUN_IDLE_FRAMES, |run| run.last_frame.get()),
-            drop,
         );
-        let (scratch, entries) = (&mut self.run_glyph_scratch, &mut self.spare_entries);
-        evict_idle_runs(
-            &mut self.glyph_run_cache,
-            frame,
-            (TEXT_GLYPH_RUN_IDLE_FRAMES, |run| run.last_frame.get()),
-            |run| keep_run_slices(run, scratch, entries),
-        );
-        // After a frame that collected no run the texts rest: the slices kept
-        // for new runs go with the runs that left.
-        if std::mem::take(&mut self.glyph_runs_collected) == 0 {
-            self.run_glyph_scratch.clear_spares();
-            self.spare_entries.clear();
-            if self.glyph_run_cache.is_empty() {
-                self.recent_glyph_run_keys.clear();
-            }
-        }
         self.glyph_run_arena.begin_frame();
         let evacuating = self.glyph_run_arena.evacuating();
         if !evacuating.is_empty() {
@@ -215,151 +207,90 @@ impl TextResources {
             .cloned()
     }
 
-    fn text_glyph_run(
-        &mut self,
-        text_draw: &TextDraw,
-        raster_rect: Rect,
-        text_scale: f32,
-        run_key: TextGlyphRunCacheKey,
-        collected_run: &mut Vec<AtlasGlyph>,
-        frame_stats: &FrameStats,
-    ) -> Option<TextGlyphRunLookup> {
-        let atlas_generation = self.glyph_atlas.generation();
-        let frame = self.glyph_run_frame;
-        self.glyph_runs_drawn += 1;
-        if let Some(cached) = self.glyph_run_cache.get(&run_key) {
-            cached.last_frame.set(frame);
-            return Some(TextGlyphRunLookup::Cached {
-                glyphs: cached.glyphs.clone(),
-                bounds: cached.bounds,
-                entries: (cached.atlas_generation == atlas_generation)
-                    .then(|| cached.atlas_entries.as_ref().map(Rc::clone))
-                    .flatten(),
-            });
-        }
-        collected_run.clear();
-        let Some(ink) = collect_solid_text_atlas_run(
-            text_draw.raster_request(raster_rect, text_scale),
-            &mut self.glyph_mask_cache,
-            collected_run,
-        ) else {
-            log_text_atlas_fallback(text_draw);
-            return None;
-        };
-        let bounds = GlyphRunBounds::from(ink);
-        let admit = collected_run.len() >= RETAINED_TEXT_GLYPH_RUN_MIN_QUADS
-            || self.glyph_run_cache.len() < DIRECT_ADMIT_TEXT_GLYPH_RUNS
-            || self.recent_glyph_run_keys.contains(run_key.0);
-        if !admit {
-            if !super::text_glyph_cache::collected_fits_u16(collected_run) {
-                log_text_atlas_fallback(text_draw);
-                return None;
-            }
-            self.recent_glyph_run_keys.put(run_key.0);
-            frame_stats.record_text_glyph_run_collected();
-            self.glyph_runs_collected += 1;
-            return Some(TextGlyphRunLookup::Collected {
-                admitted: false,
-                bounds,
-            });
-        }
-        let Some(glyphs) =
-            RunGlyphs::of(collected_run.iter().copied(), &mut self.run_glyph_scratch)
-        else {
-            log_text_atlas_fallback(text_draw);
-            return None;
-        };
-        frame_stats.record_text_glyph_run_collected();
-        self.glyph_runs_collected += 1;
-        // A run this frame drew stays: the cache grows rather than evict it.
-        let cache = &mut self.glyph_run_cache;
-        if cache.len() == cache.cap().get()
-            && cache
-                .peek_lru()
-                .is_some_and(|(_, run)| run.last_frame.get() == frame)
-        {
-            cache.set_cap(cache.cap().saturating_add(cache.len()));
-        }
-        if let Some(evicted) = self.glyph_run_cache.put(
-            run_key,
-            CachedTextGlyphRun {
-                glyphs,
-                bounds,
-                atlas_entries: None,
-                atlas_generation: 0,
-                last_frame: Cell::new(frame),
-            },
-        ) {
-            keep_run_slices(
-                evicted,
-                &mut self.run_glyph_scratch,
-                &mut self.spare_entries,
-            );
-        }
-        Some(TextGlyphRunLookup::Collected {
-            admitted: true,
-            bounds,
-        })
-    }
-
-    pub(super) fn ensure_retained_text_glyph_run(
-        &mut self,
-        cache_key: TextGlyphRunCacheKey,
-        quads: GlyphRunQuads<'_>,
-        device: &wgpu::Device,
-    ) -> bool {
-        let atlas_generation = self.glyph_atlas.generation();
-        if self
-            .glyph_gpu_run_cache
-            .peek(&cache_key)
-            .is_some_and(|cached| cached.atlas_generation == atlas_generation)
-        {
-            return true;
-        }
-
-        let Some(span) = self
-            .glyph_run_arena
-            .insert(device, quads.instances_at([0.0, 0.0]))
-        else {
-            return false;
-        };
-        self.glyph_gpu_run_cache.put(
-            cache_key,
-            Rc::new(CachedGpuTextGlyphRun {
-                span,
-                atlas_generation,
-                last_frame: Cell::new(self.glyph_run_frame),
-            }),
-        );
-        true
-    }
-
     /// Writes the glyphs the pass placed in the atlas to its texture, ahead
     /// of the submit that draws them.
     pub(crate) fn flush_glyph_uploads(&mut self, upload: &mut FrameUploads<'_>) {
         self.glyph_atlas.flush_uploads(upload.queue, upload.stats);
     }
 
-    // The atlas entry of `glyph` of `run`, which the atlas lacks: uploads its
-    // mask. An atlas that fills is reset and the run fails.
+    // Adds each glyph of `text_draw` that covers a pixel to `quads`, for a text
+    // whose top left corner sits at `origin` in their space, and returns what
+    // they cover from that corner. `None`, adding none, for a text that cannot
+    // draw from the atlas or whose glyphs it cannot hold.
+    fn write_glyphs(
+        &mut self,
+        (text_draw, raster_rect, text_scale): (&TextDraw, Rect, f32),
+        origin: [f32; 2],
+        quads: &mut Vec<GlyphInstance>,
+        upload: &mut FrameUploads<'_>,
+    ) -> Option<GlyphRunBounds> {
+        let start = quads.len();
+        let hinting = self.glyph_mask_cache.static_hinting();
+        let mut emptied_largest = false;
+        for _ in 0..2 {
+            let texel = self.glyph_atlas.texel();
+            let mut writer = GlyphWriter {
+                atlas: &mut self.glyph_atlas,
+                masks: &mut self.glyph_mask_cache,
+                stats: upload.stats,
+                quads,
+                origin,
+                texel,
+                bounds: GlyphRunBounds::EMPTY,
+                full: false,
+            };
+            let request = text_draw.raster_request(raster_rect, text_scale);
+            if !draw_solid_text(request, hinting, &mut writer) {
+                log_text_atlas_fallback(text_draw);
+                return None;
+            }
+            let (bounds, full) = (writer.bounds, writer.full);
+            if !full {
+                upload.stats.record_text_glyph_run_collected();
+                let written = quads.len() - start;
+                let written = u32::try_from(written).unwrap_or(u32::MAX);
+                upload.stats.record_text_glyph_atlas_hits(written);
+                return Some(bounds);
+            }
+            quads.truncate(start);
+            let run = text_glyph_run_cache_key(text_draw, raster_rect, text_scale);
+            if !self.empty_full_atlas(run, &mut emptied_largest, upload) {
+                return None;
+            }
+        }
+        None
+    }
+
+    // Writes the glyphs of `text` as [`Self::write_glyphs`] does, behind the
+    // quads of the node cache.
+    fn write_cached_glyphs(
+        &mut self,
+        text: (&TextDraw, Rect, f32),
+        origin: [f32; 2],
+        upload: &mut FrameUploads<'_>,
+    ) -> Option<GlyphRunBounds> {
+        // An atlas that empties on the way empties the cache too. The quads
+        // before the text's stay then, drawn by no entry, until the cache is
+        // cleared again.
+        let mut quads = std::mem::take(self.item_cache.quads());
+        let bounds = self.write_glyphs(text, origin, &mut quads, upload);
+        *self.item_cache.quads() = quads;
+        bounds
+    }
+
+    // Empties the atlas, which had no room for `run`; returns false, leaving
+    // it as it is, for a run that filled an empty atlas of the largest size.
     #[cold]
     #[inline(never)]
-    pub(super) fn glyph_atlas_entry_for(
+    pub(super) fn empty_full_atlas(
         &mut self,
-        glyph: &AtlasGlyph,
-        run: RunToPlace<'_>,
+        run: TextGlyphRunCacheKey,
+        emptied_largest: &mut bool,
         upload: &mut FrameUploads<'_>,
-    ) -> Option<GlyphAtlasEntry> {
-        let mask = self
-            .glyph_mask_cache
-            .mask_under(&glyph.key, run.typefaces)?;
-        if let Some(entry) = self.glyph_atlas.upload_glyph((glyph, mask), upload.stats) {
-            return Some(entry);
+    ) -> bool {
+        if self.outgrown_glyph_runs.contains(run.0) {
+            return false;
         }
-        if self.outgrown_glyph_runs.contains(run.key.0) {
-            return None;
-        }
-
         // The draws queued so far bind the full atlas: the glyphs they placed
         // reach it before a new atlas takes its place.
         let prev_size = self.glyph_atlas.size();
@@ -374,91 +305,12 @@ impl TextResources {
         );
         let (generation, next_size) = (self.glyph_atlas.generation(), self.glyph_atlas.size());
         log::warn!("[text-glyph-atlas] reset gen={generation} {prev_size}->{next_size}");
-        None
-    }
-
-    // Puts the atlas entry of each glyph of `run` into `entries` and returns
-    // true, or false when the atlas cannot take them.
-    fn fill_text_glyph_entries(
-        &mut self,
-        run: RunToPlace<'_>,
-        (cached_glyph_run, collected_run): (Option<&RunGlyphs>, &[AtlasGlyph]),
-        mut entries: SliceSink<'_, GlyphAtlasEntry>,
-        upload: &mut FrameUploads<'_>,
-    ) -> bool {
-        let needed = cached_glyph_run.map_or(collected_run.len(), |run| run.iter().len());
-        entries.reserve(needed);
-        let mut emptied_largest = false;
-        for _ in 0..2 {
-            let gen_before = self.glyph_atlas.generation();
-            entries.clear();
-            let mut hits = 0u32;
-            let mut place = |glyph: &AtlasGlyph| {
-                let entry = match self.glyph_atlas.entry(glyph) {
-                    Some(entry) => {
-                        hits = hits.saturating_add(1);
-                        entry
-                    }
-                    None => self.glyph_atlas_entry_for(glyph, run, upload)?,
-                };
-                entries.push(entry);
-                Some(())
-            };
-            let filled = match cached_glyph_run {
-                Some(run) => run.iter().try_for_each(|glyph| place(&glyph)),
-                None => collected_run.iter().try_for_each(place),
-            };
-            if hits > 0 {
-                upload.stats.record_text_glyph_atlas_hits(hits);
-            }
-            if filled.is_some() {
-                return true;
-            }
-            if self.glyph_atlas.generation() == gen_before {
-                return false;
-            }
-            self.item_cache.sync_atlas(self.glyph_atlas.generation());
-            if emptied_largest {
-                self.outgrown_glyph_runs.put(run.key.0);
-            }
-            emptied_largest = self.glyph_atlas.is_largest();
+        self.item_cache.sync_atlas(generation);
+        if *emptied_largest {
+            self.outgrown_glyph_runs.put(run.0);
         }
-        false
-    }
-
-    // `whole_uncut` says every quad shows whole and uncut, on the pixel grid.
-    fn append_text_glyph_quad_run(
-        source_raster_rect: Rect,
-        quads: GlyphRunQuads<'_>,
-        (clip, cut, whole_uncut): (Option<Rect>, Option<[f32; 4]>, bool),
-        space: DrawSpace,
-        glyph_instances: &mut GlyphInstances,
-        hits: Option<&FrameStats>,
-    ) -> (GlyphQuads, GlyphExtent) {
-        let start = glyph_instances.lens();
-        let origin = [source_raster_rect.x, source_raster_rect.y];
-        let (kind, extent) = if whole_uncut {
-            // The quads sit at whole pixels from the run's origin, which then
-            // decides their alignment, and their extent is the run's bounds.
-            glyph_instances.plain.extend(quads.instances_at(origin));
-            let mut extent = GlyphExtent::EMPTY;
-            extent.add(quads.bounds.at(origin));
-            let at = [origin[0], origin[1], origin[0], origin[1]];
-            (GlyphQuads::plain_at(at, space.viewport.offset), extent)
-        } else {
-            append_visible_glyphs(
-                (source_raster_rect, quads),
-                (clip, cut),
-                space,
-                glyph_instances,
-            )
-        };
-        let end = glyph_instances.lens();
-        let appended = (end.0 - start.0) + (end.1 - start.1);
-        if let Some(stats) = hits {
-            stats.record_text_glyph_atlas_hits(u32::try_from(appended).unwrap_or(u32::MAX));
-        }
-        (kind, extent)
+        *emptied_largest = self.glyph_atlas.is_largest();
+        true
     }
 
     pub(super) fn retained_glyph_viewport(
@@ -480,44 +332,63 @@ impl TextResources {
         }
     }
 
-    // Out of line: a text is first retained after its first frames.
-    #[inline(never)]
-    pub(super) fn emit_retained_text_glyph_run_if_ready(
+    // The retained quads of the run `key` of `text_draw`, written now when it
+    // was drawn before and holds enough of them. `None` for a run that draws
+    // from the shared quads.
+    fn retain_text_glyph_run(
         &mut self,
-        cache_key: TextGlyphRunCacheKey,
-        quads: GlyphRunQuads<'_>,
-        (viewport, depth, source_raster_rect): (ViewportUniformParams, PassDepth, Rect),
-        scissor: (u32, u32, u32, u32),
-        glyph_cmds: &mut Vec<GlyphDrawCmd>,
+        key: TextGlyphRunCacheKey,
+        text: (&TextDraw, Rect, f32),
         upload: &mut FrameUploads<'_>,
-    ) -> bool {
-        let Some(kind) = upload.pipelines.retained_glyph_quads(
-            depth,
-            viewport,
-            [source_raster_rect.x, source_raster_rect.y],
-        ) else {
-            return false;
-        };
-        let Some(run) = self.retained_text_glyph_run(cache_key).or_else(|| {
-            self.ensure_retained_text_glyph_run(cache_key, quads, &upload.pipelines.device)
-                .then(|| self.retained_text_glyph_run(cache_key))
-                .flatten()
-        }) else {
-            return false;
-        };
-        let aligned = kind == GlyphQuads::Aligned;
-        let hits = u32::try_from(quads.len()).unwrap_or(u32::MAX);
-        upload.stats.record_text_glyph_atlas_hits(hits);
-        glyph_cmds.push(GlyphDrawCmd::retained(
-            (
-                run,
-                Self::retained_glyph_viewport(viewport, source_raster_rect),
-                aligned,
-            ),
-            scissor,
-            self.glyph_atlas.bind_group(viewport.transform),
-        ));
-        true
+    ) -> Option<Rc<CachedGpuTextGlyphRun>> {
+        if let Some(run) = self.retained_text_glyph_run(key) {
+            return Some(run);
+        }
+        if !self.drawn_glyph_runs.contains(key.0) {
+            return None;
+        }
+        self.write_retained_text_glyph_run(key, text, upload)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn write_retained_text_glyph_run(
+        &mut self,
+        key: TextGlyphRunCacheKey,
+        text: (&TextDraw, Rect, f32),
+        upload: &mut FrameUploads<'_>,
+    ) -> Option<Rc<CachedGpuTextGlyphRun>> {
+        let mut staged = std::mem::take(self.glyph_run_arena.staged());
+        let start = staged.len();
+        let written = self.write_glyphs(text, [0.0, 0.0], &mut staged, upload);
+        let retained =
+            written.is_some() && staged.len() - start >= RETAINED_TEXT_GLYPH_RUN_MIN_QUADS;
+        if !retained {
+            staged.truncate(start);
+        }
+        *self.glyph_run_arena.staged() = staged;
+        retained
+            .then(|| self.retain_staged(key, start, &upload.pipelines.device))
+            .flatten()
+    }
+
+    // Keeps the quads staged from `start` on, which start at the raster origin
+    // of the run `key`, in a GPU buffer; `None` when the buffers cannot hold
+    // them.
+    pub(super) fn retain_staged(
+        &mut self,
+        key: TextGlyphRunCacheKey,
+        start: usize,
+        device: &wgpu::Device,
+    ) -> Option<Rc<CachedGpuTextGlyphRun>> {
+        let span = self.glyph_run_arena.place_staged(device, start)?;
+        let run = Rc::new(CachedGpuTextGlyphRun {
+            span,
+            atlas_generation: self.glyph_atlas.generation(),
+            last_frame: Cell::new(self.glyph_run_frame),
+        });
+        self.glyph_gpu_run_cache.put(key, Rc::clone(&run));
+        Some(run)
     }
 
     pub(crate) fn append_text_glyph_draws(
@@ -538,7 +409,6 @@ impl TextResources {
             .lookup(text_draw, logical.0, viewport, root_scale)
         {
             TextItemHit::Exact(exact) => {
-                self.glyph_runs_drawn += 1;
                 upload.stats.record_text_item_exact_hit();
                 emit_exact_text_hit(
                     exact,
@@ -563,7 +433,6 @@ impl TextResources {
                     },
                 ) {
                     CachedEmit::Done => {
-                        self.glyph_runs_drawn += 1;
                         upload.stats.record_text_item_shifted_hit();
                         true
                     }
@@ -625,248 +494,182 @@ impl TextResources {
     ) -> bool {
         let (_, raster_rect, _, text_scale, _) =
             text_raster_geometry_at(text_draw, logical, root_scale);
-        let run_key = text_glyph_run_cache_key(text_draw, raster_rect, text_scale);
-        let mut collected_run = std::mem::take(&mut self.scratch_glyph_run);
-        let mut generated_entries = std::mem::take(&mut self.scratch_glyph_entries);
-        let initial_instance_len = glyph_instances.lens();
-        let initial_cmd_len = glyph_cmds.len();
-        let drew = self
-            .text_glyph_run(
-                text_draw,
-                raster_rect,
-                text_scale,
-                run_key,
-                &mut collected_run,
-                upload.stats,
-            )
-            .is_some_and(|run| {
-                self.append_text_glyph_run(
-                    TextGlyphRunDraw {
-                        text_draw,
-                        logical_rect: logical.0,
-                        raster_rect,
-                        run_key,
-                        run,
-                    },
-                    (viewport, depth, root_scale),
-                    (&collected_run, &mut generated_entries),
-                    glyph_instances,
-                    glyph_cmds,
-                    upload,
-                )
-            });
-        self.scratch_glyph_run = collected_run;
-        self.scratch_glyph_entries = generated_entries;
-        if !drew {
-            glyph_instances.truncate(initial_instance_len);
-            glyph_cmds.truncate(initial_cmd_len);
-        }
-        drew
-    }
-
-    fn append_text_glyph_run(
-        &mut self,
-        draw: TextGlyphRunDraw<'_>,
-        (viewport, depth, root_scale): (ViewportUniformParams, PassDepth, f32),
-        (collected_run, generated_entries): (&[AtlasGlyph], &mut Vec<GlyphAtlasEntry>),
-        glyph_instances: &mut GlyphInstances,
-        glyph_cmds: &mut Vec<GlyphDrawCmd>,
-        upload: &mut FrameUploads<'_>,
-    ) -> bool {
         // The glyphs draw only in their reach, which the text's damage covers.
-        let Some(scissor) =
-            text_draw_scissor(draw.text_draw, draw.raster_rect, root_scale, viewport)
-        else {
+        let reach = text_draw.glyph_reach(raster_rect, text_draw.scale() * root_scale);
+        let Some(scissor) = text_draw_scissor(text_draw, reach, root_scale, viewport) else {
             return true;
         };
-        // A retained run's quads are uploaded whole: under a turn only the
-        // shared path cuts them to a clip.
-        let clip_needs_cut = !viewport.transform.is_identity() && draw.text_draw.clip().is_some();
-        let (cached_glyphs, cached_entries, store_entries, bounds) = match draw.run {
-            TextGlyphRunLookup::Cached {
-                glyphs,
-                bounds,
-                entries,
-            } => {
-                if let Some(entries) = entries.as_ref()
-                    && entries.len() >= RETAINED_TEXT_GLYPH_RUN_MIN_QUADS
-                    && !self.in_retained_span
-                    && !clip_needs_cut
-                    && self.emit_retained_text_glyph_run_if_ready(
-                        draw.run_key,
-                        GlyphRunQuads {
-                            glyphs: RunGlyphSource::Cached(&glyphs),
-                            entries,
-                            texel: self.glyph_atlas.texel(),
-                            bounds,
-                        },
-                        (viewport, depth, draw.raster_rect),
-                        scissor,
-                        glyph_cmds,
-                        upload,
-                    )
-                {
-                    return true;
-                }
-                (Some(glyphs), entries, true, bounds)
-            }
-            TextGlyphRunLookup::Collected { admitted, bounds } => (None, None, admitted, bounds),
+        let text = (text_draw, raster_rect, text_scale);
+        let long_run = (text_draw.layout.glyph_count() >= RETAINED_TEXT_GLYPH_RUN_MIN_QUADS
+            && !self.in_retained_span
+            && !clip_needs_cut(text_draw, viewport))
+        .then(|| text_glyph_run_cache_key(text_draw, raster_rect, text_scale));
+        if let Some(key) = long_run
+            && let origin = [raster_rect.x, raster_rect.y]
+            && let Some(kind) = upload
+                .pipelines
+                .retained_glyph_quads(depth, viewport, origin)
+            && let Some(run) = self.retain_text_glyph_run(key, text, upload)
+        {
+            let viewport_at_run = Self::retained_glyph_viewport(viewport, raster_rect);
+            glyph_cmds.push(GlyphDrawCmd::retained(
+                (run, viewport_at_run, kind == GlyphQuads::Aligned),
+                scissor,
+                self.glyph_atlas.bind_group(viewport.transform),
+            ));
+            return true;
+        }
+        let edges = glyph_cut_edges(text_draw.clip(), scissor, viewport, root_scale);
+        let origin = [raster_rect.x, raster_rect.y];
+        let covered = [
+            reach.x,
+            reach.y,
+            reach.x + reach.width,
+            reach.y + reach.height,
+        ];
+        // The quads of a text that is cut stay out of the frame's list: most of
+        // a long text's do not show.
+        let whole = viewport.transform.is_identity() && within_edges(covered, edges);
+        let (quads, bounds) = if whole {
+            let quads = &mut glyph_instances.plain;
+            (
+                WrittenQuads::Frame(quads.len()),
+                self.write_glyphs(text, origin, quads, upload),
+            )
+        } else {
+            (
+                WrittenQuads::Cache(self.item_cache.quads().len()),
+                self.write_cached_glyphs(text, origin, upload),
+            )
         };
-        let entries_cached = cached_entries.is_some();
-        let filled = match cached_entries {
-            Some(entries) => Some(entries),
-            None => match self.resolve_uncached_glyph_entries(
-                (
-                    RunToPlace {
-                        key: draw.run_key,
-                        typefaces: draw.text_draw.layout.typefaces(),
-                    },
-                    store_entries,
-                ),
-                (cached_glyphs.as_ref(), collected_run),
-                generated_entries,
-                upload,
-            ) {
-                Ok(entries) => entries,
-                Err(()) => return false,
-            },
+        let Some(bounds) = bounds else {
+            return false;
         };
-        let glyphs = cached_glyphs.as_ref().map_or(
-            RunGlyphSource::Collected(collected_run),
-            RunGlyphSource::Cached,
-        );
-        let quads = GlyphRunQuads {
-            glyphs,
-            entries: filled.as_deref().unwrap_or(generated_entries.as_slice()),
-            texel: self.glyph_atlas.texel(),
+        let written = match quads {
+            WrittenQuads::Frame(start) => glyph_instances.plain.len() - start,
+            WrittenQuads::Cache(start) => self.item_cache.quads().len() - start,
+        };
+        if let Some(key) = long_run
+            && written >= RETAINED_TEXT_GLYPH_RUN_MIN_QUADS
+        {
+            self.drawn_glyph_runs.put(key.0);
+        }
+        let run = SharedRun {
+            text_draw,
+            logical: logical.0,
+            raster_rect,
             bounds,
-        };
-        self.emit_and_cache_shared_run(
-            (draw.text_draw, draw.logical_rect, draw.raster_rect, scissor),
+            scissor,
+            edges,
             quads,
+        };
+        self.draw_shared_run(
+            &run,
+            written,
             (viewport, root_scale),
-            GlyphEmitOut {
-                instances: glyph_instances,
-                cmds: glyph_cmds,
-                hit_stats: entries_cached.then_some(&*upload.stats),
-            },
+            (glyph_instances, glyph_cmds),
         );
         true
     }
 
-    fn resolve_uncached_glyph_entries(
+    // Draws the `written` quads of `run`: as they are when it shows whole, and
+    // else the parts of them that show.
+    fn draw_shared_run(
         &mut self,
-        (run, store): (RunToPlace<'_>, bool),
-        glyphs: (Option<&RunGlyphs>, &[AtlasGlyph]),
-        generated: &mut Vec<GlyphAtlasEntry>,
-        upload: &mut FrameUploads<'_>,
-    ) -> Result<Option<Rc<[GlyphAtlasEntry]>>, ()> {
-        let len = glyphs.0.map_or(glyphs.1.len(), |run| run.iter().len());
-        let mut pooled = store.then(|| self.spare_entries.take(len)).flatten();
-        let sink = SliceSink::from_pooled(&mut pooled, generated);
-        if !self.fill_text_glyph_entries(run, glyphs, sink, upload) {
-            self.spare_entries.give_opt(pooled);
-            return Err(());
-        }
-        if store && let Some(entry) = self.glyph_run_cache.get_mut(&run.key) {
-            let saved = pooled
-                .as_ref()
-                .map_or_else(|| self.spare_entries.filled(generated), Rc::clone);
-            entry.atlas_entries = Some(saved);
-            entry.atlas_generation = self.glyph_atlas.generation();
-        }
-        Ok(pooled)
-    }
-
-    fn emit_and_cache_shared_run(
-        &mut self,
-        (text_draw, logical_rect, raster_rect, scissor): (&TextDraw, Rect, Rect, super::TargetRect),
-        quads: GlyphRunQuads<'_>,
+        run: &SharedRun<'_>,
+        written: usize,
         (viewport, root_scale): (ViewportUniformParams, f32),
-        out: GlyphEmitOut<'_>,
+        (instances, cmds): (&mut GlyphInstances, &mut Vec<GlyphDrawCmd>),
     ) {
-        let cut = glyph_cut_edges(text_draw.clip(), scissor, viewport, root_scale);
+        let SharedRun {
+            text_draw,
+            logical,
+            raster_rect,
+            bounds,
+            scissor,
+            edges,
+            quads,
+        } = *run;
         let origin = [raster_rect.x, raster_rect.y];
-        let bounds = quads.bounds.at(origin);
-        let whole_uncut = viewport.transform.is_identity()
-            && cut.is_none_or(|edges| {
-                bounds[0] >= edges[0]
-                    && bounds[1] >= edges[1]
-                    && bounds[2] <= edges[2]
-                    && bounds[3] <= edges[3]
-            })
-            && quads
-                .bounds
-                .within_viewport(raster_rect, text_draw.clip(), viewport, root_scale);
+        let covered = bounds.at(origin);
+        let whole = matches!(quads, WrittenQuads::Frame(_))
+            && within_edges(covered, edges)
+            && bounds.within_viewport(raster_rect, text_draw.clip(), viewport, root_scale);
         // Retained spans compile their glyphs directly into an immutable GPU
         // buffer and never look up `item_cache` on replay; skip populating it
         // during compilation so large static walls do not duplicate every
         // text's quads on the CPU heap.
+        // A long run is retained from its second frame on, unless it is cut.
         let cacheable = !self.in_retained_span
-            && quads.len() < RETAINED_TEXT_GLYPH_RUN_MIN_QUADS
+            && (written < RETAINED_TEXT_GLYPH_RUN_MIN_QUADS || clip_needs_cut(text_draw, viewport))
             && origin[0].abs() < MAX_EXACT_ORIGIN
             && origin[1].abs() < MAX_EXACT_ORIGIN
             && text_draw.node_id.0 < MAX_INDEXED_NODE_ID;
         let item = StoreTextItem {
             text_draw,
-            logical: logical_rect,
+            logical,
             viewport,
             root_scale,
             base_origin: origin,
-            run_bounds: [
-                quads.bounds.min[0],
-                quads.bounds.min[1],
-                quads.bounds.max[0],
-                quads.bounds.max[1],
-            ],
+            run_bounds: [bounds.min[0], bounds.min[1], bounds.max[0], bounds.max[1]],
         };
-        if !whole_uncut
-            && cacheable
-            && let Some(slot) =
-                self.item_cache
-                    .store_run_iter(&item, quads.len(), quads.instances_at(origin))
-        {
-            emit_clipped_or_turned_from_slot(
-                (&mut self.item_cache, slot, [0.0, 0.0]),
-                (
-                    text_draw,
-                    logical_rect,
-                    raster_rect,
-                    quads.bounds,
-                    scissor,
-                    cut,
-                ),
-                (viewport, root_scale, &self.glyph_atlas),
-                out,
+        if whole {
+            let drawn = instances.plain.len() - written..instances.plain.len();
+            // The quads sit at whole pixels from the run's origin, which then
+            // decides their alignment, and their extent is the run's bounds.
+            let mut extent = GlyphExtent::EMPTY;
+            extent.add(covered);
+            let at = [origin[0], origin[1], origin[0], origin[1]];
+            let kind = GlyphQuads::plain_at(at, viewport.offset);
+            let exact = record_shared_glyph_cmd(
+                &self.glyph_atlas,
+                (drawn.clone(), kind),
+                (extent, scissor, viewport),
+                cmds,
             );
+            if cacheable {
+                let quads = RunQuads::Listed(&instances.plain[drawn]);
+                self.item_cache.store(&item, quads, exact);
+            }
             return;
         }
-        let instance_start = out.instances.len_for(viewport.transform);
-        let (kind, extent) = Self::append_text_glyph_quad_run(
+        let start = match quads {
+            WrittenQuads::Cache(start) => start,
+            WrittenQuads::Frame(start) => {
+                let cached = self.item_cache.quads();
+                let tail = cached.len();
+                cached.extend(instances.plain.drain(start..));
+                tail
+            }
+        };
+        let cut = RunCut {
+            clip: text_draw.clip(),
             raster_rect,
-            quads,
-            (text_draw.clip(), cut, whole_uncut),
-            DrawSpace {
-                viewport,
-                scale: root_scale,
-            },
-            out.instances,
-            out.hit_stats,
-        );
-        let instance_end = out.instances.len_for(viewport.transform);
-        let exact = record_shared_glyph_cmd(
-            &self.glyph_atlas,
-            (instance_start..instance_end, kind),
-            (extent, scissor, viewport),
-            out.cmds,
-        )
-        .filter(|_| whole_uncut);
-        if whole_uncut && cacheable {
-            self.item_cache.store_whole_plain(
-                &item,
-                &out.instances.plain[instance_start..instance_end],
-                exact,
-            );
+            bounds,
+            scissor,
+            edges,
+        };
+        let slot = cacheable
+            .then(|| self.item_cache.store(&item, RunQuads::Tail(start), None))
+            .flatten();
+        let space = (viewport, root_scale, &self.glyph_atlas);
+        let mut out = GlyphEmitOut {
+            instances,
+            cmds,
+            hit_stats: None,
+        };
+        match slot {
+            Some(slot) => emit_clipped_or_turned_from_slot(
+                (&mut self.item_cache, slot, [0.0, 0.0]),
+                (text_draw, logical, cut),
+                space,
+                out,
+            ),
+            None => {
+                let quads = &self.item_cache.quads()[start..];
+                emit_cut_run((quads, [0.0, 0.0]), cut, space, &mut out);
+                self.item_cache.quads().truncate(start);
+            }
         }
     }
 

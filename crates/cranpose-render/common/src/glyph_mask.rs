@@ -5,7 +5,7 @@
 use std::{hash::Hash, sync::Arc};
 
 use ab_glyph_rasterizer::{Rasterizer, point};
-use cranpose_core::collections::{bounded_lru::BoundedLruCache, recent_slots::RecentSlots};
+use cranpose_core::collections::bounded_lru::BoundedLruCache;
 use cranpose_text::{
     FontHinting, GlyphId, GlyphOutline, OutlineSegment, OutlineTransform, Typeface,
 };
@@ -15,9 +15,9 @@ use cranpose_ui_graphics::Color;
 use cranpose_ui_graphics::whole;
 use tiny_skia::{LineCap, LineJoin, PathBuilder, PathSegment, Stroke};
 
-use crate::text_mask_gamma::unit_to_u8;
 #[cfg(feature = "color-glyphs")]
-use crate::{color_glyph::ColorGlyph, text_glyphs::PlacedGlyph};
+use crate::color_glyph::ColorGlyph;
+use crate::text_mask_gamma::unit_to_u8;
 
 // Compose's stroke miter limit for stroked text.
 pub(crate) const STROKE_MITER_LIMIT: f32 = 4.0;
@@ -79,8 +79,8 @@ impl GlyphMaskKey {
         }
     }
 
-    // The key of `glyph` in the face, the size and the drawing of this one.
-    pub(crate) fn with_glyph(self, glyph: GlyphId) -> Self {
+    /// The key of `glyph` in the face, the size and the drawing of this one.
+    pub fn with_glyph(self, glyph: GlyphId) -> Self {
         Self {
             glyph_id: glyph.0,
             ..self
@@ -363,17 +363,6 @@ pub struct GlyphMaskCacheStats {
     pub misses: u64,
 }
 
-// Where a glyph's mask box sits from the glyph's origin, its size and the
-// part of it that holds coverage.
-#[derive(Clone, Copy)]
-pub(crate) struct MaskPlacement {
-    pub(crate) left: i32,
-    pub(crate) top: i32,
-    pub(crate) width: usize,
-    pub(crate) height: usize,
-    pub(crate) ink: GlyphInk,
-}
-
 // What a cache keeps of a glyph.
 pub(crate) trait KeptGlyph {
     // The bytes of its pixels.
@@ -456,8 +445,6 @@ fn glyph_bytes<T: KeptGlyph>(glyph: Option<&T>) -> usize {
     glyph.map_or(0, KeptGlyph::bytes)
 }
 
-type RecentPlacements = RecentSlots<GlyphMaskKey, Option<MaskPlacement>>;
-
 // A glyph in the colors of its font, with the color of the text where a part
 // of the glyph takes it.
 #[cfg(feature = "color-glyphs")]
@@ -472,12 +459,6 @@ pub struct GlyphMaskCache {
     // part in the color of the text has one drawing for each such color.
     #[cfg(feature = "color-glyphs")]
     colored: Option<Box<KeptGlyphs<ColorGlyphKey, ColorGlyph>>>,
-    // The placements of the masks this frame looked up, by glyph id: a frame
-    // repeats its glyphs, and a lookup in `masks` hashes the key and moves
-    // the mask up the recency order, where the frame's first lookup already
-    // put it. Only an atlas reads placements, so the table takes its room at
-    // the first one.
-    recent: Option<Box<RecentPlacements>>,
     rasterizer: Rasterizer,
     // How the masks of text that does not move are hinted.
     static_hinting: FontHinting,
@@ -492,7 +473,6 @@ impl GlyphMaskCache {
             masks: KeptGlyphs::new(capacity, usize::MAX),
             #[cfg(feature = "color-glyphs")]
             colored: None,
-            recent: None,
             rasterizer: Rasterizer::new(0, 0),
             static_hinting: FontHinting::None,
             lookups: 0,
@@ -513,6 +493,11 @@ impl GlyphMaskCache {
     pub fn with_static_hinting(mut self, hinting: FontHinting) -> Self {
         self.static_hinting = hinting;
         self
+    }
+
+    /// How the glyphs of text that does not move are hinted.
+    pub fn static_hinting(&self) -> FontHinting {
+        self.static_hinting
     }
 
     // How the glyphs of a text in `motion` are hinted: the outlines of a text
@@ -554,25 +539,31 @@ impl GlyphMaskCache {
         self.mask_of(GlyphMaskKey::of(typeface, glyph, size, raster), typeface)
     }
 
-    // The mask under `key`, a glyph of `typeface`, as `mask` finds it.
+    /// The mask under `key`, a glyph of `typeface`, as [`Self::mask`] finds it.
     #[inline]
-    pub(crate) fn mask_of(&mut self, key: GlyphMaskKey, typeface: &Typeface) -> Option<&GlyphMask> {
+    pub fn mask_of(&mut self, key: GlyphMaskKey, typeface: &Typeface) -> Option<&GlyphMask> {
         self.lookups += 1;
         let miss = (&mut self.rasterizer, &mut self.misses);
         self.masks.mask(key, typeface, miss)
     }
 
-    // `placed` in the colors of its font, drawn now when the cache lacks it;
-    // `None` for a glyph without colors. A stroke and a synthesized bold
-    // leave it as it is.
+    // The glyph of `typeface` that `key` names in the colors of its font, and in
+    // `text_color` where the font leaves a part to it, drawn now when the cache
+    // lacks it; `None` for a glyph without colors. A stroke and a synthesized
+    // bold leave it as it is.
     #[cfg(feature = "color-glyphs")]
-    pub(crate) fn colored(&mut self, placed: &PlacedGlyph<'_>) -> Option<&ColorGlyph> {
+    pub(crate) fn colored(
+        &mut self,
+        key: GlyphMaskKey,
+        typeface: &Typeface,
+        text_color: Color,
+    ) -> Option<&ColorGlyph> {
         let key = GlyphMaskKey {
             stroke_bits: 0,
             embolden_bits: 0,
-            ..placed.key
+            ..key
         };
-        let Color(red, green, blue, _) = placed.paint.text_color;
+        let Color(red, green, blue, _) = text_color;
         let text_color = [red, green, blue].map(unit_to_u8);
         let masks = &self.masks;
         let colored = self.colored.get_or_insert_with(|| {
@@ -586,91 +577,11 @@ impl GlyphMaskCache {
         let key = kept.unwrap_or_else(|| {
             self.misses += 1;
             let shape = (key.size(), key.raster().skew);
-            drawn = ColorGlyph::of(placed.typeface, key.glyph(), shape, text_color);
+            drawn = ColorGlyph::of(typeface, key.glyph(), shape, text_color);
             let own = drawn.as_ref().is_some_and(|glyph| glyph.takes_text_color);
             (key, own.then_some(text_color))
         });
         colored.find_or_draw(key, || drawn)
-    }
-
-    /// Starts a frame: its first lookup of each glyph moves the glyph's mask
-    /// up the cache's recency order again.
-    pub fn begin_frame(&mut self) {
-        if let Some(recent) = &mut self.recent {
-            recent.clear();
-        }
-    }
-
-    // Borrows the placement table once across a run, so per-glyph hits skip
-    // its lazy initialization.
-    pub(crate) fn placer(&mut self) -> GlyphPlacer<'_> {
-        let Self {
-            masks,
-            recent,
-            rasterizer,
-            lookups,
-            misses,
-            ..
-        } = self;
-        let recent = recent.get_or_insert_with(|| Box::new(RecentSlots::new()));
-        GlyphPlacer {
-            masks,
-            recent,
-            rasterizer,
-            lookups,
-            misses,
-        }
-    }
-
-    /// The mask under `key`, drawn again when it has left the cache. `None`
-    /// for a glyph that covers no pixel or that comes from none of
-    /// `typefaces`.
-    pub fn mask_under(&mut self, key: &GlyphMaskKey, typefaces: &[Typeface]) -> Option<&GlyphMask> {
-        let typeface = typefaces
-            .iter()
-            .find(|typeface| typeface.content_hash() == key.font_hash)?;
-        self.mask_of(*key, typeface)
-    }
-}
-
-pub(crate) struct GlyphPlacer<'a> {
-    masks: &'a mut KeptGlyphs<GlyphMaskKey, GlyphMask>,
-    recent: &'a mut RecentPlacements,
-    rasterizer: &'a mut Rasterizer,
-    lookups: &'a mut u64,
-    misses: &'a mut u64,
-}
-
-impl GlyphPlacer<'_> {
-    // The placement of the mask under `key`, a glyph of `typeface`.
-    #[inline]
-    pub(crate) fn lookup(
-        &mut self,
-        key: GlyphMaskKey,
-        typeface: &Typeface,
-    ) -> Option<MaskPlacement> {
-        *self.lookups += 1;
-        if let Some(placement) = self.recent.get(key.glyph_id, &key) {
-            return placement;
-        }
-        self.lookup_miss(key, typeface)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn lookup_miss(&mut self, key: GlyphMaskKey, typeface: &Typeface) -> Option<MaskPlacement> {
-        let placement = self
-            .masks
-            .mask(key, typeface, (self.rasterizer, self.misses))
-            .map(|mask| MaskPlacement {
-                left: mask.left,
-                top: mask.top,
-                width: mask.width,
-                height: mask.height,
-                ink: mask.ink,
-            });
-        self.recent.put(key.glyph_id, key, placement);
-        placement
     }
 }
 

@@ -303,9 +303,13 @@ pub(crate) enum TextItemHit<'a> {
     Miss,
 }
 
-enum WriteTarget<'a> {
-    Overwrite(&'a mut [GlyphInstance]),
-    Append(&'a mut Vec<GlyphInstance>),
+// Where the quads of a run to store lie.
+#[derive(Clone, Copy)]
+pub(crate) enum RunQuads<'a> {
+    // In a list of the frame.
+    Listed(&'a [GlyphInstance]),
+    // In the cache's own list, from here to its end.
+    Tail(usize),
 }
 
 pub(crate) struct StoreTextItem<'a> {
@@ -616,47 +620,20 @@ impl TextItemCache {
         }
     }
 
+    // The quads of the stored runs, for a text to write its own after them
+    // before it is stored as a [`RunQuads::Tail`] or takes them back.
+    pub(crate) fn quads(&mut self) -> &mut Vec<GlyphInstance> {
+        &mut self.plain
+    }
+
+    // Stores the run `quads` as `item`, whose draw at its present place `exact`
+    // tells. `None` when the cache takes no such text: a tail lies there still.
     #[inline(never)]
-    pub(crate) fn store_whole_plain(
+    pub(crate) fn store(
         &mut self,
         item: &StoreTextItem<'_>,
-        instances: &[GlyphInstance],
+        quads: RunQuads<'_>,
         exact: Option<ExactPlainDraw>,
-    ) {
-        let exact = match exact {
-            Some(draw) => Some(ExactDraw::WholePlain(draw)),
-            None if instances.is_empty() => Some(ExactDraw::Empty),
-            None => None,
-        };
-        self.store_with(item, instances.len(), exact, |target| match target {
-            WriteTarget::Overwrite(dst) => dst.copy_from_slice(instances),
-            WriteTarget::Append(dst) => dst.extend_from_slice(instances),
-        });
-    }
-
-    #[inline(never)]
-    pub(crate) fn store_run_iter(
-        &mut self,
-        item: &StoreTextItem<'_>,
-        len: usize,
-        instances: impl Iterator<Item = GlyphInstance>,
-    ) -> Option<u32> {
-        self.store_with(item, len, None, |target| match target {
-            WriteTarget::Overwrite(dst) => {
-                for (slot, glyph) in dst.iter_mut().zip(instances) {
-                    *slot = glyph;
-                }
-            }
-            WriteTarget::Append(dst) => dst.extend(instances),
-        })
-    }
-
-    fn store_with(
-        &mut self,
-        item: &StoreTextItem<'_>,
-        len: usize,
-        exact: Option<ExactDraw>,
-        write: impl FnOnce(WriteTarget<'_>),
     ) -> Option<u32> {
         if self.suppress_stores {
             return None;
@@ -666,7 +643,16 @@ impl TextItemCache {
         {
             return None;
         }
+        let (stored, len) = match quads {
+            RunQuads::Listed(quads) => (self.plain.len(), quads.len()),
+            RunQuads::Tail(start) => (start, self.plain.len() - start),
+        };
         let run_len = u32::try_from(len).ok()?;
+        let exact = match exact {
+            Some(draw) => Some(ExactDraw::WholePlain(draw)),
+            None if len == 0 => Some(ExactDraw::Empty),
+            None => None,
+        };
         let node_id: NodeId = item.text_draw.node_id;
         if node_id.0 >= MAX_INDEXED_NODE_ID {
             return None;
@@ -695,24 +681,38 @@ impl TextItemCache {
         } else {
             ExactKey::EMPTY
         };
-        if let Some(slot) = existing {
-            return self
-                .update_entry(
-                    slot.0 as usize,
-                    same_content,
-                    (content, paint_slot, exact_key, exact, item, run_len),
-                    write,
-                )
-                .then_some(slot.0);
+        let described = (content, paint_slot, exact_key, exact, item);
+        let run = (quads, stored, run_len);
+        match existing {
+            Some(slot) => self
+                .update_entry(slot.0 as usize, same_content, described, run)
+                .then_some(slot.0),
+            None => self.add_entry(described, run),
         }
+    }
+
+    #[inline]
+    fn add_entry(
+        &mut self,
+        (content, paint_slot, exact_key, exact, item): (
+            ContentKey,
+            u32,
+            ExactKey,
+            Option<ExactDraw>,
+            &StoreTextItem<'_>,
+        ),
+        (quads, stored, run_len): (RunQuads<'_>, usize, u32),
+    ) -> Option<u32> {
         if self.entries.len() >= MAX_TEXT_ITEM_CACHE_ENTRIES
-            || self.plain.len().saturating_add(len) > MAX_TEXT_ITEM_CACHE_INSTANCES
+            || stored.saturating_add(run_len as usize) > MAX_TEXT_ITEM_CACHE_INSTANCES
         {
             return None;
         }
         let entry_index = u32::try_from(self.entries.len()).ok()?;
-        let run_start = u32::try_from(self.plain.len()).ok()?;
-        write(WriteTarget::Append(&mut self.plain));
+        let run_start = u32::try_from(stored).ok()?;
+        if let RunQuads::Listed(quads) = quads {
+            self.plain.extend_from_slice(quads);
+        }
         self.entries.push(TextItemEntry {
             content,
             paint_slot,
@@ -730,7 +730,7 @@ impl TextItemCache {
             last_frame: self.frame,
             state: EntryState::Fresh,
         });
-        self.index.update(node_id.0, |slot| {
+        self.index.update(item.text_draw.node_id.0, |slot| {
             *slot = EntryIndex(entry_index);
         });
         self.seen_entries += 1;
@@ -742,15 +742,14 @@ impl TextItemCache {
         &mut self,
         slot_index: usize,
         same_content: bool,
-        (content, paint_slot, exact_key, exact, item, run_len): (
+        (content, paint_slot, exact_key, exact, item): (
             ContentKey,
             u32,
             ExactKey,
             Option<ExactDraw>,
             &StoreTextItem<'_>,
-            u32,
         ),
-        write: impl FnOnce(WriteTarget<'_>),
+        (quads, stored, run_len): (RunQuads<'_>, usize, u32),
     ) -> bool {
         let entry = &mut self.entries[slot_index];
         let idle_expired = self.frame.saturating_sub(entry.last_frame)
@@ -797,16 +796,25 @@ impl TextItemCache {
         }
         if run_len <= entry.run.cap {
             let start = entry.run.start as usize;
-            let len = run_len as usize;
-            write(WriteTarget::Overwrite(&mut self.plain[start..start + len]));
+            match quads {
+                RunQuads::Listed(quads) => {
+                    self.plain[start..start + quads.len()].copy_from_slice(quads);
+                }
+                RunQuads::Tail(from) => {
+                    self.plain.copy_within(from.., start);
+                    self.plain.truncate(from);
+                }
+            }
         } else {
-            if self.plain.len().saturating_add(run_len as usize) > MAX_TEXT_ITEM_CACHE_INSTANCES {
+            if stored.saturating_add(run_len as usize) > MAX_TEXT_ITEM_CACHE_INSTANCES {
                 return false;
             }
-            let Ok(run_start) = u32::try_from(self.plain.len()) else {
+            let Ok(run_start) = u32::try_from(stored) else {
                 return false;
             };
-            write(WriteTarget::Append(&mut self.plain));
+            if let RunQuads::Listed(quads) = quads {
+                self.plain.extend_from_slice(quads);
+            }
             entry.run.start = run_start;
             entry.run.cap = run_len;
         }
