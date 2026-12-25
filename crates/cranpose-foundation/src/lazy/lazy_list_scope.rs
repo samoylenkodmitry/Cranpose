@@ -356,6 +356,7 @@ impl LazyListIntervalContent {
     /// [repeat a key](Self::note_repeated_key) has the key of its index.
     ///
     /// Matches JC's `LazyLayoutIntervalContent.getKey(index)` pattern.
+    #[inline]
     pub fn get_key(&self, index: usize) -> LazyLayoutKey {
         if let Some((interval, local_index)) = self.find_interval(index)
             && let Some(key_fn) = &interval.key
