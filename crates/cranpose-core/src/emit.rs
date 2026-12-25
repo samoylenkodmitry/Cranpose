@@ -8,7 +8,7 @@ use crate::{
     PassCommands, RecyclableShell, debug_scope_label, join_made_children,
     memory_applier::EmittedNode,
     recycled_node::emit_recyclable_into_applier,
-    slot::{InPlaceParent, NodeSlotUpdate, PeekNodeOutcome},
+    slot::{NodeSlotUpdate, PeekNodeOutcome, ReuseLookupMode},
 };
 
 #[derive(Clone, Copy)]
@@ -58,17 +58,6 @@ impl Composer {
         })
     }
 
-    fn expected_reuse_parent(&self) -> Option<NodeId> {
-        let stack = self.core.parent_stack.borrow();
-        if let Some(frame) = stack.last() {
-            (!frame.synthetic_root)
-                .then_some(frame.id)
-                .or_else(|| self.core.recompose_parent_hint.get())
-        } else {
-            self.core.recompose_parent_hint.get()
-        }
-    }
-
     fn emit_node_with<N: Node + 'static, S, R>(
         &self,
         source: crate::Key,
@@ -77,22 +66,22 @@ impl Composer {
         on_reuse: impl FnOnce(S, &mut N) -> R,
     ) -> (NodeId, R) {
         let mut skip = 0;
-        let expected_parent = self.expected_reuse_parent();
-        let in_place = if self.core.moved_depth.get() == 0 {
-            InPlaceParent::Hint(expected_parent)
-        } else {
-            InPlaceParent::Disabled
-        };
+        let moved_depth_zero = self.core.moved_depth.get() == 0;
         loop {
+            let mode = if skip == 0 && moved_depth_zero {
+                ReuseLookupMode::InPlaceIfUnmoved
+            } else {
+                ReuseLookupMode::Search
+            };
             let (found, committed_parent) = match self
-                .with_slot_session_mut(|slots| slots.peek_node_for_emit(source, skip, in_place))
+                .with_slot_session_mut(|slots| slots.peek_node_for_emit(source, skip, mode))
             {
                 PeekNodeOutcome::Missing => {
                     return self.emit_new_node::<N, R>(source, |applier, mount_parent| {
                         insert_node(state, applier, mount_parent)
                     });
                 }
-                PeekNodeOutcome::ReusedInPlace(found) => (found, Some(expected_parent)),
+                PeekNodeOutcome::ReusedInPlace { found, slot_parent } => (found, Some(slot_parent)),
                 PeekNodeOutcome::Adopt(found) => (found, None),
             };
             let id = found.id;
@@ -242,7 +231,17 @@ impl Composer {
             );
         }
         drop(parent_stack);
-        ReusedParent::WithoutFrame(node.parent())
+        let existing_parent = node.parent();
+        if self.core.moved_depth.get() == 0
+            && let Some(parent_hint) = self.core.recompose_parent_hint.get()
+            && existing_parent == Some(parent_hint)
+            && parent_hint != id
+            && self.core.subcompose_stack.borrow().is_empty()
+        {
+            self.core.recompose_place.set(ChildPlace::After(id));
+            return ReusedParent::Attached(Some(parent_hint));
+        }
+        ReusedParent::WithoutFrame(existing_parent)
     }
 
     #[cold]
@@ -819,7 +818,6 @@ impl Composer {
     }
 
     pub(crate) fn take_commands(&self) -> PassCommands {
-        self.core.dirty_bubbles.clear();
         self.core.commands.take()
     }
 

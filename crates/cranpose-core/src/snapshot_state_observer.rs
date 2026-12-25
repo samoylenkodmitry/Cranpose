@@ -15,9 +15,7 @@ use crate::{
 };
 
 mod observed_ids;
-#[cfg(test)]
-use observed_ids::MAX_OBSERVED_STATES;
-use observed_ids::{ObservedIds, ReadObservationTargets};
+use observed_ids::{MAX_OBSERVED_STATES, ObservedIds, ReadObservationTargets};
 
 type Executor = dyn Fn(Rc<dyn Fn() + 'static>) + 'static;
 
@@ -672,11 +670,10 @@ impl SnapshotStateObserverInner {
     }
 
     fn unregister_observed_ids(&self, entry_id: usize, observed: &ObservedIds) {
-        let mut detached =
-            SmallVec::<[Rc<RefCell<ScopeEntry>>; observed_ids::MAX_OBSERVED_STATES]>::new();
+        let mut detached = SmallVec::<[Rc<RefCell<ScopeEntry>>; MAX_OBSERVED_STATES]>::new();
         {
             let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
-            let mut emptied = SmallVec::<[ObjectId; observed_ids::MAX_OBSERVED_STATES]>::new();
+            let mut emptied = SmallVec::<[ObjectId; MAX_OBSERVED_STATES]>::new();
             for state_id in observed.iter() {
                 if let Some(scopes) = observed_to_scopes.get_mut(&state_id) {
                     if let Ok(pos) = scopes.binary_search_by_key(&entry_id, |(id, _)| *id) {

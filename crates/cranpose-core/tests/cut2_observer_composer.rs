@@ -94,7 +94,7 @@ fn snapshot_observer_multi_state_notifies_deterministically_and_clears() {
 
     observer.clear_all();
     assert!(
-        !s1.has_subscribers() && !s2.has_subscribers(),
+        !s1.as_state().has_subscribers() && !s2.as_state().has_subscribers(),
         "clear_all drops every state observation lease",
     );
     observer.stop();
@@ -128,11 +128,11 @@ fn snapshot_observer_reobservation_preserves_leases_across_order_and_threshold()
     observe_indices(&[1, 0]);
     observe_indices(&[0]);
     assert!(
-        states[0].has_subscribers(),
+        states[0].as_state().has_subscribers(),
         "kept state retains an active observation lease after reordering",
     );
     assert!(
-        !states[1].has_subscribers(),
+        !states[1].as_state().has_subscribers(),
         "dropped state releases its lease without dropping kept state's lease",
     );
 
@@ -140,7 +140,7 @@ fn snapshot_observer_reobservation_preserves_leases_across_order_and_threshold()
     observe_indices(&all);
     for (idx, state) in states.iter().enumerate() {
         assert!(
-            state.has_subscribers(),
+            state.as_state().has_subscribers(),
             "large observation retains subscriber lease for state {idx}",
         );
     }
@@ -148,7 +148,7 @@ fn snapshot_observer_reobservation_preserves_leases_across_order_and_threshold()
     observe_indices(&[0, 2]);
     for (idx, state) in states.iter().enumerate() {
         assert_eq!(
-            state.has_subscribers(),
+            state.as_state().has_subscribers(),
             idx == 0 || idx == 2,
             "shrinking from large back to small updates leases accurately for state {idx}",
         );
@@ -165,7 +165,7 @@ fn snapshot_observer_reobservation_preserves_leases_across_order_and_threshold()
 
     observe_indices(&[]);
     assert!(
-        !states[0].has_subscribers() && !states[2].has_subscribers(),
+        !states[0].as_state().has_subscribers() && !states[2].as_state().has_subscribers(),
         "empty re-observation releases every remaining lease",
     );
     observer.stop();
@@ -255,7 +255,7 @@ fn recompose_scope_fast_slot_handles_transitions_and_backward_writes() {
         "initial repeated 1-state read",
     );
     assert!(
-        state_a.has_subscribers() && !state_b.has_subscribers(),
+        state_a.as_state().has_subscribers() && !state_b.as_state().has_subscribers(),
         "only state_a subscribed initially",
     );
 
@@ -270,7 +270,7 @@ fn recompose_scope_fast_slot_handles_transitions_and_backward_writes() {
     plan.set_value(ReadPlan::SingleB);
     while composition.process_invalid_scopes().expect("switch to b") {}
     assert!(
-        !state_a.has_subscribers() && state_b.has_subscribers(),
+        !state_a.as_state().has_subscribers() && state_b.as_state().has_subscribers(),
         "switching 1-state -> other 1-state unsubscribes state_a",
     );
     state_a.set_value(99);
@@ -285,7 +285,7 @@ fn recompose_scope_fast_slot_handles_transitions_and_backward_writes() {
         .expect("switch to multi")
     {}
     assert!(
-        state_b.has_subscribers() && state_c.has_subscribers(),
+        state_b.as_state().has_subscribers() && state_c.as_state().has_subscribers(),
         "multi-state subscribes both state_b and state_c",
     );
     state_c.set_value(7);
@@ -298,7 +298,7 @@ fn recompose_scope_fast_slot_handles_transitions_and_backward_writes() {
         .expect("back to single c")
     {}
     assert!(
-        !state_b.has_subscribers() && state_c.has_subscribers(),
+        !state_b.as_state().has_subscribers() && state_c.as_state().has_subscribers(),
         "shrinking back to 1-state restores fast_state to state_c",
     );
 
@@ -308,7 +308,7 @@ fn recompose_scope_fast_slot_handles_transitions_and_backward_writes() {
         .expect("become stateless")
     {}
     assert!(
-        !state_c.has_subscribers(),
+        !state_c.as_state().has_subscribers(),
         "stateless body drops fast_state subscription",
     );
 
@@ -727,7 +727,7 @@ fn compose_pass_dirty_bubble_deduplication_resets_across_reparenting() {
     let (left, right) = ids.get().expect("parent ids recorded");
     let leaf = leaf_holder.get().expect("leaf id recorded");
     {
-        let mut applier = composition.applier_mut();
+        let applier = composition.applier_mut();
         let leaf_node = applier.typed_mut::<ReuseNodeA>(leaf).expect("leaf exists");
         assert_eq!(
             leaf_node.semantics_marks.get(),
@@ -754,7 +754,7 @@ fn compose_pass_dirty_bubble_deduplication_resets_across_reparenting() {
         .expect("reparent movable leaf to right");
     while composition.process_invalid_scopes().expect("settle move") {}
 
-    let mut applier = composition.applier_mut();
+    let applier = composition.applier_mut();
     assert_eq!(
         applier
             .typed_ref::<ReuseNodeA>(leaf)

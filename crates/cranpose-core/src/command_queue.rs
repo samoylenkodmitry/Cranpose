@@ -132,13 +132,27 @@ impl CommandQueue {
         self.push_tag(CommandTag::RemoveNode);
     }
 
+    #[inline]
+    fn push_bubble_dirty(&mut self, node_id: NodeId, bubble: DirtyBubble) {
+        // Consecutive dirty bubbles on one node before any structural command
+        // merge in place with zero side-table overhead.
+        if matches!(self.tags.last(), Some(CommandTag::BubbleDirty))
+            && let Some(last) = self.bubble_dirty.last_mut()
+            && last.node_id == node_id
+        {
+            last.bubble.layout |= bubble.layout;
+            last.bubble.measure |= bubble.measure;
+            last.bubble.semantics |= bubble.semantics;
+            return;
+        }
+        self.bubble_dirty
+            .push(BubbleDirtyCommand { node_id, bubble });
+        self.push_tag(CommandTag::BubbleDirty);
+    }
+
     pub(crate) fn push(&mut self, command: Command) {
         match command {
-            Command::BubbleDirty { node_id, bubble } => {
-                self.bubble_dirty
-                    .push(BubbleDirtyCommand { node_id, bubble });
-                self.push_tag(CommandTag::BubbleDirty);
-            }
+            Command::BubbleDirty { node_id, bubble } => self.push_bubble_dirty(node_id, bubble),
             Command::RemoveNode { id } => self.push_remove_node(id),
             Command::AttachChild {
                 parent_id,

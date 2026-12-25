@@ -142,15 +142,6 @@ where
     )
 }
 
-#[inline]
-fn policy_update<P: MeasurePolicy + Clone + PartialEq>(policy: &P) -> Option<&dyn PolicyUpdate> {
-    (std::any::TypeId::of::<P>()
-        != std::any::TypeId::of::<crate::layout::policies::EmptyMeasurePolicy>())
-    .then_some(policy as &dyn PolicyUpdate)
-}
-
-/// Emits a layout node in the calling composable's group, so a widget that
-/// is one layout composes in one group rather than its own and `Layout`'s.
 pub(crate) fn compose_layout<F, P>(
     modifier: Modifier,
     measure_policy: &P,
@@ -161,12 +152,7 @@ where
     F: FnMut() + 'static,
     P: MeasurePolicy + Clone + PartialEq,
 {
-    compose_layout_node(
-        modifier,
-        policy_update(measure_policy),
-        environment,
-        &mut content,
-    )
+    compose_layout_node(modifier, measure_policy, environment, &mut content)
 }
 
 pub(crate) fn compose_layout_dyn<P>(
@@ -178,12 +164,7 @@ pub(crate) fn compose_layout_dyn<P>(
 where
     P: MeasurePolicy + Clone + PartialEq,
 {
-    compose_layout_node(
-        modifier,
-        policy_update(measure_policy),
-        environment,
-        content,
-    )
+    compose_layout_node(modifier, measure_policy, environment, content)
 }
 
 // The layout node of `compose_layout` and its children's bracket, compiled
@@ -192,7 +173,7 @@ where
 #[inline(never)]
 fn compose_layout_node(
     mut modifier: Modifier,
-    policy: Option<&dyn PolicyUpdate>,
+    policy: &dyn PolicyUpdate,
     environment: LayoutEnvironment,
     content: &mut dyn FnMut(),
 ) -> NodeId {
@@ -218,7 +199,12 @@ pub(crate) fn compose_empty_layout(
     environment: LayoutEnvironment,
 ) -> NodeId {
     cranpose_core::with_current_composer(|composer| {
-        let (id, provided, held) = emit_layout_node(composer, &mut modifier, None, environment);
+        let (id, provided, held) = emit_layout_node(
+            composer,
+            &mut modifier,
+            &crate::layout::policies::EmptyMeasurePolicy,
+            environment,
+        );
         if provided.is_empty() {
             // A made node has no children to sync. Inside a subcomposition
             // its empty sync would settle its layout dirt, which its parent's
@@ -245,11 +231,27 @@ trait PolicyUpdate {
 }
 
 impl<P: MeasurePolicy + Clone + PartialEq> PolicyUpdate for P {
+    #[inline]
     fn held(&self) -> StoredMeasurePolicy {
-        held_policy(self)
+        if std::any::TypeId::of::<P>()
+            == std::any::TypeId::of::<crate::layout::policies::EmptyMeasurePolicy>()
+        {
+            StoredMeasurePolicy::empty()
+        } else {
+            held_policy(self)
+        }
     }
 
+    #[inline]
     fn update(&self, node: &mut LayoutNode) {
+        if std::any::TypeId::of::<P>()
+            == std::any::TypeId::of::<crate::layout::policies::EmptyMeasurePolicy>()
+        {
+            if !node.has_empty_measure_policy() {
+                node.set_stored_measure_policy(StoredMeasurePolicy::empty());
+            }
+            return;
+        }
         let held = {
             let runtime_state = node.layout_runtime_state().borrow();
             let current: &dyn std::any::Any = runtime_state.measure_policy();
@@ -316,12 +318,11 @@ fn fill_layout_node(
     node: &mut LayoutNode,
     shell: cranpose_core::RecyclableShell,
     modifier: &mut dyn NodeModifier,
-    policy: Option<&dyn PolicyUpdate>,
+    policy: &dyn PolicyUpdate,
     environment: &LayoutEnvironment,
 ) -> Emitted {
     if shell == cranpose_core::RecyclableShell::Pooled {
-        let held = policy.map_or_else(StoredMeasurePolicy::empty, PolicyUpdate::held);
-        node.fill_pooled(held, *environment);
+        node.fill_pooled(policy.held(), *environment);
     }
     modifier.fill_modifier(node);
     if node
@@ -334,18 +335,6 @@ fn fill_layout_node(
     }
 }
 
-#[inline]
-fn apply_policy_update(policy: Option<&dyn PolicyUpdate>, node: &mut LayoutNode) {
-    match policy {
-        Some(policy) => policy.update(node),
-        None => {
-            if !node.has_empty_measure_policy() {
-                node.set_stored_measure_policy(StoredMeasurePolicy::empty());
-            }
-        }
-    }
-}
-
 // Emits and updates a layout node; returns it, the composition locals its
 // modifier provides and whether it holds children. The node keeps the policy
 // it holds while `policy` equals it. One body for every policy and modifier,
@@ -355,23 +344,18 @@ fn apply_policy_update(policy: Option<&dyn PolicyUpdate>, node: &mut LayoutNode)
 fn emit_layout_node(
     composer: &cranpose_core::Composer,
     modifier: &mut dyn NodeModifier,
-    policy: Option<&dyn PolicyUpdate>,
+    policy: &dyn PolicyUpdate,
     environment: LayoutEnvironment,
 ) -> (NodeId, Vec<cranpose_core::ProvidedValue>, HeldChildren) {
     let provided = modifier.provided_locals();
     let mut args = (&mut *modifier, policy, environment);
     let (id, emitted) = composer.emit_recyclable_node_with(
         &mut args,
-        |args| {
-            let held = args
-                .1
-                .map_or_else(StoredMeasurePolicy::empty, PolicyUpdate::held);
-            LayoutNode::fresh(held, args.2)
-        },
+        |args| LayoutNode::fresh(args.1.held(), args.2),
         |args, node: &mut LayoutNode, shell| fill_layout_node(node, shell, args.0, args.1, &args.2),
         |args, node: &mut LayoutNode| {
             args.0.set_on(node);
-            apply_policy_update(args.1, node);
+            args.1.update(node);
             node.set_environment(&args.2);
             if node.children.is_empty() {
                 Emitted::KeptEmpty
@@ -387,7 +371,7 @@ fn emit_layout_node(
         Emitted::MadeReadingLocals => {
             if let Err(err) = composer.with_node_mut(id, |node: &mut LayoutNode| {
                 modifier.set_on(node);
-                apply_policy_update(policy, node);
+                policy.update(node);
                 node.set_environment(&environment);
             }) {
                 debug_assert!(false, "failed to update Layout node: {err}");

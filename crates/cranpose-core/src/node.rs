@@ -330,7 +330,10 @@ pub fn bubble_layout_dirty_in_composer<N: Node + 'static>(node_id: NodeId) {
 /// mutating nodes via `with_node_mut`.
 pub fn bubble_measure_dirty_in_composer(node_id: NodeId) {
     with_current_composer(|composer| {
-        composer.queue_dirty_bubble(node_id, DirtyBubble::MEASURE);
+        composer.queue_command(Command::BubbleDirty {
+            node_id,
+            bubble: DirtyBubble::MEASURE,
+        });
     });
 }
 

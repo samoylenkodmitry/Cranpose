@@ -1,6 +1,7 @@
 use super::{
-    CheckedU32Delta, DetachedGroup, GroupRecord, NodeRecord, NodeSlotUpdate, SlotTable,
-    checked_u32_delta, checked_usize_to_i64, checked_usize_to_u32, table::mutation::AncestorSpans,
+    CheckedU32Delta, DetachedGroup, FoundNodeRecord, GroupRecord, NodeRecord, NodeSlotUpdate,
+    PeekNodeOutcome, ReuseLookupMode, SlotTable, checked_u32_delta, checked_usize_to_i64,
+    checked_usize_to_u32, table::mutation::AncestorSpans,
 };
 use crate::{AnchorId, NodeId};
 
@@ -162,67 +163,51 @@ impl SlotTable {
         (NodeSlotUpdate::Inserted { id, generation }, deferred)
     }
 
-    pub(super) fn find_node_record_by_source_at(
+    pub(super) fn peek_node_for_emit_at(
         &self,
         group_index: usize,
-        from_index: usize,
-        source: crate::Key,
-        skip_matches: usize,
-    ) -> Option<(usize, NodeId, u32)> {
-        let records = self.group_node_records_at(group_index);
-        if from_index >= records.len() {
-            return None;
-        }
-        let mut remaining = skip_matches;
-        if let Some(target_id) = self.source_interner.lookup(source) {
-            for (index, record) in records.iter().enumerate().skip(from_index) {
-                if record.source_id() == target_id {
-                    if remaining == 0 {
-                        return Some((index, record.id(), record.generation));
-                    }
-                    remaining -= 1;
-                }
-            }
-            None
-        } else if self.source_interner.is_full() {
-            for (index, record) in records.iter().enumerate().skip(from_index) {
-                if self.group_side.node_source(record, &self.source_interner) == source {
-                    if remaining == 0 {
-                        return Some((index, record.id(), record.generation));
-                    }
-                    remaining -= 1;
-                }
-            }
-            None
-        } else {
-            None
-        }
-    }
-
-    pub(super) fn peek_in_place_node_at(
-        &self,
-        group_index: usize,
-        node_index: usize,
+        node_cursor: usize,
         mixed_source: crate::Key,
-        parent_hint: Option<NodeId>,
         child_groups_before: u32,
-    ) -> Option<(NodeId, u32)> {
-        let record = self.group_node_records_at(group_index).get(node_index)?;
-        if record.parent_id.get() != parent_hint
-            || record.lifecycle() != super::NodeLifecycle::Active
-            || record.has_spilled_child_groups()
-            || u32::from(record.inline_child_groups_before()) != child_groups_before
-        {
-            return None;
-        }
-        let matches_source = if let Some(target_id) = self.source_interner.lookup(mixed_source) {
-            record.source_id() == target_id
-        } else if self.source_interner.is_full() {
-            self.group_side.node_source(record, &self.source_interner) == mixed_source
-        } else {
-            false
+        skip_matches: usize,
+        mode: ReuseLookupMode,
+    ) -> PeekNodeOutcome {
+        let records = self.group_node_records_at(group_index);
+        let Some(at_cursor) = records.get(node_cursor) else {
+            return PeekNodeOutcome::Missing;
         };
-        matches_source.then(|| (record.id(), record.generation))
+        if let Some(target_id) = self.source_interner.lookup(mixed_source) {
+            if mode == ReuseLookupMode::InPlaceIfUnmoved
+                && at_cursor.source_id() == target_id
+                && record_allows_in_place_reuse(at_cursor, child_groups_before)
+            {
+                return PeekNodeOutcome::ReusedInPlace {
+                    found: FoundNodeRecord::new(node_cursor, at_cursor),
+                    slot_parent: at_cursor.parent_id.get(),
+                };
+            }
+            return find_matching_record(records, node_cursor, skip_matches, |record| {
+                record.source_id() == target_id
+            });
+        }
+        if !self.source_interner.is_full() {
+            return PeekNodeOutcome::Missing;
+        }
+        if mode == ReuseLookupMode::InPlaceIfUnmoved
+            && self
+                .group_side
+                .node_source(at_cursor, &self.source_interner)
+                == mixed_source
+            && record_allows_in_place_reuse(at_cursor, child_groups_before)
+        {
+            return PeekNodeOutcome::ReusedInPlace {
+                found: FoundNodeRecord::new(node_cursor, at_cursor),
+                slot_parent: at_cursor.parent_id.get(),
+            };
+        }
+        find_matching_record(records, node_cursor, skip_matches, |record| {
+            self.group_side.node_source(record, &self.source_interner) == mixed_source
+        })
     }
 
     pub(super) fn rotate_node_record_to_cursor_at(
@@ -323,4 +308,28 @@ impl SlotTable {
             group.node_start += start;
         }
     }
+}
+
+#[inline]
+fn record_allows_in_place_reuse(record: &NodeRecord, child_groups_before: u32) -> bool {
+    record.lifecycle() == super::NodeLifecycle::Active
+        && !record.has_spilled_child_groups()
+        && u32::from(record.inline_child_groups_before()) == child_groups_before
+}
+
+fn find_matching_record(
+    records: &[NodeRecord],
+    from_index: usize,
+    mut remaining: usize,
+    mut matches: impl FnMut(&NodeRecord) -> bool,
+) -> PeekNodeOutcome {
+    for (index, record) in records.iter().enumerate().skip(from_index) {
+        if matches(record) {
+            if remaining == 0 {
+                return PeekNodeOutcome::Adopt(FoundNodeRecord::new(index, record));
+            }
+            remaining -= 1;
+        }
+    }
+    PeekNodeOutcome::Missing
 }

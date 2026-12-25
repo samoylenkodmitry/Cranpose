@@ -6,7 +6,7 @@ mod group;
 mod key_state;
 mod keys;
 mod nodes;
-pub(crate) use nodes::{FoundNodeRecord, InPlaceParent, PeekNodeOutcome};
+pub(crate) use nodes::{FoundNodeRecord, PeekNodeOutcome, ReuseLookupMode};
 mod payload;
 mod siblings;
 mod state;

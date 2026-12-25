@@ -58,6 +58,11 @@ impl PackedSemanticsReach {
     const NONE: Self = Self(0);
 
     #[inline]
+    const fn for_empty_policy(empty: bool) -> Self {
+        Self(if empty { EMPTY_MEASURE_POLICY_BIT } else { 0 })
+    }
+
+    #[inline]
     fn with_reach(self, reach: SemanticsReach) -> Self {
         let mut bits = (self.0 & !REACH_MASK) | REACH_PRESENT_BIT;
         if reach.is_modal {
@@ -230,6 +235,7 @@ impl LayoutNode {
             crate::density::DEFAULT_DENSITY_ID,
             is_virtual,
             ModifierChainHandle::detached_unrevised(LayoutEnvironment::default().direction),
+            PackedSemanticsReach::NONE,
         );
         shell
             .flags
@@ -248,18 +254,13 @@ impl LayoutNode {
         let is_empty_policy = measure_policy.is_empty();
         let parts = Self::new_parts(measure_policy);
         let density_id = crate::density::intern_density(environment.density);
-        let node = Self::without_modifier_with_chain(
+        Self::without_modifier_with_chain(
             parts,
             density_id,
             false,
             ModifierChainHandle::detached_unrevised(environment.direction),
-        );
-        node.semantics_reach.set(
-            node.semantics_reach
-                .get()
-                .with_empty_measure_policy(is_empty_policy),
-        );
-        node
+            PackedSemanticsReach::for_empty_policy(is_empty_policy),
+        )
     }
 
     // Makes this pooled shell the node a composition makes in `environment`
@@ -301,11 +302,7 @@ impl LayoutNode {
         }
         *density_id = crate::density::intern_density(environment.density);
         flags.set(FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW);
-        semantics_reach.set(
-            semantics_reach
-                .get()
-                .with_empty_measure_policy(is_empty_policy),
-        );
+        semantics_reach.set(PackedSemanticsReach::for_empty_policy(is_empty_policy));
         modifier_chain.reset_for_fill(environment.direction);
         #[cfg(feature = "inspection")]
         {
@@ -327,11 +324,7 @@ impl LayoutNode {
             density_id,
             is_virtual,
             ModifierChainHandle::detached(environment.direction),
-        );
-        node.semantics_reach.set(
-            node.semantics_reach
-                .get()
-                .with_empty_measure_policy(is_empty_policy),
+            PackedSemanticsReach::for_empty_policy(is_empty_policy),
         );
         node.sync_modifier_chain(&modifier, None, None, ModifierApply::Set);
         node
@@ -345,6 +338,7 @@ impl LayoutNode {
         density_id: u16,
         is_virtual: bool,
         modifier_chain: ModifierChainHandle,
+        semantics_reach: PackedSemanticsReach,
     ) -> Self {
         let initial_flags =
             FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW | if is_virtual { FLAG_IS_VIRTUAL } else { 0 };
@@ -355,7 +349,7 @@ impl LayoutNode {
             density_id,
             children: NodeChildren::Empty,
             flags: Cell::new(initial_flags),
-            semantics_reach: Cell::new(PackedSemanticsReach::NONE),
+            semantics_reach: Cell::new(semantics_reach),
             parent: NodeIdCell::new(None),
             id: NodeIdCell::new(None),
             owner_context_id: Cell::new(None),

@@ -22,7 +22,6 @@ use crate::{
 mod below_group;
 mod composable_group;
 pub(crate) mod detach;
-mod dirty_bubbles;
 mod movable;
 mod movable_owners;
 mod parent_frame;
@@ -173,7 +172,6 @@ pub(crate) struct ComposerCore {
     pub(crate) subcompose_stack: RefCell<SubcomposeStack>,
     pub(crate) root: Cell<Option<NodeId>>,
     pub(crate) commands: RefCell<PassCommands>,
-    pub(crate) dirty_bubbles: dirty_bubbles::DirtyBubbleSeen,
     pub(crate) scope_stack: RefCell<Vec<ScopeFrame>>,
     subcomposition_owner_scope: RefCell<Option<RecomposeScope>>,
     pub(crate) local_stack: RefCell<LocalStackSnapshot>,
@@ -300,7 +298,6 @@ impl ComposerCore {
             subcompose_stack: RefCell::default(),
             root: Cell::new(root),
             commands: RefCell::default(),
-            dirty_bubbles: dirty_bubbles::DirtyBubbleSeen::default(),
             scope_stack: RefCell::new(scope_stack),
             subcomposition_owner_scope: RefCell::new(None),
             local_stack: RefCell::new(None),
@@ -349,7 +346,6 @@ impl ComposerCore {
             subcompose_stack,
             root,
             commands,
-            dirty_bubbles,
             scope_stack,
             subcomposition_owner_scope,
             local_stack,
@@ -385,7 +381,6 @@ impl ComposerCore {
         if commands.has_work() {
             std::mem::take(commands).release(None);
         }
-        dirty_bubbles.clear_mut();
         scope_stack.get_mut().clear();
         *subcomposition_owner_scope.get_mut() = None;
         *local_stack.get_mut() = None;
@@ -407,7 +402,6 @@ impl ComposerCore {
     /// Lets go of what the finished pass composed under: its stacks, locals,
     /// owner scope and side effects.
     fn park(&mut self) {
-        self.dirty_bubbles.clear_mut();
         self.slot_hosts.clear_mut();
         self.parent_stack.get_mut().clear();
         self.scope_stack.get_mut().clear();
@@ -665,9 +659,6 @@ impl Composer {
     }
 
     pub(crate) fn queue_command(&self, command: Command) {
-        if command.may_reparent() {
-            self.core.dirty_bubbles.clear();
-        }
         let mut commands = self.commands_mut();
         commands.push(command);
         if commands.len() >= COMMAND_FLUSH_THRESHOLD {
@@ -676,7 +667,10 @@ impl Composer {
     }
 
     pub(crate) fn enqueue_semantics_invalidation(&self, id: NodeId) {
-        self.queue_dirty_bubble(id, DirtyBubble::SEMANTICS);
+        self.queue_command(Command::BubbleDirty {
+            node_id: id,
+            bubble: DirtyBubble::SEMANTICS,
+        });
     }
 
     pub(crate) fn scope_stack(&self) -> RefMut<'_, Vec<ScopeFrame>> {

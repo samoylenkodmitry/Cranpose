@@ -77,7 +77,6 @@ impl Composer {
     #[cold]
     #[inline(never)]
     pub(crate) fn park_disposals_after_error(&self, host: &SlotsHost) {
-        self.core.dirty_bubbles.clear();
         let mut commands = self.commands_mut();
         commands.clear_structural_commands();
         commands.disposals.mark_retry_and_clear_updates();
@@ -99,7 +98,6 @@ impl Composer {
             self.park_disposals_after_error(host);
             return Err(err);
         }
-        self.core.dirty_bubbles.clear();
         // No composer is current here, so no node queues a command.
         let mut commands = self.core.commands.borrow_mut();
         commands.apply_batch(&ApplyBatchContext {
@@ -323,7 +321,6 @@ impl Composer {
         if self.core.has_latched_error.get() {
             return Ok(());
         }
-        self.core.dirty_bubbles.clear();
         let mut applier = self.borrow_applier();
         // Outside the borrow: a node may queue a command when one reaches it.
         ApplyingCommands::of(&self.core.commands)
