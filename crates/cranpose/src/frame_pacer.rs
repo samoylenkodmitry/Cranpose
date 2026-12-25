@@ -39,7 +39,9 @@
 //! vsync ahead, or two: the first of them starts right after the frame before
 //! it, with the time of the next vsync, so an animation goes on at its pace. A
 //! launch that missed enough refreshes runs unpaced until it keeps up, and is
-//! paced with two frames queued from then on.
+//! paced with two frames queued from then on. A frame that joins the queue is
+//! on trial: it leaves again where it gives the others less than half a period
+//! ([`FrameQueue`]).
 //!
 //! Two frames queued hold until no frame came late for a while: none that one
 //! frame queued would have shown a refresh later. One gets frames to the
@@ -89,7 +91,7 @@
 
 use crate::{
     displayed_frame::DisplayedFrame,
-    frame_queue::{BUFFERED_DEPTH, FrameQueue, Queued, queue_depth},
+    frame_queue::{BUFFERED_DEPTH, FrameQueue, Kept, Queued, queue_depth},
     vsync_period::next_vsync_ns,
 };
 
@@ -305,7 +307,15 @@ impl FramePacer {
     /// Records what the display said about a frame.
     pub(crate) fn record_displayed(&mut self, frame: &DisplayedFrame, vsync_period_ns: i64) {
         let queued = self.queued(frame, vsync_period_ns);
-        self.queue.note_presents_behind(frame.present.queued_behind);
+        self.queue.note_kept(
+            frame.shown_ns,
+            Kept {
+                least_ns: frame.least_spare_ns(vsync_period_ns),
+                most_ns: frame.most_spare_ns(vsync_period_ns),
+                presents_behind: frame.present.queued_behind,
+            },
+            vsync_period_ns,
+        );
         self.record_shown(frame.shown_ns, queued, vsync_period_ns);
         self.record_spare(frame, queued, vsync_period_ns);
     }
@@ -360,7 +370,8 @@ impl FramePacer {
     fn record_shown(&mut self, shown_ns: i64, queued: Queued, vsync_period_ns: i64) {
         let gap = self.last_shown_ns.map(|previous| shown_ns - previous);
         self.last_shown_ns = Some(shown_ns);
-        if gap.is_some_and(|gap| gap > vsync_period_ns * SHOWN_FRESH_VSYNCS) {
+        let rested = gap.is_some_and(|gap| gap > vsync_period_ns * SHOWN_FRESH_VSYNCS);
+        if rested {
             self.queue.note_rest();
         }
         self.queue.note_depth(shown_ns, queued, vsync_period_ns);
@@ -371,11 +382,19 @@ impl FramePacer {
         if self.misses.len() == MISS_WINDOW {
             self.misses.remove(0);
         }
-        self.misses.push(gap.is_some_and(|gap| {
+        let missed = gap.is_some_and(|gap| {
             (stage.counts_long_gaps() && gap <= 0)
                 || (gap * 2 > vsync_period_ns * 3
                     && (stage.counts_long_gaps() || gap <= vsync_period_ns * 3))
-        }));
+        });
+        self.misses.push(missed);
+        if missed && !rested {
+            if stage.launching() {
+                self.queue.note_lost_refresh_at_launch();
+            } else {
+                self.queue.note_lost_refresh();
+            }
+        }
         if stage.level.misses_to_rise().is_some_and(|threshold| {
             self.misses
                 .iter()
@@ -387,7 +406,7 @@ impl FramePacer {
             self.rise(stage, shown_ns);
         }
         let aim = self.stage.and_then(|stage| stage.level.depth());
-        if aim.is_some_and(|depth| self.queue.hold(depth, shown_ns)) {
+        if aim.is_some_and(|depth| self.queue.hold(depth, shown_ns, vsync_period_ns)) {
             // This takes a frame out of the queue, as giving up a slot does.
             self.last_skip_ns = Some(shown_ns);
         }
@@ -417,7 +436,9 @@ impl FramePacer {
             }
             Level::Buffered => {
                 let waited = i64::from(queued.most.saturating_sub(1)).max(i64::from(held_two));
-                let at_one_ns = frame.most_spare_ns(vsync_period_ns) - waited * vsync_period_ns;
+                let most_ns = frame.most_spare_ns(vsync_period_ns);
+                let spare_ns = self.queue.most_spare_ns(most_ns);
+                let at_one_ns = spare_ns - waited * vsync_period_ns;
                 let early_ns = at_one_ns + Level::Early.head_start_ns(vsync_period_ns);
                 if early_ns < 0 {
                     let hold_ns = self.holds_ns[0];
@@ -540,7 +561,7 @@ impl FramePacer {
         let below = match (stage.level, stage.until_ns) {
             (Level::Shallow, until) => (until.is_none_or(|until| now_ns >= until)
                 && (self.frames_keep(SHALLOW_ROOM_NS) == Some(false)
-                    || (self.below == Level::Early && self.queue.overfull(1))))
+                    || (self.below == Level::Early && self.queue.overfull(1, vsync_period_ns))))
             .then_some(Level::Early),
             (Level::Early, _) => {
                 let room_ns = Level::Early.head_start_ns(vsync_period_ns) + 2 * SHALLOW_ROOM_NS;
@@ -720,7 +741,7 @@ impl FramePacer {
             .is_some_and(|skipped_at| now_ns - skipped_at < SKIP_SPACING_NS);
         if skipped_recently
             || self.queue.vsyncs_ahead() > 0
-            || !self.queue.overfull(depth)
+            || !self.queue.overfull(depth, vsync_period_ns)
             || !self.shown_recently(now_ns, vsync_period_ns)
         {
             return false;

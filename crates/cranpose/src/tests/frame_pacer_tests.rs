@@ -4,6 +4,13 @@ use crate::{
     frame_queue::{FULL_HISTORY, HISTORY},
 };
 
+#[path = "paced_app.rs"]
+mod paced_app;
+#[path = "queue_trial_tests.rs"]
+mod queue_trial;
+
+use paced_app::{AnimatedApp, steps, waited};
+
 const VSYNC: i64 = 16_666_667;
 
 /// [`BUFFERED_MISSES_TO_RISE`] as a count of misses to run.
@@ -450,241 +457,6 @@ fn the_first_missed_vsync_at_one_frame_queued_buffers_another() {
     assert_eq!(level(&mut pacer, now), Some(Level::Buffered));
 }
 
-// A frame that the display has not shown: the vsync whose content it holds,
-// when it is queued, and when the GPU is done with it.
-#[derive(Clone, Copy)]
-struct Made {
-    time: i64,
-    queued: i64,
-    ready: i64,
-}
-
-// What a refresh showed: the time of the frame and how many whole periods it
-// waited in the queue, `None` without a new one.
-#[derive(Clone, Copy, Debug)]
-struct Refresh {
-    shown: Option<i64>,
-    waited: Option<i64>,
-}
-
-// The frames that the renderer takes before one of them is queued.
-const FRAMES_IN_FLIGHT: usize = 2;
-
-// The display of the Mate 20 X, as a trace of a launch of the gauntlet recorded
-// it. Its compositor takes a queued frame 14.6 ms before the refresh that shows
-// it (14.2 to 14.7 in nine of ten frames) and still shows it when the GPU ends
-// 4 ms before the refresh. The vsync callback comes after the refresh.
-const TAKEN_BEFORE_NS: i64 = 14_600_000;
-const READY_BEFORE_NS: i64 = 4_000_000;
-const CALLBACK_AFTER_NS: i64 = 1_700_000;
-
-// What a pass of the loop takes.
-const PASS_NS: i64 = 100_000;
-
-// How much sooner than asked a timer wakes the loop: it counts whole
-// milliseconds.
-const TIMER_EARLY_NS: i64 = 300_000;
-
-// That display and the loop of an app that animates by the frame clock, from
-// its launch. The loop hears of a refresh `report` after it.
-struct AnimatedApp {
-    pacer: FramePacer,
-    now: i64,
-    // How long a frame takes from its start until it is queued, and the GPU
-    // from then on.
-    work: i64,
-    gpu: i64,
-    report: i64,
-    // The last vsync that a callback told of, whether the loop asked for the
-    // next one, and when the loop wakes by itself.
-    vsync: i64,
-    asked: bool,
-    wake: i64,
-    last_tick: Option<i64>,
-    due: bool,
-    // Whether the app has an update to make that needs no tick, after every
-    // frame.
-    updates: bool,
-    made: std::collections::VecDeque<Made>,
-    unheard: std::collections::VecDeque<DisplayedFrame>,
-}
-
-impl AnimatedApp {
-    // The gauntlet at tier 12 on the Mate 20 X: the first frame takes 45 ms,
-    // the next ones 8 ms while the phone runs at its launch clocks.
-    fn launch(report: i64) -> Self {
-        Self {
-            pacer: FramePacer::default(),
-            now: SETTLED,
-            work: 45_000_000,
-            gpu: 7_000_000,
-            report,
-            vsync: 0,
-            asked: true,
-            wake: i64::MAX,
-            last_tick: None,
-            due: false,
-            updates: false,
-            made: std::collections::VecDeque::new(),
-            unheard: std::collections::VecDeque::new(),
-        }
-    }
-
-    // The refresh before the callback at `now`.
-    fn shows(&mut self) -> Refresh {
-        let refresh = self.now - CALLBACK_AFTER_NS;
-        let shown = self.made.pop_front_if(|frame| {
-            frame.queued <= refresh - TAKEN_BEFORE_NS && frame.ready <= refresh - READY_BEFORE_NS
-        });
-        let margin = shown.map(|frame| refresh - TAKEN_BEFORE_NS - frame.ready);
-        let behind = self.made.iter().filter(|frame| frame.queued < refresh);
-        let queued_behind = behind.count();
-        self.unheard.extend(shown.map(|frame| DisplayedFrame {
-            shown_ns: refresh,
-            present: ShownPresent {
-                queued_behind,
-                present_returned_ns: frame.queued,
-            },
-            margin_ns: refresh - TAKEN_BEFORE_NS - frame.ready,
-        }));
-        Refresh {
-            shown: shown.map(|frame| frame.time),
-            waited: margin.map(|margin| margin.div_euclid(VSYNC)),
-        }
-    }
-
-    // One pass of the loop at `now`, as the event loop of Android makes it.
-    fn passes(&mut self, now: i64) {
-        let hears = |frame: &mut DisplayedFrame| now >= frame.shown_ns + self.report;
-        while let Some(frame) = self.unheard.pop_front_if(hears) {
-            self.pacer.record_displayed(&frame, VSYNC);
-        }
-        if let Some(tick) = self.pacer.tick_ns(now, self.last_tick, self.vsync, VSYNC) {
-            self.last_tick = Some(tick);
-            self.due = true;
-        }
-        if (self.due || self.updates)
-            && self.credit_back(now).is_none()
-            && self.pacer.begin_frame(now, self.vsync, VSYNC)
-            && std::mem::take(&mut self.due)
-        {
-            let before = self.made.back().map_or(0, |frame| frame.queued);
-            let queued = (now + self.work).max(before + 1_000_000);
-            self.made.push_back(Made {
-                time: self.last_tick.expect("a due frame has ticked"),
-                queued,
-                ready: queued + self.gpu,
-            });
-        }
-        self.wake = self.next_wake(now).max(now + PASS_NS);
-    }
-
-    // When the renderer takes another frame, if it takes none at `now`.
-    fn credit_back(&self, now: i64) -> Option<i64> {
-        let mut in_flight = self.made.iter().rev().filter(|frame| frame.queued > now);
-        in_flight
-            .nth(FRAMES_IN_FLIGHT - 1)
-            .map(|frame| frame.queued)
-    }
-
-    // When the loop wakes by itself after a pass at `now`: for the credit of a
-    // due frame, for its slot, or for the next tick. It asks for the callback
-    // of the next vsync where the pacer names no time.
-    fn next_wake(&mut self, now: i64) -> i64 {
-        let vsync = self.vsync;
-        let own = if !self.due && !self.updates {
-            let tick = self.pacer.early_tick(now, self.last_tick, vsync, VSYNC);
-            tick.map(|tick| match tick {
-                EarlyTick::Due(_) => now,
-                EarlyTick::At(at) => at,
-            })
-        } else if let Some(back) = self.credit_back(now) {
-            Some(back)
-        } else {
-            self.pacer.wake_ns(now, vsync, VSYNC)
-        };
-        let next = self
-            .pacer
-            .vsync_wake(now, vsync, VSYNC, FrameStartMode::Regular);
-        let timer = match next {
-            VsyncWake::Callback => {
-                self.asked = true;
-                None
-            }
-            VsyncWake::At(at) => Some(at),
-        };
-        own.into_iter()
-            .chain(timer)
-            .min()
-            .map_or(i64::MAX, |at| at - TIMER_EARLY_NS)
-    }
-
-    // The callback of the vsync at `now`, which the loop hears if it asked.
-    fn calls_back(&mut self) {
-        if std::mem::take(&mut self.asked) {
-            self.vsync = self.now;
-            self.wake = self.now;
-        }
-    }
-
-    // A refresh while the loop runs.
-    fn refresh(&mut self) -> Refresh {
-        let refresh = self.shows();
-        self.calls_back();
-        self.wake = self.wake.max(self.now + PASS_NS);
-        let end = self.now + VSYNC;
-        while self.wake < end {
-            self.passes(self.wake);
-        }
-        self.now = end;
-        refresh
-    }
-
-    // A refresh while the loop is blocked.
-    fn refresh_blocked(&mut self) -> Refresh {
-        let refresh = self.shows();
-        self.calls_back();
-        self.now += VSYNC;
-        refresh
-    }
-
-    // `count` refreshes while nothing moves: the loop asks for no frame.
-    fn rests(&mut self, count: usize) {
-        for _ in 0..count {
-            self.shows();
-            self.now += VSYNC;
-        }
-        self.last_tick = Some(self.vsync);
-        self.due = false;
-        self.asked = false;
-        self.wake = self.now;
-    }
-
-    fn refreshes(&mut self, count: usize) -> Vec<Refresh> {
-        (0..count).map(|_| self.refresh()).collect()
-    }
-}
-
-// The vsyncs between the times of the frames that `refreshes` showed one after
-// the other; every refresh showed one.
-fn steps(refreshes: &[Refresh]) -> Vec<i64> {
-    let times: Vec<i64> = refreshes
-        .iter()
-        .map(|refresh| refresh.shown.expect("every refresh shows a new frame"))
-        .collect();
-    times
-        .windows(2)
-        .map(|pair| (pair[1] - pair[0] + VSYNC / 2) / VSYNC)
-        .collect()
-}
-
-fn waited(refreshes: &[Refresh]) -> Vec<i64> {
-    refreshes
-        .iter()
-        .map(|refresh| refresh.waited.expect("every refresh shows a new frame"))
-        .collect()
-}
-
 // A launch that missed a vsync, and whose frames take 22 ms once the phone
 // lowers its clocks.
 fn launch_that_slows_down(report: i64) -> AnimatedApp {
@@ -954,19 +726,19 @@ fn frames_that_the_compositor_holds_count_as_queued() {
     }
 }
 
-// Runs a second at two frames queued, every frame with `queued_behind` presents
-// behind it and `spare_ns` until the first start is given up and `shorter_ns`
-// from then on. Returns how many were given up.
-fn starts_given_up(queued_behind: usize, spare_ns: i64, shorter_ns: i64) -> (i64, FramePacer) {
+// Runs a second at two frames queued. Every frame has `queued_behind` presents
+// behind it and `spare_ns` until the first start is given up, and then one less
+// for each such start and `shorter_ns`. Returns how many were given up.
+fn starts_given_up(queued_behind: usize, spare_ns: i64, shorter_ns: i64) -> (usize, FramePacer) {
     let mut pacer = buffered();
-    let mut given_up = 0;
+    let mut given_up: usize = 0;
     let mut vsync = margin_run(&mut pacer, STUFFED, 1, spare_ns);
     for _ in 0..60 {
         let spare = if given_up == 0 { spare_ns } else { shorter_ns };
         let mut frame = displayed(vsync, spare);
-        frame.present.queued_behind = queued_behind;
+        frame.present.queued_behind = queued_behind - given_up;
         pacer.record_displayed(&frame, VSYNC);
-        given_up += i64::from(!begin_at(&mut pacer, vsync));
+        given_up += usize::from(!begin_at(&mut pacer, vsync));
         vsync += VSYNC;
     }
     (given_up, pacer)
