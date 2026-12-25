@@ -1517,7 +1517,7 @@ use glyph_draws::{
 };
 use glyph_instance::{GLYPH_QUAD_CORNERS, TurnedGlyph};
 use image_draws::{
-    ImageBindGroups, ImageBinding, ImageUvRect, ImageVariant, create_image_pipeline, sampling_under,
+    ImageBindGroups, ImageBinding, ImageVariant, create_image_pipeline, sampling_under,
 };
 #[cfg(test)]
 pub(crate) use shape_pipeline::ShapeVariant;

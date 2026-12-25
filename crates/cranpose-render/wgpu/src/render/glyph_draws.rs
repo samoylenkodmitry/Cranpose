@@ -281,12 +281,9 @@ impl GlyphInstances {
 
     /// Moves the upright quads from `from` on by `shift` (see
     /// [`PlacementData::of`]).
-    pub(crate) fn shift_plain(&mut self, from: usize, [x, y]: [f32; 2]) {
+    pub(crate) fn shift_plain(&mut self, from: usize, shift: [f32; 2]) {
         for glyph in &mut self.plain[from..] {
-            glyph.rect[0] += x;
-            glyph.rect[1] += y;
-            glyph.rect[2] += x;
-            glyph.rect[3] += y;
+            *glyph = glyph.moved(shift);
         }
     }
 }
@@ -302,14 +299,14 @@ pub(super) fn glyph_clip_edges(clip: Rect, root_scale: f32) -> [f32; 4] {
     ]
 }
 
-/// Where the glyph quads of a text are cut, in the quads' own space. Under a
-/// turned viewport the cut is the text's `clip` itself, before the turn,
-/// which no scissor can follow; the text then draws without one. Otherwise
-/// it is the pixel edges of the text's `scissor`, its draw rect within its
-/// clip: cut there, the quads cover exactly the pixels the scissor would
-/// pass, with the same texels, so the text needs no scissor of its own and
-/// draws in one call with its neighbours, even where a last line's
-/// descenders or a glyph's padding reach past its draw rect.
+// Where the glyph quads of a text are cut, in the quads' own space. Under a
+// turned viewport the cut is the text's `clip` itself, before the turn,
+// which no scissor can follow; the text then draws without one. Otherwise
+// it is the pixel edges of the text's `scissor`, its draw rect within its
+// clip: cut there, glyphs on whole pixels cover exactly the pixels the
+// scissor would pass, with the same texels, so the text needs no scissor of
+// its own and draws in one call with its neighbours, even where a last line's
+// descenders or a glyph's padding reach past its draw rect.
 pub(super) fn glyph_cut_edges(
     clip: Option<Rect>,
     scissor: TargetRect,

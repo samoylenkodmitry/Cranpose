@@ -1,4 +1,5 @@
 use bytemuck::{Pod, Zeroable};
+use cranpose_ui_graphics::Rect;
 
 use crate::geometry::SegmentTransform;
 
@@ -6,29 +7,106 @@ use crate::geometry::SegmentTransform;
 // top-right, bottom-left, bottom-right.
 pub(super) const GLYPH_QUAD_CORNERS: u32 = 4;
 
-// One glyph quad as the glyph pipeline draws it: an instance whose four
-// corners the vertex stage picks from `rect` and `uv`.
+// Where the texels of a glyph start in the atlas: the left in the low 14 bits,
+// the top in the next 14, then the power of two that is the side of the atlas,
+// so a glyph queued before the atlas grew still finds its texels.
+#[repr(transparent)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct AtlasTexels(u32);
+
+impl AtlasTexels {
+    const TOP_SHIFT: u32 = 14;
+    const SIDE_SHIFT: u32 = 28;
+    const LEFT_MASK: u32 = Self::MAX_SIDE - 1;
+    // The longest side whose texels the bits can name.
+    pub(super) const MAX_SIDE: u32 = 1 << Self::TOP_SHIFT;
+
+    // The first texel of an atlas whose side is `side`, a power of two.
+    pub(super) fn of_atlas(side: u32) -> Self {
+        Self(side.ilog2() << Self::SIDE_SHIFT)
+    }
+
+    #[inline]
+    pub(super) fn moved(self, left: u16, top: u16) -> Self {
+        Self(self.0 + u32::from(left) + (u32::from(top) << Self::TOP_SHIFT))
+    }
+
+    // The left and top, and the share of the side that a texel is.
+    fn parts(self) -> ([u32; 2], f32) {
+        let left = self.0 & Self::LEFT_MASK;
+        let top = (self.0 >> Self::TOP_SHIFT) & Self::LEFT_MASK;
+        let side = 1_u32 << (self.0 >> Self::SIDE_SHIFT);
+        ([left, top], (side as f32).recip())
+    }
+}
+
+// One upright glyph as the glyph pipeline draws it: an instance whose four
+// corners the vertex stage makes, one pixel for each texel.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct GlyphInstance {
-    pub(super) rect: [f32; 4],
-    pub(super) uv: [f32; 4],
-    pub(super) uv_bounds: [f32; 4],
+    // Where its left top corner sits.
+    pub(super) place: [f32; 2],
+    pub(super) texels: AtlasTexels,
+    // The width and height of the quad, in pixels and in texels.
+    pub(super) size: [u16; 2],
     pub(super) color: [f32; 4],
 }
 
 impl GlyphInstance {
     // The target pixels the quad covers.
     pub(crate) fn pixels(&self) -> f64 {
-        let [left, top, right, bottom] = self.rect;
-        f64::from((right - left).max(0.0)) * f64::from((bottom - top).max(0.0))
+        let [width, height] = self.size;
+        f64::from(width) * f64::from(height)
     }
 
-    const ATTRIBS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-        0 => Float32x4,
-        1 => Float32x4,
-        2 => Float32x4,
-        3 => Float32x4
+    // Its left, top, right and bottom.
+    #[inline]
+    pub(super) fn rect(&self) -> [f32; 4] {
+        let ([x, y], [width, height]) = (self.place, self.size);
+        [x, y, x + f32::from(width), y + f32::from(height)]
+    }
+
+    #[inline]
+    pub(super) fn moved(mut self, [dx, dy]: [f32; 2]) -> Self {
+        self.place[0] += dx;
+        self.place[1] += dy;
+        self
+    }
+
+    // Whether `visible` shows a part of it, whose pixels are `scale` to the unit.
+    pub(super) fn shows_in(&self, visible: Rect, scale: f32) -> bool {
+        let [left, top, right, bottom] = self.rect();
+        let logical = Rect {
+            x: left / scale,
+            y: top / scale,
+            width: (right - left) / scale,
+            height: (bottom - top) / scale,
+        };
+        logical.intersect(visible).is_some()
+    }
+
+    // The glyph with the corners of its texels, and of the box around their
+    // centers, as shares of the atlas side. A texel's share of the side, a power
+    // of two, is exact, and so are its products.
+    pub(super) fn quad(&self) -> GlyphQuad {
+        let ([x, y], texel) = self.texels.parts();
+        let ([x, y], [width, height]) = ([x as f32, y as f32], self.size);
+        let uv = [x, y, x + f32::from(width), y + f32::from(height)];
+        let centers = [uv[0] + 0.5, uv[1] + 0.5, uv[2] - 0.5, uv[3] - 0.5];
+        GlyphQuad {
+            rect: self.rect(),
+            uv: uv.map(|at| at * texel),
+            uv_bounds: centers.map(|at| at * texel),
+            color: self.color,
+        }
+    }
+
+    // The place, the texels and the size are one attribute, whose bits the
+    // vertex stage takes apart: a Mali loads each attribute in a cycle of its own.
+    const ATTRIBS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
+        0 => Uint32x4,
+        1 => Float32x4
     ];
 
     pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
@@ -39,6 +117,47 @@ impl GlyphInstance {
         }
     }
 
+    // The part of the glyph inside `edges` (left, top, right, bottom, in its
+    // own space); `None` when none of it is inside. A glyph that the edges
+    // cut inside a pixel stays whole, for the scissor to cut.
+    pub(crate) fn cut_to(self, edges: [f32; 4]) -> Option<Self> {
+        let side = |axis: usize| {
+            let size = f32::from(self.size[axis]);
+            let first = (edges[axis] - self.place[axis]).max(0.0);
+            let end = (edges[axis + 2] - self.place[axis]).min(size);
+            (first < end).then_some([first, end - first])
+        };
+        let [[left, width], [top, height]] = [side(0)?, side(1)?];
+        let cut = [left, top, width, height];
+        if cut.iter().any(|length| length.fract() != 0.0) {
+            return Some(self);
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "each is whole, from 0 to a side of the glyph"
+        )]
+        let [left_texels, top_texels, width, height] = cut.map(|length| length as u16);
+        Some(Self {
+            texels: self.texels.moved(left_texels, top_texels),
+            size: [width, height],
+            ..self.moved([left, top])
+        })
+    }
+}
+
+// A glyph as the turned program reads it, with the corners of its quad and
+// of its texels.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct GlyphQuad {
+    rect: [f32; 4],
+    uv: [f32; 4],
+    uv_bounds: [f32; 4],
+    color: [f32; 4],
+}
+
+impl GlyphQuad {
     // The part of the quad inside `edges` (left, top, right, bottom, in the
     // quad's own space), its atlas coordinates cut to match; `None` when
     // none of it is inside.
@@ -53,9 +172,8 @@ impl GlyphInstance {
         if rect[2] <= rect[0] || rect[3] <= rect[1] {
             return None;
         }
-        if rect == self.rect {
-            return Some(self);
-        }
+        // The sides of a glyph's texels are exact shares of the atlas, so a side
+        // that is not cut keeps its share.
         let [u0, v0, u1, v1] = self.uv;
         let u = |x: f32| u0 + (x - x0) / (x1 - x0) * (u1 - u0);
         let v = |y: f32| v0 + (y - y0) / (y1 - y0) * (v1 - v0);
@@ -91,7 +209,7 @@ impl GlyphInstance {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct TurnedGlyph {
-    glyph: GlyphInstance,
+    glyph: GlyphQuad,
     // The turn, row-major.
     turn: [f32; 4],
     // The turn's translation in `xy`.
@@ -108,7 +226,7 @@ impl TurnedGlyph {
         5 => Float32x4
     ];
 
-    pub(crate) fn new(glyph: GlyphInstance, turn: SegmentTransform) -> Self {
+    pub(crate) fn new(glyph: GlyphQuad, turn: SegmentTransform) -> Self {
         let (linear, [x, y], _) = turn.uniform_parts();
         Self {
             glyph,

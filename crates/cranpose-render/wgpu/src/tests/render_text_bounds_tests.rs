@@ -5,7 +5,10 @@ use cranpose_ui_graphics::{Color, Point};
 use super::*;
 use crate::{
     geometry::SegmentTransform,
-    render::glyph_draws::glyph_clip_edges,
+    render::{
+        glyph_draws::glyph_clip_edges,
+        glyph_instance::{AtlasTexels, GlyphQuad},
+    },
     scene::{DrawnText, TextDrawInit},
 };
 
@@ -87,40 +90,72 @@ fn text_bounds_preserve_logical_snapping_clipping_and_invalid_scale_rejection() 
     assert_eq!(text_draw_bounds(&draw, 2.0), None);
 }
 
-fn glyph(rect: [f32; 4], uv: [f32; 4]) -> GlyphInstance {
+// A glyph of 20 by 40 pixels at `place`, whose texels start at 256, 128 of an
+// atlas of 1,024 a side.
+fn glyph(place: [f32; 2]) -> GlyphInstance {
     GlyphInstance {
-        rect,
-        uv,
-        uv_bounds: uv,
+        place,
+        texels: AtlasTexels::of_atlas(1024).moved(256, 128),
+        size: [20, 40],
         color: [1.0; 4],
     }
 }
 
 #[test]
-fn a_glyph_quad_cut_by_a_clip_keeps_the_atlas_texels_it_still_shows() {
-    let quad = glyph([10.0, 20.0, 30.0, 60.0], [0.5, 0.25, 0.75, 0.75]);
+fn a_glyph_cut_by_a_clip_keeps_the_atlas_texels_it_still_shows() {
+    let quad = glyph([10.0, 20.0]);
     let cut = quad
-        .clipped_to([15.0, 0.0, 100.0, 40.0])
-        .expect("the clip keeps part of the quad");
-    assert_eq!(cut.rect, [15.0, 20.0, 30.0, 40.0]);
+        .cut_to([15.0, 0.0, 100.0, 40.0])
+        .expect("the clip keeps part of the glyph");
+    assert_eq!(cut.rect(), [15.0, 20.0, 30.0, 40.0]);
     assert_eq!(
-        cut.uv,
-        [0.5625, 0.25, 0.75, 0.5],
-        "a quarter of the width and half the height go, with their texels"
-    );
-    assert_eq!(
-        cut.uv_bounds, quad.uv_bounds,
-        "sampling stays inside the glyph"
+        cut.texels,
+        AtlasTexels::of_atlas(1024).moved(261, 128),
+        "the five columns the clip takes go with their texels"
     );
     assert_eq!(cut.color, quad.color);
 }
 
 #[test]
+fn a_glyph_that_a_clip_cuts_inside_a_pixel_stays_whole_for_the_scissor() {
+    let quad = glyph([10.25, 20.0]);
+    assert_eq!(quad.cut_to([15.0, 0.0, 100.0, 40.0]), Some(quad));
+}
+
+#[test]
 fn a_glyph_quad_inside_its_clip_is_left_alone_and_one_outside_it_is_dropped() {
-    let quad = glyph([10.0, 20.0, 30.0, 60.0], [0.5, 0.25, 0.75, 0.75]);
+    let quad = glyph([10.0, 20.0]);
+    assert_eq!(quad.cut_to([0.0, 0.0, 100.0, 100.0]), Some(quad));
+    assert_eq!(quad.cut_to([30.0, 0.0, 100.0, 100.0]), None);
+    assert_eq!(quad.cut_to([0.0, 60.0, 100.0, 100.0]), None);
+}
+
+#[test]
+fn a_turned_glyph_cut_by_a_clip_keeps_its_part_of_the_atlas_and_its_bounds() {
+    let quad = glyph([10.0, 20.0]).quad();
     assert_eq!(quad.clipped_to([0.0, 0.0, 100.0, 100.0]), Some(quad));
-    assert_eq!(quad.clipped_to([30.0, 0.0, 100.0, 100.0]), None);
-    assert_eq!(quad.clipped_to([0.0, 60.0, 100.0, 100.0]), None);
+    let cut = quad
+        .clipped_to([15.0, 0.0, 100.0, 40.0])
+        .expect("the clip keeps part of the glyph");
+    let corners = |quad: GlyphQuad| {
+        let [first, .., last] = quad.instant_corners();
+        let texels = |uv: [f32; 2]| uv.map(|part| part * 1024.0);
+        (
+            first.position,
+            texels(first.uv),
+            last.position,
+            texels(last.uv),
+        )
+    };
+    assert_eq!(
+        corners(cut),
+        ([15.0, 20.0], [261.0, 128.0], [30.0, 40.0], [276.0, 148.0])
+    );
+    assert_eq!(
+        cut.instant_corners()[0].uv_bounds,
+        quad.instant_corners()[0].uv_bounds,
+        "sampling stays inside the glyph"
+    );
 }
 
 #[test]

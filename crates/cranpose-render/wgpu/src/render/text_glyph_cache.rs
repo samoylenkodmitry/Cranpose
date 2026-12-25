@@ -399,10 +399,15 @@ pub(super) fn emit_exact_text_hit(
 ) {
     match exact {
         ExactHit::Empty => {}
-        ExactHit::Plain { instances, draw } => {
+        ExactHit::Plain {
+            instances,
+            moved,
+            draw,
+        } => {
             if !instances.is_empty() {
                 let start = glyph_instances.plain.len();
-                glyph_instances.plain.extend_from_slice(instances);
+                let moved = instances.iter().map(|glyph| glyph.moved(moved));
+                glyph_instances.plain.extend(moved);
                 let end = glyph_instances.plain.len();
                 let kind = match draw.alignment {
                     CachedPlainAlignment::Aligned => GlyphQuads::Aligned,
@@ -588,16 +593,33 @@ pub(super) fn emit_cut_run(
     let turned = !viewport.transform.is_identity();
     let start = out.instances.len_for(viewport.transform);
     let mut extent = GlyphExtent::EMPTY;
-    let clip_state = (cut.bounds, cut.raster_rect, cut.clip, cut.edges);
-    let space = (viewport, root_scale);
-    let kind = if turned {
-        let turned = &mut out.instances.turned;
-        emit_cached_turned(quads, delta, clip_state, space, turned);
+    let mut kind = if turned {
         GlyphQuads::Turned
     } else {
-        let plain = &mut out.instances.plain;
-        emit_cached_clipped_plain(quads, delta, clip_state, space, plain, &mut extent)
+        GlyphQuads::Aligned
     };
+    let whole = (cut.bounds).within_viewport(cut.raster_rect, cut.clip, viewport, root_scale);
+    let visible = visible_logical_rect(cut.clip, viewport, root_scale);
+    for glyph in quads {
+        let glyph = glyph.moved(delta);
+        if !whole && !visible.is_some_and(|visible| glyph.shows_in(visible, root_scale)) {
+            continue;
+        }
+        if turned {
+            let quad = glyph.quad();
+            if let Some(quad) = (cut.edges).map_or(Some(quad), |edges| quad.clipped_to(edges)) {
+                let turned = TurnedGlyph::new(quad, viewport.transform);
+                out.instances.turned.push(turned);
+            }
+        } else if let Some(glyph) = (cut.edges).map_or(Some(glyph), |edges| glyph.cut_to(edges)) {
+            let rect = glyph.rect();
+            if !glyph_rect_aligned(rect, viewport.offset) {
+                kind = GlyphQuads::Plain;
+            }
+            extent.add(rect);
+            out.instances.plain.push(glyph);
+        }
+    }
     let range = start..out.instances.len_for(viewport.transform);
     if let Some(stats) = out.hit_stats {
         stats.record_text_glyph_atlas_hits(u32::try_from(range.len()).unwrap_or(u32::MAX));
@@ -674,82 +696,6 @@ fn visible_logical_rect(
         Some(clip) => clip.intersect(viewport_rect),
         None => Some(viewport_rect),
     }
-}
-
-#[inline]
-fn for_each_cached_visible_glyph(
-    instances: &[GlyphInstance],
-    [dx, dy]: [f32; 2],
-    (run_bounds, raster_rect, clip, cut): (GlyphRunBounds, Rect, Option<Rect>, Option<[f32; 4]>),
-    (viewport, root_scale): (ViewportUniformParams, f32),
-    mut sink: impl FnMut(GlyphInstance),
-) {
-    let whole_visible = run_bounds.within_viewport(raster_rect, clip, viewport, root_scale);
-    let visible = (!whole_visible).then(|| visible_logical_rect(clip, viewport, root_scale));
-    for glyph in instances {
-        let rect = [
-            glyph.rect[0] + dx,
-            glyph.rect[1] + dy,
-            glyph.rect[2] + dx,
-            glyph.rect[3] + dy,
-        ];
-        if let Some(visible) = visible {
-            let Some(visible) = visible else {
-                break;
-            };
-            let logical = Rect {
-                x: rect[0] / root_scale,
-                y: rect[1] / root_scale,
-                width: (rect[2] - rect[0]) / root_scale,
-                height: (rect[3] - rect[1]) / root_scale,
-            };
-            if logical.intersect(visible).is_none() {
-                continue;
-            }
-        }
-        let shifted = GlyphInstance { rect, ..*glyph };
-        let shifted = match cut {
-            Some(edges) => shifted.clipped_to(edges),
-            None => Some(shifted),
-        };
-        if let Some(shifted) = shifted {
-            sink(shifted);
-        }
-    }
-}
-
-fn emit_cached_clipped_plain(
-    instances: &[GlyphInstance],
-    delta: [f32; 2],
-    clip_state: (GlyphRunBounds, Rect, Option<Rect>, Option<[f32; 4]>),
-    space: (ViewportUniformParams, f32),
-    plain: &mut Vec<GlyphInstance>,
-    extent: &mut GlyphExtent,
-) -> GlyphQuads {
-    let mut aligned = true;
-    for_each_cached_visible_glyph(instances, delta, clip_state, space, |shifted| {
-        aligned &= glyph_rect_aligned(shifted.rect, space.0.offset);
-        extent.add(shifted.rect);
-        plain.push(shifted);
-    });
-    if aligned {
-        GlyphQuads::Aligned
-    } else {
-        GlyphQuads::Plain
-    }
-}
-
-fn emit_cached_turned(
-    instances: &[GlyphInstance],
-    delta: [f32; 2],
-    clip_state: (GlyphRunBounds, Rect, Option<Rect>, Option<[f32; 4]>),
-    space: (ViewportUniformParams, f32),
-    turned: &mut Vec<TurnedGlyph>,
-) {
-    let turn = space.0.transform;
-    for_each_cached_visible_glyph(instances, delta, clip_state, space, |shifted| {
-        turned.push(TurnedGlyph::new(shifted, turn));
-    });
 }
 
 // The part of `text_draw`'s raster rect to rasterize: its glyphs' reach. Of a
