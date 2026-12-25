@@ -731,6 +731,7 @@ fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn(FrameInvocation)> {
         // floating window only resizes itself in answer to one.
         if let Some(size) = super::host_surface::take_requested_size() {
             reshape(Some(size));
+            app.borrow_mut().update_without_frame();
         }
         if let Some(icon) = app.borrow().take_pointer_icon_change() {
             sync_pointer_icon_change(&cursors, &document, &canvas, icon);

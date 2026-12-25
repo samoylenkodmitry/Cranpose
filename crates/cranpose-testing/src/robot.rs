@@ -70,6 +70,7 @@ where
         shell.set_pausable_budget(None);
         shell.set_viewport(width as f32, height as f32);
         shell.set_buffer_size(width, height);
+        shell.update_without_frame();
 
         Self {
             shell,
@@ -86,6 +87,7 @@ where
     pub fn set_viewport(&mut self, width: u32, height: u32) {
         self.shell.set_viewport(width as f32, height as f32);
         self.shell.set_buffer_size(width, height);
+        self.shell.update_without_frame();
     }
 
     /// Advance frame time by the given duration in nanoseconds.
