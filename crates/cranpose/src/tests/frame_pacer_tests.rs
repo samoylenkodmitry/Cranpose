@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    displayed_frame::{PRESENT_LOG, PresentLog, ShownPresent},
+    frame_queue::{FULL_HISTORY, HISTORY},
+};
 
 const VSYNC: i64 = 16_666_667;
 

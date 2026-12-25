@@ -673,7 +673,17 @@ mod embed_surfaces;
     test,
     all(feature = "android", feature = "renderer-wgpu", target_os = "android")
 ))]
+mod displayed_frame;
+#[cfg(any(
+    test,
+    all(feature = "android", feature = "renderer-wgpu", target_os = "android")
+))]
 mod frame_pacer;
+#[cfg(any(
+    test,
+    all(feature = "android", feature = "renderer-wgpu", target_os = "android")
+))]
+mod frame_queue;
 #[cfg(feature = "renderer-wgpu")]
 #[cfg_attr(
     not(any(
