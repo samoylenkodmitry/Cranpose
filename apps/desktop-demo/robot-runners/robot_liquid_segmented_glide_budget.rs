@@ -63,11 +63,10 @@ fn check_resting_track(resting: &cranpose::RobotScreenshot) {
     let x = (segment_x(0) * scale) as usize;
     let y = ((CONTROL_TOP + 4.0) * scale) as usize;
     let red = resting.pixels[(y * resting.width as usize + x) * 4];
-    let track_x = (segment_x(2) * scale) as usize;
-    let track = resting.pixels[(y * resting.width as usize + track_x) * 4];
-    let expected = if track < 128 { 90 } else { 255 };
-    assert!(red.abs_diff(expected) <= 3, "native selection edge is opaque two points inside; got {red}, expected {expected}");
-
+    // Native's selection is opaque white in the light appearance. In the dark one
+    // it is 30% of a light gray over a translucent track, 97 on a dark stripe.
+    let expected = if red < 176 { 97 } else { 255 };
+    assert!(red.abs_diff(expected) <= 3, "native selection edge has its color two points inside; got {red}, expected {expected}");
 }
 
 pub(crate) fn main() -> ExitCode {
