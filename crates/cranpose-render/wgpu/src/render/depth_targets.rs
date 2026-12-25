@@ -1,6 +1,7 @@
 use super::{DEPTH_FORMAT, damage_plan::FrameDamagePlan};
 use crate::{
-    frame_graph::FrameCommandRecorder, idle_pool::IdlePool, scene_pass::SCENE_DEPTH_FORMAT,
+    frame_graph::FrameCommandRecorder, idle_pool::IdlePool, owned::Owned,
+    scene_pass::SCENE_DEPTH_FORMAT,
 };
 
 const KEPT_INTERIOR_TARGETS: usize = 4;
@@ -22,14 +23,14 @@ struct HostedSceneDepth {
 pub(crate) struct DepthTargets {
     // For passes that lay opaque interiors down first, dropped once no
     // frame has used them for `crate::idle_pool::IDLE_FRAMES`.
-    interior: IdlePool<((u32, u32), wgpu::TextureView)>,
+    interior: IdlePool<((u32, u32), Owned<wgpu::TextureView>)>,
     // The depth and stencil targets scenes' passes drew against.
-    scene: IdlePool<((u32, u32), wgpu::TextureView)>,
+    scene: IdlePool<((u32, u32), Owned<wgpu::TextureView>)>,
     // The depth and stencil a host gave for the frame that draws now, whose scenes draw against it
     // and leave their depth in it.
     hosted_scene: Option<HostedSceneDepth>,
     // The colour attachments of the passes that only write depth, by size and format.
-    placeholders: IdlePool<((u32, u32), wgpu::TextureFormat, wgpu::TextureView)>,
+    placeholders: IdlePool<((u32, u32), wgpu::TextureFormat, Owned<wgpu::TextureView>)>,
 }
 
 impl DepthTargets {
@@ -46,7 +47,7 @@ impl DepthTargets {
         };
         self.interior
             .put((size, view.clone()), KEPT_INTERIOR_TARGETS, u64::MAX, |_| 0);
-        view
+        wgpu::TextureView::clone(&view)
     }
 
     // Has the scenes of the next frame draw against `depth`, a view of `size` that the host owns,
@@ -98,7 +99,7 @@ impl DepthTargets {
         };
         self.scene
             .put((size, view.clone()), KEPT_SCENE_TARGETS, u64::MAX, |_| 0);
-        (view, false)
+        (wgpu::TextureView::clone(&view), false)
     }
 
     // Whether the host gave a depth view of `size` for the frame that draws now.
@@ -178,7 +179,7 @@ impl DepthTargets {
             u64::MAX,
             |_| 0,
         );
-        view
+        wgpu::TextureView::clone(&view)
     }
 
     pub(crate) fn end_frame(&mut self) {
@@ -224,23 +225,24 @@ pub(super) fn transient_attachment(
     device: &wgpu::Device,
     (label, format, samples): (&'static str, wgpu::TextureFormat, u32),
     size: (u32, u32),
-) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: size.0,
-                height: size.1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: samples,
-            dimension: wgpu::TextureDimension::D2,
-            texture_binding_view_dimension: None,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
-            view_formats: &[],
-        })
-        .create_view(&wgpu::TextureViewDescriptor::default())
+) -> Owned<wgpu::TextureView> {
+    Owned::view_of(&device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: samples,
+        dimension: wgpu::TextureDimension::D2,
+        texture_binding_view_dimension: None,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
+        view_formats: &[],
+    }))
 }
+
+#[cfg(test)]
+#[path = "tests/depth_targets_tests.rs"]
+mod tests;

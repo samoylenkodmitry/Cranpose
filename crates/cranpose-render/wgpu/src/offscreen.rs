@@ -1,8 +1,7 @@
 use std::cell::OnceCell;
 
 use crate::{
-    gpu_memory_budget::GpuMemoryBudget, gpu_stats::FrameStats, idle_pool::IdlePool,
-    retired::TextureOwner,
+    gpu_memory_budget::GpuMemoryBudget, gpu_stats::FrameStats, idle_pool::IdlePool, retired::Owner,
 };
 
 /// Bytes one pixel of a composition target holds: every renderer composites
@@ -62,7 +61,7 @@ pub(crate) struct OffscreenTarget {
     cached_bind_group: OnceCell<wgpu::BindGroup>,
     // the size of a transparent input the target stands in for as one texel
     stands_for: Option<(u32, u32)>,
-    owner: TextureOwner,
+    owner: Owner,
 }
 
 impl OffscreenTarget {
@@ -101,7 +100,7 @@ impl OffscreenTarget {
             bytes_per_pixel: crate::frame_graph::texture_format_bytes_per_pixel(format),
             cached_bind_group: OnceCell::new(),
             stands_for: None,
-            owner: TextureOwner::of(&texture),
+            owner: Owner::of_texture(&texture),
         }
     }
 
@@ -180,7 +179,7 @@ impl OffscreenTarget {
             cached_bind_group: OnceCell::new(),
             stands_for: None,
             // The canvas owns its image.
-            owner: TextureOwner::none(),
+            owner: Owner::none(),
         }
     }
 }

@@ -10,6 +10,7 @@ use crate::{
         FrameCommandRecorder, FrameCommandStats, MapRequests, MappedBuffers, MappedPool,
         TEST_READBACK, UploadMode, write_mapped,
     },
+    owned::Owned,
     render::GlyphInstance,
 };
 /// The first chunk's quads; each later chunk doubles up to the largest,
@@ -124,7 +125,7 @@ impl RetiredSpans {
 /// One run's quads in a chunk of the arena. Dropping it frees the quads
 /// from the next frame on.
 pub(crate) struct GlyphRunSpan {
-    buffer: wgpu::Buffer,
+    buffer: Owned<wgpu::Buffer>,
     chunk: u64,
     quads: Range<u32>,
     retired: Rc<RetiredSpans>,
@@ -157,7 +158,7 @@ impl Drop for GlyphRunSpan {
 
 struct Chunk {
     id: u64,
-    buffer: wgpu::Buffer,
+    buffer: Owned<wgpu::Buffer>,
     spans: SpanAllocator,
     /// The quads of runs a mapped chunk still holds.
     live: u32,
@@ -168,7 +169,7 @@ struct Chunk {
 
 impl MappedBuffers for Chunk {
     fn mapped_buffers(&self) -> &[wgpu::Buffer] {
-        std::slice::from_ref(&self.buffer)
+        std::slice::from_ref(&*self.buffer)
     }
 }
 
@@ -306,9 +307,6 @@ impl GlyphRunArena {
             }
             let keep = keep_empty && chunk.spans.capacity() <= MAX_COPIED_CHUNK_QUADS;
             keep_empty &= !keep;
-            if !keep {
-                crate::retired::retire_buffer(chunk.buffer.clone());
-            }
             keep
         });
     }
@@ -480,14 +478,16 @@ impl GlyphRunArena {
             },
             None => Chunk {
                 id,
-                buffer: device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Retained Text Glyph Instances"),
-                    size: instance_offset(wanted),
-                    usage: self
-                        .upload
-                        .writable(wgpu::BufferUsages::VERTEX | TEST_READBACK),
-                    mapped_at_creation: true,
-                }),
+                buffer: Owned::buffer(
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Retained Text Glyph Instances"),
+                        size: instance_offset(wanted),
+                        usage: self
+                            .upload
+                            .writable(wgpu::BufferUsages::VERTEX | TEST_READBACK),
+                        mapped_at_creation: true,
+                    }),
+                ),
                 spans: SpanAllocator::new(wanted),
                 live: 0,
                 open: true,
@@ -516,12 +516,12 @@ impl GlyphRunArena {
         let first_quad = spans.allocate(quads).unwrap_or_default();
         self.chunks.push(Chunk {
             id: self.next_chunk,
-            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+            buffer: Owned::buffer(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Retained Text Glyph Instances"),
                 size: instance_offset(capacity),
                 usage: UploadMode::Copied.writable(wgpu::BufferUsages::VERTEX),
                 mapped_at_creation: false,
-            }),
+            })),
             spans,
             live: 0,
             open: false,

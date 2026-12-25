@@ -16,6 +16,7 @@ use crate::{
     fixed_pipeline::FixedPipeline,
     frame_graph::{FrameCommandRecorder, FrameCommandStats},
     idle_pool::{FrameScratch, IDLE_FRAMES, IdlePool},
+    owned::Owned,
     pipeline_compiler::CompilerSend,
     render::{DEPTH_FORMAT, create_render_pipeline_logged},
     shader_cache::{BuiltAppShader, create_shaded_shader_module, create_volume_shader_module},
@@ -125,7 +126,7 @@ pub(crate) struct ScenePipelineParts {
     shadow_samplers: ShadowSamplers,
     soft_mask: OnceCell<SoftShadowMaskParts>,
     /// Bound in the shadow map's place for a scene that casts no shadow.
-    pub(crate) no_shadow: wgpu::BindGroup,
+    pub(crate) no_shadow: Owned<wgpu::BindGroup>,
     /// What a volume's pipeline binds: its texture and its uniforms.
     volume_layout: wgpu::PipelineLayout,
     /// What a shaded surface's pipeline binds: a surface's groups, and its
@@ -673,7 +674,11 @@ fn pipeline_parts(
         ],
     );
     let no_shadow_view = depth_texture(device, "Scene No Shadow", 1);
-    let no_shadow = shadow_group(device, (&shadow_layout, &shadow_samplers), &no_shadow_view);
+    let no_shadow = no_shadow_view.shared_with(shadow_group(
+        device,
+        (&shadow_layout, &shadow_samplers),
+        &no_shadow_view,
+    ));
     let volume_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Scene Volume Pipeline Layout"),
         bind_group_layouts: &[Some(texture_layout), Some(&uniform_layout)],

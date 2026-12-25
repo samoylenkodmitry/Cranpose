@@ -12,6 +12,7 @@ use crate::{
     geometry::{SegmentTransform, canonicalize_device_coordinate},
     idle_pool::FrameScratch,
     instant_triangles::InstantGlyphs,
+    owned::Owned,
     scissor::{target_rect_within, target_rects_overlap},
 };
 
@@ -544,7 +545,7 @@ pub(crate) enum RunViewport {
 
 #[derive(Clone)]
 pub(crate) struct GlyphDrawCmd {
-    atlas: Rc<wgpu::BindGroup>,
+    atlas: Rc<Owned<wgpu::BindGroup>>,
     source: GlyphDrawSource,
     /// The scissor the text's own clip needs, `None` when its quads lie
     /// inside that clip anyway and only the batch's bound applies.
@@ -555,7 +556,7 @@ pub(crate) struct GlyphDrawCmd {
 
 /// One draw of a glyph batch: a stretch of shared quads, or a retained run.
 pub(crate) struct GlyphDraw<'a> {
-    pub(crate) atlas: &'a Rc<wgpu::BindGroup>,
+    pub(crate) atlas: &'a Rc<Owned<wgpu::BindGroup>>,
     pub(crate) scissor: Option<(u32, u32, u32, u32)>,
     pub(crate) step: GlyphDrawStep<'a>,
 }
@@ -746,7 +747,7 @@ impl GlyphDrawCmd {
         (instances, quads): (std::ops::Range<usize>, GlyphQuads),
         scissor: Option<(u32, u32, u32, u32)>,
         bounds: (u32, u32, u32, u32),
-        atlas: Rc<wgpu::BindGroup>,
+        atlas: Rc<Owned<wgpu::BindGroup>>,
     ) -> Self {
         let start = u32::try_from(instances.start).unwrap_or(u32::MAX);
         let end = u32::try_from(instances.end).unwrap_or(u32::MAX);
@@ -765,7 +766,7 @@ impl GlyphDrawCmd {
     pub(super) fn retained(
         (run, viewport, aligned): (Rc<CachedGpuTextGlyphRun>, ViewportUniformParams, bool),
         scissor: (u32, u32, u32, u32),
-        atlas: Rc<wgpu::BindGroup>,
+        atlas: Rc<Owned<wgpu::BindGroup>>,
     ) -> Self {
         Self {
             atlas,
