@@ -2,52 +2,94 @@
 
 use super::placement::Point;
 
+// The steps of the finest corner arc.
+const MOST_STEPS: usize = 12;
+
 // The steps each corner's arc takes: enough that the chords of the
 // largest stay within about a tenth of a pixel of its circle, and none at
 // a sharp corner, which every ring of a record keeps sharp, so the rings
 // keep as many points as each other.
 pub(super) fn corner_steps(radii: &[f32; 4]) -> [usize; 4] {
     let largest = radii.iter().copied().fold(0.0f32, f32::max);
-    let segments = ((largest.sqrt() * 1.2).ceil() as usize).clamp(1, 12);
+    let segments = ((largest.sqrt() * 1.2).ceil() as usize).clamp(1, MOST_STEPS);
     radii.map(|radius| if radius > 0.0 { segments } else { 0 })
 }
 
-// The outline of `rect` (x, y, width, height) with `radii` (top-left,
-// top-right, bottom-right, bottom-left), moved out by `grow` (in when
-// negative), clockwise from the top-left corner's start, each corner in
-// its `steps`: one point where it has none.
-pub(super) fn rounded_ring(
-    ring: &mut Vec<Point>,
-    rect: [f32; 4],
-    radii: [f32; 4],
-    grow: f32,
-    steps: [usize; 4],
-) {
-    let left = rect[0] - grow;
-    let top = rect[1] - grow;
-    let right = (rect[0] + rect[2] + grow).max(left);
-    let bottom = (rect[1] + rect[3] + grow).max(top);
-    let limit = ((right - left).min(bottom - top) * 0.5).max(0.0);
-    let corners = [
-        ([left, top], 1.0f32, 1.0f32, std::f32::consts::PI),
-        ([right, top], -1.0, 1.0, 1.5 * std::f32::consts::PI),
-        ([right, bottom], -1.0, -1.0, 0.0),
-        ([left, bottom], 1.0, -1.0, 0.5 * std::f32::consts::PI),
-    ];
-    for (corner, (at, x_in, y_in, start)) in corners.into_iter().enumerate() {
-        let radius = if radii[corner] > 0.0 {
-            (radii[corner] + grow).clamp(0.0, limit)
-        } else {
-            0.0
-        };
-        let center = [at[0] + x_in * radius, at[1] + y_in * radius];
-        let segments = steps[corner];
-        for step in 0..=segments {
-            let angle = start + std::f32::consts::FRAC_PI_2 * step as f32 / segments.max(1) as f32;
-            ring.push([
-                center[0] + angle.cos() * radius,
-                center[1] + angle.sin() * radius,
-            ]);
+// The unit vectors of a rounded rect's corner arcs, for each count of steps
+// an arc takes, from none to the most: a frame lays thousands of corners.
+// Empty until a record needs one.
+#[derive(Default)]
+pub(super) struct CornerArcs {
+    // The vectors of the four corners side by side, clockwise from the
+    // top-left one: one group of them for each step.
+    units: Vec<[Point; 4]>,
+}
+
+// Where each corner's arc begins, clockwise from the top-left corner.
+const ARC_STARTS: [f32; 4] = [
+    std::f32::consts::PI,
+    1.5 * std::f32::consts::PI,
+    0.0,
+    0.5 * std::f32::consts::PI,
+];
+
+impl CornerArcs {
+    // The vectors of arcs of `steps`: one more than the steps.
+    fn of(&mut self, steps: usize) -> &[[Point; 4]] {
+        if self.units.is_empty() {
+            for steps in 0..=MOST_STEPS {
+                self.units.extend((0..=steps).map(|step| {
+                    ARC_STARTS.map(|start| {
+                        let turned = std::f32::consts::FRAC_PI_2 * step as f32;
+                        let angle = start + turned / steps.max(1) as f32;
+                        [angle.cos(), angle.sin()]
+                    })
+                }));
+            }
+        }
+        let first = steps * (steps + 1) / 2;
+        &self.units[first..=first + steps]
+    }
+}
+
+// A rounded rect: its rect (x, y, width, height), the radii of its corners
+// (top-left, top-right, bottom-right, bottom-left) and the steps of each
+// corner's arc.
+#[derive(Clone, Copy)]
+pub(super) struct RoundedRect {
+    pub(super) rect: [f32; 4],
+    pub(super) radii: [f32; 4],
+    pub(super) steps: [usize; 4],
+}
+
+impl RoundedRect {
+    // Appends to `ring` the outline moved out by `grow` (in when negative),
+    // clockwise from the top-left corner's start, each corner in its steps:
+    // one point where it has none.
+    pub(super) fn outline(&self, grow: f32, arcs: &mut CornerArcs, ring: &mut Vec<Point>) {
+        let Self { rect, radii, steps } = self;
+        let left = rect[0] - grow;
+        let top = rect[1] - grow;
+        let right = (rect[0] + rect[2] + grow).max(left);
+        let bottom = (rect[1] + rect[3] + grow).max(top);
+        let limit = ((right - left).min(bottom - top) * 0.5).max(0.0);
+        let corners = [
+            ([left, top], 1.0f32, 1.0f32),
+            ([right, top], -1.0, 1.0),
+            ([right, bottom], -1.0, -1.0),
+            ([left, bottom], 1.0, -1.0),
+        ];
+        for (corner, (at, x_in, y_in)) in corners.into_iter().enumerate() {
+            let radius = if radii[corner] > 0.0 {
+                (radii[corner] + grow).clamp(0.0, limit)
+            } else {
+                0.0
+            };
+            let center = [at[0] + x_in * radius, at[1] + y_in * radius];
+            ring.extend(arcs.of(steps[corner]).iter().map(|units| {
+                let [cos, sin] = units[corner];
+                [center[0] + cos * radius, center[1] + sin * radius]
+            }));
         }
     }
 }

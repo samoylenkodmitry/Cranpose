@@ -6,20 +6,21 @@ use cranpose_ui_graphics::{
 };
 
 use super::{
-    builder::{Join, MeshBuilder, MeshVertex, RESTART, RingSpan, zigzag},
-    clip::{ClipRelation, Corner, clip_polygon, clip_relation},
-    placement::{MeshPlacement, MeshTarget, Point, record_edges},
-    rounded_ring::{corner_steps, rounded_ring},
-    shade::{Shade, paint},
+    builder::{Join, MeshBuilder, RESTART, RingSpan, index_after, zigzag},
+    clip::{Beyond, CUT_CORNERS, ClipRelation, Corner},
+    placement::{MeshPlacement, Point, record_edges},
+    record_vertices::RecordVertices,
+    rounded_ring::{RoundedRect, corner_steps},
+    slice::{LaidSide, Slice},
 };
 
 // One record being laid out.
 pub(super) struct Record<'b, 's> {
     pub(super) builder: &'b mut MeshBuilder,
-    pub(super) shade: Shade<'s>,
-    pub(super) placement: MeshPlacement,
-    pub(super) target: MeshTarget,
-    pub(super) depth: f32,
+    pub(super) placement: &'s MeshPlacement,
+    pub(super) vertices: RecordVertices<'s>,
+    // The side at which a slice of the same path fill ended.
+    pub(super) side: Option<LaidSide>,
 }
 
 impl Record<'_, '_> {
@@ -28,7 +29,7 @@ impl Record<'_, '_> {
             FRAGMENT_KIND_FILL => self.fill(body, curve),
             FRAGMENT_KIND_STROKE => self.stroke(body, curve),
             FRAGMENT_KIND_LINE => self.line(body, curve),
-            FRAGMENT_KIND_TRAPEZOID => self.trapezoid(body, curve),
+            FRAGMENT_KIND_TRAPEZOID => Slice::of(body, curve, self.placement).lay(self),
             FRAGMENT_KIND_ARC => self.arc(body, curve),
             _ => {}
         }
@@ -44,23 +45,20 @@ impl Record<'_, '_> {
     }
 
     fn fill(&mut self, body: &ShapeRecordBody, curve: &ShapeRecordCurve) {
-        let rect = record_edges(body, &self.placement);
+        let rect = record_edges(body, self.placement);
         let radii = self.radii(body, curve);
         let steps = corner_steps(&radii);
         let (inset, coverage) = thin_inset(rect);
-        let core = self.ring(coverage, |points| {
-            rounded_ring(points, rect, radii, -inset, steps);
-        });
-        let outer = self.ring(0.0, |points| {
-            rounded_ring(points, rect, radii, 0.5, steps);
-        });
+        let edges = RoundedRect { rect, radii, steps };
+        let core = self.outline(coverage, edges, -inset);
+        let outer = self.outline(0.0, edges, 0.5);
         self.commit(&[Join::Fan(core), Join::Strip(core, outer, true)]);
     }
 
     fn stroke(&mut self, body: &ShapeRecordBody, curve: &ShapeRecordCurve) {
         // The rect reaches the stroke's outer edge; its inner edge lies a
         // stroke width inside, and the outline half a width inside.
-        let rect = record_edges(body, &self.placement);
+        let rect = record_edges(body, self.placement);
         let width = (body.stroke_width * self.placement.scale).max(0.0);
         let half = width * 0.5;
         let outline = self.radii(body, curve);
@@ -74,18 +72,20 @@ impl Record<'_, '_> {
                 (rect[3] - 2.0 * width).max(0.0),
             ];
             let inner_radii = outline.map(|radius| (radius - half).max(0.0));
-            let outer_edge = self.ring(0.0, |points| {
-                rounded_ring(points, rect, outer_radii, 0.5, steps);
-            });
-            let outer_core = self.ring(1.0, |points| {
-                rounded_ring(points, rect, outer_radii, -0.5, steps);
-            });
-            let inner_core = self.ring(1.0, |points| {
-                rounded_ring(points, inner_rect, inner_radii, 0.5, steps);
-            });
-            let inner_edge = self.ring(0.0, |points| {
-                rounded_ring(points, inner_rect, inner_radii, -0.5, steps);
-            });
+            let outer = RoundedRect {
+                rect,
+                radii: outer_radii,
+                steps,
+            };
+            let inner = RoundedRect {
+                rect: inner_rect,
+                radii: inner_radii,
+                steps,
+            };
+            let outer_edge = self.outline(0.0, outer, 0.5);
+            let outer_core = self.outline(1.0, outer, -0.5);
+            let inner_core = self.outline(1.0, inner, 0.5);
+            let inner_edge = self.outline(0.0, inner, -0.5);
             self.commit(&[
                 Join::Strip(outer_edge, outer_core, true),
                 Join::Strip(outer_core, inner_core, true),
@@ -100,15 +100,14 @@ impl Record<'_, '_> {
                 (rect[2] - width).max(0.0),
                 (rect[3] - width).max(0.0),
             ];
-            let outer = self.ring(0.0, |points| {
-                rounded_ring(points, line_rect, outline, 0.5, steps);
-            });
-            let middle = self.ring(width, |points| {
-                rounded_ring(points, line_rect, outline, 0.0, steps);
-            });
-            let inner = self.ring(0.0, |points| {
-                rounded_ring(points, line_rect, outline, -0.5, steps);
-            });
+            let line = RoundedRect {
+                rect: line_rect,
+                radii: outline,
+                steps,
+            };
+            let outer = self.outline(0.0, line, 0.5);
+            let middle = self.outline(width, line, 0.0);
+            let inner = self.outline(0.0, line, -0.5);
             self.commit(&[
                 Join::Strip(outer, middle, true),
                 Join::Strip(middle, inner, true),
@@ -154,45 +153,6 @@ impl Record<'_, '_> {
         });
         let outer = self.ring(0.0, |points| quad(points, reach + 0.5, half_width + 0.5));
         self.commit(&[Join::Fan(core), Join::Strip(core, outer, true)]);
-    }
-
-    fn trapezoid(&mut self, body: &ShapeRecordBody, curve: &ShapeRecordCurve) {
-        let scale = self.placement.scale;
-        let offset = self.placement.offset;
-        let left = (curve.arc_normalized[0] + offset[0]) * scale;
-        let right = (curve.arc_normalized[1] + offset[0]) * scale;
-        let top = [
-            (body.arc_geometry[0] + offset[1]) * scale,
-            (body.arc_geometry[1] + offset[1]) * scale,
-        ];
-        let bottom = [
-            (body.arc_geometry[2] + offset[1]) * scale,
-            (body.arc_geometry[3] + offset[1]) * scale,
-        ];
-        let high = [top[0].min(bottom[0]), top[1].min(bottom[1])];
-        let low = [top[0].max(bottom[0]), top[1].max(bottom[1])];
-        // Slices of one fill share their sides: only the top and bottom
-        // edges are feathered.
-        let inset = |side: usize| ((low[side] - high[side]) * 0.5).min(0.5);
-        let core_top = [[left, high[0] + inset(0)], [right, high[1] + inset(1)]];
-        let core_bottom = [[right, low[1] - inset(1)], [left, low[0] - inset(0)]];
-        let coverage = (low[0] - high[0]).max(low[1] - high[1]).min(1.0);
-        let top_edge = self.ring(0.0, |points| {
-            points.extend_from_slice(&[[left, high[0] - 0.5], [right, high[1] - 0.5]]);
-        });
-        let core = self.ring(coverage, |points| {
-            points.extend_from_slice(&core_top);
-            points.extend_from_slice(&core_bottom);
-        });
-        let bottom_core = self.ring(coverage, |points| points.extend_from_slice(&core_bottom));
-        let bottom_edge = self.ring(0.0, |points| {
-            points.extend_from_slice(&[[right, low[1] + 0.5], [left, low[0] + 0.5]]);
-        });
-        self.commit(&[
-            Join::Fan(core),
-            Join::Strip(top_edge, core, false),
-            Join::Strip(bottom_core, bottom_edge, false),
-        ]);
     }
 
     fn arc(&mut self, body: &ShapeRecordBody, curve: &ShapeRecordCurve) {
@@ -245,9 +205,20 @@ impl Record<'_, '_> {
 
     // Appends a ring of points, which `fill` writes, at `coverage`, and
     // returns its index for [`Self::commit`].
-    fn ring(&mut self, coverage: f32, fill: impl FnOnce(&mut Vec<Point>)) -> usize {
+    pub(super) fn ring(&mut self, coverage: f32, fill: impl FnOnce(&mut Vec<Point>)) -> usize {
         let start = self.builder.points.len();
         fill(&mut self.builder.points);
+        self.close_ring(start, coverage)
+    }
+
+    // Appends as a ring the outline of `edges` moved out by `grow`.
+    fn outline(&mut self, coverage: f32, edges: RoundedRect, grow: f32) -> usize {
+        let start = self.builder.points.len();
+        edges.outline(grow, &mut self.builder.arcs, &mut self.builder.points);
+        self.close_ring(start, coverage)
+    }
+
+    fn close_ring(&mut self, start: usize, coverage: f32) -> usize {
         self.builder.rings.push(RingSpan {
             start,
             end: self.builder.points.len(),
@@ -257,19 +228,18 @@ impl Record<'_, '_> {
     }
 
     // Draws the rings appended since the record began, joined as `joins`
-    // say: each ring point one vertex, unless the placement's clip cuts
-    // the record, whose triangles are then clipped one at a time.
-    fn commit(&mut self, joins: &[Join]) {
+    // say: each ring point one vertex. Where the placement's clip cuts the
+    // record, the triangles that cross it are clipped one at a time.
+    pub(super) fn commit(&mut self, joins: &[Join]) {
         let points = std::mem::take(&mut self.builder.points);
         let rings = std::mem::take(&mut self.builder.rings);
-        let clip = self
-            .placement
-            .clip
-            .filter(|_| self.placement.turn.is_none());
-        match clip.map(|clip| clip_relation(&points, clip)) {
-            None | Some(ClipRelation::Inside) => self.commit_shared(&points, &rings, joins),
-            Some(ClipRelation::Crossing) => self.commit_clipped(&points, &rings, joins),
-            Some(ClipRelation::Outside) => {}
+        let clip = self.placement.cutting_clip();
+        match clip.map(|clip| (clip, ClipRelation::of_points(&points, clip))) {
+            None | Some((_, ClipRelation::Inside)) => self.commit_whole(&points, &rings, joins),
+            Some((clip, ClipRelation::Crossing)) => {
+                self.commit_clipped((&points, &rings), joins, clip);
+            }
+            Some((_, ClipRelation::Outside)) => {}
         }
         self.builder.points = points;
         self.builder.points.clear();
@@ -277,91 +247,104 @@ impl Record<'_, '_> {
         self.builder.rings.clear();
     }
 
-    fn commit_shared(&mut self, points: &[Point], rings: &[RingSpan], joins: &[Join]) {
+    fn commit_whole(&mut self, points: &[Point], rings: &[RingSpan], joins: &[Join]) {
         self.builder.reserve(points.len());
-        let base = self.builder.next_index();
-        for ring in rings {
-            for at in &points[ring.start..ring.end] {
-                let vertex = self.vertex(Corner {
-                    at: *at,
-                    coverage: ring.coverage,
-                });
-                self.builder.vertices.push(vertex);
-            }
-        }
+        let base = self.lay_rings(points, rings);
         let indices = &mut self.builder.indices;
         for join in joins {
-            join.strip(rings, |point| indices.push(base + point as u16));
+            join.strip(rings, |point| indices.push(index_after(base, point)));
             indices.push(RESTART);
         }
     }
 
-    fn commit_clipped(&mut self, points: &[Point], rings: &[RingSpan], joins: &[Join]) {
-        let corner = |point: usize| {
-            let coverage = rings
-                .iter()
-                .find(|ring| (ring.start..ring.end).contains(&point))
-                .map_or(0.0, |ring| ring.coverage);
-            Corner {
-                at: points[point],
-                coverage,
-            }
-        };
+    // Lays a vertex for each of the record's points, for which the open chunk
+    // has room, and returns the index of the first.
+    fn lay_rings(&mut self, points: &[Point], rings: &[RingSpan]) -> u16 {
+        let base = self.builder.next_index();
+        for ring in rings {
+            self.vertices
+                .lay_ring(&points[ring.start..ring.end], ring.coverage, self.builder);
+        }
+        base
+    }
+
+    // A clip mostly cuts the half pixel by which an edge is feathered: few
+    // triangles cross it, and the others keep the vertices they share.
+    fn commit_clipped(
+        &mut self,
+        (points, rings): (&[Point], &[RingSpan]),
+        joins: &[Join],
+        clip: [f32; 4],
+    ) {
+        let mut beyond = std::mem::take(&mut self.builder.beyond);
+        beyond.clear();
+        beyond.extend(points.iter().map(|&at| Beyond::of(at, clip)));
+        // One chunk holds the points and all that the cuts add: a strip goes
+        // on with the points' indices after a cut.
+        let strips: usize = joins.iter().map(|join| join.points(rings)).sum();
+        self.builder.reserve(points.len() + strips * CUT_CORNERS);
+        let base = self.lay_rings(points, rings);
         for join in joins {
+            let mut open = false;
             join.triangles(rings, |triangle| {
-                self.clipped_triangle(triangle.map(corner));
+                let relation = Beyond::triangle(triangle.map(|point| beyond[point]));
+                if matches!(relation, ClipRelation::Inside) {
+                    let [first, second, third] = triangle.map(|point| index_after(base, point));
+                    if !std::mem::replace(&mut open, true) {
+                        self.builder.indices.extend([first, second]);
+                    }
+                    self.builder.indices.push(third);
+                    return;
+                }
+                if std::mem::take(&mut open) {
+                    self.builder.indices.push(RESTART);
+                }
+                if matches!(relation, ClipRelation::Crossing) {
+                    self.cut_triangle(triangle.map(|point| corner(points, rings, point)), clip);
+                }
             });
-        }
-    }
-
-    // One triangle cut to the placement's clip, as a strip of the convex
-    // polygon left.
-    fn clipped_triangle(&mut self, corners: [Corner; 3]) {
-        let Some(clip) = self.placement.clip else {
-            return;
-        };
-        let mut polygon = std::mem::take(&mut self.builder.clipped);
-        polygon.clear();
-        polygon.extend_from_slice(&corners);
-        clip_polygon(&mut polygon, clip);
-        if polygon.len() >= 3 {
-            self.builder.reserve(polygon.len());
-            let base = self.builder.next_index();
-            for corner in &polygon {
-                let vertex = self.vertex(*corner);
-                self.builder.vertices.push(vertex);
+            if open {
+                self.builder.indices.push(RESTART);
             }
-            let indices = &mut self.builder.indices;
-            zigzag(polygon.len(), |corner| indices.push(base + corner as u16));
-            indices.push(RESTART);
         }
-        self.builder.clipped = polygon;
+        self.builder.beyond = beyond;
     }
 
-    fn vertex(&mut self, corner: Corner) -> MeshVertex {
-        let mut color = paint(self.shade.at(corner.at), self.placement.paint);
-        self.builder.translucent |= color[3] < 1.0;
-        color[3] *= corner.coverage.clamp(0.0, 1.0);
-        let premultiplied = [
-            color[0] * color[3],
-            color[1] * color[3],
-            color[2] * color[3],
-            color[3],
-        ];
-        let at = match self.placement.turn {
-            Some((turn, translation)) => [
-                turn[0] * corner.at[0] + turn[1] * corner.at[1] + translation[0],
-                turn[2] * corner.at[0] + turn[3] * corner.at[1] + translation[1],
-            ],
-            None => corner.at,
-        };
-        let size = self.target.size;
-        let x = ((at[0] - self.target.offset[0]) / size[0]) * 2.0 - 1.0;
-        let y = 1.0 - ((at[1] - self.target.offset[1]) / size[1]) * 2.0;
-        MeshVertex {
-            position: [x, y, self.depth],
-            color: premultiplied.map(|value| (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8),
+    // One triangle cut to `clip`, as a strip of the convex polygon left. The
+    // open chunk has room for it.
+    fn cut_triangle(&mut self, corners: [Corner; 3], clip: [f32; 4]) {
+        let base = self.builder.next_index();
+        let MeshBuilder {
+            cutter,
+            vertices,
+            indices,
+            translucent,
+            ..
+        } = &mut *self.builder;
+        let polygon = cutter.cut(corners, clip);
+        if polygon.len() < 3 {
+            return;
         }
+        vertices.extend(
+            polygon
+                .iter()
+                .map(|&corner| self.vertices.vertex(corner, translucent)),
+        );
+        zigzag(polygon.len(), |corner| {
+            indices.push(index_after(base, corner));
+        });
+        indices.push(RESTART);
+    }
+}
+
+// The point at `point` of the record's `points`, with its ring's coverage.
+fn corner(points: &[Point], rings: &[RingSpan], point: usize) -> Corner {
+    Corner {
+        at: points[point],
+        coverage: rings
+            .iter()
+            .find(|ring| (ring.start..ring.end).contains(&point))
+            .map_or(0.0, |ring| ring.coverage),
     }
 }
 

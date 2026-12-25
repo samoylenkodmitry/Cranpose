@@ -17,8 +17,10 @@ mod pass_meshes;
 mod pipeline;
 mod placement;
 mod record;
+mod record_vertices;
 mod rounded_ring;
 mod shade;
+mod slice;
 
 pub(crate) use builder::MeshVertex;
 pub(crate) use pass_meshes::{MeshBuffers, PassMeshes, RunMeshes};

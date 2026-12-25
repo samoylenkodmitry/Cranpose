@@ -5,11 +5,12 @@ use cranpose_ui_graphics::{
     GradientStopRecord, ShapeRecordBody, ShapeRecordCurve,
 };
 
-use super::placement::{MeshPaint, MeshPlacement, MeshRecords, Point, canonical, record_edges};
+use super::placement::{MeshPaint, MeshPlacement, MeshRecords, Point, record_edges};
 
 const INFINITE_GRADIENT_POINT: f32 = 1.0e30;
 
-// How a record colours a point: one colour, or a gradient.
+// How a record colours a point: one colour, already painted, or a gradient
+// whose colours the paint then changes.
 pub(super) enum Shade<'a> {
     Solid([f32; 4]),
     Gradient {
@@ -18,6 +19,7 @@ pub(super) enum Shade<'a> {
         // Sweep: centre.
         points: [f32; 4],
         stops: &'a [GradientStopRecord],
+        paint: Option<&'a MeshPaint>,
     },
 }
 
@@ -25,7 +27,7 @@ impl<'a> Shade<'a> {
     pub(super) fn of(
         body: &ShapeRecordBody,
         curve: &ShapeRecordCurve,
-        placement: &MeshPlacement,
+        placement: &'a MeshPlacement,
         tables: MeshRecords<'a>,
     ) -> Self {
         let Some(brush) = body
@@ -33,7 +35,7 @@ impl<'a> Shade<'a> {
             .checked_sub(1)
             .and_then(|index| tables.brushes.get(index as usize))
         else {
-            return Self::Solid(body.color);
+            return Self::Solid(paint(body.color, placement.paint.as_ref()));
         };
         let start = brush.stop_start as usize;
         let stops = tables
@@ -62,7 +64,7 @@ impl<'a> Shade<'a> {
             } else {
                 origin
             };
-            canonical(point, placement.canonicalize)
+            placement.snapped(point)
         };
         let params = brush.params.map(|value| value * scale);
         let points = match brush.kind {
@@ -89,6 +91,7 @@ impl<'a> Shade<'a> {
             kind: brush.kind,
             points,
             stops,
+            paint: placement.paint.as_ref(),
         }
     }
 
@@ -99,6 +102,7 @@ impl<'a> Shade<'a> {
                 kind,
                 points,
                 stops,
+                paint: paints,
             } => {
                 let t = match *kind {
                     BRUSH_KIND_LINEAR => {
@@ -125,7 +129,7 @@ impl<'a> Shade<'a> {
                     }
                     _ => 0.0,
                 };
-                stop_color(stops, t)
+                paint(stop_color(stops, t), *paints)
             }
         }
     }
@@ -159,7 +163,7 @@ fn stop_color(stops: &[GradientStopRecord], t: f32) -> [f32; 4] {
 
 // The colour `color` paints under `paint`: quantized to 8 bits, faded by
 // the layer alpha and filtered, as the shape stage paints it.
-pub(super) fn paint(color: [f32; 4], paint: Option<MeshPaint>) -> [f32; 4] {
+fn paint(color: [f32; 4], paint: Option<&MeshPaint>) -> [f32; 4] {
     let Some(paint) = paint else {
         return color;
     };

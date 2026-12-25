@@ -6,10 +6,13 @@ use bytemuck::{Pod, Zeroable};
 use cranpose_ui_graphics::ShapeRecordBody;
 
 use super::{
-    clip::Corner,
+    clip::{Beyond, TriangleCutter},
     placement::{MeshPlacement, MeshRecords, MeshTarget, Point},
     record::Record,
+    record_vertices::RecordVertices,
+    rounded_ring::CornerArcs,
     shade::Shade,
+    slice::PathFill,
 };
 
 // One corner of a fallback triangle: its clip position and depth, and its
@@ -30,6 +33,12 @@ pub(crate) struct MeshVertex {
 
 // The index that ends a triangle strip; the next index starts another.
 pub(super) const RESTART: u16 = u16::MAX;
+
+// The index of the vertex `point` after the one at `base`, in a chunk with
+// room for both.
+pub(super) fn index_after(base: u16, point: usize) -> u16 {
+    base + point as u16
+}
 
 // The vertices one run of indices reaches past its first: those a 16-bit
 // index other than [`RESTART`] names.
@@ -56,8 +65,11 @@ pub(crate) struct MeshBuilder {
     pub(super) vertices: Vec<MeshVertex>,
     pub(super) indices: Vec<u16>,
     chunks: Vec<MeshChunk>,
-    // Corners waiting to be clipped, three a triangle.
-    pub(super) clipped: Vec<Corner>,
+    // What cuts a triangle to a clip rect, and the sides of the clip that
+    // each point of the record lies beyond.
+    pub(super) cutter: TriangleCutter,
+    pub(super) beyond: Vec<Beyond>,
+    pub(super) arcs: CornerArcs,
     // The rings of the record being laid out.
     pub(super) points: Vec<Point>,
     pub(super) rings: Vec<RingSpan>,
@@ -106,16 +118,23 @@ impl Join {
             Self::Strip(a, b, closed) => {
                 let (a, b) = (&rings[a], &rings[b]);
                 let count = a.len().min(b.len());
-                let steps = if closed && count > 0 {
-                    count + 1
-                } else {
-                    count
-                };
-                for step in 0..steps {
-                    emit(a.start + step % count);
-                    emit(b.start + step % count);
+                for step in 0..count {
+                    emit(a.start + step);
+                    emit(b.start + step);
+                }
+                if closed && count > 0 {
+                    emit(a.start);
+                    emit(b.start);
                 }
             }
+        }
+    }
+
+    // The points of the strip [`Self::strip`] gives, at most.
+    pub(super) fn points(self, rings: &[RingSpan]) -> usize {
+        match self {
+            Self::Fan(ring) => rings[ring].len(),
+            Self::Strip(a, b, _) => 2 * (rings[a].len().min(rings[b].len()) + 1),
         }
     }
 
@@ -203,28 +222,40 @@ impl MeshBuilder {
     ) -> LaidDraw {
         let start = self.indices.len() as u32;
         self.translucent = false;
-        for index in records {
-            let (Some(body), Some(curve)) = (
-                tables.bodies.get(index as usize),
-                tables.curves.get(index as usize),
-            ) else {
-                continue;
-            };
-            let Some(placement) = placement(body) else {
-                continue;
-            };
-            let depth = target.depth_base.map_or(0.0, |base| {
-                (1.0 - (base + index as f32 + 1.0) * DEPTH_STEP).max(0.0)
-            });
-            let shade = Shade::of(body, curve, &placement, tables);
-            let mut record = Record {
-                builder: self,
-                shade,
-                placement,
-                target,
-                depth,
-            };
-            record.push(body, curve);
+        let first = records.start as usize;
+        let end = (records.end as usize)
+            .min(tables.bodies.len())
+            .min(tables.curves.len());
+        let bodies = tables.bodies.get(first..end).unwrap_or_default();
+        let mut index = first;
+        // Records come in runs of one placement.
+        for run in bodies.chunk_by(|body, next| body.placement == next.placement) {
+            let curves = &tables.curves[index..index + run.len()];
+            if let Some(placement) = placement(&run[0]) {
+                let mut laid = 0;
+                while laid < run.len() {
+                    // The slices of one path fill share its shade.
+                    let alike = PathFill::slices(&run[laid..], &curves[laid..]).max(1);
+                    let shade = Shade::of(&run[laid], &curves[laid], &placement, tables);
+                    let mut record = Record {
+                        builder: self,
+                        placement: &placement,
+                        vertices: RecordVertices::new(
+                            shade,
+                            &placement,
+                            target,
+                            target.depth(index + laid),
+                        ),
+                        side: None,
+                    };
+                    for offset in laid..laid + alike {
+                        record.vertices.depth = target.depth(index + offset);
+                        record.push(&run[offset], &curves[offset]);
+                    }
+                    laid += alike;
+                }
+            }
+            index += run.len();
         }
         if self.indices.len() % 2 == 1 {
             self.indices.push(RESTART);
@@ -235,6 +266,3 @@ impl MeshBuilder {
         }
     }
 }
-
-// The shape stage's step between two records' depths.
-const DEPTH_STEP: f32 = 1.0 / 65_535.0;
