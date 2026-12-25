@@ -7,8 +7,8 @@ use cranpose_ui_graphics::{
 };
 
 use super::{
-    HeadKind, LayerHead, SlicesView, assign_layer,
-    text_node::{refresh_text_node_from_slices, text_node_from_slices},
+    HeadKind, LayerHead, assign_layer,
+    text_node::{TextNodeParts, refresh_text_node, text_node_from_parts},
 };
 use crate::{
     graph::{CachePolicy, DrawCommandId, DrawRunNode, IsolationReasons, PrimitivePhase},
@@ -701,14 +701,12 @@ fn command_item(
 pub(super) fn text_item(
     store: &mut SceneStore,
     own: &mut OwnDraws<'_>,
-    node_id: NodeId,
-    slices: &SlicesView<'_>,
-    size: Size,
+    parts: TextNodeParts,
 ) -> Option<Item> {
     let Some((record, item)) = own.take(store, |_, item| item.kind() == ItemKind::Text) else {
-        return text_node_from_slices(node_id, slices, size).map(|text| store.add_text(text));
+        return text_node_from_parts(parts).map(|text| store.add_text(text));
     };
-    if refresh_text_node_from_slices(store.text_mut(record, item), node_id, slices, size) {
+    if refresh_text_node(store.text_mut(record, item), parts) {
         return Some(item);
     }
     store.remove_item(item);

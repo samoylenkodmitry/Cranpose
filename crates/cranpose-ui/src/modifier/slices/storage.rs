@@ -6,7 +6,7 @@ use cranpose_foundation::{ModifierNodeChain, NodeCapabilities, PACKED_CHAIN_WORD
 use cranpose_ui_graphics::{CornerRadii, Rect, RoundedCornerShape, Size};
 
 use super::{
-    DrawnText, DrawnTextRef, ModifierNodeSlices,
+    DrawnText, ModifierNodeSlices,
     snapshot::{
         background_draw_from_packed, chain_has_slice_work, collect_modifier_slices_into,
         try_collect_single_text_slice,
@@ -324,14 +324,10 @@ impl<'a> NodeSlices<'a> {
         }
     }
 
-    /// Visits the text this node draws at `node_size` by reference, avoiding
-    /// `Arc` clones when refreshing an existing scene primitive.
-    #[inline]
-    pub fn with_drawn_text<R>(
-        &self,
-        node_size: Size,
-        visit: impl FnOnce(DrawnTextRef<'_>) -> R,
-    ) -> Option<R> {
+    /// The text this node draws at `node_size`, when it has a measured layout.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn drawn_text(&self, node_size: Size) -> Option<DrawnText> {
         match self.0 {
             Slices::Empty | Slices::SingleBackground { .. } => None,
             Slices::SingleText {
@@ -345,26 +341,11 @@ impl<'a> NodeSlices<'a> {
                 node.with_node(|node| {
                     node.as_any()
                         .downcast_ref::<TextModifierNode>()?
-                        .with_drawn_text(rect, visit)
+                        .drawn_text(rect)
                 })
             }
-            Slices::Shared(shared) => {
-                let mut visit = Some(visit);
-                let mut result = None;
-                let _visited: bool = shared.with_drawn_text_dyn(node_size, &mut |text| {
-                    if let Some(visit) = visit.take() {
-                        result = Some(visit(text));
-                    }
-                });
-                result
-            }
+            Slices::Shared(shared) => shared.drawn_text(node_size),
         }
-    }
-
-    /// The text this node draws at `node_size`, when it has a measured layout.
-    #[inline]
-    pub fn drawn_text(&self, node_size: Size) -> Option<DrawnText> {
-        self.with_drawn_text(node_size, |text| text.to_owned())
     }
 
     /// The shared `Rc` holding the slices for pointer hit-testing, when the

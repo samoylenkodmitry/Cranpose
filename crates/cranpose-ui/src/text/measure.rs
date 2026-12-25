@@ -27,7 +27,9 @@ use super::{
     text_key::TextKey,
 };
 pub(crate) use super::{
-    layout_source::{PreparedLayout, ShapedGlyphSource, SharedText, SharedTextContent},
+    layout_source::{
+        CompactLayout, PreparedLayout, ShapedGlyphSource, SharedText, SharedTextContent,
+    },
     measure_queries::{
         min_intrinsic_text_width, offset_in_drawn_text, placeholder_rects, resolved_line_box,
     },
@@ -66,6 +68,12 @@ pub struct TextMetrics {
 enum SingleLayoutOp<'a> {
     New(Option<ShapedGlyphSource<'a>>),
     Into(&'a mut TextLayout),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LayoutForm {
+    Compact,
+    Prepared,
 }
 
 /// The app's fonts and the text engine its text lays out with, and the
@@ -149,19 +157,19 @@ impl TextService {
         frame: TextFrame,
         (units, admission): (TextUnits, CacheAdmission),
     ) -> Rc<PreparedTextLayout> {
-        self.prepare_layout(source, frame, (units, admission), false)
+        self.prepare_layout(source, frame, (units, admission), LayoutForm::Prepared)
             .into_prepared(&source, frame)
     }
 
     // The layout of `source` in `frame` with sizes in `units`: returns a
-    // single-pointer `TextLayoutBody` when `allow_compact` is true and the
-    // frame has no custom height limit or `ScaleDown` overflow.
+    // single-pointer `TextLayoutBody` when `form` is `LayoutForm::Compact` and
+    // the frame has no custom height limit or `ScaleDown` overflow.
     fn prepare_layout(
         &self,
         source: LayoutSource<'_>,
         frame: TextFrame,
         (units, admission): (TextUnits, CacheAdmission),
-        allow_compact: bool,
+        form: LayoutForm,
     ) -> PreparedLayout {
         let style = source.style();
         let key = TextKey::of_render_string(
@@ -178,12 +186,17 @@ impl TextService {
             (key, cached)
         });
         let missed = match cached {
-            Some((_, Cached::Compact(body))) => return PreparedLayout::Compact(body),
+            Some((_, Cached::Compact(body))) => {
+                return PreparedLayout::Compact(CompactLayout {
+                    body,
+                    in_cache: true,
+                });
+            }
             Some((_, Cached::Held(prepared))) => return PreparedLayout::Prepared(prepared),
             Some((key, Cached::Missed(miss))) => Some((key, miss)),
             None => None,
         };
-        self.prepare_missed(source, frame, (units, admission), missed, allow_compact)
+        self.prepare_missed(source, frame, (units, admission), missed, form)
     }
 
     // Lays out `source` the cache did not hold and keeps it as `missed`
@@ -196,7 +209,7 @@ impl TextService {
         frame: TextFrame,
         (units, admission): (TextUnits, CacheAdmission),
         missed: Option<(TextKey, Miss)>,
-        allow_compact: bool,
+        form: LayoutForm,
     ) -> PreparedLayout {
         let annotated = source.annotated();
         let scales = frame.options.overflow.scale_down_min_font_size_sp();
@@ -221,19 +234,21 @@ impl TextService {
                     self.layout(&annotated, source.style(), frame, (units, source.shaped()))
                 })
         };
-        let can_compact = allow_compact
+        let can_compact = form == LayoutForm::Compact
             && admission != CacheAdmission::Drawn
             && frame.max_height.to_bits() == f32::INFINITY.to_bits();
         if can_compact {
             let (wrap, body) = layout.into_body_with_wrap();
-            if let Some((key, miss)) = missed {
+            let in_cache = if let Some((key, miss)) = missed {
                 let entry = CachedEntry::Compact {
                     wrap,
                     body: body.clone(),
                 };
-                self.keep_missed_entry(Some((key, miss)), &entry, admission);
-            }
-            return PreparedLayout::Compact(body);
+                self.keep_missed_entry(Some((key, miss)), &entry, admission)
+            } else {
+                false
+            };
+            return PreparedLayout::Compact(CompactLayout { body, in_cache });
         }
         let style = source.shared_style();
         let prepared = Rc::new(PreparedTextLayout::new(&annotated, style, layout, frame));
@@ -250,16 +265,18 @@ impl TextService {
         missed: Option<(TextKey, Miss)>,
         entry: &CachedEntry,
         admission: CacheAdmission,
-    ) {
-        if let Some((key, miss)) = missed {
-            let let_go = self
-                .layouts
-                .borrow_mut()
-                .keep(key, entry, (miss, admission));
-            if let Some(evicted) = let_go {
-                self.retire_evicted(evicted);
-            }
+    ) -> bool {
+        let Some((key, miss)) = missed else {
+            return false;
+        };
+        let kept = self
+            .layouts
+            .borrow_mut()
+            .keep(key, entry, (miss, admission));
+        if let Some(evicted) = kept.evicted {
+            self.retire_evicted(evicted);
         }
+        kept.stored
     }
 
     // Retires only the replaced string when the cache held no layout.
@@ -267,8 +284,8 @@ impl TextService {
         self.retired_strings.borrow_mut().retire_text(text);
     }
 
-    // Retires a compact `TextLayoutBody` (only when no third holder like
-    // `LayoutCache` pins it) and its replaced string for the next changed text.
+    // Retires an uncached compact `TextLayoutBody` and its replaced string for
+    // the next changed text.
     pub(crate) fn retire_body(&self, text: AnnotatedString, body: TextLayoutBody) {
         if body.strong_count() <= 2 {
             self.retired.borrow_mut().retire(body);
@@ -276,44 +293,28 @@ impl TextService {
         self.retired_strings.borrow_mut().retire_text(text);
     }
 
-    // Retires unpinned bodies and string from a dropped `TextModifierNode`
-    // without panicking if `TextService` is already borrowed during teardown.
-    pub(crate) fn retire_dropped_node(
-        &self,
-        text: Option<AnnotatedString>,
-        body: Option<TextLayoutBody>,
-    ) {
-        if let Some(body) = body
-            && body.strong_count() <= 2
-            && let Ok(mut retired) = self.retired.try_borrow_mut()
-        {
-            retired.retire(body);
-        }
-        if let Some(text) = text
-            && let Ok(mut strings) = self.retired_strings.try_borrow_mut()
-        {
+    // Retires a plain string from a dropped `TextModifierNode` whose layout
+    // lives in `LayoutCache` (without panicking if already borrowed on teardown).
+    pub(crate) fn try_retire_text(&self, text: AnnotatedString) {
+        if let Ok(mut strings) = self.retired_strings.try_borrow_mut() {
             strings.retire_text(text);
         }
     }
 
-    // Retires one `TextLayoutBody` or `Rc<PreparedTextLayout>` from a node's
-    // multi-width cache, returning whether `text` is still pinned by a shared
-    // prepared layout.
-    pub(crate) fn retire_cached_entry(
+    // Retires an uncached `TextLayoutBody` from a node's multi-width cache.
+    pub(crate) fn retire_body_only(&self, body: TextLayoutBody) {
+        if body.strong_count() <= 2 {
+            self.retired.borrow_mut().retire(body);
+        }
+    }
+
+    // Retires one `Rc<PreparedTextLayout>` from a node's multi-width cache,
+    // returning whether `text` is still pinned by a shared prepared layout.
+    pub(crate) fn retire_prepared(
         &self,
         text: &AnnotatedString,
-        body: Option<TextLayoutBody>,
-        layout: Option<Rc<PreparedTextLayout>>,
+        layout: Rc<PreparedTextLayout>,
     ) -> bool {
-        if let Some(body) = body {
-            if body.strong_count() <= 2 {
-                self.retired.borrow_mut().retire(body);
-            }
-            return false;
-        }
-        let Some(layout) = layout else {
-            return false;
-        };
         match Rc::try_unwrap(layout) {
             Ok(mut free) => {
                 free.take_text();
@@ -872,7 +873,7 @@ pub(crate) fn prepare_shared_compact(
             LayoutSource::Shared { text, shaped },
             frame,
             (units, admission),
-            true,
+            LayoutForm::Compact,
         )
     })
 }

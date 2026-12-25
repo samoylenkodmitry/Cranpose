@@ -122,14 +122,8 @@ impl TextPreparedLayoutHandle {
         self.borrow_node().measured_layout()
     }
 
-    pub(crate) fn with_drawn_text(
-        &self,
-        rect: cranpose_ui_graphics::Rect,
-        visit: &mut dyn FnMut(crate::DrawnTextRef<'_>),
-    ) -> bool {
-        self.borrow_node()
-            .with_drawn_text(rect, |text| visit(text))
-            .is_some()
+    pub(crate) fn drawn_text(&self, rect: cranpose_ui_graphics::Rect) -> Option<crate::DrawnText> {
+        self.borrow_node().drawn_text(rect)
     }
 }
 
@@ -399,33 +393,29 @@ impl TextModifierNode {
     }
 
     #[inline]
-    fn visit_drawn_entry<R>(
+    fn build_drawn_text(
         &self,
-        entry: &MeasuredEntry<'_>,
+        entry: MeasuredEntry<'_>,
         rare: Option<&RareTextOptions>,
         rect: cranpose_ui_graphics::Rect,
-        visit: impl FnOnce(crate::DrawnTextRef<'_>) -> R,
-    ) -> R {
+    ) -> crate::DrawnText {
         match entry {
-            MeasuredEntry::Compact { widths, body } => visit(crate::DrawnTextRef::new(
+            MeasuredEntry::Compact { widths, body } => crate::DrawnText {
                 rect,
-                None,
-                &self.text,
-                &self.style,
-                crate::DrawnLayoutRef::Compact {
-                    body,
-                    widths: *widths,
-                },
-                self.overflow_with_rare(rare),
-            )),
-            MeasuredEntry::Prepared(prepared) => visit(crate::DrawnTextRef::new(
+                pan: None,
+                text: Arc::clone(&self.text),
+                visual_style: self.style.clone(),
+                layout: body.to_layout(widths),
+                overflow: self.overflow_with_rare(rare),
+            },
+            MeasuredEntry::Prepared(prepared) => crate::DrawnText {
                 rect,
-                None,
-                &prepared.text,
-                &prepared.visual_style,
-                crate::DrawnLayoutRef::Prepared(&prepared.layout),
-                prepared.overflow(),
-            )),
+                pan: None,
+                text: Arc::clone(&prepared.text),
+                visual_style: prepared.visual_style.clone(),
+                layout: prepared.layout.clone(),
+                overflow: prepared.overflow(),
+            },
         }
     }
 
@@ -437,16 +427,17 @@ impl TextModifierNode {
         let spare = cache.pop_if_full();
         let align = self.style.paragraph_style.text_align;
         let result = match cache.latest_held(bounds, now) {
-            Some(LatestHeld::Compact(body)) => {
+            Some(LatestHeld::Compact { body, in_cache }) => {
                 let spare_body = match spare {
                     Some(EvictedLayout::Compact(body)) => Some(body),
                     _ => None,
                 };
-                crate::text::measure::PreparedLayout::Compact(body.aligned_at(
-                    bounds.widths,
-                    align,
-                    spare_body,
-                ))
+                let aligned = body.aligned_at(bounds.widths, align, spare_body);
+                let aligned_in_cache = in_cache && aligned.ptr_eq(body);
+                crate::text::measure::PreparedLayout::Compact(crate::text::measure::CompactLayout {
+                    body: aligned,
+                    in_cache: aligned_in_cache,
+                })
             }
             Some(LatestHeld::Prepared(latest)) => {
                 let spare_prepared = match spare {
@@ -478,8 +469,8 @@ impl TextModifierNode {
             }
         };
         match result {
-            crate::text::measure::PreparedLayout::Compact(body) => {
-                cache.push_front_compact(bounds.widths, now, body);
+            crate::text::measure::PreparedLayout::Compact(compact) => {
+                cache.push_front_compact(bounds.widths, now, compact);
             }
             crate::text::measure::PreparedLayout::Prepared(prepared) => {
                 cache.push_front_prepared(bounds.widths.0, now, prepared);
@@ -513,21 +504,30 @@ impl TextModifierNode {
         })
     }
 
-    // Visits the text drawn for `rect` by reference without cloning `Arc`
-    // handles or allocating an `Rc<PreparedTextLayout>`.
+    // Returns the text drawn for `rect` without allocating an
+    // `Rc<PreparedTextLayout>`.
     #[inline]
-    pub(crate) fn with_drawn_text<R>(
-        &self,
-        rect: cranpose_ui_graphics::Rect,
-        visit: impl FnOnce(crate::DrawnTextRef<'_>) -> R,
-    ) -> Option<R> {
+    pub(crate) fn drawn_text(&self, rect: cranpose_ui_graphics::Rect) -> Option<crate::DrawnText> {
         let now = LayoutStamp::now();
+        self.with_cache(|cache| {
+            let entry = cache.measured_entry(now)?;
+            Some(self.build_drawn_text(entry, cache.rare(), rect))
+        })
+        .or_else(|| self.drawn_text_anew(now, rect))
+    }
+
+    #[inline(never)]
+    fn drawn_text_anew(
+        &self,
+        now: LayoutStamp,
+        rect: cranpose_ui_graphics::Rect,
+    ) -> Option<crate::DrawnText> {
         self.with_cache_mut(|cache| {
-            if !cache.has_measured_entry(now) && !self.ensure_measured(cache, now) {
+            if !self.ensure_measured(cache, now) {
                 return None;
             }
             let entry = cache.measured_entry(now)?;
-            Some(self.visit_drawn_entry(&entry, cache.rare(), rect, visit))
+            Some(self.build_drawn_text(entry, cache.rare(), rect))
         })
     }
 
@@ -561,18 +561,17 @@ impl TextModifierNode {
 
     #[cold]
     #[inline(never)]
-    fn retire_on_drop(&mut self, body: Option<cranpose_text::TextLayoutBody>) {
+    fn retire_text_on_drop(&mut self) {
         let Some(context) = crate::render_state::current_app_context() else {
             return;
         };
-        let text = (Arc::strong_count(&self.text) <= 2 && self.text.is_plain_text()).then(|| {
-            let replaced = std::mem::replace(
-                &mut self.text,
-                Arc::clone(AnnotatedString::default().render_string()),
-            );
-            AnnotatedString::from(replaced)
-        });
-        context.text.retire_dropped_node(text, body);
+        let replaced = std::mem::replace(
+            &mut self.text,
+            Arc::clone(AnnotatedString::default().render_string()),
+        );
+        context
+            .text
+            .try_retire_text(AnnotatedString::from(replaced));
     }
 
     // The layout the node measured, whose size it takes; `None` before it
@@ -758,10 +757,11 @@ impl TextModifierNode {
 
 impl Drop for TextModifierNode {
     fn drop(&mut self) {
-        let retire_text = Arc::strong_count(&self.text) <= 2 && self.text.is_plain_text();
-        let body = self.cache.get_mut().take_retirable_body();
-        if retire_text || body.is_some() {
-            self.retire_on_drop(body);
+        if self.cache.get_mut().has_cached_compact_body()
+            && Arc::strong_count(&self.text) <= 2
+            && self.text.is_plain_text()
+        {
+            self.retire_text_on_drop();
         }
     }
 }

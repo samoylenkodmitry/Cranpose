@@ -3,7 +3,6 @@ use std::sync::Arc;
 use crate::{
     layout_body::LayoutBody,
     paragraph::TextAlign,
-    synthesized_style::SynthesizedStyle,
     text_layout::{TextLayout, align_body_in_place},
 };
 
@@ -111,13 +110,6 @@ impl TextLayoutBody {
         self.0.holds_wrap(current_wrap, target_wrap)
     }
 
-    /// Whether a paragraph with an explicit hold range (`has_hold() == true`)
-    /// breaks into the same lines between `target`.
-    #[inline]
-    pub fn holds_held(&self, target: (f32, f32)) -> bool {
-        self.holds_wrap(f32::NAN, target)
-    }
-
     /// Whether the paragraph laid out between `current` breaks into the same
     /// lines between `target`.
     #[inline]
@@ -160,8 +152,11 @@ impl TextLayoutBody {
         align: TextAlign,
     ) -> CompactMeasure {
         let target_wrap = self.0.wrap_width(target.0, target.1);
-        let current_wrap = self.0.wrap_width(current.0, current.1);
-        if !self.0.holds_wrap(current_wrap, target_wrap) {
+        let holds = match self.0.hold() {
+            Some(hold) => hold.min <= target_wrap && target_wrap < hold.max,
+            None => target_wrap.to_bits() == self.0.wrap_width(current.0, current.1).to_bits(),
+        };
+        if !holds {
             return CompactMeasure::Missed;
         }
         if update == CompactWidthUpdate::Allow {
@@ -177,6 +172,7 @@ impl TextLayoutBody {
         if target.0.to_bits() != current.0.to_bits() {
             return CompactMeasure::Missed;
         }
+        let current_wrap = self.0.wrap_width(current.0, current.1);
         let width = self.0.width_at(current_wrap, current.0);
         let (low, high) = self.0.max_widths_kept_at(current.0, current_wrap, width);
         let (low, high) = if current.1 < width {
@@ -216,17 +212,6 @@ impl TextLayoutBody {
     pub fn to_layout(&self, (min_width, max_width): (f32, f32)) -> TextLayout {
         TextLayout::from_arc_and_widths(Arc::clone(&self.0), (min_width, max_width))
     }
-
-    /// The synthesized bold or italic style requested by glyphs in this body.
-    #[inline]
-    pub fn synthesized_style(&self) -> SynthesizedStyle {
-        let (synthesizes, _) = self.0.draw_flags();
-        if synthesizes {
-            self.0.synthesized()
-        } else {
-            SynthesizedStyle::default()
-        }
-    }
 }
 
 #[expect(
@@ -251,21 +236,6 @@ impl TextLayout {
             synthesizes,
             has_glyphs,
         }
-    }
-
-    /// Updates `self` in place from `body` at `widths`, skipping `Arc`
-    /// reference-count traffic when `self` already holds the same body.
-    #[inline]
-    pub fn assign_body(&mut self, body: &TextLayoutBody, (min_width, max_width): (f32, f32)) {
-        if !Arc::ptr_eq(&self.body, &body.0) {
-            self.body = Arc::clone(&body.0);
-        }
-        let wrap = body.0.wrap_width(min_width, max_width);
-        let width = body.0.width_at(wrap, min_width);
-        self.width = width;
-        self.wrap = wrap;
-        self.did_overflow_width = body.0.widest > width || width > max_width;
-        (self.synthesizes, self.has_glyphs) = body.0.draw_flags();
     }
 
     /// Moves the underlying shared body out as a [`TextLayoutBody`] for

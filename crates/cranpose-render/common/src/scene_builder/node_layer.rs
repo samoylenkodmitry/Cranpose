@@ -18,6 +18,7 @@ use super::{
     layer_node_capacity, note_space_change,
     owned_leaf::{ChildSink, LeafOwnership, lower_child_into},
     read_placed_node_data, shaped_graphics_layer, shaped_outer_graphics_layer, text_item,
+    text_node::TextNodeParts,
 };
 use crate::{
     graph::{CachePolicy, HitTestNode, IsolationReasons, PrimitivePhase, ProjectiveTransform},
@@ -269,13 +270,8 @@ impl<'a> NodeContent<'a> {
         );
         if self.slices.has_text() {
             let node_id = self.draws.commands.node_id;
-            list.extend(text_item(
-                store,
-                own,
-                node_id,
-                self.slices,
-                self.draws.target.size,
-            ));
+            let text = TextNodeParts::of(node_id, self.slices, self.draws.target.size);
+            list.extend(text_item(store, own, text));
         }
         over
     }

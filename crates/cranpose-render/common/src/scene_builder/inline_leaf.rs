@@ -11,7 +11,7 @@ use super::{
     lend_placed_node_data, modifier_slices_have_origin_sinks,
     node_layer::NodeContent,
     read_placed_node_data, remove_dirty_descendants, slices_hit_something,
-    text_node::{drawn_text, refresh_text_node_from_slices},
+    text_node::{TextNodeParts, drawn_text, refresh_text_node},
     translate_layer::holds_hit_geometry,
     with_node_layer, write_node_layer,
 };
@@ -267,7 +267,7 @@ fn retext_inline(
     let Some(text) = drawn_text(store, record) else {
         return false;
     };
-    if !refresh_text_node_from_slices(text, node_id, slices, size) {
+    if !refresh_text_node(text, TextNodeParts::of(node_id, slices, size)) {
         return false;
     }
     place_inline(store, record, data, context);

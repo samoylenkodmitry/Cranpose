@@ -12,7 +12,7 @@ mod primary;
 mod snapshot;
 pub(crate) mod storage;
 
-pub use drawn_text::{DrawnLayoutRef, DrawnText, DrawnTextRef};
+pub use drawn_text::DrawnText;
 use outer_layer::OuterLayer;
 pub use outer_layer::OuterLayerSlice;
 pub(crate) use primary::MultiSlice;
@@ -744,25 +744,12 @@ impl ModifierNodeSlices {
         }
     }
 
-    #[inline]
-    pub(crate) fn with_drawn_text_dyn(
-        &self,
-        node_size: Size,
-        visit: &mut dyn FnMut(DrawnTextRef<'_>),
-    ) -> bool {
-        self.primary
-            .text()
-            .is_some_and(|text| drawn_text::visit_slice_drawn_text(text, node_size, visit))
-    }
-
     /// The text the node draws in a node of `node_size`, as a renderer takes
     /// it: `None` when the node carries no text, or a `Text` that has not been
     /// measured yet.
     #[inline]
     pub fn drawn_text(&self, node_size: Size) -> Option<DrawnText> {
-        let mut out = None;
-        self.with_drawn_text_dyn(node_size, &mut |text| out = Some(text.to_owned()));
-        out
+        drawn_text::drawn_text_for_slice(self.primary.text()?, node_size)
     }
 
     /// Returns the graphics layer that the layer modifiers of the chain combine into, or `None`

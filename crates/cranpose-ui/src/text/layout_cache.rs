@@ -60,12 +60,8 @@ impl CachedEntry {
 enum Widths {
     #[default]
     Empty,
-    OneCompact {
-        wrap: f32,
-        body: TextLayoutBody,
-    },
+    One(CachedEntry),
     TwoHeldCompact(TextLayoutBody, TextLayoutBody),
-    OnePrepared(Rc<PreparedTextLayout>),
     TwoPrepared(Rc<PreparedTextLayout>, Rc<PreparedTextLayout>),
     TwoBoxed(Box<[CachedEntry; 2]>),
 }
@@ -74,27 +70,10 @@ const _: () = assert!(size_of::<Widths>() <= 24, "Widths stays at most 24 B");
 
 impl Widths {
     #[inline]
-    fn from_entry(entry: CachedEntry) -> Self {
-        match entry {
-            CachedEntry::Compact { wrap, body } => Self::OneCompact { wrap, body },
-            CachedEntry::Prepared(prepared) => Self::OnePrepared(prepared),
-        }
-    }
-
-    #[inline]
     fn find(&self, frame: TextFrame) -> Option<CachedEntry> {
-        let target = (frame.min_width, frame.max_width);
-        let unbounded_height = frame.max_height.to_bits() == f32::INFINITY.to_bits();
         match self {
             Self::Empty => None,
-            Self::OneCompact { wrap, body } => (unbounded_height && body.holds_wrap(*wrap, target))
-                .then(|| CachedEntry::Compact {
-                    wrap: *wrap,
-                    body: body.clone(),
-                }),
-            Self::OnePrepared(prepared) => prepared
-                .holds(frame)
-                .then(|| CachedEntry::Prepared(Rc::clone(prepared))),
+            Self::One(entry) => entry.matches(frame).then(|| entry.clone()),
             _ => self.find_two(frame),
         }
     }
@@ -108,9 +87,9 @@ impl Widths {
                 if !unbounded_height {
                     return None;
                 }
-                let matched = if first.holds_held(target) {
+                let matched = if first.holds_wrap(f32::NAN, target) {
                     first
-                } else if second.holds_held(target) {
+                } else if second.holds_wrap(f32::NAN, target) {
                     second
                 } else {
                     return None;
@@ -145,24 +124,23 @@ impl Widths {
             return;
         }
         *self = match (std::mem::take(self), newest) {
-            (Self::Empty, newest) => Self::from_entry(newest),
+            (Self::Empty, newest) => Self::One(newest),
             (
-                Self::OneCompact { body: prev, .. } | Self::TwoHeldCompact(prev, _),
+                Self::One(CachedEntry::Compact { body: prev, .. }) | Self::TwoHeldCompact(prev, _),
                 CachedEntry::Compact { body: next, .. },
             ) if prev.has_hold() && next.has_hold() => Self::TwoHeldCompact(next, prev),
-            (Self::OnePrepared(prev) | Self::TwoPrepared(prev, _), CachedEntry::Prepared(next)) => {
-                Self::TwoPrepared(next, prev)
-            }
+            (
+                Self::One(CachedEntry::Prepared(prev)) | Self::TwoPrepared(prev, _),
+                CachedEntry::Prepared(next),
+            ) => Self::TwoPrepared(next, prev),
             (prev, newest) => {
                 let first = match prev {
-                    Self::OneCompact { wrap, body } => CachedEntry::Compact { wrap, body },
+                    Self::One(entry) => entry,
                     Self::TwoHeldCompact(body, _) => CachedEntry::Compact {
                         wrap: f32::NAN,
                         body,
                     },
-                    Self::OnePrepared(prepared) | Self::TwoPrepared(prepared, _) => {
-                        CachedEntry::Prepared(prepared)
-                    }
+                    Self::TwoPrepared(prepared, _) => CachedEntry::Prepared(prepared),
                     Self::Empty | Self::TwoBoxed(_) => unreachable!("handled above"),
                 };
                 Self::TwoBoxed(Box::new([newest, first]))
@@ -179,16 +157,14 @@ impl Widths {
         }
         match self {
             Self::Empty => None,
-            Self::OneCompact { wrap, body } => {
-                (!body.shares_lines()).then_some(CachedEntry::Compact { wrap, body })
-            }
+            Self::One(entry) => entry.is_held_alone().then_some(entry),
             Self::TwoHeldCompact(first, _) => {
                 (!first.shares_lines()).then_some(CachedEntry::Compact {
                     wrap: f32::NAN,
                     body: first,
                 })
             }
-            Self::OnePrepared(prepared) | Self::TwoPrepared(prepared, _) => {
+            Self::TwoPrepared(prepared, _) => {
                 (Rc::strong_count(&prepared) == 1).then_some(CachedEntry::Prepared(prepared))
             }
             Self::TwoBoxed(pair) => {
@@ -197,6 +173,12 @@ impl Widths {
             }
         }
     }
+}
+
+// Outcome of offering a newly laid-out entry to `LayoutCache::keep`.
+pub(super) struct KeptMiss {
+    pub(super) stored: bool,
+    pub(super) evicted: Option<CachedEntry>,
 }
 
 // What the cache holds of a text for a frame.
@@ -315,23 +297,34 @@ impl LayoutCache {
 
     // Puts `entry`, laid out for `key` after `miss`, beside the layouts
     // of `key` at other widths, or keeps it as `admission` says when the
-    // cache held none. Returns the layout of the text that a full cache let
-    // go for it, when the cache alone held that layout.
+    // cache held none. Returns whether `kept` stored `entry` and any layout
+    // a full cache let go for it when the cache alone held that layout.
     pub(super) fn keep(
         &mut self,
         key: TextKey,
         entry: &CachedEntry,
         (miss, admission): (Miss, CacheAdmission),
-    ) -> Option<CachedEntry> {
+    ) -> KeptMiss {
         if let Miss::OtherWidths = miss {
-            if let Some(widths) = self.kept.get_mut(&key) {
+            let stored = if let Some(widths) = self.kept.get_mut(&key) {
                 widths.push_front(entry.clone());
-            }
-            return None;
+                true
+            } else {
+                false
+            };
+            return KeptMiss {
+                stored,
+                evicted: None,
+            };
         }
         match admission {
             CacheAdmission::First => {}
-            _ if self.headroom == MemoryHeadroom::Tight => return None,
+            _ if self.headroom == MemoryHeadroom::Tight => {
+                return KeptMiss {
+                    stored: false,
+                    evicted: None,
+                };
+            }
             CacheAdmission::Changed | CacheAdmission::Drawn => {
                 let hash = key.mixed_hash();
                 if !self.returning.contains(hash) {
@@ -341,11 +334,17 @@ impl LayoutCache {
                     {
                         self.drawn.push(key, Rc::clone(prepared));
                     }
-                    return None;
+                    return KeptMiss {
+                        stored: false,
+                        evicted: None,
+                    };
                 }
             }
         }
-        self.keep_first(key, entry)
+        KeptMiss {
+            stored: true,
+            evicted: self.keep_first(key, entry),
+        }
     }
 
     // Keeps `entry` as the one layout of `key`; returns the layout a full
@@ -353,7 +352,7 @@ impl LayoutCache {
     // each frame stops before it.
     #[inline(never)]
     fn keep_first(&mut self, key: TextKey, entry: &CachedEntry) -> Option<CachedEntry> {
-        let (_, widths) = self.kept.push(key, Widths::from_entry(entry.clone()))?;
+        let (_, widths) = self.kept.push(key, Widths::One(entry.clone()))?;
         widths.take_held_alone(self.headroom)
     }
 

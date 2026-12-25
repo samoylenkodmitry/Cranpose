@@ -102,9 +102,9 @@ use semantics::SemanticsElement;
 pub(crate) use semantics::SemanticsRequesterElement;
 pub use semantics::{SemanticsRequester, collect_semantics_from_modifier};
 pub use slices::{
-    DrawnLayoutRef, DrawnText, DrawnTextRef, InlineBackground, ModifierNodeSlices,
-    ModifierNodeSlicesDebugStats, ModifierSlicesRef, NodeSlices, NodeSlicesGuard, OuterLayerSlice,
-    SliceTextRef, collect_modifier_slices, collect_slices_from_modifier,
+    DrawnText, InlineBackground, ModifierNodeSlices, ModifierNodeSlicesDebugStats,
+    ModifierSlicesRef, NodeSlices, NodeSlicesGuard, OuterLayerSlice, SliceTextRef,
+    collect_modifier_slices, collect_slices_from_modifier,
 };
 pub(crate) use slices::{
     MultiSlice, TextFieldSliceCollector, collect_text_field_slice, storage as slice_storage,
