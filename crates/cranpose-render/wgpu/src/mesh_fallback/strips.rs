@@ -23,6 +23,7 @@ pub(super) struct Corner {
 }
 
 // How the rings of a record join. They have as many corners as each other.
+#[derive(Clone, Copy)]
 pub(super) enum Rings {
     // The bands between them end at the last corner.
     Open,

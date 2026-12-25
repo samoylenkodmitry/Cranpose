@@ -14,8 +14,9 @@ pub(super) struct RecordVertices<'s> {
     turn: Option<([f32; 4], [f32; 2])>,
     clip: Option<ClipRect>,
     target: MeshTarget,
-    // What the shade gave last where it is one colour, and for what coverage.
-    painted: (f32, [u8; 4]),
+    // What the shade gave last where it is one colour, and for the bits of what
+    // coverage.
+    painted: (u32, [u8; 4]),
 }
 
 impl<'s> RecordVertices<'s> {
@@ -25,7 +26,7 @@ impl<'s> RecordVertices<'s> {
             turn: placement.turn,
             clip: placement.cutting_clip().map(ClipRect::new),
             target,
-            painted: (0.0, [0; 4]),
+            painted: (0, [0; 4]),
         }
     }
 
@@ -118,13 +119,14 @@ impl<'s> RecordVertices<'s> {
         if corner.coverage <= 0.0 {
             return [0; 4];
         }
-        if corner.coverage != self.painted.0 || !matches!(self.shade, Shade::Solid(_)) {
+        let covered = corner.coverage.to_bits();
+        if covered != self.painted.0 || !matches!(self.shade, Shade::Solid(_)) {
             let [red, green, blue, alpha] = self.shade.at(corner.at);
             *translucent |= alpha < 1.0;
             let alpha = alpha * corner.coverage.min(1.0);
             let color = [red * alpha, green * alpha, blue * alpha, alpha]
                 .map(|value| (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-            self.painted = (corner.coverage, color);
+            self.painted = (covered, color);
         }
         self.painted.1
     }
