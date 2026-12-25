@@ -1815,7 +1815,7 @@ fn every_phone_card_tells_whether_its_first_frames_compare_with_a_newer_run() {
             "First frame: the first present that shows content",
             "First frame: the first present of any kind",
             "Disk: before each launch the device writes to its flash",
-            "Disk: this run did not empty",
+            "Disk: this run did not have the device write",
         ]
         .map(|text| labels.iter().filter(|label| label.contains(text)).count())
     };

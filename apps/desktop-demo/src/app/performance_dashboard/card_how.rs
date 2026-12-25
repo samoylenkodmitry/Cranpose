@@ -133,12 +133,12 @@ fn phone_first_frame(run: &PerfRun) -> String {
 fn phone_disk(run: &PerfRun) -> &'static str {
     if run.protocol.written_back {
         "Disk: before each launch the device writes to its flash what it still holds in memory \
-         (sync), the same for every app. A launch creates folders, and Android makes that wait \
-         for its own writes."
+         (sync), the same for every app and page. A launch creates files. Android holds it up while \
+         it writes many of its own."
     } else {
-        "Disk: this run did not empty the device's memory of pending writes before a launch \
-         (before protocol.written_back). A launch could wait for them, on the Mi TV Stick for up \
-         to a second."
+        "Disk: this run did not have the device write what it still held in memory before a \
+         launch (before protocol.written_back). A launch could wait for those writes, on the Mi TV \
+         Stick for up to a second."
     }
 }
 
@@ -569,6 +569,7 @@ fn browser_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
         page_first_frame(run).to_string(),
     ];
     if !desktop {
+        lines.push(phone_disk(run).to_string());
         lines.push(phone_clock(run).to_string());
         lines.push(
             "Marks: 2 attempts means the browser hid the page in the first launch or stopped its \
