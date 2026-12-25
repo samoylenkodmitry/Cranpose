@@ -6,31 +6,6 @@ use crate::{
     text_layout::{TextLayout, align_body_in_place},
 };
 
-/// Whether [`TextLayoutBody::try_measure_in_place`] may update the caller's
-/// stored widths and realign lines in place for the new constraint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CompactWidthUpdate {
-    /// Update widths and realign in place when unshared or lines do not move.
-    Allow,
-    /// Only accept `target` when `current` already holds its lines and width.
-    Keep,
-}
-
-/// Outcome of checking whether a compact [`TextLayoutBody`] can satisfy a new
-/// measurement constraint without laying the text out anew.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum CompactMeasure {
-    /// Lines held and are now aligned for `target`; caller updates stored
-    /// constraint widths. Carries the measured paragraph width.
-    Aligned(f32),
-    /// Lines and width already stand for `target` under `current`; caller
-    /// keeps stored constraint widths. Carries the measured paragraph width.
-    Kept(f32),
-    /// Lines break differently or require mutating a shared body; caller must
-    /// lay the text out anew.
-    Missed,
-}
-
 /// The shared lines, glyphs, and identity of a laid-out paragraph in a single
 /// pointer (`8 B`).
 ///
@@ -47,11 +22,6 @@ const _: () = assert!(
 );
 
 impl TextLayoutBody {
-    #[inline]
-    pub(crate) fn body(&self) -> &LayoutBody {
-        &self.0
-    }
-
     /// Number of strong handles sharing these lines and glyphs.
     #[inline]
     pub fn strong_count(&self) -> usize {
@@ -95,13 +65,6 @@ impl TextLayoutBody {
         self.0.lines.baselines()
     }
 
-    /// Whether the paragraph carries an explicit hold range so `holds_wrap`
-    /// does not depend on storing the original wrap width.
-    #[inline]
-    pub fn has_hold(&self) -> bool {
-        self.0.hold().is_some()
-    }
-
     /// Whether the paragraph wrapped at `current_wrap` breaks into the same
     /// lines between `target`.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
@@ -118,91 +81,51 @@ impl TextLayoutBody {
         self.holds_wrap(current_wrap, target)
     }
 
-    /// Computes `(width, low, high)` in one pass for the max widths at which a
-    /// paragraph laid out between `(min_width, max_width)` keeps its width and
-    /// its lines.
+    /// Computes `(width, (low, high))` for the max widths at which a paragraph
+    /// laid out between `(min_width, max_width)` keeps its width and its lines.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn kept_width_range(&self, (min_width, max_width): (f32, f32)) -> (f32, (f32, f32)) {
-        let body = &self.0;
-        if body.lines.is_single() && body.follows_max() && min_width < max_width {
-            let width = body.content_width.max(min_width);
-            if width <= max_width {
-                return (width, (width, f32::INFINITY));
-            }
-        }
-        self.kept_width_range_slow((min_width, max_width))
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn kept_width_range_slow(&self, (min_width, max_width): (f32, f32)) -> (f32, (f32, f32)) {
         let wrap = self.0.wrap_width(min_width, max_width);
         let width = self.0.width_at(wrap, min_width);
         let kept = self.0.max_widths_kept_at(min_width, wrap, width);
         (width, kept)
     }
 
-    /// Checks whether this body satisfies `target` under `current` without
-    /// laying out anew, aligning in place when `update` is [`CompactWidthUpdate::Allow`].
-    pub fn try_measure_in_place(
+    /// Aligns this body in place from `current` widths to `target` widths when
+    /// the same lines hold and either no line moves or this body is unshared.
+    pub fn try_realign(
         &mut self,
         current: (f32, f32),
         target: (f32, f32),
-        update: CompactWidthUpdate,
         align: TextAlign,
-    ) -> CompactMeasure {
+    ) -> bool {
         let target_wrap = self.0.wrap_width(target.0, target.1);
-        let holds = match self.0.hold() {
-            Some(hold) => hold.min <= target_wrap && target_wrap < hold.max,
-            None => target_wrap.to_bits() == self.0.wrap_width(current.0, current.1).to_bits(),
+        if !self
+            .0
+            .holds_wrap(self.0.wrap_width(current.0, current.1), target_wrap)
+        {
+            return false;
+        }
+        let width = self.0.width_at(target_wrap, target.0);
+        if !self.0.lines_move(width, align) {
+            return true;
+        }
+        let Some(body) = Arc::get_mut(&mut self.0) else {
+            return false;
         };
-        if !holds {
-            return CompactMeasure::Missed;
-        }
-        if update == CompactWidthUpdate::Allow {
-            let width = self.0.width_at(target_wrap, target.0);
-            if !self.0.lines_move(width, align) {
-                return CompactMeasure::Aligned(width.min(target.1));
-            }
-            if let Some(body) = Arc::get_mut(&mut self.0) {
-                align_body_in_place(body, width, align);
-                return CompactMeasure::Aligned(width.min(target.1));
-            }
-        }
-        if target.0.to_bits() != current.0.to_bits() {
-            return CompactMeasure::Missed;
-        }
-        let current_wrap = self.0.wrap_width(current.0, current.1);
-        let width = self.0.width_at(current_wrap, current.0);
-        let (low, high) = self.0.max_widths_kept_at(current.0, current_wrap, width);
-        let (low, high) = if current.1 < width {
-            (current.1, current.1)
-        } else {
-            (low.max(width), high)
-        };
-        if low <= target.1 && target.1 <= high {
-            CompactMeasure::Kept(width.min(current.1))
-        } else {
-            CompactMeasure::Missed
-        }
+        align_body_in_place(body, width, align);
+        true
     }
 
     /// Returns a body aligned for `target`, sharing this allocation when no
-    /// line moves and cloning into `spare` (when unshared) or a fresh body
-    /// when alignment shifts lines.
-    pub fn aligned_at(&self, target: (f32, f32), align: TextAlign, spare: Option<Self>) -> Self {
+    /// line moves and cloning a fresh body when alignment shifts lines.
+    pub fn aligned_at(&self, target: (f32, f32), align: TextAlign) -> Self {
         let width = self.0.width_between(target.0, target.1);
         if !self.0.lines_move(width, align) {
             return self.clone();
         }
         let mut aligned = (*self.0).clone();
         align_body_in_place(&mut aligned, width, align);
-        if let Some(mut spare) = spare
-            && let Some(slot) = Arc::get_mut(&mut spare.0)
-        {
-            *slot = aligned;
-            return spare;
-        }
         Self(Arc::new(aligned))
     }
 

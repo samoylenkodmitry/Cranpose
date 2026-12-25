@@ -86,19 +86,7 @@ impl TextLayouter {
         resolver: &FontFamilyResolver,
         shaped: &TextLayout,
     ) -> TextLayout {
-        let shaped = (!input.lengths.advances.rounds_glyphs()).then(|| shaped.body());
-        self.layout_taking(input, resolver, shaped)
-    }
-
-    /// Lays `input` out as [`TextLayouter::relayout`] does, reusing the shaped
-    /// glyphs of `shaped` without cloning a full [`TextLayout`].
-    pub fn relayout_from_body(
-        &mut self,
-        input: &LayoutInput<'_>,
-        resolver: &FontFamilyResolver,
-        shaped: &crate::TextLayoutBody,
-    ) -> TextLayout {
-        let shaped = (!input.lengths.advances.rounds_glyphs()).then(|| shaped.body());
+        let shaped = (!input.lengths.advances.rounds_glyphs()).then_some(shaped);
         self.layout_taking(input, resolver, shaped)
     }
 
@@ -106,7 +94,7 @@ impl TextLayouter {
         &mut self,
         input: &LayoutInput<'_>,
         resolver: &FontFamilyResolver,
-        shaped: Option<&LayoutBody>,
+        shaped: Option<&TextLayout>,
     ) -> TextLayout {
         let mut faces = crate::small_one::SmallOneWord::new();
         self.shape(input, resolver, shaped, &mut faces);
@@ -121,7 +109,7 @@ impl TextLayouter {
         &mut self,
         input: &LayoutInput<'_>,
         resolver: &FontFamilyResolver,
-        shaped: Option<&LayoutBody>,
+        shaped: Option<&TextLayout>,
         faces: crate::small_one::SmallOneWord<Typeface>,
     ) -> TextLayout {
         // The body fills in its own heap storage: a body filled on the stack
@@ -163,13 +151,13 @@ impl TextLayouter {
         &mut self,
         input: &LayoutInput<'_>,
         resolver: &FontFamilyResolver,
-        shaped: Option<&LayoutBody>,
+        shaped: Option<&TextLayout>,
         layout: &mut LayoutBody,
     ) -> f32 {
         let options = input.options.normalized();
         (self.pending_shaped, self.pending_hold) = (self.glyphs.len(), None);
         layout.glyphs = shaped
-            .and_then(LayoutBody::shaped_glyphs)
+            .and_then(|shaped| shaped.body().shaped_glyphs())
             .cloned()
             .unwrap_or_default();
         let lengths = input.lengths;
@@ -479,7 +467,7 @@ impl TextLayouter {
         &mut self,
         input: &LayoutInput<'_>,
         resolver: &FontFamilyResolver,
-        shaped: Option<&LayoutBody>,
+        shaped: Option<&TextLayout>,
         faces: &mut crate::small_one::SmallOneWord<Typeface>,
     ) {
         self.items.clear();
@@ -490,7 +478,7 @@ impl TextLayouter {
         let text = input.text;
         let (shaper, items, glyphs) = (&mut self.shaper, &mut self.items, &mut self.glyphs);
         let direction = input.paragraph.text_direction;
-        let mut taken = shaped.map(|shaped| (shaped, 0));
+        let mut taken = shaped.map(|shaped| (shaped.body(), 0));
         self.itemizer
             .itemize(text, direction, input.spans, resolver, |item| {
                 let start = glyphs.len();

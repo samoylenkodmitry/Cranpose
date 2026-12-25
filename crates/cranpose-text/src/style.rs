@@ -154,7 +154,7 @@ pub enum TextDrawStyle {
 
 /// Style of a span of characters: color, font, spacing and decoration. Compose's `SpanStyle`.
 /// A field left unset (`None` or `Unspecified`) keeps the inherited value when styles merge.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct SpanStyle {
     /// Text color.
     pub color: Option<Color>,
@@ -193,6 +193,52 @@ pub struct SpanStyle {
     pub platform_style: Option<PlatformSpanStyle>,
     /// Fill or stroke. `None` fills the glyphs.
     pub draw_style: Option<TextDrawStyle>,
+}
+
+impl Clone for SpanStyle {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn clone(&self) -> Self {
+        let Self {
+            color,
+            brush,
+            alpha,
+            font_size,
+            font_weight,
+            font_style,
+            font_synthesis,
+            font_family,
+            font_feature_settings,
+            letter_spacing,
+            baseline_shift,
+            text_geometric_transform,
+            locale_list,
+            background,
+            text_decoration,
+            shadow,
+            platform_style,
+            draw_style,
+        } = self;
+        Self {
+            color: *color,
+            brush: brush.clone(),
+            alpha: *alpha,
+            font_size: *font_size,
+            font_weight: *font_weight,
+            font_style: *font_style,
+            font_synthesis: *font_synthesis,
+            font_family: font_family.clone(),
+            font_feature_settings: font_feature_settings.clone(),
+            letter_spacing: *letter_spacing,
+            baseline_shift: *baseline_shift,
+            text_geometric_transform: *text_geometric_transform,
+            locale_list: locale_list.clone(),
+            background: *background,
+            text_decoration: *text_decoration,
+            shadow: *shadow,
+            platform_style: *platform_style,
+            draw_style: *draw_style,
+        }
+    }
 }
 
 impl Default for SpanStyle {
@@ -374,12 +420,37 @@ impl ParagraphStyle {
 }
 
 /// Complete style of a text: a [`SpanStyle`] and a [`ParagraphStyle`]. Compose's `TextStyle`.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Debug, Default)]
 pub struct TextStyle {
     /// Settings that apply to characters.
     pub span_style: SpanStyle,
     /// Settings that apply to the whole paragraph.
     pub paragraph_style: ParagraphStyle,
+}
+
+impl Clone for TextStyle {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn clone(&self) -> Self {
+        let Self {
+            span_style,
+            paragraph_style,
+        } = self;
+        Self {
+            span_style: span_style.clone(),
+            paragraph_style: paragraph_style.clone(),
+        }
+    }
+}
+
+impl PartialEq for TextStyle {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            span_style,
+            paragraph_style,
+        } = self;
+        *span_style == other.span_style && *paragraph_style == other.paragraph_style
+    }
 }
 
 impl TextStyle {

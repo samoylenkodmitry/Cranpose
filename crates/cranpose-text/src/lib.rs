@@ -147,7 +147,7 @@ pub use style::{
 };
 pub use synthesized_style::SynthesizedStyle;
 pub use text_layout::{CaretDirection, GlyphRun, PositionedGlyph, TextLayout};
-pub use text_layout_body::{CompactMeasure, CompactWidthUpdate, TextLayoutBody};
+pub use text_layout_body::TextLayoutBody;
 pub use text_layouter::TextLayouter;
 pub use typeface::{
     DecorationMetrics, FontBytes, FontFamilyKey, LineMetrics, Synthesis, Typeface, TypefaceError,

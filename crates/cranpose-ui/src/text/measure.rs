@@ -27,9 +27,7 @@ use super::{
     text_key::TextKey,
 };
 pub(crate) use super::{
-    layout_source::{
-        CompactLayout, PreparedLayout, ShapedGlyphSource, SharedText, SharedTextContent,
-    },
+    layout_source::{CompactLayout, PreparedLayout, SharedText, SharedTextContent},
     measure_queries::{
         min_intrinsic_text_width, offset_in_drawn_text, placeholder_rects, resolved_line_box,
     },
@@ -66,7 +64,7 @@ pub struct TextMetrics {
 }
 
 enum SingleLayoutOp<'a> {
-    New(Option<ShapedGlyphSource<'a>>),
+    New(Option<&'a TextLayout>),
     Into(&'a mut TextLayout),
 }
 
@@ -212,52 +210,43 @@ impl TextService {
         form: LayoutForm,
     ) -> PreparedLayout {
         let annotated = source.annotated();
-        let scales = frame.options.overflow.scale_down_min_font_size_sp();
-        let layout = if let Some(min_font_size_sp) = scales {
-            let style = source.shared_style();
-            let prepared = Rc::new(self.lay_out_scaled_down(
-                &annotated,
-                style,
-                frame,
-                (units, source.shaped()),
-                min_font_size_sp,
-            ));
-            self.keep_missed_entry(
-                missed,
-                &CachedEntry::Prepared(Rc::clone(&prepared)),
-                admission,
-            );
-            return PreparedLayout::Prepared(prepared);
-        } else {
-            self.lay_out_retired_body(&annotated, &source, frame, units)
-                .unwrap_or_else(|| {
-                    self.layout(&annotated, source.style(), frame, (units, source.shaped()))
-                })
-        };
-        let can_compact = form == LayoutForm::Compact
-            && admission != CacheAdmission::Drawn
-            && frame.max_height.to_bits() == f32::INFINITY.to_bits();
-        if can_compact {
-            let (wrap, body) = layout.into_body_with_wrap();
-            let in_cache = if let Some((key, miss)) = missed {
-                let entry = CachedEntry::Compact {
-                    wrap,
-                    body: body.clone(),
-                };
-                self.keep_missed_entry(Some((key, miss)), &entry, admission)
+        let entry =
+            if let Some(min_font_size_sp) = frame.options.overflow.scale_down_min_font_size_sp() {
+                CachedEntry::Prepared(Rc::new(self.lay_out_scaled_down(
+                    &annotated,
+                    source.shared_style(),
+                    frame,
+                    (units, source.shaped()),
+                    min_font_size_sp,
+                )))
             } else {
-                false
+                let layout = self
+                    .lay_out_retired_body(&annotated, &source, frame, units)
+                    .unwrap_or_else(|| {
+                        self.layout(&annotated, source.style(), frame, (units, source.shaped()))
+                    });
+                if form == LayoutForm::Compact
+                    && admission != CacheAdmission::Drawn
+                    && frame.max_height.to_bits() == f32::INFINITY.to_bits()
+                {
+                    let (wrap, body) = layout.into_body_with_wrap();
+                    CachedEntry::Compact { wrap, body }
+                } else {
+                    CachedEntry::Prepared(Rc::new(PreparedTextLayout::new(
+                        &annotated,
+                        source.shared_style(),
+                        layout,
+                        frame,
+                    )))
+                }
             };
-            return PreparedLayout::Compact(CompactLayout { body, in_cache });
+        let in_cache = self.keep_missed_entry(missed, &entry, admission);
+        match entry {
+            CachedEntry::Compact { body, .. } => {
+                PreparedLayout::Compact(CompactLayout { body, in_cache })
+            }
+            CachedEntry::Prepared(prepared) => PreparedLayout::Prepared(prepared),
         }
-        let style = source.shared_style();
-        let prepared = Rc::new(PreparedTextLayout::new(&annotated, style, layout, frame));
-        self.keep_missed_entry(
-            missed,
-            &CachedEntry::Prepared(Rc::clone(&prepared)),
-            admission,
-        );
-        PreparedLayout::Prepared(prepared)
     }
 
     fn keep_missed_entry(
@@ -298,13 +287,6 @@ impl TextService {
     pub(crate) fn try_retire_text(&self, text: AnnotatedString) {
         if let Ok(mut strings) = self.retired_strings.try_borrow_mut() {
             strings.retire_text(text);
-        }
-    }
-
-    // Retires an uncached `TextLayoutBody` from a node's multi-width cache.
-    pub(crate) fn retire_body_only(&self, body: TextLayoutBody) {
-        if body.strong_count() <= 2 {
-            self.retired.borrow_mut().retire(body);
         }
     }
 
@@ -422,7 +404,7 @@ impl TextService {
         text: &AnnotatedString,
         style: SharedTextStyle,
         frame: TextFrame,
-        (units, shaped): (TextUnits, Option<ShapedGlyphSource<'_>>),
+        (units, shaped): (TextUnits, Option<&TextLayout>),
         min_font_size_sp: f32,
     ) -> PreparedTextLayout {
         let options = frame.options.normalized();
@@ -452,12 +434,7 @@ impl TextService {
                 factor: units.factor * factor,
                 ..units
             };
-            self.layout(
-                text,
-                &style,
-                frame,
-                (units, Some(ShapedGlyphSource::Layout(&full))),
-            )
+            self.layout(text, &style, frame, (units, Some(&full)))
         };
         let (mut best, mut factor) = (at(min_factor), min_factor);
         if fits(&best) {
@@ -484,7 +461,7 @@ impl TextService {
         text: &AnnotatedString,
         style: &TextStyle,
         frame: TextFrame,
-        (units, shaped): (TextUnits, Option<ShapedGlyphSource<'_>>),
+        (units, shaped): (TextUnits, Option<&TextLayout>),
     ) -> TextLayout {
         if let Some(paragraphs) = text.multi_paragraph() {
             return self.with_paragraphs((text, style), frame, units, |input, layouter, fonts| {
@@ -509,12 +486,7 @@ impl TextService {
             frame,
             units,
             |layouter, input, fonts| match op {
-                SingleLayoutOp::New(Some(ShapedGlyphSource::Layout(shaped))) => {
-                    Some(layouter.relayout(input, fonts, shaped))
-                }
-                SingleLayoutOp::New(Some(ShapedGlyphSource::Body(shaped))) => {
-                    Some(layouter.relayout_from_body(input, fonts, shaped))
-                }
+                SingleLayoutOp::New(Some(shaped)) => Some(layouter.relayout(input, fonts, shaped)),
                 SingleLayoutOp::New(None) => Some(layouter.layout(input, fonts)),
                 SingleLayoutOp::Into(layout) => {
                     layouter.layout_into(input, fonts, layout);
@@ -846,10 +818,7 @@ pub(crate) fn prepare_shared(
             factor: 1.0,
         };
         service.prepare(
-            LayoutSource::Shared {
-                text,
-                shaped: shaped.map(ShapedGlyphSource::Layout),
-            },
+            LayoutSource::Shared { text, shaped },
             frame,
             (units, admission),
         )
@@ -862,7 +831,6 @@ pub(crate) fn prepare_shared_compact(
     text: &SharedText<'_>,
     frame: TextFrame,
     admission: CacheAdmission,
-    shaped: Option<ShapedGlyphSource<'_>>,
 ) -> PreparedLayout {
     crate::render_state::with_text_service_and_host_density(|service, (scale, curve)| {
         let units = TextUnits {
@@ -870,7 +838,7 @@ pub(crate) fn prepare_shared_compact(
             factor: 1.0,
         };
         service.prepare_layout(
-            LayoutSource::Shared { text, shaped },
+            LayoutSource::Shared { text, shaped: None },
             frame,
             (units, admission),
             LayoutForm::Compact,

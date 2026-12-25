@@ -4,14 +4,6 @@ use cranpose_text::{RenderString, SharedTextStyle, TextLayout, TextLayoutBody};
 
 use super::{AnnotatedString, PreparedTextLayout, style::TextStyle, text_frame::TextFrame};
 
-// Shaped glyphs from an earlier layout of the same text and style at other
-// widths, reused in place of shaping the text again.
-#[derive(Clone, Copy)]
-pub(crate) enum ShapedGlyphSource<'a> {
-    Layout(&'a TextLayout),
-    Body(&'a TextLayoutBody),
-}
-
 // Compact layout body paired with whether the shared `LayoutCache` also holds
 // it, so node retirement and drop can mirror `PreparedTextLayout`'s ownership
 // checks without allocating an `Rc`.
@@ -58,7 +50,7 @@ pub(super) enum LayoutSource<'a> {
     },
     Shared {
         text: &'a SharedText<'a>,
-        shaped: Option<ShapedGlyphSource<'a>>,
+        shaped: Option<&'a TextLayout>,
     },
 }
 
@@ -172,7 +164,7 @@ impl<'a> LayoutSource<'a> {
     }
 
     #[inline]
-    pub(super) fn shaped(&self) -> Option<ShapedGlyphSource<'a>> {
+    pub(super) fn shaped(&self) -> Option<&'a TextLayout> {
         match self {
             Self::Borrowed { .. } => None,
             Self::Shared { shaped, .. } => *shaped,

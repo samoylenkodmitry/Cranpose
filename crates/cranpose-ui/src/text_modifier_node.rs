@@ -63,7 +63,7 @@ mod cache;
 mod element;
 #[path = "text_modifier_node/packed_state.rs"]
 mod packed_state;
-use cache::{EvictedLayout, LatestHeld, LayoutStamp, MeasuredEntry, TextBounds, TextLayoutCache};
+use cache::{LayoutStamp, MeasuredEntry, TextBounds, TextLayoutCache};
 pub use element::TextModifierElement;
 pub(crate) use element::{RecentTextStyles, shared_text_style};
 use packed_state::{
@@ -407,74 +407,73 @@ impl TextModifierNode {
                 layout: body.to_layout(*widths),
                 overflow: self.overflow_with_rare(rare),
             },
-            MeasuredEntry::Prepared(prepared) => crate::DrawnText {
-                rect,
-                pan: None,
-                text: Arc::clone(&prepared.text),
-                visual_style: prepared.visual_style.clone(),
-                layout: prepared.layout.clone(),
-                overflow: prepared.overflow(),
-            },
+            MeasuredEntry::Prepared(prepared) => {
+                crate::DrawnText::from_prepared(rect, None, prepared)
+            }
+        }
+    }
+
+    #[inline]
+    fn shared_text<'a>(
+        &'a self,
+        cache: &'a TextLayoutCache,
+    ) -> crate::text::measure::SharedText<'a> {
+        let content = cache.handled_text().map_or(
+            crate::text::measure::SharedTextContent::Render(&self.text),
+            crate::text::measure::SharedTextContent::Annotated,
+        );
+        crate::text::measure::SharedText {
+            text: content,
+            style: &self.style,
         }
     }
 
     // Lays the text out in `bounds`, whose layout the cache holds first then:
-    // the latest one placed across them when it breaks into the same lines
-    // there, else a new one. Out of line: most asks find a layout held.
+    // inline in `OneBody` when a single compact body suffices, else promoted
+    // into `Many`. Out of line: most asks find a layout held.
     #[inline(never)]
     fn lay_out(&self, cache: &mut TextLayoutCache, bounds: TextBounds, now: LayoutStamp) {
-        let spare = cache.pop_if_full();
-        let align = self.style.paragraph_style.text_align;
-        let result = match cache.latest_held(bounds, now) {
-            Some(LatestHeld::Compact { body, in_cache }) => {
-                let spare_body = match spare {
-                    Some(EvictedLayout::Compact(body)) => Some(body),
-                    _ => None,
-                };
-                let aligned = body.aligned_at(bounds.widths, align, spare_body);
-                let aligned_in_cache = in_cache && aligned.ptr_eq(body);
-                crate::text::measure::PreparedLayout::Compact(crate::text::measure::CompactLayout {
-                    body: aligned,
-                    in_cache: aligned_in_cache,
-                })
+        if let Some(slot) = cache.inline_slot(bounds, now) {
+            let rare = cache.rare();
+            let text = self.shared_text(cache);
+            match crate::text::measure::prepare_shared_compact(
+                &text,
+                self.frame_with_rare(bounds, rare),
+                self.admission(),
+            ) {
+                crate::text::measure::PreparedLayout::Compact(compact) => {
+                    cache.set_one_body(slot, bounds.widths.1, compact);
+                }
+                crate::text::measure::PreparedLayout::Prepared(prepared) => {
+                    cache.push_front_prepared(bounds.widths.0, now, prepared);
+                }
             }
-            Some(LatestHeld::Prepared(latest)) => {
-                let spare_prepared = match spare {
-                    Some(EvictedLayout::Prepared(layout)) => Some(layout),
-                    _ => None,
-                };
-                crate::text::measure::PreparedLayout::Prepared(latest.at_widths(
-                    bounds.widths,
-                    align,
-                    spare_prepared,
-                ))
-            }
-            None => {
-                let rare = cache.rare();
-                let content = cache.handled_text().map_or(
-                    crate::text::measure::SharedTextContent::Render(&self.text),
-                    crate::text::measure::SharedTextContent::Annotated,
-                );
-                let text = crate::text::measure::SharedText {
-                    text: content,
-                    style: &self.style,
-                };
-                crate::text::measure::prepare_shared_compact(
-                    &text,
-                    self.frame_with_rare(bounds, rare),
-                    self.admission(),
-                    cache.latest_shaped(now),
-                )
-            }
-        };
-        match result {
-            crate::text::measure::PreparedLayout::Compact(compact) => {
-                cache.push_front_compact(bounds.widths, now, compact);
-            }
-            crate::text::measure::PreparedLayout::Prepared(prepared) => {
-                cache.push_front_prepared(bounds.widths.0, now, prepared);
-            }
+            return;
         }
+        self.lay_out_many(cache, bounds, now);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn lay_out_many(&self, cache: &mut TextLayoutCache, bounds: TextBounds, now: LayoutStamp) {
+        if let Some(inline) = cache.take_live_inline_body(now) {
+            let layout = self.materialize_compact(&inline.body, inline.widths, cache.rare());
+            cache.set_promoted_inline(inline, layout);
+        }
+        let spare = cache.pop_if_full();
+        let layout = if let Some(latest) = cache.latest_held(bounds, now) {
+            latest.at_widths(bounds.widths, self.style.paragraph_style.text_align, spare)
+        } else {
+            let rare = cache.rare();
+            let text = self.shared_text(cache);
+            crate::text::measure::prepare_shared(
+                &text,
+                self.frame_with_rare(bounds, rare),
+                self.admission(),
+                cache.latest_layout(now).map(|latest| &latest.layout),
+            )
+        };
+        cache.push_front_prepared(bounds.widths.0, now, layout);
     }
 
     // The size of the layout the cache holds for `bounds` and the max widths
@@ -509,29 +508,13 @@ impl TextModifierNode {
     pub(crate) fn drawn_text(&self, rect: cranpose_ui_graphics::Rect) -> Option<crate::DrawnText> {
         let now = LayoutStamp::now();
         self.with_cache(|cache| {
-            if let TextLayoutCache::OneBody {
-                flags,
-                stamp,
-                max_width,
-                body,
-            } = cache
-                && (*flags & cache::BODY_FLAG_MEASURED) != 0
-                && now.matches_short(*stamp)
-            {
-                return Some(crate::DrawnText {
-                    rect,
-                    pan: None,
-                    text: Arc::clone(&self.text),
-                    visual_style: self.style.clone(),
-                    layout: body.to_layout(cache::compact_widths(*flags, *max_width)),
-                    overflow: self.overflow_with_rare(None),
-                });
-            }
-            None
+            let entry = cache.measured_entry(now)?;
+            Some(self.build_drawn_text(&entry, cache.rare(), rect))
         })
         .or_else(|| self.drawn_text_slow(now, rect))
     }
 
+    #[cold]
     #[inline(never)]
     fn drawn_text_slow(
         &self,
@@ -539,9 +522,6 @@ impl TextModifierNode {
         rect: cranpose_ui_graphics::Rect,
     ) -> Option<crate::DrawnText> {
         self.with_cache_mut(|cache| {
-            if let Some(entry) = cache.measured_entry(now) {
-                return Some(self.build_drawn_text(&entry, cache.rare(), rect));
-            }
             if !self.ensure_measured(cache, now) {
                 return None;
             }
