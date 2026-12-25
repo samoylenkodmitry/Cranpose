@@ -159,7 +159,7 @@ pub(crate) fn segment_holds_arcs(segment: &RecordSegment) -> bool {
 /// version that frame or one in flight reads.
 pub(crate) struct StoredRun {
     tables: TableVersion,
-    spares: MappedPool<TableVersion>,
+    spares: Option<MappedPool<TableVersion>>,
     /// The mapped mode's update that last changed each chunk of each table.
     stamps: [Vec<u64>; STORED_TABLES],
     update: u64,
@@ -196,13 +196,13 @@ impl StoredRun {
         version.held = 1;
         let stamps = std::array::from_fn(|table| match context.upload {
             UploadMode::Copied => Vec::new(),
-            UploadMode::Mapped => {
+            UploadMode::Mapped(_) => {
                 vec![1; update.bytes(table).len().div_ceil(UPLOAD_CHUNK_BYTES)]
             }
         });
         let stored = Self {
             tables: version,
-            spares: MappedPool::default(),
+            spares: context.upload.pool(),
             stamps,
             update: 1,
             last_changed_frame: frame,
@@ -219,7 +219,8 @@ impl StoredRun {
     }
 
     fn bytes(&self) -> usize {
-        self.tables.bytes() + self.spares.iter().map(TableVersion::bytes).sum::<usize>()
+        let spares = self.spares.iter().flat_map(MappedPool::iter);
+        self.tables.bytes() + spares.map(TableVersion::bytes).sum::<usize>()
     }
 
     /// Notes in the stamps the chunks `update` changes and says whether
@@ -253,7 +254,7 @@ impl StoredRun {
         requests: &mut MapRequests,
     ) -> FrameCommandStats {
         let needed = stored_needs(update.tables);
-        if context.upload == UploadMode::Copied {
+        if !context.upload.is_mapped() {
             let writes = if self.tables.holds(needed) {
                 Writes::Changed
             } else {
@@ -266,11 +267,14 @@ impl StoredRun {
             return FrameCommandStats::default();
         }
         self.update += 1;
-        let mut version = match self.spares.take(context.device, Vec::pop) {
+        let Some(spares) = &mut self.spares else {
+            return FrameCommandStats::default();
+        };
+        let mut version = match spares.take(context.device, Vec::pop) {
             Some(spare) if spare.holds(needed) => spare,
             _ => {
-                if self.spares.len() >= MAX_SPARE_VERSIONS {
-                    self.spares.drop_oldest_mapping();
+                if spares.len() >= MAX_SPARE_VERSIONS {
+                    spares.drop_oldest_mapping();
                 }
                 TableVersion::new(context, needed, CapacityGrowth::Exact)
             }
@@ -282,7 +286,7 @@ impl StoredRun {
         let stats = write_version(context, recorder, &mut version, update, writes);
         version.held = self.update;
         let replaced = std::mem::replace(&mut self.tables, version);
-        self.spares.recycle(replaced, requests);
+        spares.recycle(replaced, requests);
         stats
     }
 
@@ -376,7 +380,7 @@ impl ArenaGeneration {
                 label: Some(LABELS[index]),
                 size: capacities[index],
                 usage: upload.writable(buffer_usage(mode, index)),
-                mapped_at_creation: upload == UploadMode::Mapped,
+                mapped_at_creation: upload.is_mapped(),
             })
         });
         let bind_group = Self::bind(device, layout, &buffers, bindings);
@@ -454,7 +458,7 @@ impl ArenaGeneration {
                 staged.extend_from_slice(bytes);
                 FrameCommandStats::default()
             }
-            UploadMode::Mapped => write_mapped(&self.buffers[table], offset, bytes),
+            UploadMode::Mapped(_) => write_mapped(&self.buffers[table], offset, bytes),
         }
     }
 
@@ -512,10 +516,7 @@ impl RunStore {
             limits.min_uniform_buffer_offset_alignment
         })
         .max(wgpu::COPY_BUFFER_ALIGNMENT);
-        let alignment = match upload {
-            UploadMode::Copied => alignment,
-            UploadMode::Mapped => alignment.max(wgpu::MAP_ALIGNMENT),
-        };
+        let alignment = upload.alignment(alignment);
         Self {
             mode,
             upload,
@@ -645,8 +646,10 @@ impl RunStore {
         self.arena.chunks.clear();
         let frame = self.frame;
         self.stored.retain(|_, run| {
-            if frame - run.last_changed_frame > IDLE_FRAMES {
-                run.spares.clear();
+            if frame - run.last_changed_frame > IDLE_FRAMES
+                && let Some(spares) = &mut run.spares
+            {
+                spares.clear();
             }
             frame - run.last_used_frame <= STORE_IDLE_FRAMES
         });

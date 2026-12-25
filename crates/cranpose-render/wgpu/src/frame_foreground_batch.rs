@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     collect::ChildLayer,
-    frame_graph::{FrameCommandRecorder, UploadMode},
+    frame_graph::FrameCommandRecorder,
     pending_pipelines::RetainedPixels,
     render::admission_gate::AdmissionGate,
     scenes::{LayerIndex, SceneView},
@@ -620,9 +620,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     ) -> fn(LayerRasterCacheKey) -> AdmissionGate {
         if mode == PlacementMode::InPlace {
             AdmissionGate::drawn_in_place
-        } else if scope == SurfaceBatchScope::Single
-            || self.renderer.copy_free == UploadMode::Mapped
-        {
+        } else if scope == SurfaceBatchScope::Single || self.renderer.copy_free.is_mapped() {
             AdmissionGate::rendered
         } else {
             AdmissionGate::copied_out_of_atlas

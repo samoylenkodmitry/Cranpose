@@ -196,7 +196,7 @@ pub(crate) struct GlyphRunArena {
     staged: Vec<StagedSpan>,
     retired: Rc<RetiredSpans>,
     upload: UploadMode,
-    pool: MappedPool<Chunk>,
+    pool: Option<MappedPool<Chunk>>,
     requests: MapRequests,
     /// The quads the frame wrote so far, and those of the last frame that
     /// wrote any: a frame's first mapped chunk holds that many.
@@ -215,7 +215,7 @@ impl GlyphRunArena {
             staged: Vec::new(),
             retired: Rc::default(),
             upload,
-            pool: MappedPool::default(),
+            pool: upload.pool(),
             requests: MapRequests::default(),
             frame_quads: 0,
             last_quads: 0,
@@ -252,7 +252,7 @@ impl GlyphRunArena {
             Some(place) => place,
             None => match upload {
                 UploadMode::Copied => self.open_chunk(device, count),
-                UploadMode::Mapped => self.open_mapped_chunk(device, count),
+                UploadMode::Mapped(_) => self.open_mapped_chunk(device, count),
             },
         };
         match upload {
@@ -261,7 +261,7 @@ impl GlyphRunArena {
                 first_quad,
                 instances: start..self.staged_instances.len(),
             }),
-            UploadMode::Mapped => {
+            UploadMode::Mapped(_) => {
                 self.written += write_mapped(
                     &self.chunks[chunk].buffer,
                     instance_offset(first_quad),
@@ -285,7 +285,7 @@ impl GlyphRunArena {
     /// mapped arena asks its empty chunks back and picks the sparse ones
     /// whose runs move out.
     pub(crate) fn begin_frame(&mut self) {
-        let mapped = self.upload == UploadMode::Mapped;
+        let mapped = self.upload.is_mapped();
         for span in self.retired.take() {
             if let Some(chunk) = self.chunks.iter_mut().find(|chunk| chunk.id == span.chunk) {
                 if mapped {
@@ -320,13 +320,15 @@ impl GlyphRunArena {
     /// more of them fold into one chunk, and one alone moves when it is
     /// larger than a page.
     fn recycle_mapped(&mut self) {
+        let Some(pool) = &mut self.pool else {
+            return;
+        };
         let mut index = 0;
         while index < self.chunks.len() {
             let chunk = &self.chunks[index];
             if chunk.live == 0 && !chunk.open {
                 let chunk = self.chunks.swap_remove(index);
-                self.pool
-                    .recycle_bounded(chunk, MAX_FREE_CHUNKS, &mut self.requests);
+                pool.recycle_bounded(chunk, MAX_FREE_CHUNKS, &mut self.requests);
             } else {
                 index += 1;
             }
@@ -357,7 +359,9 @@ impl GlyphRunArena {
     }
 
     pub(crate) fn trim_idle(&mut self) {
-        self.pool.trim_idle(MAX_FREE_CHUNKS);
+        if let Some(pool) = &mut self.pool {
+            pool.trim_idle(MAX_FREE_CHUNKS);
+        }
     }
 
     /// Writes the frame's new runs: a copied arena's staged spans through
@@ -368,7 +372,7 @@ impl GlyphRunArena {
         device: &wgpu::Device,
         recorder: &mut impl FrameCommandRecorder,
     ) -> FrameCommandStats {
-        if self.upload == UploadMode::Mapped {
+        if self.upload.is_mapped() {
             for chunk in self.chunks.iter_mut().filter(|chunk| chunk.open) {
                 chunk.buffer.unmap();
                 chunk.open = false;
@@ -424,7 +428,7 @@ impl GlyphRunArena {
         self.chunks
             .iter_mut()
             .enumerate()
-            .filter(|(_, chunk)| upload == UploadMode::Copied || chunk.open)
+            .filter(|(_, chunk)| !upload.is_mapped() || chunk.open)
             .find_map(|(slot, chunk)| chunk.spans.allocate(quads).map(|first| (slot, first)))
     }
 
@@ -453,12 +457,14 @@ impl GlyphRunArena {
         // frames write every run and open chunks of tens of thousands of
         // quads; pooled, one such chunk held 3.6 MB on the desktop gauntlet
         // at tier 16, whose later frames write a few hundred quads.
-        let taken = self.pool.take(device, |free| {
-            free.retain(|chunk| (wanted / 4..=wanted * 2).contains(&chunk.spans.capacity()));
-            let slot = free
-                .iter()
-                .position(|chunk| chunk.spans.capacity() >= quads)?;
-            Some(free.swap_remove(slot))
+        let taken = self.pool.as_mut().and_then(|pool| {
+            pool.take(device, |free| {
+                free.retain(|chunk| (wanted / 4..=wanted * 2).contains(&chunk.spans.capacity()));
+                let slot = free
+                    .iter()
+                    .position(|chunk| chunk.spans.capacity() >= quads)?;
+                Some(free.swap_remove(slot))
+            })
         });
         let chunk = match taken {
             Some(chunk) => Chunk {
@@ -474,7 +480,9 @@ impl GlyphRunArena {
                 buffer: device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Retained Text Glyph Instances"),
                     size: instance_offset(wanted),
-                    usage: UploadMode::Mapped.writable(wgpu::BufferUsages::VERTEX | TEST_READBACK),
+                    usage: self
+                        .upload
+                        .writable(wgpu::BufferUsages::VERTEX | TEST_READBACK),
                     mapped_at_creation: true,
                 }),
                 spans: SpanAllocator::new(wanted),

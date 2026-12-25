@@ -539,8 +539,8 @@ fn an_arena_chunk_that_fills_up_wants_only_the_records_it_took() {
 /// one when the device maps its primary buffers.
 fn upload_modes(device: &wgpu::Device) -> Vec<UploadMode> {
     let mut modes = vec![UploadMode::Copied];
-    if UploadMode::for_device(device) == UploadMode::Mapped {
-        modes.push(UploadMode::Mapped);
+    if UploadMode::for_device(device) == UploadMode::MAPPED {
+        modes.push(UploadMode::MAPPED);
     }
     modes
 }

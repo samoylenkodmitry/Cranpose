@@ -180,7 +180,7 @@ fn a_copied_ring_outlives_the_frames_that_fill_a_quarter_of_it() {
 #[test]
 fn a_mapped_ring_outlives_the_frames_that_fill_two_thirds_of_it() {
     let capacity = 15 * MIN_UPLOAD_BUFFER_BYTES;
-    let mapped = super::UploadMode::Mapped;
+    let mapped = super::UploadMode::MAPPED;
     let two_thirds = 10 * MIN_UPLOAD_BUFFER_BYTES;
     assert!(
         ring_outlives_frame(capacity, two_thirds, mapped),
@@ -198,7 +198,7 @@ fn a_mapped_ring_outlives_the_frames_that_fill_two_thirds_of_it() {
 
 #[test]
 fn a_ring_at_the_floor_and_a_ring_after_an_empty_frame_stay() {
-    for mode in [super::UploadMode::Copied, super::UploadMode::Mapped] {
+    for mode in [super::UploadMode::Copied, super::UploadMode::MAPPED] {
         assert!(ring_outlives_frame(MIN_UPLOAD_BUFFER_BYTES, 1, mode));
         assert!(ring_outlives_frame(16 * MIN_UPLOAD_BUFFER_BYTES, 0, mode));
     }
@@ -208,8 +208,8 @@ fn a_ring_at_the_floor_and_a_ring_after_an_empty_frame_stay() {
 /// one when the device maps its primary buffers.
 fn upload_modes(device: &wgpu::Device) -> Vec<super::UploadMode> {
     let mut modes = vec![super::UploadMode::Copied];
-    if super::UploadMode::for_device(device) == super::UploadMode::Mapped {
-        modes.push(super::UploadMode::Mapped);
+    if super::UploadMode::for_device(device) == super::UploadMode::MAPPED {
+        modes.push(super::UploadMode::MAPPED);
     }
     modes
 }
@@ -554,7 +554,7 @@ fn dynamic_uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 fn a_mapped_ring_keeps_the_buffer_it_makes_at_its_frame_s_need() {
     let (_lock, device, queue) = super::upload_test_device();
     let mode = super::UploadMode::for_device(&device);
-    if mode != super::UploadMode::Mapped {
+    if mode != super::UploadMode::MAPPED {
         return;
     }
     let layout = dynamic_uniform_layout(&device);
@@ -613,7 +613,7 @@ fn a_mapped_ring_keeps_the_buffer_it_makes_at_its_frame_s_need() {
 fn mapped_upload_ring_caps_retained_buffers_after_burst() {
     let (_lock, device, queue) = super::upload_test_device();
     let mode = super::UploadMode::for_device(&device);
-    if mode != super::UploadMode::Mapped {
+    if mode != super::UploadMode::MAPPED {
         return;
     }
     let layout = dynamic_uniform_layout(&device);
@@ -714,7 +714,7 @@ fn mapped_upload_ring_caps_retained_buffers_after_burst() {
 fn mapped_upload_ring_reclaims_oversized_idle_generation_in_free_pool() {
     let (_lock, device, queue) = super::upload_test_device();
     let mode = super::UploadMode::for_device(&device);
-    if mode != super::UploadMode::Mapped {
+    if mode != super::UploadMode::MAPPED {
         return;
     }
     let layout = dynamic_uniform_layout(&device);
