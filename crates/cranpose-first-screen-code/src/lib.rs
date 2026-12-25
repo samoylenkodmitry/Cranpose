@@ -13,8 +13,8 @@
 //! to each other, so the module that the browser downloads is smaller.
 //!
 //! [`request_early`] works on the page's document. The browser asks for the
-//! module, and on WebGL for the programs of the first screen, while it reads
-//! the document.
+//! module, and for the programs or the pipelines of the first screen, while it
+//! reads the document.
 
 mod alike;
 mod blocks;
@@ -34,4 +34,4 @@ pub use error::Error;
 pub use mark::{MARKS_EXPORT, mark_blocks};
 pub use move_branches::{Moved, move_branches};
 pub use order_functions::order_functions;
-pub use request_early::request_early;
+pub use request_early::{FirstScreenFiles, request_early};

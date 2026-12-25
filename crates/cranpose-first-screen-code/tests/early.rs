@@ -3,10 +3,24 @@
 
 use std::{fs, path::Path, process::Command};
 
-use cranpose_first_screen_code::{Error, request_early};
+use cranpose_first_screen_code::{Error, FirstScreenFiles, request_early};
 
 const MODULE: &str = "pkg/app_bg.wasm";
 const LINKS: &str = "pkg/first_screen_glsl.txt";
+const PIPELINES: &str = "pkg/first_screen_webgpu.json";
+
+const NO_FILES: FirstScreenFiles = FirstScreenFiles {
+    programs: None,
+    pipelines: None,
+};
+const PROGRAMS: FirstScreenFiles = FirstScreenFiles {
+    programs: Some(LINKS),
+    pipelines: None,
+};
+const BOTH: FirstScreenFiles = FirstScreenFiles {
+    programs: Some(LINKS),
+    pipelines: Some(PIPELINES),
+};
 
 fn page(head: &str, script: &str) -> String {
     format!(
@@ -33,7 +47,7 @@ fn a_page_asks_for_its_module_ahead_of_all_else_that_it_loads() {
         ] {
             let document = page(head, script);
             let early =
-                request_early(&document, MODULE, None).expect("a page that loads one module");
+                request_early(&document, MODULE, NO_FILES).expect("a page that loads one module");
             let (before, rest) = early
                 .split_once("<script data-cranpose-early>")
                 .expect("the request");
@@ -46,7 +60,7 @@ fn a_page_asks_for_its_module_ahead_of_all_else_that_it_loads() {
             assert!(request.contains("\"pkg/app.js\""));
 
             assert_eq!(
-                request_early(&early, MODULE, None).expect("a second run"),
+                request_early(&early, MODULE, NO_FILES).expect("a second run"),
                 early
             );
         }
@@ -55,23 +69,33 @@ fn a_page_asks_for_its_module_ahead_of_all_else_that_it_loads() {
 
 // `web-boot-check` opens such a page in Chrome, with an adapter and without.
 #[test]
-fn a_page_with_programs_of_its_first_screen_asks_for_them_too() {
+fn a_page_with_files_of_its_first_screen_asks_for_them_too() {
     let document = page("", INIT);
-    let module_alone = request_early(&document, MODULE, None).expect("the module");
+    let module_alone = request_early(&document, MODULE, NO_FILES).expect("the module");
     assert!(!module_alone.contains("requestAdapter"), "{module_alone}");
-    let both = request_early(&document, MODULE, Some(LINKS)).expect("both files");
+    let both = request_early(&document, MODULE, PROGRAMS).expect("both files");
     assert!(both.contains(&format!("ask(\"{LINKS}\")")), "{both}");
     assert_eq!(both.matches("requestAdapter").count(), 1);
     assert_eq!(
-        request_early(&both, MODULE, Some(LINKS)).expect("a second run"),
+        request_early(&both, MODULE, PROGRAMS).expect("a second run"),
         both
     );
     assert_eq!(
-        request_early(&both, MODULE, None).expect("a build without the file"),
+        request_early(&both, MODULE, NO_FILES).expect("a build without the file"),
         module_alone
     );
-    let error = request_early(&document, MODULE, Some("pkg/a\"b.txt")).expect_err("a quote");
+    let quoted = FirstScreenFiles {
+        programs: Some("pkg/a\"b.txt"),
+        pipelines: None,
+    };
+    let error = request_early(&document, MODULE, quoted).expect_err("a quote");
     assert!(error.to_string().contains("name"), "{error}");
+
+    let all = request_early(&document, MODULE, BOTH).expect("three files");
+    for file in [MODULE, LINKS, PIPELINES] {
+        assert!(all.contains(&format!("ask(\"{file}\")")), "{all}");
+    }
+    assert_eq!(all.matches("const backend").count(), 1, "{all}");
 }
 
 #[test]
@@ -79,15 +103,19 @@ fn a_request_for_a_module_of_an_earlier_build_goes() {
     let old = request_early(
         &page("", "import init from './pkg/old.js';"),
         "pkg/old_bg.wasm",
-        None,
+        NO_FILES,
     )
     .expect("the earlier build");
     let renamed = old.replace("from './pkg/old.js'", "from './pkg/app.js'");
-    let early = request_early(&renamed, MODULE, None).expect("the renamed module");
+    let early = request_early(&renamed, MODULE, NO_FILES).expect("the renamed module");
     assert_eq!(
         early,
-        request_early(&page("", "import init from './pkg/app.js';"), MODULE, None)
-            .expect("a new page")
+        request_early(
+            &page("", "import init from './pkg/app.js';"),
+            MODULE,
+            NO_FILES
+        )
+        .expect("a new page")
     );
 }
 
@@ -138,11 +166,11 @@ fn a_page_that_may_load_another_module_stays_as_it_is() {
         (page("<!-- a note", INIT), "comment"),
         ("import init from './pkg/app.js';".into(), "no head"),
     ] {
-        let error = request_early(&document, MODULE, None).expect_err(&document);
+        let error = request_early(&document, MODULE, NO_FILES).expect_err(&document);
         assert!(matches!(error, Error::Document(_)));
         assert!(error.to_string().contains(reason), "{error}: {document}");
     }
-    let error = request_early(&page("", INIT), "pkg/app\"_bg.wasm", None).expect_err("a quote");
+    let error = request_early(&page("", INIT), "pkg/app\"_bg.wasm", NO_FILES).expect_err("a quote");
     assert!(error.to_string().contains("name"), "{error}");
 }
 
@@ -165,7 +193,7 @@ fn a_build_that_cannot_read_a_document_goes_on() {
     let asks = fs::read_to_string(&document).expect("the page");
     assert_eq!(
         asks,
-        request_early(&page("", INIT), MODULE, None).expect("a page")
+        request_early(&page("", INIT), MODULE, NO_FILES).expect("a page")
     );
 
     let links = site.path().join(LINKS);
@@ -176,7 +204,16 @@ fn a_build_that_cannot_read_a_document_goes_on() {
     assert!(early(&[&document, &module, &links]).status.success());
     assert_eq!(
         fs::read_to_string(&document).expect("the page"),
-        request_early(&page("", INIT), MODULE, Some(LINKS)).expect("a page")
+        request_early(&page("", INIT), MODULE, PROGRAMS).expect("a page")
+    );
+
+    let pipelines = site.path().join(PIPELINES);
+    fs::write(&pipelines, "{}").expect("the pipelines");
+    let done = early(&[&document, &module, &links, &pipelines]);
+    assert!(done.status.success());
+    assert_eq!(
+        fs::read_to_string(&document).expect("the page"),
+        request_early(&page("", INIT), MODULE, BOTH).expect("a page")
     );
 
     let chooses = page("", "import(bundle.href);");

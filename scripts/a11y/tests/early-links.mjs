@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// Opens a page whose document asks early for its module and for the WebGL
-// programs of its first screen (scripts/web/request_early.sh), in browsers with
-// a WebGPU adapter, without one and without WebGPU. Checks that the app starts,
-// that the document asks for the programs only where the page draws on WebGL and
-// that the module takes the document's answer about the adapter. An app on
+// Opens a page whose document asks early for its module and for the files of its
+// first screen (scripts/web/request_early.sh), in browsers with a WebGPU
+// adapter, without one and without WebGPU. Checks that the app starts, that the
+// document asks for the WebGL programs only where the page draws on WebGL and for
+// the WebGPU pipelines only in a first start that may draw with them, and that
+// the module takes the document's answer about the adapter. An app on
 // WebGPU asks for its own adapter after that answer. After no answer, a wrong
 // one or a late one to the document's request for the programs the page starts
 // as without it.
@@ -15,6 +16,7 @@ const [url, output] = process.argv.slice(2);
 assert.ok(url && output, "pass the URL of the page and an output directory");
 
 const PROGRAMS = "first_screen_glsl.txt";
+const PIPELINES = "first_screen_webgpu.json";
 const DOCUMENT = new URL(url).pathname;
 
 const { cdp, close } = await launchChrome(["--window-size=1000,800", ...GPU_FLAGS], output);
@@ -37,8 +39,10 @@ const watched = gpu => gpu === "no WebGPU" ? "delete Navigator.prototype.gpu;" :
     };
 }`;
 
-// Opens the page and says who asked for an adapter, who asked for the programs,
-// and what the app draws on.
+const askers = file => askedBy(file).map(by => (by === DOCUMENT ? "document" : "module"));
+
+// Opens the page and says who asked for an adapter, for the programs and for the
+// pipelines, and what the app draws on.
 async function start({ on: [platform, platformVersion], gpu, later = false, query, answer }) {
     if (!later) await cdp.send("Storage.clearDataForOrigin", { origin: new URL(url).origin, storageTypes: "local_storage" });
     await cdp.send("Emulation.setUserAgentOverride", {
@@ -48,11 +52,10 @@ async function start({ on: [platform, platformVersion], gpu, later = false, quer
     const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: watched(gpu) });
     await (answer ? openWith(`*${PROGRAMS}`, [answer]) : open({ query }));
     await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
-    return {
-        questions: await cdp.evaluate("window.__questions ?? []"),
-        programs: askedBy(PROGRAMS).map(by => (by === DOCUMENT ? "document" : "module")),
-        drawsOn: await cdp.evaluate("document.querySelector('canvas').dataset.cranposeBackend"),
-    };
+    const drawsOn = await cdp.evaluate("document.querySelector('canvas').dataset.cranposeBackend");
+    // The next start goes by what this one leaves once its pipelines compiled.
+    if (drawsOn === "webgpu") await cdp.until("localStorage.getItem('cranpose_first_screen_webgpu') !== null");
+    return { questions: await cdp.evaluate("window.__questions ?? []"), programs: askers(PROGRAMS), pipelines: askers(PIPELINES), drawsOn };
 }
 
 const ANDROID = ["Android", "10.0.0"];
@@ -60,24 +63,25 @@ const NEWER_ANDROID = ["Android", "13.0.0"];
 const DESKTOP = ["Linux", "6.17.0"];
 const WEBGL = "gl";
 const CASES = [
-    ["Android without an adapter", { on: ANDROID, gpu: "none" }, ["document"], ["document"], WEBGL],
-    ["its next start", { on: ANDROID, gpu: "none", later: true }, [], ["module"], WEBGL],
-    ["no answer to the document", { on: ANDROID, gpu: "none", answer: NO_ANSWER }, ["document"], ["document", "document"], WEBGL],
-    ["a wrong answer to the document", { on: ANDROID, gpu: "none", answer: WRONG_ANSWER }, ["document"], ["document", "document"], WEBGL],
-    ["a late answer to the document", { on: ANDROID, gpu: "none", answer: LATE_ANSWER }, ["document"], ["document"], WEBGL],
-    ["Android with an adapter", { on: ANDROID, gpu: "found" }, ["document", "module"], [], "webgpu"],
-    ["a newer Android without an adapter", { on: NEWER_ANDROID, gpu: "none" }, ["module"], ["module"], WEBGL],
-    ["a newer Android with an adapter", { on: NEWER_ANDROID, gpu: "found" }, ["module", "module"], [], "webgpu"],
-    ["another system without an adapter", { on: DESKTOP, gpu: "none" }, ["module"], ["module"], WEBGL],
-    ["another system with an adapter", { on: DESKTOP, gpu: "found" }, ["module"], [], "webgpu"],
-    ["a browser without WebGPU", { on: DESKTOP, gpu: "no WebGPU" }, [], ["document"], WEBGL],
-    ["a page that wants WebGL", { on: ANDROID, gpu: "found", query: "?backend=gl" }, [], ["document"], WEBGL],
+    ["Android without an adapter", { on: ANDROID, gpu: "none" }, ["document"], ["document"], [], WEBGL],
+    ["its next start", { on: ANDROID, gpu: "none", later: true }, [], ["module"], [], WEBGL],
+    ["no answer to the document", { on: ANDROID, gpu: "none", answer: NO_ANSWER }, ["document"], ["document", "document"], [], WEBGL],
+    ["a wrong answer to the document", { on: ANDROID, gpu: "none", answer: WRONG_ANSWER }, ["document"], ["document", "document"], [], WEBGL],
+    ["a late answer to the document", { on: ANDROID, gpu: "none", answer: LATE_ANSWER }, ["document"], ["document"], [], WEBGL],
+    ["Android with an adapter", { on: ANDROID, gpu: "found" }, ["document", "module"], [], [], "webgpu"],
+    ["a newer Android without an adapter", { on: NEWER_ANDROID, gpu: "none" }, ["module"], ["module"], [], WEBGL],
+    ["a newer Android with an adapter", { on: NEWER_ANDROID, gpu: "found" }, ["module", "module"], [], [], "webgpu"],
+    ["another system without an adapter", { on: DESKTOP, gpu: "none" }, ["module"], ["module"], ["document"], WEBGL],
+    ["another system with an adapter", { on: DESKTOP, gpu: "found" }, ["module"], [], ["document"], "webgpu"],
+    ["the next start there", { on: DESKTOP, gpu: "found", later: true }, ["module", "module"], [], [], "webgpu"],
+    ["a browser without WebGPU", { on: DESKTOP, gpu: "no WebGPU" }, [], ["document"], [], WEBGL],
+    ["a page that wants WebGL", { on: ANDROID, gpu: "found", query: "?backend=gl" }, [], ["document"], [], WEBGL],
 ];
 
 try {
     await cdp.send("Network.enable");
-    for (const [name, browser, questions, programs, drawsOn] of CASES) {
-        assert.deepEqual(await start(browser), { questions, programs, drawsOn }, name);
+    for (const [name, browser, questions, programs, pipelines, drawsOn] of CASES) {
+        assert.deepEqual(await start(browser), { questions, programs, pipelines, drawsOn }, name);
         console.log(`ok   (early-links) ${name}`);
     }
 } catch (error) {

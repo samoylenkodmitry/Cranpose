@@ -2,12 +2,26 @@ use crate::Error;
 
 const OPEN: &str = "<script data-cranpose-early>\n";
 const CLOSE: &str = "</script>\n";
+// What the requests for the files of the first screen read.
+const BACKEND: &str =
+    "    const backend = new URLSearchParams(location.search).get(\"backend\");\n";
+
+/// The files of a page's first screen that a build wrote beside its module,
+/// each as its path from the page's folder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FirstScreenFiles<'a> {
+    /// The programs of a page that draws on WebGL, `first_screen_glsl.txt`.
+    pub programs: Option<&'a str>,
+    /// The pipelines of a page that draws on WebGPU,
+    /// `first_screen_webgpu.json`.
+    pub pipelines: Option<&'a str>,
+}
 
 /// Makes a page ask for its module while the browser still reads its document.
 ///
 /// `document` is the text of the page. `module` is the path of the module from
-/// the page's folder, such as `pkg/app_bg.wasm`. `links` is the path of the
-/// WebGL programs of the first screen, where the build wrote that file.
+/// the page's folder, such as `pkg/app_bg.wasm`. `files` are those of the first
+/// screen, where the build wrote them.
 ///
 /// Without this step the browser first loads the document, then the script that
 /// wasm-bindgen wrote beside the module. That script asks for the module as it
@@ -22,12 +36,16 @@ const CLOSE: &str = "</script>\n";
 /// no WebAssembly, or neither WebGPU nor WebGL 2, gets no early request. A page
 /// whose policy forbids inline scripts loads the module as before.
 ///
-/// The script asks for `links` too where the page will draw on WebGL. A browser
+/// The script asks for the programs too where the page will draw on WebGL. A browser
 /// without `navigator.gpu` tells that at once. Chrome has `navigator.gpu` and no
 /// WebGPU adapter on Android before version 12. In a first start there the script
 /// asks for an adapter and hands the answer to the page, which asks for none of
-/// its own. It asks for `links` once no adapter came. Any other browser that has
-/// `navigator.gpu` gets the request for the module alone.
+/// its own. It asks for the programs once no adapter came. Any other browser that
+/// has `navigator.gpu` gets no request for them.
+///
+/// The script asks for the pipelines where the page may draw on WebGPU and never
+/// compiled its first screen before. A later start finds them in the browser's
+/// cache and does not read the file.
 ///
 /// # Errors
 ///
@@ -35,7 +53,11 @@ const CLOSE: &str = "</script>\n";
 /// scripts import no script of that module by name, or they work out a name as
 /// they run, or the document names another module. Such a document has to stay as
 /// it is. A document that already has the script gets the same text again.
-pub fn request_early(document: &str, module: &str, links: Option<&str>) -> Result<String, Error> {
+pub fn request_early(
+    document: &str,
+    module: &str,
+    files: FirstScreenFiles<'_>,
+) -> Result<String, Error> {
     let script = module
         .strip_suffix("_bg.wasm")
         .filter(|name| is_plain(name))
@@ -50,20 +72,34 @@ pub fn request_early(document: &str, module: &str, links: Option<&str>) -> Resul
         return Err(Error::Document("no script in it imports the module"));
     }
     // The entry `adapter` among the files that the script asked for keeps its
-    // `fetch` in place until it knows whether to ask for `links`.
-    let ask_for_links = match links {
-        Some(links) if is_plain(links) => {
-            include_str!("request_links.js").replace("LINKS_FILE", links)
-        }
-        Some(_) => {
+    // `fetch` in place until it knows whether to ask for the programs.
+    let asks = [
+        (
+            files.programs,
+            include_str!("request_links.js"),
+            "LINKS_FILE",
+        ),
+        (
+            files.pipelines,
+            include_str!("request_pipelines.js"),
+            "PIPELINES_FILE",
+        ),
+    ];
+    let mut ask_for_files = String::new();
+    for (file, ask, name) in asks {
+        let Some(file) = file else { continue };
+        if !is_plain(file) {
             return Err(Error::Document(
-                "the file of its programs has no plain name",
+                "a file of its first screen has no plain name",
             ));
         }
-        None => String::new(),
-    };
+        if ask_for_files.is_empty() {
+            ask_for_files.push_str(BACKEND);
+        }
+        ask_for_files.push_str(&ask.replace(name, file));
+    }
     let request = include_str!("request_early.js")
-        .replace("    ASK_FOR_LINKS;\n", &ask_for_links)
+        .replace("    ASK_FOR_FILES;\n", &ask_for_files)
         .replace("MODULE_FILE", module)
         .replace("SCRIPT_FILE", &script);
     let (before, after) = document.split_at(place);
