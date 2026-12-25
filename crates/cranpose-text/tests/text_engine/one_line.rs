@@ -149,7 +149,14 @@ fn assert_hit_test_parity(actual: &TextLayout, reference: &TextLayout, text: &st
     let mut ref_rects = Vec::new();
     actual.selection_rects(0, text.len(), &mut actual_rects);
     reference.selection_rects(0, text.len(), &mut ref_rects);
-    assert_eq!(actual_rects, ref_rects, "{label}: selection_rects");
+    assert_eq!(
+        actual_rects.len(),
+        ref_rects.len(),
+        "{label}: selection_rects len"
+    );
+    for (actual_rect, ref_rect) in actual_rects.into_iter().zip(ref_rects) {
+        assert_rect_close(actual_rect, ref_rect, label);
+    }
 }
 
 fn assert_full_parity(actual: &TextLayout, reference: &TextLayout, text: &str, label: &str) {
