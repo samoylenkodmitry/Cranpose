@@ -30,7 +30,10 @@ pub(super) struct FlexMeasuredChild {
     weight_bits: u32,
 }
 
-const _: () = assert!(size_of::<FlexMeasuredChild>() <= 24);
+const _: () = assert!(
+    size_of::<FlexMeasuredChild>() <= 24,
+    "FlexMeasuredChild stays within 24 bytes"
+);
 
 impl FlexMeasuredChild {
     pub(super) const ZERO: Self = Self {
