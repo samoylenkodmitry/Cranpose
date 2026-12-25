@@ -441,6 +441,25 @@ calls a frame where it made 6,475 (headless Chrome at the Mate's viewport),
 with byte-identical pictures. On the Mate in Chrome (8 visits each, one
 session) the median rAF callback went from 13.78 to 13.68 ms.
 
+### WebGL writes a buffer at once
+
+`Queue::write_buffer` puts the bytes into a staging buffer and records a copy,
+which runs before the commands of the next submit. The GL backend emulates the
+staging buffer of WebGL with a block of the page's memory. So each write
+allocated a block, zeroed it, filled it, handed it to `bufferSubData` at the
+submit and kept it until the GPU had passed that submit.
+
+GL takes the bytes with the call itself. The fork's GL queue writes them there
+and then (`Queue::write_buffer` in wgpu-hal), after the commands of all earlier
+submits and before those of the next. The browser gets the same calls with the
+same bytes in the same order. A buffer that was mapped at its creation is
+written so as well when it is unmapped, and its block is freed there. A copy to
+the buffer that waits for the next submit, one of `write_buffer_with`, has to
+land first: `write_buffer` submits what waits and writes then. The staging path
+of `write_buffer` is not part of a page. WebGL fills a new buffer with zeros
+itself, so the fork clears neither the padding of a vertex buffer nor what no
+write reached.
+
 ### Web surfaces can be copied and sampled; the WebGL canvas has no depth
 
 Upstream reports only `RENDER_ATTACHMENT` for a WebGPU canvas, which takes

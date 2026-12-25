@@ -1437,6 +1437,13 @@ impl Device {
 
         debug_assert!(final_size >= padded_size);
 
+        // WebGL fills a new buffer with zeros itself, tail included.
+        let (tracked_size, tail_start) = if cfg!(web_gl) {
+            (0, final_size)
+        } else {
+            (tail_start, tail_start)
+        };
+
         let (timestamp_normalization_bind_group, indirect_validation_bind_groups) = unsafe {
             // SAFETY: The size passed here must be 4B aligned, >= the application size, and
             // <= the buffer size.
@@ -1458,7 +1465,7 @@ impl Device {
             size: desc.size,
             initialization_status: RwLock::new(
                 rank::BUFFER_INITIALIZATION_STATUS,
-                BufferInitTracker::new(tail_start),
+                BufferInitTracker::new(tracked_size),
             ),
             map_state: Arc::new(RwLock::new(
                 rank::BUFFER_MAP_STATE,

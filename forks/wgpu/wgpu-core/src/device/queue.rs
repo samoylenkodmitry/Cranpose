@@ -901,9 +901,19 @@ impl Queue {
         buffer.check_is_valid()?;
         self.device.check_is_valid()?;
 
-        let data_size = data.len() as wgt::BufferAddress;
-
         self.same_device_as(buffer.as_ref())?;
+
+        self.write_buffer_bytes(buffer, buffer_offset, data)
+    }
+
+    #[cfg(not(web_gl))]
+    fn write_buffer_bytes(
+        &self,
+        buffer: Arc<Buffer>,
+        buffer_offset: wgt::BufferAddress,
+        data: &[u8],
+    ) -> Result<(), QueueWriteError> {
+        let data_size = data.len() as wgt::BufferAddress;
 
         let data_size = if let Some(data_size) = wgt::BufferSize::new(data_size) {
             data_size
@@ -943,6 +953,30 @@ impl Queue {
         pending_writes.consume(staging_buffer);
 
         result
+    }
+
+    /// Writes `data` with no staging buffer. A copy to `buffer` that waits for
+    /// the next submit has to land before the write, so it is submitted first.
+    #[cfg(web_gl)]
+    fn write_buffer_bytes(
+        &self,
+        buffer: Arc<Buffer>,
+        buffer_offset: wgt::BufferAddress,
+        data: &[u8],
+    ) -> Result<(), QueueWriteError> {
+        let copy_waits = self.pending_writes.lock().contains_buffer(&buffer);
+        if copy_waits {
+            self.submit(&[]);
+        }
+        let snatch_guard = self.device.snatchable_lock.read();
+        let _pending_writes = self.pending_writes.lock();
+        let raw = buffer.try_raw(&snatch_guard)?;
+        let size = data.len() as wgt::BufferAddress;
+        self.validate_write_buffer_impl(&buffer, buffer_offset, size)?;
+        // SAFETY: The range and the usage are valid, and the lock on the pending
+        // writes keeps every submit out.
+        unsafe { self.raw().write_buffer(raw, buffer_offset, data) };
+        Ok(())
     }
 
     pub fn write_buffer(

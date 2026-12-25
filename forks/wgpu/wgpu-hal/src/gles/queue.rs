@@ -1834,6 +1834,25 @@ impl crate::Queue for super::Queue {
         unsafe { gl.finish() };
         Ok(())
     }
+
+    // The commands of the submits before have reached GL, so a write now lands
+    // between them and those of the next. No shader writes a buffer in a page,
+    // so the write needs no memory barrier before it.
+    #[cfg(any(webgl, Emscripten))]
+    unsafe fn write_buffer(
+        &self,
+        buffer: &super::Buffer,
+        offset: wgt::BufferAddress,
+        data: &[u8],
+    ) {
+        // WebGL refuses an index buffer at any other target but the copies'.
+        let target = glow::COPY_WRITE_BUFFER;
+        let gl = &self.shared.context.lock();
+        // Only a buffer that maps for writing has no name, and it takes no copy.
+        unsafe { gl.bind_buffer(target, buffer.raw) };
+        unsafe { gl.buffer_sub_data_u8_slice(target, offset as i32, data) };
+        unsafe { gl.bind_buffer(target, None) };
+    }
 }
 
 #[cfg(send_sync)]
