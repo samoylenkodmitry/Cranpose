@@ -9,10 +9,12 @@ mod coordinator_node;
 /// Re-exports of the alignment, arrangement and measurable types that layout policies use.
 pub mod core;
 mod direct_chain;
+mod direct_parts;
 pub(crate) mod flex_box;
 mod for_parent;
 mod frame_layout_arena;
 pub(crate) mod grid;
+mod intrinsic_pass;
 mod keep_measurement;
 mod layout_child_measurable;
 mod layout_child_measure_state;
@@ -47,12 +49,11 @@ use cranpose_foundation::{
     InvalidationKind, ModifierNodeContext, SemanticsConfiguration, SemanticsReach,
     SemanticsWidgetRole,
 };
-use cranpose_ui_layout::{Constraints, Measurables, MeasurePolicy};
+use cranpose_ui_layout::Constraints;
+use direct_parts::{LayoutNodeMeasure, LayoutNodeVisit};
 pub(crate) use frame_layout_arena::FrameLayoutArena;
-use frame_layout_arena::VecPools;
-use keep_measurement::KeptNode;
+use intrinsic_pass::policy_intrinsic;
 pub(crate) use layout_child_measure_state::LayoutChildMeasureState;
-use layout_child_measure_state::{ChildPass, DeferredParentDataDrop, ReboundChildren};
 use layout_node_data::role_from_modifier_slices;
 pub(crate) use layout_runtime_state::LayoutRuntimeState;
 use layout_tree_build::build_layout_tree;
@@ -69,14 +70,6 @@ use web_time::Instant;
 #[cfg(test)]
 use self::core::{HorizontalAlignment, VerticalAlignment};
 pub(crate) use self::reveal::{ScrollContainer, ScrollPath, scroll_path_from_applier};
-use self::{
-    coordinator_chain::CoordinatorFrame,
-    measure_telemetry::{
-        LayoutStages, NodeMeasureTelemetry, layout_measure_telemetry_threshold_ms,
-        log_layout_measure_telemetry,
-    },
-    semantics_update::{build_semantics_tree_from_live_nodes, semantics_placement},
-};
 pub use self::{
     layout_node_data::{LayoutNodeData, LayoutNodeKind},
     layout_tree_build::build_layout_tree_from_applier,
@@ -85,11 +78,18 @@ pub use self::{
     semantics_details::SemanticsDetails,
     semantics_update::{build_semantics_tree_from_applier, update_semantics_tree_from_applier},
 };
+use self::{
+    measure_telemetry::{
+        LayoutStages, NodeMeasureTelemetry, layout_measure_telemetry_threshold_ms,
+        log_layout_measure_telemetry,
+    },
+    semantics_update::{build_semantics_tree_from_live_nodes, semantics_placement},
+};
 use crate::{
     modifier::{ModifierNodeSlicesDebugStats, Point, Rect as GeometryRect, Size},
     render_state::AppContext,
     subcompose_layout::SubcomposeLayoutNode,
-    widgets::nodes::{IntrinsicKind, LayoutNode, LayoutParts, LayoutState},
+    widgets::nodes::{LayoutNode, LayoutState},
 };
 
 #[derive(Clone, Copy, Default)]
@@ -774,37 +774,6 @@ pub(crate) struct LayoutBuilderState {
     measure_telemetry: Option<NodeMeasureTelemetry>,
 }
 
-enum LayoutNodeVisit {
-    Cached(MeasuredNode),
-    /// Only nodes below this one changed: its measurement holds unless a
-    /// changed child measures differently.
-    Keep(KeptNode),
-    Measure(LayoutNodeMeasure),
-}
-
-struct LayoutNodeMeasure {
-    parts: Rc<LayoutParts>,
-    chain: ModifierChainInputs,
-    children: ReboundChildren,
-}
-
-impl LayoutNodeMeasure {
-    #[inline]
-    fn bind(node: &LayoutNode, pass: (ChildPass, &LayoutBuilderState)) -> Self {
-        let parts = Rc::clone(node.layout_parts());
-        let (chain, children) = {
-            let mut runtime_state = parts.runtime_state().borrow_mut();
-            let chain = runtime_state.bind_node(node);
-            (chain, runtime_state.rebind_children(&node.children, pass))
-        };
-        Self {
-            parts,
-            chain,
-            children,
-        }
-    }
-}
-
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "the bottom-up pass, the chain measure and the subcompose measure in their files"
@@ -1021,112 +990,6 @@ impl LayoutBuilderState {
         self.complete_lines(node_id, &parts, &mut measured);
         cache.store_measurement(constraints, measured, prev_size);
         Ok(measured)
-    }
-
-    /// The intrinsic size `kind` names of a layout node, through its modifier
-    /// chain and measure policy, as Compose computes it: no measure, no
-    /// placement, and the node's measurement cache stays as it was. `None`
-    /// when the node is not a layout node.
-    fn layout_node_intrinsic(
-        self: &Rc<Self>,
-        node_id: NodeId,
-        kind: IntrinsicKind,
-    ) -> Result<Option<f32>, NodeError> {
-        let Ok(mut applier) = self.applier.try_borrow() else {
-            return Ok(None);
-        };
-        let visited = applier.with_node::<LayoutNode, _>(node_id, |node| {
-            LayoutNodeMeasure::bind(node, (ChildPass::Intrinsics, self))
-        });
-        let LayoutNodeMeasure {
-            parts,
-            chain,
-            children,
-        } = match visited {
-            Ok(bound) => bound,
-            Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => return Ok(None),
-            Err(err) => return Err(err),
-        };
-        let _child_errors = self.child_error.enter();
-        let mut dropped_parent_data = DeferredParentDataDrop::default();
-        if let ReboundChildren::First(bound) = children {
-            self.bind_changed_children(
-                &applier,
-                (node_id, &parts),
-                bound,
-                ChildPass::Intrinsics,
-                &mut dropped_parent_data,
-            );
-        }
-        drop(applier);
-        dropped_parent_data.finish();
-
-        let runtime_state = parts.runtime_state().borrow();
-        let child_states = runtime_state.child_states();
-        let child_list = layout_child_measurable::ChildMeasurableList::new(child_states, self);
-        let children = child_list.measurables(&chain);
-        let value = if chain.uses_chain {
-            let mut pools = VecPools::acquire(&self.frame_arena);
-            let scope = crate::density::DensityMeasureScope::new(chain.density);
-            let frame =
-                CoordinatorFrame::new(self, runtime_state.measure_policy(), &scope, children);
-            let (value, _) = self.with_open_chain(node_id, &mut pools.placements, || {
-                runtime_state.coordinator_chain.intrinsic(&frame, kind)
-            });
-            value
-        } else {
-            policy_intrinsic(runtime_state.measure_policy(), children, kind)
-        };
-        match self.child_error.take() {
-            Some(err) => Err(err),
-            None => Ok(Some(value)),
-        }
-    }
-
-    fn visit_layout_node(
-        &self,
-        node: &mut LayoutNode,
-        constraints: Constraints,
-        query: CacheQuery,
-    ) -> LayoutNodeVisit {
-        let parts = node.layout_parts();
-        if parts.cache().is_plain_empty() {
-            parts.cache().set_epoch(self.cache_epoch);
-        } else {
-            if let Some(measured) = query.measurement_to_keep(node, constraints, self.cache_floor) {
-                return if keep_measurement::try_keep_layout_leaf(node, parts, constraints) {
-                    LayoutNodeVisit::Cached(measured)
-                } else {
-                    LayoutNodeVisit::Keep(KeptNode::new(parts, measured))
-                };
-            }
-            parts.activate_cache(self.cache_epoch);
-            if query.reuses()
-                && !Node::layout_dirty(node)
-                && parts.reuse_measurement(constraints)
-                && let Some(cached) = parts.held_measurement()
-            {
-                node.clear_needs_measure();
-                node.clear_needs_layout();
-                return LayoutNodeVisit::Cached(cached);
-            }
-            parts.cache().clear_measurement();
-        }
-        LayoutNodeVisit::Measure(LayoutNodeMeasure::bind(node, (ChildPass::Measure, self)))
-    }
-}
-
-/// The intrinsic size `kind` names, of a measure policy over `measurables`.
-fn policy_intrinsic(
-    policy: &dyn MeasurePolicy,
-    measurables: Measurables<'_>,
-    kind: IntrinsicKind,
-) -> f32 {
-    match kind {
-        IntrinsicKind::MinWidth(height) => policy.min_intrinsic_width(measurables, height),
-        IntrinsicKind::MaxWidth(height) => policy.max_intrinsic_width(measurables, height),
-        IntrinsicKind::MinHeight(width) => policy.min_intrinsic_height(measurables, width),
-        IntrinsicKind::MaxHeight(width) => policy.max_intrinsic_height(measurables, width),
     }
 }
 
