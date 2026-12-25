@@ -212,12 +212,23 @@ impl<'a> CoordinatorFrame<'a> {
     #[inline]
     fn note_link(&self, own: AlignmentLines, offset: f32) {
         match &self.lines {
-            ChainLines::Open(pass) => pass.note_chain_link(own, offset),
             ChainLines::Local(lines) => {
-                lines.set(lines.get().translated(offset).with_overrides(own));
+                let current = lines.get();
+                lines.set(if offset == 0.0 {
+                    current.with_overrides(own)
+                } else {
+                    current.translated(offset).with_overrides(own)
+                });
             }
+            ChainLines::Open(pass) => pass.note_chain_link(own, offset),
             ChainLines::Ignore => {}
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn note_centered_offset(&self, offset: f32) {
+        self.note_link(AlignmentLines::default(), offset);
     }
 
     #[inline]
@@ -287,39 +298,19 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
                 scope,
                 measurables,
             } => {
-                let measurement = match &self.frame.lines {
-                    ChainLines::Open(pass) => {
-                        let mut placements = pass.take_chain_placements();
-                        let measurement = measure_policy.measure_into(
-                            *scope,
-                            *measurables,
-                            constraints,
-                            &mut placements,
-                        );
-                        pass.note_chain_policy(placements, measurement.alignment_lines);
-                        measurement
-                    }
-                    ChainLines::Local(lines) => {
-                        let mut placements = Vec::new();
-                        let measurement = measure_policy.measure_into(
-                            *scope,
-                            *measurables,
-                            constraints,
-                            &mut placements,
-                        );
-                        lines.set(measurement.alignment_lines);
-                        measurement
-                    }
-                    ChainLines::Ignore => {
-                        let mut placements = Vec::new();
-                        measure_policy.measure_into(
-                            *scope,
-                            *measurables,
-                            constraints,
-                            &mut placements,
-                        )
-                    }
+                let mut placements = match &self.frame.lines {
+                    ChainLines::Open(pass) => pass.take_chain_placements(),
+                    ChainLines::Local(_) | ChainLines::Ignore => Vec::new(),
                 };
+                let measurement =
+                    measure_policy.measure_into(*scope, *measurables, constraints, &mut placements);
+                match &self.frame.lines {
+                    ChainLines::Open(pass) => {
+                        pass.note_chain_policy(placements, measurement.alignment_lines);
+                    }
+                    ChainLines::Local(lines) => lines.set(measurement.alignment_lines),
+                    ChainLines::Ignore => {}
+                }
                 if let Some(trace) = self.frame.trace {
                     trace.policy.set(Some((constraints, measurement.size)));
                 }
@@ -437,7 +428,7 @@ impl Measurable for CoordinatorLink<'_, '_, '_> {
         if let Some(centered) = Centered::of(size, constraints, self.frame.density) {
             centering = centered.offset;
             size = centered.size;
-            self.frame.note_link(AlignmentLines::default(), centering.y);
+            self.frame.note_centered_offset(centering.y);
         }
         self.centering.set(centering);
         let placeable = Placeable::value(size.width, size.height, NodeId::default());

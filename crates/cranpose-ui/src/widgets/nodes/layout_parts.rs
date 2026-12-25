@@ -136,6 +136,15 @@ impl LayoutParts {
             .measurement_for(constraints, self.layout_state.size())
     }
 
+    #[inline]
+    pub(crate) fn lookup_keep_or_leaf(
+        &self,
+        constraints: Constraints,
+    ) -> Option<super::KeptOrLeaf> {
+        self.cache
+            .lookup_keep_or_leaf(constraints, self.layout_state.size())
+    }
+
     // Whether the cache holds a measurement for `constraints`, which it is
     // for from here on.
     #[inline]

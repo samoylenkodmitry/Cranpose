@@ -50,11 +50,10 @@ impl IntrinsicSizeElement {
         }
     }
 
-    #[inline]
     pub(crate) fn inner_constraints(
         self,
         constraints: Constraints,
-        query: impl FnOnce(IntrinsicKind) -> f32,
+        query: &mut dyn FnMut(IntrinsicKind) -> f32,
     ) -> Constraints {
         match self.axis {
             IntrinsicAxis::Width => {
@@ -138,7 +137,7 @@ impl PlainLayout for IntrinsicSizeElement {
         constraints: Constraints,
     ) -> cranpose_ui_layout::LayoutModifierMeasureResult {
         let content =
-            self.inner_constraints(constraints, |kind| query_measurable(measurable, kind));
+            self.inner_constraints(constraints, &mut |kind| query_measurable(measurable, kind));
         let placeable = measurable.measure(content);
         cranpose_ui_layout::LayoutModifierMeasureResult::with_size(Size {
             width: placeable.width(),

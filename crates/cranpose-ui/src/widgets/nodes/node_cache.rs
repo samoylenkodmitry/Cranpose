@@ -33,7 +33,8 @@ const DIRT_BITS_MASK: u8 =
     DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | DIRT_DESC_LAYOUT_BIT | DIRT_DESC_MEASURE_BIT;
 const SELF_DIRT_BITS_SHIFTED: u32 = ((DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT) as u32) << FLAGS_SHIFT;
 const ANY_DIRT_BITS_SHIFTED: u32 = (DIRT_BITS_MASK as u32) << FLAGS_SHIFT;
-const DESC_LAYOUT_BIT_SHIFTED: u32 = (DIRT_DESC_LAYOUT_BIT as u32) << FLAGS_SHIFT;
+const MEASURE_UNCLEAN_MASK_SHIFTED: u32 =
+    ((DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | DIRT_DESC_LAYOUT_BIT | EMPTY_BIT) as u32) << FLAGS_SHIFT;
 const PLAIN_EMPTY_MASK_SHIFTED: u32 = ((EMPTY_BIT | INTRINSICS_READ_BIT) as u32) << FLAGS_SHIFT;
 const EMPTY_BIT_SHIFTED: u32 = (EMPTY_BIT as u32) << FLAGS_SHIFT;
 const REVISION_MASK: u32 = (1 << 15) - 1;
@@ -86,6 +87,12 @@ pub(crate) enum HoldDemand {
     Skip,
     Once,
     Retry,
+}
+
+// Result of looking up a measurement for keeping or reusing a clean leaf.
+pub(crate) enum KeptOrLeaf {
+    Kept(MeasuredNode),
+    Leaf(MeasuredNode),
 }
 
 // How the measurement of a cache serves the constraints it is asked for.
@@ -286,8 +293,24 @@ impl NodeCache {
     }
 
     #[inline]
-    pub(crate) fn has_descendant_layout_dirt(&self) -> bool {
-        (self.revision_and_flags.get() & DESC_LAYOUT_BIT_SHIFTED) != 0
+    pub(crate) fn is_clean_for_pass(&self, cache_floor: u32) -> bool {
+        if (self.revision_and_flags.get() & MEASURE_UNCLEAN_MASK_SHIFTED) != 0 {
+            return false;
+        }
+        if cache_floor == 0 {
+            return true;
+        }
+        let child_epoch = self.epoch.get();
+        child_epoch != 0 && child_epoch.wrapping_sub(cache_floor) < (1u32 << 31)
+    }
+
+    #[inline]
+    pub(crate) fn is_stale_for_pass(&self, cache_floor: u32) -> bool {
+        self.has_self_dirt()
+            || (cache_floor != 0 && {
+                let child_epoch = self.epoch.get();
+                child_epoch == 0 || child_epoch.wrapping_sub(cache_floor) >= (1u32 << 31)
+            })
     }
 
     #[inline]
@@ -646,6 +669,28 @@ impl NodeCache {
     #[inline]
     pub(crate) fn epoch(&self) -> u32 {
         self.epoch.get()
+    }
+
+    #[inline]
+    pub(crate) fn lookup_keep_or_leaf(
+        &self,
+        constraints: Constraints,
+        size: Size,
+    ) -> Option<KeptOrLeaf> {
+        let answer = self.ask(constraints, size);
+        if answer == Answer::Missed {
+            return None;
+        }
+        if self.is_clean_leaf() {
+            if answer == Answer::Held {
+                self.move_key(constraints, size);
+            }
+            if self.has_any_dirt() {
+                self.clear_layout_dirt();
+            }
+            return self.held_measurement(size).map(KeptOrLeaf::Leaf);
+        }
+        self.held_measurement(size).map(KeptOrLeaf::Kept)
     }
 
     // The measurement the cache holds for `constraints`: one made under

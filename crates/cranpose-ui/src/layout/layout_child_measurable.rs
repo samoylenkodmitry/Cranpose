@@ -13,7 +13,10 @@ use super::{
     LayoutBuilderState, ModifierChainInputs,
     alignment_line_reads::lines_of_node,
     core::Placeable,
-    layout_child_measure_state::{ChildFreshness, ChildPass},
+    layout_child_measure_state::{
+        ChildPass, FLAG_HAS_FLEX_DATA, FLAG_HAS_PARENT_DATA, FLAG_PARENT_DATA_DIRTY,
+        FLAG_UNIT_WEIGHT, UNIT_WEIGHT,
+    },
 };
 use crate::{
     modifier::Size,
@@ -62,14 +65,43 @@ impl<'a> ChildMeasurableList<'a> {
     // state's borrow.
     pub(super) fn popup_layer(&self) -> Option<usize> {
         let last = self.children.last()?;
-        let is_popup = match last.record().try_is_window_popup_layer() {
-            Some(is_popup) => is_popup,
-            None => {
-                self.pass.refresh_child_parent_data(last);
-                last.record().is_window_popup_layer()
-            }
-        };
-        is_popup.then_some(self.children.len() - 1)
+        let bits = last.record().flags_word();
+        if (bits & (FLAG_HAS_PARENT_DATA | FLAG_PARENT_DATA_DIRTY)) == 0 {
+            return None;
+        }
+        self.popup_layer_slow(last)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn popup_layer_slow(&self, last: &LayoutParts) -> Option<usize> {
+        let record = last.record();
+        if record.parent_data_dirty() {
+            self.pass.refresh_child_parent_data(last);
+        }
+        record
+            .is_window_popup_layer()
+            .then_some(self.children.len() - 1)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn flex_parent_data_slow(&self, child: &LayoutParts) -> FlexParentData {
+        let record = child.record();
+        if record.parent_data_dirty() {
+            self.pass.refresh_child_parent_data(child);
+        }
+        record.flex_parent_data()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn parent_data_slow(&self, child: &LayoutParts) -> ParentData {
+        let record = child.record();
+        if record.parent_data_dirty() {
+            self.pass.refresh_child_parent_data(child);
+        }
+        record.parent_data()
     }
 
     // A child whose measure failed takes no room.
@@ -103,14 +135,12 @@ impl<'a> ChildMeasurableList<'a> {
             record.set_read_intrinsics_this_pass();
         }
         let cache = parts.cache();
-        match parts.child_freshness(self.pass) {
-            ChildFreshness::Clean => {
-                if let Some(value) = cache.get_intrinsic(&kind) {
-                    return value;
-                }
+        if cache.is_clean_for_pass(self.pass.cache_floor) {
+            if let Some(value) = cache.get_intrinsic(&kind) {
+                return value;
             }
-            ChildFreshness::Stale => parts.activate_cache(self.pass.cache_epoch),
-            ChildFreshness::Empty | ChildFreshness::DescendantDirty => {}
+        } else {
+            parts.activate_if_stale(self.pass);
         }
         let seen = self.reads_seen();
         let value = match parts.layout_intrinsic(self.pass, kind) {
@@ -215,19 +245,22 @@ impl MeasurableList for ChildMeasurableList<'_> {
 
     fn flex_parent_data(&self, index: usize) -> FlexParentData {
         let child = &self.children[index];
-        if let Some(data) = child.record().try_flex_parent_data() {
-            return data;
+        let bits = child.record().flags_word();
+        if (bits & (FLAG_HAS_FLEX_DATA | FLAG_PARENT_DATA_DIRTY)) == 0 {
+            return FlexParentData::default();
         }
-        self.pass.refresh_child_parent_data(child);
-        child.record().flex_parent_data()
+        if (bits & (FLAG_PARENT_DATA_DIRTY | FLAG_UNIT_WEIGHT)) == FLAG_UNIT_WEIGHT {
+            return UNIT_WEIGHT;
+        }
+        self.flex_parent_data_slow(child)
     }
 
     fn parent_data(&self, index: usize) -> ParentData {
         let child = &self.children[index];
-        if let Some(data) = child.record().try_parent_data() {
-            return data;
+        let bits = child.record().flags_word();
+        if (bits & (FLAG_HAS_PARENT_DATA | FLAG_PARENT_DATA_DIRTY)) == 0 {
+            return ParentData::default();
         }
-        self.pass.refresh_child_parent_data(child);
-        child.record().parent_data()
+        self.parent_data_slow(child)
     }
 }

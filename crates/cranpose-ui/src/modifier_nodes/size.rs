@@ -366,7 +366,7 @@ impl SizeElement {
         &self,
         kind: crate::widgets::nodes::IntrinsicKind,
         density: f32,
-        inner: impl FnOnce(crate::widgets::nodes::IntrinsicKind) -> f32,
+        inner: &mut dyn FnMut(crate::widgets::nodes::IntrinsicKind) -> f32,
     ) -> f32 {
         self.intrinsic_on(
             if kind.is_width() {
@@ -376,7 +376,7 @@ impl SizeElement {
             },
             kind.cross(),
             density,
-            |cross| inner(kind.with_cross(cross)),
+            &mut |cross| inner(kind.with_cross(cross)),
         )
     }
 
@@ -386,7 +386,7 @@ impl SizeElement {
         axis: SizeAxis,
         cross: f32,
         density: f32,
-        inner: impl FnOnce(f32) -> f32,
+        inner: &mut dyn FnMut(f32) -> f32,
     ) -> f32 {
         size_intrinsic(
             self.target_constraints(density),
@@ -504,7 +504,7 @@ impl PlainLayout for SizeElement {
             },
             kind.cross(),
             density,
-            |cross| kind.at(cross).of(measurable),
+            &mut |cross| kind.at(cross).of(measurable),
         )
     }
 }
@@ -539,7 +539,7 @@ fn size_intrinsic(
     axis: SizeAxis,
     enforce_incoming: bool,
     cross: f32,
-    intrinsic: impl FnOnce(f32) -> f32,
+    intrinsic: &mut dyn FnMut(f32) -> f32,
 ) -> f32 {
     let (target_min, target_max, cross_min, cross_max) = match axis {
         SizeAxis::Width => (

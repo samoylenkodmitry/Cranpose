@@ -144,7 +144,9 @@ fn direct_intrinsic_from(
             next(next_kind)
         }
         DirectLayoutKind::Size => {
-            SizeElement::from_words(&words).direct_intrinsic(kind, density, next)
+            SizeElement::from_words(&words).direct_intrinsic(kind, density, &mut |next_kind| {
+                direct_intrinsic_from(nodes, index + 1, density, leaf, next_kind)
+            })
         }
         DirectLayoutKind::IntrinsicSize => {
             let next_kind = IntrinsicSizeElement::from_words(&words).transform_intrinsic(kind);
@@ -165,7 +167,7 @@ fn enter_intrinsic_link(
     density: f32,
     (nodes, next_index, leaf): (&CoordinatorNodes, usize, &DirectIntrinsicLeaf<'_>),
 ) -> Constraints {
-    IntrinsicSizeElement::from_words(words).inner_constraints(outer, |kind| {
+    IntrinsicSizeElement::from_words(words).inner_constraints(outer, &mut |kind| {
         direct_intrinsic_from(nodes, next_index, density, leaf, kind)
     })
 }

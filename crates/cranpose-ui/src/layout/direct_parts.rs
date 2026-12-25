@@ -12,7 +12,7 @@ use super::{
     keep_measurement::KeptNode,
     layout_child_measure_state::{DeferredParentDataDrop, sync_layout_children_into},
 };
-use crate::widgets::nodes::{LayoutNode, LayoutParts};
+use crate::widgets::nodes::{KeptOrLeaf, LayoutNode, LayoutParts};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KeepCheck {
@@ -85,19 +85,12 @@ impl LayoutBuilderState {
             && query == CacheQuery::Ask
             && !cache.has_self_dirt()
             && cache.epoch() >= self.cache_floor
+            && let Some(hit) = parts.lookup_keep_or_leaf(constraints)
         {
-            if cache.is_clean_leaf() {
-                if parts.reuse_measurement(constraints)
-                    && let Some(measured) = parts.held_measurement()
-                {
-                    if cache.has_any_dirt() {
-                        cache.clear_layout_dirt();
-                    }
-                    return PartsVisit::Cached(measured);
-                }
-            } else if let Some(measured) = parts.cached_measurement(constraints) {
-                return PartsVisit::Keep(KeptNode::new(parts, measured));
-            }
+            return match hit {
+                KeptOrLeaf::Leaf(measured) => PartsVisit::Cached(measured),
+                KeptOrLeaf::Kept(measured) => PartsVisit::Keep(KeptNode::new(parts, measured)),
+            };
         }
         match self.visit_parts_miss(parts, constraints, query) {
             Some(cached) => PartsVisit::Cached(cached),
