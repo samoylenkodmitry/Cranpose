@@ -35,14 +35,21 @@ pub(crate) fn checking_shell(
     if !check {
         renderer.mismatches = None;
     }
-    let shell = AppShell::new_with_size(
+    (shell_of_size((320, 240), renderer, content), checks)
+}
+
+pub(crate) fn shell_of_size(
+    (width, height): (u32, u32),
+    renderer: CheckingRenderer,
+    content: impl FnMut() + 'static,
+) -> AppShell<CheckingRenderer> {
+    AppShell::new_with_size(
         renderer,
         location_key(file!(), line!(), column!()),
         content,
-        (320, 240),
-        (320.0, 240.0),
-    );
-    (shell, checks)
+        (width, height),
+        (width as f32, height as f32),
+    )
 }
 
 pub(crate) fn scene_signature(layer: LayerRef<'_>, out: &mut Vec<String>) {

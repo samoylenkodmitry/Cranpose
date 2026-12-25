@@ -23,6 +23,7 @@ import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.util.SparseArray;
 import android.util.SparseIntArray;
+import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.WindowManager;
@@ -275,6 +276,8 @@ public class CranposeActivity extends NativeActivity {
     private boolean cranposeBackgroundActive;
     private boolean cranposePaused;
     private boolean cranposeEverResumed;
+    private final CranposeFirstComposition cranposeFirstComposition =
+            new CranposeFirstComposition(this::runOnUiThread);
     private final Handler cranposeBackgroundServiceHandler = new Handler(Looper.getMainLooper());
     private final Runnable cranposeBackgroundServiceAsk = this::startCranposeBackgroundService;
 
@@ -2564,6 +2567,9 @@ public class CranposeActivity extends NativeActivity {
     /** The size of the window's frame (physical px), where the system tells no border. */
     private static native void nativeOnSurfaceFrame(int width, int height);
 
+    /** Opens the surface of the window while the native loop composes the first frame. */
+    private static native void nativeOpenSurface(Surface surface);
+
     /**
      * A link the application was opened with: the deep link of a tapped notification, or
      * the URL of a VIEW intent in one of the application's schemes.
@@ -2815,11 +2821,14 @@ public class CranposeActivity extends NativeActivity {
         if (cranposeCamera != null) {
             cranposeCamera.stop();
         }
-        super.onPause();
+        cranposeFirstComposition.awaitLoop(super::onPause);
     }
 
     @Override
     protected void onResume() {
+        if (!cranposeEverResumed) {
+            cranposeFirstComposition.expectWindowOf(this);
+        }
         super.onResume();
         cranposeWebViews.setVisible(true);
         reportAccessibilityOptions();
@@ -3040,16 +3049,49 @@ public class CranposeActivity extends NativeActivity {
                 .replace("\n", "%0A").replace("\r", "%0D");
     }
 
+    /** The native loop asks: see {@link CranposeFirstComposition#begin}. */
+    long cranposeBeginFirstComposition() {
+        return cranposeFirstComposition.begin();
+    }
+
+    /** The native loop has composed the first frame. */
+    void cranposeEndFirstComposition() {
+        cranposeFirstComposition.end();
+    }
+
+    @Override
+    public void onInputQueueCreated(android.view.InputQueue queue) {
+        cranposeFirstComposition.holdBack(() -> super.onInputQueueCreated(queue));
+    }
+
+    @Override
+    public void onInputQueueDestroyed(android.view.InputQueue queue) {
+        cranposeFirstComposition.awaitLoop(() -> super.onInputQueueDestroyed(queue));
+    }
+
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         tellSurfaceBorder(holder);
-        super.surfaceCreated(holder);
+        if (cranposeFirstComposition.holdBack(() -> super.surfaceCreated(holder))) {
+            nativeOpenSurface(holder.getSurface());
+        }
     }
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         tellSurfaceBorder(holder);
-        super.surfaceChanged(holder, format, width, height);
+        cranposeFirstComposition.holdBack(
+                () -> super.surfaceChanged(holder, format, width, height));
+    }
+
+    @Override
+    public void surfaceRedrawNeeded(SurfaceHolder holder) {
+        cranposeFirstComposition.holdBack(() -> super.surfaceRedrawNeeded(holder));
+    }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        cranposeFirstComposition.awaitLoop(() -> super.surfaceDestroyed(holder));
     }
 
     /**

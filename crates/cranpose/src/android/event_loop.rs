@@ -10,8 +10,8 @@ use std::{
 
 use cranpose_app_shell::{AppShell, PointerSource};
 use cranpose_platform_android::AndroidPlatform;
-use cranpose_render_wgpu::{DeviceLostHandler, PresentOutcome, WgpuRenderer};
-use cranpose_ui::{Point, Size};
+use cranpose_render_wgpu::{PresentOutcome, WgpuRenderer};
+use cranpose_ui::Size;
 use ndk::native_window::NativeWindow;
 
 use super::{
@@ -22,17 +22,15 @@ use super::{
     },
     host_window_requests::{
         PendingHostWindowSizeRequest, confirm_android_host_window_request,
-        dispatch_android_surface_size_request, dispatch_registered_android_surface_size_request,
+        dispatch_registered_android_surface_size_request, request_initial_host_window_size,
     },
     input::{AndroidInput, PendingInput, dispatch_pending_inputs},
-    jni::{clear_pending_android_jni_exception, with_android_activity_env},
     keyboard::{self, AndroidSoftKeyboard, dispatch_android_ime_event},
     overlay_window,
     pipeline_cache::keep_pipeline_cache,
     shell_creation::{
         AndroidPresentResult, ShellInputs, begin_android_frame, finish_initial_present,
-        note_initial_shell_created, publish_to_present_thread, share_gpu_context,
-        update_shell_frame,
+        note_initial_shell_created, publish_to_present_thread, update_shell_frame,
     },
     surface::AndroidSurfaceError,
     surface_border, text_input,
@@ -44,8 +42,7 @@ use crate::{
     frame_pacer::{FramePacer, FrameStartMode},
     wgpu_surface::{
         PresentStep, SurfaceFrame, SurfaceRenderAction, current_surface_texture,
-        present_initial_placeholder_frame, render_surface_frame, surface_present_step,
-        surface_render_action,
+        render_surface_frame, surface_present_step, surface_render_action,
     },
 };
 
@@ -70,13 +67,12 @@ impl GpuResources {
     }
 
     fn gpu_target(&self) -> cranpose_render_wgpu::GpuTarget {
-        cranpose_render_wgpu::GpuTarget {
-            device: Arc::clone(&self.gpu.device),
-            queue: Arc::clone(&self.gpu.queue),
-            surface_format: self.surface_format,
-            adapter_backend: self.gpu.adapter.get_info().backend,
-            adapter_downlevel: self.gpu.adapter.get_downlevel_capabilities().flags,
-        }
+        cranpose_render_wgpu::GpuTarget::on_adapter(
+            &self.gpu.adapter,
+            Arc::clone(&self.gpu.device),
+            Arc::clone(&self.gpu.queue),
+            self.surface_format,
+        )
     }
 }
 
@@ -278,43 +274,6 @@ fn update_android_shell_geometry(
     }
 }
 
-/// Sizes the surface to the window's `width` x `height`. Android reports a
-/// resize after every surface it creates, at the size the surface was just
-/// set up with; a size the surface already has needs nothing.
-fn resize_android_surface(
-    resources: &mut GpuResources,
-    shell: &mut AppShell<WgpuRenderer>,
-    width: u32,
-    height: u32,
-    present_thread: bool,
-) {
-    if (resources.config.width, resources.config.height) == (width, height) {
-        return;
-    }
-    resources.config.width = width;
-    resources.config.height = height;
-    if present_thread {
-        if let Some(thread) = shell.renderer().present_thread() {
-            thread.configure(resources.config.clone());
-        }
-        resources.surface_dirty = true;
-    } else if let Some(surface) = resources.surface.as_ref() {
-        surface.configure(&resources.gpu.device, &resources.config);
-    }
-}
-
-fn apply_initialized_android_rendering(
-    gpu_resources: &mut Option<GpuResources>,
-    current_host_window_size: &mut Size,
-    resources: GpuResources,
-    actual_size: Option<Size>,
-) {
-    if let Some(actual_size) = actual_size {
-        *current_host_window_size = actual_size;
-    }
-    *gpu_resources = Some(resources);
-}
-
 fn render_once(
     resources: &mut GpuResources,
     shell: &mut AppShell<WgpuRenderer>,
@@ -399,13 +358,9 @@ fn drain_present_returns_into_loop(
             }
         });
     // A refused frame draws again from the scene the frontend keeps.
-    if let Some(resources) = gpu_resources.as_mut()
-        && (presented || refused)
-    {
-        resources.surface_dirty = refused;
-        if refused {
-            device_loss.note_if_device_invalid(Some(&resources.gpu.device));
-        }
+    if let Some(resources) = gpu_resources.as_mut().filter(|_| refused) {
+        resources.surface_dirty = true;
+        device_loss.note_if_device_invalid(Some(&resources.gpu.device));
     }
     presented.then(|| {
         super::present_credit::PresentedFrame::from_drained(
@@ -434,250 +389,6 @@ fn report_presented_frame(
     }
 }
 
-fn init_gpu_threaded_for_android(
-    renderer: &mut WgpuRenderer,
-    resources: &GpuResources,
-    frame_driver: &AndroidFrameDriver,
-) -> Result<(), AndroidSurfaceError> {
-    renderer
-        .init_gpu_threaded(
-            resources.gpu_target(),
-            Arc::new(frame_driver.frame_waker()),
-            Some(Arc::new(super::frame_telemetry::monotonic_nanos)),
-            frame_driver.present_observer(&resources.gpu.device),
-        )
-        .map_err(|error| AndroidSurfaceError::PresentRuntime(format!("{error:?}")))
-}
-
-// The window rendering starts on, its size in pixels and the display's
-// density.
-#[derive(Clone)]
-struct WindowTarget {
-    window: NativeWindow,
-    width: u32,
-    height: u32,
-    density: f32,
-}
-
-// Opens a new device when the one in use was lost, on the window the old
-// one drew to, and hands it to the renderer: the composition, its state and
-// its input stay. When devices keep getting lost, the activity finishes.
-fn recover_lost_device<F>(
-    app: &android_activity::AndroidApp,
-    (device_loss, device_loss_drill, drained): (
-        &mut crate::gpu_loss::LossSignal,
-        &mut crate::gpu_loss::LossDrill,
-        Option<&super::present_credit::PresentedFrame>,
-    ),
-    (gpu_resources, app_shell): (
-        &mut Option<GpuResources>,
-        &mut Option<AppShell<WgpuRenderer>>,
-    ),
-    inputs: &ShellInputs<'_, F>,
-) where
-    F: FnMut() + 'static,
-{
-    use crate::gpu_loss::{DrainedPresent, RecoveryStep};
-    let drained = device_loss_drill.note_drained(DrainedPresent::of(drained));
-    match device_loss.begin_recovery(drained) {
-        RecoveryStep::Healthy => return,
-        RecoveryStep::Exhausted => {
-            let driver = gpu_resources
-                .as_ref()
-                .map(|lost| lost.gpu.adapter.get_info());
-            log::error!("[gpu-device] the device keeps getting lost; finishing: {driver:?}");
-            super::finish::finish_activity(app);
-            return;
-        }
-        RecoveryStep::Recover => {}
-    }
-    // Without a window the next one opens a device of its own.
-    let Some(mut lost) = gpu_resources.take() else {
-        return;
-    };
-    lost.surface = None;
-    if let Some(shell) = app_shell.as_mut() {
-        shell.renderer().drain_present_returns();
-    }
-    super::device::invalidate_shared_gpu(&lost.gpu.device);
-    let Some(window) = lost.native_window.clone() else {
-        return;
-    };
-    let density = get_display_density(app);
-    let window = WindowTarget {
-        window,
-        width: lost.config.width,
-        height: lost.config.height,
-        density,
-    };
-    match initialize_android_rendering(
-        None,
-        app_shell,
-        inputs,
-        window,
-        &device_loss.handler(super::services::wake_native_loop),
-    ) {
-        Ok((resources, _)) => {
-            log::warn!("[gpu-device] opened a new device after the last one was lost");
-            *gpu_resources = Some(resources);
-        }
-        Err(error) => {
-            log::error!("[gpu-device] no new device after a loss: {error}");
-            if error.may_open_later() {
-                // The next pass of the loop tries again; each try counts.
-                *gpu_resources = Some(lost);
-                device_loss.report_loss();
-                super::services::wake_native_loop();
-            }
-        }
-    }
-}
-
-fn drop_android_surface(
-    gpu_resources: &mut Option<GpuResources>,
-    app_shell: &mut Option<AppShell<WgpuRenderer>>,
-    present_thread: bool,
-) {
-    match (gpu_resources.as_mut(), app_shell.as_mut()) {
-        (Some(resources), Some(shell)) => {
-            // The thread uses the window for nothing once this returns: the
-            // surface it may still hold keeps the window until it lets the
-            // surface go.
-            if present_thread && let Some(thread) = shell.renderer().present_thread() {
-                thread.drop_surface();
-            }
-            resources.surface = None;
-            resources.native_window = None;
-            resources.surface_dirty = true;
-        }
-        _ => {
-            *gpu_resources = None;
-        }
-    }
-}
-
-/// Gives the present thread the window's new surface, or the new size of
-/// the one it has. Frames published afterwards queue behind it.
-fn hand_surface_to_present_thread(renderer: &mut WgpuRenderer, setup: &mut AndroidGpuSetup) {
-    if let Some(thread) = renderer.present_thread() {
-        let config = setup.resources.config.clone();
-        match setup.surface.take() {
-            Some(surface) => thread.replace_surface(surface, config),
-            None => thread.configure(config),
-        };
-    }
-    setup.resources.surface_dirty = true;
-}
-
-fn initialize_android_rendering<F>(
-    existing_resources: Option<GpuResources>,
-    app_shell: &mut Option<AppShell<WgpuRenderer>>,
-    inputs: &ShellInputs<'_, F>,
-    window: WindowTarget,
-    device_lost: &DeviceLostHandler,
-) -> Result<(GpuResources, Option<Size>), AndroidSurfaceError>
-where
-    F: FnMut() + 'static,
-{
-    let (frame_driver, present_thread) = (inputs.frame_driver, inputs.present_thread);
-    let configured = inputs.settings.android_gpu_backend;
-    let (width, height, density) = (window.width, window.height, window.density);
-    let renderer = app_shell.as_mut().map(AppShell::renderer);
-    let mut setup = create_android_gpu_resources(
-        configured,
-        existing_resources,
-        renderer,
-        window.window,
-        (width, height),
-    )?;
-    share_gpu_context(inputs.gpu, &setup.resources.gpu, app_shell.as_mut());
-
-    let mut surface_handed = false;
-    if app_shell.is_none() {
-        let fonts = inputs.settings.resolve_fonts();
-        let mut renderer = crate::gpu_memory_budget::apply(WgpuRenderer::with_text_fonts(fonts));
-        renderer.set_device_lost_handler(Arc::clone(device_lost));
-        if present_thread {
-            init_gpu_threaded_for_android(&mut renderer, &setup.resources, frame_driver)?;
-            // The present thread sets the surface up while the first frame
-            // composes.
-            hand_surface_to_present_thread(&mut renderer, &mut setup);
-            surface_handed = true;
-        } else {
-            renderer.init_gpu(setup.resources.gpu_target());
-        }
-
-        let shell = super::shell_creation::create(renderer, inputs, width, height, density);
-
-        *app_shell = Some(shell);
-
-        if let Some(shell) = app_shell {
-            shell.set_frame_waker(frame_driver.frame_waker());
-        }
-
-        log::info!("App shell created");
-    } else if setup.renderer_needs_init {
-        if let Some(shell) = app_shell {
-            shell
-                .renderer()
-                .set_device_lost_handler(Arc::clone(device_lost));
-            if present_thread {
-                init_gpu_threaded_for_android(shell.renderer(), &setup.resources, frame_driver)?;
-            } else {
-                shell.renderer().init_gpu(setup.resources.gpu_target());
-            }
-            log::info!("Renderer reinitialized with new Android GPU pipeline resources");
-        }
-    } else {
-        log::debug!("Reused Android WGPU device and renderer resources for surface update");
-    }
-
-    if present_thread {
-        if let Some(shell) = app_shell.as_mut() {
-            if !surface_handed {
-                hand_surface_to_present_thread(shell.renderer(), &mut setup);
-            }
-            shell.mark_dirty();
-        }
-    } else {
-        match setup.surface.take() {
-            Some(surface) => {
-                surface.configure(&setup.resources.gpu.device, &setup.resources.config);
-                present_initial_placeholder_frame(
-                    &surface,
-                    &setup.resources.gpu.device,
-                    &setup.resources.gpu.queue,
-                    setup.resources.surface_format,
-                    "android initial present",
-                );
-                setup.resources.surface = Some(surface);
-            }
-            None => {
-                if let Some(surface) = setup.resources.surface.as_ref() {
-                    surface.configure(&setup.resources.gpu.device, &setup.resources.config);
-                }
-            }
-        }
-
-        if let Some(shell) = app_shell.as_mut() {
-            setup.resources.surface_dirty = true;
-            shell.mark_dirty();
-        }
-    }
-
-    if let Some(shell) = app_shell {
-        shell.set_density(density);
-        set_android_ime_density(density);
-    }
-
-    let actual_size = app_shell.as_mut().and_then(|shell| {
-        shell.set_buffer_size(width, height);
-        update_android_shell_geometry(shell, density, inputs.host_window_registry)
-    });
-
-    Ok((setup.resources, actual_size))
-}
-
 /// The telemetry's name for the level `pacer` runs frames at.
 fn frame_pacing(level: Option<crate::frame_pacer::Level>) -> super::frame_telemetry::FramePacing {
     use super::frame_telemetry::FramePacing;
@@ -698,7 +409,12 @@ fn android_frame_latency(requested: Option<&str>) -> u32 {
 }
 
 mod gpu_setup;
-use gpu_setup::{AndroidGpuSetup, create_android_gpu_resources};
+mod window_rendering;
+pub(super) use gpu_setup::window_surface;
+use window_rendering::{
+    WindowTarget, apply_initialized_android_rendering, drop_android_surface,
+    initialize_android_rendering, recover_lost_device, resize_android_surface,
+};
 
 #[cfg(test)]
 #[path = "tests/event_loop_frame_latency_tests.rs"]
@@ -741,28 +457,6 @@ pub(crate) fn create_android_surface_config(
         desired_maximum_frame_latency,
     );
     Ok(config)
-}
-
-fn android_activity_in_multi_window_mode(app: &android_activity::AndroidApp) -> bool {
-    use jni::{jni_sig, jni_str};
-
-    with_android_activity_env(app, |env, activity| {
-        env.call_method(
-            &activity,
-            jni_str!("isInMultiWindowMode"),
-            jni_sig!("()Z"),
-            &[],
-        )
-        .and_then(jni::JValueOwned::z)
-        .map_err(|error| {
-            clear_pending_android_jni_exception(env);
-            format!("failed to query Android multi-window mode: {error}")
-        })
-    })
-    .unwrap_or_else(|error| {
-        log::warn!("{error}");
-        false
-    })
 }
 
 pub(crate) const DEFAULT_LOG_TAG: &str = "Cranpose";
@@ -839,14 +533,16 @@ pub fn run(
     super::vsync::install_waker(android_frame_driver.vsync_waker());
     super::accessibility::set_waker(app.create_waker());
     let host_window_registry = Rc::new(android_host_window::AndroidHostWindowRegistry::default());
+    let early = super::early_composition::EarlyComposition::default();
     let shell_inputs = ShellInputs {
         app: &app,
         content: &content,
-        gpu: &crate::gpu_context::GpuContextSlot::replaceable(None),
+        gpu: &super::device::context_slot(settings.android_gpu_backend),
         settings: &settings,
         frame_driver: &android_frame_driver,
         host_window_registry: &host_window_registry,
         present_thread,
+        early: &early,
     };
     let overlay_event_queue = Arc::new(overlay_window::AndroidOverlayEventQueue::default());
 
@@ -1059,42 +755,12 @@ pub fn run(
                                             "Set viewport to {width_dp:.1}x{height_dp:.1} dp ({width}x{height} px at {density:.2}x density)"
                                         );
 
-                                        if let Some(requested) = initial_host_window_size.take() {
-                                            if !android_activity_in_multi_window_mode(&app) {
-                                                log::info!(
-                                                    "Ignoring initial window size {:.1}x{:.1} dp: fullscreen Android activities keep the display-sized edge-to-edge surface; size requests apply in multi-window/freeform modes",
-                                                    requested.width,
-                                                    requested.height
-                                                );
-                                            } else {
-                                                match dispatch_android_surface_size_request(
-                                                    &app,
-                                                    requested,
-                                                    Point::ZERO,
-                                                    density,
-                                                    None,
-                                                ) {
-                                                    Ok(()) => {
-                                                        pending_host_window_confirmation =
-                                                            Some(PendingHostWindowSizeRequest {
-                                                                state: None,
-                                                                requested,
-                                                                requested_at: Instant::now(),
-                                                            });
-                                                        log::info!(
-                                                            "Requested initial Android host-window size {:.1}x{:.1} dp",
-                                                            requested.width,
-                                                            requested.height
-                                                        );
-                                                    }
-                                                    Err(error) => {
-                                                        log::warn!(
-                                                            "Initial Android host-window size request failed: {error}"
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        request_initial_host_window_size(
+                                            &app,
+                                            initial_host_window_size.take(),
+                                            density,
+                                            &mut pending_host_window_confirmation,
+                                        );
 
                                         gpu_resources = Some(resources);
                                         log::info!("Rendering initialized successfully");
@@ -1108,11 +774,7 @@ pub fn run(
                     MainEvent::TerminateWindow { .. } => {
                         log::info!("Window terminated");
                         if overlay_window_options.is_none() {
-                            drop_android_surface(
-                                &mut gpu_resources,
-                                &mut app_shell,
-                                present_thread,
-                            );
+                            drop_android_surface(&mut gpu_resources, &mut app_shell);
                         }
                     }
                     MainEvent::WindowResized { .. } => {
@@ -1137,7 +799,6 @@ pub fn run(
                                             shell,
                                             width,
                                             height,
-                                            present_thread,
                                         );
 
                                         shell.set_buffer_size(width, height);
@@ -1192,6 +853,7 @@ pub fn run(
                         cranpose_services::dispatch_lifecycle_state(
                             cranpose_services::LifecycleState::Resumed,
                         );
+                        early.resumed(overlay_window_options.as_ref());
                         let reopened = app_shell
                             .as_mut()
                             .is_some_and(AppShell::notify_app_resumed);
@@ -1327,7 +989,7 @@ pub fn run(
                 }
                 overlay_window::AndroidOverlayWindowEvent::SurfaceDestroyed => {
                     if overlay_window_options.is_some() {
-                        drop_android_surface(&mut gpu_resources, &mut app_shell, present_thread);
+                        drop_android_surface(&mut gpu_resources, &mut app_shell);
                     }
                 }
                 overlay_window::AndroidOverlayWindowEvent::Pointer { action, x, y } => {
@@ -1394,6 +1056,13 @@ pub fn run(
         }
 
         super::services::apply_pending_platform_signals(&app, &mut app_shell);
+
+        early.compose(
+            &mut app_shell,
+            &shell_inputs,
+            &device_loss.handler(super::services::wake_native_loop),
+            &mut frame_start_mode,
+        );
 
         if !input.pending.is_empty()
             && let Some(shell) = &mut app_shell
@@ -1486,7 +1155,7 @@ pub fn run(
                 ) {
                     let present_result = if present_thread {
                         publish_to_present_thread(
-                            shell,
+                            (resources, shell),
                             &mut frame_pacer,
                             &mut frame_telemetry,
                             &mut frame_timings,

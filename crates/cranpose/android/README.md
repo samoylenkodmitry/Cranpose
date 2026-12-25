@@ -196,6 +196,19 @@ a relaunch. Any other device takes the list of pipelines the app draws from
 one of the files and compiles those ahead of its first screen. Record again
 after changing what the first screen draws or the Cranpose version.
 
+## The first frame of an activity
+
+Cranpose composes the first frame as soon as the activity resumes, as Compose
+does. The window and the GPU open during this composition. The composition gets
+the size that the window will have. The insets are zero until the window reports
+them. A window of another size and its insets lead to one more layout before the
+first frame shows. A `gpu_context()` call in this composition waits for the
+device.
+
+The activity delays the surface and the input queue until the composition ends.
+A subclass that overrides `surfaceCreated` or `onInputQueueCreated` still gets
+these calls at once.
+
 ## Host windows and web views
 
 `rememberAndroidHostWindowState` requests a window size in logical pixels.

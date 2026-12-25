@@ -26,7 +26,12 @@ pub(crate) struct PresentHandle {
 const PRESENT_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 impl PresentHandle {
-    pub(crate) fn spawn(init: PresentRuntimeInit, waker: PresentWaker) -> Result<Self, String> {
+    // Runs `init` on the new thread, which ends at once where that returns
+    // nothing.
+    pub(crate) fn spawn(
+        init: impl FnOnce() -> Option<PresentRuntimeInit> + Send + 'static,
+        waker: PresentWaker,
+    ) -> Result<Self, String> {
         let (msg_tx, msg_rx) = unbounded::<PresentMsg>(4);
         let (returns_tx, returns_rx) = bounded::<RenderReturns>(MAX_FRAMES_IN_FLIGHT);
         let status = Arc::new(PresentStatus::default());
@@ -39,7 +44,9 @@ impl PresentHandle {
                 if let Some(id) = crate::fast_cores::current_thread_id() {
                     thread_status.thread_id.store(id, Ordering::Relaxed);
                 }
-                PresentState::new(init, returns_tx, thread_status, waker).run(msg_rx);
+                if let Some(init) = init() {
+                    PresentState::new(init, returns_tx, thread_status, waker).run(msg_rx);
+                }
             })
             .map_err(|error| format!("failed to spawn present thread: {error}"))?;
         Ok(Self {

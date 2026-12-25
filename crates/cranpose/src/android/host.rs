@@ -481,3 +481,21 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
 ) {
     surface_border::set(SurfaceBorder::Frame { width, height });
 }
+
+#[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeOpenSurface<
+    'local,
+>(
+    mut env: EnvUnowned<'local>,
+    _class: jni::objects::JClass<'local>,
+    surface: JObject<'local>,
+) {
+    let window = env
+        .with_env(|env| -> jni::errors::Result<_> {
+            Ok(super::jni::native_window_from_surface(env, surface))
+        })
+        .into_outcome();
+    if let jni::Outcome::Ok(Ok(window)) = window {
+        super::early_composition::open_surface_on(window);
+    }
+}

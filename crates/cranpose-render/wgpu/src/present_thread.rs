@@ -82,6 +82,21 @@ impl PresentThread<'_> {
         sent
     }
 
+    /// Gives the thread a surface that is configured as `config` already and
+    /// keeps what it shows until the next frame. False when the thread is gone.
+    pub fn adopt_surface(
+        mut self,
+        surface: wgpu::Surface<'static>,
+        config: wgpu::SurfaceConfiguration,
+    ) -> bool {
+        let surface_epoch = self.next_surface_epoch();
+        self.handle.send_control(PresentControl::AdoptSurface {
+            surface,
+            config,
+            surface_epoch,
+        })
+    }
+
     /// Configures the thread's surface as `config` behind the frames
     /// published so far, waiting for nothing: frames published afterwards
     /// draw into the surface so configured. False when the thread is gone.
