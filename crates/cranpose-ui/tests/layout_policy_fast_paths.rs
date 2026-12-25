@@ -441,7 +441,7 @@ fn flow_row_multiline_places_ltr_and_rtl_and_reuses_spare_buffer() {
         let mut composition = cranpose_ui::run_test_composition(move || {
             ProvideLayoutDirection(direction, move || {
                 FlowRow(
-                    Modifier::empty().width(width),
+                    Modifier::empty().width_in(0.0, width),
                     FlowSpec::new()
                         .main_axis_spacing(8.0)
                         .cross_axis_spacing(6.0),
