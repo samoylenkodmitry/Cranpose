@@ -74,7 +74,7 @@ fn problems_after_edit(file: &str, after: &str, from: &str, to: &str) -> String 
 
 // Each edit breaks one rule: the file, the text the edit comes after, the text
 // it replaces, its replacement, and a part of the problem that names the rule.
-const EDITS: [(&str, &str, &str, &str, &str); 34] = [
+const EDITS: [(&str, &str, &str, &str, &str); 35] = [
     (
         ".github/workflows/rust.yml",
         "concurrency:",
@@ -116,6 +116,13 @@ const EDITS: [(&str, &str, &str, &str, &str); 34] = [
         "'${{ needs.decide.outputs.mac }}'",
         "cranpose-mac",
         "nightly.yml: esp32 asks for a wrong macOS runner",
+    ),
+    (
+        ".github/workflows/runtime-matrix.yml",
+        "  ios-simulator:",
+        "ARM64, ios-simulator]",
+        "ARM64, cranpose-mac]",
+        "runtime-matrix.yml: ios-simulator asks for a wrong macOS runner",
     ),
     (
         ".github/workflows/heavy-selfhosted.yml",
