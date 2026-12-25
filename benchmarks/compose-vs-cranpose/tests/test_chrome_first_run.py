@@ -17,7 +17,8 @@ sys.path.insert(0, str(BENCHMARK))
 import measure  # noqa: E402
 
 # Serves the screens in $SCREENS one after another, each tap moving to the
-# next, and the window list in $LAYERS/window.txt; records every call.
+# next, and the displays in $LAYERS/window.txt, which the whole window dump
+# prints after the state of the last ANR; records every call.
 FAKE_ADB = """#!/bin/sh
 echo "$*" >> "$ADB_CALLS"
 step=$(cat "$ADB_CALLS.step" 2>/dev/null || echo 0)
@@ -25,7 +26,11 @@ case "$*" in
   *" pm clear "*) echo Success ;;
   *" input tap "*) echo $((step + 1)) > "$ADB_CALLS.step" ;;
   *" cat /sdcard/window.xml"*) cat "$SCREENS/$step.xml" ;;
-  *" dumpsys window"*) cat "$LAYERS/window.txt" ;;
+  *" dumpsys window displays"*) cat "$LAYERS/window.txt" ;;
+  *" dumpsys window"*)
+    echo "WINDOW MANAGER LAST ANR (dumpsys window lastanr)"
+    echo "  mCurrentFocus=Window{f38958d u0 com.google.android.tvlauncher/com.google.android.tvlauncher.MainActivity}"
+    cat "$LAYERS/window.txt" ;;
 esac
 """
 

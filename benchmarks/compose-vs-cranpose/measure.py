@@ -431,8 +431,11 @@ def app_log(device, app):
 
 def focused_window(device):
     """The package of the window with the input focus, or the window's own
-    name when no package owns it; None when no window has the focus."""
-    match = re.search(r'mCurrentFocus=Window\{\S+ u\d+ ([^/}]+)', device.shell('dumpsys', 'window'))
+    name when no package owns it; None when no window has the focus.
+    The whole `dumpsys window` starts with the focus as the last ANR found
+    it, so this asks for the displays alone."""
+    windows = device.shell('dumpsys', 'window', 'displays')
+    match = re.search(r'mCurrentFocus=Window\{\S+ u\d+ ([^/}]+)', windows)
     return match.group(1) if match else None
 
 
