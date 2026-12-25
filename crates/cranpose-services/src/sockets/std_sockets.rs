@@ -49,17 +49,15 @@ impl SocketProvider for StdSocketProvider {
                         }
                     });
                 *worker_state.lock() = DnsState::Ready(result);
-            })
-            .map_err(|err| SocketError::Io(err.to_string()))?;
+            })?;
         Ok(DnsLookupHandle::new(StdDnsLookup { state }))
     }
 
     fn connect_tcp(&self, addr: SocketAddr) -> Result<TcpStreamHandle, SocketError> {
         let domain = Domain::for_address(addr);
-        let socket =
-            Socket::new(domain, Type::STREAM, Some(Protocol::TCP)).map_err(map_io_error)?;
-        socket.set_nonblocking(true).map_err(map_io_error)?;
-        let _ = socket.set_tcp_nodelay(true);
+        let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
+        socket.set_nonblocking(true)?;
+        socket.set_tcp_nodelay(true)?;
         let connected = match socket.connect(&SockAddr::from(addr)) {
             Ok(()) => true,
             Err(err) if is_in_progress(&err) => false,
@@ -75,8 +73,8 @@ impl SocketProvider for StdSocketProvider {
     }
 
     fn bind_udp(&self, bind: SocketAddr) -> Result<UdpSocketHandle, SocketError> {
-        let socket = StdUdpSocketImpl::bind(bind).map_err(map_io_error)?;
-        socket.set_nonblocking(true).map_err(map_io_error)?;
+        let socket = StdUdpSocketImpl::bind(bind)?;
+        socket.set_nonblocking(true)?;
         Ok(UdpSocketHandle::new(StdUdpSocket { socket }))
     }
 }
@@ -120,7 +118,7 @@ impl TcpConnection for StdTcpConnection {
         if self.connected {
             return Ok(true);
         }
-        if let Some(err) = self.stream.take_error().map_err(map_io_error)? {
+        if let Some(err) = self.stream.take_error()? {
             return Err(SocketError::ConnectFailed(err.to_string()));
         }
         match self.stream.peer_addr() {
@@ -131,7 +129,7 @@ impl TcpConnection for StdTcpConnection {
             }
             Err(err) if err.kind() == ErrorKind::NotConnected || is_in_progress(&err) => Ok(false),
             Err(err) => {
-                if let Some(so_err) = self.stream.take_error().map_err(map_io_error)? {
+                if let Some(so_err) = self.stream.take_error()? {
                     return Err(SocketError::ConnectFailed(so_err.to_string()));
                 }
                 Err(SocketError::ConnectFailed(err.to_string()))
@@ -145,7 +143,7 @@ impl TcpConnection for StdTcpConnection {
             match self.stream.read(buf) {
                 Ok(read) => return Ok(read),
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(err) => return Err(map_io_error(err)),
+                Err(err) => return Err(err.into()),
             }
         }
     }
@@ -156,7 +154,7 @@ impl TcpConnection for StdTcpConnection {
             match self.stream.write(data) {
                 Ok(written) => return Ok(written),
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(err) => return Err(map_io_error(err)),
+                Err(err) => return Err(err.into()),
             }
         }
     }
@@ -167,7 +165,7 @@ impl TcpConnection for StdTcpConnection {
             match self.stream.flush() {
                 Ok(()) => return Ok(()),
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(err) => return Err(map_io_error(err)),
+                Err(err) => return Err(err.into()),
             }
         }
     }
@@ -176,7 +174,7 @@ impl TcpConnection for StdTcpConnection {
         match self.stream.shutdown(Shutdown::Both) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == ErrorKind::NotConnected => Ok(()),
-            Err(err) => Err(map_io_error(err)),
+            Err(err) => Err(err.into()),
         }
     }
 
@@ -195,7 +193,7 @@ impl UdpSocket for StdUdpSocket {
             match self.socket.send_to(data, addr) {
                 Ok(sent) => return Ok(sent),
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(err) => return Err(map_io_error(err)),
+                Err(err) => return Err(err.into()),
             }
         }
     }
@@ -205,7 +203,7 @@ impl UdpSocket for StdUdpSocket {
             match self.socket.recv_from(buf) {
                 Ok(packet) => return Ok(packet),
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(err) => return Err(map_io_error(err)),
+                Err(err) => return Err(err.into()),
             }
         }
     }
@@ -239,17 +237,4 @@ fn is_in_progress(err: &io::Error) -> bool {
         }
     }
     false
-}
-
-fn map_io_error(err: io::Error) -> SocketError {
-    match err.kind() {
-        ErrorKind::WouldBlock => SocketError::WouldBlock,
-        ErrorKind::TimedOut => SocketError::TimedOut,
-        ErrorKind::NotConnected
-        | ErrorKind::BrokenPipe
-        | ErrorKind::ConnectionReset
-        | ErrorKind::ConnectionAborted
-        | ErrorKind::UnexpectedEof => SocketError::Closed,
-        _ => SocketError::Io(err.to_string()),
-    }
 }

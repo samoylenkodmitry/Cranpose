@@ -1,8 +1,9 @@
 //! Cryptographically secure random bytes across platforms.
 //!
 //! Applications call [`fill_random`] instead of accessing OS randomness APIs
-//! directly. Native targets and CranOS default to `getrandom`; browsers and
-//! embedded hosts install an implementation through [`set_platform_entropy`].
+//! directly. The operating system answers by default, and in a page with the
+//! `web-services` feature the browser does. Any other host installs an
+//! implementation through [`set_platform_entropy`].
 
 use std::sync::Arc;
 
@@ -46,14 +47,21 @@ pub fn fill_random(out: &mut [u8]) -> Result<(), EntropyError> {
     default_fill_random(out)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(
+    not(all(target_arch = "wasm32", target_os = "unknown")),
+    feature = "web-services"
+))]
 fn default_fill_random(out: &mut [u8]) -> Result<(), EntropyError> {
     getrandom::fill(out).map_err(|err| EntropyError::Unavailable(err.to_string()))
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(
+    target_arch = "wasm32",
+    target_os = "unknown",
+    not(feature = "web-services")
+))]
 fn default_fill_random(_out: &mut [u8]) -> Result<(), EntropyError> {
     Err(EntropyError::Unavailable(
-        "no platform entropy provider registered for wasm32".to_owned(),
+        "no entropy provider is installed in this page".to_owned(),
     ))
 }
