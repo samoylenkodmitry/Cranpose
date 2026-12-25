@@ -119,6 +119,10 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just versions
 
+      - name: Check the lock files of the apps
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just lock-files
+
       - name: Spell check
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just typos
