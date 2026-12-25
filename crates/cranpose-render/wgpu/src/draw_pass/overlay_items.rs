@@ -2,7 +2,7 @@ use std::{iter::Peekable, ops::Range};
 
 use cranpose_ui_graphics::{BlendMode, Rect, expand_rect};
 
-use super::{Batch, GlyphLane, Item, PassPrep, PassScratch, SegmentRun};
+use super::{Batch, GlyphLane, Item, PassItems, PassPrep, PassScratch, SegmentRun};
 use crate::{
     frame_graph::FrameCommandRecorder,
     instant_triangles::InstantDraw,
@@ -34,7 +34,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     pub(super) fn image_items(
         &mut self,
         renderer: &mut GpuRenderer,
-        items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
+        items: &mut Peekable<PassItems<'s>>,
         run: &SegmentRun<'s, '_>,
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
@@ -79,7 +79,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     fn image_run(
         &mut self,
         renderer: &mut GpuRenderer,
-        items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
+        items: &mut Peekable<PassItems<'s>>,
         run: &SegmentRun<'s, '_>,
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
@@ -119,7 +119,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     pub(super) fn shadow_run(
         &mut self,
         renderer: &mut GpuRenderer,
-        items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
+        items: &mut Peekable<PassItems<'s>>,
         run: &SegmentRun<'s, '_>,
         scratch: &mut PassScratch,
     ) {
@@ -166,7 +166,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     // after the chunk's paint so far.
     fn take_shadows(
         &self,
-        items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
+        items: &mut Peekable<PassItems<'s>>,
         run: &SegmentRun<'s, '_>,
         instances: &mut Vec<ShadowInstance>,
     ) -> ShadowLane {
@@ -220,6 +220,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     /// Draws one text as glyphs when its glyphs are in the atlas, held to
     /// join the previous glyph batch, else as image quads joining the
     /// previous src-over image batch.
+    #[inline(never)]
     pub(super) fn text_item(
         &mut self,
         renderer: &mut GpuRenderer,

@@ -7,7 +7,12 @@ use super::{
 use crate::{
     arc_trig_fill::TrigBindings,
     frame_graph::{FrameCommandStats, MappedBuffers, UploadMode, write_mapped_parts},
+    idle_pool::RecentPeak,
 };
+
+// Staged CPU staging buffers above this size drop when recent frames stay
+// below a quarter of their capacity.
+const MIN_STAGED_SHRINK_BYTES: u64 = 4096;
 
 pub(super) struct ArenaGeneration {
     pub(super) buffers: [wgpu::Buffer; BUFFER_COUNT],
@@ -138,12 +143,16 @@ impl ArenaGeneration {
         }
     }
 
-    // Opens the generation for a frame.
-    pub(super) fn clear(&mut self) {
+    // Opens the generation for a frame, dropping oversized staged buffers.
+    pub(super) fn clear(&mut self, recent: &[RecentPeak; BUFFER_COUNT]) {
         self.arcs = false;
         self.cursors = [0; BUFFER_COUNT];
-        for staged in &mut self.staged {
+        for (staged, peak) in self.staged.iter_mut().zip(recent) {
             staged.clear();
+            let cap = staged.capacity() as u64;
+            if cap > MIN_STAGED_SHRINK_BYTES && peak.value().saturating_mul(4) < cap {
+                *staged = Vec::new();
+            }
         }
     }
 }
