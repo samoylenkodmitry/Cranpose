@@ -135,6 +135,7 @@ pub(super) fn drawn_text(
     (item.kind() == ItemKind::Text).then(|| store.text_mut(record, item))
 }
 
+#[inline]
 fn text_primitive_from_drawn(node_id: NodeId, drawn: DrawnText) -> TextPrimitiveNode {
     let placement = TextPlacement::of(&drawn);
     let font_size = drawn
@@ -158,11 +159,33 @@ fn text_primitive_from_drawn(node_id: NodeId, drawn: DrawnText) -> TextPrimitive
     })
 }
 
-pub(super) fn text_node_from_parts(parts: &mut TextNodeParts) -> Option<TextPrimitiveNode> {
-    Some(text_primitive_from_drawn(
-        parts.node_id,
-        parts.drawn.take()?,
-    ))
+#[inline]
+pub(super) fn add_text_from_parts(
+    store: &mut SceneStore,
+    parts: &mut TextNodeParts,
+) -> Option<Item> {
+    add_text_from_drawn(store, parts.node_id, &mut parts.drawn)
+}
+
+#[inline(never)]
+fn add_text_from_drawn(
+    store: &mut SceneStore,
+    node_id: NodeId,
+    drawn: &mut Option<DrawnText>,
+) -> Option<Item> {
+    let text = text_primitive_from_drawn(node_id, drawn.take()?);
+    Some(store.add_text(text))
+}
+
+#[inline(never)]
+pub(super) fn add_text_from_slices(
+    store: &mut SceneStore,
+    node_id: NodeId,
+    slices: &SlicesView<'_>,
+    size: Size,
+) -> Option<Item> {
+    let mut drawn = slices.drawn_text(size).filter(|text| text.rect.width > 0.0);
+    add_text_from_drawn(store, node_id, &mut drawn)
 }
 
 // Writes the text of `parts` into `drawn`, the text its node drew before: a

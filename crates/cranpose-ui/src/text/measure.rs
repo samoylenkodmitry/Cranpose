@@ -27,7 +27,7 @@ use super::{
     text_key::TextKey,
 };
 pub(crate) use super::{
-    layout_source::{CompactLayout, PreparedLayout, SharedText, SharedTextContent},
+    layout_source::{PreparedLayout, SharedText, SharedTextContent},
     measure_queries::{
         min_intrinsic_text_width, offset_in_drawn_text, placeholder_rects, resolved_line_box,
     },
@@ -184,12 +184,7 @@ impl TextService {
             (key, cached)
         });
         let missed = match cached {
-            Some((_, Cached::Compact(body))) => {
-                return PreparedLayout::Compact(CompactLayout {
-                    body,
-                    in_cache: true,
-                });
-            }
+            Some((_, Cached::Compact(body))) => return PreparedLayout::Compact(body),
             Some((_, Cached::Held(prepared))) => return PreparedLayout::Prepared(prepared),
             Some((key, Cached::Missed(miss))) => Some((key, miss)),
             None => None,
@@ -240,11 +235,9 @@ impl TextService {
                     )))
                 }
             };
-        let in_cache = self.keep_missed_entry(missed, &entry, admission);
+        self.keep_missed_entry(missed, &entry, admission);
         match entry {
-            CachedEntry::Compact { body, .. } => {
-                PreparedLayout::Compact(CompactLayout { body, in_cache })
-            }
+            CachedEntry::Compact { body, .. } => PreparedLayout::Compact(body),
             CachedEntry::Prepared(prepared) => PreparedLayout::Prepared(prepared),
         }
     }
@@ -254,18 +247,17 @@ impl TextService {
         missed: Option<(TextKey, Miss)>,
         entry: &CachedEntry,
         admission: CacheAdmission,
-    ) -> bool {
+    ) {
         let Some((key, miss)) = missed else {
-            return false;
+            return;
         };
-        let kept = self
+        let evicted = self
             .layouts
             .borrow_mut()
             .keep(key, entry, (miss, admission));
-        if let Some(evicted) = kept.evicted {
+        if let Some(evicted) = evicted {
             self.retire_evicted(evicted);
         }
-        kept.stored
     }
 
     // Retires only the replaced string when the cache held no layout.
@@ -276,7 +268,7 @@ impl TextService {
     // Retires an uncached compact `TextLayoutBody` and its replaced string for
     // the next changed text.
     pub(crate) fn retire_body(&self, text: AnnotatedString, body: TextLayoutBody) {
-        if body.strong_count() <= 2 {
+        if !body.is_in_shared_cache() && body.strong_count() <= 2 {
             self.retired.borrow_mut().retire(body);
         }
         self.retired_strings.borrow_mut().retire_text(text);

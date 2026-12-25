@@ -392,7 +392,6 @@ impl TextModifierNode {
         ))
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn build_drawn_text(
         &self,
         entry: &MeasuredEntry<'_>,
@@ -400,12 +399,16 @@ impl TextModifierNode {
         rect: cranpose_ui_graphics::Rect,
     ) -> crate::DrawnText {
         match entry {
-            MeasuredEntry::Compact { widths, body } => crate::DrawnText {
+            MeasuredEntry::Compact {
+                flags,
+                max_width,
+                body,
+            } => crate::DrawnText {
                 rect,
                 pan: None,
                 text: Arc::clone(&self.text),
                 visual_style: self.style.clone(),
-                layout: body.to_layout(*widths),
+                layout: cache::compact_to_layout(body, *flags, *max_width),
                 overflow: self.overflow_with_rare(rare),
             },
             MeasuredEntry::Prepared(prepared) => {
@@ -442,8 +445,8 @@ impl TextModifierNode {
                 self.frame_with_rare(bounds, rare),
                 self.admission(),
             ) {
-                crate::text::measure::PreparedLayout::Compact(compact) => {
-                    cache.set_one_body(slot, bounds.widths.1, compact);
+                crate::text::measure::PreparedLayout::Compact(body) => {
+                    cache.set_one_body(slot, bounds.widths.1, body);
                 }
                 crate::text::measure::PreparedLayout::Prepared(prepared) => {
                     cache.push_front_prepared(bounds.widths.0, now, prepared);
@@ -508,11 +511,29 @@ impl TextModifierNode {
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn drawn_text(&self, rect: cranpose_ui_graphics::Rect) -> Option<crate::DrawnText> {
         let now = LayoutStamp::now();
-        self.with_cache(|cache| {
-            let entry = cache.measured_entry(now)?;
-            Some(self.build_drawn_text(&entry, cache.rare(), rect))
-        })
-        .or_else(|| self.drawn_text_slow(now, rect))
+        let cache = self.cache.take();
+        let result = if let TextLayoutCache::OneBody {
+            flags,
+            stamp,
+            max_width,
+            ref body,
+        } = cache
+            && (flags & cache::BODY_FLAG_MEASURED) != 0
+            && now.matches_short(stamp)
+        {
+            Some(crate::DrawnText {
+                rect,
+                pan: None,
+                text: Arc::clone(&self.text),
+                visual_style: self.style.clone(),
+                layout: cache::compact_to_layout(body, flags, max_width),
+                overflow: self.overflow_with_rare(None),
+            })
+        } else {
+            None
+        };
+        std::mem::forget(self.cache.replace(cache));
+        result.or_else(|| self.drawn_text_slow(now, rect))
     }
 
     #[cold]
@@ -523,6 +544,9 @@ impl TextModifierNode {
         rect: cranpose_ui_graphics::Rect,
     ) -> Option<crate::DrawnText> {
         self.with_cache_mut(|cache| {
+            if let Some(entry) = cache.measured_entry(now) {
+                return Some(self.build_drawn_text(&entry, cache.rare(), rect));
+            }
             if !self.ensure_measured(cache, now) {
                 return None;
             }
@@ -550,8 +574,16 @@ impl TextModifierNode {
         now: LayoutStamp,
     ) -> Option<Rc<PreparedTextLayout>> {
         match cache.measured_entry(now)? {
-            MeasuredEntry::Compact { widths, body } => {
-                let layout = self.materialize_compact(body, widths, cache.rare());
+            MeasuredEntry::Compact {
+                flags,
+                max_width,
+                body,
+            } => {
+                let layout = self.materialize_compact(
+                    body,
+                    cache::compact_widths(flags, max_width),
+                    cache.rare(),
+                );
                 cache.promote_measured_body(Rc::clone(&layout));
                 Some(layout)
             }
