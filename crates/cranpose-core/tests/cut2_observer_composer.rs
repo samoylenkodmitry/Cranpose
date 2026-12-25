@@ -73,7 +73,7 @@ fn snapshot_observer_multi_state_notifies_deterministically_and_clears() {
     snap.apply().check();
     assert_eq!(
         *notified.borrow(),
-        vec![0, 1, 3, 2],
+        vec![0, 1, 2, 3],
         "multi-state apply deduplicates shared observers in deterministic order",
     );
 
@@ -88,7 +88,7 @@ fn snapshot_observer_multi_state_notifies_deterministically_and_clears() {
     snap.apply().check();
     assert_eq!(
         *notified.borrow(),
-        vec![0, 3, 1, 2],
+        vec![0, 2, 3, 1],
         "re-registered scope moves after earlier registrations while staying deduplicated",
     );
 

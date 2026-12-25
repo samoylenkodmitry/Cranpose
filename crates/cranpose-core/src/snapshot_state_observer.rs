@@ -581,9 +581,11 @@ impl SnapshotStateObserverInner {
     fn handle_apply_many(&self, modified: &[Rc<dyn StateObject>]) {
         let should_flush = {
             let observed_to_scopes = self.observed_to_scopes.borrow();
-            let mut pending = self.pending.borrow_mut();
             let mut first_scopes: Option<&[(usize, Rc<RefCell<ScopeEntry>>)]> = None;
-            let mut seen_scope_ids: Option<HashSet<usize>> = None;
+            let mut seen_and_batch: Option<(
+                HashSet<usize>,
+                SmallVec<[(usize, Rc<RefCell<ScopeEntry>>); 16]>,
+            )> = None;
             for state in modified {
                 let Some(scopes) = observed_to_scopes.get(&state.object_id()) else {
                     continue;
@@ -591,27 +593,39 @@ impl SnapshotStateObserverInner {
                 if scopes.is_empty() {
                     continue;
                 }
-                if first_scopes.is_none() {
-                    pending.reserve(scopes.len());
-                    for (_, entry) in scopes {
-                        pending.push(Rc::clone(entry));
+                let Some((seen, batch)) = seen_and_batch.as_mut() else {
+                    if let Some(first) = first_scopes.take() {
+                        let mut seen = HashSet::default();
+                        seen.reserve(first.len() + scopes.len());
+                        let mut batch = SmallVec::with_capacity(first.len() + scopes.len());
+                        for (scope_id, entry) in first.iter().chain(scopes.iter()) {
+                            if seen.insert(*scope_id) {
+                                batch.push((*scope_id, Rc::clone(entry)));
+                            }
+                        }
+                        seen_and_batch = Some((seen, batch));
+                    } else {
+                        first_scopes = Some(scopes.as_slice());
                     }
-                    first_scopes = Some(scopes.as_slice());
                     continue;
-                }
-                let seen = seen_scope_ids.get_or_insert_with(|| {
-                    first_scopes
-                        .take()
-                        .into_iter()
-                        .flatten()
-                        .map(|(id, _)| *id)
-                        .collect()
-                });
-                pending.reserve(scopes.len());
+                };
                 for (scope_id, entry) in scopes {
                     if seen.insert(*scope_id) {
-                        pending.push(Rc::clone(entry));
+                        batch.push((*scope_id, Rc::clone(entry)));
                     }
+                }
+            }
+            let mut pending = self.pending.borrow_mut();
+            if let Some(first) = first_scopes {
+                pending.reserve(first.len());
+                for (_, entry) in first {
+                    pending.push(Rc::clone(entry));
+                }
+            } else if let Some((_, mut batch)) = seen_and_batch {
+                batch.sort_unstable_by_key(|(id, _)| *id);
+                pending.reserve(batch.len());
+                for (_, entry) in batch {
+                    pending.push(entry);
                 }
             }
             !pending.is_empty() && !self.flush_queued.get()
