@@ -1,6 +1,6 @@
 // The outlines of rounded rects.
 
-use super::placement::Point;
+use super::{placement::Point, strips::Corner};
 
 // The steps of the finest corner arc.
 const MOST_STEPS: usize = 12;
@@ -63,32 +63,45 @@ pub(super) struct RoundedRect {
 }
 
 impl RoundedRect {
-    // Appends to `ring` the outline moved out by `grow` (in when negative),
-    // clockwise from the top-left corner's start, each corner in its steps:
-    // one point where it has none.
-    pub(super) fn outline(&self, grow: f32, arcs: &mut CornerArcs, ring: &mut Vec<Point>) {
+    // Appends to `ring` the outline moved out by `grow` (in when negative), each
+    // corner `like` the one given, clockwise from the top-left corner's start, each corner in
+    // its steps: one point where it has none.
+    pub(super) fn outline(
+        &self,
+        grow: f32,
+        like: Corner,
+        arcs: &mut CornerArcs,
+        ring: &mut Vec<Corner>,
+    ) {
         let Self { rect, radii, steps } = self;
         let left = rect[0] - grow;
         let top = rect[1] - grow;
         let right = (rect[0] + rect[2] + grow).max(left);
         let bottom = (rect[1] + rect[3] + grow).max(top);
         let limit = ((right - left).min(bottom - top) * 0.5).max(0.0);
-        let corners = [
-            ([left, top], 1.0f32, 1.0f32),
-            ([right, top], -1.0, 1.0),
-            ([right, bottom], -1.0, -1.0),
-            ([left, bottom], 1.0, -1.0),
-        ];
-        for (corner, (at, x_in, y_in)) in corners.into_iter().enumerate() {
+        for corner in 0..4 {
+            let (x, x_in) = if matches!(corner, 0 | 3) {
+                (left, 1.0f32)
+            } else {
+                (right, -1.0)
+            };
+            let (y, y_in) = if corner < 2 {
+                (top, 1.0f32)
+            } else {
+                (bottom, -1.0)
+            };
             let radius = if radii[corner] > 0.0 {
                 (radii[corner] + grow).clamp(0.0, limit)
             } else {
                 0.0
             };
-            let center = [at[0] + x_in * radius, at[1] + y_in * radius];
+            let center = [x + x_in * radius, y + y_in * radius];
             ring.extend(arcs.of(steps[corner]).iter().map(|units| {
                 let [cos, sin] = units[corner];
-                [center[0] + cos * radius, center[1] + sin * radius]
+                Corner {
+                    at: [center[0] + cos * radius, center[1] + sin * radius],
+                    ..like
+                }
             }));
         }
     }

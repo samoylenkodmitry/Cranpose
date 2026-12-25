@@ -1,97 +1,136 @@
-// The vertices a record's points become.
+// The vertices and indices that a record's strips become.
 
 use super::{
-    builder::{MeshBuilder, MeshVertex},
-    clip::Corner,
-    placement::{MeshPlacement, MeshTarget, Point},
+    builder::{Mesh, MeshVertex},
+    clip::{CUT_CORNERS, ClipRect},
+    placement::{MeshPlacement, MeshTarget},
     shade::Shade,
+    strips::{Corner, RESTART, zigzag},
 };
 
-// How a record colours its points, and where its target shows them.
+// How records of one placement and one shade become vertices.
 pub(super) struct RecordVertices<'s> {
     shade: Shade<'s>,
     turn: Option<([f32; 4], [f32; 2])>,
+    clip: Option<ClipRect>,
     target: MeshTarget,
-    pub(super) depth: f32,
+    // What the shade gave last where it is one colour, and for what coverage.
+    painted: (f32, [u8; 4]),
 }
 
 impl<'s> RecordVertices<'s> {
-    pub(super) fn new(
-        shade: Shade<'s>,
-        placement: &MeshPlacement,
-        target: MeshTarget,
-        depth: f32,
-    ) -> Self {
+    pub(super) fn new(shade: Shade<'s>, placement: &MeshPlacement, target: MeshTarget) -> Self {
         Self {
             shade,
             turn: placement.turn,
+            clip: placement.cutting_clip().map(ClipRect::new),
             target,
-            depth,
+            painted: (0.0, [0; 4]),
         }
     }
 
-    // Appends the vertices of a ring's `points`, all at `coverage`: one colour
-    // for all of them unless the record has a gradient.
-    pub(super) fn lay_ring(&self, points: &[Point], coverage: f32, builder: &mut MeshBuilder) {
-        let MeshBuilder {
-            vertices,
-            translucent,
-            ..
-        } = builder;
-        if let (Shade::Solid(_), Some(&first)) = (&self.shade, points.first()) {
-            let color = self.color(first, coverage, translucent);
-            vertices.extend(points.iter().map(|&at| MeshVertex {
-                position: self.position(at),
-                color,
+    // Whether the clip leaves `corners` whole.
+    pub(super) fn shows(&self, corners: &[Corner]) -> bool {
+        self.clip.is_none_or(|clip| clip.holds(corners))
+    }
+
+    // Draws `strips` between `corners`, each corner one vertex. Where the clip
+    // cuts them, the triangles that cross it are cut one at a time.
+    pub(super) fn lay(&mut self, corners: &[Corner], strips: &[u16], mesh: &mut Mesh) {
+        match self.clip {
+            Some(clip) if !clip.holds(corners) => {
+                if !clip.misses(corners) {
+                    self.lay_cut(corners, strips, clip, mesh);
+                }
+            }
+            _ => self.lay_whole(corners, strips, mesh),
+        }
+    }
+
+    // Not inline: a web page downloads each copy.
+    #[inline(never)]
+    pub(super) fn lay_whole(&mut self, corners: &[Corner], strips: &[u16], mesh: &mut Mesh) {
+        mesh.reserve(corners.len());
+        let base = mesh.next_index();
+        self.push_vertices(corners, mesh);
+        // [`RESTART`] is the largest index, so it stays.
+        mesh.indices
+            .extend(strips.iter().map(|corner| base.saturating_add(*corner)));
+    }
+
+    // A clip mostly cuts the half pixel by which an edge is feathered: few
+    // triangles cross it, and the others keep the vertices they share.
+    fn lay_cut(&mut self, corners: &[Corner], strips: &[u16], clip: ClipRect, mesh: &mut Mesh) {
+        // One chunk holds the corners and all that the cuts add: a strip goes
+        // on with the corners' indices after a cut.
+        mesh.reserve(corners.len() + strips.len() * CUT_CORNERS);
+        let base = mesh.next_index();
+        self.push_vertices(corners, mesh);
+        for strip in strips.split(|&corner| corner == RESTART) {
+            let mut open = false;
+            for points in strip.array_windows::<3>() {
+                let triangle = points.map(|point| corners[usize::from(point)]);
+                if clip.holds(&triangle) {
+                    let new = if std::mem::replace(&mut open, true) {
+                        2
+                    } else {
+                        0
+                    };
+                    mesh.indices
+                        .extend(points[new..].iter().map(|point| base + point));
+                    continue;
+                }
+                if std::mem::take(&mut open) {
+                    mesh.indices.push(RESTART);
+                }
+                if !clip.misses(&triangle) {
+                    let cut = clip.cut(triangle);
+                    if cut.corners().len() >= 3 {
+                        let first = usize::from(mesh.next_index());
+                        self.push_vertices(cut.corners(), mesh);
+                        zigzag(&mut mesh.indices, first, cut.corners().len());
+                    }
+                }
+            }
+            if open {
+                mesh.indices.push(RESTART);
+            }
+        }
+    }
+
+    // Appends a vertex for each corner: all positions, then the colours, which
+    // mostly take a look at the one before.
+    fn push_vertices(&mut self, corners: &[Corner], mesh: &mut Mesh) {
+        let first = mesh.vertices.len();
+        mesh.vertices
+            .extend(corners.iter().map(|corner| MeshVertex {
+                position: self.position(corner),
+                color: [0; 4],
             }));
-        } else {
-            vertices.extend(
-                points
-                    .iter()
-                    .map(|&at| self.vertex(Corner { at, coverage }, translucent)),
-            );
+        for (vertex, corner) in mesh.vertices[first..].iter_mut().zip(corners) {
+            vertex.color = self.color(corner, &mut mesh.translucent);
         }
     }
 
-    // The vertices of a slice's side. The outer two show nothing, so they need
-    // no colour.
-    pub(super) fn side(
-        &self,
-        [upper, high, low, lower]: [Point; 4],
-        coverage: f32,
-        translucent: &mut bool,
-    ) -> [MeshVertex; 4] {
-        let color = self.color(high, coverage, translucent);
-        let low_color = match self.shade {
-            Shade::Solid(_) => color,
-            Shade::Gradient { .. } => self.color(low, coverage, translucent),
-        };
-        [
-            (upper, [0; 4]),
-            (high, color),
-            (low, low_color),
-            (lower, [0; 4]),
-        ]
-        .map(|(at, color)| MeshVertex {
-            position: self.position(at),
-            color,
-        })
-    }
-
-    pub(super) fn vertex(&self, corner: Corner, translucent: &mut bool) -> MeshVertex {
-        MeshVertex {
-            position: self.position(corner.at),
-            color: self.color(corner.at, corner.coverage, translucent),
+    // The colour in 8 bits a channel, premultiplied. A corner that covers
+    // nothing shows none.
+    fn color(&mut self, corner: &Corner, translucent: &mut bool) -> [u8; 4] {
+        if corner.coverage <= 0.0 {
+            return [0; 4];
         }
+        if corner.coverage != self.painted.0 || !matches!(self.shade, Shade::Solid(_)) {
+            let [red, green, blue, alpha] = self.shade.at(corner.at);
+            *translucent |= alpha < 1.0;
+            let alpha = alpha * corner.coverage.min(1.0);
+            let color = [red * alpha, green * alpha, blue * alpha, alpha]
+                .map(|value| (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+            self.painted = (corner.coverage, color);
+        }
+        self.painted.1
     }
 
-    fn color(&self, at: Point, coverage: f32, translucent: &mut bool) -> [u8; 4] {
-        let color = self.shade.at(at);
-        *translucent |= color[3] < 1.0;
-        premultiplied(color, coverage)
-    }
-
-    fn position(&self, at: Point) -> [f32; 3] {
+    fn position(&self, corner: &Corner) -> [f32; 3] {
+        let at = corner.at;
         let at = match self.turn {
             Some((turn, translation)) => [
                 turn[0] * at[0] + turn[1] * at[1] + translation[0],
@@ -103,14 +142,7 @@ impl<'s> RecordVertices<'s> {
         [
             ((at[0] - offset[0]) / size[0]) * 2.0 - 1.0,
             1.0 - ((at[1] - offset[1]) / size[1]) * 2.0,
-            self.depth,
+            corner.depth,
         ]
     }
-}
-
-// `color` over `coverage` of a pixel, premultiplied, in 8 bits a channel.
-fn premultiplied(color: [f32; 4], coverage: f32) -> [u8; 4] {
-    let alpha = color[3] * coverage.clamp(0.0, 1.0);
-    [color[0] * alpha, color[1] * alpha, color[2] * alpha, alpha]
-        .map(|value| (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
 }

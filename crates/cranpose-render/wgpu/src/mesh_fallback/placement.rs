@@ -84,12 +84,13 @@ pub(super) fn record_edges(body: &ShapeRecordBody, placement: &MeshPlacement) ->
     } else {
         0.0
     };
-    let scale = placement.scale;
-    let left = placement.snapped((body.rect[0] - half + placement.offset[0]) * scale);
-    let top = placement.snapped((body.rect[1] - half + placement.offset[1]) * scale);
-    let right =
-        placement.snapped((body.rect[0] + body.rect[2] + half + placement.offset[0]) * scale);
-    let bottom =
-        placement.snapped((body.rect[1] + body.rect[3] + half + placement.offset[1]) * scale);
-    [left, top, right - left, bottom - top]
+    let mut edges = body.rect;
+    for axis in 0..2 {
+        let [start, extent] = [body.rect[axis], body.rect[axis + 2]];
+        let placed =
+            |value: f32| placement.snapped((value + placement.offset[axis]) * placement.scale);
+        edges[axis] = placed(start - half);
+        edges[axis + 2] = placed(start + extent + half) - edges[axis];
+    }
+    edges
 }

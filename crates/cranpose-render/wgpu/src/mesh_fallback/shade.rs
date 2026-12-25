@@ -5,7 +5,7 @@ use cranpose_ui_graphics::{
     GradientStopRecord, ShapeRecordBody, ShapeRecordCurve,
 };
 
-use super::placement::{MeshPaint, MeshPlacement, MeshRecords, Point, record_edges};
+use super::placement::{MeshPaint, MeshPlacement, MeshRecords, Point};
 
 const INFINITE_GRADIENT_POINT: f32 = 1.0e30;
 
@@ -28,6 +28,7 @@ impl<'a> Shade<'a> {
         body: &ShapeRecordBody,
         curve: &ShapeRecordCurve,
         placement: &'a MeshPlacement,
+        edges: [f32; 4],
         tables: MeshRecords<'a>,
     ) -> Self {
         let Some(brush) = body
@@ -54,7 +55,7 @@ impl<'a> Shade<'a> {
                     curve.radii[3] * scale,
                 ]
             } else {
-                record_edges(body, placement)
+                edges
             };
         let resolve = |value: f32, origin: f32, extent: f32| {
             let point = if value.abs() < INFINITE_GRADIENT_POINT {
@@ -66,27 +67,17 @@ impl<'a> Shade<'a> {
             };
             placement.snapped(point)
         };
-        let params = brush.params.map(|value| value * scale);
-        let points = match brush.kind {
-            BRUSH_KIND_LINEAR => [
-                resolve(params[0], rect[0], rect[2]),
-                resolve(params[1], rect[1], rect[3]),
-                resolve(params[2], rect[0], rect[2]),
-                resolve(params[3], rect[1], rect[3]),
-            ],
-            BRUSH_KIND_RADIAL => [
-                resolve(params[0], rect[0], rect[2]),
-                resolve(params[1], rect[1], rect[3]),
-                params[2],
-                0.0,
-            ],
-            _ => [
-                resolve(params[0], rect[0], rect[2]),
-                resolve(params[1], rect[1], rect[3]),
-                0.0,
-                0.0,
-            ],
+        // The points of a gradient lie in the rect. A radial one's third value
+        // is its radius.
+        let mut points = brush.params.map(|value| value * scale);
+        let values = if brush.kind == BRUSH_KIND_LINEAR {
+            4
+        } else {
+            2
         };
+        for (index, value) in points.iter_mut().enumerate().take(values) {
+            *value = resolve(*value, rect[index % 2], rect[index % 2 + 2]);
+        }
         Self::Gradient {
             kind: brush.kind,
             points,

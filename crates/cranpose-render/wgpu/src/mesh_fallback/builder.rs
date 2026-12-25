@@ -6,13 +6,12 @@ use bytemuck::{Pod, Zeroable};
 use cranpose_ui_graphics::ShapeRecordBody;
 
 use super::{
-    clip::{Beyond, TriangleCutter},
-    placement::{MeshPlacement, MeshRecords, MeshTarget, Point},
+    placement::{MeshPlacement, MeshRecords, MeshTarget, record_edges},
     record::Record,
     record_vertices::RecordVertices,
-    rounded_ring::CornerArcs,
     shade::Shade,
-    slice::PathFill,
+    slice::{CUT_SLICE_STRIPS, PathFill, SLICE_ENDS, slice_corners},
+    strips::{RESTART, Strips},
 };
 
 // One corner of a fallback triangle: its clip position and depth, and its
@@ -29,15 +28,6 @@ use super::{
 pub(crate) struct MeshVertex {
     pub(super) position: [f32; 3],
     pub(super) color: [u8; 4],
-}
-
-// The index that ends a triangle strip; the next index starts another.
-pub(super) const RESTART: u16 = u16::MAX;
-
-// The index of the vertex `point` after the one at `base`, in a chunk with
-// room for both.
-pub(super) fn index_after(base: u16, point: usize) -> u16 {
-    base + point as u16
 }
 
 // The vertices one run of indices reaches past its first: those a 16-bit
@@ -61,137 +51,15 @@ pub(crate) struct MeshChunk {
 // compile; with strips a first start on a Mate 20 X held 166.7 MB instead
 // of 171.5 (four launches each).
 #[derive(Default)]
-pub(crate) struct MeshBuilder {
+pub(super) struct Mesh {
     pub(super) vertices: Vec<MeshVertex>,
     pub(super) indices: Vec<u16>,
     chunks: Vec<MeshChunk>,
-    // What cuts a triangle to a clip rect, and the sides of the clip that
-    // each point of the record lies beyond.
-    pub(super) cutter: TriangleCutter,
-    pub(super) beyond: Vec<Beyond>,
-    pub(super) arcs: CornerArcs,
-    // The rings of the record being laid out.
-    pub(super) points: Vec<Point>,
-    pub(super) rings: Vec<RingSpan>,
-    // Whether a record laid out since the draw began shows what lies below.
+    // Whether a record laid since the draw began shows what lies below.
     pub(super) translucent: bool,
 }
 
-// The triangles of one draw's records.
-pub(crate) struct LaidDraw {
-    pub(crate) indices: Range<u32>,
-    pub(crate) opaque: bool,
-}
-
-// A ring among a record's points, all at one coverage.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct RingSpan {
-    pub(super) start: usize,
-    pub(super) end: usize,
-    pub(super) coverage: f32,
-}
-
-impl RingSpan {
-    fn len(&self) -> usize {
-        self.end - self.start
-    }
-}
-
-// How a record's rings make triangles: a ring's convex inside, or the band
-// between two rings of as many points, closed or open.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Join {
-    Fan(usize),
-    Strip(usize, usize, bool),
-}
-
-impl Join {
-    // Calls `emit` with the join's triangle strip, as indices into the
-    // record's points: a convex ring zigzags from its first corner across
-    // to its last, a band alternates between its rings.
-    pub(super) fn strip(self, rings: &[RingSpan], mut emit: impl FnMut(usize)) {
-        match self {
-            Self::Fan(index) => {
-                let ring = &rings[index];
-                zigzag(ring.len(), |corner| emit(ring.start + corner));
-            }
-            Self::Strip(a, b, closed) => {
-                let (a, b) = (&rings[a], &rings[b]);
-                let count = a.len().min(b.len());
-                for step in 0..count {
-                    emit(a.start + step);
-                    emit(b.start + step);
-                }
-                if closed && count > 0 {
-                    emit(a.start);
-                    emit(b.start);
-                }
-            }
-        }
-    }
-
-    // The points of the strip [`Self::strip`] gives, at most.
-    pub(super) fn points(self, rings: &[RingSpan]) -> usize {
-        match self {
-            Self::Fan(ring) => rings[ring].len(),
-            Self::Strip(a, b, _) => 2 * (rings[a].len().min(rings[b].len()) + 1),
-        }
-    }
-
-    // Calls `emit` with each triangle of the strip [`Self::strip`] gives.
-    pub(super) fn triangles(self, rings: &[RingSpan], mut emit: impl FnMut([usize; 3])) {
-        let mut last = [0usize; 2];
-        let mut seen = 0usize;
-        self.strip(rings, |point| {
-            if seen >= 2 {
-                emit([last[0], last[1], point]);
-            }
-            last = [last[1], point];
-            seen += 1;
-        });
-    }
-}
-
-// Calls `emit` with the corners of a convex polygon of `count` corners in
-// the order of a triangle strip that covers it: from the first, across to
-// the last, and on, inward from both ends.
-pub(super) fn zigzag(count: usize, mut emit: impl FnMut(usize)) {
-    let (mut low, mut high) = (0, count);
-    while low < high {
-        emit(low);
-        low += 1;
-        if low < high {
-            high -= 1;
-            emit(high);
-        }
-    }
-}
-
-impl MeshBuilder {
-    pub(crate) fn clear(&mut self) {
-        self.vertices.clear();
-        self.indices.clear();
-        self.chunks.clear();
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.indices.is_empty()
-    }
-
-    pub(crate) fn vertices(&self) -> &[MeshVertex] {
-        &self.vertices
-    }
-
-    // The indices, an even number of them, so their bytes fill whole
-    // words.
-    pub(crate) fn indices(&self) -> &[u16] {
-        &self.indices
-    }
-
-    pub(crate) fn chunks(&self) -> &[MeshChunk] {
-        &self.chunks
-    }
-
+impl Mesh {
     // Readies the indices of `count` more vertices: in the open chunk
     // while its indices reach them, else in a new chunk from the next
     // vertex.
@@ -210,6 +78,49 @@ impl MeshBuilder {
         let first = self.chunks.last().map_or(0, |chunk| chunk.first_vertex);
         (self.vertices.len() as u32 - first) as u16
     }
+}
+
+// The corners of a path fill's slices that are laid at a time.
+const MOST_SLICE_CORNERS: usize = 4096;
+
+// Lays out the records of a pass's draws.
+#[derive(Default)]
+pub(crate) struct MeshBuilder {
+    mesh: Mesh,
+    // The record being laid out.
+    strips: Strips,
+}
+
+// The triangles of one draw's records.
+pub(crate) struct LaidDraw {
+    pub(crate) indices: Range<u32>,
+    pub(crate) opaque: bool,
+}
+
+impl MeshBuilder {
+    pub(crate) fn clear(&mut self) {
+        self.mesh.vertices.clear();
+        self.mesh.indices.clear();
+        self.mesh.chunks.clear();
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.mesh.indices.is_empty()
+    }
+
+    pub(crate) fn vertices(&self) -> &[MeshVertex] {
+        &self.mesh.vertices
+    }
+
+    // The indices, an even number of them, so their bytes fill whole
+    // words.
+    pub(crate) fn indices(&self) -> &[u16] {
+        &self.mesh.indices
+    }
+
+    pub(crate) fn chunks(&self) -> &[MeshChunk] {
+        &self.mesh.chunks
+    }
 
     // Appends the triangles of `records` from `tables`, each placed by
     // `placement`, and returns the range of indices that draws them.
@@ -220,8 +131,9 @@ impl MeshBuilder {
         placement: impl Fn(&ShapeRecordBody) -> Option<MeshPlacement>,
         target: MeshTarget,
     ) -> LaidDraw {
-        let start = self.indices.len() as u32;
-        self.translucent = false;
+        let Self { mesh, strips } = self;
+        let start = mesh.indices.len() as u32;
+        mesh.translucent = false;
         let first = records.start as usize;
         let end = (records.end as usize)
             .min(tables.bodies.len())
@@ -234,35 +146,53 @@ impl MeshBuilder {
             if let Some(placement) = placement(&run[0]) {
                 let mut laid = 0;
                 while laid < run.len() {
-                    // The slices of one path fill share its shade.
-                    let alike = PathFill::slices(&run[laid..], &curves[laid..]).max(1);
-                    let shade = Shade::of(&run[laid], &curves[laid], &placement, tables);
-                    let mut record = Record {
-                        builder: self,
-                        placement: &placement,
-                        vertices: RecordVertices::new(
-                            shade,
-                            &placement,
-                            target,
-                            target.depth(index + laid),
-                        ),
-                        side: None,
-                    };
-                    for offset in laid..laid + alike {
-                        record.vertices.depth = target.depth(index + offset);
-                        record.push(&run[offset], &curves[offset]);
+                    let (body, curve) = (&run[laid], &curves[laid]);
+                    let edges = record_edges(body, &placement);
+                    let shade = Shade::of(body, curve, &placement, edges, tables);
+                    let mut vertices = RecordVertices::new(shade, &placement, target);
+                    let depth = |record: usize| target.depth(index + record);
+                    strips.clear();
+                    // The slices of one path fill share its shade, and mostly
+                    // their sides.
+                    let slices = PathFill::slices(&run[laid..], &curves[laid..]);
+                    for slice in laid..laid + slices {
+                        let (body, curve) = (&run[slice], &curves[slice]);
+                        let corners = slice_corners(body, curve, &placement, depth(slice));
+                        let whole = vertices.shows(&SLICE_ENDS.map(|corner| corners[corner]));
+                        if !whole || strips.corners.len() >= MOST_SLICE_CORNERS {
+                            vertices.lay_whole(&strips.corners, &strips.indices, mesh);
+                            strips.clear();
+                        }
+                        if whole {
+                            strips.add_slice(&corners);
+                        } else {
+                            vertices.lay(&corners, &CUT_SLICE_STRIPS, mesh);
+                        }
                     }
-                    laid += alike;
+                    if slices == 0 {
+                        let record = Record {
+                            body,
+                            curve,
+                            placement: &placement,
+                            edges,
+                            depth: depth(laid),
+                        };
+                        record.lay(strips);
+                        vertices.lay(&strips.corners, &strips.indices, mesh);
+                    } else {
+                        vertices.lay_whole(&strips.corners, &strips.indices, mesh);
+                    }
+                    laid += slices.max(1);
                 }
             }
             index += run.len();
         }
-        if self.indices.len() % 2 == 1 {
-            self.indices.push(RESTART);
+        if mesh.indices.len() % 2 == 1 {
+            mesh.indices.push(RESTART);
         }
         LaidDraw {
-            indices: start..self.indices.len() as u32,
-            opaque: !self.translucent,
+            indices: start..mesh.indices.len() as u32,
+            opaque: !mesh.translucent,
         }
     }
 }

@@ -21,6 +21,7 @@ mod record_vertices;
 mod rounded_ring;
 mod shade;
 mod slice;
+mod strips;
 
 pub(crate) use builder::MeshVertex;
 pub(crate) use pass_meshes::{MeshBuffers, PassMeshes, RunMeshes};
