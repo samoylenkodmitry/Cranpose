@@ -14,10 +14,10 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
-pub const POLL_STEP: Duration = Duration::from_millis(20);
-pub const TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const POLL_STEP: Duration = Duration::from_millis(20);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
-pub fn pause(duration: Duration) {
+pub(crate) fn pause(duration: Duration) {
     #[expect(
         clippy::disallowed_methods,
         reason = "waits for X server window mapping, moves, and pointer replies"
@@ -25,7 +25,7 @@ pub fn pause(duration: Duration) {
     thread::sleep(duration);
 }
 
-pub fn connect_display() -> (RustConnection, Window, Vec<Window>) {
+pub(crate) fn connect_display() -> (RustConnection, Window, Vec<Window>) {
     let (conn, screen_num) = x11rb::connect(None).expect("connect to X11 display");
     let root = conn.setup().roots[screen_num].root;
     let existing = conn
@@ -44,7 +44,7 @@ fn has_title(conn: &RustConnection, window: Window, title: &[u8]) -> bool {
         .is_some_and(|reply| reply.value == title)
 }
 
-pub fn find_mapped_window(
+pub(crate) fn find_mapped_window(
     conn: &RustConnection,
     root: Window,
     existing: &[Window],
@@ -115,13 +115,13 @@ fn request_close(conn: &RustConnection, window: Window) {
     }
 }
 
-pub struct CloseOnDrop<'a> {
+pub(crate) struct CloseOnDrop<'a> {
     conn: &'a RustConnection,
     window: Window,
 }
 
 impl<'a> CloseOnDrop<'a> {
-    pub fn new(conn: &'a RustConnection, window: Window) -> Self {
+    pub(crate) fn new(conn: &'a RustConnection, window: Window) -> Self {
         Self { conn, window }
     }
 }
