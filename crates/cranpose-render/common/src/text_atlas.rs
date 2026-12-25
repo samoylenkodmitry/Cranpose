@@ -6,7 +6,10 @@ use cranpose_ui::{Color, text::TextMotion};
 
 use crate::{
     glyph_mask::GlyphMaskKey,
-    text_glyphs::{DrawGlyphs, SolidPaint, SpanPaints, place_glyphs, visit_span_styles},
+    text_glyphs::{
+        DrawGlyphs, SolidPaint, SpanPaints, place_glyphs, place_single_paint_glyphs,
+        visit_span_styles,
+    },
     text_raster::TextRasterRequest,
 };
 
@@ -68,6 +71,23 @@ pub fn draw_solid_text(
     {
         return false;
     }
+    if request.text.is_plain() {
+        let Some(paint) = SolidPaint::of(&request.style.span_style, &request, hinting) else {
+            return false;
+        };
+        place_single_paint_glyphs(request.layout, &paint, request.scale, SolidText(to));
+        return true;
+    }
+    draw_solid_spanned_text(request, hinting, to)
+}
+
+#[cold]
+#[inline(never)]
+fn draw_solid_spanned_text(
+    request: TextRasterRequest<'_>,
+    hinting: FontHinting,
+    to: &mut impl DrawAtlasGlyphs,
+) -> bool {
     let mut paints = SpanPaints::default();
     let mut solid = true;
     visit_span_styles(

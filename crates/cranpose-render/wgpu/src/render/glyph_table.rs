@@ -3,10 +3,12 @@ use cranpose_render_common::{
     text_mask_gamma::TextLuminance,
 };
 use cranpose_text::GlyphId;
+use cranpose_ui_graphics::Color;
 
-use super::glyph_atlas::GlyphAtlasEntry;
+use super::glyph_atlas::{GlyphAtlasEntry, glyph_atlas_uv_rect};
 
 const SLOTS: usize = 512;
+const _: () = assert!(SLOTS.is_power_of_two());
 
 // The styles that a frame looks up by comparing: past them the one looked up
 // longest ago leaves with its glyphs.
@@ -32,7 +34,7 @@ impl GlyphStyleKey {
 
 // The number of a style in a [`GlyphTable`], which gives each one it adds a new
 // number.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GlyphStyle(u32);
 
 // Where the box of a glyph's mask sits from the glyph's origin, which part
@@ -44,14 +46,18 @@ pub(super) struct GlyphPlace {
     pub(super) top: i16,
     // The ink's left, top, right and bottom edges from the box's corner.
     pub(super) ink: [u16; 4],
-    pub(super) entry: GlyphAtlasEntry,
+    pub(super) width: f32,
+    pub(super) height: f32,
+    pub(super) uv: [f32; 4],
+    pub(super) uv_bounds: [f32; 4],
 }
 
 impl GlyphPlace {
     // `None` for a mask whose box sits past what the record holds.
-    pub(super) fn of(mask: &GlyphMask, entry: GlyphAtlasEntry) -> Option<Self> {
+    pub(super) fn of(mask: &GlyphMask, entry: GlyphAtlasEntry, texel: f32) -> Option<Self> {
         let ink = mask.ink;
         let edge = |at: usize| u16::try_from(at).ok();
+        let uv = glyph_atlas_uv_rect(entry, texel);
         Some(Self {
             left: i16::try_from(mask.left).ok()?,
             top: i16::try_from(mask.top).ok()?,
@@ -61,7 +67,10 @@ impl GlyphPlace {
                 edge(ink.right)?,
                 edge(ink.bottom)?,
             ],
-            entry,
+            width: f32::from(entry.width),
+            height: f32::from(entry.height),
+            uv: [uv.min[0], uv.min[1], uv.max[0], uv.max[1]],
+            uv_bounds: uv.sample_bounds,
         })
     }
 }
@@ -85,6 +94,8 @@ pub(super) struct GlyphTable {
     // No slots until a text draws.
     slots: Vec<Slot>,
     last_style: u32,
+    mru_style: Option<(GlyphStyleKey, GlyphStyle)>,
+    mru_luminance: Option<([u32; 3], TextLuminance)>,
 }
 
 impl GlyphTable {
@@ -92,17 +103,48 @@ impl GlyphTable {
     // so the letters of the next style take the slots after them.
     #[inline]
     fn slot_of(style: GlyphStyle, glyph: GlyphId) -> usize {
-        (style.0.wrapping_mul(97).wrapping_add(glyph.0)) as usize % SLOTS
+        (style.0.wrapping_mul(97).wrapping_add(glyph.0)) as usize & (SLOTS - 1)
     }
 
     // The number of the style `key`, the same until [`Self::clear`] while
     // a frame draws no more styles than the table keeps.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(super) fn style(&mut self, key: GlyphStyleKey) -> GlyphStyle {
-        match self.styles.iter().find(|(held, _)| *held == key) {
+        if let Some((held, style)) = self.mru_style
+            && held == key
+        {
+            return style;
+        }
+        self.style_slow(key)
+    }
+
+    #[inline(never)]
+    fn style_slow(&mut self, key: GlyphStyleKey) -> GlyphStyle {
+        let style = match self.styles.iter().rev().find(|(held, _)| *held == key) {
             Some((_, style)) => *style,
             None => self.add_style(key),
+        };
+        self.mru_style = Some((key, style));
+        style
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(super) fn luminance(&mut self, color: Color) -> TextLuminance {
+        let rgb = [color.0.to_bits(), color.1.to_bits(), color.2.to_bits()];
+        if let Some((held, luminance)) = self.mru_luminance
+            && held == rgb
+        {
+            return luminance;
         }
+        self.compute_luminance(rgb, color)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn compute_luminance(&mut self, rgb: [u32; 3], color: Color) -> TextLuminance {
+        let luminance = TextLuminance::of_color(color);
+        self.mru_luminance = Some((rgb, luminance));
+        luminance
     }
 
     #[cold]
@@ -127,13 +169,14 @@ impl GlyphTable {
 
     #[inline]
     pub(super) fn place(&self, style: GlyphStyle, glyph: GlyphId) -> Option<GlyphPlace> {
-        let slot = self.slots.get(Self::slot_of(style, glyph))?;
+        let slots = self.slots.first_chunk::<SLOTS>()?;
+        let slot = &slots[Self::slot_of(style, glyph)];
         (slot.style == style && slot.glyph == glyph).then_some(slot.place)
     }
 
     pub(super) fn put(&mut self, style: GlyphStyle, glyph: GlyphId, place: GlyphPlace) {
-        if let Some(slot) = self.slots.get_mut(Self::slot_of(style, glyph)) {
-            *slot = Slot {
+        if let Some(slots) = self.slots.first_chunk_mut::<SLOTS>() {
+            slots[Self::slot_of(style, glyph)] = Slot {
                 style,
                 glyph,
                 place,
@@ -144,5 +187,6 @@ impl GlyphTable {
     // Forgets every style, and with it the places of its glyphs.
     pub(super) fn clear(&mut self) {
         self.styles.clear();
+        self.mru_style = None;
     }
 }

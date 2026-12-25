@@ -1,22 +1,28 @@
 use std::{
     cell::Cell,
     hash::{Hash, Hasher},
+    rc::Rc,
 };
 
 use cranpose_core::{collections::bounded_lru::BoundedLruCache, hash::default as default_hash};
 use cranpose_ui_graphics::Rect;
 
 use super::{
-    GlyphDrawCmd, GlyphExtent, GlyphInstance, GlyphInstances, GlyphQuads, TargetRect, TurnedGlyph,
-    ViewportUniformParams,
+    GlyphCmdSink, GlyphDrawCmd, GlyphExtent, GlyphInstance, GlyphInstances, GlyphQuads, TargetRect,
+    TurnedGlyph, ViewportUniformParams,
     glyph_atlas::TextGlyphAtlas,
-    glyph_cut_edges, glyph_rect_aligned, scissor_rect_for_layer, shared_glyph_clip,
+    glyph_cut_edges,
+    glyph_draws::unclipped_glyph_bounds,
+    glyph_rect_aligned, scissor_rect_for_layer, shared_glyph_clip,
     text_item_cache::{
         CachedPlainAlignment, ExactHit, ExactPlainDraw, MAX_EXACT_ORIGIN, TextItemCache,
     },
     text_raster_geometry_at,
 };
-use crate::{glyph_run_arena::GlyphRunSpan, gpu_stats::FrameStats, scene::TextDraw};
+use crate::{
+    geometry::SegmentTransform, glyph_run_arena::GlyphRunSpan, gpu_stats::FrameStats,
+    scene::TextDraw,
+};
 
 pub(super) const MAX_TEXT_GLYPH_MASK_CACHE_ITEMS: usize = 8192;
 
@@ -156,32 +162,69 @@ pub(super) enum CachedEmit {
     Fallback,
 }
 
-pub(super) struct GlyphEmitOut<'a> {
+pub(super) struct GlyphEmitOut<'a, 'b> {
     pub(super) instances: &'a mut GlyphInstances,
-    pub(super) cmds: &'a mut Vec<GlyphDrawCmd>,
+    pub(super) cmds: &'a mut GlyphCmdSink<'b>,
     pub(super) hit_stats: Option<&'a FrameStats>,
+}
+
+pub(super) enum SharedGlyphScissor {
+    Unclipped([f32; 4]),
+    Clipped(GlyphExtent, TargetRect),
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn push_shared_glyph_cmd(
+    atlas: &TextGlyphAtlas,
+    (range, kind): (std::ops::Range<usize>, GlyphQuads),
+    (scissor, bounds): (Option<TargetRect>, TargetRect),
+    transform: SegmentTransform,
+    out: &mut GlyphCmdSink<'_>,
+) {
+    let atlas_ref = atlas.bind_group_ref(transform);
+    if out.cmds.len() > out.merge_from
+        && let Some(last) = out.cmds.last_mut()
+        && last.try_merge_shared_range((range.clone(), kind), scissor, bounds, atlas_ref)
+    {
+        out.merged_bounds = Some(bounds);
+        return;
+    }
+    out.cmds.push(GlyphDrawCmd::shared(
+        (range, kind),
+        scissor,
+        bounds,
+        Rc::clone(atlas_ref),
+    ));
 }
 
 pub(super) fn record_shared_glyph_cmd(
     atlas: &TextGlyphAtlas,
     (range, kind): (std::ops::Range<usize>, GlyphQuads),
-    (extent, scissor, viewport): (GlyphExtent, TargetRect, ViewportUniformParams),
-    glyph_cmds: &mut Vec<GlyphDrawCmd>,
+    (scissor, viewport): (SharedGlyphScissor, ViewportUniformParams),
+    glyph_cmds: &mut GlyphCmdSink<'_>,
 ) -> Option<ExactPlainDraw> {
     if range.is_empty() {
         return None;
     }
-    let (clip, bounds) = if viewport.transform.is_identity() {
-        shared_glyph_clip(extent, scissor, viewport)
-    } else {
-        (None, scissor)
+    let (clip, bounds) = match scissor {
+        SharedGlyphScissor::Unclipped(covered) => {
+            (None, unclipped_glyph_bounds(covered, viewport.offset))
+        }
+        SharedGlyphScissor::Clipped(extent, scissor) => {
+            if viewport.transform.is_identity() {
+                shared_glyph_clip(extent, scissor, viewport)
+            } else {
+                (None, scissor)
+            }
+        }
     };
-    glyph_cmds.push(GlyphDrawCmd::shared(
+    push_shared_glyph_cmd(
+        atlas,
         (range, kind),
-        clip,
-        bounds,
-        atlas.bind_group(viewport.transform),
-    ));
+        (clip, bounds),
+        viewport.transform,
+        glyph_cmds,
+    );
     Some(ExactPlainDraw {
         alignment: match kind {
             GlyphQuads::Aligned => CachedPlainAlignment::Aligned,
@@ -200,7 +243,7 @@ pub(super) fn emit_exact_text_hit(
     atlas: &TextGlyphAtlas,
     viewport: ViewportUniformParams,
     glyph_instances: &mut GlyphInstances,
-    glyph_cmds: &mut Vec<GlyphDrawCmd>,
+    glyph_cmds: &mut GlyphCmdSink<'_>,
     stats: &FrameStats,
 ) {
     match exact {
@@ -214,12 +257,13 @@ pub(super) fn emit_exact_text_hit(
                     CachedPlainAlignment::Aligned => GlyphQuads::Aligned,
                     CachedPlainAlignment::Plain => GlyphQuads::Plain,
                 };
-                glyph_cmds.push(GlyphDrawCmd::shared(
+                push_shared_glyph_cmd(
+                    atlas,
                     (start..end, kind),
-                    draw.scissor,
-                    draw.bounds,
-                    atlas.bind_group(crate::geometry::SegmentTransform::IDENTITY),
-                ));
+                    (draw.scissor, draw.bounds),
+                    SegmentTransform::IDENTITY,
+                    glyph_cmds,
+                );
                 stats.record_text_glyph_atlas_hits(u32::try_from(end - start).unwrap_or(u32::MAX));
             }
         }
@@ -228,12 +272,13 @@ pub(super) fn emit_exact_text_hit(
                 let start = glyph_instances.turned.len();
                 glyph_instances.turned.extend_from_slice(instances);
                 let end = glyph_instances.turned.len();
-                glyph_cmds.push(GlyphDrawCmd::shared(
+                push_shared_glyph_cmd(
+                    atlas,
                     (start..end, GlyphQuads::Turned),
-                    None,
-                    scissor,
-                    atlas.bind_group(viewport.transform),
-                ));
+                    (None, scissor),
+                    viewport.transform,
+                    glyph_cmds,
+                );
                 stats.record_text_glyph_atlas_hits(u32::try_from(end - start).unwrap_or(u32::MAX));
             }
         }
@@ -268,7 +313,7 @@ pub(super) fn emit_cached_text_run(
     atlas: &TextGlyphAtlas,
     (text_draw, logical): (&TextDraw, (Rect, f32)),
     (viewport, root_scale): (ViewportUniformParams, f32),
-    out: GlyphEmitOut<'_>,
+    out: GlyphEmitOut<'_, '_>,
 ) -> CachedEmit {
     let (_, raster_rect, _, _, _) = text_raster_geometry_at(text_draw, logical, root_scale);
     let origin = [raster_rect.x, raster_rect.y];
@@ -340,7 +385,7 @@ pub(super) fn emit_clipped_or_turned_from_slot(
     (item_cache, slot, delta): (&mut TextItemCache, u32, [f32; 2]),
     (text_draw, logical, cut): (&TextDraw, Rect, RunCut),
     (viewport, root_scale, atlas): (ViewportUniformParams, f32, &TextGlyphAtlas),
-    mut out: GlyphEmitOut<'_>,
+    mut out: GlyphEmitOut<'_, '_>,
 ) {
     let drawn = emit_cut_run(
         (item_cache.run_instances(slot), delta),
@@ -387,7 +432,7 @@ pub(super) fn emit_cut_run(
     (quads, delta): (&[GlyphInstance], [f32; 2]),
     cut: RunCut,
     (viewport, root_scale, atlas): (ViewportUniformParams, f32, &TextGlyphAtlas),
-    out: &mut GlyphEmitOut<'_>,
+    out: &mut GlyphEmitOut<'_, '_>,
 ) -> CutDraw {
     let turned = !viewport.transform.is_identity();
     let start = out.instances.len_for(viewport.transform);
@@ -407,7 +452,8 @@ pub(super) fn emit_cut_run(
         stats.record_text_glyph_atlas_hits(u32::try_from(range.len()).unwrap_or(u32::MAX));
     }
     let drawn = (range.clone(), kind);
-    match record_shared_glyph_cmd(atlas, drawn, (extent, cut.scissor, viewport), out.cmds) {
+    let scissor = SharedGlyphScissor::Clipped(extent, cut.scissor);
+    match record_shared_glyph_cmd(atlas, drawn, (scissor, viewport), out.cmds) {
         None => CutDraw::Nothing,
         Some(_) if turned => CutDraw::Turned(range),
         Some(exact) => CutDraw::Plain(range, exact),
@@ -422,7 +468,7 @@ fn emit_cached_whole_plain(
     atlas: &TextGlyphAtlas,
     (plain, glyph_cmds, hit_stats): (
         &mut Vec<GlyphInstance>,
-        &mut Vec<GlyphDrawCmd>,
+        &mut GlyphCmdSink<'_>,
         Option<&FrameStats>,
     ),
 ) {
@@ -450,12 +496,13 @@ fn emit_cached_whole_plain(
         plain,
     );
     let instance_end = plain.len();
-    glyph_cmds.push(GlyphDrawCmd::shared(
+    push_shared_glyph_cmd(
+        atlas,
         (instance_start..instance_end, kind),
-        clip,
-        cmd_bounds,
-        atlas.bind_group(viewport.transform),
-    ));
+        (clip, cmd_bounds),
+        viewport.transform,
+        glyph_cmds,
+    );
     if let Some(stats) = hit_stats {
         stats.record_text_glyph_atlas_hits(
             u32::try_from(instance_end - instance_start).unwrap_or(u32::MAX),

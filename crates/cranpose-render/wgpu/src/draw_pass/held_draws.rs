@@ -244,6 +244,23 @@ impl HeldDraws {
         }
     }
 
+    // Start of the held front glyph commands when a new shared command may
+    // coalesce directly into the tail command in `Front` without reordering
+    // past images, behind-lane draws, or exceeding `MAX_HELD_DRAWS`.
+    pub(super) fn front_merge_start(&self, cmds_len: usize) -> Option<usize> {
+        let cmds = self.cmds.as_ref()?;
+        (cmds.end == cmds_len && !self.full() && !self.has_behind() && self.image_bounds.is_empty())
+            .then_some(cmds.start)
+    }
+
+    // Records the bounds of a glyph draw that coalesced directly into the tail
+    // held front command.
+    pub(super) fn hold_merged_front(&mut self, bounds: TargetRect) {
+        self.used_this_frame = true;
+        self.front.mark(bounds);
+        self.held += 1;
+    }
+
     /// Holds the image command at `cmds`, drawn under `viewport` within
     /// `bounds`.
     pub(super) fn hold_image(
