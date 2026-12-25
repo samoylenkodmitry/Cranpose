@@ -301,7 +301,6 @@ impl TextGlyphAtlas {
         Rc::clone(self.bind_group_ref(transform))
     }
 
-    #[cfg_attr(target_arch = "wasm32", inline)]
     pub(crate) fn bind_group_ref(
         &self,
         transform: SegmentTransform,
@@ -368,14 +367,13 @@ impl TextGlyphAtlas {
         frame_stats: &mut gpu_stats::FrameStats,
     ) -> Option<GlyphPlace> {
         let key = key.with_glyph(glyph);
-        let texel = self.texel();
         let place = match masks.mask_of(key.masks, typeface) {
             Some(mask) => {
                 let entry = match self.entries.get(&key) {
                     Some(entry) => *entry,
                     None => self.place_mask(key, mask, frame_stats)?,
                 };
-                GlyphPlace::of(mask, entry, texel)?
+                GlyphPlace::of(mask, entry)?
             }
             None => GlyphPlace::default(),
         };

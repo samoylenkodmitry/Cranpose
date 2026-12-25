@@ -7,7 +7,7 @@ use cranpose_ui_graphics::Color;
 
 use super::{
     GlyphInstance, GlyphRunBounds,
-    glyph_atlas::TextGlyphAtlas,
+    glyph_atlas::{TextGlyphAtlas, glyph_atlas_uv_rect},
     glyph_table::{GlyphPlace, GlyphStyle, GlyphStyleKey},
 };
 use crate::gpu_stats::FrameStats;
@@ -20,6 +20,9 @@ pub(super) struct GlyphWriter<'a> {
     pub(super) quads: &'a mut Vec<GlyphInstance>,
     // Where the text's top left corner sits, in the space of the quads.
     pub(super) origin: [f32; 2],
+    // One atlas texel's share of the atlas side: see
+    // [`TextGlyphAtlas::texel`].
+    pub(super) texel: f32,
     // What the glyphs written cover from the origin.
     pub(super) bounds: GlyphRunBounds,
     // Whether the atlas had no room for a glyph.
@@ -81,18 +84,25 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
             Some(place) => place,
             None => self.find_place(style, typeface, glyph),
         };
-        if place.width <= 0.0 {
+        let entry = place.entry;
+        if entry.width == 0 {
             return;
         }
         let x = at.0 + i32::from(place.left);
         let y = at.1 + i32::from(place.top);
         self.bounds.add([x, y], place.ink);
+        let uv = glyph_atlas_uv_rect(entry, self.texel);
         let left = self.origin[0] + x as f32;
         let top = self.origin[1] + y as f32;
         self.quads.push(GlyphInstance {
-            rect: [left, top, left + place.width, top + place.height],
-            uv: place.uv,
-            uv_bounds: place.uv_bounds,
+            rect: [
+                left,
+                top,
+                left + f32::from(entry.width),
+                top + f32::from(entry.height),
+            ],
+            uv: [uv.min[0], uv.min[1], uv.max[0], uv.max[1]],
+            uv_bounds: uv.sample_bounds,
             color: style.color,
         });
     }

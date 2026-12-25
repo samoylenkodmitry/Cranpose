@@ -5,7 +5,6 @@ use cranpose_render_common::{
     text_fonts::{TextFonts, default_typeface},
     text_mask_gamma::TextLuminance,
 };
-use cranpose_text::GlyphId;
 use cranpose_ui::text::{SharedTextStyle, TextLayoutOptions, TextStyle};
 use cranpose_ui_graphics::{Color, ImageSampling, Point};
 
@@ -901,9 +900,9 @@ fn runs_under_different_clips_each_keep_their_own_pixels() {
     }
 }
 
-// Places the filled square of the embedded font at `size` pixels per em in
-// `renderer`'s atlas; `None` when the atlas is full or the glyph covers no pixel.
-fn placed_square(renderer: &mut GpuRenderer, size: f32) -> Option<()> {
+// Where the atlas of `renderer` holds the filled square of the embedded font
+// at `size` pixels per em, put there now; `None` when the atlas is full.
+fn placed_square(renderer: &mut GpuRenderer, size: f32) -> Option<GlyphAtlasEntry> {
     let typeface = default_typeface().expect("the embedded font");
     let glyph = typeface.glyph('\u{25A0}').expect("a filled square");
     let key = GlyphStyleKey {
@@ -923,8 +922,7 @@ fn placed_square(renderer: &mut GpuRenderer, size: f32) -> Option<()> {
             glyph_mask_cache,
             &mut renderer.frame_stats,
         )
-        .filter(|place| place.width > 0.0)
-        .map(|_| ())
+        .map(|place| place.entry)
 }
 
 #[test]
@@ -1462,7 +1460,7 @@ fn glyph_table_mru_style_luminance_and_clear_reset_invariants() {
             &mut renderer.frame_stats,
         )
         .expect("glyph places in atlas");
-    assert!(placed.width > 0.0, "placed glyph has non-zero width");
+    assert!(placed.entry.width > 0, "placed glyph has non-zero width");
     assert!(
         glyph_atlas.recent_place(style_a, glyph).is_some(),
         "placed glyph hits table slot within the same frame"
@@ -1479,5 +1477,59 @@ fn glyph_table_mru_style_luminance_and_clear_reset_invariants() {
     assert!(
         glyph_atlas.recent_place(style_a_next, glyph).is_none(),
         "fresh frame style misses stale pre-clear table slot"
+    );
+}
+
+#[test]
+fn turned_glyph_commands_never_coalesce_eagerly_in_sink() {
+    let (_lock, mut renderer) = test_renderer();
+    renderer.text.glyph_atlas.prepare();
+    let style = TextStyle::default();
+    let rect_a = Rect::new(20.0, 20.0, 80.0, 24.0);
+    let rect_b = Rect::new(140.0, 20.0, 80.0, 24.0);
+    let draw_a = styled_text_draw(
+        NodeId(410),
+        "TurnA",
+        rect_a,
+        Color::BLACK,
+        style.clone(),
+        None,
+    );
+    let draw_b = styled_text_draw(NodeId(411), "TurnB", rect_b, Color::BLACK, style, None);
+    let turned_vp = ViewportUniformParams {
+        transform: crate::geometry::SegmentTransform::affine([0.866, -0.5, 0.5, 0.866], [0.0, 0.0])
+            .expect("invertible rotation"),
+        ..ViewportUniformParams::for_size(400, 200)
+    };
+
+    let mut instances = GlyphInstances::default();
+    let mut cmds = Vec::new();
+    let merged_a = append_text_into_sink(
+        &mut renderer,
+        &draw_a,
+        rect_a,
+        turned_vp,
+        &mut instances,
+        &mut cmds,
+        0,
+    );
+    assert!(merged_a.is_none(), "first turned text pushes its own cmd");
+    let merged_b = append_text_into_sink(
+        &mut renderer,
+        &draw_b,
+        rect_b,
+        turned_vp,
+        &mut instances,
+        &mut cmds,
+        0,
+    );
+    assert!(
+        merged_b.is_none(),
+        "turned commands must not coalesce eagerly before group_glyph_kinds"
+    );
+    assert_eq!(
+        cmds.len(),
+        2,
+        "two turned texts keep separate per-cell bounds in GlyphDrawCmd"
     );
 }

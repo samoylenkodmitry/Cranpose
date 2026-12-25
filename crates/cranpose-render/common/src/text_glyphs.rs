@@ -34,7 +34,6 @@ impl StyledTextRef<'_> {
         self.text.is_empty()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     pub(crate) fn is_plain(&self) -> bool {
         self.span_styles.is_empty()
@@ -118,7 +117,6 @@ pub(crate) struct GlyphDrawing {
 }
 
 impl GlyphDrawing {
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn of(style: &SpanStyle, hinting: FontHinting) -> Self {
         Self {
             stroke: match style.draw_style {
@@ -240,7 +238,6 @@ pub(crate) struct SolidPaint {
 impl SolidPaint {
     // The paint of a span in `style` of `request`'s text: the color of its
     // `SpanPaint`. `None` for a gradient, a shadow or a stroke.
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn of(
         style: &SpanStyle,
         request: &TextRasterRequest<'_>,
@@ -361,8 +358,6 @@ pub(crate) trait DrawGlyphs<'a> {
 
 // Gives `to` each glyph `layout` draws at `scale` device pixels a layout
 // pixel, all in `paint`.
-#[cfg(not(target_arch = "wasm32"))]
-#[inline]
 pub(crate) fn place_single_paint_glyphs<'a, D: DrawGlyphs<'a>>(
     layout: &'a TextLayout,
     paint: &'a D::Paint,
@@ -387,24 +382,7 @@ pub(crate) fn place_single_paint_glyphs<'a, D: DrawGlyphs<'a>>(
 
 // Gives `to` each glyph `layout` draws at `scale` device pixels a layout
 // pixel, in the paint `paints` give it.
-#[cfg_attr(not(target_arch = "wasm32"), inline)]
 pub(crate) fn place_glyphs<'a, D: DrawGlyphs<'a>>(
-    layout: &'a TextLayout,
-    paints: &'a SpanPaints<D::Paint>,
-    scale: f32,
-    to: D,
-) {
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(paint) = paints.single() {
-        place_single_paint_glyphs(layout, paint, scale, to);
-        return;
-    }
-    place_spanned_glyphs(layout, paints, scale, to);
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), cold, inline(never))]
-#[cfg_attr(target_arch = "wasm32", inline)]
-fn place_spanned_glyphs<'a, D: DrawGlyphs<'a>>(
     layout: &'a TextLayout,
     paints: &'a SpanPaints<D::Paint>,
     scale: f32,

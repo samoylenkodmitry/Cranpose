@@ -4,11 +4,12 @@
 use cranpose_text::{FontHinting, GlyphId, Typeface};
 use cranpose_ui::{Color, text::TextMotion};
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::text_glyphs::place_single_paint_glyphs;
 use crate::{
     glyph_mask::GlyphMaskKey,
-    text_glyphs::{DrawGlyphs, SolidPaint, SpanPaints, place_glyphs, visit_span_styles},
+    text_glyphs::{
+        DrawGlyphs, SolidPaint, SpanPaints, place_glyphs, place_single_paint_glyphs,
+        visit_span_styles,
+    },
     text_raster::TextRasterRequest,
 };
 
@@ -70,7 +71,6 @@ pub fn draw_solid_text(
     {
         return false;
     }
-    #[cfg(not(target_arch = "wasm32"))]
     if request.text.is_plain() {
         let Some(paint) = SolidPaint::of(&request.style.span_style, &request, hinting) else {
             return false;
@@ -81,8 +81,33 @@ pub fn draw_solid_text(
     draw_solid_spanned_text(request, hinting, to)
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), cold, inline(never))]
-#[cfg_attr(target_arch = "wasm32", inline)]
+// Keeps the cold multi-span fallback from duplicating `GlyphWriter::draw` and
+// `GlyphWriter::style` beside the plain-text fast path.
+struct ColdSolidText<'d, D>(&'d mut D);
+
+impl<'a, D: DrawAtlasGlyphs> DrawGlyphs<'a> for ColdSolidText<'_, D> {
+    type Paint = SolidPaint;
+    type Style = D::Style;
+
+    #[inline(never)]
+    fn style(
+        &mut self,
+        paint: &'a SolidPaint,
+        typeface: &'a Typeface,
+        size: f32,
+        scale: f32,
+    ) -> D::Style {
+        SolidText(self.0).style(paint, typeface, size, scale)
+    }
+
+    #[inline(never)]
+    fn draw(&mut self, style: &D::Style, typeface: &'a Typeface, glyph: GlyphId, at: (i32, i32)) {
+        SolidText(self.0).draw(style, typeface, glyph, at);
+    }
+}
+
+#[cold]
+#[inline(never)]
 fn draw_solid_spanned_text(
     request: TextRasterRequest<'_>,
     hinting: FontHinting,
@@ -99,7 +124,7 @@ fn draw_solid_spanned_text(
         },
     );
     if solid {
-        place_glyphs(request.layout, &paints, request.scale, SolidText(to));
+        place_glyphs(request.layout, &paints, request.scale, ColdSolidText(to));
     }
     solid
 }

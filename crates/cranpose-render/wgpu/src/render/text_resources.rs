@@ -20,6 +20,7 @@ use super::{
     PassDepth, RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES,
     ViewportUniformParams, draw_rect_is_visible_in_viewport,
     glyph_atlas::TextGlyphAtlas,
+    glyph_cut_edges,
     glyph_writer::GlyphWriter,
     log_text_atlas_fallback, sampling_under,
     text_glyph_cache::{
@@ -27,8 +28,8 @@ use super::{
         MAX_TEXT_GLYPH_MASK_CACHE_BYTES, MAX_TEXT_GLYPH_MASK_CACHE_ITEMS,
         OUTGROWN_GLYPH_RUNS_SLOTS, PreparedScissor, RunCut, SharedGlyphScissor,
         TextGlyphRunCacheKey, emit_cached_text_run, emit_clipped_or_turned_from_slot, emit_cut_run,
-        emit_exact_text_hit, evict_idle_runs, record_shared_glyph_cmd, text_glyph_run_cache_key,
-        text_image_raster_rect, within_edges,
+        emit_exact_text_hit, evict_idle_runs, record_shared_glyph_cmd, text_draw_scissor,
+        text_glyph_run_cache_key, text_image_raster_rect, within_edges,
     },
     text_image_cache::{TextImageCache, TextImageCacheKey},
     text_item_cache::{
@@ -36,8 +37,6 @@ use super::{
     },
     text_raster_geometry_at, text_raster_geometry_for_draw,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use super::{glyph_cut_edges, text_glyph_cache::text_draw_scissor};
 use crate::{
     frame_graph::UploadMode, glyph_run_arena::GlyphRunArena, gpu_stats::FrameStats, scene::TextDraw,
 };
@@ -238,12 +237,14 @@ impl TextResources {
         let hinting = self.glyph_mask_cache.static_hinting();
         let mut emptied_largest = false;
         for _ in 0..2 {
+            let texel = self.glyph_atlas.texel();
             let mut writer = GlyphWriter {
                 atlas: &mut self.glyph_atlas,
                 masks: &mut self.glyph_mask_cache,
                 stats: upload.stats,
                 quads,
                 origin,
+                texel,
                 bounds: GlyphRunBounds::EMPTY,
                 full: false,
             };
@@ -491,7 +492,6 @@ impl TextResources {
         )
     }
 
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn item_cacheable(
         &self,
         text_draw: &TextDraw,
@@ -507,7 +507,6 @@ impl TextResources {
             && text_draw.node_id.0 < MAX_INDEXED_NODE_ID
     }
 
-    #[cfg_attr(target_arch = "wasm32", inline)]
     fn emit_whole_shared_run(
         &mut self,
         (text_draw, logical, origin, bounds): (&TextDraw, Rect, [f32; 2], GlyphRunBounds),
@@ -531,7 +530,6 @@ impl TextResources {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn try_draw_unclipped_interior(
         &mut self,
         (text_draw, logical, raster_rect, reach): (&TextDraw, Rect, Rect, Rect),
@@ -560,7 +558,6 @@ impl TextResources {
         true
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[cold]
     #[inline(never)]
     fn finish_clipped_or_fallback_run(
@@ -597,53 +594,8 @@ impl TextResources {
         self.draw_shared_run(&run, written, (viewport, root_scale), (instances, cmds));
     }
 
-    #[cfg_attr(target_arch = "wasm32", inline)]
-    fn finish_shared_run(
-        &mut self,
-        geometry: (&TextDraw, Rect, Rect, Rect),
-        (scissor, edges): (PreparedScissor, Option<[f32; 4]>),
-        (bounds, quads, written): (GlyphRunBounds, WrittenQuads, usize),
-        space: (ViewportUniformParams, f32),
-        out: (&mut GlyphInstances, &mut GlyphCmdSink<'_>),
-    ) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if matches!(scissor, PreparedScissor::Unclipped)
-                && self.try_draw_unclipped_interior(
-                    geometry,
-                    (bounds, written),
-                    space,
-                    (out.0, out.1),
-                )
-            {
-                return;
-            }
-            self.finish_clipped_or_fallback_run(
-                geometry,
-                (scissor, edges),
-                (bounds, quads, written),
-                space,
-                out,
-            );
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let (text_draw, logical, raster_rect, _) = geometry;
-            let run = SharedRun {
-                text_draw,
-                logical,
-                raster_rect,
-                bounds,
-                scissor: scissor.0,
-                edges,
-                quads,
-            };
-            self.draw_shared_run(&run, written, space, out);
-        }
-    }
-
-    #[cfg_attr(not(target_arch = "wasm32"), cold, inline(never))]
-    #[cfg_attr(target_arch = "wasm32", inline)]
+    #[cold]
+    #[inline(never)]
     fn try_emit_retained_run(
         &mut self,
         key: TextGlyphRunCacheKey,
@@ -741,7 +693,17 @@ impl TextResources {
         {
             self.drawn_glyph_runs.put(key.0);
         }
-        self.finish_shared_run(
+        if matches!(scissor, PreparedScissor::Unclipped)
+            && self.try_draw_unclipped_interior(
+                (text_draw, logical.0, raster_rect, reach),
+                (bounds, written),
+                (viewport, root_scale),
+                (glyph_instances, glyph_cmds),
+            )
+        {
+            return true;
+        }
+        self.finish_clipped_or_fallback_run(
             (text_draw, logical.0, raster_rect, reach),
             (scissor, edges),
             (bounds, quads, written),
