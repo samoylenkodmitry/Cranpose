@@ -8,7 +8,7 @@ use cranpose_ui_graphics::{
 
 use super::{
     HeadKind, LayerHead, assign_layer,
-    text_node::{TextNodeParts, refresh_text_node, text_node_from_parts},
+    text_node::{TextNodeParts, add_text_from_parts, refresh_text_node},
 };
 use crate::{
     graph::{CachePolicy, DrawCommandId, DrawRunNode, IsolationReasons, PrimitivePhase},
@@ -704,7 +704,7 @@ pub(super) fn text_item(
     parts: &mut TextNodeParts,
 ) -> Option<Item> {
     let Some((record, item)) = own.take(store, |_, item| item.kind() == ItemKind::Text) else {
-        return text_node_from_parts(parts).map(|text| store.add_text(text));
+        return add_text_from_parts(store, parts);
     };
     if refresh_text_node(store.text_mut(record, item), parts) {
         return Some(item);
