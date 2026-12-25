@@ -1,8 +1,8 @@
-// The list of a parent's children, whose records name the list.
+// The list of a parent's children, whose records name the parent's `NodeId`.
 
-use std::{num::NonZeroUsize, ptr::NonNull, rc::Rc};
+use std::rc::Rc;
 
-use cranpose_core::NodeId;
+use cranpose_core::{NodeId, PackedNodeId};
 use smallvec::SmallVec;
 
 use super::{DeferredParentDataDrop, LayoutChildBinding};
@@ -24,19 +24,12 @@ pub(in crate::layout) enum ChildPass {
     Intrinsics,
 }
 
-// Where a list of children stands, to tell it from another list. Nothing
-// reads through the address.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct ListAddress(NonZeroUsize);
-
 // The children of a node as its last pass bound them, in their order. Up to
 // two children fit inline in the 24-byte `SmallVec` header.
 //
-// A record names a list only while the list holds the child: the list takes a
-// child in before the record names it, and releases the record before it lets
-// the child go. So no record names a list that is gone, whose address may
-// come back with another one. Each change goes through the methods here, and
-// the list stands in its own box and never moves.
+// Each child's record names the parent's `NodeId` while this list holds the
+// child, and `LayoutNode::drop`, `prepare_for_recycle`, and `NodeId` changes
+// release every child record before the parent's `NodeId` can be reused.
 pub(in crate::layout) struct LayoutChildren {
     list: SmallVec<[Rc<LayoutParts>; 2]>,
 }
@@ -54,11 +47,6 @@ impl LayoutChildren {
     }
 
     #[inline]
-    fn address(&self) -> ListAddress {
-        ListAddress(NonNull::from(self).addr())
-    }
-
-    #[inline]
     pub(super) fn as_slice(&self) -> &[Rc<LayoutParts>] {
         &self.list
     }
@@ -68,10 +56,10 @@ impl LayoutChildren {
     #[inline]
     pub(super) fn rebind_first(
         &self,
+        holder: PackedNodeId,
         children: &NodeChildren,
         pass: (ChildPass, &LayoutBuilderState),
     ) -> usize {
-        let holder = self.address();
         children
             .iter()
             .zip(&self.list)
@@ -84,17 +72,19 @@ impl LayoutChildren {
     #[inline]
     pub(super) fn rebind_unchanged(
         &self,
+        holder: PackedNodeId,
         (position, child_id): (usize, NodeId),
         pass: (ChildPass, &LayoutBuilderState),
     ) -> bool {
         self.list
             .get(position)
-            .is_some_and(|child| child.rebind_unchanged((child_id, self.address()), pass))
+            .is_some_and(|child| child.rebind_unchanged((child_id, holder), pass))
     }
 
     // Binds the child `child_id`, as `binding` reads it, at `position`.
     pub(in crate::layout) fn bind(
         &mut self,
+        holder: PackedNodeId,
         (position, child_id): (usize, NodeId),
         binding: LayoutChildBinding<'_>,
         pass: (ChildPass, &LayoutBuilderState),
@@ -106,7 +96,7 @@ impl LayoutChildren {
         } else if !Rc::ptr_eq(&self.list[position], parts) {
             self.move_or_insert(position, parts);
         }
-        parts.bind_child((child_id, self.address()), binding, pass, dropped_data);
+        parts.bind_child((child_id, holder), binding, pass, dropped_data);
     }
 
     // Puts `parts`, a child's, at `position`: from further on, where the
@@ -129,43 +119,45 @@ impl LayoutChildren {
     // Lets go of the children from `len` on. Inlined: a bind nearly always
     // keeps every child.
     #[inline]
-    pub(super) fn truncate(&mut self, len: usize, dropped_data: &mut DeferredParentDataDrop) {
+    pub(super) fn truncate(
+        &mut self,
+        holder: PackedNodeId,
+        len: usize,
+        dropped_data: &mut DeferredParentDataDrop,
+    ) {
         if len < self.list.len() {
-            self.release_from(len, |old| dropped_data.defer(old));
+            self.release_from(holder, len, |old| dropped_data.defer(old));
         }
     }
 
     // Lets go of every child. The list keeps its room for up to `kept_room`
     // children.
-    pub(super) fn release_all(&mut self, kept_room: usize) {
-        self.release_from(0, drop);
+    pub(super) fn release_all(&mut self, holder: PackedNodeId, kept_room: usize) {
+        self.release_from(holder, 0, drop);
         if self.list.capacity() > kept_room {
             self.list = SmallVec::new();
         }
     }
 
     // Lets go of the children from `len` on: each record that still names
-    // this list starts over. A record leaves with its child, so a panic in
+    // `holder` starts over. A record leaves with its child, so a panic in
     // between leaves the rest to the next release.
     #[inline(never)]
-    fn release_from(&mut self, len: usize, mut dropped: impl FnMut(SharedParentData)) {
-        let address = self.address();
+    fn release_from(
+        &mut self,
+        holder: PackedNodeId,
+        len: usize,
+        mut dropped: impl FnMut(SharedParentData),
+    ) {
         while self.list.len() > len {
             let Some(child) = self.list.last() else {
                 break;
             };
-            let old = child.record().release_from(address);
+            let old = child.record().release_from(holder);
             self.list.pop();
             if let Some(old) = old {
                 dropped(old);
             }
         }
-    }
-}
-
-// The records must not outlive the address that they name.
-impl Drop for LayoutChildren {
-    fn drop(&mut self) {
-        self.release_from(0, drop);
     }
 }

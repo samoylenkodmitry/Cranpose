@@ -50,7 +50,7 @@ use crate::layout::core::{
 /// 4. If `fill=true`, child gets tight constraints; if `fill=false`, loose constraints
 ///
 /// When the main axis is unbounded, weights are ignored (all children wrap content).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlexMeasurePolicy {
     /// Main axis direction (Horizontal for Row, Vertical for Column)
     pub axis: Axis,

@@ -7,7 +7,7 @@ use super::intrinsic_kind::IntrinsicKind;
 use crate::layout::MeasuredNode;
 
 #[derive(Default)]
-pub(super) struct ColdMeasurement {
+pub(crate) struct ColdMeasurement {
     pub(super) seen: MeasuredNode,
     pub(super) asked: Option<Box<ColdAsked>>,
     pub(super) intrinsics: Vec<(IntrinsicKind, f32)>,

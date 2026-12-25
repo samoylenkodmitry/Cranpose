@@ -233,17 +233,14 @@ trait PolicyUpdate {
 }
 
 impl<P: MeasurePolicy + Clone + PartialEq> PolicyUpdate for P {
+    #[inline]
     fn held(&self) -> StoredMeasurePolicy {
         held_policy(self)
     }
 
+    #[inline]
     fn update(&self, node: &mut LayoutNode) {
-        let held = {
-            let runtime_state = node.layout_runtime_state().borrow();
-            let current: &dyn std::any::Any = runtime_state.measure_policy();
-            current.downcast_ref::<P>() == Some(self)
-        };
-        if !held {
+        if !node.layout_parts().measure_policy().matches_policy(self) {
             node.set_stored_measure_policy(held_policy(self));
         }
     }

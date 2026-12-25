@@ -161,7 +161,7 @@ impl LayoutBuilderState {
                 continue;
             };
             let parent_data_changed = view.parent_data.as_ref().is_some_and(|data| {
-                parent_data_record.reads_parent_data_change(parts.runtime_state(), data)
+                parent_data_record.reads_parent_data_change(parts.measure_policy(), data)
             });
             if parent_data_changed {
                 return Ok(None);

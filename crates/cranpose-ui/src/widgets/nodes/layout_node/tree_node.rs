@@ -90,10 +90,13 @@ impl LayoutNode {
         mode: MountInvalidations,
     ) -> ModifierInvalidations {
         let previous = self.id.replace(Some(id));
-        if let Some(existing) = previous
-            && let Some(owner_context_id) = self.owner_context_id.take()
-        {
-            unregister_layout_node(owner_context_id, existing);
+        if let Some(existing) = previous {
+            if existing != id {
+                self.parts.release_children(existing);
+            }
+            if let Some(owner_context_id) = self.owner_context_id.take() {
+                unregister_layout_node(owner_context_id, existing);
+            }
         }
         // The new entry holds the node's parent, capabilities and modifier
         // locals as they are now.
@@ -283,10 +286,11 @@ impl Node for LayoutNode {
             #[cfg(feature = "inspection")]
                 source_trace: _,
         } = self;
-        if let (Some(id), Some(owner_context_id)) = (id.replace(None), owner_context_id.take()) {
-            unregister_layout_node(owner_context_id, id);
+        let old_id = id.replace(None);
+        if let (Some(old_id), Some(owner_context_id)) = (old_id, owner_context_id.take()) {
+            unregister_layout_node(owner_context_id, old_id);
         }
-        parts.release_for_recycle();
+        parts.release_for_recycle(old_id);
         if children.capacity() > KEPT_CHILD_ROOM {
             *children = crate::widgets::nodes::NodeChildren::Empty;
         } else {

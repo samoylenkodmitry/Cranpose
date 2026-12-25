@@ -1,13 +1,13 @@
 // Binds a parent's child records to the children in the applier before a
 // measure or intrinsic pass.
 
-use cranpose_core::{MemoryApplier, Node, NodeId};
+use cranpose_core::{MemoryApplier, Node, NodeId, PackedNodeId};
 
 use super::{ChildPass, DeferredParentDataDrop, LayoutChildBinding};
 use crate::{
     layout::{LayoutBuilderState, LayoutRuntimeState},
     subcompose_layout::SubcomposeLayoutNode,
-    widgets::nodes::{LayoutNode, LayoutParts, NodeChildren},
+    widgets::nodes::{LayoutNode, LayoutParts},
 };
 
 // The children of a node after `LayoutRuntimeState::rebind_children`.
@@ -32,18 +32,22 @@ impl LayoutRuntimeState {
     #[inline]
     pub(in crate::layout) fn rebind_children(
         &self,
-        children: &NodeChildren,
+        node: &LayoutNode,
         pass: (ChildPass, &LayoutBuilderState),
     ) -> ReboundChildren {
         let Some(list) = self.children.as_deref() else {
-            return if children.is_empty() {
+            return if node.children.is_empty() {
                 ReboundChildren::None
             } else {
                 ReboundChildren::First(0)
             };
         };
-        let bound = list.rebind_first(children, pass);
-        if bound < children.len() || bound < list.as_slice().len() {
+        let holder = node.packed_node_id();
+        if holder == PackedNodeId::NONE {
+            return ReboundChildren::First(0);
+        }
+        let bound = list.rebind_first(holder, &node.children, pass);
+        if bound < node.children.len() || bound < list.as_slice().len() {
             ReboundChildren::First(bound)
         } else if bound == 0 {
             ReboundChildren::None
@@ -73,15 +77,17 @@ impl LayoutBuilderState {
         let Some(parent) = applier.typed_ref::<LayoutNode>(node_id) else {
             return;
         };
+        let holder = PackedNodeId::new(Some(node_id));
         let mut runtime_state = parts.runtime_state().borrow_mut();
-        let Some(list) = runtime_state.children_for_pass(parent.children.len(), dropped_data)
+        let Some(list) =
+            runtime_state.children_for_pass(holder, parent.children.len(), dropped_data)
         else {
             return;
         };
         let mut layout_nodes = applier.typed_nodes::<LayoutNode>();
         let mut subcompose_nodes = None;
         for child_id in parent.children.iter().skip(bound) {
-            if !list.rebind_unchanged((bound, child_id), (kind, self)) {
+            if !list.rebind_unchanged(holder, (bound, child_id), (kind, self)) {
                 let binding = if let Some(node) = layout_nodes.get(child_id) {
                     layout_node_binding(node)
                 } else if let Some(node) = subcompose_nodes
@@ -92,11 +98,17 @@ impl LayoutBuilderState {
                 } else {
                     continue;
                 };
-                list.bind((bound, child_id), binding, (kind, self), dropped_data);
+                list.bind(
+                    holder,
+                    (bound, child_id),
+                    binding,
+                    (kind, self),
+                    dropped_data,
+                );
             }
             bound += 1;
         }
-        list.truncate(bound, dropped_data);
+        list.truncate(holder, bound, dropped_data);
     }
 }
 

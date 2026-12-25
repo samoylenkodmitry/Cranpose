@@ -1,41 +1,25 @@
 //! What a layout node keeps between its measures: its children's records,
 //! its modifier coordinators and its measure policy.
 
-use std::cell::RefCell;
-
-use cranpose_ui_layout::{Constraints, MeasurePolicy, ParentData};
+use cranpose_core::NodeId;
+use cranpose_ui_layout::{Constraints, ParentData};
 
 use super::{
-    ModifierChainInputs, SubcomposeChainPlan, apparent_size::AnsweredSizes,
-    coordinator_chain::CoordinatorChain, layout_child_measure_state::LayoutChildren,
+    ModifierChainInputs, SubcomposeChainPlan, coordinator_chain::CoordinatorChain,
+    layout_child_measure_state::LayoutChildren,
 };
 use crate::{
     modifier::{Rect as GeometryRect, SharedParentData, Size},
-    widgets::{held_policy::StoredMeasurePolicy, nodes::LayoutNode},
+    widgets::{
+        held_policy::{PolicyBacking, StoredPolicyCell},
+        nodes::LayoutNode,
+    },
 };
 
 #[derive(Clone, Copy)]
 pub(super) struct ParentDataRecord {
     pub(super) bound: bool,
     pub(super) bound_key: Option<usize>,
-}
-
-struct PolicyLoan<'a> {
-    state: &'a RefCell<LayoutRuntimeState>,
-    policy: StoredMeasurePolicy,
-}
-
-impl Drop for PolicyLoan<'_> {
-    fn drop(&mut self) {
-        let replaced = {
-            let mut state = self.state.borrow_mut();
-            std::mem::replace(
-                &mut state.measure_policy,
-                std::mem::replace(&mut self.policy, StoredMeasurePolicy::empty()),
-            )
-        };
-        drop(replaced);
-    }
 }
 
 struct ParentDataLoan {
@@ -71,7 +55,7 @@ impl ParentDataRecord {
     #[inline]
     pub(super) fn reads_parent_data_change(
         self,
-        runtime_state: &RefCell<LayoutRuntimeState>,
+        measure_policy: &StoredPolicyCell,
         data: &SharedParentData,
     ) -> bool {
         if !self.bound {
@@ -81,28 +65,28 @@ impl ParentDataRecord {
             if !data.is_some() {
                 return false;
             }
-            return Self::reads_default_parent_data_change(runtime_state, data);
+            return Self::reads_default_parent_data_change(measure_policy, data);
         };
-        Self::reads_bound_parent_data_change(key, runtime_state, data)
+        Self::reads_bound_parent_data_change(key, measure_policy, data)
     }
 
     #[cold]
     #[inline(never)]
     fn reads_default_parent_data_change(
-        runtime_state: &RefCell<LayoutRuntimeState>,
+        measure_policy: &StoredPolicyCell,
         data: &SharedParentData,
     ) -> bool {
         let default_data = ParentData::default();
-        LayoutRuntimeState::with_measure_policy(runtime_state, |policy| {
-            data.read(|data| policy.reads_parent_data_change(&default_data, data))
-        })
+        let mut backing = PolicyBacking::None;
+        let policy = measure_policy.resolve(&mut backing);
+        data.read(|data| policy.reads_parent_data_change(&default_data, data))
     }
 
     #[cold]
     #[inline(never)]
     fn reads_bound_parent_data_change(
         key: usize,
-        runtime_state: &RefCell<LayoutRuntimeState>,
+        measure_policy: &StoredPolicyCell,
         data: &SharedParentData,
     ) -> bool {
         let taken = crate::thread_state::with(|state| {
@@ -124,9 +108,9 @@ impl ParentDataRecord {
             .as_ref()
             .and_then(ParentDataLoan::data)
             .unwrap_or(&default_data);
-        LayoutRuntimeState::with_measure_policy(runtime_state, |policy| {
-            data.read(|after| policy.reads_parent_data_change(before, after))
-        })
+        let mut backing = PolicyBacking::None;
+        let policy = measure_policy.resolve(&mut backing);
+        data.read(|after| policy.reads_parent_data_change(before, after))
     }
 }
 
@@ -134,51 +118,32 @@ pub(super) enum NextLayoutChild {
     End,
     Refuse,
     Dirty {
-        child_id: cranpose_core::NodeId,
+        child_id: NodeId,
         constraints: Constraints,
         parent_data: ParentDataRecord,
     },
 }
 
+#[derive(Default)]
 pub(crate) struct LayoutRuntimeState {
     // `None` until the node first binds a child: most nodes are leaves.
     pub(super) children: Option<Box<LayoutChildren>>,
     pub(super) coordinator_chain: CoordinatorChain,
-    pub(super) measure_policy: StoredMeasurePolicy,
 }
 
-impl LayoutRuntimeState {
-    pub(crate) fn new(measure_policy: StoredMeasurePolicy) -> Self {
-        Self {
-            children: None,
-            coordinator_chain: CoordinatorChain::default(),
-            measure_policy,
-        }
-    }
+const _: () = assert!(
+    size_of::<std::cell::RefCell<LayoutRuntimeState>>() <= 48,
+    "RefCell<LayoutRuntimeState> stays at most 48 B"
+);
 
+impl LayoutRuntimeState {
     // Lets go of what the node held, as it leaves the tree for the recycle
-    // pool: its children, its coordinators and its measure policy. The
-    // children's list keeps its room for the node that comes in.
-    pub(crate) fn release_for_recycle(&mut self) {
-        self.release_children();
+    // pool: its children and its coordinators. The children's list keeps its
+    // room for the node that comes in.
+    pub(crate) fn release_for_recycle(&mut self, parent_id: Option<NodeId>) {
+        self.release_children(parent_id);
         self.coordinator_chain.clear_rare_inner_size();
         self.coordinator_chain = CoordinatorChain::default();
-        self.measure_policy = StoredMeasurePolicy::empty();
-    }
-
-    // Makes the state, which `release_for_recycle` let go of, the state of a
-    // new node that `policy` measures.
-    pub(crate) fn refill(&mut self, policy: StoredMeasurePolicy) {
-        self.measure_policy = policy;
-    }
-
-    pub(super) fn with_measure_policy<R>(
-        state: &RefCell<Self>,
-        read: impl FnOnce(&dyn MeasurePolicy) -> R,
-    ) -> R {
-        let policy = std::mem::take(&mut state.borrow_mut().measure_policy);
-        let loan = PolicyLoan { state, policy };
-        read(loan.policy.as_dyn())
     }
 
     #[inline]
@@ -232,23 +197,6 @@ impl LayoutRuntimeState {
                 offset: inputs.offset,
             }
         }
-    }
-
-    #[inline]
-    pub(crate) fn measure_policy(&self) -> &dyn MeasurePolicy {
-        self.measure_policy.as_dyn()
-    }
-
-    #[inline]
-    pub(super) fn answered_sizes(&self) -> AnsweredSizes {
-        self.measure_policy.answered_sizes()
-    }
-
-    // Gives the node `policy`; false when it holds that one already.
-    pub(crate) fn replace_measure_policy(&mut self, policy: StoredMeasurePolicy) -> bool {
-        let replaced = !self.measure_policy.same_as(&policy);
-        self.measure_policy = policy;
-        replaced
     }
 
     // Notes that a measure placed the node's coordinators, and says whether

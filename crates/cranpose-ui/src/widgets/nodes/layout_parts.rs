@@ -11,15 +11,15 @@ use super::{LayoutCells, NodeCache};
 use crate::{
     layout::{LayoutChildMeasureState, LayoutRuntimeState, MeasuredNode},
     render_state::AppContext,
-    widgets::held_policy::StoredMeasurePolicy,
+    widgets::held_policy::{StoredMeasurePolicy, StoredPolicyCell},
 };
 
 // What layout reaches of a node without the applier, and what its parent's
 // record of it, its kept measurement and its draws' coordinator rects share:
 // one allocation, so the measure path that reads them fetches them together.
-// The fields keep their order: the runtime state, built from the node's
-// policy, goes into the block whole, and a first field of more than 128 B
-// that is built off the block goes in by a memcpy call.
+// Field order keeps `cache` (32 B, align 8) at offset 0 followed by
+// `layout_state` (24 B), `runtime_state` (48 B, align 8), `record` (12 B)
+// and `measure_policy` (4 B) for 120 B with zero padding.
 #[repr(C)]
 pub(crate) struct LayoutParts {
     cache: NodeCache,
@@ -27,39 +27,53 @@ pub(crate) struct LayoutParts {
     runtime_state: RefCell<LayoutRuntimeState>,
     // The record the node's parent keeps of it.
     record: LayoutChildMeasureState,
+    measure_policy: StoredPolicyCell,
 }
 
-// Past 344 B, the block an `Rc` of the parts takes moves to the C library
-// allocator's next size, which a scroll that makes nodes pays for.
+// Past 120 B, `Rc<LayoutParts>` moves from glibc's 144 B slab to 160 B
+// (+16 B/node across every node on the Wall).
 const _: () = assert!(
-    size_of::<LayoutParts>() <= 136,
-    "LayoutParts stays at most 136 B"
+    size_of::<LayoutParts>() <= 120,
+    "LayoutParts stays at most 120 B"
 );
 
 impl LayoutParts {
-    pub(crate) fn new(runtime_state: LayoutRuntimeState) -> Self {
+    pub(crate) fn new(measure_policy: StoredMeasurePolicy) -> Self {
         Self {
             cache: NodeCache::default(),
             layout_state: LayoutCells::default(),
-            runtime_state: RefCell::new(runtime_state),
+            runtime_state: RefCell::new(LayoutRuntimeState::default()),
             record: LayoutChildMeasureState::default(),
+            measure_policy: StoredPolicyCell::new(measure_policy),
         }
     }
 
     // Parts with the empty measure policy, whose runtime state stays empty:
     // a subcompose node measures its children through a policy of its own.
     pub(crate) fn empty() -> Self {
-        Self::new(LayoutRuntimeState::new(StoredMeasurePolicy::empty()))
+        Self::new(StoredMeasurePolicy::empty())
     }
 
     // Lets go of what the node held, as it leaves the tree for the recycle
     // pool: its parent's record of it, its children and its measure policy.
     // A record that matched the node's revision matches it no more. The
     // block keeps its room for the node that takes it.
-    pub(crate) fn release_for_recycle(&self) {
+    pub(crate) fn release_for_recycle(&self, parent_id: Option<NodeId>) {
         self.cache.advance_revision();
         self.record.start_over();
-        self.runtime_state.borrow_mut().release_for_recycle();
+        self.measure_policy.clear();
+        self.runtime_state
+            .borrow_mut()
+            .release_for_recycle(parent_id);
+    }
+
+    // Releases any bound children naming `parent_id` before the node's ID
+    // leaves the tree or changes.
+    #[inline]
+    pub(crate) fn release_children(&self, parent_id: NodeId) {
+        if let Ok(mut runtime) = self.runtime_state.try_borrow_mut() {
+            runtime.release_children(Some(parent_id));
+        }
     }
 
     // Makes `parts`, which `release_for_recycle` let go of, the parts of a
@@ -88,7 +102,7 @@ impl LayoutParts {
         if Rc::weak_count(parts) != 0 {
             return Err(policy);
         }
-        parts.runtime_state.borrow_mut().refill(policy);
+        parts.measure_policy.refill(policy);
         parts.cache.start_over();
         parts.layout_state.start_over();
         Ok(())
@@ -157,6 +171,11 @@ impl LayoutParts {
 
     pub(crate) fn record(&self) -> &LayoutChildMeasureState {
         &self.record
+    }
+
+    #[inline]
+    pub(crate) fn measure_policy(&self) -> &StoredPolicyCell {
+        &self.measure_policy
     }
 
     pub(crate) fn set_size(&self, node_id: Option<NodeId>, size: Size, context: &AppContext) {

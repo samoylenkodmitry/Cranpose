@@ -334,7 +334,7 @@ impl LayoutBuilderState {
                 (chain, constraints),
                 (placements, placement_indices),
             );
-            if runtime_state.answered_sizes() == AnsweredSizes::MayBreakThem
+            if parent.parts.measure_policy().answered_sizes() == AnsweredSizes::MayBreakThem
                 && let Some(centered) = self.center_node(
                     node_id,
                     measurement.size,
@@ -417,7 +417,8 @@ impl LayoutBuilderState {
     ) -> ModifierChainMeasurement {
         let runtime_state = parent.runtime_state;
         let coordinators = &runtime_state.coordinator_chain;
-        let policy = runtime_state.measure_policy();
+        let mut policy_backing = crate::widgets::held_policy::PolicyBacking::None;
+        let policy = parent.parts.measure_policy().resolve(&mut policy_backing);
         let density = cranpose_ui_layout::MeasureScope::density(scope);
         let entry = coordinators.enter_direct(constraints, density, HeldLinks::AllAndPolicy);
         let inner = policy.measure_into(scope, children, entry.inner, placements);
@@ -432,7 +433,7 @@ impl LayoutBuilderState {
         let placements = ChildPlacements::new(placements, placement_indices);
         let outcome = self.settle_children(parent, placements);
         let mut measure = DirectMeasure::of_policy(inner.size, inner.alignment_lines, hold);
-        if runtime_state.answered_sizes() == AnsweredSizes::MayBreakThem {
+        if parent.parts.measure_policy().answered_sizes() == AnsweredSizes::MayBreakThem {
             measure.center_on(entry.inner, density);
         }
         coordinators.exit_direct(&entry, &mut measure);
@@ -465,7 +466,8 @@ impl LayoutBuilderState {
         (chain, constraints): (ModifierChainInputs, Constraints),
         (placements, placement_indices): (&mut Vec<Placement>, &mut Vec<usize>),
     ) -> ModifierChainMeasurement {
-        let policy = parent.runtime_state.measure_policy();
+        let mut policy_backing = crate::widgets::held_policy::PolicyBacking::None;
+        let policy = parent.parts.measure_policy().resolve(&mut policy_backing);
         let measurement = policy.measure_into(scope, children, constraints, placements);
         let hold = policy.measure_hold(children, constraints, measurement.size);
         let ignores_child_sizes = policy.ignores_child_sizes(children, constraints);
@@ -609,7 +611,8 @@ fn measure_through_general_chain(
     placements: &mut Vec<Placement>,
 ) -> ModifierChainMeasurement {
     let coordinators = &parent.runtime_state.coordinator_chain;
-    let policy = parent.runtime_state.measure_policy();
+    let mut policy_backing = crate::widgets::held_policy::PolicyBacking::None;
+    let policy = parent.parts.measure_policy().resolve(&mut policy_backing);
     let trace = ChainMeasureTrace::default();
     let mut frame = CoordinatorFrame::new(pass, policy, scope, children);
     frame.trace_to(&trace);

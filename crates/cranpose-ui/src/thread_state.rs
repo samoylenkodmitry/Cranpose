@@ -20,7 +20,7 @@ use crate::{
     text::{draw_scope_text::DrawnTextStyles, shared_plain_text::SharedPlainText},
     text_modifier_node::RecentTextStyles,
     unhandled_keys::KeyHandler,
-    widgets::held_policy::RecentPolicies,
+    widgets::held_policy::PolicyTable,
 };
 
 // Each static path string with its parse, `None` when the data does not parse.
@@ -58,6 +58,11 @@ pub(crate) struct ThreadCells {
     pub(crate) cached_layout_env_static_epoch: Cell<u64>,
     pub(crate) cached_layout_env_host_epoch: Cell<u64>,
     pub(crate) cached_layout_env: Cell<crate::widgets::layout::LayoutEnvironment>,
+    // Append-only thread pool of up to 64 distinct non-default
+    // `FlexMeasurePolicy` values for 4-byte `StoredPolicyCell` handles.
+    pub(crate) flex_pool: [Cell<crate::layout::policies::FlexMeasurePolicy>; 64],
+    pub(crate) flex_pool_len: Cell<u8>,
+    pub(crate) flex_pool_last: Cell<u8>,
 }
 
 const _: () = assert!(!std::mem::needs_drop::<ThreadCells>());
@@ -88,6 +93,17 @@ impl ThreadCells {
             cached_layout_env_static_epoch: Cell::new(0),
             cached_layout_env_host_epoch: Cell::new(0),
             cached_layout_env: Cell::new(crate::widgets::layout::LayoutEnvironment::DEFAULT),
+            flex_pool: [const {
+                Cell::new(crate::layout::policies::FlexMeasurePolicy {
+                    axis: cranpose_ui_layout::Axis::Horizontal,
+                    main_axis_arrangement: crate::layout::core::LinearArrangement::Start,
+                    cross_axis_alignment: crate::layout::policies::CrossAxisAlignment::Start,
+                    density: 1.0,
+                    layout_direction: crate::LayoutDirection::Ltr,
+                })
+            }; 64],
+            flex_pool_len: Cell::new(0),
+            flex_pool_last: Cell::new(0),
         }
     }
 }
@@ -112,7 +128,7 @@ pub(crate) struct UiThreadState {
     pub(crate) unhandled_key_handlers: RefCell<Vec<(u64, KeyHandler)>>,
     pub(crate) empty_slices: OnceCell<Rc<ModifierNodeSlices>>,
     pub(crate) spare_modifier_slices: Cell<Option<Rc<ModifierNodeSlices>>>,
-    pub(crate) recent_policies: RecentPolicies,
+    pub(crate) policies: PolicyTable,
     // The parts every layout node shell of the thread shares.
     pub(crate) shell_parts: OnceCell<Rc<crate::widgets::nodes::LayoutParts>>,
     // Interned non-default layout-node densities (`0` is `Density::default()`,
@@ -131,6 +147,8 @@ pub(crate) struct UiThreadState {
     pub(crate) spare_multi_slices: RefCell<Vec<Box<crate::modifier::MultiSlice>>>,
     pub(crate) rare_layout_cells: RefCell<FixedHashMap<usize, (crate::modifier::Point, f32)>>,
     pub(crate) rare_chain_inner_sizes: RefCell<FixedHashMap<usize, crate::modifier::Size>>,
+    pub(crate) cold_measurements:
+        RefCell<FixedHashMap<usize, crate::widgets::nodes::ColdMeasurement>>,
     pub(crate) child_parent_data: RefCell<FixedHashMap<usize, crate::modifier::SharedParentData>>,
     pub(crate) dropped_parent_data: RefCell<Vec<crate::modifier::SharedParentData>>,
     pub(crate) kept_modifiers: KeptModifiers,
@@ -157,7 +175,7 @@ impl UiThreadState {
             unhandled_key_handlers: RefCell::new(Vec::new()),
             empty_slices: OnceCell::new(),
             spare_modifier_slices: Cell::new(None),
-            recent_policies: RecentPolicies::new(),
+            policies: PolicyTable::new(),
             shell_parts: OnceCell::new(),
             node_densities_fast: [Cell::new(None), Cell::new(None)],
             node_densities_extra: RefCell::new(Vec::new()),
@@ -168,6 +186,7 @@ impl UiThreadState {
             spare_multi_slices: RefCell::new(Vec::new()),
             rare_layout_cells: RefCell::new(fixed_hash_map()),
             rare_chain_inner_sizes: RefCell::new(fixed_hash_map()),
+            cold_measurements: RefCell::new(fixed_hash_map()),
             child_parent_data: RefCell::new(fixed_hash_map()),
             dropped_parent_data: RefCell::new(Vec::new()),
             kept_modifiers: RefCell::new(Vec::new()),

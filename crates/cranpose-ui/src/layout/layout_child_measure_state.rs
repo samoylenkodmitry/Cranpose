@@ -3,7 +3,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use cranpose_core::{NodeId, NodeIdCell};
+use cranpose_core::{NodeId, NodeIdCell, PackedNodeId};
 use cranpose_ui_layout::{Constraints, FlexParentData, ParentData};
 
 use super::{CacheQuery, LayoutBuilderState, LayoutRuntimeState};
@@ -19,7 +19,6 @@ mod parent_data;
 mod placements;
 
 pub(super) use bind::ReboundChildren;
-use layout_children::ListAddress;
 pub(super) use layout_children::{ChildPass, LayoutChildren};
 pub(super) use parent_data::DeferredParentDataDrop;
 use parent_data::{
@@ -89,14 +88,14 @@ pub(crate) struct LayoutChildMeasureState {
     // Rare `SharedParentData` lives in `UiThreadState` gated by
     // `FLAG_HAS_PARENT_DATA`.
     revision_and_flags: Cell<u32>,
-    // The children list of the parent that bound the record last, which
-    // releases the record before it goes.
-    holder: Cell<Option<ListAddress>>,
+    // Packed parent `NodeId` (`PackedNodeId::NONE` when unbound) that bound
+    // the record last, releasing the record before leaving the tree.
+    holder: Cell<PackedNodeId>,
 }
 
 const _: () = assert!(
-    size_of::<LayoutChildMeasureState>() <= 16,
-    "LayoutChildMeasureState stays at most 16 B"
+    size_of::<LayoutChildMeasureState>() <= 12,
+    "LayoutChildMeasureState stays at most 12 B"
 );
 
 impl Drop for LayoutChildMeasureState {
@@ -119,7 +118,7 @@ impl Default for LayoutChildMeasureState {
         Self {
             node_id: NodeIdCell::new(None),
             revision_and_flags: Cell::new(FLAG_FORCE_REMEASURE),
-            holder: Cell::new(None),
+            holder: Cell::new(PackedNodeId::NONE),
         }
     }
 }
@@ -290,7 +289,7 @@ impl LayoutChildMeasureState {
     #[inline]
     pub(super) fn parent_data_record(&self) -> super::layout_runtime_state::ParentDataRecord {
         super::layout_runtime_state::ParentDataRecord {
-            bound: self.holder.get().is_some(),
+            bound: self.holder.get() != PackedNodeId::NONE,
             bound_key: self.flag(FLAG_HAS_PARENT_DATA).then(|| self.table_key()),
         }
     }
@@ -322,10 +321,10 @@ impl LayoutChildMeasureState {
         }
     }
 
-    // Takes the record from the list at `holder`, if it names that one.
+    // Takes the record from the parent `holder`, if it names that one.
     #[inline]
-    fn release_from(&self, holder: ListAddress) -> Option<SharedParentData> {
-        if self.holder.get() == Some(holder) {
+    fn release_from(&self, holder: PackedNodeId) -> Option<SharedParentData> {
+        if self.holder.get() == holder {
             self.release_taking_parent_data()
         } else {
             None
@@ -336,7 +335,7 @@ impl LayoutChildMeasureState {
     #[inline(never)]
     fn release_taking_parent_data(&self) -> Option<SharedParentData> {
         let removed = self.clear_parent_data();
-        self.holder.set(None);
+        self.holder.set(PackedNodeId::NONE);
         self.revision_and_flags.set(
             (self.revision_and_flags.get() & (REVISION_MASK | FLAG_LAYOUT_NODE))
                 | FLAG_FORCE_REMEASURE,
@@ -404,18 +403,20 @@ impl LayoutParts {
     // A record another parent held leaves that parent first.
     fn bind_child(
         &self,
-        (child_id, holder): (NodeId, ListAddress),
+        (child_id, holder): (NodeId, PackedNodeId),
         binding: LayoutChildBinding<'_>,
         (kind, pass): (ChildPass, &LayoutBuilderState),
         dropped_data: &mut DeferredParentDataDrop,
     ) {
         let record = self.record();
-        if record.holder.get().is_some_and(|held| held != holder)
+        let prev = record.holder.get();
+        if prev != PackedNodeId::NONE
+            && prev != holder
             && let Some(old) = record.release_taking_parent_data()
         {
             dropped_data.defer(old);
         }
-        record.holder.set(Some(holder));
+        record.holder.set(holder);
         record.node_id.set(Some(child_id));
         let stale = LayoutChildMeasureState::activate_child_cache(self, binding.dirty, pass);
         let flags = record.revision_and_flags.get() & !(REVISION_MASK | FLAG_LAYOUT_NODE);
@@ -446,14 +447,14 @@ impl LayoutParts {
     #[inline]
     fn rebind_unchanged(
         &self,
-        (child_id, holder): (NodeId, ListAddress),
+        (child_id, holder): (NodeId, PackedNodeId),
         (kind, pass): (ChildPass, &LayoutBuilderState),
     ) -> bool {
         let record = self.record();
         let cache = self.cache();
         let bits = record.revision_and_flags.get();
         if cache.revision() != bits & REVISION_MASK
-            || record.holder.get() != Some(holder)
+            || record.holder.get() != holder
             || record.node_id.get() != Some(child_id)
         {
             return false;
@@ -599,12 +600,13 @@ impl LayoutRuntimeState {
     // list go.
     fn children_for_pass(
         &mut self,
+        holder: PackedNodeId,
         count: usize,
         dropped_data: &mut DeferredParentDataDrop,
     ) -> Option<&mut LayoutChildren> {
         if count == 0 {
             if let Some(mut children) = self.children.take() {
-                children.truncate(0, dropped_data);
+                children.truncate(holder, 0, dropped_data);
             }
             return None;
         }
@@ -616,9 +618,9 @@ impl LayoutRuntimeState {
 
     // Lets go of every child, as the node leaves the tree: the list keeps
     // its room for up to `KEPT_CHILD_ROOM` children.
-    pub(super) fn release_children(&mut self) {
-        if let Some(children) = &mut self.children {
-            children.release_all(KEPT_CHILD_ROOM);
+    pub(crate) fn release_children(&mut self, parent_id: Option<NodeId>) {
+        if let (Some(children), Some(parent_id)) = (&mut self.children, parent_id) {
+            children.release_all(PackedNodeId::new(Some(parent_id)), KEPT_CHILD_ROOM);
         }
     }
 

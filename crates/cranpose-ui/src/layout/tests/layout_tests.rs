@@ -3,7 +3,7 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{Applier, ApplierHandle, MemoryApplier, Node};
+use cranpose_core::{Applier, ApplierHandle, MemoryApplier, Node, PackedNodeId};
 use cranpose_ui_layout::{MeasurePolicy, MeasureResult, MeasureScope, Placement};
 
 use super::{
@@ -2088,6 +2088,7 @@ fn parent_data_uses_resolved_layout_properties() {
             let parts = Rc::clone(node.layout_parts());
             let mut dropped_parent_data = DeferredParentDataDrop::default();
             children.bind(
+                PackedNodeId::new(Some(node_id)),
                 (0, node_id),
                 LayoutChildBinding {
                     parts: &parts,

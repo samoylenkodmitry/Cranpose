@@ -175,7 +175,7 @@ impl LayoutNode {
     fn new_parts(
         measure_policy: crate::widgets::held_policy::StoredMeasurePolicy,
     ) -> Rc<LayoutParts> {
-        Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)))
+        Rc::new(LayoutParts::new(measure_policy))
     }
 
     // Fetches the shared empty parts in one out-of-line TLS hop so
@@ -479,12 +479,7 @@ impl LayoutNode {
         &mut self,
         policy: crate::widgets::held_policy::StoredMeasurePolicy,
     ) {
-        if self
-            .parts
-            .runtime_state()
-            .borrow_mut()
-            .replace_measure_policy(policy)
-        {
+        if self.parts.measure_policy().replace(policy) {
             self.parts.clear_cache();
             self.mark_needs_measure();
             if let Some(id) = self.id.get() {
@@ -622,8 +617,14 @@ impl LayoutNode {
     }
 
     /// Get this node's ID.
+    #[inline]
     pub fn node_id(&self) -> Option<NodeId> {
         self.id.get()
+    }
+
+    #[inline]
+    pub(crate) fn packed_node_id(&self) -> cranpose_core::PackedNodeId {
+        self.id.packed()
     }
 
     /// Set this node's parent (called when node is added as child).
@@ -863,8 +864,11 @@ impl LayoutNode {
 impl Drop for LayoutNode {
     fn drop(&mut self) {
         self.parts.cache().advance_revision();
-        if let (Some(id), Some(owner_context_id)) = (self.id.get(), self.owner_context_id.get()) {
-            unregister_layout_node(owner_context_id, id);
+        if let Some(id) = self.id.get() {
+            self.parts.release_children(id);
+            if let Some(owner_context_id) = self.owner_context_id.get() {
+                unregister_layout_node(owner_context_id, id);
+            }
         }
     }
 }

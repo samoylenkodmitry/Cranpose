@@ -594,7 +594,7 @@ impl LayoutBuilderState {
             )
         };
         if let (Some(record_data), Some(data)) = (record_data, parent_data)
-            && record_data.reads_parent_data_change(parent.layout_runtime_state(), data)
+            && record_data.reads_parent_data_change(parent.layout_parts().measure_policy(), data)
         {
             return KeptFor::Nothing;
         }

@@ -19,7 +19,14 @@ impl NodeIdCell {
         self.0.get().get()
     }
 
+    /// The packed id the cell holds.
+    #[inline]
+    pub fn packed(&self) -> PackedNodeId {
+        self.0.get()
+    }
+
     /// Puts `id` in the cell.
+    #[inline]
     pub fn set(&self, id: Option<NodeId>) {
         self.0.set(PackedNodeId::from(id));
     }

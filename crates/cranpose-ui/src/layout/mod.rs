@@ -792,11 +792,10 @@ impl LayoutNodeMeasure {
     #[inline]
     fn bind(node: &LayoutNode, pass: (ChildPass, &LayoutBuilderState)) -> Self {
         let parts = Rc::clone(node.layout_parts());
-        let (chain, children) = {
-            let mut runtime_state = parts.runtime_state().borrow_mut();
-            let chain = runtime_state.bind_node(node);
-            (chain, runtime_state.rebind_children(&node.children, pass))
-        };
+        let mut runtime_state = parts.runtime_state().borrow_mut();
+        let chain = runtime_state.bind_node(node);
+        let children = runtime_state.rebind_children(node, pass);
+        drop(runtime_state);
         Self {
             parts,
             chain,
@@ -1062,20 +1061,21 @@ impl LayoutBuilderState {
         dropped_parent_data.finish();
 
         let runtime_state = parts.runtime_state().borrow();
+        let mut policy_backing = crate::widgets::held_policy::PolicyBacking::None;
+        let policy = parts.measure_policy().resolve(&mut policy_backing);
         let child_states = runtime_state.child_states();
         let child_list = layout_child_measurable::ChildMeasurableList::new(child_states, self);
         let children = child_list.measurables(&chain);
         let value = if chain.uses_chain {
             let mut pools = VecPools::acquire(&self.frame_arena);
             let scope = crate::density::DensityMeasureScope::new(chain.density);
-            let frame =
-                CoordinatorFrame::new(self, runtime_state.measure_policy(), &scope, children);
+            let frame = CoordinatorFrame::new(self, policy, &scope, children);
             let (value, _) = self.with_open_chain(node_id, &mut pools.placements, || {
                 runtime_state.coordinator_chain.intrinsic(&frame, kind)
             });
             value
         } else {
-            policy_intrinsic(runtime_state.measure_policy(), children, kind)
+            policy_intrinsic(policy, children, kind)
         };
         match self.child_error.take() {
             Some(err) => Err(err),
