@@ -464,12 +464,36 @@ impl LayoutBuilderState {
         composed_children: Option<&MeasuredChildren>,
     ) -> Result<(), NodeError> {
         self.place_listed_children(target, placements, placed_roots, composed_children)?;
-        if let Some(measured) = composed_children
-            && measured.borrow().has_entries()
-        {
+        let Some(measured) = composed_children else {
+            return Ok(());
+        };
+        let (left_out, placed_twice) = {
+            let mut measured = measured.borrow_mut();
+            (measured.has_entries(), measured.take_placed_twice())
+        };
+        if left_out {
             self.unplace_left_out(measured);
         }
+        if placed_twice {
+            self.keep_last_placements(target.0);
+        }
         Ok(())
+    }
+
+    // Lists each child of `node_id` once, where the pass placed it last: a
+    // node that the scene drew twice would leave it twice.
+    #[cold]
+    #[inline(never)]
+    fn keep_last_placements(&self, node_id: NodeId) {
+        static TOLD: std::sync::Once = std::sync::Once::new();
+        TOLD.call_once(|| {
+            log::warn!("a subcompose layout placed one child twice: it stays at the last place");
+        });
+        if let Ok(applier) = self.applier.try_borrow()
+            && let Some(node) = applier.typed_ref::<SubcomposeLayoutNode>(node_id)
+        {
+            node.handle().keep_last_placements();
+        }
     }
 
     // Unplaces the children that the policy measured and did not place: the

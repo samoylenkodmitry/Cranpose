@@ -23,6 +23,7 @@ use crate::{
     widgets::nodes::{LayoutNode, LayoutParts, LayoutState, NodeCache},
 };
 
+mod last_placements;
 mod lent_state;
 mod measure_scratch;
 mod modifier_slices;
@@ -30,6 +31,7 @@ mod retained_measure_scope;
 mod retained_slot_children;
 mod subcompose_child;
 
+use last_placements::LastPlacements;
 use lent_state::{LENT, LentState};
 pub(crate) use measure_scratch::{MeasureScratch, MeasuredChildren, MeasuredSlots};
 pub(crate) use retained_measure_scope::RetainedMeasureScope;
@@ -809,7 +811,7 @@ impl SubcomposeLayoutNode {
     }
 
     pub(crate) fn active_children_rc(&self) -> Rc<Vec<NodeId>> {
-        Rc::clone(&self.inner.borrow().last_placements)
+        self.inner.borrow().last_placements.children()
     }
 
     /// Mark this node as needing measure. Also marks it as needing layout.
@@ -1281,6 +1283,10 @@ impl SubcomposeLayoutNodeHandle {
             .recycle_placements(placements);
     }
 
+    pub(crate) fn keep_last_placements(&self) {
+        self.inner.borrow_mut().last_placements.keep_last();
+    }
+
     pub(crate) fn take_placed_roots(&self) -> Vec<Rc<LazyItemRoots>> {
         std::mem::take(&mut self.inner.borrow_mut().measure_scratch.placed_roots)
     }
@@ -1309,7 +1315,7 @@ struct SubcomposeLayoutNodeInner {
     children: Vec<NodeId>,
     slots: SlotsHandle,
     node_id: Option<NodeId>,
-    last_placements: Rc<Vec<NodeId>>,
+    last_placements: LastPlacements,
     measure_scratch: MeasureScratch,
     measured_children_scratch: Rc<MeasuredChildren>,
     captured_context: Option<CapturedCompositionContext>,
@@ -1321,30 +1327,9 @@ impl SubcomposeLayoutNodeInner {
     where
         I: IntoIterator<Item = NodeId>,
     {
-        let mut children = children.into_iter();
-        let mut kept = 0usize;
-        let mut first_change = None;
-        for child in children.by_ref() {
-            if self.last_placements.get(kept) != Some(&child) {
-                first_change = Some(child);
-                break;
-            }
-            kept += 1;
-        }
-        let changed = if let Some(child) = first_change {
-            // From the first child that differs on, the list is written anew.
-            let placements = Rc::make_mut(&mut self.last_placements);
-            placements.truncate(kept);
-            placements.push(child);
-            placements.extend(children);
-            true
-        } else if self.last_placements.len() > kept {
-            Rc::make_mut(&mut self.last_placements).truncate(kept);
-            true
-        } else {
-            false
-        };
-        if changed && let Some(id) = self.node_id {
+        if self.last_placements.replace(children)
+            && let Some(id) = self.node_id
+        {
             crate::render_state::record_geometry_scene_node(id);
         }
     }
@@ -1357,7 +1342,7 @@ impl SubcomposeLayoutNodeInner {
             children: Vec::new(),
             slots: SlotsHandle::new(SlotTable::default()),
             node_id: None,
-            last_placements: Rc::new(Vec::new()),
+            last_placements: LastPlacements::default(),
             measure_scratch: MeasureScratch::default(),
             measured_children_scratch: Rc::default(),
             captured_context: None,
