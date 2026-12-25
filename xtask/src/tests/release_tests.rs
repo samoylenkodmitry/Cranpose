@@ -79,6 +79,48 @@ fn a_release_bumps_every_member_that_inherits_the_workspace_version() {
 }
 
 #[test]
+fn a_release_bumps_its_crates_in_the_lock_of_a_nested_workspace() {
+    let root = unique_temp_dir();
+    write_workspace(&root, "0.1.104", "0.1.104");
+    let nested = |dir: &str| {
+        let lock = root.join(dir).join("Cargo.lock");
+        fs::create_dir_all(lock.parent().expect("a parent")).expect("create nested workspace");
+        fs::write(
+            &lock,
+            "version = 4\n\n\
+             [[package]]\nname = \"coroflow\"\nversion = \"0.1.103\"\ndependencies = [\n \"log\",\n]\n\n\
+             [[package]]\nname = \"cranpose-bench\"\nversion = \"0.1.104\"\n\n\
+             [[package]]\nname = \"cranpose-coroflow\"\nversion = \"0.1.104\"\nsource = \"registry\"\n",
+        )
+        .expect("write nested lock");
+        lock
+    };
+    let bench = nested("benchmarks/bench");
+    let built = nested("benchmarks/bench/target/package/bench");
+
+    bump_release_version_at(&root, "v0.1.105").expect("bump must succeed");
+
+    let lock = fs::read_to_string(bench).expect("read nested lock");
+    assert!(
+        lock.contains("name = \"coroflow\"\nversion = \"0.1.105\"\ndependencies"),
+        "a crate of this repository follows the release: {lock}"
+    );
+    assert!(
+        lock.contains("name = \"cranpose-bench\"\nversion = \"0.1.104\""),
+        "a package of the nested workspace alone keeps its version: {lock}"
+    );
+    assert!(
+        lock.contains("name = \"cranpose-coroflow\"\nversion = \"0.1.104\"\nsource"),
+        "a crate from a registry keeps its version: {lock}"
+    );
+    let built = fs::read_to_string(built).expect("read lock of a build");
+    assert!(
+        built.contains("version = \"0.1.103\""),
+        "build output is left alone: {built}"
+    );
+}
+
+#[test]
 fn a_release_bumps_every_release_crate_in_workspace_dependencies() {
     let root = unique_temp_dir();
     write_workspace(&root, "0.1.104", "0.1.104");
