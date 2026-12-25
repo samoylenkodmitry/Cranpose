@@ -7,15 +7,13 @@ use cranpose_ui_layout::{
 mod intrinsics;
 mod weight_shares;
 
-use intrinsics::{ChildIntrinsic, intrinsic_cross_size, intrinsic_main_size};
-pub(super) use weight_shares::WeightShares;
+use intrinsics::ChildIntrinsic;
+use weight_shares::WeightShares;
 
 use super::{
     empty_measure_policy::empty_layout_hold,
-    spare_flex_lists::{
-        ALIGN_CENTER, ALIGN_END, ALIGN_START, BASELINE_NONE, ChildCrossPlacement,
-        FlexMeasuredChild, SpareFlexLists,
-    },
+    pixel_grid::PixelGrid,
+    spare_flex_lists::{ChildCrossPlacement, FlexMeasuredChild, SpareFlexLists},
 };
 use crate::layout::core::{
     Arrangement, HorizontalAlignment, LinearArrangement, Measurables, VerticalAlignment,
@@ -225,9 +223,9 @@ impl FlexMeasurePolicy {
     }
 
     #[inline]
-    fn child_cross_tag(&self, data: FlexParentData) -> (u32, bool) {
+    fn child_cross_placement(&self, data: FlexParentData) -> ChildCrossPlacement {
         if self.axis == Axis::Horizontal && data.row_baseline {
-            return (BASELINE_NONE, true);
+            return ChildCrossPlacement::BaselineNone;
         }
         let align = match self.axis {
             Axis::Horizontal => data
@@ -237,12 +235,11 @@ impl FlexMeasurePolicy {
                 .column_alignment
                 .map_or(self.cross_axis_alignment, Into::into),
         };
-        let tag = match align {
-            CrossAxisAlignment::Start => ALIGN_START,
-            CrossAxisAlignment::Center => ALIGN_CENTER,
-            CrossAxisAlignment::End => ALIGN_END,
-        };
-        (tag, align != CrossAxisAlignment::Start)
+        match align {
+            CrossAxisAlignment::Start => ChildCrossPlacement::Start,
+            CrossAxisAlignment::Center => ChildCrossPlacement::Center,
+            CrossAxisAlignment::End => ChildCrossPlacement::End,
+        }
     }
 
     // Collects parent data, measures unweighted children, and tallies weights in
@@ -269,12 +266,12 @@ impl FlexMeasurePolicy {
         };
         for (slot, measurable) in children.iter_mut().zip(measurables) {
             let data = measurable.flex_parent_data();
-            let (mut baseline_or_align, has_cross_override) = self.child_cross_tag(data);
-            summary.child_cross_align |= has_cross_override;
+            let mut cross_placement = self.child_cross_placement(data);
+            summary.child_cross_align |= !matches!(cross_placement, ChildCrossPlacement::Start);
             if data.has_weight() {
                 summary.weighted_count += 1;
                 summary.total_weight += data.weight;
-                *slot = FlexMeasuredChild::weighted(data, baseline_or_align);
+                *slot = FlexMeasuredChild::weighted(data, cross_placement);
                 continue;
             }
             let available_main = if main_axis_bounded {
@@ -299,7 +296,7 @@ impl FlexMeasurePolicy {
                 summary.child_cross_align = true;
             }
             if self.axis == Axis::Horizontal && data.row_baseline {
-                baseline_or_align = read_child_baseline(
+                cross_placement = read_child_baseline(
                     &placeable,
                     height,
                     &mut summary.before_baseline,
@@ -310,7 +307,7 @@ impl FlexMeasurePolicy {
                 placeable.node_id(),
                 main_size,
                 cross_size,
-                baseline_or_align,
+                cross_placement,
             );
         }
         summary
@@ -342,12 +339,12 @@ impl FlexMeasurePolicy {
         });
         let mut weighted_main = 0.0_f32;
         for (child, measurable) in children.iter_mut().zip(measurables) {
-            if !child.is_weighted() {
+            let Some(weight) = child.weight else {
                 continue;
-            }
+            };
             let constraints = if let Some(shares) = &mut shares {
-                let allocated = shares.next_share(child.weight());
-                let minimum = if child.fills_weight() { allocated } else { 0.0 };
+                let allocated = shares.next_share(weight.value);
+                let minimum = if weight.fill { allocated } else { 0.0 };
                 self.make_constraints(minimum, allocated, 0.0, max_cross)
             } else {
                 self.make_constraints(0.0, max_main, 0.0, max_cross)
@@ -361,7 +358,9 @@ impl FlexMeasurePolicy {
             if !cross_size.is_finite() {
                 summary.child_cross_align = true;
             }
-            let baseline_or_align = if self.axis == Axis::Horizontal && child.wants_row_baseline() {
+            let cross_placement = if self.axis == Axis::Horizontal
+                && matches!(child.cross_placement, ChildCrossPlacement::BaselineNone)
+            {
                 read_child_baseline(
                     &placeable,
                     height,
@@ -369,13 +368,13 @@ impl FlexMeasurePolicy {
                     &mut summary.after_baseline,
                 )
             } else {
-                child.baseline_or_align()
+                child.cross_placement
             };
             *child = FlexMeasuredChild::measured(
                 placeable.node_id(),
                 main_size,
                 cross_size,
-                baseline_or_align,
+                cross_placement,
             );
         }
         weighted_main
@@ -429,8 +428,8 @@ impl FlexMeasurePolicy {
         child_cross_align: CrossPlacementHint,
         placements: &mut Vec<Placement>,
     ) -> bool {
-        let density = self.density;
-        if !(density > 0.0 && density.is_finite()) {
+        let grid = PixelGrid::new(self.density);
+        if !grid.is_snapped() {
             return false;
         }
         let container_width = match self.axis {
@@ -445,7 +444,6 @@ impl FlexMeasurePolicy {
         } else {
             CrossOrigin::Aligned((container_cross, before_baseline, container_width))
         };
-        let grid = PixelGrid::new(density);
 
         match arrangement {
             LinearArrangement::Start => {
@@ -631,7 +629,7 @@ impl FlexMeasurePolicy {
         container_cross: f32,
         before_baseline: f32,
     ) -> f32 {
-        let alignment = match child.cross_placement() {
+        let alignment = match child.cross_placement {
             ChildCrossPlacement::Baseline(baseline) => return before_baseline - baseline,
             ChildCrossPlacement::BaselineNone => return 0.0,
             ChildCrossPlacement::Start => CrossAxisAlignment::Start,
@@ -664,39 +662,6 @@ enum CrossPlacementHint {
     Aligned,
 }
 
-struct PixelGrid {
-    density: f32,
-    unit_density: bool,
-}
-
-impl PixelGrid {
-    #[inline]
-    fn new(density: f32) -> Self {
-        Self {
-            density,
-            unit_density: density.to_bits() == 1.0_f32.to_bits(),
-        }
-    }
-
-    #[inline]
-    fn to_px(&self, value: f32) -> f32 {
-        if self.unit_density {
-            whole::floor(value + 0.5)
-        } else {
-            whole::floor(value * self.density + 0.5)
-        }
-    }
-
-    #[inline]
-    fn px_to_dp(&self, px: f32) -> f32 {
-        if self.unit_density {
-            px
-        } else {
-            px / self.density
-        }
-    }
-}
-
 struct FixedPassSummary {
     fixed_space: f32,
     fixed_main: f32,
@@ -713,14 +678,14 @@ fn read_child_baseline(
     height: f32,
     before_baseline: &mut f32,
     after_baseline: &mut f32,
-) -> u32 {
+) -> ChildCrossPlacement {
     match first_baseline(placeable) {
         Some(baseline) => {
             *before_baseline = before_baseline.max(baseline);
             *after_baseline = after_baseline.max(height - baseline);
-            baseline.to_bits()
+            ChildCrossPlacement::Baseline(baseline)
         }
-        None => BASELINE_NONE,
+        None => ChildCrossPlacement::BaselineNone,
     }
 }
 
@@ -874,10 +839,9 @@ impl MeasurePolicy for FlexMeasurePolicy {
     fn min_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
         match self.axis {
             Axis::Horizontal => {
-                intrinsic_main_size(self, measurables, height, ChildIntrinsic::MinWidth)
+                self.intrinsic_main_size(measurables, height, ChildIntrinsic::MinWidth)
             }
-            Axis::Vertical => intrinsic_cross_size(
-                self,
+            Axis::Vertical => self.intrinsic_cross_size(
                 measurables,
                 height,
                 ChildIntrinsic::MaxHeight,
@@ -889,10 +853,9 @@ impl MeasurePolicy for FlexMeasurePolicy {
     fn max_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
         match self.axis {
             Axis::Horizontal => {
-                intrinsic_main_size(self, measurables, height, ChildIntrinsic::MaxWidth)
+                self.intrinsic_main_size(measurables, height, ChildIntrinsic::MaxWidth)
             }
-            Axis::Vertical => intrinsic_cross_size(
-                self,
+            Axis::Vertical => self.intrinsic_cross_size(
                 measurables,
                 height,
                 ChildIntrinsic::MaxHeight,
@@ -903,30 +866,28 @@ impl MeasurePolicy for FlexMeasurePolicy {
 
     fn min_intrinsic_height(&self, measurables: Measurables<'_>, width: f32) -> f32 {
         match self.axis {
-            Axis::Horizontal => intrinsic_cross_size(
-                self,
+            Axis::Horizontal => self.intrinsic_cross_size(
                 measurables,
                 width,
                 ChildIntrinsic::MaxWidth,
                 ChildIntrinsic::MinHeight,
             ),
             Axis::Vertical => {
-                intrinsic_main_size(self, measurables, width, ChildIntrinsic::MinHeight)
+                self.intrinsic_main_size(measurables, width, ChildIntrinsic::MinHeight)
             }
         }
     }
 
     fn max_intrinsic_height(&self, measurables: Measurables<'_>, width: f32) -> f32 {
         match self.axis {
-            Axis::Horizontal => intrinsic_cross_size(
-                self,
+            Axis::Horizontal => self.intrinsic_cross_size(
                 measurables,
                 width,
                 ChildIntrinsic::MaxWidth,
                 ChildIntrinsic::MaxHeight,
             ),
             Axis::Vertical => {
-                intrinsic_main_size(self, measurables, width, ChildIntrinsic::MaxHeight)
+                self.intrinsic_main_size(measurables, width, ChildIntrinsic::MaxHeight)
             }
         }
     }

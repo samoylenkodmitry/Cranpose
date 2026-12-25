@@ -1,49 +1,9 @@
-use cranpose_ui_graphics::whole;
 use cranpose_ui_layout::{
     Axis, Constraints, IntrinsicSize, MeasurePolicy, MeasureResult, MeasureScope, Placement,
 };
 
-use super::spare_flex_lists::SpareFlow;
+use super::pixel_grid::PixelGrid;
 use crate::layout::core::{MeasurableRef, Measurables};
-
-const SMALL_FLOW_CHILDREN: usize = 4;
-
-#[derive(Clone, Copy)]
-enum FlowGrid {
-    Unsnapped,
-    Unit,
-    Scaled(f32),
-}
-
-impl FlowGrid {
-    #[inline]
-    fn new(density: f32) -> Self {
-        if !(density > 0.0 && density.is_finite()) {
-            Self::Unsnapped
-        } else if density.to_bits() == 1.0_f32.to_bits() {
-            Self::Unit
-        } else {
-            Self::Scaled(density)
-        }
-    }
-
-    #[inline]
-    fn to_px(self, value: f32) -> f32 {
-        match self {
-            Self::Unsnapped => value,
-            Self::Unit => whole::floor(value + 0.5),
-            Self::Scaled(density) => whole::floor(value * density + 0.5),
-        }
-    }
-
-    #[inline]
-    fn px_to_dp(self, pixels: f32) -> f32 {
-        match self {
-            Self::Unsnapped | Self::Unit => pixels,
-            Self::Scaled(density) => pixels / density,
-        }
-    }
-}
 
 struct FlowLineCursor {
     main_spacing: f32,
@@ -223,33 +183,9 @@ impl FlowMeasurePolicy {
             .fold(0.0, f32::max)
     }
 
-    fn flow_setup(
-        &self,
-        density: f32,
-        constraints: Constraints,
-    ) -> (FlowGrid, Constraints, FlowLineCursor) {
-        let grid = FlowGrid::new(density);
-        let child_constraints = Constraints {
-            min_width: 0.0,
-            max_width: constraints.max_width,
-            min_height: 0.0,
-            max_height: constraints.max_height,
-        };
-        let (max_main, _) = self.along(
-            grid.to_px(constraints.max_width),
-            grid.to_px(constraints.max_height),
-        );
-        let flow = FlowLineCursor::new(
-            grid.to_px(self.main_axis_spacing),
-            grid.to_px(self.cross_axis_spacing),
-            max_main,
-        );
-        (grid, child_constraints, flow)
-    }
-
     fn resolve_size(
         &self,
-        grid: FlowGrid,
+        grid: PixelGrid,
         constraints: Constraints,
         flow: FlowLineCursor,
     ) -> (f32, cranpose_ui_layout::Measurement) {
@@ -268,69 +204,6 @@ impl FlowMeasurePolicy {
             height: grid.px_to_dp(height_px),
         };
         (width_px, size.into())
-    }
-
-    // LTR places each child directly into `placements` in one pass with no intermediate buffer.
-    fn measure_ltr_into(
-        &self,
-        scope: &dyn MeasureScope,
-        measurables: Measurables<'_>,
-        constraints: Constraints,
-        placements: &mut Vec<Placement>,
-    ) -> cranpose_ui_layout::Measurement {
-        let (grid, child_constraints, mut flow) = self.flow_setup(scope.density(), constraints);
-        placements.reserve(measurables.len());
-        for measurable in measurables {
-            let placeable = measurable.measure(child_constraints);
-            let width_px = grid.to_px(placeable.width());
-            let height_px = grid.to_px(placeable.height());
-            let (child_main, child_cross) = self.along(width_px, height_px);
-            let (main, line_start) = flow.next_origin(child_main, child_cross);
-            let (x_px, y_px) = self.along(main, line_start);
-            placements.push(Placement::new(
-                placeable.node_id(),
-                grid.px_to_dp(x_px),
-                grid.px_to_dp(y_px),
-                0.0,
-            ));
-        }
-        self.resolve_size(grid, constraints, flow).1
-    }
-
-    #[inline(never)]
-    fn measure_rtl_into(
-        &self,
-        scope: &dyn MeasureScope,
-        measurables: Measurables<'_>,
-        constraints: Constraints,
-        widths_px: &mut [f32],
-        placements: &mut Vec<Placement>,
-    ) -> cranpose_ui_layout::Measurement {
-        let (grid, child_constraints, mut flow) = self.flow_setup(scope.density(), constraints);
-        placements.reserve(measurables.len());
-        for (dst_width, measurable) in widths_px.iter_mut().zip(measurables) {
-            let placeable = measurable.measure(child_constraints);
-            let width_px = grid.to_px(placeable.width());
-            let height_px = grid.to_px(placeable.height());
-            *dst_width = width_px;
-            let (child_main, child_cross) = self.along(width_px, height_px);
-            let (main, line_start) = flow.next_origin(child_main, child_cross);
-            let (x_px, y_px) = self.along(main, line_start);
-            placements.push(Placement::new(
-                placeable.node_id(),
-                x_px,
-                grid.px_to_dp(y_px),
-                0.0,
-            ));
-        }
-        let (container_width_px, measurement) = self.resolve_size(grid, constraints, flow);
-        for (placement, &child_width_px) in placements.iter_mut().zip(widths_px.iter()) {
-            let x_px =
-                self.layout_direction
-                    .place_x(placement.x, container_width_px, child_width_px);
-            placement.x = grid.px_to_dp(x_px);
-        }
-        measurement
     }
 }
 
@@ -359,25 +232,56 @@ impl MeasurePolicy for FlowMeasurePolicy {
             let (width, height) = constraints.constrain(0.0, 0.0);
             return crate::modifier::Size { width, height }.into();
         }
-        if !self.layout_direction.is_rtl() {
-            return self.measure_ltr_into(scope, measurables, constraints, placements);
-        }
-        if num_children <= SMALL_FLOW_CHILDREN {
-            let mut stack = [0.0_f32; SMALL_FLOW_CHILDREN];
-            return self.measure_rtl_into(
-                scope,
-                measurables,
-                constraints,
-                &mut stack[..num_children],
-                placements,
-            );
+
+        let grid = PixelGrid::new(scope.density());
+        let child_constraints = Constraints {
+            min_width: 0.0,
+            max_width: constraints.max_width,
+            min_height: 0.0,
+            max_height: constraints.max_height,
+        };
+        let (max_main, _) = self.along(
+            grid.to_px(constraints.max_width),
+            grid.to_px(constraints.max_height),
+        );
+        let mut flow = FlowLineCursor::new(
+            grid.to_px(self.main_axis_spacing),
+            grid.to_px(self.cross_axis_spacing),
+            max_main,
+        );
+        let is_rtl = self.layout_direction.is_rtl();
+        placements.reserve(num_children);
+        for measurable in measurables {
+            let placeable = measurable.measure(child_constraints);
+            let width_px = grid.to_px(placeable.width());
+            let height_px = grid.to_px(placeable.height());
+            let (child_main, child_cross) = self.along(width_px, height_px);
+            let (main, line_start) = flow.next_origin(child_main, child_cross);
+            let (x_px, y_px) = self.along(main, line_start);
+            // In RTL, store the right edge in pixels so the mirror loop below
+            // needs no side buffer for child widths.
+            let x = if is_rtl {
+                x_px + width_px
+            } else {
+                grid.px_to_dp(x_px)
+            };
+            placements.push(Placement::new(
+                placeable.node_id(),
+                x,
+                grid.px_to_dp(y_px),
+                0.0,
+            ));
         }
 
-        let mut widths_px = SpareFlow::take();
-        widths_px.resize(num_children, 0.0);
-        let measurement =
-            self.measure_rtl_into(scope, measurables, constraints, &mut widths_px, placements);
-        SpareFlow::give(widths_px);
+        let (container_width_px, measurement) = self.resolve_size(grid, constraints, flow);
+        if is_rtl {
+            for placement in placements.iter_mut() {
+                let x_px = self
+                    .layout_direction
+                    .place_x(0.0, container_width_px, placement.x);
+                placement.x = grid.px_to_dp(x_px);
+            }
+        }
         measurement
     }
 

@@ -13,7 +13,7 @@ use cranpose_ui_graphics::{DrawTextMeasurer, VectorPath};
 use crate::{
     announce::Announcement,
     environment_locals::EnvironmentLocals,
-    layout::policies::{SpareFlexLists, SpareFlow},
+    layout::policies::SpareFlexLists,
     modifier::{KeptModifiers, ModifierNodeSlices},
     render_state::{AppContext, AppContextId},
     selection_container::RegistrarInner,
@@ -124,7 +124,6 @@ pub(crate) struct UiThreadState {
     pub(crate) chain_scales_extra: RefCell<Vec<u32>>,
     pub(crate) draw_text_measurer: OnceCell<Rc<dyn DrawTextMeasurer>>,
     pub(crate) spare_flex_lists: SpareFlexLists,
-    pub(crate) spare_flow_lists: SpareFlow,
     #[expect(
         clippy::vec_box,
         reason = "recycles heap-allocated Box<MultiSlice> buffers for PooledMultiSlice"
@@ -166,7 +165,6 @@ impl UiThreadState {
             chain_scales_extra: RefCell::new(Vec::new()),
             draw_text_measurer: OnceCell::new(),
             spare_flex_lists: SpareFlexLists::new(),
-            spare_flow_lists: SpareFlow::new(),
             spare_multi_slices: RefCell::new(Vec::new()),
             rare_layout_cells: RefCell::new(fixed_hash_map()),
             rare_chain_inner_sizes: RefCell::new(fixed_hash_map()),

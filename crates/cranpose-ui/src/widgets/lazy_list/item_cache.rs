@@ -221,9 +221,10 @@ impl LazyMeasuredItemCache {
     ) -> (Option<Rc<LazyItemRoots>>, Option<SmallNodeVec>) {
         self.record_candidate_hit();
         self.record_dirty_children();
-        let Some(cached) = self.entries.get_mut(&index) else {
-            return (None, None);
-        };
+        let cached = self
+            .entries
+            .get_mut(&index)
+            .expect("RemeasureMatched follows a candidate hit for index in this pass");
         let empty = Rc::clone(self.empty_roots.get_or_insert_with(Rc::default));
         let mut roots = std::mem::replace(&mut cached.item.roots, empty);
         if Rc::get_mut(&mut roots).is_some() {

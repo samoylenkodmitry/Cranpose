@@ -9,11 +9,12 @@ use cranpose_core::{
 };
 use cranpose_foundation::lazy::{LazyItems, LazyListScope, LazyListState, rememberLazyListState};
 use cranpose_ui::{
-    Alignment, AppContext, Box, BoxSpec, Column, ColumnSpec, HeadlessRenderer, HorizontalAlignment,
-    LayoutBox, LayoutDirection, LayoutEngine, LayoutTree, LazyColumn, LazyColumnSpec,
-    LinearArrangement, Modifier, ProvideLayoutDirection, RenderOp, Row, RowSpec, Size, Text,
-    TextStyle, VerticalAlignment, composable, lazy_prefetch_pass_cost, set_idle_prefetch_passes,
-    set_lazy_prefetch_clock,
+    Alignment, AppContext, Box, BoxSpec, Column, ColumnSpec, Density, HeadlessRenderer,
+    HorizontalAlignment, LayoutBox, LayoutDirection, LayoutEngine, LayoutTree, LazyColumn,
+    LazyColumnSpec, LinearArrangement, Modifier, ProvideLayoutDirection, RenderOp, Row, RowSpec,
+    Size, Text, TextStyle, VerticalAlignment, composable,
+    density::ProvideDensity,
+    lazy_prefetch_pass_cost, set_idle_prefetch_passes, set_lazy_prefetch_clock,
     text::{SpanStyle, TextUnit},
     widgets::{FlowRow, FlowSpec},
 };
@@ -427,7 +428,75 @@ fn single_child_box_respects_alignment_override_rtl_and_min_propagation() {
 }
 
 #[test]
-fn flow_row_multiline_places_ltr_and_rtl_and_reuses_spare_buffer() {
+fn weighted_row_distributes_rounding_remainder_on_device_pixel_grid() {
+    let measure_weights = |density: f32, width: f32, weights: &'static [f32]| {
+        let mut composition = cranpose_ui::run_test_composition(move || {
+            ProvideDensity(Density::new(density, 1.0), move || {
+                Row(
+                    Modifier::empty().size_points(width, 20.0),
+                    RowSpec::default(),
+                    move || {
+                        for (index, &weight) in weights.iter().enumerate() {
+                            Box(
+                                Modifier::empty()
+                                    .weight(weight, true)
+                                    .height(10.0)
+                                    .content_description(format!("w_{index}")),
+                                BoxSpec::default(),
+                                || {},
+                            );
+                        }
+                    },
+                );
+            });
+        });
+        let layout = layout_composition(&mut composition, Size::new(width.ceil(), 20.0));
+        (0..weights.len())
+            .map(|index| rect(&layout, &format!("w_{index}")))
+            .collect::<Vec<_>>()
+    };
+
+    // 100 / 3 rounds down to 33 each, leaving 1 pixel handed to the first child: 34, 33, 33.
+    let thirds = measure_weights(1.0, 100.0, &[1.0, 1.0, 1.0]);
+    assert_eq!(
+        thirds,
+        vec![
+            (0.0, 0.0, 34.0, 10.0),
+            (34.0, 0.0, 33.0, 10.0),
+            (67.0, 0.0, 33.0, 10.0),
+        ],
+        "equal weights in 100dp at density 1 distribute remainder pixel to first child"
+    );
+
+    // 101 / 2 rounds up to 51 each, 1 pixel too many, which the first child gives back: 50, 51.
+    let halves = measure_weights(1.0, 101.0, &[1.0, 1.0]);
+    assert_eq!(
+        halves,
+        vec![(0.0, 0.0, 50.0, 10.0), (50.0, 0.0, 51.0, 10.0)],
+        "equal weights in 101dp at density 1 deduct overflow pixel from first child"
+    );
+
+    // At density 2, 10.5dp = 21 device pixels split 1:2 -> 7px (3.5dp) and 14px (7.0dp), whole device pixels.
+    let scaled = measure_weights(2.0, 10.5, &[1.0, 2.0]);
+    assert_eq!(
+        scaled[0].2 + scaled[1].2,
+        10.5,
+        "weighted children at density 2 sum to the full container width"
+    );
+    assert_eq!(
+        (scaled[0].2 * 2.0).fract(),
+        0.0,
+        "first weighted child lands on whole device pixels at density 2"
+    );
+    assert_eq!(
+        (scaled[1].2 * 2.0).fract(),
+        0.0,
+        "second weighted child lands on whole device pixels at density 2"
+    );
+}
+
+#[test]
+fn flow_row_multiline_places_ltr_and_rtl() {
     let items: &[(f32, f32)] = &[
         (30.0, 10.0),
         (40.0, 20.0),
@@ -499,7 +568,7 @@ fn flow_row_multiline_places_ltr_and_rtl_and_reuses_spare_buffer() {
         "RTL FlowRow (> 4 children) mirrors each item against resolved container width 85"
     );
 
-    // Re-running with a wider bound reuses the SpareFlow buffer cleanly.
+    // Re-running with a wider bound keeps the third child on line 1 without stale state.
     let wide_ltr = measure_flow(LayoutDirection::Ltr, 200.0);
     assert_eq!(
         wide_ltr[2],
