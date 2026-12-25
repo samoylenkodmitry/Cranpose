@@ -249,6 +249,11 @@ impl LayoutRuntimeState {
         self.measure_policy.answered_sizes()
     }
 
+    #[inline]
+    pub(super) fn may_ignore_child_sizes(&self, constraints: Constraints) -> bool {
+        self.measure_policy.may_ignore_child_sizes(constraints)
+    }
+
     // Gives the node `policy`; false when it holds that one already.
     pub(crate) fn replace_measure_policy(&mut self, policy: StoredMeasurePolicy) -> bool {
         let replaced = !self.measure_policy.same_as(&policy);

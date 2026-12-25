@@ -726,14 +726,15 @@ impl CoordinatorChain {
     // which then stays as it is.
     pub(super) fn ignores_child_sizes(
         &self,
+        runtime_state: &super::LayoutRuntimeState,
         policy: &dyn MeasurePolicy,
         measurables: Measurables<'_>,
         trace: &ChainMeasureTrace,
     ) -> bool {
-        trace
-            .policy
-            .get()
-            .is_some_and(|(constraints, _)| policy.ignores_child_sizes(measurables, constraints))
+        trace.policy.get().is_some_and(|(constraints, _)| {
+            runtime_state.may_ignore_child_sizes(constraints)
+                && policy.ignores_child_sizes(measurables, constraints)
+        })
     }
 
     #[inline]

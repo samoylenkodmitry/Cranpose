@@ -72,6 +72,15 @@ pub(crate) enum HoldUse {
     Answers,
 }
 
+// Whether a measure needs its hold and whether a general chain should retry
+// once when a changed text answers its first hold query with `None`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HoldDemand {
+    Skip,
+    Once,
+    Retry,
+}
+
 // How the measurement of a cache serves the constraints it is asked for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Answer {
@@ -435,11 +444,30 @@ impl NodeCache {
         }
     }
 
-    // Whether the next measurement needs its hold, though the node changed:
-    // its parent watches it, or its own constraints move.
+    // Whether a measure under `constraints` needs its hold: the first
+    // measure, a watched hold, moving constraints, or constraints that differ
+    // from the last measurement.
     #[inline]
-    pub(crate) fn needs_hold(&self) -> bool {
-        (self.revision_and_flags.get() & (HOLD_STAYS_BIT | CONSTRAINTS_MOVE_BIT)) != 0
+    pub(crate) fn hold_demand(&self, constraints: Constraints) -> HoldDemand {
+        let bits = self.revision_and_flags.get();
+        if (bits & (u32::from(EMPTY_BIT) << FLAGS_SHIFT)) != 0 {
+            return HoldDemand::Once;
+        }
+        if (bits & (HOLD_STAYS_BIT | CONSTRAINTS_MOVE_BIT)) != 0
+            || !self.same_last_constraints(constraints)
+        {
+            return HoldDemand::Retry;
+        }
+        HoldDemand::Skip
+    }
+
+    #[inline]
+    fn same_last_constraints(&self, constraints: Constraints) -> bool {
+        let words = self.words.get();
+        if words.contents().has(Contents::COLD_KEY) {
+            return self.last_constraints() == constraints;
+        }
+        words.key().is_of(constraints)
     }
 
     // What became of the hold since the last `watch_hold`.
@@ -495,6 +523,9 @@ impl NodeCache {
     // became of it.
     fn hold(&self, size: Size) -> Option<ConstraintsHold> {
         let words = self.words.get();
+        if !words.contents().has(Contents::ANY_HOLD) {
+            return None;
+        }
         if words.contents().has(Contents::COLD_HOLD) {
             return self.cold_asked()?.hold;
         }
@@ -759,7 +790,7 @@ impl NodeCache {
             // node alone.
             if hold.is_none() {
                 hold_bits |= bits & CONSTRAINTS_MOVE_BIT;
-            } else if !alone && self.last_constraints() != constraints {
+            } else if !alone && !self.same_last_constraints(constraints) {
                 hold_bits |= CONSTRAINTS_MOVE_BIT;
             }
         }
@@ -769,6 +800,7 @@ impl NodeCache {
 
     // Whether `hold` covers the hold before. It then leaves the parent's
     // true: that came from less.
+    #[cold]
     #[inline(never)]
     fn stays_held(&self, hold: Option<ConstraintsHold>, size: Size) -> bool {
         self.hold(size)

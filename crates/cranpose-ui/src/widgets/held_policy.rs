@@ -78,6 +78,23 @@ impl StoredMeasurePolicy {
         }
     }
 
+    // Only tight non-RTL boxes and custom policies can ignore child sizes.
+    #[inline]
+    pub(crate) fn may_ignore_child_sizes(
+        &self,
+        constraints: cranpose_ui_layout::Constraints,
+    ) -> bool {
+        match self.0.as_deref() {
+            Some(PolicySlot::Box(policy)) => {
+                constraints.min_width == constraints.max_width
+                    && constraints.min_height == constraints.max_height
+                    && !policy.layout_direction.is_rtl()
+            }
+            Some(PolicySlot::Custom(_)) => true,
+            _ => false,
+        }
+    }
+
     pub(crate) fn from_rc(policy: Rc<dyn MeasurePolicy>) -> Self {
         try_shared_policy(&*policy)
             .unwrap_or_else(|| Self(Some(Rc::new(PolicySlot::Custom(policy)))))
