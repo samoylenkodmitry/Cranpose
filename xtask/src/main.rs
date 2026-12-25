@@ -202,7 +202,7 @@ fn print_usage() {
            dependency-budget   Fail if new duplicate dependency families appear\n\
            versions            Check that workspace, lockfile and isolated-demo versions agree\n\
            sync-isolated-demo  Point apps/isolated-demo at a published cranpose version\n\
-           bump-release-version Bump Cargo.toml and Cargo.lock to a release tag's version\n\
+           bump-release-version Bump Cargo.toml and every Cargo.lock to a release tag's version\n\
            verify-tag           Check a release tag against the workspace version\n\
            publish-order        Print/write the cranpose crate publish order\n\
            wait-for-crates-io   Poll crates.io until a release is live\n\
@@ -2575,52 +2575,6 @@ fn follows_workspace_version(name: &str, versioned: &BTreeSet<String>) -> bool {
     is_release_crate(name) || versioned.contains(name)
 }
 
-/// Bumps every `[[package]]` in `path` (a `Cargo.lock`) that
-/// [`follows_workspace_version`] to `version`, leaving `source`, `checksum`
-/// and `dependencies` lines alone. Always rewrites the file (matching the
-/// release script this replaces), even when no line actually changed.
-fn bump_cargo_lock_version(
-    path: &Path,
-    version: &str,
-    versioned: &BTreeSet<String>,
-) -> Result<(), String> {
-    if !path.exists() {
-        return Err("Cargo.lock not found".to_owned());
-    }
-    let text = fs::read_to_string(path)
-        .map_err(|error| format!("failed to read `{}`: {error}", path.display()))?;
-    let mut lines = split_keepends(&text);
-
-    let mut in_package = false;
-    let mut update_version = false;
-    for line in &mut lines {
-        let stripped = line.trim();
-        if stripped == "[[package]]" {
-            in_package = true;
-            update_version = false;
-            continue;
-        }
-        if in_package && stripped.starts_with('[') && stripped.ends_with(']') {
-            in_package = false;
-            update_version = false;
-            continue;
-        }
-        if in_package && stripped.starts_with("name = ") {
-            let name = stripped["name = ".len()..].trim().trim_matches('"');
-            update_version = follows_workspace_version(name, versioned);
-            continue;
-        }
-        if in_package && update_version && stripped.starts_with("version = ") {
-            let indent = leading_whitespace(line).to_owned();
-            *line = format!("{indent}version = \"{version}\"\n");
-            update_version = false;
-        }
-    }
-
-    fs::write(path, lines.concat())
-        .map_err(|error| format!("failed to write `{}`: {error}", path.display()))
-}
-
 /// `cargo xtask bump-release-version`: ported from the former inline
 /// `python3` heredocs in `publish.yml`'s `sync_versions` job. Neither
 /// heredoc imported `tomllib`, so this pair was not the release-breaking
@@ -2654,8 +2608,9 @@ fn bump_release_version_at(root: &Path, tag: &str) -> Result<(), String> {
     let version = release_version_from_tag(tag)?;
     bump_cargo_toml_version(&root.join("Cargo.toml"), version)?;
     let versioned = workspace_versioned_packages(root);
-    bump_cargo_lock_version(&root.join("Cargo.lock"), version, &versioned)?;
-    Ok(())
+    lock_versions::bump_lock_versions(root, version, |name| {
+        follows_workspace_version(name, &versioned)
+    })
 }
 
 /// `cargo xtask verify-tag`: ported from the `import tomllib` heredoc in
@@ -3021,6 +2976,7 @@ mod complexity_gate;
 mod duplicate_debt;
 mod duplication_gate;
 mod forked_crates;
+mod lock_versions;
 mod test_layout;
 mod thread_local_budget;
 mod workflow_contracts;

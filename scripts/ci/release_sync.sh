@@ -5,8 +5,8 @@
 # For a tag push:
 # 1. Requires the tagged commit to be an ancestor of `origin/$DEFAULT_BRANCH`.
 # 2. Requires CI (`Rust` and `heavy (self-hosted)`) to be green on that commit.
-# 3. Checks out the exact tagged commit, bumps Cargo.toml/Cargo.lock to the tag
-#    version, runs the semver gate on that exact tree, and commits the version
+# 3. Checks out the exact tagged commit, bumps Cargo.toml and every Cargo.lock to
+#    the tag version, runs the semver gate on that exact tree, and commits the version
 #    bump on top of the tagged commit (`release_commit`).
 # 4. Lands the version metadata on `origin/$DEFAULT_BRANCH` (fast-forwarding to
 #    `release_commit` when main did not move, or landing a version-only metadata
@@ -183,7 +183,7 @@ if git diff --quiet; then
 elif [[ "$is_tag_push" == "true" ]]; then
     git diff --stat -- Cargo.toml Cargo.lock
     configure_bot_git
-    git add Cargo.toml Cargo.lock
+    git add --update
     git commit -m "release: ${tag} [skip ci]"
     release_commit="$(git rev-parse HEAD)"
 
@@ -213,7 +213,7 @@ elif [[ "$is_tag_push" == "true" ]]; then
                 break
             fi
             configure_bot_git
-            git add Cargo.toml Cargo.lock
+            git add --update
             git commit -m "release: ${tag} [skip ci]"
             push_target="$(git rev-parse HEAD)"
         fi
