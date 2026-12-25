@@ -19,6 +19,19 @@ enum ChainShape {
     Elements,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChainSyncKind {
+    Full,
+    InPlace(crate::modifier::InPlaceReach),
+}
+
+impl ChainSyncKind {
+    #[inline]
+    fn is_in_place(self) -> bool {
+        matches!(self, Self::InPlace(_))
+    }
+}
+
 impl LayoutNode {
     fn record_source_trace(&mut self) {
         #[cfg(feature = "inspection")]
@@ -145,12 +158,16 @@ impl LayoutNode {
         mode: ModifierApply,
     ) -> bool {
         self.run_chain_sync(mode, ChainShape::Packed, |chain, resolver, context| {
-            if in_place.is_some_and(|update| chain.update_packed_in_place(packed, update, context))
+            if let Some(update) = in_place
+                && chain.update_packed_in_place(packed, update, context)
             {
-                return (true, ModifierInvalidations::new());
+                return (
+                    ChainSyncKind::InPlace(update.reach),
+                    ModifierInvalidations::new(),
+                );
             }
             (
-                false,
+                ChainSyncKind::Full,
                 chain.update_packed(modifier, packed, resolver, context),
             )
         })
@@ -168,13 +185,16 @@ impl LayoutNode {
         mode: ModifierApply,
     ) -> bool {
         self.run_chain_sync(mode, ChainShape::Elements, |chain, resolver, context| {
-            if in_place.is_some_and(|update| {
-                chain.update_elements_in_place(modifier, elements, update, context)
-            }) {
-                return (true, ModifierInvalidations::new());
+            if let Some(update) = in_place
+                && chain.update_elements_in_place(modifier, elements, update, context)
+            {
+                return (
+                    ChainSyncKind::InPlace(update.reach),
+                    ModifierInvalidations::new(),
+                );
             }
             (
-                false,
+                ChainSyncKind::Full,
                 chain.update_with_resolver_and_tail(
                     modifier, elements, text_tail, resolver, context,
                 ),
@@ -190,7 +210,7 @@ impl LayoutNode {
             &mut crate::modifier::ModifierChainHandle,
             &mut crate::modifier::ModifierLocalAncestorResolver<'_>,
             &mut cranpose_foundation::BasicModifierNodeContext,
-        ) -> (bool, ModifierInvalidations),
+        ) -> (ChainSyncKind, ModifierInvalidations),
     ) -> bool {
         let prev_caps = self.modifier_capabilities();
         let prev_len = self.modifier_chain.chain().len();
@@ -210,8 +230,18 @@ impl LayoutNode {
                 .set_debug_logging(self.flag(super::FLAG_DEBUG_MODIFIERS));
             self.modifier_chain.context(self.id.get())
         };
-        let (in_place, modifier_local_invalidations) =
+        let (sync_kind, modifier_local_invalidations) =
             reconcile(&mut self.modifier_chain, &mut resolver, &mut context);
+        match sync_kind {
+            ChainSyncKind::Full
+            | ChainSyncKind::InPlace(crate::modifier::InPlaceReach::Resolved) => {
+                self.parts.cache().mark_modifier_and_parent_data_dirty();
+            }
+            ChainSyncKind::InPlace(crate::modifier::InPlaceReach::Measure) => {
+                self.parts.cache().mark_modifier_dirty();
+            }
+            ChainSyncKind::InPlace(crate::modifier::InPlaceReach::Node) => {}
+        }
         if is_unattached_fill {
             let curr_caps = self.modifier_capabilities();
             match shape {
@@ -245,7 +275,7 @@ impl LayoutNode {
         self.finish_chain_sync(
             prev_caps,
             prev_len,
-            in_place,
+            sync_kind,
             context,
             modifier_local_invalidations,
         )
@@ -255,7 +285,7 @@ impl LayoutNode {
         &self,
         prev_caps: NodeCapabilities,
         prev_len: usize,
-        in_place: bool,
+        sync_kind: ChainSyncKind,
         mut context: cranpose_foundation::BasicModifierNodeContext,
         modifier_local_invalidations: ModifierInvalidations,
     ) -> bool {
@@ -268,7 +298,7 @@ impl LayoutNode {
         // An element updated in place reaches nothing, so the update leaves
         // the chain's reach as it was, and the modal count does not read it
         // again.
-        if !in_place {
+        if !sync_kind.is_in_place() {
             self.forget_semantics_reach();
         }
         let mut invalidations = context.take_invalidations();
@@ -282,10 +312,10 @@ impl LayoutNode {
             || invalidations
                 .iter()
                 .any(|inv| inv.kind() != InvalidationKind::Draw);
-        self.dispatch_chain_update(&invalidations, prev_caps, in_place);
+        self.dispatch_chain_update(&invalidations, prev_caps, sync_kind);
         // An update in place leaves the node's parent, capabilities and
         // modifier locals as the registry holds them.
-        if !in_place {
+        if !sync_kind.is_in_place() {
             self.refresh_registry_state();
         }
         non_draw_change
@@ -298,9 +328,9 @@ impl LayoutNode {
         &self,
         invalidations: &[ModifierInvalidation],
         prev_caps: NodeCapabilities,
-        in_place: bool,
+        sync_kind: ChainSyncKind,
     ) {
-        let keep_slices = in_place && !self.flag(super::FLAG_SLICES_STALE);
+        let keep_slices = sync_kind.is_in_place() && !self.flag(super::FLAG_SLICES_STALE);
         if !keep_slices {
             self.mark_modifier_slices_dirty();
         }
@@ -314,7 +344,11 @@ impl LayoutNode {
         let prev_caps = self.modifier_capabilities();
         let mut context = self.modifier_chain.context(self.id.get());
         self.modifier_chain.invalidate_last(&mut context);
-        self.dispatch_chain_update(&context.take_invalidations(), prev_caps, true);
+        self.dispatch_chain_update(
+            &context.take_invalidations(),
+            prev_caps,
+            ChainSyncKind::InPlace(crate::modifier::InPlaceReach::Node),
+        );
         self.parts.clear_cache();
         self.request_semantics_update();
     }

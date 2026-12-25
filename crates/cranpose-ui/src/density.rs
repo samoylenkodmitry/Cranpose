@@ -157,7 +157,6 @@ impl Default for Density {
 }
 
 pub(crate) const DEFAULT_DENSITY_ID: u16 = 0;
-const SCALE_ID_OVERFLOW: u16 = u16::MAX;
 const COMMON_SCALES: [f32; 8] = [1.0, 2.0, 3.0, 1.5, 1.25, 2.625, 2.5, 1.75];
 const COMMON_COUNT: u16 = 8;
 const _: () = assert!(
@@ -259,81 +258,6 @@ fn interned_density_by_id(id: u16) -> Density {
             .get()
             .expect("density fast slot 1 populated"),
         other => state.node_densities_extra.borrow()[usize::from(other - EXTRA_BASE)],
-    })
-}
-
-// Interns a coordinator-chain pixel scale into a `u16`. Common scales need no
-// TLS access; overflows past 65,534 distinct scales return `SCALE_ID_OVERFLOW`,
-// which never matches so `CoordinatorChain` safely re-walks.
-#[inline]
-pub(crate) fn intern_scale(scale: f32) -> u16 {
-    let bits = scale.to_bits();
-    if let Some(id) = common_scale_id(bits) {
-        return id;
-    }
-    intern_other_scale(bits)
-}
-
-#[inline]
-pub(crate) fn scale_matches(id: u16, scale: f32) -> bool {
-    let bits = scale.to_bits();
-    if let Some(&common) = COMMON_SCALES.get(usize::from(id)) {
-        return common.to_bits() == bits;
-    }
-    scale_matches_interned(id, bits)
-}
-
-#[inline(never)]
-fn intern_other_scale(bits: u32) -> u16 {
-    if bits == 0 {
-        return SCALE_ID_OVERFLOW;
-    }
-    crate::thread_state::with(|state| {
-        for (slot_id, cell) in [FAST_SLOT_0, FAST_SLOT_1]
-            .into_iter()
-            .zip(state.chain_scales_fast.iter())
-        {
-            let existing = cell.get();
-            if existing == bits {
-                return slot_id;
-            }
-            if existing == 0 {
-                cell.set(bits);
-                return slot_id;
-            }
-        }
-        let mut extra = state.chain_scales_extra.borrow_mut();
-        if let Some(pos) = extra.iter().position(|existing| *existing == bits) {
-            return u16::try_from(pos + usize::from(EXTRA_BASE))
-                .expect("interned scale index fits in u16");
-        }
-        let Ok(id) = u16::try_from(extra.len() + usize::from(EXTRA_BASE)) else {
-            return SCALE_ID_OVERFLOW;
-        };
-        if id == SCALE_ID_OVERFLOW {
-            return SCALE_ID_OVERFLOW;
-        }
-        extra.push(bits);
-        id
-    })
-}
-
-#[inline(never)]
-fn scale_matches_interned(id: u16, bits: u32) -> bool {
-    if id == SCALE_ID_OVERFLOW {
-        return false;
-    }
-    crate::thread_state::with(|state| match id {
-        FAST_SLOT_0 => state.chain_scales_fast[0].get() == bits,
-        FAST_SLOT_1 => state.chain_scales_fast[1].get() == bits,
-        other => {
-            state
-                .chain_scales_extra
-                .borrow()
-                .get(usize::from(other - EXTRA_BASE))
-                .copied()
-                == Some(bits)
-        }
     })
 }
 

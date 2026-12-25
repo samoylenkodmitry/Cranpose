@@ -115,7 +115,7 @@ impl PackedSemanticsReach {
 pub struct LayoutNode {
     parts: Rc<LayoutParts>,
     // The actual children of this node (folded view - includes virtual nodes as-is)
-    pub(crate) children: NodeChildren,
+    children: NodeChildren,
 
     // Packed `FLAG_*` bits: virtual kind, dirty flags, debug flag, and slices staleness.
     flags: Cell<u8>,
@@ -333,6 +333,26 @@ impl LayoutNode {
         self.children.ids()
     }
 
+    #[inline]
+    pub(crate) fn has_children(&self) -> bool {
+        !self.children.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn children_len(&self) -> usize {
+        self.children.len()
+    }
+
+    #[inline]
+    pub(crate) fn contains_child(&self, child: NodeId) -> bool {
+        self.children.contains(child)
+    }
+
+    #[inline]
+    pub(crate) fn extend_children_into(&self, out: &mut Vec<NodeId>) {
+        self.children.extend_into(out);
+    }
+
     /// Returns the modifier that was last set on this node.
     pub fn modifier(&self) -> Modifier {
         self.modifier_chain.modifier()
@@ -433,6 +453,11 @@ impl LayoutNode {
         crate::density::density_by_id(self.density_id)
     }
 
+    #[inline]
+    pub(crate) fn density_id(&self) -> u16 {
+        self.density_id
+    }
+
     // Takes the grid and the layout direction that the composition provides, and
     // measures again if one of them changed. Only a scale outside the common
     // ones makes a call, so a node of any other saves no register for one.
@@ -463,6 +488,7 @@ impl LayoutNode {
         self.density_id = density_id;
         self.modifier_chain.set_layout_direction(direction);
         self.parts.clear_cache();
+        self.parts.cache().mark_modifier_and_parent_data_dirty();
         self.mark_modifier_slices_dirty();
         self.mark_needs_measure();
     }
@@ -863,6 +889,7 @@ impl LayoutNode {
 impl Drop for LayoutNode {
     fn drop(&mut self) {
         self.parts.cache().advance_revision();
+        self.parts.cache().mark_all_sync_dirty();
         if let (Some(id), Some(owner_context_id)) = (self.id.get(), self.owner_context_id.get()) {
             unregister_layout_node(owner_context_id, id);
         }

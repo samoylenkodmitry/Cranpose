@@ -6,11 +6,7 @@ use cranpose_core::NodeId;
 use smallvec::SmallVec;
 
 use super::{DeferredParentDataDrop, LayoutChildBinding};
-use crate::{
-    layout::LayoutBuilderState,
-    modifier::SharedParentData,
-    widgets::nodes::{LayoutParts, NodeChildren},
-};
+use crate::{modifier::SharedParentData, widgets::nodes::LayoutParts};
 
 // What a node binds its children for.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -63,33 +59,13 @@ impl LayoutChildren {
         &self.list
     }
 
-    // Binds the children again whose records hold, from the first on: see
-    // `LayoutParts::rebind_unchanged`. Gives how many it bound.
+    // Whether the child at `position` is still bound to `child_id` with
+    // up-to-date parent data.
     #[inline]
-    pub(super) fn rebind_first(
-        &self,
-        children: &NodeChildren,
-        pass: (ChildPass, &LayoutBuilderState),
-    ) -> usize {
-        let holder = self.address();
-        children
-            .iter()
-            .zip(&self.list)
-            .take_while(|&(child_id, child)| child.rebind_unchanged((child_id, holder), pass))
-            .count()
-    }
-
-    // Binds again the child at `position`, when it is `child_id` and its
-    // record holds.
-    #[inline]
-    pub(super) fn rebind_unchanged(
-        &self,
-        (position, child_id): (usize, NodeId),
-        pass: (ChildPass, &LayoutBuilderState),
-    ) -> bool {
+    pub(super) fn is_still_bound(&self, (position, child_id): (usize, NodeId)) -> bool {
         self.list
             .get(position)
-            .is_some_and(|child| child.rebind_unchanged((child_id, self.address()), pass))
+            .is_some_and(|child| child.is_still_bound((child_id, self.address())))
     }
 
     // Binds the child `child_id`, as `binding` reads it, at `position`.
@@ -97,7 +73,6 @@ impl LayoutChildren {
         &mut self,
         (position, child_id): (usize, NodeId),
         binding: LayoutChildBinding<'_>,
-        pass: (ChildPass, &LayoutBuilderState),
         dropped_data: &mut DeferredParentDataDrop,
     ) {
         let parts = binding.parts;
@@ -106,7 +81,7 @@ impl LayoutChildren {
         } else if !Rc::ptr_eq(&self.list[position], parts) {
             self.move_or_insert(position, parts);
         }
-        parts.bind_child((child_id, self.address()), binding, pass, dropped_data);
+        parts.bind_child((child_id, self.address()), binding, dropped_data);
     }
 
     // Puts `parts`, a child's, at `position`: from further on, where the

@@ -111,6 +111,7 @@ impl LayoutNode {
         {
             self.set_flag(super::FLAG_SLICES_STALE, true);
         }
+        self.parts.cache().mark_modifier_and_parent_data_dirty();
         self.modifier_chain
             .move_to_node_on_mount(previous, id, mode)
     }
@@ -119,11 +120,13 @@ impl LayoutNode {
 impl Node for LayoutNode {
     fn mount(&mut self) {
         self.modifier_chain.remount(self.id.get());
+        self.parts.cache().mark_modifier_and_parent_data_dirty();
         crate::modal_nodes::reach_changed(self.id.get());
     }
 
     fn unmount(&mut self) {
         self.modifier_chain.chain_mut().detach_nodes();
+        self.parts.cache().mark_modifier_and_parent_data_dirty();
     }
 
     fn set_node_id(&mut self, id: NodeId) {
@@ -140,6 +143,7 @@ impl Node for LayoutNode {
         }
         self.children.push(child);
         self.parts.clear_cache();
+        self.parts.cache().mark_children_dirty();
         self.mark_needs_measure();
         self.note_semantics_layout_change();
         true
@@ -152,6 +156,7 @@ impl Node for LayoutNode {
         let removed = at.map(|at| self.children.remove(at)).is_some();
         if removed {
             self.parts.clear_cache();
+            self.parts.cache().mark_children_dirty();
             self.mark_needs_measure();
             self.note_semantics_layout_change();
         }
@@ -166,6 +171,7 @@ impl Node for LayoutNode {
         let target = to.min(self.children.len());
         self.children.insert(target, child);
         self.parts.clear_cache();
+        self.parts.cache().mark_children_dirty();
         self.mark_needs_measure();
         self.note_semantics_layout_change();
     }
@@ -174,6 +180,7 @@ impl Node for LayoutNode {
         self.children.clear();
         self.children.extend_from_slice(children);
         self.parts.clear_cache();
+        self.parts.cache().mark_children_dirty();
         self.mark_needs_measure();
         self.note_semantics_layout_change();
     }

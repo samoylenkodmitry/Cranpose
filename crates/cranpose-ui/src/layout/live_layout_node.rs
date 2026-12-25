@@ -70,14 +70,14 @@ impl LiveLayoutNode<'_> {
 
     pub(super) fn extend_children(&self, out: &mut Vec<NodeId>) {
         match self {
-            Self::Layout(node) => node.children.extend_into(out),
+            Self::Layout(node) => node.extend_children_into(out),
             Self::Subcompose(node) => node.with_active_children(|ids| out.extend_from_slice(ids)),
         }
     }
 
     pub(super) fn for_each_child(&self, mut visit: impl FnMut(NodeId)) {
         match self {
-            Self::Layout(node) => node.children.iter().for_each(visit),
+            Self::Layout(node) => node.children().iter().for_each(visit),
             Self::Subcompose(node) => {
                 node.with_active_children(|ids| ids.iter().copied().for_each(&mut visit));
             }
@@ -86,7 +86,7 @@ impl LiveLayoutNode<'_> {
 
     pub(super) fn contains_child(&self, child: NodeId) -> bool {
         match self {
-            Self::Layout(node) => node.children.contains(child),
+            Self::Layout(node) => node.contains_child(child),
             Self::Subcompose(node) => node.with_active_children(|ids| ids.contains(&child)),
         }
     }

@@ -52,7 +52,7 @@ pub(super) fn try_keep_layout_leaf(
     parts: &LayoutParts,
     constraints: Constraints,
 ) -> bool {
-    if node.children.is_empty() && parts.runtime_state().borrow().children.is_none() {
+    if !node.has_children() && parts.runtime_state().borrow().children.is_none() {
         parts.store_kept_measurement(constraints);
         parts.cache().clear_layout_dirt();
         return true;

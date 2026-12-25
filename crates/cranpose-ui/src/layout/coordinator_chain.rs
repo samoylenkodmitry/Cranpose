@@ -77,6 +77,11 @@ enum CoordinatorLeaf<'a> {
         scope: &'a dyn cranpose_ui_layout::MeasureScope,
         measurables: Measurables<'a>,
     },
+    IntrinsicPolicy {
+        measure_policy: &'a dyn MeasurePolicy,
+        scope: &'a dyn cranpose_ui_layout::MeasureScope,
+        measurables: Measurables<'a>,
+    },
     Subcompose(&'a dyn SubcomposeCoordinatorLeaf),
 }
 
@@ -140,6 +145,26 @@ impl<'a> CoordinatorFrame<'a> {
             invalidations: Cell::new(0),
             trace: None,
             leaf: CoordinatorLeaf::Policy {
+                measure_policy,
+                scope,
+                measurables,
+            },
+        }
+    }
+
+    pub(super) fn for_intrinsic(
+        pass: &'a LayoutBuilderState,
+        measure_policy: &'a dyn MeasurePolicy,
+        scope: &'a dyn cranpose_ui_layout::MeasureScope,
+        measurables: Measurables<'a>,
+    ) -> Self {
+        let density = scope.density();
+        Self {
+            pass,
+            density,
+            invalidations: Cell::new(0),
+            trace: None,
+            leaf: CoordinatorLeaf::IntrinsicPolicy {
                 measure_policy,
                 scope,
                 measurables,
@@ -234,6 +259,16 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
                 }
                 measurement.size
             }
+            CoordinatorLeaf::IntrinsicPolicy {
+                measure_policy,
+                scope,
+                measurables,
+            } => {
+                let mut placements = Vec::new();
+                measure_policy
+                    .measure_into(*scope, *measurables, constraints, &mut placements)
+                    .size
+            }
             CoordinatorLeaf::Subcompose(leaf) => leaf.measure_leaf(constraints),
         }
     }
@@ -301,9 +336,11 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
         if let Some(cell) = accumulated_offset {
             state.place(cell, accumulated);
         }
-        frame
-            .pass
-            .note_chain_link(result.alignment_lines, local_offset.y);
+        if !matches!(frame.leaf, CoordinatorLeaf::IntrinsicPolicy { .. }) {
+            frame
+                .pass
+                .note_chain_link(result.alignment_lines, local_offset.y);
+        }
 
         MeasuredLink {
             size: result.size,
@@ -316,6 +353,11 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
         else {
             return match &self.frame.leaf {
                 CoordinatorLeaf::Policy {
+                    measure_policy,
+                    measurables,
+                    ..
+                }
+                | CoordinatorLeaf::IntrinsicPolicy {
                     measure_policy,
                     measurables,
                     ..
@@ -348,8 +390,11 @@ impl Measurable for CoordinatorLink<'_, '_, '_> {
         if let Some(centered) = Centered::of(size, constraints, self.frame.density) {
             centering = centered.offset;
             size = centered.size;
-            let pass = self.frame.pass;
-            pass.note_chain_link(AlignmentLines::default(), centering.y);
+            if !matches!(self.frame.leaf, CoordinatorLeaf::IntrinsicPolicy { .. }) {
+                self.frame
+                    .pass
+                    .note_chain_link(AlignmentLines::default(), centering.y);
+            }
         }
         self.centering.set(centering);
         Placeable::value(size.width, size.height, NodeId::default())
@@ -388,23 +433,49 @@ pub(super) struct CoordinatorChain {
 }
 
 impl CoordinatorChain {
-    pub(super) fn sync(&mut self, node: &LayoutNode) -> ModifierChainInputs {
-        let density = node.density();
+    pub(super) fn sync(&mut self, node: &LayoutNode, pass: &LayoutBuilderState) {
+        let density_id = node.density_id();
+        let density = pass.density(density_id);
         let chain = node.modifier_chain();
         let at = PrepareAt {
             density: density.density(),
             direction: chain.layout_direction(),
         };
         let revision = chain.revision().map_or(0, std::num::NonZeroU32::get);
-        if let Some(inputs) = self.try_sync_cached(density, chain, at, revision) {
-            return inputs;
+        if self
+            .try_sync_cached(density_id, density, chain, at, revision)
+            .is_some()
+        {
+            return;
         }
         let root = if node.is_window_root() {
             RootKind::Window
         } else {
             RootKind::Node
         };
-        self.walk_and_cache(chain, root, density, at, revision)
+        let _inputs = self.walk_and_cache(chain, root, (density_id, density), at, revision);
+    }
+
+    #[inline]
+    pub(super) fn has_valid_revision(&self) -> bool {
+        self.state.revision != 0 && self.state.revision != REVISION_OVERFLOW
+    }
+
+    #[inline]
+    pub(super) fn cached_inputs(&self, pass: &LayoutBuilderState) -> ModifierChainInputs {
+        let density = pass.density(self.state.density_id);
+        let flags = self.state.flags.get();
+        let offset = if (flags & CHAIN_HAS_OFFSET_BIT) != 0 {
+            self.nodes.offset()
+        } else {
+            Point::default()
+        };
+        ModifierChainInputs {
+            density,
+            window_root: (flags & super::chain_state::CHAIN_WINDOW_ROOT_BIT) != 0,
+            offset,
+            uses_chain: (flags & CHAIN_USES_CHAIN_BIT) != 0,
+        }
     }
 
     pub(super) fn sync_subcompose(
@@ -412,20 +483,22 @@ impl CoordinatorChain {
         density: crate::density::Density,
         chain: &crate::modifier::ModifierChainHandle,
     ) -> ModifierChainInputs {
+        let density_id = crate::density::intern_density(density);
         let at = PrepareAt {
             density: density.density(),
             direction: chain.layout_direction(),
         };
         let revision = chain.revision().map_or(0, std::num::NonZeroU32::get);
-        if let Some(inputs) = self.try_sync_cached(density, chain, at, revision) {
+        if let Some(inputs) = self.try_sync_cached(density_id, density, chain, at, revision) {
             return inputs;
         }
-        self.walk_and_cache(chain, RootKind::Node, density, at, revision)
+        self.walk_and_cache(chain, RootKind::Node, (density_id, density), at, revision)
     }
 
     #[inline]
     fn try_sync_cached(
         &mut self,
+        density_id: u16,
         density: crate::density::Density,
         chain: &crate::modifier::ModifierChainHandle,
         at: PrepareAt,
@@ -436,7 +509,7 @@ impl CoordinatorChain {
         let synced = self.state.synced_inputs()?;
         if synced.revision == REVISION_OVERFLOW
             || synced.revision != revision
-            || !crate::density::scale_matches(synced.scale_id, at.density)
+            || synced.density_id != density_id
         {
             return None;
         }
@@ -459,12 +532,12 @@ impl CoordinatorChain {
         &mut self,
         chain: &crate::modifier::ModifierChainHandle,
         root: RootKind,
-        density: crate::density::Density,
+        (density_id, density): (u16, crate::density::Density),
         at: PrepareAt,
         revision: u32,
     ) -> ModifierChainInputs {
         let inputs = self.walk(chain, root, density, at);
-        self.state.set_synced(revision, inputs);
+        self.state.set_synced(revision, density_id, inputs);
         // Other modifiers may place other coordinators.
         self.state.enable_flag(CHAIN_MOVED_BIT);
         inputs

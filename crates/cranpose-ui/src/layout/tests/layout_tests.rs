@@ -9,7 +9,9 @@ use cranpose_ui_layout::{MeasurePolicy, MeasureResult, MeasureScope, Placement};
 use super::{
     core::{Alignment, Measurables},
     layout_child_measurable::ChildMeasurableList,
-    layout_child_measure_state::{LayoutChildBinding, LayoutChildren},
+    layout_child_measure_state::{
+        ChildPass, DeferredParentDataDrop, LayoutChildBinding, LayoutChildren,
+    },
     *,
 };
 use crate::{
@@ -293,8 +295,8 @@ fn measured_dirty_clean_leaves() -> Result<DirtyCleanLeaves, NodeError> {
     )));
 
     let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children.push(dirty_child);
-    root.children.push(clean_child);
+    root.insert_child(dirty_child);
+    root.insert_child(clean_child);
     let root_id = applier.create(Box::new(root));
 
     applier.with_node::<LayoutNode, _>(root_id, |node| node.set_node_id(root_id))?;
@@ -970,8 +972,8 @@ fn a_policy_that_only_pushes_placements_still_places_its_children() -> Result<()
     )));
 
     let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children.push(child_a);
-    root.children.push(child_b);
+    root.insert_child(child_a);
+    root.insert_child(child_b);
     let root_id = applier.create(Box::new(root));
 
     measure_layout(
@@ -1018,8 +1020,8 @@ fn selective_measure_with_tree_hierarchy() -> Result<(), NodeError> {
     )));
 
     let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children.push(child_a);
-    root.children.push(child_b);
+    root.insert_child(child_a);
+    root.insert_child(child_b);
     let root_id = applier.create(Box::new(root));
 
     let result1 = measure_layout(
@@ -1204,7 +1206,7 @@ fn scoped_layout_repass_remeasures_dirty_subcompose_child() -> Result<(), NodeEr
     )));
 
     let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children.push(child_id);
+    root.insert_child(child_id);
     let root_id = applier.create(Box::new(root));
 
     applier.with_node::<LayoutNode, _>(root_id, |node| node.set_node_id(root_id))?;
@@ -1369,7 +1371,7 @@ fn measure_layout_consumes_pending_scoped_repass_for_subcompose_child() -> Resul
     )));
 
     let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children.push(child_id);
+    root.insert_child(child_id);
     let root_id = applier.create(Box::new(root));
 
     applier.with_node::<LayoutNode, _>(root_id, |node| node.set_node_id(root_id))?;
@@ -1425,11 +1427,11 @@ fn nested_measurement_returns_multiple_scratch_vecs_to_pool() -> Result<(), Node
     )));
 
     let mut child = LayoutNode::new(Modifier::empty().padding(2.0), Rc::new(VerticalStackPolicy));
-    child.children.push(leaf_id);
+    child.insert_child(leaf_id);
     let child_id = applier.create(Box::new(child));
 
     let mut root = LayoutNode::new(Modifier::empty().padding(4.0), Rc::new(VerticalStackPolicy));
-    root.children.push(child_id);
+    root.insert_child(child_id);
     let root_id = applier.create(Box::new(root));
 
     let context = crate::render_state::require_current_app_context("a layout test");
@@ -1474,11 +1476,11 @@ fn measure_layout_returns_frame_arena_after_retained_child_measure() -> Result<(
     )));
 
     let mut child = LayoutNode::new(Modifier::empty().padding(2.0), Rc::new(VerticalStackPolicy));
-    child.children.push(leaf_id);
+    child.insert_child(leaf_id);
     let child_id = applier.create(Box::new(child));
 
     let mut root = LayoutNode::new(Modifier::empty().padding(4.0), Rc::new(VerticalStackPolicy));
-    root.children.push(child_id);
+    root.insert_child(child_id);
     let root_id = applier.create(Box::new(root));
 
     measure_layout(&mut applier, root_id, Size::new(100.0, 100.0))?;
@@ -1512,15 +1514,14 @@ fn layout_reconciles_child_measurables_by_child_identity() -> Result<(), NodeErr
     )));
 
     let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children.push(first_child);
-    root.children.push(second_child);
+    root.insert_child(first_child);
+    root.insert_child(second_child);
     let root_id = applier.create(Box::new(root));
 
     measure_layout(&mut applier, root_id, Size::new(100.0, 100.0))?;
 
     applier.with_node::<LayoutNode, _>(root_id, |node| {
-        node.children =
-            crate::widgets::nodes::NodeChildren::from_slice(&[second_child, first_child]);
+        node.update_children(&[second_child, first_child]);
         node.mark_needs_measure();
     })?;
     measure_layout(&mut applier, root_id, Size::new(100.0, 100.0))?;
@@ -1561,15 +1562,14 @@ fn layout_binds_inserted_children_and_drops_removed_and_missing_ones() -> Result
     applier.remove(missing)?;
 
     let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children = crate::widgets::nodes::NodeChildren::from_slice(&[first, second]);
+    root.update_children(&[first, second]);
     let root_id = applier.create(Box::new(root));
 
     let measured = measure_layout(&mut applier, root_id, Size::new(100.0, 200.0))?;
     assert_eq!(measured.root_size().height, 30.0);
 
     applier.with_node::<LayoutNode, _>(root_id, |node| {
-        node.children =
-            crate::widgets::nodes::NodeChildren::from_slice(&[inserted, missing, first]);
+        node.update_children(&[inserted, missing, first]);
         node.mark_needs_measure();
     })?;
     let measured = measure_layout(&mut applier, root_id, Size::new(100.0, 200.0))?;
@@ -1599,7 +1599,7 @@ fn a_box_aligns_a_child_by_the_parent_data_its_modifier_resolves() -> Result<(),
         Modifier::empty().size(Size::new(100.0, 60.0)),
         Rc::new(BoxMeasurePolicy::new(Alignment::TOP_START, false)),
     );
-    root.children.push(child);
+    root.insert_child(child);
     let root_id = applier.create(Box::new(root));
 
     measure_layout(&mut applier, root_id, Size::new(200.0, 200.0))?;
@@ -1679,7 +1679,7 @@ fn dirty_child_triggers_parent_remeasure() -> Result<(), NodeError> {
     )));
 
     let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children.push(child);
+    root.insert_child(child);
     let root_id = applier.create(Box::new(root));
 
     applier.with_node::<LayoutNode, _>(root_id, |node| node.set_node_id(root_id))?;
@@ -1723,7 +1723,7 @@ fn parent_tracking_basic() -> Result<(), NodeError> {
     )));
 
     let mut parent = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    parent.children.push(child);
+    parent.insert_child(child);
     let parent_id = applier.create(Box::new(parent));
 
     applier.with_node::<LayoutNode, _>(parent_id, |node| {
@@ -1761,11 +1761,11 @@ fn dirty_bubbling_to_root() -> Result<(), NodeError> {
     )));
 
     let mut middle = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    middle.children.push(leaf);
+    middle.insert_child(leaf);
     let middle_id = applier.create(Box::new(middle));
 
     let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children.push(middle_id);
+    root.insert_child(middle_id);
     let root_id = applier.create(Box::new(root));
 
     applier.with_node::<LayoutNode, _>(root_id, |node| node.set_node_id(root_id))?;
@@ -1827,7 +1827,7 @@ fn tree_needs_layout_api() -> Result<(), NodeError> {
     )));
 
     let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children.push(child);
+    root.insert_child(child);
     let root_id = applier.create(Box::new(root));
 
     applier.with_node::<LayoutNode, _>(root_id, |node| node.set_node_id(root_id))?;
@@ -1958,11 +1958,11 @@ fn bubbling_reaches_clean_ancestors_above_dirty_intermediate() -> Result<(), Nod
     )));
 
     let mut middle = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    middle.children.push(leaf);
+    middle.insert_child(leaf);
     let middle_id = applier.create(Box::new(middle));
 
     let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children.push(middle_id);
+    root.insert_child(middle_id);
     let root_id = applier.create(Box::new(root));
 
     applier.with_node::<LayoutNode, _>(root_id, |node| node.set_node_id(root_id))?;
@@ -2022,12 +2022,12 @@ fn property_change_bubbles_without_manual_call() -> Result<(), NodeError> {
 
     applier.with_node::<LayoutNode, _>(root_id, |node| {
         node.set_node_id(root_id);
-        node.children.push(child_id);
+        node.insert_child(child_id);
     })?;
     applier.with_node::<LayoutNode, _>(child_id, |node| {
         node.set_node_id(child_id);
         node.set_parent(root_id);
-        node.children.push(leaf_id);
+        node.insert_child(leaf_id);
     })?;
     applier.with_node::<LayoutNode, _>(leaf_id, |node| {
         node.set_node_id(leaf_id);
@@ -2093,10 +2093,7 @@ fn parent_data_uses_resolved_layout_properties() {
                     parts: &parts,
                     layout_node: true,
                     parent_data: node.parent_data(),
-                    dirty: false,
-                    descendant_dirty: false,
                 },
-                (ChildPass::Measure, &builder.state),
                 &mut dropped_parent_data,
             );
             dropped_parent_data.finish();
@@ -2104,7 +2101,7 @@ fn parent_data_uses_resolved_layout_properties() {
         })
         .expect("node available");
     let child_states = [state];
-    let list = ChildMeasurableList::new(&child_states, &builder.state);
+    let list = ChildMeasurableList::new(&child_states, &builder.state, ChildPass::Measure);
     let measurable = Measurables::new(&list).at(0);
     let flex_data = measurable.flex_parent_data();
     assert_eq!(flex_data.weight, 1.0);
@@ -2514,8 +2511,8 @@ fn measure_layout_debug_allocation_stats_cover_layout_semantics_and_modifier_sto
 
     applier.with_node::<LayoutNode, _>(root_id, |node| {
         node.set_node_id(root_id);
-        node.children.push(button_id);
-        node.children.push(leaf_id);
+        node.insert_child(button_id);
+        node.insert_child(leaf_id);
     })?;
     applier.with_node::<LayoutNode, _>(button_id, |node| {
         node.set_node_id(button_id);
@@ -2586,8 +2583,8 @@ fn semantics_tree_matches_with_and_without_layout_tree() -> Result<(), NodeError
 
         applier.with_node::<LayoutNode, _>(root_id, |node| {
             node.set_node_id(root_id);
-            node.children.push(button_id);
-            node.children.push(leaf_id);
+            node.insert_child(button_id);
+            node.insert_child(leaf_id);
         })?;
         applier.with_node::<LayoutNode, _>(button_id, |node| {
             node.set_node_id(button_id);
@@ -2801,7 +2798,7 @@ fn measure_layout_panic_returns_frame_arena_after_retained_child_binding() {
         )));
 
         let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-        root.children.push(panicking_child);
+        root.insert_child(panicking_child);
         applier_ref.create(Box::new(root))
     };
 
@@ -2837,8 +2834,8 @@ fn measure_layout_error_preserves_applier_and_slots() -> Result<(), NodeError> {
     )));
 
     let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children.push(child1);
-    root.children.push(child2);
+    root.insert_child(child1);
+    root.insert_child(child2);
     let root_id = applier.create(Box::new(root));
 
     let result = measure_layout(
@@ -2910,9 +2907,9 @@ fn focus_order_follows_the_tree_and_skips_nodes_with_no_focus_target() -> Result
     )));
 
     let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children.push(first);
-    root.children.push(plain);
-    root.children.push(second);
+    root.insert_child(first);
+    root.insert_child(plain);
+    root.insert_child(second);
     let root_id = applier.create(Box::new(root));
 
     applier.with_node::<LayoutNode, _>(root_id, |node| node.set_node_id(root_id))?;
@@ -2972,12 +2969,12 @@ fn window_root_tree(
         Modifier::empty().window_root(window),
         Rc::new(VerticalStackPolicy),
     );
-    window_node.children.push(content);
+    window_node.insert_child(content);
     let window_node = applier.create(Box::new(window_node));
     applier.get_mut(window_node)?.set_node_id(window_node);
     let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children.push(sibling);
-    root.children.push(window_node);
+    root.insert_child(sibling);
+    root.insert_child(window_node);
     let root = applier.create(Box::new(root));
     Ok((root, window_node, content))
 }
@@ -3117,7 +3114,7 @@ fn window_owners_are_looked_up_only_while_a_window_root_is_attached() -> Result<
         Rc::new(LeafMeasurePolicy::new(Size::new(10.0, 10.0))),
     )));
     let mut plain = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    plain.children.push(child);
+    plain.insert_child(child);
     let plain = applier.create(Box::new(plain));
     applier.get_mut(child)?.on_attached_to_parent(plain);
     assert!(registry_empty());
@@ -3216,7 +3213,7 @@ fn placed_content_reads_the_layout_trees_boxes_without_building_it() -> Result<(
     let second = applier.create(Box::new(leaf(20.0, 10.0)));
     let flat = applier.create(Box::new(leaf(0.0, 10.0)));
     let mut column = LayoutNode::new(Modifier::empty().padding(2.0), Rc::new(VerticalStackPolicy));
-    column.children.extend([first, second, flat]);
+    column.update_children(&[first, second, flat]);
     let column = applier.create(Box::new(column));
     let window = Rc::new(TestWindow {
         size: Cell::new(Size::new(300.0, 200.0)),
@@ -3229,11 +3226,11 @@ fn placed_content_reads_the_layout_trees_boxes_without_building_it() -> Result<(
         Modifier::empty().window_root(window),
         Rc::new(VerticalStackPolicy),
     );
-    window_node.children.push(window_content);
+    window_node.insert_child(window_content);
     let window_node = applier.create(Box::new(window_node));
     applier.get_mut(window_node)?.set_node_id(window_node);
     let mut root = LayoutNode::new(Modifier::empty().padding(4.0), Rc::new(VerticalStackPolicy));
-    root.children.extend([column, window_node]);
+    root.update_children(&[column, window_node]);
     let root = applier.create(Box::new(root));
     measure_layout(&mut applier, root, Size::new(100.0, 100.0))?;
 
@@ -3253,7 +3250,7 @@ fn placed_content_reads_the_layout_trees_boxes_without_building_it() -> Result<(
 
     let mut bare = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
     let flat_only = applier.create(Box::new(leaf(0.0, 10.0)));
-    bare.children.push(flat_only);
+    bare.insert_child(flat_only);
     let bare = applier.create(Box::new(bare));
     measure_layout(&mut applier, bare, Size::new(100.0, 100.0))?;
     assert!(
@@ -3323,10 +3320,10 @@ fn semantics_bounds_are_the_layout_rects_on_every_path() -> Result<(), NodeError
     let first = applier.create(Box::new(leaf(10.0)));
     let second = applier.create(Box::new(leaf(20.0)));
     let mut column = LayoutNode::new(Modifier::empty().padding(2.0), Rc::new(VerticalStackPolicy));
-    column.children.extend([first, second]);
+    column.update_children(&[first, second]);
     let column = applier.create(Box::new(column));
     let mut root = LayoutNode::new(Modifier::empty().padding(4.0), Rc::new(VerticalStackPolicy));
-    root.children.push(column);
+    root.insert_child(column);
     let root = applier.create(Box::new(root));
 
     let measurements = measure_layout_with_options(

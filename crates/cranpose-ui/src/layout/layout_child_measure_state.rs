@@ -18,7 +18,6 @@ mod layout_children;
 mod parent_data;
 mod placements;
 
-pub(super) use bind::ReboundChildren;
 use layout_children::ListAddress;
 pub(super) use layout_children::{ChildPass, LayoutChildren};
 pub(super) use parent_data::DeferredParentDataDrop;
@@ -34,10 +33,6 @@ pub(super) struct LayoutChildBinding<'a> {
     // parent's measure writes: a subcompose node writes its own.
     pub(super) layout_node: bool,
     pub(super) parent_data: SharedParentData,
-    // The child's own layout or measure is dirty.
-    pub(super) dirty: bool,
-    // Only nodes below the child are dirty.
-    pub(super) descendant_dirty: bool,
 }
 
 // Where the last measure of its parent left a child.
@@ -50,16 +45,15 @@ pub(super) enum InParent {
     AtOrigin,
 }
 
-// Bit flags packed into the upper 12 bits of `LayoutChildMeasureState::revision_and_flags`.
-const REVISION_MASK: u32 = (1 << 20) - 1;
-// Above the bits of a cache's revision: the record of a child that is no
-// layout node equals no cache, so each bind reads the child's node.
-const READ_NODE_REVISION: u32 = 1 << 19;
+// Bit flags packed into the upper bits of `LayoutChildMeasureState::revision_and_flags`.
+const REVISION_MASK: u32 = (1 << 17) - 1;
+// Above the 16-bit revision of a layout node's cache: the record of a child
+// that is no layout node equals no cache, so each sync reads the child's node.
+const READ_NODE_REVISION: u32 = 1 << 16;
 const FLAGS_SHIFT: u32 = 20;
-const FLAG_PASS_MEASURES: u32 = 1 << FLAGS_SHIFT;
+const FLAG_READ_INTRINSICS_THIS_PASS: u32 = 1 << FLAGS_SHIFT;
 const FLAG_IN_PARENT_ZERO: u32 = 1 << (FLAGS_SHIFT + 2);
 const FLAG_LAYOUT_NODE: u32 = 1 << (FLAGS_SHIFT + 3);
-const FLAG_FORCE_REMEASURE: u32 = 1 << (FLAGS_SHIFT + 4);
 const FLAG_READ_INTRINSICS: u32 = 1 << (FLAGS_SHIFT + 5);
 const FLAG_MEASURED_THIS_PASS: u32 = 1 << (FLAGS_SHIFT + 6);
 const FLAG_HAS_IN_PARENT: u32 = 1 << (FLAGS_SHIFT + 7);
@@ -118,7 +112,7 @@ impl Default for LayoutChildMeasureState {
     fn default() -> Self {
         Self {
             node_id: NodeIdCell::new(None),
-            revision_and_flags: Cell::new(FLAG_FORCE_REMEASURE),
+            revision_and_flags: Cell::new(0),
             holder: Cell::new(None),
         }
     }
@@ -143,23 +137,29 @@ impl LayoutChildMeasureState {
     }
 
     #[inline]
-    pub(super) fn force_remeasure(&self) -> bool {
-        self.flag(FLAG_FORCE_REMEASURE)
-    }
-
-    #[inline]
-    pub(super) fn set_force_remeasure(&self, value: bool) {
-        self.set_flag(FLAG_FORCE_REMEASURE, value);
-    }
-
-    #[inline]
     pub(super) fn read_intrinsics(&self) -> bool {
         self.flag(FLAG_READ_INTRINSICS)
     }
 
     #[inline]
-    pub(super) fn set_read_intrinsics(&self, value: bool) {
-        self.set_flag(FLAG_READ_INTRINSICS, value);
+    pub(super) fn set_read_intrinsics_this_pass(&self) {
+        self.revision_and_flags
+            .set(self.revision_and_flags.get() | FLAG_READ_INTRINSICS_THIS_PASS);
+    }
+
+    #[inline]
+    pub(super) fn clear_pass_flags(&self) {
+        self.revision_and_flags.set(
+            self.revision_and_flags.get()
+                & !(FLAG_MEASURED_THIS_PASS | FLAG_READ_INTRINSICS_THIS_PASS),
+        );
+    }
+
+    #[inline]
+    pub(super) fn sync_revision(&self, revision: u32) {
+        let kept = self.revision_and_flags.get() & !REVISION_MASK;
+        self.revision_and_flags
+            .set(kept | (revision & REVISION_MASK));
     }
 
     #[inline]
@@ -211,25 +211,31 @@ impl LayoutChildMeasureState {
     // `in_parent` from here on.
     #[inline]
     pub(super) fn settle(&self, in_parent: InParent) {
-        let bits = match in_parent {
-            InParent::Nowhere => 0,
-            InParent::Placed => FLAG_HAS_IN_PARENT,
-            InParent::AtOrigin => FLAG_HAS_IN_PARENT | FLAG_IN_PARENT_ZERO,
+        let current = self.revision_and_flags.get();
+        let read_intrinsics = if (current & FLAG_READ_INTRINSICS_THIS_PASS) != 0 {
+            FLAG_READ_INTRINSICS
+        } else {
+            0
         };
-        let kept = self.revision_and_flags.get()
-            & !(FLAG_MEASURED_THIS_PASS | FLAG_HAS_IN_PARENT | FLAG_IN_PARENT_ZERO);
-        self.revision_and_flags.set(kept | bits);
+        let (in_parent_bits, clear_constraints) = match in_parent {
+            InParent::Nowhere => (0, FLAG_HAS_MEASURED_CONSTRAINTS),
+            InParent::Placed => (FLAG_HAS_IN_PARENT, 0),
+            InParent::AtOrigin => (FLAG_HAS_IN_PARENT | FLAG_IN_PARENT_ZERO, 0),
+        };
+        let kept = current
+            & !(FLAG_MEASURED_THIS_PASS
+                | FLAG_READ_INTRINSICS_THIS_PASS
+                | FLAG_READ_INTRINSICS
+                | FLAG_HAS_IN_PARENT
+                | FLAG_IN_PARENT_ZERO
+                | clear_constraints);
+        self.revision_and_flags
+            .set(kept | in_parent_bits | read_intrinsics);
     }
 
     // The child the record is of.
     pub(super) fn child_id(&self) -> NodeId {
         self.node_id.get().unwrap_or_default()
-    }
-
-    // Whether the pass that binds the record measures its parent.
-    #[inline]
-    pub(super) fn measures(&self) -> bool {
-        self.flag(FLAG_PASS_MEASURES)
     }
 
     // Whether `policy` reads a change from the parent data of the record's
@@ -296,7 +302,7 @@ impl LayoutChildMeasureState {
     }
 
     #[inline]
-    fn set_parent_data(&self, data: SharedParentData) -> Option<SharedParentData> {
+    pub(super) fn set_parent_data(&self, data: SharedParentData) -> Option<SharedParentData> {
         let Some(parent_data) = data.as_ref() else {
             return self.clear_parent_data();
         };
@@ -337,57 +343,21 @@ impl LayoutChildMeasureState {
     fn release_taking_parent_data(&self) -> Option<SharedParentData> {
         let removed = self.clear_parent_data();
         self.holder.set(None);
-        self.revision_and_flags.set(
-            (self.revision_and_flags.get() & (REVISION_MASK | FLAG_LAYOUT_NODE))
-                | FLAG_FORCE_REMEASURE,
-        );
+        self.revision_and_flags
+            .set(self.revision_and_flags.get() & (REVISION_MASK | FLAG_LAYOUT_NODE));
         removed
     }
 
     // Takes the record from its parent, as its node leaves the tree, and
     // makes it the record of a node no parent bound yet.
     pub(crate) fn start_over(&self) {
-        if self.revision_and_flags.get() == FLAG_FORCE_REMEASURE {
+        if self.revision_and_flags.get() == 0 && self.holder.get().is_none() {
             self.node_id.set(None);
             return;
         }
         drop(self.release_taking_parent_data());
         self.node_id.set(None);
-        self.revision_and_flags.set(FLAG_FORCE_REMEASURE);
-    }
-
-    // Prepares the child's cache for the pass, and tells whether the child
-    // measures again whatever its constraints are.
-    #[inline]
-    fn activate_child_cache(parts: &LayoutParts, dirty: bool, pass: &LayoutBuilderState) -> bool {
-        let child_epoch = parts.cache().epoch();
-        let stale = dirty
-            || (pass.cache_floor != 0
-                && (child_epoch == 0
-                    || child_epoch.wrapping_sub(pass.cache_floor) >= (1u32 << 31)));
-        if stale {
-            parts.activate_cache(pass.cache_epoch);
-        }
-        stale
-    }
-
-    // The flags `bits` of the record at the start of a pass of kind `kind`.
-    #[inline]
-    fn begin_pass(bits: u32, kind: ChildPass, force_remeasure: bool) -> u32 {
-        let bits = match kind {
-            ChildPass::Measure => {
-                (bits | FLAG_PASS_MEASURES)
-                    & !(FLAG_MEASURED_THIS_PASS
-                        | FLAG_HAS_MEASURED_CONSTRAINTS
-                        | FLAG_READ_INTRINSICS)
-            }
-            ChildPass::Intrinsics => bits & !FLAG_PASS_MEASURES,
-        };
-        if force_remeasure {
-            bits | FLAG_FORCE_REMEASURE
-        } else {
-            bits & !FLAG_FORCE_REMEASURE
-        }
+        self.revision_and_flags.set(0);
     }
 }
 
@@ -398,15 +368,13 @@ impl LayoutChildMeasureState {
     reason = "what a parent does with a child's parts, beside its record"
 )]
 impl LayoutParts {
-    // Binds the child `child_id`, whose parts these are, for a pass of the
-    // parent whose list is at `holder`. A child with only dirty nodes below
-    // it keeps its cache: it measures again, but may keep its measurement.
-    // A record another parent held leaves that parent first.
+    // Binds the child `child_id`, whose parts these are, for the parent whose
+    // list is at `holder`. A record another parent held leaves that parent
+    // first.
     fn bind_child(
         &self,
         (child_id, holder): (NodeId, ListAddress),
         binding: LayoutChildBinding<'_>,
-        (kind, pass): (ChildPass, &LayoutBuilderState),
         dropped_data: &mut DeferredParentDataDrop,
     ) {
         let record = self.record();
@@ -417,59 +385,50 @@ impl LayoutParts {
         }
         record.holder.set(Some(holder));
         record.node_id.set(Some(child_id));
-        let stale = LayoutChildMeasureState::activate_child_cache(self, binding.dirty, pass);
         let flags = record.revision_and_flags.get() & !(REVISION_MASK | FLAG_LAYOUT_NODE);
         let node = if binding.layout_node {
+            self.cache().clear_parent_data_dirty();
             FLAG_LAYOUT_NODE
         } else {
             READ_NODE_REVISION
         };
-        let bits = flags | node | self.cache().revision();
-        let force_remeasure = stale || binding.descendant_dirty;
         record
             .revision_and_flags
-            .set(LayoutChildMeasureState::begin_pass(
-                bits,
-                kind,
-                force_remeasure,
-            ));
+            .set(flags | node | self.cache().revision());
         if let Some(old) = record.set_parent_data(binding.parent_data) {
             dropped_data.defer(old);
         }
     }
 
-    // Binds the record again to the layout node `child_id` it holds, for the
-    // parent whose list is at `holder`, without a look at the node, while the
-    // node's cache has the revision of the record's last read: the node's
-    // parent data is then as the record holds it, and the node's flags sit in
-    // its cache. `false` otherwise.
+    // Whether this child's record still matches `child_id` under `holder` with
+    // up-to-date parent data.
     #[inline]
-    fn rebind_unchanged(
-        &self,
-        (child_id, holder): (NodeId, ListAddress),
-        (kind, pass): (ChildPass, &LayoutBuilderState),
-    ) -> bool {
+    fn is_still_bound(&self, (child_id, holder): (NodeId, ListAddress)) -> bool {
         let record = self.record();
         let cache = self.cache();
         let bits = record.revision_and_flags.get();
-        if cache.revision() != bits & REVISION_MASK
-            || record.holder.get() != Some(holder)
-            || record.node_id.get() != Some(child_id)
-        {
-            return false;
-        }
+        !cache.parent_data_dirty()
+            && cache.revision() == bits & REVISION_MASK
+            && record.holder.get() == Some(holder)
+            && record.node_id.get() == Some(child_id)
+    }
+
+    // Prepares the child's cache for the pass, and tells whether the child
+    // measures again whatever its constraints are.
+    #[inline]
+    pub(super) fn force_remeasure(&self, pass: &LayoutBuilderState) -> bool {
+        let cache = self.cache();
         let dirt = cache.dirt();
         let dirty = dirt.measure || dirt.layout;
-        let stale = LayoutChildMeasureState::activate_child_cache(self, dirty, pass);
-        let force_remeasure = stale || dirt.descendant.layout;
-        record
-            .revision_and_flags
-            .set(LayoutChildMeasureState::begin_pass(
-                bits,
-                kind,
-                force_remeasure,
-            ));
-        true
+        let child_epoch = cache.epoch();
+        let stale = dirty
+            || (pass.cache_floor != 0
+                && (child_epoch == 0
+                    || child_epoch.wrapping_sub(pass.cache_floor) >= (1u32 << 31)));
+        if stale {
+            self.activate_cache(pass.cache_epoch);
+        }
+        stale || dirt.descendant.layout
     }
 
     // The child's layout state, which its parent's measure writes when the
@@ -523,7 +482,13 @@ impl LayoutParts {
         pass: &Rc<LayoutBuilderState>,
         kind: IntrinsicKind,
     ) -> Option<f32> {
-        match pass.layout_node_intrinsic(self.record().child_id(), kind) {
+        let record = self.record();
+        let result = if record.is_layout_node() && self.cache().is_direct_ready() {
+            pass.layout_parts_intrinsic(self, kind).map(Some)
+        } else {
+            pass.layout_node_intrinsic(record.child_id(), kind)
+        };
+        match result {
             Ok(value) => value,
             Err(err) => {
                 pass.child_error.record(err);
@@ -540,13 +505,15 @@ impl LayoutParts {
     }
 
     pub(super) fn measure_cached(
-        &self,
+        self: &Rc<Self>,
         pass: &Rc<LayoutBuilderState>,
+        pass_kind: ChildPass,
         constraints: Constraints,
     ) -> Option<Size> {
         let record = self.record();
-        let measures = record.measures();
-        if !record.force_remeasure() {
+        let measures = pass_kind == ChildPass::Measure;
+        let force_remeasure = self.force_remeasure(pass);
+        if !force_remeasure {
             if !measures {
                 if let Some(cached) = self.cached_measurement(constraints) {
                     return Some(cached.size);
@@ -558,14 +525,22 @@ impl LayoutParts {
         }
         // The child's own measure does not ask the cache again after this ask
         // missed.
-        let query = if record.force_remeasure() {
+        let query = if force_remeasure {
             CacheQuery::Ask
         } else {
             CacheQuery::Missed
         };
-        match pass.measure_node(record.child_id(), constraints, query) {
+        let child_id = record.child_id();
+        let result = if record.is_layout_node()
+            && self.cache().is_direct_ready()
+            && pass.measure_telemetry.is_none()
+        {
+            pass.measure_layout_parts(child_id, self, constraints, query)
+        } else {
+            pass.measure_node(child_id, constraints, query)
+        };
+        match result {
             Ok(measured) => {
-                record.set_force_remeasure(false);
                 if measures && !self.cache().has_measurement() {
                     self.store_kept_measurement(constraints);
                 }
@@ -628,12 +603,16 @@ impl LayoutRuntimeState {
     pub(super) fn settle_children(
         &self,
         (parent_id, parent_parts): (NodeId, &LayoutParts),
-        context: &AppContext,
+        pass: &LayoutBuilderState,
         mut placements: ChildPlacements<'_>,
     ) {
+        let context = &pass.context;
         let mut z_index_bits = 0;
         for child in self.child_states() {
             let record = child.record();
+            if child.cache().parent_data_dirty() && record.is_layout_node() {
+                pass.refresh_child_parent_data(child);
+            }
             let offset = if record.measured_this_pass() {
                 child.cache().held_offset()
             } else {

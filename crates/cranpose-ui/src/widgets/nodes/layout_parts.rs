@@ -58,6 +58,7 @@ impl LayoutParts {
     // block keeps its room for the node that takes it.
     pub(crate) fn release_for_recycle(&self) {
         self.cache.advance_revision();
+        self.cache.mark_all_sync_dirty();
         self.record.start_over();
         self.runtime_state.borrow_mut().release_for_recycle();
     }

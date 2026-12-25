@@ -1,102 +1,67 @@
-// Binds a parent's child records to the children in the applier before a
-// measure or intrinsic pass.
+// Syncs a parent's child records to the children in the applier when the
+// parent's child list changed or holds a non-layout child.
 
 use cranpose_core::{MemoryApplier, Node, NodeId};
 
-use super::{ChildPass, DeferredParentDataDrop, LayoutChildBinding};
+use super::{DeferredParentDataDrop, LayoutChildBinding};
 use crate::{
-    layout::{LayoutBuilderState, LayoutRuntimeState},
+    layout::LayoutBuilderState,
     subcompose_layout::SubcomposeLayoutNode,
-    widgets::nodes::{LayoutNode, LayoutParts, NodeChildren},
+    widgets::nodes::{LayoutNode, LayoutParts},
 };
 
-// The children of a node after `LayoutRuntimeState::rebind_children`.
-#[derive(Clone, Copy)]
-pub(in crate::layout) enum ReboundChildren {
-    // The node has none, and holds no record of one.
-    None,
-    // Each record holds, and is bound for the pass.
-    All,
-    // The records of so many first children are: `bind_changed_children`
-    // binds the rest.
-    First(usize),
-}
-
 #[expect(
     clippy::multiple_inherent_impl,
-    reason = "the bind of a parent's child records in their file"
-)]
-impl LayoutRuntimeState {
-    // Binds the records of `children` for a pass, from the first on, while
-    // they hold.
-    #[inline]
-    pub(in crate::layout) fn rebind_children(
-        &self,
-        children: &NodeChildren,
-        pass: (ChildPass, &LayoutBuilderState),
-    ) -> ReboundChildren {
-        let Some(list) = self.children.as_deref() else {
-            return if children.is_empty() {
-                ReboundChildren::None
-            } else {
-                ReboundChildren::First(0)
-            };
-        };
-        let bound = list.rebind_first(children, pass);
-        if bound < children.len() || bound < list.as_slice().len() {
-            ReboundChildren::First(bound)
-        } else if bound == 0 {
-            ReboundChildren::None
-        } else {
-            ReboundChildren::All
-        }
-    }
-}
-
-#[expect(
-    clippy::multiple_inherent_impl,
-    reason = "the bind of a parent's child records in their file"
+    reason = "syncing a parent's child records lives in its own module"
 )]
 impl LayoutBuilderState {
-    // Binds the children of node `node_id` from the one at `bound` on, the
-    // first whose record does not hold, and lets go of those that left. Out
-    // of line: the records of nearly all parents hold.
+    // Syncs the child parts list of `node_id` against `parent.children`,
+    // binding only entries that changed and clearing `CHILDREN_DIRTY_BIT` when
+    // every child is a live `LayoutNode` and the parent is non-virtual.
     #[inline(never)]
-    pub(in crate::layout) fn bind_changed_children(
+    pub(in crate::layout) fn sync_layout_children(
         &self,
         applier: &MemoryApplier,
         (node_id, parts): (NodeId, &LayoutParts),
-        mut bound: usize,
-        kind: ChildPass,
         dropped_data: &mut DeferredParentDataDrop,
     ) {
         let Some(parent) = applier.typed_ref::<LayoutNode>(node_id) else {
             return;
         };
         let mut runtime_state = parts.runtime_state().borrow_mut();
-        let Some(list) = runtime_state.children_for_pass(parent.children.len(), dropped_data)
+        let Some(list) = runtime_state.children_for_pass(parent.children_len(), dropped_data)
         else {
+            if !Node::is_virtual(parent) {
+                parts.cache().clear_children_dirty();
+            }
             return;
         };
         let mut layout_nodes = applier.typed_nodes::<LayoutNode>();
         let mut subcompose_nodes = None;
-        for child_id in parent.children.iter().skip(bound) {
-            if !list.rebind_unchanged((bound, child_id), (kind, self)) {
+        let mut bound = 0usize;
+        let mut all_layout_children = true;
+        for child_id in parent.children() {
+            if !list.is_still_bound((bound, child_id)) {
                 let binding = if let Some(node) = layout_nodes.get(child_id) {
                     layout_node_binding(node)
                 } else if let Some(node) = subcompose_nodes
                     .get_or_insert_with(|| applier.typed_nodes::<SubcomposeLayoutNode>())
                     .get(child_id)
                 {
+                    all_layout_children = false;
                     subcompose_node_binding(node)
                 } else {
+                    all_layout_children = false;
                     continue;
                 };
-                list.bind((bound, child_id), binding, (kind, self), dropped_data);
+                list.bind((bound, child_id), binding, dropped_data);
             }
             bound += 1;
         }
         list.truncate(bound, dropped_data);
+        if all_layout_children && !Node::is_virtual(parent) {
+            parts.cache().clear_children_dirty();
+        }
     }
 }
 
@@ -106,8 +71,6 @@ fn layout_node_binding(node: &LayoutNode) -> LayoutChildBinding<'_> {
         parts: node.layout_parts(),
         layout_node: true,
         parent_data: node.parent_data(),
-        dirty: node.needs_layout() || node.needs_measure(),
-        descendant_dirty: Node::descendant_needs_layout(node),
     }
 }
 
@@ -117,7 +80,5 @@ fn subcompose_node_binding(node: &SubcomposeLayoutNode) -> LayoutChildBinding<'_
         parts: node.layout_parts(),
         layout_node: false,
         parent_data: node.parent_data(),
-        dirty: node.needs_layout() || node.needs_measure(),
-        descendant_dirty: Node::descendant_needs_layout(node),
     }
 }

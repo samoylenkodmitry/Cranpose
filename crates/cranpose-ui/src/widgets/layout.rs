@@ -355,7 +355,7 @@ fn emit_layout_node(
             args.0.set_on(node);
             args.1.update(node);
             node.set_environment(&args.2);
-            if node.children.is_empty() {
+            if !node.has_children() {
                 Emitted::KeptEmpty
             } else {
                 Emitted::KeptWithChildren

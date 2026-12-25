@@ -38,7 +38,11 @@ mod semantics_update;
 mod subcompose_measure;
 mod unplaced_nodes;
 
-use std::{cell::RefCell, mem::size_of, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    mem::size_of,
+    rc::Rc,
+};
 
 use alignment_line_reads::ReadPass;
 pub(crate) use apparent_size::AnsweredSizes;
@@ -50,7 +54,7 @@ use cranpose_foundation::{
     SemanticsWidgetRole,
 };
 use cranpose_ui_layout::Constraints;
-use direct_parts::{LayoutNodeMeasure, LayoutNodeVisit};
+use direct_parts::LayoutNodeVisit;
 pub(crate) use frame_layout_arena::FrameLayoutArena;
 use intrinsic_pass::policy_intrinsic;
 pub(crate) use layout_child_measure_state::LayoutChildMeasureState;
@@ -767,6 +771,8 @@ pub(crate) struct LayoutBuilderState {
     cache_floor: u32,
     child_error: layout_runtime_state::ChildErrorSlot,
     frame_arena: RefCell<FrameLayoutArena>,
+    // Single-entry density cache for the pass: nearly every node shares one id.
+    last_density: Cell<(u16, crate::density::Density)>,
     /// The context the pass lays out in, which takes the nodes whose
     /// geometry it changed.
     context: Rc<AppContext>,
@@ -790,9 +796,30 @@ impl LayoutBuilderState {
             cache_floor: context.layout_cache_floor(),
             child_error: layout_runtime_state::ChildErrorSlot::default(),
             frame_arena: RefCell::new(context.take_layout_frame_arena()),
+            last_density: Cell::new((
+                crate::density::DEFAULT_DENSITY_ID,
+                crate::density::Density::DEFAULT,
+            )),
             context,
             measure_telemetry: NodeMeasureTelemetry::from_diagnostics(),
         }
+    }
+
+    #[inline]
+    pub(super) fn density(&self, id: u16) -> crate::density::Density {
+        let (cached_id, cached) = self.last_density.get();
+        if id == cached_id {
+            return cached;
+        }
+        self.density_miss(id)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn density_miss(&self, id: u16) -> crate::density::Density {
+        let density = crate::density::density_by_id(id);
+        self.last_density.set((id, density));
+        density
     }
 
     fn with_applier_result<R>(
