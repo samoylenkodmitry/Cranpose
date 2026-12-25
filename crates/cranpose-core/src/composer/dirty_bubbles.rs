@@ -66,7 +66,7 @@ impl DirtyBubbleSeen {
                 true
             }
             DirtyBubbleEntries::Small(small) => {
-                for (id, seen) in small.iter_mut() {
+                for (id, seen) in &mut *small {
                     if *id == node_id {
                         let next = *seen | bits;
                         let changed = next != *seen;
@@ -80,7 +80,7 @@ impl DirtyBubbleSeen {
                 }
                 let mut large =
                     HashMap::with_capacity_and_hasher(small.len() + 1, Default::default());
-                for &(id, seen) in small.iter() {
+                for &(id, seen) in &*small {
                     large.insert(id, seen);
                 }
                 large.insert(node_id, bits);

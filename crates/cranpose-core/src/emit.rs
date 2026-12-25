@@ -113,6 +113,10 @@ impl Composer {
             let Some(node) = node else {
                 drop(applier);
                 if committed_parent.is_some() {
+                    #[expect(
+                        clippy::redundant_closure_for_method_calls,
+                        reason = "the method path is not general over the session lifetime"
+                    )]
                     self.with_slot_session_mut(|slots| slots.rewind_node_cursor());
                 }
                 skip += 1;

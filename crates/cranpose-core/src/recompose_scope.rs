@@ -8,13 +8,13 @@ use std::{
 use crate::source_trace;
 use crate::{
     AnchorId, Composer, LocalStackSnapshot, NodeId, NodeIdCell, PackedU64, RetentionMode,
-    RuntimeHandle, ScopeId, SlotsHost, composer, runtime, thread_state,
+    RuntimeHandle, ScopeId, SlotsHost, StateId, composer, runtime, thread_state,
 };
 
 mod restart;
 mod scope_flag;
 pub(crate) use restart::ScopeRead;
-use restart::{DIVERGED, NOT_READING, RestartPart};
+use restart::{NOT_READING, RestartPart};
 use scope_flag::ScopeFlag;
 
 // Whether a scope's body ran to its end or was skipped.
