@@ -41,7 +41,7 @@ pub(crate) enum OptionsSource {
 
 // What the background probe read from the desktop: display accessibility
 // options and, on Linux GNOME, the theme parsed from the same `gsettings` pass.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct ProbeOutcome {
     pub(crate) options: AccessibilityOptions,
     #[cfg_attr(

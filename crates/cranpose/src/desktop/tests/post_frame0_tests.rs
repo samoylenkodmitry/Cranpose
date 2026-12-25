@@ -55,7 +55,6 @@ mod linux_theme_probe {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use cranpose_core::{Composition, MemoryApplier, location_key};
     use cranpose_services::{SystemTheme, default_system_theme, isSystemInDarkTheme};
 
     use super::*;
@@ -84,18 +83,15 @@ mod linux_theme_probe {
         dir
     }
 
-    fn compose_first_frame_dark(env: &PlatformEnvironment) -> bool {
+    fn compose_first_frame_dark(env: Rc<PlatformEnvironment>) -> bool {
         let seen = Rc::new(Cell::new(None));
         let sink = Rc::clone(&seen);
-        let mut composition = Composition::new(MemoryApplier::new());
-        composition
-            .render(location_key(file!(), line!(), column!()), move || {
-                let sink = Rc::clone(&sink);
-                env.compose_root(move || {
-                    sink.set(Some(isSystemInDarkTheme()));
-                });
-            })
-            .expect("first frame composition succeeds");
+        let _composition = cranpose_ui::run_test_composition(move || {
+            let sink = Rc::clone(&sink);
+            env.compose_root(move || {
+                sink.set(Some(isSystemInDarkTheme()));
+            });
+        });
         seen.get().expect("first frame observed system theme")
     }
 
@@ -103,7 +99,7 @@ mod linux_theme_probe {
         let platform_env = PlatformEnvironment::new();
         let mut probe = OptionsProbe::start(OptionsSource::System, || {});
         seed_theme_from_probe_with(&platform_env, &mut probe);
-        let first_frame_dark = compose_first_frame_dark(&platform_env);
+        let first_frame_dark = compose_first_frame_dark(Rc::clone(&platform_env));
         let expected_dark = match case {
             "gnome-dark" | "kde-fallback-dark" | "env-wins-over-gnome" => true,
             "gnome-light-wins-over-dark-gtk" | "no-desktop-fallback-light" => false,

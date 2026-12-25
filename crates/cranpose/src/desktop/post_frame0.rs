@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cranpose_app_shell::AppShell;
+use cranpose_render_common::Renderer;
 use cranpose_render_wgpu::{GpuTarget, WgpuRenderer, WgpuTextSystem};
 #[cfg(target_os = "linux")]
 use winit::dpi::PhysicalPosition;

@@ -1648,7 +1648,6 @@ impl App {
             surface_config.alpha_mode
         );
 
-        self.sync_primary_screen_origin_for(app);
         let scale_factor = window.scale_factor();
         let mut renderer = post_frame0::native_window_renderer(
             context,
@@ -1656,6 +1655,7 @@ impl App {
             self.device_loss.handler(&self.event_proxy),
             surface_config.format,
         );
+        self.sync_primary_screen_origin_for(app);
         renderer.set_transparent_background(options.transparent);
         trace_step("renderer");
         let viewport = (
