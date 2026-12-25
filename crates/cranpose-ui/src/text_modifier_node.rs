@@ -63,7 +63,7 @@ mod cache;
 mod element;
 #[path = "text_modifier_node/packed_state.rs"]
 mod packed_state;
-use cache::{LatestHeld, LayoutStamp, MeasuredEntry, TextBounds, TextLayoutCache};
+use cache::{EvictedLayout, LatestHeld, LayoutStamp, MeasuredEntry, TextBounds, TextLayoutCache};
 pub use element::TextModifierElement;
 pub(crate) use element::{RecentTextStyles, shared_text_style};
 use packed_state::{
@@ -122,8 +122,12 @@ impl TextPreparedLayoutHandle {
         self.borrow_node().measured_layout()
     }
 
-    pub(crate) fn drawn_text(&self, rect: cranpose_ui_graphics::Rect) -> Option<crate::DrawnText> {
-        self.borrow_node().drawn_text(rect)
+    pub(crate) fn with_drawn_text(
+        &self,
+        rect: cranpose_ui_graphics::Rect,
+        visit: &mut dyn FnMut(crate::DrawnTextRef<'_>),
+    ) -> bool {
+        self.borrow_node().with_drawn_text(rect, visit)
     }
 }
 
@@ -392,49 +396,34 @@ impl TextModifierNode {
         ))
     }
 
-    #[cold]
-    #[inline(never)]
-    fn push_prepared_into_cache(
-        &self,
-        cache: &mut TextLayoutCache,
-        min_width: f32,
-        now: LayoutStamp,
-        prepared: Rc<PreparedTextLayout>,
-    ) {
-        let promoted_prev = cache
-            .take_one_body()
-            .map(|(measured, stamp, widths, body)| {
-                let layout = self.materialize_compact(&body, widths, cache.rare());
-                (measured, stamp, widths.0, layout)
-            });
-        cache.push_front(min_width, now, prepared, promoted_prev);
-    }
-
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
-    fn drawn_from_entry(
+    #[inline]
+    fn visit_drawn_entry(
         &self,
         entry: &MeasuredEntry<'_>,
         rare: Option<&RareTextOptions>,
         rect: cranpose_ui_graphics::Rect,
-    ) -> crate::DrawnText {
+        visit: &mut dyn FnMut(crate::DrawnTextRef<'_>),
+    ) {
         match entry {
-            MeasuredEntry::Compact { widths, body } => crate::DrawnText {
+            MeasuredEntry::Compact { widths, body } => visit(crate::DrawnTextRef::new(
                 rect,
-                pan: None,
-                text: Arc::clone(&self.text),
-                visual_style: self.style.clone(),
-                layout: body.to_layout(*widths),
-                overflow: self.overflow_with_rare(rare),
-            },
-            MeasuredEntry::Prepared(prepared) => crate::DrawnText {
+                None,
+                &self.text,
+                &self.style,
+                crate::DrawnLayoutRef::Compact {
+                    body,
+                    widths: *widths,
+                },
+                self.overflow_with_rare(rare),
+            )),
+            MeasuredEntry::Prepared(prepared) => visit(crate::DrawnTextRef::new(
                 rect,
-                pan: None,
-                text: prepared.render_text(),
-                visual_style: prepared.visual_style.clone(),
-                layout: prepared.layout.clone(),
-                overflow: prepared.overflow(),
-            },
+                None,
+                &prepared.text,
+                &prepared.visual_style,
+                crate::DrawnLayoutRef::Prepared(&prepared.layout),
+                prepared.overflow(),
+            )),
         }
     }
 
@@ -446,12 +435,28 @@ impl TextModifierNode {
         let spare = cache.pop_if_full();
         let align = self.style.paragraph_style.text_align;
         let result = match cache.latest_held(bounds, now) {
-            Some(LatestHeld::Compact(body)) => crate::text::measure::PreparedLayout::Compact(
-                body.aligned_at(bounds.widths, align, None),
-            ),
-            Some(LatestHeld::Prepared(latest)) => crate::text::measure::PreparedLayout::Prepared(
-                latest.at_widths(bounds.widths, align, spare),
-            ),
+            Some(LatestHeld::Compact(body)) => {
+                let spare_body = match spare {
+                    Some(EvictedLayout::Compact(body)) => Some(body),
+                    _ => None,
+                };
+                crate::text::measure::PreparedLayout::Compact(body.aligned_at(
+                    bounds.widths,
+                    align,
+                    spare_body,
+                ))
+            }
+            Some(LatestHeld::Prepared(latest)) => {
+                let spare_prepared = match spare {
+                    Some(EvictedLayout::Prepared(layout)) => Some(layout),
+                    _ => None,
+                };
+                crate::text::measure::PreparedLayout::Prepared(latest.at_widths(
+                    bounds.widths,
+                    align,
+                    spare_prepared,
+                ))
+            }
             None => {
                 let rare = cache.rare();
                 let content = cache.handled_text().map_or(
@@ -472,19 +477,17 @@ impl TextModifierNode {
         };
         match result {
             crate::text::measure::PreparedLayout::Compact(body) => {
-                if let Err(body) = cache.try_push_front_compact(bounds.widths, now, body) {
-                    let prepared = self.materialize_compact(&body, bounds.widths, cache.rare());
-                    self.push_prepared_into_cache(cache, bounds.widths.0, now, prepared);
-                }
+                cache.push_front_compact(bounds.widths, now, body);
             }
             crate::text::measure::PreparedLayout::Prepared(prepared) => {
-                self.push_prepared_into_cache(cache, bounds.widths.0, now, prepared);
+                cache.push_front_prepared(bounds.widths.0, now, prepared);
             }
         }
     }
 
     // The size of the layout the cache holds for `bounds` and the max widths
     // that keep it; `None` when the cache holds none.
+    #[inline]
     fn cached_widths(&self, bounds: TextBounds) -> Option<(Size, cranpose_ui_layout::BoundRange)> {
         let now = LayoutStamp::now();
         self.with_cache(|cache| cache.find_kept(bounds, now))
@@ -499,30 +502,34 @@ impl TextModifierNode {
     fn measure_layout(&self, bounds: TextBounds) -> (Size, cranpose_ui_layout::AlignmentLines) {
         let now = LayoutStamp::now();
         let align = self.style.paragraph_style.text_align;
-        let measured = |entry: MeasuredEntry<'_>| (entry.size(), entry.alignment_lines());
         self.with_cache_mut(|cache| {
-            if let Some(entry) = cache.measure_in(bounds, now, align) {
-                return measured(entry);
+            if let Some(measured) = cache.measure_in(bounds, now, align) {
+                return measured;
             }
             self.lay_out(cache, bounds, now);
-            measured(cache.measure_latest())
+            cache.measure_latest()
         })
     }
 
-    // The text drawn for `rect` without allocating an `Rc<PreparedTextLayout>`
-    // when the cache holds a compact `TextLayoutBody`.
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
-    pub(crate) fn drawn_text(&self, rect: cranpose_ui_graphics::Rect) -> Option<crate::DrawnText> {
+    // Visits the text drawn for `rect` by reference without cloning `Arc`
+    // handles or allocating an `Rc<PreparedTextLayout>`.
+    #[inline]
+    pub(crate) fn with_drawn_text(
+        &self,
+        rect: cranpose_ui_graphics::Rect,
+        visit: &mut dyn FnMut(crate::DrawnTextRef<'_>),
+    ) -> bool {
         let now = LayoutStamp::now();
-        self.with_cache(|cache| {
-            let entry = cache.measured_entry(now)?;
-            Some(self.drawn_from_entry(&entry, cache.rare(), rect))
-        })
-        .or_else(|| self.drawn_anew(now, rect))
+        let visited = self.with_cache(|cache| {
+            let Some(entry) = cache.measured_entry(now) else {
+                return false;
+            };
+            self.visit_drawn_entry(&entry, cache.rare(), rect, visit);
+            true
+        });
+        visited || self.with_drawn_text_anew(now, rect, visit)
     }
 
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn ensure_measured(&self, cache: &mut TextLayoutCache, now: LayoutStamp) -> bool {
         let Some(bounds) = cache.measured_bounds() else {
             return false;
@@ -535,7 +542,6 @@ impl TextModifierNode {
         true
     }
 
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn take_or_promote_measured(
         &self,
         cache: &mut TextLayoutCache,
@@ -552,18 +558,38 @@ impl TextModifierNode {
     }
 
     #[inline(never)]
-    fn drawn_anew(
+    fn with_drawn_text_anew(
         &self,
         now: LayoutStamp,
         rect: cranpose_ui_graphics::Rect,
-    ) -> Option<crate::DrawnText> {
+        visit: &mut dyn FnMut(crate::DrawnTextRef<'_>),
+    ) -> bool {
         self.with_cache_mut(|cache| {
             if !self.ensure_measured(cache, now) {
-                return None;
+                return false;
             }
-            let entry = cache.measured_entry(now)?;
-            Some(self.drawn_from_entry(&entry, cache.rare(), rect))
+            let Some(entry) = cache.measured_entry(now) else {
+                return false;
+            };
+            self.visit_drawn_entry(&entry, cache.rare(), rect, visit);
+            true
         })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn retire_on_drop(&mut self, body: Option<cranpose_text::TextLayoutBody>) {
+        let Some(context) = crate::render_state::current_app_context() else {
+            return;
+        };
+        let text = (Arc::strong_count(&self.text) <= 2 && self.text.is_plain_text()).then(|| {
+            let replaced = std::mem::replace(
+                &mut self.text,
+                Arc::clone(AnnotatedString::default().render_string()),
+            );
+            AnnotatedString::from(replaced)
+        });
+        context.text.retire_dropped_node(text, body);
     }
 
     // The layout the node measured, whose size it takes; `None` before it
@@ -744,6 +770,16 @@ impl TextModifierNode {
             self.lay_out(cache, bounds, now);
             cache.latest_size(now).unwrap_or_default()
         })
+    }
+}
+
+impl Drop for TextModifierNode {
+    fn drop(&mut self) {
+        let retire_text = Arc::strong_count(&self.text) <= 2 && self.text.is_plain_text();
+        let body = self.cache.get_mut().take_retirable_body();
+        if retire_text || body.is_some() {
+            self.retire_on_drop(body);
+        }
     }
 }
 

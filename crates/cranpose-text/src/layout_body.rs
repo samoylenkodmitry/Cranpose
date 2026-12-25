@@ -25,6 +25,12 @@ const HOLD_NONE: u8 = 0;
 const HOLD_ALL: u8 = 1;
 const HOLD_FROM_WIDEST: u8 = 2;
 const HOLD_EXTRA: u8 = 3;
+// High byte of `BodyLines::meta`: bits 0..=1 hold `InkReach`; bits 2..=3 cache
+// `synthesizes` and `has_glyphs` so `TextLayoutBody::to_layout` reads them in
+// two bit tests without walking `BodyLines` or `LaidGlyphs`.
+const META_INK_MASK: u8 = 0b11;
+const META_SYNTHESIZES: u8 = 1 << 2;
+const META_HAS_GLYPHS: u8 = 1 << 3;
 
 // What a layout holds at every width it is aligned at.
 #[derive(Clone, Debug)]
@@ -103,7 +109,7 @@ impl LayoutBody {
 
     #[inline]
     pub(crate) fn ink_reach(&self) -> InkReach {
-        match self.lines.meta().to_le_bytes()[1] {
+        match self.lines.meta().to_le_bytes()[1] & META_INK_MASK {
             1 => InkReach::Lines,
             2 => InkReach::Glyphs,
             _ => InkReach::Within,
@@ -112,13 +118,36 @@ impl LayoutBody {
 
     #[inline]
     pub(crate) fn set_ink_reach(&mut self, reach: InkReach) {
-        let [flags, _] = self.lines.meta().to_le_bytes();
+        let [flags, high] = self.lines.meta().to_le_bytes();
         let encoded = match reach {
             InkReach::Within => 0,
             InkReach::Lines => 1,
             InkReach::Glyphs => 2,
         };
-        self.lines.set_meta(u16::from_le_bytes([flags, encoded]));
+        let next = (high & !META_INK_MASK) | encoded;
+        self.lines.set_meta(u16::from_le_bytes([flags, next]));
+    }
+
+    #[inline]
+    pub(crate) fn draw_flags(&self) -> (bool, bool) {
+        let high = self.lines.meta().to_le_bytes()[1];
+        (
+            (high & META_SYNTHESIZES) != 0,
+            (high & META_HAS_GLYPHS) != 0,
+        )
+    }
+
+    #[inline]
+    pub(crate) fn set_draw_flags(&mut self, (synthesizes, has_glyphs): (bool, bool)) {
+        let [flags, high] = self.lines.meta().to_le_bytes();
+        let mut next = high & !(META_SYNTHESIZES | META_HAS_GLYPHS);
+        if synthesizes {
+            next |= META_SYNTHESIZES;
+        }
+        if has_glyphs {
+            next |= META_HAS_GLYPHS;
+        }
+        self.lines.set_meta(u16::from_le_bytes([flags, next]));
     }
 
     #[inline]
@@ -373,6 +402,7 @@ impl LayoutBody {
 
     // The width the lines wrap at between `min_width` and `max_width`, as
     // Compose's `finalMaxWidth` gives it.
+    #[inline]
     pub(crate) fn wrap_width(&self, min_width: f32, max_width: f32) -> f32 {
         let max_width = if self.follows_max() {
             max_width
@@ -390,12 +420,22 @@ impl LayoutBody {
     // The width of the paragraph between `min_width` and `max_width`: the
     // width its lines wrap at, save that lines that wrap take the widest of
     // them when Compose's `width` does.
+    #[inline]
     pub(crate) fn width_between(&self, min_width: f32, max_width: f32) -> f32 {
         self.width_at(self.wrap_width(min_width, max_width), min_width)
     }
 
     // `width_between` for `wrap`, the width its lines wrap at.
+    #[inline]
     pub(crate) fn width_at(&self, wrap: f32, min_width: f32) -> f32 {
+        if self.lines.is_single() {
+            wrap
+        } else {
+            self.width_at_non_single(wrap, min_width)
+        }
+    }
+
+    fn width_at_non_single(&self, wrap: f32, min_width: f32) -> f32 {
         if self.lines.len() == 1 {
             wrap
         } else {
@@ -527,7 +567,7 @@ impl LayoutBody {
         self.advance = 0.0;
         self.content_width = 0.0;
         self.set_id(0);
-        self.set_flags(0);
+        self.lines.set_meta(0);
     }
 
     // Gives back the room of the faces, lines and runs past four times their

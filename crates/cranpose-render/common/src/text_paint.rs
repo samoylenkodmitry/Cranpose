@@ -195,9 +195,9 @@ impl TextPaintCache {
 
     // Whether the paint is that of the same style without spans, or with the
     // same ones, laid out as `layout`: one not worked out yet will be.
-    pub(crate) fn suits(&self, layout: &cranpose_text::TextLayout) -> bool {
+    pub(crate) fn suits_synthesized(&self, synthesized: cranpose_text::SynthesizedStyle) -> bool {
         self.cached()
-            .is_none_or(|paint| paint.synthesized == layout.synthesized_style())
+            .is_none_or(|paint| paint.synthesized == synthesized)
     }
 
     /// The cached paint, or the one `compute` returns, which the cache then

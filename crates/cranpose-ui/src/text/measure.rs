@@ -156,7 +156,6 @@ impl TextService {
     // The layout of `source` in `frame` with sizes in `units`: returns a
     // single-pointer `TextLayoutBody` when `allow_compact` is true and the
     // frame has no custom height limit or `ScaleDown` overflow.
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn prepare_layout(
         &self,
         source: LayoutSource<'_>,
@@ -225,24 +224,17 @@ impl TextService {
         let can_compact = allow_compact
             && admission != CacheAdmission::Drawn
             && frame.max_height.to_bits() == f32::INFINITY.to_bits();
-        let layout = if can_compact {
-            match layout.into_compact_body((frame.min_width, frame.max_width)) {
-                Ok(body) => {
-                    if let Some((key, miss)) = missed {
-                        let entry = CachedEntry::Compact {
-                            min_width: frame.min_width,
-                            max_width: frame.max_width,
-                            body: body.clone(),
-                        };
-                        self.keep_missed_entry(Some((key, miss)), &entry, admission);
-                    }
-                    return PreparedLayout::Compact(body);
-                }
-                Err(layout) => layout,
+        if can_compact {
+            let (wrap, body) = layout.into_body_with_wrap();
+            if let Some((key, miss)) = missed {
+                let entry = CachedEntry::Compact {
+                    wrap,
+                    body: body.clone(),
+                };
+                self.keep_missed_entry(Some((key, miss)), &entry, admission);
             }
-        } else {
-            layout
-        };
+            return PreparedLayout::Compact(body);
+        }
         let style = source.shared_style();
         let prepared = Rc::new(PreparedTextLayout::new(&annotated, style, layout, frame));
         self.keep_missed_entry(
@@ -253,7 +245,6 @@ impl TextService {
         PreparedLayout::Prepared(prepared)
     }
 
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn keep_missed_entry(
         &self,
         missed: Option<(TextKey, Miss)>,
@@ -276,29 +267,59 @@ impl TextService {
         self.retired_strings.borrow_mut().retire_text(text);
     }
 
-    // Retires a compact `TextLayoutBody` and its replaced string for the next
-    // changed text. The scene still holds the body until the next frame draws,
-    // so `lay_out_retired_body` checks `!shares_lines()` when reusing it.
+    // Retires a compact `TextLayoutBody` (only when no third holder like
+    // `LayoutCache` pins it) and its replaced string for the next changed text.
     pub(crate) fn retire_body(&self, text: AnnotatedString, body: TextLayoutBody) {
-        self.retired.borrow_mut().retire(body);
+        if body.strong_count() <= 2 {
+            self.retired.borrow_mut().retire(body);
+        }
         self.retired_strings.borrow_mut().retire_text(text);
     }
 
-    // Keeps `text` and `layouts`, what a text that changed gave up, for the
-    // next changed texts.
-    pub(crate) fn retire(
+    // Retires unpinned bodies and string from a dropped `TextModifierNode`
+    // without panicking if `TextService` is already borrowed during teardown.
+    pub(crate) fn retire_dropped_node(
+        &self,
+        text: Option<AnnotatedString>,
+        body: Option<TextLayoutBody>,
+    ) {
+        if let Some(body) = body
+            && body.strong_count() <= 2
+            && let Ok(mut retired) = self.retired.try_borrow_mut()
+        {
+            retired.retire(body);
+        }
+        if let Some(text) = text
+            && let Ok(mut strings) = self.retired_strings.try_borrow_mut()
+        {
+            strings.retire_text(text);
+        }
+    }
+
+    // Keeps `text` and `bodies`/`layouts`, what a text that changed gave up,
+    // for the next changed texts.
+    pub(crate) fn retire_many(
         &self,
         text: AnnotatedString,
+        bodies: impl IntoIterator<Item = TextLayoutBody>,
         layouts: impl IntoIterator<Item = Rc<PreparedTextLayout>>,
     ) {
         let mut kept_string = false;
         {
             let mut retired = self.retired.borrow_mut();
+            for body in bodies {
+                if body.strong_count() <= 2 {
+                    retired.retire(body);
+                }
+            }
             for layout in layouts {
                 match Rc::try_unwrap(layout) {
                     Ok(mut free) => {
                         free.take_text();
-                        retired.retire(free.layout.into_body());
+                        let body = free.layout.into_body();
+                        if body.strong_count() <= 2 {
+                            retired.retire(body);
+                        }
                     }
                     Err(shared) => kept_string |= Arc::ptr_eq(&shared.text, text.render_string()),
                 }
@@ -369,7 +390,6 @@ impl TextService {
 
     // Reuses a retired unshared `TextLayoutBody` in place for a changed text,
     // with zero `Rc<PreparedTextLayout>` or line/glyph buffer allocation.
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn lay_out_retired_body(
         &self,
         text: &AnnotatedString,
@@ -477,7 +497,6 @@ impl TextService {
             .expect("SingleLayoutOp::New returns a layout")
     }
 
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn layout_single_paragraph(
         &self,
         text: &AnnotatedString,

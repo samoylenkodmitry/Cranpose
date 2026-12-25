@@ -6,7 +6,7 @@ use cranpose_foundation::{ModifierNodeChain, NodeCapabilities, PACKED_CHAIN_WORD
 use cranpose_ui_graphics::{CornerRadii, Rect, RoundedCornerShape, Size};
 
 use super::{
-    DrawnText, ModifierNodeSlices,
+    DrawnText, DrawnTextRef, ModifierNodeSlices,
     snapshot::{
         background_draw_from_packed, chain_has_slice_work, collect_modifier_slices_into,
         try_collect_single_text_slice,
@@ -324,12 +324,29 @@ impl<'a> NodeSlices<'a> {
         }
     }
 
-    /// The text this node draws at `node_size`, when it has a measured layout.
+    /// Visits the text this node draws at `node_size` by reference, avoiding
+    /// `Arc` clones when refreshing an existing scene primitive.
+    #[inline]
+    pub fn with_drawn_text<R>(
+        &self,
+        node_size: Size,
+        visit: impl FnOnce(DrawnTextRef<'_>) -> R,
+    ) -> Option<R> {
+        let mut visit = Some(visit);
+        let mut result = None;
+        self.with_drawn_text_dyn(node_size, &mut |text| {
+            if let Some(visit) = visit.take() {
+                result = Some(visit(text));
+            }
+        });
+        result
+    }
+
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     #[cfg_attr(target_arch = "wasm32", inline(never))]
-    pub fn drawn_text(&self, node_size: Size) -> Option<DrawnText> {
+    fn with_drawn_text_dyn(&self, node_size: Size, visit: &mut dyn FnMut(DrawnTextRef<'_>)) {
         match self.0 {
-            Slices::Empty | Slices::SingleBackground { .. } => None,
+            Slices::Empty | Slices::SingleBackground { .. } => {}
             Slices::SingleText {
                 node,
                 ordinal,
@@ -338,14 +355,24 @@ impl<'a> NodeSlices<'a> {
                 let rect = parts
                     .and_then(|parts| parts.placed_coordinator_rect(ordinal as usize, node_size))
                     .unwrap_or_else(|| Rect::from_size(node_size));
-                node.with_node(|node| {
-                    node.as_any()
-                        .downcast_ref::<TextModifierNode>()?
-                        .drawn_text(rect)
-                })
+                let _visited: Option<bool> = node.with_node(|node| {
+                    Some(
+                        node.as_any()
+                            .downcast_ref::<TextModifierNode>()?
+                            .with_drawn_text(rect, visit),
+                    )
+                });
             }
-            Slices::Shared(shared) => shared.drawn_text(node_size),
+            Slices::Shared(shared) => {
+                let _visited: bool = shared.with_drawn_text_dyn(node_size, visit);
+            }
         }
+    }
+
+    /// The text this node draws at `node_size`, when it has a measured layout.
+    #[inline]
+    pub fn drawn_text(&self, node_size: Size) -> Option<DrawnText> {
+        self.with_drawn_text(node_size, |text| text.to_owned())
     }
 
     /// The shared `Rc` holding the slices for pointer hit-testing, when the
@@ -465,10 +492,7 @@ impl<'a> ChainSlices<'a> {
 }
 
 #[inline]
-fn classify_chain(chain: &ModifierNodeChain) -> ChainSlices<'_> {
-    if !chain_has_slice_work(chain) {
-        return ChainSlices::Empty;
-    }
+fn classify_non_empty_chain(chain: &ModifierNodeChain) -> ChainSlices<'_> {
     if let Some(words) = packed_words_of_chain(chain) {
         return if has_single_background(words) {
             ChainSlices::SingleBackground(words)
@@ -480,6 +504,14 @@ fn classify_chain(chain: &ModifierNodeChain) -> ChainSlices<'_> {
         Some((node, ordinal)) => ChainSlices::SingleText { node, ordinal },
         None => ChainSlices::General,
     }
+}
+
+#[inline]
+fn classify_chain(chain: &ModifierNodeChain) -> ChainSlices<'_> {
+    if !chain_has_slice_work(chain) {
+        return ChainSlices::Empty;
+    }
+    classify_non_empty_chain(chain)
 }
 
 // Synthesizes a standalone `ModifierNodeSlices` for a single-background packed
@@ -550,7 +582,8 @@ pub(crate) fn update_node_slices(
     if !freshness.is_stale() {
         return false;
     }
-    let _ = refresh_node_slices(modifier_chain, parts, density, SlicesFreshness::Stale);
+    let _slices: NodeSlices<'_> =
+        refresh_node_slices(modifier_chain, parts, density, SlicesFreshness::Stale);
     true
 }
 
@@ -597,10 +630,18 @@ pub(crate) fn refresh_node_slices<'a>(
             if !chain.capabilities().intersects(NodeCapabilities::DRAW) {
                 NodeSlices::EMPTY
             } else {
-                refresh_uncached_or_stale_slices(chain, cached, parts, density, false)
+                refresh_uncached_or_stale_slices(
+                    chain,
+                    cached,
+                    parts,
+                    density,
+                    SlicesFreshness::Fresh,
+                )
             }
         }
-        (true, cached) => refresh_uncached_or_stale_slices(chain, cached, parts, density, true),
+        (true, cached) => {
+            refresh_uncached_or_stale_slices(chain, cached, parts, density, SlicesFreshness::Stale)
+        }
     }
 }
 
@@ -610,11 +651,17 @@ fn refresh_uncached_or_stale_slices<'a>(
     cached: &'a mut Option<Rc<ModifierNodeSlices>>,
     parts: &'a Rc<LayoutParts>,
     density: DensitySource,
-    clear_if_inline: bool,
+    freshness: SlicesFreshness,
 ) -> NodeSlices<'a> {
-    match classify_chain(chain).into_inline_slices(parts) {
+    let stale = freshness.is_stale();
+    let classified = if stale && !chain_has_slice_work(chain) {
+        ChainSlices::Empty
+    } else {
+        classify_non_empty_chain(chain)
+    };
+    match classified.into_inline_slices(parts) {
         Some(slices) => {
-            if clear_if_inline {
+            if stale {
                 clear_cached_slice_slot(cached);
             }
             slices

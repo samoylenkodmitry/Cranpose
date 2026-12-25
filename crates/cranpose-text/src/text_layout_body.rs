@@ -7,6 +7,31 @@ use crate::{
     text_layout::{TextLayout, align_body_in_place},
 };
 
+/// Whether [`TextLayoutBody::try_measure_in_place`] may update the caller's
+/// stored widths and realign lines in place for the new constraint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactWidthUpdate {
+    /// Update widths and realign in place when unshared or lines do not move.
+    Allow,
+    /// Only accept `target` when `current` already holds its lines and width.
+    Keep,
+}
+
+/// Outcome of checking whether a compact [`TextLayoutBody`] can satisfy a new
+/// measurement constraint without laying the text out anew.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CompactMeasure {
+    /// Lines held and are now aligned for `target`; caller updates stored
+    /// constraint widths. Carries the measured paragraph width.
+    Aligned(f32),
+    /// Lines and width already stand for `target` under `current`; caller
+    /// keeps stored constraint widths. Carries the measured paragraph width.
+    Kept(f32),
+    /// Lines break differently or require mutating a shared body; caller must
+    /// lay the text out anew.
+    Missed,
+}
+
 /// The shared lines, glyphs, and identity of a laid-out paragraph in a single
 /// pointer (`8 B`).
 ///
@@ -28,6 +53,12 @@ impl TextLayoutBody {
         &self.0
     }
 
+    /// Number of strong handles sharing these lines and glyphs.
+    #[inline]
+    pub fn strong_count(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+
     /// Whether another layout or copy shares these lines and glyphs.
     #[inline]
     pub fn shares_lines(&self) -> bool {
@@ -46,6 +77,12 @@ impl TextLayoutBody {
         self.0.height
     }
 
+    /// The width the lines wrap at between `min_width` and `max_width`.
+    #[inline]
+    pub fn wrap_width(&self, min_width: f32, max_width: f32) -> f32 {
+        self.0.wrap_width(min_width, max_width)
+    }
+
     /// The width the paragraph takes laid out between `min_width` and
     /// `max_width`.
     #[inline]
@@ -59,13 +96,20 @@ impl TextLayoutBody {
         self.0.lines.baselines()
     }
 
+    /// Whether the paragraph wrapped at `current_wrap` breaks into the same
+    /// lines between `target`.
+    #[inline]
+    pub fn holds_wrap(&self, current_wrap: f32, target: (f32, f32)) -> bool {
+        let target_wrap = self.0.wrap_width(target.0, target.1);
+        self.0.holds_wrap(current_wrap, target_wrap)
+    }
+
     /// Whether the paragraph laid out between `current` breaks into the same
     /// lines between `target`.
     #[inline]
     pub fn holds(&self, current: (f32, f32), target: (f32, f32)) -> bool {
-        let target_wrap = self.0.wrap_width(target.0, target.1);
         let current_wrap = self.0.wrap_width(current.0, current.1);
-        self.0.holds_wrap(current_wrap, target_wrap)
+        self.holds_wrap(current_wrap, target)
     }
 
     /// Computes `(width, low, high)` in one pass for the max widths at which a
@@ -79,29 +123,45 @@ impl TextLayoutBody {
         (width, kept)
     }
 
-    /// Aligns the lines from `current` to `target` in place when this body
-    /// holds `target` and either no line moves or no other handle shares the
-    /// body. Returns `false`, leaving the body unchanged, otherwise.
-    pub fn try_align_in_place(
+    /// Checks whether this body satisfies `target` under `current` without
+    /// laying out anew, aligning in place when `update` is [`CompactWidthUpdate::Allow`].
+    pub fn try_measure_in_place(
         &mut self,
         current: (f32, f32),
         target: (f32, f32),
+        update: CompactWidthUpdate,
         align: TextAlign,
-    ) -> bool {
+    ) -> CompactMeasure {
         let target_wrap = self.0.wrap_width(target.0, target.1);
         let current_wrap = self.0.wrap_width(current.0, current.1);
         if !self.0.holds_wrap(current_wrap, target_wrap) {
-            return false;
+            return CompactMeasure::Missed;
         }
-        let width = self.0.width_at(target_wrap, target.0);
-        if !self.0.lines_move(width, align) {
-            return true;
+        if update == CompactWidthUpdate::Allow {
+            let width = self.0.width_at(target_wrap, target.0);
+            if !self.0.lines_move(width, align) {
+                return CompactMeasure::Aligned(width.min(target.1));
+            }
+            if let Some(body) = Arc::get_mut(&mut self.0) {
+                align_body_in_place(body, width, align);
+                return CompactMeasure::Aligned(width.min(target.1));
+            }
         }
-        let Some(body) = Arc::get_mut(&mut self.0) else {
-            return false;
+        if target.0.to_bits() != current.0.to_bits() {
+            return CompactMeasure::Missed;
+        }
+        let width = self.0.width_at(current_wrap, current.0);
+        let (low, high) = self.0.max_widths_kept_at(current.0, current_wrap, width);
+        let (low, high) = if current.1 < width {
+            (current.1, current.1)
+        } else {
+            (low.max(width), high)
         };
-        align_body_in_place(body, width, align);
-        true
+        if low <= target.1 && target.1 <= high {
+            CompactMeasure::Kept(width.min(current.1))
+        } else {
+            CompactMeasure::Missed
+        }
     }
 
     /// Returns a body aligned for `target`, sharing this allocation when no
@@ -129,6 +189,34 @@ impl TextLayoutBody {
     pub fn to_layout(&self, (min_width, max_width): (f32, f32)) -> TextLayout {
         TextLayout::from_arc_and_widths(Arc::clone(&self.0), (min_width, max_width))
     }
+
+    /// Computes width, wrap, overflow, and paint metadata for `widths` without
+    /// cloning the underlying `Arc`.
+    #[inline]
+    pub fn metrics_at(&self, (min_width, max_width): (f32, f32)) -> (f32, f32, bool, bool, bool) {
+        let wrap = self.0.wrap_width(min_width, max_width);
+        let width = self.0.width_at(wrap, min_width);
+        let did_overflow_width = self.0.widest > width || width > max_width;
+        let (synthesizes, has_glyphs) = self.0.draw_flags();
+        (width, wrap, did_overflow_width, synthesizes, has_glyphs)
+    }
+
+    /// Whether the paragraph had more lines than its line limit.
+    #[inline]
+    pub fn did_overflow_height(&self) -> bool {
+        self.0.did_overflow_height()
+    }
+
+    /// The synthesized bold or italic style requested by glyphs in this body.
+    #[inline]
+    pub fn synthesized_style(&self) -> SynthesizedStyle {
+        let (synthesizes, _) = self.0.draw_flags();
+        if synthesizes {
+            self.0.synthesized()
+        } else {
+            SynthesizedStyle::default()
+        }
+    }
 }
 
 #[expect(
@@ -136,8 +224,7 @@ impl TextLayoutBody {
     reason = "compact body conversion in its own module"
 )]
 impl TextLayout {
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[inline]
     pub(crate) fn from_arc_and_widths(
         body: Arc<LayoutBody>,
         (min_width, max_width): (f32, f32),
@@ -145,8 +232,7 @@ impl TextLayout {
         let wrap = body.wrap_width(min_width, max_width);
         let width = body.width_at(wrap, min_width);
         let did_overflow_width = body.widest > width || width > max_width;
-        let synthesizes = body.synthesized() != SynthesizedStyle::default();
-        let has_glyphs = body.glyphs.len() > 0;
+        let (synthesizes, has_glyphs) = body.draw_flags();
         Self {
             body,
             width,
@@ -157,33 +243,34 @@ impl TextLayout {
         }
     }
 
-    /// Packs `self` into a single-pointer [`TextLayoutBody`] when every
-    /// width-dependent field can be reconstructed bit-for-bit from `widths`.
-    /// Returns `Err(self)` unchanged otherwise.
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
-    pub fn into_compact_body(
-        self,
-        (min_width, max_width): (f32, f32),
-    ) -> Result<TextLayoutBody, Self> {
-        let wrap = self.body.wrap_width(min_width, max_width);
-        let width = self.body.width_at(wrap, min_width);
-        let did_overflow_width = self.body.widest > width || width > max_width;
-        if wrap.to_bits() == self.wrap.to_bits()
-            && width.to_bits() == self.width.to_bits()
-            && did_overflow_width == self.did_overflow_width
-        {
-            Ok(TextLayoutBody(self.body))
-        } else {
-            Err(self)
+    /// Updates `self` in place from `body` at `widths`, skipping `Arc`
+    /// reference-count traffic when `self` already holds the same body.
+    #[inline]
+    pub fn assign_body(&mut self, body: &TextLayoutBody, widths: (f32, f32)) {
+        if !Arc::ptr_eq(&self.body, &body.0) {
+            self.body = Arc::clone(&body.0);
         }
+        (
+            self.width,
+            self.wrap,
+            self.did_overflow_width,
+            self.synthesizes,
+            self.has_glyphs,
+        ) = body.metrics_at(widths);
     }
 
     /// Moves the underlying shared body out as a [`TextLayoutBody`] for
-    /// retirement/reuse.
+    /// compact storage or retirement.
     #[inline]
     pub fn into_body(self) -> TextLayoutBody {
         TextLayoutBody(self.body)
+    }
+
+    /// Moves the underlying shared body out alongside the wrap width it was
+    /// laid out at.
+    #[inline]
+    pub fn into_body_with_wrap(self) -> (f32, TextLayoutBody) {
+        (self.wrap, TextLayoutBody(self.body))
     }
 
     /// Wraps an owned [`TextLayoutBody`] so [`crate::TextLayouter::layout_into`]

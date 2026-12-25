@@ -447,6 +447,7 @@ impl TextLayout {
         body.set_synthesized(synthesized);
         self.synthesizes = synthesized != SynthesizedStyle::default();
         self.has_glyphs = body.glyphs.len() > 0;
+        body.set_draw_flags((self.synthesizes, self.has_glyphs));
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
         update_glyph_reach(body, ink_reach);

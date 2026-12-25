@@ -103,7 +103,11 @@ impl SingleLineRun {
             return None;
         }
         let raw_flags = line.flags.to_raw();
-        debug_assert_eq!(raw_flags & SINGLE_RTL_BIT, 0);
+        debug_assert_eq!(
+            raw_flags & SINGLE_RTL_BIT,
+            0,
+            "LineFlags does not use SINGLE_RTL_BIT"
+        );
         let flags_and_rtl = raw_flags
             | if line.level.is_rtl() {
                 SINGLE_RTL_BIT
@@ -486,6 +490,11 @@ impl BodyLines {
             Self::SingleExtra { extra, .. } => extra.single.as_mut(),
             _ => None,
         }
+    }
+
+    #[inline]
+    pub(crate) fn is_single(&self) -> bool {
+        matches!(self, Self::Single { .. })
     }
 
     #[inline]
