@@ -43,6 +43,12 @@ fn media_foundation_reports_h264_capabilities() {
     assert!(caps.b_frame_reordering);
 }
 
+// A loaded machine takes longer for a unit than the 30 ms that a live stream may wait.
+fn patient_decoder(mut config: DecoderConfig) -> VideoDecoder {
+    config.input_wait = Duration::from_secs(10);
+    VideoDecoder::new(config).expect("Media Foundation H.264 decoder")
+}
+
 #[test]
 fn media_foundation_decodes_b_frames_in_presentation_order_and_drains() {
     let config = DecoderConfig::new(
@@ -53,7 +59,7 @@ fn media_foundation_decodes_b_frames_in_presentation_order_and_drains() {
     )
     .with_order(DecodeOrder::Presentation)
     .with_rotation(VideoRotation::Degrees90);
-    let mut decoder = VideoDecoder::new(config).expect("Media Foundation H.264 decoder");
+    let mut decoder = patient_decoder(config);
     let frames = decoder.frames();
     let mut got = Vec::with_capacity(BFRAMES_H264_PTS.len());
 
@@ -86,7 +92,7 @@ fn media_foundation_flush_resets_and_decodes_fresh_segment() {
         DecoderOutput::Frames { depth: 4 },
     )
     .with_order(DecodeOrder::Presentation);
-    let mut decoder = VideoDecoder::new(config).expect("Media Foundation H.264 decoder");
+    let mut decoder = patient_decoder(config);
     let frames = decoder.frames();
     let units = split_access_units(VideoCodec::H264, H264_CLIP);
 

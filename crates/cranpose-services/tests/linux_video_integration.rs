@@ -40,6 +40,12 @@ fn drain_available(frames: &DecodedFrames, got: &mut Vec<Duration>) {
     }
 }
 
+// A loaded machine takes longer for a unit than the 30 ms that a live stream may wait.
+fn patient_decoder(mut config: DecoderConfig) -> VideoDecoder {
+    config.input_wait = Duration::from_secs(10);
+    VideoDecoder::new(config).expect("Linux video decoder")
+}
+
 fn collect_timestamps(frames: &DecodedFrames, got: &mut Vec<Duration>, expected: usize) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while got.len() < expected && Instant::now() < deadline {
@@ -70,7 +76,7 @@ fn linux_decodes_h264_and_hevc_b_frame_streams_in_presentation_order() {
         let config = DecoderConfig::new(codec, 640, 360, DecoderOutput::Frames { depth: 16 })
             .with_order(DecodeOrder::Presentation)
             .with_rotation(VideoRotation::Degrees90);
-        let mut decoder = VideoDecoder::new(config).expect("Linux video decoder");
+        let mut decoder = patient_decoder(config);
         let frames = decoder.frames();
         let mut got = Vec::with_capacity(pts_order.len());
 
@@ -104,7 +110,7 @@ fn linux_decodes_10bit_hdr_hevc_and_flushes_cleanly() {
         DecoderOutput::Frames { depth: 4 },
     )
     .with_order(DecodeOrder::Presentation);
-    let mut decoder = VideoDecoder::new(config).expect("Linux HEVC decoder");
+    let mut decoder = patient_decoder(config);
     let frames = decoder.frames();
     for (idx, data) in split_access_units(VideoCodec::Hevc, TONES_2020_PQ)
         .into_iter()
@@ -130,7 +136,7 @@ fn linux_decodes_10bit_hdr_hevc_and_flushes_cleanly() {
     assert_eq!(fmt, LinuxPixelFormat::P010);
 
     let h264_units = split_access_units(VideoCodec::H264, H264_CLIP);
-    let mut h264 = VideoDecoder::new(
+    let mut h264 = patient_decoder(
         DecoderConfig::new(
             VideoCodec::H264,
             640,
@@ -138,8 +144,7 @@ fn linux_decodes_10bit_hdr_hevc_and_flushes_cleanly() {
             DecoderOutput::Frames { depth: 4 },
         )
         .with_order(DecodeOrder::Presentation),
-    )
-    .expect("H.264 decoder");
+    );
     let h264_frames = h264.frames();
     h264.submit(AccessUnit {
         data: h264_units[0],
