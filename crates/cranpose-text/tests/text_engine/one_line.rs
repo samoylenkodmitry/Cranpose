@@ -369,8 +369,12 @@ fn overflowing_unwrapped_rtl_single_line_matches_slow_path_and_hit_tests() {
 #[test]
 fn fallback_font_single_line_uses_fallback_extent_and_matches_slow_path() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO), typeface(DEVANAGARI_VF)]);
+    let devanagari_only = FontFamilyResolver::new([typeface(DEVANAGARI_VF)]);
     let latin_only = FontFamilyResolver::new([typeface(ROBOTO)]);
-    let text = "नमस्ते दुनिया";
+    // Keep pure Devanagari text so Roboto is not pulled in for ASCII spaces,
+    // exercising the single-face (`faces.len() == 1`) fallback fast path.
+    let text = "नमस्तेनमस्तेनमस्ते";
+    let split = "नमस्ते".len();
     let paragraph = ParagraphStyle::default();
     let lengths = ParagraphLengths::default();
     let options = TextLayoutOptions {
@@ -380,58 +384,49 @@ fn fallback_font_single_line_uses_fallback_extent_and_matches_slow_path() {
         min_lines: 1,
     };
 
+    let (fallback, slow) = single_and_split_layouts(
+        &resolver,
+        text,
+        split,
+        (16.0, &paragraph, lengths),
+        (0.0, 48.0),
+        options,
+    );
     let family = FontFamily::Default;
     let spans = [span(0..text.len(), &family, 400)];
-    let spaced = format!("{text} ");
-    let spaced_spans = [span(0..spaced.len(), &family, 400)];
-
+    let input = LayoutInput {
+        text,
+        spans: &spans,
+        placeholders: None,
+        paragraph: &paragraph,
+        lengths,
+        min_width: 0.0,
+        max_width: 48.0,
+        options,
+    };
     let mut layouter = TextLayouter::default();
-    let fallback = layouter.layout(
-        &LayoutInput {
-            text,
-            spans: &spans,
-            placeholders: None,
-            paragraph: &paragraph,
-            lengths,
-            min_width: 0.0,
-            max_width: 48.0,
-            options,
-        },
-        &resolver,
-    );
-    let slow = layouter.layout(
-        &LayoutInput {
-            text: &spaced,
-            spans: &spaced_spans,
-            placeholders: None,
-            paragraph: &paragraph,
-            lengths,
-            min_width: 0.0,
-            max_width: 48.0,
-            options,
-        },
-        &resolver,
-    );
+    let direct_fallback = layouter.layout(&input, &devanagari_only);
     let latin = layouter.layout(
         &LayoutInput {
             text: "hello",
             spans: &[span(0..5, &family, 400)],
-            placeholders: None,
-            paragraph: &paragraph,
-            lengths,
-            min_width: 0.0,
-            max_width: 200.0,
-            options,
+            ..input
         },
         &latin_only,
     );
 
     assert!(fallback.height() > latin.height());
-    assert!(fallback.line_baseline(0) > latin.line_baseline(0));
-    assert_eq!(fallback.height().to_bits(), slow.height().to_bits());
-    assert_eq!(fallback.baselines(), slow.baselines());
-    assert_eq!(fallback.glyph_reach(), slow.glyph_reach());
-    assert_eq!(fallback.width().to_bits(), slow.width().to_bits());
+    assert_eq!(
+        fallback.height().to_bits(),
+        direct_fallback.height().to_bits()
+    );
+    assert_eq!(fallback.baselines(), direct_fallback.baselines());
+    assert_eq!(fallback.glyph_reach(), direct_fallback.glyph_reach());
+    assert_eq!(
+        fallback.width().to_bits(),
+        direct_fallback.width().to_bits()
+    );
+    assert_full_parity(&fallback, &slow, text, "fallback font");
     assert!(fallback.did_overflow_width());
 }
 
