@@ -128,6 +128,9 @@ pub(crate) struct RecomposeScopeInner {
     /// How many subscriptions the body running now read in order, or
     /// [`DIVERGED`] or [`NOT_READING`].
     read_cursor: Cell<u32>,
+    // Cached single subscription for the 1-state fast path in `note_state_read`,
+    // matching `RestartPart::subscriptions == [id] && run.is_none()`.
+    fast_state: Cell<Option<StateId>>,
     // `None` until a body of the scope reads a state, a state invalidates it
     // or a hand-written closure recomposes it: most scopes need none.
     restart: Cell<Option<Box<RestartPart>>>,
@@ -188,6 +191,7 @@ impl RecomposeScopeInner {
             slots_storage_key: Cell::new(0),
             slots_runtime_state: Cell::new(None),
             read_cursor: Cell::new(NOT_READING),
+            fast_state: Cell::new(None),
             restart: Cell::new(None),
         }
     }
@@ -201,6 +205,7 @@ impl Drop for RecomposeScopeInner {
     fn drop(&mut self) {
         note_scope_activity_change();
         let id = self.id();
+        self.fast_state.set(None);
         self.runtime.decrement_live_recompose_scope_count();
         if let Some(reads) = self.restart.take() {
             let RestartPart {

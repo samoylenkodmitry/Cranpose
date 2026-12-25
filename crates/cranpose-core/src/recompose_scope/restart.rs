@@ -76,18 +76,43 @@ impl RecomposeScopeInner {
     pub(super) fn update_restart<R>(&self, update: impl FnOnce(&mut RestartPart) -> R) -> R {
         self.with_restart(|part| update(part.get_or_insert_default()))
     }
+
+    pub(super) fn sync_fast_state(&self, subscriptions: &[StateId]) {
+        self.fast_state
+            .set((subscriptions.len() == 1).then(|| subscriptions[0]));
+    }
 }
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl RecomposeScope {
     pub(crate) fn record_state_subscription(&self, state_id: StateId) {
-        self.inner
-            .update_restart(|reads| push_unique_state_id(&mut reads.subscriptions, state_id));
+        self.inner.update_restart(|reads| {
+            push_unique_state_id(&mut reads.subscriptions, state_id);
+            if reads.run.is_none() {
+                self.inner.sync_fast_state(&reads.subscriptions);
+            }
+        });
     }
 
     // Starts collecting the states a body of the scope reads.
     pub(crate) fn begin_reads(&self) {
         self.inner.read_cursor.set(0);
+    }
+
+    // Fast path for a scope subscribed to a single state whose body keeps
+    // reading only that state: checks `fast_state` and updates `read_cursor`
+    // without cloning `RecomposeScope` or unboxing `RestartPart`.
+    #[inline]
+    pub(crate) fn try_fast_note_read(&self, state_id: StateId) -> bool {
+        if self.inner.fast_state.get() != Some(state_id) {
+            return false;
+        }
+        let cursor = self.inner.read_cursor.get();
+        if cursor <= 1 {
+            self.inner.read_cursor.set(1);
+            return true;
+        }
+        false
     }
 
     // Notes that the body running now read `state_id`. While the body reads
@@ -123,6 +148,7 @@ impl RecomposeScope {
             run.push(state_id);
             reads.run = Some(run);
             self.inner.read_cursor.set(DIVERGED);
+            self.inner.fast_state.set(None);
             ScopeRead::Collected
         })
     }
@@ -141,8 +167,11 @@ impl RecomposeScope {
         let ran = run == BodyRun::Ran;
         let cursor = self.inner.read_cursor.replace(NOT_READING);
         // A skipped body that read in order keeps the subscriptions as they
-        // are.
-        if cursor == NOT_READING || (!ran && cursor != DIVERGED) {
+        // are, as does a 1-state body that read its single fast-slot state.
+        if cursor == NOT_READING
+            || (!ran && cursor != DIVERGED)
+            || (cursor == 1 && self.inner.fast_state.get().is_some())
+        {
             return;
         }
         self.settle_reads(cursor, ran);
@@ -156,6 +185,7 @@ impl RecomposeScope {
         let runtime = &self.inner.runtime;
         self.inner.with_restart(|reads| {
             let Some(reads) = reads.as_deref_mut() else {
+                self.inner.fast_state.set(None);
                 return;
             };
             let subscribed = &mut reads.subscriptions;
@@ -169,6 +199,7 @@ impl RecomposeScope {
                         }
                     }
                     subscribed.truncate(read);
+                    self.inner.sync_fast_state(subscribed);
                 }
                 return;
             }
@@ -187,6 +218,7 @@ impl RecomposeScope {
                     push_unique_state_id(subscribed, state_id);
                 }
             }
+            self.inner.sync_fast_state(subscribed);
         });
     }
 
@@ -220,6 +252,13 @@ impl RecomposeScope {
     #[inline(never)]
     pub(super) fn note_running_write(&self, state_id: StateId) {
         let cursor = self.inner.read_cursor.get();
+        if cursor == NOT_READING || cursor == 0 {
+            return;
+        }
+        if cursor == 1 && self.inner.fast_state.get() == Some(state_id) {
+            self.request_pending_recompose();
+            return;
+        }
         let read = self.inner.read_restart(|reads| {
             reads.is_some_and(|reads| {
                 if cursor == DIVERGED {

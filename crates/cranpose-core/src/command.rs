@@ -39,6 +39,11 @@ impl DirtyBubble {
         semantics: true,
     };
 
+    #[inline]
+    pub(crate) fn bits(self) -> u8 {
+        u8::from(self.layout) | (u8::from(self.measure) << 1) | (u8::from(self.semantics) << 2)
+    }
+
     /// Marks `node_id` with the bubble's flags and every ancestor up to the
     /// root as having a dirty descendant.
     pub(crate) fn apply(self, applier: &mut dyn Applier, node_id: NodeId) {
@@ -277,6 +282,28 @@ impl DeferredChildCleanupQueue {
 }
 
 impl Command {
+    #[inline]
+    pub(crate) fn may_reparent(&self) -> bool {
+        match self {
+            Self::BubbleDirty { .. }
+            | Self::SyncChildren {
+                expected_children: None,
+                ..
+            } => false,
+            Self::RemoveNode { .. }
+            | Self::AttachChild { .. }
+            | Self::InsertChild { .. }
+            | Self::MoveChild { .. }
+            | Self::RemoveChild { .. }
+            | Self::DetachChild { .. }
+            | Self::SyncChildren {
+                expected_children: Some(_),
+                ..
+            }
+            | Self::Callback(_) => true,
+        }
+    }
+
     pub(crate) fn callback(
         callback: impl FnOnce(&mut dyn Applier) -> Result<(), NodeError> + 'static,
     ) -> Self {

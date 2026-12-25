@@ -199,6 +199,32 @@ impl SlotTable {
         }
     }
 
+    pub(super) fn peek_in_place_node_at(
+        &self,
+        group_index: usize,
+        node_index: usize,
+        mixed_source: crate::Key,
+        parent_hint: Option<NodeId>,
+        child_groups_before: u32,
+    ) -> Option<(NodeId, u32)> {
+        let record = self.group_node_records_at(group_index).get(node_index)?;
+        if record.parent_id.get() != parent_hint
+            || record.lifecycle() != super::NodeLifecycle::Active
+            || record.has_spilled_child_groups()
+            || u32::from(record.inline_child_groups_before()) != child_groups_before
+        {
+            return None;
+        }
+        let matches_source = if let Some(target_id) = self.source_interner.lookup(mixed_source) {
+            record.source_id() == target_id
+        } else if self.source_interner.is_full() {
+            self.group_side.node_source(record, &self.source_interner) == mixed_source
+        } else {
+            false
+        };
+        matches_source.then(|| (record.id(), record.generation))
+    }
+
     pub(super) fn rotate_node_record_to_cursor_at(
         &mut self,
         group_index: usize,

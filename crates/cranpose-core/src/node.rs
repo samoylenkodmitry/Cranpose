@@ -3,8 +3,7 @@ use std::any::{Any, TypeId};
 use smallvec::SmallVec;
 
 use crate::{
-    Applier, Command, Composer, DirtyBubble, NodeError, NodeId, composer_context,
-    with_current_composer,
+    Applier, Composer, DirtyBubble, NodeError, NodeId, composer_context, with_current_composer,
 };
 
 /// Runs `f` on the node `id` as an `N`, using the current composer. Returns an error if the node
@@ -331,14 +330,7 @@ pub fn bubble_layout_dirty_in_composer<N: Node + 'static>(node_id: NodeId) {
 /// mutating nodes via `with_node_mut`.
 pub fn bubble_measure_dirty_in_composer(node_id: NodeId) {
     with_current_composer(|composer| {
-        composer.queue_command(Command::BubbleDirty {
-            node_id,
-            bubble: DirtyBubble {
-                layout: false,
-                measure: true,
-                semantics: false,
-            },
-        });
+        composer.queue_dirty_bubble(node_id, DirtyBubble::MEASURE);
     });
 }
 

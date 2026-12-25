@@ -3,6 +3,7 @@ mod blocking_work;
 mod callback_parameters;
 mod computed_locals;
 mod computed_state;
+mod cut2_observer_composer;
 mod deferred_parent_retention;
 mod derived_state_closure;
 mod derived_state_owner;

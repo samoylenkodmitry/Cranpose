@@ -25,9 +25,7 @@ mod table;
 mod types;
 mod validate;
 mod writer;
-pub(crate) use writer::FinalizedPassLeftovers;
-#[cfg(target_arch = "wasm32")]
-pub(crate) use writer::FoundNodeRecord;
+pub(crate) use writer::{FinalizedPassLeftovers, FoundNodeRecord, InPlaceParent, PeekNodeOutcome};
 
 #[cfg(test)]
 mod tests;

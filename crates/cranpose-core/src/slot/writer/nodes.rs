@@ -198,6 +198,21 @@ pub(crate) struct FoundNodeRecord {
     pub(crate) generation: u32,
 }
 
+// Whether in-place cursor reuse may advance immediately for an unmoved emit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InPlaceParent {
+    Disabled,
+    Hint(Option<NodeId>),
+}
+
+// Result of inspecting the open group's node records before emitting a node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PeekNodeOutcome {
+    Missing,
+    Adopt(FoundNodeRecord),
+    ReusedInPlace(FoundNodeRecord),
+}
+
 impl SlotWriteSession<'_> {
     fn open_node_group(&self) -> Option<(usize, usize)> {
         let frame = self.state.group_stack.last()?;
@@ -276,6 +291,64 @@ impl SlotWriteSession<'_> {
             id,
             generation,
         })
+    }
+
+    // Inspects the current cursor for an unmoved in-place node reuse, advancing
+    // `node_cursor` when `source`, `parent_hint`, lifecycle, and child-group placement
+    // already match the recorded slot.
+    pub(crate) fn peek_and_reuse_in_place(
+        &mut self,
+        source: crate::Key,
+        parent_hint: Option<NodeId>,
+    ) -> Option<FoundNodeRecord> {
+        let frame = self.state.group_stack.last()?;
+        if frame.old_node_len == 0 {
+            return None;
+        }
+        let group_index = self
+            .table
+            .open_group_index(frame.group_anchor, frame.group_index)?;
+        let mixed = self.state.mix_branch_fold(source);
+        let index = frame.node_cursor;
+        let (id, generation) = self.table.peek_in_place_node_at(
+            group_index,
+            index,
+            mixed,
+            parent_hint,
+            frame.ended_children,
+        )?;
+        if let Some(frame) = self.state.group_stack.last_mut() {
+            frame.advance_node_cursor();
+        }
+        Some(FoundNodeRecord {
+            index,
+            id,
+            generation,
+        })
+    }
+
+    pub(crate) fn peek_node_for_emit(
+        &mut self,
+        source: crate::Key,
+        skip_matches: usize,
+        in_place: InPlaceParent,
+    ) -> PeekNodeOutcome {
+        if skip_matches == 0
+            && let InPlaceParent::Hint(parent_hint) = in_place
+            && let Some(found) = self.peek_and_reuse_in_place(source, parent_hint)
+        {
+            return PeekNodeOutcome::ReusedInPlace(found);
+        }
+        match self.peek_node_record_by_source(source, skip_matches) {
+            Some(found) => PeekNodeOutcome::Adopt(found),
+            None => PeekNodeOutcome::Missing,
+        }
+    }
+
+    pub(crate) fn rewind_node_cursor(&mut self) {
+        if let Some(frame) = self.state.group_stack.last_mut() {
+            frame.node_cursor = frame.node_cursor.saturating_sub(1);
+        }
     }
 
     /// Moves `found` to the node cursor and records its node there.
