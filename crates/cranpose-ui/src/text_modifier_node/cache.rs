@@ -13,7 +13,7 @@ use crate::{
 };
 
 const BODY_FLAG_FIXED_WIDTH: u8 = 1 << 0;
-const BODY_FLAG_MEASURED: u8 = 1 << 1;
+pub(super) const BODY_FLAG_MEASURED: u8 = 1 << 1;
 const BODY_FLAG_IN_CACHE: u8 = 1 << 2;
 
 // A cached layout entry borrowed from `TextLayoutCache` without forcing an
@@ -27,7 +27,6 @@ pub(super) enum MeasuredEntry<'a> {
 }
 
 impl MeasuredEntry<'_> {
-    #[inline]
     pub(super) fn size(&self) -> Size {
         match self {
             Self::Compact { widths, body } => compact_size(body, *widths),
@@ -35,7 +34,6 @@ impl MeasuredEntry<'_> {
         }
     }
 
-    #[inline]
     pub(super) fn alignment_lines(&self) -> cranpose_ui_layout::AlignmentLines {
         match self {
             Self::Compact { body, .. } => compact_alignment_lines(body),
@@ -71,7 +69,7 @@ fn compact_size(body: &TextLayoutBody, (min_width, max_width): (f32, f32)) -> Si
     )
 }
 
-#[inline]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
 fn compact_kept_size_and_widths(
     body: &TextLayoutBody,
     (min_width, max_width): (f32, f32),
@@ -97,7 +95,7 @@ fn compact_kept_size_and_widths(
 }
 
 #[inline]
-fn compact_widths(flags: u8, max_width: f32) -> (f32, f32) {
+pub(super) fn compact_widths(flags: u8, max_width: f32) -> (f32, f32) {
     let min_width = if (flags & BODY_FLAG_FIXED_WIDTH) != 0 {
         max_width
     } else {
@@ -115,6 +113,11 @@ impl LayoutStamp {
     #[inline]
     pub(super) fn now() -> Self {
         Self(crate::render_state::text_layout_stamp())
+    }
+
+    #[inline]
+    pub(super) fn matches_short(self, stamp: u16) -> bool {
+        u32::from(stamp) == self.0
     }
 }
 
@@ -328,14 +331,7 @@ impl KeptLayouts {
         for kept in self.layouts.drain(..) {
             if let Some(context) = context {
                 match kept.item {
-                    KeptItem::Compact { in_cache: true, .. } => {
-                        kept_string = true;
-                    }
-                    KeptItem::Compact {
-                        in_cache: false,
-                        body,
-                        ..
-                    } => {
+                    KeptItem::Compact { body, .. } => {
                         context.text.retire_body_only(body);
                     }
                     KeptItem::Prepared(layout) => {
@@ -670,7 +666,7 @@ impl TextLayoutCache {
 
     // The size of the layout held for `bounds` and the max widths that keep
     // it; `None` when the cache holds none.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(super) fn find_kept(
         &self,
         bounds: TextBounds,
@@ -697,7 +693,7 @@ impl TextLayoutCache {
     // which nothing else holds, realigned in place where it breaks into the
     // same lines there, as a width that animates asks for each frame, or one
     // that stands for the bounds as it is. `None` when none does.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(super) fn measure_in(
         &mut self,
         bounds: TextBounds,
@@ -791,10 +787,8 @@ impl TextLayoutCache {
                 widths: bounds.widths,
             });
         match std::mem::replace(part, unlaid) {
-            Self::OneBody { flags, body, .. } => {
-                if (flags & BODY_FLAG_IN_CACHE) == 0
-                    && let Some(context) = context
-                {
+            Self::OneBody { body, .. } => {
+                if let Some(context) = context {
                     context.text.retire_body(replaced, body);
                 }
             }
@@ -818,7 +812,7 @@ impl TextLayoutCache {
     // Holds a compact `body` laid out between `widths` first, inline in
     // `OneBody` when the cache is empty and `widths`/`now` fit, or in `Many`
     // without allocating an `Rc<PreparedTextLayout>`.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(super) fn push_front_compact(
         &mut self,
         widths: (f32, f32),

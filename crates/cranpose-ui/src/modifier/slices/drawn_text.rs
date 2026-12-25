@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use cranpose_text::{RenderString, SharedTextStyle, TextLayout, TextOverflow};
 use cranpose_ui_graphics::{Rect, Size};
@@ -30,7 +30,7 @@ pub(super) fn drawn_text_for_slice(text: TextSliceRef<'_>, node_size: Size) -> O
             let prepared = field.layout.measured_layout(&field.style);
             Some(DrawnText {
                 rect,
-                pan: Some(field.pan.clone()),
+                pan: Some(Rc::clone(&field.pan)),
                 text: Arc::clone(&prepared.text),
                 visual_style: prepared.visual_style.clone(),
                 layout: prepared.layout.clone(),

@@ -263,7 +263,7 @@ impl LayoutBody {
         self.advance
     }
 
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn max_widths_kept_at(&self, min_width: f32, wrap: f32, width: f32) -> (f32, f32) {
         if !self.follows_max() {
             (f32::NEG_INFINITY, f32::INFINITY)
@@ -285,7 +285,7 @@ impl LayoutBody {
         }
     }
 
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn holds_wrap(&self, current_wrap: f32, target_wrap: f32) -> bool {
         match self.hold() {
             Some(hold) => hold.min <= target_wrap && target_wrap < hold.max,
@@ -402,7 +402,7 @@ impl LayoutBody {
 
     // The width the lines wrap at between `min_width` and `max_width`, as
     // Compose's `finalMaxWidth` gives it.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn wrap_width(&self, min_width: f32, max_width: f32) -> f32 {
         let max_width = if self.follows_max() {
             max_width
@@ -426,7 +426,7 @@ impl LayoutBody {
     }
 
     // `width_between` for `wrap`, the width its lines wrap at.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn width_at(&self, wrap: f32, min_width: f32) -> f32 {
         if self.lines.is_single() {
             wrap

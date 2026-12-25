@@ -32,7 +32,7 @@ const _: () = assert!(
 );
 
 impl CachedEntry {
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn is_held_alone(&self) -> bool {
         match self {
             Self::Compact { body, .. } => !body.shares_lines(),
@@ -40,7 +40,7 @@ impl CachedEntry {
         }
     }
 
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn matches(&self, frame: TextFrame) -> bool {
         match self {
             Self::Compact { wrap, body } => {
@@ -69,7 +69,7 @@ enum Widths {
 const _: () = assert!(size_of::<Widths>() <= 24, "Widths stays at most 24 B");
 
 impl Widths {
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn find(&self, frame: TextFrame) -> Option<CachedEntry> {
         match self {
             Self::Empty => None,
@@ -150,7 +150,7 @@ impl Widths {
 
     // The newest layout of a text the full cache let go, when the cache alone
     // held it on a heap with `headroom` to spare.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn take_held_alone(self, headroom: MemoryHeadroom) -> Option<CachedEntry> {
         if headroom != MemoryHeadroom::Ample {
             return None;

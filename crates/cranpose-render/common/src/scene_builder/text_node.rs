@@ -69,8 +69,8 @@ pub(super) fn translate_leaf_text(
         return Some(false);
     };
     let before_own = translated.own_draws(store.layer(container), || true);
-    let parts = TextNodeParts::of(translated.node_id, slices, layout_state.size());
-    if !refresh_text_node(drawn_text(store, container)?, parts) {
+    let mut parts = TextNodeParts::of(translated.node_id, slices, layout_state.size());
+    if !refresh_text_node(drawn_text(store, container)?, &mut parts) {
         return None;
     }
     // A label holds no records beneath it, so only its own slices publish.
@@ -158,16 +158,19 @@ fn text_primitive_from_drawn(node_id: NodeId, drawn: DrawnText) -> TextPrimitive
     })
 }
 
-pub(super) fn text_node_from_parts(parts: TextNodeParts) -> Option<TextPrimitiveNode> {
-    Some(text_primitive_from_drawn(parts.node_id, parts.drawn?))
+pub(super) fn text_node_from_parts(parts: &mut TextNodeParts) -> Option<TextPrimitiveNode> {
+    Some(text_primitive_from_drawn(
+        parts.node_id,
+        parts.drawn.take()?,
+    ))
 }
 
 // Writes the text of `parts` into `drawn`, the text its node drew before: a
 // style that stays keeps its paint, for the same text and for another without
 // spans, as a ticker shows each frame. False, leaving `drawn` as it was, when
 // the node draws no text now.
-pub(super) fn refresh_text_node(drawn: &mut TextPrimitiveNode, parts: TextNodeParts) -> bool {
-    let Some(text) = parts.drawn else {
+pub(super) fn refresh_text_node(drawn: &mut TextPrimitiveNode, parts: &mut TextNodeParts) -> bool {
+    let Some(text) = parts.drawn.take() else {
         return false;
     };
     let same_text = Arc::ptr_eq(&drawn.render_text, &text.text);

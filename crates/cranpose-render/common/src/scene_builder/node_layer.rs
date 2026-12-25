@@ -270,8 +270,8 @@ impl<'a> NodeContent<'a> {
         );
         if self.slices.has_text() {
             let node_id = self.draws.commands.node_id;
-            let text = TextNodeParts::of(node_id, self.slices, self.draws.target.size);
-            list.extend(text_item(store, own, text));
+            let mut text = TextNodeParts::of(node_id, self.slices, self.draws.target.size);
+            list.extend(text_item(store, own, &mut text));
         }
         over
     }

@@ -392,10 +392,9 @@ impl TextModifierNode {
         ))
     }
 
-    #[inline]
     fn build_drawn_text(
         &self,
-        entry: MeasuredEntry<'_>,
+        entry: &MeasuredEntry<'_>,
         rare: Option<&RareTextOptions>,
         rect: cranpose_ui_graphics::Rect,
     ) -> crate::DrawnText {
@@ -405,7 +404,7 @@ impl TextModifierNode {
                 pan: None,
                 text: Arc::clone(&self.text),
                 visual_style: self.style.clone(),
-                layout: body.to_layout(widths),
+                layout: body.to_layout(*widths),
                 overflow: self.overflow_with_rare(rare),
             },
             MeasuredEntry::Prepared(prepared) => crate::DrawnText {
@@ -506,28 +505,48 @@ impl TextModifierNode {
 
     // Returns the text drawn for `rect` without allocating an
     // `Rc<PreparedTextLayout>`.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn drawn_text(&self, rect: cranpose_ui_graphics::Rect) -> Option<crate::DrawnText> {
         let now = LayoutStamp::now();
         self.with_cache(|cache| {
-            let entry = cache.measured_entry(now)?;
-            Some(self.build_drawn_text(entry, cache.rare(), rect))
+            if let TextLayoutCache::OneBody {
+                flags,
+                stamp,
+                max_width,
+                body,
+            } = cache
+                && (*flags & cache::BODY_FLAG_MEASURED) != 0
+                && now.matches_short(*stamp)
+            {
+                return Some(crate::DrawnText {
+                    rect,
+                    pan: None,
+                    text: Arc::clone(&self.text),
+                    visual_style: self.style.clone(),
+                    layout: body.to_layout(cache::compact_widths(*flags, *max_width)),
+                    overflow: self.overflow_with_rare(None),
+                });
+            }
+            None
         })
-        .or_else(|| self.drawn_text_anew(now, rect))
+        .or_else(|| self.drawn_text_slow(now, rect))
     }
 
     #[inline(never)]
-    fn drawn_text_anew(
+    fn drawn_text_slow(
         &self,
         now: LayoutStamp,
         rect: cranpose_ui_graphics::Rect,
     ) -> Option<crate::DrawnText> {
         self.with_cache_mut(|cache| {
+            if let Some(entry) = cache.measured_entry(now) {
+                return Some(self.build_drawn_text(&entry, cache.rare(), rect));
+            }
             if !self.ensure_measured(cache, now) {
                 return None;
             }
             let entry = cache.measured_entry(now)?;
-            Some(self.build_drawn_text(entry, cache.rare(), rect))
+            Some(self.build_drawn_text(&entry, cache.rare(), rect))
         })
     }
 

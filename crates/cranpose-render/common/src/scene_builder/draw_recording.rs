@@ -701,7 +701,7 @@ fn command_item(
 pub(super) fn text_item(
     store: &mut SceneStore,
     own: &mut OwnDraws<'_>,
-    parts: TextNodeParts,
+    parts: &mut TextNodeParts,
 ) -> Option<Item> {
     let Some((record, item)) = own.take(store, |_, item| item.kind() == ItemKind::Text) else {
         return text_node_from_parts(parts).map(|text| store.add_text(text));

@@ -104,7 +104,7 @@ impl TextLayoutBody {
 
     /// Whether the paragraph wrapped at `current_wrap` breaks into the same
     /// lines between `target`.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn holds_wrap(&self, current_wrap: f32, target: (f32, f32)) -> bool {
         let target_wrap = self.0.wrap_width(target.0, target.1);
         self.0.holds_wrap(current_wrap, target_wrap)
@@ -112,7 +112,7 @@ impl TextLayoutBody {
 
     /// Whether the paragraph laid out between `current` breaks into the same
     /// lines between `target`.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn holds(&self, current: (f32, f32), target: (f32, f32)) -> bool {
         let current_wrap = self.0.wrap_width(current.0, current.1);
         self.holds_wrap(current_wrap, target)
@@ -121,7 +121,7 @@ impl TextLayoutBody {
     /// Computes `(width, low, high)` in one pass for the max widths at which a
     /// paragraph laid out between `(min_width, max_width)` keeps its width and
     /// its lines.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn kept_width_range(&self, (min_width, max_width): (f32, f32)) -> (f32, (f32, f32)) {
         let body = &self.0;
         if body.lines.is_single() && body.follows_max() && min_width < max_width {
@@ -208,7 +208,7 @@ impl TextLayoutBody {
 
     /// Clones this body into a [`TextLayout`] laid out between `widths` with
     /// no heap allocation.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn to_layout(&self, (min_width, max_width): (f32, f32)) -> TextLayout {
         TextLayout::from_arc_and_widths(Arc::clone(&self.0), (min_width, max_width))
     }
@@ -219,7 +219,7 @@ impl TextLayoutBody {
     reason = "compact body conversion in its own module"
 )]
 impl TextLayout {
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn from_arc_and_widths(
         body: Arc<LayoutBody>,
         (min_width, max_width): (f32, f32),
