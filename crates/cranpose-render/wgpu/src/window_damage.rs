@@ -59,6 +59,14 @@ const SWAPCHAIN_COPY_LIMIT: CopyLimit = CopyLimit {
     items: 512,
     windows: 5.0,
 };
+// Past it a start keeps a copy of its first frame for images that come
+// cleared, for which the first picture waits. Below it the second frame that
+// changes a part of the page draws it whole again. In Chrome on a Mate 20 X the
+// copy takes 17 ms, as long as the page's thread takes for 6,000 items.
+const FIRST_COPY_LIMIT: CopyLimit = CopyLimit {
+    items: 6000,
+    windows: f32::INFINITY,
+};
 /// The packets back whose damages the renderer keeps.
 const HISTORY: usize = 8;
 
