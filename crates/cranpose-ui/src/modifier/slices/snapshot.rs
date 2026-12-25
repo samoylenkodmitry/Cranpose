@@ -52,21 +52,20 @@ pub fn collect_modifier_slices(chain: &ModifierNodeChain) -> ModifierNodeSlices 
 
 pub(super) fn background_draw_from_packed(
     words: &[u32; cranpose_foundation::PACKED_CHAIN_WORDS],
-    meta: u32,
     parts: Option<&Rc<LayoutParts>>,
 ) -> crate::BackgroundDraw {
-    let ordinal = crate::modifier::packed::decode_bg_ordinal(meta);
-    let radius = crate::modifier::packed::decode_bg_radius(words, meta);
-    if !crate::modifier::packed::bg_is_full(meta) {
+    let ordinal = crate::modifier::packed::decode_bg_ordinal(words);
+    let radius = crate::modifier::packed::decode_bg_radius(words);
+    if !crate::modifier::packed::bg_is_full(words) {
         return crate::BackgroundDraw::from_srgb_placed(
-            crate::modifier::packed::decode_bg_srgb(words, meta),
+            crate::modifier::packed::decode_bg_srgb(words),
             radius.unwrap_or(f32::NAN),
             parts,
             ordinal,
         );
     }
     crate::BackgroundDraw::new(
-        crate::modifier::packed::decode_bg_color(words, meta),
+        crate::modifier::packed::decode_bg_color(words),
         radius.map(RoundedCornerShape::uniform),
         CoordinatorRect::new(parts, ordinal, EdgeInsets::default()),
     )
@@ -79,8 +78,8 @@ fn collect_packed_modifier_slices(
     density: f32,
     has_layout: bool,
 ) {
-    if let Some(meta) = crate::modifier::packed::try_single_background_meta(words) {
-        let draw = background_draw_from_packed(words, meta, parts);
+    if crate::modifier::packed::has_single_background(words) {
+        let draw = background_draw_from_packed(words, parts);
         slices
             .primary
             .set_single_draw(DrawCommand::Background(draw));
@@ -286,13 +285,13 @@ pub(super) fn try_collect_single_text_slice(
             return false;
         };
         if let Some(handle) = text_node.layout_handle() {
-            if ordinal == 0 {
-                slices.primary.set_single_text_placed0(handle, parts);
-            } else {
-                slices.primary.set_text(TextSlice::text(
+            match ordinal {
+                None => slices.primary.set_single_text_placed0(handle, None),
+                Some(0) => slices.primary.set_single_text_placed0(handle, parts),
+                Some(ordinal) => slices.primary.set_text(TextSlice::text(
                     handle,
                     CoordinatorRect::new(parts, ordinal as usize, EdgeInsets::default()),
-                ));
+                )),
             }
         }
         true

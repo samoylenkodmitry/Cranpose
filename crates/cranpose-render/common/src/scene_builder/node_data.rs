@@ -109,7 +109,7 @@ fn read_fresh_placed_node_data<R>(
             let (slices, children) = node.refresh_scene_slices_and_children();
             let data = SnapshotNodeData {
                 layout_state,
-                modifier_slices: slices.as_slices(),
+                modifier_slices: slices,
                 children: SnapshotChildren::Packed(children),
                 window_root,
             };
@@ -280,7 +280,7 @@ fn read_fresh_node_data<R>(
             let (slices, children) = node.refresh_scene_slices_and_children();
             let data = SnapshotNodeData {
                 layout_state,
-                modifier_slices: slices.as_slices(),
+                modifier_slices: slices,
                 children: SnapshotChildren::Packed(children),
                 window_root,
             };

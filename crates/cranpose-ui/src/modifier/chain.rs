@@ -88,7 +88,7 @@ fn drop_rare_slot(id: NonZeroU32) {
 }
 
 impl Drop for ModifierChainHandle {
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn drop(&mut self) {
         if let Some(slices) = self.cached_slices.take() {
             super::slice_storage::recycle_cached_slices(slices);

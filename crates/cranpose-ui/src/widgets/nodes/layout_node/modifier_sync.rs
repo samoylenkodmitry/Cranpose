@@ -8,7 +8,7 @@ use super::{LayoutNode, ModifierApply, resolve_modifier_local_from_parent_chain}
 use crate::{
     modifier::{
         InPlaceUpdate, Modifier, ModifierLocalToken, ModifierNodeSlices, ModifierSlicesRef,
-        NodeSlicesGuard, slice_storage,
+        NodeSlices, NodeSlicesGuard, slice_storage,
     },
     text_modifier_node::TextModifierElement,
 };
@@ -343,12 +343,12 @@ impl LayoutNode {
         }
     }
 
-    /// Refreshes stale modifier slices if needed and returns a [`NodeSlicesGuard`]
-    /// alongside the node's child list in a single pass.
+    /// Refreshes stale modifier slices if needed and returns a [`NodeSlices`]
+    /// view alongside the node's child list in a single pass.
     #[inline]
     pub fn refresh_scene_slices_and_children(
         &mut self,
-    ) -> (NodeSlicesGuard<'_>, crate::widgets::ChildIds<'_>) {
+    ) -> (NodeSlices<'_>, crate::widgets::ChildIds<'_>) {
         let freshness = self.slices_freshness();
         let slices = slice_storage::refresh_node_slices(
             &mut self.modifier_chain,

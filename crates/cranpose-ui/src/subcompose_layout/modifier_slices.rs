@@ -1,7 +1,9 @@
 use std::rc::Rc;
 
 use super::SubcomposeLayoutNode;
-use crate::modifier::{ModifierNodeSlices, ModifierSlicesRef, NodeSlicesGuard, slice_storage};
+use crate::modifier::{
+    ModifierNodeSlices, ModifierSlicesRef, NodeSlices, NodeSlicesGuard, slice_storage,
+};
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl SubcomposeLayoutNode {
@@ -29,10 +31,10 @@ impl SubcomposeLayoutNode {
         }
     }
 
-    /// Refreshes stale modifier slices if needed and returns a [`NodeSlicesGuard`]
-    /// for scene lowering in a single pass.
+    /// Refreshes stale modifier slices if needed and returns a [`NodeSlices`]
+    /// view for scene lowering in a single pass.
     #[inline]
-    pub fn refresh_scene_slices(&mut self) -> NodeSlicesGuard<'_> {
+    pub fn refresh_scene_slices(&mut self) -> NodeSlices<'_> {
         let freshness = self.slices_freshness();
         let density = self.inner.borrow().density.density();
         let slices = slice_storage::refresh_node_slices(

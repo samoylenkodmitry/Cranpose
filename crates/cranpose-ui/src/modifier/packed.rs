@@ -10,7 +10,7 @@ use super::{Color, EdgeInsets, RoundedCornerShape, elements::ModifierElements};
 mod slice_fast;
 pub(crate) use slice_fast::{
     bg_is_full, decode_bg_color, decode_bg_ordinal, decode_bg_radius, decode_bg_srgb,
-    try_single_background_meta,
+    has_single_background,
 };
 
 use crate::modifier_nodes::{

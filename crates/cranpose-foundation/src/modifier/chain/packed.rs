@@ -812,13 +812,14 @@ impl ChainEntries {
         &self,
         node_type: TypeId,
         disallowed_plain_before: TypeId,
-    ) -> Option<(SingleNodeRef<'_>, u32)> {
+    ) -> Option<(SingleNodeRef<'_>, Option<u32>)> {
         match self {
             Self::OneNode { element, node, .. } if element.matches_node_type(node_type) => {
-                Some((SingleNodeRef(node), 0))
+                Some((SingleNodeRef(node), None))
             }
             Self::Many { items, .. } => {
                 sole_node_in_entries(items, node_type, disallowed_plain_before)
+                    .map(|(node, ordinal)| (node, Some(ordinal)))
             }
             _ => None,
         }
@@ -886,7 +887,7 @@ pub(super) fn update_from_packed(
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[inline(never)]
 fn sole_node_in_entries(
     items: &[ModifierNodeEntry],
     node_type: TypeId,
