@@ -139,6 +139,7 @@ final class AccessibilityRobotTests: RobotTestCase {
             "Animation did not resume after a single GPU device loss."
         )
 
+        letDeviceProveItself()
         app.buttons["Lose device 3 times"].tap()
         XCTAssertTrue(
             named("Device generation: 5", in: app).waitForExistence(timeout: 15),
@@ -178,10 +179,17 @@ final class AccessibilityRobotTests: RobotTestCase {
             "App did not present after surviving three consecutive GPU losses."
         )
 
+        letDeviceProveItself()
         app.buttons["Lose device 4 times"].tap()
         XCTAssertTrue(
             app.wait(for: .notRunning, timeout: 30),
-            "Four consecutive GPU device losses without a presented frame did not end the iOS app."
+            "Four GPU device losses in a row did not end the iOS app."
         )
+    }
+
+    /// Lets the new device last longer than the five seconds before which its loss counts as one
+    /// more in a row.
+    private func letDeviceProveItself() {
+        RunLoop.current.run(until: Date().addingTimeInterval(6))
     }
 }
