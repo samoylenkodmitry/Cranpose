@@ -8,11 +8,10 @@ use cranpose_ui_graphics::{
 };
 
 use crate::{
-    arc_trig_fill::{ArcTrigFill, TrigBindings},
+    arc_trig_fill::ArcTrigFill,
     frame_graph::{
-        FrameCommandRecorder, FrameCommandStats, MAX_POOLED_GENERATIONS, MapRequests,
-        MappedBuffers, MappedPool, UploadMode, UploadPlacement, align_u64_to, place_upload,
-        write_mapped,
+        FrameCommandRecorder, FrameCommandStats, MAX_POOLED_GENERATIONS, MapRequests, MappedPool,
+        UploadMode, UploadPlacement, align_u64_to, place_upload,
     },
     geometry::SegmentTransform,
     idle_pool::IDLE_FRAMES,
@@ -34,6 +33,7 @@ const INITIAL_BRUSHES: usize = 64;
 const INITIAL_STOPS: usize = 128;
 const INITIAL_PLACEMENTS: usize = 64;
 
+mod arena_generation;
 mod arena_staging;
 mod arena_tables;
 mod draw_call;
@@ -52,6 +52,7 @@ pub(crate) use empty_tables::EmptyRunTables;
 #[cfg(test)]
 #[path = "../tests/unit/uniform_placement_chunks.rs"]
 mod uniform_placement_chunks;
+use arena_generation::ArenaGeneration;
 use arena_staging::{ArenaStaging, FillTracking};
 use arena_tables::ArenaTables;
 use draw_call::DrawnSegment;
@@ -344,131 +345,6 @@ pub(crate) struct ArenaBinding<'a> {
     pub(crate) records: [&'a wgpu::Buffer; 2],
     pub(crate) bind_group: &'a wgpu::BindGroup,
     pub(crate) offsets: [u32; BUFFER_COUNT],
-}
-
-struct ArenaGeneration {
-    buffers: [wgpu::Buffer; BUFFER_COUNT],
-    capacities: [u64; BUFFER_COUNT],
-    /// The end of each table's placements this frame.
-    cursors: [u64; BUFFER_COUNT],
-    /// A copied generation's tables this frame, written when it is staged.
-    staged: [Vec<u8>; BUFFER_COUNT],
-    /// The binding sizes its bind group covers.
-    bindings: [u64; BUFFER_COUNT],
-    bind_group: wgpu::BindGroup,
-    arcs: bool,
-    trig_fill: Option<TrigBindings>,
-}
-
-impl MappedBuffers for ArenaGeneration {
-    fn mapped_buffers(&self) -> &[wgpu::Buffer] {
-        &self.buffers
-    }
-}
-
-impl ArenaGeneration {
-    fn new(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        (mode, upload): (RunBufferMode, UploadMode),
-        capacities: [u64; BUFFER_COUNT],
-        bindings: [u64; BUFFER_COUNT],
-    ) -> Self {
-        let buffers = std::array::from_fn(|index| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(LABELS[index]),
-                size: capacities[index],
-                usage: upload.writable(buffer_usage(mode, index)),
-                mapped_at_creation: upload.is_mapped(),
-            })
-        });
-        let bind_group = Self::bind(device, layout, &buffers, bindings);
-        Self {
-            buffers,
-            capacities,
-            cursors: [0; BUFFER_COUNT],
-            staged: Default::default(),
-            bindings,
-            bind_group,
-            arcs: false,
-            trig_fill: None,
-        }
-    }
-
-    fn bind(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        buffers: &[wgpu::Buffer; BUFFER_COUNT],
-        bindings: [u64; BUFFER_COUNT],
-    ) -> wgpu::BindGroup {
-        let entries =
-            [(1, BRUSH_BUFFER), (2, STOP_BUFFER), (3, PLACEMENT_BUFFER)].map(|(binding, index)| {
-                wgpu::BindGroupEntry {
-                    binding,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &buffers[index],
-                        offset: 0,
-                        size: wgpu::BufferSize::new(bindings[index]),
-                    }),
-                }
-            });
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Run Arena Bind Group"),
-            layout,
-            entries: &entries,
-        })
-    }
-
-    fn holds(&self, bytes: [u64; BUFFER_COUNT]) -> bool {
-        self.capacities
-            .iter()
-            .zip(bytes)
-            .all(|(capacity, bytes)| *capacity >= bytes)
-    }
-
-    fn placed(&self) -> bool {
-        self.cursors.iter().any(|cursor| *cursor > 0)
-    }
-
-    fn rebind(
-        &mut self,
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        bindings: [u64; BUFFER_COUNT],
-    ) {
-        self.bind_group = Self::bind(device, layout, &self.buffers, bindings);
-        self.bindings = bindings;
-    }
-
-    /// Places `bytes` at `offset` of `table`: staged for the frame's copy,
-    /// or written where the buffer is mapped.
-    fn write(
-        &mut self,
-        table: usize,
-        offset: u64,
-        bytes: &[u8],
-        upload: UploadMode,
-    ) -> FrameCommandStats {
-        self.cursors[table] = offset + bytes.len() as u64;
-        match upload {
-            UploadMode::Copied => {
-                let staged = &mut self.staged[table];
-                staged.resize(offset as usize, 0);
-                staged.extend_from_slice(bytes);
-                FrameCommandStats::default()
-            }
-            UploadMode::Mapped(_) => write_mapped(&self.buffers[table], offset, bytes),
-        }
-    }
-
-    /// Opens the generation for a frame.
-    fn clear(&mut self) {
-        self.arcs = false;
-        self.cursors = [0; BUFFER_COUNT];
-        for staged in &mut self.staged {
-            staged.clear();
-        }
-    }
 }
 
 /// The GPU home of every run: retained tables per command, and the

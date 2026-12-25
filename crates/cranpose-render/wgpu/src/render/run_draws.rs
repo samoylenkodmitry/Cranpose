@@ -2,8 +2,8 @@
 // fallback triangles for the draws that still wait for a pipeline.
 
 use super::{
-    DrawSpace, GpuRenderer, PassDepth, RunStage, ShapePipelineKey, StoreRunBatch,
-    ViewportUniformParams, iter_interior_run_draws,
+    ArenaPlacement, DrawSpace, GpuRenderer, PassDepth, RunStage, RunTier, SegmentClip,
+    ShapePipelineKey, StoreRunBatch, ViewportUniformParams, iter_interior_run_draws,
 };
 use crate::{
     draw_pass::{RunCalls, TrackedPass},
@@ -11,6 +11,7 @@ use crate::{
     pending_pipelines::PendingPipeline,
     run_store::{ArcTrig, ArenaBinding, PlacementData, RunDrawCall},
     scene::RunDraw,
+    shape_pipelines::{DemandedPaint, PipelineDemand},
 };
 
 // One draw call of a run batch's stage: its pipeline, the strip index
@@ -42,6 +43,75 @@ impl PlannedRunDraw {
     reason = "the draws of runs in their file"
 )]
 impl GpuRenderer {
+    pub(crate) fn open_arena(&mut self) -> usize {
+        self.run_store.open_arena()
+    }
+
+    // The records the open arena chunk holds so far.
+    pub(crate) fn open_arena_records(&self) -> u32 {
+        self.run_store.open_arena_records()
+    }
+
+    pub(crate) fn arena_accepts(&self, chunk: usize, run: &RunDraw) -> bool {
+        self.run_store.arena_accepts(chunk, run)
+    }
+
+    // Appends `window` of `run`'s records to the open arena chunk under `turn`,
+    // `shift`, and `depth_skip`, recording needed pipelines in `pipelines`.
+    // `clip` selects shader vs scissor clip testing (rounded clips stay in-shader).
+    pub(crate) fn append_arena_run(
+        &mut self,
+        chunk: usize,
+        run: &RunDraw,
+        window: std::ops::Range<u32>,
+        (at, depth_skip): (ArenaPlacement, u32),
+        clip: SegmentClip,
+        (pipelines, mut depth_keys): (&mut PipelineDemand, Option<&mut PipelineDemand>),
+    ) -> u32 {
+        let placement = &run.placement;
+        let ablation = self.ablation.shape;
+        let (viewport, depth, turns, snap) = (at.space.viewport, at.depth, at.turns, at.snap);
+        let turn = viewport.transform;
+        self.run_store.append_arena(
+            chunk,
+            run,
+            window,
+            (at.space.scale, turn, at.shift, depth_skip),
+            |segment| {
+                let key = |depth| {
+                    ShapePipelineKey::of_run(
+                        segment,
+                        placement,
+                        RunTier::Arena,
+                        ablation,
+                        turns,
+                        (depth, clip),
+                        snap,
+                    )
+                };
+                if let Some(keys) = depth_keys.as_deref_mut() {
+                    keys.add(DemandedPaint::of(key(PassDepth::On), segment));
+                }
+                key(depth)
+            },
+            pipelines,
+        )
+    }
+
+    // Moves the open chunk's draws since its last cut onto `out`, keeping
+    // it open.
+    pub(crate) fn cut_arena(&mut self, chunk: usize, out: &mut Vec<RunDrawCall>) {
+        self.run_store.cut_arena(&self.device, chunk, out);
+    }
+
+    // Uploads the open chunk and moves its draws since its last cut onto
+    // `out`.
+    pub(crate) fn close_arena(&mut self, chunk: usize, out: &mut Vec<RunDrawCall>) {
+        if let Some(fill) = self.run_store.close_arena(&self.device, chunk, out) {
+            self.frame_stats.add_shape_fill(fill);
+        }
+    }
+
     // Lays out as fallback triangles a stored run's draws in `range` of
     // `draws` whose shape pipelines still compile.
     pub(crate) fn mesh_store_run(
