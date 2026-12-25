@@ -8,7 +8,7 @@ use std::{
 
 use web_time::Instant;
 
-use super::WgpuFrameGraphExecutor;
+use super::submit::submit;
 
 const QUERY_CAPACITY: u32 = 512;
 
@@ -251,7 +251,7 @@ impl PassTimer {
                 label: Some("Pass Timing Resolve Encoder"),
             });
             self.resolve_completed_queries(&mut encoder);
-            WgpuFrameGraphExecutor::submit(queue, encoder, None);
+            submit(queue, encoder, None);
             self.map_resolved_queries();
         }
         self.finish_frame();

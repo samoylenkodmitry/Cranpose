@@ -1804,6 +1804,7 @@ version = "0.33.0"
 dependencies = [
  "cranpose-naga",
  "cranpose-shader-passes",
+ "log",
 ]
 
 [[package]]

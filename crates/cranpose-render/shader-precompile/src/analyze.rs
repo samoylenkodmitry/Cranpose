@@ -10,6 +10,7 @@ pub(crate) struct AnalyzedShader {
     pub(crate) info: naga::valid::ModuleInfo,
     pub(crate) position_independent: bool,
     pub(crate) sizes_input: bool,
+    pub(crate) operations: u64,
 }
 
 impl AnalyzedShader {
@@ -172,6 +173,9 @@ fn analyze_module(
     });
     let sizes_input =
         fragment_index.is_some() && cranpose_shader_passes::queries_input_size(&module);
+    let operations = fragment_index.map_or(0, |index| {
+        cranpose_shader_passes::fragment_operations(&module, &info, index)
+    });
     Ok(AnalyzedShader {
         name: name.to_owned(),
         source_hash: cranpose_ui_graphics::runtime_shader_source_hash(source),
@@ -180,6 +184,7 @@ fn analyze_module(
         info,
         position_independent,
         sizes_input,
+        operations,
     })
 }
 

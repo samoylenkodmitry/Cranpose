@@ -260,6 +260,12 @@ impl PipelineRecorder {
         }
     }
 
+    // Keeps what the heavy draws of the app's shaders told.
+    pub(crate) fn note_draw_costs(&self, known: Vec<u8>) {
+        self.drawn().draw_costs = known;
+        self.changed();
+    }
+
     // How many times the records changed.
     pub(crate) fn revision(&self) -> u64 {
         self.state.revision.load(Ordering::Acquire)

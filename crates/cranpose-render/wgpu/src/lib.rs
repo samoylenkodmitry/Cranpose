@@ -25,6 +25,7 @@ mod depth_gate;
 mod device_error_sentry;
 #[cfg(not(target_arch = "wasm32"))]
 mod device_pipeline_cache;
+mod draw_cost;
 mod draw_pass;
 mod effect_renderer;
 mod fast_cores;

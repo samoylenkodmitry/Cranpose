@@ -45,6 +45,8 @@ pub(crate) struct RecordedPipelines<F> {
     pub(crate) shapes: Vec<Recorded<u64>>,
     pub(crate) shaders: Vec<Recorded<ShaderPipelineRecord>>,
     pub(crate) fixed: Vec<Recorded<F>>,
+    // What `DrawCosts` learned from the heavy draws of the app's shaders.
+    pub(crate) draw_costs: Vec<u8>,
     // True when loaded from another build's cache file whose compiled driver
     // blob was discarded, so uncompiled shader records are not re-emitted as
     // trusted hits under this build's cache key.
@@ -86,6 +88,9 @@ const VISITED: &[u8; 4] = b"CPV1";
 
 // Caps distinct viewport sets kept per browser build in IndexedDB.
 pub(crate) const MAX_FIRST_SCREEN_VIEWPORTS: usize = 4;
+
+// Opens the draw costs behind the lists of a section that has some.
+const DRAW_COSTS: &[u8; 4] = b"GDC1";
 
 // Caps distinct visited-screen pipelines kept per kind in IndexedDB.
 const MAX_VISITED_PER_KIND: usize = 128;
@@ -152,7 +157,7 @@ pub(crate) fn encode_first_screen(
         .filter(|fixed| fixed.first_screen)
         .map(|fixed| fixed.as_ref().map(|label| *label))
         .collect();
-    encode(&shapes, &shaders, &fixed, &mut bytes)?;
+    encode(&shapes, &shaders, &fixed, &[], &mut bytes)?;
     Some(bytes)
 }
 
@@ -327,8 +332,15 @@ pub(crate) fn merge_visited(
         .iter()
         .map(|fixed| fixed.as_ref().map(String::as_str))
         .collect();
-    encode(&merged.shapes, &shaders, &fixed, &mut bytes)?;
+    let draw_costs = last_learned(&drawn.draw_costs, &merged.draw_costs);
+    encode(&merged.shapes, &shaders, &fixed, draw_costs, &mut bytes)?;
     Some(bytes)
+}
+
+// What a launch leaves to the next one: all that it knows, which holds what it
+// started with, or the `earlier` knowledge where it has none.
+pub(crate) fn last_learned<'a>(own: &'a [u8], earlier: &'a [u8]) -> &'a [u8] {
+    if own.is_empty() { earlier } else { own }
 }
 
 fn extend_unique<'a, T, U: 'a>(
@@ -366,6 +378,7 @@ pub(crate) fn encode(
     shapes: &[Recorded<u64>],
     shaders: &[Recorded<&ShaderPipelineRecord>],
     fixed: &[Recorded<&str>],
+    draw_costs: &[u8],
     bytes: &mut Vec<u8>,
 ) -> Option<()> {
     bytes.extend_from_slice(SECTION);
@@ -383,7 +396,13 @@ pub(crate) fn encode(
         }
         Some(())
     })?;
-    put_list(bytes, fixed, |bytes, &label| put_name(bytes, label))
+    put_list(bytes, fixed, |bytes, &label| put_name(bytes, label))?;
+    if !draw_costs.is_empty() {
+        bytes.extend_from_slice(DRAW_COSTS);
+        bytes.extend_from_slice(&u32::try_from(draw_costs.len()).ok()?.to_le_bytes());
+        bytes.extend_from_slice(draw_costs);
+    }
+    Some(())
 }
 
 // Appends the count of `records`, then each entry `put` writes followed by
@@ -432,11 +451,20 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(PipelineRecords, &[u8])> {
         })
     })?;
     let fixed = reader.list(Reader::name)?;
+    let mut draw_costs = Vec::new();
+    if let Some(rest) = reader.0.strip_prefix(DRAW_COSTS.as_slice()) {
+        reader.0 = rest;
+        let len = reader.u32()? as usize;
+        let (known, rest) = reader.0.split_at_checked(len)?;
+        draw_costs.extend_from_slice(known);
+        reader.0 = rest;
+    }
     Some((
         PipelineRecords {
             shapes,
             shaders,
             fixed,
+            draw_costs,
             #[cfg(not(target_arch = "wasm32"))]
             from_other_build: false,
         },

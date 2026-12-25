@@ -203,6 +203,7 @@ fn noop_backend_routes_precompiled_binary_and_wgsl_to_passthrough() {
         metal_binary_archive: false,
         position_independent: true,
         sizes_input: false,
+        operations: 0,
     });
     assert_passthrough_reaches_noop(PrecompiledShader {
         vertex_entry: Cow::Borrowed("fullscreen_vs"),
@@ -214,6 +215,7 @@ fn noop_backend_routes_precompiled_binary_and_wgsl_to_passthrough() {
         metal_binary_archive: false,
         position_independent: true,
         sizes_input: false,
+        operations: 0,
     });
 }
 

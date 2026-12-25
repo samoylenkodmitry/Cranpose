@@ -140,7 +140,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 scratch.composite_draws += u32::from(pushed);
             }
             ResolvedCompositeKind::Shader { .. } => {
-                let ok = self.shader_item(renderer, (slot, composite), (dest, scissor, offset))?;
+                let place = (dest, scissor, offset);
+                let ok = self.shader_item(renderer, (slot, composite), place, scratch)?;
                 scratch.composite_draws += u32::from(ok);
             }
             ResolvedCompositeKind::Projective {
@@ -192,6 +193,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         renderer: &mut GpuRenderer,
         (slot, composite): (CompositeSlot, &'s ResolvedComposite),
         (dest, scissor, offset): ((f32, f32, f32, f32), Option<TargetRect>, [f32; 2]),
+        scratch: &mut PassScratch,
     ) -> Result<bool, String> {
         let ResolvedCompositeKind::Shader {
             shader,
@@ -225,6 +227,9 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             .effect_renderer
             .prepare_shader_draw(self.recorder, &renderer.device, &item)
             .ok_or_else(|| "shader composite preparation failed".to_string())?;
+        if prepared.split.is_some() {
+            scratch.first_split.get_or_insert(self.batches.len());
+        }
         self.batches.push(Batch::Shader(slot, prepared));
         Ok(true)
     }
