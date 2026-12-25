@@ -71,13 +71,13 @@ enum WrittenQuads {
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn store_text_item<'a>(
-    text_draw: &'a TextDraw,
+fn store_text_item(
+    text_draw: &TextDraw,
     logical: Rect,
     (viewport, root_scale): (ViewportUniformParams, f32),
     origin: [f32; 2],
     bounds: GlyphRunBounds,
-) -> StoreTextItem<'a> {
+) -> StoreTextItem<'_> {
     StoreTextItem {
         text_draw,
         logical,
