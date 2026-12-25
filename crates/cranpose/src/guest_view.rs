@@ -62,6 +62,17 @@ impl GuestView {
         let max_dimension = gpu.device.limits().max_texture_dimension_2d;
         validate_size(width, height, density, max_dimension)?;
         let text_system = WgpuTextSystem::from_text_fonts(settings.resolve_fonts());
+        #[cfg(any(
+            target_arch = "wasm32",
+            target_os = "zkvm",
+            all(target_os = "hermit", target_vendor = "cranos")
+        ))]
+        let mut renderer = crate::gpu_memory_budget::with_text_default_budget(text_system.clone());
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            target_os = "zkvm",
+            all(target_os = "hermit", target_vendor = "cranos")
+        )))]
         let mut renderer = crate::gpu_memory_budget::with_text(text_system.clone());
         renderer.init_gpu(GpuTarget::on_adapter(
             &gpu.adapter,
@@ -203,6 +214,18 @@ impl GuestView {
         self.draw_with(|renderer| renderer.render_kept_texture(view))
     }
 
+    fn complete_initial_present(&mut self) {
+        if !std::mem::replace(&mut self.initial_present_pending, false) {
+            return;
+        }
+        #[cfg(any(
+            target_arch = "wasm32",
+            target_os = "zkvm",
+            all(target_os = "hermit", target_vendor = "cranos")
+        ))]
+        crate::gpu_memory_budget::refresh(self.shell.renderer());
+    }
+
     fn draw_with(
         &mut self,
         render: impl FnOnce(
@@ -219,7 +242,7 @@ impl GuestView {
             .map_err(|error| GuestViewError::Render(format!("{error:?}")))?;
         let drew = outcome == cranpose_render_wgpu::PresentOutcome::Presented;
         if drew || outcome == cranpose_render_wgpu::PresentOutcome::Unchanged {
-            self.initial_present_pending = false;
+            self.complete_initial_present();
         }
         self.dirty = !drew;
         Ok(drew)
@@ -247,11 +270,11 @@ impl GuestView {
         match outcome {
             cranpose_render_wgpu::PresentOutcome::Presented => {
                 renderer.present(frame);
-                self.initial_present_pending = false;
+                self.complete_initial_present();
                 self.dirty = false;
             }
             cranpose_render_wgpu::PresentOutcome::Unchanged => {
-                self.initial_present_pending = false;
+                self.complete_initial_present();
                 self.dirty = false;
             }
             cranpose_render_wgpu::PresentOutcome::NotRun

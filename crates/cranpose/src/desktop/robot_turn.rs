@@ -27,7 +27,7 @@ use crate::{
     desktop::{
         event_loop::{
             App, NativeWindowSurface, device_loss, native_surface, native_surface_needs_frame,
-            request_redraw_once,
+            post_frame0::PrimaryOriginSync, request_redraw_once,
         },
         input::deliver_key_event,
     },
@@ -53,6 +53,7 @@ enum RobotStop {
 pub(in crate::desktop::event_loop) struct RobotTurn<'a> {
     app: &'a mut AppShell<WgpuRenderer>,
     window: &'a Arc<dyn Window>,
+    origin: PrimaryOriginSync<'a>,
     registry: &'a Rc<native_window::NativeWindowRegistry>,
     native_windows: &'a mut HashMap<WinitWindowId, NativeWindowSurface>,
     controller: &'a mut RobotController,
@@ -91,6 +92,10 @@ impl RobotTurn<'_> {
         let mut turn = RobotTurn {
             app: shell,
             window: &window,
+            origin: PrimaryOriginSync {
+                origin: &mut app.primary_screen_origin,
+                probe: &app.native_window_platform_probe,
+            },
             registry: &registry,
             native_windows: &mut app.native_windows,
             controller,
@@ -130,6 +135,8 @@ impl RobotTurn<'_> {
     }
 
     fn run(&mut self, command: RobotCommand) -> std::ops::ControlFlow<RobotStop> {
+        self.origin
+            .sync_for_robot_command(&command, self.window, self.app);
         match command {
             RobotCommand::DriverPanicked(message) => {
                 return std::ops::ControlFlow::Break(RobotStop::DriverPanicked(message));

@@ -21,8 +21,7 @@ pub(super) fn register(capabilities: &AppCapabilities) {
 
     #[cfg(target_os = "macos")]
     crate::apple::network::register();
-    #[cfg(target_os = "linux")]
-    crate::linux_network::register();
+    // On Linux, `linux_network::register()` runs after Frame 0 in `post_frame0`.
     #[cfg(target_os = "windows")]
     super::windows_network::register();
 

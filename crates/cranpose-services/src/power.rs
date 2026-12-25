@@ -160,7 +160,12 @@ static PLATFORM_POWER_MONITOR: ServiceRegistry<dyn PowerMonitor> = ServiceRegist
 /// Installs the platform power monitor.
 pub fn set_platform_power_monitor(monitor: PowerMonitorRef) {
     PLATFORM_POWER_MONITOR.set(monitor);
-    publish_power_state(power_state());
+    let has_observers = power_observers()
+        .lock()
+        .is_ok_and(|observers| !observers.is_empty());
+    if has_observers {
+        publish_power_state(power_state());
+    }
 }
 
 /// Removes the platform power monitor.

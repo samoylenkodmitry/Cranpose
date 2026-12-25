@@ -14,7 +14,7 @@ use super::{
     frame_pacing::pace_surface_config,
     headless_requested_viewport, log_desktop_frame_telemetry, native_window_trace_enabled,
     next_frame_anchor, pace_after_empty_redraw,
-    present_choice::{FrameDriver, PresentChoice},
+    present_choice::PresentChoice,
     presented_frame_anchor, primary_declaration_host_needs_direct_update,
     primary_present::{PresentHost, PrimaryPresent},
     print_native_window_trace, record_pacing_event, request_redraw_once,
@@ -113,11 +113,7 @@ impl App {
         surface: wgpu::Surface<'static>,
         config: &wgpu::SurfaceConfiguration,
     ) -> PrimaryPresent {
-        let choice = PresentChoice::new(match (self.settings.headless, self.robot.drives()) {
-            (true, _) => FrameDriver::Headless,
-            (false, true) => FrameDriver::Robot,
-            (false, false) => FrameDriver::User,
-        });
+        let choice = PresentChoice::new(self.primary_frame_driver());
         let host = PresentHost {
             gpu,
             config,

@@ -49,6 +49,9 @@ pub(crate) struct CanvasPresenter {
     app: std::rc::Weak<RefCell<AppShell<WebRenderer>>>,
     // Asks for a frame that draws again.
     redraw: Rc<dyn Fn()>,
+    // Whether the GPU memory budget was refreshed from browser limits after
+    // the first visible present.
+    budget_refreshed: Cell<bool>,
     // Draws the app's current frame at once, outside an animation frame:
     // once the pipelines left out of a first frame landed, the frame drawn
     // with them shows without waiting for the next animation frame and the
@@ -102,6 +105,7 @@ impl CanvasPresenter {
                 device_loss,
                 app,
                 redraw,
+                budget_refreshed: Cell::new(false),
                 draw_now,
             }
         })
@@ -187,6 +191,9 @@ impl CanvasPresenter {
                         self.landing.schedule_quiet_cache_save(&self.app);
                         wgpu_renderer.present(output);
                         if !hides {
+                            if !self.budget_refreshed.replace(true) {
+                                crate::gpu_memory_budget::refresh(wgpu_renderer);
+                            }
                             self.landing.warm_visited_after_first_present(wgpu_renderer);
                         }
                         app_mut.record_presented_frame(started_at, web_time::Instant::now());

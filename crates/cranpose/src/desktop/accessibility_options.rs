@@ -5,11 +5,14 @@
 //! environment variable sets any of them for a test or a desktop with none
 //! of the three.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, Instant},
+};
 
 use cranpose_app_shell::AppShell;
 use cranpose_render_common::Renderer;
-use cranpose_services::AccessibilityOptions;
+use cranpose_services::{AccessibilityOptions, SystemTheme};
 
 /// The environment variables a person or a test sets: `1`, `true` or `on`
 /// turns a switch on, and `CRANPOSE_FONT_SCALE` takes a number.
@@ -36,38 +39,66 @@ pub(crate) enum OptionsSource {
     EnvironmentOnly,
 }
 
+// What the background probe read from the desktop: display accessibility
+// options and, on Linux GNOME, the theme parsed from the same `gsettings` pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProbeOutcome {
+    pub(crate) options: AccessibilityOptions,
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "only Linux reads GNOME theme from OptionsProbe")
+    )]
+    pub(crate) theme: Option<SystemTheme>,
+}
+
 /// Reads the system's options on a thread and hands them to the shell once,
 /// calling `ready` so the event loop wakes to apply them.
 /// A run a robot drives reads only the environment, so a screenshot test
 /// does not follow the host's text scale or animation switch.
 pub(crate) struct OptionsProbe {
     source: OptionsSource,
-    slot: Arc<Mutex<Option<AccessibilityOptions>>>,
+    slot: Arc<(Mutex<Option<ProbeOutcome>>, Condvar)>,
     applied: bool,
 }
 
 impl OptionsProbe {
     pub(crate) fn start(source: OptionsSource, ready: impl FnOnce() + Send + 'static) -> Self {
         if source == OptionsSource::EnvironmentOnly {
-            let options = with_environment(AccessibilityOptions::default());
+            let outcome = ProbeOutcome {
+                options: with_environment(AccessibilityOptions::default()),
+                theme: None,
+            };
             return Self {
                 source,
-                slot: Arc::new(Mutex::new(Some(options))),
+                slot: Arc::new((Mutex::new(Some(outcome)), Condvar::new())),
                 applied: false,
             };
         }
-        let slot = Arc::new(Mutex::new(None));
+        let slot = Arc::new((Mutex::new(None), Condvar::new()));
         let filled = Arc::clone(&slot);
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("cranpose-accessibility-options".to_string())
             .spawn(move || {
-                let options = with_environment(system_options());
-                if let Ok(mut slot) = filled.lock() {
-                    *slot = Some(options);
+                let mut outcome = system_probe();
+                outcome.options = with_environment(outcome.options);
+                let (lock, ready_cv) = &*filled;
+                if let Ok(mut guard) = lock.lock() {
+                    *guard = Some(outcome);
                 }
+                ready_cv.notify_all();
                 ready();
-            })
-            .ok();
+            });
+        if spawned.is_err() {
+            let outcome = ProbeOutcome {
+                options: with_environment(AccessibilityOptions::default()),
+                theme: None,
+            };
+            let (lock, ready_cv) = &*slot;
+            if let Ok(mut guard) = lock.lock() {
+                *guard = Some(outcome);
+            }
+            ready_cv.notify_all();
+        }
         Self {
             source,
             slot,
@@ -87,6 +118,38 @@ impl OptionsProbe {
         slot.take()
             .filter(|probe| probe.source() == source)
             .unwrap_or_else(|| Self::start(source, ready))
+    }
+
+    // Waits up to `timeout` for the background probe to finish without
+    // consuming the options slot, returning immediately when already ready.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "only Linux waits on OptionsProbe for GNOME theme")
+    )]
+    pub(crate) fn wait_ready(&mut self, timeout: Duration) -> Option<ProbeOutcome> {
+        let (lock, ready_cv) = &*self.slot;
+        let mut guard = lock.lock().ok()?;
+        if let Some(outcome) = *guard {
+            return Some(outcome);
+        }
+        if timeout.is_zero() {
+            return None;
+        }
+        let deadline = Instant::now() + timeout;
+        while guard.is_none() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let Ok((next, wait)) = ready_cv.wait_timeout(guard, remaining) else {
+                return None;
+            };
+            guard = next;
+            if wait.timed_out() {
+                break;
+            }
+        }
+        *guard
     }
 
     // Takes the options without blocking when the probe finished before the
@@ -112,9 +175,10 @@ impl OptionsProbe {
         if self.applied {
             return None;
         }
-        let options = self.slot.lock().ok().and_then(|mut slot| slot.take())?;
+        let (lock, _) = &*self.slot;
+        let outcome = lock.lock().ok().and_then(|mut slot| slot.take())?;
         self.applied = true;
-        Some(options)
+        Some(outcome.options)
     }
 
     /// Installs the options once they are in, with the font scale and a root
@@ -214,8 +278,10 @@ fn system_options() -> AccessibilityOptions {
         reason = "only Linux reads GNOME interface settings from gsettings"
     )
 )]
-pub(crate) fn gnome_interface_options(text: &str) -> AccessibilityOptions {
+pub(crate) fn gnome_interface_probe(text: &str) -> ProbeOutcome {
     let mut options = AccessibilityOptions::default();
+    let mut color_scheme = None;
+    let mut gtk_theme = None;
     for line in text.lines() {
         let Some(rest) = line.strip_prefix("org.gnome.desktop.interface ") else {
             continue;
@@ -232,24 +298,37 @@ pub(crate) fn gnome_interface_options(text: &str) -> AccessibilityOptions {
             "enable-animations" => {
                 options.reduce_motion = !flag_is_on(value);
             }
+            "color-scheme" => {
+                color_scheme = cranpose_services::theme::theme_from_text(value);
+            }
             "gtk-theme" => {
                 options.increase_contrast = value.to_ascii_lowercase().contains("highcontrast");
+                gtk_theme = cranpose_services::theme::theme_from_text(value);
             }
             _ => {}
         }
     }
-    options
+    ProbeOutcome {
+        options,
+        theme: color_scheme.or(gtk_theme),
+    }
 }
 
 #[cfg(target_os = "linux")]
-fn system_options() -> AccessibilityOptions {
+fn system_probe() -> ProbeOutcome {
     output_of(
         "gsettings",
         &["list-recursively", "org.gnome.desktop.interface"],
     )
-    .map_or_else(AccessibilityOptions::default, |text| {
-        gnome_interface_options(&text)
-    })
+    .map_or_else(ProbeOutcome::default, |text| gnome_interface_probe(&text))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn system_probe() -> ProbeOutcome {
+    ProbeOutcome {
+        options: system_options(),
+        theme: None,
+    }
 }
 
 #[cfg(target_os = "windows")]

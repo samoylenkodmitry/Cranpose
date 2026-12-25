@@ -400,3 +400,39 @@ fn a_popup_follows_its_node_into_a_window_and_back() {
         "the closed popup leaves"
     );
 }
+
+#[test]
+fn a_popup_in_the_primary_window_positions_before_any_pointer_event_or_screen_origin() {
+    let mut shell = AppShell::new(
+        renderer(),
+        location_key(file!(), line!(), column!()),
+        || {
+            Box(Modifier::empty().padding(12.0), BoxSpec::default(), || {
+                PopupAnchored(
+                    Modifier::empty().size_points(40.0, 20.0),
+                    true,
+                    Point { x: 0.0, y: 28.0 },
+                    || {},
+                    || target(60.0, 24.0),
+                );
+            });
+        },
+    );
+    for _ in 0..3 {
+        shell.update();
+    }
+    assert_eq!(
+        shell.primary().screen_origin(),
+        None,
+        "screen_origin stays unset before the first pointer event"
+    );
+    // Anchor sits at (12, 12), so the popup spans (12, 40) to (72, 64).
+    assert!(
+        hits(&mut shell, RootId::Primary, 20.0, 48.0),
+        "primary popup lays out and hit-tests before any pointer event"
+    );
+    assert!(
+        !hits(&mut shell, RootId::Primary, 80.0, 70.0),
+        "coordinates outside the popup bounds do not hit"
+    );
+}

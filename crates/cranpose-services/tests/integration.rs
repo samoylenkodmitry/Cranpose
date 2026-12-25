@@ -27,6 +27,7 @@ mod opened_links_delivery;
 mod persistence_regressions;
 mod player_integration;
 mod player_pool_cache_integration;
+mod power_integration;
 mod saver_forms;
 mod screen_capture_integration;
 mod split_access_units_integration;

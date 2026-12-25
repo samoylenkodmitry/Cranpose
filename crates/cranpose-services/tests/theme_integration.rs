@@ -43,3 +43,20 @@ fn integration_known_system_theme_never_detects() {
     let detected = default_system_theme();
     assert_eq!(known_system_theme(), Some(detected));
 }
+
+#[test]
+fn integration_theme_from_text_distinguishes_dark_light_and_unknown() {
+    assert_eq!(
+        cranpose_services::theme::theme_from_text("'prefer-dark'"),
+        Some(SystemTheme::Dark)
+    );
+    assert_eq!(
+        cranpose_services::theme::theme_from_text("'default'"),
+        Some(SystemTheme::Light)
+    );
+    assert_eq!(
+        cranpose_services::theme::theme_from_text("Breeze Light"),
+        Some(SystemTheme::Light)
+    );
+    assert_eq!(cranpose_services::theme::theme_from_text("Adwaita"), None);
+}
