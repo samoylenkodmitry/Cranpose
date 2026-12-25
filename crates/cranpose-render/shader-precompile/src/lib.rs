@@ -9,6 +9,7 @@
 //! module in `OUT_DIR` whose helpers return precompiled `RuntimeShader`s.
 
 mod analyze;
+mod build_messages;
 mod bundle_emit;
 mod external;
 mod framework;
@@ -28,6 +29,7 @@ use std::{
 };
 
 use analyze::{analyze_facts, analyze_runtime_shader};
+pub use build_messages::fail_build;
 use bundle_emit::{
     GeneratedBundle, emit_metallib_rs, emit_spirv_rs, emit_web_wgsl_rs, emit_wgsl_only_rs,
 };
@@ -78,6 +80,8 @@ pub const DEFAULT_MACOS_GPU_ARCHS: &[&str] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrecompileTarget {
     /// Detect automatically from `CARGO_CFG_TARGET_OS` / `CARGO_CFG_TARGET_ENV`.
+    /// An Apple target becomes [`Self::WgslOnly`] with a warning where the
+    /// Metal compiler is missing.
     Auto,
     /// Apple Metal `.metallib` compiled against the iOS device SDK.
     IosMetal,
@@ -339,9 +343,8 @@ impl RuntimeShaderBundle {
                 binary_archive_archs: Vec::new(),
             });
         }
-        let resolved = resolve_target(self.target, &analyzed);
+        let resolved = resolve_target(self.target, &analyzed)?;
         if let Some(sdk) = apple_sdk_for_target(resolved) {
-            ensure_apple_toolchain(sdk, resolved)?;
             let spec = self.apple_archive_spec(sdk);
             return compile_in_memory_apple(sdk, &self.name, cache_dir, &analyzed, &spec);
         }
@@ -388,7 +391,7 @@ impl RuntimeShaderBundle {
     /// Validates, precompiles, and writes `$OUT_DIR/<name>.rs`.
     pub fn build(&self) -> Result<PrecompileReport, String> {
         let report = self.build_into(&cargo_out_dir()?)?;
-        spirv::check_spirv_opt_policy(report.target)?;
+        spirv::warn_without_spirv_opt(report.target);
         Ok(report)
     }
 
@@ -403,7 +406,7 @@ impl RuntimeShaderBundle {
             let empty = GeneratedBundle::without_archive(Vec::new());
             (PrecompileTarget::WgslOnly, empty, None)
         } else {
-            self.emit_target(resolve_target(self.target, &analyzed), out_dir, &analyzed)?
+            self.emit_target(resolve_target(self.target, &analyzed)?, out_dir, &analyzed)?
         };
         let (binary_archive, binary_archive_archs) = match archive {
             Some(built) => {
@@ -683,17 +686,43 @@ fn compile_in_memory_wgsl_only(
         .collect()
 }
 
+// The target that a bundle builds for `requested`.
+fn resolve_target(
+    requested: PrecompileTarget,
+    analyzed: &[analyze::AnalyzedShader],
+) -> Result<PrecompileTarget, String> {
+    let target = if requested == PrecompileTarget::Auto {
+        build_target(analyzed)
+    } else {
+        requested
+    };
+    let Some(sdk) = apple_sdk_for_target(target) else {
+        return Ok(target);
+    };
+    if metal::toolchain_available(sdk) {
+        return Ok(target);
+    }
+    let missing = format!(
+        "the Apple Metal toolchain of the SDK `{}` is missing",
+        sdk.sdk_name()
+    );
+    if requested != PrecompileTarget::Auto {
+        return Err(format!(
+            "{missing} for `{target:?}`: build on macOS with Xcode or select `PrecompileTarget::WgslOnly`"
+        ));
+    }
+    build_messages::warn_once(format!(
+        "{missing}, so the app compiles its shaders when it starts and its first start takes longer. Xcode brings the toolchain; Xcode 26 and later load it with `xcodebuild -downloadComponent MetalToolchain`"
+    ));
+    Ok(PrecompileTarget::WgslOnly)
+}
+
+// The target of the crate that the build script builds.
 #[expect(
     clippy::disallowed_methods,
     reason = "build-script crate reads Cargo target cfg environment variables"
 )]
-fn resolve_target(
-    requested: PrecompileTarget,
-    analyzed: &[analyze::AnalyzedShader],
-) -> PrecompileTarget {
-    if requested != PrecompileTarget::Auto {
-        return requested;
-    }
+fn build_target(analyzed: &[analyze::AnalyzedShader]) -> PrecompileTarget {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
@@ -722,16 +751,6 @@ fn apple_sdk_for_target(target: PrecompileTarget) -> Option<AppleSdk> {
     }
 }
 
-fn ensure_apple_toolchain(sdk: AppleSdk, target: PrecompileTarget) -> Result<(), String> {
-    if metal::toolchain_available(sdk) {
-        return Ok(());
-    }
-    Err(format!(
-        "Apple Metal toolchain (`xcrun -sdk {} --find metal` / `metallib`) is unavailable for `{target:?}`; build on macOS with Xcode or select `PrecompileTarget::WgslOnly`",
-        sdk.sdk_name()
-    ))
-}
-
 fn emit_apple(
     sdk: AppleSdk,
     target: PrecompileTarget,
@@ -740,7 +759,6 @@ fn emit_apple(
     analyzed: &[analyze::AnalyzedShader],
     archive_spec: &MetalArchiveSpec<'_>,
 ) -> Result<EmittedTarget, String> {
-    ensure_apple_toolchain(sdk, target)?;
     let lib = metal::compile_metallib(sdk, bundle_name, out_dir, analyzed)?;
     let archive =
         metal_archive::compile_binary_archive(sdk, bundle_name, out_dir, &lib, archive_spec)?;

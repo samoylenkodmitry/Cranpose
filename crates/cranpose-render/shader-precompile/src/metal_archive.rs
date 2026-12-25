@@ -11,6 +11,7 @@ use std::{
 
 use crate::{
     analyze::fnv1a_bytes,
+    build_messages::warn_once,
     metal::{AppleSdk, MetalLibOutput, format_cmd_failure, xcrun_cmd},
 };
 
@@ -141,25 +142,43 @@ fn oldest_system_version(sdk_ver: &str) -> String {
     format!("{major}.0")
 }
 
-fn available_gpu_archs(sdk: AppleSdk, system_ver: &str) -> Vec<String> {
+// The GPU families that the installed Xcode translates for a system version.
+fn available_gpu_archs(sdk: AppleSdk, system_ver: &str) -> Result<Vec<String>, String> {
     let os_name = match sdk {
         AppleSdk::Ios => "ios",
         AppleSdk::MacOs => "macos",
-        AppleSdk::IosSimulator => return Vec::new(),
+        AppleSdk::IosSimulator => return Ok(Vec::new()),
     };
-    let Ok(output) = xcrun_cmd(sdk)
+    let output = xcrun_cmd(sdk)
         .args(["applegpu-nt", "-available-archs", os_name, system_ver])
         .output()
-    else {
-        return Vec::new();
-    };
+        .map_err(|err| format!("failed to spawn `xcrun applegpu-nt`: {err}"))?;
     if !output.status.success() {
-        return Vec::new();
+        return Err(format_cmd_failure(
+            "`xcrun applegpu-nt -available-archs`",
+            &output,
+        ));
     }
-    String::from_utf8_lossy(&output.stdout)
+    Ok(String::from_utf8_lossy(&output.stdout)
         .split_whitespace()
         .map(ToOwned::to_owned)
-        .collect()
+        .collect())
+}
+
+// Makes an archive smaller. Xcode 16 has no such option.
+const COMPRESS_OPTION: &str = "-compress-resources";
+
+fn knows_option(sdk: AppleSdk, option: &str) -> bool {
+    xcrun_cmd(sdk)
+        .args(["metal-tt", "-help"])
+        .output()
+        .is_ok_and(|out| {
+            [out.stdout, out.stderr].iter().any(|help| {
+                String::from_utf8_lossy(help)
+                    .split_whitespace()
+                    .any(|word| word == option)
+            })
+        })
 }
 
 fn json_escape(value: &str) -> String {
@@ -279,16 +298,20 @@ fn filter_supported_archs(
     sdk: AppleSdk,
     system_ver: &str,
     requested_archs: &[String],
-) -> Vec<String> {
-    let supported = available_gpu_archs(sdk, system_ver);
+) -> Result<Vec<String>, String> {
+    let supported = available_gpu_archs(sdk, system_ver)?;
     let mut archs = Vec::new();
     for arch in requested_archs {
-        let supported_arch = supported.is_empty() || supported.iter().any(|s| s == arch);
-        if supported_arch && !archs.iter().any(|existing| existing == arch) {
+        if supported.contains(arch) && !archs.contains(arch) {
             archs.push(arch.clone());
         }
     }
-    archs
+    if archs.is_empty() {
+        return Err(format!(
+            "`xcrun applegpu-nt` lists none of {requested_archs:?} for the system version {system_ver}"
+        ));
+    }
+    Ok(archs)
 }
 
 fn run_metal_tt(
@@ -309,15 +332,11 @@ fn run_metal_tt(
     for arch in archs {
         cmd.arg("-arch").arg(arch);
     }
-    cmd.args([
-        version_flag,
-        system_ver,
-        "-pack-reflections",
-        "-compress-resources",
-    ])
-    .arg(script_path)
-    .arg("-o")
-    .arg(tmp_archive);
+    cmd.args([version_flag, system_ver, "-pack-reflections"]);
+    if knows_option(sdk, COMPRESS_OPTION) {
+        cmd.arg(COMPRESS_OPTION);
+    }
+    cmd.arg(script_path).arg("-o").arg(tmp_archive);
 
     let output = cmd
         .output()
@@ -331,6 +350,8 @@ fn run_metal_tt(
     Ok(())
 }
 
+// The archive of `spec`, or none where the installed Xcode does not make it:
+// an app runs without one.
 pub(crate) fn compile_binary_archive(
     sdk: AppleSdk,
     bundle_name: &str,
@@ -342,12 +363,28 @@ pub(crate) fn compile_binary_archive(
         return Ok(None);
     }
     let descriptors = resolved_descriptors(spec.descriptors)?;
+    match translate_archive(sdk, bundle_name, out_dir, lib, spec.archs, &descriptors) {
+        Ok(archive) => Ok(Some(archive)),
+        Err(error) => {
+            warn_once(format!(
+                "no Metal archive for `{bundle_name}`, so the GPU driver translates its shaders when the app starts and the first start takes longer: {error}"
+            ));
+            Ok(None)
+        }
+    }
+}
+
+fn translate_archive(
+    sdk: AppleSdk,
+    bundle_name: &str,
+    out_dir: &Path,
+    lib: &MetalLibOutput,
+    requested_archs: &[String],
+    descriptors: &[MetalPipelineDescriptor],
+) -> Result<BinaryArchiveOutput, String> {
     let sdk_ver = sdk_version(sdk)?;
     let system_ver = oldest_system_version(&sdk_ver);
-    let archs = filter_supported_archs(sdk, &system_ver, spec.archs);
-    if archs.is_empty() {
-        return Ok(None);
-    }
+    let archs = filter_supported_archs(sdk, &system_ver, requested_archs)?;
 
     let mut key_buf = format!(
         "{}:{sdk_ver}:{system_ver}:{:016x}",
@@ -358,7 +395,7 @@ pub(crate) fn compile_binary_archive(
         key_buf.push(':');
         key_buf.push_str(arch);
     }
-    for desc in &descriptors {
+    for desc in descriptors {
         desc.append_cache_key(&mut key_buf);
     }
     let archive_hash = fnv1a_bytes(key_buf.as_bytes());
@@ -368,7 +405,7 @@ pub(crate) fn compile_binary_archive(
         let tmp_archive = out_dir.join(format!(
             "{bundle_name}_{archive_hash:016x}.binary.metallib.tmp"
         ));
-        fs::write(&script_path, build_pipeline_script(lib, &descriptors))
+        fs::write(&script_path, build_pipeline_script(lib, descriptors))
             .map_err(|err| format!("write `{}` failed: {err}", script_path.display()))?;
         let translated = run_metal_tt(
             sdk,
@@ -387,8 +424,8 @@ pub(crate) fn compile_binary_archive(
             .map_err(|err| format!("rename `{}` failed: {err}", archive_path.display()))?;
     }
 
-    Ok(Some(BinaryArchiveOutput {
+    Ok(BinaryArchiveOutput {
         path: archive_path,
         archs,
-    }))
+    })
 }

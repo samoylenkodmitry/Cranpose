@@ -58,10 +58,10 @@ fn measure_kept_items(
         frame.item_cross_axis_size,
         &|slot| scope.slot_is_retained(slot),
     );
-    let near = state.nearest_range();
+    let (first, near) = state.first_item_and_nearest_range();
     if items_count > 0
         && state.first_visible_item_moved(items_count, |slot_id| {
-            content.get_index_by_slot_id_in_range(slot_id, near.clone())
+            content.index_by_last_known(slot_id, first, near.clone())
         })
     {
         return None;

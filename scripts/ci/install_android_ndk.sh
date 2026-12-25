@@ -120,6 +120,11 @@ else
     exit 1
   fi
 fi
+# A build without the NDK's spirv-opt only warns and ships larger shaders.
+compgen -G "$ndk_dir/shader-tools/*/spirv-opt" || {
+  echo "$ndk_dir has no spirv-opt" >&2
+  exit 1
+}
 
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   {

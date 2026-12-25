@@ -146,9 +146,9 @@ covers [ownership](docs/guide.md#ownership), [state](docs/guide.md#state),
 ### First build
 
 1. Install a C toolchain. On macOS run `xcode-select --install`. On Ubuntu or
-   Debian run `sudo apt install build-essential`. On Windows x64 install
-   **Visual Studio Build Tools** with **Desktop development with C++** and
-   **C++ ATL for x64/x86 (Latest MSVC)**. The
+   Debian run `sudo apt install build-essential spirv-tools`. On Windows x64
+   install **Visual Studio Build Tools** with **Desktop development with C++**
+   and **C++ ATL for x64/x86 (Latest MSVC)**. The
    [IntelliJ plugin](docs/intellij.md#build-previews-on-windows) checks these
    parts and installs the missing ones.
 2. Install Rust from <https://rustup.rs>. On macOS and Linux:

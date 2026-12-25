@@ -244,6 +244,7 @@ jobs:
           scripts/ci/rustup_locked.sh target add x86_64-linux-android
           command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
           test -f "$ANDROID_NDK_HOME/source.properties"
+          compgen -G "$ANDROID_NDK_HOME/shader-tools/*/spirv-opt"
       - name: Build the app and its instrumentation for x86_64
         env:
           ORG_GRADLE_PROJECT_cranposeReleaseAbis: x86_64

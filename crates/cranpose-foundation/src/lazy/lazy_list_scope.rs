@@ -5,7 +5,10 @@
 //!
 //! Based on JC's `LazyLayoutIntervalContent` pattern.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
 
 use cranpose_core::collections::map::HashMap;
 
@@ -141,7 +144,9 @@ impl LazyItems {
     }
 
     /// Gives each item a stable identity, so state, animations and scroll
-    /// position follow the item when the list is reordered or edited.
+    /// position follow the item when the list is reordered or edited. Each
+    /// key names one item of the list: an item that repeats the key of
+    /// another has no identity of its own and is known by its index.
     pub fn key(mut self, key: impl Fn(usize) -> u64 + 'static) -> Self {
         self.key = Some(Rc::new(key));
         self
@@ -291,6 +296,9 @@ pub struct LazyListIntervalContent {
     /// The indices of the sticky headers, ascending.
     header_indices: Vec<usize>,
     range_index: RefCell<Option<RangeKeyIndex>>,
+    // The items found to repeat the key of another item, unset until there
+    // is one: each key asked for reads this.
+    repeated_keys: OnceCell<RefCell<Vec<usize>>>,
 }
 
 /// The slot ids of one range of items mapped to their indices: the nearest
@@ -309,6 +317,7 @@ impl LazyListIntervalContent {
             total_count: 0,
             header_indices: Vec::new(),
             range_index: RefCell::new(None),
+            repeated_keys: OnceCell::new(),
         }
     }
 
@@ -343,16 +352,42 @@ impl LazyListIntervalContent {
     /// Gets the key for an item at the given global index.
     ///
     /// Returns a [`LazyLayoutKey`] that distinguishes between user-provided keys
-    /// and default index-based keys to prevent collisions.
+    /// and default index-based keys to prevent collisions. An item found to
+    /// [repeat a key](Self::note_repeated_key) has the key of its index.
     ///
     /// Matches JC's `LazyLayoutIntervalContent.getKey(index)` pattern.
+    #[inline]
     pub fn get_key(&self, index: usize) -> LazyLayoutKey {
         if let Some((interval, local_index)) = self.find_interval(index)
             && let Some(key_fn) = &interval.key
+            && !self
+                .repeated_keys
+                .get()
+                .is_some_and(|repeated| names_item(repeated, index))
         {
             return LazyLayoutKey::User(key_fn(local_index));
         }
         LazyLayoutKey::Index(index)
+    }
+
+    /// Notes that the item at `index` repeats the key of another item. From
+    /// then on it has the key of its index, so each of the two composes its
+    /// own content and the list shows both.
+    ///
+    /// Compose throws for a repeated key instead.
+    #[cold]
+    pub fn note_repeated_key(&self, index: usize) {
+        static TOLD: std::sync::Once = std::sync::Once::new();
+        TOLD.call_once(|| {
+            log::warn!(
+                "item {index} of a lazy list repeats the key of another item, so its index is its key: give each item a key of its own to keep its state when the list changes"
+            );
+        });
+        self.repeated_keys
+            .get_or_init(RefCell::default)
+            .borrow_mut()
+            .push(index);
+        self.invalidate_cache();
     }
 
     /// Gets the content type for an item at the given global index.
@@ -445,6 +480,21 @@ impl LazyListIntervalContent {
             .and_then(|index| index.indices.get(&slot_id).copied())
     }
 
+    /// Returns the index of the item that was last at `last_index` with the
+    /// given slot ID: `last_index` while the item there still has that ID, and
+    /// else what [`Self::get_index_by_slot_id_in_range`] finds.
+    pub fn index_by_last_known(
+        &self,
+        slot_id: u64,
+        last_index: usize,
+        range: std::ops::Range<usize>,
+    ) -> Option<usize> {
+        if last_index < self.total_count && self.get_key(last_index).to_slot_id() == slot_id {
+            return Some(last_index);
+        }
+        self.get_index_by_slot_id_in_range(slot_id, range)
+    }
+
     fn find_interval(&self, index: usize) -> Option<(&LazyListInterval, usize)> {
         if self.intervals.is_empty() || index >= self.total_count {
             return None;
@@ -463,6 +513,11 @@ impl LazyListIntervalContent {
         }
         None
     }
+}
+
+#[cold]
+fn names_item(repeated: &RefCell<Vec<usize>>, index: usize) -> bool {
+    repeated.borrow().contains(&index)
 }
 
 impl Default for LazyListIntervalContent {
