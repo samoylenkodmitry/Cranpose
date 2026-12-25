@@ -6,7 +6,10 @@ use cranpose_foundation::{
 
 use super::{LayoutNode, ModifierApply, resolve_modifier_local_from_parent_chain};
 use crate::{
-    modifier::{InPlaceUpdate, Modifier, ModifierLocalToken},
+    modifier::{
+        InPlaceUpdate, Modifier, ModifierLocalToken, ModifierNodeSlices, ModifierSlicesRef,
+        NodeSlices, NodeSlicesGuard, slice_storage,
+    },
     text_modifier_node::TextModifierElement,
 };
 
@@ -314,5 +317,98 @@ impl LayoutNode {
         self.dispatch_chain_update(&context.take_invalidations(), prev_caps, true);
         self.parts.clear_cache();
         self.request_semantics_update();
+    }
+
+    #[inline]
+    fn slices_freshness(&self) -> slice_storage::SlicesFreshness {
+        if self.flag(super::FLAG_SLICES_STALE) {
+            slice_storage::SlicesFreshness::Stale
+        } else {
+            slice_storage::SlicesFreshness::Fresh
+        }
+    }
+
+    /// Collects the node's modifier slices when its modifier chain changed after the last
+    /// collection. A scene calls it, so that reads find current slices.
+    #[inline]
+    pub fn update_modifier_slices(&mut self) {
+        let freshness = self.slices_freshness();
+        if slice_storage::update_node_slices(
+            &mut self.modifier_chain,
+            &self.parts,
+            slice_storage::DensitySource::Id(self.density_id),
+            freshness,
+        ) {
+            self.set_flag(super::FLAG_SLICES_STALE, false);
+        }
+    }
+
+    /// Refreshes stale modifier slices if needed and returns a [`NodeSlices`]
+    /// view alongside the node's child list in a single pass.
+    #[inline]
+    pub fn refresh_scene_slices_and_children(
+        &mut self,
+    ) -> (NodeSlices<'_>, crate::widgets::ChildIds<'_>) {
+        let freshness = self.slices_freshness();
+        let slices = slice_storage::refresh_node_slices(
+            &mut self.modifier_chain,
+            &self.parts,
+            slice_storage::DensitySource::Id(self.density_id),
+            freshness,
+        );
+        if freshness == slice_storage::SlicesFreshness::Stale {
+            self.flags.set(self.flags.get() & !super::FLAG_SLICES_STALE);
+        }
+        (slices, self.children.ids())
+    }
+
+    /// Returns a [`NodeSlicesGuard`] for scene lowering without mutating the
+    /// cached slices.
+    #[inline]
+    pub fn scene_slices(&self) -> NodeSlicesGuard<'_> {
+        slice_storage::read_node_slices(
+            &self.modifier_chain,
+            &self.parts,
+            slice_storage::DensitySource::Id(self.density_id),
+            self.slices_freshness(),
+        )
+    }
+
+    /// Whether the node's modifier chain changed after its modifier slices were last
+    /// collected.
+    #[inline]
+    pub fn modifier_slices_stale(&self) -> bool {
+        self.flag(super::FLAG_SLICES_STALE)
+    }
+
+    #[inline]
+    pub(crate) fn mark_modifier_slices_dirty(&self) {
+        self.set_flag(super::FLAG_SLICES_STALE, true);
+    }
+
+    /// Returns the node's current modifier slices without allocating a shared `Rc`
+    /// for simple chains. After its chain changed and before the next scene collects
+    /// them, it collects them for this read alone.
+    pub fn modifier_slices(&self) -> ModifierSlicesRef {
+        slice_storage::borrow_node_slices(
+            &self.modifier_chain,
+            &self.parts,
+            self.density().density(),
+            self.slices_freshness(),
+        )
+    }
+
+    /// Returns the draw commands, pointer input handlers, text and graphics layer data collected
+    /// from the modifier nodes. After its chain changed and before the next scene
+    /// collects them, it collects them for this read alone.
+    pub fn modifier_slices_snapshot(&mut self) -> Rc<ModifierNodeSlices> {
+        let density = self.density().density();
+        let freshness = self.slices_freshness();
+        slice_storage::snapshot_node_slices(
+            &mut self.modifier_chain,
+            &self.parts,
+            density,
+            freshness,
+        )
     }
 }

@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId};
-use cranpose_ui::{ModifierNodeSlices, Point, Size, widgets::LayoutState};
+use cranpose_ui::{ModifierNodeSlices, Point, Rect, Size, widgets::LayoutState};
 
 use super::{
     DrawTarget, GraphChanges, Inherited, OwnDraws, ParentOrigin, SnapshotNodeData,
@@ -98,7 +98,7 @@ fn prepare_translate_layer(
         store,
         container,
         &layout_state,
-        modifier_slices,
+        modifier_slices.general(),
         inherited,
         wrapping,
     )?;
@@ -384,7 +384,7 @@ pub(super) fn translated_container(
     store: &mut SceneStore,
     container: RecordId,
     layout_state: &LayoutState,
-    modifier_slices: &ModifierNodeSlices,
+    modifier_slices: Option<&ModifierNodeSlices>,
     inherited: Inherited,
     wrapping: Wrapping,
 ) -> Option<TranslatedContainer> {
@@ -396,23 +396,27 @@ pub(super) fn translated_container(
     if !layout_state.is_placed() {
         return None;
     }
-    let translated_content_context = modifier_slices.translated_content_context();
-    if (modifier_slices.has_outer_wrapper() && wrapping == Wrapping::Bare)
+    let translated_content_context =
+        modifier_slices.is_some_and(ModifierNodeSlices::translated_content_context);
+    let has_outer_wrapper = modifier_slices.is_some_and(ModifierNodeSlices::has_outer_wrapper);
+    if (has_outer_wrapper && wrapping == Wrapping::Bare)
         || translated_content_context != layer.translated_content_context()
     {
         return None;
     }
-    if modifier_slices.clip_to_bounds() != layer.clip_to_bounds() {
+    let clip_to_bounds = modifier_slices.is_some_and(ModifierNodeSlices::clip_to_bounds);
+    if clip_to_bounds != layer.clip_to_bounds() {
         return None;
     }
     // A resized container keeps its children: only its bounds and the clip
     // shaped to them follow its size. Any other change to its graphics layer
     // may change what its children inherit.
-    let current = shaped_graphics_layer(modifier_slices, layer.local_bounds());
+    let current =
+        modifier_slices.and_then(|slices| shaped_graphics_layer(slices, layer.local_bounds()));
     if !graphics_layers_read_alike(store.graphics_layer(container), current.as_deref()) {
         return None;
     }
-    let own_motion = if modifier_slices.motion_context_animated() {
+    let own_motion = if modifier_slices.is_some_and(ModifierNodeSlices::motion_context_animated) {
         MotionState::Animated
     } else {
         MotionState::Settled
@@ -423,11 +427,14 @@ pub(super) fn translated_container(
         MotionState::Settled
     };
     store.set_motion_context(container, own_motion, inherited_motion);
-    let (local_bounds, node_bounds) = layer_and_node_bounds(modifier_slices, layout_state.size());
+    let (local_bounds, node_bounds) = match modifier_slices {
+        None => (Rect::from_size(layout_state.size()), None),
+        Some(slices) => layer_and_node_bounds(slices, layout_state.size()),
+    };
     let resized = local_bounds != store.layer(container).local_bounds();
     let mut changed = false;
     if resized {
-        let shaped = shaped_graphics_layer(modifier_slices, local_bounds);
+        let shaped = modifier_slices.and_then(|slices| shaped_graphics_layer(slices, local_bounds));
         changed = store
             .write_graphics_layer(container, shaped.as_deref())
             .changed();
@@ -551,12 +558,10 @@ pub(super) fn write_own_content_around_children(
     store: &mut SceneStore,
     container: RecordId,
     (list, own): (&mut Vec<Item>, &mut OwnDraws<'_>),
-    modifier_slices: &ModifierNodeSlices,
+    modifier_slices: &super::SlicesView<'_>,
     size: Size,
 ) -> usize {
-    if modifier_slices.draw_commands()[modifier_slices.outer_draw_command_count()..].is_empty()
-        && !modifier_slices.has_text()
-    {
+    if !modifier_slices.has_inner_draws() && !modifier_slices.has_text() {
         return 0;
     }
     let kept = list.len();
@@ -602,7 +607,7 @@ pub(super) fn apply_translated_container_placement(
 // child that enters or takes its text again may, with slices the store has
 // not seen.
 fn reads_window_origin(
-    slices: &ModifierNodeSlices,
+    slices: &super::SlicesView<'_>,
     container: LayerRef<'_>,
     scratch: &TranslateChildrenScratch,
 ) -> bool {
@@ -620,7 +625,7 @@ fn publish_translated_geometry(
     container: RecordId,
     scratch: &TranslateChildrenScratch,
     layout_state: &LayoutState,
-    slices: &ModifierNodeSlices,
+    slices: &super::SlicesView<'_>,
     parent_abs: ParentOrigin<'_>,
     target: &mut TranslateGeometry,
 ) {
@@ -632,7 +637,7 @@ fn publish_translated_geometry(
     };
     target.publish_and_store(
         layout_state,
-        slices,
+        slices.general(),
         layer.graphics_layer(),
         layer.local_bounds(),
         parent_abs,
@@ -806,7 +811,8 @@ impl SlicesWrite {
         Self {
             translated_content_offset: translated.then(|| {
                 slices
-                    .translated_content_offset()
+                    .general()
+                    .and_then(ModifierNodeSlices::translated_content_offset)
                     .unwrap_or_else(|| store.content_offset(container))
             }),
             hit_test: hit_test_from_slices(slices),

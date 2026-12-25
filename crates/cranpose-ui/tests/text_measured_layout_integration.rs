@@ -250,3 +250,73 @@ fn a_text_s_smallest_intrinsic_width_is_its_widest_word() {
         );
     }
 }
+
+#[test]
+fn text_with_preceding_layout_modifiers_reports_placed_drawn_rect() {
+    let mut composition = cranpose_ui::run_test_composition(|| {
+        Column(Modifier::empty(), ColumnSpec::default(), || {
+            Text(
+                "shifted",
+                Modifier::empty()
+                    .offset(12.0, 8.0)
+                    .width(10.0 * CHAR_WIDTH)
+                    .height(40.0),
+                contract_style(),
+            );
+            Text(
+                "centered",
+                Modifier::empty()
+                    .size_points(200.0, 80.0)
+                    .required_size(Size::new(80.0, 24.0)),
+                contract_style(),
+            );
+            Text("padded", Modifier::empty().padding(6.0), contract_style());
+        });
+    });
+    let layout = layout_composition(&mut composition, Size::new(300.0, 300.0));
+    for (label, expected_origin, expected_size) in [
+        ("shifted", (0.0_f32, 0.0_f32), None),
+        ("centered", (60.0, 28.0), Some((80.0_f32, 24.0_f32))),
+        ("padded", (6.0, 6.0), None),
+    ] {
+        let text_box = find_box(layout.root(), &|node| {
+            node.node_data.modifier_slices().text_content().as_deref() == Some(label)
+        })
+        .expect("text box");
+        let size = Size::new(text_box.rect.width, text_box.rect.height);
+        let (scene_rect, slices_rect) = composition
+            .applier_mut()
+            .with_node::<cranpose_ui::LayoutNode, _>(text_box.node_id, |node| {
+                node.update_modifier_slices();
+                let scene_guard = node.scene_slices();
+                let scene_rect = scene_guard
+                    .as_slices()
+                    .drawn_text(size)
+                    .expect("scene drawn text")
+                    .rect;
+                let slices_rect = node
+                    .modifier_slices()
+                    .drawn_text(size)
+                    .expect("modifier slices drawn text")
+                    .rect;
+                (scene_rect, slices_rect)
+            })
+            .expect("text layout node");
+        assert_eq!(
+            (scene_rect.x, scene_rect.y),
+            expected_origin,
+            "scene_slices drawn rect origin for {label}"
+        );
+        if let Some(expected_size) = expected_size {
+            assert_eq!(
+                (scene_rect.width, scene_rect.height),
+                expected_size,
+                "scene_slices drawn rect size for {label}"
+            );
+        }
+        assert_eq!(
+            scene_rect, slices_rect,
+            "scene_slices and modifier_slices drawn rect match for {label}"
+        );
+    }
+}

@@ -13,7 +13,9 @@ use super::{
     DrawPass, DrawTarget, Inherited, Level, NodeCommands, NodeDraws, OwnDraws, SlicesView,
     SnapshotNodeData, TranslateAncestorContext, append_draw_nodes,
     direct_layer::{RecordFreshness, write_node_layer_by_id},
-    draw_nodes, layer_node_capacity, note_space_change,
+    draw_nodes,
+    draw_recording::background_shape_item,
+    layer_node_capacity, note_space_change,
     owned_leaf::{ChildSink, LeafOwnership, lower_child_into},
     read_placed_node_data, shaped_graphics_layer, shaped_outer_graphics_layer, text_item,
     text_node::TextNodeParts,
@@ -66,13 +68,14 @@ struct NodeFrame {
 fn node_layer_head<'a>(
     node_id: NodeId,
     slices: &'a SlicesView<'_>,
+    general: &'a ModifierNodeSlices,
     frame: NodeFrame,
     graphics_layer: Option<&'a GraphicsLayer>,
     context: LowerContext,
 ) -> LayerHead<'a> {
-    let clip_to_bounds = slices.clip_to_bounds();
-    let own_motion_context_animated = slices.motion_context_animated();
-    let translated_content_context = slices.translated_content_context();
+    let clip_to_bounds = general.clip_to_bounds();
+    let own_motion_context_animated = general.motion_context_animated();
+    let translated_content_context = general.translated_content_context();
     let (transform_to_parent, isolation, cache_policy) = match graphics_layer {
         None => (None, IsolationReasons::default(), CachePolicy::None),
         Some(properties) => {
@@ -111,7 +114,7 @@ fn node_layer_head<'a>(
         clip_to_bounds,
         hit_test: slices
             .shared()
-            .filter(|slices| slices_hit_something(slices)),
+            .filter(|slices| general_slices_hit_something(slices)),
         has_origin_sinks: modifier_slices_have_origin_sinks(slices),
     }
 }
@@ -209,25 +212,29 @@ fn placed_transform(
 // draws over it.
 pub(super) struct NodeContent<'a> {
     pub(super) draws: NodeDraws<'a>,
-    slices: &'a ModifierNodeSlices,
+    slices: &'a SlicesView<'a>,
 }
 
 impl<'a> NodeContent<'a> {
     // The content of the node `node_id`, whose slices are `slices`, in
     // `record`.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn of(
         record: RecordId,
         node_id: NodeId,
-        slices: &'a ModifierNodeSlices,
+        slices: &'a SlicesView<'a>,
         draws: DrawTarget,
     ) -> Self {
-        let outer_count = slices.outer_draw_command_count();
+        let outer_count = slices
+            .general()
+            .map_or(0, ModifierNodeSlices::outer_draw_command_count);
         Self {
             draws: NodeDraws {
                 parent: record,
                 commands: NodeCommands {
                     node_id,
-                    commands: &slices.draw_commands()[outer_count..],
+                    commands: &slices.general_draw_commands()[outer_count..],
                     first_index: outer_count,
                 },
                 target: draws,
@@ -238,12 +245,22 @@ impl<'a> NodeContent<'a> {
 
     // Writes the draws behind the content, then the text. Returns whether a
     // command draws over the content.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn write_behind(
         &self,
         store: &mut SceneStore,
         (list, own): (&mut Vec<Item>, &mut OwnDraws<'_>),
     ) -> bool {
+        if let Some(background) = self.slices.single_background() {
+            list.push(background_shape_item(
+                store,
+                own,
+                background.shape_in(self.draws.target.size),
+                background.color(),
+            ));
+            return false;
+        }
         let over = append_draw_nodes(
             store,
             &self.draws,
@@ -282,7 +299,7 @@ pub(super) fn write_node_content(
     store: &mut SceneStore,
     record: RecordId,
     (list, own): (&mut Vec<Item>, &mut OwnDraws<'_>),
-    slices: &ModifierNodeSlices,
+    slices: &SlicesView<'_>,
     draws: DrawTarget,
     (kept, written): (usize, usize),
     write_children: impl FnOnce(&mut SceneStore, &mut Vec<Item>),
@@ -291,11 +308,10 @@ pub(super) fn write_node_content(
         .node(record)
         .expect("a node's content is written into a record of that node");
     let content = NodeContent::of(record, node_id, slices, draws);
-    list.reserve(layer_node_capacity(
-        content.draws.commands.commands,
-        written,
-        slices.has_text(),
-    ));
+    list.reserve(
+        layer_node_capacity(content.draws.commands.commands, written, slices.has_text())
+            + usize::from(slices.single_background().is_some()),
+    );
     let first_kept = list.len() - kept;
     let first_draw = list.len();
     let over = content.write_behind(store, (list, own));
@@ -469,7 +485,7 @@ pub(super) fn lower_root_into(
 pub(super) fn hit_test_from_slices(slices: &SlicesView<'_>) -> Option<HitTestNode> {
     slices
         .shared()
-        .filter(|slices| slices_hit_something(slices))
+        .filter(|slices| general_slices_hit_something(slices))
         .map(|handlers| HitTestNode {
             handlers: Rc::clone(handlers),
         })
@@ -487,8 +503,14 @@ pub(super) fn layer_and_node_bounds(
     )
 }
 
-pub(super) fn slices_hit_something(slices: &ModifierNodeSlices) -> bool {
+#[inline]
+fn general_slices_hit_something(slices: &ModifierNodeSlices) -> bool {
     !slices.pointer_inputs().is_empty() || slices.pointer_icon().is_some()
+}
+
+#[inline]
+pub(super) fn slices_hit_something(slices: &SlicesView<'_>) -> bool {
+    slices.general().is_some_and(general_slices_hit_something)
 }
 
 // Works out the head of the layer of the node `node_id`, laid out as
@@ -529,37 +551,66 @@ pub(super) fn with_node_layer_mode<R>(
 ) -> R {
     let size = layout_state.size();
     let placement = layout_state.position();
-    let (local_bounds, node_bounds) = layer_and_node_bounds(slices, size);
-    let shaped = shaped_graphics_layer(slices, local_bounds);
+    let content_offset = layout_state.content_offset();
+    let general = slices.general();
+    let (local_bounds, node_bounds) = match general {
+        None => (Rect::from_size(size), None),
+        Some(general) => layer_and_node_bounds(general, size),
+    };
+    let shaped = general.and_then(|general| shaped_graphics_layer(general, local_bounds));
     let graphics_layer = shaped.as_deref();
     let mut child_abs = None;
     if context.parent_abs.is_some() {
         super::publish_node_geometry(
             layout_state,
-            slices,
+            general,
             graphics_layer.unwrap_or(&GraphicsLayer::DEFAULT),
             local_bounds,
             context.parent_abs.as_ref(),
             publish,
             Some(&mut child_abs),
         );
-    } else if publish == GeometryPublish::Publish {
-        slices.publish_pointer_input_size(size);
+    } else if let Some(general) = general
+        && publish == GeometryPublish::Publish
+    {
+        general.publish_pointer_input_size(size);
     }
-    let content_offset = layout_state.content_offset();
-    let head = node_layer_head(
-        node_id,
-        slices,
-        NodeFrame {
+    let head = match general {
+        None => LayerHead {
+            kind: HeadKind::Node(node_id),
             local_bounds,
-            node_bounds,
-            placement,
+            node_bounds: None,
+            transform_to_parent: None,
             content_offset,
-            translated_content_offset: slices.translated_content_offset().unwrap_or(content_offset),
+            motion_context_animated: context.inherited.motion_context_animated,
+            own_motion_context_animated: false,
+            translated_content_context: false,
+            translated_content_offset: Point::default(),
+            origin_in_parent: placement,
+            cache_policy: CachePolicy::None,
+            isolation: IsolationReasons::default(),
+            graphics_layer: None,
+            clip_to_bounds: false,
+            hit_test: None,
+            has_origin_sinks: false,
         },
-        graphics_layer,
-        context,
-    );
+        Some(general) => node_layer_head(
+            node_id,
+            slices,
+            general,
+            NodeFrame {
+                local_bounds,
+                node_bounds,
+                placement,
+                content_offset,
+                translated_content_offset: general
+                    .translated_content_offset()
+                    .unwrap_or(content_offset),
+            },
+            graphics_layer,
+            context,
+        ),
+    };
     let child_context = LowerContext {
         inherited: Inherited {
             motion_context_animated: head.motion_context_animated,
@@ -585,7 +636,10 @@ pub(super) fn write_node_layer(
         window_root: _,
     } = *data;
     let size = layout_state.size();
-    if slices.follows_window() {
+    if slices
+        .general()
+        .is_some_and(ModifierNodeSlices::follows_window)
+    {
         store.window_followers.note(node_id);
     }
     with_node_layer(
@@ -679,10 +733,13 @@ impl WrapperPlacement {
     };
 }
 
-pub(super) fn wrapper_levels(
+pub(super) fn wrapper_levels<'a>(
     node_id: NodeId,
-    slices: &ModifierNodeSlices,
-) -> SmallVec<[WrapperLevel<'_>; 2]> {
+    slices: &SlicesView<'a>,
+) -> SmallVec<[WrapperLevel<'a>; 2]> {
+    let Some(slices) = slices.general() else {
+        return SmallVec::new();
+    };
     let mut levels = SmallVec::new();
     let outer_draw_end = slices.outer_draw_command_count();
     let outer_count = slices.outer_layer_count();
@@ -891,8 +948,11 @@ pub(super) fn layer_identity(layer: LayerRef<'_>) -> Option<NodeId> {
     }
 }
 
-pub(super) fn modifier_slices_have_origin_sinks(slices: &ModifierNodeSlices) -> bool {
-    slices.text_window().is_some() || slices.viewport_window_rect().is_some()
+#[inline]
+pub(super) fn modifier_slices_have_origin_sinks(slices: &SlicesView<'_>) -> bool {
+    slices.general().is_some_and(|general| {
+        general.text_window().is_some() || general.viewport_window_rect().is_some()
+    })
 }
 
 fn layer_cache_policy(layer: &GraphicsLayer, isolation: IsolationReasons) -> CachePolicy {

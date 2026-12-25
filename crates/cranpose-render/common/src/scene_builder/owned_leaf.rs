@@ -2,17 +2,15 @@
 // one-pass lowering into the parent's item span and in-place updates.
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId};
-#[cfg(feature = "window-damage")]
-use cranpose_ui::Rect;
-use cranpose_ui::{DrawCommand, Point, Size};
+use cranpose_ui::{DrawCommand, Point, Rect, Size};
 
 use super::{
-    Level, LowerContext, OwnDraws, SnapshotNodeData,
+    Level, LowerContext, OwnDraws, SlicesView, SnapshotNodeData,
     direct_layer::{
         DirectOutcome, DirectScratch, LowerChildren, RecordFreshness, begin_direct_layer,
         complete_direct_layer,
     },
-    draw_recording::{background_item_with_coverage, text_item},
+    draw_recording::{background_shape_item_with_coverage, text_item},
     inline_leaf::{lowers_inline, write_leaf_child},
     read_placed_node_data,
     text_node::{TextNodeParts, refresh_text_node},
@@ -56,8 +54,11 @@ impl LeafOwnership {
     }
 
     #[inline]
-    pub(super) fn from_layout(slices: &cranpose_ui::ModifierNodeSlices) -> Self {
-        if !slices.translated_content_context() {
+    pub(super) fn from_layout(slices: &SlicesView<'_>) -> Self {
+        if slices
+            .general()
+            .is_none_or(|general| !general.translated_content_context())
+        {
             Self::Allowed
         } else {
             Self::Disallowed
@@ -75,13 +76,10 @@ fn can_own_inline_in_parent(
 ) -> bool {
     ownership == LeafOwnership::Allowed
         && node_id.0 <= u32::MAX as usize
-        && !data.modifier_slices.motion_context_animated()
         && data.layout_state.content_offset() == Point::default()
-        && data
-            .modifier_slices
-            .draw_commands()
-            .iter()
-            .all(|command| matches!(command, DrawCommand::Background(_)))
+        && data.modifier_slices.general().is_none_or(|general| {
+            !general.motion_context_animated() && data.modifier_slices.all_draws_are_backgrounds()
+        })
 }
 
 // Whether `node_id` of `data` can live directly in its parent's item span.
@@ -97,9 +95,10 @@ pub(super) fn can_own_in_parent(
 
 // Whether an owned leaf of `data` fits compact item-index limits at
 // `item_start` in its parent's item span.
+#[inline]
 fn fits_owned_slot(data: &SnapshotNodeData<'_>, item_start: usize) -> bool {
     let max_items =
-        data.modifier_slices.draw_commands().len() + usize::from(data.modifier_slices.has_text());
+        data.modifier_slices.draw_count() + usize::from(data.modifier_slices.has_text());
     item_start <= u16::MAX as usize && max_items <= MAX_OWNED_LEAF_ITEMS
 }
 
@@ -152,21 +151,37 @@ pub(super) fn write_owned_leaf_items(
     let mut leaf_reach = Reach::Empty;
     #[cfg(not(feature = "window-damage"))]
     let leaf_reach = Reach::Empty;
-    for command in slices.draw_commands() {
-        if let DrawCommand::Background(background) = command {
-            let (item, coverage) = background_item_with_coverage(store, own, background, size);
-            #[cfg(feature = "window-damage")]
-            {
-                if let Some(covered) = coverage {
-                    leaf_reach = leaf_reach.union(Reach::Finite(covered));
-                    if contained {
-                        contained = rect_within(covered, bounds);
-                    }
+    let mut push_background = |(item, coverage): (Item, Option<Rect>)| {
+        #[cfg(feature = "window-damage")]
+        {
+            if let Some(covered) = coverage {
+                leaf_reach = leaf_reach.union(Reach::Finite(covered));
+                if contained {
+                    contained = rect_within(covered, bounds);
                 }
             }
-            #[cfg(not(feature = "window-damage"))]
-            let _ = coverage;
-            list.push(item);
+        }
+        #[cfg(not(feature = "window-damage"))]
+        let _ = coverage;
+        list.push(item);
+    };
+    if let Some(background) = slices.single_background() {
+        push_background(background_shape_item_with_coverage(
+            store,
+            own,
+            background.shape_in(size),
+            background.color(),
+        ));
+    } else {
+        for command in slices.general_draw_commands() {
+            if let DrawCommand::Background(background) = command {
+                push_background(background_shape_item_with_coverage(
+                    store,
+                    own,
+                    background.shape_in(size),
+                    background.color(),
+                ));
+            }
         }
     }
     let mut pixel_sensitive = false;
@@ -420,7 +435,7 @@ fn try_retext_owned_leaf(
 ) -> Option<OwnedLeaf> {
     let slices = &data.modifier_slices;
     if item.kind() != ItemKind::Text
-        || !slices.draw_commands().is_empty()
+        || slices.has_draws()
         || !slices.has_text()
         || new_start > u16::MAX as usize
     {
@@ -552,11 +567,6 @@ fn leaf_text(node_id: NodeId, data: &SnapshotNodeData<'_>) -> Option<TextNodePar
 
 // How many items `write_owned_leaf_items` writes for `data` and `text`.
 fn drawn_item_count(data: &SnapshotNodeData<'_>, text: Option<&TextNodeParts>) -> usize {
-    let backgrounds = data
-        .modifier_slices
-        .draw_commands()
-        .iter()
-        .filter(|command| matches!(command, DrawCommand::Background(_)))
-        .count();
-    backgrounds + usize::from(text.is_some_and(TextNodeParts::draws_text))
+    data.modifier_slices.background_count()
+        + usize::from(text.is_some_and(TextNodeParts::draws_text))
 }

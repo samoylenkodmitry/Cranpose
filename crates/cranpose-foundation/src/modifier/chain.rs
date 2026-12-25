@@ -39,6 +39,19 @@ pub use plain::{
     PlainValue, PrepareAt, plain_element,
 };
 
+/// Borrowed reference to the sole modifier node in a single-node
+/// [`ModifierNodeChain`], deferring the `RefCell` borrow until visited.
+#[derive(Clone, Copy)]
+pub struct SingleNodeRef<'a>(&'a Rc<RefCell<dyn ModifierNode>>);
+
+impl SingleNodeRef<'_> {
+    /// Borrows the modifier node for the duration of `f`.
+    #[inline]
+    pub fn with_node<R>(self, f: impl FnOnce(&dyn ModifierNode) -> R) -> R {
+        f(&*self.0.borrow())
+    }
+}
+
 /// Chain of modifier nodes attached to a layout node.
 ///
 /// The chain tracks ownership of modifier nodes and reuses them across
@@ -609,6 +622,21 @@ impl ModifierNodeChain {
     /// Whether the chain holds no nodes.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Returns a borrowed reference to the sole modifier node of `node_type`
+    /// together with its preceding layout-coordinator ordinal (`None` when it
+    /// is the only entry in the chain) when every other entry in the chain is
+    /// a plain non-draw, non-pointer element and no entry before the node has
+    /// element type `disallowed_plain_before`, without borrowing the node itself.
+    #[inline]
+    pub fn sole_node_with_plain_layout(
+        &self,
+        node_type: TypeId,
+        disallowed_plain_before: TypeId,
+    ) -> Option<(SingleNodeRef<'_>, Option<u32>)> {
+        self.entries
+            .sole_node_with_plain_layout(node_type, disallowed_plain_before)
     }
 
     /// Visits the sole modifier node when the chain consists of a single

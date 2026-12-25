@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId};
-use cranpose_ui::{DrawnText, ModifierNodeSlices, Point, Rect, Size, TextOverflow};
+use cranpose_ui::{DrawnText, Point, Rect, Size, TextOverflow};
 
 use super::{
-    SnapshotNodeData, TranslateAncestorContext, Wrapping, modifier_slices_have_origin_sinks,
+    SlicesView, SnapshotNodeData, TranslateAncestorContext, Wrapping,
+    modifier_slices_have_origin_sinks,
     node_layer::GeometryPublish,
     publish_node_geometry, read_node_data,
     translate_layer::{apply_translated_container_placement, translated_write},
@@ -28,7 +29,7 @@ pub(super) struct TextNodeParts {
 impl TextNodeParts {
     // The text `slices` of node `node_id` draw at `size`.
     #[inline]
-    pub(super) fn of(node_id: NodeId, slices: &ModifierNodeSlices, size: Size) -> Self {
+    pub(super) fn of(node_id: NodeId, slices: &SlicesView<'_>, size: Size) -> Self {
         Self {
             node_id,
             drawn: slices.drawn_text(size).filter(|text| text.rect.width > 0.0),
@@ -55,7 +56,7 @@ pub(super) fn translate_leaf_text(
     ancestors: TranslateAncestorContext<'_>,
 ) -> Option<bool> {
     let slices = &data.modifier_slices;
-    let leaf = data.children.is_empty() && !data.window_root && slices.draw_commands().is_empty();
+    let leaf = data.children.is_empty() && !data.window_root && !slices.has_draws();
     if !leaf || !slices.has_text() || !text_alone(store.items(container)) {
         return None;
     }
@@ -64,7 +65,7 @@ pub(super) fn translate_leaf_text(
         store,
         container,
         layout_state,
-        slices,
+        slices.general(),
         ancestors.inherited,
         Wrapping::Bare,
     ) else {
@@ -84,7 +85,7 @@ pub(super) fn translate_leaf_text(
     let layer = store.layer(container);
     publish_node_geometry(
         layout_state,
-        slices,
+        slices.general(),
         layer.graphics_layer(),
         layer.local_bounds(),
         parent_abs,

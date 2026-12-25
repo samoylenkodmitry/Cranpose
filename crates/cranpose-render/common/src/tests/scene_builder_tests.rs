@@ -7,9 +7,9 @@ use cranpose_foundation::{
 };
 use cranpose_ui::{
     Axis, Color, Column, ColumnSpec, DrawCommand, LayoutBox, LayoutEngine, LayoutNode, LayoutTree,
-    LazyColumn, LazyColumnSpec, LinearArrangement, Modifier, Point, Rect, RoundedCornerShape,
-    ScrollState, ScrollableState, Size, Spacer, SubcomposeLayoutNode, Text, TextLayoutOptions,
-    TextOptions, TextOverflow, TextStyle, TextWithOptions,
+    LazyColumn, LazyColumnSpec, LinearArrangement, Modifier, ModifierNodeSlices, Point, Rect,
+    RoundedCornerShape, ScrollState, ScrollableState, Size, Spacer, SubcomposeLayoutNode, Text,
+    TextLayoutOptions, TextOptions, TextOverflow, TextStyle, TextWithOptions,
     text::{AnnotatedString, BaselineShift, SpanStyle, TextAlign, TextDirection, TextMotion},
 };
 use cranpose_ui_graphics::{

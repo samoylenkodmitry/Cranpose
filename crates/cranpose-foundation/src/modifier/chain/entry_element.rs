@@ -38,6 +38,17 @@ impl EntryElement {
         }
     }
 
+    #[inline]
+    pub(super) fn matches_node_type(&self, node_type: TypeId) -> bool {
+        match self {
+            Self::InNode(held) => held.node_type() == node_type,
+            Self::Kept(element) => matches!(
+                element.maker(),
+                ElementMaker::Node(maker) if maker.node_type() == node_type
+            ),
+        }
+    }
+
     pub(super) fn view<'a>(
         &'a self,
         node: &'a RefCell<dyn ModifierNode>,

@@ -7,7 +7,7 @@ use cranpose_ui::Point;
 
 use super::{
     DrawTarget, Level, LowerContext, OwnDraws, SnapshotNodeData,
-    draw_recording::add_background_with_coverage,
+    draw_recording::add_background_shape_with_coverage,
     layer_node_capacity, lend_placed_node_data,
     node_layer::{
         GeometryPublish, NodeContent, assign_fresh_layer, assign_layer, begin_record,
@@ -270,13 +270,15 @@ pub(super) fn begin_direct_layer(
         children: node_children,
         window_root: _,
     } = data;
-    if slices.outer_draw_command_count() != 0 || slices.outer_layer_count() != 0 {
-        return DirectOutcome::NeedsOuterWrappers;
+    if let Some(general) = slices.general() {
+        if general.outer_draw_command_count() != 0 || general.outer_layer_count() != 0 {
+            return DirectOutcome::NeedsOuterWrappers;
+        }
+        if general.follows_window() {
+            store.window_followers.note(node_id);
+        }
     }
     let size = layout_state.size();
-    if slices.follows_window() {
-        store.window_followers.note(node_id);
-    }
     with_node_layer(
         node_id,
         slices,
@@ -296,15 +298,23 @@ pub(super) fn begin_direct_layer(
             } else {
                 node_children.len()
             };
-            let draw_commands = slices.draw_commands();
             let has_text = slices.has_text();
             let first_draw = scratch.list.len();
-            let (over, own_reach) = if draw_commands.is_empty() && !has_text {
+            let single_background = if let Some(background) = slices.single_background() {
+                Some((background.shape_in(size), background.color()))
+            } else if !has_text
+                && let [DrawCommand::Background(background)] = slices.general_draw_commands()
+            {
+                Some((background.shape_in(size), background.color()))
+            } else {
+                None
+            };
+            let (over, own_reach) = if !slices.has_draws() && !has_text {
                 scratch.list.reserve(written);
                 (false, Some(Reach::Empty))
-            } else if !has_text && let [DrawCommand::Background(background)] = draw_commands {
+            } else if let Some((shape, color)) = single_background {
                 scratch.list.reserve(written + 1);
-                let (item, coverage) = add_background_with_coverage(store, background, size);
+                let (item, coverage) = add_background_shape_with_coverage(store, shape, color);
                 scratch.list.push(item);
                 let reach = coverage.map_or(Reach::Empty, Reach::Finite);
                 (false, Some(reach))

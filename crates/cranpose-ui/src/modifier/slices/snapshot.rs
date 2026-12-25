@@ -3,8 +3,6 @@
 
 use std::{
     any::{Any, TypeId},
-    cell::Cell,
-    ops::Deref,
     rc::Rc,
 };
 
@@ -52,251 +50,42 @@ pub fn collect_modifier_slices(chain: &ModifierNodeChain) -> ModifierNodeSlices 
     slices
 }
 
-pub(crate) enum SlicesStorage {
-    Inline(ModifierNodeSlices),
-    Shared(Rc<ModifierNodeSlices>),
-}
-
-const _: () = assert!(
-    size_of::<SlicesStorage>() <= 24,
-    "SlicesStorage stays at most 24 B"
-);
-
-impl Default for SlicesStorage {
-    fn default() -> Self {
-        Self::Inline(ModifierNodeSlices::default())
-    }
-}
-
-impl SlicesStorage {
-    #[inline]
-    fn as_slices(&self) -> &ModifierNodeSlices {
-        match self {
-            Self::Inline(slices) => slices,
-            Self::Shared(slices) => slices,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn borrow(&self) -> ModifierSlicesRef<'_> {
-        ModifierSlicesRef(SlicesRead::Held(self))
-    }
-
-    #[inline]
-    pub(crate) fn get(&mut self) -> Rc<ModifierNodeSlices> {
-        if let Self::Shared(shared) = self {
-            return Rc::clone(shared);
-        }
-        self.promote_shared()
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn promote_shared(&mut self) -> Rc<ModifierNodeSlices> {
-        match self {
-            Self::Shared(shared) => Rc::clone(shared),
-            Self::Inline(slices) => {
-                if slices.is_empty() {
-                    return crate::thread_state::with(|state| {
-                        Rc::clone(state.empty_slices.get_or_init(Rc::default))
-                    });
-                }
-                let shared = Rc::new(std::mem::take(slices));
-                let out = Rc::clone(&shared);
-                *self = Self::Shared(shared);
-                out
-            }
-        }
-    }
-
-    pub(crate) fn collect(&mut self, source: &SlicesSource<'_>) {
-        let SlicesSource {
-            chain,
+pub(super) fn background_draw_from_packed(
+    words: &[u32; cranpose_foundation::PACKED_CHAIN_WORDS],
+    parts: Option<&Rc<LayoutParts>>,
+) -> crate::BackgroundDraw {
+    let ordinal = crate::modifier::packed::decode_bg_ordinal(words);
+    let radius = crate::modifier::packed::decode_bg_radius(words);
+    if !crate::modifier::packed::bg_is_full(words) {
+        return crate::BackgroundDraw::from_srgb_placed(
+            crate::modifier::packed::decode_bg_srgb(words),
+            radius.unwrap_or(f32::NAN),
             parts,
-            density,
-        } = *source;
-        let parts = Some(parts);
-        let caps = chain.capabilities();
-        if !chain_has_slice_work(chain) {
-            match self {
-                Self::Inline(slices) => slices.clear(),
-                Self::Shared(shared) => {
-                    if let Some(slices) = Rc::get_mut(shared) {
-                        slices.clear();
-                    } else {
-                        *self = Self::default();
-                    }
-                }
-            }
-            return;
-        }
-        match self {
-            Self::Inline(slices) => {
-                if caps.intersects(NodeCapabilities::POINTER_INPUT) && slices.is_empty() {
-                    let mut shared = Rc::new(ModifierNodeSlices::default());
-                    if let Some(target) = Rc::get_mut(&mut shared) {
-                        collect_modifier_slices_into(chain, target, parts, density);
-                    }
-                    if slices_need_shared_rc(&shared) {
-                        *self = Self::Shared(shared);
-                    } else if let Ok(inline) = Rc::try_unwrap(shared) {
-                        *slices = inline;
-                    }
-                } else {
-                    collect_modifier_slices_into(chain, slices, parts, density);
-                    if slices_need_shared_rc(slices) {
-                        let owned = std::mem::take(slices);
-                        *self = Self::Shared(Rc::new(owned));
-                    }
-                }
-            }
-            Self::Shared(shared) => {
-                if let Some(slices) = Rc::get_mut(shared) {
-                    collect_modifier_slices_into(chain, slices, parts, density);
-                } else {
-                    let mut fresh = ModifierNodeSlices::default();
-                    collect_modifier_slices_into(chain, &mut fresh, parts, density);
-                    *self = if slices_need_shared_rc(&fresh) {
-                        Self::Shared(Rc::new(fresh))
-                    } else {
-                        Self::Inline(fresh)
-                    };
-                }
-            }
-        }
+            ordinal,
+        );
     }
-}
-
-fn slices_need_shared_rc(slices: &ModifierNodeSlices) -> bool {
-    !slices.pointer_inputs().is_empty() || slices.pointer_icon().is_some()
-}
-
-/// A layout node's [`ModifierNodeSlices`]: borrowed from the node when they
-/// are current, or collected for this read alone when its chain changed
-/// after the last collection.
-pub struct ModifierSlicesRef<'a>(SlicesRead<'a>);
-
-enum SlicesRead<'a> {
-    Held(&'a SlicesStorage),
-    Aside(Rc<ModifierNodeSlices>),
-}
-
-impl Deref for ModifierSlicesRef<'_> {
-    type Target = ModifierNodeSlices;
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        match &self.0 {
-            SlicesRead::Held(storage) => storage.as_slices(),
-            SlicesRead::Aside(slices) => slices,
-        }
-    }
-}
-
-// What a layout node's slices are collected from.
-pub(crate) struct SlicesSource<'a> {
-    pub(crate) chain: &'a ModifierNodeChain,
-    pub(crate) parts: &'a Rc<LayoutParts>,
-    pub(crate) density: f32,
-}
-
-impl ModifierSlicesRef<'_> {
-    pub(crate) fn aside(source: &SlicesSource<'_>) -> Self {
-        Self(SlicesRead::Aside(collect_slices_aside(source)))
-    }
-
-    /// The shared `Rc` that holds the slices, when they live in one: a node
-    /// whose slices hit-test keeps them shared.
-    #[inline]
-    pub fn shared(&self) -> Option<&Rc<ModifierNodeSlices>> {
-        match &self.0 {
-            SlicesRead::Held(SlicesStorage::Shared(shared)) | SlicesRead::Aside(shared) => {
-                Some(shared)
-            }
-            SlicesRead::Held(SlicesStorage::Inline(_)) => None,
-        }
-    }
-}
-
-// Collects the slices for one read of a node whose snapshot is stale, leaving
-// the snapshot as it is.
-#[cold]
-#[inline(never)]
-pub(crate) fn collect_slices_aside(source: &SlicesSource<'_>) -> Rc<ModifierNodeSlices> {
-    let mut slices = ModifierNodeSlices::default();
-    collect_modifier_slices_into(
-        source.chain,
-        &mut slices,
-        Some(source.parts),
-        source.density,
-    );
-    Rc::new(slices)
-}
-
-// A node's modifier slices, and whether its chain changed after they were
-// collected. Most nodes have no pointer handlers and keep their slices inline
-// without an `Rc` allocation; nodes that hit-test or whose caller requests an
-// owned snapshot promote to a shared `Rc`.
-pub(crate) struct SlicesSnapshot {
-    storage: SlicesStorage,
-    stale: Cell<bool>,
-}
-
-impl Default for SlicesSnapshot {
-    fn default() -> Self {
-        Self {
-            storage: SlicesStorage::default(),
-            stale: Cell::new(true),
-        }
-    }
-}
-
-impl SlicesSnapshot {
-    #[inline]
-    pub(crate) fn is_stale(&self) -> bool {
-        self.stale.get()
-    }
-
-    // Marks the slices stale: the next read collects them.
-    #[inline]
-    pub(crate) fn mark_stale(&self) {
-        self.stale.set(true);
-    }
-
-    // Collects the slices of `source` when they are stale.
-    #[inline]
-    pub(crate) fn update<'a>(&mut self, source: impl FnOnce() -> SlicesSource<'a>) {
-        if self.stale.get() {
-            self.storage.collect(&source());
-            self.stale.set(false);
-        }
-    }
-
-    // The slices as last collected.
-    #[inline]
-    pub(crate) fn borrow(&self) -> ModifierSlicesRef<'_> {
-        self.storage.borrow()
-    }
-
-    #[inline]
-    pub(crate) fn get(&mut self) -> Rc<ModifierNodeSlices> {
-        self.storage.get()
-    }
+    crate::BackgroundDraw::new(
+        crate::modifier::packed::decode_bg_color(words),
+        radius.map(RoundedCornerShape::uniform),
+        CoordinatorRect::new(parts, ordinal, EdgeInsets::default()),
+    )
 }
 
 fn collect_packed_modifier_slices(
-    packed: crate::modifier::packed::Packed,
+    words: &[u32; cranpose_foundation::PACKED_CHAIN_WORDS],
     slices: &mut ModifierNodeSlices,
     parts: Option<&Rc<LayoutParts>>,
     density: f32,
     has_layout: bool,
 ) {
-    if let Some((color, radius, ordinal)) = packed.try_single_srgb_background() {
-        slices.primary.set_single_draw(DrawCommand::Background(
-            crate::BackgroundDraw::from_srgb_placed(color, radius, parts, ordinal),
-        ));
+    if crate::modifier::packed::has_single_background(words) {
+        let draw = background_draw_from_packed(words, parts);
+        slices
+            .primary
+            .set_single_draw(DrawCommand::Background(draw));
         return;
     }
+    let packed = crate::modifier::packed::Packed::from_chain_words(*words);
     let mut backgrounds = Backgrounds::default();
     let mut layers = LayerTrack::default();
     let mut padding = EdgeInsets::default();
@@ -358,15 +147,15 @@ fn collect_packed_modifier_slices(
 }
 
 #[inline]
-fn chain_has_slice_work(chain: &ModifierNodeChain) -> bool {
+pub(super) fn chain_has_slice_work(chain: &ModifierNodeChain) -> bool {
     let caps = chain.capabilities();
     caps.intersects(
         NodeCapabilities::POINTER_INPUT | NodeCapabilities::DRAW | NodeCapabilities::LAYOUT,
     ) && (caps.intersects(NodeCapabilities::DRAW)
-        || crate::modifier::packed_chain::packed_of_chain(chain).is_none())
+        || crate::modifier::packed_chain::packed_words_of_chain(chain).is_none())
 }
 
-fn collect_modifier_slices_into(
+pub(super) fn collect_modifier_slices_into(
     chain: &ModifierNodeChain,
     slices: &mut ModifierNodeSlices,
     parts: Option<&Rc<LayoutParts>>,
@@ -383,9 +172,9 @@ fn collect_modifier_slices_into(
         return;
     }
 
-    if let Some(packed) = crate::modifier::packed_chain::packed_of_chain(chain) {
+    if let Some(words) = crate::modifier::packed_chain::packed_words_of_chain(chain) {
         if has_draw {
-            collect_packed_modifier_slices(packed, slices, parts, density, has_layout);
+            collect_packed_modifier_slices(words, slices, parts, density, has_layout);
         }
         return;
     }
@@ -474,7 +263,7 @@ fn collect_modifier_slices_into(
     slices.primary.shrink_draws();
 }
 
-fn try_collect_single_text_slice(
+pub(super) fn try_collect_single_text_slice(
     chain: &ModifierNodeChain,
     caps: NodeCapabilities,
     parts: Option<&Rc<LayoutParts>>,
@@ -485,17 +274,28 @@ fn try_collect_single_text_slice(
     {
         return false;
     }
-    chain
-        .with_single_node(|node| {
-            let Some(text_node) = node.as_any().downcast_ref::<TextModifierNode>() else {
-                return false;
-            };
-            if let Some(handle) = text_node.layout_handle() {
-                slices.primary.set_single_text_placed0(handle, parts);
+    let Some((node, ordinal)) = chain.sole_node_with_plain_layout(
+        TypeId::of::<TextModifierNode>(),
+        TypeId::of::<PaddingElement>(),
+    ) else {
+        return false;
+    };
+    node.with_node(|node| {
+        let Some(text_node) = node.as_any().downcast_ref::<TextModifierNode>() else {
+            return false;
+        };
+        if let Some(handle) = text_node.layout_handle() {
+            match ordinal {
+                None => slices.primary.set_single_text_placed0(handle, None),
+                Some(0) => slices.primary.set_single_text_placed0(handle, parts),
+                Some(ordinal) => slices.primary.set_text(TextSlice::text(
+                    handle,
+                    CoordinatorRect::new(parts, ordinal as usize, EdgeInsets::default()),
+                )),
             }
-            true
-        })
-        .unwrap_or(false)
+        }
+        true
+    })
 }
 
 #[cold]

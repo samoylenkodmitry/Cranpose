@@ -509,7 +509,7 @@ pub struct SubcomposeLayoutNode {
     needs_pointer_pass: Cell<bool>,
     needs_focus_sync: Cell<bool>,
     parts: Rc<LayoutParts>,
-    modifier_slices_snapshot: crate::modifier::SlicesSnapshot,
+    slices_stale: Cell<bool>,
 }
 
 impl SubcomposeLayoutNode {
@@ -528,7 +528,7 @@ impl SubcomposeLayoutNode {
             needs_pointer_pass: Cell::new(false),
             needs_focus_sync: Cell::new(false),
             parts: Rc::new(LayoutParts::empty()),
-            modifier_slices_snapshot: crate::modifier::SlicesSnapshot::default(),
+            slices_stale: Cell::new(true),
         };
         let (invalidations, _) = node.set_modifier_collect(modifier);
         node.dispatch_modifier_invalidations(&invalidations, NodeCapabilities::empty());
@@ -565,7 +565,7 @@ impl SubcomposeLayoutNode {
             needs_pointer_pass: Cell::new(false),
             needs_focus_sync: Cell::new(false),
             parts: Rc::new(LayoutParts::empty()),
-            modifier_slices_snapshot: crate::modifier::SlicesSnapshot::default(),
+            slices_stale: Cell::new(true),
         };
         let (invalidations, _) = node.set_modifier_collect(modifier);
         node.dispatch_modifier_invalidations(&invalidations, NodeCapabilities::empty());
@@ -1068,7 +1068,7 @@ impl cranpose_core::Node for SubcomposeLayoutNode {
         self.inner.borrow_mut().node_id = Some(id);
         self.modifier_chain.move_to_node_later(previous, Some(id));
         // The slices carry the node's id; they are collected again.
-        self.modifier_slices_snapshot.mark_stale();
+        self.mark_modifier_slices_dirty();
     }
 
     fn on_attached_to_parent(&mut self, parent: NodeId) {
