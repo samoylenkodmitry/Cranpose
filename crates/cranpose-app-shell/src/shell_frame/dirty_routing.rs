@@ -309,6 +309,7 @@ fn note_moved_alone<R: Renderer>(
 
 // Whether a node became a window root, or ceased to be one, since the last
 // routing that asked.
+#[inline]
 fn window_roots_changed(app: &ShellApp, scratch: &mut SurfaceRoutingScratch) -> bool {
     let revision = app.app_context.window_roots().revision();
     std::mem::replace(&mut scratch.window_roots_seen, revision) != revision
