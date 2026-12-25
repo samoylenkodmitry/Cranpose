@@ -26,14 +26,16 @@ pub(crate) fn root_measurements(roots: &LazyItemRoots) -> Option<&RootMeasuremen
 // across it.
 pub(super) fn measure_item_roots(
     scope: &mut SubcomposeMeasureScopeImpl<'_>,
-    node_ids: SmallNodeVec,
+    node_ids: Option<SmallNodeVec>,
     room: Option<Rc<LazyItemRoots>>,
     context: &LazyItemMeasureContext,
 ) -> (Rc<LazyItemRoots>, f32, f32) {
     let constraints = lazy_list_child_constraints(context.axis, context.cross_axis_size);
     let mut roots = room.unwrap_or_default();
     let parts = Rc::get_mut(&mut roots).expect("a room or new roots have no other holder");
-    parts.node_ids = node_ids;
+    if let Some(node_ids) = node_ids {
+        parts.node_ids = node_ids;
+    }
     parts.child_offsets.clear();
     parts.child_cross_axis_sizes.clear();
     let mut measurements: Rc<RootMeasurements> = parts

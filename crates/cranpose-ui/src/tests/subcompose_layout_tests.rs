@@ -277,11 +277,10 @@ fn retained_slot_activation_checks_child_identity_order_and_length() {
                 .activate_exact_retained_slot_with_known_children(SlotId::new(99), expected)
                 .expect("retained slot activates")
             {
-                RetainedSlotChildren::Clean => (expected.iter().copied().collect(), true),
-                RetainedSlotChildren::Remeasure {
-                    children,
-                    children_match,
-                } => (children, children_match),
+                RetainedSlotChildren::Clean | RetainedSlotChildren::RemeasureMatched => {
+                    (expected.iter().copied().collect(), true)
+                }
+                RetainedSlotChildren::RemeasureChanged(children) => (children, false),
             },
             None => (
                 scope.subcompose_roots(SlotId::new(99), (), || {
