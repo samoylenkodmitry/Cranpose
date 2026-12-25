@@ -111,6 +111,7 @@ pub(crate) struct UiThreadState {
     pub(crate) pending_announcements: RefCell<Vec<Announcement>>,
     pub(crate) unhandled_key_handlers: RefCell<Vec<(u64, KeyHandler)>>,
     pub(crate) empty_slices: OnceCell<Rc<ModifierNodeSlices>>,
+    pub(crate) spare_modifier_slices: Cell<Option<Rc<ModifierNodeSlices>>>,
     pub(crate) recent_policies: RecentPolicies,
     // The parts every layout node shell of the thread shares.
     pub(crate) shell_parts: OnceCell<Rc<crate::widgets::nodes::LayoutParts>>,
@@ -155,6 +156,7 @@ impl UiThreadState {
             pending_announcements: RefCell::new(Vec::new()),
             unhandled_key_handlers: RefCell::new(Vec::new()),
             empty_slices: OnceCell::new(),
+            spare_modifier_slices: Cell::new(None),
             recent_policies: RecentPolicies::new(),
             shell_parts: OnceCell::new(),
             node_densities_fast: [Cell::new(None), Cell::new(None)],

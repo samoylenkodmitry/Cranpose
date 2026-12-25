@@ -29,8 +29,8 @@ impl SubcomposeLayoutNode {
         }
     }
 
-    /// Refreshes stale modifier slices if needed and returns a zero-refcount
-    /// [`NodeSlicesGuard`] for scene lowering in a single pass.
+    /// Refreshes stale modifier slices if needed and returns a [`NodeSlicesGuard`]
+    /// for scene lowering in a single pass.
     #[inline]
     pub fn refresh_scene_slices(&mut self) -> NodeSlicesGuard<'_> {
         let freshness = self.slices_freshness();
@@ -47,8 +47,8 @@ impl SubcomposeLayoutNode {
         slices
     }
 
-    /// Borrows a zero-refcount [`NodeSlicesGuard`] for scene lowering without
-    /// mutating the cached slices.
+    /// Returns a [`NodeSlicesGuard`] for scene lowering without mutating the
+    /// cached slices.
     #[inline]
     pub fn scene_slices(&self) -> NodeSlicesGuard<'_> {
         let density = self.inner.borrow().density.density();
@@ -70,10 +70,10 @@ impl SubcomposeLayoutNode {
         self.slices_stale.set(true);
     }
 
-    /// Borrows the node's current modifier slices without allocating a shared `Rc`. After its
-    /// chain changed and before the next scene collects them, it collects them for
-    /// this read alone.
-    pub fn modifier_slices(&self) -> ModifierSlicesRef<'_> {
+    /// Returns the node's current modifier slices without allocating a shared `Rc`
+    /// for simple chains. After its chain changed and before the next scene collects
+    /// them, it collects them for this read alone.
+    pub fn modifier_slices(&self) -> ModifierSlicesRef {
         slice_storage::borrow_node_slices(
             &self.modifier_chain,
             &self.parts,

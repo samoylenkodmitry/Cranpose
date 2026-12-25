@@ -45,7 +45,7 @@ pub struct ModifierChainInspectorNode {
 
 pub(crate) type ModifierLocalsHandle = Rc<RefCell<ModifierLocalManager>>;
 
-use super::rare_chain_state::{RARE_HAS_OTHER_BIT, RareChainState, rare_with_bit};
+use super::rare_chain_state::RareChainState;
 
 #[derive(Clone, Copy)]
 pub(crate) enum MountInvalidations {
@@ -55,6 +55,9 @@ pub(crate) enum MountInvalidations {
 
 pub struct ModifierChainHandle {
     chain: ModifierNodeChain,
+    // Cached general modifier slices; `None` for empty, single-background, and
+    // single-text chains whose slices are synthesized inline.
+    cached_slices: Option<Rc<super::ModifierNodeSlices>>,
     // Taken again on each change to the chain's nodes, layout direction or
     // attachment; `None` until the first update or mount, saturating at `MAX`.
     revision: Option<NonZeroU32>,
@@ -70,15 +73,28 @@ pub struct ModifierChainHandle {
 
 #[cfg(not(feature = "inspection"))]
 const _: () = assert!(
-    size_of::<ModifierChainHandle>() <= 48,
-    "ModifierChainHandle stays at most 48 B"
+    size_of::<ModifierChainHandle>() <= 56,
+    "ModifierChainHandle stays at most 56 B"
 );
+
+#[cold]
+#[inline(never)]
+fn drop_rare_slot(id: NonZeroU32) {
+    let _: Option<()> = crate::thread_state::try_with(|state| {
+        if let Ok(mut rare_states) = state.rare_chain_states.try_borrow_mut() {
+            rare_states.free(id);
+        }
+    });
+}
 
 impl Drop for ModifierChainHandle {
     #[inline]
     fn drop(&mut self) {
+        if let Some(slices) = self.cached_slices.take() {
+            super::slice_storage::recycle_cached_slices(slices);
+        }
         if let Some(id) = self.rare.take() {
-            super::rare_chain_state::drop_rare_slot(id);
+            drop_rare_slot(id);
         }
     }
 }
@@ -162,6 +178,7 @@ impl ModifierChainHandle {
         chain.set_layout_direction(layout_direction);
         Self {
             chain,
+            cached_slices: None,
             rare: None,
             revision,
             #[cfg(feature = "inspection")]
@@ -201,7 +218,7 @@ impl ModifierChainHandle {
 
     #[inline]
     fn with_rare<R>(&self, default: R, read: impl FnOnce(&RareChainState) -> R) -> R {
-        let Some(id) = self.rare.filter(|id| (id.get() & RARE_HAS_OTHER_BIT) != 0) else {
+        let Some(id) = self.rare else {
             return default;
         };
         crate::thread_state::with(|state| {
@@ -212,7 +229,7 @@ impl ModifierChainHandle {
 
     #[inline]
     fn with_rare_mut<R>(&mut self, default: R, edit: impl FnOnce(&mut RareChainState) -> R) -> R {
-        let Some(id) = self.rare.filter(|id| (id.get() & RARE_HAS_OTHER_BIT) != 0) else {
+        let Some(id) = self.rare else {
             return default;
         };
         crate::thread_state::with(|state| {
@@ -224,11 +241,7 @@ impl ModifierChainHandle {
     fn with_rare_or_insert<R>(&mut self, edit: impl FnOnce(&mut RareChainState) -> R) -> R {
         crate::thread_state::with(|state| {
             let mut states = state.rare_chain_states.borrow_mut();
-            let id = match self.rare {
-                Some(existing) => rare_with_bit(existing, RARE_HAS_OTHER_BIT),
-                None => rare_with_bit(states.alloc(), RARE_HAS_OTHER_BIT),
-            };
-            self.rare = Some(id);
+            let id = *self.rare.get_or_insert_with(|| states.alloc());
             edit(
                 states
                     .entry_mut(id)
@@ -238,25 +251,18 @@ impl ModifierChainHandle {
     }
 
     #[inline]
-    pub(crate) fn cached_modifier_slices(&self) -> Option<Rc<super::ModifierNodeSlices>> {
-        super::rare_chain_state::cached_slices(self.rare)
+    pub(crate) fn cached_modifier_slices(&self) -> Option<&Rc<super::ModifierNodeSlices>> {
+        self.cached_slices.as_ref()
     }
 
     #[inline]
-    pub(crate) fn take_cached_modifier_slices_keeping_slot(
+    pub(crate) fn split_for_slices_mut(
         &mut self,
-    ) -> Option<Rc<super::ModifierNodeSlices>> {
-        super::rare_chain_state::take_cached_slices(self.rare)
-    }
-
-    #[inline]
-    pub(crate) fn clear_cached_modifier_slices(&mut self) {
-        super::rare_chain_state::clear_cached_slices(&mut self.rare);
-    }
-
-    #[inline]
-    pub(crate) fn set_cached_modifier_slices(&mut self, slices: Rc<super::ModifierNodeSlices>) {
-        super::rare_chain_state::set_cached_slices(&mut self.rare, slices);
+    ) -> (
+        &ModifierNodeChain,
+        &mut Option<Rc<super::ModifierNodeSlices>>,
+    ) {
+        (&self.chain, &mut self.cached_slices)
     }
 
     // The entries an update in place changed since the last call, one bit
@@ -328,10 +334,7 @@ impl ModifierChainHandle {
     }
 
     pub(crate) fn fill_context(&mut self, node_id: Option<NodeId>) -> BasicModifierNodeContext {
-        if self
-            .rare
-            .is_none_or(|id| (id.get() & RARE_HAS_OTHER_BIT) == 0)
-        {
+        if self.rare.is_none() {
             return BasicModifierNodeContext::for_fill(node_id);
         }
         self.context(node_id)

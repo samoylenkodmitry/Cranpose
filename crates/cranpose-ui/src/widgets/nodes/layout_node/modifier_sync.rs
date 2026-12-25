@@ -343,8 +343,8 @@ impl LayoutNode {
         }
     }
 
-    /// Refreshes stale modifier slices if needed and returns a zero-refcount
-    /// [`NodeSlicesGuard`] alongside the node's child list in a single pass.
+    /// Refreshes stale modifier slices if needed and returns a [`NodeSlicesGuard`]
+    /// alongside the node's child list in a single pass.
     #[inline]
     pub fn refresh_scene_slices_and_children(
         &mut self,
@@ -362,8 +362,8 @@ impl LayoutNode {
         (slices, self.children.ids())
     }
 
-    /// Borrows a zero-refcount [`NodeSlicesGuard`] for scene lowering without
-    /// mutating the cached slices.
+    /// Returns a [`NodeSlicesGuard`] for scene lowering without mutating the
+    /// cached slices.
     #[inline]
     pub fn scene_slices(&self) -> NodeSlicesGuard<'_> {
         slice_storage::read_node_slices(
@@ -386,10 +386,10 @@ impl LayoutNode {
         self.set_flag(super::FLAG_SLICES_STALE, true);
     }
 
-    /// Borrows the node's current modifier slices without allocating a shared `Rc`. After its
-    /// chain changed and before the next scene collects them, it collects them for
-    /// this read alone.
-    pub fn modifier_slices(&self) -> ModifierSlicesRef<'_> {
+    /// Returns the node's current modifier slices without allocating a shared `Rc`
+    /// for simple chains. After its chain changed and before the next scene collects
+    /// them, it collects them for this read alone.
+    pub fn modifier_slices(&self) -> ModifierSlicesRef {
         slice_storage::borrow_node_slices(
             &self.modifier_chain,
             &self.parts,
