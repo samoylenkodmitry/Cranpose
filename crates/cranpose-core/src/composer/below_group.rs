@@ -47,24 +47,20 @@ impl Composer {
     #[cold]
     #[inline(never)]
     fn count_changed_group(&self, below: BelowGroup) {
-        let reused = &self.core.reused_depth;
+        let (reused, moved) = (&self.core.reused_depth, &self.core.moved_depth);
         reused.set(reused.get() + below.count(BelowGroup::FORCES_CONTENT));
-        if (below.0 & BelowGroup::MOVED) != 0 {
-            self.core.branch_folds.enter_moved();
-        }
+        moved.set(moved.get() + below.count(BelowGroup::MOVED));
     }
 
     #[cold]
     #[inline(never)]
     fn discount_changed_group(&self, below: BelowGroup) {
-        let reused = &self.core.reused_depth;
+        let (reused, moved) = (&self.core.reused_depth, &self.core.moved_depth);
         reused.set(
             reused
                 .get()
                 .saturating_sub(below.count(BelowGroup::FORCES_CONTENT)),
         );
-        if (below.0 & BelowGroup::MOVED) != 0 {
-            self.core.branch_folds.leave_moved();
-        }
+        moved.set(moved.get().saturating_sub(below.count(BelowGroup::MOVED)));
     }
 }

@@ -328,6 +328,7 @@ fn recompose_scope_fast_slot_handles_transitions_and_backward_writes() {
 #[derive(Default)]
 struct ReuseNodeA {
     label: String,
+    parent: Option<NodeId>,
     children: Vec<NodeId>,
     dirty_semantics: Cell<bool>,
     descendant_dirty_semantics: Cell<bool>,
@@ -336,25 +337,42 @@ struct ReuseNodeA {
 }
 
 impl Node for ReuseNodeA {
+    fn collect_children_into(&self, out: &mut SmallVec<[NodeId; 8]>) {
+        out.clear();
+        out.extend_from_slice(&self.children);
+    }
+
     fn insert_child(&mut self, child: NodeId) -> bool {
-        if self.children.contains(&child) {
-            return false;
+        let missing = !self.children.contains(&child);
+        if missing {
+            self.children.push(child);
         }
-        self.children.push(child);
-        true
+        missing
     }
 
     fn remove_child(&mut self, child: NodeId) -> bool {
-        if let Some(pos) = self.children.iter().position(|&id| id == child) {
-            self.children.remove(pos);
-            true
-        } else {
-            false
+        let before = self.children.len();
+        self.children.retain(|&id| id != child);
+        self.children.len() < before
+    }
+
+    fn move_child(&mut self, from: usize, to: usize) {
+        if from < self.children.len() && to < self.children.len() && from != to {
+            let child = self.children.remove(from);
+            self.children.insert(to, child);
         }
     }
 
-    fn collect_children_into(&self, out: &mut SmallVec<[NodeId; 8]>) {
-        out.extend_from_slice(&self.children);
+    fn parent(&self) -> Option<NodeId> {
+        self.parent
+    }
+
+    fn on_attached_to_parent(&mut self, parent: NodeId) {
+        self.parent = Some(parent);
+    }
+
+    fn on_removed_from_parent(&mut self) {
+        self.parent = None;
     }
 
     fn mark_needs_semantics(&self) {
@@ -382,6 +400,7 @@ impl Node for ReuseNodeA {
 
     fn prepare_for_recycle(&mut self) {
         self.label.clear();
+        self.parent = None;
         self.children.clear();
         self.dirty_semantics.set(false);
         self.descendant_dirty_semantics.set(false);
@@ -667,6 +686,34 @@ fn emit_in_place_reuse_rewinds_and_replaces_when_node_type_changes_at_same_sourc
     );
 }
 
+fn show_movable_slot(
+    composer: &Composer,
+    group: Key,
+    parent: NodeId,
+    content: Option<&cranpose_core::MovableContent>,
+) {
+    composer.with_group(group, |composer| {
+        composer.push_parent(parent);
+        if let Some(content) = content {
+            content.show();
+        }
+        composer.pop_parent();
+    });
+}
+
+fn clear_semantics_state(applier: &mut MemoryApplier, leaf: NodeId, parents: &[NodeId]) {
+    let leaf_node = applier.typed_mut::<ReuseNodeA>(leaf).expect("leaf exists");
+    leaf_node.semantics_marks.set(0);
+    leaf_node.dirty_semantics.set(false);
+    for &parent in parents {
+        applier
+            .typed_mut::<ReuseNodeA>(parent)
+            .expect("parent exists")
+            .descendant_dirty_semantics
+            .set(false);
+    }
+}
+
 #[test]
 fn compose_pass_dirty_bubble_deduplication_resets_across_reparenting() {
     let mut composition = Composition::new(MemoryApplier::new());
@@ -690,13 +737,7 @@ fn compose_pass_dirty_bubble_deduplication_resets_across_reparenting() {
             with_current_composer(|composer| {
                 let left = composer.emit_node(ReuseNodeA::default);
                 let right = composer.emit_node(ReuseNodeA::default);
-
-                composer.push_parent(left);
-                if !moved {
-                    movable_leaf.show();
-                }
-                composer.pop_parent();
-
+                show_movable_slot(composer, Key(10), left, (!moved).then_some(&movable_leaf));
                 if !moved && let Some(leaf) = leaf_holder.get() {
                     for _ in 0..4 {
                         queue_semantics_invalidation(leaf);
@@ -706,13 +747,7 @@ fn compose_pass_dirty_bubble_deduplication_resets_across_reparenting() {
                 if moved && let Some(leaf) = leaf_holder.get() {
                     queue_semantics_invalidation(leaf);
                 }
-
-                composer.push_parent(right);
-                if moved {
-                    movable_leaf.show();
-                }
-                composer.pop_parent();
-
+                show_movable_slot(composer, Key(20), right, moved.then_some(&movable_leaf));
                 if moved && let Some(leaf) = leaf_holder.get() {
                     queue_semantics_invalidation(leaf);
                 }
@@ -728,24 +763,16 @@ fn compose_pass_dirty_bubble_deduplication_resets_across_reparenting() {
     let leaf = leaf_holder.get().expect("leaf id recorded");
     {
         let mut applier = composition.applier_mut();
-        let leaf_node = applier.typed_mut::<ReuseNodeA>(leaf).expect("leaf exists");
         assert_eq!(
-            leaf_node.semantics_marks.get(),
+            applier
+                .typed_ref::<ReuseNodeA>(leaf)
+                .expect("leaf exists")
+                .semantics_marks
+                .get(),
             1,
             "duplicate semantics invalidations in one compose batch coalesce to one mark",
         );
-        leaf_node.semantics_marks.set(0);
-        leaf_node.dirty_semantics.set(false);
-        applier
-            .typed_mut::<ReuseNodeA>(right)
-            .expect("right exists")
-            .descendant_dirty_semantics
-            .set(false);
-        applier
-            .typed_mut::<ReuseNodeA>(left)
-            .expect("left exists")
-            .descendant_dirty_semantics
-            .set(false);
+        clear_semantics_state(&mut applier, leaf, &[left, right]);
     }
 
     move_child.set_value(true);

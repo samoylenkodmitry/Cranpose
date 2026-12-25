@@ -14,7 +14,6 @@ pub(super) struct SlotHostPassGuard {
     pub(super) host: Rc<SlotsHost>,
     // The branch fold depth the pass began at.
     fold_base: usize,
-    previous_moved_depth: u32,
 }
 
 impl SlotHostPassGuard {
@@ -41,9 +40,6 @@ impl SlotHostPassGuard {
             }
         }
         self.core.branch_folds.end_pass(self.fold_base);
-        self.core
-            .branch_folds
-            .set_moved_depth(self.previous_moved_depth);
         self.core.shared_state.movable_owners.leave_pass_depth();
     }
 }
@@ -181,14 +177,12 @@ impl Composer {
         let slots = bind_slots_host_to_runtime_state(&self.core.shared_state, slots);
         self.core.shared_state.movable_owners.enter_pass_depth();
         let fold_base = self.core.branch_folds.len();
-        let previous_moved_depth = self.core.branch_folds.replace_moved_depth(0);
         slots.begin_pass(mode, &self.core.branch_folds);
         self.core.slot_hosts.push(Rc::clone(&slots));
         SlotHostPassGuard {
             core: self.clone_core(),
             host: slots,
             fold_base,
-            previous_moved_depth,
         }
     }
 

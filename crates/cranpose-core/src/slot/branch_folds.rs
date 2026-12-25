@@ -40,8 +40,6 @@ pub(crate) struct BranchFolds {
     fold: Cell<Option<Key>>,
     /// Entries closed out of order that still sit under a live entry.
     dead: Cell<usize>,
-    /// Open moved/restored groups above the current emission cursor.
-    moved_depth: Cell<u32>,
 }
 
 impl BranchFolds {
@@ -181,31 +179,5 @@ impl BranchFolds {
         let dead = entries[base..].iter().filter(|entry| !entry.live).count();
         entries.truncate(base);
         self.dead.set(self.dead.get() - dead);
-    }
-
-    #[inline]
-    pub(crate) fn moved_depth(&self) -> u32 {
-        self.moved_depth.get()
-    }
-
-    #[inline]
-    pub(crate) fn set_moved_depth(&self, depth: u32) {
-        self.moved_depth.set(depth);
-    }
-
-    #[inline]
-    pub(crate) fn replace_moved_depth(&self, depth: u32) -> u32 {
-        self.moved_depth.replace(depth)
-    }
-
-    #[inline]
-    pub(crate) fn enter_moved(&self) {
-        self.moved_depth.set(self.moved_depth.get() + 1);
-    }
-
-    #[inline]
-    pub(crate) fn leave_moved(&self) {
-        self.moved_depth
-            .set(self.moved_depth.get().saturating_sub(1));
     }
 }

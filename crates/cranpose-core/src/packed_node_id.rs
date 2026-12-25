@@ -39,6 +39,15 @@ impl PackedNodeId {
             .filter(|&id| id != NONE)
             .map(|id| NodeId(id as usize))
     }
+
+    /// Whether this packed id matches `id` without constructing an `Option<NodeId>`.
+    #[inline]
+    pub(crate) const fn matches(self, id: Option<NodeId>) -> bool {
+        match id {
+            Some(id) => self.0 != NONE && (self.0 as usize) == id.0,
+            None => self.0 == NONE,
+        }
+    }
 }
 
 impl From<Option<NodeId>> for PackedNodeId {

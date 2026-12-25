@@ -7,12 +7,6 @@ use crate::AnchorId;
 #[cfg(test)]
 use crate::NodeId;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::slot) enum InPlaceReuse {
-    Allowed,
-    Disabled,
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct NodeRecordWrite {
     pub(super) record: NodeRecord,
@@ -178,14 +172,12 @@ impl SlotTable {
         mixed_source: crate::Key,
         child_groups_before: u32,
         skip_matches: usize,
-        in_place: InPlaceReuse,
     ) -> Option<FoundNodeRecord> {
         let records = self.group_node_records_at(group_index);
         let at_cursor = records.get(node_cursor)?;
         if let Some(target_id) = self.source_interner.lookup(mixed_source) {
             if at_cursor.source_id() == target_id
                 && skip_matches == 0
-                && in_place == InPlaceReuse::Allowed
                 && record_allows_in_place_reuse(at_cursor, child_groups_before)
             {
                 return Some(FoundNodeRecord::in_place(node_cursor, at_cursor));
@@ -202,7 +194,6 @@ impl SlotTable {
             .node_source(at_cursor, &self.source_interner)
             == mixed_source
             && skip_matches == 0
-            && in_place == InPlaceReuse::Allowed
             && record_allows_in_place_reuse(at_cursor, child_groups_before)
         {
             return Some(FoundNodeRecord::in_place(node_cursor, at_cursor));

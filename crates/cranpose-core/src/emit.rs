@@ -225,7 +225,7 @@ impl Composer {
         }
         drop(parent_stack);
         let existing_parent = node.parent();
-        if self.core.branch_folds.moved_depth() == 0
+        if self.core.moved_depth.get() == 0
             && let Some(parent_hint) = self.core.recompose_parent_hint.get()
             && existing_parent == Some(parent_hint)
             && parent_hint != id
@@ -270,9 +270,9 @@ impl Composer {
                 None => Some(self.core.recompose_place.get()),
                 // The parent holds a kept node where it was before its group
                 // moved.
-                Some(existing) if existing == parent_hint => (self.core.branch_folds.moved_depth()
-                    > 0)
-                .then(|| self.core.recompose_place.get()),
+                Some(existing) if existing == parent_hint => {
+                    (self.core.moved_depth.get() > 0).then(|| self.core.recompose_place.get())
+                }
                 Some(_) => return Some(parent_hint),
             };
             if let Some(place) = place {

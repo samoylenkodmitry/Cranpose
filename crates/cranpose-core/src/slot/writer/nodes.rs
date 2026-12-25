@@ -235,7 +235,7 @@ impl FoundNodeRecord {
 
     #[inline]
     pub(crate) fn matches_attached_parent(self, parent_id: Option<NodeId>) -> bool {
-        self.in_place && parent_id == self.slot_parent.get()
+        self.in_place && self.slot_parent.matches(parent_id)
     }
 }
 
@@ -305,18 +305,12 @@ impl SlotWriteSession<'_> {
             .open_group_index(frame.group_anchor, frame.group_index)?;
         let (node_cursor, ended_children) = (frame.node_cursor, frame.ended_children);
         let mixed = self.state.mix_branch_fold(source);
-        let in_place = if self.state.moved_depth() == 0 {
-            super::super::nodes::InPlaceReuse::Allowed
-        } else {
-            super::super::nodes::InPlaceReuse::Disabled
-        };
         let found = self.table.peek_node_for_emit_at(
             group_index,
             node_cursor,
             mixed,
             ended_children,
             skip_matches,
-            in_place,
         )?;
         if found.in_place
             && let Some(frame) = self.state.group_stack.last_mut()
