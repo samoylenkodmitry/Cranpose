@@ -216,6 +216,8 @@ wasm_page() {
     local name=$1 app=$2
     shift 2
     mkdir -p "$here/browser-dist/$name"
+    # wasm-pack leaves the snippets of an earlier version of a crate in pkg/.
+    rm -rf "$here/$app/pkg" "$here/browser-dist/$name/pkg"
     (cd "$here/$app" && env -u CARGO_TARGET_DIR wasm-pack build --target web --release "$@")
     cp "$here/$app/index.html" "$here/browser-dist/$name/index.html"
     ditto "$here/$app/pkg" "$here/browser-dist/$name/pkg"
