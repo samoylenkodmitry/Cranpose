@@ -135,7 +135,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         }
         let place = match lane {
             ShadowLane::AfterHeld => self.draw_held(renderer, run.binding, scratch),
-            ShadowLane::Ahead => self.open_place(renderer).filter(|_| self.depth.is_on()),
+            ShadowLane::Ahead => self.place_ahead(renderer).filter(|_| self.depth.is_on()),
             ShadowLane::AfterPaint => self
                 .cut_open_chunk(renderer, run.binding)
                 .filter(|_| self.depth.is_on()),

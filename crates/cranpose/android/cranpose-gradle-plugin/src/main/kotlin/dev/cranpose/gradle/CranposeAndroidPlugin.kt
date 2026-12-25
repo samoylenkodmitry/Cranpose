@@ -209,6 +209,10 @@ class CranposeAndroidPlugin : Plugin<Project> {
             // The description of the keyboard that the service's manifest names
             variant.sources.res?.addStaticSourceDirectory(File(root, "res-input-method").absolutePath)
         }
+        if ("wear-ongoing" in services) {
+            // Monochrome microphone icon for Wear OS ongoing activities.
+            variant.sources.res?.addStaticSourceDirectory(File(root, "res-wear-ongoing").absolutePath)
+        }
         val name = variant.name.replaceFirstChar { first -> first.uppercase() }
         if ("wearable" in services) {
             val capability = project.tasks.register(
@@ -693,6 +697,7 @@ class CranposeAndroidPlugin : Plugin<Project> {
             "notifications",
             "overlay",
             "television",
+            "wear-ongoing",
             "wearable",
             "xr",
         )
@@ -713,6 +718,7 @@ class CranposeAndroidPlugin : Plugin<Project> {
             "input-method" to "java-input-method",
             "meta-entitlement" to "java-meta-entitlement",
             "microphone-standby" to "java-microphone-standby",
+            "wear-ongoing" to "java-wear-ongoing",
             "wearable" to "java-wearable",
         )
 
@@ -723,6 +729,7 @@ class CranposeAndroidPlugin : Plugin<Project> {
             // License Agreement, which binds whoever downloads or uses it. An
             // application that does not list the service fetches nothing of it.
             "meta-entitlement" to listOf("com.meta.horizon.platform.ovr:android-platform-sdk:77.0.1"),
+            "wear-ongoing" to listOf("androidx.wear:wear-ongoing:1.1.1"),
             "wearable" to listOf(
                 "com.google.android.gms:play-services-wearable:20.0.1",
                 "androidx.wear:wear-remote-interactions:1.2.0",

@@ -226,7 +226,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 && content.children().is_empty()
                 && content.draw_ops().len() == 1)
                 .then(|| {
-                    let plan = SurfacePlan::of((layer, child), pass.scale, None, shown)?;
+                    let budget = self.surface_budget();
+                    let plan = SurfacePlan::of((layer, child), pass.scale, None, shown, budget)?;
                     crate::opaque_prefix::solid_surface_fill(
                         content,
                         plan.surface_rect,

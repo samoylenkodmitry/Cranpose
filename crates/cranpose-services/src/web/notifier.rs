@@ -1,4 +1,4 @@
-use wasm_bindgen::{JsCast, closure::Closure};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 use crate::{
     notifier::{Notifier, NotifyRequest},
@@ -10,18 +10,27 @@ pub(crate) struct WebNotifier;
 pub(crate) type ActiveNotification = (web_sys::Notification, Closure<dyn FnMut()>);
 
 impl WebNotifier {
-    fn granted() -> bool {
-        web_sys::Notification::permission() == web_sys::NotificationPermission::Granted
+    // A page in Safari on an iPhone and one in a web view have no
+    // notifications, and there each use of the class throws.
+    fn supported() -> bool {
+        js_sys::Reflect::has(&js_sys::global(), &JsValue::from_str("Notification")).unwrap_or(false)
     }
 }
 
 impl Notifier for WebNotifier {
     fn request_permission(&self) {
-        let _ = web_sys::Notification::request_permission();
+        if Self::supported() {
+            let _ = web_sys::Notification::request_permission();
+        }
+    }
+
+    fn allowed(&self) -> bool {
+        Self::supported()
+            && web_sys::Notification::permission() == web_sys::NotificationPermission::Granted
     }
 
     fn notify(&self, request: NotifyRequest) {
-        if !Self::granted() {
+        if !self.allowed() {
             log::debug!("web notification dropped (permission not granted)");
             return;
         }

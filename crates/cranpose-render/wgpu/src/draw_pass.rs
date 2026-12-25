@@ -133,7 +133,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             chunk_clip: None,
             chunk_scissor: None,
             clip_scissor: Default::default(),
-            unpainted: std::mem::take(&mut scratch.unpainted),
+            unpainted: Unpainted::reusing(std::mem::take(&mut scratch.unpainted)),
         }
     }
 
@@ -438,6 +438,14 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             .map(|_| self.depth_seq.saturating_add(renderer.open_arena_records()))
     }
 
+    // The place of a draw that goes ahead of the open chunk's records since its
+    // last cut, all of which it misses or lies under. It is the place of the
+    // first of them, since a cut may move each of the others.
+    fn place_ahead(&self, renderer: &GpuRenderer) -> Option<u32> {
+        self.chunk
+            .map(|_| self.depth_seq.saturating_add(renderer.cut_arena_records()))
+    }
+
     // Draws what is held behind the glyphs and images, which are drawn: its
     // runs join the chunk and paint, and the glyphs held behind draw over
     // them. Returns the place after them in a pass with a depth buffer.
@@ -476,7 +484,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     /// chunk's uniform places them.
     fn mesh_arena(
         &mut self,
-        renderer: &GpuRenderer,
+        renderer: &mut GpuRenderer,
         binding: SegmentBinding,
         range: std::ops::Range<usize>,
     ) {
@@ -715,6 +723,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         }
         self.chunk_clip = clip.paint;
         let segment_clip = clip.tested;
+        let mut newest = 0;
         let at = ArenaPlacement {
             space: run.space(),
             shift: run.shift,
@@ -736,17 +745,20 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 from..total,
                 (at, self.depth_seq - self.chunk_base),
                 segment_clip,
-                (&mut self.pipelines, self.depth_keys.as_mut()),
+                (&mut self.pipelines, self.depth_keys.as_mut(), &mut || {
+                    self.unpainted.oldest_draw(reach)
+                }),
             );
-            if taken == 0 {
+            if taken.records == 0 {
                 self.close_chunk(renderer, run.binding);
                 continue;
             }
-            from += taken;
+            newest = taken.newest;
+            from += taken.records;
         }
         // The open chunk holds the records a close in the loop left.
         if from > window.start {
-            self.unpainted.mark(reach);
+            self.unpainted.mark(reach, newest);
         }
     }
 }

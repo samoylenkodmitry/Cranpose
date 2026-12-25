@@ -1,5 +1,5 @@
-// The surface a child renders into: all its content draws, within the
-// pixel budget.
+// The surface a child renders into: all its content draws, or the part the
+// page shows of it where the device does not hold the whole.
 
 use cranpose_render_common::{
     graph::quad_bounds,
@@ -8,14 +8,70 @@ use cranpose_render_common::{
 use cranpose_ui_graphics::{Point, Rect, RenderEffect, expand_rect};
 
 use super::{
-    ChildLayer, CompositeSource, DeviceRect, MAX_SURFACE_PIXELS, SurfaceRender, clipped,
-    output_support, rendered_surface, renders_flat, union_rect,
+    ChildLayer, CompositeSource, DeviceRect, FrameExecutor, MAX_SURFACE_PIXELS, SurfaceRender,
+    clipped, output_support, rendered_surface, renders_flat, union_rect,
 };
-use crate::{pending_pipelines::RetainedPixels, scene::DrawOpKind, scenes::SceneView};
+use crate::{
+    frame_graph::FrameCommandRecorder, pending_pipelines::RetainedPixels, scene::DrawOpKind,
+    scenes::SceneView,
+};
+
+// The largest surface a layer renders into: the pixel budget, and the longest
+// side of a texture on the device. A pool cuts a texture past that side, and
+// its composite stretches what is left over the whole layer.
+#[derive(Clone, Copy)]
+pub(super) struct SurfaceBudget {
+    side: u32,
+}
+
+impl SurfaceBudget {
+    pub(super) fn holds(self, (width, height): (u32, u32)) -> bool {
+        width <= self.side
+            && height <= self.side
+            && u64::from(width) * u64::from(height) <= MAX_SURFACE_PIXELS
+    }
+
+    // `scale`, or the largest scale below it at which `rect`'s snapped surface
+    // fits the budget.
+    fn fitted_scale(self, rect: Rect, scale: f32) -> f32 {
+        let size = |scale: f32| {
+            DeviceRect::from_logical(rect, scale)
+                .snap_out()
+                .pixel_size()
+        };
+        let (width, height) = size(scale);
+        if self.holds((width, height)) {
+            return scale;
+        }
+        let pixels = u64::from(width) * u64::from(height);
+        let side = self.side as f32 / width.max(height) as f32;
+        let area = (MAX_SURFACE_PIXELS as f32 / pixels as f32).sqrt();
+        let mut fitted = scale * side.min(area).min(1.0);
+        // Snapping out adds up to a pixel to each side.
+        while !self.holds(size(fitted)) && fitted > 0.0 {
+            fitted *= 0.995;
+        }
+        fitted
+    }
+}
+
+#[expect(clippy::multiple_inherent_impl, reason = "the budget by its type")]
+impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
+    pub(super) fn surface_budget(&self) -> SurfaceBudget {
+        SurfaceBudget {
+            side: self.renderer.max_texture_dim(),
+        }
+    }
+}
+
+// A multiple of the side of every block of pixels that a blur reduces to one.
+const PART_BLOCK: f32 = 16.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct SurfacePlan {
     pub(super) surface_logical: Rect,
+    // Whether the surface holds all of `surface_logical`.
+    whole: bool,
     pub(super) surface_rect: DeviceRect,
     pub(super) grid_dest: Option<DeviceRect>,
     pub(super) grid_offset: Option<Point>,
@@ -31,23 +87,28 @@ pub(super) struct SurfacePlan {
 }
 
 impl SurfacePlan {
-    // The surface of `child`, a child of `layer`.
+    // The surface of `child`, a child of `layer`: all that its content draws,
+    // or the part of that worth rendering for what the page shows, `shown`,
+    // where the whole is past the budget or reads its backdrop.
     pub(super) fn of(
         (layer, child): (SceneView<'_>, &ChildLayer),
         scale: f32,
         grid: Option<Point>,
         shown: DeviceRect,
+        budget: SurfaceBudget,
     ) -> Option<Self> {
         let translated = (child.surface_scale - 1.0).abs() <= 1e-4;
         let surface_logical = child_surface_rect((layer, child), scale)?;
         let content_backdrop = layer.content(child).contains_backdrop();
         let surface_scale = scale * child.surface_scale;
-        // A mesh samples its surface through its texture coordinates, at
-        // whatever scale it rastered: past the budget, it rasters at the
-        // largest scale that fits, softer, rather than not at all.
-        let surface_scale = match layer.mesh(child).first() {
-            Some(_) => scale_within_budget(surface_logical, surface_scale),
-            None => surface_scale,
+        // A mesh samples its surface through its texture coordinates, and a
+        // child off the pixel grid through its transform, at whatever scale it
+        // rastered: past the budget, it rasters at the largest scale that
+        // fits, softer, rather than not at all.
+        let surface_scale = if grid.is_none() || !layer.mesh(child).is_empty() {
+            budget.fitted_scale(surface_logical, surface_scale)
+        } else {
+            surface_scale
         };
         let child_rect = DeviceRect::from_logical(surface_logical, surface_scale).snap_out();
         let grid_offset = grid.map(|grid| {
@@ -58,35 +119,42 @@ impl SurfacePlan {
                 offset
             }
         });
-        let (surface_rect, grid_dest, device_phase) = match grid_offset {
+        let (surface_rect, whole, grid_dest, device_phase) = match grid_offset {
             Some(offset) => {
                 let whole = child_rect.translated(offset).snap_out();
-                let dest = if content_backdrop && layer.effect(child).is_none() {
-                    let reach = (backdrop_reach(layer.content(child)) * surface_scale).ceil() + 1.0;
-                    rendered_surface(whole, shown, reach)
+                let effect = layer.effect(child);
+                let reach = || {
+                    let reach = backdrop_reach(layer.content(child)) + effect_reach(effect);
+                    (reach * surface_scale).ceil() + 1.0
+                };
+                let dest = if !budget.holds(whole.pixel_size()) {
+                    whole_blocks(whole, rendered_surface(whole, shown, reach()))
+                } else if content_backdrop && effect.is_none() {
+                    rendered_surface(whole, shown, reach())
                 } else {
                     whole
                 };
                 (
                     dest.translated(Point::new(-offset.x, -offset.y)),
+                    dest == whole,
                     Some(dest),
                     Point::new(offset.x - offset.x.floor(), offset.y - offset.y.floor()),
                 )
             }
-            None => (child_rect, None, Point::default()),
+            None => (child_rect, true, None, Point::default()),
         };
         let (width, height) = surface_rect.pixel_size();
-        if u64::from(width) * u64::from(height) > MAX_SURFACE_PIXELS {
+        if !budget.holds((width, height)) {
             log::error!(
-                "[layer] dropping a layer whole: {width}x{height} is past the {MAX_SURFACE_PIXELS} pixel budget, \
-                 and its own {:.0}x{:.0} box does not fit either. Nothing it draws reaches the frame.",
-                child.local_bounds.width,
-                child.local_bounds.height,
+                "[layer] dropping a layer whole: the {width}x{height} of it to render is past \
+                 {MAX_SURFACE_PIXELS} pixels or a side of {}. Nothing it draws reaches the frame.",
+                budget.side,
             );
             return None;
         }
         Some(Self {
             surface_logical,
+            whole,
             surface_rect,
             grid_dest,
             grid_offset,
@@ -100,12 +168,27 @@ impl SurfacePlan {
         })
     }
 
+    // The part of the child the surface holds: a kept surface of one part
+    // never stands for another.
+    fn rendered_logical(&self) -> Rect {
+        if self.whole {
+            return self.surface_logical;
+        }
+        let part = self.surface_rect;
+        Rect {
+            x: part.x / self.surface_scale,
+            y: part.y / self.surface_scale,
+            width: part.width / self.surface_scale,
+            height: part.height / self.surface_scale,
+        }
+    }
+
     pub(super) fn cache_key(&self, child: &ChildLayer) -> Option<LayerRasterCacheKey> {
         (!self.content_backdrop && child.cache_policy.keeps_pixels()).then(|| {
             LayerRasterCacheKey::source_content(
                 child.node_id,
                 child.content_hash,
-                self.surface_logical,
+                self.rendered_logical(),
                 (self.width, self.height),
                 RasterScale::from_scale(self.surface_scale),
                 self.device_phase,
@@ -131,16 +214,40 @@ impl SurfacePlan {
     }
 }
 
+// The part of `whole` made of all its blocks that `part` touches. A blur
+// reduces its source in blocks that start at the edge of its surface, so a
+// part on them blurs alike wherever the layer scrolls. A kept surface of the
+// part also serves until the layer scrolls to its next block.
+fn whole_blocks(whole: DeviceRect, part: DeviceRect) -> DeviceRect {
+    let span = |start: f32, length: f32, from: f32, past: f32| {
+        let first = ((from - start) / PART_BLOCK).floor() * PART_BLOCK;
+        let last = ((past - start) / PART_BLOCK).ceil() * PART_BLOCK;
+        (start + first, last.min(length) - first)
+    };
+    let (x, width) = span(whole.x, whole.width, part.x, part.x + part.width);
+    let (y, height) = span(whole.y, whole.height, part.y, part.y + part.height);
+    DeviceRect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+// How far past a pixel of its output `effect` reads and writes.
+fn effect_reach(effect: Option<&RenderEffect>) -> f32 {
+    effect.map_or(0.0, |effect| {
+        effect.input_padding() + effect.output_padding()
+    })
+}
+
 pub(super) fn backdrop_reach(layer: SceneView<'_>) -> f32 {
-    let padding = |effect: &RenderEffect| effect.input_padding() + effect.output_padding();
     let own = layer
         .backdrop_layers()
         .iter()
-        .map(|backdrop| padding(&backdrop.effect));
+        .map(|backdrop| effect_reach(Some(&backdrop.effect)));
     let children = layer.children().iter().map(|child| {
-        layer
-            .backdrop(child)
-            .map_or(0.0, padding)
+        effect_reach(layer.backdrop(child))
             .max(child.surface_scale * backdrop_reach(layer.content(child)))
     });
     own.chain(children).fold(0.0, f32::max)
@@ -161,9 +268,7 @@ pub(super) fn child_surface_rect(
             scene_bounds(layer.content(child), surface_scale),
         )
     }?;
-    let padding = layer.effect(child).map_or(0.0, |effect| {
-        effect.input_padding() + effect.output_padding()
-    });
+    let padding = effect_reach(layer.effect(child));
     let rect = expand_rect(bounds, padding);
     let rect = surface_within_budget(
         rect,
@@ -248,27 +353,6 @@ pub(super) fn surface_pixels(rect: Rect, scale: f32) -> u64 {
     let width = (rect.width * scale).ceil().max(0.0) as u64;
     let height = (rect.height * scale).ceil().max(0.0) as u64;
     width * height
-}
-
-/// `scale`, or the largest scale below it at which `rect`'s snapped surface
-/// fits the pixel budget.
-pub(super) fn scale_within_budget(rect: Rect, scale: f32) -> f32 {
-    let pixels = |scale: f32| {
-        let (width, height) = DeviceRect::from_logical(rect, scale)
-            .snap_out()
-            .pixel_size();
-        u64::from(width) * u64::from(height)
-    };
-    let needed = pixels(scale);
-    if needed <= MAX_SURFACE_PIXELS {
-        return scale;
-    }
-    let mut fitted = scale * (MAX_SURFACE_PIXELS as f32 / needed as f32).sqrt();
-    // Snapping out adds up to a pixel to each side.
-    while pixels(fitted) > MAX_SURFACE_PIXELS && fitted > 0.0 {
-        fitted *= 0.995;
-    }
-    fitted
 }
 
 /// Keeps a child's surface inside the pixel budget by falling back to the

@@ -14,13 +14,13 @@ fn uniform_chunks_stop_at_the_windows_webgl_placement_budget() {
         trig_fill: Some(run_buffer_mode::TrigFill::Compute),
     };
     for _ in 0..PLACEMENT_CHUNK {
-        assert!(staging.fits(uniform, 1, 0, 0));
+        assert!(staging.fits(uniform, 0, 0));
         staging.placements.push(PlacementData::zeroed());
     }
-    assert!(!staging.fits(uniform, 1, 0, 0));
-    assert!(staging.fits(storage, 1, 0, 0));
+    assert!(!staging.fits(uniform, 0, 0));
+    assert!(staging.fits(storage, 0, 0));
     staging.clear();
-    assert!(staging.fits(uniform, 1, 0, 0));
+    assert!(staging.fits(uniform, 0, 0));
 }
 
 #[test]

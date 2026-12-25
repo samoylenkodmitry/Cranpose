@@ -92,6 +92,7 @@ The Gradle `services` set also supports manually maintained app manifests:
 | `notifications` | Notification backend | `POST_NOTIFICATIONS` |
 | `overlay` | Surface above other apps | `SYSTEM_ALERT_WINDOW` |
 | `television` | A Leanback launcher entry on `CranposeActivity`; `android.software.leanback` and `android.hardware.touchscreen` optional. The app supplies its 320 by 180 banner as `@drawable/tv_banner` | none |
+| `wear-ongoing` | Wear OS Ongoing Activity attachment for `microphone-standby` notifications (`androidx.wear:wear-ongoing`) | none |
 | `wearable` | Messages and streams to the app on the paired phone or watch (Wear OS Data Layer, `cranpose_services::wearable`) | none |
 | `xr` | An immersive app for headsets (`cranpose_xr::android_main!`): Meta Quest, Pico 4, HTC Vive Focus 3 and XR Elite, Android XR and Steam Frame. The manifest carries the launcher categories and entries of each runtime on `CranposeActivity`, the Android XR start mode and runtime library, `android.hardware.vr.headtracking` and `android.software.xr.api.openxr`, and the Khronos OpenXR loader, which brings its own permissions. `cranposeXrStore` (`meta`, `android-xr` or `open`) sets the features the stores read, as the table below shows | `org.khronos.openxr.permission.OPENXR` |
 

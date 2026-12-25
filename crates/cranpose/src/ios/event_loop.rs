@@ -886,6 +886,8 @@ fn follow_occlusion(occluded: bool) {
     if occluded {
         advance_lifecycle(LifecycleState::Stopped);
     } else if !current_lifecycle_state().is_at_least(LifecycleState::Started) {
+        // The person may have changed the app's settings meanwhile.
+        super::notifier::refresh_allowed();
         advance_lifecycle(LifecycleState::Started);
     }
 }

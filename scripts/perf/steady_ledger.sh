@@ -119,6 +119,7 @@ readonly LAYOUTS=(
     "deep steady_frames steady_frames::steady_frames --scenario=deep --depth=40 --chips=6"
     "deep-layer steady_frames steady_frames::steady_frames --scenario=deep_layer --depth=40 --chips=6"
     "charts steady_frames steady_frames::steady_frames --scenario=charts --charts=28 --points=200"
+    "sparklines-present steady_frames steady_frames::steady_frames --scenario=charts --charts=60 --points=24 --present-images=3"
     "movable-lazy movable_content movable_content::steady_frames --steady-ledger --case=lazy_movable_scroll"
     "movable-heavy movable_content movable_content::steady_frames --steady-ledger --case=lazy_movable_heavy"
     "movable-context-menu movable_content movable_content::steady_frames --steady-ledger --case=lazy_context_menu_scroll"
@@ -153,13 +154,13 @@ readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills wall)
 readonly START_ROWS="wall-t20 wall-t20-a11y"
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the starts of START_ROWS and the framebuffer rows.
-readonly INSTRUCTION_ROWS=" wall-t20-a11y gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed counters-present charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle scene-lower-fresh stand-ins idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures "
+readonly INSTRUCTION_ROWS=" wall-t20-a11y gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed counters-present charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle scene-lower-fresh stand-ins stand-ins idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
 # one commit), so the comparison prints that count and leaves it out of the
 # verdict. Every other row must leave nothing live.
-readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y feed ticker ticker-present counters-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present borders-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present "
+readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y feed ticker ticker-present counters-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present borders-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present sparklines-present "
 
 # What the A/Bs of all lanes on a host share: the lock that lets one fat LTO
 # build run at a time, and the measured bases. STEADY_LEDGER_SHARED moves
@@ -171,7 +172,7 @@ readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
 # The bytes --heap-spread moves the heap by: a page, a few pages, and past
 # the bits a hash of a small block's address mixes first.
 readonly HEAP_SHIFTS="0 4096 12288 65536 1048576"
-readonly FORMAT=15
+readonly FORMAT=16
 # BUILD names how this script builds a base; a kept base of another is
 # built again.
 readonly BUILD=3

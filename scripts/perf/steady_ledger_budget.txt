@@ -235,6 +235,10 @@
 # spread 0.00).
 # The borders-present rows come from three runs on samarch-1 at e5c444773,
 # where a stroke draws as the frame of quads around its hole.
+# The sparklines-present rows come from three hosted A/Bs (runs 51790752272,
+# 51794296978 and 51797663836) at three heads of the PR that adds them: the
+# highest value of the three and what they moved by. The spreads of live and
+# peak_malloc are those of borders-present.
 # The lowered copied, realloc and malloc budgets of movable-heavy,
 # patchwork-t17, feed, movable-lazy and subcompose-wear-scaling-scroll come
 # from the hosted A/B of the walk that takes slots out of the active list on
@@ -518,6 +522,12 @@ charts           copied                        456          0
 charts           realloc_bytes                   0          0
 charts           peak_malloc                 29.00       0.00
 charts           instructions          18779976.03       0.00
+sparklines-present malloc                       168.37       0.17
+sparklines-present realloc                       15.00       0.00
+sparklines-present live                           0.00       0.77
+sparklines-present copied                      2392295        516
+sparklines-present realloc_bytes                 17200          0
+sparklines-present peak_malloc                  176.00       1.00
 dashboard        malloc                      25.23       0.05
 dashboard        realloc                      0.30       0.20
 dashboard        live                         0.00       0.00

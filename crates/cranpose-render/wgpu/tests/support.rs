@@ -3,6 +3,8 @@
 use std::sync::PoisonError;
 
 use cranpose_ui_graphics::DrawPlacement;
+#[path = "support/ablated.rs"]
+pub(crate) mod ablated;
 #[path = "support/device.rs"]
 pub(crate) mod device;
 #[path = "support/heavy_page.rs"]
@@ -769,7 +771,37 @@ pub(crate) fn app_shell_for(
     display_format: wgpu::TextureFormat,
     configure: impl FnOnce(&mut WgpuRenderer),
 ) -> Option<(MutexGuard<'static, ()>, AppShell<WgpuRenderer>)> {
-    let (lock, mut renderer) = match headless_renderer_parts_with_display_format(display_format) {
+    let parts = headless_renderer_parts_with_display_format(display_format);
+    app_shell_on(parts, (page, width, height), configure)
+}
+
+// The shell of `page` on a device with no more than `limits`.
+pub(crate) fn app_shell_with_limits(
+    page: fn(),
+    width: u32,
+    height: u32,
+    limits: wgpu::Limits,
+) -> Option<(MutexGuard<'static, ()>, AppShell<WgpuRenderer>)> {
+    let lock = lock_gpu_test();
+    let renderer = create_headless_renderer_configured(
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        limits,
+        wgpu::Backends::all(),
+        device::Pipelines::Inline,
+    );
+    app_shell_on(
+        renderer.map(|renderer| (lock, renderer)),
+        (page, width, height),
+        |_| {},
+    )
+}
+
+fn app_shell_on(
+    parts: Result<(MutexGuard<'static, ()>, WgpuRenderer), String>,
+    (page, width, height): (fn(), u32, u32),
+    configure: impl FnOnce(&mut WgpuRenderer),
+) -> Option<(MutexGuard<'static, ()>, AppShell<WgpuRenderer>)> {
+    let (lock, mut renderer) = match parts {
         Ok(parts) => parts,
         Err(err) => {
             eprintln!("skipping (headless WGPU init failed): {err}");

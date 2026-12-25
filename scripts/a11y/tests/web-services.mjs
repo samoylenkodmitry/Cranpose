@@ -15,6 +15,7 @@ const SPY = `
     window.calls = [];
     window.Notification = class {
         static permission = 'granted';
+        static requestPermission = async () => this.permission;
         constructor(title) { calls.push('notification ' + title); }
         close() {}
     };
@@ -27,7 +28,7 @@ const SPY = `
         set(value) { calls.push('audio ' + value); src.set.call(this, value); },
     });`;
 const USED = ["notification Title", "vibrate 20", "share a.txt", "audio data:audio/wav;base64,"];
-const GONE = { calls: [], said: "share Err(Unsupported), media Err(Unsupported), motion false" };
+const GONE = { calls: [], said: "share Err(Unsupported), media Err(Unsupported), notifies false, motion false" };
 
 const { cdp, close } = await launchChrome(["--window-size=400,400"], output);
 const open = async () => {
@@ -46,6 +47,7 @@ try {
     await open();
     const first = await use();
     assert.deepEqual(first.calls, USED, `not every service reached the browser: ${first.said}`);
+    assert.match(first.said, /notifies true/, "a page with the permission says that it has none");
     const expression = "window.motion = new services.Motion(); undefined";
     await cdp.send("Runtime.evaluate", { expression, userGesture: true });
     await cdp.send("DeviceOrientation.setDeviceOrientationOverride", { alpha: 30, beta: 40, gamma: 10 });
@@ -58,6 +60,14 @@ try {
     await clear();
     assert.deepEqual(await use(), GONE, "a service that was cleared before its first use came back");
     console.log("ok   a cleared service stays away, before and after its first use");
+
+    // Safari on an iPhone shows a page with no such class.
+    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: "delete window.Notification;" });
+    await open();
+    const bare = await use();
+    assert.deepEqual(bare.calls, USED.slice(1), "a page with no notifications lost another service");
+    assert.match(bare.said, /notifies false/, "a page with no notifications says that it has them");
+    console.log("ok   a browser with no notifications says so and keeps the other services");
 } catch (error) {
     failure = error;
     console.log("FAIL " + error.message);

@@ -4,17 +4,22 @@ use cranpose_ui_graphics::{
 };
 
 use super::{
-    BRUSH_CHUNK, DrawnSegment, PLACEMENT_CHUNK, PlacementData, RECORD_CHUNK, RunBufferMode,
-    RunDrawCall, STOP_CHUNK,
+    BRUSH_CHUNK, DrawnSegment, PLACEMENT_CHUNK, PlacementData, RunBufferMode, RunDrawCall,
+    STOP_CHUNK,
     occlusion_cut::OcclusionCut,
     painted_stops,
     record_frame::{frame_strokes, frames_strokes, joined_vertices},
+    record_order::RecordOrder,
 };
 use crate::{
+    ablation::Ablation,
     idle_pool::{RecentPeak, note_vec_len, shrink_vec_to_peak},
     run_geometry::ShapeFill,
     scene::Placement,
 };
+
+// How many draws back a segment looks for one that it may join.
+const LOOKBACK_DRAWS: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FillTracking {
@@ -46,6 +51,9 @@ pub(crate) struct ArenaStaging {
     pub(super) brush_map: Vec<u32>,
     painted: Vec<GradientStopRecord>,
     pub(super) draws: Vec<RunDrawCall>,
+    order: RecordOrder,
+    // `CRANPOSE_ABLATE=grouped_draws`, read as each chunk opens.
+    ungrouped: bool,
     pub(crate) fill: ShapeFill,
     pub(super) arcs: bool,
     cut: OcclusionCut,
@@ -90,8 +98,11 @@ impl ArenaStaging {
         self.placements.clear();
         self.plain_placement = None;
         self.draws.clear();
+        self.order.clear();
         self.fill = ShapeFill::default();
-        self.cut.open();
+        let ablation = Ablation::current();
+        self.cut.open(ablation.occlusion_cut);
+        self.ungrouped = ablation.grouped_draws;
     }
 
     pub(super) fn end_frame(&mut self) {
@@ -131,48 +142,121 @@ impl ArenaStaging {
         u32::try_from(self.bodies.len()).expect("arena chunk records fit in u32")
     }
 
-    pub(super) fn fits(
-        &self,
-        mode: RunBufferMode,
-        records: usize,
-        brushes: usize,
-        stops: usize,
-    ) -> bool {
+    pub(super) fn fits(&self, mode: RunBufferMode, brushes: usize, stops: usize) -> bool {
         if mode.storage {
             return true;
         }
-        self.bodies.len() + records <= RECORD_CHUNK
-            && self.brushes.len() + brushes <= BRUSH_CHUNK
+        self.brushes.len() + brushes <= BRUSH_CHUNK
             && self.stops.len() + stops <= STOP_CHUNK
             && self.placements.len() < PLACEMENT_CHUNK
     }
 
-    // Adds a draw of the records just laid under `placement`, draws its
-    // strokes as frames, then cuts what its fills hide of those laid before
-    // them.
+    // The first record since the chunk's last cut.
+    pub(super) fn window(&self) -> u32 {
+        self.order.window()
+    }
+
+    // The ranges of the record tables in the order of the buffer.
+    pub(super) fn ranges(&self) -> &[std::ops::Range<u32>] {
+        self.order.ranges()
+    }
+
+    // The draw since the chunk's last cut that `segment` joins out of order,
+    // which moves its records there. It is the oldest one with its pipeline
+    // from the draw that `oldest` names on: the draws after that one share no
+    // pixel with the segment.
+    #[inline(never)]
+    fn join_older(
+        &mut self,
+        segment: &DrawnSegment,
+        oldest: &mut dyn FnMut() -> usize,
+    ) -> Option<usize> {
+        if self.ungrouped {
+            return None;
+        }
+        let last = self.draws.len() - 1;
+        let back = self.draws.len().saturating_sub(LOOKBACK_DRAWS);
+        let mut found = back;
+        while found < last && !self.draws[found].takes(segment) {
+            found += 1;
+        }
+        if found < last {
+            found = found.max(oldest()).min(last);
+            while found < last && !self.draws[found].takes(segment) {
+                found += 1;
+            }
+        }
+        // The last draw takes the records that follow its own as they stand.
+        if found == last
+            && (self.draws[last].records.end == segment.records.start
+                || !self.draws[last].takes(segment))
+        {
+            return None;
+        }
+        self.order.join(found, segment.records.clone());
+        self.draws[found].take(segment);
+        Some(found)
+    }
+
+    // The index of the draw that takes the records of `segment`.
+    #[inline]
+    fn draw_of(
+        &mut self,
+        segment: &DrawnSegment,
+        fill_tracking: FillTracking,
+        oldest: &mut dyn FnMut() -> usize,
+    ) -> usize {
+        let joined = if self
+            .draws
+            .last()
+            .is_some_and(|last| last.follows_kind_of(segment))
+        {
+            self.join_older(segment, oldest)
+        } else {
+            None
+        };
+        let last = self.draws.len().wrapping_sub(1);
+        let draw = match joined {
+            Some(draw) => draw,
+            None if self
+                .draws
+                .last_mut()
+                .is_some_and(|last| last.absorb(segment)) =>
+            {
+                last
+            }
+            None => {
+                let draw = RunDrawCall::new(segment, self.draws.last());
+                self.draws.push(draw);
+                return self.draws.len() - 1;
+            }
+        };
+        if fill_tracking == FillTracking::On {
+            let band_class = self.draws[draw].band_class;
+            self.record_joined_vertices(band_class, segment);
+        }
+        draw
+    }
+
+    // Adds the records just laid under `placement` to a draw, draws their
+    // strokes as frames, then cuts what their fills hide of those laid before
+    // them. `oldest` gives the oldest draw since the chunk's last cut that
+    // they may join. Returns the draw's index.
     #[inline]
     pub(super) fn push_draw(
         &mut self,
         segment: &DrawnSegment,
         placement: u32,
         fill_tracking: FillTracking,
-    ) {
-        if let Some(last) = self.draws.last_mut()
-            && last.absorb(segment)
-        {
-            if fill_tracking == FillTracking::On {
-                let band_class = last.band_class;
-                self.record_joined_vertices(band_class, segment);
-            }
-        } else {
-            self.draws.push(RunDrawCall::new(segment));
-        }
+        oldest: &mut dyn FnMut() -> usize,
+    ) -> usize {
+        let draw = self.draw_of(segment, fill_tracking, oldest);
         let placement_data = &self.placements[placement as usize];
         if frames_strokes(segment, placement_data) && !self.cut.left_out {
             frame_strokes(
                 (&mut self.bodies, &self.curves, placement_data),
                 segment,
-                self.draws.last_mut().expect("the segment's draw"),
+                &mut self.draws[draw],
                 (fill_tracking == FillTracking::On).then_some(&mut self.fill),
             );
         }
@@ -180,15 +264,15 @@ impl ArenaStaging {
             .cut
             .first_eligible(&self.bodies, placement_data, segment)
         {
-            let draw_index = self.draws.len() - 1;
             let fill = (fill_tracking == FillTracking::On).then_some(&mut self.fill);
             self.cut.lay(
                 (&mut self.bodies, &self.curves, placement_data),
-                (&mut self.draws, draw_index),
+                (&mut self.draws, draw),
                 (segment, first),
                 fill,
             );
         }
+        draw
     }
 
     #[cold]
@@ -290,15 +374,65 @@ impl ArenaStaging {
         }
     }
 
+    // Copies the records of `run` in `range`, whose brushes move into the
+    // chunk's table, until one finds no room there. Returns how many records
+    // it copied.
+    pub(super) fn extend_brushed(
+        &mut self,
+        run: &crate::scene::RunDraw,
+        range: std::ops::Range<usize>,
+        (root_scale, band_class): (f32, u8),
+        (mode, fill_tracking, placement_index): (RunBufferMode, FillTracking, u32),
+    ) -> u32 {
+        let tables = run.tables();
+        let class_segments = mode.storage.then(|| band_class_segments(band_class));
+        let mut taken = 0;
+        for index in range {
+            let mut body = tables.shapes.bodies()[index];
+            if body.brush != 0 {
+                let source = (body.brush - 1) as usize;
+                let Some(mapped) = self.map_brush(tables, &run.placement, mode, source) else {
+                    break;
+                };
+                body.brush = mapped;
+            }
+            body.placement = placement_index;
+            self.bodies.push(body);
+            self.curves.push(tables.shapes.curves()[index]);
+            if fill_tracking == FillTracking::On {
+                self.fill.add_record(
+                    &tables.shapes.get(index).expect("recorded shape index"),
+                    run.placement.offset,
+                    root_scale,
+                    class_segments,
+                );
+            }
+            taken += 1;
+        }
+        taken
+    }
+
     // Moves the chunk's draws since its last cut to `out`: the draws after
     // them hide nothing of theirs.
     pub(super) fn take_draws(&mut self, out: &mut Vec<RunDrawCall>) {
         self.peaks.draws.reach(self.draws.len() as u64);
+        let end = self.record_count();
+        self.order.cut(&mut self.draws, end);
         out.append(&mut self.draws);
         self.cut.clear();
     }
 
-    pub(super) fn map_brush(
+    // Lays the records of the tables where the buffer would hold them.
+    #[cold]
+    pub(super) fn lay_in_order(&mut self) {
+        if self.order.ranges().len() > 1 {
+            self.bodies = self.order.laid(&self.bodies);
+            self.curves = self.order.laid(&self.curves);
+            self.order.settle();
+        }
+    }
+
+    fn map_brush(
         &mut self,
         tables: &RecordTables,
         placement: &Placement,
