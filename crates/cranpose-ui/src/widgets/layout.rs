@@ -247,7 +247,11 @@ impl<P: MeasurePolicy + Clone + PartialEq> PolicyUpdate for P {
         if std::any::TypeId::of::<P>()
             == std::any::TypeId::of::<crate::layout::policies::EmptyMeasurePolicy>()
         {
-            if !node.has_empty_measure_policy() {
+            if !node
+                .layout_runtime_state()
+                .borrow()
+                .has_empty_measure_policy()
+            {
                 node.set_stored_measure_policy(StoredMeasurePolicy::empty());
             }
             return;

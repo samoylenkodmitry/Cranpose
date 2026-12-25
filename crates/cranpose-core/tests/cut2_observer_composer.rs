@@ -727,7 +727,7 @@ fn compose_pass_dirty_bubble_deduplication_resets_across_reparenting() {
     let (left, right) = ids.get().expect("parent ids recorded");
     let leaf = leaf_holder.get().expect("leaf id recorded");
     {
-        let applier = composition.applier_mut();
+        let mut applier = composition.applier_mut();
         let leaf_node = applier.typed_mut::<ReuseNodeA>(leaf).expect("leaf exists");
         assert_eq!(
             leaf_node.semantics_marks.get(),

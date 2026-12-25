@@ -1,9 +1,11 @@
 use super::{
     CheckedU32Delta, DetachedGroup, FoundNodeRecord, GroupRecord, NodeRecord, NodeSlotUpdate,
-    PeekNodeOutcome, ReuseLookupMode, SlotTable, checked_u32_delta, checked_usize_to_i64,
-    checked_usize_to_u32, table::mutation::AncestorSpans,
+    PeekNodeOutcome, SlotTable, checked_u32_delta, checked_usize_to_i64, checked_usize_to_u32,
+    table::mutation::AncestorSpans,
 };
 use crate::AnchorId;
+#[cfg(test)]
+use crate::NodeId;
 
 #[derive(Clone, Copy)]
 pub(super) struct NodeRecordWrite {
@@ -170,21 +172,22 @@ impl SlotTable {
         mixed_source: crate::Key,
         child_groups_before: u32,
         skip_matches: usize,
-        mode: ReuseLookupMode,
+        moved_depth: &std::cell::Cell<u32>,
     ) -> PeekNodeOutcome {
         let records = self.group_node_records_at(group_index);
         let Some(at_cursor) = records.get(node_cursor) else {
             return PeekNodeOutcome::Missing;
         };
         if let Some(target_id) = self.source_interner.lookup(mixed_source) {
-            if mode == ReuseLookupMode::InPlaceIfUnmoved
-                && at_cursor.source_id() == target_id
+            if at_cursor.source_id() == target_id
+                && skip_matches == 0
                 && record_allows_in_place_reuse(at_cursor, child_groups_before)
+                && moved_depth.get() == 0
             {
-                return PeekNodeOutcome::ReusedInPlace {
-                    found: FoundNodeRecord::new(node_cursor, at_cursor),
-                    slot_parent: at_cursor.parent_id.get(),
-                };
+                return PeekNodeOutcome::InPlace(
+                    FoundNodeRecord::new(node_cursor, at_cursor),
+                    at_cursor.parent_id,
+                );
             }
             return find_matching_record(records, node_cursor, skip_matches, |record| {
                 record.source_id() == target_id
@@ -193,17 +196,18 @@ impl SlotTable {
         if !self.source_interner.is_full() {
             return PeekNodeOutcome::Missing;
         }
-        if mode == ReuseLookupMode::InPlaceIfUnmoved
-            && self
-                .group_side
-                .node_source(at_cursor, &self.source_interner)
-                == mixed_source
+        if self
+            .group_side
+            .node_source(at_cursor, &self.source_interner)
+            == mixed_source
+            && skip_matches == 0
             && record_allows_in_place_reuse(at_cursor, child_groups_before)
+            && moved_depth.get() == 0
         {
-            return PeekNodeOutcome::ReusedInPlace {
-                found: FoundNodeRecord::new(node_cursor, at_cursor),
-                slot_parent: at_cursor.parent_id.get(),
-            };
+            return PeekNodeOutcome::InPlace(
+                FoundNodeRecord::new(node_cursor, at_cursor),
+                at_cursor.parent_id,
+            );
         }
         find_matching_record(records, node_cursor, skip_matches, |record| {
             self.group_side.node_source(record, &self.source_interner) == mixed_source

@@ -4,11 +4,11 @@ use smallvec::SmallVec;
 use crate::recycled_node::take_once;
 use crate::{
     Applier, CHILD_LIST_INLINE, ChildList, ChildPlace, Command, Composer, DirtyBubble,
-    MutableState, Node, NodeError, NodeId, OwnedMutableState, ParentAttachMode, ParentFrame,
-    PassCommands, RecyclableShell, debug_scope_label, join_made_children,
+    MutableState, Node, NodeError, NodeId, OwnedMutableState, PackedNodeId, ParentAttachMode,
+    ParentFrame, PassCommands, RecyclableShell, debug_scope_label, join_made_children,
     memory_applier::EmittedNode,
     recycled_node::emit_recyclable_into_applier,
-    slot::{NodeSlotUpdate, PeekNodeOutcome, ReuseLookupMode},
+    slot::{NodeSlotUpdate, PeekNodeOutcome},
 };
 
 #[derive(Clone, Copy)]
@@ -66,22 +66,16 @@ impl Composer {
         on_reuse: impl FnOnce(S, &mut N) -> R,
     ) -> (NodeId, R) {
         let mut skip = 0;
-        let moved_depth_zero = self.core.moved_depth.get() == 0;
         loop {
-            let mode = if skip == 0 && moved_depth_zero {
-                ReuseLookupMode::InPlaceIfUnmoved
-            } else {
-                ReuseLookupMode::Search
-            };
-            let (found, committed_parent) = match self
-                .with_slot_session_mut(|slots| slots.peek_node_for_emit(source, skip, mode))
-            {
+            let (found, committed_parent) = match self.with_slot_session_mut(|slots| {
+                slots.peek_node_for_emit(source, skip, &self.core.moved_depth)
+            }) {
                 PeekNodeOutcome::Missing => {
                     return self.emit_new_node::<N, R>(source, |applier, mount_parent| {
                         insert_node(state, applier, mount_parent)
                     });
                 }
-                PeekNodeOutcome::ReusedInPlace { found, slot_parent } => (found, Some(slot_parent)),
+                PeekNodeOutcome::InPlace(found, slot_parent) => (found, Some(slot_parent)),
                 PeekNodeOutcome::Adopt(found) => (found, None),
             };
             let id = found.id;
@@ -101,13 +95,7 @@ impl Composer {
             };
             let Some(node) = node else {
                 drop(applier);
-                if committed_parent.is_some() {
-                    #[expect(
-                        clippy::redundant_closure_for_method_calls,
-                        reason = "the method path is not general over the session lifetime"
-                    )]
-                    self.with_slot_session_mut(|slots| slots.rewind_node_cursor());
-                }
+                self.rewind_for_reuse_retry(committed_parent);
                 skip += 1;
                 continue;
             };
@@ -117,11 +105,23 @@ impl Composer {
             let parent = self.attach_reused_node(id, node);
             let result = on_reuse(state, node);
             drop(applier);
-            if !matches!((parent, committed_parent), (ReusedParent::Attached(p), Some(expected)) if p == expected)
+            if !matches!((parent, committed_parent), (ReusedParent::Attached(p), Some(expected)) if p == expected.get())
             {
                 self.finish_reused_node(found, parent, source, committed_parent);
             }
             return (id, result);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn rewind_for_reuse_retry(&self, in_place: Option<PackedNodeId>) {
+        if in_place.is_some() {
+            #[expect(
+                clippy::redundant_closure_for_method_calls,
+                reason = "the method path is not general over the session lifetime"
+            )]
+            self.with_slot_session_mut(|slots| slots.rewind_node_cursor());
         }
     }
 
@@ -131,7 +131,7 @@ impl Composer {
         found: crate::slot::FoundNodeRecord,
         parent: ReusedParent,
         source: crate::Key,
-        in_place_parent: Option<Option<NodeId>>,
+        in_place_parent: Option<PackedNodeId>,
     ) {
         let id = found.id;
         let parent_id = match parent {
@@ -141,7 +141,7 @@ impl Composer {
             }
         };
         if let Some(committed_parent) = in_place_parent
-            && parent_id == committed_parent
+            && parent_id == committed_parent.get()
         {
             return;
         }

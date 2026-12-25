@@ -108,11 +108,17 @@ impl ScopeFlags {
 pub(crate) struct RecomposeScopeInner {
     runtime: runtime::ScopeRuntime,
     flags: ScopeFlags,
-    active_epoch: Cell<PackedU64>,
-    deactivations: Cell<PackedU64>,
     retention_mode: Cell<RetentionMode>,
     parent_hint: NodeIdCell,
+    /// How many subscriptions the body running now read in order, or
+    /// [`DIVERGED`] or [`NOT_READING`].
+    read_cursor: Cell<u32>,
+    // Cached single subscription for the 1-state fast path in `note_state_read`,
+    // matching `RestartPart::subscriptions == [id] && run.is_none()`.
+    fast_state: Cell<Option<StateId>>,
     group_anchor: Cell<AnchorId>,
+    active_epoch: Cell<PackedU64>,
+    deactivations: Cell<PackedU64>,
     // What runs the scope's body again: a `#[composable]` function's
     // generated recompose function, or a hand-written closure when the
     // function is `None`.
@@ -125,12 +131,6 @@ pub(crate) struct RecomposeScopeInner {
     pub(crate) recompositions: std::cell::OnceCell<source_trace::RecompositionCounter>,
     slots_storage_key: Cell<usize>,
     slots_runtime_state: Cell<Option<Weak<composer::ComposerRuntimeState>>>,
-    /// How many subscriptions the body running now read in order, or
-    /// [`DIVERGED`] or [`NOT_READING`].
-    read_cursor: Cell<u32>,
-    // Cached single subscription for the 1-state fast path in `note_state_read`,
-    // matching `RestartPart::subscriptions == [id] && run.is_none()`.
-    fast_state: Cell<Option<StateId>>,
     // `None` until a body of the scope reads a state, a state invalidates it
     // or a hand-written closure recomposes it: most scopes need none.
     restart: Cell<Option<Box<RestartPart>>>,

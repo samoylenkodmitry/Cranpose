@@ -25,9 +25,7 @@ mod table;
 mod types;
 mod validate;
 mod writer;
-pub(crate) use writer::{
-    FinalizedPassLeftovers, FoundNodeRecord, PeekNodeOutcome, ReuseLookupMode,
-};
+pub(crate) use writer::{FinalizedPassLeftovers, FoundNodeRecord, PeekNodeOutcome};
 
 #[cfg(test)]
 mod tests;

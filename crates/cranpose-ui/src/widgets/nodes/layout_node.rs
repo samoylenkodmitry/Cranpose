@@ -48,19 +48,12 @@ const REACH_MASK: u8 =
 // Set when `set_parent_for_bubbling` set `parent` on an unattached node
 // without a direct folded parent (`folded_parent()` returns `None`).
 const BUBBLING_PARENT_ONLY_BIT: u8 = 1 << 4;
-// Set when the node currently holds the stateless `EmptyMeasurePolicy`.
-const EMPTY_MEASURE_POLICY_BIT: u8 = 1 << 5;
 
 #[derive(Clone, Copy, Default)]
 struct PackedSemanticsReach(u8);
 
 impl PackedSemanticsReach {
     const NONE: Self = Self(0);
-
-    #[inline]
-    const fn for_empty_policy(empty: bool) -> Self {
-        Self(if empty { EMPTY_MEASURE_POLICY_BIT } else { 0 })
-    }
 
     #[inline]
     fn with_reach(self, reach: SemanticsReach) -> Self {
@@ -100,20 +93,6 @@ impl PackedSemanticsReach {
     #[inline]
     fn without_bubbling_parent_only(self) -> Self {
         Self(self.0 & !BUBBLING_PARENT_ONLY_BIT)
-    }
-
-    #[inline]
-    fn empty_measure_policy(self) -> bool {
-        (self.0 & EMPTY_MEASURE_POLICY_BIT) != 0
-    }
-
-    #[inline]
-    fn with_empty_measure_policy(self, empty: bool) -> Self {
-        Self(if empty {
-            self.0 | EMPTY_MEASURE_POLICY_BIT
-        } else {
-            self.0 & !EMPTY_MEASURE_POLICY_BIT
-        })
     }
 
     #[inline]
@@ -235,7 +214,6 @@ impl LayoutNode {
             crate::density::DEFAULT_DENSITY_ID,
             is_virtual,
             ModifierChainHandle::detached_unrevised(LayoutEnvironment::default().direction),
-            PackedSemanticsReach::NONE,
         );
         shell
             .flags
@@ -251,7 +229,6 @@ impl LayoutNode {
         measure_policy: crate::widgets::held_policy::StoredMeasurePolicy,
         environment: LayoutEnvironment,
     ) -> Self {
-        let is_empty_policy = measure_policy.is_empty();
         let parts = Self::new_parts(measure_policy);
         let density_id = crate::density::intern_density(environment.density);
         Self::without_modifier_with_chain(
@@ -259,7 +236,6 @@ impl LayoutNode {
             density_id,
             false,
             ModifierChainHandle::detached_unrevised(environment.direction),
-            PackedSemanticsReach::for_empty_policy(is_empty_policy),
         )
     }
 
@@ -274,7 +250,6 @@ impl LayoutNode {
         measure_policy: crate::widgets::held_policy::StoredMeasurePolicy,
         environment: LayoutEnvironment,
     ) {
-        let is_empty_policy = measure_policy.is_empty();
         let Self {
             parts,
             children,
@@ -302,7 +277,6 @@ impl LayoutNode {
         }
         *density_id = crate::density::intern_density(environment.density);
         flags.set(FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW);
-        semantics_reach.set(PackedSemanticsReach::for_empty_policy(is_empty_policy));
         modifier_chain.reset_for_fill(environment.direction);
         #[cfg(feature = "inspection")]
         {
@@ -316,7 +290,6 @@ impl LayoutNode {
         is_virtual: bool,
         environment: LayoutEnvironment,
     ) -> Self {
-        let is_empty_policy = measure_policy.is_empty();
         let parts = Self::new_parts(measure_policy);
         let density_id = crate::density::intern_density(environment.density);
         let mut node = Self::without_modifier_with_chain(
@@ -324,7 +297,6 @@ impl LayoutNode {
             density_id,
             is_virtual,
             ModifierChainHandle::detached(environment.direction),
-            PackedSemanticsReach::for_empty_policy(is_empty_policy),
         );
         node.sync_modifier_chain(&modifier, None, None, ModifierApply::Set);
         node
@@ -338,7 +310,6 @@ impl LayoutNode {
         density_id: u16,
         is_virtual: bool,
         modifier_chain: ModifierChainHandle,
-        semantics_reach: PackedSemanticsReach,
     ) -> Self {
         let initial_flags =
             FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW | if is_virtual { FLAG_IS_VIRTUAL } else { 0 };
@@ -349,7 +320,7 @@ impl LayoutNode {
             density_id,
             children: NodeChildren::Empty,
             flags: Cell::new(initial_flags),
-            semantics_reach: Cell::new(semantics_reach),
+            semantics_reach: Cell::new(PackedSemanticsReach::NONE),
             parent: NodeIdCell::new(None),
             id: NodeIdCell::new(None),
             owner_context_id: Cell::new(None),
@@ -504,21 +475,10 @@ impl LayoutNode {
         ));
     }
 
-    #[inline]
-    pub(crate) fn has_empty_measure_policy(&self) -> bool {
-        self.semantics_reach.get().empty_measure_policy()
-    }
-
     pub(crate) fn set_stored_measure_policy(
         &mut self,
         policy: crate::widgets::held_policy::StoredMeasurePolicy,
     ) {
-        let is_empty_policy = policy.is_empty();
-        self.semantics_reach.set(
-            self.semantics_reach
-                .get()
-                .with_empty_measure_policy(is_empty_policy),
-        );
         if self
             .parts
             .runtime_state()

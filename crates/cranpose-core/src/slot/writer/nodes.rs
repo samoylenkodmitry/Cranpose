@@ -2,8 +2,9 @@ use std::{convert::Infallible, ops::ControlFlow};
 
 use super::super::{
     GroupRecord, NodeRecord, NodeSlotUpdate, RootNodeIds, SlotTable, SlotWriteSession,
+    checked_usize_to_u32,
 };
-use crate::NodeId;
+use crate::{NodeId, PackedNodeId};
 
 impl SlotTable {
     pub(in crate::slot) fn subtree_root_node_ids_at(&self, group_index: usize) -> RootNodeIds {
@@ -193,27 +194,20 @@ impl SlotTable {
 /// A node record of the open group that a node emitted again may adopt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FoundNodeRecord {
-    index: usize,
-    pub(crate) id: NodeId,
+    index: u32,
     pub(crate) generation: u32,
+    pub(crate) id: NodeId,
 }
 
 impl FoundNodeRecord {
     #[inline]
     pub(in crate::slot) fn new(index: usize, record: &NodeRecord) -> Self {
         Self {
-            index,
-            id: record.id(),
+            index: checked_usize_to_u32(index, "found node record index"),
             generation: record.generation,
+            id: record.id(),
         }
     }
-}
-
-// Whether in-place cursor reuse may inspect the current cursor before falling back to scanning.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReuseLookupMode {
-    Search,
-    InPlaceIfUnmoved,
 }
 
 // Result of inspecting the open group's node records before emitting a node.
@@ -221,11 +215,13 @@ pub(crate) enum ReuseLookupMode {
 pub(crate) enum PeekNodeOutcome {
     Missing,
     Adopt(FoundNodeRecord),
-    ReusedInPlace {
-        found: FoundNodeRecord,
-        slot_parent: Option<NodeId>,
-    },
+    InPlace(FoundNodeRecord, PackedNodeId),
 }
+
+const _: () = assert!(
+    size_of::<PeekNodeOutcome>() <= 24,
+    "PeekNodeOutcome stays compact"
+);
 
 impl SlotWriteSession<'_> {
     fn open_node_group(&self) -> Option<(usize, usize)> {
@@ -283,7 +279,7 @@ impl SlotWriteSession<'_> {
         &mut self,
         source: crate::Key,
         skip_matches: usize,
-        mode: ReuseLookupMode,
+        moved_depth: &std::cell::Cell<u32>,
     ) -> PeekNodeOutcome {
         let Some(frame) = self.state.group_stack.last() else {
             return PeekNodeOutcome::Missing;
@@ -305,9 +301,9 @@ impl SlotWriteSession<'_> {
             mixed,
             ended_children,
             skip_matches,
-            mode,
+            moved_depth,
         );
-        if matches!(outcome, PeekNodeOutcome::ReusedInPlace { .. })
+        if matches!(outcome, PeekNodeOutcome::InPlace(..))
             && let Some(frame) = self.state.group_stack.last_mut()
         {
             frame.advance_node_cursor();
@@ -328,11 +324,12 @@ impl SlotWriteSession<'_> {
         parent_id: Option<NodeId>,
         source: crate::Key,
     ) -> NodeSlotUpdate {
+        let found_index = found.index as usize;
         if let Some((group_index, cursor)) = self.open_node_group()
-            && found.index > cursor
+            && found_index > cursor
         {
             self.table
-                .rotate_node_record_to_cursor_at(group_index, found.index, cursor);
+                .rotate_node_record_to_cursor_at(group_index, found_index, cursor);
         }
         self.record_node_with_parent(found.id, found.generation, parent_id, source)
     }
