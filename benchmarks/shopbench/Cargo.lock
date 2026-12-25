@@ -1074,6 +1074,7 @@ dependencies = [
  "cranpose-ui-graphics",
  "directories",
  "futures-util",
+ "getrandom 0.4.4",
  "image",
  "libc",
  "log",

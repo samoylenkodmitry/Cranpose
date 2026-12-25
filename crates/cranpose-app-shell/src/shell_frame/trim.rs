@@ -111,17 +111,6 @@ where
         self.rest.restart_at(now);
     }
 
-    // Runs one frame outside `update` (viewport resize) and restarts the rest
-    // window when it changed what the shell shows, so the following update
-    // cannot trim unread scene journal entries before render.
-    pub(crate) fn process_frame_restarting_rest(&mut self) {
-        let result = self.process_frame();
-        if result.visual_changed || result.structure_changed {
-            let now = self.rest.now_wall(&self.app);
-            self.rest.restart_at(now);
-        }
-    }
-
     // Ends the update at `frame_time`, nanoseconds since the shell started,
     // that made `result`: one that changed what the shell shows restarts the
     // rest inline on the shared monotonic clock (`update_with_frame_time`

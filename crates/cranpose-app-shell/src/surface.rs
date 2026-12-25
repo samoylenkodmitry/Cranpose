@@ -513,8 +513,7 @@ where
     /// The primary surface's viewport is the composition root's constraints.
     /// A window surface's viewport is what its renderer draws into; the
     /// window root lays out to the size its descriptor reports, which the
-    /// platform keeps equal to this. The next update lays out and renders;
-    /// [`AppShell::set_viewport`] additionally runs that frame at once.
+    /// platform keeps equal to this. The next update lays out and renders.
     pub fn set_viewport(&mut self, width: f32, height: f32) {
         self.surface_mut().viewport = (width, height);
         match self.id() {

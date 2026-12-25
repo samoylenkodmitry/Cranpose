@@ -890,6 +890,7 @@ dependencies = [
  "cranpose-macros",
  "cranpose-ui-graphics",
  "directories",
+ "getrandom",
  "js-sys",
  "libc",
  "log",
@@ -1496,8 +1497,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi",
+ "wasm-bindgen",
 ]
 
 [[package]]
