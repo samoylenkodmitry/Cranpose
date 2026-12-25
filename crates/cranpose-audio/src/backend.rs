@@ -212,7 +212,20 @@ pub trait AudioOutputBackend: Send + Sync {
     fn open(&self, renderer: Box<dyn Renderer>) -> Result<Box<dyn AudioSink>, AudioError>;
 }
 
+/// Host-supplied audio input backend for platforms without a built-in OS
+/// microphone driver.
+pub trait AudioInputBackend: Send + Sync {
+    /// Opens a microphone stream delivering samples to `recorder` and returns
+    /// its live handle.
+    fn open(
+        &self,
+        recorder: Box<dyn Recorder>,
+        preset: InputPreset,
+    ) -> Result<Box<dyn AudioSource>, AudioError>;
+}
+
 static PLATFORM_OUTPUT: Mutex<Option<Arc<dyn AudioOutputBackend>>> = Mutex::new(None);
+static PLATFORM_INPUT: Mutex<Option<Arc<dyn AudioInputBackend>>> = Mutex::new(None);
 
 /// Installs a custom process-wide audio output backend checked by [`open`] and
 /// [`is_compiled`] ahead of compiled OS backends.
@@ -225,11 +238,23 @@ pub fn clear_platform_output() {
     *PLATFORM_OUTPUT.lock() = None;
 }
 
-/// Whether this build has a real output device compiled in or registered via
-/// [`set_platform_output`].
-pub fn is_compiled() -> bool {
-    PLATFORM_OUTPUT.lock().is_some()
-        || cfg!(all(feature = "aaudio", target_os = "android"))
+/// Installs a custom process-wide audio input backend checked by
+/// [`open_microphone`] and [`is_input_compiled`] ahead of compiled OS backends.
+pub fn set_platform_input(backend: Arc<dyn AudioInputBackend>) {
+    *PLATFORM_INPUT.lock() = Some(backend);
+}
+
+/// Removes a custom audio input backend installed via [`set_platform_input`].
+pub fn clear_platform_input() {
+    *PLATFORM_INPUT.lock() = None;
+}
+
+pub(super) fn platform_input() -> Option<Arc<dyn AudioInputBackend>> {
+    PLATFORM_INPUT.lock().clone()
+}
+
+const fn has_compiled_os_backend() -> bool {
+    cfg!(all(feature = "aaudio", target_os = "android"))
         || cfg!(all(
             feature = "avaudio",
             any(target_os = "ios", target_os = "watchos")
@@ -244,6 +269,18 @@ pub fn is_compiled() -> bool {
             ))
         ))
         || cfg!(all(feature = "web-audio", target_arch = "wasm32"))
+}
+
+/// Whether this build has a real output device compiled in or registered via
+/// [`set_platform_output`].
+pub fn is_compiled() -> bool {
+    PLATFORM_OUTPUT.lock().is_some() || has_compiled_os_backend()
+}
+
+/// Whether this build has a real microphone backend compiled in or registered
+/// via [`set_platform_input`].
+pub fn is_input_compiled() -> bool {
+    PLATFORM_INPUT.lock().is_some() || has_compiled_os_backend()
 }
 
 /// Opens the platform output device, starts it, and runs `renderer` on it.
