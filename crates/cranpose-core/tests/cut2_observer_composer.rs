@@ -245,7 +245,7 @@ fn recompose_scope_fast_slot_handles_transitions_and_backward_writes() {
                 state_c,
                 Rc::clone(&runs),
                 Rc::clone(&seen),
-            )
+            );
         }
     };
     composition.render(key, &mut content).expect("first render");
@@ -493,7 +493,7 @@ fn render_keyed_batch(
     if let Some(extra_key) = extra {
         ids.push(counters.emit_keyed_row(extra_key, "extra"));
     }
-    with_current_composer(|composer| composer.pop_parent());
+    with_current_composer(Composer::pop_parent);
     (parent, ids)
 }
 

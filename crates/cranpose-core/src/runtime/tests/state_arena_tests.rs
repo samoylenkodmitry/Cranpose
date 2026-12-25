@@ -37,7 +37,7 @@ fn state_arena_alloc_skips_occupied_free_slot() {
 fn state_arena_register_lease_ignores_stale_id() {
     let runtime = TestRuntime::new();
     let arena = StateArena::default();
-    let stale_id = StateId::new(99, std::num::NonZeroU32::MIN);
+    let stale_id = StateId::new(99, NonZeroU32::MIN);
     let lease = Rc::new(StateHandleLease {
         id: stale_id,
         runtime: runtime.handle(),

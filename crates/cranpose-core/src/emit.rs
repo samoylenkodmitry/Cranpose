@@ -63,15 +63,31 @@ impl Composer {
         insert_node: impl FnOnce(S, &mut dyn Applier, Option<NodeId>) -> (EmittedNode, R),
         on_reuse: impl FnOnce(S, &mut N) -> R,
     ) -> (NodeId, R) {
+        let missed_state =
+            match self.with_slot_session_mut(|slots| slots.peek_node_for_emit(source, 0)) {
+                Some(found) => {
+                    match self.try_reuse_emitted_node::<N, S, R>(source, found, state, on_reuse) {
+                        Ok(reused) => return reused,
+                        Err(state) => state,
+                    }
+                }
+                None => state,
+            };
+        self.emit_new_node::<N, R>(source, |applier, mount_parent| {
+            insert_node(missed_state, applier, mount_parent)
+        })
+    }
+
+    #[inline(never)]
+    fn try_reuse_emitted_node<N: Node + 'static, S, R>(
+        &self,
+        source: crate::Key,
+        mut found: crate::slot::FoundNodeRecord,
+        state: S,
+        on_reuse: impl FnOnce(S, &mut N) -> R,
+    ) -> Result<(NodeId, R), S> {
         let mut skip = 0;
         loop {
-            let Some(found) =
-                self.with_slot_session_mut(|slots| slots.peek_node_for_emit(source, skip))
-            else {
-                return self.emit_new_node::<N, R>(source, |applier, mount_parent| {
-                    insert_node(state, applier, mount_parent)
-                });
-            };
             let id = found.id();
             let stale_root = self.stale_root_parent_id();
             let mut applier = self.borrow_applier();
@@ -93,6 +109,12 @@ impl Composer {
                     self.rewind_for_reuse_retry();
                 }
                 skip += 1;
+                let Some(next) =
+                    self.with_slot_session_mut(|slots| slots.peek_node_for_emit(source, skip))
+                else {
+                    return Err(state);
+                };
+                found = next;
                 continue;
             };
             if log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace) {
@@ -107,7 +129,7 @@ impl Composer {
             ) {
                 self.finish_reused_node(found, parent, source);
             }
-            return (id, result);
+            return Ok((id, result));
         }
     }
 

@@ -193,13 +193,22 @@ impl SlotTable {
 const IN_PLACE_BIT: u32 = 1 << 31;
 const INDEX_MASK: u32 = IN_PLACE_BIT - 1;
 
+#[cold]
+#[inline(never)]
+fn packed_index_overflow(index: usize) -> ! {
+    panic!("found node record index {index} exceeded packed range");
+}
+
 #[inline]
 fn pack_found_index(index: usize, mode_bit: u32) -> std::num::NonZeroU32 {
-    let raw = u32::try_from(index)
-        .ok()
-        .filter(|&raw| raw < INDEX_MASK)
-        .expect("found node record index exceeded packed range");
-    std::num::NonZeroU32::new((raw + 1) | mode_bit).expect("shifted index is non-zero")
+    let Ok(raw) = u32::try_from(index) else {
+        packed_index_overflow(index);
+    };
+    if raw >= INDEX_MASK {
+        packed_index_overflow(index);
+    }
+    let shifted = (raw & INDEX_MASK) + 1;
+    std::num::NonZeroU32::new(shifted | mode_bit).unwrap_or(std::num::NonZeroU32::MIN)
 }
 
 /// A node record of the open group that a node emitted again may adopt.
