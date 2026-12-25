@@ -2,9 +2,11 @@ use cranpose_ui_graphics::whole;
 use cranpose_ui_layout::{
     Axis, Constraints, IntrinsicSize, MeasurePolicy, MeasureResult, MeasureScope, Placement,
 };
-use smallvec::SmallVec;
 
+use super::spare_flex_lists::{FlowChild, SpareFlow};
 use crate::layout::core::{MeasurableRef, Measurables};
+
+const SMALL_FLOW_CHILDREN: usize = 4;
 
 /// MeasurePolicy for `FlowRow` and `FlowColumn`: children go along the main
 /// axis and wrap onto the next line when the available length runs out
@@ -131,6 +133,107 @@ impl FlowMeasurePolicy {
             .map(|m| self.main_intrinsic(m, cross, IntrinsicSize::Min))
             .fold(0.0, f32::max)
     }
+
+    fn measure_children_into(
+        &self,
+        scope: &dyn MeasureScope,
+        measurables: Measurables<'_>,
+        constraints: Constraints,
+        children: &mut [FlowChild],
+        placements: &mut Vec<Placement>,
+    ) -> cranpose_ui_layout::Measurement {
+        let child_constraints = Constraints {
+            min_width: 0.0,
+            max_width: constraints.max_width,
+            min_height: 0.0,
+            max_height: constraints.max_height,
+        };
+        let density = scope.density();
+        let snapped = density > 0.0 && density.is_finite();
+        let unit = density.to_bits() == 1.0_f32.to_bits();
+        let to_px = |value: f32| {
+            if !snapped {
+                value
+            } else if unit {
+                whole::floor(value + 0.5)
+            } else {
+                whole::floor(value * density + 0.5)
+            }
+        };
+        let from_px = |pixels: f32| {
+            if !snapped || unit {
+                pixels
+            } else {
+                pixels / density
+            }
+        };
+
+        for (slot, measurable) in children.iter_mut().zip(measurables) {
+            let placeable = measurable.measure(child_constraints);
+            *slot = FlowChild {
+                node_id: placeable.node_id(),
+                width_px: to_px(placeable.width()),
+                height_px: to_px(placeable.height()),
+            };
+        }
+
+        let main_spacing = to_px(self.main_axis_spacing);
+        let cross_spacing = to_px(self.cross_axis_spacing);
+        let (max_main, _) = self.along(to_px(constraints.max_width), to_px(constraints.max_height));
+        let mut cursor = 0.0_f32;
+        let mut line_start = 0.0_f32;
+        let mut line_cross = 0.0_f32;
+        let mut longest_line = 0.0_f32;
+        let is_rtl = self.layout_direction.is_rtl();
+
+        placements.reserve(children.len());
+        for child in children.iter() {
+            let (child_main, child_cross) = self.along(child.width_px, child.height_px);
+
+            if cursor > 0.0 && cursor + main_spacing + child_main > max_main {
+                longest_line = longest_line.max(cursor);
+                line_start += line_cross + cross_spacing;
+                cursor = 0.0;
+                line_cross = 0.0;
+            }
+
+            let main = if cursor > 0.0 {
+                cursor + main_spacing
+            } else {
+                0.0
+            };
+            let (x_px, y_px) = self.along(main, line_start);
+            let (x, y) = if is_rtl {
+                (x_px, y_px)
+            } else {
+                (from_px(x_px), from_px(y_px))
+            };
+            placements.push(Placement::new(child.node_id, x, y, 0.0));
+
+            cursor = main + child_main;
+            line_cross = line_cross.max(child_cross);
+        }
+        longest_line = longest_line.max(cursor);
+
+        let (width_px, height_px) = self.along(longest_line, line_start + line_cross);
+        let width_px = width_px.clamp(to_px(constraints.min_width), to_px(constraints.max_width));
+        let height_px =
+            height_px.clamp(to_px(constraints.min_height), to_px(constraints.max_height));
+        if is_rtl {
+            for (placement, child) in placements.iter_mut().zip(children.iter()) {
+                let x_px = self
+                    .layout_direction
+                    .place_x(placement.x, width_px, child.width_px);
+                placement.x = from_px(x_px);
+                placement.y = from_px(placement.y);
+            }
+        }
+        crate::modifier::Size {
+            width: from_px(width_px),
+            height: from_px(height_px),
+        }
+        .into()
+    }
 }
 
 impl MeasurePolicy for FlowMeasurePolicy {
@@ -153,98 +256,28 @@ impl MeasurePolicy for FlowMeasurePolicy {
         placements: &mut Vec<Placement>,
     ) -> cranpose_ui_layout::Measurement {
         placements.clear();
-        if measurables.is_empty() {
+        let num_children = measurables.len();
+        if num_children == 0 {
             let (width, height) = constraints.constrain(0.0, 0.0);
             return crate::modifier::Size { width, height }.into();
         }
-
-        let child_constraints = Constraints {
-            min_width: 0.0,
-            max_width: constraints.max_width,
-            min_height: 0.0,
-            max_height: constraints.max_height,
-        };
-
-        // Filled in place: `collect` moves the list, hundreds of bytes.
-        let mut placeables: SmallVec<[cranpose_ui_layout::Placeable; 8]> = SmallVec::new();
-        placeables.extend(
-            measurables
-                .iter()
-                .map(|measurable| measurable.measure(child_constraints)),
-        );
-
-        let density = scope.density();
-        let snapped = density > 0.0 && density.is_finite();
-        let unit = density.to_bits() == 1.0_f32.to_bits();
-        let to_px = |value: f32| {
-            if !snapped {
-                value
-            } else if unit {
-                whole::floor(value + 0.5)
-            } else {
-                whole::floor(value * density + 0.5)
-            }
-        };
-        let from_px = |pixels: f32| {
-            if !snapped || unit {
-                pixels
-            } else {
-                pixels / density
-            }
-        };
-
-        let main_spacing = to_px(self.main_axis_spacing);
-        let cross_spacing = to_px(self.cross_axis_spacing);
-        let (max_main, _) = self.along(to_px(constraints.max_width), to_px(constraints.max_height));
-        let mut cursor = 0.0_f32;
-        let mut line_start = 0.0_f32;
-        let mut line_cross = 0.0_f32;
-        let mut longest_line = 0.0_f32;
-
-        placements.reserve(placeables.len());
-        for placeable in &placeables {
-            let (child_main, child_cross) =
-                self.along(to_px(placeable.width()), to_px(placeable.height()));
-
-            if cursor > 0.0 && cursor + main_spacing + child_main > max_main {
-                longest_line = longest_line.max(cursor);
-                line_start += line_cross + cross_spacing;
-                cursor = 0.0;
-                line_cross = 0.0;
-            }
-
-            let main = if cursor > 0.0 {
-                cursor + main_spacing
-            } else {
-                0.0
-            };
-            let (x, y) = self.along(main, line_start);
-            placements.push(Placement::new(placeable.node_id(), x, y, 0.0));
-
-            cursor = main + child_main;
-            line_cross = line_cross.max(child_cross);
+        if num_children <= SMALL_FLOW_CHILDREN {
+            let mut stack = [FlowChild::ZERO; SMALL_FLOW_CHILDREN];
+            return self.measure_children_into(
+                scope,
+                measurables,
+                constraints,
+                &mut stack[..num_children],
+                placements,
+            );
         }
-        longest_line = longest_line.max(cursor);
 
-        let (width_px, height_px) = self.along(longest_line, line_start + line_cross);
-        let width_px = width_px.clamp(to_px(constraints.min_width), to_px(constraints.max_width));
-        let height_px =
-            height_px.clamp(to_px(constraints.min_height), to_px(constraints.max_height));
-        for (placement, placeable) in placements.iter_mut().zip(&placeables) {
-            let x_px = if self.layout_direction.is_rtl() {
-                self.layout_direction
-                    .place_x(placement.x, width_px, to_px(placeable.width()))
-            } else {
-                placement.x
-            };
-            placement.x = from_px(x_px);
-            placement.y = from_px(placement.y);
-        }
-        crate::modifier::Size {
-            width: from_px(width_px),
-            height: from_px(height_px),
-        }
-        .into()
+        let mut children = SpareFlow::take();
+        children.resize(num_children, FlowChild::ZERO);
+        let measurement =
+            self.measure_children_into(scope, measurables, constraints, &mut children, placements);
+        SpareFlow::give(children);
+        measurement
     }
 
     fn min_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
