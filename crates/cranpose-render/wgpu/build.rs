@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use cranpose_shader_precompile::{
     DEFAULT_IOS_GPU_ARCHS, DEFAULT_MACOS_GPU_ARCHS, ManifestBundleConfig, MetalPipelineDescriptor,
     PrecompileTarget, RuntimeShaderBundle, SHADER_MANIFEST_VERSION, ShaderManifest,
-    ShaderModuleBundle, build_manifest, load_shader_manifest,
+    ShaderModuleBundle, build_manifest, fail_build, load_shader_manifest,
 };
 
 fn main() {
@@ -63,7 +63,7 @@ fn main() {
         "gl_templates.rs",
         &cranpose_ui_graphics::framework_shaders::MODULES,
     ) {
-        println!("cargo::error={error}");
+        fail_build(error);
     }
 
     let manifest_path = non_empty_env_path("CRANPOSE_SHADER_MANIFEST");
@@ -72,7 +72,7 @@ fn main() {
         match load_effective_manifest(manifest_path.as_deref(), first_screen_records.as_deref()) {
             Ok(manifest) => manifest,
             Err(error) => {
-                println!("cargo::error={error}");
+                fail_build(error);
                 return;
             }
         };
@@ -125,7 +125,9 @@ fn build_framework_bundles(
         bundle.add_framework_runtime_shaders();
     }
     if let Err(error) = bundle.build() {
-        println!("cargo::error=precompile framework runtime shaders failed: {error}");
+        fail_build(format!(
+            "precompile framework runtime shaders failed: {error}"
+        ));
     }
 
     let mut fixed_bundle = ShaderModuleBundle::new("framework_fixed_shaders");
@@ -133,7 +135,9 @@ fn build_framework_bundles(
         fixed_bundle.add_framework_fixed_core_shaders();
     }
     if let Err(error) = fixed_bundle.build() {
-        println!("cargo::error=precompile framework fixed shaders failed: {error}");
+        fail_build(format!(
+            "precompile framework fixed shaders failed: {error}"
+        ));
     }
 }
 
@@ -145,10 +149,12 @@ fn build_manifest_bundles(
 ) {
     let Some(manifest) = loaded_manifest else {
         if let Err(error) = RuntimeShaderBundle::new("manifest_runtime_shaders").build() {
-            println!("cargo::error=emit empty manifest runtime shaders failed: {error}");
+            fail_build(format!(
+                "emit empty manifest runtime shaders failed: {error}"
+            ));
         }
         if let Err(error) = ShaderModuleBundle::new("manifest_fixed_shaders").build() {
-            println!("cargo::error=emit empty manifest fixed shaders failed: {error}");
+            fail_build(format!("emit empty manifest fixed shaders failed: {error}"));
         }
         return;
     };
@@ -169,7 +175,7 @@ fn build_manifest_bundles(
         "manifest_fixed_shaders",
         &config,
     ) {
-        println!("cargo::error=precompile manifest shaders failed: {error}");
+        fail_build(format!("precompile manifest shaders failed: {error}"));
     }
 }
 

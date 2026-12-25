@@ -15,7 +15,7 @@ use naga::ShaderStage;
 use crate::{
     PrecompileTarget,
     analyze::{AnalyzedShader, analyze_module_entries},
-    apple_sdk_for_target, ensure_apple_toolchain,
+    apple_sdk_for_target,
     external::{
         ExternalStageInput, ExternalStageOutput, ExternalStageTarget, build_module_stages_into,
         compile_module_stages,
@@ -336,10 +336,9 @@ impl ShaderModuleBundle {
         let analyzed = self.analyze_all()?;
         fs::create_dir_all(cache_dir)
             .map_err(|err| format!("create `{}` failed: {err}", cache_dir.display()))?;
-        let target = resolve_target(self.target, &analyzed);
+        let target = resolve_target(self.target, &analyzed)?;
         let excluded = self.metal_excluded_rules();
         if let Some(sdk) = apple_sdk_for_target(target) {
-            ensure_apple_toolchain(sdk, target)?;
             return compile_metal(&self.name, cache_dir, sdk, &analyzed, &excluded);
         }
         match target {
@@ -387,7 +386,7 @@ impl ShaderModuleBundle {
     /// Validates, precompiles, and writes `$OUT_DIR/<name>.rs`.
     pub fn build(&self) -> Result<ModulePrecompileReport, String> {
         let report = self.build_into(&crate::cargo_out_dir()?)?;
-        spirv::check_spirv_opt_policy(report.target)?;
+        spirv::warn_without_spirv_opt(report.target);
         Ok(report)
     }
 
@@ -407,10 +406,9 @@ impl ShaderModuleBundle {
                 stage_count: 0,
             });
         }
-        let target = resolve_target(self.target, &analyzed);
+        let target = resolve_target(self.target, &analyzed)?;
         let excluded = self.metal_excluded_rules();
         let (effective, code, stage_count) = if let Some(sdk) = apple_sdk_for_target(target) {
-            ensure_apple_toolchain(sdk, target)?;
             let output =
                 metal::compile_modules_metallib(sdk, &self.name, out_dir, &analyzed, &excluded)?;
             let (code, count) = module_emit::emit_metallib_stages_rs(target, &analyzed, &output);

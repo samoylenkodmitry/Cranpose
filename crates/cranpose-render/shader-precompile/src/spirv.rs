@@ -394,52 +394,17 @@ pub(crate) fn compile_spirv_bundle(
         .collect()
 }
 
-#[cfg(test)]
-#[path = "tests/spirv_tests.rs"]
-mod tests;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SpirvOptPolicy {
-    Available,
-    Warn,
-    Fail,
-}
-
-// `SPIRV_OPT=none` builds unoptimized SPIR-V, release builds included.
+// `SPIRV_OPT=none` builds unoptimized SPIR-V and asks for no tool.
 const SPIRV_OPT_NONE: &str = "none";
-
-#[derive(Clone, Copy)]
-struct SpirvOptPolicyInputs<'a> {
-    profile: Option<&'a str>,
-    allow_unoptimized: bool,
-    tool_found: bool,
-}
-
-fn evaluate_spirv_opt_policy(inputs: SpirvOptPolicyInputs<'_>) -> SpirvOptPolicy {
-    if inputs.tool_found {
-        return SpirvOptPolicy::Available;
-    }
-    if inputs.allow_unoptimized {
-        return SpirvOptPolicy::Warn;
-    }
-    if inputs.profile == Some("release") {
-        SpirvOptPolicy::Fail
-    } else {
-        SpirvOptPolicy::Warn
-    }
-}
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "build-script crate reads Cargo PROFILE and shader policy environment variables"
-)]
-#[expect(
     clippy::print_stdout,
-    reason = "Cargo reads build-script directives from stdout"
+    reason = "a build script reads its environment and tells Cargo which variables it read"
 )]
-pub(crate) fn check_spirv_opt_policy(target: crate::PrecompileTarget) -> Result<(), String> {
+pub(crate) fn warn_without_spirv_opt(target: crate::PrecompileTarget) {
     if target != crate::PrecompileTarget::VulkanSpirV {
-        return Ok(());
+        return;
     }
     for var in [
         "SPIRV_OPT",
@@ -452,23 +417,16 @@ pub(crate) fn check_spirv_opt_policy(target: crate::PrecompileTarget) -> Result<
     ] {
         println!("cargo::rerun-if-env-changed={var}");
     }
-    let profile = std::env::var("PROFILE").ok();
-    let allow_unoptimized = std::env::var("SPIRV_OPT").is_ok_and(|value| value == SPIRV_OPT_NONE);
-    match evaluate_spirv_opt_policy(SpirvOptPolicyInputs {
-        profile: profile.as_deref(),
-        allow_unoptimized,
-        tool_found: find_spirv_opt().is_some(),
-    }) {
-        SpirvOptPolicy::Available => Ok(()),
-        SpirvOptPolicy::Warn => {
-            println!(
-                "cargo::warning=emitting unoptimized SPIR-V: SPIRV_OPT=none, or no spirv-opt in SPIRV_OPT, PATH, ANDROID_NDK_HOME/ROOT, VULKAN_SDK or ANDROID_HOME/ndk"
-            );
-            Ok(())
-        }
-        SpirvOptPolicy::Fail => Err(
-            "release SPIR-V builds need spirv-opt and found none in SPIRV_OPT, PATH, ANDROID_NDK_HOME/ROOT, VULKAN_SDK or ANDROID_HOME/ndk: install spirv-tools, the Vulkan SDK or the Android NDK, or set SPIRV_OPT=none to build unoptimized SPIR-V"
-                .to_string(),
-        ),
+    let unoptimized = std::env::var("SPIRV_OPT").is_ok_and(|value| value == SPIRV_OPT_NONE);
+    if unoptimized || find_spirv_opt().is_some() {
+        return;
     }
+    warn_once(
+        "`spirv-opt` is missing, so the GPU driver compiles larger shaders and the first start of the app takes longer. Install the package `spirv-tools`, the Vulkan SDK or the Android NDK, or name the tool in SPIRV_OPT. SPIRV_OPT=none builds without it and without this warning"
+            .to_owned(),
+    );
 }
+
+#[cfg(test)]
+#[path = "tests/spirv_tests.rs"]
+mod tests;
