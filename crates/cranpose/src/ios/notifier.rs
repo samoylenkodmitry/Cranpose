@@ -1,6 +1,12 @@
 #![expect(unsafe_code, reason = "Objective-C messages to UIKit")]
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::{
+    ptr::NonNull,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use block2::RcBlock;
 use cranpose_core::collections::map::HashMap;
@@ -12,9 +18,10 @@ use objc2::{
 };
 use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
+    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
-    UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNNotificationSettings, UNNotificationSound, UNUserNotificationCenter,
+    UNUserNotificationCenterDelegate,
 };
 
 fn deeplink_map() -> &'static Mutex<HashMap<String, String>> {
@@ -25,6 +32,26 @@ fn deeplink_map() -> &'static Mutex<HashMap<String, String>> {
 pub(crate) fn register() {
     set_platform_notifier(Arc::new(IosNotifier));
     install_delegate();
+    refresh_allowed();
+}
+
+// The system answers on a thread of its own, so a caller reads its last answer.
+static ALLOWED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn refresh_allowed() {
+    let answered = RcBlock::new(|settings: NonNull<UNNotificationSettings>| {
+        // SAFETY: the system passes settings that live as long as this call.
+        let status = unsafe { settings.as_ref() }.authorizationStatus();
+        let allowed = matches!(
+            status,
+            UNAuthorizationStatus::Authorized
+                | UNAuthorizationStatus::Provisional
+                | UNAuthorizationStatus::Ephemeral
+        );
+        ALLOWED.store(allowed, Ordering::Relaxed);
+    });
+    UNUserNotificationCenter::currentNotificationCenter()
+        .getNotificationSettingsWithCompletionHandler(&answered);
 }
 
 struct IosNotifier;
@@ -35,8 +62,12 @@ impl Notifier for IosNotifier {
         let options = UNAuthorizationOptions::Alert
             | UNAuthorizationOptions::Sound
             | UNAuthorizationOptions::Badge;
-        let handler = RcBlock::new(|_granted: Bool, _error: *mut NSError| {});
+        let handler = RcBlock::new(|_granted: Bool, _error: *mut NSError| refresh_allowed());
         center.requestAuthorizationWithOptions_completionHandler(options, &handler);
+    }
+
+    fn allowed(&self) -> bool {
+        ALLOWED.load(Ordering::Relaxed)
     }
 
     fn notify(&self, request: NotifyRequest) {

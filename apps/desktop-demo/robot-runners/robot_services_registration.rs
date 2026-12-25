@@ -159,6 +159,9 @@ struct RegisteredNotifier;
 
 impl Notifier for RegisteredNotifier {
     fn request_permission(&self) {}
+    fn allowed(&self) -> bool {
+        true
+    }
     fn notify(&self, _request: NotifyRequest) {
         NOTIFIER_CALLS.fetch_add(1, Ordering::Relaxed);
     }
@@ -169,6 +172,9 @@ struct ReplacementNotifier;
 
 impl Notifier for ReplacementNotifier {
     fn request_permission(&self) {}
+    fn allowed(&self) -> bool {
+        true
+    }
     fn notify(&self, _request: NotifyRequest) {
         REPLACEMENT_NOTIFIER_CALLS.fetch_add(1, Ordering::Relaxed);
     }
