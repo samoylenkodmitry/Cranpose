@@ -50,8 +50,7 @@ impl FileBlobStore {
                 .data
                 .join("blobs"),
         };
-        let _ = self.resolved_root.set(root);
-        self.resolved_root.get().ok_or(BlobStoreError::Unavailable)
+        Ok(self.resolved_root.get_or_init(|| root))
     }
 
     fn namespace_dir(&self, namespace: &str) -> Result<PathBuf, BlobStoreError> {
@@ -71,23 +70,20 @@ impl BlobStore for FileBlobStore {
         match fs::read(path) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(io_error(err)),
+            Err(err) => Err(err.into()),
         }
     }
 
     fn write(&self, namespace: &str, key: &str, data: &[u8]) -> Result<(), BlobStoreError> {
         let dir = self.namespace_dir(namespace)?;
         validate_segment(key)?;
-        fs::create_dir_all(&dir).map_err(io_error)?;
-        let mut temp = tempfile::NamedTempFile::new_in(&dir).map_err(io_error)?;
-        temp.write_all(data).map_err(io_error)?;
-        temp.as_file().sync_all().map_err(io_error)?;
-        temp.persist(dir.join(key))
-            .map_err(|err| io_error(err.error))?;
+        fs::create_dir_all(&dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+        temp.write_all(data)?;
+        temp.as_file().sync_all()?;
+        temp.persist(dir.join(key)).map_err(|err| err.error)?;
         #[cfg(unix)]
-        File::open(&dir)
-            .and_then(|directory| directory.sync_all())
-            .map_err(io_error)?;
+        File::open(&dir)?.sync_all()?;
         Ok(())
     }
 
@@ -96,7 +92,7 @@ impl BlobStore for FileBlobStore {
         match fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(io_error(err)),
+            Err(err) => Err(err.into()),
         }
     }
 
@@ -105,12 +101,12 @@ impl BlobStore for FileBlobStore {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(err) => return Err(io_error(err)),
+            Err(err) => return Err(err.into()),
         };
         let mut keys = Vec::new();
         for entry in entries {
-            let entry = entry.map_err(io_error)?;
-            if !entry.file_type().map_err(io_error)?.is_file() {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
                 continue;
             }
             if let Some(name) = entry.file_name().to_str()
@@ -122,8 +118,4 @@ impl BlobStore for FileBlobStore {
         keys.sort();
         Ok(keys)
     }
-}
-
-fn io_error(err: std::io::Error) -> BlobStoreError {
-    BlobStoreError::Io(err.to_string())
 }
