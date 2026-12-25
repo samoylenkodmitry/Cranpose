@@ -92,6 +92,7 @@ readonly PERIOD_WARMUP_FRAMES=189
 readonly LAYOUTS=(
     "wall-t20 steady_frames steady_frames::steady_frames --scenario=wall --tier=20"
     "wall-t20-a11y steady_frames steady_frames::steady_frames --scenario=wall --tier=20 --semantics-every=60"
+    "wall-t20-present steady_frames steady_frames::steady_frames --scenario=wall --tier=20 --present-images=3"
     "patchwork-t17 steady_frames steady_frames::steady_frames --scenario=patchwork --tier=17 --chat=inline"
     "gauntlet-t16 steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=16"
     "gauntlet-t12 steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=12"
@@ -151,16 +152,16 @@ readonly LAYOUTS=(
 # The screens of the framebuffer_frame bench that get a row.
 readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills wall)
 # The layouts whose start gets a row of its own, a layout node.
-readonly START_ROWS="wall-t20 wall-t20-a11y"
+readonly START_ROWS="wall-t20 wall-t20-a11y wall-t20-present"
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the starts of START_ROWS and the framebuffer rows.
-readonly INSTRUCTION_ROWS=" wall-t20-a11y gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed counters-present charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle scene-lower-fresh stand-ins stand-ins idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures "
+readonly INSTRUCTION_ROWS=" wall-t20-a11y wall-t20-present gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed counters-present charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle scene-lower-fresh stand-ins stand-ins idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
 # one commit), so the comparison prints that count and leaves it out of the
 # verdict. Every other row must leave nothing live.
-readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y feed ticker ticker-present counters-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present borders-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present sparklines-present "
+readonly PHASED_ROWS=" wall-t20-present patchwork-t17 gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y feed ticker ticker-present counters-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present borders-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present sparklines-present "
 
 # What the A/Bs of all lanes on a host share: the lock that lets one fat LTO
 # build run at a time, and the measured bases. STEADY_LEDGER_SHARED moves
@@ -172,7 +173,7 @@ readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
 # The bytes --heap-spread moves the heap by: a page, a few pages, and past
 # the bits a hash of a small block's address mixes first.
 readonly HEAP_SHIFTS="0 4096 12288 65536 1048576"
-readonly FORMAT=16
+readonly FORMAT=17
 # BUILD names how this script builds a base; a kept base of another is
 # built again.
 readonly BUILD=3
