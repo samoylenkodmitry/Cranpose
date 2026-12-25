@@ -1,7 +1,6 @@
 use cranpose_render_common::{
     glyph_mask::{GlyphMaskCache, GlyphMaskKey},
     text_atlas::DrawAtlasGlyphs,
-    text_mask_gamma::TextLuminance,
 };
 use cranpose_text::{GlyphId, Typeface};
 use cranpose_ui_graphics::Color;
@@ -66,7 +65,7 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
     fn style(&mut self, masks: GlyphMaskKey, color: Color) -> WrittenStyle {
         let key = GlyphStyleKey {
             masks,
-            luminance: TextLuminance::of_color(color),
+            luminance: self.atlas.luminance(color),
         };
         let Color(red, green, blue, alpha) = color;
         WrittenStyle {

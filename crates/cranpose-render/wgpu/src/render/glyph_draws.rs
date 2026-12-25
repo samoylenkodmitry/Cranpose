@@ -40,6 +40,38 @@ impl GlyphExtent {
     }
 }
 
+#[inline]
+fn target_rect_from_device_bounds([left, top, right, bottom]: [f32; 4]) -> TargetRect {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "caller ensures non-negative whole target-pixel bounds within the viewport"
+    )]
+    let bounds = (
+        left as u32,
+        top as u32,
+        (right - left) as u32,
+        (bottom - top) as u32,
+    );
+    bounds
+}
+
+#[inline]
+fn device_bounds_in_viewport(rect: [f32; 4], offset: [f32; 2]) -> [f32; 4] {
+    [
+        whole::floor(rect[0] - offset[0]).max(0.0),
+        whole::floor(rect[1] - offset[1]).max(0.0),
+        whole::ceil(rect[2] - offset[0]),
+        whole::ceil(rect[3] - offset[1]),
+    ]
+}
+
+// Target pixels covered by an unclipped glyph run whose `covered` box
+// (`[left, top, right, bottom]`) is already proven inside the target and clip.
+pub(super) fn unclipped_glyph_bounds(covered: [f32; 4], offset: [f32; 2]) -> TargetRect {
+    target_rect_from_device_bounds(device_bounds_in_viewport(covered, offset))
+}
+
 /// The scissor an unturned shared glyph run needs and the target pixels it
 /// touches. A run whose quads all lie inside `scissor` needs none of its own,
 /// which lets it share a draw with its neighbours. A turned run never needs
@@ -58,10 +90,8 @@ pub(super) fn shared_glyph_clip(
     if left > right {
         return (Some(scissor), scissor);
     }
-    let left = whole::floor(left - viewport.offset[0]).max(0.0);
-    let top = whole::floor(top - viewport.offset[1]).max(0.0);
-    let right = whole::ceil(right - viewport.offset[0]);
-    let bottom = whole::ceil(bottom - viewport.offset[1]);
+    let bounds = device_bounds_in_viewport([left, top, right, bottom], viewport.offset);
+    let [left, top, right, bottom] = bounds;
     let (x, y, width, height) = scissor;
     let inside = left >= x as f32
         && top >= y as f32
@@ -70,13 +100,7 @@ pub(super) fn shared_glyph_clip(
     if !inside || right <= left || bottom <= top {
         return (Some(scissor), scissor);
     }
-    let bounds = (
-        left as u32,
-        top as u32,
-        (right - left) as u32,
-        (bottom - top) as u32,
-    );
-    (None, bounds)
+    (None, target_rect_from_device_bounds(bounds))
 }
 
 /// The corners a glyph instance draws as a triangle strip: top-left,
@@ -661,38 +685,62 @@ impl GlyphDrawCmd {
         self.kind() == Some(GlyphKind::Plain)
     }
 
-    // Merges a contiguous shared command of the same atlas, scissor, and quad
-    // pipeline into `self`, extending its instance range and unioning bounds.
-    fn try_merge_shared(&mut self, next: &Self) -> bool {
-        let (
-            GlyphDrawSource::Shared {
-                instance_start,
-                instance_count,
-                quads,
-            },
-            GlyphDrawSource::Shared {
-                instance_start: next_start,
-                instance_count: next_count,
-                quads: next_quads,
-            },
-        ) = (&mut self.source, &next.source)
+    // Merges a contiguous shared instance range of the same atlas, scissor,
+    // and quad pipeline into `self`, extending its instance range and unioning
+    // bounds.
+    pub(super) fn try_merge_shared_range(
+        &mut self,
+        (range, next_quads): (std::ops::Range<usize>, GlyphQuads),
+        scissor: Option<TargetRect>,
+        bounds: TargetRect,
+        atlas: &Rc<Owned<wgpu::BindGroup>>,
+    ) -> bool {
+        let GlyphDrawSource::Shared {
+            instance_start,
+            instance_count,
+            quads,
+        } = &mut self.source
         else {
             return false;
         };
-        if *instance_start + *instance_count != *next_start
-            || *quads != *next_quads
-            || self.scissor != next.scissor
-            || !Rc::ptr_eq(&self.atlas, &next.atlas)
+        let next_start = u32::try_from(range.start).unwrap_or(u32::MAX);
+        let next_end = u32::try_from(range.end).unwrap_or(u32::MAX);
+        if *instance_start + *instance_count != next_start
+            || *quads != next_quads
+            || self.scissor != scissor
+            || !Rc::ptr_eq(&self.atlas, atlas)
         {
             return false;
         }
-        *instance_count += *next_count;
-        let left = self.bounds.0.min(next.bounds.0);
-        let top = self.bounds.1.min(next.bounds.1);
-        let right = (self.bounds.0 + self.bounds.2).max(next.bounds.0 + next.bounds.2);
-        let bottom = (self.bounds.1 + self.bounds.3).max(next.bounds.1 + next.bounds.3);
+        *instance_count += next_end.saturating_sub(next_start);
+        let left = self.bounds.0.min(bounds.0);
+        let top = self.bounds.1.min(bounds.1);
+        let right = (self.bounds.0 + self.bounds.2).max(bounds.0 + bounds.2);
+        let bottom = (self.bounds.1 + self.bounds.3).max(bounds.1 + bounds.3);
         self.bounds = (left, top, right - left, bottom - top);
         true
+    }
+
+    // Merges a contiguous shared command of the same atlas, scissor, and quad
+    // pipeline into `self`, extending its instance range and unioning bounds.
+    fn try_merge_shared(&mut self, next: &Self) -> bool {
+        let GlyphDrawSource::Shared {
+            instance_start,
+            instance_count,
+            quads,
+        } = next.source
+        else {
+            return false;
+        };
+        let Some(end) = instance_start.checked_add(instance_count) else {
+            return false;
+        };
+        self.try_merge_shared_range(
+            (instance_start as usize..end as usize, quads),
+            next.scissor,
+            next.bounds,
+            &next.atlas,
+        )
     }
 
     // Merges adjacent compatible shared commands appended at `added_start..`

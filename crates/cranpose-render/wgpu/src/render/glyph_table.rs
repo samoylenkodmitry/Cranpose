@@ -3,6 +3,7 @@ use cranpose_render_common::{
     text_mask_gamma::TextLuminance,
 };
 use cranpose_text::GlyphId;
+use cranpose_ui_graphics::Color;
 
 use super::glyph_atlas::GlyphAtlasEntry;
 
@@ -32,7 +33,7 @@ impl GlyphStyleKey {
 
 // The number of a style in a [`GlyphTable`], which gives each one it adds a new
 // number.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GlyphStyle(u32);
 
 // Where the box of a glyph's mask sits from the glyph's origin, which part
@@ -85,6 +86,7 @@ pub(super) struct GlyphTable {
     // No slots until a text draws.
     slots: Vec<Slot>,
     last_style: u32,
+    mru_luminance: Option<([u32; 3], TextLuminance)>,
 }
 
 impl GlyphTable {
@@ -103,6 +105,24 @@ impl GlyphTable {
             Some((_, style)) => *style,
             None => self.add_style(key),
         }
+    }
+
+    pub(super) fn luminance(&mut self, color: Color) -> TextLuminance {
+        let rgb = [color.0.to_bits(), color.1.to_bits(), color.2.to_bits()];
+        if let Some((held, luminance)) = self.mru_luminance
+            && held == rgb
+        {
+            return luminance;
+        }
+        self.compute_luminance(rgb, color)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn compute_luminance(&mut self, rgb: [u32; 3], color: Color) -> TextLuminance {
+        let luminance = TextLuminance::of_color(color);
+        self.mru_luminance = Some((rgb, luminance));
+        luminance
     }
 
     #[cold]

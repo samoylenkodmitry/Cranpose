@@ -353,6 +353,11 @@ impl TextItemCache {
         self.suppress_stores = total_texts > MAX_TEXT_ITEM_CACHE_ENTRIES;
     }
 
+    #[inline]
+    pub(super) fn stores_suppressed(&self) -> bool {
+        self.suppress_stores
+    }
+
     pub(crate) fn paint_slots(&self) -> u32 {
         u32::try_from(self.paints.len()).unwrap_or(u32::MAX)
     }

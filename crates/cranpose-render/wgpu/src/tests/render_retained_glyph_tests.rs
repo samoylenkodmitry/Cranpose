@@ -5,6 +5,7 @@ use cranpose_render_common::{
     text_fonts::{TextFonts, default_typeface},
     text_mask_gamma::TextLuminance,
 };
+use cranpose_text::GlyphId;
 use cranpose_ui::text::{SharedTextStyle, TextLayoutOptions, TextStyle};
 use cranpose_ui_graphics::{Color, ImageSampling, Point};
 
@@ -947,5 +948,584 @@ fn a_glyph_placed_before_the_atlas_fills_reaches_the_atlas_its_draws_bind() {
         &target,
         |x| x < 2,
         "the glyph placed before the atlas filled",
+    );
+}
+
+fn styled_text_draw(
+    node_id: NodeId,
+    content: &str,
+    rect: Rect,
+    color: Color,
+    style: TextStyle,
+    clip: Option<Rect>,
+) -> TextDraw {
+    let annotated = cranpose_ui::text::shared_plain_annotated_string(content);
+    let layout = cranpose_ui::AppContext::new().enter(|| {
+        cranpose_ui::text::set_text_fonts(TextFonts::from_fonts_or_default(&[]).resolver());
+        cranpose_ui::text::prepare_text_layout(
+            &annotated,
+            &style,
+            TextLayoutOptions::default(),
+            Some(rect.width),
+        )
+        .layout
+        .clone()
+    });
+    TextDraw::new(crate::scene::TextDrawInit {
+        node_id,
+        rect,
+        snap_anchor: None,
+        text: DrawnText::of(
+            cranpose_ui::text::shared_plain_render_string(content),
+            &style,
+            Default::default(),
+        ),
+        layout,
+        color,
+        layer_paint: cranpose_render_common::layer_paint::LayerPaint::NONE,
+        text_style: SharedTextStyle::new(style),
+        font_size: 16.0,
+        scale: 1.0,
+        clip,
+    })
+}
+
+fn plain_static_style() -> TextStyle {
+    TextStyle {
+        span_style: cranpose_ui::text::SpanStyle {
+            font_size: cranpose_ui::text::TextUnit::Sp(16.0),
+            ..Default::default()
+        },
+        paragraph_style: cranpose_ui::text::ParagraphStyle {
+            text_motion: Some(cranpose_ui::text::TextMotion::Static),
+            ..Default::default()
+        },
+    }
+}
+
+fn italic_bold_static_style() -> TextStyle {
+    let mut style = plain_static_style();
+    style.span_style.font_style = Some(cranpose_ui::text::FontStyle::Italic);
+    style.span_style.font_weight = Some(cranpose_ui::text::FontWeight::BOLD);
+    style
+}
+
+fn append_text_into_sink(
+    renderer: &mut GpuRenderer,
+    draw: &TextDraw,
+    rect: Rect,
+    vp: ViewportUniformParams,
+    instances: &mut GlyphInstances,
+    cmds: &mut Vec<GlyphDrawCmd>,
+    merge_from: usize,
+) -> Option<TargetRect> {
+    let mut parts = renderer.draw_parts();
+    let mut sink = GlyphCmdSink {
+        cmds,
+        merge_from,
+        merged_bounds: None,
+    };
+    assert!(
+        parts.text.append_text_glyph_draws(
+            (draw, (rect, 1.0)),
+            (vp, PassDepth::Off),
+            1.0,
+            instances,
+            &mut sink,
+            &mut parts.upload,
+        ),
+        "text draw succeeds through glyph atlas"
+    );
+    sink.merged_bounds
+}
+
+fn test_viewport_128x32() -> ViewportUniformParams {
+    ViewportUniformParams {
+        width: 128,
+        height: 32,
+        offset: [0.0, 0.0],
+        ..viewport(SegmentTransform::IDENTITY)
+    }
+}
+
+#[test]
+fn unclipped_interior_bypass_matches_tight_margin_and_empty_text() {
+    let (_lock, mut renderer) = test_renderer();
+    let vp = test_viewport_128x32();
+    let rect = Rect {
+        x: 12.0,
+        y: 4.0,
+        width: 40.0,
+        height: 24.0,
+    };
+    let interior = styled_text_draw(
+        NodeId(10),
+        "MM",
+        rect,
+        Color::WHITE,
+        plain_static_style(),
+        None,
+    );
+    // Clip with < 1 px margin on the left skips the unclipped interior bypass
+    // while still enclosing every glyph.
+    let tight = styled_text_draw(
+        NodeId(11),
+        "MM",
+        rect,
+        Color::WHITE,
+        plain_static_style(),
+        Some(Rect {
+            x: 11.5,
+            y: 0.0,
+            width: 110.0,
+            height: 32.0,
+        }),
+    );
+
+    let mut interior_instances = GlyphInstances::default();
+    let mut interior_cmds = Vec::new();
+    let mut tight_instances = GlyphInstances::default();
+    let mut tight_cmds = Vec::new();
+    append_text_into_sink(
+        &mut renderer,
+        &interior,
+        rect,
+        vp,
+        &mut interior_instances,
+        &mut interior_cmds,
+        0,
+    );
+    append_text_into_sink(
+        &mut renderer,
+        &tight,
+        rect,
+        vp,
+        &mut tight_instances,
+        &mut tight_cmds,
+        0,
+    );
+    assert_eq!(
+        interior_instances.plain.as_slice(),
+        tight_instances.plain.as_slice(),
+        "unclipped interior bypass must emit identical glyph quads"
+    );
+    assert_eq!(
+        interior_cmds.len(),
+        1,
+        "interior label emits one draw command"
+    );
+    assert_eq!(
+        tight_cmds.len(),
+        1,
+        "tight-margin label emits one draw command"
+    );
+    assert_eq!(
+        interior_cmds[0].bounds(),
+        tight_cmds[0].bounds(),
+        "unclipped interior bypass must compute identical command bounds"
+    );
+
+    // Spaces-only text in the interior emits zero quads/commands on both miss
+    // and cached exact hit.
+    let spaces = styled_text_draw(
+        NodeId(12),
+        "   ",
+        rect,
+        Color::WHITE,
+        plain_static_style(),
+        None,
+    );
+    let mut space_instances = GlyphInstances::default();
+    let mut space_cmds = Vec::new();
+    for _ in 0..2 {
+        append_text_into_sink(
+            &mut renderer,
+            &spaces,
+            rect,
+            vp,
+            &mut space_instances,
+            &mut space_cmds,
+            0,
+        );
+    }
+    assert!(
+        space_instances.plain.is_empty() && space_cmds.is_empty(),
+        "whitespace label emits no glyph instances or draw commands"
+    );
+}
+
+#[test]
+fn unclipped_interior_italic_bold_overshoot_matches_tight_clip_pixels() {
+    let (_lock, mut renderer) = test_renderer();
+    let box_rect = Rect {
+        x: 20.0,
+        y: 4.0,
+        width: 30.0,
+        height: 22.0,
+    };
+    let tight_clip = Rect {
+        x: 19.5,
+        y: 0.0,
+        width: 100.0,
+        height: 32.0,
+    };
+    let italic_interior = WrittenLayer::of(|scene| {
+        scene.push_text(styled_text_draw(
+            NodeId(13),
+            "Wf",
+            box_rect,
+            Color::WHITE,
+            italic_bold_static_style(),
+            None,
+        ));
+    });
+    let italic_tight = WrittenLayer::of(|scene| {
+        scene.push_text(styled_text_draw(
+            NodeId(14),
+            "Wf",
+            box_rect,
+            Color::WHITE,
+            italic_bold_static_style(),
+            Some(tight_clip),
+        ));
+    });
+    let (pixels_interior, _) = draw_scene(&mut renderer, &italic_interior);
+    let (pixels_tight, _) = draw_scene(&mut renderer, &italic_tight);
+    assert_eq!(
+        pixels_interior, pixels_tight,
+        "synthesized italic+bold renders identically with or without interior bypass"
+    );
+}
+
+fn push_three_labels(scene: &mut SceneBank, first_id: usize) {
+    for (offset, x) in [4.0, 44.0, 84.0].into_iter().enumerate() {
+        scene.push_text(styled_text_draw(
+            NodeId(first_id + offset),
+            "MM",
+            Rect {
+                x,
+                y: 4.0,
+                width: 30.0,
+                height: 24.0,
+            },
+            Color::WHITE,
+            plain_static_style(),
+            None,
+        ));
+    }
+}
+
+#[test]
+fn coalesced_front_glyphs_preserve_painter_ordering_and_held_cap() {
+    let (_lock, mut renderer) = test_renderer();
+    let red = Color(1.0, 0.0, 0.0, 1.0);
+    let blue = Color(0.0, 0.0, 1.0, 1.0);
+    let green = Color(0.0, 1.0, 0.0, 1.0);
+    let top_rect = Rect {
+        x: 44.0,
+        y: 4.0,
+        width: 30.0,
+        height: 24.0,
+    };
+    let overlapping_box = filled_run(44.0, 24.0, blue);
+
+    // Three consecutive interior labels coalesce into one held front draw; a
+    // shape overlapping only the middle label still triggers Behind/Flush
+    // ordering, and a later label over that shape draws on top of it.
+    let combined = WrittenLayer::of(|scene| {
+        scene.push_run(filled_run(0.0, 128.0, red));
+        push_three_labels(scene, 20);
+        scene.push_run(overlapping_box.clone());
+        scene.push_text(styled_text_draw(
+            NodeId(23),
+            "MM",
+            top_rect,
+            green,
+            plain_static_style(),
+            None,
+        ));
+    });
+    let layer_bg = WrittenLayer::of(|scene| scene.push_run(filled_run(0.0, 128.0, red)));
+    let layer_front = WrittenLayer::of(|scene| push_three_labels(scene, 24));
+    let layer_mid = WrittenLayer::of(|scene| scene.push_run(overlapping_box));
+    let layer_top = WrittenLayer::of(|scene| {
+        scene.push_text(styled_text_draw(
+            NodeId(27),
+            "MM",
+            top_rect,
+            green,
+            plain_static_style(),
+            None,
+        ));
+    });
+    let (actual, _) = draw_scene(&mut renderer, &combined);
+    let (expected, _) = draw_scenes(
+        &mut renderer,
+        &[
+            layer_bg.view(),
+            layer_front.view(),
+            layer_mid.view(),
+            layer_top.view(),
+        ],
+    );
+    assert_eq!(
+        actual, expected,
+        "coalesced front labels preserve exact painter ordering against shapes and later labels"
+    );
+
+    // More than MAX_HELD_DRAWS (256) coalesced front labels still flush once
+    // the held cap is reached and draw underneath a later covering shape.
+    let many_labels = WrittenLayer::of(|scene| {
+        for index in 0..270usize {
+            let x = 4.0 + ((index % 20) as f32) * 5.0;
+            scene.push_text(styled_text_draw(
+                NodeId(100 + index),
+                "I",
+                Rect {
+                    x,
+                    y: 4.0,
+                    width: 12.0,
+                    height: 20.0,
+                },
+                Color::WHITE,
+                plain_static_style(),
+                None,
+            ));
+        }
+        scene.push_run(filled_run(0.0, 128.0, blue));
+    });
+    let (covered, _) = draw_scene(&mut renderer, &many_labels);
+    let blue_pixel = pixel_at(&covered, 0, 0).to_vec();
+    for x in 0..128 {
+        for y in 0..32 {
+            assert_eq!(
+                pixel_at(&covered, x, y),
+                blue_pixel.as_slice(),
+                "covering shape draws over >256 coalesced held labels at {x},{y}"
+            );
+        }
+    }
+}
+
+fn sink_test_pair(first: (u64, &str), second: (u64, &str)) -> ((Rect, TextDraw), (Rect, TextDraw)) {
+    let style = plain_static_style();
+    let rect_a = Rect {
+        x: 6.0,
+        y: 4.0,
+        width: 24.0,
+        height: 22.0,
+    };
+    let rect_b = Rect {
+        x: 40.0,
+        y: 4.0,
+        width: 24.0,
+        height: 22.0,
+    };
+    let draw_a = styled_text_draw(
+        NodeId(first.0 as usize),
+        first.1,
+        rect_a,
+        Color::WHITE,
+        style.clone(),
+        None,
+    );
+    let draw_b = styled_text_draw(
+        NodeId(second.0 as usize),
+        second.1,
+        rect_b,
+        Color::WHITE,
+        style,
+        None,
+    );
+    ((rect_a, draw_a), (rect_b, draw_b))
+}
+
+#[test]
+fn glyph_cmd_sink_coalesces_within_generation_and_splits_on_atlas_reset() {
+    let (_lock, mut renderer) = test_renderer();
+    let vp = test_viewport_128x32();
+    let ((rect_a, draw_a), (rect_b, draw_b)) = sink_test_pair((400, "A"), (401, "B"));
+    let mut instances = GlyphInstances::default();
+    let mut cmds = Vec::new();
+
+    let merged_a = append_text_into_sink(
+        &mut renderer,
+        &draw_a,
+        rect_a,
+        vp,
+        &mut instances,
+        &mut cmds,
+        0,
+    );
+    assert!(
+        merged_a.is_none(),
+        "first command has nothing prior to merge into"
+    );
+
+    let merged_b = append_text_into_sink(
+        &mut renderer,
+        &draw_b,
+        rect_b,
+        vp,
+        &mut instances,
+        &mut cmds,
+        0,
+    );
+    assert!(
+        merged_b.is_some(),
+        "second compatible text coalesces into the tail command"
+    );
+    assert_eq!(
+        cmds.len(),
+        1,
+        "two compatible texts coalesce into one GlyphDrawCmd"
+    );
+
+    {
+        let DrawParts {
+            text, mut upload, ..
+        } = renderer.draw_parts();
+        assert!(
+            text.empty_full_atlas(TextGlyphRunCacheKey(99), &mut false, &mut upload),
+            "atlas reset advances generation"
+        );
+    }
+
+    let merged_c = append_text_into_sink(
+        &mut renderer,
+        &draw_b,
+        rect_b,
+        vp,
+        &mut instances,
+        &mut cmds,
+        0,
+    );
+    assert!(
+        merged_c.is_none(),
+        "command after atlas reset must not coalesce across atlas generations"
+    );
+    assert_eq!(
+        cmds.len(),
+        2,
+        "atlas generation change starts a separate GlyphDrawCmd"
+    );
+}
+
+#[test]
+fn glyph_table_mru_style_luminance_and_clear_reset_invariants() {
+    let (_lock, mut renderer) = test_renderer();
+    let typeface = default_typeface().expect("the embedded font");
+    let glyph = typeface.glyph('A').expect("letter A");
+    let TextResources {
+        glyph_atlas,
+        glyph_mask_cache,
+        ..
+    } = &mut renderer.text;
+
+    let colors = [
+        Color(0.0, 0.0, 0.0, 1.0),
+        Color(0.0, 0.0, 0.0, 0.4),
+        Color(1.0, 1.0, 1.0, 1.0),
+        Color(0.4, 0.6, 0.2, 0.8),
+        Color(0.0, 0.0, 0.0, 1.0),
+    ];
+    for color in colors {
+        assert_eq!(
+            glyph_atlas.luminance(color),
+            TextLuminance::of_color(color),
+            "MRU luminance cache must match TextLuminance::of_color for {color:?}"
+        );
+    }
+
+    let key_a = GlyphStyleKey {
+        masks: GlyphMaskKey::of(&typeface, GlyphId(0), 16.0, GlyphRaster::default()),
+        luminance: glyph_atlas.luminance(Color::WHITE),
+    };
+    let key_b = GlyphStyleKey {
+        masks: GlyphMaskKey::of(&typeface, GlyphId(0), 20.0, GlyphRaster::default()),
+        luminance: glyph_atlas.luminance(Color::BLACK),
+    };
+    let style_a = glyph_atlas.style(key_a);
+    assert_eq!(
+        glyph_atlas.style(key_a),
+        style_a,
+        "repeated lookup hits MRU style"
+    );
+    let style_b = glyph_atlas.style(key_b);
+    assert_ne!(style_a, style_b, "distinct style keys get distinct ids");
+    assert_eq!(
+        glyph_atlas.style(key_a),
+        style_a,
+        "alternating back finds prior style via reverse scan"
+    );
+
+    let placed = glyph_atlas
+        .find_place(
+            (style_a, &key_a),
+            (&typeface, glyph),
+            glyph_mask_cache,
+            &mut renderer.frame_stats,
+        )
+        .expect("glyph places in atlas");
+    assert!(placed.entry.width > 0, "placed glyph has non-zero width");
+    assert!(
+        glyph_atlas.recent_place(style_a, glyph).is_some(),
+        "placed glyph hits table slot within the same frame"
+    );
+
+    // Frame reset must clear both style list and MRU style so the next frame
+    // assigns a fresh style id and misses stale table slots.
+    glyph_atlas.begin_frame();
+    let style_a_next = glyph_atlas.style(key_a);
+    assert_ne!(
+        style_a_next, style_a,
+        "begin_frame must clear mru_style and allocate a fresh GlyphStyle"
+    );
+    assert!(
+        glyph_atlas.recent_place(style_a_next, glyph).is_none(),
+        "fresh frame style misses stale pre-clear table slot"
+    );
+}
+
+#[test]
+fn turned_glyph_commands_never_coalesce_eagerly_in_sink() {
+    let (_lock, mut renderer) = test_renderer();
+    renderer.text.glyph_atlas.prepare();
+    let ((rect_a, draw_a), (rect_b, draw_b)) = sink_test_pair((410, "TurnA"), (411, "TurnB"));
+    let turned_vp = ViewportUniformParams {
+        transform: SegmentTransform::affine([0.866, -0.5, 0.5, 0.866], [0.0, 0.0])
+            .expect("invertible rotation"),
+        ..test_viewport_128x32()
+    };
+
+    let mut instances = GlyphInstances::default();
+    let mut cmds = Vec::new();
+    let merged_a = append_text_into_sink(
+        &mut renderer,
+        &draw_a,
+        rect_a,
+        turned_vp,
+        &mut instances,
+        &mut cmds,
+        0,
+    );
+    assert!(merged_a.is_none(), "first turned text pushes its own cmd");
+    let merged_b = append_text_into_sink(
+        &mut renderer,
+        &draw_b,
+        rect_b,
+        turned_vp,
+        &mut instances,
+        &mut cmds,
+        0,
+    );
+    assert!(
+        merged_b.is_none(),
+        "turned commands must not coalesce eagerly before group_glyph_kinds"
+    );
+    assert_eq!(
+        cmds.len(),
+        2,
+        "two turned texts keep separate per-cell bounds in GlyphDrawCmd"
     );
 }

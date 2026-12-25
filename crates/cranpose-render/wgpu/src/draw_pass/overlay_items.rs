@@ -7,7 +7,8 @@ use crate::{
     frame_graph::FrameCommandRecorder,
     instant_triangles::InstantDraw,
     render::{
-        GlyphDrawCmd, GpuRenderer, blend_modes::supported_layer_blend_mode, scissor_rect_for_rect,
+        GlyphCmdSink, GlyphDrawCmd, GpuRenderer, blend_modes::supported_layer_blend_mode,
+        scissor_rect_for_rect,
     },
     rrect_shadow::{ShadowInstance, append_shadow_instances, rrect_shadow_bounds},
     scene::TextDraw,
@@ -230,15 +231,27 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let glyph_start = scratch.glyph_cmds.len();
         let instance_start = scratch.glyph_instances.plain.len();
         let viewport = self.text_viewport(renderer, run);
+        let merge_from = if run.slot.is_none() && viewport.transform.is_identity() {
+            self.held
+                .front_merge_start(glyph_start)
+                .unwrap_or(glyph_start)
+        } else {
+            glyph_start
+        };
         let mut parts = renderer.draw_parts();
+        let mut sink = GlyphCmdSink::with_merge_from(&mut scratch.glyph_cmds, merge_from);
         let drew_glyphs = parts.text.append_text_glyph_draws(
             (text, geometry),
             (viewport, self.depth),
             run.segment.scale,
             &mut scratch.glyph_instances,
-            &mut scratch.glyph_cmds,
+            &mut sink,
             &mut parts.upload,
         );
+        if let Some(bounds) = sink.merged_bounds {
+            self.held.hold_merged_front(bounds);
+            return Ok(());
+        }
         scratch.place_glyphs((instance_start, glyph_start), run);
         if drew_glyphs {
             let glyph_end = scratch.glyph_cmds.len();
@@ -260,10 +273,11 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                         held = scratch.glyph_instances.unpark(&mut scratch.glyph_cmds);
                     }
                 }
-                self.held.hold(
-                    held.clone(),
-                    scratch.glyph_cmds[held].iter().map(GlyphDrawCmd::bounds),
-                );
+                let added = &scratch.glyph_cmds[held.clone()];
+                if added.iter().any(|cmd| !cmd.takes_shared_plain()) {
+                    self.held.note_non_plain_front();
+                }
+                self.held.hold(held, added.iter().map(GlyphDrawCmd::bounds));
             }
             return Ok(());
         }

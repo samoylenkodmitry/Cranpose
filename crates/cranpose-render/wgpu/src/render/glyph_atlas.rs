@@ -4,9 +4,10 @@ use cranpose_core::collections::bounded_lru::BoundedLruCache;
 use cranpose_render_common::{
     glyph_mask::{GlyphMask, GlyphMaskCache},
     scene_store::SceneVersion,
+    text_mask_gamma::TextLuminance,
 };
 use cranpose_text::{GlyphId, Typeface};
-use cranpose_ui_graphics::BlendMode;
+use cranpose_ui_graphics::{BlendMode, Color};
 
 use super::{
     GlyphInstance, GlyphQuads, ImageUvRect, PassDepth, TurnedGlyph, blend_state_for_mode,
@@ -297,15 +298,22 @@ impl TextGlyphAtlas {
     /// on the pixel grid, filtered once a transform turns the glyph quads
     /// off it. Requires [`Self::prepare`] before binding.
     pub(crate) fn bind_group(&self, transform: SegmentTransform) -> Rc<Owned<wgpu::BindGroup>> {
+        Rc::clone(self.bind_group_ref(transform))
+    }
+
+    pub(crate) fn bind_group_ref(
+        &self,
+        transform: SegmentTransform,
+    ) -> &Rc<Owned<wgpu::BindGroup>> {
         let gpu = self
             .gpu
             .as_ref()
             .expect("glyph atlas must be prepared before binding");
-        Rc::clone(if transform.is_identity() {
+        if transform.is_identity() {
             &gpu.texel_bind_group
         } else {
             &gpu.filtered_bind_group
-        })
+        }
     }
 
     pub(super) fn generation(&self) -> u64 {
@@ -332,6 +340,11 @@ impl TextGlyphAtlas {
     #[inline]
     pub(super) fn style(&mut self, key: GlyphStyleKey) -> GlyphStyle {
         self.table.style(key)
+    }
+
+    #[inline]
+    pub(super) fn luminance(&mut self, color: Color) -> TextLuminance {
+        self.table.luminance(color)
     }
 
     // The place of `glyph` in `style`, when this frame looked it up lately.

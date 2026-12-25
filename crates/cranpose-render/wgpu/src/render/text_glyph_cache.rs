@@ -1,6 +1,7 @@
 use std::{
     cell::Cell,
     hash::{Hash, Hasher},
+    rc::Rc,
 };
 
 use cranpose_core::{collections::bounded_lru::BoundedLruCache, hash::default as default_hash};
@@ -10,13 +11,18 @@ use super::{
     GlyphDrawCmd, GlyphExtent, GlyphInstance, GlyphInstances, GlyphQuads, TargetRect, TurnedGlyph,
     ViewportUniformParams,
     glyph_atlas::TextGlyphAtlas,
-    glyph_cut_edges, glyph_rect_aligned, scissor_rect_for_layer, shared_glyph_clip,
+    glyph_cut_edges,
+    glyph_draws::unclipped_glyph_bounds,
+    glyph_rect_aligned, scissor_rect_for_layer, shared_glyph_clip,
     text_item_cache::{
         CachedPlainAlignment, ExactHit, ExactPlainDraw, MAX_EXACT_ORIGIN, TextItemCache,
     },
     text_raster_geometry_at,
 };
-use crate::{glyph_run_arena::GlyphRunSpan, gpu_stats::FrameStats, scene::TextDraw};
+use crate::{
+    geometry::SegmentTransform, glyph_run_arena::GlyphRunSpan, gpu_stats::FrameStats,
+    scene::TextDraw,
+};
 
 pub(super) const MAX_TEXT_GLYPH_MASK_CACHE_ITEMS: usize = 8192;
 
@@ -156,32 +162,220 @@ pub(super) enum CachedEmit {
     Fallback,
 }
 
-pub(super) struct GlyphEmitOut<'a> {
+// Where shared glyph draw commands append, letting a caller coalesce directly
+// into held front plain commands from `merge_from` on.
+pub(crate) struct GlyphCmdSink<'a> {
+    pub(crate) cmds: &'a mut Vec<GlyphDrawCmd>,
+    pub(crate) merge_from: usize,
+    pub(crate) merged_bounds: Option<TargetRect>,
+}
+
+impl<'a> GlyphCmdSink<'a> {
+    #[inline]
+    pub(crate) fn new(cmds: &'a mut Vec<GlyphDrawCmd>) -> Self {
+        let merge_from = cmds.len();
+        Self {
+            cmds,
+            merge_from,
+            merged_bounds: None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn with_merge_from(cmds: &'a mut Vec<GlyphDrawCmd>, merge_from: usize) -> Self {
+        Self {
+            cmds,
+            merge_from,
+            merged_bounds: None,
+        }
+    }
+}
+
+pub(super) struct GlyphEmitOut<'a, 'b> {
     pub(super) instances: &'a mut GlyphInstances,
-    pub(super) cmds: &'a mut Vec<GlyphDrawCmd>,
+    pub(super) cmds: &'a mut GlyphCmdSink<'b>,
     pub(super) hit_stats: Option<&'a FrameStats>,
+}
+
+pub(super) fn within_edges(covered: [f32; 4], edges: Option<[f32; 4]>) -> bool {
+    edges.is_none_or(|edges| {
+        covered[0] >= edges[0]
+            && covered[1] >= edges[1]
+            && covered[2] <= edges[2]
+            && covered[3] <= edges[3]
+    })
+}
+
+fn rect_inset_contains(outer: [f32; 4], inner: [f32; 4]) -> bool {
+    inner[0] >= outer[0] + 1.0
+        && inner[1] >= outer[1] + 1.0
+        && inner[2] <= outer[2] - 1.0
+        && inner[3] <= outer[3] - 1.0
+}
+
+fn reach_within_viewport_and_clip(
+    reach: Rect,
+    clip: Option<Rect>,
+    viewport: ViewportUniformParams,
+    root_scale: f32,
+) -> bool {
+    let [ox, oy] = viewport.offset;
+    let valid = viewport.transform.is_identity()
+        && (1e-4..=1e4).contains(&root_scale)
+        && reach.width > 0.0
+        && reach.height > 0.0
+        && ox.abs() < 65_536.0
+        && oy.abs() < 65_536.0
+        && viewport.width <= 65_536
+        && viewport.height <= 65_536;
+    if !valid {
+        return false;
+    }
+    let inner = [
+        reach.x,
+        reach.y,
+        reach.x + reach.width,
+        reach.y + reach.height,
+    ];
+    let vp = [
+        ox,
+        oy,
+        ox + viewport.width as f32,
+        oy + viewport.height as f32,
+    ];
+    if !rect_inset_contains(vp, inner) {
+        return false;
+    }
+    clip.is_none_or(|clip| {
+        clip.width > 0.0
+            && clip.height > 0.0
+            && rect_inset_contains(
+                [
+                    clip.x * root_scale,
+                    clip.y * root_scale,
+                    (clip.x + clip.width) * root_scale,
+                    (clip.y + clip.height) * root_scale,
+                ],
+                inner,
+            )
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PreparedScissor {
+    Unclipped,
+    Clipped(TargetRect),
+}
+
+impl PreparedScissor {
+    pub(super) fn of(
+        text_draw: &TextDraw,
+        reach: Rect,
+        viewport: ViewportUniformParams,
+        root_scale: f32,
+    ) -> Option<Self> {
+        if reach_within_viewport_and_clip(reach, text_draw.clip(), viewport, root_scale) {
+            return Some(Self::Unclipped);
+        }
+        text_draw_scissor(text_draw, reach, root_scale, viewport).map(Self::Clipped)
+    }
+
+    pub(super) fn resolve(
+        self,
+        text_draw: &TextDraw,
+        reach: Rect,
+        viewport: ViewportUniformParams,
+        root_scale: f32,
+    ) -> Option<TargetRect> {
+        match self {
+            Self::Clipped(scissor) => Some(scissor),
+            Self::Unclipped => text_draw_scissor(text_draw, reach, root_scale, viewport),
+        }
+    }
+
+    pub(super) fn cut_edges_and_whole(
+        self,
+        clip: Option<Rect>,
+        reach: Rect,
+        viewport: ViewportUniformParams,
+        root_scale: f32,
+    ) -> (Option<[f32; 4]>, bool) {
+        let Self::Clipped(scissor) = self else {
+            return (None, true);
+        };
+        let edges = glyph_cut_edges(clip, scissor, viewport, root_scale);
+        let covered = [
+            reach.x,
+            reach.y,
+            reach.x + reach.width,
+            reach.y + reach.height,
+        ];
+        (
+            edges,
+            viewport.transform.is_identity() && within_edges(covered, edges),
+        )
+    }
+}
+
+pub(super) enum SharedGlyphScissor {
+    Unclipped([f32; 4]),
+    Clipped(GlyphExtent, TargetRect),
+}
+
+fn push_shared_glyph_cmd(
+    atlas: &TextGlyphAtlas,
+    (range, kind): (std::ops::Range<usize>, GlyphQuads),
+    (scissor, bounds): (Option<TargetRect>, TargetRect),
+    transform: &SegmentTransform,
+    out: &mut GlyphCmdSink<'_>,
+) {
+    let atlas_ref = atlas.bind_group_ref(*transform);
+    // Keep turned commands separate so `group_glyph_kinds` sees per-cell
+    // bounds when upright and turned cells interleave in one held run.
+    if kind != GlyphQuads::Turned
+        && out.cmds.len() > out.merge_from
+        && let Some(last) = out.cmds.last_mut()
+        && last.try_merge_shared_range((range.clone(), kind), scissor, bounds, atlas_ref)
+    {
+        out.merged_bounds = Some(bounds);
+        return;
+    }
+    out.cmds.push(GlyphDrawCmd::shared(
+        (range, kind),
+        scissor,
+        bounds,
+        Rc::clone(atlas_ref),
+    ));
 }
 
 pub(super) fn record_shared_glyph_cmd(
     atlas: &TextGlyphAtlas,
     (range, kind): (std::ops::Range<usize>, GlyphQuads),
-    (extent, scissor, viewport): (GlyphExtent, TargetRect, ViewportUniformParams),
-    glyph_cmds: &mut Vec<GlyphDrawCmd>,
+    (scissor, viewport): (SharedGlyphScissor, ViewportUniformParams),
+    glyph_cmds: &mut GlyphCmdSink<'_>,
 ) -> Option<ExactPlainDraw> {
     if range.is_empty() {
         return None;
     }
-    let (clip, bounds) = if viewport.transform.is_identity() {
-        shared_glyph_clip(extent, scissor, viewport)
-    } else {
-        (None, scissor)
+    let (clip, bounds) = match scissor {
+        SharedGlyphScissor::Unclipped(covered) => {
+            (None, unclipped_glyph_bounds(covered, viewport.offset))
+        }
+        SharedGlyphScissor::Clipped(extent, scissor) => {
+            if viewport.transform.is_identity() {
+                shared_glyph_clip(extent, scissor, viewport)
+            } else {
+                (None, scissor)
+            }
+        }
     };
-    glyph_cmds.push(GlyphDrawCmd::shared(
+    push_shared_glyph_cmd(
+        atlas,
         (range, kind),
-        clip,
-        bounds,
-        atlas.bind_group(viewport.transform),
-    ));
+        (clip, bounds),
+        &viewport.transform,
+        glyph_cmds,
+    );
     Some(ExactPlainDraw {
         alignment: match kind {
             GlyphQuads::Aligned => CachedPlainAlignment::Aligned,
@@ -200,7 +394,7 @@ pub(super) fn emit_exact_text_hit(
     atlas: &TextGlyphAtlas,
     viewport: ViewportUniformParams,
     glyph_instances: &mut GlyphInstances,
-    glyph_cmds: &mut Vec<GlyphDrawCmd>,
+    glyph_cmds: &mut GlyphCmdSink<'_>,
     stats: &FrameStats,
 ) {
     match exact {
@@ -214,12 +408,13 @@ pub(super) fn emit_exact_text_hit(
                     CachedPlainAlignment::Aligned => GlyphQuads::Aligned,
                     CachedPlainAlignment::Plain => GlyphQuads::Plain,
                 };
-                glyph_cmds.push(GlyphDrawCmd::shared(
+                push_shared_glyph_cmd(
+                    atlas,
                     (start..end, kind),
-                    draw.scissor,
-                    draw.bounds,
-                    atlas.bind_group(crate::geometry::SegmentTransform::IDENTITY),
-                ));
+                    (draw.scissor, draw.bounds),
+                    &SegmentTransform::IDENTITY,
+                    glyph_cmds,
+                );
                 stats.record_text_glyph_atlas_hits(u32::try_from(end - start).unwrap_or(u32::MAX));
             }
         }
@@ -228,12 +423,13 @@ pub(super) fn emit_exact_text_hit(
                 let start = glyph_instances.turned.len();
                 glyph_instances.turned.extend_from_slice(instances);
                 let end = glyph_instances.turned.len();
-                glyph_cmds.push(GlyphDrawCmd::shared(
+                push_shared_glyph_cmd(
+                    atlas,
                     (start..end, GlyphQuads::Turned),
-                    None,
-                    scissor,
-                    atlas.bind_group(viewport.transform),
-                ));
+                    (None, scissor),
+                    &viewport.transform,
+                    glyph_cmds,
+                );
                 stats.record_text_glyph_atlas_hits(u32::try_from(end - start).unwrap_or(u32::MAX));
             }
         }
@@ -268,7 +464,7 @@ pub(super) fn emit_cached_text_run(
     atlas: &TextGlyphAtlas,
     (text_draw, logical): (&TextDraw, (Rect, f32)),
     (viewport, root_scale): (ViewportUniformParams, f32),
-    out: GlyphEmitOut<'_>,
+    out: GlyphEmitOut<'_, '_>,
 ) -> CachedEmit {
     let (_, raster_rect, _, _, _) = text_raster_geometry_at(text_draw, logical, root_scale);
     let origin = [raster_rect.x, raster_rect.y];
@@ -340,7 +536,7 @@ pub(super) fn emit_clipped_or_turned_from_slot(
     (item_cache, slot, delta): (&mut TextItemCache, u32, [f32; 2]),
     (text_draw, logical, cut): (&TextDraw, Rect, RunCut),
     (viewport, root_scale, atlas): (ViewportUniformParams, f32, &TextGlyphAtlas),
-    mut out: GlyphEmitOut<'_>,
+    mut out: GlyphEmitOut<'_, '_>,
 ) {
     let drawn = emit_cut_run(
         (item_cache.run_instances(slot), delta),
@@ -387,7 +583,7 @@ pub(super) fn emit_cut_run(
     (quads, delta): (&[GlyphInstance], [f32; 2]),
     cut: RunCut,
     (viewport, root_scale, atlas): (ViewportUniformParams, f32, &TextGlyphAtlas),
-    out: &mut GlyphEmitOut<'_>,
+    out: &mut GlyphEmitOut<'_, '_>,
 ) -> CutDraw {
     let turned = !viewport.transform.is_identity();
     let start = out.instances.len_for(viewport.transform);
@@ -407,7 +603,8 @@ pub(super) fn emit_cut_run(
         stats.record_text_glyph_atlas_hits(u32::try_from(range.len()).unwrap_or(u32::MAX));
     }
     let drawn = (range.clone(), kind);
-    match record_shared_glyph_cmd(atlas, drawn, (extent, cut.scissor, viewport), out.cmds) {
+    let scissor = SharedGlyphScissor::Clipped(extent, cut.scissor);
+    match record_shared_glyph_cmd(atlas, drawn, (scissor, viewport), out.cmds) {
         None => CutDraw::Nothing,
         Some(_) if turned => CutDraw::Turned(range),
         Some(exact) => CutDraw::Plain(range, exact),
@@ -422,7 +619,7 @@ fn emit_cached_whole_plain(
     atlas: &TextGlyphAtlas,
     (plain, glyph_cmds, hit_stats): (
         &mut Vec<GlyphInstance>,
-        &mut Vec<GlyphDrawCmd>,
+        &mut GlyphCmdSink<'_>,
         Option<&FrameStats>,
     ),
 ) {
@@ -450,12 +647,13 @@ fn emit_cached_whole_plain(
         plain,
     );
     let instance_end = plain.len();
-    glyph_cmds.push(GlyphDrawCmd::shared(
+    push_shared_glyph_cmd(
+        atlas,
         (instance_start..instance_end, kind),
-        clip,
-        cmd_bounds,
-        atlas.bind_group(viewport.transform),
-    ));
+        (clip, cmd_bounds),
+        &viewport.transform,
+        glyph_cmds,
+    );
     if let Some(stats) = hit_stats {
         stats.record_text_glyph_atlas_hits(
             u32::try_from(instance_end - instance_start).unwrap_or(u32::MAX),
