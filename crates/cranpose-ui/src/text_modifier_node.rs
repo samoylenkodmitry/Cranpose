@@ -392,6 +392,7 @@ impl TextModifierNode {
         ))
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn build_drawn_text(
         &self,
         entry: &MeasuredEntry<'_>,

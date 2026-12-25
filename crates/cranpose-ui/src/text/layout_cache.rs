@@ -53,11 +53,12 @@ impl CachedEntry {
 }
 
 // Up to two cached layouts of one text at different widths, newest first.
-// Single-width entries and two prepared layouts sit inline in 24 B with zero
-// heap allocation, keeping `PassAgedCache` slots at the exact same size as
-// `SmallVec<[Rc; 2]>`.
+// Single-width entries and common two-width entries (two held compact bodies or
+// two prepared layouts) sit inline in 24 B with zero heap allocation, keeping
+// `PassAgedCache` slots at the exact same size as `SmallVec<[Rc; 2]>`.
 enum Widths {
     One(CachedEntry),
+    TwoHeldCompact([TextLayoutBody; 2]),
     TwoPrepared([Rc<PreparedTextLayout>; 2]),
     Two(Box<[CachedEntry; 2]>),
 }
@@ -69,6 +70,18 @@ impl Widths {
     fn find(&self, frame: TextFrame) -> Option<CachedEntry> {
         match self {
             Self::One(entry) => entry.matches(frame).then(|| entry.clone()),
+            Self::TwoHeldCompact(pair) => {
+                if frame.max_height.to_bits() != f32::INFINITY.to_bits() {
+                    return None;
+                }
+                let target = (frame.min_width, frame.max_width);
+                pair.iter()
+                    .find(|body| body.holds_wrap(f32::NAN, target))
+                    .map(|body| CachedEntry::Compact {
+                        wrap: f32::NAN,
+                        body: body.clone(),
+                    })
+            }
             Self::TwoPrepared(pair) => pair
                 .iter()
                 .find(|prepared| prepared.holds(frame))
@@ -86,6 +99,19 @@ impl Widths {
                 let prev = std::mem::replace(&mut pair[0], newest);
                 pair[1] = prev;
             }
+            Self::TwoHeldCompact(pair) => match newest {
+                CachedEntry::Compact { body, .. } if body.has_hold() => {
+                    let prev = std::mem::replace(&mut pair[0], body);
+                    pair[1] = prev;
+                }
+                newest => {
+                    let first = CachedEntry::Compact {
+                        wrap: f32::NAN,
+                        body: pair[0].clone(),
+                    };
+                    *self = Self::Two(Box::new([newest, first]));
+                }
+            },
             Self::TwoPrepared(pair) => match newest {
                 CachedEntry::Prepared(newest) => {
                     let prev = std::mem::replace(&mut pair[0], newest);
@@ -98,6 +124,12 @@ impl Widths {
             },
             Self::One(prev) => {
                 *self = match (&*prev, newest) {
+                    (
+                        CachedEntry::Compact { body: prev, .. },
+                        CachedEntry::Compact { body: next, .. },
+                    ) if prev.has_hold() && next.has_hold() => {
+                        Self::TwoHeldCompact([next, prev.clone()])
+                    }
                     (CachedEntry::Prepared(prev), CachedEntry::Prepared(newest)) => {
                         Self::TwoPrepared([newest, Rc::clone(prev)])
                     }
@@ -116,6 +148,10 @@ impl Widths {
         }
         let first = match self {
             Self::One(entry) => entry,
+            Self::TwoHeldCompact([first, _]) => CachedEntry::Compact {
+                wrap: f32::NAN,
+                body: first,
+            },
             Self::TwoPrepared([first, _]) => CachedEntry::Prepared(first),
             Self::Two(pair) => {
                 let [first, _] = *pair;

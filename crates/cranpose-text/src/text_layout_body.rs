@@ -65,6 +65,13 @@ impl TextLayoutBody {
         self.0.lines.baselines()
     }
 
+    /// Whether the paragraph carries an explicit hold range so `holds_wrap`
+    /// does not depend on storing the original wrap width.
+    #[inline]
+    pub fn has_hold(&self) -> bool {
+        self.0.hold().is_some()
+    }
+
     /// Whether the paragraph wrapped at `current_wrap` breaks into the same
     /// lines between `target`.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
@@ -85,6 +92,19 @@ impl TextLayoutBody {
     /// laid out between `(min_width, max_width)` keeps its width and its lines.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn kept_width_range(&self, (min_width, max_width): (f32, f32)) -> (f32, (f32, f32)) {
+        let body = &self.0;
+        if body.lines.is_single() && body.follows_max() && min_width < max_width {
+            let width = body.content_width.max(min_width);
+            if width <= max_width {
+                return (width, (width, f32::INFINITY));
+            }
+        }
+        self.kept_width_range_slow((min_width, max_width))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn kept_width_range_slow(&self, (min_width, max_width): (f32, f32)) -> (f32, (f32, f32)) {
         let wrap = self.0.wrap_width(min_width, max_width);
         let width = self.0.width_at(wrap, min_width);
         let kept = self.0.max_widths_kept_at(min_width, wrap, width);
@@ -93,6 +113,7 @@ impl TextLayoutBody {
 
     /// Aligns this body in place from `current` widths to `target` widths when
     /// the same lines hold and either no line moves or this body is unshared.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn try_realign(
         &mut self,
         current: (f32, f32),
