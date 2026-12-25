@@ -214,12 +214,12 @@ fn route_to_owners<R: Renderer>(
 const REGROUPED: u8 = 1;
 const LAID_OUT: u8 = 1 << 1;
 
-/// Routes the nodes whose layout a pass was asked for, `asked`, and those the
-/// pass laid out again or only moved, `pass`. A node it reshaped alone goes
-/// to the scene with the children it has. A moved node is left out when
-/// the scene update of its surface lays out its placer again: that update
-/// places every child of the placer's layer anew, so the node's own record
-/// would be found and settled there and nowhere else.
+// Routes the nodes whose layout a pass was asked for, `asked`, and those the
+// pass laid out again or only moved, `pass`. A node it reshaped alone goes
+// to the scene with the children it has. A moved node is left out when
+// the scene update of its surface lays out its placer again: that update
+// places every child of the placer's layer anew, so the node's own record
+// would be found and settled there and nowhere else.
 pub(crate) fn route_geometry_scene_nodes<R: Renderer>(
     app: &mut ShellApp,
     surfaces: &mut [RootSurface<R>],
@@ -251,10 +251,15 @@ pub(crate) fn route_geometry_scene_nodes<R: Renderer>(
         SurfaceDirtyLane::Layout,
         scratch,
     );
-    mark_laid_out(&app.composition.applier_mut(), surfaces, pass, scratch);
     if pass.moved.is_empty() {
+        for (surface, &(_, reshaped)) in surfaces.iter_mut().zip(&scratch.update_starts) {
+            for (_, update) in held_updates(surface, reshaped) {
+                *update = NodeUpdate::Resized;
+            }
+        }
         return;
     }
+    mark_laid_out(&app.composition.applier_mut(), surfaces, pass, scratch);
     let mut routed = std::mem::take(&mut scratch.moved);
     routed.clear();
     {
@@ -303,7 +308,7 @@ fn route_parted_nodes<R: Renderer>(
                 .filter_map(|surface| surface.renderer.scene().drawn_parent(node)),
         );
     }
-    route_pass_nodes(app, surfaces, &parted, SurfaceDirtyLane::Layout, scratch);
+    route_nodes_by_surface(app, surfaces, &parted, SurfaceDirtyLane::Layout, scratch);
     scratch.parted = parted;
 }
 
@@ -327,17 +332,26 @@ fn mark_laid_out<R: Renderer>(
         }
     }
     for (surface, &(start, reshaped)) in surfaces.iter_mut().zip(&scratch.update_starts) {
-        let held = surface.scene_records == SceneRecords::Held;
-        let (asked, reshaped) = surface.scene_updates[start..].split_at_mut(reshaped - start);
-        for (node, _) in asked {
-            marks.add(applier, *node, LAID_OUT);
+        for &(node, _) in &surface.scene_updates[start..reshaped] {
+            marks.add(applier, node, LAID_OUT);
         }
-        for (node, update) in reshaped {
-            let had = marks.add(applier, *node, LAID_OUT);
-            if held && had & REGROUPED == 0 {
+        for (node, update) in held_updates(surface, reshaped) {
+            if marks.add(applier, *node, LAID_OUT) & REGROUPED == 0 {
                 *update = NodeUpdate::Resized;
             }
         }
+    }
+}
+
+// The updates of `surface` from `start` on; none when it owes its scene, whose
+// one update is that of the whole.
+fn held_updates<R: Renderer>(
+    surface: &mut RootSurface<R>,
+    start: usize,
+) -> &mut [(NodeId, NodeUpdate)] {
+    match surface.scene_records {
+        SceneRecords::Held => &mut surface.scene_updates[start..],
+        SceneRecords::Owed => &mut [],
     }
 }
 

@@ -204,6 +204,16 @@ enum Change {
     Label,
     /// A child in the middle grows.
     ChildSize,
+    /// The last child grows.
+    LastSize,
+    /// The one child, centered in a container of a fixed height, grows.
+    LoneSize,
+    /// The last child, a label, takes a longer text.
+    LabelLength,
+    /// The container takes other layer properties.
+    OwnLayer,
+    /// The container draws in another color.
+    OwnDraws,
     /// A child takes other layer properties.
     Layer,
     /// A child enters or leaves.
@@ -277,9 +287,22 @@ fn ChangingChildren(change: Change, step: MutableState<usize>) {
             Square(20.0 + at as f32, Color::GREEN);
             Square(20.0, Color::BLUE);
         }
+        Change::LastSize => {
+            Square(20.0, Color::RED);
+            Square(20.0 + at as f32, Color::GREEN);
+        }
+        Change::LoneSize => Square(20.0 + at as f32, Color::GREEN),
+        Change::LabelLength => {
+            Square(20.0, Color::RED);
+            Text("l".repeat(1 + at), Modifier::empty(), TextStyle::default());
+        }
         Change::Label => {
             Square(20.0, Color::RED);
-            let text = if at % 2 == 0 { "label a" } else { "label b" };
+            let text = if at.is_multiple_of(2) {
+                "label a"
+            } else {
+                "label b"
+            };
             Text(text, Modifier::empty(), TextStyle::default());
         }
         Change::Layer => {
@@ -302,7 +325,11 @@ fn ChangingChildren(change: Change, step: MutableState<usize>) {
             }
         }
         Change::Order => {
-            let order = if at % 2 == 0 { [0, 1, 2] } else { [2, 0, 1] };
+            let order = if at.is_multiple_of(2) {
+                [0, 1, 2]
+            } else {
+                [2, 0, 1]
+            };
             for index in order {
                 let color = [Color::RED, Color::GREEN, Color::BLUE][index];
                 cranpose_core::key(index, || Square(20.0, color));
@@ -319,7 +346,11 @@ fn ChangingChildren(change: Change, step: MutableState<usize>) {
                 || {},
             );
         }
-        Change::Arrangement | Change::Placed | Change::SubcomposedOrder => {
+        Change::Arrangement
+        | Change::OwnLayer
+        | Change::OwnDraws
+        | Change::Placed
+        | Change::SubcomposedOrder => {
             Square(20.0, Color::RED);
             Square(30.0, Color::GREEN);
         }
@@ -405,17 +436,45 @@ fn ChangingContainer(change: Change, step: MutableState<usize>) {
                 resized.wrap_content_width(HorizontalAlignment::CenterHorizontally, false);
             Column(centered, ColumnSpec::default(), children);
         }
-        Change::Label | Change::ChildSize | Change::Layer | Change::Children => {
+        Change::LoneSize => {
+            let centered = BoxSpec::new().content_alignment(Alignment::CENTER);
+            Box(resized.height(40.0), centered, children);
+        }
+        Change::OwnLayer => {
+            let layer = resized.graphics_layer(move || GraphicsLayer {
+                alpha: 1.0 - step.get() as f32 * 0.1,
+                ..Default::default()
+            });
+            Column(layer, ColumnSpec::default(), children);
+        }
+        Change::OwnDraws => {
+            let drawn = resized.draw_behind(move |scope| {
+                let blue = step.get() as f32 * 0.1;
+                scope.draw_rect(Brush::solid(Color(0.0, 0.0, blue, 1.0)));
+            });
+            Column(drawn, ColumnSpec::default(), children);
+        }
+        Change::Label
+        | Change::LabelLength
+        | Change::ChildSize
+        | Change::LastSize
+        | Change::Layer
+        | Change::Children => {
             Column(resized, ColumnSpec::default(), children);
         }
     }
 }
 
-const CHANGES: [Change; 9] = [
+const CHANGES: [Change; 14] = [
     Change::Arrangement,
     Change::ContentOffset,
     Change::Label,
     Change::ChildSize,
+    Change::LastSize,
+    Change::LoneSize,
+    Change::LabelLength,
+    Change::OwnLayer,
+    Change::OwnDraws,
     Change::Layer,
     Change::Children,
     Change::Placed,

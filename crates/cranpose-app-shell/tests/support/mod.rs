@@ -47,10 +47,11 @@ pub(crate) fn checking_shell(
 
 pub(crate) fn scene_signature(layer: LayerRef<'_>, out: &mut Vec<String>) {
     out.push(format!(
-        "layer {:?} {:?} {:?}",
+        "layer {:?} {:?} {:?} {:?}",
         layer.node_id(),
         layer.local_bounds(),
-        layer.transform_to_parent()
+        layer.transform_to_parent(),
+        layer.graphics_layer()
     ));
     items_signature(layer, out);
 }

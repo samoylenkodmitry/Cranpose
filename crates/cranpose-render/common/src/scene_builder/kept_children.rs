@@ -80,7 +80,6 @@ impl TranslateChildrenScratch {
     // Takes the children of a container as they are, none of them read.
     pub(super) fn leave(&mut self) {
         self.placed_fresh.clear();
-        self.leaving.clear();
         self.fresh_slices = false;
         self.in_order = true;
         self.may_demote = false;
