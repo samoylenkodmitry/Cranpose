@@ -9,6 +9,7 @@ use std::{
 };
 
 use cranpose_core::{Composition, MemoryApplier, location_key};
+use cranpose_macros::composable;
 use cranpose_services::{
     BatteryStatus, PowerCapabilities, PowerMonitor, PowerReading, PowerState, ThermalState,
     clear_platform_power_monitor, publish_power_state, rememberPowerState,
@@ -61,6 +62,12 @@ impl PowerMonitor for CountingPowerMonitor {
     }
 }
 
+#[composable]
+fn ObservePower(observed: Rc<RefCell<Option<PowerState>>>) {
+    let state = rememberPowerState();
+    *observed.borrow_mut() = Some(state.value());
+}
+
 fn pump_power_composition(
     composition: &mut Composition<MemoryApplier>,
     done: impl Fn() -> bool,
@@ -101,11 +108,12 @@ fn power_monitor_reads_nothing_until_an_observer_arrives_and_receives_updates() 
         let observed = Rc::clone(&observed);
         composition
             .render(location_key(file!(), line!(), column!()), move || {
-                let state = rememberPowerState();
-                *observed.borrow_mut() = Some(state.value());
+                ObservePower(Rc::clone(&observed));
             })
             .expect("composition renders rememberPowerState");
     }
+    // Start `CollectEvents` before publishing updates, matching live frames.
+    assert!(pump_power_composition(&mut composition, || true));
 
     assert!(
         initial_reads.load(Ordering::SeqCst) >= 3,
