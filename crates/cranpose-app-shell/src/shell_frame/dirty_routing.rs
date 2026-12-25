@@ -24,24 +24,34 @@ pub(crate) enum SurfaceDirtyLane {
 }
 
 impl SurfaceDirtyLane {
-    // Adds `nodes` to the dirty nodes of `surface` in this lane.
+    // Adds `nodes` to the dirty nodes of `surface`, the one at `index`, in this
+    // lane. Of the structural lane alone `seen` drops the repeats: the scene
+    // update merges the other updates of a node as it keys them.
     fn add<R: Renderer>(
         self,
-        surface: &mut RootSurface<R>,
-        nodes: impl IntoIterator<Item = NodeId>,
+        (surface, index): (&mut RootSurface<R>, usize),
+        nodes: &[NodeId],
+        seen: &mut HashSet<(usize, NodeId)>,
     ) {
+        if nodes.is_empty() {
+            return;
+        }
+        let nodes = nodes.iter().copied();
         let update = match self {
             Self::Layout => NodeUpdate::Content,
             Self::Resized => NodeUpdate::Resized,
             Self::Moved => NodeUpdate::Moved,
             Self::Draw => return surface.scoped_draw_nodes.extend(nodes),
             Self::LayerProperties => return surface.scoped_layer_property_nodes.extend(nodes),
-            Self::Structural => return surface.structural_scene_nodes.extend(nodes),
+            Self::Structural => {
+                let fresh = nodes.filter(|node| seen.insert((index, *node)));
+                return surface.structural_scene_nodes.extend(fresh);
+            }
         };
         surface.scene_dirty = true;
         surface
             .scene_updates
-            .extend(nodes.into_iter().map(|node| (node, update)));
+            .extend(nodes.map(|node| (node, update)));
     }
 }
 
@@ -51,9 +61,9 @@ pub(crate) struct SurfaceRoutingScratch {
     pub(crate) owners: Vec<Option<NodeId>>,
     pub(crate) seen: HashSet<(usize, NodeId)>,
     pub(crate) attachment: SceneNodeAttachmentScratch,
-    // The nodes of a routing that the scene draws, and those that it draws no
-    // record of.
-    pub(crate) drawn: Vec<NodeId>,
+    // The nodes of a routing that a surface shows, and those that its scene
+    // draws no record of.
+    pub(crate) shown: Vec<NodeId>,
     pub(crate) undrawn: Vec<NodeId>,
     pub(crate) window_roots: cranpose_ui::WindowRootRoutingScratch,
     // The placers of the nodes that a layout pass moved, while those nodes are
@@ -75,29 +85,9 @@ impl SurfaceRoutingScratch {
         self.owners.trim_growth_slack();
         self.moved.trim_growth_slack();
         self.parted.trim_growth_slack();
-        self.drawn.trim_growth_slack();
+        self.shown.trim_growth_slack();
         self.undrawn.trim_growth_slack();
         self.seen.trim_growth_slack();
-    }
-}
-
-// Adds `nodes` to the nodes of `lane`. The scene update drops repeats of the
-// other lanes: it merges the updates of a node as it keys them.
-fn append_surface_dirty_nodes(
-    surface: &mut RootSurface<impl Renderer>,
-    surface_index: usize,
-    nodes: impl IntoIterator<Item = NodeId>,
-    lane: SurfaceDirtyLane,
-    seen: &mut HashSet<(usize, NodeId)>,
-) {
-    let nodes = nodes.into_iter();
-    if matches!(lane, SurfaceDirtyLane::Structural) {
-        lane.add(
-            surface,
-            nodes.filter(|node| seen.insert((surface_index, *node))),
-        );
-    } else {
-        lane.add(surface, nodes);
     }
 }
 
@@ -111,12 +101,9 @@ pub(crate) fn route_nodes_by_surface<R: Renderer>(
     lane: SurfaceDirtyLane,
     scratch: &mut SurfaceRoutingScratch,
 ) {
-    if nodes.is_empty() {
-        scratch.attached.clear();
-        scratch.owners.clear();
-        return;
+    if !nodes.is_empty() {
+        route_batch_by_surface(app, surfaces, nodes, lane, scratch);
     }
-    route_batch_by_surface(app, surfaces, nodes, lane, scratch);
 }
 
 // The index of the surface that shows the whole tree, unless a node of it is
@@ -158,19 +145,18 @@ fn route_batch_by_surface<R: Renderer>(
         // A node with a record in the scene lies in the tree, or left it
         // since the last update, which the next one finds: only the others
         // need the walk to the root.
-        scratch.drawn.clear();
+        scratch.shown.clear();
         scratch.undrawn.clear();
         let scene = surface.renderer.scene();
         for &node in nodes {
             let found = if scene.draws(node) {
-                &mut scratch.drawn
+                &mut scratch.shown
             } else {
                 &mut scratch.undrawn
             };
             found.push(node);
         }
-        let drawn = scratch.drawn.iter().copied();
-        append_surface_dirty_nodes(surface, index, drawn, lane, &mut scratch.seen);
+        lane.add((surface, index), &scratch.shown, &mut scratch.seen);
         if scratch.undrawn.is_empty() {
             return;
         }
@@ -185,9 +171,10 @@ fn route_batch_by_surface<R: Renderer>(
     );
     match sole {
         Some(index) => {
-            let attached = scratch.attached.iter().flatten().copied();
-            let surface = &mut surfaces[index];
-            append_surface_dirty_nodes(surface, index, attached, lane, &mut scratch.seen);
+            scratch.shown.clear();
+            scratch.shown.extend(scratch.attached.iter().flatten());
+            let surface = (&mut surfaces[index], index);
+            lane.add(surface, &scratch.shown, &mut scratch.seen);
         }
         None => route_to_owners(&mut applier, surfaces, primary_root, lane, scratch),
     }
@@ -217,7 +204,7 @@ fn route_to_owners<R: Renderer>(
             let surface = &mut surfaces[index];
             match surface.scene_records {
                 SceneRecords::Held => {
-                    append_surface_dirty_nodes(surface, index, [node], lane, &mut scratch.seen);
+                    lane.add((surface, index), &[node], &mut scratch.seen);
                 }
                 SceneRecords::Owed => surface.take_whole_scene_dirt(owner.unwrap_or(primary_root)),
             }
@@ -365,9 +352,9 @@ fn route_pass_nodes<R: Renderer>(
     lane: SurfaceDirtyLane,
     scratch: &mut SurfaceRoutingScratch,
 ) {
-    match sole_surface(app, surfaces).map(|index| &mut surfaces[index]) {
-        Some(surface) if surface.scene_records == SceneRecords::Held && !nodes.is_empty() => {
-            lane.add(surface, nodes.iter().copied());
+    match sole_surface(app, surfaces) {
+        Some(index) if surfaces[index].scene_records == SceneRecords::Held => {
+            lane.add((&mut surfaces[index], index), nodes, &mut scratch.seen);
         }
         _ => route_nodes_by_surface(app, surfaces, nodes, lane, scratch),
     }
