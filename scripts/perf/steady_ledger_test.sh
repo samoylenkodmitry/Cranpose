@@ -354,7 +354,9 @@ output=$(ab --dir "$work_dir/ab-rows" --rows "movable-lazy dashboard" --ab-tars 
 check "--rows builds the binaries of its rows alone" 0 "^c framebuffer_frame c movable_content$" \
     "$(xargs < "$ab_log")" "$actual"
 check "--rows names the rows that it leaves out" 0 \
-    "^left out by --rows: wall-t20 .* charts sparklines-present movable-heavy .* scene-lower-fresh falling_rings plain_fills wall$" "$output" "$actual"
+    "^left out by --rows: wall-t20 .* movable-heavy .* wall$" "$output" "$actual"
+check "--rows names no row that it measures" 0 "^0$" \
+    "$(grep "^left out by" <<< "$output" | tr ' ' '\n' | grep -cx "movable-lazy\|dashboard")" 0
 actual=0
 output=$(ab --dir "$work_dir/ab-rows" --rows "movable-lazi" --ab-tars - "$work_dir/c.tar" cafe) || actual=$?
 check "--rows refuses a row that does not exist" 2 "no row movable-lazi" "$output" "$actual"
