@@ -22,9 +22,12 @@ FIRST_RUN_SECONDS = 1500
 RERUN_SECONDS = 600
 
 
-def command(*args, **kwargs):
-    return subprocess.check_output(list(args), text=True, stderr=subprocess.STDOUT,
-                                   timeout=kwargs.pop('timeout', 120), **kwargs)
+def command(*args, timeout=120):
+    """Returns what the command answers on stdout; its notices on stderr come with a failure alone."""
+    result = subprocess.run(list(args), text=True, capture_output=True, check=False, timeout=timeout)
+    if result.returncode:
+        raise subprocess.CalledProcessError(result.returncode, args, output=result.stdout + result.stderr)
+    return result.stdout
 
 
 # The hosted runner's simulator is slow at times. A cold boot took over 120 seconds twice on
