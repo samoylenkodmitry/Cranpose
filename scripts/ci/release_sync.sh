@@ -31,6 +31,10 @@ if [[ ! "$tag" =~ $tag_shape ]]; then
 fi
 target_version="${tag#v}"
 
+# What the bump changes. The commit takes these files alone: the semver gate builds
+# in the same tree.
+version_files=(Cargo.toml '*Cargo.lock')
+
 workspace_version() {
     sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1
 }
@@ -177,13 +181,13 @@ if [[ "$previous" != "$target_version" ]]; then
     run_semver_gate "$previous"
 fi
 
-if git diff --quiet; then
+if git diff --quiet -- "${version_files[@]}"; then
     echo "No version changes needed for ${tag}."
     release_commit="$tag_commit"
 elif [[ "$is_tag_push" == "true" ]]; then
-    git diff --stat -- Cargo.toml Cargo.lock
+    git diff --stat -- "${version_files[@]}"
     configure_bot_git
-    git add --update
+    git add --update -- "${version_files[@]}"
     git commit -m "release: ${tag} [skip ci]"
     release_commit="$(git rev-parse HEAD)"
 
@@ -207,13 +211,13 @@ elif [[ "$is_tag_push" == "true" ]]; then
                 break
             fi
             run_bump "$tag"
-            if git diff --quiet -- Cargo.toml Cargo.lock; then
+            if git diff --quiet -- "${version_files[@]}"; then
                 echo "$default_branch already carries ${tag} metadata."
                 landed=true
                 break
             fi
             configure_bot_git
-            git add --update
+            git add --update -- "${version_files[@]}"
             git commit -m "release: ${tag} [skip ci]"
             push_target="$(git rev-parse HEAD)"
         fi
@@ -247,7 +251,7 @@ elif [[ "$is_tag_push" == "true" ]]; then
     "$GIT_RETRY" push origin -f "refs/tags/$tag"
     echo "Landed release metadata for ${tag} on $default_branch and moved $tag to ${release_commit} (exact tagged tree)."
 else
-    git diff -- Cargo.toml Cargo.lock
+    git diff -- "${version_files[@]}"
     echo "$default_branch must already contain the release metadata for ${tag} for a manual dispatch." >&2
     exit 1
 fi

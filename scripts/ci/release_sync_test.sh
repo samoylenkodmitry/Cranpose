@@ -21,8 +21,8 @@ trap 'rm -rf "$TMP"' EXIT
 pass() { printf 'ok: %s\n' "$1"; }
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 
-# Fake bump script: updates [workspace.package] version in Cargo.toml and
-# Cargo.lock without compiling xtask.
+# Fake bump script: updates [workspace.package] version in Cargo.toml and both
+# lock files without compiling xtask.
 BUMP="$TMP/fake_bump.sh"
 cat > "$BUMP" <<'EOF'
 #!/usr/bin/env bash
@@ -31,7 +31,7 @@ ver="${1#v}"
 python3 - "$ver" <<'PY'
 import pathlib, re, sys
 ver = sys.argv[1]
-for name in ("Cargo.toml", "Cargo.lock"):
+for name in ("Cargo.toml", "Cargo.lock", "bench/Cargo.lock"):
     p = pathlib.Path(name)
     text = p.read_text()
     text = re.sub(r'version = "[0-9]+\.[0-9]+\.[0-9]+"', f'version = "{ver}"', text)
@@ -45,6 +45,8 @@ cat > "$SEMVER_OK" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 echo "semver-checked against $1" >> "${SEMVER_LOG:?}"
+# A build may touch a tracked file.
+echo "touched by the gate" >> lib.rs
 EOF
 chmod +x "$SEMVER_OK"
 
@@ -88,8 +90,10 @@ TOML
 name = "cranpose"
 version = "0.29.0"
 LOCK
+        mkdir bench
+        cp Cargo.lock bench/Cargo.lock
         echo "v1" > lib.rs
-        git add Cargo.toml Cargo.lock lib.rs
+        git add Cargo.toml Cargo.lock bench/Cargo.lock lib.rs
         git commit -m "initial" >/dev/null
         git push -u origin main >/dev/null 2>&1
     )
@@ -136,6 +140,12 @@ make_repo "$T1"
     tag_after="$(git --git-dir="$T1/remote.git" rev-list -n 1 v0.29.1)"
     main_after="$(git --git-dir="$T1/remote.git" rev-parse refs/heads/main)"
     [ "$tag_after" != "$main_after" ] || fail "moved main: tag must stay on tagged tree, not main tip"
+    for released in "$tag_after" "$main_after"; do
+        git --git-dir="$T1/remote.git" show "${released}:bench/Cargo.lock" | grep -q '"0.29.1"' \
+            || fail "moved main: the lock file of a nested workspace keeps the old version in $released"
+        [ "$(git --git-dir="$T1/remote.git" show "${released}:lib.rs")" = "v1" ] \
+            || fail "moved main: $released holds a file that the semver gate touched"
+    done
     if git --git-dir="$T1/remote.git" cat-file -e "${tag_after}:after_tag.txt" 2>/dev/null; then
         fail "moved main: tag tree leaked post-tag commit after_tag.txt"
     fi
@@ -270,7 +280,7 @@ make_repo "$T6"
     git tag v0.29.1 HEAD
     git push origin refs/tags/v0.29.1 >/dev/null 2>&1
     "$BUMP" v0.30.0
-    git add Cargo.toml Cargo.lock
+    git add Cargo.toml Cargo.lock bench/Cargo.lock
     git commit -m "release: v0.30.0 [skip ci]" >/dev/null
     git push origin main >/dev/null 2>&1
 
@@ -370,9 +380,9 @@ make_repo "$T8"
            bash "$SYNC" >/dev/null 2>&1; then
         fail "manual dispatch should reject unbumped tag"
     fi
-    git checkout -- Cargo.toml Cargo.lock
+    git checkout -- Cargo.toml Cargo.lock bench/Cargo.lock
     "$BUMP" v0.29.1
-    git add Cargo.toml Cargo.lock
+    git add Cargo.toml Cargo.lock bench/Cargo.lock
     git commit -m "release: v0.29.1 [skip ci]" >/dev/null
     git push origin HEAD:main >/dev/null 2>&1
     git tag -f v0.29.1 HEAD >/dev/null
