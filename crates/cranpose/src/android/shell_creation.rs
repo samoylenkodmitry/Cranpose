@@ -210,8 +210,10 @@ fn start_pending_frame(
     (frame_starts, frame_due && !frame_starts)
 }
 
+// Hands the frame over. It draws the whole surface, so the surface owes nothing
+// from then on, unless the frame comes back refused.
 pub(super) fn publish_to_present_thread(
-    shell: &mut AppShell<WgpuRenderer>,
+    (resources, shell): (&mut GpuResources, &mut AppShell<WgpuRenderer>),
     frame_pacer: &mut FramePacer,
     frame_telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
     frame_timings: &mut super::frame_telemetry::FrameTimings,
@@ -220,6 +222,7 @@ pub(super) fn publish_to_present_thread(
     let (width, height) = shell.buffer_size();
     match shell.renderer().publish_frame(width, height) {
         cranpose_render_wgpu::PublishOutcome::Published => {
+            resources.surface_dirty = false;
             frame_timings.handed_off_ns = super::frame_telemetry::monotonic_nanos();
             pending_present_timings
                 .push((shell.renderer().last_published_frame_id(), *frame_timings));

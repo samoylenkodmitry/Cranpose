@@ -360,13 +360,9 @@ fn drain_present_returns_into_loop(
             }
         });
     // A refused frame draws again from the scene the frontend keeps.
-    if let Some(resources) = gpu_resources.as_mut()
-        && (presented || refused)
-    {
-        resources.surface_dirty = refused;
-        if refused {
-            device_loss.note_if_device_invalid(Some(&resources.gpu.device));
-        }
+    if let Some(resources) = gpu_resources.as_mut().filter(|_| refused) {
+        resources.surface_dirty = true;
+        device_loss.note_if_device_invalid(Some(&resources.gpu.device));
     }
     presented.then(|| {
         super::present_credit::PresentedFrame::from_drained(
@@ -1207,7 +1203,7 @@ pub fn run(
                 ) {
                     let present_result = if present_thread {
                         publish_to_present_thread(
-                            shell,
+                            (resources, shell),
                             &mut frame_pacer,
                             &mut frame_telemetry,
                             &mut frame_timings,
