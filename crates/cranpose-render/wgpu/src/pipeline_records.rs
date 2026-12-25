@@ -79,9 +79,9 @@ const SECTION: &[u8; 4] = b"RSP5";
 /// Opens a first screen's pipelines, written by one launch for another to
 /// build before its first frame: the layout of the shape keys they name,
 /// the backend that drew them, which picks the keys, the width and height
-/// of the target the first frame drew to, then a records section of the
-/// first screen's entries.
-const FIRST_SCREEN: &[u8; 4] = b"CPF2";
+/// of the target the first frame drew to in logical pixels, then a records
+/// section of the first screen's entries.
+const FIRST_SCREEN: &[u8; 4] = b"CPF3";
 
 // Opens pipelines drawn after the first screen on one backend.
 const VISITED: &[u8; 4] = b"CPV1";
@@ -127,8 +127,8 @@ fn parse_first_screen_section(bytes: &[u8]) -> Option<(FirstScreenSection<'_>, &
 }
 
 /// The first screen's entries of `drawn`, drawn on `backend` to a target of
-/// `viewport` pixels, as [`decode_first_screen`] reads them; `None` when one
-/// does not fit the layout.
+/// `viewport` logical pixels, as [`decode_first_screen`] reads them; `None`
+/// when one does not fit the layout.
 pub(crate) fn encode_first_screen(
     drawn: &RecordedPipelines<&'static str>,
     backend: wgpu::Backend,
@@ -162,8 +162,8 @@ pub(crate) fn encode_first_screen(
 }
 
 /// The pipelines of the first screen in `bytes` drawn on `backend` to the
-/// target nearest `viewport` pixels in size, of the sets
-/// [`encode_first_screen`] wrote one after another; the first such set of
+/// target nearest `viewport` logical pixels in size, of the sets
+/// [`encode_first_screen`] wrote one after another; the last such set of
 /// two as near. A set another backend drew, or whose shape keys this build
 /// lays out otherwise, is passed over, and reading stops at bytes that open
 /// no set.
@@ -178,7 +178,7 @@ pub(crate) fn decode_first_screen(
             && section.backend == backend as u8
         {
             let distance = size_distance(section.viewport, viewport);
-            if nearest.as_ref().is_none_or(|(best, _)| distance < *best) {
+            if nearest.as_ref().is_none_or(|(best, _)| distance <= *best) {
                 nearest = Some((distance, section.records));
             }
         }

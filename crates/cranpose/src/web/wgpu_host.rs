@@ -117,15 +117,18 @@ pub(super) async fn start(
         adapter_info.backend,
     );
     renderer.set_device_lost_handler(device_loss.handler());
-    let landing = open_pipeline_landing(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-        &adapter,
-        &surface_config,
-        atlas_viewport_bounds,
+    let landing = Rc::new(PipelineLanding::new(
+        landing_target(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            &adapter,
+            &surface_config,
+            atlas_viewport_bounds,
+        ),
+        metrics.css,
         preference,
         early_context_canvas(canvas, settings.gpu_requirements),
-    );
+    ));
     landing.start(&mut renderer, pending_cache).await;
 
     surface.configure(&device, &surface_config);
@@ -151,30 +154,18 @@ pub(super) async fn start(
     })
 }
 
-fn open_pipeline_landing(
+fn landing_target(
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     adapter: &wgpu::Adapter,
     config: &wgpu::SurfaceConfiguration,
     atlas_viewport_bounds: AtlasViewportBounds,
-    preference: WebBackendPreference,
-    canvas_id: String,
-) -> Rc<PipelineLanding> {
+) -> GpuTarget {
     let surface_format = crate::surface_format::display_surface_view_format(config.format);
-    Rc::new(PipelineLanding::new(
-        GpuTarget {
-            target: cranpose_render_wgpu::GpuTarget::on_adapter(
-                adapter,
-                device,
-                queue,
-                surface_format,
-            ),
-            surface_size: (config.width, config.height),
-            atlas_viewport_bounds,
-        },
-        preference,
-        canvas_id,
-    ))
+    GpuTarget {
+        target: cranpose_render_wgpu::GpuTarget::on_adapter(adapter, device, queue, surface_format),
+        atlas_viewport_bounds,
+    }
 }
 
 // The `id` of `canvas` where the page's snippet may make its context ahead of

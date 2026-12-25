@@ -5,7 +5,7 @@
 // `first_screen_webgpu.json` beside its wasm (`record_first_screen_webgpu.js`,
 // which cranpose-build reads from this crate). The snippet asks for the
 // adapter and the device as the browser loads the wasm-bindgen glue, and
-// creates the pipelines of the screen recorded at the size nearest the
+// creates the pipelines of the screen recorded at the logical size nearest the
 // canvas's. The app then asks for its own: `navigator.gpu`, the adapter and
 // the device answer those calls with the objects already made where the
 // descriptors are equal (`makes`), and pass on any other call. So the app
@@ -28,7 +28,9 @@
 // and 385 ms with 100 ms more for the wasm, 880 and 712 ms with 500 ms more. A
 // second start finds its pipelines in the browser's cache and came 15 ms
 // later with this, as it reads the file. So the page keeps in `localStorage`
-// that this build compiled them, and leaves the next start alone. An adapter
+// that this build compiled them, and leaves the next start alone. A packaged
+// page's document (`cranpose_first_screen_code::request_early`) asks for the
+// file ahead of the snippet where that key holds nothing. An adapter
 // request before the wasm made the first frame 29 ms later on a Mate 20 X,
 // whose Chrome has `navigator.gpu` and no adapter (`first_screen_glsl`): on
 // Android the page starts nothing until an earlier start found WebGPU.
@@ -131,7 +133,7 @@ function makes(device, create, name, key) {
 }
 function nearest({ canvas: id, screens }) {
     const box = document.getElementById(id)?.getBoundingClientRect() ?? { width: innerWidth, height: innerHeight };
-    const away = (drawn, side) => Math.abs(Math.log(drawn / Math.max(1, side * devicePixelRatio)));
+    const away = (drawn, side) => Math.abs(Math.log(drawn / Math.max(1, side)));
     const distance = ({ width, height }) => away(width, box.width) + away(height, box.height);
     return screens.reduce((best, screen) => (distance(screen) < distance(best) ? screen : best));
 }

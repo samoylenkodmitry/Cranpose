@@ -216,6 +216,8 @@ wasm_page() {
     local name=$1 app=$2
     shift 2
     mkdir -p "$here/browser-dist/$name"
+    # wasm-pack leaves the snippets of an earlier version of a crate in pkg/.
+    rm -rf "$here/$app/pkg" "$here/browser-dist/$name/pkg"
     (cd "$here/$app" && env -u CARGO_TARGET_DIR wasm-pack build --target web --release "$@")
     cp "$here/$app/index.html" "$here/browser-dist/$name/index.html"
     ditto "$here/$app/pkg" "$here/browser-dist/$name/pkg"
@@ -235,7 +237,7 @@ wasm_page() {
 # that its first screen does not run and moves them out of the functions that it
 # runs (scripts/web/move_unrun_branches.sh). At last functions that are alike move
 # next to each other (scripts/web/order_functions.sh) and the page asks for its
-# module and that GLSL while the browser reads the document
+# module and its first screen's file while the browser reads the document
 # (scripts/web/request_early.sh).
 # Its app reads the whole workspace, which moves every night, so no earlier
 # build stands in for it.
@@ -260,7 +262,7 @@ cranpose_page() {
     fi
     "$here/../../scripts/web/order_functions.sh" "$here/../.." "$here/browser-dist/cranpose/pkg/perf_compare_bg.wasm"
     "$here/../../scripts/web/request_early.sh" "$here/../.." "$here/browser-dist/cranpose/index.html" \
-        "$here/browser-dist/cranpose/pkg/perf_compare_bg.wasm" "$links"
+        "$here/browser-dist/cranpose/pkg/perf_compare_bg.wasm" "$links" "${links%/*}/first_screen_webgpu.json"
 }
 
 # Dioxus's page draws with the web page's CSS, which names Roboto beside it.

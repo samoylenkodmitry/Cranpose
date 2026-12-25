@@ -11,7 +11,7 @@
 //! named none or the runs named several, its third the number of programs.
 //! Each program then has its line, `MODULE|VERTEX|FRAGMENT|NAME=VALUE,...`,
 //! then the sizes of the canvases whose first screen draws with it,
-//! `WIDTHxHEIGHT` in pixels apart by spaces, empty for one that the page
+//! `WIDTHxHEIGHT` in logical pixels apart by spaces, empty for one that the page
 //! builds later, then its vertex stage and its fragment stage,
 //! each as: the GLSL;
 //! the number of blocks, then each block's name, `1` for storage or `0`,
@@ -28,7 +28,7 @@ use crate::Generated;
 
 /// The file of the exact GLSL of each stage listed in `stages`, one line a
 /// program of a run: `WIDTHxHEIGHT|CANVAS|MODULE|VERTEX|FRAGMENT|NAME=VALUE,...`,
-/// the size in pixels and the `id` of the canvas the run drew to, the name of
+/// the size in logical pixels and the `id` of the canvas the run drew to, the name of
 /// a module of `modules`, its entry points and the pipeline's constants. The
 /// size is empty for a program that the run's first screen did not draw with.
 /// `sources_key` is the key of the shaders `modules` holds: a page whose

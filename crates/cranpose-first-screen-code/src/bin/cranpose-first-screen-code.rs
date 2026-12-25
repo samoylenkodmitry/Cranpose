@@ -11,11 +11,11 @@
 //! `cranpose-first-screen-code order MODULE` puts the functions of MODULE that
 //! are alike next to each other, so it compresses better.
 //!
-//! `cranpose-first-screen-code early DOCUMENT MODULE [LINKS]` makes the page
-//! DOCUMENT ask for MODULE, a file in its folder, while the browser still reads
-//! it. On WebGL it asks for LINKS too, the programs of its first screen, where
-//! the build wrote that file. A document that may load another module stays as
-//! it is.
+//! `cranpose-first-screen-code early DOCUMENT MODULE [LINKS [PIPELINES]]` makes
+//! the page DOCUMENT ask for MODULE, a file in its folder, while the browser
+//! still reads it. On WebGL it asks for LINKS too, the programs of its first
+//! screen, and in a first start on WebGPU for PIPELINES, where the build wrote
+//! those files. A document that may load another module stays as it is.
 
 #![allow(
     clippy::print_stderr,
@@ -26,7 +26,7 @@
 use std::{fs, io, path::Path, process::ExitCode, time::Instant};
 
 use cranpose_first_screen_code::{
-    Error, Moved, mark_blocks, move_branches, order_functions, request_early,
+    Error, FirstScreenFiles, Moved, mark_blocks, move_branches, order_functions, request_early,
 };
 
 fn main() -> ExitCode {
@@ -35,11 +35,14 @@ fn main() -> ExitCode {
         ["mark", module, marked] => mark(module, marked),
         ["move", module, marks] => move_unrun(module, marks),
         ["order", module] => order(module),
-        ["early", document, module] => early(document, module, None),
-        ["early", document, module, links] => early(document, module, Some(links)),
+        ["early", document, module] => early(document, module, None, None),
+        ["early", document, module, links] => early(document, module, Some(links), None),
+        ["early", document, module, links, pipelines] => {
+            early(document, module, Some(links), Some(pipelines))
+        }
         _ => {
             eprintln!(
-                "usage: cranpose-first-screen-code mark MODULE MARKED | move MODULE MARKS | order MODULE | early DOCUMENT MODULE [LINKS]"
+                "usage: cranpose-first-screen-code mark MODULE MARKED | move MODULE MARKS | order MODULE | early DOCUMENT MODULE [LINKS [PIPELINES]]"
             );
             return ExitCode::from(2);
         }
@@ -113,7 +116,7 @@ fn order(module: &str) -> Done {
     }
 }
 
-fn early(document: &str, module: &str, links: Option<&str>) -> Done {
+fn early(document: &str, module: &str, links: Option<&str>, pipelines: Option<&str>) -> Done {
     let folder = Path::new(document)
         .parent()
         .unwrap_or_else(|| Path::new(""));
@@ -124,15 +127,21 @@ fn early(document: &str, module: &str, links: Option<&str>) -> Done {
         Ok::<_, String>(path.to_string_lossy().replace('\\', "/"))
     };
     let module = from_page(module)?;
-    let links = links
-        .filter(|file| Path::new(file).is_file())
-        .map(from_page)
-        .transpose()?;
+    let written = |file: Option<&str>| {
+        file.filter(|file| Path::new(file).is_file())
+            .map(from_page)
+            .transpose()
+    };
+    let (links, pipelines) = (written(links)?, written(pipelines)?);
+    let files = FirstScreenFiles {
+        programs: links.as_deref(),
+        pipelines: pipelines.as_deref(),
+    };
     let page = named(document, fs::read_to_string(document))?;
-    match request_early(&page, &module, links.as_deref()) {
+    match request_early(&page, &module, files) {
         Ok(asks) => {
             named(document, fs::write(document, asks))?;
-            let files = [Some(module), links].into_iter().flatten();
+            let files = [Some(module), links, pipelines].into_iter().flatten();
             let files = files.collect::<Vec<_>>().join(" and ");
             println!("{document}: asks for {files} while the browser reads it");
             Ok(())

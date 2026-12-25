@@ -781,12 +781,12 @@ impl GpuRenderer {
 
     fn begin_frame_state(
         &mut self,
-        viewport: (u32, u32),
+        size: (u32, u32),
         packet: &FramePacket,
     ) -> crate::frame::StandInMark {
         self.warm_requested_shaders();
         self.pipelines.shape_pipelines.begin_frame();
-        self.pipelines.recorder.begin_frame(viewport);
+        self.pipelines.recorder.begin_frame(size, packet.root_scale);
         let stand_ins_at_start = self.begin_kept_frame(packet);
         self.viewport_uniforms.begin_frame();
         self.run_store.begin_frame(gpu_stats_enabled());

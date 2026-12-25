@@ -1,4 +1,3 @@
-    const backend = new URLSearchParams(location.search).get("backend");
     const askForAdapter = async () => {
         const { platformVersion } = await navigator.userAgentData.getHighEntropyValues(["platformVersion"]);
         const glueRuns = !asked.has(address("MODULE_FILE"));

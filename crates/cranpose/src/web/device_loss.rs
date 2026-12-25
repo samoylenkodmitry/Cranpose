@@ -265,7 +265,6 @@ impl WebDeviceLoss {
         let backend = gpu_target.adapter_backend;
         recovery.landing.recovered(GpuTarget {
             target: gpu_target.clone(),
-            surface_size: (config.width, config.height),
             atlas_viewport_bounds,
         });
         drop(config);

@@ -32,5 +32,5 @@ if (typeof WebAssembly === "object" && (navigator.gpu || self.WebGL2RenderingCon
     link.href = "SCRIPT_FILE";
     document.head.append(link);
     globalThis.fetch = early;
-    ASK_FOR_LINKS;
+    ASK_FOR_FILES;
 }
