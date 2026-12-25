@@ -249,7 +249,11 @@ fn stage_through(
     ring.stage_pending(&mut |buffer, offset, bytes| {
         super::write_before_passes(writer, belt, buffer, offset, bytes)
     });
-    ring.finish_frame();
+    if ring.chunks.is_some() {
+        super::mapped_pool::finish_mapped_ring(ring);
+    } else {
+        super::mapped_pool::finish_copied_ring(ring, &mut belt.retired);
+    }
 }
 
 #[test]

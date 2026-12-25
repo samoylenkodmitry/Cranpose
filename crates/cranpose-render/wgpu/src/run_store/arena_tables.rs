@@ -8,7 +8,7 @@ use super::{
     MappedPool, PLACEMENT_CHUNK, RECORD_CHUNK, RunBufferMode, STOP_CHUNK, UploadMode,
     UploadPlacement, align_u64_to, place_upload,
 };
-use crate::idle_pool::RecentPeak;
+use crate::{frame_graph::RetiredBuffers, idle_pool::RecentPeak};
 
 // A copied arena keeps its last generation from frame to frame, since the
 // copies into it queue behind the draws that read it. A mapped arena writes
@@ -25,6 +25,7 @@ pub(crate) struct ArenaTables {
     pub(super) chunks: Vec<ArenaChunk>,
     pool: Option<MappedPool<ArenaGeneration>>,
     pub(super) requests: MapRequests,
+    pub(super) retired: RetiredBuffers,
     // The bytes of each table the last mapped frame placed: a frame opens
     // in a generation that holds them.
     last_totals: [u64; BUFFER_COUNT],
@@ -86,6 +87,7 @@ impl ArenaTables {
             chunks: Vec::new(),
             pool: upload.pool(),
             requests: MapRequests::default(),
+            retired: RetiredBuffers::default(),
             last_totals: [0; BUFFER_COUNT],
             sealed: false,
             written: FrameCommandStats::default(),
@@ -344,13 +346,7 @@ impl ArenaTables {
             return;
         }
         if self.generations.is_empty() {
-            let recent = &self.recent;
-            let upload = self.upload;
-            if let Some(pool) = &mut self.pool {
-                pool.trim_idle_retaining(MAX_POOLED_GENERATIONS, |generation| {
-                    !oversized(generation, recent, upload)
-                });
-            }
+            self.trim_pool();
             return;
         }
         let last_oversized = self
@@ -359,8 +355,10 @@ impl ArenaTables {
             .is_some_and(|generation| oversized(generation, &self.recent, self.upload));
         let kept = usize::from(!last_oversized);
         let cut = self.generations.len() - kept;
-        if cut > 0 {
-            self.generations.drain(..cut);
+        for generation in self.generations.drain(..cut) {
+            for buffer in generation.buffers {
+                self.retired.retire(buffer);
+            }
         }
         for generation in &mut self.generations {
             generation.clear();
@@ -370,6 +368,10 @@ impl ArenaTables {
         for recent in &mut self.recent {
             recent.end_frame();
         }
+        self.trim_pool();
+    }
+
+    fn trim_pool(&mut self) {
         let recent = &self.recent;
         let upload = self.upload;
         if let Some(pool) = &mut self.pool {

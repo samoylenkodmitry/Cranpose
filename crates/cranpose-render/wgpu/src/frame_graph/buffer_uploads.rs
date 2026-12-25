@@ -4,6 +4,9 @@ use crate::idle_pool::RecentPeak;
 const STAGING_CHUNK_BYTES: u64 = 256 * 1024;
 const SHRINK_FACTOR: u64 = 4;
 const BURST_WINDOW_FRAMES: u32 = 30;
+// Chrome passes a write of more than this through shared memory of its own.
+#[cfg(any(target_arch = "wasm32", test))]
+const SHARED_WRITE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Default)]
 pub(crate) struct BufferUploads {
@@ -17,6 +20,7 @@ pub(crate) struct BufferUploads {
     belt_unrecalled: bool,
     #[cfg(any(target_arch = "wasm32", test))]
     queued: QueuedWrites,
+    pub(super) retired: super::RetiredBuffers,
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -27,7 +31,10 @@ struct QueuedWrites {
     // The bytes that wait for their copy to the GPU. A block never grows, as it
     // would copy what it holds: a screen's first frame writes megabytes.
     block: Vec<u8>,
+    // The frame's gathered writes, those of the blocks before included.
     copies: Vec<QueuedCopy>,
+    // How many of them the encoder copies into place already.
+    encoded: usize,
     buffer: Option<wgpu::Buffer>,
     // What this frame flushed so far.
     flushed: u64,
@@ -63,6 +70,18 @@ impl QueuedWrites {
                 len,
             }),
         }
+    }
+
+    // Whether a write can go to its place by itself, with no copy of its bytes
+    // in a block and in a buffer of that size. It lands ahead of the copies of
+    // the frame, so none of them may write there too.
+    fn lands_alone(&self, destination: &wgpu::Buffer, offset: u64, len: u64) -> bool {
+        len > SHARED_WRITE_BYTES
+            && !self.copies.iter().any(|copy| {
+                copy.offset < offset + len
+                    && offset < copy.offset + copy.len
+                    && copy.destination == *destination
+            })
     }
 }
 
@@ -148,10 +167,14 @@ impl BufferUploads {
         let queued = &mut self.queued;
         queued.recent.reach(std::mem::take(&mut queued.flushed));
         queued.recent.end_frame();
+        queued.copies.clear();
+        queued.encoded = 0;
         let recent = align_up(queued.recent.value(), STAGING_CHUNK_BYTES);
         if !(recent..=recent * 2).contains(&(queued.block.capacity() as u64)) {
             queued.block = Vec::new();
-            queued.buffer = None;
+            if let Some(buffer) = queued.buffer.take() {
+                self.retired.retire(buffer);
+            }
         }
     }
 
@@ -161,27 +184,29 @@ impl BufferUploads {
         let Some(device) = &queued.device else {
             return;
         };
-        if queued.copies.is_empty() {
+        if queued.encoded == queued.copies.len() {
             return;
         }
         let len = queued.block.len() as u64;
         queued.flushed += len;
-        let buffer = queued
-            .buffer
-            .take()
-            .filter(|buffer| buffer.size() >= len)
-            .unwrap_or_else(|| {
+        let buffer = match queued.buffer.take() {
+            Some(buffer) if buffer.size() >= len => buffer,
+            outgrown => {
+                if let Some(buffer) = outgrown {
+                    self.retired.retire(buffer);
+                }
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Frame Queued Writes"),
                     size: align_up(len, STAGING_CHUNK_BYTES),
                     usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 })
-            });
+            }
+        };
         queue.write_buffer(&buffer, 0, &queued.block);
         queued.block.clear();
         let encoder = before_passes_in(&mut self.before_passes, device);
-        for copy in queued.copies.drain(..) {
+        for copy in &queued.copies[queued.encoded..] {
             encoder.copy_buffer_to_buffer(
                 &buffer,
                 copy.at,
@@ -190,6 +215,7 @@ impl BufferUploads {
                 copy.len,
             );
         }
+        queued.encoded = queued.copies.len();
         queued.buffer = Some(buffer);
     }
 
@@ -202,7 +228,9 @@ impl BufferUploads {
         self.flush_block(queue);
         let queued = &mut self.queued;
         // The frame's submit reads the buffer of the block before.
-        queued.buffer = None;
+        if let Some(buffer) = queued.buffer.take() {
+            self.retired.retire(buffer);
+        }
         let recent = queued.recent.value();
         let room = queued.flushed.max(len as u64).max(recent + recent / 4);
         let room = usize::try_from(align_up(room, STAGING_CHUNK_BYTES)).unwrap_or(len);
@@ -219,6 +247,7 @@ impl BufferUploads {
     }
 
     pub(crate) fn recall(&mut self) {
+        self.retired.destroy();
         if self.belt_unrecalled {
             self.belt_unrecalled = false;
             if let Some(belt) = &mut self.belt {
@@ -233,6 +262,7 @@ impl BufferUploads {
         {
             self.queued.block.clear();
             self.queued.copies.clear();
+            self.queued.encoded = 0;
             self.queued.flushed = 0;
         }
         self.finish();
@@ -327,6 +357,13 @@ impl BeforePassWriter for wgpu::Queue {
         }
         let block = &belt.queued.block;
         if block.capacity() - block.len() < bytes.len() {
+            if belt
+                .queued
+                .lands_alone(destination, offset, bytes.len() as u64)
+            {
+                self.write_buffer(destination, offset, bytes);
+                return bytes.len() as u64;
+            }
             belt.open_block(self, bytes.len());
         }
         belt.queued.stage(destination, offset, bytes);

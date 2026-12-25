@@ -394,15 +394,32 @@ impl super::FrameUploadAllocators {
     }
 }
 
-pub(super) fn finish_upload_ring(ring: &mut super::UploadRing) {
+pub(super) fn finish_copied_ring(
+    ring: &mut super::UploadRing,
+    retired: &mut super::RetiredBuffers,
+) {
+    let staged = ring.generations.iter().map(|used| used.cursor).sum();
+    let last_stays = ring
+        .generations
+        .last()
+        .is_some_and(|last| ring_outlives_frame(last.capacity, staged, super::UploadMode::Copied));
+    let gone = ring.generations.len() - usize::from(last_stays);
+    for generation in ring.generations.drain(..gone) {
+        retired.retire(generation.buffer);
+    }
+    reset_upload_ring(ring);
+}
+
+pub(super) fn finish_mapped_ring(ring: &mut super::UploadRing) {
+    let Some(chunks) = &mut ring.chunks else {
+        return;
+    };
     if ring.generations.is_empty() {
         ring.recent.end_frame();
-        if let Some(chunks) = &mut ring.chunks {
-            let (mode, keep) = (chunks.mode(), ring.recent.value());
-            chunks.trim_idle_retaining(MAX_POOLED_GENERATIONS, |generation| {
-                ring_outlives_frame(generation.capacity, keep, mode)
-            });
-        }
+        let (mode, keep) = (chunks.mode(), ring.recent.value());
+        chunks.trim_idle_retaining(MAX_POOLED_GENERATIONS, |generation| {
+            ring_outlives_frame(generation.capacity, keep, mode)
+        });
         if !ring.staging.is_empty() {
             ring.staging.clear();
         }
@@ -414,34 +431,18 @@ pub(super) fn finish_upload_ring(ring: &mut super::UploadRing) {
         .iter()
         .map(|generation| generation.cursor)
         .sum();
-    match &mut ring.chunks {
-        Some(chunks) => {
-            if staged > 0 {
-                ring.recent.reach(staged);
-                ring.recent.end_frame();
-                ring.last_total = staged;
-                ring.frame_need =
-                    super::align_u64_to(staged + staged / 4, super::MIN_UPLOAD_BUFFER_BYTES);
-            }
-            recycle_ring(
-                &mut ring.generations,
-                ring.recent.value(),
-                chunks,
-                &mut ring.requests,
-            );
-        }
-        None => {
-            if ring.generations.len() > 1 {
-                let keep = ring.generations.len() - 1;
-                ring.generations.drain(..keep);
-            }
-            if let Some(last) = ring.generations.last()
-                && !ring_outlives_frame(last.capacity, staged, super::UploadMode::Copied)
-            {
-                ring.generations.clear();
-            }
-        }
+    if staged > 0 {
+        ring.recent.reach(staged);
+        ring.recent.end_frame();
+        ring.last_total = staged;
+        ring.frame_need = super::align_u64_to(staged + staged / 4, super::MIN_UPLOAD_BUFFER_BYTES);
     }
+    recycle_ring(
+        &mut ring.generations,
+        ring.recent.value(),
+        chunks,
+        &mut ring.requests,
+    );
     reset_upload_ring(ring);
 }
 
