@@ -682,7 +682,7 @@ workflow-lint *files:
 
 # The gates fast enough to run before every commit: what `.githooks/pre-commit`
 # runs. Everything here finishes in seconds against a warm xtask build.
-precommit: fmt-check typos workflow-lint complexity-gate duplication-gate wrapper-gate thread-local-budget source-budgets shear twin-matrix-check ci-contract-gates
+precommit: fmt-check typos lock-files workflow-lint complexity-gate duplication-gate wrapper-gate thread-local-budget source-budgets shear twin-matrix-check ci-contract-gates
 
 # The gates that describe CI to itself: which scheduling class each robot
 # example is in, what a parallel worker can reach, and the twenty-minute cap
@@ -1295,6 +1295,11 @@ typos:
 versions:
     cargo xtask versions
     cargo xtask publish-order > /dev/null
+
+# The lock files of the benchmark apps and the demos name every dependency of
+# the crates that they build: eight seconds, one when nothing is to download.
+lock-files:
+    scripts/ci/lock_files_current.sh
 
 # Everything the architecture-budget job enforces.
 # This is the heavy job on the machine the robot suite measures on --
@@ -2060,7 +2065,7 @@ _disk-guard:
 # all seven on every pull request.
 
 # What a pull request is gated on. Run this before pushing.
-ci: fmt-check typos workflow-lint versions twin-matrix-check check-forks test-forks test clippy clippy-linux dylint clippy-release clippy-optional-backends clippy-svg clippy-hyphenation clippy-robot clippy-no-atomic64 clippy-wasm doc budgets complexity-gate duplication-gate source-budgets deny shear public-api-diff test-robot-discovery test-shell-helpers test-host-lock test-ci-filters test-features test-property bench-smoke test-ci-gate-reachability test-layout platform-contracts test-robot-suite-partition test-android-accessibility-contract test-ide
+ci: fmt-check typos workflow-lint versions lock-files twin-matrix-check check-forks test-forks test clippy clippy-linux dylint clippy-release clippy-optional-backends clippy-svg clippy-hyphenation clippy-robot clippy-no-atomic64 clippy-wasm doc budgets complexity-gate duplication-gate source-budgets deny shear public-api-diff test-robot-discovery test-shell-helpers test-host-lock test-ci-filters test-features test-property bench-smoke test-ci-gate-reachability test-layout platform-contracts test-robot-suite-partition test-android-accessibility-contract test-ide
 
 # Needs a Linux box with the X11 stack, an Android SDK and (on macOS) Xcode.
 
