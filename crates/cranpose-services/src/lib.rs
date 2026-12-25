@@ -11,9 +11,11 @@ pub mod app_update;
 pub mod async_io;
 pub mod audio;
 pub mod background;
+pub mod blob_store;
 pub mod browser_history;
 pub mod bundled_assets;
 pub mod camera;
+pub mod clock;
 mod composition_locals;
 pub mod content;
 mod webdav;
@@ -22,6 +24,7 @@ pub mod device_auth;
 pub mod device_info;
 pub mod device_motion;
 mod durable_save;
+pub mod entropy;
 pub mod external_surface;
 pub mod file_picker;
 #[cfg(not(target_arch = "wasm32"))]
@@ -64,11 +67,13 @@ pub mod player;
 pub mod power;
 pub mod preferences;
 pub mod purchases;
+pub mod push;
 mod registry;
 mod retain;
 pub mod screen_capture;
 pub mod screens;
 pub mod share_sheet;
+pub mod sockets;
 #[cfg(feature = "storage-space")]
 pub mod storage;
 pub mod system_bars;
@@ -120,6 +125,16 @@ pub use background::{
     acquire_background_work, background_active, background_activity,
     clear_platform_background_activity, set_platform_background_activity,
 };
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    not(target_os = "hermit"),
+    not(target_os = "zkvm")
+))]
+pub use blob_store::FileBlobStore;
+pub use blob_store::{
+    BlobStore, BlobStoreError, BlobStoreRef, blob_store, clear_platform_blob_store,
+    set_platform_blob_store,
+};
 pub use browser_history::{
     BrowserHistory, BrowserHistoryObserver, BrowserHistoryRef, browser_history,
     clear_platform_browser_history, set_platform_browser_history,
@@ -142,6 +157,10 @@ pub use camera::{
     publish_camera_state, publish_camera_still, record_dropped_camera_frame, rememberCameraFrames,
     rememberCameraLenses, rememberCameraState, rememberCameraStills, request_camera_still,
     set_platform_camera, start_camera, stop_camera,
+};
+pub use clock::{
+    ClockProvider, ClockProviderRef, clear_platform_clock, monotonic_nanos, set_platform_clock,
+    unix_time_ms, unix_time_secs,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use content::{
@@ -177,6 +196,10 @@ pub use device_motion::{
     start_device_motion,
 };
 pub use durable_save::SaveableRegistration;
+pub use entropy::{
+    EntropyError, EntropyProvider, EntropyProviderRef, clear_platform_entropy, fill_random,
+    set_platform_entropy,
+};
 pub use external_surface::ExternalSurface;
 pub use file_picker::{
     FileFilter, FilePicker, FilePickerError, FilePickerOptions, FilePickerRef, PickerFuture,
@@ -360,6 +383,11 @@ pub use purchases::{
     rememberPurchaseEvents, rememberStoreState, set_platform_purchases, store_available,
     store_state,
 };
+pub use push::{
+    PushPayload, PushPlatform, PushProvider, PushProviderRef, PushToken,
+    clear_platform_push_provider, clear_push_payloads, observe_push_payloads, publish_push_payload,
+    push_provider, push_token, request_push_registration, set_platform_push_provider,
+};
 pub use retain::retain;
 pub use screen_capture::{
     ScreenCapture, ScreenCaptureConfig, ScreenCaptureError, ScreenCaptureEvent, ScreenCaptureKind,
@@ -375,6 +403,13 @@ pub use screens::{
 pub use share_sheet::{
     ProvideShareSheet, ShareContent, ShareError, ShareSheet, ShareSheetRef,
     clear_platform_share_sheet, default_share_sheet, local_share_sheet, set_platform_share_sheet,
+};
+#[cfg(all(any(unix, windows), not(target_os = "hermit"), not(target_os = "zkvm")))]
+pub use sockets::StdSocketProvider;
+pub use sockets::{
+    DnsLookup, DnsLookupHandle, SocketError, SocketProvider, SocketProviderRef, TcpConnection,
+    TcpStreamHandle, UdpSocket, UdpSocketHandle, clear_platform_sockets, set_platform_sockets,
+    sockets,
 };
 #[cfg(feature = "storage-space")]
 pub use storage::{StorageSpace, StorageSpaceRef, available_storage, set_platform_storage_space};
