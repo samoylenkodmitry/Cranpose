@@ -423,6 +423,7 @@ impl GpuRenderer {
             };
             (encode_outcome, finish)
         };
+        self.recall_frame_uploads();
         if let Some(total_ms) = timed_stage_ms(graph_start) {
             log::warn!("[wgpu-render-stage:graph] total_ms={total_ms:.2}");
         }

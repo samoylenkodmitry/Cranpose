@@ -2,6 +2,7 @@ mod buffer_uploads;
 pub(crate) mod fence_profile;
 mod mapped_pool;
 pub(crate) mod pass_timing;
+mod retired_buffers;
 mod submit;
 pub(crate) mod submit_nothing;
 pub(crate) mod texture_copies;
@@ -15,6 +16,7 @@ pub(crate) use mapped_pool::{
     mapped_open_capacity, take_largest_fitting,
 };
 use pass_timing::{GpuPassTimingReport, PassTimer, PassTiming};
+pub(crate) use retired_buffers::RetiredBuffers;
 use submit::{FrameCuts, submit_frame};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use texture_copies::BufferToTextureCopy;
@@ -1689,7 +1691,7 @@ impl UploadRing {
         }
         let mut stats = std::mem::take(&mut self.written);
         if self.chunks.is_some() {
-            self.finish_frame();
+            mapped_pool::finish_mapped_ring(self);
         } else if self.writes == RingWrites::Staged {
             let mut generations = self.generations.iter().peekable();
             while let Some(generation) = generations.next() {
@@ -1703,10 +1705,6 @@ impl UploadRing {
             }
         }
         stats
-    }
-
-    fn finish_frame(&mut self) {
-        mapped_pool::finish_upload_ring(self);
     }
 
     fn recall(&mut self) {
@@ -1963,7 +1961,7 @@ impl FrameUploadAllocators {
     pub(crate) fn finish_frame(&mut self) {
         for ring in self.rings.iter_mut().flatten() {
             if ring.chunks.is_none() {
-                ring.finish_frame();
+                mapped_pool::finish_copied_ring(ring, &mut self.buffers.retired);
             }
         }
         self.rings_dirty = false;
