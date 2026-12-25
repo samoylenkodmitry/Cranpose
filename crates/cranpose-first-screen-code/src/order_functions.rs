@@ -1,5 +1,6 @@
-use std::convert::Infallible;
+use std::{convert::Infallible, thread};
 
+use miniz_oxide::deflate::compress_to_vec;
 use wasm_encoder::{
     CodeSection, FunctionSection, IndirectNameMap, Module, NameMap, NameSection,
     reencode::{self, Reencode, utils},
@@ -8,7 +9,12 @@ use wasmparser::{
     CodeSectionReader, FunctionSectionReader, Name, Operator, Parser, Payload, TypeRef, Validator,
 };
 
-use crate::{Error, alike, sections::holds_code_offsets};
+use crate::{Error, alike::Runs, sections::holds_code_offsets};
+
+// How many orders are tried side by side. Each has a start of its own. The
+// compressed sizes of a page of 2 MB differ by up to 4 KB from start to start.
+// The smallest one of eight differs by 0.4 to 1.4 KB between sets of starts.
+const STARTS: usize = 8;
 
 /// `wasm` with its functions in an order in which alike ones are neighbors, so
 /// it compresses better. The linker leaves the copies of a generic function
@@ -47,18 +53,38 @@ pub fn order_functions(wasm: &[u8]) -> Result<Vec<u8>, Error> {
             _ => {}
         }
     }
-    let order = alike::order(&bodies, calls.get(imported..).unwrap_or_default());
-    let mut numbers: Vec<u32> = (0..).take(imported + order.len()).collect();
-    for (number, &function) in (0..).skip(imported).zip(&order) {
-        numbers[imported + function] = number;
-    }
-    let mut module = Module::new();
-    Ordered { order, numbers }.parse_core_module(&mut module, Parser::new(0), wasm)?;
-    let ordered = module.finish();
+    let runs = Runs::read(&bodies, calls.get(imported..).unwrap_or_default());
+    let ordered = smallest(wasm, imported, &runs)?;
     Validator::new()
         .validate_all(&ordered)
         .map_err(Error::Written)?;
     Ok(ordered)
+}
+
+// The smallest download among the orders of `wasm`, whose functions of its own
+// stand after `imported` others.
+fn smallest(wasm: &[u8], imported: usize, runs: &Runs<'_>) -> Written<Vec<u8>> {
+    let threads = thread::available_parallelism().map_or(1, usize::from);
+    let mut tried: Vec<Written<Compressed>> = Vec::new();
+    tried.resize_with(STARTS, || Ok(Compressed::default()));
+    thread::scope(|scope| {
+        for (start, tried) in (0..).zip(&mut tried) {
+            scope.spawn(move || {
+                let order = runs.order(start, threads.div_ceil(STARTS));
+                *tried = Ordered::new(order, imported).write(wasm);
+            });
+        }
+    });
+    let tried = tried.into_iter().collect::<Written<Vec<Compressed>>>()?;
+    let smallest = tried.into_iter().min_by_key(|tried| tried.size);
+    Ok(smallest.unwrap_or_default().module)
+}
+
+// A module and the size of its download.
+#[derive(Default)]
+struct Compressed {
+    module: Vec<u8>,
+    size: usize,
 }
 
 // Writes a module again with its functions in another order.
@@ -72,6 +98,23 @@ struct Ordered {
 type Written<T = ()> = Result<T, reencode::Error>;
 
 impl Ordered {
+    // `order` for the functions of a module that stand after `imported` others.
+    fn new(order: Vec<usize>, imported: usize) -> Self {
+        let mut numbers: Vec<u32> = (0..).take(imported + order.len()).collect();
+        for (number, &function) in (0..).skip(imported).zip(&order) {
+            numbers[imported + function] = number;
+        }
+        Self { order, numbers }
+    }
+
+    fn write(mut self, wasm: &[u8]) -> Written<Compressed> {
+        let mut module = Module::new();
+        self.parse_core_module(&mut module, Parser::new(0), wasm)?;
+        let module = module.finish();
+        let size = compress_to_vec(&module, 9).len();
+        Ok(Compressed { module, size })
+    }
+
     // `named`, which tells something of each function, in the order of the new
     // numbers. A name of a function that the module does not have goes away.
     fn by_number<T>(

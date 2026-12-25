@@ -8,9 +8,8 @@
 
 use std::{iter, mem, thread};
 
-// How often the texts of a split change halves at most. Ten rounds more save a
-// thousandth of the compressed size.
-const ROUNDS: usize = 20;
+// How often the texts of a split change halves at most.
+const ROUNDS: usize = 60;
 
 // One text of this many sits a round out. Without that two halves with a copy
 // of each text would only swap their copies.
@@ -20,20 +19,11 @@ const SITS_OUT: usize = 10;
 // do. A few false meetings do no harm.
 const MOST_BITS: u32 = 24;
 
-/// The places of `texts` in an order in which alike ones are neighbors. `calls`
-/// tells how often each text is named.
-pub(crate) fn order(texts: &[&[u8]], calls: &[usize]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..texts.len()).collect();
-    let threads = thread::available_parallelism().map_or(1, usize::from);
-    let runs = Runs::read(texts, calls);
-    runs.split(&mut order, &mut runs.nowhere(), threads);
-    order
-}
-
 // How many texts of each half hold a run.
 type Held = [u32; 2];
 
-struct Runs<'a> {
+/// The runs of bytes that texts share.
+pub(crate) struct Runs<'a> {
     calls: &'a [usize],
     // The numbers of the runs that each text shares with others.
     of: Vec<Vec<u32>>,
@@ -44,7 +34,8 @@ struct Runs<'a> {
 }
 
 impl<'a> Runs<'a> {
-    fn read(texts: &[&[u8]], calls: &'a [usize]) -> Self {
+    /// The runs of `texts`. `calls` tells how often each text is named.
+    pub(crate) fn read(texts: &[&[u8]], calls: &'a [usize]) -> Self {
         let bytes: usize = texts.iter().map(|text| text.len()).sum();
         let bits = (bytes * 2).next_power_of_two().ilog2().min(MOST_BITS);
         let mut of: Vec<Vec<u32>> = texts.iter().map(|text| hashes(text, bits)).collect();
@@ -79,6 +70,18 @@ impl<'a> Runs<'a> {
                 .map(|texts| texts as f32 * (texts as f32 + 1.0).log2())
                 .collect(),
         }
+    }
+
+    /// The places of the texts in an order in which alike ones are neighbors,
+    /// found by `threads` threads. The first halves depend on `start`. Each
+    /// start leads to an order of its own, and always to the same one.
+    pub(crate) fn order(&self, start: u32, threads: usize) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.of.len()).collect();
+        if start > 0 {
+            order.sort_by_key(|&text| mixed(text, start as usize));
+        }
+        self.split(&mut order, &mut self.nowhere(), threads);
+        order
     }
 
     fn nowhere(&self) -> Vec<Held> {
@@ -175,8 +178,11 @@ impl<'a> Runs<'a> {
 }
 
 fn sits_out(text: usize, round: usize) -> bool {
-    let mixed = (text ^ round.wrapping_mul(0x9E37_79B1)).wrapping_mul(0x85EB_CA6B);
-    (mixed >> 16).is_multiple_of(SITS_OUT)
+    mixed(text, round).is_multiple_of(SITS_OUT)
+}
+
+fn mixed(text: usize, with: usize) -> usize {
+    (text ^ with.wrapping_mul(0x9E37_79B1)).wrapping_mul(0x85EB_CA6B) >> 16
 }
 
 // The hash of each run of four bytes in `text`, once, in `bits` bits.

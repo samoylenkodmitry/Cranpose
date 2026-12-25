@@ -6,13 +6,13 @@
 # `bytes` and `gzip` are the sizes of its wasm file. `slack` is the percentage
 # that each may grow before the check fails: a small change moves the size by
 # some bytes, and a feature that comes into the page adds more than the slack.
-# The order of the functions changes with every function of the page, which alone
-# moves `gzip` by up to 1 KB.
+# The order of the functions changes with every function of the page. That alone
+# moves `gzip` by 0.4 to 1.4 KB between sets of starts.
 # A growth inside the slack leaves the budget as it is. Only a commit that
 # earns a cut changes it, to the lower value.
 slack 0.1
 bytes 6452000
-gzip 2164129
+gzip 2159929
 #
 # The check fails when the page's wasm or script holds the text after `absent`.
 # Each text belongs to a part that a page links only when its application asks
