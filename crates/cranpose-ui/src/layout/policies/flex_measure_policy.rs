@@ -460,7 +460,7 @@ impl FlexMeasurePolicy {
                     cursor_px += grid.to_px(child.main);
                     self.push_simple_placement(
                         child,
-                        grid.from_px(pos_px),
+                        grid.px_to_dp(pos_px),
                         cross_origin,
                         placements,
                     );
@@ -479,7 +479,7 @@ impl FlexMeasurePolicy {
                     occupied_px = end_px + spacing_px.min(total_px - end_px);
                     self.push_simple_placement(
                         child,
-                        grid.from_px(pos_px),
+                        grid.px_to_dp(pos_px),
                         cross_origin,
                         placements,
                     );
@@ -688,7 +688,7 @@ impl PixelGrid {
     }
 
     #[inline]
-    fn from_px(&self, px: f32) -> f32 {
+    fn px_to_dp(&self, px: f32) -> f32 {
         if self.unit_density {
             px
         } else {
