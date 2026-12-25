@@ -16,6 +16,15 @@ use crate::{
     support,
 };
 
+// Waits for the time that a display leaves between two frames.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test stands in for the display"
+)]
+fn between_frames() {
+    thread::sleep(Duration::from_millis(2));
+}
+
 type State = &'static thread::LocalKey<Cell<Option<MutableState<f32>>>>;
 
 // A window that shows the frames of one app. A test holds the lock of the GPU
@@ -44,15 +53,15 @@ impl Window {
 
     // One turn of the frame loop. Returns whether it drew.
     fn frame(&mut self) -> bool {
-        // The time that a display leaves between two frames.
-        thread::sleep(Duration::from_millis(2));
+        between_frames();
         self.shell.update();
         let renderer = self.shell.renderer();
         if renderer.shows_scene(WIDTH, HEIGHT) {
             return false;
         }
         let outcome = renderer.render_kept_texture(&self.view);
-        assert_eq!(outcome.expect("the frame draws"), PresentOutcome::Presented);
+        let outcome = outcome.expect("the frame draws");
+        assert_eq!(outcome, PresentOutcome::Presented, "the frame is whole");
         let stats = renderer.last_frame_stats().expect("frame stats");
         self.bands.push(stats.effect_bands);
         true
@@ -235,7 +244,7 @@ fn the_present_thread_paints_between_its_frames() {
     let mut turns = 0;
     while turns == 0 || shell.renderer().needs_frame_warmup() || shell.renderer().awaits_pipelines()
     {
-        thread::sleep(Duration::from_millis(2));
+        between_frames();
         turns += 1;
         assert!(turns < 2000, "the page asks for frames for good");
         shell.update();
