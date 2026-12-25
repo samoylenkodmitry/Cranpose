@@ -21,8 +21,46 @@ pub(crate) struct BufferUploads {
     window_frames: u32,
     belt_unfinished: bool,
     belt_unrecalled: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    bulk_phase: BulkUploadPhase,
     #[cfg(any(target_arch = "wasm32", test))]
     queued: QueuedWrites,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Default)]
+enum BulkUploadPhase {
+    #[default]
+    Idle,
+    BurstFrame,
+    AfterBulk,
+    SustainedFrame,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl BulkUploadPhase {
+    // Only an isolated burst takes the one-shot staging path; consecutive
+    // heavy frames stay on the belt so its chunks are reused instead of
+    // allocating and freeing a large buffer every frame.
+    fn take_bulk(&mut self) -> bool {
+        match *self {
+            Self::Idle | Self::BurstFrame => {
+                *self = Self::BurstFrame;
+                true
+            }
+            Self::AfterBulk | Self::SustainedFrame => {
+                *self = Self::SustainedFrame;
+                false
+            }
+        }
+    }
+
+    fn end_frame(&mut self) {
+        *self = match *self {
+            Self::Idle | Self::AfterBulk => Self::Idle,
+            Self::BurstFrame | Self::SustainedFrame => Self::AfterBulk,
+        };
+    }
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -109,6 +147,7 @@ impl BufferUploads {
         if bytes.len() >= BULK_UPLOAD_BYTES
             && (bytes.len() as u64).is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
             && offset.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+            && self.bulk_phase.take_bulk()
         {
             return write_bulk(device, encoder, destination, offset, bytes);
         }
@@ -297,6 +336,8 @@ impl BufferUploads {
             self.retained_workload = self.retained_workload.max(self.frame_bytes);
         }
         self.frame_bytes = 0;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.bulk_phase.end_frame();
     }
 
     pub(crate) fn trim_idle(&mut self) {
@@ -305,6 +346,10 @@ impl BufferUploads {
             self.retained_workload = 0;
             self.window_peak = 0;
             self.window_frames = 0;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.bulk_phase = BulkUploadPhase::Idle;
+            }
         }
     }
 }
