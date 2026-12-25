@@ -5,7 +5,7 @@ use cranpose_core::{
     collections::{growth_slack::GrowthSlack, map::HashSet},
 };
 use cranpose_render_common::{NodeUpdate, RenderScene, Renderer};
-use cranpose_ui::{GeometrySceneNodes, LayoutNode, MovedSceneNode};
+use cranpose_ui::{GeometrySceneNodes, LayoutNode};
 
 use crate::{
     ShellApp,
@@ -15,6 +15,8 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(crate) enum SurfaceDirtyLane {
     Layout,
+    // Another size or place alone: the children lie in the node as they lay.
+    Resized,
     Moved,
     Draw,
     LayerProperties,
@@ -30,6 +32,7 @@ impl SurfaceDirtyLane {
     ) {
         let update = match self {
             Self::Layout => NodeUpdate::Content,
+            Self::Resized => NodeUpdate::Resized,
             Self::Moved => NodeUpdate::Moved,
             Self::Draw => return surface.scoped_draw_nodes.extend(nodes),
             Self::LayerProperties => return surface.scoped_layer_property_nodes.extend(nodes),
@@ -51,13 +54,14 @@ pub(crate) struct SurfaceRoutingScratch {
     // The nodes of a routing that the scene draws no record of.
     pub(crate) undrawn: Vec<NodeId>,
     pub(crate) window_roots: cranpose_ui::WindowRootRoutingScratch,
-    // `REGROUPED` and `LAID_OUT`, while a layout pass is routed.
-    pub(crate) pass_marks: NodeMarks,
-    // Each surface's count of updates before the pass was routed, and before
-    // the nodes it reshaped were.
-    pub(crate) update_starts: Vec<(usize, usize)>,
-    // The nodes a scene draws a child within that left it.
-    pub(crate) parted: Vec<NodeId>,
+    // The update that a layout lane routing gave each node, while the moved
+    // lane after it is routed.
+    pub(crate) laid_out: NodeMarks,
+    // Each surface's count of updates before that routing.
+    pub(crate) laid_out_starts: Vec<usize>,
+    // The nodes of a layout pass whose children the scene has to look at: a
+    // child left them or lies elsewhere in them.
+    pub(crate) regrouped: Vec<NodeId>,
     // The window roots' revision at the last routing of a layout pass.
     pub(crate) window_roots_seen: u64,
     pub(crate) moved: Vec<NodeId>,
@@ -69,7 +73,7 @@ impl SurfaceRoutingScratch {
         self.attached.trim_growth_slack();
         self.owners.trim_growth_slack();
         self.moved.trim_growth_slack();
-        self.parted.trim_growth_slack();
+        self.regrouped.trim_growth_slack();
         self.undrawn.trim_growth_slack();
         self.seen.trim_growth_slack();
     }
@@ -209,17 +213,17 @@ fn route_to_owners<R: Renderer>(
     }
 }
 
-// The marks of a node in the routing of a layout pass: the pass moved a child
-// that it placed, and the scene update of its surface lays it out again.
-const REGROUPED: u8 = 1;
-const LAID_OUT: u8 = 1 << 1;
+// The mark of a node that waits for `update`; a node without one has `0`.
+const fn mark_of(update: NodeUpdate) -> u8 {
+    update as u8 + 1
+}
 
 // Routes the nodes whose layout a pass was asked for, `asked`, and those the
-// pass laid out again or only moved, `pass`. A node it reshaped alone goes
-// to the scene with the children it has. A moved node is left out when
-// the scene update of its surface lays out its placer again: that update
-// places every child of the placer's layer anew, so the node's own record
-// would be found and settled there and nowhere else.
+// pass laid out again or only moved, `pass`. A node it reshaped goes to the
+// scene with the children as they are, unless one of them left or moved. A
+// moved node is left out when the scene update of its surface lays out its
+// placer again: that update places every child of the placer's layer anew, so
+// the node's own record would be found and settled there and nowhere else.
 pub(crate) fn route_geometry_scene_nodes<R: Renderer>(
     app: &mut ShellApp,
     surfaces: &mut [RootSurface<R>],
@@ -227,84 +231,61 @@ pub(crate) fn route_geometry_scene_nodes<R: Renderer>(
     pass: &GeometrySceneNodes,
     scratch: &mut SurfaceRoutingScratch,
 ) {
-    let updates = |surface: &RootSurface<R>| surface.scene_updates.len();
-    scratch.update_starts.clear();
+    scratch.laid_out_starts.clear();
     scratch
-        .update_starts
-        .extend(surfaces.iter().map(|surface| (updates(surface), 0)));
+        .laid_out_starts
+        .extend(surfaces.iter().map(|surface| surface.scene_updates.len()));
     if let Some(index) = sole_surface(app, surfaces) {
         surfaces[index].reserve_updates(asked.len() + pass.reshaped.len() + pass.moved.len());
     }
     route_nodes_by_surface(app, surfaces, asked, SurfaceDirtyLane::Layout, scratch);
-    let reshaped = !pass.reshaped.is_empty();
-    if !pass.unplaced.is_empty() || reshaped && window_roots_changed(app, scratch) {
+    if !pass.unplaced.is_empty() || !pass.reshaped.is_empty() && window_roots_changed(app, scratch)
+    {
         route_parted_nodes(app, surfaces, &pass.unplaced, scratch);
     }
-    if reshaped {
-        for (surface, (_, reshaped)) in surfaces.iter().zip(&mut scratch.update_starts) {
-            *reshaped = updates(surface);
-        }
-        let lane = SurfaceDirtyLane::Layout;
-        route_pass_nodes(app, surfaces, &pass.reshaped, lane, scratch);
+    route_pass_nodes(
+        app,
+        surfaces,
+        &pass.reshaped,
+        SurfaceDirtyLane::Resized,
+        scratch,
+    );
+    if pass.moved.is_empty() {
+        return;
     }
     let mut routed = std::mem::take(&mut scratch.moved);
+    let mut regrouped = std::mem::take(&mut scratch.regrouped);
     routed.clear();
-    if !pass.moved.is_empty() {
-        note_moved_alone(app, surfaces, &pass.moved, scratch, &mut routed);
-    }
-    if reshaped {
+    regrouped.clear();
+    {
         let applier = app.composition.applier_mut();
-        let regrouped = |node| {
-            !pass.moved.is_empty() && scratch.pass_marks.get(&applier, node) & REGROUPED != 0
-        };
-        for (surface, &(_, reshaped)) in surfaces.iter_mut().zip(&scratch.update_starts) {
-            for (node, update) in held_updates(surface, reshaped) {
-                if !regrouped(*node) {
-                    *update = NodeUpdate::Resized;
-                }
+        scratch.laid_out.reset(&applier);
+        for (surface, &start) in surfaces.iter().zip(&scratch.laid_out_starts) {
+            for &(node, update) in &surface.scene_updates[start..] {
+                scratch.laid_out.set(&applier, node, mark_of(update));
+            }
+        }
+        let window_roots = !app.app_context.window_roots().is_empty();
+        for siblings in pass.moved.chunk_by(|a, b| a.placer == b.placer) {
+            let nodes = siblings.iter().map(|moved| moved.node);
+            let placer = siblings[0].placer;
+            let mark = placer.map_or(0, |placer| scratch.laid_out.get(&applier, placer));
+            if mark == mark_of(NodeUpdate::Resized) {
+                regrouped.extend(placer);
+            }
+            if mark == 0 {
+                routed.extend(nodes);
+            } else if window_roots {
+                routed.extend(nodes.filter(|&node| is_window_root(&applier, node)));
             }
         }
     }
-    if !routed.is_empty() {
-        route_pass_nodes(app, surfaces, &routed, SurfaceDirtyLane::Moved, scratch);
-    }
+    // The scene update merges the two updates of such a node.
+    let lane = SurfaceDirtyLane::Layout;
+    route_pass_nodes(app, surfaces, &regrouped, lane, scratch);
+    route_pass_nodes(app, surfaces, &routed, SurfaceDirtyLane::Moved, scratch);
     scratch.moved = routed;
-}
-
-// Adds to `alone` the nodes of `moved` whose placer the routed updates do not
-// lay out again, and marks each placer as regrouped.
-fn note_moved_alone<R: Renderer>(
-    app: &mut ShellApp,
-    surfaces: &[RootSurface<R>],
-    moved: &[MovedSceneNode],
-    scratch: &mut SurfaceRoutingScratch,
-    alone: &mut Vec<NodeId>,
-) {
-    let applier = app.composition.applier_mut();
-    let marks = &mut scratch.pass_marks;
-    marks.reset(&applier);
-    for (surface, &(start, _)) in surfaces.iter().zip(&scratch.update_starts) {
-        for &(node, _) in &surface.scene_updates[start..] {
-            marks.set(&applier, node, LAID_OUT);
-        }
-    }
-    let window_roots = !app.app_context.window_roots().is_empty();
-    // The children one node placed come together: their placer is looked up
-    // once.
-    let mut last_placer = None;
-    for &moved in moved {
-        let placed_again = moved.placer.is_some_and(|placer| match last_placer {
-            Some((last, laid_out)) if last == placer => laid_out,
-            _ => {
-                let laid_out = marks.add(&applier, placer, REGROUPED) & LAID_OUT != 0;
-                last_placer = Some((placer, laid_out));
-                laid_out
-            }
-        });
-        if !placed_again || window_roots && is_window_root(&applier, moved.node) {
-            alone.push(moved.node);
-        }
-    }
+    scratch.regrouped = regrouped;
 }
 
 // Whether a node became a window root, or ceased to be one, since the last
@@ -325,7 +306,7 @@ fn route_parted_nodes<R: Renderer>(
     unplaced: &[NodeId],
     scratch: &mut SurfaceRoutingScratch,
 ) {
-    let mut parted = std::mem::take(&mut scratch.parted);
+    let mut parted = std::mem::take(&mut scratch.regrouped);
     parted.clear();
     let window_roots = app.app_context.window_roots().entries();
     let left = unplaced.iter().copied();
@@ -336,20 +317,8 @@ fn route_parted_nodes<R: Renderer>(
                 .filter_map(|surface| surface.renderer.scene().drawn_parent(node)),
         );
     }
-    route_nodes_by_surface(app, surfaces, &parted, SurfaceDirtyLane::Layout, scratch);
-    scratch.parted = parted;
-}
-
-// The updates of `surface` from `start` on; none when it owes its scene, whose
-// one update is that of the whole.
-fn held_updates<R: Renderer>(
-    surface: &mut RootSurface<R>,
-    start: usize,
-) -> &mut [(NodeId, NodeUpdate)] {
-    match surface.scene_records {
-        SceneRecords::Held => &mut surface.scene_updates[start..],
-        SceneRecords::Owed => &mut [],
-    }
+    route_pass_nodes(app, surfaces, &parted, SurfaceDirtyLane::Layout, scratch);
+    scratch.regrouped = parted;
 }
 
 // Routes the nodes a layout pass noted. The pass reached them from the root,
@@ -370,7 +339,6 @@ fn route_pass_nodes<R: Renderer>(
     }
 }
 
-/// Whether `node` is a window root, which goes to a surface of its own.
 fn is_window_root(applier: &MemoryApplier, node: NodeId) -> bool {
     applier.get_ref(node).is_ok_and(|node| {
         let node: &dyn std::any::Any = node;
