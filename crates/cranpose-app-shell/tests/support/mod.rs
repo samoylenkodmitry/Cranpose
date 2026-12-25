@@ -31,12 +31,12 @@ pub(crate) fn checking_shell(
     content: impl FnMut() + 'static,
 ) -> (AppShell<CheckingRenderer>, SceneChecks) {
     let checks = SceneChecks::default();
+    let mut renderer = CheckingRenderer::new(&checks);
+    if !check {
+        renderer.mismatches = None;
+    }
     let shell = AppShell::new_with_size(
-        CheckingRenderer {
-            scene: Scene::new(),
-            rebuilds: Rc::clone(&checks.rebuilds),
-            mismatches: check.then(|| Rc::clone(&checks.mismatches)),
-        },
+        renderer,
         location_key(file!(), line!(), column!()),
         content,
         (320, 240),
@@ -47,10 +47,11 @@ pub(crate) fn checking_shell(
 
 pub(crate) fn scene_signature(layer: LayerRef<'_>, out: &mut Vec<String>) {
     out.push(format!(
-        "layer {:?} {:?} {:?}",
+        "layer {:?} {:?} {:?} {:?}",
         layer.node_id(),
         layer.local_bounds(),
-        layer.transform_to_parent()
+        layer.transform_to_parent(),
+        layer.graphics_layer()
     ));
     items_signature(layer, out);
 }
@@ -83,6 +84,15 @@ fn items_signature(layer: LayerRef<'_>, out: &mut Vec<String>) {
             }
         }
     }
+    for leaf in layer.owned_leaves() {
+        out.push(format!(
+            "owned {:?} {:?} {:?} {:?}",
+            leaf.node_id(),
+            leaf.origin(),
+            leaf.size(),
+            leaf.item_range()
+        ));
+    }
 }
 
 pub(crate) fn signature_of(root: Option<LayerRef<'_>>) -> Option<Vec<String>> {
@@ -94,6 +104,15 @@ pub(crate) fn signature_of(root: Option<LayerRef<'_>>) -> Option<Vec<String>> {
 }
 
 impl CheckingRenderer {
+    // A renderer that counts its rebuilds and mismatches in `checks`.
+    pub(crate) fn new(checks: &SceneChecks) -> Self {
+        Self {
+            scene: Scene::new(),
+            rebuilds: Rc::clone(&checks.rebuilds),
+            mismatches: Some(Rc::clone(&checks.mismatches)),
+        }
+    }
+
     // Builds the scene again with `rebuild` and counts the rebuild.
     fn rebuild(
         &mut self,

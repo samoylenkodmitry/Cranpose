@@ -34,15 +34,24 @@ use crate::{
     },
 };
 
+// Whether a translate step pairs the children of a container with the
+// records that it holds of them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChildPairing {
+    Needed,
+    // The update says that the children stay as they are.
+    Spared,
+}
+
 pub(super) fn translate_tracking_hits(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
-    layer: RecordId,
+    (layer, pairing): (RecordId, ChildPairing),
     dirty_nodes: &mut DirtyNodes,
     ancestors: TranslateAncestorContext<'_>,
 ) -> Option<GraphChanges> {
     let held = holds_hit_geometry(store.layer(layer));
-    try_translate_scrolled_layer(applier, store, layer, dirty_nodes, ancestors)
+    try_translate_scrolled_layer(applier, store, (layer, pairing), dirty_nodes, ancestors)
         .then(|| GraphChanges::hits(held || holds_hit_geometry(store.layer(layer))))
 }
 
@@ -69,7 +78,7 @@ struct WrapperChain {
 fn prepare_translate_layer(
     applier: &MemoryApplier,
     store: &mut SceneStore,
-    (container, wrapping): (RecordId, Wrapping),
+    (container, wrapping, pairing): (RecordId, Wrapping, ChildPairing),
     dirty_nodes: &mut DirtyNodes,
     ancestors: TranslateAncestorContext<'_>,
     data: &SnapshotNodeData<'_>,
@@ -106,6 +115,7 @@ fn prepare_translate_layer(
         layout_state: &layout_state,
         modifier_slices,
         fresh_children: *fresh_children,
+        pairing,
         ancestors,
     };
     prepare_mixed_branch(
@@ -122,7 +132,7 @@ fn prepare_translate_layer(
 fn try_translate_scrolled_layer(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
-    container: RecordId,
+    (container, pairing): (RecordId, ChildPairing),
     dirty_nodes: &mut DirtyNodes,
     ancestors: TranslateAncestorContext<'_>,
 ) -> bool {
@@ -134,19 +144,20 @@ fn try_translate_scrolled_layer(
             applier,
             store,
             node_id,
-            container,
+            (container, pairing),
             dirty_nodes,
             ancestors,
         );
     }
-    try_translate_wrapped_layer(applier, store, node_id, container, dirty_nodes, ancestors)
+    let target = (container, pairing);
+    try_translate_wrapped_layer(applier, store, node_id, target, dirty_nodes, ancestors)
 }
 
 fn try_translate_bare_layer(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
     node_id: NodeId,
-    container: RecordId,
+    (container, pairing): (RecordId, ChildPairing),
     dirty_nodes: &mut DirtyNodes,
     ancestors: TranslateAncestorContext<'_>,
 ) -> bool {
@@ -160,7 +171,7 @@ fn try_translate_bare_layer(
             match prepare_translate_layer(
                 applier,
                 store,
-                (container, Wrapping::Bare),
+                (container, Wrapping::Bare, pairing),
                 dirty_nodes,
                 ancestors,
                 &data,
@@ -229,7 +240,7 @@ fn try_translate_wrapped_layer(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
     node_id: NodeId,
-    container: RecordId,
+    (container, pairing): (RecordId, ChildPairing),
     dirty_nodes: &mut DirtyNodes,
     ancestors: TranslateAncestorContext<'_>,
 ) -> bool {
@@ -262,7 +273,7 @@ fn try_translate_wrapped_layer(
                 let slices_write = prepare_translate_layer(
                     applier,
                     store,
-                    (inner, Wrapping::Wrapped),
+                    (inner, Wrapping::Wrapped, pairing),
                     dirty_nodes,
                     ancestors,
                     &data,
@@ -656,7 +667,21 @@ pub(super) struct TranslateInputs<'a, 's> {
     pub(super) layout_state: &'a LayoutState,
     pub(super) modifier_slices: &'a super::SlicesView<'s>,
     pub(super) fresh_children: super::SnapshotChildren<'a>,
+    pub(super) pairing: ChildPairing,
     pub(super) ancestors: TranslateAncestorContext<'a>,
+}
+
+impl TranslateInputs<'_, '_> {
+    // Whether the step takes the children of `container` as they are: the
+    // update spares their pairing and the container passes them the same as
+    // before. A subcompose node may order its children anew in a pass that
+    // nothing asked for, so its children are always paired.
+    pub(super) fn leaves_children(&self, container: LayerRef<'_>) -> bool {
+        self.pairing == ChildPairing::Spared
+            && matches!(self.fresh_children, super::SnapshotChildren::Packed(_))
+            && container.content_offset() == self.layout_state.content_offset()
+            && !container.has_origin_sinks()
+    }
 }
 
 pub(super) fn publish_translated_geometry_for(
