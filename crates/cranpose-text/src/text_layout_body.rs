@@ -96,12 +96,26 @@ impl TextLayoutBody {
         self.0.lines.baselines()
     }
 
+    /// Whether the paragraph carries an explicit hold range so `holds_wrap`
+    /// does not depend on storing the original wrap width.
+    #[inline]
+    pub fn has_hold(&self) -> bool {
+        self.0.hold().is_some()
+    }
+
     /// Whether the paragraph wrapped at `current_wrap` breaks into the same
     /// lines between `target`.
     #[inline]
     pub fn holds_wrap(&self, current_wrap: f32, target: (f32, f32)) -> bool {
         let target_wrap = self.0.wrap_width(target.0, target.1);
         self.0.holds_wrap(current_wrap, target_wrap)
+    }
+
+    /// Whether a paragraph with an explicit hold range (`has_hold() == true`)
+    /// breaks into the same lines between `target`.
+    #[inline]
+    pub fn holds_held(&self, target: (f32, f32)) -> bool {
+        self.holds_wrap(f32::NAN, target)
     }
 
     /// Whether the paragraph laid out between `current` breaks into the same
@@ -117,6 +131,19 @@ impl TextLayoutBody {
     /// its lines.
     #[inline]
     pub fn kept_width_range(&self, (min_width, max_width): (f32, f32)) -> (f32, (f32, f32)) {
+        let body = &self.0;
+        if body.lines.is_single() && body.follows_max() && min_width < max_width {
+            let width = body.content_width.max(min_width);
+            if width <= max_width {
+                return (width, (width, f32::INFINITY));
+            }
+        }
+        self.kept_width_range_slow((min_width, max_width))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn kept_width_range_slow(&self, (min_width, max_width): (f32, f32)) -> (f32, (f32, f32)) {
         let wrap = self.0.wrap_width(min_width, max_width);
         let width = self.0.width_at(wrap, min_width);
         let kept = self.0.max_widths_kept_at(min_width, wrap, width);
@@ -190,23 +217,6 @@ impl TextLayoutBody {
         TextLayout::from_arc_and_widths(Arc::clone(&self.0), (min_width, max_width))
     }
 
-    /// Computes width, wrap, overflow, and paint metadata for `widths` without
-    /// cloning the underlying `Arc`.
-    #[inline]
-    pub fn metrics_at(&self, (min_width, max_width): (f32, f32)) -> (f32, f32, bool, bool, bool) {
-        let wrap = self.0.wrap_width(min_width, max_width);
-        let width = self.0.width_at(wrap, min_width);
-        let did_overflow_width = self.0.widest > width || width > max_width;
-        let (synthesizes, has_glyphs) = self.0.draw_flags();
-        (width, wrap, did_overflow_width, synthesizes, has_glyphs)
-    }
-
-    /// Whether the paragraph had more lines than its line limit.
-    #[inline]
-    pub fn did_overflow_height(&self) -> bool {
-        self.0.did_overflow_height()
-    }
-
     /// The synthesized bold or italic style requested by glyphs in this body.
     #[inline]
     pub fn synthesized_style(&self) -> SynthesizedStyle {
@@ -246,17 +256,16 @@ impl TextLayout {
     /// Updates `self` in place from `body` at `widths`, skipping `Arc`
     /// reference-count traffic when `self` already holds the same body.
     #[inline]
-    pub fn assign_body(&mut self, body: &TextLayoutBody, widths: (f32, f32)) {
+    pub fn assign_body(&mut self, body: &TextLayoutBody, (min_width, max_width): (f32, f32)) {
         if !Arc::ptr_eq(&self.body, &body.0) {
             self.body = Arc::clone(&body.0);
         }
-        (
-            self.width,
-            self.wrap,
-            self.did_overflow_width,
-            self.synthesizes,
-            self.has_glyphs,
-        ) = body.metrics_at(widths);
+        let wrap = body.0.wrap_width(min_width, max_width);
+        let width = body.0.width_at(wrap, min_width);
+        self.width = width;
+        self.wrap = wrap;
+        self.did_overflow_width = body.0.widest > width || width > max_width;
+        (self.synthesizes, self.has_glyphs) = body.0.draw_flags();
     }
 
     /// Moves the underlying shared body out as a [`TextLayoutBody`] for

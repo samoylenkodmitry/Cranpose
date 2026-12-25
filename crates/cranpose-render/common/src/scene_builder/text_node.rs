@@ -20,7 +20,7 @@ use crate::{
 pub(super) const TEXT_CLIP_PAD: f32 = 1.0;
 
 // Whether `slices` draw measurable text with positive width at `size`.
-#[inline]
+#[inline(never)]
 pub(super) fn slices_draws_text(slices: &SlicesView<'_>, size: Size) -> bool {
     slices.has_text()
         && slices
@@ -130,8 +130,13 @@ fn text_node_from_ref(node_id: NodeId, drawn: &DrawnTextRef<'_>) -> Option<TextP
     if drawn.rect.width <= 0.0 {
         return None;
     }
-    let placement = TextPlacement::of(drawn);
     let layout = drawn.layout.to_layout();
+    let placement = TextPlacement::of_layout(
+        drawn.rect,
+        drawn.overflow,
+        drawn.pan_offset(drawn.rect.size()),
+        &layout,
+    );
     let font_size = drawn
         .visual_style
         .resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE);
@@ -153,6 +158,7 @@ fn text_node_from_ref(node_id: NodeId, drawn: &DrawnTextRef<'_>) -> Option<TextP
     }))
 }
 
+#[inline(never)]
 pub(super) fn text_node_from_slices(
     node_id: NodeId,
     slices: &SlicesView<'_>,
@@ -167,6 +173,7 @@ pub(super) fn text_node_from_slices(
 // style that stays keeps its paint, for the same text and for another without
 // spans, as a ticker shows each frame. False, leaving `drawn` as it was, when
 // the node draws no text now.
+#[inline(never)]
 pub(super) fn refresh_text_node_from_slices(
     drawn: &mut TextPrimitiveNode,
     node_id: NodeId,
@@ -193,14 +200,19 @@ pub(super) fn refresh_text_node_from_slices(
                 *drawn = next;
                 return true;
             }
-            let placement = TextPlacement::of(&text);
             if !same_text {
                 drawn.render_text = Arc::clone(text.text);
             }
+            text.layout.assign_to(&mut drawn.layout);
+            let placement = TextPlacement::of_layout(
+                text.rect,
+                text.overflow,
+                text.pan_offset(text.rect.size()),
+                &drawn.layout,
+            );
             drawn.rect = placement.rect;
             drawn.set_clip(placement.clip);
             drawn.set_overflow(placement.overflow);
-            text.layout.assign_to(&mut drawn.layout);
             true
         })
         .unwrap_or(false)
@@ -214,23 +226,23 @@ struct TextPlacement {
 }
 
 impl TextPlacement {
-    // Where `text` draws. Inline: every text node places its text each time
-    // the scene takes it.
+    // Where `layout` draws inside `text_rect`. Inline: every text node places
+    // its text each time the scene takes it.
     #[inline]
-    fn of(text: &DrawnTextRef<'_>) -> Self {
-        let text_rect = text.rect;
-        let overflow = text.overflow;
-        let pan = text.pan_offset(text_rect.size());
+    fn of_layout(
+        text_rect: Rect,
+        overflow: TextOverflow,
+        pan: Option<Point>,
+        layout: &cranpose_text::TextLayout,
+    ) -> Self {
         let moved = pan.unwrap_or(Point::ZERO);
-        let (width, height, did_overflow_width, did_overflow_height) =
-            text.layout.placement_metrics();
         // The layout aligns its lines across its own width; it draws from the
         // content's corner.
         let rect = Rect {
             x: text_rect.x - moved.x,
             y: text_rect.y - moved.y,
-            width,
-            height,
+            width: layout.width(),
+            height: layout.height(),
         };
         let text_bounds = Rect {
             height: text_rect.height.max(0.0),
@@ -241,8 +253,8 @@ impl TextPlacement {
         let overflows = || {
             rect.width > text_bounds.width
                 || rect.height > text_bounds.height
-                || did_overflow_width
-                || did_overflow_height
+                || layout.did_overflow_width()
+                || layout.did_overflow_height()
         };
         let clip = (pan.is_some() || (overflow != TextOverflow::Visible && overflows()))
             .then(|| pad_clip_rect(text_bounds));

@@ -44,28 +44,6 @@ impl DrawnLayoutRef<'_> {
         }
     }
 
-    /// Returns `(width, height, did_overflow_width, did_overflow_height)`.
-    #[inline]
-    pub fn placement_metrics(self) -> (f32, f32, bool, bool) {
-        match self {
-            Self::Compact { body, widths } => {
-                let (width, _, did_overflow_width, _, _) = body.metrics_at(widths);
-                (
-                    width,
-                    body.height(),
-                    did_overflow_width,
-                    body.did_overflow_height(),
-                )
-            }
-            Self::Prepared(layout) => (
-                layout.width(),
-                layout.height(),
-                layout.did_overflow_width(),
-                layout.did_overflow_height(),
-            ),
-        }
-    }
-
     /// The synthesized bold or italic style requested by glyphs in this layout.
     #[inline]
     pub fn synthesized_style(self) -> SynthesizedStyle {

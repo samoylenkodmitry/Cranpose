@@ -296,37 +296,34 @@ impl TextService {
         }
     }
 
-    // Keeps `text` and `bodies`/`layouts`, what a text that changed gave up,
-    // for the next changed texts.
-    pub(crate) fn retire_many(
+    // Retires one `TextLayoutBody` or `Rc<PreparedTextLayout>` from a node's
+    // multi-width cache, returning whether `text` is still pinned by a shared
+    // prepared layout.
+    pub(crate) fn retire_cached_entry(
         &self,
-        text: AnnotatedString,
-        bodies: impl IntoIterator<Item = TextLayoutBody>,
-        layouts: impl IntoIterator<Item = Rc<PreparedTextLayout>>,
-    ) {
-        let mut kept_string = false;
-        {
-            let mut retired = self.retired.borrow_mut();
-            for body in bodies {
-                if body.strong_count() <= 2 {
-                    retired.retire(body);
-                }
+        text: &AnnotatedString,
+        body: Option<TextLayoutBody>,
+        layout: Option<Rc<PreparedTextLayout>>,
+    ) -> bool {
+        if let Some(body) = body {
+            if body.strong_count() <= 2 {
+                self.retired.borrow_mut().retire(body);
             }
-            for layout in layouts {
-                match Rc::try_unwrap(layout) {
-                    Ok(mut free) => {
-                        free.take_text();
-                        let body = free.layout.into_body();
-                        if body.strong_count() <= 2 {
-                            retired.retire(body);
-                        }
-                    }
-                    Err(shared) => kept_string |= Arc::ptr_eq(&shared.text, text.render_string()),
-                }
-            }
+            return false;
         }
-        if !kept_string {
-            self.retired_strings.borrow_mut().retire_text(text);
+        let Some(layout) = layout else {
+            return false;
+        };
+        match Rc::try_unwrap(layout) {
+            Ok(mut free) => {
+                free.take_text();
+                let body = free.layout.into_body();
+                if body.strong_count() <= 2 {
+                    self.retired.borrow_mut().retire(body);
+                }
+                false
+            }
+            Err(shared) => Arc::ptr_eq(&shared.text, text.render_string()),
         }
     }
 

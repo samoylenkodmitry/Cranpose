@@ -127,7 +127,9 @@ impl TextPreparedLayoutHandle {
         rect: cranpose_ui_graphics::Rect,
         visit: &mut dyn FnMut(crate::DrawnTextRef<'_>),
     ) -> bool {
-        self.borrow_node().with_drawn_text(rect, visit)
+        self.borrow_node()
+            .with_drawn_text(rect, |text| visit(text))
+            .is_some()
     }
 }
 
@@ -397,13 +399,13 @@ impl TextModifierNode {
     }
 
     #[inline]
-    fn visit_drawn_entry(
+    fn visit_drawn_entry<R>(
         &self,
         entry: &MeasuredEntry<'_>,
         rare: Option<&RareTextOptions>,
         rect: cranpose_ui_graphics::Rect,
-        visit: &mut dyn FnMut(crate::DrawnTextRef<'_>),
-    ) {
+        visit: impl FnOnce(crate::DrawnTextRef<'_>) -> R,
+    ) -> R {
         match entry {
             MeasuredEntry::Compact { widths, body } => visit(crate::DrawnTextRef::new(
                 rect,
@@ -514,22 +516,22 @@ impl TextModifierNode {
     // Visits the text drawn for `rect` by reference without cloning `Arc`
     // handles or allocating an `Rc<PreparedTextLayout>`.
     #[inline]
-    pub(crate) fn with_drawn_text(
+    pub(crate) fn with_drawn_text<R>(
         &self,
         rect: cranpose_ui_graphics::Rect,
-        visit: &mut dyn FnMut(crate::DrawnTextRef<'_>),
-    ) -> bool {
+        visit: impl FnOnce(crate::DrawnTextRef<'_>) -> R,
+    ) -> Option<R> {
         let now = LayoutStamp::now();
-        let visited = self.with_cache(|cache| {
-            let Some(entry) = cache.measured_entry(now) else {
-                return false;
-            };
-            self.visit_drawn_entry(&entry, cache.rare(), rect, visit);
-            true
-        });
-        visited || self.with_drawn_text_anew(now, rect, visit)
+        self.with_cache_mut(|cache| {
+            if !cache.has_measured_entry(now) && !self.ensure_measured(cache, now) {
+                return None;
+            }
+            let entry = cache.measured_entry(now)?;
+            Some(self.visit_drawn_entry(&entry, cache.rare(), rect, visit))
+        })
     }
 
+    #[inline(never)]
     fn ensure_measured(&self, cache: &mut TextLayoutCache, now: LayoutStamp) -> bool {
         let Some(bounds) = cache.measured_bounds() else {
             return false;
@@ -555,25 +557,6 @@ impl TextModifierNode {
             }
             MeasuredEntry::Prepared(layout) => Some(Rc::clone(layout)),
         }
-    }
-
-    #[inline(never)]
-    fn with_drawn_text_anew(
-        &self,
-        now: LayoutStamp,
-        rect: cranpose_ui_graphics::Rect,
-        visit: &mut dyn FnMut(crate::DrawnTextRef<'_>),
-    ) -> bool {
-        self.with_cache_mut(|cache| {
-            if !self.ensure_measured(cache, now) {
-                return false;
-            }
-            let Some(entry) = cache.measured_entry(now) else {
-                return false;
-            };
-            self.visit_drawn_entry(&entry, cache.rare(), rect, visit);
-            true
-        })
     }
 
     #[cold]

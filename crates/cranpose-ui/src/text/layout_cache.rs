@@ -53,8 +53,9 @@ impl CachedEntry {
 }
 
 // Up to two cached layouts of one text at different widths, newest first.
-// Single-width entries sit inline in 16 B so `PassAgedCache` slots stay small
-// and avoid `memcpy` traffic on eviction and pass aging.
+// Single-width entries and common two-width entries (two held compact bodies or
+// two prepared layouts) sit inline in 24 B with zero heap allocation, keeping
+// `PassAgedCache` slots at the exact same size as `SmallVec<[Rc; 2]>`.
 #[derive(Default)]
 enum Widths {
     #[default]
@@ -63,11 +64,13 @@ enum Widths {
         wrap: f32,
         body: TextLayoutBody,
     },
+    TwoHeldCompact(TextLayoutBody, TextLayoutBody),
     OnePrepared(Rc<PreparedTextLayout>),
-    Two(Box<[CachedEntry; 2]>),
+    TwoPrepared(Rc<PreparedTextLayout>, Rc<PreparedTextLayout>),
+    TwoBoxed(Box<[CachedEntry; 2]>),
 }
 
-const _: () = assert!(size_of::<Widths>() <= 16, "Widths stays at most 16 B");
+const _: () = assert!(size_of::<Widths>() <= 24, "Widths stays at most 24 B");
 
 impl Widths {
     #[inline]
@@ -92,7 +95,43 @@ impl Widths {
             Self::OnePrepared(prepared) => prepared
                 .holds(frame)
                 .then(|| CachedEntry::Prepared(Rc::clone(prepared))),
-            Self::Two(pair) => pair.iter().find(|entry| entry.matches(frame)).cloned(),
+            _ => self.find_two(frame),
+        }
+    }
+
+    #[inline(never)]
+    fn find_two(&self, frame: TextFrame) -> Option<CachedEntry> {
+        let target = (frame.min_width, frame.max_width);
+        let unbounded_height = frame.max_height.to_bits() == f32::INFINITY.to_bits();
+        match self {
+            Self::TwoHeldCompact(first, second) => {
+                if !unbounded_height {
+                    return None;
+                }
+                let matched = if first.holds_held(target) {
+                    first
+                } else if second.holds_held(target) {
+                    second
+                } else {
+                    return None;
+                };
+                Some(CachedEntry::Compact {
+                    wrap: f32::NAN,
+                    body: matched.clone(),
+                })
+            }
+            Self::TwoPrepared(first, second) => {
+                let matched = if first.holds(frame) {
+                    first
+                } else if second.holds(frame) {
+                    second
+                } else {
+                    return None;
+                };
+                Some(CachedEntry::Prepared(Rc::clone(matched)))
+            }
+            Self::TwoBoxed(pair) => pair.iter().find(|entry| entry.matches(frame)).cloned(),
+            _ => None,
         }
     }
 
@@ -100,21 +139,35 @@ impl Widths {
     // Out of line, as only a text laid out at another width gets here.
     #[inline(never)]
     fn push_front(&mut self, newest: CachedEntry) {
-        if let Self::Two(pair) = self {
+        if let Self::TwoBoxed(pair) = self {
             let prev = std::mem::replace(&mut pair[0], newest);
             pair[1] = prev;
             return;
         }
-        let prev = match std::mem::take(self) {
-            Self::OneCompact { wrap, body } => CachedEntry::Compact { wrap, body },
-            Self::OnePrepared(prepared) => CachedEntry::Prepared(prepared),
-            Self::Empty => {
-                *self = Self::from_entry(newest);
-                return;
+        *self = match (std::mem::take(self), newest) {
+            (Self::Empty, newest) => Self::from_entry(newest),
+            (
+                Self::OneCompact { body: prev, .. } | Self::TwoHeldCompact(prev, _),
+                CachedEntry::Compact { body: next, .. },
+            ) if prev.has_hold() && next.has_hold() => Self::TwoHeldCompact(next, prev),
+            (Self::OnePrepared(prev) | Self::TwoPrepared(prev, _), CachedEntry::Prepared(next)) => {
+                Self::TwoPrepared(next, prev)
             }
-            Self::Two(_) => unreachable!("handled above"),
+            (prev, newest) => {
+                let first = match prev {
+                    Self::OneCompact { wrap, body } => CachedEntry::Compact { wrap, body },
+                    Self::TwoHeldCompact(body, _) => CachedEntry::Compact {
+                        wrap: f32::NAN,
+                        body,
+                    },
+                    Self::OnePrepared(prepared) | Self::TwoPrepared(prepared, _) => {
+                        CachedEntry::Prepared(prepared)
+                    }
+                    Self::Empty | Self::TwoBoxed(_) => unreachable!("handled above"),
+                };
+                Self::TwoBoxed(Box::new([newest, first]))
+            }
         };
-        *self = Self::Two(Box::new([newest, prev]));
     }
 
     // The newest layout of a text the full cache let go, when the cache alone
@@ -129,10 +182,16 @@ impl Widths {
             Self::OneCompact { wrap, body } => {
                 (!body.shares_lines()).then_some(CachedEntry::Compact { wrap, body })
             }
-            Self::OnePrepared(prepared) => {
+            Self::TwoHeldCompact(first, _) => {
+                (!first.shares_lines()).then_some(CachedEntry::Compact {
+                    wrap: f32::NAN,
+                    body: first,
+                })
+            }
+            Self::OnePrepared(prepared) | Self::TwoPrepared(prepared, _) => {
                 (Rc::strong_count(&prepared) == 1).then_some(CachedEntry::Prepared(prepared))
             }
-            Self::Two(pair) => {
+            Self::TwoBoxed(pair) => {
                 let [first, _] = *pair;
                 first.is_held_alone().then_some(first)
             }

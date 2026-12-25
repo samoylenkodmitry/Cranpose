@@ -304,24 +304,34 @@ impl KeptLayouts {
     // node measured it between.
     fn retire(
         &mut self,
-    ) -> (
-        SmallVec<[TextLayoutBody; KEPT_LAYOUTS]>,
-        SmallVec<[Rc<PreparedTextLayout>; KEPT_LAYOUTS]>,
+        replaced: AnnotatedString,
+        context: Option<&crate::render_state::AppContext>,
     ) {
         if let Some(bounds) = self.measured_bounds() {
             self.measured = Measured::Replaced {
                 widths: bounds.widths,
             };
         }
-        let mut bodies = SmallVec::new();
-        let mut prepared = SmallVec::new();
+        let mut kept_string = false;
         for kept in self.layouts.drain(..) {
-            match kept.item {
-                KeptItem::Compact { body, .. } => bodies.push(body),
-                KeptItem::Prepared(layout) => prepared.push(layout),
+            if let Some(context) = context {
+                kept_string |= match kept.item {
+                    KeptItem::Compact { body, .. } => {
+                        context
+                            .text
+                            .retire_cached_entry(&replaced, Some(body), None)
+                    }
+                    KeptItem::Prepared(layout) => {
+                        context
+                            .text
+                            .retire_cached_entry(&replaced, None, Some(layout))
+                    }
+                };
             }
         }
-        (bodies, prepared)
+        if !kept_string && let Some(context) = context {
+            context.text.retire_text(replaced);
+        }
     }
 
     // The oldest of the layouts whose size the node does not take, let go
@@ -513,6 +523,17 @@ impl TextLayoutCache {
                 }
             }
             (_, None) => {}
+        }
+    }
+
+    #[inline]
+    pub(super) fn has_measured_entry(&self, now: LayoutStamp) -> bool {
+        match self.cache_part() {
+            Self::OneBody { flags, stamp, .. } => {
+                (*flags & BODY_FLAG_MEASURED) != 0 && u32::from(*stamp) == now.0
+            }
+            Self::Many(kept) => kept.measured().is_some_and(|kept| kept.stamp == now),
+            _ => false,
         }
     }
 
@@ -754,10 +775,7 @@ impl TextLayoutCache {
     ) {
         let part = self.cache_part_mut();
         if let Self::Many(kept) = part {
-            let (bodies, layouts) = kept.retire();
-            if let Some(context) = context {
-                context.text.retire_many(replaced, bodies, layouts);
-            }
+            kept.retire(replaced, context);
             return;
         }
         let unlaid = part

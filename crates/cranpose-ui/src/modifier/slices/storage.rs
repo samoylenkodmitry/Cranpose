@@ -332,21 +332,8 @@ impl<'a> NodeSlices<'a> {
         node_size: Size,
         visit: impl FnOnce(DrawnTextRef<'_>) -> R,
     ) -> Option<R> {
-        let mut visit = Some(visit);
-        let mut result = None;
-        self.with_drawn_text_dyn(node_size, &mut |text| {
-            if let Some(visit) = visit.take() {
-                result = Some(visit(text));
-            }
-        });
-        result
-    }
-
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
-    fn with_drawn_text_dyn(&self, node_size: Size, visit: &mut dyn FnMut(DrawnTextRef<'_>)) {
         match self.0 {
-            Slices::Empty | Slices::SingleBackground { .. } => {}
+            Slices::Empty | Slices::SingleBackground { .. } => None,
             Slices::SingleText {
                 node,
                 ordinal,
@@ -355,16 +342,21 @@ impl<'a> NodeSlices<'a> {
                 let rect = parts
                     .and_then(|parts| parts.placed_coordinator_rect(ordinal as usize, node_size))
                     .unwrap_or_else(|| Rect::from_size(node_size));
-                let _visited: Option<bool> = node.with_node(|node| {
-                    Some(
-                        node.as_any()
-                            .downcast_ref::<TextModifierNode>()?
-                            .with_drawn_text(rect, visit),
-                    )
-                });
+                node.with_node(|node| {
+                    node.as_any()
+                        .downcast_ref::<TextModifierNode>()?
+                        .with_drawn_text(rect, visit)
+                })
             }
             Slices::Shared(shared) => {
-                let _visited: bool = shared.with_drawn_text_dyn(node_size, visit);
+                let mut visit = Some(visit);
+                let mut result = None;
+                let _visited: bool = shared.with_drawn_text_dyn(node_size, &mut |text| {
+                    if let Some(visit) = visit.take() {
+                        result = Some(visit(text));
+                    }
+                });
+                result
             }
         }
     }
