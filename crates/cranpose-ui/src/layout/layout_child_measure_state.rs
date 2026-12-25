@@ -610,7 +610,7 @@ impl LayoutRuntimeState {
         let mut z_index_bits = 0;
         for child in self.child_states() {
             let record = child.record();
-            if child.cache().parent_data_dirty() && record.is_layout_node() {
+            if child.cache().parent_data_dirty() {
                 pass.refresh_child_parent_data(child);
             }
             let offset = if record.measured_this_pass() {

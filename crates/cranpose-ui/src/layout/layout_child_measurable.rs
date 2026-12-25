@@ -60,7 +60,7 @@ impl<'a> ChildMeasurableList<'a> {
     // state's borrow.
     pub(super) fn popup_layer(&self) -> Option<usize> {
         let last = self.children.last()?;
-        if last.cache().parent_data_dirty() && last.record().is_layout_node() {
+        if last.cache().parent_data_dirty() {
             self.pass.refresh_child_parent_data(last);
         }
         last.record()
@@ -207,7 +207,7 @@ impl MeasurableList for ChildMeasurableList<'_> {
 
     fn flex_parent_data(&self, index: usize) -> FlexParentData {
         let child = &self.children[index];
-        if child.cache().parent_data_dirty() && child.record().is_layout_node() {
+        if child.cache().parent_data_dirty() {
             self.pass.refresh_child_parent_data(child);
         }
         child.record().flex_parent_data()
@@ -215,7 +215,7 @@ impl MeasurableList for ChildMeasurableList<'_> {
 
     fn parent_data(&self, index: usize) -> ParentData {
         let child = &self.children[index];
-        if child.cache().parent_data_dirty() && child.record().is_layout_node() {
+        if child.cache().parent_data_dirty() {
             self.pass.refresh_child_parent_data(child);
         }
         child.record().parent_data()

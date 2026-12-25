@@ -11,7 +11,7 @@ use super::{
     MeasuredNode, ModifierChainInputs, OwnSize,
     apparent_size::{AnsweredSizes, Centered},
     coordinator_chain::{ChainMeasureTrace, CoordinatorFrame},
-    coordinator_node::CoordinatorNodes,
+    coordinator_node::{CoordinatorNodes, DirectLayoutKind, DirectPair},
     direct_chain::{AskHold, DirectIntrinsicLeaf, DirectMeasure, HeldLinks, enter_link},
     frame_layout_arena::VecPools,
     layout_child_measurable::ChildMeasurableList,
@@ -96,6 +96,99 @@ impl Drop for RetryInvalidatedGuard {
 // Clears per-pass flags on children if a child measure panics and unwinds
 // before `settle_children` or `discard_layout_measure` runs.
 struct PassCleanup<'a>(&'a [Rc<LayoutParts>]);
+
+enum DirectInlineLinks<'a> {
+    None,
+    One {
+        kind: DirectLayoutKind,
+        words: &'a [u32; cranpose_foundation::PLAIN_WORDS_MAX],
+    },
+    Two {
+        pair: &'a DirectPair,
+        mid: Constraints,
+        links: [(
+            DirectLayoutKind,
+            [u32; cranpose_foundation::PLAIN_WORDS_MAX],
+        ); 2],
+    },
+}
+
+impl<'a> DirectInlineLinks<'a> {
+    fn enter(
+        nodes: &'a CoordinatorNodes,
+        constraints: Constraints,
+        density: f32,
+        initial_held: HeldLinks,
+        leaf: DirectIntrinsicLeaf<'_>,
+    ) -> (Self, Constraints, HeldLinks) {
+        match nodes {
+            CoordinatorNodes::OneDirect { kind, words, .. } => {
+                let (inner, stop) =
+                    enter_link(*kind, words, constraints, density, (nodes, 1, leaf));
+                (
+                    Self::One { kind: *kind, words },
+                    inner,
+                    initial_held.step(0, stop),
+                )
+            }
+            CoordinatorNodes::TwoDirect(pair) => {
+                let (k0, w0) = pair.unpack(0);
+                let (mid, stop0) = enter_link(k0, &w0, constraints, density, (nodes, 1, leaf));
+                let held = initial_held.step(0, stop0);
+                let (k1, w1) = pair.unpack(1);
+                let (inner, stop1) = enter_link(k1, &w1, mid, density, (nodes, 2, leaf));
+                (
+                    Self::Two {
+                        pair,
+                        mid,
+                        links: [(k0, w0), (k1, w1)],
+                    },
+                    inner,
+                    held.step(1, stop1),
+                )
+            }
+            _ => (Self::None, constraints, initial_held),
+        }
+    }
+
+    fn leave(
+        self,
+        measure: &mut DirectMeasure,
+        coordinators: &super::coordinator_chain::CoordinatorChain,
+        (outer, inner): (&Constraints, &Constraints),
+        (held, density): (HeldLinks, f32),
+    ) {
+        match self {
+            Self::One { kind, words } => {
+                measure.leave_link((kind, words), (outer, inner), (held.asks(0), density));
+            }
+            Self::Two {
+                pair,
+                mid,
+                links: [(k0, w0), (k1, w1)],
+            } => {
+                measure.leave_link((k1, &w1), (&mid, inner), (held.asks(1), density));
+                if pair.inner_measured_size().replace(measure.size) != measure.size {
+                    coordinators.note_moved();
+                }
+                measure.leave_link((k0, &w0), (outer, &mid), (held.asks(0), density));
+            }
+            Self::None => {}
+        }
+    }
+}
+
+#[inline]
+fn policy_ignores_child_sizes(
+    runtime_state: &LayoutRuntimeState,
+    policy: &dyn cranpose_ui_layout::MeasurePolicy,
+    children: Measurables<'_>,
+    constraints: Constraints,
+) -> bool {
+    !children.is_empty()
+        && runtime_state.may_ignore_child_sizes(constraints)
+        && policy.ignores_child_sizes(children, constraints)
+}
 
 impl PassCleanup<'_> {
     #[inline]
@@ -440,9 +533,8 @@ impl LayoutBuilderState {
         } else {
             None
         };
-        let ignores_child_sizes = !children.is_empty()
-            && runtime_state.may_ignore_child_sizes(inner_constraints)
-            && policy.ignores_child_sizes(children, inner_constraints);
+        let ignores_child_sizes =
+            policy_ignores_child_sizes(runtime_state, policy, children, inner_constraints);
         let placements = ChildPlacements::new(placements, Some(&self.frame_arena));
         let outcome = self.settle_children(parent, placements);
         let mut measure = DirectMeasure::of_policy(inner.size, inner.alignment_lines, hold);
@@ -488,50 +580,6 @@ impl LayoutBuilderState {
         )
     }
 
-    #[inline]
-    fn measure_direct_two(
-        &self,
-        parent: MeasuredParent<'_>,
-        children: Measurables<'_>,
-        scope: &crate::density::DensityMeasureScope,
-        (pair, constraints, density, initial_held, leaf): (
-            &super::coordinator_node::DirectPair,
-            Constraints,
-            f32,
-            HeldLinks,
-            DirectIntrinsicLeaf<'_>,
-        ),
-        placements: &mut Vec<Placement>,
-    ) -> (DirectMeasure, Size, bool, bool, Outcome) {
-        let coordinators = &parent.runtime_state.coordinator_chain;
-        let nodes = coordinators.direct_nodes();
-        let (k0, w0) = pair.unpack(0);
-        let (mid, stop0) = enter_link(k0, &w0, constraints, density, (nodes, 1, leaf));
-        let held = initial_held.step(0, stop0);
-        let (k1, w1) = pair.unpack(1);
-        let (inner, stop1) = enter_link(k1, &w1, mid, density, (nodes, 2, leaf));
-        let held = held.step(1, stop1);
-        let (mut measure, inner_size, ignores_child_sizes, outcome) = self.measure_direct_leaf(
-            parent,
-            children,
-            scope,
-            (inner, held.asks_policy()),
-            placements,
-        );
-        measure.leave_link((k1, &w1), (&mid, &inner), (held.asks(1), density));
-        if pair.inner_measured_size().replace(measure.size) != measure.size {
-            coordinators.note_moved();
-        }
-        measure.leave_link((k0, &w0), (&constraints, &mid), (held.asks(0), density));
-        (
-            measure,
-            inner_size,
-            held.is_alone(),
-            ignores_child_sizes,
-            outcome,
-        )
-    }
-
     fn measure_through_direct_chain(
         &self,
         parent: MeasuredParent<'_>,
@@ -553,11 +601,18 @@ impl LayoutBuilderState {
         } else {
             HeldLinks::AllAndPolicy
         };
-        let (measure, inner_size, alone, ignores_child_sizes, outcome) = match nodes {
-            CoordinatorNodes::OneDirect { kind, words, .. } => {
-                let (inner, stop) =
-                    enter_link(*kind, words, constraints, density, (nodes, 1, leaf));
-                let held = initial_held.step(0, stop);
+        let (measure, inner_size, alone, ignores_child_sizes, outcome) =
+            if matches!(nodes, CoordinatorNodes::Many(_)) {
+                self.measure_direct_many(
+                    parent,
+                    children,
+                    scope,
+                    (constraints, density, initial_held, leaf),
+                    placements,
+                )
+            } else {
+                let (saved, inner, held) =
+                    DirectInlineLinks::enter(nodes, constraints, density, initial_held, leaf);
                 let (mut measure, inner_size, ignores_child_sizes, outcome) = self
                     .measure_direct_leaf(
                         parent,
@@ -566,10 +621,11 @@ impl LayoutBuilderState {
                         (inner, held.asks_policy()),
                         placements,
                     );
-                measure.leave_link(
-                    (*kind, words),
+                saved.leave(
+                    &mut measure,
+                    coordinators,
                     (&constraints, &inner),
-                    (held.asks(0), density),
+                    (held, density),
                 );
                 (
                     measure,
@@ -578,32 +634,7 @@ impl LayoutBuilderState {
                     ignores_child_sizes,
                     outcome,
                 )
-            }
-            CoordinatorNodes::TwoDirect(pair) => self.measure_direct_two(
-                parent,
-                children,
-                scope,
-                (pair, constraints, density, initial_held, leaf),
-                placements,
-            ),
-            CoordinatorNodes::Many(_) => self.measure_direct_many(
-                parent,
-                children,
-                scope,
-                (constraints, density, initial_held, leaf),
-                placements,
-            ),
-            _ => {
-                let (measure, inner_size, ignores_child_sizes, outcome) = self.measure_direct_leaf(
-                    parent,
-                    children,
-                    scope,
-                    (constraints, initial_held.asks_policy()),
-                    placements,
-                );
-                (measure, inner_size, false, ignores_child_sizes, outcome)
-            }
-        };
+            };
         ModifierChainMeasurement {
             size: measure.size,
             seen_size: measure.size,
@@ -641,9 +672,8 @@ impl LayoutBuilderState {
         } else {
             policy.measure_hold(children, constraints, measurement.size)
         };
-        let ignores_child_sizes = !children.is_empty()
-            && runtime_state.may_ignore_child_sizes(constraints)
-            && policy.ignores_child_sizes(children, constraints);
+        let ignores_child_sizes =
+            policy_ignores_child_sizes(runtime_state, policy, children, constraints);
         let placements = ChildPlacements::new(placements, Some(&self.frame_arena));
         let outcome = self.settle_children(parent, placements);
         ModifierChainMeasurement {

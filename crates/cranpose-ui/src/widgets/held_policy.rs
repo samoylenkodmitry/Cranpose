@@ -79,7 +79,6 @@ impl StoredMeasurePolicy {
     }
 
     // Only tight non-RTL boxes and custom policies can ignore child sizes.
-    #[inline]
     pub(crate) fn may_ignore_child_sizes(
         &self,
         constraints: cranpose_ui_layout::Constraints,

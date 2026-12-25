@@ -43,23 +43,6 @@ impl KeptNode {
     }
 }
 
-// Out of line so a changed node's hot visit keeps no kept-leaf borrow on
-// `measure_node_untimed`'s stack and returns a 1-byte bool instead of a
-// full `LayoutNodeVisit`.
-#[inline(never)]
-pub(super) fn try_keep_layout_leaf(
-    node: &LayoutNode,
-    parts: &LayoutParts,
-    constraints: Constraints,
-) -> bool {
-    if !node.has_children() && parts.runtime_state().borrow().children.is_none() {
-        parts.store_kept_measurement(constraints);
-        parts.cache().clear_layout_dirt();
-        return true;
-    }
-    false
-}
-
 // What measuring one changed child of a kept node again needs.
 #[derive(Clone, Copy)]
 struct ChangedChild {

@@ -115,6 +115,7 @@ impl DirectIntrinsicLeaf<'_> {
     }
 }
 
+#[inline(never)]
 pub(super) fn direct_intrinsic(
     nodes: &CoordinatorNodes,
     density: f32,
@@ -235,6 +236,7 @@ pub(super) struct DirectEntry {
 }
 
 impl DirectEntry {
+    #[inline(never)]
     pub(super) fn through(
         nodes: &CoordinatorNodes,
         constraints: Constraints,
@@ -350,6 +352,7 @@ impl DirectMeasure {
         }
     }
 
+    #[inline(never)]
     pub(super) fn leave(&mut self, nodes: &CoordinatorNodes, entry: &DirectEntry) {
         let mut inner = &entry.inner;
         let density = entry.density;

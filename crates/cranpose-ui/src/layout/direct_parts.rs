@@ -7,11 +7,14 @@ use std::rc::Rc;
 use cranpose_core::{Node, NodeError, NodeId};
 use cranpose_ui_layout::Constraints;
 
-use super::{
-    CacheQuery, LayoutBuilderState, MeasuredNode,
-    keep_measurement::{self, KeptNode},
-};
+use super::{CacheQuery, LayoutBuilderState, MeasuredNode, keep_measurement::KeptNode};
 use crate::widgets::nodes::{LayoutNode, LayoutParts};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeepCheck {
+    Allow,
+    Forbid,
+}
 
 pub(super) enum LayoutNodeVisit {
     Cached(MeasuredNode),
@@ -38,37 +41,62 @@ impl LayoutBuilderState {
         }
     }
 
+    fn visit_parts(
+        &self,
+        parts: &Rc<LayoutParts>,
+        constraints: Constraints,
+        query: CacheQuery,
+        keep: KeepCheck,
+    ) -> LayoutNodeVisit {
+        let cache = parts.cache();
+        if cache.is_plain_empty() {
+            cache.set_epoch(self.cache_epoch);
+            return LayoutNodeVisit::Measure(Rc::clone(parts));
+        }
+        let dirt = cache.dirt();
+        if keep == KeepCheck::Allow
+            && query == CacheQuery::Ask
+            && !dirt.measure
+            && !dirt.layout
+            && cache.epoch() >= self.cache_floor
+            && let Some(measured) = parts.cached_measurement(constraints)
+        {
+            if !cache.children_dirty() && parts.runtime_state().borrow().children.is_none() {
+                parts.store_kept_measurement(constraints);
+                cache.clear_layout_dirt();
+                return LayoutNodeVisit::Cached(measured);
+            }
+            return LayoutNodeVisit::Keep(KeptNode::new(parts, measured));
+        }
+        parts.activate_cache(self.cache_epoch);
+        if query.reuses()
+            && !dirt.any()
+            && parts.reuse_measurement(constraints)
+            && let Some(cached) = parts.held_measurement()
+        {
+            cache.clear_measure_and_layout_dirt();
+            return LayoutNodeVisit::Cached(cached);
+        }
+        cache.clear_measurement();
+        LayoutNodeVisit::Measure(Rc::clone(parts))
+    }
+
     pub(super) fn visit_layout_node(
         &self,
         node: &mut LayoutNode,
         constraints: Constraints,
         query: CacheQuery,
     ) -> LayoutNodeVisit {
-        let parts = node.layout_parts();
-        if parts.cache().is_plain_empty() {
-            parts.cache().set_epoch(self.cache_epoch);
+        let keep = if Node::is_virtual(node) {
+            KeepCheck::Forbid
         } else {
-            if let Some(measured) = query.measurement_to_keep(node, constraints, self.cache_floor) {
-                return if keep_measurement::try_keep_layout_leaf(node, parts, constraints) {
-                    LayoutNodeVisit::Cached(measured)
-                } else {
-                    LayoutNodeVisit::Keep(KeptNode::new(parts, measured))
-                };
-            }
-            parts.activate_cache(self.cache_epoch);
-            if query.reuses()
-                && !Node::layout_dirty(node)
-                && parts.reuse_measurement(constraints)
-                && let Some(cached) = parts.held_measurement()
-            {
-                node.clear_needs_measure();
-                node.clear_needs_layout();
-                return LayoutNodeVisit::Cached(cached);
-            }
-            parts.cache().clear_measurement();
+            KeepCheck::Allow
+        };
+        let visit = self.visit_parts(node.layout_parts(), constraints, query, keep);
+        if matches!(visit, LayoutNodeVisit::Measure(_)) {
+            self.sync_node_modifiers(node);
         }
-        self.sync_node_modifiers(node);
-        LayoutNodeVisit::Measure(Rc::clone(parts))
+        visit
     }
 
     // Measures a layout node directly from its synced `LayoutParts` without
@@ -80,46 +108,20 @@ impl LayoutBuilderState {
         constraints: Constraints,
         mut query: CacheQuery,
     ) -> Result<MeasuredNode, NodeError> {
-        let cache = parts.cache();
         loop {
-            if cache.is_plain_empty() {
-                cache.set_epoch(self.cache_epoch);
-                break;
-            }
-            let dirt = cache.dirt();
-            if query == CacheQuery::Ask
-                && !dirt.measure
-                && !dirt.layout
-                && cache.epoch() >= self.cache_floor
-                && let Some(measured) = parts.cached_measurement(constraints)
-            {
-                if parts.runtime_state().borrow().children.is_none() {
-                    parts.store_kept_measurement(constraints);
-                    cache.clear_layout_dirt();
-                    return Ok(measured);
+            match self.visit_parts(parts, constraints, query, KeepCheck::Allow) {
+                LayoutNodeVisit::Cached(measured) => return Ok(measured),
+                LayoutNodeVisit::Measure(_) => break,
+                LayoutNodeVisit::Keep(kept_node) => {
+                    if let Some(kept) = self.keep_measurement(constraints, kept_node)? {
+                        return Ok(kept);
+                    }
+                    if !parts.cache().is_direct_ready() {
+                        return self.measure_node(node_id, constraints, CacheQuery::Reuse);
+                    }
+                    query = CacheQuery::Reuse;
                 }
-                if let Some(kept) =
-                    self.keep_measurement(constraints, KeptNode::new(parts, measured))?
-                {
-                    return Ok(kept);
-                }
-                if !cache.is_direct_ready() {
-                    return self.measure_node(node_id, constraints, CacheQuery::Reuse);
-                }
-                query = CacheQuery::Reuse;
-                continue;
             }
-            parts.activate_cache(self.cache_epoch);
-            if query.reuses()
-                && !dirt.any()
-                && parts.reuse_measurement(constraints)
-                && let Some(cached) = parts.held_measurement()
-            {
-                cache.clear_measure_and_layout_dirt();
-                return Ok(cached);
-            }
-            cache.clear_measurement();
-            break;
         }
         self.measure_changed_layout_parts(node_id, parts, constraints)
     }
@@ -130,6 +132,9 @@ impl LayoutBuilderState {
     #[inline(never)]
     pub(super) fn refresh_child_parent_data(&self, child: &LayoutParts) {
         let record = child.record();
+        if !record.is_layout_node() {
+            return;
+        }
         let child_id = record.child_id();
         let data = self.applier.try_borrow().ok().and_then(|applier| {
             applier
