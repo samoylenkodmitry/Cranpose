@@ -5,6 +5,14 @@ fn quads(count: usize) -> Vec<GlyphInstance> {
     vec![bytemuck::Zeroable::zeroed(); count]
 }
 
+impl GlyphRunArena {
+    fn insert(&mut self, device: &wgpu::Device, quads: Vec<GlyphInstance>) -> Option<GlyphRunSpan> {
+        let start = self.staged_instances.len();
+        self.staged_instances.extend(quads);
+        self.place_staged(device, start)
+    }
+}
+
 fn copied_arena() -> GlyphRunArena {
     GlyphRunArena::new(UploadMode::Copied)
 }

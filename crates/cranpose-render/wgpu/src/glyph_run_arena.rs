@@ -224,16 +224,22 @@ impl GlyphRunArena {
         }
     }
 
-    /// Places `quads` in a free span, opening a chunk when none has room:
-    /// staged for the frame's flush, or written into a mapped chunk now.
-    /// `None` when there are no quads or more than any text run holds.
-    pub(crate) fn insert<I>(&mut self, device: &wgpu::Device, quads: I) -> Option<GlyphRunSpan>
-    where
-        I: IntoIterator<Item = GlyphInstance>,
-    {
+    /// The quads that wait for their place, for a run to add its own to
+    /// before [`Self::place_staged`].
+    pub(crate) fn staged(&mut self) -> &mut Vec<GlyphInstance> {
+        &mut self.staged_instances
+    }
+
+    /// Places the quads staged from `start` on in a free span, opening a chunk
+    /// when none has room: they wait for the frame's flush, or are written into
+    /// a mapped chunk now. `None` when there are no quads or more than any text
+    /// run holds.
+    pub(crate) fn place_staged(
+        &mut self,
+        device: &wgpu::Device,
+        start: usize,
+    ) -> Option<GlyphRunSpan> {
         let upload = self.upload;
-        let start = self.staged_instances.len();
-        self.staged_instances.extend(quads);
         let count = self.staged_instances.len() - start;
         let Some(count) = u32::try_from(count)
             .ok()

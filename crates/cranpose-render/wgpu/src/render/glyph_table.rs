@@ -1,0 +1,148 @@
+use cranpose_render_common::{
+    glyph_mask::{GlyphMask, GlyphMaskKey},
+    text_mask_gamma::TextLuminance,
+};
+use cranpose_text::GlyphId;
+
+use super::glyph_atlas::GlyphAtlasEntry;
+
+const SLOTS: usize = 512;
+
+// The styles that a frame looks up by comparing: past them the one looked up
+// longest ago leaves with its glyphs.
+const STYLES: usize = 32;
+
+// Whose glyphs an atlas slot holds: masks that differ in their glyph ids
+// alone, corrected for the luminance class of the text they draw, so one
+// glyph in light and dark text takes two slots.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct GlyphStyleKey {
+    pub(super) masks: GlyphMaskKey,
+    pub(super) luminance: TextLuminance,
+}
+
+impl GlyphStyleKey {
+    pub(super) fn with_glyph(self, glyph: GlyphId) -> Self {
+        Self {
+            masks: self.masks.with_glyph(glyph),
+            ..self
+        }
+    }
+}
+
+// The number of a style in a [`GlyphTable`], which gives each one it adds a new
+// number.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct GlyphStyle(u32);
+
+// Where the box of a glyph's mask sits from the glyph's origin, which part
+// of it holds coverage, and where it sits in the atlas: no width and no
+// height for a glyph that covers no pixel.
+#[derive(Clone, Copy, Default)]
+pub(super) struct GlyphPlace {
+    pub(super) left: i16,
+    pub(super) top: i16,
+    // The ink's left, top, right and bottom edges from the box's corner.
+    pub(super) ink: [u16; 4],
+    pub(super) entry: GlyphAtlasEntry,
+}
+
+impl GlyphPlace {
+    // `None` for a mask whose box sits past what the record holds.
+    pub(super) fn of(mask: &GlyphMask, entry: GlyphAtlasEntry) -> Option<Self> {
+        let ink = mask.ink;
+        let edge = |at: usize| u16::try_from(at).ok();
+        Some(Self {
+            left: i16::try_from(mask.left).ok()?,
+            top: i16::try_from(mask.top).ok()?,
+            ink: [
+                edge(ink.left)?,
+                edge(ink.top)?,
+                edge(ink.right)?,
+                edge(ink.bottom)?,
+            ],
+            entry,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Slot {
+    style: GlyphStyle,
+    glyph: GlyphId,
+    place: GlyphPlace,
+}
+
+// The places of the glyphs that a frame drew lately. Texts repeat their
+// letters: a text looks its style up once and reads each glyph's place here,
+// in place of a look for its mask and another for its atlas entry by keys of
+// 44 bytes. The table has one size for every font: two glyphs that share a
+// slot take turns in it.
+#[derive(Default)]
+pub(super) struct GlyphTable {
+    // The styles looked up since the last clear, the oldest first.
+    styles: Vec<(GlyphStyleKey, GlyphStyle)>,
+    // No slots until a text draws.
+    slots: Vec<Slot>,
+    last_style: u32,
+}
+
+impl GlyphTable {
+    // Latin letters and digits stand within a hundred glyph ids in most fonts,
+    // so the letters of the next style take the slots after them.
+    #[inline]
+    fn slot_of(style: GlyphStyle, glyph: GlyphId) -> usize {
+        (style.0.wrapping_mul(97).wrapping_add(glyph.0)) as usize % SLOTS
+    }
+
+    // The number of the style `key`, the same until [`Self::clear`] while
+    // a frame draws no more styles than the table keeps.
+    #[inline]
+    pub(super) fn style(&mut self, key: GlyphStyleKey) -> GlyphStyle {
+        match self.styles.iter().find(|(held, _)| *held == key) {
+            Some((_, style)) => *style,
+            None => self.add_style(key),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn add_style(&mut self, key: GlyphStyleKey) -> GlyphStyle {
+        if self.slots.is_empty() {
+            let empty = Slot {
+                style: GlyphStyle(0),
+                glyph: GlyphId(0),
+                place: GlyphPlace::default(),
+            };
+            self.slots.resize(SLOTS, empty);
+        }
+        if self.styles.len() == STYLES {
+            self.styles.remove(0);
+        }
+        self.last_style = self.last_style.wrapping_add(1);
+        let style = GlyphStyle(self.last_style);
+        self.styles.push((key, style));
+        style
+    }
+
+    #[inline]
+    pub(super) fn place(&self, style: GlyphStyle, glyph: GlyphId) -> Option<GlyphPlace> {
+        let slot = self.slots.get(Self::slot_of(style, glyph))?;
+        (slot.style == style && slot.glyph == glyph).then_some(slot.place)
+    }
+
+    pub(super) fn put(&mut self, style: GlyphStyle, glyph: GlyphId, place: GlyphPlace) {
+        if let Some(slot) = self.slots.get_mut(Self::slot_of(style, glyph)) {
+            *slot = Slot {
+                style,
+                glyph,
+                place,
+            };
+        }
+    }
+
+    // Forgets every style, and with it the places of its glyphs.
+    pub(super) fn clear(&mut self) {
+        self.styles.clear();
+    }
+}

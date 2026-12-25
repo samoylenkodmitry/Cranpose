@@ -100,43 +100,20 @@ pub(crate) fn visit_span_styles(
     }
 }
 
-/// What a span of a text paints its glyphs with.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SpanPaint {
-    pub(crate) brush: Brush,
-    // What the brush's alpha is multiplied by.
-    pub(crate) alpha: f32,
-    pub(crate) shadow: Option<Shadow>,
+// How the glyphs of a span are drawn into their masks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GlyphDrawing {
     // The stroke width of stroked text, in layout pixels.
     pub(crate) stroke: Option<f32>,
     weight: FontWeight,
     style: FontStyle,
     synthesis: FontSynthesis,
     hinting: FontHinting,
-    // The color of the text before its layer's paint, black under a gradient:
-    // a color glyph draws in its opacity, and the parts of it that a font
-    // leaves to the text in the color.
-    #[cfg(feature = "color-glyphs")]
-    pub(crate) text_color: Color,
 }
 
-impl SpanPaint {
-    // The paint of a span in `style`, glyphs whose style names no color in
-    // `fallback`.
-    pub(crate) fn of(style: &SpanStyle, fallback: Color) -> Self {
-        let (brush, alpha) = match &style.brush {
-            Some(brush) => (brush.clone(), style.alpha.unwrap_or(1.0).clamp(0.0, 1.0)),
-            None => (Brush::solid(style.resolve_foreground_color(fallback)), 1.0),
-        };
-        #[cfg(feature = "color-glyphs")]
-        let text_color = match brush {
-            Brush::Solid(color) => Color(color.0, color.1, color.2, color.3 * alpha),
-            _ => Color(0.0, 0.0, 0.0, alpha),
-        };
+impl GlyphDrawing {
+    pub(crate) fn of(style: &SpanStyle, hinting: FontHinting) -> Self {
         Self {
-            brush,
-            alpha,
-            shadow: style.shadow.filter(|shadow| shadow.color.3 > 0.0),
             stroke: match style.draw_style {
                 Some(TextDrawStyle::Stroke { width }) if width.is_finite() && width > 0.0 => {
                     Some(width)
@@ -146,39 +123,11 @@ impl SpanPaint {
             weight: style.font_weight.unwrap_or_default(),
             style: style.font_style.unwrap_or_default(),
             synthesis: style.font_synthesis.unwrap_or(FontSynthesis::All),
-            hinting: FontHinting::None,
-            #[cfg(feature = "color-glyphs")]
-            text_color,
+            hinting,
         }
     }
 
-    // The paint with its brush and shadow under `layer_paint`.
-    fn painted(self, layer_paint: &LayerPaint) -> Self {
-        if !layer_paint.paints() {
-            return self;
-        }
-        Self {
-            brush: layer_paint.brush(self.brush),
-            shadow: self
-                .shadow
-                .map(|shadow| Shadow {
-                    color: layer_paint.color(shadow.color),
-                    ..shadow
-                })
-                .filter(|shadow| shadow.color.3 > 0.0),
-            ..self
-        }
-    }
-
-    // The color of a solid paint, `None` for a gradient.
-    pub(crate) fn solid_color(&self) -> Option<Color> {
-        match self.brush {
-            Brush::Solid(color) => Some(Color(color.0, color.1, color.2, color.3 * self.alpha)),
-            _ => None,
-        }
-    }
-
-    // The key of the masks that this paint draws glyphs of `typeface` with,
+    // The key of the masks that glyphs of `typeface` are drawn into this way,
     // at `size` device pixels per em and `scale` device pixels a layout pixel,
     // for glyph 0: stroked, and with the bold and italic Compose synthesizes
     // for a face that lacks them.
@@ -202,6 +151,111 @@ impl SpanPaint {
     }
 }
 
+// The shadow that `style` draws, `None` for one that shows nothing.
+pub(crate) fn drawn_shadow(style: &SpanStyle) -> Option<Shadow> {
+    style.shadow.filter(|shadow| shadow.color.3 > 0.0)
+}
+
+// What the alpha of the brush of `style` is multiplied by.
+pub(crate) fn brush_alpha(style: &SpanStyle) -> f32 {
+    style.alpha.unwrap_or(1.0).clamp(0.0, 1.0)
+}
+
+/// What a span of a text paints its glyphs with.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SpanPaint {
+    pub(crate) brush: Brush,
+    // What the brush's alpha is multiplied by.
+    pub(crate) alpha: f32,
+    pub(crate) shadow: Option<Shadow>,
+    pub(crate) drawing: GlyphDrawing,
+    // The color of the text before its layer's paint, black under a gradient:
+    // a color glyph draws in its opacity, and the parts of it that a font
+    // leaves to the text in the color.
+    #[cfg(feature = "color-glyphs")]
+    pub(crate) text_color: Color,
+}
+
+impl SpanPaint {
+    // The paint of a span in `style`, glyphs whose style names no color in
+    // `fallback`.
+    pub(crate) fn of(style: &SpanStyle, fallback: Color, hinting: FontHinting) -> Self {
+        let (brush, alpha) = match &style.brush {
+            Some(brush) => (brush.clone(), brush_alpha(style)),
+            None => (Brush::solid(style.resolve_foreground_color(fallback)), 1.0),
+        };
+        #[cfg(feature = "color-glyphs")]
+        let text_color = match brush {
+            Brush::Solid(color) => Color(color.0, color.1, color.2, color.3 * alpha),
+            _ => Color(0.0, 0.0, 0.0, alpha),
+        };
+        Self {
+            brush,
+            alpha,
+            shadow: drawn_shadow(style),
+            drawing: GlyphDrawing::of(style, hinting),
+            #[cfg(feature = "color-glyphs")]
+            text_color,
+        }
+    }
+
+    // The paint with its brush and shadow under `layer_paint`.
+    fn painted(self, layer_paint: &LayerPaint) -> Self {
+        if !layer_paint.paints() {
+            return self;
+        }
+        Self {
+            brush: layer_paint.brush(self.brush),
+            shadow: self
+                .shadow
+                .map(|shadow| Shadow {
+                    color: layer_paint.color(shadow.color),
+                    ..shadow
+                })
+                .filter(|shadow| shadow.color.3 > 0.0),
+            ..self
+        }
+    }
+
+    // Whether the paint is one color, with no shadow.
+    pub(crate) fn is_solid(&self) -> bool {
+        matches!(self.brush, Brush::Solid(_)) && self.shadow.is_none()
+    }
+}
+
+// The paint of a span that draws in one color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SolidPaint {
+    pub(crate) color: Color,
+    pub(crate) drawing: GlyphDrawing,
+}
+
+impl SolidPaint {
+    // The paint of a span in `style` of `request`'s text: the color of its
+    // `SpanPaint`. `None` for a gradient, a shadow or a stroke.
+    pub(crate) fn of(
+        style: &SpanStyle,
+        request: &TextRasterRequest<'_>,
+        hinting: FontHinting,
+    ) -> Option<Self> {
+        let (color, alpha) = match &style.brush {
+            Some(Brush::Solid(color)) => (*color, brush_alpha(style)),
+            Some(_) => return None,
+            None => (style.resolve_foreground_color(request.fallback_color), 1.0),
+        };
+        let shows = |shadow: Shadow| request.layer_paint.color(shadow.color).3 > 0.0;
+        let drawing = GlyphDrawing::of(style, hinting);
+        if drawing.stroke.is_some() || drawn_shadow(style).is_some_and(shows) {
+            return None;
+        }
+        let color = request.layer_paint.color(color);
+        Some(Self {
+            color: Color(color.0, color.1, color.2, color.3 * alpha),
+            drawing,
+        })
+    }
+}
+
 // Skia's fake italic: Android's `setTextSkewX(-0.25)`.
 pub(crate) const FAKE_ITALIC_SKEW: f32 = 0.25;
 
@@ -217,9 +271,16 @@ fn fake_bold_ratio(size: f32) -> f32 {
 }
 
 /// The paints of a text's spans, by the text they cover.
-#[derive(Default)]
-pub(crate) struct SpanPaints {
-    paints: SmallVec<[(Range<usize>, SpanPaint); 2]>,
+pub(crate) struct SpanPaints<P = SpanPaint> {
+    paints: SmallVec<[(Range<usize>, P); 2]>,
+}
+
+impl<P> Default for SpanPaints<P> {
+    fn default() -> Self {
+        Self {
+            paints: SmallVec::new(),
+        }
+    }
 }
 
 impl SpanPaints {
@@ -228,21 +289,31 @@ impl SpanPaints {
     // `hinting` says. The caller's list fills in place: one built here would
     // move out whole, as the visit borrows it.
     pub(crate) fn fill(&mut self, request: TextRasterRequest<'_>, hinting: FontHinting) {
-        let paints = &mut self.paints;
-        paints.clear();
+        self.paints.clear();
         visit_span_styles(request.text, request.style, |range, merged| {
-            let mut paint =
-                SpanPaint::of(merged, request.fallback_color).painted(request.layer_paint);
-            paint.hinting = hinting;
-            match paints.last_mut() {
-                Some((last, last_paint)) if *last_paint == paint => last.end = range.end,
-                _ => paints.push((range, paint)),
-            }
+            let paint = SpanPaint::of(merged, request.fallback_color, hinting);
+            self.push(range, paint.painted(request.layer_paint));
         });
     }
 
+    // Whether every span paints with `test` true.
+    pub(crate) fn all(&self, test: impl Fn(&SpanPaint) -> bool) -> bool {
+        self.paints.iter().all(|(_, paint)| test(paint))
+    }
+}
+
+impl<P: PartialEq> SpanPaints<P> {
+    // Adds the span after the last one, or lengthens that one when it paints
+    // alike.
+    pub(crate) fn push(&mut self, range: Range<usize>, paint: P) {
+        match self.paints.last_mut() {
+            Some((last, last_paint)) if *last_paint == paint => last.end = range.end,
+            _ => self.paints.push((range, paint)),
+        }
+    }
+
     // The span of the character at `offset` and its paint.
-    pub(crate) fn span_at(&self, offset: usize) -> (&Range<usize>, &SpanPaint) {
+    pub(crate) fn span_at(&self, offset: usize) -> (&Range<usize>, &P) {
         let at = self
             .paints
             .partition_point(|(range, _)| range.end <= offset)
@@ -252,86 +323,68 @@ impl SpanPaints {
     }
 
     // The sole span's paint when the whole text shares one style.
-    pub(crate) fn single(&self) -> Option<&SpanPaint> {
+    pub(crate) fn single(&self) -> Option<&P> {
         match self.paints.as_slice() {
             [(_, paint)] => Some(paint),
             _ => None,
         }
     }
-
-    // Whether every span paints with `test` true.
-    pub(crate) fn all(&self, test: impl Fn(&SpanPaint) -> bool) -> bool {
-        self.paints.iter().all(|(_, paint)| test(paint))
-    }
 }
 
-// A glyph of a text placed in whole device pixels from the text's top left
-// corner.
-pub(crate) struct PlacedGlyph<'a> {
-    pub(crate) typeface: &'a Typeface,
-    pub(crate) key: GlyphMaskKey,
-    // The glyph's origin in whole device pixels from the text's top left
-    // corner.
-    pub(crate) x: i32,
-    pub(crate) y: i32,
-    pub(crate) paint: &'a SpanPaint,
+// What draws a text's glyphs as `place_glyphs` places them, each in whole
+// device pixels from the text's top left corner.
+pub(crate) trait DrawGlyphs<'a> {
+    type Paint: PartialEq + 'a;
+    // What the glyphs of one span share in one typeface and size.
+    type Style;
+
+    // The style of the glyphs of `typeface` that `paint` paints, at `size`
+    // device pixels per em and `scale` device pixels a layout pixel.
+    fn style(
+        &mut self,
+        paint: &'a Self::Paint,
+        typeface: &'a Typeface,
+        size: f32,
+        scale: f32,
+    ) -> Self::Style;
+
+    fn draw(&mut self, style: &Self::Style, typeface: &'a Typeface, glyph: GlyphId, at: (i32, i32));
 }
 
-// The paint over `offset` and the key of its masks of glyph 0. `span` keeps the
-// last one found.
+// Gives `to` each glyph `layout` draws at `scale` device pixels a layout
+// pixel, in the paint `paints` give it.
 #[inline]
-fn resolve_span<'a, 's>(
-    paints: &'a SpanPaints,
-    span: &'s mut Option<(&'a Range<usize>, &'a SpanPaint, GlyphMaskKey)>,
-    typeface: &Typeface,
-    (size, scale): (f32, f32),
-    offset: usize,
-) -> (&'a SpanPaint, &'s GlyphMaskKey) {
-    if span
-        .as_ref()
-        .is_some_and(|(range, ..)| !range.contains(&offset))
-    {
-        *span = None;
-    }
-    let (_, paint, key) = span.get_or_insert_with(|| {
-        let (range, paint) = paints.span_at(offset);
-        (range, paint, paint.mask_key(typeface, size, scale))
-    });
-    (paint, key)
-}
-
-// Calls `visit` with each glyph `layout` draws, placed in whole device pixels
-// from the text's top left corner at `scale` device pixels a layout pixel, in
-// the paint `paints` give it.
-pub(crate) fn visit_placed_glyphs<'a>(
+pub(crate) fn place_glyphs<'a, D: DrawGlyphs<'a>>(
     layout: &'a TextLayout,
-    paints: &'a SpanPaints,
+    paints: &'a SpanPaints<D::Paint>,
     scale: f32,
-    mut visit: impl FnMut(PlacedGlyph<'a>),
+    mut to: D,
 ) {
     let single_paint = paints.single();
     for line in 0..layout.line_count() {
         for run in layout.glyph_runs(line) {
+            let typeface = run.typeface;
             let size = run.size * scale;
             let fixed_y =
                 (!run.has_offsets()).then(|| whole::to_i32(whole::round(run.baseline() * scale)));
-            let fixed =
-                single_paint.map(|paint| (paint, paint.mask_key(run.typeface, size, scale)));
-            let mut span: Option<(&Range<usize>, &SpanPaint, GlyphMaskKey)> = None;
+            let fixed = single_paint.map(|paint| to.style(paint, typeface, size, scale));
+            // The span of the glyph before.
+            let mut span: Option<(&Range<usize>, D::Style)> = None;
             run.for_each_position(|glyph| {
-                let (paint, key) = match &fixed {
-                    Some((paint, key)) => (*paint, key),
+                let style = match &fixed {
+                    Some(style) => style,
                     None => {
-                        resolve_span(paints, &mut span, run.typeface, (size, scale), glyph.offset)
+                        span.take_if(|(range, _)| !range.contains(&glyph.offset));
+                        let (_, style) = span.get_or_insert_with(|| {
+                            let (range, paint) = paints.span_at(glyph.offset);
+                            (range, to.style(paint, typeface, size, scale))
+                        });
+                        style
                     }
                 };
-                visit(PlacedGlyph {
-                    typeface: run.typeface,
-                    key: key.with_glyph(glyph.id),
-                    x: whole::to_i32(whole::round(glyph.x * scale)),
-                    y: fixed_y.unwrap_or_else(|| whole::to_i32(whole::round(glyph.y * scale))),
-                    paint,
-                });
+                let x = whole::to_i32(whole::round(glyph.x * scale));
+                let y = fixed_y.unwrap_or_else(|| whole::to_i32(whole::round(glyph.y * scale)));
+                to.draw(style, typeface, glyph.id, (x, y));
             });
         }
     }

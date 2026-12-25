@@ -1,9 +1,9 @@
 use bytemuck::Zeroable;
 use cranpose_core::{NodeId, collections::bounded_lru::BoundedLruCache};
 use cranpose_render_common::{
-    glyph_mask::{GlyphInk, GlyphMask, GlyphMaskKey, GlyphRaster},
-    text_atlas::{AtlasGlyph, RunInk},
+    glyph_mask::{GlyphMaskKey, GlyphRaster},
     text_fonts::{TextFonts, default_typeface},
+    text_mask_gamma::TextLuminance,
 };
 use cranpose_ui::text::{SharedTextStyle, TextLayoutOptions, TextStyle};
 use cranpose_ui_graphics::{Color, ImageSampling, Point};
@@ -12,29 +12,15 @@ use super::*;
 use crate::{
     draw_pass::{PassSegment, PassTarget, SegmentLayout},
     geometry::SegmentTransform,
-    glyph_run::{RunGlyphScratch, RunGlyphs},
     render::{
-        text_glyph_cache::{
-            CachedTextGlyphQuad, CachedTextGlyphRun, RunGlyphSource, RunToPlace,
-            TextGlyphRunCacheKey, cached_text_glyph_quad,
-        },
+        glyph_atlas::{GlyphAtlasEntry, glyph_atlas_uv_rect},
+        glyph_table::GlyphStyleKey,
+        text_glyph_cache::TextGlyphRunCacheKey,
         text_resources::TextResources,
     },
     scene::DrawnText,
     scenes::{SceneBank, SceneView, test_layers::WrittenLayer},
 };
-
-// The bounds of a test run: its one glyph's mask holds coverage in every
-// pixel.
-fn run_bounds(run: &TestRun) -> GlyphRunBounds {
-    let [glyph] = run.0;
-    let at =
-        |origin: i32, side: usize| origin + i32::try_from(side).expect("a test glyph is small");
-    GlyphRunBounds {
-        min: [glyph.x, glyph.y],
-        max: [at(glyph.x, glyph.width), at(glyph.y, glyph.height)],
-    }
-}
 
 fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
     let (lock, device, queue) = crate::frame_graph::upload_test_device();
@@ -63,118 +49,71 @@ fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
     (lock, renderer)
 }
 
-fn test_quads() -> [CachedTextGlyphQuad; 1] {
-    [CachedTextGlyphQuad {
-        x: 0,
-        y: 0,
-        width: 2,
-        height: 2,
-        color: (1.0, 1.0, 1.0, 1.0),
-        uv: ImageUvRect {
-            min: [0.0, 0.0],
-            max: [1.0, 1.0],
-            sample_bounds: [0.0, 0.0, 1.0, 1.0],
-        },
-    }]
-}
+// Two by two texels that the filled square of 40 pixels per em covers when
+// it is the first glyph in the atlas.
+const WHITE: GlyphAtlasEntry = GlyphAtlasEntry {
+    x: 12,
+    y: 12,
+    width: 2,
+    height: 2,
+};
 
-/// A one-glyph run drawn at `x`: a white 2×2 glyph over the atlas's
-/// top-left corner.
-type TestRun = ([AtlasGlyph; 1], [GlyphAtlasEntry; 1]);
-
-fn test_run_at(x: i32, entry: GlyphAtlasEntry) -> TestRun {
-    let key = GlyphMaskKey {
-        font_hash: 0,
-        glyph_id: 0,
-        size_bits: 0,
-        stroke_bits: 0,
-        embolden_bits: 0,
-        skew_bits: 0,
-    };
-    (
-        [AtlasGlyph {
-            key,
-            x,
-            y: 0,
-            width: 2,
-            height: 2,
-            color: Color(1.0, 1.0, 1.0, 1.0),
-        }],
-        [entry],
-    )
-}
-
-fn test_run(x: i32) -> TestRun {
-    test_run_at(
-        x,
-        GlyphAtlasEntry {
-            x: 1,
-            y: 1,
-            width: 2,
-            height: 2,
-        },
-    )
-}
-
-fn run_glyphs(run: &TestRun) -> RunGlyphs {
-    RunGlyphs::of(run.0.iter().copied(), &mut RunGlyphScratch::default())
-        .expect("a test run has a compact form")
-}
-
-fn run_quads<'a>(
-    renderer: &GpuRenderer,
-    glyphs: &'a RunGlyphs,
-    run: &'a TestRun,
-) -> GlyphRunQuads<'a> {
-    GlyphRunQuads {
-        glyphs: RunGlyphSource::Cached(glyphs),
-        entries: &run.1,
-        texel: renderer.text.glyph_atlas.texel(),
-        bounds: run_bounds(run),
+// A white 2×2 glyph at `x` of an atlas with texels of `texel`.
+fn quad_at(x: f32, texel: f32) -> GlyphInstance {
+    let uv = glyph_atlas_uv_rect(WHITE, texel);
+    GlyphInstance {
+        rect: [x, 0.0, x + 2.0, 2.0],
+        uv: [uv.min[0], uv.min[1], uv.max[0], uv.max[1]],
+        uv_bounds: uv.sample_bounds,
+        color: [1.0; 4],
     }
 }
 
-fn queue_glyph(renderer: &mut GpuRenderer, key: u64, x: f32, commands: &mut Vec<GlyphDrawCmd>) {
-    queue_run(renderer, key, x, &test_run(0), commands);
+// Keeps `quad` on the GPU as the retained run `key`.
+fn retain_quad(
+    renderer: &mut GpuRenderer,
+    key: TextGlyphRunCacheKey,
+    quad: GlyphInstance,
+) -> Option<Rc<CachedGpuTextGlyphRun>> {
+    let staged = renderer.text.glyph_run_arena.staged();
+    let start = staged.len();
+    staged.push(quad);
+    renderer.text.retain_staged(key, start, &renderer.device)
 }
 
-/// Queues `run` drawn at `x` with the atlas the renderer holds now.
-fn queue_run(
-    renderer: &mut GpuRenderer,
-    key: u64,
-    x: f32,
-    run: &TestRun,
-    commands: &mut Vec<GlyphDrawCmd>,
-) {
-    let glyphs = run_glyphs(run);
-    let quads = run_quads(renderer, &glyphs, run);
-    let DrawParts {
-        text, mut upload, ..
-    } = renderer.draw_parts();
-    assert!(text.emit_retained_text_glyph_run_if_ready(
-        TextGlyphRunCacheKey(key),
-        quads,
+// Queues the retained run `key` of one white glyph, drawn at `x` with the
+// atlas the renderer holds now.
+fn queue_glyph(renderer: &mut GpuRenderer, key: u64, x: f32, commands: &mut Vec<GlyphDrawCmd>) {
+    let key = TextGlyphRunCacheKey(key);
+    let quad = quad_at(0.0, renderer.text.glyph_atlas.texel());
+    let run = renderer
+        .text
+        .retained_text_glyph_run(key)
+        .or_else(|| retain_quad(renderer, key, quad))
+        .expect("a buffer holds one quad");
+    let viewport = ViewportUniformParams {
+        width: 8,
+        height: 8,
+        offset: [0.0; 2],
+        ..viewport(SegmentTransform::IDENTITY)
+    };
+    let raster = Rect {
+        x,
+        y: 0.0,
+        width: 8.0,
+        height: 8.0,
+    };
+    commands.push(GlyphDrawCmd::retained(
         (
-            ViewportUniformParams {
-                width: 8,
-                height: 8,
-                offset: [0.0, 0.0],
-                transform: SegmentTransform::IDENTITY,
-                origin: [0.0; 2],
-                depth_base: 0.0,
-                viewport: None,
-            },
-            PassDepth::Off,
-            Rect {
-                x,
-                y: 0.0,
-                width: 8.0,
-                height: 8.0
-            },
+            run,
+            TextResources::retained_glyph_viewport(viewport, raster),
+            true,
         ),
         (0, 0, 8, 8),
-        commands,
-        &mut upload,
+        renderer
+            .text
+            .glyph_atlas
+            .bind_group(SegmentTransform::IDENTITY),
     ));
 }
 
@@ -219,31 +158,9 @@ fn draw_queued(renderer: &mut GpuRenderer, commands: &mut [GlyphDrawCmd]) -> wgp
     target
 }
 
+// Puts a filled square into the empty atlas, over the texels of `WHITE`.
 fn whiten_atlas(renderer: &mut GpuRenderer) {
-    let run = test_run(0);
-    let mask = GlyphMask {
-        alpha: Arc::from([255u8; 4]),
-        width: 2,
-        height: 2,
-        left: 0,
-        top: 0,
-        ink: GlyphInk {
-            left: 0,
-            top: 0,
-            right: 2,
-            bottom: 2,
-        },
-    };
-    let entry = renderer
-        .text
-        .glyph_atlas
-        .upload_glyph((&run.0[0], &mask), &mut renderer.frame_stats)
-        .expect("upload 2x2 white glyph mask");
-    assert_eq!(
-        (entry.x, entry.y, entry.width, entry.height),
-        (run.1[0].x, run.1[0].y, run.1[0].width, run.1[0].height),
-        "first glyph lands at padding origin"
-    );
+    placed_square(renderer, 40.0).expect("the glyph fits");
     renderer
         .text
         .glyph_atlas
@@ -307,14 +224,9 @@ fn queued_glyph_draw_keeps_its_quads_after_cache_eviction() {
     renderer.text.glyph_gpu_run_cache = BoundedLruCache::with_capacity_at_least_one(1);
     let mut commands = Vec::new();
     queue_glyph(&mut renderer, 1, 0.0, &mut commands);
-    let moved = test_run(4);
-    let glyphs = run_glyphs(&moved);
-    let quads = run_quads(&renderer, &glyphs, &moved);
-    assert!(renderer.text.ensure_retained_text_glyph_run(
-        TextGlyphRunCacheKey(2),
-        quads,
-        &renderer.device
-    ));
+    let moved = quad_at(4.0, renderer.text.glyph_atlas.texel());
+    let kept = retain_quad(&mut renderer, TextGlyphRunCacheKey(2), moved);
+    assert!(kept.is_some());
     assert!(
         renderer
             .text
@@ -467,75 +379,13 @@ fn a_draw_samples_as_it_asks_on_the_pixel_grid_and_filtered_off_it() {
 }
 
 #[test]
-fn a_glyph_run_no_frame_draws_leaves_the_cpu_cache() {
-    let (_lock, mut renderer) = test_renderer();
-    let run = |renderer: &GpuRenderer| CachedTextGlyphRun {
-        glyphs: RunGlyphs::of(std::iter::empty(), &mut RunGlyphScratch::default())
-            .expect("an empty run has a compact form"),
-        bounds: GlyphRunBounds::from(RunInk::EMPTY),
-        atlas_entries: None,
-        atlas_generation: 0,
-        last_frame: Cell::new(renderer.text.glyph_run_frame),
-    };
-    let idle = run(&renderer);
-    renderer
-        .text
-        .glyph_run_cache
-        .put(TextGlyphRunCacheKey(1), idle);
-    let drawn = run(&renderer);
-    renderer
-        .text
-        .glyph_run_cache
-        .put(TextGlyphRunCacheKey(2), drawn);
-    for _ in 0..TEXT_GLYPH_RUN_IDLE_FRAMES {
-        renderer.text.begin_text_glyph_run_frame();
-        let frame = renderer.text.glyph_run_frame;
-        if let Some(drawn) = renderer.text.glyph_run_cache.get(&TextGlyphRunCacheKey(2)) {
-            drawn.last_frame.set(frame);
-        }
-    }
-    assert!(
-        renderer
-            .text
-            .glyph_run_cache
-            .peek(&TextGlyphRunCacheKey(1))
-            .is_some()
-    );
-    renderer.text.begin_text_glyph_run_frame();
-    assert!(
-        renderer
-            .text
-            .glyph_run_cache
-            .peek(&TextGlyphRunCacheKey(1))
-            .is_none(),
-        "a run no frame drew leaves after its idle frames"
-    );
-    assert!(
-        renderer
-            .text
-            .glyph_run_cache
-            .peek(&TextGlyphRunCacheKey(2))
-            .is_some(),
-        "a run drawn every frame stays"
-    );
-}
-
-#[test]
 fn a_retained_run_no_frame_draws_gives_its_quads_back() {
     let (_lock, mut renderer) = test_renderer();
-    let run = test_run(0);
-    let glyphs = run_glyphs(&run);
-    let quads = run_quads(&renderer, &glyphs, &run);
-    assert!(renderer.text.ensure_retained_text_glyph_run(
-        TextGlyphRunCacheKey(1),
-        quads,
-        &renderer.device
-    ));
-    assert!(renderer.text.ensure_retained_text_glyph_run(
-        TextGlyphRunCacheKey(2),
-        quads,
-        &renderer.device
-    ));
+    let quad = quad_at(0.0, renderer.text.glyph_atlas.texel());
+    for key in [1, 2].map(TextGlyphRunCacheKey) {
+        let kept = retain_quad(&mut renderer, key, quad);
+        assert!(kept.is_some());
+    }
     for _ in 0..TEXT_GLYPH_GPU_RUN_IDLE_FRAMES {
         renderer.text.begin_text_glyph_run_frame();
         assert!(
@@ -976,48 +826,11 @@ fn a_slanted_line_whose_corner_reaches_a_held_label_draws_after_it() {
 }
 
 #[test]
-fn a_glyph_quad_becomes_one_instance_at_its_raster_origin() {
-    let [quad] = test_quads();
-    let origin = Rect {
-        x: 3.0,
-        y: 5.0,
-        width: 8.0,
-        height: 8.0,
-    };
-    assert_eq!(
-        cached_text_glyph_instance(origin, &quad),
-        Some(GlyphInstance {
-            rect: [3.0, 5.0, 5.0, 7.0],
-            uv: [0.0, 0.0, 1.0, 1.0],
-            uv_bounds: [0.0, 0.0, 1.0, 1.0],
-            color: [1.0, 1.0, 1.0, 1.0],
-        })
-    );
-    let clear = CachedTextGlyphQuad {
-        color: (1.0, 1.0, 1.0, 0.0),
-        ..quad
-    };
-    assert_eq!(cached_text_glyph_instance(origin, &clear), None);
-}
-
-#[test]
 fn shared_glyphs_inside_their_scissor_draw_unclipped_within_their_bounds() {
-    let [quad] = test_quads();
-    let glyphs = [
-        Rect {
-            x: 1.0,
-            y: 1.0,
-            width: 0.0,
-            height: 0.0,
-        },
-        Rect {
-            x: 4.5,
-            y: 2.0,
-            width: 0.0,
-            height: 0.0,
-        },
-    ]
-    .map(|origin| cached_text_glyph_instance(origin, &quad).expect("a drawn quad"));
+    let glyphs = [(1.0, 1.0), (4.5, 2.0)].map(|(x, y)| GlyphInstance {
+        rect: [x, y, x + 2.0, y + 2.0],
+        ..quad_at(x, 1.0)
+    });
     let extent = glyphs.iter().fold(GlyphExtent::EMPTY, |mut extent, glyph| {
         extent.add(glyph.rect);
         extent
@@ -1036,37 +849,6 @@ fn shared_glyphs_inside_their_scissor_draw_unclipped_within_their_bounds() {
         (Some((2, 0, 6, 8)), (2, 0, 6, 8)),
         "a glyph past the scissor keeps it"
     );
-}
-
-#[test]
-fn a_runs_quads_are_derived_from_its_glyphs_and_atlas_entries() {
-    let (_lock, renderer) = test_renderer();
-    let (mut glyphs, mut entries) = test_run(3);
-    glyphs[0].color = Color(2.0, 0.5, -1.0, 1.0);
-    entries[0] = GlyphAtlasEntry {
-        x: 6,
-        y: 10,
-        width: 4,
-        height: 8,
-    };
-    let run = (glyphs, entries);
-    let glyphs = run_glyphs(&run);
-    let quads = run_quads(&renderer, &glyphs, &run);
-    let texel = renderer.text.glyph_atlas.texel();
-
-    let derived: Vec<_> = quads.iter().collect();
-
-    assert_eq!(quads.len(), 1);
-    let [quad] = derived.as_slice() else {
-        panic!("one glyph derives one quad");
-    };
-    let first = glyphs.boxes().next().expect("one glyph");
-    let expected = cached_text_glyph_quad(&first, run.1[0], texel);
-    assert_eq!((quad.x, quad.y, quad.width, quad.height), (3, 0, 2, 2));
-    assert_eq!(quad.color, (1.0, 0.5, 0.0, 1.0), "colour is clamped");
-    assert_eq!(quad.uv.min, expected.uv.min);
-    assert_eq!(quad.uv.max, expected.uv.max);
-    assert_eq!(quad.uv.sample_bounds, expected.uv.sample_bounds);
 }
 
 /// A full-height rect across the target, clipped to `columns`.
@@ -1118,63 +900,47 @@ fn runs_under_different_clips_each_keep_their_own_pixels() {
     }
 }
 
-// The filled square of the embedded font at `size` pixels per em, its mask
-// in the renderer's mask cache.
-fn square_glyph(renderer: &mut GpuRenderer, size: f32) -> AtlasGlyph {
+// Where the atlas of `renderer` holds the filled square of the embedded font
+// at `size` pixels per em, put there now; `None` when the atlas is full.
+fn placed_square(renderer: &mut GpuRenderer, size: f32) -> Option<GlyphAtlasEntry> {
     let typeface = default_typeface().expect("the embedded font");
     let glyph = typeface.glyph('\u{25A0}').expect("a filled square");
-    let raster = GlyphRaster::default();
-    let mask = renderer
-        .text
-        .glyph_mask_cache
-        .mask(&typeface, glyph, size, raster)
-        .expect("a square draws a mask");
-    AtlasGlyph {
-        key: GlyphMaskKey::of(&typeface, glyph, size, raster),
-        x: 0,
-        y: 0,
-        width: mask.width,
-        height: mask.height,
-        color: Color(1.0, 1.0, 1.0, 1.0),
-    }
+    let key = GlyphStyleKey {
+        masks: GlyphMaskKey::of(&typeface, glyph, size, GlyphRaster::default()),
+        luminance: TextLuminance::of_color(Color::WHITE),
+    };
+    let TextResources {
+        glyph_atlas,
+        glyph_mask_cache,
+        ..
+    } = &mut renderer.text;
+    let style = glyph_atlas.style(key);
+    glyph_atlas
+        .find_place(
+            (style, &key),
+            (&typeface, glyph),
+            glyph_mask_cache,
+            &mut renderer.frame_stats,
+        )
+        .map(|place| place.entry)
 }
 
 #[test]
 fn a_glyph_placed_before_the_atlas_fills_reaches_the_atlas_its_draws_bind() {
     let (_lock, mut renderer) = test_renderer();
-    let square = square_glyph(&mut renderer, 40.0);
-    let DrawParts {
-        text, mut upload, ..
-    } = renderer.draw_parts();
-    let typefaces = [default_typeface().expect("the embedded font")];
-    let squares = RunToPlace {
-        key: TextGlyphRunCacheKey(0),
-        typefaces: &typefaces,
-    };
-    let placed = text
-        .glyph_atlas_entry_for(&square, squares, &mut upload)
-        .expect("the glyph fits");
-    let mut run = test_run(0);
-    // Two texels from the middle of the square, which its mask fills.
-    let half = |length: usize| u16::try_from(length / 2).expect("a small glyph");
-    run.1 = [GlyphAtlasEntry {
-        x: placed.x + half(square.width),
-        y: placed.y + half(square.height),
-        width: 2,
-        height: 2,
-    }];
+    placed_square(&mut renderer, 40.0).expect("the glyph fits");
     let mut commands = Vec::new();
-    queue_run(&mut renderer, 1, 0.0, &run, &mut commands);
+    queue_glyph(&mut renderer, 1, 0.0, &mut commands);
     let side = renderer.text.glyph_atlas.size() as f32;
-    let huge = square_glyph(&mut renderer, side * 2.0);
-    let DrawParts {
-        text, mut upload, ..
-    } = renderer.draw_parts();
     assert!(
-        text.glyph_atlas_entry_for(&huge, squares, &mut upload)
-            .is_none(),
+        placed_square(&mut renderer, side * 2.0).is_none(),
         "a glyph larger than the atlas fills it"
     );
+    let DrawParts {
+        text, mut upload, ..
+    } = renderer.draw_parts();
+    let filled = TextGlyphRunCacheKey(2);
+    assert!(text.empty_full_atlas(filled, &mut false, &mut upload));
     let target = draw_queued(&mut renderer, &mut commands);
     assert_white_columns(
         &renderer,

@@ -116,7 +116,7 @@ pub struct ImageDrawParams {
 ///
 /// The fields line up one-for-one with the wgpu renderer's
 /// `SceneWriter::push_text`, so a text primitive joins the same glyph atlas,
-/// run cache and shader the `Text` composable uses instead of getting a
+/// GPU runs and shader the `Text` composable uses instead of getting a
 /// pipeline of its own.
 pub struct TextDrawParams {
     /// Layer-transformed block box. Glyphs are laid out from its top-left; the

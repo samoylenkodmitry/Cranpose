@@ -64,7 +64,6 @@ mod folded_stage_cache;
 #[cfg(test)]
 #[path = "tests/gles_lowering.rs"]
 mod gles_lowering;
-mod glyph_run;
 mod glyph_run_arena;
 pub(crate) mod gpu_memory_budget;
 pub(crate) mod gpu_stats;
@@ -103,7 +102,6 @@ mod present_queue;
 mod present_runtime;
 #[cfg(not(target_arch = "wasm32"))]
 mod present_thread;
-mod rc_slice_pool;
 mod record_columns;
 mod render;
 mod retained_pass;

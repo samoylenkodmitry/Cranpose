@@ -1,3 +1,4 @@
+mod atlas_glyphs;
 mod scene_probe;
 
 mod annotated_text_baselines;

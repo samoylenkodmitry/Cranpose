@@ -4,7 +4,6 @@ use cranpose_render_common::{
     brush_sampling::sample_brush_rgba,
     font_source::FontRegistry,
     glyph_mask::{GlyphMaskCache, GlyphMaskKey},
-    text_atlas::{AtlasGlyph, collect_solid_text_atlas_run},
     text_canvas::{TextPixelRows, TextPixelWindow, TextPixels},
     text_fonts::TextFonts,
     text_raster::{TextRasterRequest, paint_text, rasterize_text},
@@ -18,6 +17,8 @@ use cranpose_ui::{
     },
 };
 use cranpose_ui_graphics::{Brush, BrushSampler, Color, Point, Rect};
+
+use crate::atlas_glyphs::{AtlasGlyph, atlas_glyphs};
 
 const REGULAR: &[u8] = include_bytes!("../assets/NotoSansMerged.ttf");
 const BOLD: &[u8] = include_bytes!("../assets/NotoSansBold.ttf");
@@ -122,8 +123,7 @@ fn atlas_placements(
     fonts: &TextFonts,
 ) -> Vec<AtlasGlyph> {
     let prepared = prepare(text, style, fonts);
-    let mut glyphs = Vec::new();
-    collect_solid_text_atlas_run(
+    atlas_glyphs(
         TextRasterRequest::new(
             &prepared.layout,
             text,
@@ -138,10 +138,8 @@ fn atlas_placements(
             1.0,
         ),
         &mut GlyphMaskCache::with_capacity_at_least_one(64),
-        &mut glyphs,
     )
-    .expect("test text produces atlas glyphs");
-    glyphs
+    .expect("test text produces atlas glyphs")
 }
 
 fn explicit_reference(bold: &SpanStyle, regular: &SpanStyle) -> AnnotatedString {
@@ -430,8 +428,7 @@ fn solid_text_atlas_run_placements_are_independent_of_request_origin() {
     };
     let prepared = prepare(&text, &base_style, &fonts);
     let at_origin = |x: f32, y: f32| {
-        let mut glyphs = Vec::new();
-        collect_solid_text_atlas_run(
+        atlas_glyphs(
             TextRasterRequest::new(
                 &prepared.layout,
                 &text,
@@ -446,10 +443,8 @@ fn solid_text_atlas_run_placements_are_independent_of_request_origin() {
                 1.0,
             ),
             &mut GlyphMaskCache::with_capacity_at_least_one(128),
-            &mut glyphs,
         )
-        .expect("solid text produces atlas glyphs");
-        glyphs
+        .expect("solid text produces atlas glyphs")
     };
 
     let at_zero = at_origin(0.0, 0.0);

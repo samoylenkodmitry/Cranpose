@@ -1478,8 +1478,18 @@ pub fn FramePage(width: u32, height: u32, background: Color, content: impl Fn() 
 }
 
 pub(crate) fn text_node(node_id: usize, text: &str, rect: Rect, font_size: f32) -> RenderNode {
+    text_node_in(Color::WHITE, node_id, text, rect, font_size)
+}
+
+pub(crate) fn text_node_in(
+    color: Color,
+    node_id: usize,
+    text: &str,
+    rect: Rect,
+    font_size: f32,
+) -> RenderNode {
     let style = cranpose_ui::text::TextStyle::from_span_style(cranpose_ui::text::SpanStyle {
-        color: Some(Color::WHITE),
+        color: Some(color),
         font_size: cranpose_ui::text::TextUnit::Sp(font_size),
         ..Default::default()
     });
