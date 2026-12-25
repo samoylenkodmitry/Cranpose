@@ -99,7 +99,7 @@ struct PassCleanup<'a>(&'a [Rc<LayoutParts>]);
 
 impl PassCleanup<'_> {
     #[inline]
-    fn disarm(&mut self) {
+    fn disarm(mut self) {
         self.0 = &[];
     }
 }
@@ -219,7 +219,7 @@ impl LayoutBuilderState {
         let runtime_state = parts.runtime_state().borrow();
         let chain = runtime_state.coordinator_chain.cached_inputs(self);
         let has_children = runtime_state.children.is_some();
-        let mut cleanup = PassCleanup(runtime_state.child_states());
+        let cleanup = PassCleanup(runtime_state.child_states());
         let mut pools = has_children.then(|| VecPools::acquire(&self.frame_arena));
         let _child_errors = has_children.then(|| self.child_error.enter());
 
