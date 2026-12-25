@@ -117,18 +117,17 @@ fn needs_initial_placeholder_frame(
     display != PlaceholderDisplay::Wayland
 }
 
-fn placeholder_display(window: &dyn Window) -> PlaceholderDisplay {
+fn placeholder_display(_window: &dyn Window) -> PlaceholderDisplay {
     #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
     {
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         if matches!(
-            window.window_handle().ok().map(|handle| handle.as_raw()),
+            _window.window_handle().ok().map(|handle| handle.as_raw()),
             Some(RawWindowHandle::Wayland(_))
         ) {
             return PlaceholderDisplay::Wayland;
         }
     }
-    let _ = window;
     PlaceholderDisplay::Other
 }
 
@@ -275,21 +274,20 @@ impl App {
 
     pub(super) fn init_primary_accessibility(
         &mut self,
-        window: &dyn Window,
-        app: &mut AppShell<WgpuRenderer>,
+        _window: &dyn Window,
+        _app: &mut AppShell<WgpuRenderer>,
         probe: OptionsProbe,
     ) -> Option<DesktopAccessibilityBridge> {
         #[cfg(target_os = "linux")]
         {
-            let _ = (window, app);
             self.options_probe = Some(probe);
             None
         }
         #[cfg(not(target_os = "linux"))]
         {
             let mut accessibility =
-                DesktopAccessibilityBridge::new(window, self.event_proxy.clone(), probe);
-            accessibility.sync(app);
+                DesktopAccessibilityBridge::new(_window, self.event_proxy.clone(), probe);
+            accessibility.sync(_app);
             Some(accessibility)
         }
     }

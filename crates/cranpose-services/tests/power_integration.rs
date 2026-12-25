@@ -76,7 +76,9 @@ fn pump_power_composition(
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         runtime.drain_ui();
-        let _ = composition.process_invalid_scopes();
+        composition
+            .process_invalid_scopes()
+            .expect("invalid power scope recomposition succeeds");
         if done() {
             return true;
         }

@@ -110,12 +110,18 @@ mod linux_primary {
         let pasted = target
             .get_primary_selection()
             .expect("first shell keeps owning X11 PRIMARY selection");
-        assert_eq!(pasted, SAMPLE);
+        assert_eq!(
+            pasted, SAMPLE,
+            "second shell should paste the PRIMARY selection owned by the first shell"
+        );
         assert!(target.on_paste(&pasted), "focused text field takes paste");
         target.update();
 
         let text = captured.borrow().expect("text field composed").text();
-        assert_eq!(text, SAMPLE);
+        assert_eq!(
+            text, SAMPLE,
+            "focused text field should contain the pasted PRIMARY selection"
+        );
     }
 
     #[test]

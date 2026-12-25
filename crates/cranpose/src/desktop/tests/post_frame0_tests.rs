@@ -75,10 +75,12 @@ mod linux_theme_probe {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!(
-            "cranpose-theme-probe-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-output")
+            .join(format!(
+                "cranpose-theme-probe-{tag}-{}-{nanos}",
+                std::process::id()
+            ));
         fs::create_dir_all(&dir).expect("create temp test dir");
         dir
     }
@@ -149,7 +151,7 @@ mod linux_theme_probe {
         }
         let output = cmd.output().expect("spawn isolated theme probe child");
         let calls = fs::read_to_string(&log_file).unwrap_or_default();
-        let _ = fs::remove_dir_all(&dir);
+        drop(fs::remove_dir_all(&dir));
         assert!(
             output.status.success(),
             "case {case} failed ({}):\nstdout:\n{}\nstderr:\n{}",
@@ -229,16 +231,24 @@ mod linux_theme_probe {
 
     fn verify_env_and_timeout_cases() {
         // 4. Neither GNOME nor KDE installed -> Light matching `default_system_theme()`.
-        let _ = run_isolated_case("no-desktop-fallback-light", &[], &[]);
+        let calls = run_isolated_case("no-desktop-fallback-light", &[], &[]);
+        assert!(
+            calls.is_empty(),
+            "no-desktop fallback should not invoke missing theme probes; calls={calls:?}"
+        );
 
         // 5. Environment override (`GTK_THEME`) takes precedence over GNOME `gsettings`.
-        let _ = run_isolated_case(
+        let calls = run_isolated_case(
             "env-wins-over-gnome",
             &[(
                 "gsettings",
                 "printf \"org.gnome.desktop.interface color-scheme 'default'\\n\"",
             )],
             &[("GTK_THEME", "Adwaita:dark")],
+        );
+        assert!(
+            calls.is_empty(),
+            "GTK_THEME override should not depend on gsettings output; calls={calls:?}"
         );
 
         // 6. If `OptionsProbe` does not finish within the 200 ms timeout, Frame 0
