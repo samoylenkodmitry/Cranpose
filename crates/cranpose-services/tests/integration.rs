@@ -1,4 +1,5 @@
 mod app_info_integration;
+mod app_services_integration;
 mod audio_haptics_integration;
 mod capability_state_integration;
 mod composition_support;

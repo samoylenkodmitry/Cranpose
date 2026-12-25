@@ -44,6 +44,7 @@ mod modifier_offset_test;
 mod modifier_reuse_test;
 mod modifier_size_position_test;
 mod movable_children_test;
+mod moved_sibling_order_test;
 mod moving_surface_input_test;
 mod nested_scroll_test;
 mod offset_updates_test;

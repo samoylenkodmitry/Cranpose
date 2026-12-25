@@ -146,6 +146,7 @@ readonly LAYOUTS=(
     "subcompose-wide-children subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_wide_children"
     "subcompose-measure-toggle subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_measure_toggle"
     "scene-lower-fresh scene_lower scene_lower::steady_frames --steady-ledger"
+    "stand-ins stand_ins stand_ins::steady_frames --steady-ledger"
 )
 # The screens of the framebuffer_frame bench that get a row.
 readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills wall)
@@ -153,7 +154,7 @@ readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills wall)
 readonly START_ROWS="wall-t20 wall-t20-a11y"
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the starts of START_ROWS and the framebuffer rows.
-readonly INSTRUCTION_ROWS=" wall-t20-a11y gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed counters-present charts sparklines-present movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle scene-lower-fresh idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures "
+readonly INSTRUCTION_ROWS=" wall-t20-a11y gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed counters-present charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle scene-lower-fresh stand-ins stand-ins idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
@@ -464,6 +465,9 @@ build_benches() {
         build_bin "$side" "$bench" "$TARGET_WS" \
             cargo bench -p cranpose-app-shell "${seed[@]}" --bench "$bench" --no-run
     done
+    [ -f "$src/crates/cranpose-render/wgpu/benches/stand_ins.rs" ] || return 0
+    build_bin "$side" stand_ins "$TARGET_WS" \
+        cargo bench -p cranpose-render-wgpu "${seed[@]}" --bench stand_ins --no-run
 }
 
 # Builds the tree at src as SIDE's binaries in dir, under the fat LTO lock.

@@ -1437,6 +1437,27 @@ pub trait Queue: WasmNotSendSync {
     ///   [`Surface::configure`] and [`Surface::unconfigure`] on its device.
     unsafe fn wait_for_idle(&self) -> Result<(), DeviceError>;
     unsafe fn get_timestamp_period(&self) -> f32;
+    /// Write `data` to `buffer` at `offset`, after everything submitted so far
+    /// and before everything submitted later. The other backends take the bytes
+    /// in a staging buffer, for the next command buffer to copy.
+    ///
+    /// # Safety
+    ///
+    /// - Must be externally synchronized with all other queue operations on the
+    ///   same queue.
+    /// - `buffer` must have the usage [`BufferUses::COPY_DST`] and must not be
+    ///   mapped.
+    /// - The written range must lie within `buffer`, and `offset` and
+    ///   `data.len()` must be multiples of [`wgt::COPY_BUFFER_ALIGNMENT`].
+    ///
+    /// [`BufferUses::COPY_DST`]: wgt::BufferUses::COPY_DST
+    #[cfg(any(webgl, Emscripten))]
+    unsafe fn write_buffer(
+        &self,
+        buffer: &<Self::A as Api>::Buffer,
+        offset: wgt::BufferAddress,
+        data: &[u8],
+    );
 }
 
 pub trait ComputePipeline {

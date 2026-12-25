@@ -41,6 +41,7 @@ impl ChildPlace {
         };
         parent_node.move_child(from, to);
         note_structural_move(parent, from, to);
+        applier.record_structural_change(parent);
         true
     }
 }

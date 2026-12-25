@@ -293,6 +293,14 @@ impl crate::Queue for Context {
         Ok(())
     }
 
+    #[cfg(any(webgl, Emscripten))]
+    unsafe fn write_buffer(&self, buffer: &Buffer, offset: wgt::BufferAddress, data: &[u8]) {
+        let range = offset..offset + data.len() as wgt::BufferAddress;
+        // SAFETY: Caller is responsible for ensuring synchronization between
+        // mutations.
+        unsafe { &mut *buffer.get_slice_ptr(range) }.copy_from_slice(data);
+    }
+
     unsafe fn get_timestamp_period(&self) -> f32 {
         1.0
     }

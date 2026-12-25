@@ -33,7 +33,7 @@ use ndk::{
     },
     native_window::NativeWindow,
 };
-use parking_lot::{Condvar, Mutex};
+use parking_lot::{Condvar, Mutex, MutexGuard};
 use portable_atomic::AtomicU64;
 
 use super::{
@@ -140,12 +140,13 @@ impl Shared {
 
 // The feeding side of a decoder.
 pub(super) struct Backend {
-    codec: Arc<Codec>,
+    codec: Option<Arc<Codec>>,
     shared: Arc<Shared>,
     codec_kind: VideoCodec,
     nals: AccessUnitNals,
     admission: Admission,
     input_wait: Duration,
+    output_thread: Option<thread::JoinHandle<()>>,
 }
 
 impl Backend {
@@ -208,17 +209,18 @@ impl Backend {
             image_listener,
             surface_size,
         };
-        thread::Builder::new()
+        let output_thread = thread::Builder::new()
             .name("video-decoder-output".into())
             .spawn(move || output.run())
             .map_err(|error| DecoderError::Failed(format!("the output thread: {error}")))?;
         Ok(Self {
-            codec,
+            codec: Some(codec),
             shared,
             codec_kind: kind,
             nals: AccessUnitNals::default(),
             admission: Admission::new(input_limit, order),
             input_wait,
+            output_thread: Some(output_thread),
         })
     }
 
@@ -234,10 +236,8 @@ impl Backend {
         }
         let deadline = Instant::now() + self.input_wait;
         loop {
-            self.ensure_alive()?;
             let result = {
-                let codec = self.codec.0.lock();
-                self.ensure_alive()?;
+                let codec = self.lock_codec()?;
                 match codec.dequeue_input_buffer(Duration::ZERO) {
                     Ok(DequeuedInputBufferResult::Buffer(mut buffer)) => {
                         let room = buffer.buffer_mut().len();
@@ -299,10 +299,8 @@ impl Backend {
         let wait = self.input_wait.max(Duration::from_millis(200));
         let deadline = Instant::now() + wait;
         loop {
-            self.ensure_alive()?;
             let queued = {
-                let codec = self.codec.0.lock();
-                self.ensure_alive()?;
+                let codec = self.lock_codec()?;
                 match codec.dequeue_input_buffer(Duration::ZERO) {
                     Ok(DequeuedInputBufferResult::Buffer(buffer)) => {
                         if let Err(error) =
@@ -358,15 +356,12 @@ impl Backend {
 
     fn flush_codec(&mut self, target: FlushTarget) -> Result<(), DecoderError> {
         self.ensure_alive()?;
-        let result = {
-            let codec = self.codec.0.lock();
-            self.ensure_alive().and_then(|()| {
-                codec.flush().map_err(|error| {
-                    self.mark_failed();
-                    DecoderError::Failed(error.to_string())
-                })
+        let result = self.lock_codec().and_then(|codec| {
+            codec.flush().map_err(|error| {
+                self.mark_failed();
+                DecoderError::Failed(error.to_string())
             })
-        };
+        });
         self.shared.flush_epoch.fetch_add(1, Ordering::Release);
         self.shared.pending.lock().clear();
         if target == FlushTarget::CodecAndQueue {
@@ -377,6 +372,17 @@ impl Backend {
         self.shared.input_ready.notify_all();
         self.shared.work_ready.notify_all();
         result
+    }
+
+    fn lock_codec(&self) -> Result<MutexGuard<'_, MediaCodec>, DecoderError> {
+        self.ensure_alive()?;
+        let codec = self
+            .codec
+            .as_ref()
+            .ok_or_else(|| DecoderError::Failed("video decoder stopped".into()))?;
+        let guard = codec.0.lock();
+        self.ensure_alive()?;
+        Ok(guard)
     }
 
     fn ensure_alive(&self) -> Result<(), DecoderError> {
@@ -409,11 +415,19 @@ enum FlushTarget {
 
 impl Drop for Backend {
     fn drop(&mut self) {
-        // The draining thread stops the codec when it sees the flag, and ends. The drop does
-        // not wait for it.
         self.shared.stop.store(true, Ordering::Release);
-        self.shared.work_ready.notify_all();
+        {
+            let _gate = self.shared.work_gate.lock();
+            self.shared.work_ready.notify_all();
+        }
         self.shared.input_ready.notify_all();
+        // Release the feeding side's reference first so the output thread drops the final
+        // `Arc<Codec>` (deleting `AMediaCodec` before its `Reader`) before `drop` returns,
+        // freeing the hardware VPU slot for an immediate subsequent `VideoDecoder::new`.
+        self.codec = None;
+        if let Some(output_thread) = self.output_thread.take() {
+            let _ = output_thread.join();
+        }
     }
 }
 
