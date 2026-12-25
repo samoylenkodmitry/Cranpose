@@ -1832,8 +1832,7 @@ impl WebGpuError for EncoderStateError {
     }
 }
 
-#[macro_rules_attribute::apply(error_debug!)]
-#[derive(Clone, Error)]
+#[derive(Clone, Debug, Error)]
 #[non_exhaustive]
 pub enum CommandEncoderError {
     #[error(transparent)]
@@ -1856,6 +1855,7 @@ pub enum CommandEncoderError {
     Clear(#[from] ClearError),
     #[error(transparent)]
     Query(#[from] QueryError),
+    #[cfg(feature = "ray-tracing")]
     #[error(transparent)]
     BuildAccelerationStructure(#[from] BuildAccelerationStructureError),
     #[error(transparent)]
@@ -1864,8 +1864,35 @@ pub enum CommandEncoderError {
     ComputePass(#[from] ComputePassError),
     #[error(transparent)]
     RenderPass(#[from] RenderPassError),
+    #[cfg(feature = "ray-tracing")]
     #[error(transparent)]
     RayTracingPass(#[from] RayTracingPassError),
+}
+
+// Without the `ray-tracing` feature no device has a feature that these need, so
+// the errors' texts and copies stay out of the build.
+#[cfg(not(feature = "ray-tracing"))]
+impl From<BuildAccelerationStructureError> for CommandEncoderError {
+    fn from(err: BuildAccelerationStructureError) -> Self {
+        match err {
+            BuildAccelerationStructureError::Device(e) => Self::Device(e),
+            BuildAccelerationStructureError::EncoderState(e) => Self::State(e),
+            BuildAccelerationStructureError::MissingFeatures(e) => Self::MissingFeatures(e),
+            _ => MissingFeatures(wgt::Features::EXPERIMENTAL_RAY_QUERY).into(),
+        }
+    }
+}
+
+#[cfg(not(feature = "ray-tracing"))]
+impl From<RayTracingPassError> for CommandEncoderError {
+    fn from(err: RayTracingPassError) -> Self {
+        match *err.inner {
+            RayTracingPassErrorInner::Device(e) => Self::Device(e),
+            RayTracingPassErrorInner::EncoderState(e) => Self::State(e),
+            RayTracingPassErrorInner::MissingFeatures(e) => Self::MissingFeatures(e),
+            _ => MissingFeatures(wgt::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES).into(),
+        }
+    }
 }
 
 impl From<InvalidOrDestroyedResourceError> for CommandEncoderError {
@@ -1915,11 +1942,13 @@ impl WebGpuError for CommandEncoderError {
             Self::Transfer(e) => e.webgpu_error_type(),
             Self::Clear(e) => e.webgpu_error_type(),
             Self::Query(e) => e.webgpu_error_type(),
+            #[cfg(feature = "ray-tracing")]
             Self::BuildAccelerationStructure(e) => e.webgpu_error_type(),
             Self::TransitionResources(e) => e.webgpu_error_type(),
             Self::ResourceUsage(e) => e.webgpu_error_type(),
             Self::ComputePass(e) => e.webgpu_error_type(),
             Self::RenderPass(e) => e.webgpu_error_type(),
+            #[cfg(feature = "ray-tracing")]
             Self::RayTracingPass(e) => e.webgpu_error_type(),
         }
     }

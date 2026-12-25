@@ -26,6 +26,14 @@ pub trait DynQueue: DynResource {
     unsafe fn get_timestamp_period(&self) -> f32;
     /// Dynamic version of [Queue::wait_for_idle]
     unsafe fn wait_for_idle(&self) -> Result<(), DeviceError>;
+    /// Dynamic version of [Queue::write_buffer]
+    #[cfg(any(webgl, Emscripten))]
+    unsafe fn write_buffer(
+        &self,
+        buffer: &dyn crate::DynBuffer,
+        offset: wgt::BufferAddress,
+        data: &[u8],
+    );
 }
 
 impl<Q: Queue + DynResource> DynQueue for Q {
@@ -63,5 +71,15 @@ impl<Q: Queue + DynResource> DynQueue for Q {
 
     unsafe fn wait_for_idle(&self) -> Result<(), DeviceError> {
         unsafe { Q::wait_for_idle(self) }
+    }
+
+    #[cfg(any(webgl, Emscripten))]
+    unsafe fn write_buffer(
+        &self,
+        buffer: &dyn crate::DynBuffer,
+        offset: wgt::BufferAddress,
+        data: &[u8],
+    ) {
+        unsafe { Q::write_buffer(self, buffer.expect_downcast_ref(), offset, data) }
     }
 }
