@@ -1,6 +1,8 @@
 //! A node of the layout tree, a layout node or a subcompose node, read
 //! through one type.
 
+use std::rc::Rc;
+
 use cranpose_core::{MemoryApplier, Node, NodeId};
 use cranpose_foundation::{SemanticsReach, SemanticsSources};
 
@@ -122,7 +124,7 @@ impl LiveLayoutNode<'_> {
     }
 
     #[inline]
-    pub(super) fn parts(&self) -> &LayoutParts {
+    pub(super) fn parts(&self) -> &Rc<LayoutParts> {
         match self {
             Self::Layout(node) => node.layout_parts(),
             Self::Subcompose(node) => node.layout_parts(),
