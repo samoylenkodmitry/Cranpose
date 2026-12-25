@@ -23,6 +23,7 @@ import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.util.SparseArray;
 import android.util.SparseIntArray;
+import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.WindowManager;
@@ -2567,7 +2568,7 @@ public class CranposeActivity extends NativeActivity {
     private static native void nativeOnSurfaceFrame(int width, int height);
 
     /** Opens the surface of the window while the native loop composes the first frame. */
-    private static native void nativeOpenSurface(android.view.Surface surface);
+    private static native void nativeOpenSurface(Surface surface);
 
     /**
      * A link the application was opened with: the deep link of a tapped notification, or
