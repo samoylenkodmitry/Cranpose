@@ -63,7 +63,6 @@ const fn encode_bg_tag(is_full: bool, color_word: u8, radius_word: u8, ordinal: 
 }
 
 // Precomputes byte 3 of `words[7]` once when a packed chain is stored.
-#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(super) fn single_bg_tag_for_packed(words: &[u32; 7], mut ops_bits: u32) -> u8 {
     if ops_bits == BG_SRGB8_CODE {
         return RADIUS_TAG_NONE;

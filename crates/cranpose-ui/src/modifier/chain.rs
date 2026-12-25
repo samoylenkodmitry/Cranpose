@@ -77,8 +77,7 @@ const _: () = assert!(
     "ModifierChainHandle stays at most 56 B"
 );
 
-#[cold]
-#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), cold, inline(never))]
 fn drop_rare_slot(id: NonZeroU32) {
     let _: Option<()> = crate::thread_state::try_with(|state| {
         if let Ok(mut rare_states) = state.rare_chain_states.try_borrow_mut() {
