@@ -282,6 +282,8 @@
 # runs of values and nodes that keep their places, on main 380224cd8.
 # The realloc and realloc_bytes budgets of movable-context-menu come from the
 # same change on main 1833cffcf (run 51610805140).
+# The stand-ins rows come from two runs of one build of that row on samarch-1
+# at the head of its PR, on main after #3771.
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -706,3 +708,9 @@ scene-lower-fresh live                        0.00       0.00
 scene-lower-fresh copied                      3416          0
 scene-lower-fresh realloc_bytes             299991          0
 scene-lower-fresh instructions          3674861.12       3.79
+stand-ins        malloc                     99.25       0.02
+stand-ins        realloc                    10.00       0.03
+stand-ins        live                        0.02       0.00
+stand-ins        copied                   5801960          0
+stand-ins        realloc_bytes               9152          2
+stand-ins        peak_malloc               100.00       0.00

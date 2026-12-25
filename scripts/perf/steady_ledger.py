@@ -90,6 +90,7 @@ STEADY = (
     "movable_content::steady_frames",
     "subcompose_chain::steady_frames",
     "scene_lower::steady_frames",
+    "stand_ins::steady_frames",
 )
 # The outermost frame of a whole stack: a thread's entry. valgrind keeps
 # the innermost 500 frames, so a deep layout's stack can end before it.
