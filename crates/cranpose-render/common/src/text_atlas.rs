@@ -7,7 +7,7 @@ use cranpose_ui::{Color, text::TextMotion};
 use crate::{
     glyph_mask::GlyphMaskKey,
     text_glyphs::{
-        DrawGlyphs, SolidPaint, SpanPaints, place_glyphs, place_single_paint_glyphs,
+        DrawGlyphs, SolidPaint, SpanPaints, place_multi_paint_glyphs, place_single_paint_glyphs,
         visit_span_styles,
     },
     text_raster::TextRasterRequest,
@@ -99,7 +99,11 @@ fn draw_solid_spanned_text(
         },
     );
     if solid {
-        place_glyphs(request.layout, &paints, request.scale, SolidText(to));
+        if let Some(paint) = paints.single() {
+            place_single_paint_glyphs(request.layout, paint, request.scale, SolidText(to));
+        } else {
+            place_multi_paint_glyphs(request.layout, &paints, request.scale, SolidText(to));
+        }
     }
     solid
 }

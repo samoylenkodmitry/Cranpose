@@ -301,6 +301,7 @@ impl TextGlyphAtlas {
         Rc::clone(self.bind_group_ref(transform))
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(crate) fn bind_group_ref(
         &self,
         transform: SegmentTransform,

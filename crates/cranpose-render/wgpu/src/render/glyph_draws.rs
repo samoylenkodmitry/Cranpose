@@ -42,8 +42,7 @@ impl GlyphExtent {
 
 // Converts non-negative whole-pixel bounds `[left, top, right, bottom]` inside
 // the target into a `TargetRect`.
-#[cfg_attr(not(target_arch = "wasm32"), inline)]
-#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[inline]
 fn target_rect_from_device_bounds([left, top, right, bottom]: [f32; 4]) -> TargetRect {
     #[expect(
         clippy::cast_possible_truncation,
@@ -59,15 +58,21 @@ fn target_rect_from_device_bounds([left, top, right, bottom]: [f32; 4]) -> Targe
     bounds
 }
 
+#[inline]
+fn device_bounds_in_viewport(rect: [f32; 4], offset: [f32; 2]) -> [f32; 4] {
+    [
+        whole::floor(rect[0] - offset[0]).max(0.0),
+        whole::floor(rect[1] - offset[1]).max(0.0),
+        whole::ceil(rect[2] - offset[0]),
+        whole::ceil(rect[3] - offset[1]),
+    ]
+}
+
 // Target pixels covered by an unclipped glyph run whose `covered` box
 // (`[left, top, right, bottom]`) is already proven inside the target and clip.
 #[cfg_attr(not(target_arch = "wasm32"), inline)]
 pub(super) fn unclipped_glyph_bounds(covered: [f32; 4], offset: [f32; 2]) -> TargetRect {
-    let left = whole::floor(covered[0] - offset[0]).max(0.0);
-    let top = whole::floor(covered[1] - offset[1]).max(0.0);
-    let right = whole::ceil(covered[2] - offset[0]);
-    let bottom = whole::ceil(covered[3] - offset[1]);
-    target_rect_from_device_bounds([left, top, right, bottom])
+    target_rect_from_device_bounds(device_bounds_in_viewport(covered, offset))
 }
 
 /// The scissor an unturned shared glyph run needs and the target pixels it
@@ -88,10 +93,8 @@ pub(super) fn shared_glyph_clip(
     if left > right {
         return (Some(scissor), scissor);
     }
-    let left = whole::floor(left - viewport.offset[0]).max(0.0);
-    let top = whole::floor(top - viewport.offset[1]).max(0.0);
-    let right = whole::ceil(right - viewport.offset[0]);
-    let bottom = whole::ceil(bottom - viewport.offset[1]);
+    let bounds = device_bounds_in_viewport([left, top, right, bottom], viewport.offset);
+    let [left, top, right, bottom] = bounds;
     let (x, y, width, height) = scissor;
     let inside = left >= x as f32
         && top >= y as f32
@@ -100,10 +103,7 @@ pub(super) fn shared_glyph_clip(
     if !inside || right <= left || bottom <= top {
         return (Some(scissor), scissor);
     }
-    (
-        None,
-        target_rect_from_device_bounds([left, top, right, bottom]),
-    )
+    (None, target_rect_from_device_bounds(bounds))
 }
 
 /// The corners a glyph instance draws as a triangle strip: top-left,

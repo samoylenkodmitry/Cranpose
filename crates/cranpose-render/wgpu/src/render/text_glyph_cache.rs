@@ -178,10 +178,10 @@ fn push_shared_glyph_cmd(
     atlas: &TextGlyphAtlas,
     (range, kind): (std::ops::Range<usize>, GlyphQuads),
     (scissor, bounds): (Option<TargetRect>, TargetRect),
-    transform: SegmentTransform,
+    transform: &SegmentTransform,
     out: &mut GlyphCmdSink<'_>,
 ) {
-    let atlas_ref = atlas.bind_group_ref(transform);
+    let atlas_ref = atlas.bind_group_ref(*transform);
     if out.cmds.len() > out.merge_from
         && let Some(last) = out.cmds.last_mut()
         && last.try_merge_shared_range((range.clone(), kind), scissor, bounds, atlas_ref)
@@ -200,7 +200,7 @@ fn push_shared_glyph_cmd(
 pub(super) fn record_shared_glyph_cmd(
     atlas: &TextGlyphAtlas,
     (range, kind): (std::ops::Range<usize>, GlyphQuads),
-    (scissor, viewport): (SharedGlyphScissor, ViewportUniformParams),
+    (scissor, viewport): (SharedGlyphScissor, &ViewportUniformParams),
     glyph_cmds: &mut GlyphCmdSink<'_>,
 ) -> Option<ExactPlainDraw> {
     if range.is_empty() {
@@ -212,7 +212,7 @@ pub(super) fn record_shared_glyph_cmd(
         }
         SharedGlyphScissor::Clipped(extent, scissor) => {
             if viewport.transform.is_identity() {
-                shared_glyph_clip(extent, scissor, viewport)
+                shared_glyph_clip(extent, scissor, *viewport)
             } else {
                 (None, scissor)
             }
@@ -222,7 +222,7 @@ pub(super) fn record_shared_glyph_cmd(
         atlas,
         (range, kind),
         (clip, bounds),
-        viewport.transform,
+        &viewport.transform,
         glyph_cmds,
     );
     Some(ExactPlainDraw {
@@ -261,7 +261,7 @@ pub(super) fn emit_exact_text_hit(
                     atlas,
                     (start..end, kind),
                     (draw.scissor, draw.bounds),
-                    SegmentTransform::IDENTITY,
+                    &SegmentTransform::IDENTITY,
                     glyph_cmds,
                 );
                 stats.record_text_glyph_atlas_hits(u32::try_from(end - start).unwrap_or(u32::MAX));
@@ -276,7 +276,7 @@ pub(super) fn emit_exact_text_hit(
                     atlas,
                     (start..end, GlyphQuads::Turned),
                     (None, scissor),
-                    viewport.transform,
+                    &viewport.transform,
                     glyph_cmds,
                 );
                 stats.record_text_glyph_atlas_hits(u32::try_from(end - start).unwrap_or(u32::MAX));
@@ -453,7 +453,7 @@ pub(super) fn emit_cut_run(
     }
     let drawn = (range.clone(), kind);
     let scissor = SharedGlyphScissor::Clipped(extent, cut.scissor);
-    match record_shared_glyph_cmd(atlas, drawn, (scissor, viewport), out.cmds) {
+    match record_shared_glyph_cmd(atlas, drawn, (scissor, &viewport), out.cmds) {
         None => CutDraw::Nothing,
         Some(_) if turned => CutDraw::Turned(range),
         Some(exact) => CutDraw::Plain(range, exact),
@@ -500,7 +500,7 @@ fn emit_cached_whole_plain(
         atlas,
         (instance_start..instance_end, kind),
         (clip, cmd_bounds),
-        viewport.transform,
+        &viewport.transform,
         glyph_cmds,
     );
     if let Some(stats) = hit_stats {

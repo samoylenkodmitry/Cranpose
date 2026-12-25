@@ -70,18 +70,18 @@ enum WrittenQuads {
     Cache(usize),
 }
 
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn store_text_item(
-    text_draw: &TextDraw,
+#[inline]
+fn store_text_item<'a>(
+    text_draw: &'a TextDraw,
     logical: Rect,
-    (viewport, root_scale): (ViewportUniformParams, f32),
+    (viewport, root_scale): (&ViewportUniformParams, f32),
     origin: [f32; 2],
     bounds: GlyphRunBounds,
-) -> StoreTextItem<'_> {
+) -> StoreTextItem<'a> {
     StoreTextItem {
         text_draw,
         logical,
-        viewport,
+        viewport: *viewport,
         root_scale,
         base_origin: origin,
         run_bounds: [bounds.min[0], bounds.min[1], bounds.max[0], bounds.max[1]],
@@ -108,7 +108,7 @@ fn rect_inset_contains(outer: [f32; 4], inner: [f32; 4]) -> bool {
 fn reach_within_viewport_and_clip(
     reach: Rect,
     clip: Option<Rect>,
-    viewport: ViewportUniformParams,
+    viewport: &ViewportUniformParams,
     root_scale: f32,
 ) -> bool {
     let [ox, oy] = viewport.offset;
@@ -574,11 +574,11 @@ impl TextResources {
         text_draw: &TextDraw,
         origin: [f32; 2],
         written: usize,
-        viewport: ViewportUniformParams,
+        viewport: &ViewportUniformParams,
     ) -> bool {
         !self.in_retained_span
             && !self.item_cache.stores_suppressed()
-            && (written < RETAINED_TEXT_GLYPH_RUN_MIN_QUADS || clip_needs_cut(text_draw, viewport))
+            && (written < RETAINED_TEXT_GLYPH_RUN_MIN_QUADS || clip_needs_cut(text_draw, *viewport))
             && origin[0].abs() < MAX_EXACT_ORIGIN
             && origin[1].abs() < MAX_EXACT_ORIGIN
             && text_draw.node_id.0 < MAX_INDEXED_NODE_ID
@@ -589,7 +589,7 @@ impl TextResources {
         &mut self,
         (text_draw, logical, origin, bounds): (&TextDraw, Rect, [f32; 2], GlyphRunBounds),
         (written, scissor): (usize, SharedGlyphScissor),
-        (viewport, root_scale): (ViewportUniformParams, f32),
+        (viewport, root_scale): (&ViewportUniformParams, f32),
         (instances, cmds): (&GlyphInstances, &mut GlyphCmdSink<'_>),
     ) {
         let drawn = instances.plain.len() - written..instances.plain.len();
@@ -612,27 +612,19 @@ impl TextResources {
         &mut self,
         (text_draw, logical, raster_rect, reach): (&TextDraw, Rect, Rect, Rect),
         (bounds, written): (GlyphRunBounds, usize),
-        (viewport, root_scale): (ViewportUniformParams, f32),
+        (viewport, root_scale): (&ViewportUniformParams, f32),
         (instances, cmds): (&GlyphInstances, &mut GlyphCmdSink<'_>),
     ) -> bool {
         let origin = [raster_rect.x, raster_rect.y];
-        if written == 0 {
-            if self.item_cacheable(text_draw, origin, 0, viewport) {
-                let item =
-                    store_text_item(text_draw, logical, (viewport, root_scale), origin, bounds);
-                self.item_cache.store(&item, RunQuads::Listed(&[]), None);
-            }
-            return true;
-        }
-        if bounds.min[0] >= bounds.max[0] || bounds.min[1] >= bounds.max[1] {
-            return false;
-        }
         let covered = bounds.at(origin);
-        if !(covered[0] >= reach.x
-            && covered[1] >= reach.y
-            && covered[2] <= reach.x + reach.width
-            && covered[3] <= reach.y + reach.height)
-        {
+        let fits = written == 0
+            || (bounds.min[0] < bounds.max[0]
+                && bounds.min[1] < bounds.max[1]
+                && covered[0] >= reach.x
+                && covered[1] >= reach.y
+                && covered[2] <= reach.x + reach.width
+                && covered[3] <= reach.y + reach.height);
+        if !fits {
             return false;
         }
         self.emit_whole_shared_run(
@@ -651,20 +643,20 @@ impl TextResources {
         (text_draw, logical, raster_rect, reach): (&TextDraw, Rect, Rect, Rect),
         (scissor, edges): (Option<super::TargetRect>, Option<[f32; 4]>),
         (bounds, quads, written): (GlyphRunBounds, WrittenQuads, usize),
-        (viewport, root_scale): (ViewportUniformParams, f32),
+        (viewport, root_scale): (&ViewportUniformParams, f32),
         (instances, cmds): (&mut GlyphInstances, &mut GlyphCmdSink<'_>),
     ) {
         let (scissor, edges) = match scissor {
             Some(scissor) => (scissor, edges),
             None => {
-                let Some(scissor) = text_draw_scissor(text_draw, reach, root_scale, viewport)
+                let Some(scissor) = text_draw_scissor(text_draw, reach, root_scale, *viewport)
                 else {
                     if let WrittenQuads::Frame(start) = quads {
                         instances.plain.truncate(start);
                     }
                     return;
                 };
-                let edges = glyph_cut_edges(text_draw.clip(), scissor, viewport, root_scale);
+                let edges = glyph_cut_edges(text_draw.clip(), scissor, *viewport, root_scale);
                 (scissor, edges)
             }
         };
@@ -677,16 +669,18 @@ impl TextResources {
             edges,
             quads,
         };
-        self.draw_shared_run(&run, written, (viewport, root_scale), (instances, cmds));
+        self.draw_shared_run(&run, written, (*viewport, root_scale), (instances, cmds));
     }
 
+    #[cold]
+    #[inline(never)]
     fn try_emit_retained_run(
         &mut self,
         key: TextGlyphRunCacheKey,
         (text_draw, raster_rect, reach, text_scale): (&TextDraw, Rect, Rect, f32),
         (scissor, viewport, depth, root_scale): (
             Option<super::TargetRect>,
-            ViewportUniformParams,
+            &ViewportUniformParams,
             PassDepth,
             f32,
         ),
@@ -696,7 +690,7 @@ impl TextResources {
         let origin = [raster_rect.x, raster_rect.y];
         let Some(kind) = upload
             .pipelines
-            .retained_glyph_quads(depth, viewport, origin)
+            .retained_glyph_quads(depth, *viewport, origin)
         else {
             return false;
         };
@@ -706,11 +700,11 @@ impl TextResources {
             return false;
         };
         let Some(scissor) =
-            scissor.or_else(|| text_draw_scissor(text_draw, reach, root_scale, viewport))
+            scissor.or_else(|| text_draw_scissor(text_draw, reach, root_scale, *viewport))
         else {
             return true;
         };
-        let viewport_at_run = Self::retained_glyph_viewport(viewport, raster_rect);
+        let viewport_at_run = Self::retained_glyph_viewport(*viewport, raster_rect);
         cmds.push(GlyphDrawCmd::retained(
             (run, viewport_at_run, kind == GlyphQuads::Aligned),
             scissor,
@@ -733,8 +727,8 @@ impl TextResources {
             text_raster_geometry_at(text_draw, logical, root_scale);
         // The glyphs draw only in their reach, which the text's damage covers.
         let reach = text_draw.glyph_reach(raster_rect, text_scale);
-        let unclipped_interior = viewport.transform.is_identity()
-            && reach_within_viewport_and_clip(reach, text_draw.clip(), viewport, root_scale);
+        let unclipped_interior =
+            reach_within_viewport_and_clip(reach, text_draw.clip(), &viewport, root_scale);
         let scissor = if unclipped_interior {
             None
         } else {
@@ -751,7 +745,7 @@ impl TextResources {
             && self.try_emit_retained_run(
                 key,
                 (text_draw, raster_rect, reach, text_scale),
-                (scissor, viewport, depth, root_scale),
+                (scissor, &viewport, depth, root_scale),
                 glyph_cmds.cmds,
                 upload,
             )
@@ -803,7 +797,7 @@ impl TextResources {
             && self.try_draw_unclipped_interior(
                 (text_draw, logical.0, raster_rect, reach),
                 (bounds, written),
-                (viewport, root_scale),
+                (&viewport, root_scale),
                 (glyph_instances, glyph_cmds),
             )
         {
@@ -813,7 +807,7 @@ impl TextResources {
             (text_draw, logical.0, raster_rect, reach),
             (scissor, edges),
             (bounds, quads, written),
-            (viewport, root_scale),
+            (&viewport, root_scale),
             (glyph_instances, glyph_cmds),
         );
         true
@@ -850,7 +844,7 @@ impl TextResources {
             self.emit_whole_shared_run(
                 (text_draw, logical, origin, bounds),
                 (written, SharedGlyphScissor::Clipped(extent, scissor)),
-                (viewport, root_scale),
+                (&viewport, root_scale),
                 (instances, cmds),
             );
             return;
@@ -877,10 +871,10 @@ impl TextResources {
         // text's quads on the CPU heap.
         // A long run is retained from its second frame on, unless it is cut.
         let slot = self
-            .item_cacheable(text_draw, origin, written, viewport)
+            .item_cacheable(text_draw, origin, written, &viewport)
             .then(|| {
                 let item =
-                    store_text_item(text_draw, logical, (viewport, root_scale), origin, bounds);
+                    store_text_item(text_draw, logical, (&viewport, root_scale), origin, bounds);
                 self.item_cache.store(&item, RunQuads::Tail(start), None)
             })
             .flatten();

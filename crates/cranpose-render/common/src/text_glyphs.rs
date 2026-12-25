@@ -3,7 +3,9 @@
 
 use std::ops::Range;
 
-use cranpose_text::{FontHinting, FontSynthesis, GlyphId, TextLayout, Typeface};
+use cranpose_text::{
+    FontHinting, FontSynthesis, GlyphId, GlyphRun, PositionedGlyph, TextLayout, Typeface,
+};
 use cranpose_ui::{
     Brush, Color,
     text::{
@@ -358,6 +360,14 @@ pub(crate) trait DrawGlyphs<'a> {
     fn draw(&mut self, style: &Self::Style, typeface: &'a Typeface, glyph: GlyphId, at: (i32, i32));
 }
 
+// forwards on purpose: erases the visitor type so cold multi-span placement
+// shares one `for_each_position` body instead of duplicating it per consumer.
+#[cold]
+#[inline(never)]
+fn visit_run_positions(run: &GlyphRun<'_>, visit: &mut dyn FnMut(PositionedGlyph)) {
+    run.for_each_position(visit);
+}
+
 // Gives `to` each glyph `layout` draws at `scale` device pixels a layout
 // pixel, all in `paint`.
 #[cfg_attr(not(target_arch = "wasm32"), inline)]
@@ -385,24 +395,10 @@ pub(crate) fn place_single_paint_glyphs<'a, D: DrawGlyphs<'a>>(
 }
 
 // Gives `to` each glyph `layout` draws at `scale` device pixels a layout
-// pixel, in the paint `paints` give it.
-#[inline]
-pub(crate) fn place_glyphs<'a, D: DrawGlyphs<'a>>(
-    layout: &'a TextLayout,
-    paints: &'a SpanPaints<D::Paint>,
-    scale: f32,
-    to: D,
-) {
-    if let Some(single_paint) = paints.single() {
-        place_single_paint_glyphs(layout, single_paint, scale, to);
-    } else {
-        place_multi_paint_glyphs(layout, paints, scale, to);
-    }
-}
-
+// pixel, for a text with multiple span paints.
 #[cold]
 #[inline(never)]
-fn place_multi_paint_glyphs<'a, D: DrawGlyphs<'a>>(
+pub(crate) fn place_multi_paint_glyphs<'a, D: DrawGlyphs<'a>>(
     layout: &'a TextLayout,
     paints: &'a SpanPaints<D::Paint>,
     scale: f32,
@@ -416,12 +412,51 @@ fn place_multi_paint_glyphs<'a, D: DrawGlyphs<'a>>(
                 (!run.has_offsets()).then(|| whole::to_i32(whole::round(run.baseline() * scale)));
             // The span of the glyph before.
             let mut span: Option<(&Range<usize>, D::Style)> = None;
-            run.for_each_position(|glyph| {
+            visit_run_positions(&run, &mut |glyph| {
                 span.take_if(|(range, _)| !range.contains(&glyph.offset));
                 let (_, style) = span.get_or_insert_with(|| {
                     let (range, paint) = paints.span_at(glyph.offset);
                     (range, to.style(paint, typeface, size, scale))
                 });
+                let x = whole::to_i32(whole::round(glyph.x * scale));
+                let y = fixed_y.unwrap_or_else(|| whole::to_i32(whole::round(glyph.y * scale)));
+                to.draw(style, typeface, glyph.id, (x, y));
+            });
+        }
+    }
+}
+
+// Gives `to` each glyph `layout` draws at `scale` device pixels a layout
+// pixel, in the paint `paints` give it.
+#[inline]
+pub(crate) fn place_glyphs<'a, D: DrawGlyphs<'a>>(
+    layout: &'a TextLayout,
+    paints: &'a SpanPaints<D::Paint>,
+    scale: f32,
+    mut to: D,
+) {
+    let single_paint = paints.single();
+    for line in 0..layout.line_count() {
+        for run in layout.glyph_runs(line) {
+            let typeface = run.typeface;
+            let size = run.size * scale;
+            let fixed_y =
+                (!run.has_offsets()).then(|| whole::to_i32(whole::round(run.baseline() * scale)));
+            let fixed = single_paint.map(|paint| to.style(paint, typeface, size, scale));
+            // The span of the glyph before.
+            let mut span: Option<(&Range<usize>, D::Style)> = None;
+            run.for_each_position(|glyph| {
+                let style = match &fixed {
+                    Some(style) => style,
+                    None => {
+                        span.take_if(|(range, _)| !range.contains(&glyph.offset));
+                        let (_, style) = span.get_or_insert_with(|| {
+                            let (range, paint) = paints.span_at(glyph.offset);
+                            (range, to.style(paint, typeface, size, scale))
+                        });
+                        style
+                    }
+                };
                 let x = whole::to_i32(whole::round(glyph.x * scale));
                 let y = fixed_y.unwrap_or_else(|| whole::to_i32(whole::round(glyph.y * scale)));
                 to.draw(style, typeface, glyph.id, (x, y));
