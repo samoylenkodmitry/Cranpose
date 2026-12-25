@@ -101,7 +101,10 @@ mod linux_theme_probe {
         seed_theme_from_probe_with(&platform_env, &mut probe);
         let first_frame_dark = compose_first_frame_dark(Rc::clone(&platform_env));
         let expected_dark = match case {
-            "gnome-dark" | "kde-fallback-dark" | "env-wins-over-gnome" => true,
+            "gnome-dark"
+            | "kde-fallback-dark"
+            | "env-wins-over-gnome"
+            | "probe-timeout-falls-through-to-default" => true,
             "gnome-light-wins-over-dark-gtk" | "no-desktop-fallback-light" => false,
             other => panic!("unexpected theme probe case {other}"),
         };
@@ -157,13 +160,7 @@ mod linux_theme_probe {
         calls
     }
 
-    #[test]
-    fn theme_at_first_frame_matches_gnome_and_non_gnome_fallback() {
-        if let Ok(case) = std::env::var(CASE_ENV) {
-            run_child_case(&case);
-            return;
-        }
-
+    fn verify_gnome_and_kde_cases() {
         // 1. GNOME dark from OptionsProbe: only one `gsettings list-recursively` call.
         let calls = run_isolated_case(
             "gnome-dark",
@@ -228,7 +225,9 @@ mod linux_theme_probe {
             calls.lines().any(|line| line.starts_with("kreadconfig6 ")),
             "must fall through to KDE config when GNOME reports no theme; calls={calls:?}"
         );
+    }
 
+    fn verify_env_and_timeout_cases() {
         // 4. Neither GNOME nor KDE installed -> Light matching `default_system_theme()`.
         let _ = run_isolated_case("no-desktop-fallback-light", &[], &[]);
 
@@ -241,5 +240,37 @@ mod linux_theme_probe {
             )],
             &[("GTK_THEME", "Adwaita:dark")],
         );
+
+        // 6. If `OptionsProbe` does not finish within the 200 ms timeout, Frame 0
+        // does not guess `Light`: it falls through to `default_system_theme()`,
+        // which queries the system synchronously and still renders `Dark`.
+        let calls = run_isolated_case(
+            "probe-timeout-falls-through-to-default",
+            &[(
+                "gsettings",
+                "echo \"gsettings $*\" >> \"$TEST_THEME_PROBE_LOG\"\n\
+                 if [ \"$1\" = \"list-recursively\" ]; then\n\
+                   if [ -x /usr/bin/sleep ]; then /usr/bin/sleep 0.35; else /bin/sleep 0.35; fi\n\
+                 fi\n\
+                 printf \"'prefer-dark'\\n\"",
+            )],
+            &[],
+        );
+        assert!(
+            calls
+                .lines()
+                .any(|line| line == "gsettings get org.gnome.desktop.interface color-scheme"),
+            "on probe timeout, Frame 0 must fall through to default_system_theme(); calls={calls:?}"
+        );
+    }
+
+    #[test]
+    fn theme_at_first_frame_matches_gnome_and_non_gnome_fallback() {
+        if let Ok(case) = std::env::var(CASE_ENV) {
+            run_child_case(&case);
+            return;
+        }
+        verify_gnome_and_kde_cases();
+        verify_env_and_timeout_cases();
     }
 }
