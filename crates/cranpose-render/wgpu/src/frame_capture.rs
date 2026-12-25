@@ -7,8 +7,8 @@ use cranpose_ui_graphics::{BlendMode, Point};
 
 use super::{
     Beneath, BeneathSegment, CaptureRegion, ChildFrame, ChildLayer, DeviceRect, LayerPass, Page,
-    PageBase, PagePlacement, PendingBackdrop, SurfacePlan, child_surface_bound, composite_coverage,
-    draw_op_z, ensure_sorted_by_key, filtered_ops_in_range,
+    PageBase, PagePlacement, PendingBackdrop, SurfaceBudget, SurfacePlan, child_surface_bound,
+    composite_coverage, draw_op_z, ensure_sorted_by_key, filtered_ops_in_range,
     page_flush::awaited_page_fill,
     region_offset, shaded_backdrop,
     stage_plan::{StagePlanScratch, stage_has_direct_gradient_blur_atlas},
@@ -123,7 +123,12 @@ pub(super) fn stage_needs_page_flush(
     capture_pixels.saturating_mul(2) >= page_pixels
 }
 
-pub(super) fn child_needs_page_flush(pass: &LayerPass<'_>, child: &ChildLayer, z: usize) -> bool {
+pub(super) fn child_needs_page_flush(
+    pass: &LayerPass<'_>,
+    child: &ChildLayer,
+    z: usize,
+    budget: SurfaceBudget,
+) -> bool {
     if pass.page_untouched() || pass.beneath.page.is_some() || pass.layer.backdrop(child).is_some()
     {
         return true;
@@ -137,7 +142,8 @@ pub(super) fn child_needs_page_flush(pass: &LayerPass<'_>, child: &ChildLayer, z
     };
     let shown =
         child_surface_bound(child, frame.snap, pass.scale, &pass.window()).unwrap_or(visible);
-    let Some(plan) = SurfacePlan::of((pass.layer, child), pass.scale, frame.grid, shown) else {
+    let Some(plan) = SurfacePlan::of((pass.layer, child), pass.scale, frame.grid, shown, budget)
+    else {
         return false;
     };
     let Some(child_in_parent) = plan.grid_dest else {

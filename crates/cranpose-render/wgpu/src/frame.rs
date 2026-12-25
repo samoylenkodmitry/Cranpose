@@ -2174,7 +2174,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
         if layer.reads_backdrop(child) {
             self.run_stages(pass, stages)?;
-            if capture::child_needs_page_flush(pass, child, z) {
+            if capture::child_needs_page_flush(pass, child, z, self.surface_budget()) {
                 self.flush_page(pass, z + 1)?;
             }
         }
@@ -2532,14 +2532,11 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         Ok(())
     }
 
-    /// Renders the child's content into its own texture. A child that reads
-    /// its backdrop is never cached and renders every frame, so when it sits
-    /// on the parent's pixel grid (a translation, or a uniform scale it
-    /// renders at) and carries no effect of its own it renders the part of
-    /// its surface the page shows (`shown`, its clip within the target),
-    /// grown by what its glasses read past it (`backdrop_reach`): a card
-    /// wider than the screen costs the screen, and every capture inside it
-    /// follows.
+    /// Renders the child's content into its own texture: all of it, or the
+    /// part `SurfacePlan::of` picks for what the page shows of it (`shown`,
+    /// its clip within the target). A child that reads its backdrop is never
+    /// cached and renders every frame, so a card wider than the screen costs
+    /// the screen, and every capture inside it follows.
     fn render_child_surface(
         &mut self,
         pass: &mut LayerPass<'_>,
@@ -2549,7 +2546,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         shown: DeviceRect,
     ) -> Result<Option<SurfaceRender>, String> {
         let layer = pass.layer;
-        let Some(plan) = SurfacePlan::of((layer, child), pass.scale, grid, shown) else {
+        let budget = self.surface_budget();
+        let Some(plan) = SurfacePlan::of((layer, child), pass.scale, grid, shown, budget) else {
             return Ok(None);
         };
         let retain = match self.source_decision((layer, child), &plan, AdmissionGate::rendered) {
@@ -2715,7 +2713,7 @@ mod probe;
 
 #[path = "frame_surface_plan.rs"]
 mod surface_plan;
-use surface_plan::{SurfacePlan, child_surface_rect, scene_bounds};
+use surface_plan::{SurfaceBudget, SurfacePlan, child_surface_rect, scene_bounds};
 
 #[path = "frame_atlas.rs"]
 mod surface_atlas;

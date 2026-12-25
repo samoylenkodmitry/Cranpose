@@ -111,7 +111,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         let shown = child_surface_bound(child, frame.snap, scale, &target).unwrap_or(visible);
         let layer = pass.layer;
-        let Some(plan) = SurfacePlan::of((layer, child), scale, frame.grid, shown) else {
+        let budget = self.surface_budget();
+        let Some(plan) = SurfacePlan::of((layer, child), scale, frame.grid, shown, budget) else {
             return Ok(true);
         };
         let gate = AdmissionGate::drawn_in_place;

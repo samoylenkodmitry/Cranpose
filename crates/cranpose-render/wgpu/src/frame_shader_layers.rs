@@ -14,9 +14,9 @@ use cranpose_ui_graphics::{
 
 use super::{
     AtlasPlacement, ChildFrame, ChildLayer, CompositeSlot, CompositeSource, DeviceRect,
-    FrameExecutor, MAX_SURFACE_PIXELS, ResolvedComposite, SourceContent, SurfacePlan,
-    SurfaceRender, TRANSPARENT_SOURCE, child_composite_support, child_surface_rect, draws_nothing,
-    expand_rect, grid_rounded_mask, layer_pixel_rect, placeholder_mask, projected_child_composite,
+    FrameExecutor, ResolvedComposite, SourceContent, SurfaceBudget, SurfacePlan, SurfaceRender,
+    TRANSPARENT_SOURCE, child_composite_support, child_surface_rect, draws_nothing, expand_rect,
+    grid_rounded_mask, layer_pixel_rect, placeholder_mask, projected_child_composite,
 };
 use crate::{
     effect_renderer::{EffectReads, QuadPlacement, RoundedCompositeMask, ShaderCompositeBatchItem},
@@ -329,7 +329,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if !matches!(layer.effect(child), Some(RenderEffect::Shader { .. })) {
             return None;
         }
-        let plan = SurfacePlan::of((layer, child), scale, frame.grid, shown)?;
+        let plan = SurfacePlan::of(
+            (layer, child),
+            scale,
+            frame.grid,
+            shown,
+            self.surface_budget(),
+        )?;
         self.try_cached_direct_shader_effect(
             (layer, child),
             &plan,
@@ -505,7 +511,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if !draws_nothing(layer.content(child)) || !self.shader_only_atlas_eligible(shader) {
             return None;
         }
-        let place = shader_only_place((layer, child), effect, shader, z, scale, frame, visible)?;
+        let budget = self.surface_budget();
+        let place = shader_only_place(
+            (layer, child),
+            effect,
+            shader,
+            scale,
+            frame,
+            visible,
+            budget,
+        )?;
         let (layer_pixel_rect, rounded_mask) = (place.layer_pixel_rect, place.rounded_mask);
         if child.cache_policy == CachePolicy::Offscreen
             && let Some(kept) = self.kept_shader_output(child, effect, shader, &place)
@@ -746,10 +761,10 @@ pub(super) fn shader_only_place(
     (layer, child): (SceneView<'_>, &ChildLayer),
     effect: &RenderEffect,
     shader: &RuntimeShader,
-    z: usize,
     scale: f32,
     frame: &ChildFrame,
     visible: DeviceRect,
+    budget: SurfaceBudget,
 ) -> Option<ShaderPlace> {
     let flat = layer.mesh(child).is_empty();
     let downscaled_offscreen =
@@ -808,11 +823,11 @@ pub(super) fn shader_only_place(
         )
     };
     let (width, height) = surface_rect.pixel_size();
-    if u64::from(width) * u64::from(height) > MAX_SURFACE_PIXELS {
+    if !budget.holds((width, height)) {
         return None;
     }
     Some(ShaderPlace {
-        z,
+        z: child.z_index,
         surface_rect,
         surface_scale,
         placement,
