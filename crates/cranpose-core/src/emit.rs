@@ -15,6 +15,8 @@ enum ReusedParent {
     WithoutFrame(Option<NodeId>),
 }
 
+fn noop_on_reuse<N>(_: (), _: &mut N) {}
+
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl Composer {
     fn planned_node_parent(&self, id: NodeId) -> Option<NodeId> {
@@ -88,7 +90,7 @@ impl Composer {
     ) -> Result<(NodeId, R), S> {
         let mut skip = 0;
         loop {
-            let id = found.id();
+            let id = found.id;
             let stale_root = self.stale_root_parent_id();
             let mut applier = self.borrow_applier();
             if let Some(root_parent) = stale_root
@@ -105,13 +107,8 @@ impl Composer {
             };
             let Some(node) = node else {
                 drop(applier);
-                if found.is_in_place() {
-                    self.rewind_for_reuse_retry();
-                }
                 skip += 1;
-                let Some(next) =
-                    self.with_slot_session_mut(|slots| slots.peek_node_for_emit(source, skip))
-                else {
+                let Some(next) = self.peek_node_for_retry(source, found, skip) else {
                     return Err(state);
                 };
                 found = next;
@@ -135,12 +132,18 @@ impl Composer {
 
     #[cold]
     #[inline(never)]
-    fn rewind_for_reuse_retry(&self) {
-        #[expect(
-            clippy::redundant_closure_for_method_calls,
-            reason = "the method path is not general over the session lifetime"
-        )]
-        self.with_slot_session_mut(|slots| slots.rewind_node_cursor());
+    fn peek_node_for_retry(
+        &self,
+        source: crate::Key,
+        previous: crate::slot::FoundNodeRecord,
+        skip: usize,
+    ) -> Option<crate::slot::FoundNodeRecord> {
+        self.with_slot_session_mut(|slots| {
+            if previous.in_place {
+                slots.rewind_node_cursor();
+            }
+            slots.peek_node_for_emit(source, skip)
+        })
     }
 
     #[inline(never)]
@@ -150,7 +153,7 @@ impl Composer {
         parent: ReusedParent,
         source: crate::Key,
     ) {
-        let id = found.id();
+        let id = found.id;
         let parent_id = match parent {
             ReusedParent::Attached(parent_id) => parent_id,
             ReusedParent::WithoutFrame(existing_parent) => {
@@ -161,7 +164,7 @@ impl Composer {
             return;
         }
         let recorded = self.with_slot_session_mut(|slots| {
-            if found.is_in_place() {
+            if found.in_place {
                 slots.rewind_node_cursor();
             }
             slots.adopt_node_record(found, parent_id, source)
@@ -530,24 +533,29 @@ impl Composer {
         source: crate::Key,
         init: impl FnOnce() -> N,
     ) -> NodeId {
-        self.emit_node_with::<N, _, ()>(
-            source,
-            init,
-            |init, applier, mount_parent| {
-                let emitted = if let Some(memory) = applier.as_memory_applier_mut() {
-                    memory.create_typed(init, mount_parent)
-                } else {
-                    let id = applier.create(Box::new(init()));
-                    EmittedNode {
-                        id,
-                        generation: applier.node_generation(id),
-                        mounted_under: None,
-                    }
-                };
-                (emitted, ())
-            },
-            |_, _| {},
-        )
+        if let Some(found) = self.with_slot_session_mut(|slots| slots.peek_node_for_emit(source, 0))
+            && let Ok((id, ())) = self.try_reuse_emitted_node::<N, (), ()>(
+                source,
+                found,
+                (),
+                noop_on_reuse::<N> as fn((), &mut N),
+            )
+        {
+            return id;
+        }
+        self.emit_new_node::<N, ()>(source, |applier, mount_parent| {
+            let emitted = if let Some(memory) = applier.as_memory_applier_mut() {
+                memory.create_typed(init, mount_parent)
+            } else {
+                let id = applier.create(Box::new(init()));
+                EmittedNode {
+                    id,
+                    generation: applier.node_generation(id),
+                    mounted_under: None,
+                }
+            };
+            (emitted, ())
+        })
         .0
     }
 
@@ -576,7 +584,7 @@ impl Composer {
             (),
             |()| init(),
             |(), node, shell| reset(node, shell),
-            |(), _| {},
+            noop_on_reuse::<N> as fn((), &mut N),
         )
         .0
     }

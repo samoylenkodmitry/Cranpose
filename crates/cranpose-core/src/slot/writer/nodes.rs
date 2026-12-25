@@ -2,6 +2,7 @@ use std::{convert::Infallible, ops::ControlFlow};
 
 use super::super::{
     GroupRecord, NodeRecord, NodeSlotUpdate, RootNodeIds, SlotTable, SlotWriteSession,
+    checked_usize_to_u32,
 };
 use crate::{NodeId, PackedNodeId};
 
@@ -190,84 +191,51 @@ impl SlotTable {
     }
 }
 
-const IN_PLACE_BIT: u32 = 1 << 31;
-const INDEX_MASK: u32 = IN_PLACE_BIT - 1;
-
-#[cold]
-#[inline(never)]
-fn packed_index_overflow(index: usize) -> ! {
-    panic!("found node record index {index} exceeded packed range");
-}
-
-#[inline]
-fn pack_found_index(index: usize, mode_bit: u32) -> std::num::NonZeroU32 {
-    let Ok(raw) = u32::try_from(index) else {
-        packed_index_overflow(index);
-    };
-    if raw >= INDEX_MASK {
-        packed_index_overflow(index);
-    }
-    let shifted = (raw & INDEX_MASK) + 1;
-    std::num::NonZeroU32::new(shifted | mode_bit).unwrap_or(std::num::NonZeroU32::MIN)
-}
-
 /// A node record of the open group that a node emitted again may adopt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FoundNodeRecord {
-    id: u32,
+    pub(crate) id: NodeId,
+    index: u32,
     pub(crate) generation: u32,
     slot_parent: PackedNodeId,
-    packed_index_and_mode: std::num::NonZeroU32,
+    pub(crate) in_place: bool,
 }
 
 const _: () = assert!(
-    size_of::<FoundNodeRecord>() == 16,
-    "FoundNodeRecord fits in two 64-bit registers"
+    size_of::<FoundNodeRecord>() <= 24,
+    "FoundNodeRecord stays compact"
 );
 const _: () = assert!(
     size_of::<Option<FoundNodeRecord>>() == size_of::<FoundNodeRecord>(),
-    "Option<FoundNodeRecord> uses the NonZeroU32 niche"
+    "Option<FoundNodeRecord> uses the in_place niche"
 );
 
 impl FoundNodeRecord {
     #[inline]
     pub(in crate::slot) fn in_place(index: usize, record: &NodeRecord) -> Self {
         Self {
-            id: record.raw_id(),
+            id: record.id(),
+            index: checked_usize_to_u32(index, "found node record index"),
             generation: record.generation,
             slot_parent: record.parent_id,
-            packed_index_and_mode: pack_found_index(index, IN_PLACE_BIT),
+            in_place: true,
         }
     }
 
     #[inline]
     pub(in crate::slot) fn adopt(index: usize, record: &NodeRecord) -> Self {
         Self {
-            id: record.raw_id(),
+            id: record.id(),
+            index: checked_usize_to_u32(index, "found node record index"),
             generation: record.generation,
             slot_parent: PackedNodeId::NONE,
-            packed_index_and_mode: pack_found_index(index, 0),
+            in_place: false,
         }
     }
 
     #[inline]
-    pub(crate) fn id(self) -> NodeId {
-        NodeId(self.id as usize)
-    }
-
-    #[inline]
-    pub(in crate::slot) fn index(self) -> usize {
-        ((self.packed_index_and_mode.get() & INDEX_MASK) - 1) as usize
-    }
-
-    #[inline]
-    pub(crate) fn is_in_place(self) -> bool {
-        (self.packed_index_and_mode.get() & IN_PLACE_BIT) != 0
-    }
-
-    #[inline]
     pub(crate) fn matches_attached_parent(self, parent_id: Option<NodeId>) -> bool {
-        self.is_in_place() && self.slot_parent.matches(parent_id)
+        self.in_place && self.slot_parent.matches(parent_id)
     }
 }
 
@@ -344,7 +312,7 @@ impl SlotWriteSession<'_> {
             ended_children,
             skip_matches,
         )?;
-        if found.is_in_place()
+        if found.in_place
             && let Some(frame) = self.state.group_stack.last_mut()
         {
             frame.advance_node_cursor();
@@ -365,14 +333,14 @@ impl SlotWriteSession<'_> {
         parent_id: Option<NodeId>,
         source: crate::Key,
     ) -> NodeSlotUpdate {
-        let found_index = found.index();
+        let found_index = found.index as usize;
         if let Some((group_index, cursor)) = self.open_node_group()
             && found_index > cursor
         {
             self.table
                 .rotate_node_record_to_cursor_at(group_index, found_index, cursor);
         }
-        self.record_node_with_parent(found.id(), found.generation, parent_id, source)
+        self.record_node_with_parent(found.id, found.generation, parent_id, source)
     }
 
     #[cfg(test)]
