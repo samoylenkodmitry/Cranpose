@@ -9,7 +9,10 @@ use std::{
 use cranpose_ui_graphics::PrecompiledWords;
 use naga::back::spv;
 
-use crate::analyze::{AnalyzedShader, fnv1a_bytes};
+use crate::{
+    analyze::{AnalyzedShader, fnv1a_bytes},
+    build_messages::warn_once,
+};
 
 pub(crate) struct SpirvEntry {
     pub(crate) path: PathBuf,

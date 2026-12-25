@@ -117,6 +117,7 @@ jobs:
           # remain unprivileged and fail clearly if provisioning drifts.
           command -v pkg-config
           command -v lld
+          command -v spirv-opt
           pkg-config --exists wayland-client xkbcommon x11 xrandr xcursor xi gl
 
       # Size-minimized distribution build (nightly build-std + abort panics;

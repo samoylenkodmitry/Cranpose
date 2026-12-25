@@ -214,7 +214,7 @@ esac"#,
         for (tag, script, told) in [
             (
                 "no_translation",
-                r#"case " $* " in *" metal-tt "*" -arch "*) echo "first line
+                r#"case " $* " in *" metal-tt -arch "*) echo "first line
 second line" >&2; exit 1 ;; esac"#,
                 "second line",
             ),
