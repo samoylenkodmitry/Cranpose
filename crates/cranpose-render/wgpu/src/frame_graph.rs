@@ -1753,20 +1753,36 @@ pub(crate) fn create_filled_buffer(
 /// Writes `bytes` at `offset` of a mapped `buffer`, with a last partial
 /// word padded by zeros: a mapped range covers whole words.
 pub(crate) fn write_mapped(buffer: &wgpu::Buffer, offset: u64, bytes: &[u8]) -> FrameCommandStats {
-    if bytes.is_empty() {
+    write_mapped_parts(buffer, offset, bytes.len(), std::iter::once(bytes))
+}
+
+/// Writes `parts`, `len` bytes together, one after the other at `offset` of a
+/// mapped `buffer`, with a last partial word padded by zeros.
+pub(crate) fn write_mapped_parts<'a>(
+    buffer: &wgpu::Buffer,
+    offset: u64,
+    len: usize,
+    parts: impl Iterator<Item = &'a [u8]>,
+) -> FrameCommandStats {
+    if len == 0 {
         return FrameCommandStats::default();
     }
-    let span = align_u64_to(bytes.len() as u64, wgpu::COPY_BUFFER_ALIGNMENT);
+    let span = align_u64_to(len as u64, wgpu::COPY_BUFFER_ALIGNMENT);
     // A device lost while a frame records leaves its new buffers invalid and
     // unmapped. The loss replaces the device before the next frame.
     let Ok(mut view) = buffer.slice(offset..offset + span).get_mapped_range_mut() else {
         log::debug!("[gpu-device] a buffer of a lost device has no mapped range");
         return FrameCommandStats::default();
     };
-    view.slice(..bytes.len()).copy_from_slice(bytes);
-    view.slice(bytes.len()..).fill(0);
+    let mut written = 0;
+    for part in parts {
+        view.slice(written..written + part.len())
+            .copy_from_slice(part);
+        written += part.len();
+    }
+    view.slice(written..).fill(0);
     FrameCommandStats {
-        upload_bytes: bytes.len() as u64,
+        upload_bytes: len as u64,
         upload_writes: 1,
         ..FrameCommandStats::default()
     }

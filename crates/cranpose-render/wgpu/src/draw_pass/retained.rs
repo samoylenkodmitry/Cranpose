@@ -557,27 +557,29 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         }
         let (snapped, window) = FirstRun::split(window);
         if let Some(color) = snapped {
-            if !self.span_append_run(renderer, (draw, 0..1), run, (compiler, scratch), true) {
+            if !self.span_append_run(renderer, 0..1, &mut reach, (compiler, scratch), true) {
                 return false;
             }
             renderer.run_store.recolor_last_arena_body(color);
             if draw.record_count() <= 1 {
                 return true;
             }
-            return self.span_append_run(renderer, (draw, window), run, (compiler, scratch), false);
+            return self.span_append_run(renderer, window, &mut reach, (compiler, scratch), false);
         }
-        self.span_append_run(renderer, (draw, window), run, (compiler, scratch), true)
+        self.span_append_run(renderer, window, &mut reach, (compiler, scratch), true)
     }
 
     #[cold]
     fn span_append_run(
         &mut self,
         renderer: &mut GpuRenderer,
-        (draw, window): (&RunDraw, Range<u32>),
-        run: &SegmentRun<'s, '_>,
+        window: Range<u32>,
+        reach: &mut RunReach<'_, 's, '_>,
         (compiler, scratch): (&mut SpanCompiler, &mut PassScratch),
         stop_on_reject: bool,
     ) -> bool {
+        let (draw, run) = (reach.draw, reach.run);
+        let stops = |compiler: &SpanCompiler| stop_on_reject && compiler.rejected;
         debug_assert!(run.slot.is_none(), "retained spans have no atlas slot");
         let total = draw.record_count().min(window.end);
         let mut from = window.start;
@@ -586,13 +588,10 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             .arena(&draw.placement, run.segment.scale, &run.viewport);
         let clip = ArenaClip::unslotted(&draw.placement, scissor, run.binding.scissor);
         let (paint_clip, segment_clip) = (clip.paint, clip.tested);
-        self.unpainted.mark_anywhere();
-        if self.chunk.is_some() && run.binding.scissor != self.chunk_scissor {
-            self.span_close_chunk(renderer, run.binding, compiler, scratch);
-            if stop_on_reject && compiler.rejected {
-                return false;
-            }
-        }
+        debug_assert!(
+            self.chunk.is_none() || run.binding.scissor == self.chunk_scissor,
+            "a span's runs share one binding, and its first one opens the chunk"
+        );
         self.chunk_scissor = run.binding.scissor;
         if let Some(open) = self.chunk
             && paint_clip != self.chunk_clip
@@ -605,13 +604,14 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let (turns, snap) = (run.turns, run.snap);
         let (ablation, depth) = (renderer.ablation.shape, self.depth);
         let placement = &draw.placement;
+        let mut newest = 0;
         while from < total {
             if self
                 .chunk
                 .is_some_and(|open| !renderer.arena_accepts(open, draw))
             {
                 self.span_close_chunk(renderer, run.binding, compiler, scratch);
-                if stop_on_reject && compiler.rejected && from == 0 {
+                if stops(compiler) && from == 0 {
                     return false;
                 }
             }
@@ -639,17 +639,21 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                         snap,
                     )
                 },
-                &mut self.pipelines,
+                (&mut self.pipelines, &mut || {
+                    self.unpainted.oldest_draw(reach)
+                }),
             );
-            if taken == 0 {
+            if taken.records == 0 {
                 self.span_close_chunk(renderer, run.binding, compiler, scratch);
-                if stop_on_reject && compiler.rejected && from == 0 {
+                if stops(compiler) && from == 0 {
                     return false;
                 }
                 continue;
             }
-            from += taken;
+            newest = taken.newest;
+            from += taken.records;
         }
+        self.unpainted.mark(reach, newest);
         true
     }
 
@@ -714,6 +718,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         compiler: &mut SpanCompiler,
         scratch: &mut PassScratch,
     ) {
+        self.unpainted.clear();
         let paint_start = self.arena_draws.len();
         renderer.cut_arena(open, &mut self.arena_draws);
         let end = self.arena_draws.len();
@@ -757,6 +762,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let Some(open) = self.chunk.take() else {
             return;
         };
+        self.unpainted.clear();
         let records = renderer.open_arena_records();
         let paint_start = self.arena_draws.len();
         renderer.cut_arena(open, &mut self.arena_draws);
@@ -855,24 +861,13 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         for mut held in runs.drain(..) {
             let (snapped, window) = FirstRun::split(held.window.take());
             let run = held.as_run();
+            let mut reach = RunReach::new(held.draw, held.bounds, &run);
             if let Some(color) = snapped {
-                self.span_append_run(
-                    renderer,
-                    (held.draw, 0..1),
-                    &run,
-                    (compiler, scratch),
-                    false,
-                );
+                self.span_append_run(renderer, 0..1, &mut reach, (compiler, scratch), false);
                 renderer.run_store.recolor_last_arena_body(color);
             }
             if held.draw.record_count() > window.start {
-                self.span_append_run(
-                    renderer,
-                    (held.draw, window),
-                    &run,
-                    (compiler, scratch),
-                    false,
-                );
+                self.span_append_run(renderer, window, &mut reach, (compiler, scratch), false);
             }
         }
         self.held_runs = runs;
