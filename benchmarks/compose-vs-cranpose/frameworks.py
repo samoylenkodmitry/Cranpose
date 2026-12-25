@@ -198,7 +198,7 @@ def compare(args, device, server):
         'device': identity,
         'subjects': subjects,
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds,
-                     'present_clock': PRESENT_CLOCK_VERSION,
+                     'present_clock': PRESENT_CLOCK_VERSION, 'written_back': True,
                      **({'first_frame_reader': FIRST_FRAME_READER_VERSION} if server or watched else {})},
         'scenarios': scenarios,
         'duration_s': round(time.monotonic() - args.started),

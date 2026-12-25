@@ -130,6 +130,18 @@ fn phone_first_frame(run: &PerfRun) -> String {
     text
 }
 
+fn phone_disk(run: &PerfRun) -> &'static str {
+    if run.protocol.written_back {
+        "Disk: before each launch the device writes to its flash what it still holds in memory \
+         (sync), the same for every app. A launch creates folders, and Android makes that wait \
+         for its own writes."
+    } else {
+        "Disk: this run did not empty the device's memory of pending writes before a launch \
+         (before protocol.written_back). A launch could wait for them, on the Mi TV Stick for up \
+         to a second."
+    }
+}
+
 fn phone_clock(run: &PerfRun) -> &'static str {
     if run.protocol.present_clock.unwrap_or(1) >= EXACT_PRESENT_CLOCK {
         "Clock: the phone tells its two clocks at one moment, so every frame counts from the start \
@@ -361,6 +373,7 @@ pub(super) fn nightly_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
              frames in every launch."
                 .to_string(),
             phone_first_frame(run),
+            phone_disk(run).to_string(),
             phone_clock(run).to_string(),
             "Repeat: just perf-nightly SERIAL OUTPUT".to_string(),
         ],
@@ -587,6 +600,7 @@ fn android_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
              dumpsys meminfo, and clocks from sysfs."
                 .to_string(),
             phone_first_frame(run),
+            phone_disk(run).to_string(),
             phone_clock(run).to_string(),
             "Repeat: just perf-frameworks SERIAL OUTPUT APKS".to_string(),
         ],

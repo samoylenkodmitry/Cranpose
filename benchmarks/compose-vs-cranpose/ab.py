@@ -246,7 +246,7 @@ def compare_builds(args):
         'subjects': [{'name': name, 'package': APPS[name]['package'], 'label': label}
                      for name, label in ((args.a, args.label_a), (args.b, args.label_b))],
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'max_pairs': args.max_pairs,
-                     'present_clock': PRESENT_CLOCK_VERSION,
+                     'present_clock': PRESENT_CLOCK_VERSION, 'written_back': True,
                      **({'first_frame_reader': FIRST_FRAME_READER_VERSION} if watched else {}),
                      'deciding': {metric: rule[0] for metric, rule in DECIDING.items()}},
         'scenarios': [],

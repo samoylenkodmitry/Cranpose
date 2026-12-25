@@ -1814,15 +1814,17 @@ fn every_phone_card_tells_whether_its_first_frames_compare_with_a_newer_run() {
             // A page in a phone's browser tells its first picture itself.
             "First frame: the first present that shows content",
             "First frame: the first present of any kind",
+            "Disk: before each launch the device writes to its flash",
+            "Disk: this run did not empty",
         ]
         .map(|text| labels.iter().filter(|label| label.contains(text)).count())
     };
-    assert_eq!(cards(r#", "present_clock": 2"#), [3, 0, 0, 2]);
+    assert_eq!(cards(r#", "present_clock": 2"#), [3, 0, 0, 2, 0, 3]);
     assert_eq!(
-        cards(r#", "present_clock": 2, "first_frame_reader": 5"#),
-        [3, 0, 2, 0]
+        cards(r#", "present_clock": 2, "first_frame_reader": 5, "written_back": true"#),
+        [3, 0, 2, 0, 3, 0]
     );
-    assert_eq!(cards(""), [0, 3, 0, 2]);
+    assert_eq!(cards(""), [0, 3, 0, 2, 0, 3]);
 }
 
 #[test]

@@ -58,6 +58,12 @@ window.
   on the Galaxy Tab S7+ and 10 to 25 ms on the Mate 20 X. The error differed
   from launch to launch. The published files of those runs do not hold the
   polls, so nobody can correct them.
+- **Pending writes:** Before each start the device writes to its flash what it
+  still holds in memory (`sync`), for every app and page alike. An app's start
+  creates folders. Android's file system makes that wait while it writes a
+  checkpoint, which a reset or some minutes of rest leave behind. On the Mi TV
+  Stick a start waited for up to a second. The protocol's `written_back` is
+  true for these runs, from 2026-12-26 on.
 - **Cold starts:** `am start -W` names the launch state. A leg whose app ran
   before the start fails with that state as its reason.
 - **Order:** Main and the release run one after the other and change places
