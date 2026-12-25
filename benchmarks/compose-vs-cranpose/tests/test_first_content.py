@@ -52,11 +52,12 @@ class RecordedStartsTest(unittest.TestCase):
     def test_an_app_that_first_presents_content_starts_there(self):
         for name in ('mate-compose-first', 'stick-egui-first-late-present'):
             with self.subTest(name):
-                self.assertEqual(watch(recorded(name)), Content(0, 0.0))
+                content = watch(recorded(name))
+                self.assertEqual((content.empty_presents, content.after_ms), (0, 0.0))
 
     def test_frames_that_the_starting_window_hid_do_not_count(self):
         # Flutter's third present was on the screen when the window faded.
-        self.assertEqual(watch(recorded('mate-flutter-first')), Content(2, 249.5))
+        self.assertEqual(watch(recorded('mate-flutter-first')), Content(2, 249.5, seen=False))
 
     def test_a_start_shows_no_content_before_its_picture(self):
         for name in ('mate-cranpose-first', 'mate-rn-first', 'mate-web-page-at-once'):
@@ -123,6 +124,11 @@ class DatedLegsTest(unittest.TestCase):
         self.assertEqual((summary['cranpose']['first_frame_s'], summary['cranpose-release']['blank_s']), (0.3, 0.06))
         self.assertEqual(scenario['first_content']['cranpose']['second']['empty_presents'], 1)
 
+    def test_a_window_that_nobody_saw_empty_counts_as_never_empty(self):
+        presents = [745.0, 762.0, 995.0, 1010.0]
+        for measured in self.compare(Phone(['mate-flutter-first'] * 8), presents)['legs']:
+            self.assertEqual((measured['first_frame_s'], measured['blank_s']), (0.995, 0.0))
+
     def test_a_build_is_watched_once_and_a_new_one_again(self):
         phone = Phone((['mate-cranpose-second'] * 2 + ['mate-cranpose-first'] * 2) * 4)
         self.compare(phone, [240.0, 300.0])
@@ -138,6 +144,16 @@ class DatedLegsTest(unittest.TestCase):
         contents = self.compare(phone, [400.0, 460.0, 480.0])['first_content']['cranpose-release']
         self.assertEqual([contents[start]['empty_presents'] for start in ('second', 'first')], [2, 4])
         self.assertEqual(len(contents['first']['watched']), 3)
+        self.assertEqual(contents['first']['spread_ms'], 665.9, 'the run says that the starts disagree')
+
+    def test_a_watch_that_breaks_off_is_repeated_once(self):
+        # The link to the phone broke in the first watch of each start.
+        broken = self.stack.enter_context(tempfile.NamedTemporaryFile('w', suffix='.txt'))
+        broken.write('ready\nstart 1000000000\npicture 1100000000 0 a\n')
+        broken.flush()
+        phone = Phone([broken.name.removesuffix('.txt'), 'mate-cranpose-second', 'mate-cranpose-second'] * 4)
+        for measured in self.compare(phone, [240.0, 300.0])['legs']:
+            self.assertEqual(measured['first_frame_s'], 0.3)
 
     def test_a_start_without_content_has_no_first_frame_and_is_not_kept(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(sys.modules[__name__], 'RECORDED', Path(folder)):

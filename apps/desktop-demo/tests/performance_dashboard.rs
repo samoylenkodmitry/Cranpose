@@ -1845,23 +1845,52 @@ fn the_trend_marks_the_night_from_which_first_frames_have_content() {
     let marks = |nights: &[String]| {
         let index = format!(r#"{{"runs": [{}]}}"#, nights.join(","));
         let mut robot = dashboard_of(&index, FrameSource::Files(Rc::default()));
-        let mark = "The upright line marks a change of the method: from ";
-        let marked = |robot: &mut RobotTestRule<TestRenderer>| {
+        let mark = "An upright line marks a change of the method: from ";
+        let marked = |robot: &mut RobotTestRule<TestRenderer>| -> Vec<String> {
             robot
                 .get_all_text()
                 .iter()
-                .find_map(|label| Some(label.strip_prefix(mark)?.split_once(' ')?.0.to_string()))
+                .filter_map(|label| Some(label.strip_prefix(mark)?.split_once(' ')?.0.to_string()))
+                .collect()
         };
-        assert_eq!(marked(&mut robot), None, "the frame rate kept its method");
+        assert!(
+            marked(&mut robot).is_empty(),
+            "the frame rate kept its method"
+        );
         choose(&mut robot, "first frame ms", 0);
         marked(&mut robot)
     };
     assert_eq!(
         marks(&[any_present(24), any_present(25), content(26), content(27)]),
-        Some("2026-12-26".to_string())
+        ["2026-12-26"]
     );
-    assert_eq!(marks(&[any_present(24), any_present(25)]), None);
-    assert_eq!(marks(&[content(26), content(27)]), None);
+    assert!(
+        marks(&[any_present(24), any_present(25)]).is_empty(),
+        "no night changed the method"
+    );
+    assert!(
+        marks(&[content(26), content(27)]).is_empty(),
+        "no night changed the method"
+    );
+    // The night of the 27th could not copy the phone's screen.
+    assert_eq!(
+        marks(&[any_present(25), content(26), any_present(27), content(28)]),
+        ["2026-12-26", "2026-12-27", "2026-12-28"]
+    );
+    // The watched starts of main did not agree on the place of its content.
+    let unsteady = content(26).replace(
+        r#""first": {"summary""#,
+        r#""first": {"first_frame_spread_ms": {"cranpose": 665.9}, "summary""#,
+    );
+    let labels = labels_of(
+        &format!(r#"{{"runs": [{unsteady}]}}"#),
+        FrameSource::Files(Rc::default()),
+    );
+    assert!(
+        labels.iter().any(|label| label
+            .contains("The content of Cranpose came up to 666 ms apart in those starts")),
+        "the card names the app: {labels:?}"
+    );
     // How long the window stayed empty is a metric of its own from there on.
     let offers = |night: String| {
         let labels = labels_of(

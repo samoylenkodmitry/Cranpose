@@ -393,6 +393,10 @@ pub struct PerfStart {
     // start whose legs did not all have the same state.
     #[serde(default)]
     pub accessibility: BTreeMap<String, AccessibilityLegs>,
+    // How many milliseconds apart a subject's watched starts put its first
+    // content, where they did not agree on its place.
+    #[serde(default)]
+    pub first_frame_spread_ms: BTreeMap<String, f64>,
     // Attempt counts for subjects that recovered on a retry after a disturbed leg.
     #[serde(default)]
     pub attempts: BTreeMap<String, u32>,
@@ -442,6 +446,23 @@ impl PerfRun {
     // content. An older run on a phone counted an empty present too.
     pub(super) fn counts_from_content(&self) -> bool {
         self.protocol.first_frame_reader.unwrap_or(1) >= CONTENT_FIRST_FRAME_READER
+    }
+
+    // The labels of the subjects whose first content came at another place in
+    // each watched start, each with the most milliseconds between two of them.
+    pub(super) fn unsteady_first_frames(&self) -> Vec<(&str, f64)> {
+        let mut most: BTreeMap<&str, f64> = BTreeMap::new();
+        for scenario in self.scenarios.values() {
+            for (name, spread) in scenario
+                .starts
+                .values()
+                .flat_map(|start| &start.first_frame_spread_ms)
+            {
+                let known = most.entry(self.label_of(name)).or_default();
+                *known = known.max(*spread);
+            }
+        }
+        most.into_iter().collect()
     }
 
     /// The day the run started, as its start time writes it.

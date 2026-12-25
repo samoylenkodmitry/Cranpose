@@ -25,7 +25,7 @@ import statistics
 import subprocess
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from kept_build import kept_build
@@ -49,9 +49,11 @@ LATE, EARLY = 6, 1.5
 @dataclass(frozen=True)
 class Content:
     """Where an app's first content comes: after how many empty presents, and
-    how many milliseconds after its first present."""
+    how many milliseconds after its first present. `seen` tells whether the
+    empty ones were on the screen, or Android's starting window hid them."""
     empty_presents: int
     after_ms: float
+    seen: bool = True
 
     def place(self, frame_ms):
         """Its place among a measured start's presents, or None where the
@@ -98,9 +100,10 @@ class Watched:
         """The first content, or None as long as it is not known."""
         if not self.presents:
             return None
-        # The last picture without the app, and the one before the content: it
-        # shows the app empty when it differs from the starting window, or when
-        # that window is gone. Otherwise the window covered the app up to now.
+        # The last picture without the app, and the time of the one before the
+        # content. That one shows the app empty when it differs from the
+        # starting window, or when that window is gone. Otherwise the window
+        # hid the app up to now.
         cover, narrowest, seen, empty = None, 255, False, 0
         for at, spread, pixels in self.pictures:
             if at < self.presents[0] - LATE * self.refresh:
@@ -108,7 +111,8 @@ class Watched:
             elif spread > narrowest + TOLERANCE:
                 if self.polled < at + LATE * self.refresh:
                     return None
-                if seen or self.uncovered is not None and self.uncovered < at:
+                seen = seen or self.uncovered is not None and self.uncovered < at
+                if seen:
                     # The content came with this picture's present.
                     earliest = max(at - EARLY * self.refresh, empty + self.refresh)
                     shown = next((time for time in self.presents if time > earliest), None)
@@ -117,7 +121,7 @@ class Watched:
                     shown = max((time for time in self.presents if time <= at + self.refresh), default=self.presents[0])
                 if shown is None:
                     return None
-                return Content(self.presents.index(shown), round((shown - self.presents[0]) / 1e6, 1))
+                return Content(self.presents.index(shown), round((shown - self.presents[0]) / 1e6, 1), seen)
             else:
                 seen, empty = pixels != cover, at
             narrowest = min(narrowest, spread)
@@ -141,8 +145,8 @@ def stage_watch(device):
 
 def watch_start(device, target, start_args, run_s, log):
     """One start of `target` beside `ScreenWatch`, ended as soon as its first
-    content is known: that content, or None without any within `run_s`. What
-    the watch printed goes to `log`."""
+    content is known: that content, or None without any within `run_s` or
+    before the watch failed. What the watch printed goes to `log`."""
     target.prepare(device)
     watched = Watched()
     command = device.shell_command(*WATCH, target.layer_pattern, f'{run_s:.2f}', *start_args)
@@ -160,24 +164,28 @@ def watch_start(device, target, start_args, run_s, log):
         lost.cancel()
         process.kill()
     target.stop(device)
-    if watched.failure:
-        raise RuntimeError(f'{target.name}: the watch of its screen {watched.failure}')
+    if content is None:
+        print(f'{target.name:10} showed no content: {watched.failure or "see " + log.name}', flush=True)
     return content
 
 
 def agreed(watch):
     """The content that two watched starts put at one place, the middle one of
-    three otherwise, and the starts it took; None where a start showed none."""
-    seen = []
-    for _ in range(3):
+    three otherwise, and the starts it took. One start without content, as when
+    the phone's link broke, is made up for; None after a second one."""
+    starts, blank = [], 0
+    while len(starts) < 3:
         content = watch()
         if content is None:
-            return None, seen
-        seen.append(content)
-        same = [other for other in seen if other.empty_presents == content.empty_presents]
+            blank += 1
+            if blank == 2:
+                return None, starts
+            continue
+        starts.append(content)
+        same = [other.after_ms for other in starts if other.empty_presents == content.empty_presents]
         if len(same) == 2:
-            return Content(content.empty_presents, round(statistics.mean(other.after_ms for other in same), 1)), seen
-    return sorted(seen, key=lambda other: other.after_ms)[1], seen
+            return replace(content, after_ms=round(statistics.mean(same), 1)), starts
+    return sorted(starts, key=lambda other: other.after_ms)[1], starts
 
 
 def kept(device, target, start_args, start):
@@ -193,7 +201,9 @@ def kept(device, target, start_args, start):
 
 def first_content(device, target, start_args, start, run_s, destination):
     """The first content of `target`'s `start`, watched now or kept from an
-    earlier run, as a record of the run; None where a start showed none."""
+    earlier run, as a record of the run: `Content`, the starts that told it,
+    and how far apart they put it (`spread_ms`, 0 where they agree on the
+    place). None where a start showed none."""
     file = kept(device, target, start_args, start)
     if file.exists():
         return json.loads(file.read_text())
@@ -204,10 +214,13 @@ def first_content(device, target, start_args, start, run_s, destination):
         log = destination / f'watch-{target.name}-{start}-{time.time_ns() // 1_000_000}.txt'
         return watch_start(device, target, start_args, run_s, log)
 
-    content, seen = agreed(watch)
+    content, starts = agreed(watch)
     if content is None:
         return None
-    record = {**asdict(content), 'watched': [asdict(other) for other in seen]}
+    after = [other.after_ms for other in starts]
+    agree = len({other.empty_presents for other in starts}) == 1
+    record = {**asdict(content), 'spread_ms': 0.0 if agree else round(max(after) - min(after), 1),
+              'watched': [asdict(other) for other in starts]}
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(json.dumps(record))
     return record
@@ -215,9 +228,9 @@ def first_content(device, target, start_args, start, run_s, destination):
 
 def date_first_frames(device, target, scenario, args, legs):
     """Moves the first frame of `target`'s `legs` of `scenario`, measured with
-    `args`, to the present with their first content, and writes how long they
-    showed an empty window before it as `blank_s`. Returns the content of each
-    start. It runs after the legs: the second start's watch finds what their
+    `args`, to the present with their first content, and writes how long their
+    empty window was on the screen before it as `blank_s`. Returns the content
+    of each start. It runs after the legs: the second start's watch finds what their
     second start left, before the first one's clears the app's data."""
     contents = {}
     start_args = target.start_args(scenario, load_extras(scenario, args).split())
@@ -231,12 +244,16 @@ def date_first_frames(device, target, scenario, args, legs):
             print(f'{target.name:10} {start:6} has no first frame: {failure}', flush=True)
             content = None
         contents[start] = content
+        found = content and Content(content['empty_presents'], content['after_ms'], content['seen'])
         for leg in dated:
             presents = leg['frame_ms']
-            place = Content(content['empty_presents'], content['after_ms']).place(presents) if content else None
-            leg['first_frame_s'] = None if place is None else round(presents[place] / 1e3, 4)
-            leg['blank_s'] = None if place is None else round((presents[place] - presents[0]) / 1e3, 4)
-            print(f'{target.name:10} {start:6} first frame with content ' + (
-                'none' if place is None else f'{presents[place]:.0f} ms, {presents[place] - presents[0]:.0f} of them empty'),
-                flush=True)
+            place = found.place(presents) if found else None
+            if place is None:
+                leg['first_frame_s'] = leg['blank_s'] = None
+                print(f'{target.name:10} {start:6} has no first frame with content', flush=True)
+                continue
+            blank_ms = presents[place] - presents[0] if found.seen else 0.0
+            leg['first_frame_s'], leg['blank_s'] = round(presents[place] / 1e3, 4), round(blank_ms / 1e3, 4)
+            print(f'{target.name:10} {start:6} first frame with content {presents[place]:.0f} ms, '
+                  f'{blank_ms:.0f} of them an empty window', flush=True)
     return contents

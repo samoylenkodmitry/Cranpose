@@ -162,6 +162,13 @@ def start_disturbers(scenario, start, judged, limit=3):
     return out
 
 
+def first_frame_spreads(scenario, start):
+    """How many milliseconds apart the watched starts of a subject put its
+    first content, for each subject where they do not agree on its place."""
+    told = {name: starts.get(start) or {} for name, starts in scenario.get('first_content', {}).items()}
+    return {name: content['spread_ms'] for name, content in told.items() if content.get('spread_ms')}
+
+
 def index_entry(run, file):
     """What the dashboard needs of a run without opening it."""
     names = [subject['name'] for subject in run['subjects']]
@@ -203,6 +210,10 @@ def index_entry(run, file):
                         # that ran in different states do not compare in memory and CPU.
                         **({'accessibility': states}
                            if (states := accessibility_differences(scenario, start)) else {}),
+                        # Subjects whose first content the watched starts put at
+                        # different places.
+                        **({'first_frame_spread_ms': spreads}
+                           if (spreads := first_frame_spreads(scenario, start)) else {}),
                         # Attempt counts for subjects that succeeded after a disturbed retry,
                         # and top busy processes for subjects that stayed disturbed.
                         **({'attempts': attempts} if (attempts := retried_attempts(scenario, start, judged)) else {}),
