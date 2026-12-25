@@ -1932,7 +1932,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu"
-version = "31.0.3"
+version = "31.0.4"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1960,7 +1960,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core"
-version = "31.0.2"
+version = "31.0.3"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -1995,42 +1995,42 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core-deps-apple"
-version = "31.0.2"
+version = "31.0.3"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-emscripten"
-version = "31.0.2"
+version = "31.0.3"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-linux-android-bsd"
-version = "31.0.2"
+version = "31.0.3"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-wasm"
-version = "31.0.2"
+version = "31.0.3"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-windows"
-version = "31.0.2"
+version = "31.0.3"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-hal"
-version = "31.0.2"
+version = "31.0.3"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -2241,7 +2241,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]

@@ -613,7 +613,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -674,7 +674,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-animation"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "cranpose-core",
  "cranpose-ui-graphics",
@@ -682,7 +682,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-app-shell"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "arboard",
  "cranpose-core",
@@ -698,14 +698,14 @@ dependencies = [
 
 [[package]]
 name = "cranpose-capabilities"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "fluent-syntax",
 ]
 
 [[package]]
 name = "cranpose-core"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "dispatch2",
  "event-listener",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-foundation"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "cranpose-core",
  "cranpose-macros",
@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-gl-templates"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "cranpose-naga",
  "cranpose-shader-passes",
@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-liquid"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "cranpose-animation",
  "cranpose-core",
@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-macros"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -798,14 +798,14 @@ dependencies = [
 
 [[package]]
 name = "cranpose-platform-android"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "cranpose-ui-graphics",
 ]
 
 [[package]]
 name = "cranpose-platform-desktop-winit"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "cranpose-foundation",
  "cranpose-ui-graphics",
@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-platform-web"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "cranpose-foundation",
  "cranpose-ui-graphics",
@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-render-common"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-render-pixels"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "bytemuck",
  "cranpose-core",
@@ -852,7 +852,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-render-wgpu"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "bytemuck",
  "cranpose-core",
@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-runtime-std"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "cranpose-core",
  "web-time",
@@ -884,7 +884,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-services"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "cranpose-core",
  "cranpose-macros",
@@ -922,7 +922,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-shader-passes"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "cranpose-naga",
  "log",
@@ -930,7 +930,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-shader-precompile"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "cranpose-gl-templates",
  "cranpose-naga",
@@ -942,7 +942,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-testing"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "cranpose",
  "cranpose-app-shell",
@@ -954,7 +954,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-text"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "ab_glyph_rasterizer",
  "compact_str",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-ui"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "cranpose-animation",
  "cranpose-core",
@@ -1006,7 +1006,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-ui-graphics"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "arrayvec",
  "bytemuck",
@@ -1021,7 +1021,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-ui-layout"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "cranpose-core",
  "cranpose-ui-graphics",
@@ -1029,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu"
-version = "31.0.3"
+version = "31.0.4"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1057,7 +1057,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core"
-version = "31.0.2"
+version = "31.0.3"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -1092,42 +1092,42 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core-deps-apple"
-version = "31.0.2"
+version = "31.0.3"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-emscripten"
-version = "31.0.2"
+version = "31.0.3"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-linux-android-bsd"
-version = "31.0.2"
+version = "31.0.3"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-wasm"
-version = "31.0.2"
+version = "31.0.3"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-windows"
-version = "31.0.2"
+version = "31.0.3"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-hal"
-version = "31.0.2"
+version = "31.0.3"
 dependencies = [
  "android_system_properties",
  "arrayvec",
