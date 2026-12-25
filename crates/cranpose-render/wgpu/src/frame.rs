@@ -742,52 +742,6 @@ fn batched_effect(effect: &RenderEffect) -> Option<BatchedEffect<'_>> {
     }
 }
 
-/// A backdrop effect waiting for its stage: the device rect it captures,
-/// the effect rect inside it, the pixels its composite may touch, and how it
-/// resolves.
-struct PendingBackdrop<'a> {
-    z: usize,
-    alpha: f32,
-    node_id: Option<NodeId>,
-    key: Option<LayerRasterCacheKey>,
-    capture_rect: DeviceRect,
-    layer_rect: DeviceRect,
-    visible: DeviceRect,
-    effect: &'a RenderEffect,
-    rounded_mask: Option<RoundedCompositeMask>,
-    batched: Option<BatchedEffect<'a>>,
-    stage: usize,
-    support: Option<DeviceRect>,
-}
-
-impl PendingBackdrop<'_> {
-    // The backdrop's slot: at its capture rect, showing its support or what
-    // is visible of it.
-    fn slot(&self, source: CompositeSource) -> CompositeSlot {
-        CompositeSlot {
-            z: self.z,
-            source,
-            dest: self.capture_rect,
-            visible: self.support.unwrap_or(self.visible),
-        }
-    }
-
-    /// Whether `shader`, drawing last in the effect, draws in the final pass
-    /// composited over what is beneath rather than into a texture first.
-    fn composites_tail(&self, shader: &RuntimeShader) -> bool {
-        (self.rounded_mask.is_none() && self.alpha >= 1.0) || shader.batched_source()
-    }
-
-    fn layer_pixel_rect(&self) -> [f32; 4] {
-        [
-            self.layer_rect.x - self.capture_rect.x,
-            self.layer_rect.y - self.capture_rect.y,
-            self.layer_rect.width,
-            self.layer_rect.height,
-        ]
-    }
-}
-
 const ABLATION_LOG_PERIOD: u32 = 600;
 
 fn declared_support(support: Option<Rect>) -> Option<Rect> {
@@ -861,66 +815,6 @@ fn log_stage(stage: usize, items: &[PendingBackdrop<'_>]) {
             item.layer_pixel_rect(),
         );
     }
-}
-
-/// Everything a layer scene resolves before its final pass, in the order
-/// it resolves: by z, and at one z a backdrop before the shadow before the
-/// effect range before the child.
-fn plan_backdrop<'a>(
-    backdrop: &'a BackdropLayer,
-    z: usize,
-    scale: f32,
-    window: &Window,
-    capture_bounds: Option<DeviceRect>,
-) -> Option<PendingBackdrop<'a>> {
-    if backdrop.alpha == 0.0 {
-        return None;
-    }
-    let snap = backdrop
-        .snap_anchor
-        .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
-    let rect = backdrop.rect.translate(snap.x, snap.y);
-    let clip = backdrop.clip.map(|clip| clip.translate(snap.x, snap.y));
-    // The effect writes past its rect by the output padding it declares: the
-    // shadow it casts, a rim past its edge.
-    let reach = expand_rect(rect, backdrop.effect.output_padding());
-    let visible = match clip {
-        Some(clip) => reach.intersect(clip)?,
-        None => reach,
-    };
-    let visible = window.cut(DeviceRect::from_logical(visible, scale))?;
-    let support = match output_support(&backdrop.effect) {
-        Some(support) => Some(
-            DeviceRect::from_logical(support.translate(rect.x, rect.y), scale)
-                .intersect(visible)?,
-        ),
-        None => None,
-    };
-    let layer_rect = DeviceRect::from_logical(rect, scale);
-    let expanded = expanded_backdrop_rect(&backdrop.effect, visible, Some(layer_rect), scale);
-    let capture_bounds = capture_bounds.unwrap_or(expanded);
-    let reach = match backdrop.reach {
-        Some(reach) => DeviceRect::from_logical(reach.translate(snap.x, snap.y), scale)
-            .intersect(capture_bounds)?,
-        None => capture_bounds,
-    };
-    let capture_rect = expanded.intersect(reach).unwrap_or(visible).snap_out();
-    Some(PendingBackdrop {
-        z,
-        alpha: backdrop.alpha,
-        node_id: backdrop.node_id,
-        key: None,
-        capture_rect,
-        layer_rect,
-        visible,
-        effect: &backdrop.effect,
-        rounded_mask: backdrop
-            .rounded_clip
-            .map(|clip| rounded_mask(clip, snap, scale)),
-        batched: batched_effect(&backdrop.effect),
-        stage: 0,
-        support,
-    })
 }
 
 fn is_transparent_clear(load_op: Option<wgpu::LoadOp<wgpu::Color>>) -> bool {
@@ -2736,6 +2630,10 @@ use layer_scratch::blocked_coverage;
 
 #[path = "frame_occlusion.rs"]
 mod occlusion;
+
+#[path = "frame_pending_backdrop.rs"]
+mod pending_backdrop;
+use pending_backdrop::{PendingBackdrop, plan_backdrop};
 
 #[path = "frame_projected_child.rs"]
 mod projected_child;
