@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use cranpose_core::collections::pass_aged::PassAgedCache;
+use cranpose_core::collections::pass_aged::{KeyHash, PassAgedCache};
 use cranpose_text::{CachedBody, TextLayoutBody};
 use cranpose_ui_graphics::MemoryHeadroom;
 
@@ -216,12 +216,13 @@ pub(super) enum Cached {
     Missed(Miss),
 }
 
-// What the cache holds of a text it holds no layout of for a frame.
+// What the cache holds of a text it holds no layout of for a frame, along with
+// `kept`'s hash of the key so inserting after a miss hashes once.
 #[derive(Clone, Copy)]
 pub(super) enum Miss {
     // Layouts at other widths, which a new one joins.
-    OtherWidths,
-    Absent,
+    OtherWidths(KeyHash),
+    Absent(KeyHash),
 }
 
 // How the cache keeps a layout it missed.
@@ -294,12 +295,13 @@ impl LayoutCache {
         {
             return Cached::Held(drawn);
         }
-        let Some(widths) = self.kept.get_mut(&key) else {
-            return Cached::Missed(Miss::Absent);
+        let hash = self.kept.hash_key(&key);
+        let Some(widths) = self.kept.find_mut_hashed(hash, &key) else {
+            return Cached::Missed(Miss::Absent(hash));
         };
         let target = (frame.min_width, frame.max_width);
         match widths.find(frame) {
-            None => Cached::Missed(Miss::OtherWidths),
+            None => Cached::Missed(Miss::OtherWidths(hash)),
             Some(CachedEntry::Compact { body, .. }) => {
                 let aligned = body.aligned_at(target, align);
                 if !aligned.ptr_eq(&body) {
@@ -331,19 +333,22 @@ impl LayoutCache {
         entry: &CachedEntry,
         (miss, admission): (Miss, CacheAdmission),
     ) -> Option<CachedEntry> {
-        if let Miss::OtherWidths = miss {
-            if let Some(widths) = self.kept.get_mut(&key) {
-                widths.push_front(StoredEntry::from_entry(entry));
+        let hash = match miss {
+            Miss::OtherWidths(hash) => {
+                if let Some(widths) = self.kept.find_mut_hashed(hash, &key) {
+                    widths.push_front(StoredEntry::from_entry(entry));
+                }
+                return None;
             }
-            return None;
-        }
+            Miss::Absent(hash) => hash,
+        };
         match admission {
             CacheAdmission::First => {}
             _ if self.headroom == MemoryHeadroom::Tight => return None,
             CacheAdmission::Changed | CacheAdmission::Drawn => {
-                let hash = key.mixed_hash();
-                if !self.returning.contains(hash) {
-                    self.returning.put(hash);
+                let recent_hash = key.mixed_hash();
+                if !self.returning.contains(recent_hash) {
+                    self.returning.put(recent_hash);
                     if admission == CacheAdmission::Drawn
                         && let CachedEntry::Prepared(prepared) = entry
                     {
@@ -353,17 +358,22 @@ impl LayoutCache {
                 }
             }
         }
-        self.keep_first(key, entry)
+        self.keep_first(hash, key, entry)
     }
 
     // Keeps `entry` as the one layout of `key`; returns the layout a full
     // cache let go for it, as `keep` does. Out of line: a text drawn anew
     // each frame stops before it.
     #[inline(never)]
-    fn keep_first(&mut self, key: TextKey, entry: &CachedEntry) -> Option<CachedEntry> {
-        let (_, widths) = self
-            .kept
-            .push(key, Widths::One(StoredEntry::from_entry(entry)))?;
+    fn keep_first(
+        &mut self,
+        hash: KeyHash,
+        key: TextKey,
+        entry: &CachedEntry,
+    ) -> Option<CachedEntry> {
+        let (_, widths) =
+            self.kept
+                .push_hashed(hash, key, Widths::One(StoredEntry::from_entry(entry)))?;
         widths.take_held_alone(self.headroom)
     }
 

@@ -76,7 +76,7 @@ impl PreparedTextLayout {
     // The prepared layout of `text` in `style` laid out as `layout` in
     // `frame`.
     pub(super) fn new(
-        text: &AnnotatedString,
+        text: Arc<RenderString>,
         style: SharedTextStyle,
         layout: TextLayout,
         frame: TextFrame,
@@ -88,7 +88,7 @@ impl PreparedTextLayout {
             min_lines: u16::try_from(options.min_lines).unwrap_or(u16::MAX),
             overflow_kind,
             rare,
-            text: Arc::clone(text.render_string()),
+            text,
             visual_style: style,
             layout,
         }

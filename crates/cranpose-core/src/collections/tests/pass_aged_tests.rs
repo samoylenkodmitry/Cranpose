@@ -113,3 +113,26 @@ fn a_new_pass_ends_the_standing_of_the_keys_the_last_one_asked_for_again() {
     assert_eq!(cache.get(&3), Some(&"new"));
     assert_eq!(cache.get(&4), Some(&"newer"));
 }
+
+#[test]
+fn hashed_lookup_and_insert_share_one_hash_across_clear_and_eviction() {
+    let mut cache = PassAgedCache::with_capacity_at_least_one(2);
+    let h1 = cache.hash_key(&1);
+    assert!(cache.find_mut_hashed(h1, &1).is_none());
+    assert!(cache.push_hashed(h1, 1, "one").is_none());
+    assert_eq!(cache.find_mut_hashed(h1, &1).copied(), Some("one"));
+    assert_eq!(cache.push_hashed(h1, 1, "uno"), Some((1, "one")));
+
+    let h2 = cache.hash_key(&2);
+    let h3 = cache.hash_key(&3);
+    assert!(cache.push_hashed(h2, 2, "two").is_none());
+    assert_eq!(cache.push_hashed(h2, 2, "dos"), Some((2, "two")));
+    assert_eq!(cache.push_hashed(h3, 3, "three"), Some((1, "uno")));
+    assert_eq!(cache.get(&2), Some(&"dos"));
+    assert_eq!(cache.get(&3), Some(&"three"));
+
+    cache.clear();
+    assert_eq!(cache.hash_key(&1), h1);
+    assert!(cache.push_hashed(h1, 1, "reborn").is_none());
+    assert_eq!(cache.get(&1), Some(&"reborn"));
+}
