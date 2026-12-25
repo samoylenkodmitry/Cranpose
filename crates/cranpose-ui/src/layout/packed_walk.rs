@@ -65,6 +65,10 @@ pub(in crate::layout) fn try_build_packed_nodes(
                 encode_words(&el, &mut slot.2);
                 DirectLayoutKind::FractionalOffset
             }
+            PackedOp::Intrinsic(el) => {
+                encode_words(&el, &mut slot.2);
+                DirectLayoutKind::IntrinsicSize
+            }
             _ => {
                 overflowed = true;
                 return;

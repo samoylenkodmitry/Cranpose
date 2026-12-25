@@ -9,6 +9,7 @@ use cranpose_ui_layout::{Measurables, MeasurePolicy};
 use super::{
     LayoutBuilderState,
     coordinator_chain::CoordinatorFrame,
+    direct_chain::DirectIntrinsicLeaf,
     layout_child_measurable::ChildMeasurableList,
     layout_child_measure_state::{ChildPass, DeferredParentDataDrop},
 };
@@ -48,17 +49,22 @@ impl LayoutBuilderState {
         let _child_errors = has_children.then(|| self.child_error.enter());
         let child_list = ChildMeasurableList::new(child_states, self, ChildPass::Intrinsics);
         let children = child_list.measurables(&chain);
-        let value = if chain.uses_chain {
-            let scope = crate::density::DensityMeasureScope::new(chain.density);
-            let frame = CoordinatorFrame::for_intrinsic(
-                self,
-                runtime_state.measure_policy(),
-                &scope,
-                children,
-            );
-            runtime_state.coordinator_chain.intrinsic(&frame, kind)
+        let policy = runtime_state.measure_policy();
+        let value = if !chain.uses_chain {
+            policy_intrinsic(policy, children, kind)
+        } else if runtime_state.coordinator_chain.is_direct() {
+            runtime_state.coordinator_chain.direct_intrinsic(
+                chain.density.density(),
+                DirectIntrinsicLeaf::Policy {
+                    policy,
+                    measurables: children,
+                },
+                kind,
+            )
         } else {
-            policy_intrinsic(runtime_state.measure_policy(), children, kind)
+            let scope = crate::density::DensityMeasureScope::new(chain.density);
+            let frame = CoordinatorFrame::for_intrinsic(self, policy, &scope, children);
+            runtime_state.coordinator_chain.intrinsic(&frame, kind)
         };
         drop(runtime_state);
         if has_children && let Some(err) = self.child_error.take() {

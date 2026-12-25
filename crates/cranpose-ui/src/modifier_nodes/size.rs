@@ -360,6 +360,42 @@ impl SizeElement {
         };
         Size { width, height }
     }
+
+    #[inline]
+    pub(crate) fn direct_intrinsic(
+        &self,
+        kind: crate::widgets::nodes::IntrinsicKind,
+        density: f32,
+        inner: impl FnOnce(crate::widgets::nodes::IntrinsicKind) -> f32,
+    ) -> f32 {
+        self.intrinsic_on(
+            if kind.is_width() {
+                SizeAxis::Width
+            } else {
+                SizeAxis::Height
+            },
+            kind.cross(),
+            density,
+            |cross| inner(kind.with_cross(cross)),
+        )
+    }
+
+    #[inline]
+    fn intrinsic_on(
+        &self,
+        axis: SizeAxis,
+        cross: f32,
+        density: f32,
+        inner: impl FnOnce(f32) -> f32,
+    ) -> f32 {
+        size_intrinsic(
+            self.target_constraints(density),
+            axis,
+            self.enforce_incoming(),
+            cross,
+            inner,
+        )
+    }
 }
 
 impl PlainElement for SizeElement {
@@ -460,16 +496,14 @@ impl PlainLayout for SizeElement {
     }
 
     fn intrinsic(&self, measurable: &dyn Measurable, kind: PlainIntrinsic, density: f32) -> f32 {
-        let axis = if kind.is_width() {
-            SizeAxis::Width
-        } else {
-            SizeAxis::Height
-        };
-        size_intrinsic(
-            self.target_constraints(density),
-            axis,
-            self.enforce_incoming(),
+        self.intrinsic_on(
+            if kind.is_width() {
+                SizeAxis::Width
+            } else {
+                SizeAxis::Height
+            },
             kind.cross(),
+            density,
             |cross| kind.at(cross).of(measurable),
         )
     }

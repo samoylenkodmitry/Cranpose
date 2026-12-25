@@ -12,7 +12,7 @@ use super::{
     alignment_line_reads::lines_of_node,
     coordinator_chain::{CoordinatorFrame, SubcomposeCoordinatorLeaf},
     core::Placeable,
-    direct_chain::{DirectMeasure, HeldLinks},
+    direct_chain::{DirectIntrinsicLeaf, DirectMeasure, HeldLinks},
     live_layout_node::{
         LiveLayoutNode, live_layout_node, live_layout_node_cold, live_layout_node_with_generation,
         live_subcompose_layout_node, live_subcompose_layout_node_with_generation,
@@ -199,54 +199,14 @@ impl LayoutBuilderState {
                     composed,
                 })
             }
-            SubcomposeChainPlan::Direct { density, offset } => {
-                let entry = parts
-                    .runtime_state()
-                    .borrow()
-                    .coordinator_chain
-                    .enter_direct(constraints, density, HeldLinks::Outer(0));
-                let (result, composed) = self.subcompose_policy_result(
-                    node_handle,
-                    node_id,
-                    entry.inner,
+            SubcomposeChainPlan::Direct { density, offset } => self
+                .measure_subcompose_direct_chain(
+                    (node_handle, parts, node_id),
+                    (density, offset),
+                    constraints,
                     measured_children,
                     &measure_error,
-                )?;
-                if let Some(err) = measure_error.borrow_mut().take() {
-                    return Err(err);
-                }
-                let mut measure =
-                    DirectMeasure::of_policy(result.size, result.alignment_lines, None);
-                measure.center_on(entry.inner, density);
-                let (content_offset, moved_coordinators) = {
-                    let runtime_state = parts.runtime_state().borrow();
-                    runtime_state
-                        .coordinator_chain
-                        .exit_direct(&entry, &mut measure);
-                    let content_offset = Point {
-                        x: measure.content_offset.x - offset.x,
-                        y: measure.content_offset.y - offset.y,
-                    };
-                    let state = parts.layout_state();
-                    runtime_state.coordinator_chain.note_measured_geometry(
-                        (state.size(), state.content_offset()),
-                        (measure.size, content_offset),
-                        Some(result.size),
-                    );
-                    (content_offset, runtime_state.take_moved_coordinators())
-                };
-                Ok(SubcomposeChainMeasurement {
-                    size: measure.size,
-                    offset,
-                    content_offset,
-                    explicit_lines: measure.alignment_lines,
-                    inner_constraints: entry.inner,
-                    placements: result.placements,
-                    moved_coordinators,
-                    invalidations: 0,
-                    composed,
-                })
-            }
+                ),
             SubcomposeChainPlan::General { density, offset } => self
                 .measure_subcompose_general_chain(
                     (node_handle, parts, node_id),
@@ -256,6 +216,66 @@ impl LayoutBuilderState {
                     &measure_error,
                 ),
         }
+    }
+
+    fn measure_subcompose_direct_chain(
+        self: &Rc<Self>,
+        (node_handle, parts, node_id): (&SubcomposeLayoutNodeHandle, &LayoutParts, NodeId),
+        (density, offset): (f32, Point),
+        constraints: Constraints,
+        measured_children: &MeasuredChildren,
+        measure_error: &RefCell<Option<NodeError>>,
+    ) -> Result<SubcomposeChainMeasurement, NodeError> {
+        let entry = parts
+            .runtime_state()
+            .borrow()
+            .coordinator_chain
+            .enter_direct(
+                constraints,
+                density,
+                HeldLinks::None,
+                DirectIntrinsicLeaf::Zero,
+            );
+        let (result, composed) = self.subcompose_policy_result(
+            node_handle,
+            node_id,
+            entry.inner,
+            measured_children,
+            measure_error,
+        )?;
+        if let Some(err) = measure_error.borrow_mut().take() {
+            return Err(err);
+        }
+        let mut measure = DirectMeasure::of_policy(result.size, result.alignment_lines, None);
+        measure.center_on(entry.inner, density);
+        let (content_offset, moved_coordinators) = {
+            let runtime_state = parts.runtime_state().borrow();
+            runtime_state
+                .coordinator_chain
+                .exit_direct(&entry, &mut measure);
+            let content_offset = Point {
+                x: measure.content_offset.x - offset.x,
+                y: measure.content_offset.y - offset.y,
+            };
+            let state = parts.layout_state();
+            runtime_state.coordinator_chain.note_measured_geometry(
+                (state.size(), state.content_offset()),
+                (measure.size, content_offset),
+                Some(result.size),
+            );
+            (content_offset, runtime_state.take_moved_coordinators())
+        };
+        Ok(SubcomposeChainMeasurement {
+            size: measure.size,
+            offset,
+            content_offset,
+            explicit_lines: measure.alignment_lines,
+            inner_constraints: entry.inner,
+            placements: result.placements,
+            moved_coordinators,
+            invalidations: 0,
+            composed,
+        })
     }
 
     #[inline(never)]

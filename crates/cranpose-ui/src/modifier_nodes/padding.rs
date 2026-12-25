@@ -99,6 +99,20 @@ impl PaddingElement {
         }
         .place_size_prepared(constraints, child)
     }
+
+    #[inline]
+    pub(crate) fn direct_intrinsic_axes(
+        &self,
+        kind: crate::widgets::nodes::IntrinsicKind,
+        density: f32,
+    ) -> (f32, f32) {
+        let padding = self.device(density);
+        if kind.is_width() {
+            (padding.horizontal_sum(), padding.vertical_sum())
+        } else {
+            (padding.vertical_sum(), padding.horizontal_sum())
+        }
+    }
 }
 
 impl PlainElement for PaddingElement {

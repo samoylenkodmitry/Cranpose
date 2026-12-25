@@ -24,7 +24,7 @@ use super::{
         try_build_packed_nodes,
     },
     core::{Measurable, Placeable},
-    direct_chain::{DirectEntry, DirectMeasure, HeldLinks},
+    direct_chain::{DirectEntry, DirectIntrinsicLeaf, DirectMeasure, HeldLinks, direct_intrinsic},
     policy_intrinsic,
 };
 use crate::{
@@ -741,6 +741,16 @@ impl CoordinatorChain {
         self.state.flag(CHAIN_ALL_DIRECT_BIT)
     }
 
+    #[inline]
+    pub(super) fn direct_nodes(&self) -> &CoordinatorNodes {
+        &self.nodes
+    }
+
+    #[inline]
+    pub(super) fn note_moved(&self) {
+        self.state.enable_flag(CHAIN_MOVED_BIT);
+    }
+
     // The constraints that a direct chain gives its measure policy. `held`
     // tells which holds `exit_direct` is to make.
     pub(super) fn enter_direct(
@@ -748,8 +758,9 @@ impl CoordinatorChain {
         constraints: Constraints,
         density: f32,
         held: HeldLinks,
+        leaf: DirectIntrinsicLeaf<'_>,
     ) -> DirectEntry {
-        DirectEntry::through(&self.nodes, constraints, density, held)
+        DirectEntry::through(&self.nodes, constraints, density, held, leaf)
     }
 
     // Lets what the measure policy measured out through the links of
@@ -759,6 +770,15 @@ impl CoordinatorChain {
         if measure.moved {
             self.state.enable_flag(CHAIN_MOVED_BIT);
         }
+    }
+
+    pub(super) fn direct_intrinsic(
+        &self,
+        density: f32,
+        leaf: DirectIntrinsicLeaf<'_>,
+        kind: IntrinsicKind,
+    ) -> f32 {
+        direct_intrinsic(&self.nodes, density, leaf, kind)
     }
 
     // Measures the chain under `constraints`, its coordinators from the
