@@ -53,6 +53,16 @@ pub(crate) enum MountInvalidations {
     Made,
 }
 
+// Writes a chain that `Modifier` updated to the log. The setters of the log
+// alone name one, so a build that calls none of them does not carry it.
+pub(super) type ChainLog = fn(&ModifierChainHandle, &Modifier);
+
+fn log_chain(chain: &ModifierChainHandle, modifier: &Modifier) {
+    let snapshot = chain.inspector_snapshot(modifier);
+    crate::debug::log_modifier_chain(chain.chain(), &snapshot);
+    crate::debug::emit_modifier_chain_trace(&snapshot);
+}
+
 pub struct ModifierChainHandle {
     chain: ModifierNodeChain,
     // Cached general modifier slices; `None` for empty, single-background, and
@@ -425,13 +435,7 @@ impl ModifierChainHandle {
             self.resolve();
         }
 
-        let should_log =
-            self.with_rare(false, |rare| rare.debug_logging) || modifier_debug_enabled();
-        if should_log {
-            let snapshot = self.inspector_snapshot(modifier);
-            crate::debug::log_modifier_chain(self.chain(), &snapshot);
-            crate::debug::emit_modifier_chain_trace(&snapshot);
-        }
+        self.log_update(modifier);
         modifier_local_invalidations
     }
 
@@ -494,13 +498,7 @@ impl ModifierChainHandle {
         if context.has_invalidations() {
             self.resolve();
         }
-        let should_log =
-            self.with_rare(false, |rare| rare.debug_logging) || modifier_debug_enabled();
-        if should_log {
-            let snapshot = self.inspector_snapshot(modifier);
-            crate::debug::log_modifier_chain(self.chain(), &snapshot);
-            crate::debug::emit_modifier_chain_trace(&snapshot);
-        }
+        self.log_update(modifier);
         modifier_local_invalidations
     }
 
@@ -523,9 +521,21 @@ impl ModifierChainHandle {
     /// Enables or disables per-handle modifier debug logging.
     pub fn set_debug_logging(&mut self, enabled: bool) {
         if enabled {
-            self.with_rare_or_insert(|rare| rare.debug_logging = true);
+            self.with_rare_or_insert(|rare| rare.debug_log = Some(log_chain));
         } else {
-            self.with_rare_mut((), |rare| rare.debug_logging = false);
+            self.with_rare_mut((), |rare| rare.debug_log = None);
+        }
+    }
+
+    pub(crate) fn logs(&self) -> bool {
+        self.with_rare(false, |rare| rare.debug_log.is_some())
+    }
+
+    fn log_update(&self, modifier: &Modifier) {
+        let by_setter = self.with_rare(None, |rare| rare.debug_log);
+        let log = by_setter.or_else(|| modifier_debug_enabled().then_some(log_chain as ChainLog));
+        if let Some(log) = log {
+            log(self, modifier);
         }
     }
 

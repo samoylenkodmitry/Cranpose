@@ -32,7 +32,6 @@ impl SubcomposeLayoutNode {
         let modifier_changed = !self
             .modifier_chain
             .holds(&modifier, ElementMatch::Structural);
-        self.modifier_chain.set_debug_logging(self.debug_modifiers);
         let invalidations = self.modifier_chain.update_on_node(self.id.get(), &modifier);
         self.modifier_capabilities = self.modifier_chain.capabilities();
 
