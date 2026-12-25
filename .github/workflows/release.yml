@@ -15,10 +15,11 @@ on:
         description: "Release tag to build assets for, for example v0.1.139"
         required: true
         type: string
-      windows_only:
-        description: "Rebuild only the Windows package"
-        type: boolean
-        default: false
+      only:
+        description: "The package to rebuild"
+        type: choice
+        options: [all, windows, android]
+        default: all
 
 permissions:
   contents: write
@@ -59,7 +60,10 @@ jobs:
             echo "Malformed release tag '$TAG_NAME': expected the shape v<major>.<minor>.<patch>, as in v0.1.139" >&2
             exit 1
           fi
+      # One package goes to a release that stands already, whose text may have
+      # been edited.
       - name: Create release
+        if: ${{ !inputs.only || inputs.only == 'all' }}
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}
@@ -68,7 +72,7 @@ jobs:
   build:
     name: Build ${{ matrix.name }}
     needs: create-release
-    if: ${{ !inputs.windows_only }}
+    if: ${{ !inputs.only || inputs.only == 'all' }}
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -167,6 +171,7 @@ jobs:
   build-windows:
     name: Build windows-x86_64
     needs: create-release
+    if: ${{ inputs.only != 'android' }}
     runs-on: [self-hosted, macOS, ARM64]
     defaults:
       run:
@@ -237,7 +242,7 @@ jobs:
   build-android:
     name: Build Android APK
     needs: create-release
-    if: ${{ !inputs.windows_only }}
+    if: ${{ inputs.only != 'windows' }}
     runs-on: [self-hosted, macOS, ARM64]
     defaults:
       run:
@@ -262,10 +267,10 @@ jobs:
             i686-linux-android \
             x86_64-linux-android
 
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
-        with:
-          distribution: temurin
-          java-version: 17
+      # The machine's own Java, as in every other Android job: a release waits
+      # for no download of one.
+      - name: Take the installed Java 17
+        run: echo "JAVA_HOME=$(/usr/libexec/java_home -v 17)" >> "$GITHUB_ENV"
 
       # No broad setup-android action (`cargo xtask platform-contracts`): the
       # pinned installer resolves the runner's SDK (incl. the macOS default
