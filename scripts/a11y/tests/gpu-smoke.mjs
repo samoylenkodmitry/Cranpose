@@ -28,6 +28,7 @@ import {
     DEVICE_REFUSAL, FIRST_SCREEN_RECORDS_PROBE, FIRST_STARTS, NO_DEVICE,
     firstScreenObjectErrors, firstScreenObjects, firstScreenObjectsProbe,
 } from "../first-screen-objects.mjs";
+import { GPU_GARBAGE_PROBE, gpuGarbage } from "../gpu-garbage.mjs";
 
 const url = process.argv[2];
 const output = process.argv[3];
@@ -710,6 +711,15 @@ async function firstScreenObjectsWithoutADevice() {
         return objects;
     }, { expected: new RegExp(DEVICE_REFUSAL), pageBackend: "auto" });
     await cdp.send("Storage.clearDataForOrigin", { origin: new URL(url).origin, storageTypes: "local_storage" });
+}
+
+// The first frames outgrow their upload buffers and drop targets.
+async function droppedGpuMemoryIsFreed() {
+    await firstScreenAheadOfTheApp("(gpu-garbage)", GPU_GARBAGE_PROBE, async errors => {
+        const garbage = await gpuGarbage(cdp);
+        errors.push(...garbage.map(name => `the page dropped ${name} and did not destroy it`));
+        return { garbage };
+    });
 }
 
 async function pressCounts() {
@@ -1783,6 +1793,7 @@ try {
     if (backend === "webgpu") {
         for (const firstStart of FIRST_STARTS) await firstScreenObjectsAheadOfTheApp(firstStart);
         await firstScreenObjectsWithoutADevice();
+        await droppedGpuMemoryIsFreed();
         await liquidPlaceholdersWhileCompiling();
         await deferredSubmitLifecycle();
         for (const storage of Object.keys(STORAGE)) await corePipelineFailureFallsBackToWebGl(storage);

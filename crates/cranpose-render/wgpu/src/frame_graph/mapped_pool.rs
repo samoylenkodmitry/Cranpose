@@ -394,10 +394,7 @@ impl super::FrameUploadAllocators {
     }
 }
 
-pub(super) fn finish_copied_ring(
-    ring: &mut super::UploadRing,
-    retired: &mut super::RetiredBuffers,
-) {
+pub(super) fn finish_copied_ring(ring: &mut super::UploadRing) {
     let staged = ring.generations.iter().map(|used| used.cursor).sum();
     let last_stays = ring
         .generations
@@ -405,7 +402,7 @@ pub(super) fn finish_copied_ring(
         .is_some_and(|last| ring_outlives_frame(last.capacity, staged, super::UploadMode::Copied));
     let gone = ring.generations.len() - usize::from(last_stays);
     for generation in ring.generations.drain(..gone) {
-        retired.retire(generation.buffer);
+        crate::retired::retire_buffer(generation.buffer);
     }
     reset_upload_ring(ring);
 }

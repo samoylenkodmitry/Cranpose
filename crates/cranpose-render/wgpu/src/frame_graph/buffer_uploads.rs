@@ -20,7 +20,6 @@ pub(crate) struct BufferUploads {
     belt_unrecalled: bool,
     #[cfg(any(target_arch = "wasm32", test))]
     queued: QueuedWrites,
-    pub(super) retired: super::RetiredBuffers,
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -173,7 +172,7 @@ impl BufferUploads {
         if !(recent..=recent * 2).contains(&(queued.block.capacity() as u64)) {
             queued.block = Vec::new();
             if let Some(buffer) = queued.buffer.take() {
-                self.retired.retire(buffer);
+                crate::retired::retire_buffer(buffer);
             }
         }
     }
@@ -193,7 +192,7 @@ impl BufferUploads {
             Some(buffer) if buffer.size() >= len => buffer,
             outgrown => {
                 if let Some(buffer) = outgrown {
-                    self.retired.retire(buffer);
+                    crate::retired::retire_buffer(buffer);
                 }
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Frame Queued Writes"),
@@ -229,7 +228,7 @@ impl BufferUploads {
         let queued = &mut self.queued;
         // The frame's submit reads the buffer of the block before.
         if let Some(buffer) = queued.buffer.take() {
-            self.retired.retire(buffer);
+            crate::retired::retire_buffer(buffer);
         }
         let recent = queued.recent.value();
         let room = queued.flushed.max(len as u64).max(recent + recent / 4);
@@ -247,7 +246,6 @@ impl BufferUploads {
     }
 
     pub(crate) fn recall(&mut self) {
-        self.retired.destroy();
         if self.belt_unrecalled {
             self.belt_unrecalled = false;
             if let Some(belt) = &mut self.belt {

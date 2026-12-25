@@ -8,7 +8,7 @@ use super::{
     MappedPool, PLACEMENT_CHUNK, RECORD_CHUNK, RunBufferMode, STOP_CHUNK, UploadMode,
     UploadPlacement, align_u64_to, place_upload,
 };
-use crate::{frame_graph::RetiredBuffers, idle_pool::RecentPeak};
+use crate::idle_pool::RecentPeak;
 
 // A copied arena keeps its last generation from frame to frame, since the
 // copies into it queue behind the draws that read it. A mapped arena writes
@@ -25,7 +25,6 @@ pub(crate) struct ArenaTables {
     pub(super) chunks: Vec<ArenaChunk>,
     pool: Option<MappedPool<ArenaGeneration>>,
     pub(super) requests: MapRequests,
-    pub(super) retired: RetiredBuffers,
     // The bytes of each table the last mapped frame placed: a frame opens
     // in a generation that holds them.
     last_totals: [u64; BUFFER_COUNT],
@@ -87,7 +86,6 @@ impl ArenaTables {
             chunks: Vec::new(),
             pool: upload.pool(),
             requests: MapRequests::default(),
-            retired: RetiredBuffers::default(),
             last_totals: [0; BUFFER_COUNT],
             sealed: false,
             written: FrameCommandStats::default(),
@@ -357,7 +355,7 @@ impl ArenaTables {
         let cut = self.generations.len() - kept;
         for generation in self.generations.drain(..cut) {
             for buffer in generation.buffers {
-                self.retired.retire(buffer);
+                crate::retired::retire_buffer(buffer);
             }
         }
         for generation in &mut self.generations {

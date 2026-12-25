@@ -197,6 +197,7 @@ impl ImageTextures {
         let bytes = image.pixels().len();
         let cached = CachedImageTexture {
             bind_groups: upload.pipelines.image_bind_groups(&view, image.format()),
+            _owner: crate::retired::TextureOwner::of(&texture),
             _texture: texture,
             _view: view,
             bytes,

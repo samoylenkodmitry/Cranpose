@@ -664,7 +664,6 @@ impl RunStore {
     pub(crate) fn recall(&mut self) {
         self.requests.recall();
         self.arena.requests.recall();
-        self.arena.retired.destroy();
     }
 
     pub(crate) fn stage_pending(
