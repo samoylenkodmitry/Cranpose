@@ -5,6 +5,57 @@ pub fn pin_current_thread_to_fast_cores(role: &str) {
     imp::pin(role);
 }
 
+// Lets the calling thread run on every CPU. A thread starts with the CPUs of
+// its creator, and the creators here run on the fast ones alone.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn use_every_core() {
+    imp::use_every_core();
+}
+
+// How a background thread shares a CPU with the threads that make frames.
+// Android boosts all threads of the app in front, and a thread starts with the
+// priority of its creator.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FramePriority {
+    // As one of them: a frame waits for its work.
+    Equal,
+    // Behind them: frames go on without its work.
+    Behind,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FramePriority {
+    pub(crate) fn apply_to_current_thread(self) {
+        imp::set_priority(self);
+    }
+}
+
+// The priority of a thread whose jobs differ in it. A system that keeps a
+// thread behind the frames once it went there gets no change: a frame may wait
+// for a later job.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct JobPriority {
+    may_return: bool,
+    last: Option<FramePriority>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl JobPriority {
+    pub(crate) fn of_current_thread() -> Self {
+        Self {
+            may_return: imp::may_return_from_behind_frames(),
+            last: None,
+        }
+    }
+
+    pub(crate) fn change_to(&mut self, needed: FramePriority) {
+        if self.may_return && self.last.replace(needed) != Some(needed) {
+            needed.apply_to_current_thread();
+        }
+    }
+}
+
 /// The calling thread's id in the OS scheduler, where scheduler hints
 /// name threads by one.
 #[cfg(not(target_arch = "wasm32"))]
@@ -26,21 +77,61 @@ mod imp {
             log::debug!("[core-pin] {role}: symmetric or unpublished topology, not pinning");
             return;
         };
-        if fast
-            .iter()
-            .any(|&cpu| cpu >= rustix::thread::CpuSet::MAX_CPU)
-        {
-            log::debug!("[core-pin] {role}: cpu index beyond CpuSet capacity, not pinning");
-            return;
-        }
-        let mut set = rustix::thread::CpuSet::new();
-        for &cpu in &fast {
-            set.set(cpu);
-        }
-        match rustix::thread::sched_setaffinity(None, &set) {
+        match run_on(fast.iter().copied()) {
             Ok(()) => log::info!("[core-pin] {role}: eligible cpus {fast:?}"),
             Err(error) => log::warn!("[core-pin] {role}: sched_setaffinity failed: {error}"),
         }
+    }
+
+    // By how much the nice value of a thread behind frames lies above that of
+    // the process's first thread, whose value the threads that make frames
+    // share. Next to one of them it gets a tenth of a CPU.
+    const NICE_BEHIND_FRAMES: i32 = 10;
+
+    pub(super) fn use_every_core() {
+        let capacities = read_cpu_capacities(Path::new("/sys/devices/system/cpu"));
+        if fast_cpus(&capacities).is_some()
+            && let Err(error) = run_on(capacities.iter().map(|&(cpu, _)| cpu))
+        {
+            log::warn!("[core-pin] background thread: sched_setaffinity failed: {error}");
+        }
+    }
+
+    // Android lets an app raise the priority of a thread again. Elsewhere on
+    // Linux the limit for this mostly does not.
+    pub(super) fn may_return_from_behind_frames() -> bool {
+        let limit = rustix::process::getrlimit(rustix::process::Resource::Nice).current;
+        frames_nice().is_ok_and(|nice| {
+            limit.is_none_or(|limit| 20 - i64::try_from(limit).unwrap_or(40) <= i64::from(nice))
+        })
+    }
+
+    // Linux keeps a priority for each thread. The process's id names its first
+    // thread.
+    fn frames_nice() -> rustix::io::Result<i32> {
+        rustix::process::getpriority_process(Some(rustix::process::getpid()))
+    }
+
+    pub(super) fn set_priority(priority: super::FramePriority) {
+        let behind = match priority {
+            super::FramePriority::Equal => 0,
+            super::FramePriority::Behind => NICE_BEHIND_FRAMES,
+        };
+        let set = frames_nice()
+            .and_then(|nice| rustix::process::setpriority_process(None, nice + behind));
+        if let Err(error) = set {
+            log::debug!("[core-pin] background thread: setpriority failed: {error}");
+        }
+    }
+
+    // Restricts the calling thread to `cpus`, of which it leaves out those
+    // that a `CpuSet` cannot name.
+    fn run_on(cpus: impl Iterator<Item = usize>) -> rustix::io::Result<()> {
+        let mut set = rustix::thread::CpuSet::new();
+        for cpu in cpus.filter(|&cpu| cpu < rustix::thread::CpuSet::MAX_CPU) {
+            set.set(cpu);
+        }
+        rustix::thread::sched_setaffinity(None, &set)
     }
 
     pub(super) fn thread_id() -> Option<i32> {
@@ -91,6 +182,17 @@ mod imp {
 #[cfg(not(any(target_os = "android", target_os = "linux")))]
 mod imp {
     pub(super) fn pin(_role: &str) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn use_every_core() {}
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn set_priority(_priority: super::FramePriority) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn may_return_from_behind_frames() -> bool {
+        false
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn thread_id() -> Option<i32> {

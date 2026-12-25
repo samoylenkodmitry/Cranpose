@@ -7,7 +7,10 @@ use super::{
     CompileLane, FinishInFlight, Job, Landing, QueueState, Queues, WorkerRole, note_jobs_queued,
     note_jobs_skipped,
 };
-use crate::pipeline_persist::DormantWatcher;
+use crate::{
+    fast_cores::{FramePriority, JobPriority},
+    pipeline_persist::DormantWatcher,
+};
 
 // How long the last handle waits for a lane to finish the pipeline it is
 // building. Exiting while a thread is inside a driver compile can crash driver
@@ -137,7 +140,7 @@ pub(super) enum CallerWake {
 
 enum NextStep {
     Service,
-    Run(Job),
+    Run(Job, FramePriority),
     Exit,
 }
 
@@ -479,7 +482,9 @@ impl Pool {
                 queues.active_jobs += 1;
                 drop(queues);
                 self.idle_frames.store(0, Ordering::Relaxed);
-                return NextStep::Run(job);
+                // The first frame shows once these are there, and later ones draw
+                // with them while other pipelines compile.
+                return NextStep::Run(job, FramePriority::Equal);
             }
             if queues.stand_ins_pending == 0 {
                 let demanded_before = queues.demanded.len();
@@ -491,7 +496,7 @@ impl Pool {
                     queues.active_jobs += 1;
                     drop(queues);
                     self.idle_frames.store(0, Ordering::Relaxed);
-                    return NextStep::Run(job);
+                    return NextStep::Run(job, FramePriority::Behind);
                 }
             }
             if queues.release {
@@ -924,13 +929,16 @@ fn spawn_worker_thread(name: &str, role: WorkerRole, pool: &Arc<Pool>) -> std::i
             exited_cleanly: false,
         };
         crate::render::mark_thread_off_frame();
+        crate::fast_cores::use_every_core();
+        let mut priority = JobPriority::of_current_thread();
         register_active_pool(&pool);
         let mut persist_scratch = Vec::new();
         loop {
             pool.service_off_frame(role, &mut persist_scratch);
             match pool.take(role) {
                 NextStep::Service => {}
-                NextStep::Run(job) => {
+                NextStep::Run(job, needed) => {
+                    priority.change_to(needed);
                     let started = (pool.max_warm_ups > INITIAL_WARM_UPS
                         && !pool.expanded_warm_ups.load(Ordering::Relaxed))
                     .then(web_time::Instant::now);

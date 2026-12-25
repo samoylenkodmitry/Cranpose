@@ -83,7 +83,7 @@ wgpu = { workspace = true, features = [
 # Fast-core affinity for the frame-critical threads (`fast_cores`): safe
 # sched_setaffinity, so the big.LITTLE placement fix needs no local unsafe.
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-rustix = { version = "1.1", features = ["thread"] }
+rustix = { version = "1.1", features = ["process", "thread"] }
 
 # Emits and caches runtime-folded SPIR-V stages on every target whose wgpu
 # build enables the Vulkan backend (Linux, Android, BSD/other Unix).
