@@ -741,5 +741,6 @@ impl GpuRenderer {
         } else {
             self.layer_cache.evict_unused();
         }
+        crate::retired::destroy();
     }
 }

@@ -306,6 +306,9 @@ impl GlyphRunArena {
             }
             let keep = keep_empty && chunk.spans.capacity() <= MAX_COPIED_CHUNK_QUADS;
             keep_empty &= !keep;
+            if !keep {
+                crate::retired::retire_buffer(chunk.buffer.clone());
+            }
             keep
         });
     }

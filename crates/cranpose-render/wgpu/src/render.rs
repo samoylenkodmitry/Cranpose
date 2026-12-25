@@ -1036,6 +1036,7 @@ impl GpuRenderer {
     fn recall_frame_uploads(&mut self) {
         self.viewport_uniforms.uploads.recall();
         self.run_store.recall();
+        crate::retired::destroy();
     }
 
     pub(crate) fn stage_frame_uploads(&mut self, recorder: &mut impl FrameCommandRecorder) {

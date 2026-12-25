@@ -106,6 +106,11 @@ mod present_thread;
 mod record_columns;
 mod render;
 mod retained_pass;
+#[cfg(any(all(target_arch = "wasm32", target_os = "unknown"), test))]
+mod retired;
+#[cfg(not(any(all(target_arch = "wasm32", target_os = "unknown"), test)))]
+#[path = "retired_native.rs"]
+mod retired;
 mod rrect_shadow;
 mod run_geometry;
 mod run_store;

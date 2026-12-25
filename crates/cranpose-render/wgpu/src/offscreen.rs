@@ -1,6 +1,9 @@
 use std::cell::OnceCell;
 
-use crate::{gpu_memory_budget::GpuMemoryBudget, gpu_stats::FrameStats, idle_pool::IdlePool};
+use crate::{
+    gpu_memory_budget::GpuMemoryBudget, gpu_stats::FrameStats, idle_pool::IdlePool,
+    retired::TextureOwner,
+};
 
 /// Bytes one pixel of a composition target holds: every renderer composites
 /// in an 8-bit format.
@@ -59,6 +62,7 @@ pub(crate) struct OffscreenTarget {
     cached_bind_group: OnceCell<wgpu::BindGroup>,
     // the size of a transparent input the target stands in for as one texel
     stands_for: Option<(u32, u32)>,
+    owner: TextureOwner,
 }
 
 impl OffscreenTarget {
@@ -97,6 +101,7 @@ impl OffscreenTarget {
             bytes_per_pixel: crate::frame_graph::texture_format_bytes_per_pixel(format),
             cached_bind_group: OnceCell::new(),
             stands_for: None,
+            owner: TextureOwner::of(&texture),
         }
     }
 
@@ -121,6 +126,7 @@ impl OffscreenTarget {
             bytes_per_pixel: self.bytes_per_pixel,
             cached_bind_group: OnceCell::new(),
             stands_for: Some(texels),
+            owner: self.owner.clone(),
         }
     }
 
@@ -173,6 +179,8 @@ impl OffscreenTarget {
             bytes_per_pixel: crate::frame_graph::texture_format_bytes_per_pixel(format),
             cached_bind_group: OnceCell::new(),
             stands_for: None,
+            // The canvas owns its image.
+            owner: TextureOwner::none(),
         }
     }
 }

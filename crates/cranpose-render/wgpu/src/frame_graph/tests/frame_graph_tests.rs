@@ -252,7 +252,7 @@ fn stage_through(
     if ring.chunks.is_some() {
         super::mapped_pool::finish_mapped_ring(ring);
     } else {
-        super::mapped_pool::finish_copied_ring(ring, &mut belt.retired);
+        super::mapped_pool::finish_copied_ring(ring);
     }
 }
 

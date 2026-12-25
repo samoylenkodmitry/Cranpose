@@ -94,3 +94,37 @@ fn a_pooled_target_no_frame_reuses_is_dropped_after_the_idle_frames() {
     assert_eq!(pool.pool_size(), 1, "the target reused every frame stays");
     assert_eq!(pool.estimated_bytes(), 4 * 4 * 4);
 }
+
+#[test]
+fn a_target_s_texture_is_destroyed_once_its_last_holder_drops_it() {
+    let (_lock, device, queue) = crate::frame_graph::upload_test_device();
+    let target = OffscreenTarget::new(&device, wgpu::TextureFormat::Rgba8Unorm, 8, 8);
+    let texture = target.texture().clone();
+    let readable = || {
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let to = create_2d_texture(
+            &device,
+            texture.format(),
+            8,
+            8,
+            wgpu::TextureUsages::COPY_DST,
+            None,
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_texture(
+            texture.as_image_copy(),
+            to.as_image_copy(),
+            texture.size(),
+        );
+        queue.submit([encoder.finish()]);
+        pollster::block_on(scope.pop()).is_none()
+    };
+    let stand_in = target.standing_in_for((2, 2));
+    drop(target);
+    crate::retired::destroy();
+    assert!(readable(), "a target that stands in for it still reads it");
+    drop(stand_in);
+    assert!(readable(), "the frame that dropped it is not submitted yet");
+    crate::retired::destroy();
+    assert!(!readable(), "nothing holds its memory after the submit");
+}
