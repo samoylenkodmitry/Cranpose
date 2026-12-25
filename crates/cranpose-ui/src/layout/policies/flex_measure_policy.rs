@@ -1,16 +1,19 @@
 use cranpose_ui_graphics::whole;
 use cranpose_ui_layout::{
     Axis, Constraints, FlexParentData, MeasurePolicy, MeasureResult, MeasureScope, ParentData,
-    Placement, bias_offset, round_to_px,
+    Placement, bias_offset,
 };
+
+mod intrinsics;
+
+use intrinsics::{ChildIntrinsic, intrinsic_cross_size, intrinsic_main_size};
 
 use super::{
     empty_measure_policy::empty_layout_hold,
     spare_flex_lists::{FlexChild, FlexLists, SpareFlexLists},
 };
 use crate::layout::core::{
-    Arrangement, HorizontalAlignment, LinearArrangement, MeasurableRef, Measurables,
-    VerticalAlignment,
+    Arrangement, HorizontalAlignment, LinearArrangement, Measurables, VerticalAlignment,
 };
 
 /// Unified Flex layout policy that powers both Row and Column.
@@ -314,90 +317,7 @@ impl FlexMeasurePolicy {
         (fixed_space, total_main, max_cross_size, has_baseline)
     }
 
-    // Compose's intrinsic size along the main axis: the sizes `main_axis`
-    // gives of the unweighted children, the space in which each weighted
-    // child gets its own size, and the spacing.
-    #[inline(never)]
-    fn intrinsic_main_size(
-        &self,
-        measurables: Measurables<'_>,
-        cross_available: f32,
-        main_axis: ChildIntrinsic,
-    ) -> f32 {
-        if measurables.is_empty() {
-            return 0.0;
-        }
-        let mut fixed_space = 0.0_f32;
-        let mut weight_unit = 0.0_f32;
-        let mut total_weight = 0.0_f32;
-        for measurable in measurables {
-            let size = main_axis.of(measurable, cross_available);
-            match child_weight(measurable) {
-                Some(weight) => {
-                    total_weight += weight;
-                    weight_unit = weight_unit.max(round_to_px(size / weight, self.density));
-                }
-                None => fixed_space += size,
-            }
-        }
-        round_to_px(weight_unit * total_weight, self.density)
-            + fixed_space
-            + self.get_spacing() * (measurables.len() - 1) as f32
-    }
-
-    // Compose's intrinsic size across the main axis, in `main_available`
-    // main-axis space: each unweighted child asks for the main-axis size
-    // `main_axis` gives it, up to what the children before it leave, and
-    // the weighted children share the rest. `cross_axis` gives a child's
-    // cross size in the main-axis space it gets.
-    #[inline(never)]
-    fn intrinsic_cross_size(
-        &self,
-        measurables: Measurables<'_>,
-        main_available: f32,
-        main_axis: ChildIntrinsic,
-        cross_axis: ChildIntrinsic,
-    ) -> f32 {
-        if measurables.is_empty() {
-            return 0.0;
-        }
-        let mut fixed_space =
-            (self.get_spacing() * (measurables.len() - 1) as f32).min(main_available);
-        let mut cross = 0.0_f32;
-        let mut total_weight = 0.0_f32;
-        for measurable in measurables {
-            if let Some(weight) = child_weight(measurable) {
-                total_weight += weight;
-                continue;
-            }
-            let space = main_axis
-                .of(measurable, f32::INFINITY)
-                .min((main_available - fixed_space).max(0.0));
-            fixed_space += space;
-            cross = cross.max(cross_axis.of(measurable, space));
-        }
-        if total_weight == 0.0 {
-            return cross;
-        }
-        let weight_unit = if main_available.is_finite() {
-            round_to_px(
-                (main_available - fixed_space).max(0.0) / total_weight,
-                self.density,
-            )
-        } else {
-            f32::INFINITY
-        };
-        for measurable in measurables {
-            if let Some(weight) = child_weight(measurable) {
-                cross = cross.max(
-                    cross_axis.of(measurable, round_to_px(weight_unit * weight, self.density)),
-                );
-            }
-        }
-        cross
-    }
-
-    fn get_spacing(&self) -> f32 {
+    pub(super) fn spacing(&self) -> f32 {
         self.main_axis_arrangement.spacing(self.density)
     }
 
@@ -638,7 +558,7 @@ impl FlexMeasurePolicy {
             slot.data = data;
         }
         let bounds = self.get_axis_constraints(constraints);
-        let spacing = self.get_spacing();
+        let spacing = self.spacing();
         let children = &mut stack[..num_children];
         let (_, fixed_main, max_cross_size, has_baseline) =
             self.measure_fixed_children(measurables, children, (bounds.1, bounds.3), spacing);
@@ -739,12 +659,6 @@ fn child_main_range(
         .intersect(BoundRange::from(fixed_space + child_main + spacing))
 }
 
-/// The weight of a child that shares the main axis by weight.
-fn child_weight(measurable: MeasurableRef<'_>) -> Option<f32> {
-    let data = measurable.flex_parent_data();
-    data.has_weight().then_some(data.weight)
-}
-
 /// The measured children with their parent data: every child, once both
 /// measuring passes ran, since each child is fixed or weighted.
 fn measured(
@@ -753,26 +667,6 @@ fn measured(
     children
         .iter()
         .filter_map(|child| Some((child.placeable.as_ref()?, child.data)))
-}
-
-#[derive(Clone, Copy)]
-enum ChildIntrinsic {
-    MinWidth,
-    MaxWidth,
-    MinHeight,
-    MaxHeight,
-}
-
-impl ChildIntrinsic {
-    #[inline]
-    fn of(self, measurable: MeasurableRef<'_>, available: f32) -> f32 {
-        match self {
-            Self::MinWidth => measurable.min_intrinsic_width(available),
-            Self::MaxWidth => measurable.max_intrinsic_width(available),
-            Self::MinHeight => measurable.min_intrinsic_height(available),
-            Self::MaxHeight => measurable.max_intrinsic_height(available),
-        }
-    }
 }
 
 impl MeasurePolicy for FlexMeasurePolicy {
@@ -806,7 +700,7 @@ impl MeasurePolicy for FlexMeasurePolicy {
             return empty_layout_hold(constraints, size);
         }
         let (_, max_main, _, _) = self.get_axis_constraints(constraints);
-        let spacing = self.get_spacing();
+        let spacing = self.spacing();
         let mut main = BoundRange::ANY;
         let mut cross = BoundRange::ANY;
         let mut fixed_space = 0.0_f32;
@@ -880,7 +774,7 @@ impl MeasurePolicy for FlexMeasurePolicy {
         }
 
         let (min_main, max_main, min_cross, max_cross) = self.get_axis_constraints(constraints);
-        let spacing = self.get_spacing();
+        let spacing = self.spacing();
 
         let mut lists = SpareFlexLists::take();
         let children = &mut lists.children;
@@ -937,9 +831,10 @@ impl MeasurePolicy for FlexMeasurePolicy {
     fn min_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
         match self.axis {
             Axis::Horizontal => {
-                self.intrinsic_main_size(measurables, height, ChildIntrinsic::MinWidth)
+                intrinsic_main_size(self, measurables, height, ChildIntrinsic::MinWidth)
             }
-            Axis::Vertical => self.intrinsic_cross_size(
+            Axis::Vertical => intrinsic_cross_size(
+                self,
                 measurables,
                 height,
                 ChildIntrinsic::MaxHeight,
@@ -951,9 +846,10 @@ impl MeasurePolicy for FlexMeasurePolicy {
     fn max_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
         match self.axis {
             Axis::Horizontal => {
-                self.intrinsic_main_size(measurables, height, ChildIntrinsic::MaxWidth)
+                intrinsic_main_size(self, measurables, height, ChildIntrinsic::MaxWidth)
             }
-            Axis::Vertical => self.intrinsic_cross_size(
+            Axis::Vertical => intrinsic_cross_size(
+                self,
                 measurables,
                 height,
                 ChildIntrinsic::MaxHeight,
@@ -964,28 +860,30 @@ impl MeasurePolicy for FlexMeasurePolicy {
 
     fn min_intrinsic_height(&self, measurables: Measurables<'_>, width: f32) -> f32 {
         match self.axis {
-            Axis::Horizontal => self.intrinsic_cross_size(
+            Axis::Horizontal => intrinsic_cross_size(
+                self,
                 measurables,
                 width,
                 ChildIntrinsic::MaxWidth,
                 ChildIntrinsic::MinHeight,
             ),
             Axis::Vertical => {
-                self.intrinsic_main_size(measurables, width, ChildIntrinsic::MinHeight)
+                intrinsic_main_size(self, measurables, width, ChildIntrinsic::MinHeight)
             }
         }
     }
 
     fn max_intrinsic_height(&self, measurables: Measurables<'_>, width: f32) -> f32 {
         match self.axis {
-            Axis::Horizontal => self.intrinsic_cross_size(
+            Axis::Horizontal => intrinsic_cross_size(
+                self,
                 measurables,
                 width,
                 ChildIntrinsic::MaxWidth,
                 ChildIntrinsic::MaxHeight,
             ),
             Axis::Vertical => {
-                self.intrinsic_main_size(measurables, width, ChildIntrinsic::MaxHeight)
+                intrinsic_main_size(self, measurables, width, ChildIntrinsic::MaxHeight)
             }
         }
     }
