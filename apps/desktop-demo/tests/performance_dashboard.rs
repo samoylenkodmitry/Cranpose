@@ -1850,7 +1850,7 @@ fn the_trend_marks_the_night_from_which_first_frames_have_content() {
             robot
                 .get_all_text()
                 .iter()
-                .find_map(|label| label.strip_prefix(mark).map(|rest| rest[..10].to_string()))
+                .find_map(|label| Some(label.strip_prefix(mark)?.split_once(' ')?.0.to_string()))
         };
         assert_eq!(marked(&mut robot), None, "the frame rate kept its method");
         choose(&mut robot, "first frame ms", 0);
