@@ -4454,6 +4454,7 @@ impl ApplicationHandler for App {
             content,
         );
         let mut probe = self.take_options_probe();
+        #[cfg(target_os = "linux")]
         post_frame0::seed_theme_from_probe_with(&self.platform_env, &mut probe);
         let mut app = crate::window_shell::window_shell(
             renderer,

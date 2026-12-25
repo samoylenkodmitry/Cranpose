@@ -105,6 +105,7 @@ fn placeholder_display(_window: &dyn Window) -> PlaceholderDisplay {
 // Linux GNOME `OptionsProbe` when neither the window nor environment overrides
 // supplied a theme. Never guesses `Light`: when GNOME has no theme, delegates
 // to the Linux fallback (`kreadconfig6`/`kreadconfig5` -> `Light`).
+#[cfg(target_os = "linux")]
 pub(super) fn seed_theme_from_probe_with(
     platform_env: &crate::platform_env::PlatformEnvironment,
     probe: &mut OptionsProbe,
@@ -114,7 +115,6 @@ pub(super) fn seed_theme_from_probe_with(
     {
         return;
     }
-    #[cfg(target_os = "linux")]
     if probe.source() == OptionsSource::System
         && let Some(outcome) = probe.wait_ready(THEME_PROBE_WAIT)
     {
@@ -124,8 +124,6 @@ pub(super) fn seed_theme_from_probe_with(
             cranpose_services::theme::resolve_linux_fallback_system_theme();
         }
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (platform_env, probe);
 }
 
 pub(super) fn native_window_renderer(
