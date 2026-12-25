@@ -31,12 +31,12 @@ pub(crate) fn checking_shell(
     content: impl FnMut() + 'static,
 ) -> (AppShell<CheckingRenderer>, SceneChecks) {
     let checks = SceneChecks::default();
+    let mut renderer = CheckingRenderer::new(&checks);
+    if !check {
+        renderer.mismatches = None;
+    }
     let shell = AppShell::new_with_size(
-        CheckingRenderer {
-            scene: Scene::new(),
-            rebuilds: Rc::clone(&checks.rebuilds),
-            mismatches: check.then(|| Rc::clone(&checks.mismatches)),
-        },
+        renderer,
         location_key(file!(), line!(), column!()),
         content,
         (320, 240),
@@ -104,6 +104,15 @@ pub(crate) fn signature_of(root: Option<LayerRef<'_>>) -> Option<Vec<String>> {
 }
 
 impl CheckingRenderer {
+    // A renderer that counts its rebuilds and mismatches in `checks`.
+    pub(crate) fn new(checks: &SceneChecks) -> Self {
+        Self {
+            scene: Scene::new(),
+            rebuilds: Rc::clone(&checks.rebuilds),
+            mismatches: Some(Rc::clone(&checks.mismatches)),
+        }
+    }
+
     // Builds the scene again with `rebuild` and counts the rebuild.
     fn rebuild(
         &mut self,

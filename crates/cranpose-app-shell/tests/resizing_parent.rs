@@ -11,6 +11,7 @@ use std::{
     rc::Rc,
 };
 
+use cranpose_app_shell::RootId;
 use cranpose_core::{MutableState, SlotId, rememberMutableStateOf};
 use cranpose_macros::composable;
 use cranpose_ui::{
@@ -23,7 +24,7 @@ use cranpose_ui_layout::{
 };
 
 mod support;
-use support::checking_shell;
+use support::{CheckingRenderer, SceneChecks, checking_shell, signature_of};
 
 /// A count of draws, equal only to itself, so a composable that takes it
 /// skips while nothing else changed.
@@ -682,4 +683,55 @@ fn tear_and_dock(height: Option<f32>) {
         rebuilds_before,
         "tearing or docking the pane rebuilt the whole scene"
     );
+}
+
+type BarHeight = Rc<RefCell<Option<MutableState<f32>>>>;
+
+/// A bar above a pane that lies in its own window.
+#[composable]
+fn BarAboveAWindow(bar_height: BarHeight, window: Rc<PaneWindow>) {
+    let height = rememberMutableStateOf(|| 30.0);
+    *bar_height.borrow_mut() = Some(height);
+    let pane = Modifier::empty().window_root(window);
+    Column(
+        Modifier::empty().width(90.0),
+        ColumnSpec::default(),
+        move || {
+            let bar = Modifier::empty().size_points(90.0, height.get());
+            Box(bar.background(Color::BLACK), BoxSpec::default(), || {});
+            Box(pane.clone(), BoxSpec::default(), || {
+                let content = Modifier::empty().size_points(90.0, 30.0);
+                Box(content.background(Color::WHITE), BoxSpec::default(), || {});
+            });
+        },
+    );
+}
+
+#[test]
+fn a_window_draws_its_pane_alike_wherever_the_resizing_container_puts_it() {
+    let bar_height: BarHeight = Rc::new(RefCell::new(None));
+    let (mut shell, checks) = checking_shell(true, {
+        let bar_height = Rc::clone(&bar_height);
+        let window = Rc::new(PaneWindow);
+        move || BarAboveAWindow(Rc::clone(&bar_height), Rc::clone(&window))
+    });
+    shell.update();
+    let window = shell.window_roots()[0].node;
+    let window_checks = SceneChecks::default();
+    let renderer = CheckingRenderer::new(&window_checks);
+    shell.add_window_surface(window, renderer, (90, 30), (90.0, 30.0));
+    shell.update();
+    let mut drawn = || {
+        shell.update();
+        let surface = shell.surface(RootId::Window(window));
+        signature_of(surface.expect("the window's surface").scene().root_layer())
+    };
+    let before = drawn();
+    assert!(before.is_some(), "the window draws its pane");
+
+    let height = (*bar_height.borrow()).expect("the bar is composed");
+    height.set(50.0);
+    assert_eq!(drawn(), before);
+    assert_eq!(checks.mismatches.get(), 0);
+    assert_eq!(window_checks.mismatches.get(), 0);
 }

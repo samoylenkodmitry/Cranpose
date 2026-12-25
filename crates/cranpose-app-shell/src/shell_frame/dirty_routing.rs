@@ -5,7 +5,7 @@ use cranpose_core::{
     collections::{growth_slack::GrowthSlack, map::HashSet},
 };
 use cranpose_render_common::{NodeUpdate, RenderScene, Renderer};
-use cranpose_ui::{GeometrySceneNodes, LayoutNode};
+use cranpose_ui::GeometrySceneNodes;
 
 use crate::{
     ShellApp,
@@ -224,6 +224,8 @@ const fn mark_of(update: NodeUpdate) -> u8 {
 // moved node is left out when the scene update of its surface lays out its
 // placer again: that update places every child of the placer's layer anew, so
 // the node's own record would be found and settled there and nowhere else.
+// The surface of a window root draws it at the origin wherever its placer puts
+// it.
 pub(crate) fn route_geometry_scene_nodes<R: Renderer>(
     app: &mut ShellApp,
     surfaces: &mut [RootSurface<R>],
@@ -265,18 +267,13 @@ pub(crate) fn route_geometry_scene_nodes<R: Renderer>(
                 scratch.laid_out.set(&applier, node, mark_of(update));
             }
         }
-        let window_roots = !app.app_context.window_roots().is_empty();
         for siblings in pass.moved.chunk_by(|a, b| a.placer == b.placer) {
-            let nodes = siblings.iter().map(|moved| moved.node);
             let placer = siblings[0].placer;
             let mark = placer.map_or(0, |placer| scratch.laid_out.get(&applier, placer));
-            if mark == mark_of(NodeUpdate::Resized) {
-                regrouped.extend(placer);
-            }
             if mark == 0 {
-                routed.extend(nodes);
-            } else if window_roots {
-                routed.extend(nodes.filter(|&node| is_window_root(&applier, node)));
+                routed.extend(siblings.iter().map(|moved| moved.node));
+            } else if mark == mark_of(NodeUpdate::Resized) {
+                regrouped.extend(placer);
             }
         }
     }
@@ -337,12 +334,4 @@ fn route_pass_nodes<R: Renderer>(
         }
         _ => route_nodes_by_surface(app, surfaces, nodes, lane, scratch),
     }
-}
-
-fn is_window_root(applier: &MemoryApplier, node: NodeId) -> bool {
-    applier.get_ref(node).is_ok_and(|node| {
-        let node: &dyn std::any::Any = node;
-        node.downcast_ref::<LayoutNode>()
-            .is_some_and(LayoutNode::is_window_root)
-    })
 }
