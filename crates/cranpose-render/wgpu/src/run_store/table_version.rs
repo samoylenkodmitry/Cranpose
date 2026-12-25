@@ -72,7 +72,7 @@ impl TableVersion {
             usage: context
                 .upload
                 .writable(wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | TEST_READBACK),
-            mapped_at_creation: context.upload == UploadMode::Mapped,
+            mapped_at_creation: context.upload.is_mapped(),
         });
         let region = |index: usize| {
             if capacities[index] == 0 {
@@ -199,7 +199,7 @@ pub(super) fn write_version(
                 UploadMode::Copied => {
                     recorder.stage_buffer_copy(context.device, buffer, offset, &bytes[range])
                 }
-                UploadMode::Mapped => write_mapped(buffer, offset, &bytes[range]),
+                UploadMode::Mapped(_) => write_mapped(buffer, offset, &bytes[range]),
             };
         };
         match writes {
@@ -209,7 +209,7 @@ pub(super) fn write_version(
             Writes::Since(stamps, held) => stale_ranges(&stamps[table], held, bytes.len(), write),
         }
     }
-    if context.upload == UploadMode::Mapped {
+    if context.upload.is_mapped() {
         version.buffer.unmap();
     }
     version.owes_trig |=

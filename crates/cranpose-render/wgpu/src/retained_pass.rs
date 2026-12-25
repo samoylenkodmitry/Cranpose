@@ -545,7 +545,7 @@ fn create_retained_buffer(
 ) -> wgpu::Buffer {
     let usage = match upload {
         UploadMode::Copied => base_usage | TEST_READBACK,
-        UploadMode::Mapped => upload.writable(base_usage | TEST_READBACK),
+        UploadMode::Mapped(_) => upload.writable(base_usage | TEST_READBACK),
     };
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
@@ -566,7 +566,7 @@ pub(crate) fn upload_retained_glyphs(
     let size = align_u64_to(bytes.len().max(1) as u64, wgpu::COPY_BUFFER_ALIGNMENT);
     let usage = match upload {
         UploadMode::Copied => wgpu::BufferUsages::VERTEX | TEST_READBACK,
-        UploadMode::Mapped => upload.writable(wgpu::BufferUsages::VERTEX | TEST_READBACK),
+        UploadMode::Mapped(_) => upload.writable(wgpu::BufferUsages::VERTEX | TEST_READBACK),
     };
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Retained Chunk Glyphs"),

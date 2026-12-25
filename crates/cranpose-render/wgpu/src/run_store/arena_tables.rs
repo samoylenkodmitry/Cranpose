@@ -23,7 +23,7 @@ pub(crate) struct ArenaTables {
     pub(super) bindings: [u64; BUFFER_COUNT],
     pub(super) generations: Vec<ArenaGeneration>,
     pub(super) chunks: Vec<ArenaChunk>,
-    pool: MappedPool<ArenaGeneration>,
+    pool: Option<MappedPool<ArenaGeneration>>,
     pub(super) requests: MapRequests,
     // The bytes of each table the last mapped frame placed: a frame opens
     // in a generation that holds them.
@@ -84,7 +84,7 @@ impl ArenaTables {
             bindings: first_bindings(mode),
             generations: Vec::new(),
             chunks: Vec::new(),
-            pool: MappedPool::default(),
+            pool: upload.pool(),
             requests: MapRequests::default(),
             last_totals: [0; BUFFER_COUNT],
             sealed: false,
@@ -176,7 +176,7 @@ impl ArenaTables {
         capacities: [u64; BUFFER_COUNT],
     ) -> ArenaGeneration {
         let modes = (self.mode, self.upload);
-        if self.upload == UploadMode::Copied {
+        if !self.upload.is_mapped() {
             return ArenaGeneration::new(device, layout, modes, capacities, self.bindings);
         }
         let wanted = if self.generations.is_empty() {
@@ -189,11 +189,13 @@ impl ArenaTables {
         };
         let recent = &self.recent;
         let upload = self.upload;
-        let taken = self.pool.take(device, |free| {
-            free.retain(|generation| {
-                generation.holds(wanted) && !oversized(generation, recent, upload)
-            });
-            free.pop()
+        let taken = self.pool.as_mut().and_then(|pool| {
+            pool.take(device, |free| {
+                free.retain(|generation| {
+                    generation.holds(wanted) && !oversized(generation, recent, upload)
+                });
+                free.pop()
+            })
         });
         match taken {
             Some(mut generation) => {
@@ -262,7 +264,7 @@ impl ArenaTables {
         if self.generations.is_empty() {
             return std::mem::take(&mut self.written);
         }
-        if self.upload == UploadMode::Mapped {
+        if self.upload.is_mapped() {
             for generation in &self.generations {
                 for buffer in &generation.buffers {
                     buffer.unmap();
@@ -328,10 +330,12 @@ impl ArenaTables {
                     .max(floor);
             }
         }
-        if std::mem::take(&mut self.sealed) {
+        if std::mem::take(&mut self.sealed)
+            && let Some(pool) = &mut self.pool
+        {
             let recent = &self.recent;
             let upload = self.upload;
-            self.pool.recycle_frame(
+            pool.recycle_frame(
                 std::iter::from_fn(|| self.generations.pop()),
                 |generation| !oversized(generation, recent, upload),
                 MAX_POOLED_GENERATIONS,
@@ -342,10 +346,11 @@ impl ArenaTables {
         if self.generations.is_empty() {
             let recent = &self.recent;
             let upload = self.upload;
-            self.pool
-                .trim_idle_retaining(MAX_POOLED_GENERATIONS, |generation| {
+            if let Some(pool) = &mut self.pool {
+                pool.trim_idle_retaining(MAX_POOLED_GENERATIONS, |generation| {
                     !oversized(generation, recent, upload)
                 });
+            }
             return;
         }
         let last_oversized = self
@@ -367,10 +372,11 @@ impl ArenaTables {
         }
         let recent = &self.recent;
         let upload = self.upload;
-        self.pool
-            .trim_idle_retaining(MAX_POOLED_GENERATIONS, |generation| {
+        if let Some(pool) = &mut self.pool {
+            pool.trim_idle_retaining(MAX_POOLED_GENERATIONS, |generation| {
                 !oversized(generation, recent, upload)
             });
+        }
     }
 }
 
@@ -406,7 +412,7 @@ fn oversized(
 ) -> bool {
     let factor = match upload {
         UploadMode::Copied => 4,
-        UploadMode::Mapped => 2,
+        UploadMode::Mapped(_) => 2,
     };
     (0..BUFFER_COUNT).any(|table| {
         let least = ((INITIAL_ARENA_CAPACITIES[table] * ELEMENT_SIZES[table])
@@ -422,7 +428,7 @@ fn oversized(
 fn far_above(size: u64, recent: &RecentPeak, least: u64, upload: UploadMode) -> bool {
     let factor = match upload {
         UploadMode::Copied => 4,
-        UploadMode::Mapped => 2,
+        UploadMode::Mapped(_) => 2,
     };
     size > factor * recent.value().max(least)
 }

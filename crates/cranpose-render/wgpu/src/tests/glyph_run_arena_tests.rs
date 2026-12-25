@@ -184,10 +184,10 @@ fn arena_frame(
 #[test]
 fn a_mapped_arena_writes_each_run_whole_and_leaves_earlier_frames_runs_alone() {
     let (_lock, device, queue) = upload_test_device();
-    if UploadMode::for_device(&device) != UploadMode::Mapped {
+    if UploadMode::for_device(&device) != UploadMode::MAPPED {
         return;
     }
-    let mut arena = GlyphRunArena::new(UploadMode::Mapped);
+    let mut arena = GlyphRunArena::new(UploadMode::MAPPED);
     let first = arena_frame(&device, &queue, &mut arena, |arena| {
         [(300, 1), (40, 2)]
             .map(|(count, byte)| arena.insert(&device, filled(count, byte)).expect("a run"))

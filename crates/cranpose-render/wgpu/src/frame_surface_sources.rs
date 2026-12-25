@@ -143,7 +143,7 @@ impl BlurBatchScratch {
     pub(super) fn split_admitted(&mut self, copy_free: crate::frame_graph::UploadMode) {
         self.kept_admitted.clear();
         self.transient_admitted.clear();
-        if copy_free == crate::frame_graph::UploadMode::Mapped {
+        if copy_free.is_mapped() {
             for item in self.admitted.drain(..) {
                 if item.1.is_some() {
                     self.kept_admitted.push(item);

@@ -23,7 +23,7 @@ use crate::{
     collect::ChildLayer,
     draw_pass::SourceContent,
     fill_budget::Deferral,
-    frame_graph::{FrameCommandRecorder, TextureRegionCopy, UploadMode, copy_compatible},
+    frame_graph::{FrameCommandRecorder, TextureRegionCopy, copy_compatible},
     kept_pixels::disk_key,
     layer_cache::Retained,
     offscreen::OffscreenTarget,
@@ -455,7 +455,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         fills: &[KeptShaderFill<'_>],
         blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<Vec<Option<FilledShader>>, String> {
-        let storage = if self.renderer.copy_free == UploadMode::Mapped {
+        let storage = if self.renderer.copy_free.is_mapped() {
             EffectAtlasStorage::KeptInPlace
         } else {
             EffectAtlasStorage::Transient

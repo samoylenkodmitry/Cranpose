@@ -1389,6 +1389,16 @@ pub(crate) fn place_upload(
     }
 }
 
+/// A device whose draws read buffers that the CPU maps. No browser has one, so
+/// the type has no value there: the compiler leaves all code of the mapped mode
+/// out of a page.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MapsDrawnBuffers;
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MapsDrawnBuffers {}
+
 /// How a frame's uploads reach the GPU: written by the CPU into buffers it
 /// keeps mapped, on devices that read their vertex and uniform buffers
 /// from host memory at full speed, or written into device buffers
@@ -1396,31 +1406,60 @@ pub(crate) fn place_upload(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UploadMode {
     Copied,
-    Mapped,
+    Mapped(MapsDrawnBuffers),
 }
 
 impl UploadMode {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) const MAPPED: Self = Self::Mapped(MapsDrawnBuffers);
+
+    #[inline]
+    pub(crate) fn is_mapped(self) -> bool {
+        matches!(self, Self::Mapped(_))
+    }
+
+    /// The buffers out of use that wait for their maps, which only the mapped
+    /// mode has.
+    pub(crate) fn pool<T>(self) -> Option<MappedPool<T>> {
+        match self {
+            Self::Copied => None,
+            Self::Mapped(maps) => Some(MappedPool::new(maps)),
+        }
+    }
+
     /// `usage` with the way the CPU writes a buffer in this mode.
     pub(crate) fn writable(self, usage: wgpu::BufferUsages) -> wgpu::BufferUsages {
         match self {
             Self::Copied => usage | wgpu::BufferUsages::COPY_DST,
-            Self::Mapped => usage | wgpu::BufferUsages::MAP_WRITE,
+            Self::Mapped(_) => usage | wgpu::BufferUsages::MAP_WRITE,
+        }
+    }
+
+    /// `alignment` of an upload, or more where the CPU maps its place.
+    pub(crate) fn alignment(self, alignment: u64) -> u64 {
+        match self {
+            Self::Copied => alignment,
+            Self::Mapped(_) => alignment.max(wgpu::MAP_ALIGNMENT),
         }
     }
 
     /// The mode of a device, from the features `optional_device_features`
     /// asked for it. The fence profile submits parts of a frame as they
     /// are recorded, which a mapped buffer cannot join: it copies.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(unused_variables, reason = "a browser's device copies")
+    )]
     pub(crate) fn for_device(device: &wgpu::Device) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
         if !fence_profile::enabled()
             && device
                 .features()
                 .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
         {
-            Self::Mapped
-        } else {
-            Self::Copied
+            return Self::MAPPED;
         }
+        Self::Copied
     }
 
     /// The mode of the frame's run tables and retained glyph runs, which
@@ -1494,22 +1533,14 @@ impl UploadRing {
         writes: RingWrites,
         mode: UploadMode,
     ) -> Self {
-        let (usage, alignment, chunks) = match mode {
-            UploadMode::Copied => (usage | wgpu::BufferUsages::COPY_DST, alignment, None),
-            UploadMode::Mapped => (
-                usage | wgpu::BufferUsages::MAP_WRITE,
-                alignment.max(wgpu::MAP_ALIGNMENT),
-                Some(MappedPool::default()),
-            ),
-        };
         Self {
-            usage,
+            usage: mode.writable(usage),
             label,
-            alignment,
+            alignment: mode.alignment(alignment),
             writes,
             generations: Vec::new(),
             staging: Vec::new(),
-            chunks,
+            chunks: mode.pool(),
             requests: MapRequests::default(),
             last_total: 0,
             frame_need: MIN_UPLOAD_BUFFER_BYTES,
@@ -1707,7 +1738,7 @@ pub(crate) fn create_filled_buffer(
     // through a staging buffer of wgpu's own.
     let usage = match mode {
         UploadMode::Copied => usage,
-        UploadMode::Mapped => mode.writable(usage),
+        UploadMode::Mapped(_) => mode.writable(usage),
     };
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),

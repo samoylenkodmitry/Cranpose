@@ -23,7 +23,7 @@ use crate::{
         PassSegment, PassTarget, ResolvedComposite, SegmentLayout, SourceContent,
         pass_segment::{CompositesSpan, OpsSpan, PassSegmentScratch, PassSegmentSpec},
     },
-    frame_graph::{FrameCommandRecorder, TextureRegionCopy, UploadMode, copy_compatible},
+    frame_graph::{FrameCommandRecorder, TextureRegionCopy, copy_compatible},
     geometry::SegmentTransform,
     layer_cache::Retained,
     offscreen::OffscreenTarget,
@@ -161,7 +161,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 self.render_member_alone(root, member, member_composites, blur_batch)?,
             ));
         }
-        let kept = if self.renderer.copy_free == UploadMode::Mapped {
+        let kept = if self.renderer.copy_free.is_mapped() {
             let mut kept_len = 0;
             for i in 0..atlased.len() {
                 if atlased[i].retain.is_some() {
