@@ -12,6 +12,7 @@ mod content_order;
 mod coordinator_changes;
 mod debug_and_draw_scopes;
 mod direct_pair_layout;
+mod direct_parts_and_intrinsic_chain;
 mod directional_layout;
 mod disposed_state_detach;
 mod draw_scope_text_integration;
