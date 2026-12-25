@@ -1,6 +1,6 @@
 use std::{cell::Cell, rc::Rc};
 
-use cranpose_core::{MutableState, rememberMutableStateOf, with_key};
+use cranpose_core::{rememberMutableStateOf, with_key};
 use cranpose_ui::{
     Alignment, Box, BoxSpec, Column, ColumnSpec, Constraints, Density, IntrinsicSize, Layout,
     LayoutDirection, LayoutTree, MeasureResult, Modifier, Placement, ProvideLayoutDirection, Row,
@@ -54,7 +54,7 @@ fn emit_children_list(ids: Vec<u32>) {
 
 #[test]
 fn direct_parts_invalidation_children_added_removed_and_reordered() {
-    let state_slot: Rc<Cell<Option<MutableState<Vec<u32>>>>> = Rc::new(Cell::new(None));
+    let state_slot = Rc::new(Cell::new(None));
     let slot_ui = Rc::clone(&state_slot);
 
     let mut comp = cranpose_ui::run_test_composition(move || {
@@ -184,7 +184,7 @@ fn emit_mod_step(step: ModStep) {
 
 #[test]
 fn direct_parts_invalidation_modifier_and_parent_data_changes() {
-    let step_slot: Rc<Cell<Option<MutableState<ModStep>>>> = Rc::new(Cell::new(None));
+    let step_slot = Rc::new(Cell::new(None));
     let slot_ui = Rc::clone(&step_slot);
 
     let mut comp = cranpose_ui::run_test_composition(move || {
@@ -253,8 +253,7 @@ fn emit_environment_scene(density_scale: f32, font_scale: f32, direction: Layout
 
 #[test]
 fn direct_parts_invalidation_density_and_layout_direction_changes() {
-    let slot: Rc<Cell<Option<MutableState<(f32, f32, LayoutDirection)>>>> =
-        Rc::new(Cell::new(None));
+    let slot = Rc::new(Cell::new(None));
     let slot_ui = Rc::clone(&slot);
 
     let mut comp = cranpose_ui::run_test_composition(move || {
@@ -326,7 +325,7 @@ fn emit_intrinsic_footer(tall: f32, label: &'static str) {
 
 #[test]
 fn direct_parts_steady_held_and_intrinsic_measure_after_invalidation() {
-    let slot: Rc<Cell<Option<MutableState<(f32, &'static str)>>>> = Rc::new(Cell::new(None));
+    let slot = Rc::new(Cell::new(None));
     let slot_ui = Rc::clone(&slot);
 
     let mut comp = cranpose_ui::run_test_composition(move || {
@@ -580,7 +579,7 @@ impl MeasurePolicy for ReverseZPolicy {
 
 #[test]
 fn out_of_order_and_z_indexed_placements_use_lazy_sorted_lookup() {
-    let slot: Rc<Cell<Option<MutableState<ChildSet>>>> = Rc::new(Cell::new(None));
+    let slot = Rc::new(Cell::new(None));
     let slot_ui = Rc::clone(&slot);
 
     let mut comp = cranpose_ui::run_test_composition(move || {
