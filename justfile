@@ -1227,14 +1227,18 @@ test-property-stress frames="10000":
 # The demo apps are excluded: `desktop-app` and `desktop-app-platform` both
 # build a lib called `desktop_app`, so rustdoc writes them to the same path and
 # refuses. They are demos, not published API, so the gate loses nothing.
+documented_crates := "--no-deps --workspace --all-features --exclude desktop-app --exclude desktop-app-platform --exclude effect-layers-bench --exclude xtask"
 
-# Build the docs for the published crates, denying every rustdoc warning.
+# It writes no page. rustdoc joins the search index of all crates in one folder,
+# one crate after the other: that took 16 s for each of 52 crates.
+
+# Check the docs of the published crates, denying every rustdoc warning.
 doc:
-    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --all-features --exclude desktop-app --exclude desktop-app-platform --exclude effect-layers-bench --exclude xtask
+    RUSTDOCFLAGS="-D warnings --emit=dep-info" cargo doc --keep-going {{documented_crates}}
 
 # Open the docs locally.
 doc-open:
-    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --all-features --exclude desktop-app --exclude desktop-app-platform --exclude effect-layers-bench --exclude xtask --open
+    RUSTDOCFLAGS="-D warnings" cargo doc {{documented_crates}} --open
 
 # --- architecture budgets --------------------------------------------------
 
