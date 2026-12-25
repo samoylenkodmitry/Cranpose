@@ -54,11 +54,13 @@ METRICS = (
     "frame0_passes",
     "peak_passes",
     "resting_passes",
+    "launch_passes",
     "first_frame_ms",
     "launch_duration_ms",
     "peak_footprint_bytes",
     "resting_footprint_bytes",
     "resting_retained_bytes",
+    "peak_texture_bytes",
 )
 # The anonymous resident pages of a Linux launch, sampled by the gate: the
 # total also counts the pages of mapped files, mostly the GPU driver's, whose
@@ -81,6 +83,12 @@ TIME_METRICS = frozenset({
     "first_frame_ms",
     "launch_duration_ms",
 })
+# What a start draws and holds by the renderer's own count, the same in each
+# run of a build. A platform checks them from the day it has a budget for them.
+COUNTED_METRICS = frozenset({
+    "launch_passes",
+    "peak_texture_bytes",
+})
 # Platforms and starts whose first-frame latency is explicitly budgeted so a
 # frame-0 compile wait fails the gate at once.
 FIRST_FRAME_BUDGETED_STARTS = frozenset({
@@ -91,6 +99,7 @@ BYTE_METRICS = frozenset({
     "peak_footprint_bytes",
     "resting_footprint_bytes",
     "resting_retained_bytes",
+    "peak_texture_bytes",
     *ANON_OF_TOTAL.values(),
 })
 MIN_DISTINCT_COLORS = 8
@@ -117,6 +126,13 @@ EXCLUSIVE_TIME_PLATFORMS = frozenset({
 # reported and its passes and memory are gated.
 WALL_TIME_REPORTED_PLATFORMS = frozenset({
     "windows-dx12",
+})
+# The driver of the iOS simulator writes commands into a pool of 64 KB blocks.
+# How many of them a second start holds at its peak follows the timing: 15.06 to
+# 16.37 MB in five runs of one build. Its passes and textures, which are the same
+# in each run, are checked instead.
+PEAK_REPORTED_STARTS = frozenset({
+    ("ios-sim-metal", "second", "peak_footprint_bytes"),
 })
 METAL_CACHE_MODES = ("auto", "cold", "warm")
 DARWIN_BUNDLE_ID_PREFIX = "dev.cranpose.effect-launch."
@@ -673,8 +689,17 @@ def rows_from_report(
 
 
 def rows_of_start(platform: str, start: str, entry: dict) -> dict[tuple[str, str, str], int]:
+    counted = {
+        "launch_passes": sum(entry["first_frame_passes"][: entry["resting_trace_start"]]),
+        "peak_texture_bytes": sum(
+            require_int(entry, field, f"{platform} {start}", minimum=0)
+            for field in ("peak_retained_texture_bytes", "peak_transient_texture_bytes")
+        ),
+    }
     rows = {
-        (platform, start, metric): entry[ENTRY_FIELD_OF_METRIC.get(metric, metric)]
+        (platform, start, metric): counted[metric]
+        if metric in counted
+        else entry[ENTRY_FIELD_OF_METRIC.get(metric, metric)]
         for metric in METRICS
     }
     for anon in ANON_OF_TOTAL.values():
@@ -716,9 +741,12 @@ def slow_second_start(
 
 def reported_only(key: tuple[str, str, str], rows: dict[tuple[str, str, str], int]) -> bool:
     """Whether the run reports the row without a limit: the launch time of a
-    software adapter, an unbudgeted first-frame time, or a total footprint that
-    the run checks by its anonymous pages."""
+    software adapter, an unbudgeted first-frame time, the peak of a simulator's
+    second start, or a total footprint that the run checks by its anonymous
+    pages."""
     platform, start, metric = key
+    if key in PEAK_REPORTED_STARTS:
+        return True
     if metric in TIME_METRICS and platform in WALL_TIME_REPORTED_PLATFORMS:
         return True
     if metric == "first_frame_ms" and (platform, start) not in FIRST_FRAME_BUDGETED_STARTS:
@@ -824,7 +852,11 @@ def compare_rows(
             failed = True
             continue
         actual = rows[key]
-        if key not in budgets and (reported_only(key, rows) or budgeted_by_total(key, budgets)):
+        if key not in budgets and (
+            metric in COUNTED_METRICS
+            or reported_only(key, rows)
+            or budgeted_by_total(key, budgets)
+        ):
             lines.append(f"{prefix} {format_value(metric, actual)}  reported")
             continue
         if key not in budgets:
