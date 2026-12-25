@@ -43,7 +43,8 @@ window.
 - **Frames and intervals:** `perf_window.sh` polls
   `dumpsys SurfaceFlinger --latency <layer>` on the device. Frame counts,
   `first_frame_s`, and intervals come from SurfaceFlinger presentation
-  timestamps.
+  timestamps. Which present is the first frame comes from
+  [starts of their own](#content).
 - **Clock:** The start command is stamped with `/proc/uptime`, which counts the
   time since the boot. SurfaceFlinger's clock stops while the phone sleeps. The
   header of `dumpsys gfxinfo` holds both clocks, read by one process at one
@@ -81,10 +82,28 @@ Two patterns appear in every app and are not measurement logic:
    framework therefore performs the same work per frame.
 2. **One-shot lifecycle markers:**
    - `PERF first_frame` logs once, while the app builds its first frame. On
-     native desktop and Android, `first_frame_s` comes from `FrameCount.app`
-     (`showsContent`), from the X server on Linux (`presentwatch`: the app's
+     native desktop, `first_frame_s` comes from `FrameCount.app`
+     (`showsContent`) or from the X server on Linux (`presentwatch`: the app's
      first present that shows more than one color, or its first such change
-     when its windows had no present) or from SurfaceFlinger.
+     when its windows had no present).
+   - <a id="content"></a>On Android, `first_frame_s` is an app's first present
+     with content, by the same rule of colors. SurfaceFlinger dates every
+     present and says nothing of its picture. Cranpose first presents a cleared
+     image, React Native an empty view. So after the measured starts each app
+     starts at least twice more, while
+     [`ScreenWatch`](../benchmarks/compose-vs-cranpose/screenwatch/ScreenWatch.java)
+     copies the screen at a twentieth of its size. These starts tell how many
+     presents come before the content and how long that takes. Their own times
+     count nowhere, because the copy costs the phone work.
+     [`first_content.py`](../benchmarks/compose-vs-cranpose/first_content.py)
+     takes the measured start's present at that place as its first frame and
+     writes the time before it as `blank_s`. A present under Android's starting
+     window is no first frame either: the present on the screen when the window
+     goes counts. A third start decides when two disagree. The result stays with
+     the hash of the app's package, so a build is watched once. The protocol's
+     `first_frame_reader` is 5 for runs with this rule. Runs up to 2026-12-25
+     counted the first present of any kind. So does a run on a phone whose
+     screen no shell command can copy. Such a run has no `first_frame_reader`.
    - A page of the harness has its first frame at its first picture of the app,
      by one rule in the script that the harness adds to every page
      (`PERF_SCRIPT` in

@@ -1136,6 +1136,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     scripts/perf/ledger_ab_test.sh
     scripts/perf/minimal_submit_gate_test.sh
     python3 benchmarks/compose-vs-cranpose/tests/test_surfaceflinger_report.py
+    python3 benchmarks/compose-vs-cranpose/tests/test_first_content.py
     python3 benchmarks/compose-vs-cranpose/tests/test_clock_samples.py
     python3 benchmarks/compose-vs-cranpose/tests/test_run_samples.py
     python3 benchmarks/compose-vs-cranpose/tests/test_ab_decisions.py

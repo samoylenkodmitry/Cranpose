@@ -32,6 +32,7 @@ pub(super) enum Metric {
     Fps,
     MangoHudFps,
     FirstFrame,
+    EmptyWindow,
     CpuPerFrame,
     CpuCyclesPerFrame,
     GpuPerFrame,
@@ -44,9 +45,10 @@ pub(super) enum Metric {
 }
 
 impl Metric {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Fps,
         Self::FirstFrame,
+        Self::EmptyWindow,
         Self::CpuPerFrame,
         Self::CpuCyclesPerFrame,
         Self::CpuCores,
@@ -73,8 +75,9 @@ impl Metric {
         Self::AppSize,
     ];
 
-    // The metrics a run's card offers. The phones tell cycles and no other
-    // device does, so only a run that has them offers them.
+    // The metrics a run's card offers. The phones alone tell cycles and the
+    // time an app's window stayed empty, so only a run that has them offers
+    // them.
     pub(super) fn of(run: &PerfRun) -> Vec<Self> {
         let offered: &[Self] = if run.kind == "esp32" {
             &[Self::Fps, Self::FirstFrame, Self::AppSize]
@@ -83,11 +86,13 @@ impl Metric {
         } else {
             &Self::ALL
         };
-        let cycles = Self::CpuCyclesPerFrame;
         offered
             .iter()
             .copied()
-            .filter(|metric| *metric != cycles || run.has_metric(cycles.key()))
+            .filter(|metric| {
+                !matches!(metric, Self::CpuCyclesPerFrame | Self::EmptyWindow)
+                    || run.has_metric(metric.key())
+            })
             .collect()
     }
 
@@ -97,6 +102,7 @@ impl Metric {
             Self::Fps => "fps",
             Self::MangoHudFps => "mangohud_fps",
             Self::FirstFrame => "first_frame_s",
+            Self::EmptyWindow => "blank_s",
             Self::CpuPerFrame => "cpu_ms_per_frame",
             Self::CpuCyclesPerFrame => "cpu_mcycles_per_frame",
             Self::GpuPerFrame => "gpu_ms_per_frame",
@@ -114,6 +120,7 @@ impl Metric {
             Self::Fps => "fps",
             Self::MangoHudFps => "MangoHud fps",
             Self::FirstFrame => "first frame ms",
+            Self::EmptyWindow => "empty window ms",
             Self::CpuPerFrame => "CPU ms per frame",
             Self::CpuCyclesPerFrame => "CPU M cycles per frame",
             Self::GpuPerFrame => "GPU ms per frame",
@@ -174,6 +181,10 @@ impl Metric {
             Self::FirstFrame => {
                 "Milliseconds from the launch command to the first frame the display showed."
             }
+            Self::EmptyWindow => {
+                "Milliseconds in which the app's own window was on the screen without content: \
+                 from its first present to its first frame."
+            }
             Self::CpuPerFrame => {
                 "CPU time of the app and every process it started, per frame shown; on macOS \
                  the window server's too."
@@ -214,6 +225,7 @@ impl Metric {
     pub(super) fn curve_unit(self) -> &'static str {
         match self {
             Self::Fps | Self::MangoHudFps | Self::FirstFrame => "fps",
+            Self::EmptyWindow => "ms",
             Self::CpuPerFrame | Self::GpuPerFrame => "ms/frame",
             Self::CpuCyclesPerFrame => "M cycles/frame",
             Self::CpuCores => "cores",
@@ -239,7 +251,7 @@ impl Metric {
             | Self::GpuPerFrame => format!("{value:.1}"),
             Self::CpuCores | Self::AppSize => format!("{value:.2}"),
             // Medians in seconds, shown in milliseconds.
-            Self::FirstFrame => format!("{:.0}", value * 1000.0),
+            Self::FirstFrame | Self::EmptyWindow => format!("{:.0}", value * 1000.0),
             Self::Ram | Self::GpuRam | Self::CpuClock | Self::GpuClock => format!("{value:.0}"),
         }
     }
@@ -250,6 +262,7 @@ impl Metric {
         match self {
             Self::Fps | Self::FirstFrame => Curve::Frames,
             Self::MangoHudFps => Curve::Presents,
+            Self::EmptyWindow => Curve::None("No curve: a launch has one first frame."),
             Self::CpuPerFrame => Curve::Samples("cpu_ms_per_frame"),
             Self::CpuCyclesPerFrame => {
                 Curve::None("No curve: the clocks are read once, at the run's end.")

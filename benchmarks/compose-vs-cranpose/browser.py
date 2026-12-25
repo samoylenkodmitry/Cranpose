@@ -20,7 +20,9 @@ from pathlib import Path
 
 import versions
 
-# What a run's `first_frame_s` reads, in its protocol. 4 = the first present
+# What a run's `first_frame_s` reads, in its protocol. 5 = an installed Android
+# app counts from its first present with content (`first_content.py`), before it
+# from its first present of any kind, an empty one too. 4 = the first present
 # from the page's first picture of the app on (`PERF_SCRIPT`). 3 = the same,
 # but a frame counted as a picture too when it cleared the canvas after its
 # draws, which Cranpose does while a pipeline is missing. Before it a page
@@ -28,7 +30,7 @@ import versions
 # picture. 2 = on Linux, a program counts from the first present the X server
 # completed on its windows that shows more than one color, or its first such
 # change when it had no present; before it from its own line.
-FIRST_FRAME_READER_VERSION = 4
+FIRST_FRAME_READER_VERSION = 5
 
 # Every app reports through the console, whatever its framework calls it:
 # `log::info!`, `print`, `println`. The wrapped methods still print there.
