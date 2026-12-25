@@ -13,7 +13,7 @@ TEST_CLASSES = [f'com.compose_rs.demo.{name}' for name in [
     'CranposeAccessibilityParserTest',
     'CranposeAccessibilityInteractionTest',
     'CranposeNightModeTest',
-    'CranposeGpuDeviceLossTest']]
+    'CranposeGpuDeviceLossTest']] + ['dev.cranpose.android.CranposeFirstCompositionTest']
 
 
 def completed_tests(output, classes):

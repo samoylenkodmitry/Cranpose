@@ -184,6 +184,7 @@ mod text_layer_color_filter;
 mod text_past_the_atlas;
 mod text_shadow_cache;
 mod text_span_backgrounds;
+mod threaded_init_ahead;
 mod transient_pool;
 mod translucent_replace;
 mod transparent_child;

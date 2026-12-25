@@ -136,6 +136,8 @@ mod test_target;
 mod text_system;
 mod texture_2d;
 mod thread_state;
+#[cfg(not(target_arch = "wasm32"))]
+mod threaded_init;
 mod window_packets;
 
 use std::sync::Arc;
@@ -156,10 +158,6 @@ pub use gpu_stats::{
 pub use gpu_target::{AtlasViewportBounds, GpuTarget, optional_device_features};
 pub use initial_present::{clear_to_background, clear_to_default_background};
 use pipeline_compiler::PipelineCompilation;
-#[cfg(not(target_arch = "wasm32"))]
-use present_handle::PresentHandle;
-#[cfg(not(target_arch = "wasm32"))]
-use present_runtime::PresentRuntimeInit;
 use render::{FrameOutput, FrameSubmit, GpuRenderer};
 pub use render::{
     after_first_present, frame_clear_color, frames_presented,
@@ -394,98 +392,27 @@ impl WgpuRenderer {
         renderer_epoch: u64,
         pipeline_compilation: PipelineCompilation,
     ) -> gpu_target::GpuRendererInit {
-        let init = target.renderer_init(
-            renderer_epoch,
-            pipeline_compilation,
-            self.on_device_lost.clone(),
-            self.atlas_viewport,
-        );
-        gpu_target::GpuRendererInit {
-            font_hinting: self.font_hinting,
-            ..init
-        }
+        self.gpu_init_on(renderer_epoch, pipeline_compilation)(target)
     }
 
-    /// [`init_gpu`][Self::init_gpu] for the threaded present runtime
-    /// (Android): the same epoch bump and planner replacement hygiene, but
-    /// instead of constructing a `GpuRenderer` here, everything it needs —
-    /// all owned, all `Send` — crosses to a spawned present thread that
-    /// constructs its own (its `Rc` caches are thread-confined). Frames
-    /// then flow through [`publish_frame`][Self::publish_frame] /
-    /// [`drain_present_returns`][Self::drain_present_returns] under the
-    /// depth-one credit protocol instead of [`render`][Self::render].
-    ///
-    /// * `waker` — wakes the producer's event loop after every returns
-    ///   send (the Android frame waker).
-    /// * `clock` — producer's monotonic nanosecond clock, so present-side
-    ///   [`PresentTimings`] share the producer telemetry's clock domain;
-    ///   `None` leaves timings at zero.
-    /// * `observer` — runs on the present thread around every present to the
-    ///   surface.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn init_gpu_threaded(
-        &mut self,
-        target: GpuTarget,
-        waker: Arc<dyn Fn() + Send + Sync>,
-        clock: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
-        observer: Option<Box<dyn PresentObserver>>,
-    ) -> Result<(), WgpuRendererError> {
-        self.retire_live_backend();
-        self.renderer_epoch = self.renderer_epoch.wrapping_add(1);
-        self.frontend
-            .reset_retained(PipelineCompilation::Background);
-        let handle = self.spawn_present_thread(
-            target,
-            self.renderer_epoch,
-            None,
-            gpu_target::StartupWorkers::AfterPlaceholder,
-            waker,
-            (clock, observer),
-        )?;
-        self.backend = PresentBackend::Threaded(handle);
-        Ok(())
-    }
-
-    // A present thread with a renderer of `renderer_epoch` on `target`.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn spawn_present_thread(
+    // What a renderer of `renderer_epoch` is built from, for a target that a
+    // later call gives, on whatever thread.
+    fn gpu_init_on(
         &self,
-        target: GpuTarget,
         renderer_epoch: u64,
-        shared_images: Option<render::SharedImageTextures>,
-        startup_workers: gpu_target::StartupWorkers,
-        waker: Arc<dyn Fn() + Send + Sync>,
-        (clock, observer): (
-            Option<present_runtime::PresentClock>,
-            Option<present_runtime::BoxedPresentObserver>,
-        ),
-    ) -> Result<PresentHandle, WgpuRendererError> {
-        let mut gpu = self.gpu_init(target, renderer_epoch, PipelineCompilation::Background);
-        gpu.startup_workers = startup_workers;
-        gpu.shared_images = shared_images;
-        let init = PresentRuntimeInit {
-            gpu,
-            memory_budget: self.frontend.memory_budget,
-            clock,
-            observer,
-        };
-        PresentHandle::spawn(init, waker).map_err(WgpuRendererError::Wgpu)
-    }
-
-    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn init_gpu_inline_for_tests(&mut self, target: GpuTarget) -> InlinePresentRuntime {
-        let mut gpu = self.next_gpu_init(target, PipelineCompilation::Background);
-        gpu.startup_workers = gpu_target::StartupWorkers::Defer;
-        let init = PresentRuntimeInit {
-            gpu,
-            memory_budget: self.frontend.memory_budget,
-            clock: None,
-            observer: None,
-        };
-        let (handle, state, msg_rx) = PresentHandle::new_inline(init, Arc::new(|| {}));
-        self.backend = PresentBackend::Threaded(handle);
-        InlinePresentRuntime::new(state, msg_rx)
+        pipeline_compilation: PipelineCompilation,
+    ) -> impl FnOnce(GpuTarget) -> gpu_target::GpuRendererInit + Send + use<> {
+        let on_device_lost = self.on_device_lost.clone();
+        let (atlas_viewport, font_hinting) = (self.atlas_viewport, self.font_hinting);
+        move |target| gpu_target::GpuRendererInit {
+            font_hinting,
+            ..target.renderer_init(
+                renderer_epoch,
+                pipeline_compilation,
+                on_device_lost,
+                atlas_viewport,
+            )
+        }
     }
 
     /// Record that the surface was reconfigured (resize, format change,

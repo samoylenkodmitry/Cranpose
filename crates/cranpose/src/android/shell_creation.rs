@@ -1,10 +1,11 @@
-use std::{cell::RefCell, num::NonZeroU32, rc::Rc, time::Duration};
+use std::{cell::RefCell, num::NonZeroU32, rc::Rc, sync::Arc, time::Duration};
 
 use cranpose_app_shell::{AppShell, DisplayScale, default_root_key};
-use cranpose_render_wgpu::{FreshFillLimit, WgpuRenderer};
+use cranpose_render_wgpu::{DeviceLostHandler, FreshFillLimit, WgpuRenderer};
 use cranpose_ui::text::AdvanceRounding;
 
 use super::{
+    early_composition::EarlyComposition,
     event_loop::{GpuResources, android_platform_env},
     frame_driver::AndroidFrameDriver,
 };
@@ -28,7 +29,8 @@ pub(super) const ANDROID_FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFi
 
 // What an app shell on Android is built from: the app, its content, the GPU
 // context that the content reads, the app's settings, the frame driver, the
-// registry of host windows and whether frames present on their own thread.
+// registry of host windows, whether frames present on their own thread and
+// what the composition ahead of the window opened.
 pub(super) struct ShellInputs<'a, F> {
     pub(super) app: &'a android_activity::AndroidApp,
     pub(super) content: &'a Rc<RefCell<F>>,
@@ -37,6 +39,18 @@ pub(super) struct ShellInputs<'a, F> {
     pub(super) frame_driver: &'a AndroidFrameDriver,
     pub(super) host_window_registry: &'a Rc<AndroidHostWindowRegistry>,
     pub(super) present_thread: bool,
+    pub(super) early: &'a EarlyComposition,
+}
+
+// A renderer of the app's fonts that has no device yet.
+pub(super) fn renderer<F>(
+    inputs: &ShellInputs<'_, F>,
+    device_lost: &DeviceLostHandler,
+) -> WgpuRenderer {
+    let fonts = inputs.settings.resolve_fonts();
+    let mut renderer = crate::gpu_memory_budget::apply(WgpuRenderer::with_text_fonts(fonts));
+    renderer.set_device_lost_handler(Arc::clone(device_lost));
+    renderer
 }
 
 pub(super) fn create<F: FnMut() + 'static>(
@@ -83,6 +97,7 @@ pub(super) fn create<F: FnMut() + 'static>(
     let tv =
         android_platform_env().configuration().ui_mode_type == cranpose_ui::UiModeType::Television;
     shell.set_dpad_navigation(tv);
+    shell.set_frame_waker(inputs.frame_driver.frame_waker());
     shell
 }
 

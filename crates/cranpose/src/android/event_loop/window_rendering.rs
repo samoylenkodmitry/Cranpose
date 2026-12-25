@@ -9,7 +9,7 @@ use ndk::native_window::NativeWindow;
 
 use super::{
     GpuResources, get_display_density,
-    gpu_setup::{AndroidGpuSetup, create_android_gpu_resources},
+    gpu_setup::{AndroidGpuSetup, WindowSurface, create_android_gpu_resources},
     set_android_ime_density, update_android_shell_geometry,
 };
 use crate::{
@@ -34,7 +34,7 @@ fn init_gpu_threaded_for_android(
             resources.gpu_target(),
             Arc::new(frame_driver.frame_waker()),
             Some(Arc::new(frame_telemetry::monotonic_nanos)),
-            frame_driver.present_observer(&resources.gpu.device),
+            frame_driver.present_reports().of(&resources.gpu.device),
         )
         .map_err(|error| AndroidSurfaceError::PresentRuntime(format!("{error:?}")))
 }
@@ -82,6 +82,9 @@ pub(super) fn recover_lost_device<F>(
     }
     // Without a window the next one opens a device of its own.
     let Some(mut lost) = gpu_resources.take() else {
+        if let Some(gpu) = inputs.early.take_opened().gpu {
+            device::invalidate_shared_gpu(&gpu.device);
+        }
         return;
     };
     lost.surface = None;
@@ -125,14 +128,13 @@ pub(super) fn recover_lost_device<F>(
 pub(super) fn drop_android_surface(
     gpu_resources: &mut Option<GpuResources>,
     app_shell: &mut Option<AppShell<WgpuRenderer>>,
-    present_thread: bool,
 ) {
     match (gpu_resources.as_mut(), app_shell.as_mut()) {
         (Some(resources), Some(shell)) => {
             // The thread uses the window for nothing once this returns: the
             // surface it may still hold keeps the window until it lets the
             // surface go.
-            if present_thread && let Some(thread) = shell.renderer().present_thread() {
+            if let Some(thread) = shell.renderer().present_thread() {
                 thread.drop_surface();
             }
             resources.surface = None;
@@ -150,9 +152,10 @@ pub(super) fn drop_android_surface(
 fn hand_surface_to_present_thread(renderer: &mut WgpuRenderer, setup: &mut AndroidGpuSetup) {
     if let Some(thread) = renderer.present_thread() {
         let config = setup.resources.config.clone();
-        match setup.surface.take() {
-            Some(surface) => thread.replace_surface(surface, config),
-            None => thread.configure(config),
+        match std::mem::replace(&mut setup.surface, WindowSurface::Kept) {
+            WindowSurface::Kept => thread.configure(config),
+            WindowSurface::New(surface) => thread.replace_surface(surface, config),
+            WindowSurface::Shown(surface) => thread.adopt_surface(surface, config),
         };
     }
     setup.resources.surface_dirty = true;
@@ -175,7 +178,7 @@ where
     let mut setup = create_android_gpu_resources(
         configured,
         existing_resources,
-        renderer,
+        (renderer, inputs.early.take_opened()),
         window.window,
         (width, height),
     )?;
@@ -183,9 +186,7 @@ where
 
     let mut surface_handed = false;
     if app_shell.is_none() {
-        let fonts = inputs.settings.resolve_fonts();
-        let mut renderer = crate::gpu_memory_budget::apply(WgpuRenderer::with_text_fonts(fonts));
-        renderer.set_device_lost_handler(Arc::clone(device_lost));
+        let mut renderer = shell_creation::renderer(inputs, device_lost);
         if present_thread {
             init_gpu_threaded_for_android(&mut renderer, &setup.resources, frame_driver)?;
             // The present thread sets the surface up while the first frame
@@ -199,11 +200,6 @@ where
         let shell = shell_creation::create(renderer, inputs, width, height, density);
 
         *app_shell = Some(shell);
-
-        if let Some(shell) = app_shell {
-            shell.set_frame_waker(frame_driver.frame_waker());
-        }
-
         log::info!("App shell created");
     } else if setup.renderer_needs_init {
         if let Some(shell) = app_shell {
@@ -229,8 +225,8 @@ where
             shell.mark_dirty();
         }
     } else {
-        match setup.surface.take() {
-            Some(surface) => {
+        match setup.surface {
+            WindowSurface::New(surface) | WindowSurface::Shown(surface) => {
                 surface.configure(&setup.resources.gpu.device, &setup.resources.config);
                 present_initial_placeholder_frame(
                     &surface,
@@ -241,7 +237,7 @@ where
                 );
                 setup.resources.surface = Some(surface);
             }
-            None => {
+            WindowSurface::Kept => {
                 if let Some(surface) = setup.resources.surface.as_ref() {
                     surface.configure(&setup.resources.gpu.device, &setup.resources.config);
                 }
@@ -275,21 +271,20 @@ pub(super) fn resize_android_surface(
     shell: &mut AppShell<WgpuRenderer>,
     width: u32,
     height: u32,
-    present_thread: bool,
 ) {
     if (resources.config.width, resources.config.height) == (width, height) {
         return;
     }
     resources.config.width = width;
     resources.config.height = height;
-    if present_thread {
-        if let Some(thread) = shell.renderer().present_thread() {
-            thread.configure(resources.config.clone());
-        }
-        resources.surface_dirty = true;
-    } else if let Some(surface) = resources.surface.as_ref() {
+    if let Some(surface) = resources.surface.as_ref() {
         surface.configure(&resources.gpu.device, &resources.config);
+        return;
     }
+    if let Some(thread) = shell.renderer().present_thread() {
+        thread.configure(resources.config.clone());
+    }
+    resources.surface_dirty = true;
 }
 
 pub(super) fn apply_initialized_android_rendering(
