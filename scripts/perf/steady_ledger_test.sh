@@ -297,7 +297,10 @@ if command -v flock > /dev/null; then
 fi
 
 # These run the counts, which take flock(1) and nproc(1): Linux alone.
-command -v flock > /dev/null || exit "$((failures > 0))"
+if ! command -v flock > /dev/null; then
+    echo "not run without flock(1): the checks of an A/B, of --rows and of the ledger's own rows; run this script on Linux"
+    exit "$((failures > 0))"
+fi
 
 # A tree with two benches, and a cargo that writes down what it builds; each
 # binary only succeeds, and so does each count of it.
