@@ -56,7 +56,7 @@ fn row_with_alignment_updates_node_fields() {
     composition
         .applier_mut()
         .with_node::<LayoutNode, _>(root, |node| {
-            assert!(!node.children.is_empty() || node.children.is_empty());
+            assert!(!node.children().is_empty() || node.children().is_empty());
         })
         .expect("layout node available");
 }
@@ -77,7 +77,7 @@ fn column_with_alignment_updates_node_fields() {
     composition
         .applier_mut()
         .with_node::<LayoutNode, _>(root, |node| {
-            assert!(!node.children.is_empty() || node.children.is_empty());
+            assert!(!node.children().is_empty() || node.children().is_empty());
         })
         .expect("layout node available");
 }

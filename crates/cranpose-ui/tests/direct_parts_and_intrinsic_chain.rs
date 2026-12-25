@@ -23,22 +23,19 @@ fn rect_of(layout: &LayoutTree, tag: &str) -> (f32, f32, f32, f32) {
     (rect.x, rect.y, rect.width, rect.height)
 }
 
-fn layout_frame(
-    comp: &mut cranpose_core::Composition<cranpose_core::MemoryApplier>,
-    viewport: Size,
-) -> LayoutTree {
+fn layout_frame(comp: &mut cranpose_ui::TestComposition, viewport: Size) -> LayoutTree {
     while comp.process_invalid_scopes().expect("recompose frame") {}
     layout_composition(comp, viewport)
 }
 
-fn emit_children_list(ids: &[u32]) {
+fn emit_children_list(ids: Vec<u32>) {
     Column(
         Modifier::empty()
             .fill_max_width()
             .content_description("list"),
         ColumnSpec::default(),
         move || {
-            for &id in ids {
+            for &id in &ids {
                 with_key(&id, || {
                     let h = 10.0 + (id as f32) * 5.0;
                     let w = 20.0 + (id as f32) * 8.0;
@@ -63,8 +60,7 @@ fn direct_parts_invalidation_children_added_removed_and_reordered() {
     let mut comp = cranpose_ui::run_test_composition(move || {
         let items = rememberMutableStateOf(|| vec![1u32, 2, 3]);
         slot_ui.set(Some(items));
-        let snapshot = items.get();
-        emit_children_list(&snapshot);
+        emit_children_list(items.get());
     });
     // Settle two frames so every node becomes direct-ready before mutating children.
     let _first = layout_frame(&mut comp, VIEWPORT);
@@ -84,7 +80,7 @@ fn direct_parts_invalidation_children_added_removed_and_reordered() {
         let updated = layout_frame(&mut comp, VIEWPORT);
         let expected_seq = seq.to_vec();
         let mut fresh_comp = cranpose_ui::run_test_composition(move || {
-            emit_children_list(&expected_seq);
+            emit_children_list(expected_seq.clone());
         });
         let fresh = layout_frame(&mut fresh_comp, VIEWPORT);
         assert_eq!(
@@ -103,7 +99,7 @@ fn direct_parts_invalidation_children_added_removed_and_reordered() {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ModStep {
     Initial,
     PaddingChange,
@@ -142,6 +138,9 @@ fn emit_mod_step(step: ModStep) {
         Modifier::empty().width(220.0),
         ColumnSpec::default(),
         move || {
+            let row_a = row_a_mod.clone();
+            let row_b = row_b_mod.clone();
+            let box_child = box_child_mod.clone();
             Row(
                 Modifier::empty()
                     .fill_max_width()
@@ -150,12 +149,12 @@ fn emit_mod_step(step: ModStep) {
                 RowSpec::default(),
                 move || {
                     Box(
-                        row_a_mod.content_description("a"),
+                        row_a.clone().content_description("a"),
                         BoxSpec::default(),
                         || {},
                     );
                     Box(
-                        row_b_mod.content_description("b"),
+                        row_b.clone().content_description("b"),
                         BoxSpec::default(),
                         || {},
                     );
@@ -168,7 +167,7 @@ fn emit_mod_step(step: ModStep) {
                 BoxSpec::default(),
                 move || {
                     Box(
-                        box_child_mod.content_description("aligned-child"),
+                        box_child.clone().content_description("aligned-child"),
                         BoxSpec::default(),
                         || {},
                     );
