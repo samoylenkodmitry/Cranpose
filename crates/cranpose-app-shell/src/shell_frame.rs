@@ -498,7 +498,7 @@ where
         reason = "a phase takes the token of the phase before it, which only that phase makes"
     )]
     fn run_render_phase_in_context(&mut self, laid_out: LaidOut) -> FrameUpdateResult {
-        let inspector_revision = if self.app.inspector_projector.is_some()
+        let inspector_revision = if self.app.inspector.is_some()
             && self
                 .surfaces
                 .iter()

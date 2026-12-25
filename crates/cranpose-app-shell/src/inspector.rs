@@ -106,6 +106,25 @@ pub struct InspectorState {
 /// the window bounds of each node the surface's scene draws: where its layers show it.
 pub type InspectorProjector = fn(&SemanticsTree, &HashMap<NodeId, Rect>) -> Vec<InspectorNode>;
 
+// The input of a surface that its inspector may take from the application.
+#[derive(Clone, Copy)]
+enum InspectorInput<'a> {
+    Hover(Point),
+    Press(Point),
+    Move(Point),
+    Release,
+    Scroll { at: Point, delta: f32 },
+    Key(&'a KeyEvent),
+}
+
+// The inspector's code. Only `set_inspector_projector` names it, so an
+// application that shows no inspector does not carry it.
+#[derive(Clone, Copy)]
+pub(crate) struct InspectorCode {
+    projector: InspectorProjector,
+    takes: fn(&mut DeveloperInspector, InspectorInput<'_>) -> bool,
+}
+
 #[derive(Default)]
 pub(crate) struct DeveloperInspector {
     pub(crate) state: InspectorState,
@@ -128,6 +147,100 @@ struct InspectorDrag {
 }
 
 impl DeveloperInspector {
+    // Whether `input` belongs to the inspector, which then handled it.
+    fn takes(&mut self, input: InspectorInput<'_>) -> bool {
+        match input {
+            InspectorInput::Hover(at) => self.blocks_pointer(at),
+            InspectorInput::Press(at) => self.press(at),
+            InspectorInput::Move(at) => self.move_pointer(at.x, at.y),
+            InspectorInput::Release => self.release_pointer(),
+            InspectorInput::Scroll { at, delta } => self.scroll(at, delta),
+            InspectorInput::Key(event) => self.key(event),
+        }
+    }
+
+    fn control_at(&self, at: Point) -> Option<InspectorAction> {
+        self.state
+            .controls
+            .iter()
+            .find(|control| control.bounds.contains(at.x, at.y))
+            .map(|control| control.action)
+    }
+
+    fn panel_holds(&self, at: Point) -> bool {
+        self.state.open && draw::panel_bounds(&self.state, self.area()).contains(at.x, at.y)
+    }
+
+    fn blocks_pointer(&self, at: Point) -> bool {
+        self.pointer_captured
+            || self.state.picking
+            || self.control_at(at).is_some()
+            || self.panel_holds(at)
+    }
+
+    fn scroll(&mut self, at: Point, delta: f32) -> bool {
+        if !self.blocks_pointer(at) {
+            return false;
+        }
+        if self.state.open && delta != 0.0 {
+            self.apply(if delta < 0.0 {
+                InspectorAction::DetailsDown
+            } else {
+                InspectorAction::DetailsUp
+            });
+        }
+        true
+    }
+
+    fn press(&mut self, at: Point) -> bool {
+        let consumed = if let Some(action) = self.control_at(at) {
+            if action == InspectorAction::Move || !self.state.open || self.state.picking {
+                self.start_drag(action, at.x, at.y);
+            } else {
+                self.apply(action);
+            }
+            true
+        } else if self.state.open && self.state.picking {
+            self.pick(at.x, at.y);
+            true
+        } else {
+            self.keyboard = false;
+            self.panel_holds(at)
+        };
+        if consumed {
+            self.keyboard = self.state.open;
+            self.pointer_captured = true;
+            self.dirty = true;
+        }
+        consumed
+    }
+
+    fn key(&mut self, event: &KeyEvent) -> bool {
+        if !self.owns_keyboard() {
+            return false;
+        }
+        let action = match event.key() {
+            Key::Escape => InspectorAction::Toggle,
+            Key::DirectionUp | Key::DirectionLeft => InspectorAction::Previous,
+            Key::DirectionDown | Key::DirectionRight => InspectorAction::Next,
+            Key::One => InspectorAction::Normal,
+            Key::Two => InspectorAction::Overlay,
+            Key::Three => InspectorAction::Accessibility,
+            Key::P => InspectorAction::Pick,
+            Key::PageUp => InspectorAction::DetailsUp,
+            Key::PageDown => InspectorAction::DetailsDown,
+            _ => return true,
+        };
+        if event.type_() == KeyEventType::KeyDown {
+            self.apply(action);
+        }
+        true
+    }
+
+    fn owns_keyboard(&self) -> bool {
+        self.state.open && self.keyboard
+    }
+
     /// The part of the window outside the system's edges, where the
     /// controls go.
     fn area(&self) -> Rect {
@@ -269,7 +382,7 @@ impl DeveloperInspector {
         true
     }
 
-    pub(crate) fn release_pointer(&mut self) -> bool {
+    fn release_pointer(&mut self) -> bool {
         if !std::mem::take(&mut self.pointer_captured) {
             return false;
         }
@@ -298,7 +411,10 @@ where
     /// Hosts install the platform projection in debug builds. `None` removes all
     /// inspector drawing and input handling, including on secondary surfaces.
     pub fn set_inspector_projector(&mut self, projector: Option<InspectorProjector>) {
-        self.app.inspector_projector = projector;
+        self.app.inspector = projector.map(|projector| InspectorCode {
+            projector,
+            takes: DeveloperInspector::takes,
+        });
         self.refresh_inspector = projector.map(|_| refresh as RefreshInspector<R>);
         for surface in &mut self.surfaces {
             surface.inspector = DeveloperInspector {
@@ -342,109 +458,45 @@ where
     }
 
     pub(crate) fn inspector_owns_keyboard(&self) -> bool {
-        let inspector = &self.surface().inspector;
-        inspector.state.open && inspector.keyboard
+        self.surface().inspector.owns_keyboard()
     }
 
-    pub(crate) fn inspector_blocks_pointer(&self, x: f32, y: f32) -> bool {
-        let inspector = &self.surface().inspector;
-        self.shell_app_ref().inspector_projector.is_some()
-            && (inspector.pointer_captured
-                || inspector.state.picking
-                || inspector
-                    .state
-                    .controls
-                    .iter()
-                    .any(|control| control.bounds.contains(x, y))
-                || (inspector.state.open
-                    && draw::panel_bounds(&inspector.state, inspector.area()).contains(x, y)))
+    pub(crate) fn inspector_blocks_pointer(&mut self, x: f32, y: f32) -> bool {
+        self.inspector_takes(InspectorInput::Hover(Point { x, y }))
+    }
+
+    pub(crate) fn inspector_press(&mut self, x: f32, y: f32) -> bool {
+        self.inspector_takes(InspectorInput::Press(Point { x, y }))
     }
 
     pub(crate) fn inspector_move(&mut self, x: f32, y: f32) -> bool {
-        self.surface_mut().inspector.move_pointer(x, y)
+        self.inspector_takes(InspectorInput::Move(Point { x, y }))
+    }
+
+    pub(crate) fn inspector_release(&mut self) -> bool {
+        self.inspector_takes(InspectorInput::Release)
     }
 
     pub(crate) fn inspector_scroll(&mut self, delta: f32) -> bool {
         let (x, y) = self.surface().cursor;
-        if !self.inspector_blocks_pointer(x, y) {
-            return false;
-        }
-        let inspector = &mut self.surface_mut().inspector;
-        if inspector.state.open && delta != 0.0 {
-            inspector.apply(if delta < 0.0 {
-                InspectorAction::DetailsDown
-            } else {
-                InspectorAction::DetailsUp
-            });
-            self.mark_dirty();
-        }
-        true
-    }
-
-    pub(crate) fn inspector_press(&mut self, x: f32, y: f32) -> bool {
-        if self.shell_app_ref().inspector_projector.is_none() {
-            return false;
-        }
-        let inspector = &mut self.surface_mut().inspector;
-        let action = inspector
-            .state
-            .controls
-            .iter()
-            .find(|control| control.bounds.contains(x, y))
-            .map(|control| control.action);
-        let consumed = if let Some(action) = action {
-            if action == InspectorAction::Move || !inspector.state.open || inspector.state.picking {
-                inspector.start_drag(action, x, y);
-            } else {
-                inspector.apply(action);
-            }
-            inspector.keyboard = inspector.state.open;
-            true
-        } else if inspector.state.open && inspector.state.picking {
-            inspector.pick(x, y);
-            true
-        } else {
-            inspector.keyboard = false;
-            inspector.state.open
-                && draw::panel_bounds(&inspector.state, inspector.area()).contains(x, y)
-        };
-        if consumed {
-            inspector.keyboard = inspector.state.open;
-            inspector.pointer_captured = true;
-            self.mark_dirty();
-        }
-        consumed
+        let at = Point { x, y };
+        self.inspector_takes(InspectorInput::Scroll { at, delta })
     }
 
     pub(crate) fn inspector_key(&mut self, event: &KeyEvent) -> bool {
-        if self.shell_app_ref().inspector_projector.is_none() {
+        self.inspector_takes(InspectorInput::Key(event))
+    }
+
+    fn inspector_takes(&mut self, input: InspectorInput<'_>) -> bool {
+        let Some(code) = self.shell_app_ref().inspector else {
             return false;
-        }
+        };
         let inspector = &mut self.surface_mut().inspector;
-        let action = if inspector.state.open && inspector.keyboard {
-            match event.key() {
-                Key::Escape => Some(InspectorAction::Toggle),
-                Key::DirectionUp | Key::DirectionLeft => Some(InspectorAction::Previous),
-                Key::DirectionDown | Key::DirectionRight => Some(InspectorAction::Next),
-                Key::One => Some(InspectorAction::Normal),
-                Key::Two => Some(InspectorAction::Overlay),
-                Key::Three => Some(InspectorAction::Accessibility),
-                Key::P => Some(InspectorAction::Pick),
-                Key::PageUp => Some(InspectorAction::DetailsUp),
-                Key::PageDown => Some(InspectorAction::DetailsDown),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let Some(action) = action else {
-            return inspector.state.open && inspector.keyboard;
-        };
-        if event.type_() == KeyEventType::KeyDown {
-            inspector.apply(action);
+        let takes = (code.takes)(inspector, input);
+        if inspector.dirty {
             self.mark_dirty();
         }
-        true
+        takes
     }
 }
 
@@ -453,7 +505,7 @@ where
 pub(crate) type RefreshInspector<R> = fn(&mut ShellApp, &mut RootSurface<R>, u64) -> bool;
 
 fn refresh<R: Renderer>(app: &mut ShellApp, surface: &mut RootSurface<R>, revision: u64) -> bool {
-    let Some(projector) = app.inspector_projector else {
+    let Some(InspectorCode { projector, .. }) = app.inspector else {
         return false;
     };
     let viewport = surface.viewport_size();

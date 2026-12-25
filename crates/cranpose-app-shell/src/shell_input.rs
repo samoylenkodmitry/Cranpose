@@ -431,7 +431,7 @@ where
     }
 
     fn pointer_released_inner(&mut self, event_time: PointerEventTime) -> bool {
-        if self.surface_mut().inspector.release_pointer() {
+        if self.inspector_release() {
             return true;
         }
         self.release_app_pointer(event_time)
