@@ -1,6 +1,6 @@
 use crate::{
     bidi_level::BidiLevel,
-    glyph_ink::InkReach,
+    glyph_ink::{InkReach, line_band},
     glyph_scratch::GlyphScratch,
     laid_glyphs::LaidGlyphs,
     layout_body::LayoutBody,
@@ -90,14 +90,7 @@ pub(crate) fn try_fill(
     }
 
     let baseline = (line_pixels.baseline - line_pixels.trim_top) / grid;
-    let band = || {
-        let (top, bottom) = face.glyph_inks().band;
-        FontExtent::new(
-            0.0_f32.max(top * piece.advances.scale),
-            0.0_f32.max(-bottom * piece.advances.scale),
-            0.0,
-        )
-    };
+    let band = || line_band(std::slice::from_ref(piece), std::slice::from_ref(face));
     let reach = InkReach::of_line(baseline, bottom.layout, (extent, band));
     scratch.shaper.note_ink_reach(reach);
 
