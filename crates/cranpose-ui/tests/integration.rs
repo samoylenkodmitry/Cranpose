@@ -44,6 +44,7 @@ mod localization;
 mod measurement_hold_forms;
 mod measurement_holds;
 mod modifier_local_inheritance;
+mod one_node_text_measure;
 mod packed_modifiers;
 mod paragraph_styles;
 mod parent_data_order;
