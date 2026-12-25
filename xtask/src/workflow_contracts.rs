@@ -329,6 +329,8 @@ fn pushes_go_first(
     problems: &mut Vec<String>,
 ) -> Result<(), String> {
     const NIGHT: &str = "cranpose-night";
+    // The Macs whose Xcode can test in a simulator, which not each of them can.
+    const SIMULATOR: &str = "ios-simulator";
     const FIRST: &str = "CRANPOSE_HOST_LOCK_FIRST";
     for workflow in &workflows.0 {
         let file = workflow.file.as_str();
@@ -343,13 +345,13 @@ fn pushes_go_first(
                     _ => None,
                 };
                 let asks = match by_hour {
-                    Some(label) => labels.contains(&label.as_str()),
+                    Some(label) => labels.contains(&label.as_str()) || labels.contains(&SIMULATOR),
                     None => !labels.contains(&NIGHT),
                 };
                 if labels.contains(&system) && !asks {
                     problems.push(format!(
                         "{file}: {name} asks for a wrong {system} runner: the nightly's jobs take \
-                         those of nightly_labels.sh, and no other job takes `{NIGHT}`"
+                         those of nightly_labels.sh or `{SIMULATOR}`, and no other job takes `{NIGHT}`"
                     ));
                 }
             }
