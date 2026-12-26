@@ -1710,6 +1710,7 @@ impl App {
         if let Some(mut surface) = app.surface(RootId::Window(root_id)) {
             DesktopTextInput::install(&mut surface, &window);
         }
+        self.sync_native_window_density(app, scale_factor);
         trace_step("surface");
 
         window.request_redraw();
@@ -2751,6 +2752,41 @@ impl App {
         None
     }
 
+    fn sync_native_window_density(&self, app: &mut AppShell<WgpuRenderer>, scale_factor: f64) {
+        if let Some(density) = native_window_density_update(self.primary_visible(), scale_factor) {
+            app.set_density(density);
+        }
+    }
+
+    fn on_native_scale_factor_changed(
+        &self,
+        app: &mut AppShell<WgpuRenderer>,
+        native: &mut NativeWindowSurface,
+        scale_factor: f64,
+        mut surface_size_writer: winit::event::SurfaceSizeWriter,
+    ) {
+        native.platform.set_scale_factor(scale_factor);
+        if let Some(mut surface) = native_surface(app, native) {
+            surface.renderer().set_root_scale(scale_factor as f32);
+        }
+        self.sync_native_window_density(app, scale_factor);
+        let new_size = native.window.surface_size();
+        let _ = surface_size_writer.request_surface_size(new_size);
+        Self::apply_native_window_resize(app, native, new_size.width, new_size.height);
+    }
+
+    fn on_native_window_focused(
+        &self,
+        app: &mut AppShell<WgpuRenderer>,
+        native: &NativeWindowSurface,
+        focused: bool,
+    ) {
+        if focused {
+            self.sync_native_window_density(app, native.window.scale_factor());
+        }
+        on_native_focus(app, native, focused);
+    }
+
     fn native_window_event(
         &mut self,
         app: &mut AppShell<WgpuRenderer>,
@@ -2784,20 +2820,13 @@ impl App {
             }
             WindowEvent::ScaleFactorChanged {
                 scale_factor,
-                mut surface_size_writer,
+                surface_size_writer,
             } => {
-                native.platform.set_scale_factor(scale_factor);
-                if let Some(mut surface) = native_surface(app, native) {
-                    surface.renderer().set_root_scale(scale_factor as f32);
-                }
-
-                let new_size = native.window.surface_size();
-                let _ = surface_size_writer.request_surface_size(new_size);
-                Self::apply_native_window_resize(app, native, new_size.width, new_size.height);
+                self.on_native_scale_factor_changed(app, native, scale_factor, surface_size_writer);
                 sync_after_event = true;
             }
             WindowEvent::Focused(focused) => {
-                on_native_focus(app, native, focused);
+                self.on_native_window_focused(app, native, focused);
             }
             WindowEvent::Moved(position) => {
                 native.vsync_interval = monitor_refresh_interval(&native.window);
@@ -4119,6 +4148,15 @@ fn update_app_scale_factor(
 ) {
     platform.set_scale_factor(scale_factor);
     app.set_density(scale_factor as f32);
+}
+
+// When the primary host window is hidden (e.g. an accessory/tray app whose UI
+// lives in declarative `Modifier::window` windows), the primary redraw loop
+// never refreshes `local_density()`, so declarative windows carry their own
+// monitor's scale factor into the composition.
+fn native_window_density_update(primary_visible: bool, scale_factor: f64) -> Option<f32> {
+    (!primary_visible && scale_factor.is_finite() && scale_factor > 0.0)
+        .then_some(scale_factor as f32)
 }
 
 fn dispatch_mouse_wheel(

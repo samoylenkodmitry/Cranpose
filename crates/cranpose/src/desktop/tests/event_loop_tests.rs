@@ -1220,3 +1220,20 @@ fn a_window_shown_again_is_new_to_the_press_that_is_still_down() {
     assert!(!super::window_shown_again_takes_a_held_press(true, false));
     assert!(!super::window_shown_again_takes_a_held_press(false, false));
 }
+
+#[test]
+fn a_declarative_window_drives_composition_density_when_the_primary_is_hidden() {
+    assert_eq!(
+        super::native_window_density_update(false, 2.0),
+        Some(2.0),
+        "accessory apps keep the primary window hidden, so declarative windows must \
+         propagate their monitor scale factor into local_density()"
+    );
+    assert_eq!(
+        super::native_window_density_update(true, 2.0),
+        None,
+        "a visible primary window keeps ownership of composition density"
+    );
+    assert_eq!(super::native_window_density_update(false, 0.0), None);
+    assert_eq!(super::native_window_density_update(false, f64::NAN), None);
+}
