@@ -16,7 +16,6 @@ use crate::{
 
 pub(crate) struct PreClearToken(bool);
 
-#[derive(Default)]
 pub(crate) struct AnvFastClear {
     enabled: bool,
 }
@@ -26,6 +25,11 @@ impl AnvFastClear {
         Self {
             enabled: crate::anv_hal::device_has_anv_fast_clear_bug(&target.device),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unneeded() -> Self {
+        Self { enabled: false }
     }
 
     pub(crate) fn prepare_pass<C: FrameCommandRecorder>(

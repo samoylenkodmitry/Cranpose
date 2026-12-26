@@ -205,7 +205,6 @@ impl WebPreClearResources {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct AnvFastClear {
     resources: Option<WebPreClearResources>,
 }

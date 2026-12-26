@@ -7,11 +7,15 @@ use crate::{
 
 pub(crate) struct PreClearToken;
 
-#[derive(Default)]
 pub(crate) struct AnvFastClear;
 
 impl AnvFastClear {
     pub(crate) fn new(_target: &GpuTarget, _composition_format: wgpu::TextureFormat) -> Self {
+        Self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unneeded() -> Self {
         Self
     }
 

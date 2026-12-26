@@ -352,10 +352,9 @@ impl ShaderPipelineCache {
         if let Some(&known) = self.facts_cache.get(&hash) {
             return Some(known);
         }
-        let known =
-            crate::precompiled_shaders::lookup_precompiled_facts(hash, shader.precompiled())
-                .or_else(|| self.shared.facts(hash))
-                .or_else(|| self.module_facts(hash, shader))?;
+        let known = crate::precompiled_shaders::lookup_precompiled_facts(shader)
+            .or_else(|| self.shared.facts(hash))
+            .or_else(|| self.module_facts(hash, shader))?;
         self.facts_cache.insert(hash, known);
         Some(known)
     }
@@ -553,9 +552,8 @@ impl ShaderPipelineCache {
         self.heavy_draws.split(shader.source_hash(), area)
     }
 
-    // Notes at the first sight of `shader` what it costs a pixel. A shader
-    // whose module is not made yet waits for it, unless its pipeline draws
-    // without: such a one counts as heavy.
+    // Notes what `shader` costs a pixel, once its module is read. Until then no
+    // pipeline draws it.
     fn note_cost(&mut self, shader: &RuntimeShader) {
         let source = shader.source_hash();
         if self.heavy_draws.is_noted(source) {
@@ -566,8 +564,6 @@ impl ShaderPipelineCache {
             None
         } else if let Some(facts) = self.known_facts(shader) {
             Some(facts.operations)
-        } else if self.is_ready_without_queueing(shader) {
-            Some(ModuleFacts::UNKNOWN.operations)
         } else {
             self.plan_blind(source);
             return;

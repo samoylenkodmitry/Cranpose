@@ -20,7 +20,7 @@ fn cache(device: &wgpu::Device, compiler: PipelineCompiler) -> ShaderPipelineCac
         device,
         PipelineCompiler::inactive(),
         PipelineCacheTarget::unshared(None),
-        (FORMAT, AnvFastClear::default()),
+        (FORMAT, AnvFastClear::unneeded()),
         device.adapter_info().backend,
         crate::pipeline_recorder::PipelineRecorder::default(),
     );

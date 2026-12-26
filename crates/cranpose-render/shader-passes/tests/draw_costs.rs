@@ -86,3 +86,12 @@ fn the_next_launch_starts_with_the_paces_of_this_one() {
     assert_eq!(next.resume(&told), faster, "the newest pace holds");
     assert_eq!(next.submits(1, SIZE), 1, "a shader that proved fast");
 }
+
+#[test]
+fn a_pace_in_the_operations_of_another_estimate_tells_nothing() {
+    let mut told = draw(&costs(), &every(400)).expect("a pace");
+    let next = costs();
+    told[0] ^= 1;
+    assert_eq!(next.resume(&told), [], "nothing is known");
+    assert_eq!(next.submits(1, SIZE), 28, "as in a first launch");
+}

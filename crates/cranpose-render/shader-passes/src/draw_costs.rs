@@ -155,9 +155,14 @@ impl Known {
         true
     }
 
+    // The paces behind the key of the estimate in whose operations they count.
     fn to_bytes(&self) -> Vec<u8> {
+        if self.paces.is_empty() {
+            return Vec::new();
+        }
         let paces = self.paces.iter().flat_map(|pace| pace.to_bytes());
-        paces.flatten().collect()
+        let key = std::iter::once(crate::SOURCE_KEY.to_le_bytes());
+        key.chain(paces).flatten().collect()
     }
 }
 
@@ -232,7 +237,8 @@ impl DrawCosts for EstimatedDrawCosts {
     fn resume(&self, earlier: &[u8]) -> Vec<u8> {
         let mut known = self.known();
         let told = std::mem::take(&mut known.paces);
-        let (earlier, _) = earlier.as_chunks().0.as_chunks();
+        let earlier = earlier.strip_prefix(&crate::SOURCE_KEY.to_le_bytes());
+        let (earlier, _) = earlier.unwrap_or_default().as_chunks().0.as_chunks();
         for pace in earlier.iter().copied().map(ShaderPace::from_bytes) {
             known.note(pace);
         }
