@@ -1,6 +1,6 @@
 //! The bands of a picture that the GPU paints between the frames of a page.
 
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{collections::VecDeque, ops::RangeInclusive, sync::Arc, time::Duration};
 
 use crate::draw_costs::EstimatedDrawCosts;
 
@@ -77,9 +77,9 @@ pub(crate) struct EstimatedBands {
     shares: Shares,
     page: PageMotion,
     // The pixels of the bands that the GPU has, the first one first, and for
-    // how long it worked on that one at least.
+    // how long it worked on that one at least and at most.
     given: VecDeque<u64>,
-    waited: Duration,
+    first: RangeInclusive<Duration>,
     // The pixels of the bands given after the last frame, and what the page
     // did when the last one was given.
     fresh: u64,
@@ -113,7 +113,7 @@ impl EstimatedBands {
             }),
             page: PageMotion::Moves,
             given: VecDeque::with_capacity(BANDS_AT_REST),
-            waited: Duration::ZERO,
+            first: Duration::ZERO..=Duration::ZERO,
             fresh: 0,
             given_in: PageMotion::Moves,
             bands: 0,
@@ -122,14 +122,18 @@ impl EstimatedBands {
         }
     }
 
-    // Sizes the bands of a page at rest. `since` is the most that the GPU
-    // needed for the fresh ones where it is done with all. It was without work
-    // then, and a phone's GPU at work gets faster.
-    fn size_at_rest(&mut self, since: Duration) {
+    // Sizes the bands of a page at rest. `ended` holds the pixels of a band
+    // and the most that the GPU needed for it. `since` is that time for all
+    // fresh ones where it is done with all. It was without work then, and a
+    // phone's GPU at work gets faster.
+    fn size_at_rest(&mut self, ended: Option<(u64, Duration)>, since: Duration) {
         let share = &mut self.shares.at_rest;
+        if let Some((pixels, time)) = ended {
+            *share = (*share).max(pixels_in_a_band(pixels, time));
+        }
         match self.given.front() {
-            Some(&first) if self.waited > BAND_AT_REST => {
-                *share = (*share).min(pixels_in_a_band(first, self.waited));
+            Some(&first) if *self.first.start() > BAND_AT_REST => {
+                *share = (*share).min(pixels_in_a_band(first, *self.first.start()));
             }
             Some(_) => {}
             None if since < BAND_AT_REST * 2 => {
@@ -186,23 +190,27 @@ impl DrawBands for EstimatedBands {
         if !self.given.is_empty() {
             self.whole += turn.since;
         }
-        self.given.drain(..done);
         let page_before = std::mem::replace(&mut self.page, turn.page);
-        if done > 0 || page_before != turn.page {
-            self.waited = Duration::ZERO;
+        let rests = (page_before, turn.page) == (PageMotion::Rests, PageMotion::Rests);
+        let (least, most) = (*self.first.start(), *self.first.end() + turn.since);
+        let ended = (self.given.drain(..done).next()).map(|pixels| (pixels, most));
+        self.first = if self.given.is_empty() {
+            Duration::ZERO..=Duration::ZERO
+        } else if ended.is_some() {
+            Duration::ZERO..=turn.since
+        } else if rests {
+            least + turn.since..=most
         } else {
-            self.waited += turn.since;
-        }
-        if page_before == turn.page {
-            match turn.page {
-                PageMotion::Rests => {
-                    if !self.given.is_empty() {
-                        self.at_work += turn.since;
-                    }
-                    self.size_at_rest(turn.since);
-                }
-                PageMotion::Moves => self.size_in_motion(),
+            // The page had the GPU as well.
+            Duration::ZERO..=most
+        };
+        if rests {
+            if !self.given.is_empty() {
+                self.at_work += turn.since;
             }
+            self.size_at_rest(ended, turn.since);
+        } else if page_before == turn.page {
+            self.size_in_motion();
         }
         self.fresh = 0;
     }
@@ -248,9 +256,10 @@ fn pixels_of((width, height): (u32, u32)) -> u64 {
 }
 
 // The pixels that a GPU paints in `BAND_AT_REST` which took `time` for
-// `pixels`. A shorter time tells of no more than its own pixels.
+// `pixels`. A pass has a cost of its own, so a short time tells of twice its
+// pixels at most.
 fn pixels_in_a_band(pixels: u64, time: Duration) -> u64 {
     let micros = |time: Duration| u64::try_from(time.as_micros()).unwrap_or(u64::MAX);
     let most = micros(BAND_AT_REST);
-    pixels.saturating_mul(most) / micros(time).max(most)
+    pixels.saturating_mul(most) / micros(time).max(most / 2)
 }

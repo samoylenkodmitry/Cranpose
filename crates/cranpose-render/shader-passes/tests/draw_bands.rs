@@ -114,9 +114,10 @@ impl Screen {
         bands.is_whole()
     }
 
-    fn paint(&mut self, bands: &mut dyn DrawBands, page: PageMotion) {
-        while !self.frame(bands, page, REFRESH) {
-            assert!(self.ahead.len() < 10_000, "the picture ends");
+    // Paints a picture for a page at rest whose loop turns `every` so often.
+    fn paint(&mut self, bands: &mut dyn DrawBands, every: Duration) {
+        while !self.frame(bands, PageMotion::Rests, every) {
+            assert!(self.ahead.len() < 100_000, "the picture ends");
         }
         bands.end();
     }
@@ -162,7 +163,12 @@ fn the_bands_cover_each_pixel_once() {
 
 #[test]
 fn a_page_at_rest_gets_its_picture_nearly_as_fast_as_from_one_draw() {
-    for ms in [20, 300, 3_000] {
+    // A display's refresh, a faster one's, and a loop that no display holds.
+    let turns = [REFRESH, REFRESH / 2, Duration::from_millis(1)];
+    for (ms, every) in [20, 300, 3_000]
+        .into_iter()
+        .flat_map(|ms| turns.map(|every| (ms, every)))
+    {
         let whole = Duration::from_millis(ms);
         let mut one = Gpu::new(whole);
         one.paint(PIXELS);
@@ -173,19 +179,23 @@ fn a_page_at_rest_gets_its_picture_nearly_as_fast_as_from_one_draw() {
         }
         let costs = costs();
         let mut screen = Screen::new(whole);
-        screen.paint(&mut *bands(&costs, SIZE), PageMotion::Rests);
+        screen.paint(&mut *bands(&costs, SIZE), every);
         // Nothing is known of the shader, so the bands grow from 2 ms at the
         // device's usual pace. Each frame at most doubles them.
         let first = REFRESH * 14;
         let most = draw * 5 / 4 + first;
-        assert!(screen.time < most, "{:?} for {draw:?}", screen.time);
+        assert!(
+            screen.time < most,
+            "{every:?}: {:?} for {draw:?}",
+            screen.time
+        );
         // A page that starts to move waits no longer than for this.
         let ahead = screen.ahead.iter().max().expect("a frame");
-        assert!(*ahead < REFRESH * 5 / 2, "{ms} ms: {ahead:?}");
+        assert!(*ahead < REFRESH * 5 / 2, "{ms} ms, {every:?}: {ahead:?}");
         // The next painting of the shader knows its bands.
         let mut again = Screen::new(whole);
-        again.paint(&mut *bands(&costs, SIZE), PageMotion::Rests);
-        assert!(again.time <= screen.time, "{ms} ms: {:?}", again.time);
+        again.paint(&mut *bands(&costs, SIZE), every);
+        assert!(again.time <= screen.time, "{every:?}: {:?}", again.time);
     }
 }
 
