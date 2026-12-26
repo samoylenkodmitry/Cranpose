@@ -205,7 +205,6 @@ impl Drop for RecomposeScopeInner {
     fn drop(&mut self) {
         note_scope_activity_change();
         let id = self.id();
-        self.fast_state.set(None);
         self.runtime.decrement_live_recompose_scope_count();
         if let Some(reads) = self.restart.take() {
             let RestartPart {

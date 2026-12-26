@@ -15,7 +15,9 @@ use crate::{
 };
 
 mod observed_ids;
+mod scope_bucket;
 use observed_ids::{MAX_OBSERVED_STATES, ObservedIds, ReadObservationTargets};
+use scope_bucket::ObservedScopeBucket;
 
 type Executor = dyn Fn(Rc<dyn Fn() + 'static>) + 'static;
 
@@ -172,7 +174,6 @@ struct OwnedScopeIndexKey {
 type ScopeEntryRef = Rc<RefCell<ScopeEntry>>;
 type ObservedScope = (usize, ScopeEntryRef);
 type OwnedScopeBucket = SmallVec<[ScopeEntryRef; 1]>;
-type ObservedScopeBucket = SmallVec<[ObservedScope; 2]>;
 
 /// The shared `Rc` of each type of callback that captures nothing.
 type CaptureFreeCallbacks = SmallVec<[(TypeId, Rc<dyn ScopeChangedCallback>); 2]>;
@@ -591,10 +592,7 @@ impl SnapshotStateObserverInner {
                     return;
                 }
                 let mut pending = self.pending.borrow_mut();
-                pending.reserve(scopes.len());
-                for (_, entry) in scopes {
-                    pending.push(Rc::clone(entry));
-                }
+                scopes.push_entries_into(&mut pending);
                 !pending.is_empty() && !self.flush_queued.get()
             };
             if should_flush {
@@ -614,7 +612,7 @@ impl SnapshotStateObserverInner {
     fn handle_apply_many(&self, modified: &[Rc<dyn StateObject>]) {
         let should_flush = {
             let observed_to_scopes = self.observed_to_scopes.borrow();
-            let mut first_scopes: Option<&[ObservedScope]> = None;
+            let mut first_scopes: Option<&ObservedScopeBucket> = None;
             let mut merged: Vec<ObservedScope> = Vec::new();
             let mut scratch: Vec<ObservedScope> = Vec::new();
             for state in modified {
@@ -626,22 +624,16 @@ impl SnapshotStateObserverInner {
                 }
                 if merged.is_empty() {
                     let Some(first) = first_scopes.take() else {
-                        first_scopes = Some(scopes.as_slice());
+                        first_scopes = Some(scopes);
                         continue;
                     };
-                    merged.reserve(first.len() + scopes.len());
-                    for (id, entry) in first {
-                        merged.push((*id, Rc::clone(entry)));
-                    }
+                    first.clone_into_vec(&mut merged);
                 }
-                merge_sorted_scopes(&mut merged, &mut scratch, scopes);
+                scopes.merge_into(&mut merged, &mut scratch);
             }
             let mut pending = self.pending.borrow_mut();
             if let Some(first) = first_scopes {
-                pending.reserve(first.len());
-                for (_, entry) in first {
-                    pending.push(Rc::clone(entry));
-                }
+                first.push_entries_into(&mut pending);
             } else if !merged.is_empty() {
                 pending.reserve(merged.len());
                 for (_, entry) in merged {
@@ -696,8 +688,10 @@ impl SnapshotStateObserverInner {
     ) {
         let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
         for state_id in observed.iter() {
-            let scopes = observed_to_scopes.entry(state_id).or_default();
-            insert_sorted_scope(scopes, entry_id, entry);
+            observed_to_scopes
+                .entry(state_id)
+                .or_default()
+                .insert(entry_id, entry);
         }
     }
 
@@ -711,8 +705,8 @@ impl SnapshotStateObserverInner {
         let mut emptied = SmallVec::<[ObjectId; MAX_OBSERVED_STATES]>::new();
         for state_id in observed.iter() {
             if let Some(scopes) = observed_to_scopes.get_mut(&state_id) {
-                if let Ok(pos) = scopes.binary_search_by_key(&entry_id, |(id, _)| *id) {
-                    detached.push(scopes.remove(pos).1);
+                if let Some(removed) = scopes.remove(entry_id) {
+                    detached.push(removed);
                 }
                 if scopes.is_empty() {
                     emptied.push(state_id);
@@ -734,45 +728,6 @@ impl SnapshotStateObserverInner {
         };
         let detached = self.unregister_observed_ids(entry_id, &observed);
         drop((observed, detached));
-    }
-}
-
-fn merge_sorted_scopes(
-    merged: &mut Vec<ObservedScope>,
-    scratch: &mut Vec<ObservedScope>,
-    incoming: &[ObservedScope],
-) {
-    scratch.clear();
-    scratch.reserve(merged.len() + incoming.len());
-    let mut right = 0;
-    for (left_id, left_entry) in merged.drain(..) {
-        while right < incoming.len() && incoming[right].0 < left_id {
-            let (id, entry) = &incoming[right];
-            scratch.push((*id, Rc::clone(entry)));
-            right += 1;
-        }
-        if right < incoming.len() && incoming[right].0 == left_id {
-            right += 1;
-        }
-        scratch.push((left_id, left_entry));
-    }
-    for (id, entry) in &incoming[right..] {
-        scratch.push((*id, Rc::clone(entry)));
-    }
-    std::mem::swap(merged, scratch);
-}
-
-fn insert_sorted_scope(
-    scopes: &mut ObservedScopeBucket,
-    entry_id: usize,
-    entry: &Rc<RefCell<ScopeEntry>>,
-) {
-    if scopes.last().is_none_or(|(id, _)| *id < entry_id) {
-        scopes.push((entry_id, Rc::clone(entry)));
-        return;
-    }
-    if let Err(pos) = scopes.binary_search_by_key(&entry_id, |(id, _)| *id) {
-        scopes.insert(pos, (entry_id, Rc::clone(entry)));
     }
 }
 

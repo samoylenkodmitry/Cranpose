@@ -171,6 +171,95 @@ fn snapshot_observer_reobservation_preserves_leases_across_order_and_threshold()
     observer.stop();
 }
 
+#[test]
+fn snapshot_observer_large_bucket_preserves_ascending_order_and_leases() {
+    let runtime = Runtime::new(scheduler_ref(DefaultScheduler));
+    let shared_large = OwnedMutableState::with_runtime(0_i32, runtime.handle());
+    let shared_small = OwnedMutableState::with_runtime(0_i32, runtime.handle());
+    let observer = SnapshotStateObserver::new(|task| task());
+    observer.start();
+
+    let notified: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+    let observe_scope = |id: usize, also_small: bool| {
+        let sink = Rc::clone(&notified);
+        let (large, small) = (shared_large.clone(), shared_small.clone());
+        observer.observe_reads(
+            OrderScope(id),
+            move |scope| sink.borrow_mut().push(scope.0),
+            move || {
+                let _: i32 = large.get();
+                if also_small {
+                    let _: i32 = small.get();
+                }
+            },
+        );
+    };
+
+    for id in 0..40 {
+        observe_scope(id, id % 3 == 0);
+    }
+
+    let snap = snapshot_v2::take_mutable_snapshot(None, None);
+    snap.enter(|| shared_large.set(1));
+    snap.apply().check();
+    let expected_all: Vec<usize> = (0..40).collect();
+    assert_eq!(
+        *notified.borrow(),
+        expected_all,
+        "large bucket (>32 scopes) notifies single-state apply in registration order",
+    );
+
+    notified.borrow_mut().clear();
+    let snap = snapshot_v2::take_mutable_snapshot(None, None);
+    snap.enter(|| {
+        shared_small.set(1);
+        shared_large.set(2);
+    });
+    snap.apply().check();
+    assert_eq!(
+        *notified.borrow(),
+        expected_all,
+        "multi-state apply merging Small and Large buckets preserves deduplicated ascending order",
+    );
+
+    for id in 4..36 {
+        observer.clear(&OrderScope(id));
+    }
+    notified.borrow_mut().clear();
+    let snap = snapshot_v2::take_mutable_snapshot(None, None);
+    snap.enter(|| shared_large.set(3));
+    snap.apply().check();
+    assert_eq!(
+        *notified.borrow(),
+        vec![0, 1, 2, 3, 36, 37, 38, 39],
+        "shrinking below inline threshold retains exact sorted survivors",
+    );
+
+    for id in 4..36 {
+        observe_scope(id, false);
+    }
+    notified.borrow_mut().clear();
+    let snap = snapshot_v2::take_mutable_snapshot(None, None);
+    snap.enter(|| shared_large.set(4));
+    snap.apply().check();
+    let expected_readded: Vec<usize> = [0, 1, 2, 3, 36, 37, 38, 39]
+        .into_iter()
+        .chain(4..36)
+        .collect();
+    assert_eq!(
+        *notified.borrow(),
+        expected_readded,
+        "regrowing past 32 scopes keeps new registrations after earlier survivors",
+    );
+
+    observer.clear_all();
+    assert!(
+        !shared_large.as_state().has_subscribers() && !shared_small.as_state().has_subscribers(),
+        "clear_all drops every observation lease from both Large and Small buckets",
+    );
+    observer.stop();
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadPlan {
     SingleA,
@@ -223,105 +312,182 @@ fn fast_slot_host(
     fast_slot_reader(plan.value(), state_a, state_b, state_c, runs, seen);
 }
 
+struct FastSlotHarness {
+    composition: Composition<MemoryApplier>,
+    plan: MutableState<ReadPlan>,
+    state_a: MutableState<u32>,
+    state_b: MutableState<u32>,
+    state_c: MutableState<u32>,
+    runs: Rc<Cell<usize>>,
+    seen: Rc<Cell<u32>>,
+}
+
+impl FastSlotHarness {
+    fn new(initial: ReadPlan, abc: [u32; 3]) -> Self {
+        let mut composition = Composition::new(MemoryApplier::new());
+        let runtime = composition.runtime_handle();
+        let plan = MutableState::with_runtime(initial, runtime.clone());
+        let state_a = MutableState::with_runtime(abc[0], runtime.clone());
+        let state_b = MutableState::with_runtime(abc[1], runtime.clone());
+        let state_c = MutableState::with_runtime(abc[2], runtime);
+        let runs = Rc::new(Cell::new(0_usize));
+        let seen = Rc::new(Cell::new(99_u32));
+        let key = location_key(file!(), line!(), column!());
+        let mut content = {
+            let (runs, seen) = (Rc::clone(&runs), Rc::clone(&seen));
+            move || {
+                fast_slot_host(
+                    plan,
+                    state_a,
+                    state_b,
+                    state_c,
+                    Rc::clone(&runs),
+                    Rc::clone(&seen),
+                );
+            }
+        };
+        composition.render(key, &mut content).expect("first render");
+        Self {
+            composition,
+            plan,
+            state_a,
+            state_b,
+            state_c,
+            runs,
+            seen,
+        }
+    }
+
+    fn settle(&mut self, msg: &str) {
+        while self.composition.process_invalid_scopes().expect(msg) {}
+    }
+}
+
 #[test]
 fn recompose_scope_fast_slot_handles_transitions_and_backward_writes() {
-    let mut composition = Composition::new(MemoryApplier::new());
-    let runtime = composition.runtime_handle();
-    let plan = MutableState::with_runtime(ReadPlan::SingleA, runtime.clone());
-    let state_a = MutableState::with_runtime(1_u32, runtime.clone());
-    let state_b = MutableState::with_runtime(2_u32, runtime.clone());
-    let state_c = MutableState::with_runtime(3_u32, runtime);
-    let runs = Rc::new(Cell::new(0_usize));
-    let seen = Rc::new(Cell::new(0_u32));
-
-    let key = location_key(file!(), line!(), column!());
-    let mut content = {
-        let (runs, seen) = (Rc::clone(&runs), Rc::clone(&seen));
-        move || {
-            fast_slot_host(
-                plan,
-                state_a,
-                state_b,
-                state_c,
-                Rc::clone(&runs),
-                Rc::clone(&seen),
-            );
-        }
-    };
-    composition.render(key, &mut content).expect("first render");
+    let mut h = FastSlotHarness::new(ReadPlan::SingleA, [1, 2, 3]);
     assert_eq!(
-        (runs.get(), seen.get()),
+        (h.runs.get(), h.seen.get()),
         (1, 2),
         "initial repeated 1-state read",
     );
     assert!(
-        state_a.as_state().has_subscribers() && !state_b.as_state().has_subscribers(),
+        h.state_a.as_state().has_subscribers() && !h.state_b.as_state().has_subscribers(),
         "only state_a subscribed initially",
     );
 
-    state_a.set_value(5);
-    while composition.process_invalid_scopes().expect("recompose a") {}
+    h.state_a.set_value(5);
+    h.settle("recompose a");
     assert_eq!(
-        (runs.get(), seen.get()),
+        (h.runs.get(), h.seen.get()),
         (2, 10),
         "1-state fast-slot recomposition tracks repeated read",
     );
 
-    plan.set_value(ReadPlan::SingleB);
-    while composition.process_invalid_scopes().expect("switch to b") {}
+    h.plan.set_value(ReadPlan::SingleB);
+    h.settle("switch to b");
     assert!(
-        !state_a.as_state().has_subscribers() && state_b.as_state().has_subscribers(),
+        !h.state_a.as_state().has_subscribers() && h.state_b.as_state().has_subscribers(),
         "switching 1-state -> other 1-state unsubscribes state_a",
     );
-    state_a.set_value(99);
+    h.state_a.set_value(99);
     assert!(
-        !composition.process_invalid_scopes().expect("a ignored"),
+        !h.composition.process_invalid_scopes().expect("a ignored"),
         "mutating old fast_state does not invalidate scope",
     );
 
-    plan.set_value(ReadPlan::MultiBC);
-    while composition
-        .process_invalid_scopes()
-        .expect("switch to multi")
-    {}
+    h.plan.set_value(ReadPlan::MultiBC);
+    h.settle("switch to multi");
     assert!(
-        state_b.as_state().has_subscribers() && state_c.as_state().has_subscribers(),
+        h.state_b.as_state().has_subscribers() && h.state_c.as_state().has_subscribers(),
         "multi-state subscribes both state_b and state_c",
     );
-    state_c.set_value(7);
-    while composition.process_invalid_scopes().expect("recompose c") {}
-    assert_eq!(seen.get(), 9, "multi-state reads updated c");
+    h.state_c.set_value(7);
+    h.settle("recompose c");
+    assert_eq!(h.seen.get(), 9, "multi-state reads updated c");
 
-    plan.set_value(ReadPlan::SingleC);
-    while composition
-        .process_invalid_scopes()
-        .expect("back to single c")
-    {}
+    h.plan.set_value(ReadPlan::SingleC);
+    h.settle("back to single c");
     assert!(
-        !state_b.as_state().has_subscribers() && state_c.as_state().has_subscribers(),
+        !h.state_b.as_state().has_subscribers() && h.state_c.as_state().has_subscribers(),
         "shrinking back to 1-state restores fast_state to state_c",
     );
 
-    plan.set_value(ReadPlan::Stateless);
-    while composition
-        .process_invalid_scopes()
-        .expect("become stateless")
-    {}
+    h.plan.set_value(ReadPlan::Stateless);
+    h.settle("become stateless");
     assert!(
-        !state_c.as_state().has_subscribers(),
+        !h.state_c.as_state().has_subscribers(),
         "stateless body drops fast_state subscription",
     );
 
-    state_a.set_value(10);
-    plan.set_value(ReadPlan::BackwardWriteA);
-    while composition
-        .process_invalid_scopes()
-        .expect("backward write")
-    {}
+    h.state_a.set_value(10);
+    h.plan.set_value(ReadPlan::BackwardWriteA);
+    h.settle("backward write");
     assert_eq!(
-        seen.get(),
+        h.seen.get(),
         11,
         "running write to fast_state schedules follow-up recompose",
+    );
+}
+
+#[test]
+fn recompose_scope_stateless_transition_clears_and_restores_subscriptions() {
+    let mut h = FastSlotHarness::new(ReadPlan::Stateless, [10, 20, 30]);
+    assert_eq!(
+        (h.runs.get(), h.seen.get()),
+        (1, 0),
+        "initial stateless run",
+    );
+    assert!(
+        !h.state_a.as_state().has_subscribers(),
+        "stateless scope subscribes to no state",
+    );
+
+    h.plan.set_value(ReadPlan::SingleA);
+    h.settle("transition 0 -> 1 read");
+    assert_eq!(
+        (h.runs.get(), h.seen.get()),
+        (2, 20),
+        "transition from 0-read to 1-read subscribes and runs",
+    );
+    assert!(
+        h.state_a.as_state().has_subscribers(),
+        "HasSubscriptions enabled for 1-read body",
+    );
+
+    h.plan.set_value(ReadPlan::Stateless);
+    h.settle("transition 1 -> 0 read");
+    assert_eq!(
+        (h.runs.get(), h.seen.get()),
+        (3, 0),
+        "1-read -> 0-read clears subscriptions without short-circuiting",
+    );
+    assert!(
+        !h.state_a.as_state().has_subscribers(),
+        "0-read body drops prior subscription and clears HasSubscriptions",
+    );
+
+    h.state_a.set_value(50);
+    assert!(
+        !h.composition
+            .process_invalid_scopes()
+            .expect("0-read ignores a"),
+        "stale state_a write does not invalidate scope after 1 -> 0 transition",
+    );
+
+    h.plan.set_value(ReadPlan::SingleA);
+    h.settle("restore 1 read");
+    assert_eq!(
+        h.seen.get(),
+        100,
+        "transitioning 0-read -> 1-read again reads fresh state_a",
+    );
+    h.state_a.set_value(75);
+    h.settle("invalidate restored 1 read");
+    assert_eq!(
+        h.seen.get(),
+        150,
+        "restored 1-state subscription invalidates cleanly on mutation",
     );
 }
 

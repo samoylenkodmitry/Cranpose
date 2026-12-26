@@ -77,7 +77,9 @@ impl RecomposeScopeInner {
         self.with_restart(|part| update(part.get_or_insert_default()))
     }
 
-    pub(super) fn sync_fast_state(&self, subscriptions: &[StateId]) {
+    pub(super) fn sync_subscription_state(&self, subscriptions: &[StateId]) {
+        self.flags
+            .set(ScopeFlag::HasSubscriptions, !subscriptions.is_empty());
         self.fast_state
             .set((subscriptions.len() == 1).then(|| subscriptions[0]));
     }
@@ -89,7 +91,9 @@ impl RecomposeScope {
         self.inner.update_restart(|reads| {
             push_unique_state_id(&mut reads.subscriptions, state_id);
             if reads.run.is_none() {
-                self.inner.sync_fast_state(&reads.subscriptions);
+                self.inner.sync_subscription_state(&reads.subscriptions);
+            } else {
+                self.inner.flags.set(ScopeFlag::HasSubscriptions, true);
             }
         });
     }
@@ -167,9 +171,11 @@ impl RecomposeScope {
         let ran = run == BodyRun::Ran;
         let cursor = self.inner.read_cursor.replace(NOT_READING);
         // A skipped body that read in order keeps the subscriptions as they
-        // are, as does a 1-state body that read its single fast-slot state.
+        // are, as do a stateless body without subscriptions and a 1-state body
+        // that read its single fast-slot state.
         if cursor == NOT_READING
             || (!ran && cursor != DIVERGED)
+            || (cursor == 0 && !self.inner.flags.get(ScopeFlag::HasSubscriptions))
             || (cursor == 1 && self.inner.fast_state.get().is_some())
         {
             return;
@@ -185,7 +191,6 @@ impl RecomposeScope {
         let runtime = &self.inner.runtime;
         self.inner.with_restart(|reads| {
             let Some(reads) = reads.as_deref_mut() else {
-                self.inner.fast_state.set(None);
                 return;
             };
             let subscribed = &mut reads.subscriptions;
@@ -199,7 +204,7 @@ impl RecomposeScope {
                         }
                     }
                     subscribed.truncate(read);
-                    self.inner.sync_fast_state(subscribed);
+                    self.inner.sync_subscription_state(subscribed);
                 }
                 return;
             }
@@ -218,7 +223,7 @@ impl RecomposeScope {
                     push_unique_state_id(subscribed, state_id);
                 }
             }
-            self.inner.sync_fast_state(subscribed);
+            self.inner.sync_subscription_state(subscribed);
         });
     }
 

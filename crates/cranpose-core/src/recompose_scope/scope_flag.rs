@@ -23,6 +23,8 @@ pub(super) enum ScopeFlag {
     // The scope's owner is the scope its lifetime follows, which it does not
     // compose under: `OwnerKind::Lifetime`.
     LifetimeOwner,
+    // The scope holds at least one entry in `RestartPart::subscriptions`.
+    HasSubscriptions,
 }
 
 impl ScopeFlag {
@@ -41,6 +43,7 @@ impl ScopeFlag {
             Self::Paused => 1 << 10,
             Self::Pending => 1 << 11,
             Self::LifetimeOwner => 1 << 12,
+            Self::HasSubscriptions => 1 << 13,
         }
     }
 }
