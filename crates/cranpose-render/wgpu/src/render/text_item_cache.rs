@@ -7,7 +7,7 @@ use cranpose_ui_graphics::Rect;
 
 use crate::{
     idle_pool::RecentPeak,
-    render::{GlyphInstance, TargetRect, TurnedGlyph, ViewportUniformParams},
+    render::{GlyphInstance, GlyphQuads, TargetRect, TurnedGlyph, ViewportUniformParams},
     scene::TextDraw,
 };
 
@@ -56,6 +56,24 @@ impl Vacant for EntryIndex {
 pub(crate) enum CachedPlainAlignment {
     Plain,
     Aligned,
+}
+
+impl CachedPlainAlignment {
+    #[inline]
+    pub(crate) fn of(quads: GlyphQuads) -> Self {
+        match quads {
+            GlyphQuads::Aligned => Self::Aligned,
+            GlyphQuads::Plain | GlyphQuads::Turned => Self::Plain,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn quads(self) -> GlyphQuads {
+        match self {
+            Self::Aligned => GlyphQuads::Aligned,
+            Self::Plain => GlyphQuads::Plain,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -516,6 +534,27 @@ impl TextItemCache {
     pub(crate) fn run_meta(&self, slot: u32) -> ([f32; 2], [i32; 4], usize) {
         let entry = &self.entries[slot as usize];
         (entry.base_origin, entry.run_bounds, entry.run.len as usize)
+    }
+
+    // The pixels that the run at `slot` covers from its origin, when its last
+    // draw put all of it on whole pixels, inside the reach of a text box as
+    // high as `logical`. The run lies inside that reach from any whole pixel:
+    // of the box, a text's reach takes the corner and the height alone.
+    #[inline]
+    pub(crate) fn uncut_run_bounds(&self, slot: u32, logical: Rect) -> Option<[i32; 4]> {
+        let entry = &self.entries[slot as usize];
+        let uncut = matches!(
+            entry.exact,
+            Some(ExactDraw::WholePlain(
+                ExactPlainDraw {
+                    alignment: CachedPlainAlignment::Aligned,
+                    ..
+                },
+                _
+            ))
+        );
+        let height = entry.exact_key.logical[3];
+        (uncut && height == logical.height.to_bits()).then_some(entry.run_bounds)
     }
 
     #[inline]
