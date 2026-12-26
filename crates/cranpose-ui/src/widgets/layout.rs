@@ -309,12 +309,6 @@ enum Emitted {
     MadeReadingLocals,
 }
 
-#[cold]
-#[inline(never)]
-fn make_fresh_layout_node(policy: &dyn PolicyUpdate, environment: LayoutEnvironment) -> LayoutNode {
-    LayoutNode::fresh(policy.held(), environment)
-}
-
 // Fills the shell that an emit made into its layout node. Out of line, so the
 // update of a node that is there already stays in line where an emit runs it.
 #[inline(never)]
@@ -355,7 +349,7 @@ fn emit_layout_node(
     let mut args = (&mut *modifier, policy, environment);
     let (id, emitted) = composer.emit_recyclable_node_with(
         &mut args,
-        |args| make_fresh_layout_node(args.1, args.2),
+        |args| LayoutNode::fresh(args.1.held(), args.2),
         |args, node: &mut LayoutNode, shell| fill_layout_node(node, shell, args.0, args.1, &args.2),
         |args, node: &mut LayoutNode| {
             args.0.set_on(node);
