@@ -770,14 +770,12 @@ fn place_lazy_list(
                 .iter()
                 .map(|item| Rc::clone(&item.roots)),
         );
-        let bounce = overscroll.offset();
-        for placement in placements.iter_mut() {
-            if axis.is_vertical() {
-                placement.y += bounce;
-            } else {
-                placement.x += bounce;
-            }
-        }
+        placements::apply_overscroll_bounce(
+            placements,
+            axis,
+            &context.config.measure,
+            overscroll.offset(),
+        );
     })
 }
 
