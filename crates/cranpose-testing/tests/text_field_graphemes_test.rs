@@ -2,7 +2,7 @@
 //! (extended grapheme clusters), as Compose's `BreakIterator` character
 //! instance does, through the public shell input path.
 
-use cranpose_ui::{BasicTextFieldOptions, Key, Modifiers};
+use cranpose_ui::{BasicTextFieldOptions, Key, Modifiers, TextEditingPlatform};
 
 use crate::support_text_field::{COMMAND, FocusedField, SHIFT};
 
@@ -75,17 +75,35 @@ fn shift_arrows_select_whole_characters() {
 #[test]
 fn word_moves_keep_combining_marks_with_their_letter() {
     let text: &'static str = format!("caf{E_ACUTE} {NI}x").leak();
-    let mut field = focused(text);
     let word_end = 3 + E_ACUTE.len();
+    let option = Modifiers {
+        alt: true,
+        ..Modifiers::NONE
+    };
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::NONE
+    };
 
-    field
-        .press(Key::MoveHome, Modifiers::NONE)
-        .press(Key::DirectionRight, COMMAND);
-    assert_eq!(field.selection(), (word_end, word_end));
-    field.press(Key::DirectionRight, COMMAND);
-    assert_eq!(field.selection(), (text.len(), text.len()));
-    field.press(Key::DirectionLeft, COMMAND);
-    assert_eq!(field.selection(), (word_end + 1, word_end + 1));
+    for (platform, word_mod) in [
+        (TextEditingPlatform::MacOs, option),
+        (TextEditingPlatform::Standard, ctrl),
+    ] {
+        let mut field = focused(text);
+        field.shell.set_text_editing_platform(platform);
+        field
+            .press(Key::MoveHome, Modifiers::NONE)
+            .press(Key::DirectionRight, word_mod);
+        assert_eq!(field.selection(), (word_end, word_end), "{platform:?}");
+        field.press(Key::DirectionRight, word_mod);
+        assert_eq!(field.selection(), (text.len(), text.len()), "{platform:?}");
+        field.press(Key::DirectionLeft, word_mod);
+        assert_eq!(
+            field.selection(),
+            (word_end + 1, word_end + 1),
+            "{platform:?}"
+        );
+    }
 }
 
 #[test]

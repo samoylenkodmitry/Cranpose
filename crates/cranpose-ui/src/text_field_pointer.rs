@@ -189,14 +189,22 @@ impl FieldPointer {
         anchor
     }
 
-    // Preserves a non-collapsed selection if the click falls inside it; places
-    // the caret otherwise, then offers the request to the platform menu hook
+    // Preserves a non-collapsed selection if the click falls inside it;
+    // otherwise selects the word under the cursor on macOS or places the caret
+    // on standard platforms, then offers the request to the platform menu hook
     // before falling back to Cranpose's floating menu.
     fn click_secondary(&self, event: &PointerEvent) {
         self.focus(event.source);
         let pos = self.offset_at(event.position);
         if !self.selection_holds(pos) {
-            self.select(pos, SelectionGranularity::Caret);
+            let granularity = if crate::text_input_session::text_editing_platform()
+                == crate::TextEditingPlatform::MacOs
+            {
+                SelectionGranularity::Word
+            } else {
+                SelectionGranularity::Caret
+            };
+            self.select(pos, granularity);
         }
         let geometry = CaretGeometryRefs {
             window: Rc::clone(&self.refs.window),
@@ -204,6 +212,7 @@ impl FieldPointer {
             pan: Rc::clone(&self.refs.pan),
             wrap_width: Rc::clone(&self.refs.wrap_width),
             presentation: Rc::clone(&self.refs.presentation),
+            caret_geometry_cache: Rc::clone(&self.refs.caret_geometry_cache),
             style: self.style.clone(),
         };
         let privacy = if self.refs.is_secure() {

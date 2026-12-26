@@ -130,16 +130,32 @@ fn verify_touch_handle_drag(
     field_w: f32,
     center_y: f32,
 ) {
-    // Double-tap via touch to raise the touch handles and verify direct handle dragging.
-    let tap_x = field_x + field_w * 0.5;
-    let _ = robot.drag(tap_x, center_y, tap_x, center_y);
+    // Double-tap-and-drag via touch from past the text end across
+    // "Type here...!!!!!" to select the whole text and raise both touch
+    // handles with ample width for two leftward moves.
+    let start_x = field_x + field_w * 0.5;
+    let end_x = field_x + 10.0;
+    let _ = robot.drag(start_x, center_y, start_x, center_y);
     std::thread::sleep(Duration::from_millis(120));
-    let _ = robot.drag(tap_x, center_y, tap_x, center_y);
-    std::thread::sleep(Duration::from_millis(200));
+    robot
+        .touch_down(start_x, center_y)
+        .expect("touch down to start double-tap drag selection");
+    std::thread::sleep(Duration::from_millis(30));
+    for step in 1..=3 {
+        let t = step as f32 / 3.0;
+        robot
+            .touch_move(start_x + (end_x - start_x) * t, center_y)
+            .expect("touch drag across field to select full text");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    robot
+        .touch_up(end_x, center_y)
+        .expect("touch up after touch drag selection");
+    std::thread::sleep(Duration::from_millis(150));
 
     let semantics = robot.get_semantics().expect("touch selection semantics");
     let (selected_bounds, selection) = selected_editable(&semantics)
-        .expect("touch double-tap must publish a non-collapsed text selection");
+        .expect("touch drag must publish a non-collapsed text selection");
     let shot = robot.screenshot().expect("touch handle proof frame");
     save(&shot, shot_dir, "touch-selection-handles");
     let (start_handle_pixels, end_handle_pixels) = count_blue_handle_bands(&shot, selected_bounds);
@@ -155,8 +171,8 @@ fn verify_touch_handle_drag(
         .expect("rendered end handle must have a measurable blue dot");
     let before = normalized(selection);
     let drag_targets = [
-        (end_handle.0 - 24.0).max(selected_bounds.0 + 8.0),
-        (end_handle.0 - 48.0).max(selected_bounds.0 + 8.0),
+        (end_handle.0 - 28.0).max(selected_bounds.0 + 16.0),
+        (end_handle.0 - 56.0).max(selected_bounds.0 + 8.0),
     ];
     println!(
         "  • Touch-grabbing end handle at ({:.1}, {:.1})",
@@ -191,7 +207,7 @@ fn verify_touch_handle_drag(
             "dragging the end handle must keep the opposite endpoint fixed"
         );
         assert!(
-            after.1 <= previous.1,
+            after.1 < previous.1,
             "each delivered touch handle move must advance its endpoint: {previous:?} → {after:?}"
         );
         let moved_handle = lower_handle_center(&moved_shot, moved_bounds)
@@ -217,22 +233,54 @@ fn normalized(selection: (usize, usize)) -> (usize, usize) {
     (selection.0.min(selection.1), selection.0.max(selection.1))
 }
 
-fn lower_handle_center(shot: &RobotScreenshot, rect: (f32, f32, f32, f32)) -> Option<(f32, f32)> {
-    let (sx, sy) = (
-        shot.width as f32 / shot.logical_width.max(1.0),
-        shot.height as f32 / shot.logical_height.max(1.0),
-    );
+// The "Type here..." field in apps/desktop-demo has 12 dp padding around its
+// single text line, so glyphs and the selection highlight stay inside
+// [y + 12, y + height - 12]. Handle dots (radius 8 dp, 2 dp line overlap)
+// extend 14 dp above line_top and below line_bottom; probing only those
+// outside-the-line bands avoids counting anti-aliased glyph edges on the blue
+// selection highlight while still capturing both handle dots.
+const FIELD_PADDING: f32 = 12.0;
+const LINE_CLEARANCE: f32 = 2.0;
+const DOT_BAND_REACH: f32 = 15.0;
+
+struct HandleBandGeometry {
+    sx: f32,
+    sy: f32,
+    xs: std::ops::Range<usize>,
+    top: usize,
+    upper_end: usize,
+    lower_start: usize,
+    bottom: usize,
+}
+
+fn handle_band_geometry(shot: &RobotScreenshot, rect: (f32, f32, f32, f32)) -> HandleBandGeometry {
+    let sx = shot.width as f32 / shot.logical_width.max(1.0);
+    let sy = shot.height as f32 / shot.logical_height.max(1.0);
     let (x, y, width, height) = rect;
-    let left = (x.max(0.0) * sx) as usize;
-    let right = (((x + width) * sx) as usize).min(shot.width as usize);
-    let top = (((y + height * 0.5) * sy) as usize).min(shot.height as usize);
-    let bottom = (((y + height + 8.0) * sy) as usize).min(shot.height as usize);
-    robot_handle_probe::lower_band_center(
-        shot,
+    let line_top = y + FIELD_PADDING;
+    let line_bottom = (y + height - FIELD_PADDING).max(line_top);
+    let left = ((x - 8.0).max(0.0) * sx) as usize;
+    let right = (((x + width + 8.0) * sx) as usize).min(shot.width as usize);
+    let clamp_y = |v: f32| ((v.max(0.0) * sy) as usize).min(shot.height as usize);
+    HandleBandGeometry {
         sx,
         sy,
-        left..right,
-        top..bottom,
+        xs: left..right,
+        top: clamp_y(line_top - DOT_BAND_REACH),
+        upper_end: clamp_y(line_top - LINE_CLEARANCE),
+        lower_start: clamp_y(line_bottom + LINE_CLEARANCE),
+        bottom: clamp_y(line_bottom + DOT_BAND_REACH),
+    }
+}
+
+fn lower_handle_center(shot: &RobotScreenshot, rect: (f32, f32, f32, f32)) -> Option<(f32, f32)> {
+    let bands = handle_band_geometry(shot, rect);
+    robot_handle_probe::lower_band_center(
+        shot,
+        bands.sx,
+        bands.sy,
+        bands.xs,
+        bands.lower_start..bands.bottom,
         robot_handle_probe::is_blue_handle,
     )
 }
@@ -255,23 +303,13 @@ fn selected_editable(elements: &[SemanticElement]) -> Option<SelectedEditable> {
 }
 
 fn count_blue_handle_bands(shot: &RobotScreenshot, rect: (f32, f32, f32, f32)) -> (usize, usize) {
-    let (sx, sy) = (
-        shot.width as f32 / shot.logical_width.max(1.0),
-        shot.height as f32 / shot.logical_height.max(1.0),
-    );
-    let (x, y, width, height) = rect;
-    let left = (x.max(0.0) * sx) as usize;
-    let top = (y.max(0.0) * sy) as usize;
-    let right = (((x + width) * sx) as usize).min(shot.width as usize);
-    let bottom = (((y + height) * sy) as usize).min(shot.height as usize);
-    let upper_end = ((y + height * 0.45) * sy) as usize;
-    let lower_start = ((y + height * 0.55) * sy) as usize;
+    let bands = handle_band_geometry(shot, rect);
     robot_handle_probe::count_upper_lower_bands(
         shot,
-        left..right,
-        top..bottom,
-        upper_end,
-        lower_start,
+        bands.xs,
+        bands.top..bands.bottom,
+        bands.upper_end,
+        bands.lower_start,
         robot_handle_probe::is_blue_handle,
     )
 }

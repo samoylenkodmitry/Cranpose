@@ -42,6 +42,7 @@ fn focused_state(
             pan: Rc::default(),
             wrap_width: Rc::new(Cell::new(None)),
             presentation: Rc::default(),
+            caret_geometry_cache: Rc::default(),
             style: TextStyle::default(),
         },
     );
@@ -62,8 +63,8 @@ fn caret_geometry_exposed_for_single_and_multi_line() {
             },
         );
         let geom = text_field_focus::focused_caret_geometry().expect("caret geometry");
-        assert_eq!(geom.caret_xs.len(), "abc".chars().count() + 1);
-        assert_eq!(geom.lines.len(), 1);
+        assert_eq!(geom.caret_xs().len(), "abc".chars().count() + 1);
+        assert_eq!(geom.lines().len(), 1);
         drop(focus);
     });
 
@@ -77,8 +78,8 @@ fn caret_geometry_exposed_for_single_and_multi_line() {
             },
         );
         let geom = text_field_focus::focused_caret_geometry().expect("multi-line caret geometry");
-        assert_eq!(geom.caret_xs.len(), "ab\ncd".chars().count() + 1);
-        assert_eq!(geom.lines.len(), 2, "two visual lines");
+        assert_eq!(geom.caret_xs().len(), "ab\ncd".chars().count() + 1);
+        assert_eq!(geom.lines().len(), 2, "two visual lines");
         let line0 = geom.caret_rect(0);
         let line1 = geom.caret_rect(3);
         assert!(

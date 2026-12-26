@@ -10,6 +10,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 use crate::key_event::KeyEvent;
@@ -55,55 +56,115 @@ pub struct ImeLineGeometry {
     pub right: f32,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ImeCaretLayout {
+    caret_xs: Vec<f32>,
+    lines: Vec<ImeLineGeometry>,
+    caret_lines: Vec<usize>,
+}
+
 /// Window-space caret geometry for the focused field, used by platforms whose
 /// native text input positions the caret or IME window by coordinates (iOS
 /// `UITextInput`, Android `CursorAnchorInfo`, Web caret tracking, native menus).
 /// Caret coordinates are local logical pixels. Use the conversion methods for
 /// native window rectangles and pointer positions, including transformed and
 /// multi-line or soft-wrapped fields.
+///
+/// The character and line tables are shared across clones so steady frames that
+/// sync geometry against an unchanged text layout allocate nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ImeCaretGeometry {
-    /// Local caret x for each character-boundary offset, in text order: entry `k` is
-    /// the caret after `k` characters, so `caret_xs.len() == chars + 1`.
-    pub caret_xs: Vec<f32>,
     /// Local top y of the first caret line.
     pub top: f32,
     /// Local height of the first line (fallback when `lines` is empty).
     pub line_height: f32,
     /// Maps the field's local coordinates into its window.
     pub local_to_window: cranpose_ui_graphics::ProjectiveTransform,
-    /// Visual lines laid out for this field. Empty when constructed for a
-    /// single unindexed line, in which case `top` and `line_height` apply.
-    pub lines: Vec<ImeLineGeometry>,
-    /// Visual line index in `lines` for each character boundary in `caret_xs`.
-    pub caret_lines: Vec<usize>,
+    layout: Option<Arc<ImeCaretLayout>>,
 }
 
 impl ImeCaretGeometry {
+    /// Builds caret geometry for a single unindexed line.
+    pub fn single_line(
+        caret_xs: Vec<f32>,
+        top: f32,
+        line_height: f32,
+        local_to_window: cranpose_ui_graphics::ProjectiveTransform,
+    ) -> Self {
+        Self::multi_line(
+            caret_xs,
+            Vec::new(),
+            Vec::new(),
+            top,
+            line_height,
+            local_to_window,
+        )
+    }
+
+    /// Builds caret geometry for a single- or multi-line laid-out field.
+    pub fn multi_line(
+        caret_xs: Vec<f32>,
+        lines: Vec<ImeLineGeometry>,
+        caret_lines: Vec<usize>,
+        top: f32,
+        line_height: f32,
+        local_to_window: cranpose_ui_graphics::ProjectiveTransform,
+    ) -> Self {
+        let layout =
+            (!caret_xs.is_empty() || !lines.is_empty() || !caret_lines.is_empty()).then(|| {
+                Arc::new(ImeCaretLayout {
+                    caret_xs,
+                    lines,
+                    caret_lines,
+                })
+            });
+        Self {
+            top,
+            line_height,
+            local_to_window,
+            layout,
+        }
+    }
+
+    /// Local caret x for each character-boundary offset, in text order: entry
+    /// `k` is the caret after `k` characters, so `caret_xs().len() == chars + 1`.
+    pub fn caret_xs(&self) -> &[f32] {
+        self.layout.as_deref().map_or(&[], |l| &l.caret_xs)
+    }
+
+    /// Visual lines laid out for this field. Empty when constructed for a
+    /// single unindexed line, in which case `top` and `line_height` apply.
+    pub fn lines(&self) -> &[ImeLineGeometry] {
+        self.layout.as_deref().map_or(&[], |l| &l.lines)
+    }
+
+    /// Visual line index in [`Self::lines`] for each character boundary in
+    /// [`Self::caret_xs`].
+    pub fn caret_lines(&self) -> &[usize] {
+        self.layout.as_deref().map_or(&[], |l| &l.caret_lines)
+    }
+
     fn caret_x(&self, index: usize) -> f32 {
-        self.caret_xs
-            .get(index)
-            .or_else(|| self.caret_xs.last())
-            .copied()
-            .unwrap_or(0.0)
+        let xs = self.caret_xs();
+        xs.get(index).or_else(|| xs.last()).copied().unwrap_or(0.0)
     }
 
     fn clamped_index(&self, character: usize) -> usize {
-        character.min(self.caret_xs.len().saturating_sub(1))
+        character.min(self.caret_xs().len().saturating_sub(1))
     }
 
     fn line_box_for(&self, index: usize) -> (f32, f32) {
-        self.caret_lines
+        self.caret_lines()
             .get(index)
-            .and_then(|&line| self.lines.get(line))
+            .and_then(|&line| self.lines().get(line))
             .map_or((self.top, self.line_height), |line| (line.top, line.height))
     }
 
     fn x_on_line(&self, index: usize, line_index: usize) -> f32 {
-        if self.caret_lines.get(index) == Some(&line_index) {
+        if self.caret_lines().get(index) == Some(&line_index) {
             return self.caret_x(index);
         }
-        if let Some(line) = self.lines.get(line_index) {
+        if let Some(line) = self.lines().get(line_index) {
             if index <= line.char_start {
                 return line.left;
             }
@@ -112,6 +173,56 @@ impl ImeCaretGeometry {
             }
         }
         self.caret_x(index)
+    }
+
+    fn for_each_selection_rect(
+        &self,
+        start: usize,
+        end: usize,
+        mut visit: impl FnMut(cranpose_ui_graphics::Rect),
+    ) {
+        let (lo, hi) = (start.min(end), start.max(end));
+        if lo == hi {
+            return;
+        }
+        let lines = self.lines();
+        if lines.is_empty() {
+            let (left, right) = (self.caret_x(lo), self.caret_x(hi));
+            visit(
+                self.local_to_window
+                    .bounds_for_rect(cranpose_ui_graphics::Rect {
+                        x: left.min(right),
+                        y: self.top,
+                        width: (right - left).abs().max(2.0),
+                        height: self.line_height,
+                    }),
+            );
+            return;
+        }
+        for (line_index, line) in lines.iter().enumerate() {
+            if hi <= line.char_start || lo >= line.char_end.max(line.char_start + 1) {
+                continue;
+            }
+            let x0 = if lo <= line.char_start {
+                line.left
+            } else {
+                self.x_on_line(lo, line_index)
+            };
+            let x1 = if hi >= line.char_end {
+                line.right
+            } else {
+                self.x_on_line(hi, line_index)
+            };
+            visit(
+                self.local_to_window
+                    .bounds_for_rect(cranpose_ui_graphics::Rect {
+                        x: x0.min(x1),
+                        y: line.top,
+                        width: (x1 - x0).abs().max(2.0),
+                        height: line.height,
+                    }),
+            );
+        }
     }
 
     /// The native caret's window rectangle after `character` Unicode scalars.
@@ -131,56 +242,8 @@ impl ImeCaretGeometry {
     /// Window-space highlight rectangles for `start..end` (Unicode scalar
     /// indices), one per covered visual line. Empty when `start == end`.
     pub fn selection_rects(&self, start: usize, end: usize) -> Vec<cranpose_ui_graphics::Rect> {
-        let (lo, hi) = (start.min(end), start.max(end));
-        if lo == hi {
-            return Vec::new();
-        }
-        if self.lines.is_empty() {
-            let (left, right) = (self.caret_x(lo), self.caret_x(hi));
-            return vec![
-                self.local_to_window
-                    .bounds_for_rect(cranpose_ui_graphics::Rect {
-                        x: left.min(right),
-                        y: self.top,
-                        width: (right - left).abs().max(2.0),
-                        height: self.line_height,
-                    }),
-            ];
-        }
         let mut rects = Vec::new();
-        for (line_index, line) in self.lines.iter().enumerate() {
-            if line.char_end < lo || line.char_start > hi {
-                continue;
-            }
-            if line.char_start == hi && line.char_start < line.char_end {
-                continue;
-            }
-            if line.char_end == lo && line.char_start < line.char_end {
-                continue;
-            }
-            if line.char_start == line.char_end && line.char_start == hi {
-                continue;
-            }
-            let x0 = if lo <= line.char_start {
-                line.left
-            } else {
-                self.x_on_line(lo, line_index)
-            };
-            let x1 = if hi >= line.char_end {
-                line.right
-            } else {
-                self.x_on_line(hi, line_index)
-            };
-            rects.push(
-                self.local_to_window
-                    .bounds_for_rect(cranpose_ui_graphics::Rect {
-                        x: x0.min(x1),
-                        y: line.top,
-                        width: (x1 - x0).abs().max(2.0),
-                        height: line.height,
-                    }),
-            );
-        }
+        self.for_each_selection_rect(start, end, |rect| rects.push(rect));
         rects
     }
 
@@ -191,25 +254,27 @@ impl ImeCaretGeometry {
         if start == end {
             return self.caret_rect(start);
         }
-        let rects = self.selection_rects(start, end);
-        let Some((first, rest)) = rects.split_first() else {
-            return self.caret_rect(start.min(end));
-        };
-        let mut min_x = first.x;
-        let mut min_y = first.y;
-        let mut max_x = first.x + first.width;
-        let mut max_y = first.y + first.height;
-        for rect in rest {
-            min_x = min_x.min(rect.x);
-            min_y = min_y.min(rect.y);
-            max_x = max_x.max(rect.x + rect.width);
-            max_y = max_y.max(rect.y + rect.height);
-        }
-        cranpose_ui_graphics::Rect {
-            x: min_x,
-            y: min_y,
-            width: (max_x - min_x).max(2.0),
-            height: max_y - min_y,
+        let mut bounds: Option<(f32, f32, f32, f32)> = None;
+        self.for_each_selection_rect(start, end, |rect| {
+            let (x1, y1) = (rect.x + rect.width, rect.y + rect.height);
+            bounds = Some(match bounds {
+                Some((min_x, min_y, max_x, max_y)) => (
+                    min_x.min(rect.x),
+                    min_y.min(rect.y),
+                    max_x.max(x1),
+                    max_y.max(y1),
+                ),
+                None => (rect.x, rect.y, x1, y1),
+            });
+        });
+        match bounds {
+            Some((min_x, min_y, max_x, max_y)) => cranpose_ui_graphics::Rect {
+                x: min_x,
+                y: min_y,
+                width: (max_x - min_x).max(2.0),
+                height: max_y - min_y,
+            },
+            None => self.caret_rect(start.min(end)),
         }
     }
 
@@ -217,22 +282,23 @@ impl ImeCaretGeometry {
     /// A singular transform has no visible editable plane and returns `None`.
     pub fn closest_character(&self, position: cranpose_ui_graphics::Point) -> Option<usize> {
         let local = self.local_to_window.inverse()?.map_point(position);
-        if self.lines.is_empty() {
-            return self
-                .caret_xs
+        let xs = self.caret_xs();
+        let lines = self.lines();
+        if lines.is_empty() {
+            return xs
                 .iter()
                 .enumerate()
                 .min_by(|(_, a), (_, b)| (*a - local.x).abs().total_cmp(&(*b - local.x).abs()))
                 .map(|(index, _)| index);
         }
-        let (line_index, line) = self.lines.iter().enumerate().min_by(|(_, a), (_, b)| {
+        let (line_index, line) = lines.iter().enumerate().min_by(|(_, a), (_, b)| {
             vertical_distance(local.y, a.top, a.top + a.height).total_cmp(&vertical_distance(
                 local.y,
                 b.top,
                 b.top + b.height,
             ))
         })?;
-        let max_index = self.caret_xs.len().saturating_sub(1);
+        let max_index = xs.len().saturating_sub(1);
         let range_start = line.char_start.min(max_index);
         let range_end = line.char_end.min(max_index);
         (range_start..=range_end).min_by(|&a, &b| {

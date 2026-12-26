@@ -28,9 +28,10 @@ pub enum TextEditingPlatform {
 }
 
 impl TextEditingPlatform {
-    /// Returns the shortcut convention of the compiled target OS.
+    /// Returns the shortcut convention of the compiled target OS (`MacOs` on
+    /// macOS, iOS, iPadOS and watchOS; `Standard` elsewhere).
     pub const fn current() -> Self {
-        if cfg!(target_os = "macos") {
+        if cfg!(target_vendor = "apple") {
             Self::MacOs
         } else {
             Self::Standard

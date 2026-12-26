@@ -541,12 +541,12 @@ fn soft_wrapped_ime_caret_geometry_and_grapheme_safe_handle_clamping() {
         .ime_caret_geometry()
         .expect("wrapped field exposes geometry");
     assert!(
-        geom.lines.len() >= 2,
+        geom.lines().len() >= 2,
         "narrow field must wrap into multiple lines, got {:?}",
-        geom.lines
+        geom.lines()
     );
-    let line0_end = geom.lines[0].char_end;
-    let line1_start = geom.lines[1].char_start;
+    let line0_end = geom.lines()[0].char_end;
+    let line1_start = geom.lines()[1].char_start;
     let first_only = geom.selection_rects(0, line0_end);
     assert_eq!(
         first_only.len(),
@@ -745,5 +745,84 @@ fn selection_container_touch_handle_drag_extends_and_clamps_without_crossover() 
         clamped.as_deref(),
         Some("a"),
         "dragging the end handle past the start edge must clamp to one grapheme without crossover"
+    );
+}
+
+#[test]
+fn large_multiline_ime_caret_geometry_caches_and_handles_empty_lines() {
+    let mut empty_line_field = FocusedField::new(
+        "ab\n\ncd",
+        BasicTextFieldOptions {
+            line_limits: TextFieldLineLimits::MultiLine {
+                min_lines: 1,
+                max_lines: 6,
+            },
+            ..BasicTextFieldOptions::default()
+        },
+    );
+    empty_line_field.shell.update();
+    let empty_geom = empty_line_field
+        .shell
+        .ime_caret_geometry()
+        .expect("empty-line field exposes geometry");
+    assert_eq!(empty_geom.lines().len(), 3, "two newlines yield 3 lines");
+    assert_eq!(
+        empty_geom.selection_rects(0, 2).len(),
+        1,
+        "selecting line 0 excludes the following empty line"
+    );
+    assert_eq!(
+        empty_geom.selection_rects(1, 5).len(),
+        3,
+        "selecting across an empty line covers all 3 lines"
+    );
+
+    let note: &'static str = (0..300)
+        .map(|i| format!("line {i:03}: alpha beta gamma delta"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .leak();
+    let mut large = FocusedField::new(
+        note,
+        BasicTextFieldOptions {
+            line_limits: TextFieldLineLimits::MultiLine {
+                min_lines: 1,
+                max_lines: 400,
+            },
+            ..BasicTextFieldOptions::default()
+        },
+    );
+    large.shell.update();
+    let first = large
+        .shell
+        .ime_caret_geometry()
+        .expect("300-line note exposes geometry");
+    assert_eq!(first.lines().len(), 300, "all 300 lines indexed");
+    assert_eq!(
+        first.caret_xs().len(),
+        note.chars().count() + 1,
+        "every character boundary indexed"
+    );
+    let second = large
+        .shell
+        .ime_caret_geometry()
+        .expect("cached geometry returned on repeat read");
+    assert_eq!(first, second, "cache hit matches initial geometry");
+    assert_eq!(
+        first.caret_xs().as_ptr(),
+        second.caret_xs().as_ptr(),
+        "cache hit shares the Arc-backed caret table without copying"
+    );
+
+    large.type_text("!");
+    large.shell.update();
+    let after_edit = large
+        .shell
+        .ime_caret_geometry()
+        .expect("geometry updates after edit");
+    assert_eq!(
+        after_edit.caret_xs().len(),
+        note.chars().count() + 2,
+        "text edit invalidates cached caret geometry"
     );
 }

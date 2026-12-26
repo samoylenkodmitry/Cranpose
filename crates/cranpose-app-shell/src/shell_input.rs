@@ -836,9 +836,9 @@ where
     }
 
     fn on_focused_key_event(&mut self, event: &KeyEvent) -> bool {
-        use KeyEventType::KeyDown;
-
-        if event.type_() == KeyDown && event.modifiers().command_or_ctrl() {
+        if event.type_() == KeyEventType::KeyDown
+            && cranpose_ui::text_editing_platform().is_command(event.modifiers())
+        {
             #[cfg(all(
                 feature = "clipboard-native",
                 not(target_arch = "wasm32"),

@@ -390,7 +390,7 @@ fn shift_home_end_word_selection_word_delete_and_page_keys_work() {
     );
 
     // Standard Ctrl+Shift+Left/Right word selection and Ctrl+Backspace/Delete.
-    if cfg!(not(target_os = "macos")) {
+    if cfg!(not(target_vendor = "apple")) {
         field.state().set_selection(TextRange::cursor(0));
         field.press(Key::DirectionRight, CTRL_SHIFT);
         assert_eq!(

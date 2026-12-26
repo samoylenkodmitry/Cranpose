@@ -10,7 +10,8 @@ use cranpose_testing::{
 };
 use cranpose_ui::{
     BasicSecureTextField, BasicTextField, Modifier, PointerButton, Rect, SecureTextFieldOptions,
-    SemanticsNode, SemanticsWidgetRole, Text, TextFieldState, TextRange, TextStyle,
+    SemanticsNode, SemanticsWidgetRole, Text, TextEditingPlatform, TextFieldState, TextRange,
+    TextStyle,
     clipboard_session::{clipboard_read_text, clipboard_write_text},
     widgets::SelectionContainer,
 };
@@ -196,19 +197,31 @@ fn an_item_that_cannot_act_is_left_out() {
 }
 
 #[test]
-fn a_right_click_beside_the_selection_places_the_caret() {
-    let (mut robot, state) = plain_field(WINDOW_WIDTH);
-    state.set_selection(TextRange::new(0, 3));
-    let at = after(&mut robot, "one two t");
-    right_click(&mut robot, at);
-    let selection = state.selection();
-    assert!(
-        selection.collapsed(),
-        "right-clicking outside a selection places a collapsed caret, got {selection:?}"
+fn a_right_click_beside_the_selection_picks_the_word_on_macos_alone() {
+    let (mut mac_robot, mac_state) = plain_field(WINDOW_WIDTH);
+    let mac_at = after(&mut mac_robot, "one two t");
+    mac_robot
+        .shell_mut()
+        .set_text_editing_platform(TextEditingPlatform::MacOs);
+    mac_state.set_selection(TextRange::new(0, 3));
+    right_click(&mut mac_robot, mac_at);
+    assert_eq!(
+        mac_state.selection(),
+        TextRange::new(8, 13),
+        "on macOS right-clicking outside a selection selects the word under the cursor"
     );
+
+    let (mut std_robot, std_state) = plain_field(WINDOW_WIDTH);
+    let std_at = after(&mut std_robot, "one two t");
+    std_robot
+        .shell_mut()
+        .set_text_editing_platform(TextEditingPlatform::Standard);
+    std_state.set_selection(TextRange::new(0, 3));
+    right_click(&mut std_robot, std_at);
+    let selection = std_state.selection();
     assert!(
-        (8..=13).contains(&selection.start),
-        "right-clicking inside 'three' places the caret there, got {selection:?}"
+        selection.collapsed() && (8..=13).contains(&selection.start),
+        "on standard platforms right-clicking outside a selection places a collapsed caret in 'three', got {selection:?}"
     );
 }
 
@@ -285,7 +298,7 @@ fn a_right_click_in_a_selection_container_offers_copy_and_select_all() {
     robot.shell_mut().set_pointer_source(PointerSource::Mouse);
     let at = after(&mut robot, "one t");
     right_click(&mut robot, at);
-    let picks = cfg!(target_os = "macos");
+    let picks = TextEditingPlatform::current() == TextEditingPlatform::MacOs;
     let offered: &[&str] = if picks {
         &["Copy", "Select all"]
     } else {

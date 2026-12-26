@@ -587,7 +587,7 @@ fn place(
     geometry: &ImeCaretGeometry,
     placement: &Placement,
 ) -> Result<(), JsValue> {
-    let text = geometry.range_rect(0, geometry.caret_xs.len().saturating_sub(1));
+    let text = geometry.range_rect(0, geometry.caret_xs().len().saturating_sub(1));
     let rect = placement.rect(AccessibilityRect::new(
         text.x,
         text.y,

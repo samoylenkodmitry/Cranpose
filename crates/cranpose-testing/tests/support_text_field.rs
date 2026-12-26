@@ -17,8 +17,8 @@ pub(crate) const SHIFT: Modifiers = Modifiers {
     ..Modifiers::NONE
 };
 
-/// The platform's command key: Cmd on macOS, Ctrl elsewhere.
-pub(crate) const COMMAND: Modifiers = if cfg!(target_os = "macos") {
+/// The platform's command key: Cmd on Apple platforms, Ctrl elsewhere.
+pub(crate) const COMMAND: Modifiers = if cfg!(target_vendor = "apple") {
     Modifiers {
         meta: true,
         ..Modifiers::NONE

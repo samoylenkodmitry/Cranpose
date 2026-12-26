@@ -330,6 +330,18 @@ fn make_reshape(ctx: ReshapeContext) -> ReshapeFn {
     })
 }
 
+fn configure_web_app(
+    app: &mut AppShell<WebRenderer>,
+    window: &web_sys::Window,
+    settings: &AppSettings,
+) {
+    app.set_semantics_enabled(settings.web_accessibility_on_start);
+    if super::context_click::is_apple_host(window) {
+        app.set_text_editing_platform(cranpose_ui::TextEditingPlatform::MacOs);
+    }
+    settings.developer_tools.install(app);
+}
+
 /// Runs a web Compose application with WebGPU, WebGL2, or CPU 2D canvas rendering.
 ///
 /// Called by `AppLauncher::run_web()`. This is the framework-level
@@ -418,9 +430,7 @@ pub async fn run(
         (css_width as f32, css_height as f32),
         initial_display_scale(&window, unpacked.effective_scale as f32),
     )));
-    app.borrow_mut()
-        .set_semantics_enabled(settings.web_accessibility_on_start);
-    settings.developer_tools.install(&mut app.borrow_mut());
+    configure_web_app(&mut app.borrow_mut(), &window, &settings);
     let platform = Rc::new(RefCell::new(WebPlatform::default()));
     platform.borrow_mut().set_scale_factor(scale_factor);
 
