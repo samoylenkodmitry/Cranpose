@@ -73,7 +73,7 @@ impl Marks {
     pub(super) fn own_marks_span(&self, id: RecordId) -> Span {
         self.entries
             .get(&id)
-            .map_or(Span::default(), |entry| entry.own_marks)
+            .map_or_default(|entry| entry.own_marks)
     }
 
     #[inline]

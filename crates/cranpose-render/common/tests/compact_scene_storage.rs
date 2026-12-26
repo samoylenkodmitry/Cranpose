@@ -17,6 +17,9 @@ use cranpose_ui_graphics::{CornerRadii, DrawPrimitive, Rect};
 
 use crate::scene_probe::{fresh_graph, initial_graph, solid_rects, update_scene};
 
+// Hands a state out of the composition to the test.
+type StateSlot<T> = Rc<Cell<Option<MutableState<T>>>>;
+
 const VIEWPORT: Size = Size::new(400.0, 400.0);
 
 fn first_shape_primitives(layer: LayerRef<'_>) -> (bool, Vec<DrawPrimitive>, Option<Rect>) {
@@ -50,7 +53,7 @@ enum BgKind {
 
 #[test]
 fn background_transitions_between_solid_fill_and_chunked_shapes_stay_identical_to_fresh() {
-    let slot: Rc<Cell<Option<MutableState<BgKind>>>> = Rc::default();
+    let slot: StateSlot<BgKind> = Rc::default();
     let handle = Rc::clone(&slot);
     let mut composition = run_test_composition(move || {
         let kind = cranpose_core::remember(|| {
@@ -205,7 +208,7 @@ fn solid_background_gpu_record_matches_shape_recorder_bit_for_bit() {
 
 #[test]
 fn owned_leaf_updates_cleanly_across_large_and_fractional_coordinates() {
-    let offset_slot: Rc<Cell<Option<MutableState<(f32, f32)>>>> = Rc::default();
+    let offset_slot: StateSlot<(f32, f32)> = Rc::default();
     let handle = Rc::clone(&offset_slot);
     let mut composition = run_test_composition(move || {
         let offset =
@@ -273,7 +276,7 @@ fn first_text_rect_and_clip(layer: LayerRef<'_>) -> Option<(Rect, Option<Rect>)>
 
 #[test]
 fn padded_text_rect_and_clip_transitions_match_fresh_scene() {
-    let pad_slot: Rc<Cell<Option<MutableState<(f32, f32, Option<f32>)>>>> = Rc::default();
+    let pad_slot: StateSlot<(f32, f32, Option<f32>)> = Rc::default();
     let handle = Rc::clone(&pad_slot);
     let mut composition = run_test_composition(move || {
         let cfg = cranpose_core::remember(|| {

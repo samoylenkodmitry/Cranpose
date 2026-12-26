@@ -331,7 +331,7 @@ impl OwnedLeaves {
         self.pool.pack_mapped(
             self.rows.iter_mut(),
             |row| row.span(),
-            |row, span| row.set_span(span),
+            ParentLeaves::set_span,
         );
         self.rows.trim_growth_slack();
         self.pool.trim_growth_slack();
