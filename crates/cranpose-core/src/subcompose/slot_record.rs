@@ -1,13 +1,16 @@
 use std::{any::Any, rc::Rc};
 
+use smallvec::SmallVec;
+
 use crate::{CallbackHolder, NodeId, RecomposeScope, SlotsHost};
 
 // What the state keeps for one slot, found with one lookup: activating a
 // kept slot reads all of it.
 #[derive(Default)]
 pub(super) struct SlotRecord {
-    // The root nodes the slot's content composed, once it composed.
-    pub(super) nodes: Option<Vec<NodeId>>,
+    // The root nodes the slot's content composed, stored inline for the common
+    // 1- or 2-root case.
+    pub(super) nodes: SmallVec<[NodeId; 2]>,
     // The recompose scopes of the slot's content.
     pub(super) scopes: Option<Vec<RecomposeScope>>,
     // The slot is active: the last pass kept it, or the current one did.
@@ -42,7 +45,7 @@ impl SlotRecord {
 
     // Whether the record holds nothing a later pass reads.
     pub(super) fn is_empty(&self) -> bool {
-        self.nodes.is_none()
+        self.nodes.is_empty()
             && self.scopes.is_none()
             && !self.live
             && self.reusable_nodes == 0
@@ -55,12 +58,9 @@ impl SlotRecord {
     }
 
     pub(super) fn remove_node(&mut self, node_id: NodeId) {
-        if let Some(nodes) = self.nodes.as_mut() {
-            nodes.retain(|candidate| *candidate != node_id);
-            if nodes.is_empty() {
-                self.nodes = None;
-                self.scopes = None;
-            }
+        self.nodes.retain(|candidate| *candidate != node_id);
+        if self.nodes.is_empty() {
+            self.scopes = None;
         }
     }
 
@@ -82,9 +82,8 @@ impl SlotRecord {
         composition: Option<Rc<SlotsHost>>,
         callback: Option<CallbackHolder>,
     ) -> Option<Rc<SlotsHost>> {
-        let nodes = self.nodes.get_or_insert_default();
-        if !nodes.contains(&node_id) {
-            nodes.push(node_id);
+        if !self.nodes.contains(&node_id) {
+            self.nodes.push(node_id);
         }
         self.capture_key = None;
         self.composed_generation = None;
