@@ -34,6 +34,7 @@ mod function;
 mod generate;
 mod line;
 mod partial;
+mod parts;
 mod reads;
 mod rust_source;
 mod short_names;
