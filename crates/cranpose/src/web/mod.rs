@@ -54,6 +54,8 @@ mod keys;
 pub(crate) mod lifecycle;
 #[cfg(target_arch = "wasm32")]
 mod no_gpu;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod number_text;
 #[cfg(all(target_arch = "wasm32", feature = "renderer-wgpu"))]
 pub(crate) mod pipeline_landing;
 #[cfg(all(target_arch = "wasm32", feature = "renderer-pixels"))]
