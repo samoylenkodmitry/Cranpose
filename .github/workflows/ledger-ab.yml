@@ -1,0 +1,26 @@
+name: Ledger A/B
+run-name: run ${{ inputs.head }}
+on:
+  workflow_dispatch:
+    inputs:
+      base: {type: string, required: true}
+      head: {type: string, required: true}
+      rows: {type: string}
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  run:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/checks-machine
+        with:
+          check: clippy
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers xvfb > /dev/null
+      - name: Run
+        env:
+          COMMAND: ${{ inputs.rows }}
+        run: bash -o pipefail -c "$COMMAND"
