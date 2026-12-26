@@ -13,9 +13,9 @@ use cranpose::{
 };
 use cranpose_ui::text::TextUnit;
 use cranpose_ui_graphics::{
-    Brush, CutDirection, GradientBlurDirection, GradientBlurProfile, GradientCutMaskSpec,
-    GradientFadeMaskSpec, GraphicsLayer, RenderEffect, gradient_cut_mask_effect,
-    gradient_fade_dst_out_effect, rounded_alpha_mask_effect,
+    Brush, CutDirection, DrawStyle, GradientBlurDirection, GradientBlurProfile,
+    GradientCutMaskSpec, GradientFadeMaskSpec, GraphicsLayer, Path, Point, RenderEffect,
+    gradient_cut_mask_effect, gradient_fade_dst_out_effect, rounded_alpha_mask_effect,
 };
 use wasm_bindgen::prelude::*;
 
@@ -254,6 +254,60 @@ fn GlassFirst(opened: bool) {
     });
 }
 
+// An area of 24 slices under a curve that starts `inset` from the left. Its
+// sides stand between the edges of the pixels.
+fn area(inset: f32) -> Path {
+    let mut path = Path::new();
+    path.move_to(Point::new(inset, 90.0));
+    for step in 0..=24u8 {
+        let along = f32::from(step);
+        let height = 45.0 + 35.0 * (along * 0.7 + inset).sin();
+        path.line_to(Point::new(inset + along * 6.3, 90.0 - height));
+    }
+    path.line_to(Point::new(inset + 24.0 * 6.3, 90.0));
+    path.close();
+    path
+}
+
+#[composable]
+fn PathCanvas(modifier: Modifier) {
+    let place = modifier.size(Size::new(200.0, 90.0));
+    Canvas(place, |scope| {
+        let ink = Color(0.1, 0.3, 0.8, 0.6);
+        let ramp = |colors| Brush::vertical_gradient(colors, 0.0, 90.0);
+        let two = vec![Color::RED.with_alpha(0.8), Color::GREEN.with_alpha(0.2)];
+        let three = vec![Color::BLUE, Color::GREEN.with_alpha(0.5), Color::RED];
+        for (inset, brush) in [
+            (3.4, Brush::solid(ink)),
+            (12.7, ramp(two)),
+            (23.2, ramp(three)),
+            (41.6, Brush::solid(ink)),
+        ] {
+            scope.draw_path(&area(inset), brush, DrawStyle::Fill);
+        }
+    });
+}
+
+// Path fills one over the other: alone, under a rounded clip and turned. A click
+// moves them all down, the next one back.
+#[composable]
+fn Paths() {
+    let down = rememberMutableStateOf(|| false);
+    let page = Modifier::empty().graphics_layer(move || GraphicsLayer {
+        translation_y: if down.get() { 9.0 } else { 0.0 },
+        ..GraphicsLayer::default()
+    });
+    let page = page.clickable(move |_| down.set(!down.get()));
+    Column(page, ColumnSpec::default(), || {
+        PathCanvas(Modifier::empty());
+        PathCanvas(Modifier::empty().rounded_corners(30.0).clip_to_bounds());
+        PathCanvas(Modifier::empty().graphics_layer(|| GraphicsLayer {
+            rotation_z: 7.0,
+            ..GraphicsLayer::default()
+        }));
+    });
+}
+
 // Asks for every frame and changes nothing in it.
 #[composable]
 fn FrameLoop() {
@@ -286,6 +340,11 @@ pub async fn run_app_glass_first(canvas_id: &str) -> Result<(), JsValue> {
 #[wasm_bindgen]
 pub async fn run_app_later_screen(canvas_id: &str) -> Result<(), JsValue> {
     run(canvas_id, || GlassFirst(true)).await
+}
+
+#[wasm_bindgen]
+pub async fn run_app_paths(canvas_id: &str) -> Result<(), JsValue> {
+    run(canvas_id, Paths).await
 }
 
 #[wasm_bindgen]

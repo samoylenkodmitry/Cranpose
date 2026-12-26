@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 use crate::{
     DrawPlacement, DrawScope, DrawScopeDefault, DrawTextStyle, ImageBitmap, ImageSampling, Size,

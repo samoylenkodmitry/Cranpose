@@ -429,7 +429,9 @@ struct Uniforms {
     reserved: vec2<f32>,
     inverse: vec4<f32>,
     origin: vec2<f32>,
-    origin_reserved: vec2<f32>,
+    // Where the bodies and the curves of a stored run's records begin behind
+    // its brushes, in vectors.
+    record_columns: vec2<f32>,
     placement: Placement,
 }
 
@@ -1211,31 +1213,105 @@ fn flat_slice_vertex(record: ShapeRecord, local: u32, instance: u32) -> FlatSlic
     return out;
 }
 
-@vertex
-fn vs_record_slice(
-    @builtin(vertex_index) vertex_idx: u32,
-    @builtin(instance_index) instance: u32,
-    input: ShapeRecordInput,
-) -> SliceOutput {
-    return flat_slice_vertex(shape_record(input), vertex_idx, instance).slice;
+// Two neighbours among the upright sides of a path's slices, which bound a
+// slice unless the first ends its slices.
+struct SliceSides {
+    @location(0) near: vec4<u32>,
+    @location(1) far: vec4<u32>,
+}
+
+const SIDE_PATH_MASK: u32 = 0x0FFFFFFFu;
+const SIDE_OPEN_SHIFT: u32 = 28u;
+const SIDE_ENDS: u32 = 0x40000000u;
+
+// A slice as a record, and the instance of its path among the records.
+struct PathSlice {
+    record: ShapeRecord,
+    instance: u32,
+}
+
+// What the slices of a path share.
+struct PathFill {
+    // The brush, the flags, the placement and the instance.
+    words: vec4<u32>,
+    color: vec4<u32>,
+    brush_rect: vec4<u32>,
+}
+
+// The fill of the path that a side names: a row of the brush table, or in a
+// stored run the path's record, whose columns stand behind the brushes.
+fn path_fill(path: u32) -> PathFill {
+    if (SHAPE_TIER == TIER_STORE) {
+        let columns = vec2<u32>(uniforms.record_columns);
+        let body = columns.x + path * 4u;
+        let words = brush_words[body + 2u];
+        return PathFill(
+            vec4<u32>(words.z, words.y, 0u, path),
+            brush_words[body + 1u],
+            brush_words[columns.y + path * 2u],
+        );
+    }
+    let row = path * 3u;
+    return PathFill(brush_words[row], brush_words[row + 1u], brush_words[row + 2u]);
+}
+
+// The slice between two sides.
+fn path_slice(input: SliceSides) -> PathSlice {
+    let fill = path_fill(input.near.w & SIDE_PATH_MASK);
+    let open = ((input.near.w >> SIDE_OPEN_SHIFT) & 3u) << RECORD_JOIN_SHIFT;
+    let ends = select(0u, RECORD_ARC_DEGENERATE, (input.near.w & SIDE_ENDS) != 0u);
+    let near = bitcast<vec3<f32>>(input.near.xyz);
+    let far = bitcast<vec3<f32>>(input.far.xyz);
+    return PathSlice(
+        ShapeRecord(
+            vec4<f32>(0.0),
+            bitcast<vec4<f32>>(fill.brush_rect),
+            bitcast<vec4<f32>>(fill.color),
+            0.0,
+            fill.words.y | open | ends,
+            fill.words.x,
+            fill.words.z,
+            vec4<f32>(near.y, far.y, near.z, far.z),
+            vec4<f32>(near.x, far.x, 0.0, 0.0),
+        ),
+        fill.words.w,
+    );
 }
 
 @vertex
-fn vs_record_gradient_slice(
+fn vs_side(@builtin(vertex_index) vertex_idx: u32, input: SliceSides) -> VertexOutput {
+    let slice = path_slice(input);
+    return placed_record_vertex(slice.record, vertex_idx, slice.instance);
+}
+
+@vertex
+fn vs_side_solid(@builtin(vertex_index) vertex_idx: u32, input: SliceSides) -> SolidOutput {
+    let slice = path_slice(input);
+    return solid_output(placed_record_vertex(slice.record, vertex_idx, slice.instance));
+}
+
+@vertex
+fn vs_side_slice(@builtin(vertex_index) vertex_idx: u32, input: SliceSides) -> SliceOutput {
+    let slice = path_slice(input);
+    return flat_slice_vertex(slice.record, vertex_idx, slice.instance).slice;
+}
+
+@vertex
+fn vs_side_gradient_slice(
     @builtin(vertex_index) vertex_idx: u32,
-    @builtin(instance_index) instance: u32,
-    input: ShapeRecordInput,
+    input: SliceSides,
 ) -> GradientSliceOutput {
-    return gradient_slice_vertex(shape_record(input), vertex_idx, instance);
+    let slice = path_slice(input);
+    return gradient_slice_vertex(slice.record, vertex_idx, slice.instance);
 }
 
 @vertex
-fn vs_record_rounded_slice(
+fn vs_side_rounded_slice(
     @builtin(vertex_index) vertex_idx: u32,
-    @builtin(instance_index) instance: u32,
-    input: ShapeRecordInput,
+    input: SliceSides,
 ) -> RoundedSliceOutput {
-    let slice = gradient_slice_vertex(shape_record(input), vertex_idx, instance);
+    let of_path = path_slice(input);
+    let slice = gradient_slice_vertex(of_path.record, vertex_idx, of_path.instance);
     let clipped = (placement.flags & PLACEMENT_CLIPPED) != 0u;
     let clip = CornerClip(
         slice.clip_rect.xy + slice.clip_rect.zw * 0.5,

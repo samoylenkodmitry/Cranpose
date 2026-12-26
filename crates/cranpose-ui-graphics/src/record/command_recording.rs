@@ -5,13 +5,13 @@ use bytemuck::Zeroable;
 use super::{
     ArcRecordArgs, BrushRecord, CAP_SHIFT, ContentMarkers, DrawGroups, GradientStopRecord,
     RECORD_KIND_LINE, RecordLane, RecordSegment, RecordTables, Recorded, RecordingSummary, RowRun,
-    ShapeRecord, ShapeRecorder, brush_of, line_body, line_curve, materialize_shape, pack_flags,
-    parts_primitives_with_markers, parts_segment_primitives, primitive_coverage_rect, union_rect,
+    ShapeRecord, ShapeRecorder, brush_of, line_body, line_curve, pack_flags, parts_primitives,
+    parts_primitives_with_markers, primitive_coverage_rect, union_rect, visit_shapes,
 };
 use crate::{
     ArcGeometry, BlendMode, Brush, CornerRadii, DrawGroup, DrawPlacement, DrawPrimitive, FxHasher,
     GroupMarker, LineGeometry, Point, Rect, RenderHash, ShapeRecordBody, ShapeRecordCurve,
-    ShapeRecords, Stroke, StrokeCap, Trapezoid,
+    ShapeRecords, SliceSide, Stroke, StrokeCap,
 };
 
 /// A completed draw command with shared shape data, ordered segments and
@@ -398,8 +398,13 @@ impl CommandRecording {
     /// The primitives inside `segments`, materialised in recorded order,
     /// content markers left out.
     pub fn primitives(&self, segments: Range<u32>) -> impl Iterator<Item = DrawPrimitive> + '_ {
-        self.segments_in(&segments)
-            .flat_map(|segment| self.segment_primitives(segment, ContentMarkers::Skipped))
+        let segments = self.segments_in(&segments);
+        parts_primitives(
+            &self.shapes,
+            &self.content,
+            segments,
+            ContentMarkers::Skipped,
+        )
     }
 
     /// Runs `visit` on each primitive [`Self::primitives`] yields for
@@ -409,9 +414,7 @@ impl CommandRecording {
         for segment in self.segments_in(&segments) {
             let entries = segment.range();
             match segment.lane {
-                RecordLane::Shapes => {
-                    entries.for_each(|index| visit(self.materialize_shape(index)));
-                }
+                RecordLane::Shapes => visit_shapes(&self.shapes, segment, &mut visit),
                 RecordLane::Others => {
                     entries.for_each(|index| visit(self.content.others[index].clone()));
                 }
@@ -437,19 +440,6 @@ impl CommandRecording {
     /// included.
     pub fn into_primitives_with_markers(self) -> Vec<DrawPrimitive> {
         self.primitives_with_markers().collect()
-    }
-
-    fn segment_primitives<'a>(
-        &'a self,
-        segment: &RecordSegment,
-        markers: ContentMarkers,
-    ) -> impl Iterator<Item = DrawPrimitive> + use<'a> {
-        parts_segment_primitives(&self.shapes, &self.content, segment, markers)
-    }
-
-    /// The exact [`DrawPrimitive`] the record was made from.
-    pub fn materialize_shape(&self, index: usize) -> DrawPrimitive {
-        materialize_shape(&self.shapes, index)
     }
 
     /// The brush of a record: its solid colour, or the gradient rebuilt
@@ -685,20 +675,17 @@ impl<'a> CommandRecorder<'a> {
         }
     }
 
-    /// Records the slices of a path fill a draw scope cut; see
-    /// [`ShapeRecorder::push_trapezoids`].
-    pub fn push_trapezoids(
+    pub(crate) fn push_path(
         &mut self,
         brush_rect: Rect,
-        trapezoids: &[Trapezoid],
+        sides: &[SliceSide],
         brush: &Brush,
         blend: BlendMode,
     ) {
-        if trapezoids.is_empty() {
+        if sides.is_empty() {
             return;
         }
-        self.shapes
-            .push_trapezoids(brush_rect, trapezoids, brush, blend);
+        self.shapes.push_path(brush_rect, sides, brush, blend);
         self.note_shape();
     }
 

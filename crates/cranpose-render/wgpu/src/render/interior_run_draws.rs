@@ -1,7 +1,7 @@
 #[cfg(test)]
 use smallvec::SmallVec;
 
-use super::{PlannedRunDraw, RunTier, ShapeTurns};
+use super::{PlannedRunDraw, RunTier, ShapeTurns, run_draws::Instances};
 use crate::run_store::{ArcTrig, RunDrawCall};
 
 // Interiors of one tier differ in their pipelines by their turns alone.
@@ -50,13 +50,16 @@ impl Iterator for InteriorRunDraws<'_> {
             open.start = draw.records.start;
             if draw.occluders {
                 match &mut open.span {
-                    Some(span) => span.records.start = draw.records.start,
-                    None => {
+                    Some(PlannedRunDraw {
+                        instances: Instances::Records(records),
+                        ..
+                    }) => records.start = draw.records.start,
+                    _ => {
                         open.span = Some(PlannedRunDraw {
                             key,
                             band_class: draw.band_class,
                             indices: 0..cranpose_ui_graphics::strip_indices(1),
-                            records: draw.records.clone(),
+                            instances: Instances::Records(draw.records.clone()),
                             arc_trig: ArcTrig::Written,
                         });
                     }

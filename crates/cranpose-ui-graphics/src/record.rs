@@ -1,11 +1,11 @@
-use std::{hash::Hash, ops::Range, sync::Arc};
+use std::{hash::Hash, ops::Range};
 
 use bytemuck::{Pod, Zeroable};
 
 use crate::{
     ArcGeometry, BlendMode, Brush, Color, CornerRadii, DrawPrimitive, GroupMarker, LineGeometry,
-    Point, Rect, ShapeRecordBody, ShapeRecordCurve, Stroke, StrokeCap, StrokeJoin, TAU, TileMode,
-    Trapezoid, arc_band,
+    Point, Rect, ShapeRecordBody, ShapeRecordCurve, SliceSide, Stroke, StrokeCap, StrokeJoin, TAU,
+    TileMode, arc_band,
     float::{at_least, within},
     vertex_gradient,
 };
@@ -13,7 +13,9 @@ use crate::{
 mod band_ring;
 mod command_recording;
 mod draw_groups;
+mod gradient_lists;
 mod materialize;
+mod path_records;
 mod record_tables;
 mod row_run;
 mod shape_spans;
@@ -22,9 +24,9 @@ use band_ring::{BandRing, vertex_pixels};
 use command_recording::RecordingContent;
 pub use command_recording::{CommandRecorder, CommandRecording, LineRun};
 use draw_groups::DrawGroups;
+use gradient_lists::{Gradient, GradientLists, GradientSource, color_row};
 use materialize::{
-    ContentMarkers, brush_of, materialize_shape, parts_primitives_with_markers,
-    parts_segment_primitives,
+    ContentMarkers, brush_of, parts_primitives, parts_primitives_with_markers, visit_shapes,
 };
 pub use record_tables::RecordTables;
 use row_run::{RowRun, line_body, line_curve};
@@ -54,8 +56,9 @@ pub(crate) const ARC_BANDED_BIT: u32 = 1 << 20;
 const BAND_CLASS_SHIFT: u32 = 21;
 const BAND_CLASS_MASK: u32 = 0b111;
 pub(crate) const VERTEX_GRADIENT_BIT: u32 = 1 << 24;
-const OPEN_LEFT_BIT: u32 = 1 << JOIN_SHIFT;
-const OPEN_RIGHT_BIT: u32 = 2 << JOIN_SHIFT;
+pub(crate) const OPEN_LEFT_BIT: u32 = 1 << JOIN_SHIFT;
+pub(crate) const OPEN_RIGHT_BIT: u32 = 2 << JOIN_SHIFT;
+pub(crate) const PATH_BIT: u32 = 1 << 26;
 const RECT_FILL_MASK: u32 = STROKED_BIT | (RECORD_KIND_ARC << KIND_SHIFT);
 const NO_SEGMENT_KEY: u32 = u32::MAX;
 
@@ -323,7 +326,7 @@ impl ShapeRecord {
 
     /// The blend mode the shape is composited with.
     pub fn blend_mode(&self) -> BlendMode {
-        BlendMode::ALL[((self.flags >> BLEND_SHIFT) & BLEND_MASK) as usize]
+        blend_of(self.flags)
     }
 
     /// The cap of the normalised arc band.
@@ -421,20 +424,6 @@ impl ShapeRecord {
         })
     }
 
-    /// The slice of a path fill the fragment stage draws; `None` for any
-    /// other kind. Its corners ride in the arc column, its sides in the
-    /// curve's, and the rect its brush resolves against in the radii.
-    pub fn trapezoid(&self) -> Option<Trapezoid> {
-        is_trapezoid(self.flags).then(|| Trapezoid {
-            left: self.arc_normalized[0],
-            right: self.arc_normalized[1],
-            top: [self.arc[0], self.arc[1]],
-            bottom: [self.arc_band[2], self.arc_band[3]],
-            open_left: self.flags & OPEN_LEFT_BIT != 0,
-            open_right: self.flags & OPEN_RIGHT_BIT != 0,
-        })
-    }
-
     /// The normalised band the fragment stage draws; `None` for rects.
     pub fn arc_geometry(&self) -> Option<ArcGeometry> {
         (self.kind() == RECORD_KIND_ARC).then(|| ArcGeometry {
@@ -491,11 +480,8 @@ fn inset_area(width: f32, height: f32, less_width: f32, less_height: f32) -> f32
     at_least(width - less_width, 0.0) * at_least(height - less_height, 0.0)
 }
 
-/// Whether a record is a rounded fill whose bands cover at least half of
-/// its rect: a gradient batch tests them per fragment (see
-/// [`band_interior_area`]), and a solid one tests no interior.
-/// The rect a record's pixels reach, [`ShapeRecord::coverage_rect`], for
-/// any record but a line: its rect grown by half a stroke's width.
+// The rect that a record's pixels reach, for any record but a line: its rect
+// grown by half a stroke's width.
 fn record_coverage(body: &ShapeRecordBody) -> Rect {
     let half_stroke = if body.flags & STROKED_BIT != 0 {
         body.stroke_width * 0.5
@@ -505,6 +491,9 @@ fn record_coverage(body: &ShapeRecordBody) -> Rect {
     expand_rect(row_rect(body.rect), half_stroke)
 }
 
+// Whether a record is a rounded fill whose bands cover at least half of its
+// rect: a gradient batch tests them per fragment (see `band_interior_area`).
+// A solid one tests no interior.
 fn interior_repays(body: &ShapeRecordBody, curve: &ShapeRecordCurve) -> bool {
     if record_fragment_kind(body.flags) != FRAGMENT_KIND_FILL {
         return false;
@@ -576,6 +565,16 @@ const TILE_MODES: [TileMode; 4] = [
     TileMode::Mirror,
     TileMode::Decal,
 ];
+
+fn segment_key(lane: RecordLane, blend: BlendMode, shading: BrushShading, slice: bool) -> u32 {
+    ((lane as u32) << 16) | (u32::from(slice) << 15) | ((blend as u32) << 2) | shading as u32
+}
+
+// The blend mode in a record's flags.
+#[inline]
+fn blend_of(flags: u32) -> BlendMode {
+    BlendMode::ALL[((flags >> BLEND_SHIFT) & BLEND_MASK) as usize]
+}
 
 #[inline]
 fn pack_flags(kind: u32, stroke: Option<Stroke>, blend: BlendMode, band_cap: StrokeCap) -> u32 {
@@ -715,6 +714,12 @@ impl RecordSegment {
         self.start as usize..(self.start + self.count) as usize
     }
 
+    /// Whether the segment holds path fills, and so nothing else.
+    #[inline]
+    pub fn holds_paths(&self) -> bool {
+        self.lane == RecordLane::Shapes && self.kinds == 1 << FRAGMENT_KIND_TRAPEZOID
+    }
+
     /// The one kind every record of the segment has, if they agree.
     pub fn uniform_kind(&self) -> Option<u32> {
         (self.kinds.count_ones() == 1).then(|| self.kinds.trailing_zeros())
@@ -851,13 +856,6 @@ impl Default for ShapeRecorder {
     fn default() -> Self {
         Self::with_tables(RecordTables::default())
     }
-}
-
-// A gradient's colours and stop positions.
-#[derive(Clone, Debug)]
-struct GradientLists {
-    colors: Arc<[Color]>,
-    stops: Option<Arc<[f32]>>,
 }
 
 impl PartialEq for ShapeRecorder {
@@ -1014,7 +1012,7 @@ impl ShapeRecorder {
                 brush,
                 trapezoid,
             } => {
-                self.push_trapezoids(rect, &[trapezoid], &brush, blend_mode);
+                self.push_path(rect, &SliceSide::pair_of(&trapezoid), &brush, blend_mode);
                 trapezoid.bounds()
             }
             other => return Recorded::Other(other),
@@ -1068,39 +1066,6 @@ impl ShapeRecorder {
         let shading = self.brush_shading(&body, &curve);
         self.push_shaded(body, curve, [0.0; 4], (blend, shading), None);
         bounds
-    }
-
-    /// Records the slices of a path fill, each painted by `brush` resolved
-    /// against `brush_rect`. The brush is interned once for them all. A slice's corners ride in the arc
-    /// column; its sides and width, which is never zero, in the curve's
-    /// normalised column, so no slice's row equals a band's, whose trig
-    /// the GPU writes into its radii; and the brush rect in the radii.
-    pub fn push_trapezoids(
-        &mut self,
-        brush_rect: Rect,
-        trapezoids: &[Trapezoid],
-        brush: &Brush,
-        blend: BlendMode,
-    ) {
-        let (handle, color) = self.intern_brush(brush);
-        let flags = pack_flags(RECORD_KIND_LINE, None, blend, StrokeCap::Butt)
-            | (TRAPEZOID_CAP << CAP_SHIFT);
-        let radii = rect_row(brush_rect);
-        // Every slice shares the brush and the rect it resolves against, so
-        // one shading serves them all.
-        let shading = self.brush_shading(
-            &ShapeRecordBody {
-                brush: handle,
-                flags,
-                ..ShapeRecordBody::zeroed()
-            },
-            &ShapeRecordCurve {
-                radii,
-                arc_normalized: [0.0; 4],
-            },
-        );
-        let brush = (handle, color);
-        RowRun::new(blend, shading).push_trapezoids(self, trapezoids, brush, flags, radii);
     }
 
     /// Records a rect with `brush`, as an outline when `stroke` is `Some`. Returns the rect the
@@ -1414,10 +1379,7 @@ impl ShapeRecorder {
         shading: BrushShading,
         slice: bool,
     ) -> bool {
-        let key = ((lane as u32) << 16)
-            | (u32::from(slice) << 15)
-            | ((blend as u32) << 2)
-            | shading as u32;
+        let key = segment_key(lane, blend, shading, slice);
         let extend = key == self.last_segment_key;
         self.last_segment_key = key;
         extend
@@ -1477,99 +1439,21 @@ impl ShapeRecorder {
     fn intern_brush(&mut self, brush: &Brush) -> (u32, [f32; 4]) {
         match brush {
             Brush::Solid(color) => (0, [color.0, color.1, color.2, color.3]),
-            gradient => self.intern_gradient(gradient),
+            gradient => self.intern_gradient(GradientSource::Brush(gradient)),
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn intern_gradient(&mut self, brush: &Brush) -> (u32, [f32; 4]) {
-        let (kind, tile_mode, params, colors, stops) = match brush {
-            Brush::Solid(color) => return (0, [color.0, color.1, color.2, color.3]),
-            Brush::LinearGradient {
-                colors,
-                stops,
-                start,
-                end,
-                tile_mode,
-            } => (
-                BRUSH_KIND_LINEAR,
-                *tile_mode,
-                [start.x, start.y, end.x, end.y],
-                colors,
-                stops,
-            ),
-            Brush::RadialGradient {
-                colors,
-                stops,
-                center,
-                radius,
-                tile_mode,
-            } => (
-                BRUSH_KIND_RADIAL,
-                *tile_mode,
-                [center.x, center.y, *radius, 0.0],
-                colors,
-                stops,
-            ),
-            Brush::SweepGradient {
-                colors,
-                stops,
-                center,
-            } => (
-                BRUSH_KIND_SWEEP,
-                TileMode::Clamp,
-                [center.x, center.y, 0.0, 0.0],
-                colors,
-                stops,
-            ),
+    fn intern_gradient(&mut self, source: GradientSource<'_>) -> (u32, [f32; 4]) {
+        let gradient = match source {
+            GradientSource::Gradient(gradient) => *gradient,
+            GradientSource::Brush(brush) => match Gradient::of(brush) {
+                Some(gradient) => gradient,
+                None => return (0, color_row(brush.colors())),
+            },
         };
-        let tables = self.tables_mut().gradients_mut();
-        let stop_start = tables.stops.len() as u32;
-        let count = colors.len();
-        let positions = stops.as_deref().filter(|values| values.len() == count);
-        for (index, color) in colors.iter().enumerate() {
-            let position = positions.map_or_else(
-                || {
-                    if count <= 1 {
-                        0.0
-                    } else {
-                        index as f32 / (count - 1) as f32
-                    }
-                },
-                |values| values[index],
-            );
-            tables.stops.push(GradientStopRecord {
-                color: [color.0, color.1, color.2, color.3],
-                position: [position, 0.0, 0.0, 0.0],
-            });
-        }
-        let (explicit_start, explicit_len) = match stops {
-            Some(values) => {
-                let start = tables.explicit_stops.len() as u32;
-                tables.explicit_stops.extend_from_slice(values);
-                (start, values.len() as u32)
-            }
-            None => (0, NO_EXPLICIT_STOPS),
-        };
-        let record = BrushRecord {
-            kind,
-            tile_mode: tile_mode as u32,
-            stop_start,
-            stop_count: count as u32,
-            params,
-            explicit_start,
-            explicit_len,
-            reserved: [0; 2],
-        };
-        tables.brushes.push(record);
-        let handle = tables.brushes.len() as u32;
-        self.gradient_lists.push(GradientLists {
-            colors: Arc::clone(colors),
-            stops: stops.clone(),
-        });
-        let first = colors.first().copied().unwrap_or(Color(0.0, 0.0, 0.0, 0.0));
-        (handle, [first.0, first.1, first.2, first.3])
+        (self.push_gradient(gradient), color_row(gradient.colors))
     }
 }
 
@@ -1642,11 +1526,11 @@ fn union_rect(a: Rect, b: Rect) -> Rect {
     }
 }
 
-fn rect_row(rect: Rect) -> [f32; 4] {
+pub(crate) fn rect_row(rect: Rect) -> [f32; 4] {
     [rect.x, rect.y, rect.width, rect.height]
 }
 
-fn row_rect(row: [f32; 4]) -> Rect {
+pub(crate) fn row_rect(row: [f32; 4]) -> Rect {
     Rect {
         x: row[0],
         y: row[1],

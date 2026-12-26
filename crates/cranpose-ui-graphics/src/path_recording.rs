@@ -100,7 +100,7 @@ fn record_stroke_outline(
             let mut slicer = state.path_slicer.borrow_mut();
             slicer
                 .slice_sides(pos, neg)
-                .map(|slices| recording.push_trapezoids(brush_rect, slices, brush, blend_mode))
+                .map(|sides| recording.push_path(brush_rect, sides, brush, blend_mode))
                 .is_some()
         });
         if sliced {
@@ -186,7 +186,7 @@ fn record_path_fill(
         let contours = path.iter().map(|contour| contour.points.as_slice());
         slicer
             .slice(contours, PathFillRule::NonZero)
-            .map(|slices| recording.push_trapezoids(brush_rect, slices, brush, blend_mode))
+            .map(|sides| recording.push_path(brush_rect, sides, brush, blend_mode))
             .is_some()
     });
     if !sliced {

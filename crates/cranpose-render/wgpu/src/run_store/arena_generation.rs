@@ -1,8 +1,8 @@
 // One set of the arena's buffers, and the chunks that a frame places in it.
 
 use super::{
-    BRUSH_BUFFER, BUFFER_COUNT, ELEMENT_SIZES, LABELS, PLACEMENT_BUFFER, RunBufferMode,
-    STOP_BUFFER, buffer_usage,
+    ArenaUpload, BRUSH_BUFFER, BUFFER_COUNT, LABELS, PLACEMENT_BUFFER, RunBufferMode, STOP_BUFFER,
+    buffer_usage,
 };
 use crate::{
     arc_trig_fill::TrigBindings,
@@ -108,38 +108,26 @@ impl ArenaGeneration {
         self.bindings = bindings;
     }
 
-    // Places `bytes` at `offset` of `table`: staged for the frame's copy, or
-    // written where the buffer is mapped. The bodies and the curves of the
-    // records go in the order of `records`, the other tables as they lie.
+    // Places what `table`'s buffer takes of `tables` at `offset`: staged for
+    // the frame's copy, or written where the buffer is mapped.
     pub(super) fn write(
         &mut self,
         table: usize,
         offset: u64,
-        (bytes, records): (&[u8], &[std::ops::Range<u32>]),
+        tables: &ArenaUpload<'_>,
         upload: UploadMode,
     ) -> FrameCommandStats {
-        self.cursors[table] = offset + bytes.len() as u64;
-        let size = ELEMENT_SIZES[table];
-        let whole = 0..u32::try_from(bytes.len() / size).expect("a table's elements fit in u32");
-        let ranges = if table < BRUSH_BUFFER {
-            records
-        } else {
-            std::slice::from_ref(&whole)
-        };
-        let parts = ranges
-            .iter()
-            .map(|range| &bytes[range.start as usize * size..range.end as usize * size]);
+        let (len, parts) = (tables.len(table), tables.parts(table));
+        self.cursors[table] = offset + len as u64;
         match upload {
             UploadMode::Copied => {
                 let staged = &mut self.staged[table];
                 staged.resize(offset as usize, 0);
-                staged.reserve(bytes.len());
+                staged.reserve(len);
                 parts.for_each(|part| staged.extend_from_slice(part));
                 FrameCommandStats::default()
             }
-            UploadMode::Mapped(_) => {
-                write_mapped_parts(&self.buffers[table], offset, bytes.len(), parts)
-            }
+            UploadMode::Mapped(_) => write_mapped_parts(&self.buffers[table], offset, len, parts),
         }
     }
 

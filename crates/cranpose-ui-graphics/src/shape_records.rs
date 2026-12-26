@@ -2,7 +2,12 @@ use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::ShapeRecord;
+use crate::{
+    Rect, ShapeRecord, SliceSide,
+    rare_list::RareList,
+    record::{rect_row, row_rect},
+    slice_side::bounds_of,
+};
 
 /// Shape properties independent of an arc's angles, in instance-buffer layout.
 #[repr(C)]
@@ -71,14 +76,17 @@ struct RecordSource {
 ///
 /// Angle changes leave the body column intact. Original line and arc
 /// arguments remain on the CPU so materialisation preserves exactly what
-/// the caller supplied; the rects, round rects and path slices that make up
-/// most recordings have none, and keep no column for them.
+/// the caller supplied; the rects, round rects and paths that make up
+/// most recordings have none, and keep no column for them. A path is one
+/// record, which names the sides of its slices.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShapeRecords {
     bodies: Vec<ShapeRecordBody>,
     curves: Vec<ShapeRecordCurve>,
     /// By record index.
-    sources: crate::rare_list::RareList<RecordSource>,
+    sources: RareList<RecordSource>,
+    // Of the paths, in the order of their records.
+    sides: RareList<SliceSide>,
 }
 
 impl ShapeRecords {
@@ -86,8 +94,19 @@ impl ShapeRecords {
         Self {
             bodies: Vec::with_capacity(capacity),
             curves: Vec::with_capacity(capacity),
-            sources: crate::rare_list::RareList::default(),
+            sources: RareList::default(),
+            sides: RareList::default(),
         }
+    }
+
+    // Empty records with room for as many as these have room for.
+    pub(crate) fn with_capacity_of(&self) -> Self {
+        let mut records = Self::with_capacity(self.capacity());
+        let sides = self.sides.capacity();
+        if sides > 0 {
+            records.sides.storage().reserve_exact(sides);
+        }
+        records
     }
 
     /// The number of recorded shapes.
@@ -108,6 +127,22 @@ impl ShapeRecords {
     /// The radius and angle column, directly usable as GPU instance data.
     pub fn curves(&self) -> &[ShapeRecordCurve] {
         &self.curves
+    }
+
+    /// The sides of every path's slices, directly usable as GPU instance data.
+    /// [`ShapeRecordBody::path_sides`] gives a path's range.
+    pub fn sides(&self) -> &[SliceSide] {
+        &self.sides
+    }
+
+    /// The range of [`Self::sides`] that bounds the slices of the paths at
+    /// `paths`, records that are all path fills.
+    pub fn sides_of(&self, paths: Range<usize>) -> Range<usize> {
+        let paths = &self.bodies[paths];
+        match (paths.first(), paths.last()) {
+            (Some(first), Some(last)) => first.path_sides().start..last.path_sides().end,
+            _ => 0..0,
+        }
     }
 
     /// Whether the record at `index` is an opaque fill whose interior is worth
@@ -155,6 +190,7 @@ impl ShapeRecords {
         self.bodies.capacity() * size_of::<ShapeRecordBody>()
             + self.curves.capacity() * size_of::<ShapeRecordCurve>()
             + self.sources.heap_bytes()
+            + self.sides.heap_bytes()
     }
 
     pub(crate) fn source_bytes(&self) -> &[u8] {
@@ -165,6 +201,7 @@ impl ShapeRecords {
         self.bodies.clear();
         self.curves.clear();
         self.sources.clear();
+        self.sides.clear();
     }
 
     pub(crate) fn trim_growth(&mut self) {
@@ -172,6 +209,9 @@ impl ShapeRecords {
         trim_growth(&mut self.curves);
         if let Some(sources) = self.sources.storage_mut() {
             trim_growth(sources);
+        }
+        if let Some(sides) = self.sides.storage_mut() {
+            trim_growth(sides);
         }
     }
 
@@ -182,6 +222,11 @@ impl ShapeRecords {
 
     // Drops the records from `len` on.
     pub(crate) fn truncate(&mut self, len: usize) {
+        if let Some(sides) = self.sides.storage_mut()
+            && let Some(path) = self.bodies.iter().skip(len).find(|body| body.is_path())
+        {
+            sides.truncate(path.path_sides().start);
+        }
         self.bodies.truncate(len);
         self.curves.truncate(len);
         if let Some(sources) = self.sources.storage_mut() {
@@ -197,6 +242,7 @@ impl ShapeRecords {
             bodies,
             curves,
             sources,
+            sides,
         } = self;
         let mut sources = sources.storage_mut();
         let (mut to, mut source_from, mut source_to) = (0, 0, 0);
@@ -224,18 +270,33 @@ impl ShapeRecords {
         if let Some(sources) = sources {
             sources.truncate(source_to);
         }
+        if let Some(sides) = sides.storage_mut() {
+            keep_sides(bodies, sides);
+        }
     }
 
-    // Appends rows for a plain run via `ExactSizeIterator`, so each column
-    // reserves once and writes with no per-row capacity checks.
-    #[inline]
-    pub(crate) fn extend_rows(
-        &mut self,
-        bodies: impl ExactSizeIterator<Item = ShapeRecordBody>,
-        curves: impl ExactSizeIterator<Item = ShapeRecordCurve>,
-    ) {
-        self.bodies.extend(bodies);
-        self.curves.extend(curves);
+    // Adds the slices between `added` to the path recorded last, after those
+    // it has, and returns their box. The first of them shares the path's last
+    // side where it goes on from there.
+    pub(crate) fn extend_path(&mut self, added: &[SliceSide]) -> Rect {
+        let index = column_index(self.bodies.len()) - 1;
+        let path = self.bodies.last_mut().expect("a path was recorded");
+        let sides = self.sides.storage();
+        let held = path.path_sides();
+        let bounds = bounds_of(added);
+        let (start, whole) = if held.is_empty() {
+            (sides.len(), bounds)
+        } else {
+            let ends = sides.last().zip(added.first());
+            if ends.is_some_and(|(last, first)| last.meets(*first)) {
+                sides.pop();
+            }
+            (held.start, row_rect(path.rect).union(bounds))
+        };
+        sides.extend(added.iter().map(|side| side.of_path(index)));
+        path.rect = rect_row(whole);
+        *path = path.with_path_sides(column_index(start)..column_index(sides.len()));
+        bounds
     }
 
     // A row with no line or arc arguments to keep, as every row of a run is.
@@ -268,6 +329,30 @@ impl ShapeRecords {
         self.bodies.push(body);
         self.curves.push(curve);
     }
+}
+
+// Moves the sides of the paths among `bodies` to the front of `sides`, in
+// order, and drops the others.
+fn keep_sides(bodies: &mut [ShapeRecordBody], sides: &mut Vec<SliceSide>) {
+    let mut to = 0;
+    for (index, path) in (0..).zip(bodies.iter_mut()) {
+        if !path.is_path() {
+            continue;
+        }
+        let from = path.path_sides();
+        let kept = to..to + from.len();
+        sides.copy_within(from, to);
+        for side in &mut sides[kept.clone()] {
+            *side = side.of_path(index);
+        }
+        *path = path.with_path_sides(column_index(kept.start)..column_index(kept.end));
+        to = kept.end;
+    }
+    sides.truncate(to);
+}
+
+fn column_index(index: usize) -> u32 {
+    u32::try_from(index).expect("a recording's columns are shorter than 2^32")
 }
 
 /// Gives back the room past an eighth more than `items` holds once growth

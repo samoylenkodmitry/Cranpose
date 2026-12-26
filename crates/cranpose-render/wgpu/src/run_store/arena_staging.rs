@@ -1,15 +1,17 @@
 use cranpose_ui_graphics::{
-    BrushRecord, GradientStopRecord, RecordTables, ShapeRecordBody, ShapeRecordCurve,
-    band_class_segments,
+    BrushRecord, GradientStopRecord, RecordTables, ShapeRecordBody, ShapeRecordCurve, SliceSide,
+    band_class_segments, slices_of,
 };
 
 use super::{
-    BRUSH_CHUNK, DrawnSegment, PLACEMENT_CHUNK, PlacementData, RunBufferMode, RunDrawCall,
-    STOP_CHUNK,
+    ArenaUpload, BRUSH_CHUNK, DrawnSegment, PLACEMENT_CHUNK, PathLayout, PlacementData,
+    RunBufferMode, RunDrawCall, STOP_CHUNK,
     occlusion_cut::OcclusionCut,
     painted_stops,
+    path_row::PathRow,
     record_frame::{frame_strokes, frames_strokes, joined_vertices},
-    record_order::RecordOrder,
+    record_order::{RecordOrder, laid, push},
+    table_index,
 };
 use crate::{
     ablation::Ablation,
@@ -37,6 +39,7 @@ struct StagingPeaks {
     brush_map: RecentPeak,
     painted: RecentPeak,
     draws: RecentPeak,
+    sides: RecentPeak,
 }
 
 /// The CPU side of one arena chunk while a pass fills it.
@@ -52,6 +55,13 @@ pub(crate) struct ArenaStaging {
     painted: Vec<GradientStopRecord>,
     pub(super) draws: Vec<RunDrawCall>,
     order: RecordOrder,
+    // The sides of the chunk's path fills. Each names the row of its path in
+    // `brushes`.
+    pub(super) sides: Vec<SliceSide>,
+    // The ranges of `sides` in the buffer's order, which is that of their
+    // paths, and how many of them the chunk's last cut saw.
+    side_ranges: Vec<std::ops::Range<u32>>,
+    laid_sides: u32,
     // `CRANPOSE_ABLATE=grouped_draws`, read as each chunk opens.
     ungrouped: bool,
     pub(crate) fill: ShapeFill,
@@ -86,6 +96,7 @@ impl ArenaStaging {
             &mut self.peaks.painted,
         );
         note_vec_len(&self.draws, self.draws.capacity(), &mut self.peaks.draws);
+        note_vec_len(&self.sides, self.sides.capacity(), &mut self.peaks.sides);
     }
 
     pub(super) fn clear(&mut self) {
@@ -99,6 +110,9 @@ impl ArenaStaging {
         self.plain_placement = None;
         self.draws.clear();
         self.order.clear();
+        self.sides.clear();
+        self.side_ranges.clear();
+        self.laid_sides = 0;
         self.fill = ShapeFill::default();
         let ablation = Ablation::current();
         self.cut.open(ablation.occlusion_cut);
@@ -115,6 +129,7 @@ impl ArenaStaging {
         self.brush_map.clear();
         self.painted.clear();
         self.draws.clear();
+        self.sides.clear();
         shrink_vec_to_peak(&mut self.bodies, &mut self.peaks.bodies);
         shrink_vec_to_peak(&mut self.curves, &mut self.peaks.curves);
         shrink_vec_to_peak(&mut self.brushes, &mut self.peaks.brushes);
@@ -123,6 +138,7 @@ impl ArenaStaging {
         shrink_vec_to_peak(&mut self.brush_map, &mut self.peaks.brush_map);
         shrink_vec_to_peak(&mut self.painted, &mut self.peaks.painted);
         shrink_vec_to_peak(&mut self.draws, &mut self.peaks.draws);
+        shrink_vec_to_peak(&mut self.sides, &mut self.peaks.sides);
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
@@ -131,6 +147,7 @@ impl ArenaStaging {
             + self.brushes.capacity() * size_of::<BrushRecord>()
             + self.stops.capacity() * size_of::<GradientStopRecord>()
             + self.placements.capacity() * size_of::<PlacementData>()
+            + self.sides.capacity() * size_of::<SliceSide>()
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -151,7 +168,12 @@ impl ArenaStaging {
 
     #[inline]
     pub(super) fn record_count(&self) -> u32 {
-        u32::try_from(self.bodies.len()).expect("arena chunk records fit in u32")
+        table_index(self.bodies.len())
+    }
+
+    #[inline]
+    pub(super) fn side_count(&self) -> u32 {
+        table_index(self.sides.len())
     }
 
     pub(super) fn fits(&self, mode: RunBufferMode, brushes: usize, stops: usize) -> bool {
@@ -168,9 +190,20 @@ impl ArenaStaging {
         self.order.window()
     }
 
-    // The ranges of the record tables in the order of the buffer.
-    pub(super) fn ranges(&self) -> &[std::ops::Range<u32>] {
-        self.order.ranges()
+    // The tables as a buffer takes them.
+    pub(super) fn tables(&self) -> ArenaUpload<'_> {
+        ArenaUpload {
+            tables: [
+                bytemuck::cast_slice(&self.bodies),
+                bytemuck::cast_slice(&self.curves),
+                bytemuck::cast_slice(&self.brushes),
+                bytemuck::cast_slice(&self.stops),
+                bytemuck::cast_slice(&self.placements),
+            ],
+            records: self.order.ranges(),
+            sides: &self.sides,
+            side_order: &self.side_ranges,
+        }
     }
 
     // The draw since the chunk's last cut that `segment` joins out of order,
@@ -376,46 +409,76 @@ impl ArenaStaging {
         if fill_tracking == FillTracking::On {
             let class_segments = storage.then(|| band_class_segments(band_class));
             for index in range {
-                self.fill.add_record(
-                    &tables.shapes.get(index).expect("recorded shape index"),
-                    offset,
-                    root_scale,
-                    class_segments,
-                );
+                self.fill
+                    .add_recorded(tables, index, (offset, root_scale), class_segments);
             }
         }
     }
 
+    // The body of the record of `run` at `index` with its brush moved into the
+    // chunk's table, unless that has no room.
+    #[inline]
+    fn mapped_body(
+        &mut self,
+        run: &crate::scene::RunDraw,
+        index: usize,
+        mode: RunBufferMode,
+        placement: u32,
+    ) -> Option<ShapeRecordBody> {
+        let tables = run.tables();
+        let mut body = tables.shapes.bodies()[index];
+        if body.brush != 0 {
+            let source = (body.brush - 1) as usize;
+            body.brush = self.map_brush(tables, &run.placement, mode, source)?;
+        }
+        body.placement = placement;
+        Some(body)
+    }
+
     // Copies the records of `run` in `range`, whose brushes move into the
-    // chunk's table, until one finds no room there. Returns how many records
-    // it copied.
+    // chunk's table, until one finds no room there. They are paths where
+    // `paths` tells how the chunk lays them out. Returns how many records it
+    // copied.
     pub(super) fn extend_brushed(
         &mut self,
         run: &crate::scene::RunDraw,
         range: std::ops::Range<usize>,
-        (root_scale, band_class): (f32, u8),
+        (root_scale, band_class, paths): (f32, u8, Option<PathLayout>),
         (mode, fill_tracking, placement_index): (RunBufferMode, FillTracking, u32),
     ) -> u32 {
         let tables = run.tables();
-        let class_segments = mode.storage.then(|| band_class_segments(band_class));
+        let class_segments =
+            (mode.storage && paths.is_none()).then(|| band_class_segments(band_class));
         let mut taken = 0;
         for index in range {
-            let mut body = tables.shapes.bodies()[index];
-            if body.brush != 0 {
-                let source = (body.brush - 1) as usize;
-                let Some(mapped) = self.map_brush(tables, &run.placement, mode, source) else {
+            let Some(body) = self.mapped_body(run, index, mode, placement_index) else {
+                break;
+            };
+            let curve = &tables.shapes.curves()[index];
+            if let Some(layout) = paths {
+                // A path takes a row of the brush table.
+                if !mode.storage && self.brushes.len() >= BRUSH_CHUNK {
                     break;
-                };
-                body.brush = mapped;
+                }
+                let sides = &tables.shapes.sides()[body.path_sides()];
+                match layout {
+                    PathLayout::Sides => self.push_path(body, curve, sides),
+                    PathLayout::Records => {
+                        for slice in slices_of(sides) {
+                            self.bodies.push(body.slice(&slice));
+                            self.curves.push(curve.slice(&slice));
+                        }
+                    }
+                }
+            } else {
+                self.bodies.push(body);
+                self.curves.push(*curve);
             }
-            body.placement = placement_index;
-            self.bodies.push(body);
-            self.curves.push(tables.shapes.curves()[index]);
             if fill_tracking == FillTracking::On {
-                self.fill.add_record(
-                    &tables.shapes.get(index).expect("recorded shape index"),
-                    run.placement.offset,
-                    root_scale,
+                self.fill.add_recorded(
+                    tables,
+                    index,
+                    (run.placement.offset, root_scale),
                     class_segments,
                 );
             }
@@ -424,23 +487,90 @@ impl ArenaStaging {
         taken
     }
 
+    #[inline]
+    fn push_path(&mut self, body: ShapeRecordBody, curve: &ShapeRecordCurve, sides: &[SliceSide]) {
+        let row = table_index(self.brushes.len());
+        self.brushes
+            .push(PathRow::of(&body, curve, self.record_count()).into());
+        let start = table_index(self.sides.len());
+        self.sides
+            .extend(sides.iter().map(|side| side.of_path(row)));
+        self.bodies
+            .push(body.with_path_sides(start..table_index(self.sides.len())));
+        self.curves.push(*curve);
+    }
+
     // Moves the chunk's draws since its last cut to `out`: the draws after
     // them hide nothing of theirs.
     pub(super) fn take_draws(&mut self, out: &mut Vec<RunDrawCall>) {
         self.peaks.draws.reach(self.draws.len() as u64);
         let end = self.record_count();
-        self.order.cut(&mut self.draws, end);
+        let side_end = self.side_count();
+        let sides = std::mem::replace(&mut self.laid_sides, side_end)..side_end;
+        if sides.is_empty() {
+            self.order.cut(&mut self.draws, end, &mut |_, _| {});
+        } else {
+            self.cut_paths(end, sides);
+        }
         out.append(&mut self.draws);
         self.cut.clear();
+    }
+
+    // Lays the records up to `end` in the order of their draws, and `sides`,
+    // those of the paths among them, after their paths.
+    fn cut_paths(&mut self, end: u32, sides: std::ops::Range<u32>) {
+        let mut place = sides.start;
+        for draw in &mut self.draws {
+            let count = draw.sides.end - draw.sides.start;
+            if count > 0 {
+                draw.sides = place..place + count;
+                place += count;
+            }
+        }
+        if !self.order.moves() {
+            push(&mut self.side_ranges, sides);
+        }
+        let (bodies, rows, ranges) = (&self.bodies, &mut self.brushes, &mut self.side_ranges);
+        let of_paths = &self.sides;
+        self.order.cut(&mut self.draws, end, &mut |records, place| {
+            let records = &bodies[records.start as usize..records.end as usize];
+            // A draw of paths holds nothing else.
+            let ([first, .., last] | [first @ last]) = records else {
+                return;
+            };
+            if !first.is_path() {
+                return;
+            }
+            let sides = first.path_sides().start..last.path_sides().end;
+            push(ranges, table_index(sides.start)..table_index(sides.end));
+            for (body, instance) in records.iter().zip(place..) {
+                let row = of_paths[body.path_sides().start].path();
+                let row: &mut PathRow = bytemuck::cast_mut(&mut rows[row as usize]);
+                row.instance = instance;
+            }
+        });
     }
 
     // Lays the records of the tables where the buffer would hold them.
     #[cold]
     pub(super) fn lay_in_order(&mut self) {
-        if self.order.ranges().len() > 1 {
-            self.bodies = self.order.laid(&self.bodies);
-            self.curves = self.order.laid(&self.curves);
-            self.order.settle();
+        if self.order.ranges().len() <= 1 {
+            return;
+        }
+        self.bodies = laid(self.order.ranges(), &self.bodies);
+        self.curves = laid(self.order.ranges(), &self.curves);
+        self.order.settle();
+        if self.sides.is_empty() {
+            return;
+        }
+        self.sides = laid(&self.side_ranges, &self.sides);
+        self.side_ranges.clear();
+        push(&mut self.side_ranges, 0..self.laid_sides);
+        let mut start = 0;
+        for body in self.bodies.iter_mut().filter(|body| body.is_path()) {
+            let end = start + table_index(body.path_sides().len());
+            *body = body.with_path_sides(start..end);
+            start = end;
         }
     }
 
@@ -484,7 +614,7 @@ impl ArenaStaging {
         {
             return idx;
         }
-        let idx = u32::try_from(self.placements.len()).expect("placement index fits u32");
+        let idx = table_index(self.placements.len());
         self.placements
             .push(PlacementData::plain_zero(root_scale, skip));
         self.plain_placement = Some((scale_bits, skip, idx));
@@ -495,10 +625,10 @@ impl ArenaStaging {
         let candidate_bytes = bytemuck::bytes_of(&candidate);
         for (i, existing) in self.placements.iter().enumerate().rev().take(8) {
             if bytemuck::bytes_of(existing) == candidate_bytes {
-                return u32::try_from(i).expect("placement index fits u32");
+                return table_index(i);
             }
         }
-        let idx = u32::try_from(self.placements.len()).expect("placement index fits u32");
+        let idx = table_index(self.placements.len());
         self.placements.push(candidate);
         idx
     }

@@ -11,7 +11,9 @@ pub(crate) use catalog::{
     ShownRecorded, ShownReset,
 };
 use cranpose_core::collections::map::{Entry, HashMap};
-use cranpose_ui_graphics::{BrushRecord, GradientStopRecord, ShapeRecordBody, ShapeRecordCurve};
+use cranpose_ui_graphics::{
+    BrushRecord, GradientStopRecord, ShapeRecordBody, ShapeRecordCurve, SliceSide,
+};
 
 use crate::{
     ablation::Ablation,
@@ -82,6 +84,8 @@ pub(crate) struct RetainedArenaSubchunk {
     _table_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     offsets: [u32; 5],
+    // Where the sides of its paths begin in the vertex buffer.
+    sides: u64,
     pub(crate) draws: Vec<RunDrawCall>,
     bytes: usize,
 }
@@ -90,6 +94,7 @@ impl RetainedArenaSubchunk {
     pub(crate) fn binding(&self) -> ArenaBinding<'_> {
         ArenaBinding {
             records: [&self.vertex_buffer, &self.vertex_buffer],
+            sides: (&self.vertex_buffer, self.sides),
             bind_group: &self.bind_group,
             offsets: self.offsets,
         }
@@ -330,6 +335,7 @@ pub(crate) struct StagedSubchunkTables<'a> {
     pub(crate) brushes: &'a [BrushRecord],
     pub(crate) stops: &'a [GradientStopRecord],
     pub(crate) placements: &'a [PlacementData],
+    pub(crate) sides: &'a [SliceSide],
 }
 
 struct TableLayout {
@@ -422,13 +428,15 @@ pub(crate) fn upload_retained_subchunk(
     let brushes: &[u8] = bytemuck::cast_slice(tables.brushes);
     let stops: &[u8] = bytemuck::cast_slice(tables.stops);
     let placements: &[u8] = bytemuck::cast_slice(tables.placements);
+    let sides: &[u8] = bytemuck::cast_slice(tables.sides);
 
     let curves_off = align_u64_to(bodies.len() as u64, alignment);
-    let vertex_size = align_u64_to(
+    let sides_off = align_u64_to(
         curves_off + curves.len() as u64,
         wgpu::COPY_BUFFER_ALIGNMENT,
-    )
-    .max(wgpu::COPY_BUFFER_ALIGNMENT);
+    );
+    let vertex_size = align_u64_to(sides_off + sides.len() as u64, wgpu::COPY_BUFFER_ALIGNMENT)
+        .max(wgpu::COPY_BUFFER_ALIGNMENT);
     let vertex_buffer = create_retained_buffer(
         device,
         "Retained Chunk Records",
@@ -438,6 +446,9 @@ pub(crate) fn upload_retained_subchunk(
     );
     stats += write_mapped(&vertex_buffer, 0, bodies);
     stats += write_mapped(&vertex_buffer, curves_off, curves);
+    if !sides.is_empty() {
+        stats += write_mapped(&vertex_buffer, sides_off, sides);
+    }
     vertex_buffer.unmap();
 
     let plan = plan_table_layout(
@@ -479,6 +490,7 @@ pub(crate) fn upload_retained_subchunk(
         _table_buffer: table_buffer,
         bind_group,
         offsets,
+        sides: sides_off,
         draws,
         bytes: usize::try_from(vertex_size + plan.total).expect("subchunk bytes fit usize"),
     };

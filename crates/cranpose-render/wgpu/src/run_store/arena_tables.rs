@@ -1,14 +1,12 @@
 // The frame's arena tables: the per-pass chunks small runs are copied
 // into, in generations a copied arena keeps and a mapped arena cycles.
 
-use std::ops::Range;
-
 use super::{
-    ArcTrigFill, ArenaChunk, ArenaGeneration, BODY_BUFFER, BRUSH_BUFFER, BRUSH_CHUNK, BUFFER_COUNT,
-    CURVE_BUFFER, ELEMENT_SIZES, FrameCommandRecorder, FrameCommandStats, INITIAL_ARENA_RECORDS,
-    INITIAL_BRUSHES, INITIAL_PLACEMENTS, INITIAL_STOPS, MAX_POOLED_GENERATIONS, MapRequests,
-    MappedPool, PLACEMENT_CHUNK, RunBufferMode, STOP_CHUNK, UploadMode, UploadPlacement,
-    align_u64_to, place_upload,
+    ArcTrigFill, ArenaChunk, ArenaGeneration, ArenaUpload, BODY_BUFFER, BRUSH_BUFFER, BRUSH_CHUNK,
+    BUFFER_COUNT, CURVE_BUFFER, ELEMENT_SIZES, FrameCommandRecorder, FrameCommandStats,
+    INITIAL_ARENA_RECORDS, INITIAL_BRUSHES, INITIAL_PLACEMENTS, INITIAL_STOPS,
+    MAX_POOLED_GENERATIONS, MapRequests, MappedPool, PLACEMENT_CHUNK, RunBufferMode, STOP_CHUNK,
+    UploadMode, UploadPlacement, align_u64_to, place_upload,
 };
 use crate::idle_pool::RecentPeak;
 
@@ -116,38 +114,43 @@ impl ArenaTables {
         self.generations.is_empty() && self.last_totals[BODY_BUFFER] == 0
     }
 
+    fn widen_bindings(&mut self, upload: &ArenaUpload<'_>) {
+        if !self.mode.storage {
+            return;
+        }
+        for index in BRUSH_BUFFER..BUFFER_COUNT {
+            let needed = upload.tables[index].len() as u64;
+            if needed > self.bindings[index] {
+                // Grow with headroom so streaming increments do not spawn a
+                // fresh ArenaGeneration on every few frames.
+                let grown = needed
+                    .next_power_of_two()
+                    .min(self.max_storage_binding)
+                    .max(needed);
+                self.bindings[index] = grown;
+            }
+        }
+    }
+
     pub(super) fn place(
         &mut self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        tables: [&[u8]; BUFFER_COUNT],
-        records: &[Range<u32>],
+        upload: &ArenaUpload<'_>,
         record_hint: usize,
     ) -> ArenaChunk {
-        if self.mode.storage {
-            for index in BRUSH_BUFFER..BUFFER_COUNT {
-                let needed = tables[index].len() as u64;
-                if needed > self.bindings[index] {
-                    // Grow with headroom so streaming increments do not spawn a
-                    // fresh ArenaGeneration on every few frames.
-                    let grown = needed
-                        .next_power_of_two()
-                        .min(self.max_storage_binding)
-                        .max(needed);
-                    self.bindings[index] = grown;
-                }
-            }
-        }
+        self.widen_bindings(upload);
         let current = self.generations.last();
+        let lens: [u64; BUFFER_COUNT] = std::array::from_fn(|index| upload.len(index) as u64);
         let placements: [UploadPlacement; BUFFER_COUNT] = std::array::from_fn(|index| {
-            let cursor = if tables[index].is_empty() {
+            let cursor = if lens[index] == 0 {
                 0
             } else {
                 current.map_or(0, |generation| generation.cursors[index])
             };
             place_upload(
                 cursor,
-                tables[index].len() as u64,
+                lens[index],
                 self.bindings[index],
                 self.table_alignment(index),
                 current.map(|generation| generation.capacities[index]),
@@ -175,23 +178,24 @@ impl ArenaTables {
         }
         let index = self.generations.len() - 1;
         let generation = &mut self.generations[index];
-        let upload = self.upload;
+        let mode = self.upload;
         let mut written = FrameCommandStats::default();
         let offsets = std::array::from_fn(|table| {
-            if tables[table].is_empty() {
+            if lens[table] == 0 {
                 return 0;
             }
             let offset = match placements[table] {
                 UploadPlacement::At(offset) if !grows => offset,
                 _ => 0,
             };
-            written += generation.write(table, offset, (tables[table], records), upload);
+            written += generation.write(table, offset, upload, mode);
             u32::try_from(offset).expect("a frame's arena tables fit a dynamic offset")
         });
         self.written += written;
         ArenaChunk {
             generation: index,
             offsets,
+            sides: u64::from(offsets[BRUSH_BUFFER]) + upload.tables[BRUSH_BUFFER].len() as u64,
         }
     }
 

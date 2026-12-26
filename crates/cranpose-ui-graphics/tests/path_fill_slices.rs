@@ -2,9 +2,11 @@
 //! same slices whether it stands alone in its path or beside another
 //! contour, which the sweep over all of a path's edges slices. So is a stroke.
 
+use std::sync::Arc;
+
 use cranpose_ui_graphics::{
     Brush, Color, CommandRecording, DrawPrimitive, DrawScope, DrawScopeDefault, DrawStyle, Path,
-    Point, Size, Stroke, StrokeCap, StrokeJoin, Trapezoid,
+    Point, Size, Stroke, StrokeCap, StrokeJoin, TileMode, Trapezoid,
 };
 
 const FRAME: f32 = 128.0;
@@ -24,14 +26,21 @@ fn add_contour(path: &mut Path, points: &[(f32, f32)]) {
     path.close();
 }
 
-fn slices_of(path: &Path, style: DrawStyle) -> Vec<Trapezoid> {
+fn recorded(paths: &[&Path], brush: &Brush, style: DrawStyle) -> CommandRecording {
     let mut recording = CommandRecording::default();
     let mut scope = DrawScopeDefault::new(Size::new(FRAME, FRAME), &mut recording);
-    let paths: &mut dyn DrawScope = &mut scope;
-    paths.draw_path(path, Brush::solid(Color::WHITE), style);
-    scope
-        .into_primitives()
-        .into_iter()
+    for path in paths {
+        let scope: &mut dyn DrawScope = &mut scope;
+        scope.draw_path(path, brush.clone(), style);
+    }
+    scope.finish();
+    recording
+}
+
+fn slices_of(path: &Path, style: DrawStyle) -> Vec<Trapezoid> {
+    let recording = recorded(&[path], &Brush::solid(Color::WHITE), style);
+    recording
+        .primitives(recording.all_segments())
         .filter_map(|primitive| match primitive {
             DrawPrimitive::Trapezoid { trapezoid, .. } => Some(trapezoid),
             _ => None,
@@ -159,6 +168,84 @@ fn a_stroke_slices_alike_alone_and_beside_another() {
         let name = format!("{stroke:?} of {points:?}");
         assert_alike(&name, (&alone, &beside), DrawStyle::Stroke(stroke));
     }
+}
+
+#[test]
+fn paths_recorded_again_from_their_slices_take_no_more_room() {
+    let [red, blue] = [Color(1.0, 0.0, 0.0, 1.0), Color(0.0, 0.0, 1.0, 0.5)];
+    for brush in [Brush::solid(red), Brush::linear_gradient(vec![red, blue])] {
+        for (name, points) in contours() {
+            let mut path = Path::new();
+            add_contour(&mut path, &points);
+            let mut two = path.clone();
+            add_contour(&mut two, &[(110.0, 10.0), (126.0, 10.0), (118.0, 30.0)]);
+            let first = recorded(&[&path, &two], &brush, DrawStyle::Fill);
+            let slices: Vec<_> = first.primitives(first.all_segments()).collect();
+            let again = CommandRecording::from_primitives(slices.iter().cloned());
+            assert_eq!(first.shapes().len(), 1, "{name}: one paint, one record");
+            assert_eq!(again.shapes().len(), 1, "{name}: one paint, one record");
+            assert_eq!(again.shapes().sides(), first.shapes().sides(), "{name}");
+            assert_eq!(again.brushes().len(), first.brushes().len(), "{name}");
+            let drawn: Vec<_> = again.primitives(again.all_segments()).collect();
+            assert_eq!(drawn, slices, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_path_without_paint_keeps_its_box() {
+    let mut path = Path::new();
+    add_contour(&mut path, &[(10.0, 10.0), (26.0, 10.0), (18.0, 30.0)]);
+    let [clear, white] = [Color::TRANSPARENT, Color::WHITE]
+        .map(|color| recorded(&[&path], &Brush::solid(color), DrawStyle::Fill));
+    assert_eq!(clear.shape_bounds(), white.shape_bounds());
+}
+
+#[test]
+fn gradients_that_share_a_part_of_their_values_stay_apart() {
+    let whole = Brush::linear_gradient(vec![Color::RED, Color::BLUE]);
+    let Brush::LinearGradient { colors, .. } = &whole else {
+        panic!("a linear gradient");
+    };
+    let with = |stops: Option<Arc<[f32]>>, end, tile_mode| Brush::LinearGradient {
+        colors: Arc::clone(colors),
+        stops,
+        start: Point::new(0.0, 0.0),
+        end: Point::new(end, 0.0),
+        tile_mode,
+    };
+    let brushes = [
+        with(None, 9.0, TileMode::Clamp),
+        with(Some(Arc::from([0.0, 0.5])), 9.0, TileMode::Clamp),
+        with(Some(Arc::from([0.0, 0.7])), 9.0, TileMode::Clamp),
+        with(None, 9.0, TileMode::Clamp),
+        with(None, 8.0, TileMode::Clamp),
+        with(None, 8.0, TileMode::Mirror),
+        with(None, 8.0, TileMode::Clamp),
+        Brush::linear_gradient_range(
+            vec![Color::RED, Color::GREEN],
+            Point::new(0.0, 0.0),
+            Point::new(8.0, 0.0),
+        ),
+    ];
+    let mut path = Path::new();
+    add_contour(&mut path, &[(10.0, 10.0), (26.0, 10.0), (18.0, 30.0)]);
+    let mut recording = CommandRecording::default();
+    let mut scope = DrawScopeDefault::new(Size::new(FRAME, FRAME), &mut recording);
+    for brush in &brushes {
+        let scope: &mut dyn DrawScope = &mut scope;
+        scope.draw_path(&path, brush.clone(), DrawStyle::Fill);
+    }
+    scope.finish();
+    let mut drawn: Vec<_> = recording
+        .primitives(recording.all_segments())
+        .map(|primitive| match primitive {
+            DrawPrimitive::Trapezoid { brush, .. } => brush,
+            other => panic!("a slice: {other:?}"),
+        })
+        .collect();
+    drawn.dedup();
+    assert_eq!(drawn, brushes);
 }
 
 fn assert_alike(name: &str, (alone, beside): (&Path, &Path), style: DrawStyle) {

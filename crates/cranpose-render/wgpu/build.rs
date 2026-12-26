@@ -62,6 +62,7 @@ fn main() {
     if let Err(error) = cranpose_gl_templates::write_wasm_templates(
         "gl_templates.rs",
         &cranpose_ui_graphics::framework_shaders::MODULES,
+        &cranpose_ui_graphics::framework_shaders::WEBGL_CONSTANTS,
     ) {
         fail_build(error);
     }

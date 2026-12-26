@@ -17,7 +17,7 @@ impl<T> Default for RareList<T> {
 
 impl<T> RareList<T> {
     pub(crate) fn push(&mut self, item: T) {
-        self.0.get_or_insert_default().push(item);
+        self.storage().push(item);
     }
 
     // Empties the list, keeping its room for the next items.
@@ -27,9 +27,19 @@ impl<T> RareList<T> {
         }
     }
 
+    // The list's storage for items to join.
+    pub(crate) fn storage(&mut self) -> &mut Vec<T> {
+        self.0.get_or_insert_default()
+    }
+
     // The list's storage, `None` while no item ever joined.
     pub(crate) fn storage_mut(&mut self) -> Option<&mut Vec<T>> {
         self.0.as_deref_mut()
+    }
+
+    // How many items the list has room for.
+    pub(crate) fn capacity(&self) -> usize {
+        self.0.as_deref().map_or(0, Vec::capacity)
     }
 
     // The heap the list holds: its box and its capacity.

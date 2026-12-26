@@ -32,7 +32,7 @@ use crate::{
     output_conversion::OutputConverter,
     pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler},
     rrect_shadow::{SHADOW_QUAD_CORNERS, ShadowInstance},
-    run_store::{PlacementData, RunBufferMode, RunDrawCall, RunStore, StoredTables},
+    run_store::{PlacementData, RunBufferMode, RunDrawCall, RunStore, StoredTables, window_draws},
     scene::{ImageDraw, RunDraw, SnapAnchor, TextDraw},
     scissor::{intersect_target_rects, target_rect_between},
     shape_pipelines::{DemandedPaint, PipelineDemand, ShapePipelines},
@@ -1016,7 +1016,9 @@ impl GpuRenderer {
     /// Whether `run` draws from retained buffers keyed by its command.
     #[inline]
     pub(crate) fn run_is_stored(&self, run: &RunDraw) -> bool {
-        self.run_store.is_stored(run)
+        // Where one pipeline stands in for all, it draws paths from records of
+        // the arena.
+        self.run_store.is_stored(run) && !self.pipelines.shape_pipelines.stands_in()
     }
 
     /// Brings a stored run's tables up to date and appends its draws, under
@@ -1087,7 +1089,8 @@ impl GpuRenderer {
             viewport,
             PlacementData::of(&run.placement, root_scale, viewport.transform, [0.0; 2]),
             RunTier::Store,
-        );
+        )
+        .with_record_columns(tables.record_columns);
         let uniform_slot = self.viewport_uniforms.claim(
             &self.device,
             &self.pipelines.uniform_bind_group_layout,
@@ -1364,28 +1367,6 @@ fn scissor_rect_for_layer(
     scissor_rect_for_rect(clipped_rect, root_scale, viewport)
 }
 
-/// Cuts the run draws from `start` on to `window` of their records, counted
-/// across them in order, and drops the draws left with none.
-fn window_draws(draws: &mut Vec<RunDrawCall>, start: usize, window: &std::ops::Range<u32>) {
-    let mut relative = 0u32;
-    let mut kept = start;
-    for index in start..draws.len() {
-        let draw = &mut draws[index];
-        let count = draw.records.end - draw.records.start;
-        let first = relative;
-        relative += count;
-        let keep_start = window.start.max(first).min(first + count);
-        let keep_end = window.end.min(first + count).max(keep_start);
-        draw.records =
-            draw.records.start + (keep_start - first)..draw.records.start + (keep_end - first);
-        if draw.records.start < draw.records.end {
-            draws.swap(kept, index);
-            kept += 1;
-        }
-    }
-    draws.truncate(kept);
-}
-
 pub(crate) mod blend_modes;
 pub(crate) use blend_modes::{blend_state_for_mode, supported_blend_mode};
 pub(crate) mod clip_scissor;
@@ -1427,7 +1408,7 @@ use renderer_pipelines::{FixedDraw, RRECT_SHADOW_PIPELINES, RendererPipelines, S
 use crate::mesh_fallback::MESH_FALLBACK_PIPELINES;
 mod draw_space;
 mod interior_run_draws;
-mod run_draws;
+pub(crate) mod run_draws;
 #[cfg(test)]
 pub(crate) use interior_run_draws::interior_run_draws;
 use interior_run_draws::iter_interior_run_draws;

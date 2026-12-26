@@ -77,7 +77,7 @@ fn arena_draws(runs: &[(RunDraw, crate::render::ShapePipelineKey)]) -> Vec<RunDr
             run,
             0..records,
             (1.0, SegmentTransform::IDENTITY, [0.0; 2], 0),
-            |_| *key,
+            (|_: &_| *key, |_| PathLayout::Sides),
             (&mut wanted, &mut || usize::MAX),
         );
         assert_eq!(
@@ -217,6 +217,7 @@ fn test_draw(
         key,
         band_class,
         records,
+        sides: 0..0,
         occluders,
         kinds: 0,
         arc_trig: ArcTrig::Written,
@@ -247,7 +248,7 @@ fn only_plain_source_over_draws_in_a_depth_pass_lay_interiors_down() {
 
 #[test]
 fn interiors_go_down_last_first_in_as_few_draws_as_their_pipeline_allows() {
-    use crate::render::{ShapeDepth, ShapePipelineKey, interior_run_draws};
+    use crate::render::{ShapeDepth, ShapePipelineKey, interior_run_draws, run_draws::Instances};
     let tested = |key: ShapePipelineKey| ShapePipelineKey {
         depth: ShapeDepth::Tested,
         ..key
@@ -265,11 +266,14 @@ fn interiors_go_down_last_first_in_as_few_draws_as_their_pipeline_allows() {
     ];
     let planned: Vec<_> = interior_run_draws(&draws)
         .into_iter()
-        .map(|draw| (draw.key, draw.records, draw.indices))
+        .map(|draw| (draw.key, draw.instances, draw.indices))
         .collect();
     assert_eq!(
         planned,
-        [(interior, 6..9, 0..6), (interior, 0..5, 0..6)],
+        [
+            (interior, Instances::Records(6..9), 0..6),
+            (interior, Instances::Records(0..5), 0..6)
+        ],
         "the multiply draw parts the interiors around it, and a draw of small \
          shapes lays nothing down"
     );
@@ -277,7 +281,7 @@ fn interiors_go_down_last_first_in_as_few_draws_as_their_pipeline_allows() {
 
 #[test]
 fn a_card_s_plain_draws_ride_along_with_the_interiors_around_them() {
-    use crate::render::{ShapeDepth, ShapePipelineKey, interior_run_draws};
+    use crate::render::{ShapeDepth, ShapePipelineKey, interior_run_draws, run_draws::Instances};
     let tested = |key: ShapePipelineKey| ShapePipelineKey {
         depth: ShapeDepth::Tested,
         ..key
@@ -294,11 +298,11 @@ fn a_card_s_plain_draws_ride_along_with_the_interiors_around_them() {
     ];
     let planned: Vec<_> = interior_run_draws(&draws)
         .into_iter()
-        .map(|draw| (draw.key, draw.records))
+        .map(|draw| (draw.key, draw.instances))
         .collect();
     assert_eq!(
         planned,
-        [(interior, 4..10)],
+        [(interior, Instances::Records(4..10))],
         "one call from the first card to the last, the plain draws past them left out"
     );
 }
@@ -485,7 +489,7 @@ fn arena_wants(
         run,
         window,
         (1.0, SegmentTransform::IDENTITY, [0.0; 2], 0),
-        arena_key,
+        (arena_key, |_| PathLayout::Sides),
         (&mut wanted, &mut || usize::MAX),
     );
     (taken.records, wanted.keys().collect())

@@ -4,10 +4,10 @@
 
 use cranpose_ui_graphics::{
     BrushRecord, FRAGMENT_KIND_FILL, FRAGMENT_KIND_STROKE, GradientStopRecord, RecordLane,
-    ShapeRecordBody, ShapeRecordCurve,
+    ShapeRecordBody, ShapeRecordCurve, SliceSide,
 };
 
-use super::{PlacementData, RunDrawCall, RunStore};
+use super::{ArenaUpload, PlacementData, RunDrawCall, RunStore};
 use crate::{
     frame_graph::FrameCommandStats,
     geometry::SegmentTransform,
@@ -26,6 +26,7 @@ pub(crate) struct StagedArenaSubchunk {
     brushes: Vec<BrushRecord>,
     stops: Vec<GradientStopRecord>,
     placements: Vec<PlacementData>,
+    sides: Vec<SliceSide>,
     fill: ShapeFill,
     arcs: bool,
 }
@@ -81,6 +82,7 @@ pub(crate) fn take_staged_arena(store: &mut RunStore, chunk: usize) -> Option<St
         brushes: std::mem::take(&mut store.staging.brushes),
         stops: std::mem::take(&mut store.staging.stops),
         placements: std::mem::take(&mut store.staging.placements),
+        sides: std::mem::take(&mut store.staging.sides),
         fill: store.staging.fill,
         arcs: store.staging.arcs,
     };
@@ -104,6 +106,7 @@ pub(crate) fn upload_staged_subchunk(
         brushes: &staged.brushes,
         stops: &staged.stops,
         placements: &staged.placements,
+        sides: &staged.sides,
     };
     let (subchunk, stats) = upload_retained_subchunk(
         device,
@@ -129,18 +132,22 @@ pub(crate) fn place_staged_as_ordinary(
     staged: StagedArenaSubchunk,
 ) -> (usize, Option<ShapeFill>) {
     let chunk = store.arena.chunks.len();
-    let records = u32::try_from(staged.bodies.len()).expect("a chunk's records fit in u32");
+    let whole = |len: usize| 0..u32::try_from(len).expect("a chunk's tables fit in u32");
     let placed = store.arena.place(
         device,
         &store.layout,
-        [
-            bytemuck::cast_slice(&staged.bodies),
-            bytemuck::cast_slice(&staged.curves),
-            bytemuck::cast_slice(&staged.brushes),
-            bytemuck::cast_slice(&staged.stops),
-            bytemuck::cast_slice(&staged.placements),
-        ],
-        std::slice::from_ref(&(0..records)),
+        &ArenaUpload {
+            tables: [
+                bytemuck::cast_slice(&staged.bodies),
+                bytemuck::cast_slice(&staged.curves),
+                bytemuck::cast_slice(&staged.brushes),
+                bytemuck::cast_slice(&staged.stops),
+                bytemuck::cast_slice(&staged.placements),
+            ],
+            records: std::slice::from_ref(&whole(staged.bodies.len())),
+            sides: &staged.sides,
+            side_order: std::slice::from_ref(&whole(staged.sides.len())),
+        },
         0,
     );
     store.arena.generations[placed.generation].arcs |= staged.arcs;
@@ -167,4 +174,5 @@ fn recycle_staged_arena(store: &mut RunStore, staged: StagedArenaSubchunk) {
     keep_larger(&mut store.staging.brushes, staged.brushes);
     keep_larger(&mut store.staging.stops, staged.stops);
     keep_larger(&mut store.staging.placements, staged.placements);
+    keep_larger(&mut store.staging.sides, staged.sides);
 }

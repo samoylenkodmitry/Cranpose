@@ -5,6 +5,15 @@
 
 /// Batched shape shader, with its tables in uniform buffers.
 pub static SHAPE_WGSL: &str = fixed_module_wgsl!("shape.wgsl");
+/// The pipeline constants of [`SHAPE_WGSL`] that have one value on WebGL, with
+/// that value in WGSL. WebGL has no storage buffers. A frame's records all come
+/// from the arena there, a band is no strip and no pass fills the trig of arcs.
+pub static WEBGL_CONSTANTS: [(&str, &str); 4] = [
+    ("SHAPE_TIER", "TIER_ARENA"),
+    ("SHAPE_BANDS", "false"),
+    ("DRAWS_BANDS", "false"),
+    ("SHAPE_TRIG_FILLED", "false"),
+];
 // The arc trig fill's compute stage.
 static ARC_TRIG_FILL_WGSL: &str = fixed_part_wgsl!("arc_trig_fill.wgsl");
 /// [`SHAPE_WGSL`] for a device whose shaders read storage buffers. Its tables

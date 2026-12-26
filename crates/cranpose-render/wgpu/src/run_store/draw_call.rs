@@ -1,7 +1,9 @@
 use cranpose_ui_graphics::{RecordSegment, band_class_segments, strip_indices};
 
-use super::{ArcTrigFill, RunBufferMode, active_fill, record_frame, segment_holds_arcs};
-use crate::{render::ShapePipelineKey, shape_pipelines::DemandedPaint};
+use super::{
+    ArcTrigFill, RunBufferMode, active_fill, record_frame, segment_holds_arcs, table_index,
+};
+use crate::{render::ShapePipelineKey, scene::RunDraw, shape_pipelines::DemandedPaint};
 
 pub(super) const JOINED_PLAIN_RECORDS: u32 = 16;
 
@@ -30,11 +32,23 @@ impl ArcTrig {
     }
 }
 
+// How the path fills of an arena draw lie in its chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathLayout {
+    // Each path a row of the brush table and its slices the sides around
+    // them.
+    Sides,
+    // Each slice a record, for the browser's one pipeline that draws every
+    // kind of record while a draw's own compiles.
+    Records,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct DrawnSegment {
     pub(super) key: ShapePipelineKey,
     pub(super) band_class: u8,
     pub(super) records: std::ops::Range<u32>,
+    pub(super) sides: std::ops::Range<u32>,
     pub(super) occluders: bool,
     pub(super) kinds: u8,
     pub(super) arc_trig: ArcTrig,
@@ -44,7 +58,7 @@ impl DrawnSegment {
     pub(super) fn of(
         key: ShapePipelineKey,
         band_class: u8,
-        records: std::ops::Range<u32>,
+        (records, sides): (std::ops::Range<u32>, std::ops::Range<u32>),
         segment: &RecordSegment,
         arc_trig: ArcTrig,
     ) -> Self {
@@ -52,6 +66,7 @@ impl DrawnSegment {
             key,
             band_class,
             records,
+            sides,
             occluders: segment.occluders,
             kinds: segment.kinds,
             arc_trig,
@@ -59,11 +74,19 @@ impl DrawnSegment {
     }
 }
 
+// How many instances a draw takes: the sides of its path fills, or its records.
+fn instance_count(records: &std::ops::Range<u32>, sides: &std::ops::Range<u32>) -> u32 {
+    let instances = if sides.is_empty() { records } else { sides };
+    instances.end - instances.start
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RunDrawCall {
     pub(crate) key: ShapePipelineKey,
     pub(crate) band_class: u8,
     pub(crate) records: std::ops::Range<u32>,
+    // The sides of the draw's path fills.
+    pub(crate) sides: std::ops::Range<u32>,
     plain: u32,
     // Whether one of the draw's records is an opaque fill with an
     // interior worth laying down ahead of the paint.
@@ -82,6 +105,7 @@ impl RunDrawCall {
             key: segment.key,
             band_class: segment.band_class,
             records: segment.records.clone(),
+            sides: segment.sides.clone(),
             plain: 0,
             occluders: segment.occluders,
             arc_trig: segment.arc_trig,
@@ -97,6 +121,7 @@ impl RunDrawCall {
             && (self.key == segment.key || self.join_key(segment));
         if taken {
             self.records.end = segment.records.end;
+            self.sides.end = segment.sides.end;
             self.occluders |= segment.occluders;
         }
         taken
@@ -125,10 +150,11 @@ impl RunDrawCall {
     }
 
     // Takes `segment`, whose records come after others than the draw's. Until
-    // the chunk's next cut the end of `records` counts them alone (see
-    // `RecordOrder`).
+    // the chunk's next cut the ends of `records` and of `sides` count them
+    // alone (see `RecordOrder`).
     pub(super) fn take(&mut self, segment: &DrawnSegment) {
         self.records.end += segment.records.end - segment.records.start;
+        self.sides.end += segment.sides.end - segment.sides.start;
         self.occluders |= segment.occluders;
     }
 
@@ -142,9 +168,9 @@ impl RunDrawCall {
             return false;
         }
         let plain = if self.key == joined {
-            self.plain + (segment.records.end - segment.records.start)
+            self.plain + instance_count(&segment.records, &segment.sides)
         } else {
-            self.records.end - self.records.start
+            instance_count(&self.records, &self.sides)
         };
         if plain > JOINED_PLAIN_RECORDS {
             return false;
@@ -161,8 +187,59 @@ impl RunDrawCall {
         }
     }
 
+    // How the paths of the draw lie in its tables, if it draws paths.
+    pub(crate) fn path_layout(&self) -> PathLayout {
+        if self.sides.is_empty() {
+            PathLayout::Records
+        } else {
+            PathLayout::Sides
+        }
+    }
+
     // The indices each record of the draw is instanced over.
     pub(crate) fn indices(&self) -> std::ops::Range<u32> {
         0..strip_indices(band_class_segments(self.band_class))
     }
+}
+
+// The sides of the paths at `records` of a stored `run`, if its draw with `key`
+// holds paths.
+pub(super) fn stored_sides(
+    run: &RunDraw,
+    key: ShapePipelineKey,
+    records: &std::ops::Range<u32>,
+) -> std::ops::Range<u32> {
+    if !key.variant.draws_paths() {
+        return 0..0;
+    }
+    let shapes = &run.tables().shapes;
+    let sides = shapes.sides_of(records.start as usize..records.end as usize);
+    table_index(sides.start)..table_index(sides.end)
+}
+
+// Cuts the draws from `start` on to `window` of their records, counted across
+// them in order, and drops the draws left with none. The window leaves out
+// fills of the page alone, so a draw of paths stays whole.
+pub(crate) fn window_draws(
+    draws: &mut Vec<RunDrawCall>,
+    start: usize,
+    window: &std::ops::Range<u32>,
+) {
+    let mut relative = 0u32;
+    let mut kept = start;
+    for index in start..draws.len() {
+        let draw = &mut draws[index];
+        let count = draw.records.end - draw.records.start;
+        let first = relative;
+        relative += count;
+        let keep_start = window.start.max(first).min(first + count);
+        let keep_end = window.end.min(first + count).max(keep_start);
+        draw.records =
+            draw.records.start + (keep_start - first)..draw.records.start + (keep_end - first);
+        if draw.records.start < draw.records.end {
+            draws.swap(kept, index);
+            kept += 1;
+        }
+    }
+    draws.truncate(kept);
 }

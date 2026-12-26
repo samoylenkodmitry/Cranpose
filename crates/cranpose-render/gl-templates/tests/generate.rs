@@ -2,12 +2,13 @@
 //! backend for a pipeline's constants.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     io::Write,
     process::{Command, Stdio},
 };
 
 use cranpose_gl_templates::{
-    MacroKind, ShortNames, Template, compact, module_templates, rust_source,
+    MacroKind, ShortNames, Template, compact, module_templates, rust_source, with_decided,
 };
 use cranpose_ui_graphics::framework_shaders as wgsl;
 use support::{expand, expand_source};
@@ -223,15 +224,10 @@ fn unescape(literal: &str) -> String {
     out
 }
 
-#[test]
-fn the_written_source_puts_each_template_together_from_its_pieces_without_indentation() {
-    let modules: Vec<(&str, Vec<Template>)> = wgsl::MODULES
-        .iter()
-        .take(2)
-        .map(|(name, source)| (*name, module_templates(source).expect("generates")))
-        .collect();
-    let source = rust_source(&modules, &ShortNames::default()).expect("a source");
-    let mut pieces = std::collections::BTreeMap::new();
+// The pieces of GLSL that `source` holds, by name, and the names of each
+// template's pieces.
+fn written(source: &str) -> (BTreeMap<String, String>, Vec<Vec<String>>) {
+    let mut pieces = BTreeMap::new();
     for line in source.lines().filter(|line| line.starts_with("const P")) {
         let (name, literal) = line
             .strip_prefix("const ")
@@ -240,22 +236,63 @@ fn the_written_source_puts_each_template_together_from_its_pieces_without_indent
         let literal = literal.strip_suffix("\";").expect("a closed literal");
         pieces.insert(name.to_string(), unescape(literal));
     }
-    let lists: Vec<&str> = source
+    let lists = source
         .split("glsl: &[")
         .skip(1)
-        .map(|rest| rest.split_once(']').expect("a closed list").0)
+        .map(|rest| {
+            let list = rest.split_once(']').expect("a closed list").0;
+            let names = list.split(',').filter(|name| !name.is_empty());
+            names.map(str::to_string).collect()
+        })
         .collect();
+    (pieces, lists)
+}
+
+fn first_modules() -> Vec<(&'static str, Vec<Template>)> {
+    wgsl::MODULES
+        .iter()
+        .take(2)
+        .map(|(name, source)| (*name, module_templates(source).expect("generates")))
+        .collect()
+}
+
+#[test]
+fn pieces_that_only_stand_together_are_one_piece() {
+    let source = rust_source(&first_modules(), &ShortNames::default()).expect("a source");
+    let (_, lists) = written(&source);
+    let mut after: BTreeMap<&str, BTreeSet<Option<&str>>> = BTreeMap::new();
+    let mut before = after.clone();
+    for list in &lists {
+        for (at, name) in list.iter().enumerate() {
+            let beside = |at: Option<usize>| at.and_then(|at| list.get(at)).map(String::as_str);
+            after.entry(name).or_default().insert(beside(Some(at + 1)));
+            before
+                .entry(name)
+                .or_default()
+                .insert(beside(at.checked_sub(1)));
+        }
+    }
+    for list in &lists {
+        // The first piece is the version, which stands alone.
+        for pair in list[1..].windows(2) {
+            let ways = after[pair[0].as_str()].len() + before[pair[1].as_str()].len();
+            assert!(ways > 2, "{pair:?} always stand together");
+        }
+    }
+}
+
+#[test]
+fn the_written_source_puts_each_template_together_from_its_pieces_without_indentation() {
+    let modules = first_modules();
+    let source = rust_source(&modules, &ShortNames::default()).expect("a source");
+    let (pieces, lists) = written(&source);
     let templates: Vec<&Template> = modules
         .iter()
         .flat_map(|(_, templates)| templates)
         .collect();
     assert_eq!(lists.len(), templates.len());
     for (list, template) in lists.iter().zip(templates) {
-        let glsl: String = list
-            .split(',')
-            .filter(|name| !name.is_empty())
-            .map(|name| pieces[name].as_str())
-            .collect();
+        let glsl: String = list.iter().map(|name| pieces[name].as_str()).collect();
         let compacted = compact(&template.generated.glsl);
         assert_eq!(glsl, compacted, "{}", template.entry_point);
     }
@@ -315,9 +352,11 @@ fn every_compacted_template_expands_and_compiles_as_gles300() {
     } else {
         has_glslang()
     };
+    let on_webgl = with_decided(wgsl::SHAPE_WGSL, &wgsl::WEBGL_CONSTANTS);
     let modules: Vec<(&str, Vec<Template>)> = wgsl::MODULES
         .iter()
         .chain(wgsl::RUNTIME_MODULES.iter())
+        .chain([&("shape on WebGL", on_webgl.as_str())])
         .map(|&(module, source)| {
             let templates = module_templates(source);
             (

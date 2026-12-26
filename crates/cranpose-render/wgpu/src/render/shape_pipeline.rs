@@ -16,6 +16,7 @@ use crate::{
     run_store::RunBufferMode,
     shaders,
     shared_shader::{ShaderCode, SharedShader},
+    side_columns::side_vertex_layouts,
 };
 
 /// The shape shader's source for `mode`, built when its module is parsed.
@@ -81,8 +82,8 @@ const FLAT_FILL_ENTRIES: [[(&str, &str); 2]; 2] = [
 /// The entry points of a variant that draws slices of path fills alone and
 /// flat: a solid brush, and a gradient between two stops from the vertices.
 const SLICE_ENTRIES: [(&str, &str); 2] = [
-    ("vs_record_slice", "fs_slice"),
-    ("vs_record_gradient_slice", "fs_gradient_slice"),
+    ("vs_side_slice", "fs_slice"),
+    ("vs_side_gradient_slice", "fs_gradient_slice"),
 ];
 
 const ALL_SHAPE_KINDS: u8 =
@@ -135,7 +136,11 @@ impl ShapeVariant {
     ) -> Self {
         if !shape_variants_enabled() {
             return Self {
-                kinds: Self::GENERAL.kinds | (segment.kinds & TRAPEZOID_KIND),
+                kinds: if segment.kinds == TRAPEZOID_KIND {
+                    TRAPEZOID_KIND
+                } else {
+                    Self::GENERAL.kinds
+                },
                 ablation,
                 ..Self::GENERAL
             }
@@ -190,7 +195,13 @@ impl ShapeVariant {
             return entries;
         }
         let fill = self.kind().map(u32::from) == Some(FRAGMENT_KIND_FILL);
-        if self.rounded() {
+        if self.draws_paths() {
+            if self.rounded() || !self.solid {
+                ("vs_side", "fs_main")
+            } else {
+                ("vs_side_solid", "fs_solid")
+            }
+        } else if self.rounded() {
             ("vs_record", "fs_main")
         } else if self.solid {
             ("vs_record_solid", "fs_solid")
@@ -205,9 +216,9 @@ impl ShapeVariant {
     // turned, if this variant's kind has them.
     fn flat_entries(self) -> Option<(&'static str, &'static str)> {
         let dither = usize::from(self.dither);
-        if self.kinds == TRAPEZOID_KIND {
+        if self.draws_paths() {
             return Some(if self.rounded() {
-                ("vs_record_rounded_slice", "fs_rounded_slice")
+                ("vs_side_rounded_slice", "fs_rounded_slice")
             } else {
                 SLICE_ENTRIES[dither]
             });
@@ -253,6 +264,12 @@ impl ShapeVariant {
         } else {
             self
         }
+    }
+
+    // Whether it draws path fills alone, each slice from the two sides around
+    // it. The variants that draw them among other kinds read records.
+    pub(crate) fn draws_paths(self) -> bool {
+        self.kinds == TRAPEZOID_KIND
     }
 
     // The kinds of shapes it draws, one bit each.
@@ -846,9 +863,11 @@ pub(crate) fn stage_constants<'a>(
         | "vs_record_rounded_fill"
         | "vs_record_rounded_stroke"
         | "vs_record_dithered_fill"
-        | "vs_record_gradient_fill" => GENERAL_VERTEX_CONSTANTS,
-        "vs_record_slice" => SLICE_VERTEX_CONSTANTS,
-        "vs_record_gradient_slice" | "vs_record_rounded_slice" => GRADIENT_SLICE_VERTEX_CONSTANTS,
+        | "vs_record_gradient_fill"
+        | "vs_side"
+        | "vs_side_solid" => GENERAL_VERTEX_CONSTANTS,
+        "vs_side_slice" => SLICE_VERTEX_CONSTANTS,
+        "vs_side_gradient_slice" | "vs_side_rounded_slice" => GRADIENT_SLICE_VERTEX_CONSTANTS,
         "vs_record_interior" => INTERIOR_VERTEX_CONSTANTS,
         "fs_main" | "fs_solid" | "fs_plain_fill" | "fs_clipped_fill" | "fs_rounded_fill"
         | "fs_rounded_stroke" | "fs_dithered_fill" | "fs_gradient_fill" => {
@@ -887,8 +906,12 @@ pub(crate) fn create_shape_pipeline(
         constants,
     } = key.program(mode);
     let blend = (depth != ShapeDepth::Interior).then(|| blend_state_for_mode(blend_mode));
-    let [body_layout, curve_layout] = record_vertex_layouts();
-    let instance_layout = [Some(body_layout), Some(curve_layout)];
+    let layouts = if depth != ShapeDepth::Interior && variant.draws_paths() {
+        side_vertex_layouts()
+    } else {
+        record_vertex_layouts()
+    };
+    let instance_layout = layouts.map(Some);
     let vertex_constants = stage_constants(vertex_entry, &constants);
     let fragment_constants = stage_constants(fragment_entry, &constants);
     let stages = shader.stages_split(

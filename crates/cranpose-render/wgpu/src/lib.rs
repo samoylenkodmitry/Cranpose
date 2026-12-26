@@ -125,6 +125,7 @@ mod shader_cache;
 mod shaders;
 mod shape_pipelines;
 mod shared_shader;
+mod side_columns;
 #[cfg(vulkan_spirv_cache)]
 mod spirv_codegen;
 #[cfg(vulkan_spirv_cache)]

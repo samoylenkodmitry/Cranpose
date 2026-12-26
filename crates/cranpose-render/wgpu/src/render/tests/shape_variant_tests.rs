@@ -4,7 +4,8 @@ use cranpose_ui_graphics::{
 };
 
 use super::{
-    RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ShapeVariant, ViewportSnap,
+    RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeProgram, ShapeTurns, ShapeVariant,
+    ViewportSnap,
 };
 use crate::{ablation::ShapeAblation, render::PassDepth};
 
@@ -202,6 +203,23 @@ fn a_depth_pass_draws_with_the_programs_a_pass_without_one_compiled() {
     );
 }
 
+// The templates of a page hold these constants' values for every program of
+// the arena.
+fn assert_decided(program: &ShapeProgram) {
+    for (decided, value) in cranpose_ui_graphics::framework_shaders::WEBGL_CONSTANTS {
+        let value = match value {
+            "false" => 0.0,
+            "TIER_ARENA" => f64::from(RunTier::Arena as u8),
+            other => panic!("{decided}: {other}"),
+        };
+        assert!(
+            program.constants.contains(&(decided, value)),
+            "{decided} is {value} on WebGL: {:?}",
+            program.constants
+        );
+    }
+}
+
 #[test]
 fn every_shape_program_lowers_to_webgl_with_its_decided_branches_removed() {
     use cranpose_ui_graphics::{
@@ -267,6 +285,9 @@ fn every_shape_program_lowers_to_webgl_with_its_decided_branches_removed() {
     let mut lowered = HashSet::default();
     for key in keys {
         let program = key.program(webgl);
+        if key.tier == RunTier::Arena {
+            assert_decided(&program);
+        }
         let constants = naga::back::PipelineConstants::from_iter(
             program
                 .constants

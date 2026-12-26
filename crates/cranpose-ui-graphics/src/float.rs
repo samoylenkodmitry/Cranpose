@@ -41,6 +41,11 @@ pub(crate) fn all_finite<const N: usize>(values: [f32; N]) -> bool {
     values.iter().fold(0.0, |sum, value| sum + value * 0.0) == 0.0
 }
 
+#[inline]
+pub(crate) fn same_bits<const N: usize>(values: [f32; N], others: [f32; N]) -> bool {
+    values.map(f32::to_bits) == others.map(f32::to_bits)
+}
+
 #[cfg(test)]
 #[path = "tests/float_tests.rs"]
 mod tests;

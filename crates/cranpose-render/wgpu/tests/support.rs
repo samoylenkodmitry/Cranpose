@@ -366,6 +366,11 @@ pub(crate) fn browser_renderer_compiling_in_background() -> Result<LockedRendere
     Ok(with_app_context(renderer, Some(lock)))
 }
 
+pub(crate) fn browser_renderer() -> Result<LockedRenderer, String> {
+    let (lock, renderer) = browser_renderer_parts_for(wgpu::TextureFormat::Bgra8UnormSrgb)?;
+    Ok(with_app_context(renderer, Some(lock)))
+}
+
 pub(crate) fn browser_renderer_parts_for(
     format: wgpu::TextureFormat,
 ) -> Result<(MutexGuard<'static, ()>, WgpuRenderer), String> {
@@ -1367,7 +1372,7 @@ pub(crate) fn settle<T>(mut frame: impl FnMut() -> (RenderStatsSnapshot, T)) -> 
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "specialization did not finish"
+            "specialization did not finish: {stats:?}"
         );
         std::thread::sleep(Duration::from_millis(5));
     }

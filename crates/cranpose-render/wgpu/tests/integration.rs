@@ -167,6 +167,7 @@ mod shape_mesh_fallback;
 mod shape_pipeline_readiness;
 mod shape_variant_parity;
 mod shared_device_shaders;
+mod shared_path_draws;
 #[cfg(target_os = "linux")]
 mod spirv_stage_file;
 mod stand_ins_swap;

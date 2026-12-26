@@ -108,9 +108,6 @@ fn shape_vertices_receive_every_record_field_from_its_column() {
         "vs_record_rounded_fill",
         "vs_record_rounded_stroke",
         "vs_record_dithered_fill",
-        "vs_record_slice",
-        "vs_record_gradient_slice",
-        "vs_record_rounded_slice",
         "vs_record_gradient_fill",
         "vs_record_interior",
     ] {
@@ -173,6 +170,11 @@ fn shape_shader_validates_for_webgl() {
         "vs_record_solid",
         "vs_record_dithered_fill",
         "vs_record_gradient_fill",
+        "vs_side",
+        "vs_side_solid",
+        "vs_side_slice",
+        "vs_side_gradient_slice",
+        "vs_side_rounded_slice",
     ] {
         if let Err(err) = validate_glsl_portability(SHADER, entry, ShaderStage::Vertex) {
             panic!("shape.wgsl `{entry}` must lower to GLSL ES 300: {err}");

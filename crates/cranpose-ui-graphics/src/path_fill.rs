@@ -8,9 +8,10 @@
 //! and no seam shows between slices.
 
 use crate::{
-    PathFillRule, Point, Rect,
+    PathFillRule, Point, Rect, SliceSide,
     float::{at_least, at_most},
     path_chains::{ChainSlicer, ChainSlicing},
+    slice_side::lay_sides,
 };
 
 /// One vertical slice of a filled path: the area between a top and a bottom
@@ -204,6 +205,7 @@ pub(crate) struct PathSlicer {
     crossings: Vec<Crossing>,
     chains: ChainSlicer,
     slices: Vec<Trapezoid>,
+    sides: Vec<SliceSide>,
 }
 
 impl PathSlicer {
@@ -215,18 +217,19 @@ impl PathSlicer {
             crossings: Vec::new(),
             chains: ChainSlicer::new(),
             slices: Vec::new(),
+            sides: Vec::new(),
         }
     }
 
-    /// The fill of `contours`, each closed, under `fill_rule`, as slices
-    /// from left to right. `None` when a slice's side meets only part of
+    /// The fill of `contours`, each closed, under `fill_rule`, as the sides
+    /// of its slices from left to right. `None` when a slice's side meets only part of
     /// its neighbour's, as an upright edge inside the fill makes it, when a
     /// coordinate is not finite, or when the path has too many edges.
     pub(crate) fn slice<'a, I>(
         &mut self,
         contours: I,
         fill_rule: PathFillRule,
-    ) -> Option<&[Trapezoid]>
+    ) -> Option<&[SliceSide]>
     where
         I: IntoIterator<Item = &'a [Point]>,
         I::IntoIter: Clone,
@@ -234,7 +237,7 @@ impl PathSlicer {
         let filled = contours.into_iter().filter(|points| points.len() >= 3);
         if let (Some(points), None) = (filled.clone().next(), filled.clone().nth(1)) {
             match self.slice_chains(points) {
-                ChainSlicing::Sliced => return Some(&self.slices),
+                ChainSlicing::Sliced => return Some(&self.sides),
                 ChainSlicing::Unsliceable => return None,
                 ChainSlicing::NotChains => {}
             }
@@ -250,7 +253,7 @@ impl PathSlicer {
         &mut self,
         contours: impl IntoIterator<Item = &'a [Point]>,
         fill_rule: PathFillRule,
-    ) -> Option<&[Trapezoid]> {
+    ) -> Option<&[SliceSide]> {
         self.collect_edges(contours)?;
         self.slices.clear();
         self.active.clear();
@@ -288,15 +291,16 @@ impl PathSlicer {
                 event += 1;
             }
         }
-        Some(&self.slices)
+        lay_sides(&mut self.sides, &self.slices);
+        Some(&self.sides)
     }
 
     // Slices a single open stroke from its two sides, without closing them into
     // a contour. `None` when an upright line crosses the stroke more than
     // twice or it takes too many slices.
-    pub(crate) fn slice_sides(&mut self, a: &[Point], b: &[Point]) -> Option<&[Trapezoid]> {
-        let sliced = self.chains.slice_sides(a, b, &mut self.slices);
-        matches!(sliced, ChainSlicing::Sliced).then_some(&self.slices)
+    pub(crate) fn slice_sides(&mut self, a: &[Point], b: &[Point]) -> Option<&[SliceSide]> {
+        let sliced = self.chains.slice_sides(a, b, &mut self.sides);
+        matches!(sliced, ChainSlicing::Sliced).then_some(&self.sides)
     }
 
     /// Slices a contour that each upright line crosses at most twice, as a
@@ -305,7 +309,7 @@ impl PathSlicer {
         match horizontal_extremes(points) {
             Extremes::Found(leftmost, rightmost) => {
                 self.chains
-                    .slice_contour(points, leftmost, rightmost, &mut self.slices)
+                    .slice_contour(points, leftmost, rightmost, &mut self.sides)
             }
             Extremes::NotFinite => ChainSlicing::Unsliceable,
             Extremes::Upright => ChainSlicing::NotChains,

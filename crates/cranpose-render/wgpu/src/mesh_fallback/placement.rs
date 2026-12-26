@@ -2,6 +2,7 @@
 
 use cranpose_ui_graphics::{
     BrushRecord, FRAGMENT_KIND_STROKE, GradientStopRecord, ShapeRecordBody, ShapeRecordCurve,
+    SliceSide,
 };
 
 pub(super) type Point = [f32; 2];
@@ -73,6 +74,7 @@ pub(crate) struct MeshRecords<'a> {
     pub(crate) curves: &'a [ShapeRecordCurve],
     pub(crate) brushes: &'a [BrushRecord],
     pub(crate) stops: &'a [GradientStopRecord],
+    pub(crate) sides: &'a [SliceSide],
 }
 
 // The device rect a fill or stroke rasterizes, as x, y, width and height:

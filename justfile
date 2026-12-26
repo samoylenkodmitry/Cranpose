@@ -1483,6 +1483,7 @@ web-effects-check output: _disk-guard
     python3 scripts/a11y/web_robot.py --check web-effects --site "$stage" --output {{quote(output)}}
     python3 scripts/a11y/web_robot.py --check web-held-links --site "$stage" --output {{quote(output / "held-links")}}
     python3 scripts/a11y/web_robot.py --check web-held-pipelines --site "$stage" --output {{quote(output / "held-pipelines")}}
+    python3 scripts/a11y/web_robot.py --check web-held-paths --site "$stage" --output {{quote(output / "held-paths")}}
 
 # Build the combined-bundle Coroflow web demo (WebGPU + CPU in one module) and
 # check that a post-probe GPU failure swaps the canvas and keeps drawing when
