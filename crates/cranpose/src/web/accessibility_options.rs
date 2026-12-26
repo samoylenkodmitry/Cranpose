@@ -10,6 +10,8 @@ use cranpose_services::AccessibilityOptions;
 use wasm_bindgen::{JsCast, prelude::Closure};
 use web_sys::{MediaQueryList, Window};
 
+use super::number_text::number;
+
 const QUERIES: [&str; 3] = [
     "(prefers-reduced-motion: reduce)",
     "(prefers-reduced-transparency: reduce)",
@@ -100,15 +102,14 @@ fn root_font_scale(window: &Window) -> f32 {
         .and_then(|document| document.document_element())
         .and_then(|root| window.get_computed_style(&root).ok().flatten())
         .and_then(|style| style.get_property_value("font-size").ok())
-        .map_or(1.0, |size| font_scale_from_css(&size))
+        .map_or(1.0, |size| {
+            font_scale(size.trim().strip_suffix("px").and_then(number))
+        })
 }
 
-/// The scale a `font-size` value such as `20px` stands for.
-pub(crate) fn font_scale_from_css(size: &str) -> f32 {
-    size.trim()
-        .strip_suffix("px")
-        .and_then(|px| px.trim().parse::<f32>().ok())
-        .filter(|px| px.is_finite() && *px > 0.0)
+/// The scale that a root font of `px` stands for.
+fn font_scale(px: Option<f32>) -> f32 {
+    px.filter(|px| px.is_finite() && *px > 0.0)
         .map_or(1.0, |px| px / DEFAULT_ROOT_FONT_PX)
 }
 

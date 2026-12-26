@@ -153,3 +153,28 @@ fn push_lazy_item_placements(
         placements.push(Placement::new(node_id, x, y, 0.0));
     }
 }
+
+pub(super) fn apply_overscroll_bounce(
+    placements: &mut [Placement],
+    axis: cranpose_ui_layout::Axis,
+    config: &cranpose_foundation::lazy::LazyListMeasureConfig,
+    overscroll_offset: f32,
+) {
+    let reverse_scrolling = if axis.is_vertical() {
+        config.reverse_layout
+    } else {
+        config.reverse_layout ^ config.is_rtl
+    };
+    let bounce = if reverse_scrolling {
+        -overscroll_offset
+    } else {
+        overscroll_offset
+    };
+    for placement in placements.iter_mut() {
+        if axis.is_vertical() {
+            placement.y += bounce;
+        } else {
+            placement.x += bounce;
+        }
+    }
+}
