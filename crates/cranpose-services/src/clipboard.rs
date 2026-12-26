@@ -240,8 +240,7 @@ pub trait ClipboardBackend: Send + Sync {
     }
 
     /// Writes `data` to the OS clipboard.
-    fn write(&self, data: &ClipboardWriteData) -> Result<(), ClipboardError> {
-        let _ = data;
+    fn write(&self, _data: &ClipboardWriteData) -> Result<(), ClipboardError> {
         Err(ClipboardError::Unsupported)
     }
 

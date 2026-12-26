@@ -1,8 +1,9 @@
-use cranpose_core::{remember, rememberMutableStateOf, MutableState};
+use cranpose_core::{remember, rememberMutableStateOf, CollectEvents, MutableState};
 use cranpose_foundation::{
     text::TextFieldState, LiveRegionMode, ProgressBarRangeInfo, SemanticsSetProgress,
     SemanticsWidgetRole,
 };
+use cranpose_services::rememberClipboardPastes;
 use cranpose_ui::{
     composable,
     widgets::{FlowRow, FlowSpec},
@@ -129,6 +130,23 @@ fn RobotValueControls(volume: MutableState<f32>, notes: TextFieldState, password
         Modifier::empty().hide_from_accessibility(),
         robot_text_style(),
     );
+    RobotPastedFile();
+}
+
+#[composable]
+fn RobotPastedFile() {
+    let pasted = rememberMutableStateOf(|| None::<String>);
+    CollectEvents(rememberClipboardPastes(), (), move |data| {
+        let file = data.items.first();
+        pasted.set(file.map(|file| file.display_name()));
+    });
+    if let Some(name) = pasted.get() {
+        Text(
+            format!("Pasted: {name}"),
+            Modifier::empty(),
+            robot_text_style(),
+        );
+    }
 }
 
 #[composable]

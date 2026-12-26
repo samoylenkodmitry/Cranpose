@@ -445,8 +445,8 @@ fn attach_composition_listener(
         target.add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())?;
         listener.forget();
     }
-    stop_events(target, &["copy", "cut", "paste"], |_, element| {
-        field_value(element).is_some()
+    stop_events(target, &["copy", "cut", "paste"], |event, element| {
+        field_value(element).is_some() && !super::paste::brings_files(event)
     })
 }
 

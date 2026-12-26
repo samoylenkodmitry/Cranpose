@@ -6,7 +6,7 @@
 ))]
 use std::{
     borrow::Cow,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 #[cfg(any(
@@ -48,18 +48,18 @@ impl ArboardClipboard {
         &self,
         op: impl FnOnce(&mut arboard::Clipboard) -> Result<T, ClipboardError>,
     ) -> Result<T, ClipboardError> {
-        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let clipboard = match guard.as_mut() {
-            Some(existing) => existing,
-            None => {
-                let created = arboard::Clipboard::new()
-                    .map_err(|error| ClipboardError::Failed(error.to_string()))?;
-                guard.insert(created)
-            }
-        };
-        let result = op(clipboard);
-        drop(guard);
-        result
+        let open = self.lock().take();
+        let mut clipboard = open
+            .map_or_else(arboard::Clipboard::new, Ok)
+            .map_err(|error| ClipboardError::Failed(error.to_string()))?;
+        let done = op(&mut clipboard);
+        // It stays open: on Linux the text goes when its last owner closes.
+        *self.lock() = Some(clipboard);
+        done
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<arboard::Clipboard>> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

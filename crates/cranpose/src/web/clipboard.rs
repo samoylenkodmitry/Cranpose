@@ -28,7 +28,6 @@ pub(crate) fn register_service() {
 }
 
 pub(crate) fn install(app: &Rc<RefCell<AppShell<WebRenderer>>>, request_frame: Rc<dyn Fn()>) {
-    register_service();
     let clipboard = Rc::new(WebClipboard {
         app: Rc::downgrade(app),
         request_frame,
