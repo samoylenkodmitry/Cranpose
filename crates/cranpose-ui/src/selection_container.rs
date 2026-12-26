@@ -779,6 +779,13 @@ impl SelectionGesture {
             let word = self.registrar.unit_at(edge, SelectionGranularity::Word);
             self.registrar.set_selection(word.map(Unit::selection));
         }
+        if crate::text_field_focus::request_native_text_context_menu(
+            crate::text_field_focus::TextContextMenuKind::ReadOnlySelection,
+            event.global_position,
+        ) {
+            self.menu.set(None);
+            return;
+        }
         self.menu.set(Some(MenuPlace::Click(event.global_position)));
     }
 
@@ -863,6 +870,72 @@ impl SelectionGesture {
     pub(crate) fn close_menu(&self) {
         self.menu.set(None);
     }
+}
+
+/// Snapshot of the currently active [`SelectionContainer`](crate::widgets::SelectionContainer)'s
+/// selection state, used by desktop edit menus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveSelectionState {
+    /// Whether a non-empty text range is currently selected.
+    pub has_selection: bool,
+    /// Whether the container has text that is not yet selected.
+    pub can_select_all: bool,
+}
+
+fn active_registrar() -> Option<SelectionRegistrar> {
+    crate::thread_state::with(|state| {
+        state
+            .active_selection
+            .borrow()
+            .upgrade()
+            .map(|inner| SelectionRegistrar { inner })
+    })
+}
+
+/// Returns the active [`SelectionContainer`](crate::widgets::SelectionContainer)'s
+/// selection state, if one is active and still holds selectable texts.
+pub fn active_selection_state() -> Option<ActiveSelectionState> {
+    let registrar = active_registrar()?;
+    if registrar.inner.selectables.borrow().is_empty() {
+        return None;
+    }
+    let has_selection = registrar
+        .inner
+        .selection
+        .get_non_reactive()
+        .is_some_and(|selection| selection.anchor != selection.focus);
+    let can_select_all = registrar.leaves_out();
+    Some(ActiveSelectionState {
+        has_selection,
+        can_select_all,
+    })
+}
+
+/// Returns the active [`SelectionContainer`](crate::widgets::SelectionContainer)'s
+/// selected text, or `None` when nothing is selected.
+pub fn copy_active_selection() -> Option<String> {
+    let registrar = active_registrar()?;
+    let text = registrar.selected_text();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Selects all text in the active [`SelectionContainer`](crate::widgets::SelectionContainer).
+/// Returns `true` when an active container took the command.
+pub fn select_all_active_selection() -> bool {
+    let Some(registrar) = active_registrar() else {
+        return false;
+    };
+    if registrar.inner.selectables.borrow().is_empty() {
+        return false;
+    }
+    registrar.select_all();
+    true
+}
+
+/// Window-space bounds of the active [`SelectionContainer`](crate::widgets::SelectionContainer)'s
+/// first highlighted line, if any.
+pub fn active_selection_bounds() -> Option<Rect> {
+    active_registrar()?.first_highlight_in_window()
 }
 
 #[cfg(test)]

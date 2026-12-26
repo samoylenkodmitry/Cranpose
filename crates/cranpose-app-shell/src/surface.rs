@@ -29,6 +29,7 @@ use crate::{
     shell_frame::DevOverlay, shell_input::extra_pointers::IndependentPointers,
 };
 
+mod text_edit;
 mod text_input_routes;
 pub(crate) use text_input_routes::{TextInputRouter, TextInputRoutes};
 

@@ -91,6 +91,25 @@ impl ImeCaretGeometry {
     }
 }
 
+/// Which text surface asked the host for a native context menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextContextMenuKind {
+    /// A focused editable text field.
+    EditableField,
+    /// A read-only [`SelectionContainer`](crate::widgets::SelectionContainer).
+    ReadOnlySelection,
+}
+
+/// A pending request from a text widget for a desktop host to open a native OS
+/// text context menu at `position` (logical window coordinates).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NativeTextContextMenuRequest {
+    /// Whether the target is an editable field or a read-only selection container.
+    pub kind: TextContextMenuKind,
+    /// Click location in logical window coordinates.
+    pub position: cranpose_ui_graphics::Point,
+}
+
 /// Handler trait for focused text field operations.
 /// Stored in focus module for O(1) key/clipboard dispatch.
 pub trait FocusedTextFieldHandler {
@@ -124,6 +143,27 @@ pub trait FocusedTextFieldHandler {
     fn cut_selection(&self) -> Option<String>;
     /// Selects all the field's text (contextual-menu "Select all").
     fn select_all(&self) {}
+    /// Whether an undo step is available in this field.
+    fn can_undo(&self) -> bool {
+        false
+    }
+    /// Whether a redo step is available in this field.
+    fn can_redo(&self) -> bool {
+        false
+    }
+    /// Undoes the last edit in this field. Returns `true` when text or selection changed.
+    fn undo(&self) -> bool {
+        false
+    }
+    /// Redoes the last undone edit in this field. Returns `true` when text or selection changed.
+    fn redo(&self) -> bool {
+        false
+    }
+    /// Deletes the active non-empty selection without touching text when collapsed.
+    /// Returns `true` when text changed.
+    fn delete_selection(&self) -> bool {
+        false
+    }
     /// Set IME composition (preedit) state.
     /// - `text`: The composition text being typed (empty string to clear,
     ///   which *deletes* the preedit text)
@@ -175,6 +215,12 @@ pub trait FocusedTextFieldHandler {
         None
     }
 
+    /// Window-space rectangle of the caret in logical pixels, including for
+    /// multi-line fields. `None` when the handler cannot tell it.
+    fn caret_window_rect(&self) -> Option<cranpose_ui_graphics::Rect> {
+        None
+    }
+
     /// The field's window bounds in logical pixels, for platforms that
     /// place a native editor over the field (Android autofill). `None`
     /// before the field is laid out.
@@ -188,6 +234,8 @@ pub(crate) struct TextFieldFocusState {
     focused_handler: RefCell<Option<Rc<dyn FocusedTextFieldHandler>>>,
     focused_modal_depth: Cell<usize>,
     edits: Cell<u64>,
+    native_context_menu: Cell<bool>,
+    pending_context_menu: Cell<Option<NativeTextContextMenuRequest>>,
 }
 
 impl TextFieldFocusState {
@@ -197,6 +245,8 @@ impl TextFieldFocusState {
             focused_handler: RefCell::new(None),
             focused_modal_depth: Cell::new(0),
             edits: Cell::new(0),
+            native_context_menu: Cell::new(false),
+            pending_context_menu: Cell::new(None),
         }
     }
 
@@ -336,6 +386,42 @@ impl TextFieldFocusState {
         }
     }
 
+    fn focused_can_undo(&self) -> bool {
+        self.focused_handler()
+            .is_some_and(|handler| handler.can_undo())
+    }
+
+    fn focused_can_redo(&self) -> bool {
+        self.focused_handler()
+            .is_some_and(|handler| handler.can_redo())
+    }
+
+    fn dispatch_undo(&self) -> bool {
+        let changed = self.focused_handler().is_some_and(|handler| handler.undo());
+        if changed {
+            self.note_edit();
+        }
+        changed
+    }
+
+    fn dispatch_redo(&self) -> bool {
+        let changed = self.focused_handler().is_some_and(|handler| handler.redo());
+        if changed {
+            self.note_edit();
+        }
+        changed
+    }
+
+    fn dispatch_delete_selection(&self) -> bool {
+        let changed = self
+            .focused_handler()
+            .is_some_and(|handler| handler.delete_selection());
+        if changed {
+            self.note_edit();
+        }
+        changed
+    }
+
     fn dispatch_ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) -> bool {
         if let Some(handler) = self.editing_handler() {
             handler.set_composition(text, cursor);
@@ -395,6 +481,11 @@ impl TextFieldFocusState {
     pub(crate) fn focused_caret_rect(&self) -> Option<cranpose_ui_graphics::Rect> {
         self.focused_handler()
             .and_then(|handler| handler.caret_rect())
+    }
+
+    fn focused_caret_window_rect(&self) -> Option<cranpose_ui_graphics::Rect> {
+        self.focused_handler()
+            .and_then(|handler| handler.caret_window_rect())
     }
 
     fn focused_window_bounds(&self) -> Option<cranpose_ui_graphics::Rect> {
@@ -613,6 +704,74 @@ pub fn focused_caret_geometry() -> Option<ImeCaretGeometry> {
 /// field is focused or it has not been laid out.
 pub fn focused_field_bounds() -> Option<cranpose_ui_graphics::Rect> {
     crate::render_state::with_text_field_focus(TextFieldFocusState::focused_window_bounds)
+}
+
+/// Window-space caret rectangle of the focused field in logical pixels,
+/// including for multi-line fields.
+pub fn focused_caret_window_rect() -> Option<cranpose_ui_graphics::Rect> {
+    crate::render_state::with_text_field_focus(TextFieldFocusState::focused_caret_window_rect)
+}
+
+/// Whether the currently focused text field has an undo step available.
+pub fn focused_can_undo() -> bool {
+    crate::render_state::with_text_field_focus(TextFieldFocusState::focused_can_undo)
+}
+
+/// Whether the currently focused text field has a redo step available.
+pub fn focused_can_redo() -> bool {
+    crate::render_state::with_text_field_focus(TextFieldFocusState::focused_can_redo)
+}
+
+/// Undoes the last edit in the focused text field. Returns `true` if state changed.
+pub fn dispatch_undo() -> bool {
+    crate::render_state::with_text_field_focus(TextFieldFocusState::dispatch_undo)
+}
+
+/// Redoes the last undone edit in the focused text field. Returns `true` if state changed.
+pub fn dispatch_redo() -> bool {
+    crate::render_state::with_text_field_focus(TextFieldFocusState::dispatch_redo)
+}
+
+/// Deletes the active non-empty selection in the focused text field. Returns `true` if text changed.
+pub fn dispatch_delete_selection() -> bool {
+    crate::render_state::with_text_field_focus(TextFieldFocusState::dispatch_delete_selection)
+}
+
+/// Routes secondary-click text context menus in this app context to the
+/// platform host instead of opening the in-tree clicked capsule.
+pub fn enable_native_text_context_menu() {
+    crate::render_state::with_text_field_focus(|state| state.native_context_menu.set(true));
+}
+
+/// Restores the default in-tree secondary-click text context menu in this app context.
+pub fn disable_native_text_context_menu() {
+    crate::render_state::with_text_field_focus(|state| {
+        state.native_context_menu.set(false);
+        state.pending_context_menu.set(None);
+    });
+}
+
+/// Records a native text context menu request when the host owns desktop text
+/// context menus. Returns `true` when the host took responsibility so the
+/// widget should not also show its in-tree clicked menu.
+pub fn request_native_text_context_menu(
+    kind: TextContextMenuKind,
+    position: cranpose_ui_graphics::Point,
+) -> bool {
+    crate::render_state::with_text_field_focus(|state| {
+        if !state.native_context_menu.get() {
+            return false;
+        }
+        state
+            .pending_context_menu
+            .set(Some(NativeTextContextMenuRequest { kind, position }));
+        true
+    })
+}
+
+/// Takes any pending native text context menu request recorded during pointer dispatch.
+pub fn take_pending_native_text_context_menu() -> Option<NativeTextContextMenuRequest> {
+    crate::render_state::with_text_field_focus(|state| state.pending_context_menu.take())
 }
 
 #[cfg(test)]

@@ -224,6 +224,42 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
         crate::request_render_invalidation();
     }
 
+    fn can_undo(&self) -> bool {
+        self.state.can_undo()
+    }
+
+    fn can_redo(&self) -> bool {
+        self.state.can_redo()
+    }
+
+    fn undo(&self) -> bool {
+        if !self.state.can_undo() {
+            return false;
+        }
+        self.state.undo();
+        self.on_text_mutated();
+        true
+    }
+
+    fn redo(&self) -> bool {
+        if !self.state.can_redo() {
+            return false;
+        }
+        self.state.redo();
+        self.on_text_mutated();
+        true
+    }
+
+    fn delete_selection(&self) -> bool {
+        let selection = self.state.selection();
+        if selection.collapsed() {
+            return false;
+        }
+        self.edit_as_user(|buffer| buffer.delete(selection));
+        self.on_text_mutated();
+        true
+    }
+
     fn set_selection(&self, start_bytes: usize, end_bytes: usize) {
         let (start, end) = self.state.with_text(|text| {
             (
@@ -324,6 +360,13 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
             width: CURSOR_WIDTH,
             ..caret
         })
+    }
+
+    fn caret_window_rect(&self) -> Option<Rect> {
+        let caret = self.caret_rect()?;
+        let window = self.geometry.window.get();
+        (window.size.width > 0.0 && window.size.height > 0.0)
+            .then(|| window.local_to_window.bounds_for_rect(caret))
     }
 
     fn window_bounds(&self) -> Option<Rect> {

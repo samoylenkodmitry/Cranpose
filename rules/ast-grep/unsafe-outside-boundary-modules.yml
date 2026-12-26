@@ -161,6 +161,7 @@ ignores:
   - crates/cranpose/src/desktop/macos_menu.rs
   - crates/cranpose/src/desktop/macos_open.rs
   - crates/cranpose/src/desktop/macos_power.rs
+  - crates/cranpose/src/desktop/macos_text_menu.rs
   - crates/cranpose/src/desktop/macos_window.rs
   - crates/cranpose/src/process_info.rs
   - crates/cranpose/src/watchos_heart_rate.rs
@@ -169,6 +170,7 @@ ignores:
   - crates/cranpose/src/desktop/windows_cursor.rs
   - crates/cranpose/src/desktop/windows_menu.rs
   - crates/cranpose/src/desktop/windows_screen_capture.rs
+  - crates/cranpose/src/desktop/windows_text_menu.rs
   - crates/cranpose/src/linux/player_demux.rs
   - crates/cranpose/src/linux/player_ffmpeg.rs
   - crates/cranpose/src/linux/video_converter.rs

@@ -128,7 +128,7 @@ impl NativeMenus {
         proxy: &EventLoopProxy,
         menu_bar_due: bool,
         window: Option<&dyn winit::window::Window>,
-    ) {
+    ) -> bool {
         *WAKER.lock().unwrap_or_else(PoisonError::into_inner) = Some(proxy.clone());
         HANDLERS.call_once(|| {
             muda::MenuEvent::set_event_handler(Some(Arc::new(|event: muda::MenuEvent| {
@@ -155,9 +155,10 @@ impl NativeMenus {
         });
         #[cfg(feature = "global-shortcuts")]
         with_requests(|requests| self.shortcuts.register(requests));
+        let mut reinstall_application_menu = false;
         let revision = with_requests(|requests| requests.revision);
         if (revision != self.built_revision || self.stale) && menu_bar_due {
-            self.build(window);
+            reinstall_application_menu = self.build(window);
             self.built_revision = revision;
             self.stale = false;
         }
@@ -165,6 +166,7 @@ impl NativeMenus {
         for event in events {
             self.run(event, app, proxy);
         }
+        reinstall_application_menu
     }
 
     fn run(
@@ -198,7 +200,7 @@ impl NativeMenus {
         }
     }
 
-    fn build(&mut self, window: Option<&dyn winit::window::Window>) {
+    fn build(&mut self, window: Option<&dyn winit::window::Window>) -> bool {
         let (tray, menu_bar) = with_requests(|requests| {
             (
                 requests.active_tray().cloned(),
@@ -206,7 +208,7 @@ impl NativeMenus {
             )
         });
         self.build_tray(tray);
-        self.build_menu_bar(menu_bar, window);
+        self.build_menu_bar(menu_bar, window)
     }
 
     fn build_tray(&mut self, spec: Option<TraySpec>) {
@@ -260,13 +262,13 @@ impl NativeMenus {
         &mut self,
         menus: Option<Vec<Menu>>,
         _window: Option<&dyn winit::window::Window>,
-    ) {
+    ) -> bool {
         let Some(menus) = menus else {
             if let Some(menu_bar) = self.menu_bar.take() {
                 menu_bar.remove_for_nsapp();
-                super::macos_menu::install_application_menu();
+                return true;
             }
-            return;
+            return false;
         };
         let menu_bar = muda::Menu::new();
         let application = Submenu::with_items(
@@ -299,6 +301,7 @@ impl NativeMenus {
         }
         menu_bar.init_for_nsapp();
         self.menu_bar = Some(menu_bar);
+        false
     }
 
     #[cfg(target_os = "windows")]
@@ -306,12 +309,12 @@ impl NativeMenus {
         &mut self,
         menus: Option<Vec<Menu>>,
         window: Option<&dyn winit::window::Window>,
-    ) {
+    ) -> bool {
         if let Some((menu_bar, hwnd)) = self.menu_bar.take() {
             super::windows_menu::detach(&menu_bar, hwnd);
         }
         let (Some(menus), Some(window)) = (menus, window) else {
-            return;
+            return false;
         };
         let menu_bar = muda::Menu::new();
         let items: Vec<Box<dyn IsMenuItem>> = menus
@@ -326,6 +329,7 @@ impl NativeMenus {
         if let Some(hwnd) = super::windows_menu::attach(&menu_bar, window) {
             self.menu_bar = Some((menu_bar, hwnd));
         }
+        false
     }
 
     #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
@@ -333,7 +337,8 @@ impl NativeMenus {
         &mut self,
         _menus: Option<Vec<Menu>>,
         _window: Option<&dyn winit::window::Window>,
-    ) {
+    ) -> bool {
+        false
     }
 }
 

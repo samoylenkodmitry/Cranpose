@@ -180,6 +180,12 @@ impl FieldPointer {
         if cfg!(target_os = "macos") && !self.selection_holds(self.offset_at(event.position)) {
             self.select_word_at(event.position);
         }
+        if crate::text_field_focus::request_native_text_context_menu(
+            crate::text_field_focus::TextContextMenuKind::EditableField,
+            event.global_position,
+        ) {
+            return;
+        }
         self.refs.touch.update(|touch| {
             touch.clicks = touch.clicks.wrapping_add(1);
             touch.clicked = event.global_position;

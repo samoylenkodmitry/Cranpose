@@ -5,7 +5,8 @@ pub(crate) fn dispatch_keyboard_input<R>(
     surface: &mut SurfaceMut<'_, R>,
     current_modifiers: winit::keyboard::ModifiersState,
     event: winit::event::KeyEvent,
-) where
+) -> Option<KeyEvent>
+where
     R: cranpose_render_common::Renderer,
     R::Error: std::fmt::Debug,
 {
@@ -23,20 +24,24 @@ pub(crate) fn dispatch_keyboard_input<R>(
     let key = app_key(event.physical_key, &event.logical_key);
     let key_event = KeyEvent::new(key, text, app_modifiers(current_modifiers), event_type)
         .with_repeat_count(u32::from(event.repeat));
-    deliver_key_event(surface, &key_event);
+    if deliver_key_event(surface, &key_event) {
+        None
+    } else {
+        Some(key_event)
+    }
 }
 
 // Sends `event` to `surface`, unless a global shortcut of the app takes it.
-pub(super) fn deliver_key_event<R>(surface: &mut SurfaceMut<'_, R>, event: &KeyEvent)
+pub(super) fn deliver_key_event<R>(surface: &mut SurfaceMut<'_, R>, event: &KeyEvent) -> bool
 where
     R: cranpose_render_common::Renderer,
     R::Error: std::fmt::Debug,
 {
     #[cfg(feature = "global-shortcuts")]
     if super::menus::run_global_shortcut_of_window_key(event) {
-        return;
+        return true;
     }
-    surface.on_key_event(event);
+    surface.on_key_event(event)
 }
 
 const NAMED_KEYS: [(NamedKey, Key); 58] = [

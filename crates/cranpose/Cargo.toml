@@ -552,6 +552,7 @@ accesskit_windows = "0.35.3"
 # are scaled to.
 windows-sys = { version = "0.101", optional = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_System_Registry",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -660,6 +661,7 @@ objc2-app-kit = { version = "0.3", default-features = false, optional = true, fe
     "NSImageRep",
     "NSMenu",
     "NSMenuItem",
+    "NSPasteboard",
     "NSResponder",
     "NSRunningApplication",
     "NSScreen",

@@ -826,7 +826,7 @@ where
             })
     }
 
-    fn receives_focused_input(&mut self) -> bool {
+    pub(crate) fn receives_focused_input(&mut self) -> bool {
         let root = self.key_event_root();
         cranpose_ui::KeyEventRoute::contains_focus(
             &mut self.shell.app.composition.applier_mut(),
@@ -1302,15 +1302,10 @@ where
         None
     }
 
-    /// Syncs the current text field selection to PRIMARY (Linux X11).
-    /// Call this when selection changes in a text field.
+    /// Syncs the current text field or read-only selection to PRIMARY (Linux X11/Wayland).
+    /// Call this when selection changes in a text field or selection container.
     pub fn sync_selection_to_primary(&mut self) {
-        #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
-        {
-            if let Some(text) = self.on_copy() {
-                self.set_primary_selection(&text);
-            }
-        }
+        self.primary().sync_selection_to_primary();
     }
 
     /// Primary-surface form of [`SurfaceMut::set_pointer_source`].

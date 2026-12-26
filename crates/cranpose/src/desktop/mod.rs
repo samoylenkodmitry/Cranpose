@@ -20,6 +20,8 @@ pub(crate) mod integration;
 pub(crate) mod lifecycle;
 #[cfg(all(feature = "screen-capture-desktop", target_os = "linux"))]
 mod linux_screen_capture;
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+pub(crate) mod linux_text_menu;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_cursor;
 #[cfg(target_os = "macos")]
@@ -30,6 +32,8 @@ pub(crate) mod macos_open;
 pub(crate) mod macos_power;
 #[cfg(target_os = "macos")]
 mod macos_presence;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_text_menu;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_window;
 #[cfg(all(
@@ -45,6 +49,7 @@ mod native_window_show;
 mod platform_services;
 pub(crate) mod power;
 mod screens;
+pub(crate) mod text_edit_menu;
 mod text_input;
 #[cfg(all(
     feature = "screen-capture-desktop",
@@ -60,6 +65,8 @@ pub(crate) mod windows_menu;
 pub(crate) mod windows_network;
 #[cfg(all(feature = "screen-capture-desktop", target_os = "windows"))]
 mod windows_screen_capture;
+#[cfg(target_os = "windows")]
+pub(crate) mod windows_text_menu;
 mod x11_window_client;
 
 pub use event_loop::*;
