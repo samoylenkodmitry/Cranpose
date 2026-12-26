@@ -49,15 +49,17 @@ impl ArboardClipboard {
         op: impl FnOnce(&mut arboard::Clipboard) -> Result<T, ClipboardError>,
     ) -> Result<T, ClipboardError> {
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if guard.is_none() {
-            let clipboard = arboard::Clipboard::new()
-                .map_err(|error| ClipboardError::Failed(error.to_string()))?;
-            *guard = Some(clipboard);
-        }
-        let clipboard = guard
-            .as_mut()
-            .ok_or_else(|| ClipboardError::Failed("clipboard unavailable".to_owned()))?;
-        op(clipboard)
+        let clipboard = match guard.as_mut() {
+            Some(existing) => existing,
+            None => {
+                let created = arboard::Clipboard::new()
+                    .map_err(|error| ClipboardError::Failed(error.to_string()))?;
+                guard.insert(created)
+            }
+        };
+        let result = op(clipboard);
+        drop(guard);
+        result
     }
 }
 
