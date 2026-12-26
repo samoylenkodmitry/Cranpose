@@ -11,7 +11,7 @@ use super::{
 use crate::{
     ArcGeometry, BlendMode, Brush, CornerRadii, DrawGroup, DrawPlacement, DrawPrimitive, FxHasher,
     GroupMarker, LineGeometry, Point, Rect, RenderHash, ShapeRecordBody, ShapeRecordCurve,
-    ShapeRecords, SliceSide, Stroke, StrokeCap,
+    ShapeRecords, Size, SliceSide, Stroke, StrokeCap, inflate_rect,
 };
 
 /// A completed draw command with shared shape data, ordered segments and
@@ -158,6 +158,7 @@ impl CommandRecording {
             shapes: Arc::make_mut(shapes),
             content,
             fresh_shapes,
+            scope: Size::ZERO,
         }
     }
 
@@ -460,9 +461,62 @@ pub struct CommandRecorder<'a> {
     /// Whether the shape columns are new rather than an earlier
     /// recording's, whose room [`Self::finish`] then trims.
     fresh_shapes: bool,
+    // The size of the draw scope that records, outside every group.
+    scope: Size,
 }
 
 impl<'a> CommandRecorder<'a> {
+    // The recorder for the draws of a scope of `scope`.
+    pub(crate) fn of_scope(self, scope: Size) -> Self {
+        Self { scope, ..self }
+    }
+
+    // The scope, and a screen's width around it.
+    pub(crate) fn around_scope(&self) -> Rect {
+        inflate_rect(Rect::from_size(self.scope), 1024.0)
+    }
+
+    // The groups open now, outermost first.
+    fn open_groups(&self) -> impl DoubleEndedIterator<Item = &DrawGroup> {
+        let groups = &self.content.groups;
+        groups
+            .open()
+            .iter()
+            .map(|&group| &groups.list()[group as usize])
+    }
+
+    // How long the scope shows a step of one along each axis of the group
+    // opened last.
+    pub(crate) fn axis_scales(&self) -> Size {
+        let shown = |step: Point| {
+            self.open_groups()
+                .rev()
+                .fold(step, |step, group| group.step_to_parent(step))
+                .distance()
+        };
+        Size::new(shown(Point::new(1.0, 0.0)), shown(Point::new(0.0, 1.0)))
+    }
+
+    // Where a far coordinate still counts: `around_scope`, out to whole pixels
+    // of the group opened last. Empty where the groups scale all to nothing.
+    pub(crate) fn near(&self) -> Rect {
+        let near = self.open_groups().fold(self.around_scope(), |near, group| {
+            group.rect_from_parent(near)
+        });
+        let (x, y) = (near.x.floor(), near.y.floor());
+        let width = (near.x + near.width).ceil() - x;
+        let height = (near.y + near.height).ceil() - y;
+        if !(width * height).is_finite() {
+            return Rect::EMPTY;
+        }
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
     // The recorder for a shorter time, for draws recorded outside the scope
     // that holds it.
     pub(crate) fn lend(&mut self) -> CommandRecorder<'_> {
@@ -470,6 +524,7 @@ impl<'a> CommandRecorder<'a> {
             shapes: self.shapes,
             content: self.content,
             fresh_shapes: self.fresh_shapes,
+            scope: self.scope,
         }
     }
 

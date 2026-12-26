@@ -94,6 +94,7 @@ mod brush_sampler;
 mod color;
 pub mod compositor_backdrop;
 mod content_pool;
+mod dash_walk;
 mod draw_group;
 mod draw_placement;
 mod effect_capture_rect;
@@ -114,6 +115,7 @@ pub mod liquid_loupe;
 mod liquid_widget_shaders;
 #[cfg(all(target_arch = "wasm32", feature = "web-gpu-shaders"))]
 pub mod look_program;
+mod mask_tiles;
 mod memory_headroom;
 mod opaque_resting_glass;
 mod path;

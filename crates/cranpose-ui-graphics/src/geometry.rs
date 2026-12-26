@@ -5,9 +5,10 @@ use std::{ops::AddAssign, rc::Rc};
 use crate::{
     ArcRecordArgs, Brush, Color, ColorFilter, CommandRecorder, CommandRecording, DrawGroup,
     DrawTransform, GroupMarker, ImageBitmap, ImageSampling, PathFillRule, Point, Trapezoid,
+    mask_tiles::MaskTiles,
     normalized_band,
     path::Path,
-    path_recording::{record_vector_path, vector_mask_rect},
+    path_recording::record_vector_path,
     stroke::Stroke,
     text_primitive::{TextBlockAt, TextPrimitive, measured_text, text_primitive},
     typography::{DrawTextMeasurer, DrawTextStyle, TextMeasurement},
@@ -1226,7 +1227,7 @@ impl<'a> DrawScopeDefault<'a> {
     ) -> Self {
         Self {
             size,
-            recording: recording.record(),
+            recording: recording.record().of_scope(size),
             text_measurer,
         }
     }
@@ -1288,26 +1289,24 @@ impl<'a> DrawScopeDefault<'a> {
         self.recording.push_scope_arc(args, &geometry);
     }
 
-    /// Draws `block` under the `rest` of its steps in a group that `mask`'s
-    /// fill cuts. The group ends with a mask that erases what lies outside
-    /// the fill: a blend every renderer draws, where keeping what lies inside
-    /// is not.
+    // Draws `block` under the `rest` of its steps in a group over `tiles` that
+    // `mask`'s fill cuts. The group ends with a mask that erases what lies outside:
+    // every renderer draws that blend, not one that keeps what lies inside.
     fn with_path_mask(
         &mut self,
-        mask: &crate::VectorPath,
+        (mask, tiles): (&crate::VectorPath, MaskTiles),
         rest: &[DrawTransform<'_>],
         block: &mut dyn FnMut(&mut dyn DrawScope),
     ) {
-        let rect = vector_mask_rect(mask.bounds());
-        self.recording.push_group_start(DrawGroup::masked(rect));
+        self.recording
+            .push_group_start(DrawGroup::masked(tiles.rect()));
         self.with_transform(rest, block);
         record_vector_path(
             &mut self.recording,
-            mask,
-            &Brush::solid(Color::BLACK),
-            rect,
-            BlendMode::DstOut,
-            PathSide::Outside,
+            (mask, PathSide::Outside),
+            (&Brush::solid(Color::BLACK), BlendMode::DstOut),
+            self.size,
+            &tiles,
         );
         self.recording.push_group_end();
     }
@@ -1353,11 +1352,12 @@ impl DrawScope for DrawScopeDefault<'_> {
             DrawTransform::ClipRect(rect) => (DrawGroup::clipped(rect), outer),
             DrawTransform::ClipPath(path) => {
                 let mask = path.to_vector_path(PathFillRule::NonZero);
-                if !mask.is_empty() {
-                    self.with_path_mask(&mask, rest, block);
+                let tiles = MaskTiles::over(mask.bounds(), &self.recording);
+                if !mask.is_empty() && !tiles.rect().is_empty() {
+                    self.with_path_mask((&mask, tiles), rest, block);
                     return;
                 }
-                // A path with no fill leaves nothing of the block.
+                // A path with no fill, or one far away, leaves nothing of the block.
                 (DrawGroup::clipped(Rect::EMPTY), outer)
             }
         };

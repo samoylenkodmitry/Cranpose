@@ -16,6 +16,9 @@ use crate::{
 // that these slices do not cover: one that turns back left, takes a corner of
 // several points, or turns so sharply for its width that one edge reaches past
 // the next corner of the other.
+//
+// Out of line: inlined, its loop loses registers to the code around the call.
+#[inline(never)]
 pub(crate) fn slice_polyline(
     points: &[Point],
     stroke: Stroke,
