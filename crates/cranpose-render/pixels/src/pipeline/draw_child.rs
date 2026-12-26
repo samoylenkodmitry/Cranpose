@@ -70,40 +70,51 @@ pub(super) fn render_draw_child(
     match child {
         ItemRef::Draw(draw) => render_graph_draw(scene, draw, context),
         ItemRef::Text(text) => render_graph_text_item(scene, text, context),
+        // A closure of its own for each: a walk is then compiled into its arm.
         ItemRef::Run(run) => {
-            let rect = context.layer_bounds.raster_rect();
-            run.for_each_primitive(|primitive| {
-                push_run_primitive(scene, &primitive, rect, context);
-            });
+            let (scene, run_context) = (&mut *scene, RunContext::of(context));
+            run.for_each_primitive(move |primitive| run_context.push(scene, &primitive));
         }
         ItemRef::Shape(shape) => {
-            let rect = context.layer_bounds.raster_rect();
-            for primitive in shape.primitives() {
-                push_run_primitive(scene, &primitive, rect, context);
-            }
+            let (scene, run_context) = (&mut *scene, RunContext::of(context));
+            shape.for_each_primitive(move |primitive| run_context.push(scene, &primitive));
         }
         ItemRef::Layer(_) | ItemRef::Leaf(_) => {}
     }
     scene.snap_anchor = None;
 }
 
-// Pushes a primitive of a draw run or a shape item, which the layer's
-// visual clip cuts.
-fn push_run_primitive(
-    scene: &mut RasterScene,
-    primitive: &DrawPrimitive,
+// What the primitives of a draw run or a shape item have in common. The
+// layer's visual clip cuts them.
+struct RunContext<'a> {
     rect: Rect,
-    context: PrimitiveRenderContext<'_>,
-) {
-    push_draw_primitive(
-        primitive,
-        rect,
-        context.node_layer,
-        context.visual_clip,
-        scene,
-        None,
-        context.motion_context_animated || context.content_offset_translation,
-    );
+    node_layer: &'a GraphicsLayer,
+    visual_clip: Option<Rect>,
+    moves: bool,
+}
+
+impl<'a> RunContext<'a> {
+    fn of(context: PrimitiveRenderContext<'a>) -> Self {
+        Self {
+            rect: context.layer_bounds.raster_rect(),
+            node_layer: context.node_layer,
+            visual_clip: context.visual_clip,
+            moves: context.motion_context_animated || context.content_offset_translation,
+        }
+    }
+
+    #[inline]
+    fn push(&self, scene: &mut RasterScene, primitive: &DrawPrimitive) {
+        push_draw_primitive(
+            primitive,
+            self.rect,
+            self.node_layer,
+            self.visual_clip,
+            scene,
+            None,
+            self.moves,
+        );
+    }
 }
 
 fn render_graph_draw(

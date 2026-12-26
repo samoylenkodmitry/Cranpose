@@ -137,6 +137,7 @@ mod shadow;
 mod shape_records;
 mod shape_tables;
 pub mod shared_sort;
+mod slice_side;
 pub mod space;
 mod stroke;
 mod stroke_outline;
@@ -202,6 +203,7 @@ pub use runtime_shader_source::{
 pub use shader_warm_up::*;
 pub use shadow::*;
 pub use shape_records::*;
+pub use slice_side::{SliceSide, slices_of};
 pub use stroke::*;
 pub use substrate_spec::*;
 pub use text_primitive::{TextPrimitive, align_text_block};

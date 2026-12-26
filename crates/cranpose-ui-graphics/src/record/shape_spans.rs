@@ -7,8 +7,9 @@ use std::{ops::Range, slice};
 use super::{
     BrushShading, FRAGMENT_KIND_FILL, NO_SEGMENT_KEY, OCCLUDER_MIN_AREA, RECORD_KIND_RECT,
     RECORD_KIND_ROUND_RECT, RecordLane, RecordSegment, RecordTables, ShapeRecorder,
-    band_interior_area, fill_interior_area, materialize::materialize_shape, pack_flags,
-    record_coverage, rect_row,
+    band_interior_area, fill_interior_area,
+    materialize::{segment_shapes, visit_shapes},
+    pack_flags, record_coverage, rect_row,
 };
 use crate::{
     BlendMode, Color, CornerRadii, DrawPrimitive, Rect, ShapeRecordBody, ShapeRecordCurve,
@@ -177,13 +178,6 @@ impl ShapeRecorder {
         self.tables.segments[segments.start as usize..segments.end as usize].iter()
     }
 
-    // The indexes of the shape records the segments `segments` hold.
-    fn shapes_in<'a>(&'a self, segments: &Range<u32>) -> impl Iterator<Item = usize> + use<'a> {
-        self.segments_in(segments)
-            .filter(|segment| segment.lane == RecordLane::Shapes)
-            .flat_map(RecordSegment::range)
-    }
-
     /// How many shapes the segments `segments` hold.
     pub fn shape_count_in(&self, segments: &Range<u32>) -> u32 {
         self.segments_in(segments)
@@ -209,17 +203,28 @@ impl ShapeRecorder {
                 continue;
             }
             for index in segment.range() {
-                self.push_primitive(materialize_shape(source, index));
+                self.push_shape_of(source, index);
             }
         }
     }
 
-    /// The primitive each shape in `segments` was recorded from, in order.
+    /// The primitives each shape in `segments` was recorded from, in order.
     pub fn shape_primitives_in<'a>(
         &'a self,
         segments: &Range<u32>,
     ) -> impl Iterator<Item = DrawPrimitive> + use<'a> {
-        self.shapes_in(segments)
-            .map(|index| materialize_shape(self, index))
+        self.segments_in(segments)
+            .filter(|segment| segment.lane == RecordLane::Shapes)
+            .flat_map(|segment| segment_shapes(self, segment))
+    }
+
+    /// Runs `visit` on what [`Self::shape_primitives_in`] yields, without the
+    /// iterator's step between segments.
+    pub fn for_each_shape_in(&self, segments: &Range<u32>, mut visit: impl FnMut(DrawPrimitive)) {
+        for segment in self.segments_in(segments) {
+            if segment.lane == RecordLane::Shapes {
+                visit_shapes(self, segment, &mut visit);
+            }
+        }
     }
 }

@@ -53,4 +53,12 @@ impl<'a> ShapeRef<'a> {
             .into_iter()
             .flat_map(|shapes| shapes.recorder.shape_primitives_in(&shapes.segments))
     }
+
+    /// Runs `visit` on what [`Self::primitives`] yields, without the
+    /// iterator's step between segments.
+    pub fn for_each_primitive(self, visit: impl FnMut(DrawPrimitive)) {
+        if let Some(shapes) = self.recorded() {
+            shapes.recorder.for_each_shape_in(&shapes.segments, visit);
+        }
+    }
 }

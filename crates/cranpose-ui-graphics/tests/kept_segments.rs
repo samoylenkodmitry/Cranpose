@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use cranpose_ui_graphics::{
-    Brush, Color, CornerRadii, DrawPrimitive, Point, Rect, ShapeRecorder, Stroke,
+    Brush, Color, CornerRadii, DrawPrimitive, Point, Rect, ShapeRecorder, Stroke, Trapezoid,
 };
 
 fn rect(x: f32) -> Rect {
@@ -13,9 +13,9 @@ fn rect(x: f32) -> Rect {
     }
 }
 
-// The shapes of six runs, one recorded after another: lines and arcs keep
-// their arguments beside their records, and the gradient paints with a
-// brush of the recorder's tables.
+// The shapes of eight runs, one recorded after another: lines and arcs keep
+// their arguments beside their records, a slice of a path its sides, and the
+// gradients paint with brushes of the recorder's tables.
 fn runs() -> Vec<DrawPrimitive> {
     vec![
         DrawPrimitive::Rect {
@@ -61,7 +61,28 @@ fn runs() -> Vec<DrawPrimitive> {
             stroke: None,
             inner_radius: 1.0,
         },
+        slice(
+            60.0,
+            Brush::linear_gradient(vec![Color::GREEN, Color::BLUE]),
+        ),
+        slice(70.0, Brush::solid(Color::RED)),
     ]
+}
+
+// One slice of a path fill.
+fn slice(x: f32, brush: Brush) -> DrawPrimitive {
+    DrawPrimitive::Trapezoid {
+        rect: rect(x),
+        brush,
+        trapezoid: Trapezoid {
+            left: x,
+            right: x + 20.0,
+            top: [4.0, 6.0],
+            bottom: [14.0, 11.0],
+            open_left: true,
+            open_right: true,
+        },
+    }
 }
 
 // Records each primitive as a run of its own, and returns the segments of
@@ -109,6 +130,34 @@ fn kept_runs_draw_what_they_drew_before() {
 #[test]
 fn a_kept_gradient_draws_what_it_drew_before() {
     keep(&[0, 2, 3]);
+}
+
+#[test]
+fn kept_paths_draw_what_they_drew_before() {
+    keep(&[1, 6]);
+    keep(&[2, 7]);
+}
+
+#[test]
+fn a_run_taken_from_another_recorder_draws_what_it_drew_there() {
+    let mut source = ShapeRecorder::default();
+    let runs = recorded(&mut source);
+    let mut recorder = ShapeRecorder::default();
+    // Its brush stands where the tables of the source hold another one.
+    let brush = Brush::linear_gradient(vec![Color::WHITE, Color::RED]);
+    recorder.push_primitive(slice(0.0, brush));
+    recorder.end_segment();
+    for (index, (segments, drawn)) in runs.iter().enumerate() {
+        let start = recorder.all_segments().end;
+        recorder.push_shapes_of(&source, segments);
+        recorder.end_segment();
+        let taken = start..recorder.all_segments().end;
+        assert_eq!(
+            recorder.shape_primitives_in(&taken).collect::<Vec<_>>(),
+            *drawn,
+            "run {index} draws what it drew"
+        );
+    }
 }
 
 #[test]

@@ -7,7 +7,7 @@
 use std::slice::ArrayWindows;
 
 use crate::{
-    Point, Trapezoid,
+    Point, SliceSide,
     path_fill::{Crossing, Edge, MAX_EDGES, MAX_SLICES, TOLERANCE, ordered_pair},
 };
 
@@ -37,14 +37,14 @@ impl ChainSlicer {
         }
     }
 
-    // Cuts the closed contour `points` into `slices`, along its two ways from
-    // its leftmost vertex to its rightmost.
+    // Cuts the closed contour `points` into slices, along its two ways from its
+    // leftmost vertex to its rightmost, and lays their sides out in `sides`.
     pub(crate) fn slice_contour(
         &mut self,
         points: &[Point],
         leftmost: usize,
         rightmost: usize,
-        slices: &mut Vec<Trapezoid>,
+        sides: &mut Vec<SliceSide>,
     ) -> ChainSlicing {
         self.second.clear();
         let first = if leftmost < rightmost {
@@ -64,16 +64,16 @@ impl ChainSlicer {
                 Chain::whole(&self.first)
             }
         };
-        slice_chains(first, Chain::whole(&self.second), slices)
+        slice_chains(first, Chain::whole(&self.second), sides)
     }
 
-    // Cuts an open stroke into `slices`, whose two sides run the same way and
-    // whose ends are straight.
+    // Cuts an open stroke into slices, whose two edges run the same way and
+    // whose ends are straight, and lays the slices' sides out in `sides`.
     pub(crate) fn slice_sides(
         &mut self,
         a: &[Point],
         b: &[Point],
-        slices: &mut Vec<Trapezoid>,
+        sides: &mut Vec<SliceSide>,
     ) -> ChainSlicing {
         let (&[a_start, .., a_end], &[b_start, .., b_end]) = (a, b) else {
             return ChainSlicing::NotChains;
@@ -85,7 +85,7 @@ impl ChainSlicer {
             slice_chains(
                 Chain::side(a, [a_start, a_end], [b_start, b_end]),
                 Chain::side(b, [b_start, b_end], [a_start, a_end]),
-                slices,
+                sides,
             )
         } else if a_start.x > a_end.x && b_start.x > b_end.x {
             for (buffer, side) in [(&mut self.first, a), (&mut self.second, b)] {
@@ -95,7 +95,7 @@ impl ChainSlicer {
             slice_chains(
                 Chain::side(&self.first, [a_end, a_start], [b_end, b_start]),
                 Chain::side(&self.second, [b_end, b_start], [a_end, a_start]),
-                slices,
+                sides,
             )
         } else {
             ChainSlicing::NotChains
@@ -197,9 +197,10 @@ fn all_finite(points: &[Point]) -> bool {
     })
 }
 
-// Cuts the fill between two chains into `slices`, from left to right.
-fn slice_chains(first: Chain<'_>, second: Chain<'_>, slices: &mut Vec<Trapezoid>) -> ChainSlicing {
-    slices.clear();
+// Cuts the fill between two chains into slices, and lays their sides out in
+// `sides` from left to right.
+fn slice_chains(first: Chain<'_>, second: Chain<'_>, sides: &mut Vec<SliceSide>) -> ChainSlicing {
+    sides.clear();
     let (Some(first), Some(second)) = (first.left_to_right(), second.left_to_right()) else {
         return ChainSlicing::NotChains;
     };
@@ -207,9 +208,10 @@ fn slice_chains(first: Chain<'_>, second: Chain<'_>, slices: &mut Vec<Trapezoid>
     if points - 2 > MAX_EDGES {
         return ChainSlicing::Unsliceable;
     }
-    slices.reserve(points);
-    slice_between(&first, &second, slices);
-    if slices.len() > MAX_SLICES {
+    sides.reserve(points);
+    slice_between(&first, &second, sides);
+    let ends = |side: &&SliceSide| side.word & SliceSide::ENDS != 0;
+    if sides.len() > MAX_SLICES && sides.len() - sides.iter().filter(ends).count() > MAX_SLICES {
         ChainSlicing::Unsliceable
     } else {
         ChainSlicing::Sliced
@@ -284,15 +286,25 @@ impl<'a> Walk<'a> {
     }
 }
 
+// Where the next slice starts.
+#[derive(Clone, Copy, PartialEq)]
+enum Start {
+    // Where no slice ended: its left side is open.
+    Open,
+    // Where a slice ended, whose right side may have other ends.
+    AfterSlice,
+    // At the side laid last.
+    AtLastSide,
+}
+
 // Cuts the fill between `first` and `second`, which start at one x and end at
 // one x, at every point of either and where they cross.
-fn slice_between(first: &Chain<'_>, second: &Chain<'_>, slices: &mut Vec<Trapezoid>) {
+fn slice_between(first: &Chain<'_>, second: &Chain<'_>, sides: &mut Vec<SliceSide>) {
     let (Some(mut upper), Some(mut lower)) = (Walk::along(first), Walk::along(second)) else {
         return;
     };
     let mut left = upper.edge[0].x;
-    // Whether the next slice starts where no slice ended.
-    let mut open = true;
+    let mut start = Start::Open;
     loop {
         let (upper_end, lower_end) = (upper.edge[1].x, lower.edge[1].x);
         let right = if upper_end < lower_end {
@@ -303,15 +315,11 @@ fn slice_between(first: &Chain<'_>, second: &Chain<'_>, slices: &mut Vec<Trapezo
         let upper_y = upper.y_at_end(right);
         let lower_y = lower.y_at_end(right);
         if upper.y + TOLERANCE < lower.y && upper_y <= lower_y + TOLERANCE {
-            slices.push(Trapezoid {
-                left,
-                right,
-                top: [upper.y, upper_y],
-                bottom: [lower.y, lower_y],
-                open_left: open,
-                open_right: false,
-            });
-            open = false;
+            if start != Start::AtLastSide {
+                lay_start(sides, [left, upper.y, lower.y], start);
+            }
+            sides.push(side_at([right, upper_y, lower_y]));
+            start = Start::AtLastSide;
             (left, upper.y, lower.y) = (right, upper_y, lower_y);
             if upper.pass(left) && lower.pass(left) {
                 continue;
@@ -326,23 +334,19 @@ fn slice_between(first: &Chain<'_>, second: &Chain<'_>, slices: &mut Vec<Trapezo
         );
         let (top, bottom, right) = (top.sides(), bottom.sides(), cut.unwrap_or(right));
         if top == bottom {
-            close(slices, &mut open);
+            close(sides, start);
+            start = Start::Open;
         } else {
-            slices.push(Trapezoid {
-                left,
-                right,
-                top,
-                bottom,
-                open_left: open,
-                open_right: false,
-            });
-            open = false;
+            lay_start(sides, [left, top[0], bottom[0]], start);
+            sides.push(side_at([right, top[1], bottom[1]]));
+            start = Start::AfterSlice;
         }
         (left, upper.y, lower.y) = (right, upper_y, lower_y);
         if cut.is_some() {
             upper.y = upper.edge().y_at(right);
             lower.y = lower.edge().y_at(right);
-            if slices.len() > MAX_SLICES {
+            // A slice lays two sides at most.
+            if sides.len() > 2 * MAX_SLICES {
                 return;
             }
             continue;
@@ -355,14 +359,41 @@ fn slice_between(first: &Chain<'_>, second: &Chain<'_>, slices: &mut Vec<Trapezo
             break;
         }
     }
-    close(slices, &mut open);
+    close(sides, start);
 }
 
-// Opens the right side of the last slice when no slice goes on from it.
-fn close(slices: &mut [Trapezoid], open: &mut bool) {
-    if !std::mem::replace(open, true)
-        && let Some(last) = slices.last_mut()
+// A side from which a slice goes on, until `close` or `lay_start` ends it.
+fn side_at([x, top, bottom]: [f32; 3]) -> SliceSide {
+    SliceSide {
+        x,
+        top,
+        bottom,
+        word: 0,
+    }
+}
+
+// Lays the left side of a slice that starts at `ends`, unless it is the side
+// laid last.
+fn lay_start(sides: &mut Vec<SliceSide>, ends: [f32; 3], start: Start) {
+    let mut near = side_at(ends);
+    if start == Start::Open {
+        near.word = SliceSide::OPENS_LEFT;
+    } else if let Some(last) = sides.last_mut() {
+        if last.meets(near) {
+            return;
+        }
+        last.word = SliceSide::ENDS;
+    }
+    sides.push(near);
+}
+
+// Ends the slices at the side laid last, whose right side is open, unless none
+// ends there.
+fn close(sides: &mut [SliceSide], start: Start) {
+    if start != Start::Open
+        && let [.., near, far] = sides
     {
-        last.open_right = true;
+        near.word |= SliceSide::OPENS_RIGHT;
+        far.word = SliceSide::ENDS;
     }
 }
