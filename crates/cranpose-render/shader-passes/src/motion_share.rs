@@ -79,7 +79,7 @@ impl MotionBands {
         // makes them smaller, since a finger may lose one as well.
         let lost_one = late > self.pace * 3 / 4;
         if late > self.pace * 7 / 4 {
-            self.lose_pace(share);
+            self.lose_pace(share, ended);
         } else if self.frames == FRAMES {
             self.keep_pace(share.pixels);
         }
@@ -116,7 +116,7 @@ impl MotionBands {
 
     // A page that loses refreshes to the bands gives them more time, and they
     // are in time. So its frames tell what the bands do not.
-    fn lose_pace(&mut self, share: &mut MotionShare) {
+    fn lose_pace(&mut self, share: &mut MotionShare, ended: Option<u64>) {
         if self.lost {
             // Smaller bands did not help. So the page has more to draw than
             // before, or its frames wait in no queue any more and come late
@@ -131,7 +131,9 @@ impl MotionBands {
         self.pace += (self.time / self.frames - self.pace) / 8;
         share.settled = true;
         // A queue shows a loss late, so the last size may cost one as well.
+        // A band is an even part of its strip, so its share may be larger.
         let kept = share.pixels.min(self.kept);
+        let kept = ended.map_or(kept, |pixels| kept.min(pixels));
         self.kept = self.least.max(kept - kept / 8);
         share.pixels = self.kept;
         self.frames = 0;

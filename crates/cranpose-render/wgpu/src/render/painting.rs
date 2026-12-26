@@ -1,21 +1,16 @@
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
-use cranpose_shader_passes::{BandTurn, PageMotion};
-use web_time::{Duration, Instant};
+use cranpose_shader_passes::PageMotion;
 
 use super::GpuRenderer;
 use crate::{
+    band_painter::{BandDraw, BandEnd, BandPainter},
     fill_budget::Deferral,
-    frame_graph::{color_attachment, submit_nothing::submit_pass},
     frame_packet::PresentOutcome,
     layer_cache::Retained,
     paintings::{Ask, Job, Painted, Running},
     pending_pipelines::RetainedPixels,
-    render::TargetRect,
 };
-
-// A host may end a frame twice. The second time finds the bands just sent.
-const SAME_FRAME: Duration = Duration::from_millis(1);
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -29,7 +24,20 @@ impl GpuRenderer {
     #[inline]
     pub(crate) fn advance_painting(&mut self, outcome: Option<PresentOutcome>) {
         if self.layer_cache.paintings.at_work() {
-            crate::apple_pool::drain_after(|| self.advance_job(outcome.and_then(motion_of)));
+            let motion = outcome.and_then(|outcome| self.motion_of(outcome));
+            crate::apple_pool::drain_after(|| self.advance_job(motion));
+        }
+    }
+
+    // What a frame of `outcome` did, or `None` for one that drew nothing it owed.
+    fn motion_of(&self, outcome: PresentOutcome) -> Option<PageMotion> {
+        match outcome {
+            PresentOutcome::Presented if self.layer_cache.paintings.same_scene => {
+                Some(PageMotion::Repeats)
+            }
+            PresentOutcome::Presented => Some(PageMotion::Moves),
+            PresentOutcome::Unchanged => Some(PageMotion::Rests),
+            PresentOutcome::NotRun | PresentOutcome::Cancelled(_) => None,
         }
     }
 
@@ -43,24 +51,57 @@ impl GpuRenderer {
             // A cancelled frame left no source to paint from.
             job.running = motion.and_then(|_| self.start_painting(&job.ask));
         }
-        let Job {
-            running: Some(running),
-            ..
-        } = &mut *job
-        else {
+        let Some(running) = &job.running else {
             self.ask_again();
             return;
         };
         if self.device_errors.lost() {
             return;
         }
-        if let Some(page) = motion
-            && self.paint_bands(running, page)
-        {
-            self.finish_painting(*job);
+        if let Some(page) = motion {
+            running.painter.frame_ended(page);
+        }
+        self.end_whole(job);
+    }
+
+    // Lets a frame that starts show the painting that became whole after the
+    // frame before.
+    #[inline]
+    pub(super) fn collect_painting(&mut self) {
+        if self.layer_cache.paintings.at_work() {
+            self.collect_job();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn collect_job(&mut self) {
+        let Some(job) = self.layer_cache.paintings.take_job() else {
+            return;
+        };
+        let looked = job.running.as_ref().is_none_or(|running| {
+            crate::apple_pool::drain_after(|| running.painter.frame_starts())
+        });
+        if looked {
+            self.end_whole(job);
         } else {
             self.layer_cache.paintings.put_back(job);
         }
+    }
+
+    // Ends the painting of `job` if it is whole.
+    fn end_whole(&mut self, mut job: Box<Job>) {
+        if let Some(running) = &mut job.running {
+            let (given, whole) = running.painter.progress();
+            let counted = std::mem::replace(&mut running.counted, given);
+            let bands = &self.frame_stats.effect_bands;
+            bands.set(bands.get() + (given - counted));
+            if whole {
+                self.finish_painting(*job);
+                return;
+            }
+        }
+        self.layer_cache.paintings.put_back(job);
     }
 
     // Lets the next frame draw what waits for a painting, or ask for one.
@@ -105,66 +146,33 @@ impl GpuRenderer {
         let draws = &self.effect_renderer.shader_cache.heavy_draws;
         let bands = draws.bands(ask.shader.source_hash(), size)?;
         let target = Rc::new(self.acquire_retained_surface(size.0, size.1));
-        Some(Running::new(target, draw, bands))
-    }
-
-    // Gives the GPU the bands that the page has room for. Returns whether the
-    // picture is whole.
-    fn paint_bands(&self, running: &mut Running, page: PageMotion) -> bool {
-        let since = running.turned.elapsed();
-        if running.given > 0 && since < SAME_FRAME {
-            return false;
-        }
-        // The submit of a frame looks for what the GPU is done with. A band
-        // done by then took nothing from the frame.
-        if page == PageMotion::Rests {
-            drop(self.device.poll(wgpu::PollType::Poll));
-        }
-        running.turned = Instant::now();
-        running.bands.turn(BandTurn {
-            page,
-            at_work: running.at_work(),
-            since,
-        });
-        while let Some(area) = running.bands.next() {
-            self.paint_band(running, area);
-        }
-        running.bands.is_whole()
-    }
-
-    fn paint_band(&self, running: &mut Running, area: TargetRect) {
-        let load = if running.given == 0 {
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-        } else {
-            wgpu::LoadOp::Load
+        let draw = BandDraw {
+            device: Arc::clone(&self.device),
+            queue: Arc::clone(&self.queue),
+            errors: Arc::clone(&self.device_errors),
+            fast_clear: self.effect_renderer.anv_fast_clear.clone(),
+            view: target.view.clone(),
+            draw,
+            end: match self.pipelines.adapter_backend {
+                wgpu::Backend::BrowserWebGpu => BandEnd::Told,
+                _ => BandEnd::Polled,
+            },
         };
-        let view = &running.target.view;
-        let fast_clear = &self.effect_renderer.anv_fast_clear;
-        // The next bands blend over the clear in other submits.
-        let clear = fast_clear.prepare_whole(&self.device, view.texture(), load);
-        submit_pass(
-            (&self.device, &self.queue),
-            &wgpu::RenderPassDescriptor {
-                label: Some("Painting Band"),
-                color_attachments: &[Some(color_attachment(view, load))],
-                ..Default::default()
-            },
-            |pass| {
-                fast_clear.draw_whole(pass, &clear);
-                running.draw.draw_band(pass, area);
-            },
-        );
-        running.band_submitted(&self.queue);
-        let bands = &self.frame_stats.effect_bands;
-        bands.set(bands.get() + 1);
+        Some(Running {
+            target,
+            painter: BandPainter::new(draw, bands),
+            counted: 0,
+        })
     }
 
     fn finish_painting(&mut self, Job { ask, running }: Job) {
-        let Some(mut running) = running else {
+        let Some(running) = running else {
             return;
         };
-        let draws = &self.effect_renderer.shader_cache.heavy_draws;
-        draws.painted(&mut *running.bands);
+        if let Some(mut bands) = running.painter.end() {
+            let draws = &self.effect_renderer.shader_cache.heavy_draws;
+            draws.painted(&mut *bands);
+        }
         let retained = Retained::surface(running.target, RetainedPixels::Final);
         self.layer_cache.commit_insert(ask.key, retained, None);
         if ask.key.stable_id().is_none() {
@@ -181,14 +189,5 @@ impl GpuRenderer {
             self.layer_cache.commit_remove(&before);
         }
         self.ask_again();
-    }
-}
-
-// What a frame of `outcome` did, or `None` for one that drew nothing it owed.
-fn motion_of(outcome: PresentOutcome) -> Option<PageMotion> {
-    match outcome {
-        PresentOutcome::Presented => Some(PageMotion::Moves),
-        PresentOutcome::Unchanged => Some(PageMotion::Rests),
-        PresentOutcome::NotRun | PresentOutcome::Cancelled(_) => None,
     }
 }

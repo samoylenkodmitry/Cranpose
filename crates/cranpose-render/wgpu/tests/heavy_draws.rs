@@ -72,7 +72,12 @@ pub(crate) enum Weight {
     Light,
     Bounded,
     Heavy,
+    // A heavy one that also takes the GPU some tenths of a second.
+    Slow,
 }
+
+// The rounds of a slow one, which leave the picture as it is.
+const IDLE_ROUNDS: f32 = 16_000.0;
 
 fn shader(page: Page, weight: Weight, opacity: f32, phase: f32) -> RuntimeShader {
     // A shader that reads its position in the target draws in a pass of its own.
@@ -88,7 +93,15 @@ fn shader(page: Page, weight: Weight, opacity: f32, phase: f32) -> RuntimeShader
     let bound = match weight {
         Weight::Light => "1",
         Weight::Bounded => "min(i32(u[0].x), 2)",
-        Weight::Heavy => "i32(u[0].x)",
+        Weight::Heavy | Weight::Slow => "i32(u[0].x)",
+    };
+    let idle = match weight {
+        Weight::Slow => {
+            "for (var idle = 0; idle < i32(u[1].x); idle++) {
+                grain += sin(pixel.x * f32(idle)) * u[1].y;
+            }"
+        }
+        _ => "",
     };
     let mut shader = RuntimeShader::new(&format!(
         "{RUNTIME_SHADER_PRELUDE_WGSL}
@@ -108,12 +121,16 @@ fn shader(page: Page, weight: Weight, opacity: f32, phase: f32) -> RuntimeShader
                     }}
                 }}
             }}
+            {idle}
             let ink = vec3<f32>(grain * 0.1 + 0.5, input.uv);
             let painted = mix(ink, below.rgb, 0.5);
             return vec4<f32>(painted, 1.0) * {solid} * u[0].y;
         }}"
     ));
-    for (slot, value) in [1.0, opacity, 3.0, phase].into_iter().enumerate() {
+    for (slot, value) in [1.0, opacity, 3.0, phase, IDLE_ROUNDS]
+        .into_iter()
+        .enumerate()
+    {
         shader.set_float(slot, value);
     }
     shader

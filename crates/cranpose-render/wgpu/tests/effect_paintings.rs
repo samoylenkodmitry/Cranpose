@@ -1,4 +1,4 @@
-//! The GPU paints an app's heavy shader in bands after the frames. The page
+//! The GPU paints an app's heavy shader in bands between the frames. The page
 //! goes on meanwhile and shows the last whole picture.
 
 use std::{cell::Cell, thread, time::Duration};
@@ -17,13 +17,17 @@ use crate::{
     support,
 };
 
-// Waits for the time that a display leaves between two frames.
 #[expect(
     clippy::disallowed_methods,
     reason = "the test stands in for the display"
 )]
+fn wait(time: Duration) {
+    thread::sleep(time);
+}
+
+// Waits for the time that a display leaves between two frames.
 fn between_frames() {
-    thread::sleep(Duration::from_millis(2));
+    wait(Duration::from_millis(2));
 }
 
 type State = &'static thread::LocalKey<Cell<Option<MutableState<f32>>>>;
@@ -160,7 +164,7 @@ fn the_newest_state_follows_a_running_painting() {
     let _lock = support::gpu_test_lock();
     let whole = |phase| settled((Page::Tail, Weight::Light, 1.0), &[(&PHASE, phase)]);
     let (first, last) = (whole(0.0), whole(5.0));
-    let mut window = Window::open((Page::Tail, Weight::Heavy, 1.0));
+    let mut window = Window::open((Page::Tail, Weight::Slow, 1.0));
     assert!(window.frame(), "the first frame shows the layer");
     let bare = window.picture();
     // A slider moves while the first painting runs.
@@ -218,7 +222,7 @@ fn a_capture_while_a_painting_runs_is_complete() {
         let mut light = Window::open(shown(Weight::Light));
         support::update_and_capture(&mut light.shell, WIDTH, HEIGHT)
     };
-    let mut window = Window::open(shown(Weight::Heavy));
+    let mut window = Window::open(shown(Weight::Slow));
     window.frame();
     window.frame();
     assert!(!window.rests(), "the painting runs");
@@ -247,9 +251,10 @@ fn a_small_shader_draws_without_bands_at_every_start() {
 #[test]
 fn memory_pressure_starts_a_painting_again() {
     let _lock = support::gpu_test_lock();
-    let mut window = Window::open((Page::Tail, Weight::Heavy, 0.6));
+    let mut window = Window::open((Page::Tail, Weight::Slow, 0.6));
     window.frame();
     window.frame();
+    assert!(!window.rests(), "the painting runs");
     window.shell.renderer().release_idle_memory(true);
     window.settle();
     let whole = settled((Page::Tail, Weight::Light, 0.6), &[]);
@@ -293,6 +298,24 @@ fn the_present_thread_paints_between_its_frames() {
     assert!(!last.0, "the last frame shows the painting: {drawn:?}");
     let bands: u32 = drawn.iter().map(|frame| frame.1).sum();
     assert!(bands > 4, "the picture comes in bands: {drawn:?}");
-    // A frame between two bands draws only for a pipeline that landed.
-    assert!(turns > drawn.len() + 4, "{turns} turns: {drawn:?}");
+}
+
+#[test]
+fn a_page_at_rest_paints_on_between_two_frames() {
+    let _lock = support::gpu_test_lock();
+    // A frame that ends gives the GPU two bands at most. Another process may
+    // keep the host from its timers, so one of some tries is enough.
+    let paints_on = (0..5).any(|_| {
+        let mut window = Window::open((Page::Tail, Weight::Heavy, 1.0));
+        window.frame();
+        let mut frames = 1;
+        while window.bands.len() < 2 {
+            wait(Duration::from_millis(40));
+            window.frame();
+            frames += 1;
+            assert!(frames < 1000, "the page asks for frames for good");
+        }
+        window.bands[1] > 2 * frames
+    });
+    assert!(paints_on, "the GPU rests until the next frame");
 }

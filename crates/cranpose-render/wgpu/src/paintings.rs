@@ -1,26 +1,18 @@
-// The outputs of heavy shaders, which the GPU draws in bands after the frames
+// The outputs of heavy shaders, which the GPU draws in bands between the frames
 // while the page goes on.
 //
 // A layer asks for its picture in a frame. After that frame its painting
-// starts, one band for each frame, and the layer shows its last picture until
-// the new one is whole. One painting runs at a time and always ends. The next
-// one starts from what the page shows by then.
+// starts, and the layer shows its last picture until the new one is whole. One
+// painting runs at a time and always ends. The next one starts from what the
+// page shows by then.
 
-use std::{
-    rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::{rc::Rc, sync::Arc};
 
 use cranpose_core::NodeId;
 use cranpose_render_common::raster_cache::LayerRasterCacheKey;
-use cranpose_shader_passes::DrawBands;
 use cranpose_ui_graphics::RuntimeShader;
-use web_time::Instant;
 
-use crate::{effect_renderer::PaintingDraw, frame::DeviceRect, offscreen::OffscreenTarget};
+use crate::{band_painter::BandPainter, frame::DeviceRect, offscreen::OffscreenTarget};
 
 // The layers whose last picture is known.
 const MOST_PAINTED: usize = 32;
@@ -52,43 +44,9 @@ pub(crate) struct Job {
 
 pub(crate) struct Running {
     pub(crate) target: Rc<OffscreenTarget>,
-    pub(crate) draw: PaintingDraw,
-    pub(crate) bands: Box<dyn DrawBands>,
-    // How many bands the GPU got.
-    pub(crate) given: usize,
-    // The end of the last frame that sized them.
-    pub(crate) turned: Instant,
-    done: Arc<AtomicUsize>,
-}
-
-impl Running {
-    pub(crate) fn new(
-        target: Rc<OffscreenTarget>,
-        draw: PaintingDraw,
-        bands: Box<dyn DrawBands>,
-    ) -> Self {
-        Self {
-            target,
-            draw,
-            bands,
-            given: 0,
-            turned: Instant::now(),
-            done: Arc::default(),
-        }
-    }
-
-    pub(crate) fn band_submitted(&mut self, queue: &wgpu::Queue) {
-        self.given += 1;
-        let done = Arc::clone(&self.done);
-        queue.on_submitted_work_done(move || {
-            done.fetch_add(1, Ordering::Release);
-        });
-    }
-
-    // How many bands the GPU is not done with, as far as the last poll found.
-    pub(crate) fn at_work(&self) -> usize {
-        self.given - self.done.load(Ordering::Acquire)
-    }
+    pub(crate) painter: BandPainter,
+    // How many of its bands the statistics of the frames hold.
+    pub(crate) counted: u32,
 }
 
 #[derive(Default)]
@@ -96,6 +54,8 @@ pub(crate) struct Paintings {
     job: Option<Box<Job>>,
     // The last picture of each layer. The one painted last comes last.
     painted: Vec<Painted>,
+    // Whether the frame drew the scene update that the page showed before.
+    pub(crate) same_scene: bool,
     // Whether a capture is drawn, which has no later frame to wait for.
     pub(crate) capturing: bool,
 }

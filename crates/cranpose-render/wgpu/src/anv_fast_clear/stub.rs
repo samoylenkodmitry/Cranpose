@@ -7,6 +7,7 @@ use crate::{
 
 pub(crate) struct PreClearToken;
 
+#[derive(Clone)]
 pub(crate) struct AnvFastClear;
 
 impl AnvFastClear {

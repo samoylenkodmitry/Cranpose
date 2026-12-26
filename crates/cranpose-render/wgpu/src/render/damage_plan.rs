@@ -559,6 +559,7 @@ impl GpuRenderer {
         packet: &FramePacket,
         viewport: (u32, u32),
     ) -> ShowsResult {
+        self.collect_painting();
         let setting = self
             .text
             .frame_setting(packet.clear_color(), packet.debug_toggles);

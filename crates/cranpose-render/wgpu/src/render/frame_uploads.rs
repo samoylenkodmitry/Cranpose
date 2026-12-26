@@ -228,6 +228,7 @@ impl GpuRenderer {
     ) -> Result<FrameGraphSubmit, String> {
         let scene_motion =
             packet.scene_motion(self.drawn_scene_update.replace(packet.scene_update));
+        self.layer_cache.paintings.same_scene = scene_motion == SceneMotion::Still;
         let clear = packet.clear_color();
         let FramePacket {
             scenes,
