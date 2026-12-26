@@ -155,6 +155,7 @@ fn a_small_shader_shipped_for_its_constants_alone_draws_in_one_submit() {
         let features = renderer.try_device().expect("device").features();
         let takes_modules = features.contains(wgpu::Features::PASSTHROUGH_SHADERS);
         let stats = renderer.last_frame_stats().expect("frame stats");
+        drop(renderer);
         (takes_modules, stats.submit_count, frame.pixels)
     };
     let (takes_modules, read, _) = submits(shader("0.25"));
