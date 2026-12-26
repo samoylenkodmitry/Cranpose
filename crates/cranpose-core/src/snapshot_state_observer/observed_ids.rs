@@ -221,29 +221,27 @@ impl ObservedIds {
         }
     }
 
-    pub(super) fn for_each_id(&self, mut visit: impl FnMut(ObjectId)) {
+    pub(super) fn ids(&self) -> ObservedIdIter<'_> {
         match self {
-            Self::Small(small) => {
-                for observed in small {
-                    visit(observed.id);
-                }
-            }
-            Self::Large(large) => Self::for_each_large_id(large, &mut visit),
+            Self::Small(small) => ObservedIdIter::Small(small.iter()),
+            Self::Large(large) => ObservedIdIter::Large(large.keys()),
         }
     }
+}
 
-    #[cold]
-    #[inline(never)]
-    fn for_each_large_id(
-        large: &HashMap<ObjectId, Option<Rc<dyn Any>>>,
-        visit: &mut dyn FnMut(ObjectId),
-    ) {
-        #[expect(
-            clippy::iter_over_hash_type,
-            reason = "distinct state keys register and unregister in independent map buckets"
-        )]
-        for &id in large.keys() {
-            visit(id);
+pub(super) enum ObservedIdIter<'a> {
+    Small(std::slice::Iter<'a, ObservedState>),
+    Large(std::collections::hash_map::Keys<'a, ObjectId, Option<Rc<dyn Any>>>),
+}
+
+impl Iterator for ObservedIdIter<'_> {
+    type Item = ObjectId;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Small(iter) => iter.next().map(|observed| observed.id),
+            Self::Large(iter) => iter.next().copied(),
         }
     }
 }

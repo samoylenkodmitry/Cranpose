@@ -1,45 +1,72 @@
-// One thousand draw scopes each reading a distinct state updated in one
-// snapshot apply, gating SnapshotStateObserver::handle_apply at O(N).
+// One thousand scopes each reading a distinct state updated in one snapshot
+// apply, gating SnapshotStateObserver::handle_apply at O(N).
 
-use std::{cell::RefCell, hint::black_box, rc::Rc};
+use std::{cell::Cell, rc::Rc};
 
-use cranpose_core::{MutableState, mutableStateOf, remember};
-use cranpose_macros::composable;
-use cranpose_ui::{Box, BoxSpec, Modifier};
+use cranpose_core::{
+    DefaultScheduler, OwnedMutableState, Runtime, SnapshotStateObserver, scheduler_ref, snapshot_v2,
+};
 
 const STATES: usize = 1_000;
-const SIDE: f32 = 2.0;
 
-#[composable]
-pub(crate) fn ObserverManyStatesRoot(handle: Rc<RefCell<Vec<MutableState<usize>>>>) {
-    let states = remember(|| {
-        Rc::new(
-            (0..STATES)
-                .map(|_| mutableStateOf(0usize))
-                .collect::<Vec<_>>(),
-        )
-    })
-    .with(Rc::clone);
-    let mut slot = handle.borrow_mut();
-    if slot.is_empty() {
-        slot.extend_from_slice(&states);
+pub(crate) struct ObserverManyStates {
+    _runtime: Runtime,
+    observer: SnapshotStateObserver,
+    states: Vec<OwnedMutableState<usize>>,
+    hits: Rc<Cell<usize>>,
+    next: Cell<usize>,
+}
+
+impl ObserverManyStates {
+    pub(crate) fn new() -> Self {
+        let runtime = Runtime::new(scheduler_ref(DefaultScheduler));
+        let states: Vec<_> = (0..STATES)
+            .map(|_| OwnedMutableState::with_runtime(0_usize, runtime.handle()))
+            .collect();
+        let observer = SnapshotStateObserver::new(|task| task());
+        observer.start();
+        let hits = Rc::new(Cell::new(0_usize));
+        for (scope, state) in states.iter().enumerate() {
+            let sink = Rc::clone(&hits);
+            observer.observe_reads(
+                scope,
+                move |_| sink.set(sink.get() + 1),
+                || {
+                    let _: usize = state.get();
+                },
+            );
+        }
+        Self {
+            _runtime: runtime,
+            observer,
+            states,
+            hits,
+            next: Cell::new(0),
+        }
     }
-    drop(slot);
-    Box(
-        Modifier::empty().size_points(SIDE, SIDE),
-        BoxSpec::default(),
-        move || {
-            for &state in states.iter() {
-                Box(
-                    Modifier::empty()
-                        .size_points(SIDE, SIDE)
-                        .draw_behind(move |_| {
-                            let _ = black_box(state.get());
-                        }),
-                    BoxSpec::default(),
-                    || {},
-                );
+
+    pub(crate) fn step(&self) {
+        let value = self.next.get() + 1;
+        self.next.set(value);
+        self.hits.set(0);
+        let snapshot = snapshot_v2::take_mutable_snapshot(None, None);
+        snapshot.enter(|| {
+            for state in &self.states {
+                state.set(value);
             }
-        },
-    );
+        });
+        snapshot.apply().check();
+        assert_eq!(
+            self.hits.get(),
+            STATES,
+            "1,000-state apply notifies all 1,000 scopes once",
+        );
+    }
+}
+
+impl Drop for ObserverManyStates {
+    fn drop(&mut self) {
+        self.observer.clear_all();
+        self.observer.stop();
+    }
 }

@@ -650,17 +650,19 @@ impl SnapshotStateObserverInner {
     }
 
     fn replace_observed_ids(&self, entry: &ScopeEntryRef, collected: &mut ObservedIds) {
-        let mut entry_mut = entry.entry.borrow_mut();
-        if entry_mut.observed.same_ids(collected) {
-            entry_mut.observed.take_leases(collected);
-            collected.clear();
-            return;
-        }
-        let entry_id = entry_mut.id;
-        let previous = std::mem::replace(&mut entry_mut.observed, collected.take_sized());
+        let (entry_id, previous) = {
+            let mut entry_mut = entry.entry.borrow_mut();
+            if entry_mut.observed.same_ids(collected) {
+                entry_mut.observed.take_leases(collected);
+                collected.clear();
+                return;
+            }
+            let entry_id = entry_mut.id;
+            let previous = std::mem::replace(&mut entry_mut.observed, collected.take_sized());
+            (entry_id, previous)
+        };
         let detached = self.unregister_observed_ids(entry_id, &previous);
-        self.register_observed_ids(entry_id, entry, &entry_mut.observed);
-        drop(entry_mut);
+        self.register_observed_ids(entry_id, entry, &entry.entry.borrow().observed);
         drop((previous, detached));
     }
 
@@ -671,12 +673,12 @@ impl SnapshotStateObserverInner {
         observed: &ObservedIds,
     ) {
         let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
-        observed.for_each_id(|state_id| {
+        for state_id in observed.ids() {
             observed_to_scopes
                 .entry(state_id)
                 .or_default()
                 .insert(entry_id, entry);
-        });
+        }
     }
 
     fn unregister_observed_ids(
@@ -687,7 +689,7 @@ impl SnapshotStateObserverInner {
         let mut detached = SmallVec::<[ScopeEntryRef; MAX_OBSERVED_STATES]>::new();
         let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
         let mut emptied = SmallVec::<[ObjectId; MAX_OBSERVED_STATES]>::new();
-        observed.for_each_id(|state_id| {
+        for state_id in observed.ids() {
             if let Some(scopes) = observed_to_scopes.get_mut(&state_id) {
                 if let Some(removed) = scopes.remove(entry_id) {
                     detached.push(removed);
@@ -696,7 +698,7 @@ impl SnapshotStateObserverInner {
                     emptied.push(state_id);
                 }
             }
-        });
+        }
         for state_id in emptied {
             observed_to_scopes.remove(&state_id);
         }
