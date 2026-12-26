@@ -149,12 +149,12 @@ fn a_text_that_moves_past_the_edges_of_a_clip_is_cut_as_a_new_one_there() {
             if let RenderNode::Primitive(entry) = &mut text
                 && let PrimitiveNode::Text(text) = &mut entry.node
             {
-                text.rect = Rect {
+                text.set_rect(Rect {
                     x: x - window.x,
                     y: y - window.y,
                     width: 90.0,
                     height,
-                };
+                });
             }
             let window = RenderNode::Layer(Box::new(shared_test_support::layer_node(
                 Rect::from_size(window.size()),

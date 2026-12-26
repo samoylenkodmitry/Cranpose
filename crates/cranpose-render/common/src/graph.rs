@@ -286,7 +286,7 @@ pub struct TextPrimitiveNode {
     /// glyphs, so that drawing a plain text does not load the style.
     pub paint: TextPaintCache,
     // Rare overflow state (panned/custom rect, panned/non-Q16 clip, ScaleDown
-    // min size, >= 2^26-1 node id, or custom font size diverging from
+    // min size, >= 2^25-1 node id, or custom font size diverging from
     // `text_style`): None for standard unpanned texts.
     rare: Option<Box<TextPrimitiveRare>>,
     // Inline scaled pair: `[x, y]` in 1/80 px when `TEXT_RECT_INLINE_XY`
