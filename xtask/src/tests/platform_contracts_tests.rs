@@ -74,7 +74,7 @@ fn problems_after_edit(file: &str, after: &str, from: &str, to: &str) -> String 
 
 // Each edit breaks one rule: the file, the text the edit comes after, the text
 // it replaces, its replacement, and a part of the problem that names the rule.
-const EDITS: [(&str, &str, &str, &str, &str); 35] = [
+const EDITS: [(&str, &str, &str, &str, &str); 36] = [
     (
         ".github/workflows/rust.yml",
         "concurrency:",
@@ -252,6 +252,13 @@ const EDITS: [(&str, &str, &str, &str, &str); 35] = [
         "run: just robot-linux serial",
         "run: just robot-linux",
         "the whole robot suite runs again",
+    ),
+    (
+        ".github/workflows/publish.yml",
+        "- name: Install the Android NDK",
+        "install_android_ndk.sh",
+        "android_env.sh",
+        "must install that version",
     ),
     (
         "scripts/ci/android_env.sh",
