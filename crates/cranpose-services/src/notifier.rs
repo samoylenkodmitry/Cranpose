@@ -28,7 +28,8 @@ pub struct NotifyRequest {
     /// without ongoing notifications post a normal one).
     pub ongoing: bool,
     /// The link the app is opened with when the user taps the notification;
-    /// it arrives through [`crate::rememberOpenedLinks`].
+    /// it arrives through [`crate::rememberOpenedLinks`]. Without a link a tap
+    /// only opens the app.
     pub deeplink: Option<String>,
 }
 
@@ -61,7 +62,8 @@ impl NotifyRequest {
 /// a no-op.
 pub trait Notifier: Send + Sync {
     /// Request permission to show notifications (idempotent; safe to call more
-    /// than once).
+    /// than once). Android asks only while the app has an activity: a process
+    /// that the system started for a service posts, and cannot ask.
     fn request_permission(&self);
     /// Whether a notification posted now may reach the person: `false` until
     /// they allow it where the system asks them, and where the platform has no
