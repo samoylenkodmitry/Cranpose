@@ -268,8 +268,8 @@ impl TextService {
     // Retires an uncached compact `TextLayoutBody` and its replaced string for
     // the next changed text.
     pub(crate) fn retire_body(&self, text: AnnotatedString, body: TextLayoutBody) {
-        if !body.is_in_shared_cache() && body.strong_count() <= 2 {
-            self.retired.borrow_mut().retire(body);
+        if !body.is_in_shared_cache() {
+            self.retired.borrow_mut().retire_layout(body);
         }
         self.retired_strings.borrow_mut().retire_text(text);
     }
@@ -292,10 +292,9 @@ impl TextService {
         match Rc::try_unwrap(layout) {
             Ok(mut free) => {
                 free.take_text();
-                let body = free.layout.into_body();
-                if body.strong_count() <= 2 {
-                    self.retired.borrow_mut().retire(body);
-                }
+                self.retired
+                    .borrow_mut()
+                    .retire_layout(free.layout.into_body());
                 false
             }
             Err(shared) => Arc::ptr_eq(&shared.text, text.render_string()),

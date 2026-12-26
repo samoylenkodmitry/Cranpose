@@ -72,9 +72,8 @@ impl Drop for CachedBody {
 }
 
 impl TextLayoutBody {
-    /// Number of strong handles sharing these lines and glyphs.
     #[inline]
-    pub fn strong_count(&self) -> usize {
+    pub(crate) fn strong_count(&self) -> usize {
         Arc::strong_count(&self.0)
     }
 
