@@ -148,6 +148,8 @@ mod held_modifiers;
 mod held_press;
 #[path = "native_frame.rs"]
 mod native_frame;
+#[path = "native_window_size.rs"]
+mod native_window_size;
 #[path = "native_window_wakes.rs"]
 mod native_window_wakes;
 #[path = "post_frame0.rs"]
@@ -176,6 +178,7 @@ use held_press::{
     HandedPress, HeldPressStep, PressBelongsHere, PressToHandOver, held_press_after_step,
     held_press_on_screen, held_press_step, native_window_press_anchor, press_belongs_here,
 };
+use native_window_size::{sync_native_window_state_size, update_native_options_size};
 use native_window_wakes::native_window_wakes;
 use primary_pointer_poll::{PrimaryPointerGesturePollAction, primary_pointer_gesture_poll_action};
 use primary_surface::{
@@ -3837,19 +3840,6 @@ fn update_native_options_position(options: &mut NativeWindowOptions, x: f32, y: 
     options.position_origin = NativeWindowPositionOrigin::Screen;
 }
 
-fn update_native_options_size(
-    options: &mut NativeWindowOptions,
-    window: &Arc<dyn Window>,
-    width: u32,
-    height: u32,
-) {
-    let scale_factor = window.scale_factor() as f32;
-    if scale_factor > 0.0 {
-        options.width = width.max(1) as f32 / scale_factor;
-        options.height = height.max(1) as f32 / scale_factor;
-    }
-}
-
 fn sync_native_window_state_position(
     state: Option<WindowState>,
     previous_position: Option<cranpose_ui::Point>,
@@ -3861,31 +3851,6 @@ fn sync_native_window_state_position(
     };
     if state.position_non_reactive() == previous_position {
         state.set_position(Some(cranpose_ui::Point::new(x, y)));
-    }
-}
-
-fn sync_native_window_state_size(
-    state: Option<WindowState>,
-    previous_size: Option<cranpose_ui::Size>,
-    window: &Arc<dyn Window>,
-    width: u32,
-    height: u32,
-) {
-    let Some(state) = state else {
-        return;
-    };
-    let Some(previous_size) = previous_size else {
-        return;
-    };
-    if state.size_non_reactive() != previous_size {
-        return;
-    }
-    let scale_factor = window.scale_factor() as f32;
-    if scale_factor > 0.0 {
-        state.set_size(cranpose_ui::Size::new(
-            width.max(1) as f32 / scale_factor,
-            height.max(1) as f32 / scale_factor,
-        ));
     }
 }
 
