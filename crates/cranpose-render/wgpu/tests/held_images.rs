@@ -381,10 +381,10 @@ fn images_that_cover_another_keep_the_order_of_the_page() {
         return;
     };
     assert_same("overlapping images", &frames);
-    let [red, blue] = [photo(0), photo(1)].map(|image| image.rgba8_pixel(0));
-    assert!(red[0] > red[2] && blue[2] > blue[0], "the two tell apart");
-    let [r, _, b, _] = pixel(&frames[0], 85, 70);
-    assert!(r > b, "the last image covers the second: {r} {b}");
+    let [red, _, blue, _] = pixel(&frames[0], 60, 80);
+    assert!(blue > red, "the second image alone: {red} {blue}");
+    let [red, _, blue, _] = pixel(&frames[0], 85, 70);
+    assert!(red > blue, "the third image over the second: {red} {blue}");
 }
 
 #[test]
