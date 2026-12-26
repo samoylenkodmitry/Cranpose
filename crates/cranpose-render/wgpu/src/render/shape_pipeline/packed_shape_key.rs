@@ -1,11 +1,13 @@
-use cranpose_ui_graphics::{BlendMode, FRAGMENT_KIND_TRAPEZOID};
+use cranpose_ui_graphics::{BlendMode, FRAGMENT_KIND_FILL, FRAGMENT_KIND_TRAPEZOID};
 
 use super::{RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ShapeVariant};
 use crate::ablation::ShapeAblation;
 
-// A shape pipeline's key in one word, which the table of pipelines hashes and
-// compares and a later launch reads back, to build the pipeline ahead of its
-// first frame.
+// The key of the pipeline that draws a key's records in one word, which the
+// table of pipelines hashes and compares and a later launch reads back, to
+// build the pipeline ahead of its first frame. The program of rounded clips
+// draws flat solid fills under a rect clip too, with the same pixels for
+// less: it takes a fill's inside whole. Both keys then share a word.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct PackedShapeKey(u64);
 
@@ -109,7 +111,9 @@ impl From<ShapePipelineKey> for PackedShapeKey {
             },
             2,
         );
-        Self(bits.bits)
+        // Every draw looks its pipeline up, so the clip widens in the word.
+        let widens = bits.bits & FLAT_FILL_FIELDS == CLIPPED_FLAT_FILL;
+        Self(bits.bits + (u64::from(widens) << CLIP_AT))
     }
 }
 
@@ -134,6 +138,22 @@ impl KeyWriter {
 
 // The bits a key's shape kinds take: one per fragment kind.
 const KIND_BITS: u32 = FRAGMENT_KIND_TRAPEZOID + 1;
+
+// Where the fields that tell a flat fill start: its kinds follow the blend mode
+// and the tier, and its other fields follow the brush.
+const KINDS_AT: u32 = 5 + 2;
+const SOLID_AT: u32 = KINDS_AT + KIND_BITS + 9;
+const CLIP_AT: u32 = SOLID_AT + 1;
+const DITHER_AT: u32 = CLIP_AT + 3;
+const TURNS_AT: u32 = DITHER_AT + 3;
+const FLAT_FILL_FIELDS: u64 = (((1 << KIND_BITS) - 1) << KINDS_AT)
+    | (1 << SOLID_AT)
+    | (3 << CLIP_AT)
+    | (1 << DITHER_AT)
+    | (3 << TURNS_AT);
+// A solid, undithered and unturned fill under a rect clip.
+const CLIPPED_FLAT_FILL: u64 =
+    (1 << (KINDS_AT + FRAGMENT_KIND_FILL)) | (1 << SOLID_AT) | (1 << CLIP_AT);
 
 // Unpacks what [`KeyWriter`] packed, low bit first.
 struct KeyReader(u64);

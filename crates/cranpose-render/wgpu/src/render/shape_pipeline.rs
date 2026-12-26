@@ -492,24 +492,10 @@ impl ShapePipelineKey {
         }
     }
 
-    // The key of the pipeline that draws this one's records. The program of
-    // rounded clips draws flat solid fills under a rect clip too, with the
-    // same pixels for less: it takes a fill's inside whole.
+    // The key of the pipeline that draws this one's records: the program of
+    // rounded clips draws flat solid fills under a rect clip too.
     pub(crate) fn drawn_with(self) -> Self {
-        let variant = self.variant;
-        let flat_fill = variant.kinds == 1 << FRAGMENT_KIND_FILL
-            && variant.shades_flat()
-            && self.turns == ShapeTurns::None;
-        if !flat_fill || variant.clip != SegmentClip::Tested {
-            return self;
-        }
-        Self {
-            variant: ShapeVariant {
-                clip: SegmentClip::Rounded,
-                ..variant
-            },
-            ..self
-        }
+        PackedShapeKey::unpack(PackedShapeKey::from(self).bits()).unwrap_or(self)
     }
 
     // Keys with a wider clip test whose shader draws this key's records with

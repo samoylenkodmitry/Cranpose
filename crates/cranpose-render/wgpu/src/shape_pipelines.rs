@@ -86,7 +86,7 @@ impl KeyedBuild for ShapePipelineFactory {
             self.cache.as_ref(),
             self.format,
             &self.shader,
-            key,
+            key.drawn_with(),
             self.mode,
         )
     }
@@ -94,7 +94,7 @@ impl KeyedBuild for ShapePipelineFactory {
     #[cfg(not(target_arch = "wasm32"))]
     fn shared_slot(&self, key: ShapePipelineKey) -> Arc<OnceLock<Self::Output>> {
         self.shared_pipelines
-            .shape_pipeline(self.format, self.mode, key)
+            .shape_pipeline(self.format, self.mode, key.drawn_with())
     }
 }
 
@@ -152,7 +152,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         let checks_readiness = factory.checks_readiness(backend);
         let mut slots = Slots::new(compiler, factory);
         for key in first_screen {
-            slots.warm(key.drawn_with());
+            slots.warm(key);
         }
         Self {
             slots,
@@ -209,14 +209,13 @@ impl<B: KeyedBuild> ShapePipelines<B> {
 
     // Queues `key`'s build on the warm-up lane unless already queued or built.
     pub(crate) fn warm_with(&mut self, key: ShapePipelineKey, compiler: &PipelineCompiler) {
-        self.slots
-            .warm_on_with(key.drawn_with(), CompileLane::WarmUp, compiler);
+        self.slots.warm_on_with(key, CompileLane::WarmUp, compiler);
     }
 
     // Queues `key`'s build on the demanded lane, returning it while it is
     // still to land.
     pub(crate) fn demand(&mut self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {
-        self.slots.warm_on(key.drawn_with(), CompileLane::Demanded)
+        self.slots.warm_on(key, CompileLane::Demanded)
     }
 
     /// Builds the specialized pipelines the frame's draws stood in for, once
@@ -240,11 +239,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
     /// Builds `key`'s pipeline here unless it is built, ahead of any draw;
     /// where draws stand in, the general pipeline that stands in for it.
     pub(crate) fn build_ahead(&mut self, key: ShapePipelineKey) {
-        let key = if self.stands_in {
-            key.universal()
-        } else {
-            key.drawn_with()
-        };
+        let key = if self.stands_in { key.universal() } else { key };
         self.slots.build(key);
     }
 
@@ -274,8 +269,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
     /// run, a missing one is queued and its draws take fallback triangles
     /// until it lands; elsewhere the frame builds it here. Returns whether the
     /// key awaits background compilation.
-    pub(crate) fn ensure(&mut self, drawn: ShapePipelineKey) -> bool {
-        let key = drawn.drawn_with();
+    pub(crate) fn ensure(&mut self, key: ShapePipelineKey) -> bool {
         if let Some(superset) = self.built_clip_superset(key) {
             return self.ensure(superset);
         }
@@ -306,9 +300,9 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         // with compiles beside the others before it shows: one universal
         // pipeline stands in until each specialized build finishes in the
         // background.
-        let target = if self.stands_in && drawn != drawn.universal() {
+        let target = if self.stands_in && key != key.universal() {
             self.slots.want(key);
-            drawn.universal()
+            key.universal()
         } else {
             key
         };
@@ -342,7 +336,6 @@ impl<B: KeyedBuild> ShapePipelines<B> {
     // records with the same pixels.
     #[inline]
     fn own(&self, key: ShapePipelineKey) -> Option<&B::Output> {
-        let key = key.drawn_with();
         if let Some(pipeline) = self.slot_for_draw(key) {
             return Some(pipeline);
         }
@@ -416,7 +409,6 @@ impl<B: KeyedBuild> ShapePipelines<B> {
     }
 
     pub(crate) fn is_exact_ready(&self, key: ShapePipelineKey) -> bool {
-        let key = key.drawn_with();
         if self.draws_when_ready && self.slots.holds_key(key) {
             return false;
         }
@@ -434,14 +426,13 @@ impl<B: KeyedBuild> ShapePipelines<B> {
             .is_some_and(|pipeline| !self.stands_in || B::landed(pipeline))
     }
 
-    pub(crate) fn pending(&self, drawn: ShapePipelineKey) -> Option<Pending<B::Output>> {
-        let key = drawn.drawn_with();
+    pub(crate) fn pending(&self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {
         if let Some(superset) = self.built_clip_superset(key) {
             return self.slots.pending(superset);
         }
         if self.stands_in
             && self.slot_for_draw(key).is_none()
-            && let Some(universal) = self.slots.pending(drawn.universal())
+            && let Some(universal) = self.slots.pending(key.universal())
         {
             return Some(universal);
         }

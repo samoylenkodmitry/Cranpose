@@ -208,7 +208,7 @@ pub(crate) fn first_screen_covered(
             if stands_in {
                 crate::render::PackedShapeKey::from(key.universal()).bits()
             } else {
-                crate::render::PackedShapeKey::from(key.drawn_with()).bits()
+                crate::render::PackedShapeKey::from(key).bits()
             }
         })
     };
