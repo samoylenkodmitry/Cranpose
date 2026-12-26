@@ -1,6 +1,8 @@
 use super::{DEPTH_FORMAT, damage_plan::FrameDamagePlan};
 use crate::{
-    frame_graph::FrameCommandRecorder, idle_pool::IdlePool, owned::Owned,
+    frame_graph::{FrameCommandRecorder, submit_nothing::submit_pass},
+    idle_pool::IdlePool,
+    owned::Owned,
     scene_pass::SCENE_DEPTH_FORMAT,
 };
 
@@ -148,11 +150,10 @@ impl DepthTargets {
         if hosted.written {
             return;
         }
-        crate::frame_graph::submit_nothing::submit_clear_pass(
-            device,
-            queue,
-            "Scene Host Depth",
+        submit_pass(
+            (device, queue),
             &clear_scene_depth_descriptor(&hosted.view),
+            |_| {},
         );
         hosted.written = true;
     }

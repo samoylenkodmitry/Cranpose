@@ -1,7 +1,11 @@
 use cranpose_ui_graphics::RuntimeShader;
 
 use super::{EffectRenderer, ReservedShaderUniforms};
-use crate::{offscreen::OffscreenTarget, render::TargetRect};
+use crate::{
+    frame_graph::{UploadMode, create_filled_buffer},
+    offscreen::OffscreenTarget,
+    render::TargetRect,
+};
 
 // What each band of one painting draws with. A painting outlives the frame
 // that asked for it, and so do its uniforms.
@@ -34,7 +38,7 @@ impl EffectRenderer {
     // pipeline compiles.
     pub(crate) fn painting_draw(
         &mut self,
-        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        device: &wgpu::Device,
         (source, layer_pixel_rect): (&OffscreenTarget, [f32; 4]),
         shader: &RuntimeShader,
     ) -> Option<PaintingDraw> {
@@ -44,13 +48,13 @@ impl EffectRenderer {
         ReservedShaderUniforms::of_layer(layer_pixel_rect, source.input_size())
             .write_padded(shader, &mut padded);
         let contents: &[u8] = bytemuck::cast_slice(&padded);
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Painting Uniforms"),
-            size: contents.len() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&uniforms, 0, contents);
+        let uniforms = create_filled_buffer(
+            device,
+            UploadMode::Copied,
+            "Painting Uniforms",
+            wgpu::BufferUsages::UNIFORM,
+            contents,
+        );
         let uniforms = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Painting Uniforms"),
             layout: &self.effect_uniform_bind_group_layout,

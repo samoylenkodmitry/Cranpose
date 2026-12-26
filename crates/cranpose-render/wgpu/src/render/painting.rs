@@ -6,7 +6,7 @@ use web_time::{Duration, Instant};
 use super::GpuRenderer;
 use crate::{
     fill_budget::Deferral,
-    frame_graph::color_attachment,
+    frame_graph::{color_attachment, submit_nothing::submit_pass},
     frame_packet::PresentOutcome,
     layer_cache::Retained,
     paintings::{Ask, Job, Painted, Running},
@@ -97,7 +97,7 @@ impl GpuRenderer {
 
     fn start_painting(&mut self, ask: &Ask) -> Option<Running> {
         let draw = self.effect_renderer.painting_draw(
-            (&self.device, &self.queue),
+            &self.device,
             (&ask.source, ask.layer_pixel_rect),
             &ask.shader,
         )?;
@@ -138,16 +138,15 @@ impl GpuRenderer {
         } else {
             wgpu::LoadOp::Load
         };
-        let mut encoder =
-            (self.device).create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Painting Band"),
-            color_attachments: &[Some(color_attachment(&running.target.view, load))],
-            ..Default::default()
-        });
-        running.draw.draw_band(&mut pass, area);
-        drop(pass);
-        self.queue.submit([encoder.finish()]);
+        submit_pass(
+            (&self.device, &self.queue),
+            &wgpu::RenderPassDescriptor {
+                label: Some("Painting Band"),
+                color_attachments: &[Some(color_attachment(&running.target.view, load))],
+                ..Default::default()
+            },
+            |pass| running.draw.draw_band(pass, area),
+        );
         running.band_submitted(&self.queue);
         let bands = &self.frame_stats.effect_bands;
         bands.set(bands.get() + 1);
