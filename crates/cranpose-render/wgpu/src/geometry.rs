@@ -154,7 +154,7 @@ const SNAP_UP_WITHIN: f64 = 0.5 + 0.5 / DEVICE_SNAP_SUBPIXEL_STEPS as f64;
 // The device place that the logical `origin` snaps to: the 1/16 pixel grid
 // first and a whole pixel then, halves away from zero both times, which is
 // one rounding down past `SNAP_UP_WITHIN`.
-#[inline(always)]
+#[inline]
 fn snapped_place(origin: Point, root_scale: f64) -> [f64; 2] {
     let place = [origin.x, origin.y].map(|axis| f64::from(axis) * root_scale);
     // One test for both axes leaves the arithmetic of the two to SIMD.
@@ -165,12 +165,12 @@ fn snapped_place(origin: Point, root_scale: f64) -> [f64; 2] {
     }
 }
 
-#[inline(always)]
+#[inline]
 fn holds_fractions(axis: f64) -> bool {
     axis.abs() < whole::WHOLE_FROM_F64
 }
 
-#[inline(always)]
+#[inline]
 fn snapped_axis(axis: f64) -> f64 {
     whole::floor_size(axis.abs() + SNAP_UP_WITHIN).copysign(axis)
 }
