@@ -656,8 +656,8 @@ fn take_render_pass_labels() -> Vec<(String, u32)> {
     crate::thread_state::with(|state| state.render_pass_labels.take())
 }
 
-pub(crate) use pass_timing::frame_graph_pass_telemetry_threshold_ms;
-use pass_timing::{color_attachment, log_frame_graph_pass_timing};
+use pass_timing::log_frame_graph_pass_timing;
+pub(crate) use pass_timing::{color_attachment, frame_graph_pass_telemetry_threshold_ms};
 
 pub(crate) trait FrameCommandRecorder {
     fn stage_frame_buffer_copy(

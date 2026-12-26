@@ -13,7 +13,8 @@ use super::{
     ensure_sorted_by_key,
     flat_children::{SurfaceBatchMember, SurfaceStorage, can_read_atlas_surface},
     kept_shader_batch::{FilledShader, KeptShaderFill},
-    shader_layers::{ShaderPlace, ShaderPlacement, shader_only_place},
+    shader_layers::shader_only_place,
+    shader_place::{ShaderPlace, ShaderPlacement},
     surface_sources::ForegroundPlanScratch,
 };
 use crate::{
@@ -55,7 +56,7 @@ struct DirectSurfaceCandidate<'a> {
 }
 
 impl DirectSurfaceCandidate<'_> {
-    fn into_node(self, kind: FgNodeKind) -> FgNode {
+    fn node(&self, kind: FgNodeKind) -> FgNode {
         FgNode {
             layer: self.layer.layer(),
             parent: None,
@@ -172,7 +173,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     if !pass.can_draw_in_place(child) {
                         isolated_flat += 1;
                     }
-                } else if self.can_batch_nested_children(content) {
+                } else if self.can_batch_nested_children(content, scale * child.surface_scale) {
                     nested_containers += 1;
                     if !pass.can_draw_in_place(child) {
                         isolated_nested += 1;
@@ -238,11 +239,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         run
     }
 
-    // Whether the children of `content`, and theirs, batch.
-    fn can_batch_nested_children(&mut self, content: SceneView<'_>) -> bool {
+    // Whether the children of `content`, drawn at `scale`, and theirs batch.
+    fn can_batch_nested_children(&mut self, content: SceneView<'_>, scale: f32) -> bool {
         content.children().iter().all(|child| {
             if composites_nothing(content, child) {
                 return true;
+            }
+            if self.child_is_heavy((content, child), scale) {
+                return false;
             }
             if let Some(RenderEffect::Shader { shader }) = content.effect(child)
                 && draws_nothing(content.content(child))
@@ -254,7 +258,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             !child.in_place
                 && is_plain_content_container(content, child)
                 && can_read_atlas_surface(content, child)
-                && self.can_batch_nested_children(content.content(child))
+                && self
+                    .can_batch_nested_children(content.content(child), scale * child.surface_scale)
         })
     }
 
@@ -273,7 +278,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         plan_scratch: &mut ForegroundPlanScratch,
     ) {
         let layer = pass.layer;
-        if !layer.mesh(child).is_empty() || composites_nothing(layer, child) {
+        if self.child_is_heavy((layer, child), scale) {
             return;
         }
         let frame = ChildFrame::of(child, scale, target);
@@ -318,12 +323,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         let content = layer.content(child);
         if content.children().is_empty() {
-            self.plan_flat_leaf(candidate, resolved, &mut plan_scratch.nodes);
+            self.plan_flat_leaf(&candidate, resolved, &mut plan_scratch.nodes);
             return;
         }
         if nesting != NestingPlan::FlattenNested
             || !can_read_atlas_surface(layer, child)
-            || !self.can_batch_nested_children(content)
+            || !self.can_batch_nested_children(content, scale * child.surface_scale)
         {
             return;
         }
@@ -331,7 +336,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return;
         };
         let Some(parent_id) =
-            self.plan_direct_surface(candidate, plan, resolved, &mut plan_scratch.nodes)
+            self.plan_direct_surface(&candidate, plan, resolved, &mut plan_scratch.nodes)
         else {
             return;
         };
@@ -401,18 +406,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn plan_direct_surface(
         &mut self,
-        candidate: DirectSurfaceCandidate<'_>,
+        candidate: &DirectSurfaceCandidate<'_>,
         plan: SurfacePlan,
         resolved: &mut [Option<Resolved>],
         nodes: &mut Vec<FgNode>,
     ) -> Option<usize> {
-        if self.resolve_cached_shader_candidate(&candidate, &plan, resolved) {
+        if self.resolve_cached_shader_candidate(candidate, &plan, resolved) {
             return None;
         }
         let gate = self.batch_admission_gate(candidate.mode, candidate.scope);
         match self.source_decision((candidate.layer, candidate.child), &plan, gate) {
             SourceDecision::Cached(surface) => {
-                nodes.push(candidate.into_node(FgNodeKind::CachedSurface(surface)));
+                nodes.push(candidate.node(FgNodeKind::CachedSurface(surface)));
                 None
             }
             SourceDecision::Render(None) if candidate.mode == PlacementMode::InPlace => {
@@ -421,7 +426,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
             SourceDecision::Render(retain) => {
                 let id = nodes.len();
-                nodes.push(candidate.into_node(FgNodeKind::Surface {
+                nodes.push(candidate.node(FgNodeKind::Surface {
                     plan,
                     retain,
                     storage: SurfaceStorage::Atlas,
@@ -434,15 +439,15 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn plan_flat_leaf(
         &mut self,
-        candidate: DirectSurfaceCandidate<'_>,
+        candidate: &DirectSurfaceCandidate<'_>,
         resolved: &mut [Option<Resolved>],
         nodes: &mut Vec<FgNode>,
     ) {
-        let Some(plan) = self.direct_surface_plan(&candidate, resolved) else {
+        let Some(plan) = self.direct_surface_plan(candidate, resolved) else {
             return;
         };
         if !can_read_atlas_surface(candidate.layer, candidate.child) {
-            if self.resolve_cached_shader_candidate(&candidate, &plan, resolved) {
+            if self.resolve_cached_shader_candidate(candidate, &plan, resolved) {
                 return;
             }
             if let Some(RenderEffect::Shader { shader }) = candidate.layer.effect(candidate.child)
@@ -454,11 +459,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     AdmissionGate::rendered,
                 ) {
                     SourceDecision::Cached(surface) if surface.region.is_none() => {
-                        nodes.push(candidate.into_node(FgNodeKind::CachedSurface(surface)));
+                        nodes.push(candidate.node(FgNodeKind::CachedSurface(surface)));
                     }
                     SourceDecision::Cached(_) => {}
                     SourceDecision::Render(retain) => {
-                        nodes.push(candidate.into_node(FgNodeKind::Surface {
+                        nodes.push(candidate.node(FgNodeKind::Surface {
                             plan,
                             retain,
                             storage: SurfaceStorage::Standalone,
@@ -613,7 +618,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return true;
         }
         match layer.effect(child) {
-            Some(RenderEffect::Shader { shader }) => !self.shader_tail_composites(child, shader),
+            Some(RenderEffect::Shader { shader }) => {
+                !self.shader_tail_composites(child, shader, place.size)
+            }
             _ => false,
         }
     }
@@ -924,13 +931,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         &mut self,
         root: SceneView<'_>,
         node: &FgNode,
-        surface: SurfaceRender,
+        mut surface: SurfaceRender,
     ) -> Result<Option<ResolvedComposite>, String> {
         let (parent, child) = root.child_of(node.layer, node.child_index);
         let z = child.z_index;
         let (source, waiting) = match self.surface_through_effect(
             (child, parent.effect(child)),
-            &surface,
+            &mut surface,
             node.frame.snap,
             z,
             node.scale,

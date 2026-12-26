@@ -205,61 +205,36 @@ impl GpuRenderer {
         (batches, segments, buffers): (&[Batch], PassSegments<'_>, &PassBuffers),
     ) -> Result<(), String> {
         let mut load_op = load_op;
-        let pre_clear = self.anv_fast_clear.prepare_pass(
+        let pre_clear = self.effect_renderer.anv_fast_clear.prepare_pass(
             &self.device,
             recorder,
             segments,
             crate::anv_fast_clear::PreClearPass::new(target, layout, depth),
             &mut load_op,
         );
-        let mut pre_clear = Some(pre_clear);
-        let frame = PassFrame {
-            size: (target.width, target.height),
-            depth,
+        let draw_result = {
+            let frame = PassFrame {
+                size: (target.width, target.height),
+                depth,
+            };
+            let bounds = self.surface_atlases.viewport_bounds();
+            let mut pass = self.begin_scene_pass(recorder, label, target, load_op, depth);
+            let mut tracked = TrackedPass::new(&mut pass, frame.size, bounds);
+            self.effect_renderer
+                .anv_fast_clear
+                .draw_pre_clear(&mut tracked, &pre_clear);
+            self.draw_batches(
+                &mut tracked,
+                frame,
+                (batches, segments),
+                PassCmds::from_scratch(scratch),
+                (buffers, &scratch.pending_retained),
+            )
         };
-        let bounds = self.surface_atlases.viewport_bounds();
-        let (mut whole, mut parts) = batches.split_at(scratch.first_split.unwrap_or(batches.len()));
-        // A shader that takes the GPU too long for one submit ends the pass,
-        // because no submit ends within one. A pass with a runtime shader has
-        // no depth buffer that the next pass would miss.
-        loop {
-            let draw_result = {
-                let mut pass = self.begin_scene_pass(recorder, label, target, load_op, depth);
-                let mut tracked = TrackedPass::new(&mut pass, frame.size, bounds);
-                if let Some(pre_clear) = &pre_clear {
-                    self.anv_fast_clear.draw_pre_clear(&mut tracked, pre_clear);
-                }
-                self.draw_batches(
-                    &mut tracked,
-                    frame,
-                    (whole, segments),
-                    PassCmds::from_scratch(scratch),
-                    (buffers, &scratch.pending_retained),
-                )
-            };
-            if let Some(pre_clear) = pre_clear.take() {
-                self.anv_fast_clear.finish_pass(&self.device, &pre_clear);
-            }
-            draw_result?;
-            let Some((Batch::Shader(slot, prepared), rest)) = parts.split_first() else {
-                return Ok(());
-            };
-            load_op = wgpu::LoadOp::Load;
-            let passes = self.effect_renderer.encode_prepared_rows(
-                recorder,
-                &self.device,
-                ((label, target.view, load_op), frame.size, bounds),
-                prepared,
-                slot.bind_group(segments)?,
-            );
-            recorder.record_passes(passes);
-            if rest.is_empty() {
-                return Ok(());
-            }
-            recorder.record_pass();
-            let next = rest.iter().position(|batch| batch.split().is_some());
-            (whole, parts) = rest.split_at(next.unwrap_or(rest.len()));
-        }
+        self.effect_renderer
+            .anv_fast_clear
+            .finish_pass(&self.device, &pre_clear);
+        draw_result
     }
 
     pub(crate) fn pass_uses_depth(&self, segments: PassSegments<'_>) -> bool {

@@ -737,6 +737,7 @@ impl GpuRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         crate::shared_shader::clear_parsed_cache();
         if all {
+            self.drop_painting();
             self.layer_cache.clear_for_memory_pressure();
         } else {
             self.layer_cache.evict_unused();

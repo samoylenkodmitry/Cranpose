@@ -12,7 +12,9 @@ use super::{
 use crate::{
     GpuTarget,
     draw_pass::{PassSegments, TrackedPass},
-    frame_graph::{BufferUpload, FrameCommandRecorder, UploadAllocatorSpec},
+    frame_graph::{
+        BufferUpload, FrameCommandRecorder, UploadAllocatorSpec, UploadMode, create_filled_buffer,
+    },
     render::{PassDepth, create_render_pipeline_logged},
 };
 
@@ -58,6 +60,7 @@ impl PreClearInstance {
 
 pub(crate) enum PreClearToken {
     Empty,
+    Whole,
     Fill {
         depth: PassDepth,
         instances: BufferUpload,
@@ -67,6 +70,8 @@ pub(crate) enum PreClearToken {
 
 struct WebPreClearResources {
     pipelines: [wgpu::RenderPipeline; 2],
+    // The instance that clears a whole target to nothing.
+    whole: wgpu::Buffer,
 }
 
 impl WebPreClearResources {
@@ -115,6 +120,13 @@ impl WebPreClearResources {
         };
         Self {
             pipelines: [build(PassDepth::Off), build(PassDepth::On)],
+            whole: create_filled_buffer(
+                device,
+                UploadMode::Copied,
+                "ANV Whole Clear Instance",
+                wgpu::BufferUsages::VERTEX,
+                bytemuck::bytes_of(&PreClearInstance::full_target([0.0; 4])),
+            ),
         }
     }
 
@@ -193,6 +205,7 @@ impl WebPreClearResources {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct AnvFastClear {
     resources: Option<WebPreClearResources>,
 }
@@ -222,6 +235,33 @@ impl AnvFastClear {
         match &self.resources {
             Some(resources) => resources.fill_blended(device, recorder, segments, pass, load_op),
             None => PreClearToken::Empty,
+        }
+    }
+
+    // Lets the pass that begins next with `load_op` write its clear into all of
+    // its target, for the submits after it that blend over it.
+    pub(crate) fn prepare_whole(
+        &self,
+        _device: &wgpu::Device,
+        _target: &wgpu::Texture,
+        load_op: wgpu::LoadOp<wgpu::Color>,
+    ) -> PreClearToken {
+        if load_op == wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) {
+            PreClearToken::Whole
+        } else {
+            PreClearToken::Empty
+        }
+    }
+
+    pub(crate) fn draw_whole(&self, pass: &mut wgpu::RenderPass<'_>, token: &PreClearToken) {
+        if let (Some(resources), PreClearToken::Whole) = (&self.resources, token) {
+            let pipeline = &resources.pipelines[PassDepth::Off.index()];
+            if !pipeline.is_ready() {
+                return;
+            }
+            pass.set_pipeline(pipeline);
+            pass.set_vertex_buffer(0, resources.whole.slice(..));
+            pass.draw(0..4, 0..1);
         }
     }
 

@@ -142,7 +142,7 @@ fn mixed_blur_tile_modes_preserve_dynamic_shader_pixels() {
                 &device,
                 PipelineCompiler::inactive(),
                 PipelineCacheTarget::unshared(None),
-                format,
+                (format, AnvFastClear::default()),
                 device.adapter_info().backend,
                 PipelineRecorder::default(),
             );
@@ -240,7 +240,7 @@ fn blit_specialization_preserves_sampling_masks_and_blending() {
                 &device,
                 PipelineCompiler::inactive(),
                 PipelineCacheTarget::unshared(None),
-                format,
+                (format, AnvFastClear::default()),
                 backend,
                 PipelineRecorder::default(),
             );
@@ -341,7 +341,7 @@ fn cached_blur_kernels_preserve_fractional_radii_axes_and_eviction() {
         &device,
         PipelineCompiler::inactive(),
         PipelineCacheTarget::unshared(None),
-        wgpu::TextureFormat::Rgba8Unorm,
+        (wgpu::TextureFormat::Rgba8Unorm, AnvFastClear::default()),
         device.adapter_info().backend,
         PipelineRecorder::default(),
     );

@@ -1,0 +1,268 @@
+//! The GPU paints an app's heavy shader in bands after the frames. The page
+//! goes on meanwhile and shows the last whole picture.
+
+use std::{cell::Cell, thread, time::Duration};
+
+use cranpose_app_shell::AppShell;
+use cranpose_core::MutableState;
+use cranpose_render_common::Renderer;
+use cranpose_render_wgpu::{PresentOutcome, PublishOutcome, TestImages, WgpuRenderer};
+
+use crate::{
+    heavy_draws::{
+        AWAY, HEIGHT, PAGES, PHASE, Page, SPAN, Shown, WIDTH, Weight, assert_same, shell,
+    },
+    present_runtime_contract::{drain_outcomes, threaded_parts_beside_locked},
+    support,
+};
+
+// Waits for the time that a display leaves between two frames.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test stands in for the display"
+)]
+fn between_frames() {
+    thread::sleep(Duration::from_millis(2));
+}
+
+type State = &'static thread::LocalKey<Cell<Option<MutableState<f32>>>>;
+
+// A window that shows the frames of one app. A test holds the lock of the GPU
+// for all its windows.
+struct Window {
+    shell: AppShell<WgpuRenderer>,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    // The bands painted before each frame that drew.
+    bands: Vec<u32>,
+}
+
+impl Window {
+    fn open(shown: Shown) -> Self {
+        let renderer = support::headless_renderer_beside_locked().expect("the test needs a GPU");
+        let mut shell = shell(renderer, shown);
+        let device = shell.renderer().try_device().expect("device").clone();
+        let (texture, view) = support::swapchain_target(&device, WIDTH, HEIGHT);
+        Self {
+            shell,
+            texture,
+            view,
+            bands: Vec::new(),
+        }
+    }
+
+    // One turn of the frame loop. Returns whether it drew.
+    fn frame(&mut self) -> bool {
+        between_frames();
+        self.shell.update();
+        let renderer = self.shell.renderer();
+        if renderer.shows_scene(WIDTH, HEIGHT) {
+            return false;
+        }
+        let outcome = renderer.render_kept_texture(&self.view);
+        let outcome = outcome.expect("the frame draws");
+        assert_eq!(outcome, PresentOutcome::Presented, "the frame is whole");
+        let stats = renderer.last_frame_stats().expect("frame stats");
+        self.bands.push(stats.effect_bands);
+        true
+    }
+
+    fn picture(&mut self) -> Vec<u8> {
+        let renderer = self.shell.renderer();
+        let device = renderer.try_device().expect("device").clone();
+        let queue = renderer.try_queue_for_tests().expect("queue").clone();
+        support::read_texture(&device, &queue, &self.texture)
+    }
+
+    fn set(&self, state: State, value: f32) {
+        let state = state.with(Cell::get).expect("the page is composed");
+        self.shell.debug_enter_app_context(|| state.set(value));
+    }
+
+    fn rests(&mut self) -> bool {
+        !self.shell.renderer().needs_frame_warmup()
+    }
+
+    // Lets the frames run until the page rests. Returns the pictures that it
+    // showed on the way.
+    fn settle(&mut self) -> Vec<Vec<u8>> {
+        let mut pictures = Vec::new();
+        for _ in 0..2000 {
+            if self.frame() {
+                pictures.push(self.picture());
+            } else if self.rests() {
+                return pictures;
+            }
+        }
+        panic!("the page asks for frames for good");
+    }
+}
+
+// The picture that the page of `shown` comes to after `states`.
+fn settled(shown: Shown, states: &[(State, f32)]) -> Vec<u8> {
+    let mut window = Window::open(shown);
+    for (state, value) in states {
+        window.set(state, *value);
+    }
+    window.settle();
+    window.picture()
+}
+
+#[test]
+fn a_page_shows_its_layer_until_the_whole_painting() {
+    let _lock = support::gpu_test_lock();
+    for opacity in [1.0, 0.6] {
+        let bare = settled((Page::Bare, Weight::Light, opacity), &[]);
+        for page in [Page::Layer, Page::Tail] {
+            let whole = settled((page, Weight::Light, opacity), &[]);
+            let mut window = Window::open((page, Weight::Heavy, opacity));
+            let pictures = window.settle();
+            let told = format!("{page:?} at {opacity}");
+            assert_eq!(pictures.len(), 2, "{told}: frames between draw nothing");
+            assert_same(&told, &bare, &pictures[0]);
+            assert_same(&told, &whole, &pictures[1]);
+            assert_eq!(
+                window.bands[0], 0,
+                "{told}: the first frame waits for no band"
+            );
+            assert!(window.bands[1] > 4, "{told}: {:?}", window.bands);
+        }
+    }
+}
+
+#[test]
+fn every_page_comes_to_the_picture_of_a_whole_draw() {
+    let _lock = support::gpu_test_lock();
+    for page in PAGES {
+        let whole = settled((page, Weight::Light, 0.6), &[]);
+        let painted = settled((page, Weight::Heavy, 0.6), &[]);
+        assert_same(&format!("{page:?}"), &whole, &painted);
+    }
+}
+
+#[test]
+fn the_newest_state_follows_a_running_painting() {
+    let _lock = support::gpu_test_lock();
+    let whole = |phase| settled((Page::Tail, Weight::Light, 1.0), &[(&PHASE, phase)]);
+    let (first, last) = (whole(0.0), whole(5.0));
+    let mut window = Window::open((Page::Tail, Weight::Heavy, 1.0));
+    assert!(window.frame(), "the first frame shows the layer");
+    let bare = window.picture();
+    // A slider moves while the first painting runs.
+    let mut pictures = vec![bare.clone()];
+    for phase in [1.0, 2.0, 3.0, 4.0, 5.0] {
+        window.set(&PHASE, phase);
+        if window.frame() {
+            pictures.push(window.picture());
+        }
+    }
+    pictures.extend(window.settle());
+    pictures.dedup();
+    assert_eq!(pictures.len(), 3, "the page shows no state between");
+    assert_same("the layer", &bare, &pictures[0]);
+    assert_same("the painting that ran", &first, &pictures[1]);
+    assert_same("the newest state", &last, &pictures[2]);
+}
+
+#[test]
+fn a_painting_ends_while_the_page_moves() {
+    let _lock = support::gpu_test_lock();
+    let mut window = Window::open((Page::Tail, Weight::Heavy, 0.6));
+    let mut turns = 0u8;
+    while turns < 200 && window.bands.iter().sum::<u32>() < 5 || !window.rests() {
+        window.set(&AWAY, f32::from(turns));
+        assert!(window.frame(), "the page moves in each frame");
+        turns += 1;
+    }
+    let away = f32::from(turns - 1);
+    window.settle();
+    let whole = settled((Page::Tail, Weight::Light, 0.6), &[(&AWAY, away)]);
+    assert_same("while a card moves", &whole, &window.picture());
+}
+
+#[test]
+fn an_earlier_picture_keeps_its_size_and_place() {
+    let _lock = support::gpu_test_lock();
+    let mut window = Window::open((Page::Tail, Weight::Heavy, 1.0));
+    window.settle();
+    let before = window.picture();
+    window.set(&SPAN, 430.0);
+    assert!(window.frame(), "the page draws the change");
+    // The new end of the layer stays empty and nothing is stretched.
+    assert_same("before the new painting", &before, &window.picture());
+    window.settle();
+    let whole = settled((Page::Tail, Weight::Light, 1.0), &[(&SPAN, 430.0)]);
+    assert_same("at the new size", &whole, &window.picture());
+}
+
+#[test]
+fn a_capture_while_a_painting_runs_is_complete() {
+    let _lock = support::gpu_test_lock();
+    let shown = |weight| (Page::Tail, weight, 0.6);
+    let (_, whole) = {
+        let mut light = Window::open(shown(Weight::Light));
+        support::update_and_capture(&mut light.shell, WIDTH, HEIGHT)
+    };
+    let mut window = Window::open(shown(Weight::Heavy));
+    window.frame();
+    window.frame();
+    assert!(!window.rests(), "the painting runs");
+    let (_, capture) = support::update_and_capture(&mut window.shell, WIDTH, HEIGHT);
+    assert_same("the capture", &whole.pixels, &capture.pixels);
+    window.settle();
+    let settled = settled(shown(Weight::Light), &[]);
+    assert_same("the window after it", &settled, &window.picture());
+}
+
+#[test]
+fn memory_pressure_starts_a_painting_again() {
+    let _lock = support::gpu_test_lock();
+    let mut window = Window::open((Page::Tail, Weight::Heavy, 0.6));
+    window.frame();
+    window.frame();
+    window.shell.renderer().release_idle_memory(true);
+    window.settle();
+    let whole = settled((Page::Tail, Weight::Light, 0.6), &[]);
+    assert_same("after the pressure", &whole, &window.picture());
+}
+
+#[test]
+fn the_present_thread_paints_between_its_frames() {
+    let _lock = support::gpu_test_lock();
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let (mut renderer, target) =
+        threaded_parts_beside_locked(format).expect("the test needs a GPU");
+    let mut runtime = renderer.init_gpu_inline_for_tests(target);
+    let attached = renderer.present_thread().and_then(|thread| {
+        thread.send_attach_offscreen_unacked_for_tests(WIDTH, HEIGHT, TestImages::Kept(3))
+    });
+    runtime.pump();
+    let attached = attached.expect("the runtime takes a surface");
+    attached.try_recv().expect("the surface is attached");
+    let mut shell = shell(renderer, (Page::Tail, Weight::Heavy, 0.6));
+    let mut drawn = Vec::new();
+    let mut turns = 0;
+    while turns == 0 || shell.renderer().needs_frame_warmup() || shell.renderer().awaits_pipelines()
+    {
+        between_frames();
+        turns += 1;
+        assert!(turns < 2000, "the page asks for frames for good");
+        shell.update();
+        let published = shell.renderer().publish_frame(WIDTH, HEIGHT);
+        assert_eq!(published, PublishOutcome::Published);
+        runtime.pump();
+        for (_, outcome) in drain_outcomes(shell.renderer()) {
+            if outcome != PresentOutcome::Unchanged {
+                assert_eq!(outcome, PresentOutcome::Presented);
+                let stats = shell.renderer().last_frame_stats().expect("frame stats");
+                drawn.push((stats.placeholder_draws > 0, stats.effect_bands));
+            }
+        }
+    }
+    let last = drawn.last().expect("the page is drawn");
+    assert!(!last.0, "the last frame shows the painting: {drawn:?}");
+    let bands: u32 = drawn.iter().map(|frame| frame.1).sum();
+    assert!(bands > 4, "the picture comes in bands: {drawn:?}");
+    // A frame between two bands draws only for a pipeline that landed.
+    assert!(turns > drawn.len() + 4, "{turns} turns: {drawn:?}");
+}

@@ -508,7 +508,7 @@ pub(crate) fn record_empty_render_pass(
     }));
 }
 
-pub(super) fn color_attachment(
+pub(crate) fn color_attachment(
     view: &wgpu::TextureView,
     load_op: wgpu::LoadOp<wgpu::Color>,
 ) -> wgpu::RenderPassColorAttachment<'_> {

@@ -4,7 +4,6 @@ use super::{
     PassScratch, PassSegment, ResolvedComposite, pass_segment::PassSegments, tracked_pass::DrawKind,
 };
 use crate::{
-    draw_cost::DrawSplit,
     effect_renderer::{PreparedCompositeDraw, PreparedProjectiveComposite, PreparedShaderDraw},
     idle_pool::FrameScratch,
     instant_triangles::InstantDraw,
@@ -168,14 +167,6 @@ impl Batch {
                 Some(*slot)
             }
             Self::Instant(slot, _) => *slot,
-            _ => None,
-        }
-    }
-
-    // How a shader's batch splits that takes the GPU too long for one submit.
-    pub(super) fn split(&self) -> Option<&DrawSplit> {
-        match self {
-            Self::Shader(_, prepared) => prepared.split.as_deref(),
             _ => None,
         }
     }

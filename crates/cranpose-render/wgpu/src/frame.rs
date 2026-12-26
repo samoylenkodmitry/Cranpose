@@ -6,7 +6,6 @@ use std::{
     sync::Arc,
 };
 
-use cranpose_core::NodeId;
 use cranpose_render_common::{graph::quad_bounds, raster_cache::LayerRasterCacheKey};
 use cranpose_ui_graphics::{
     BlendMode, Color, FrontPolygon, MAX_SUBSTRATES, Point, Rect, RenderEffect, RuntimeShader,
@@ -34,7 +33,7 @@ use crate::{
     opaque_prefix::{OpaquePrefix, PageFill, PrefixContext, opaque_cover_z, page_fill_color},
     pending_pipelines::RetainedPixels,
     render::{GpuRenderer, admission_gate::AdmissionGate},
-    scene::{BackdropLayer, DrawOp, EffectLayer, draw_op_z},
+    scene::{DrawOp, EffectLayer, draw_op_z},
     scenes::SceneView,
     scissor::scissor_in_target,
 };
@@ -145,7 +144,7 @@ impl DeviceRect {
         }
     }
 
-    fn pixel_size(self) -> (u32, u32) {
+    pub(crate) fn pixel_size(self) -> (u32, u32) {
         (
             (self.width.ceil().max(1.0)) as u32,
             (self.height.ceil().max(1.0)) as u32,
@@ -742,52 +741,6 @@ fn batched_effect(effect: &RenderEffect) -> Option<BatchedEffect<'_>> {
     }
 }
 
-/// A backdrop effect waiting for its stage: the device rect it captures,
-/// the effect rect inside it, the pixels its composite may touch, and how it
-/// resolves.
-struct PendingBackdrop<'a> {
-    z: usize,
-    alpha: f32,
-    node_id: Option<NodeId>,
-    key: Option<LayerRasterCacheKey>,
-    capture_rect: DeviceRect,
-    layer_rect: DeviceRect,
-    visible: DeviceRect,
-    effect: &'a RenderEffect,
-    rounded_mask: Option<RoundedCompositeMask>,
-    batched: Option<BatchedEffect<'a>>,
-    stage: usize,
-    support: Option<DeviceRect>,
-}
-
-impl PendingBackdrop<'_> {
-    // The backdrop's slot: at its capture rect, showing its support or what
-    // is visible of it.
-    fn slot(&self, source: CompositeSource) -> CompositeSlot {
-        CompositeSlot {
-            z: self.z,
-            source,
-            dest: self.capture_rect,
-            visible: self.support.unwrap_or(self.visible),
-        }
-    }
-
-    /// Whether `shader`, drawing last in the effect, draws in the final pass
-    /// composited over what is beneath rather than into a texture first.
-    fn composites_tail(&self, shader: &RuntimeShader) -> bool {
-        (self.rounded_mask.is_none() && self.alpha >= 1.0) || shader.batched_source()
-    }
-
-    fn layer_pixel_rect(&self) -> [f32; 4] {
-        [
-            self.layer_rect.x - self.capture_rect.x,
-            self.layer_rect.y - self.capture_rect.y,
-            self.layer_rect.width,
-            self.layer_rect.height,
-        ]
-    }
-}
-
 const ABLATION_LOG_PERIOD: u32 = 600;
 
 fn declared_support(support: Option<Rect>) -> Option<Rect> {
@@ -861,66 +814,6 @@ fn log_stage(stage: usize, items: &[PendingBackdrop<'_>]) {
             item.layer_pixel_rect(),
         );
     }
-}
-
-/// Everything a layer scene resolves before its final pass, in the order
-/// it resolves: by z, and at one z a backdrop before the shadow before the
-/// effect range before the child.
-fn plan_backdrop<'a>(
-    backdrop: &'a BackdropLayer,
-    z: usize,
-    scale: f32,
-    window: &Window,
-    capture_bounds: Option<DeviceRect>,
-) -> Option<PendingBackdrop<'a>> {
-    if backdrop.alpha == 0.0 {
-        return None;
-    }
-    let snap = backdrop
-        .snap_anchor
-        .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
-    let rect = backdrop.rect.translate(snap.x, snap.y);
-    let clip = backdrop.clip.map(|clip| clip.translate(snap.x, snap.y));
-    // The effect writes past its rect by the output padding it declares: the
-    // shadow it casts, a rim past its edge.
-    let reach = expand_rect(rect, backdrop.effect.output_padding());
-    let visible = match clip {
-        Some(clip) => reach.intersect(clip)?,
-        None => reach,
-    };
-    let visible = window.cut(DeviceRect::from_logical(visible, scale))?;
-    let support = match output_support(&backdrop.effect) {
-        Some(support) => Some(
-            DeviceRect::from_logical(support.translate(rect.x, rect.y), scale)
-                .intersect(visible)?,
-        ),
-        None => None,
-    };
-    let layer_rect = DeviceRect::from_logical(rect, scale);
-    let expanded = expanded_backdrop_rect(&backdrop.effect, visible, Some(layer_rect), scale);
-    let capture_bounds = capture_bounds.unwrap_or(expanded);
-    let reach = match backdrop.reach {
-        Some(reach) => DeviceRect::from_logical(reach.translate(snap.x, snap.y), scale)
-            .intersect(capture_bounds)?,
-        None => capture_bounds,
-    };
-    let capture_rect = expanded.intersect(reach).unwrap_or(visible).snap_out();
-    Some(PendingBackdrop {
-        z,
-        alpha: backdrop.alpha,
-        node_id: backdrop.node_id,
-        key: None,
-        capture_rect,
-        layer_rect,
-        visible,
-        effect: &backdrop.effect,
-        rounded_mask: backdrop
-            .rounded_clip
-            .map(|clip| rounded_mask(clip, snap, scale)),
-        batched: batched_effect(&backdrop.effect),
-        stage: 0,
-        support,
-    })
 }
 
 fn is_transparent_clear(load_op: Option<wgpu::LoadOp<wgpu::Color>>) -> bool {
@@ -1499,9 +1392,7 @@ fn region_tuple((x, y, width, height): TexelRect) -> (f32, f32, f32, f32) {
 /// a shader after a blur reads its input in the result texture and finds
 /// the substrate there.
 use capture::CaptureScratch;
-use stage_plan::{
-    AtlasView, ResolveStages, StageLayout, StagePlanScratch, expanded_backdrop_rect, to_rect,
-};
+use stage_plan::{AtlasView, ResolveStages, StageLayout, StagePlanScratch, to_rect};
 
 /// What a stage renders beside its capture atlas: the texture holding the
 /// blurred regions, per atlas member the downscaled slot its blur wrote,
@@ -2137,11 +2028,11 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             return;
         }
         let backdrop = &pass.layer.backdrop_layers()[index];
-        let Some(item) = plan_backdrop(backdrop, z, pass.scale, window, pass.capture_bounds())
+        let Some(mut item) = plan_backdrop(backdrop, z, pass.scale, window, pass.capture_bounds())
         else {
             return;
         };
-        if self.backdrop_draws_now(&item) {
+        if self.backdrop_draws_now(&mut item) {
             stages.push(item);
         } else if let Some(placeholder) = self.backdrop_placeholder(&item, pass.scale) {
             pass.pending.push(placeholder);
@@ -2480,11 +2371,12 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 self.render_child_surface(pass, child, z, grid, shown)?
             }
         };
-        let Some(surface) = resolved else {
+        let Some(mut surface) = resolved else {
             return Ok(());
         };
+        let through = (child, effect);
         let (source, waiting) =
-            match self.surface_through_effect((child, effect), &surface, snap, z, scale, shown)? {
+            match self.surface_through_effect(through, &mut surface, snap, z, scale, shown)? {
                 ThroughEffect::Tail(composite) => {
                     pass.pending.push(composite);
                     return Ok(());
@@ -2735,6 +2627,10 @@ use layer_scratch::blocked_coverage;
 #[path = "frame_occlusion.rs"]
 mod occlusion;
 
+#[path = "frame_pending_backdrop.rs"]
+mod pending_backdrop;
+use pending_backdrop::{PendingBackdrop, plan_backdrop};
+
 #[path = "frame_projected_child.rs"]
 mod projected_child;
 use projected_child::{grid_rounded_mask, projected_child_composite, rounded_mask};
@@ -2758,11 +2654,16 @@ mod foreground_batch;
 #[path = "frame_kept_shader_batch.rs"]
 mod kept_shader_batch;
 
+#[path = "frame_effect_output.rs"]
+mod effect_output;
+
 #[path = "frame_stand_ins.rs"]
 mod stand_ins;
 
 #[path = "frame_shader_layers.rs"]
 mod shader_layers;
+#[path = "frame_shader_place.rs"]
+mod shader_place;
 
 #[path = "frame_surface_sources.rs"]
 pub(crate) mod surface_sources;

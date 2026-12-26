@@ -151,7 +151,7 @@ pub(crate) struct ShaderPipelineCache {
     /// The pipelines draws asked for, each noted once for the next launches.
     noted: FxHashSet<PipelineKey>,
     last_looks: LastLooks,
-    heavy_draws: HeavyDraws,
+    pub(crate) heavy_draws: HeavyDraws,
     // The looks that no frame could draw yet and no build was asked for.
     #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
     waiting: Vec<cranpose_ui_graphics::look_program::LookProgram>,
@@ -332,11 +332,19 @@ impl ShaderPipelineCache {
         if let Some(known) = self.known_facts(shader) {
             return known;
         }
-        let hash = shader.source_hash();
-        if !self.planned_blind.contains(&hash) {
-            self.planned_blind.push(hash);
-        }
+        self.plan_blind(shader.source_hash());
         ModuleFacts::UNKNOWN
+    }
+
+    fn plan_blind(&mut self, source: u64) {
+        if !self.planned_blind.contains(&source) {
+            self.planned_blind.push(source);
+        }
+    }
+
+    // Whether this frame planned a layer of `shader` without its facts.
+    pub(crate) fn is_planned_blind(&self, shader: &RuntimeShader) -> bool {
+        self.planned_blind.contains(&shader.source_hash())
     }
 
     fn known_facts(&mut self, shader: &RuntimeShader) -> Option<ModuleFacts> {
@@ -524,15 +532,12 @@ impl ShaderPipelineCache {
             .map(|pipeline| (pipeline, fit))
     }
 
-    // Notes what `shader` costs a pixel. The framework's own shaders are known
-    // to be fast on the devices it ships for.
-    fn note_cost(&mut self, shader: &RuntimeShader) {
-        let mut own = crate::effect_renderer::framework_shader_sources();
-        if !own.any(|source| source == shader.source()) {
-            let facts = self.known_facts(shader).unwrap_or(ModuleFacts::UNKNOWN);
-            self.heavy_draws
-                .note_shader(shader.source_hash(), facts.operations);
-        }
+    // Whether the GPU takes too long for one submit over a draw of `shader`
+    // with `size` pixels. Such a shader draws alone: no pass that others share
+    // could end a submit in its middle.
+    pub(crate) fn is_heavy(&mut self, shader: &RuntimeShader, size: (u32, u32)) -> bool {
+        self.note_cost(shader);
+        self.heavy_draws.is_heavy(shader.source_hash(), size)
     }
 
     // Whether a draw of a shader that was drawn before could split.
@@ -546,6 +551,28 @@ impl ShaderPipelineCache {
     #[inline]
     pub(crate) fn split(&self, shader: &RuntimeShader, area: TargetRect) -> Option<DrawSplit> {
         self.heavy_draws.split(shader.source_hash(), area)
+    }
+
+    // Notes at the first sight of `shader` what it costs a pixel. A shader
+    // whose module is not made yet waits for it, unless its pipeline draws
+    // without: such a one counts as heavy.
+    fn note_cost(&mut self, shader: &RuntimeShader) {
+        let source = shader.source_hash();
+        if self.heavy_draws.is_noted(source) {
+            return;
+        }
+        let mut own = crate::effect_renderer::framework_shader_sources();
+        let operations = if own.any(|source| source == shader.source()) {
+            None
+        } else if let Some(facts) = self.known_facts(shader) {
+            Some(facts.operations)
+        } else if self.is_ready_without_queueing(shader) {
+            Some(ModuleFacts::UNKNOWN.operations)
+        } else {
+            self.plan_blind(source);
+            return;
+        };
+        self.heavy_draws.note_shader(source, operations);
     }
 
     // Takes up what earlier launches learned from the app's heavy draws.
@@ -634,7 +661,7 @@ impl ShaderPipelineCache {
         lane: CompileLane,
     ) -> Option<PendingPipeline> {
         let missing = self.missing_pipeline(shader, lane);
-        if missing.is_some() || !self.planned_blind.contains(&shader.source_hash()) {
+        if missing.is_some() || !self.is_planned_blind(shader) {
             return missing;
         }
         // The shader landed since this frame planned its layer without the

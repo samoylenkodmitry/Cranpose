@@ -10,7 +10,7 @@ const HEAVY: u64 = 60_000;
 
 fn heavy_draws(recorder: PipelineRecorder) -> HeavyDraws {
     let mut draws = HeavyDraws::new(recorder);
-    draws.note_shader(1, HEAVY);
+    draws.note_shader(1, Some(HEAVY));
     draws
 }
 

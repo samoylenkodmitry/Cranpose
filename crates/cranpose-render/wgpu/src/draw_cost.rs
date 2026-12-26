@@ -5,14 +5,24 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use cranpose_shader_passes::{DrawCosts, TimedDraw};
+use cranpose_shader_passes::{DrawBands, DrawCosts, TimedDraw};
 use web_time::{Duration, Instant};
 
 use crate::{pipeline_recorder::PipelineRecorder, render::TargetRect};
 
+struct NotedShader {
+    source: u64,
+    // The fewest pixels whose draw was found too long for one submit. A draw
+    // of as many pixels stays on that way: what the GPU's pace turns out to
+    // be moves no kept picture.
+    fewest_pixels: u64,
+}
+
 pub(crate) struct HeavyDraws {
     // `None` until the app draws with a shader of its own.
     costs: Option<Arc<dyn DrawCosts>>,
+    // The shaders whose cost is known.
+    noted: Vec<NotedShader>,
     // Holds what this launch and the ones before it learned.
     recorder: PipelineRecorder,
 }
@@ -21,6 +31,7 @@ impl HeavyDraws {
     pub(crate) fn new(recorder: PipelineRecorder) -> Self {
         Self {
             costs: None,
+            noted: Vec::new(),
             recorder,
         }
     }
@@ -31,7 +42,20 @@ impl HeavyDraws {
         self.costs.is_some()
     }
 
-    pub(crate) fn note_shader(&mut self, source: u64, operations: u64) {
+    pub(crate) fn is_noted(&self, source: u64) -> bool {
+        self.noted.iter().any(|noted| noted.source == source)
+    }
+
+    // Notes a shader that costs `operations` a pixel, or `None` for one of the
+    // framework's, which are known to be fast on the devices it ships for.
+    pub(crate) fn note_shader(&mut self, source: u64, operations: Option<u64>) {
+        self.noted.push(NotedShader {
+            source,
+            fewest_pixels: u64::MAX,
+        });
+        let Some(operations) = operations else {
+            return;
+        };
         if self.costs.is_none() {
             self.costs = draw_costs();
             let earlier = self.recorder.drawn().draw_costs.clone();
@@ -49,6 +73,35 @@ impl HeavyDraws {
             None => earlier,
         };
         self.recorder.drawn().draw_costs = known;
+    }
+
+    // Whether one submit is too short for a draw of `source` with `size`
+    // pixels.
+    pub(crate) fn is_heavy(&mut self, source: u64, size: (u32, u32)) -> bool {
+        let mut shaders = self.noted.iter_mut();
+        let (Some(costs), Some(noted)) =
+            (&self.costs, shaders.find(|noted| noted.source == source))
+        else {
+            return false;
+        };
+        let pixels = u64::from(size.0) * u64::from(size.1);
+        if pixels < noted.fewest_pixels && costs.submits(source, size) > 1 {
+            noted.fewest_pixels = pixels;
+        }
+        pixels >= noted.fewest_pixels
+    }
+
+    // The bands in which `source` paints a picture of `size` pixels.
+    pub(crate) fn bands(&self, source: u64, size: (u32, u32)) -> Option<Box<dyn DrawBands>> {
+        let costs = self.costs.as_ref()?;
+        Some(Arc::clone(costs).bands(source, size))
+    }
+
+    // Keeps what a whole painting told.
+    pub(crate) fn painted(&self, bands: &mut dyn DrawBands) {
+        if let Some(known) = bands.end() {
+            self.recorder.note_draw_costs(known);
+        }
     }
 
     // How the draw of `source` over `area` splits, or `None` where one submit

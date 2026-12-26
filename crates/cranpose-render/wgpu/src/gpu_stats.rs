@@ -259,6 +259,9 @@ pub struct FrameStatsSnapshot {
     /// Render effects, such as offsets and runtime shaders, the frame applied to an offscreen
     /// source.
     pub effect_applies: u32,
+    /// Bands of an effect that takes the GPU long, each drawn in a submit of
+    /// its own between the frame before and this one.
+    pub effect_bands: u32,
     /// Pixels shaded by runtime shader composites: what every glass surface
     /// costs a tiling GPU per frame, each capture that re-shades one included.
     pub shader_pixels: u64,

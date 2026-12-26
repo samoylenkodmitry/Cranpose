@@ -12,7 +12,9 @@ use cranpose_ui_graphics::{Color, ImageSampling, Point};
 use super::*;
 use crate::{
     draw_pass::{PassSegment, PassTarget, SegmentLayout},
+    frame_graph::WgpuFrameGraphExecutor,
     geometry::SegmentTransform,
+    offscreen::COMPOSITION_BYTES_PER_PIXEL,
     render::{
         glyph_atlas::GlyphAtlasEntry, glyph_instance::AtlasTexels, glyph_table::GlyphStyleKey,
         text_glyph_cache::TextGlyphRunCacheKey, text_resources::TextResources,

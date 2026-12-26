@@ -1,7 +1,8 @@
 // Intel Mesa ANV through 26.3.x can blend stale backing pixels in place of
 // the clear colour on fast-cleared Gen12 FCV_CCS_E attachments. This module
 // arms the Vulkan HAL with scissored `vkCmdClearAttachments` rects covering
-// only the un-occluded blended regions of cleared scene passes.
+// only the un-occluded blended regions of cleared scene passes. A target that
+// later submits blend over gets one over all of it.
 
 use super::{
     rects::{MAX_PRE_CLEAR_RECTS, collect_pre_clear_rects},
@@ -15,6 +16,7 @@ use crate::{
 
 pub(crate) struct PreClearToken(bool);
 
+#[derive(Default)]
 pub(crate) struct AnvFastClear {
     enabled: bool,
 }
@@ -51,6 +53,26 @@ impl AnvFastClear {
         crate::anv_hal::arm_pass_clear_rects(device, &raw[..slice.len()]);
         PreClearToken(true)
     }
+
+    // Lets the pass that begins next with `load_op` write its clear into all of
+    // `target`, for the submits after it that blend over it.
+    pub(crate) fn prepare_whole(
+        &self,
+        device: &wgpu::Device,
+        target: &wgpu::Texture,
+        load_op: wgpu::LoadOp<wgpu::Color>,
+    ) -> PreClearToken {
+        let arms = self.enabled && matches!(load_op, wgpu::LoadOp::Clear(_));
+        if arms {
+            crate::anv_hal::arm_pass_clear_rects(
+                device,
+                &[[0, 0, target.width(), target.height()]],
+            );
+        }
+        PreClearToken(arms)
+    }
+
+    pub(crate) fn draw_whole(&self, _pass: &mut wgpu::RenderPass<'_>, _token: &PreClearToken) {}
 
     pub(crate) fn draw_pre_clear(&self, _pass: &mut TrackedPass<'_, '_>, _token: &PreClearToken) {}
 
