@@ -13,7 +13,8 @@ use super::{
     ensure_sorted_by_key,
     flat_children::{SurfaceBatchMember, SurfaceStorage, can_read_atlas_surface},
     kept_shader_batch::{FilledShader, KeptShaderFill},
-    shader_layers::{ShaderPlace, ShaderPlacement, shader_only_place},
+    shader_layers::shader_only_place,
+    shader_place::{ShaderPlace, ShaderPlacement},
     surface_sources::ForegroundPlanScratch,
 };
 use crate::{

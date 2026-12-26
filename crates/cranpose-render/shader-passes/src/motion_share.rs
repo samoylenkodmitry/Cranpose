@@ -98,7 +98,7 @@ impl MotionBands {
             _ => {
                 self.late = self.late.saturating_sub(since);
                 if self.late.is_zero() {
-                    self.get_smaller(share, held);
+                    self.shrink(share, held);
                 }
             }
         }
@@ -135,7 +135,7 @@ impl MotionBands {
         self.time = Duration::ZERO;
     }
 
-    fn get_smaller(&mut self, share: &mut MotionShare, held: usize) {
+    fn shrink(&mut self, share: &mut MotionShare, held: usize) {
         if self.smaller.0 == 0 {
             self.smaller.1 = share.pixels;
         }

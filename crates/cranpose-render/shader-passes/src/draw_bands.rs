@@ -142,6 +142,22 @@ impl EstimatedBands {
         }
     }
 
+    // A page rests once it has drawn nothing for a while.
+    fn page_of(&mut self, turn: BandTurn) -> PageMotion {
+        match turn.page {
+            PageMotion::Rests => {
+                self.still += turn.since;
+                if self.still >= REST_AFTER {
+                    return PageMotion::Rests;
+                }
+            }
+            // The first turn is that of the frame that asked for the picture.
+            PageMotion::Moves if self.bands == 0 => {}
+            PageMotion::Moves => self.still = Duration::ZERO,
+        }
+        PageMotion::Moves
+    }
+
     // Sizes the bands of a page at rest. `ended` holds the pixels of a band
     // and the most that the GPU needed for it. `since` is that time for all
     // fresh ones where it is done with all. It was without work then, and a
@@ -195,20 +211,10 @@ impl DrawBands for EstimatedBands {
         if !self.given.is_empty() {
             self.whole += turn.since;
         }
-        match turn.page {
-            PageMotion::Rests => self.still += turn.since,
-            // The first turn is that of the frame that asked for the picture.
-            PageMotion::Moves if self.bands == 0 => {}
-            PageMotion::Moves => self.still = Duration::ZERO,
-        }
-        let page = if turn.page == PageMotion::Rests && self.still >= REST_AFTER {
-            PageMotion::Rests
-        } else {
-            PageMotion::Moves
-        };
-        let page_before = std::mem::replace(&mut self.page, page);
         let frame_before = std::mem::replace(&mut self.frame, turn.page);
         let drew = (frame_before, turn.page) == (PageMotion::Moves, PageMotion::Moves);
+        let page = self.page_of(turn);
+        let page_before = std::mem::replace(&mut self.page, page);
         let rests = (page_before, page) == (PageMotion::Rests, PageMotion::Rests);
         let (least, most) = (*self.first.start(), *self.first.end() + turn.since);
         let largest = self.given.iter().take(done).copied().max();

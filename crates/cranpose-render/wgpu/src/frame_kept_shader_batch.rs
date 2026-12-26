@@ -13,9 +13,9 @@ use super::{
     effect_batch::EffectAtlasStorage,
     foreground_batch::{FgNode, FgNodeKind},
     pack_sizes_into,
-    shader_layers::{
-        ShaderAtlasSlot, ShaderPlace, ShaderPlacement, composite_kept_shader,
-        composite_shader_atlas_output, kept_shader_key, shader_atlas_batch_item,
+    shader_layers::{ShaderAtlasSlot, kept_shader_key, shader_atlas_batch_item},
+    shader_place::{
+        ShaderPlace, ShaderPlacement, composite_kept_shader, composite_shader_atlas_output,
     },
     square_width,
 };

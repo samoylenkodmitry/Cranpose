@@ -2662,6 +2662,8 @@ mod stand_ins;
 
 #[path = "frame_shader_layers.rs"]
 mod shader_layers;
+#[path = "frame_shader_place.rs"]
+mod shader_place;
 
 #[path = "frame_surface_sources.rs"]
 pub(crate) mod surface_sources;

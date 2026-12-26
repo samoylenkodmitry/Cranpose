@@ -271,7 +271,7 @@ impl SurfaceRender {
     // has.
     pub(super) fn show_earlier(&mut self, rect: DeviceRect) {
         if let Some(dest) = &mut self.grid_dest {
-            *dest = super::shader_layers::moved_with(*dest, self.rect, rect);
+            *dest = super::shader_place::moved_with(*dest, self.rect, rect);
         }
         self.rect = rect;
     }

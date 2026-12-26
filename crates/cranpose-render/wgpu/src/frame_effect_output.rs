@@ -9,7 +9,8 @@ use cranpose_ui_graphics::{RenderEffect, RenderHash};
 
 use super::{
     CompositeSource, DeviceRect, FrameExecutor, ResolvedComposite, SurfaceRender, layer_pixel_rect,
-    shader_layers::{ShaderPlace, composite_shader_atlas_output, surface_effect_cache_key},
+    shader_layers::surface_effect_cache_key,
+    shader_place::{ShaderPlace, composite_shader_atlas_output},
 };
 use crate::{
     collect::ChildLayer,
