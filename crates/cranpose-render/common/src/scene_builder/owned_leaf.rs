@@ -279,6 +279,9 @@ pub(super) fn lower_child_into(
     context: LowerContext,
     mut out: Option<ChildSink<'_>>,
 ) -> Option<Item> {
+    if probe_left_out() {
+        return None;
+    }
     let mut children = LowerChildren::Zero;
     let mut child_context = context;
     let mut list = Vec::<Item>::new();
@@ -573,4 +576,14 @@ fn leaf_text(node_id: NodeId, data: &SnapshotNodeData<'_>) -> Option<TextNodePar
 fn drawn_item_count(data: &SnapshotNodeData<'_>, text: Option<&TextNodeParts>) -> usize {
     data.modifier_slices.background_count()
         + usize::from(text.is_some_and(TextNodeParts::draws_text))
+}
+
+// PROBE: whether PROBE_SCENE_NODES children are lowered already.
+fn probe_left_out() -> bool {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static MOST: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+        std::env::var("PROBE_SCENE_NODES").ok().and_then(|n| n.parse().ok()).unwrap_or(usize::MAX)
+    });
+    static SEEN: AtomicUsize = AtomicUsize::new(0);
+    SEEN.fetch_add(1, Ordering::Relaxed) >= *MOST
 }

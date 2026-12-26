@@ -112,7 +112,7 @@ pub(super) fn merge_items<'a>(
 ) -> PassItems<'a> {
     PassItems {
         scene: segment.scene,
-        ops: segment.ops,
+        ops: probe_cut(segment.ops),
         op_index: 0,
         composites: segment.composites,
         pending: OpItems::empty(viewport_rect, segment.scale),
@@ -297,4 +297,12 @@ pub(crate) fn segment_draws_anything(target: PassTarget<'_>, segment: &PassSegme
     )
     .next()
     .is_some()
+}
+
+// PROBE: the first ops alone, as many as PROBE_ENCODE_OPS names.
+fn probe_cut(ops: &[DrawOp]) -> &[DrawOp] {
+    static MOST: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+        std::env::var("PROBE_ENCODE_OPS").ok().and_then(|n| n.parse().ok()).unwrap_or(usize::MAX)
+    });
+    &ops[..ops.len().min(*MOST)]
 }

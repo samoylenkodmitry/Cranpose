@@ -39,7 +39,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         segment: &PassSegment<'_>,
         ablation: crate::ablation::Ablation,
     ) -> bool {
-        !self.mixed_turns
+        std::env::var_os("PROBE_ENCODE_OPS").is_none()
+            && !self.mixed_turns
             && self.depth_keys.is_none()
             && !segment.scene.retained_spans().is_empty()
             && segment.transform.is_identity()
