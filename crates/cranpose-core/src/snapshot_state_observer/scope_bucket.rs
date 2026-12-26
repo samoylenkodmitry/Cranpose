@@ -15,6 +15,7 @@ impl ObservedScopeBucket {
         self.live == 0
     }
 
+    #[inline(never)]
     pub(super) fn insert(&mut self, entry_id: usize, entry: &ScopeEntryRef) {
         if let Some(last) = self.entries.last_mut() {
             if last.0 >= entry_id {
@@ -67,6 +68,7 @@ impl ObservedScopeBucket {
         }
     }
 
+    #[inline(never)]
     pub(super) fn remove(&mut self, entry_id: usize) -> Option<ScopeEntryRef> {
         let pos = self
             .entries
@@ -95,6 +97,8 @@ impl ObservedScopeBucket {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub(super) fn merge_into(
         &self,
         merged: &mut Vec<ObservedScope>,
