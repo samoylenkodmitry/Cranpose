@@ -34,7 +34,7 @@ pub(crate) struct InputRefs {
     pub menu_open: Rc<Cell<bool>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 struct CaretGeometryCacheKey {
     state: TextFieldState,
     text_revision: u64,
