@@ -342,11 +342,11 @@ fn write_image(pasteboard: &NSPasteboard, image: &ClipboardImage) -> Result<(), 
     let tiff = encode_bitmap_rep(&rep, NSBitmapImageFileType::TIFF);
     // SAFETY: `NSPasteboardTypePNG` is an immutable AppKit constant.
     let png_type = unsafe { NSPasteboardTypePNG };
-    let ok = pasteboard.setData_forType(Some(&NSData::with_bytes(&png)), png_type);
+    let mut ok = pasteboard.setData_forType(Some(&NSData::with_bytes(&png)), png_type);
     if let Some(tiff_bytes) = tiff {
         // SAFETY: `NSPasteboardTypeTIFF` is an immutable AppKit constant.
         let tiff_type = unsafe { NSPasteboardTypeTIFF };
-        let _ = pasteboard.setData_forType(Some(&NSData::with_bytes(&tiff_bytes)), tiff_type);
+        ok &= pasteboard.setData_forType(Some(&NSData::with_bytes(&tiff_bytes)), tiff_type);
     }
     if ok {
         Ok(())
@@ -367,13 +367,13 @@ fn write_html(
     );
     // SAFETY: `NSPasteboardTypeHTML` is an immutable AppKit constant.
     let html_type = unsafe { NSPasteboardTypeHTML };
-    let ok = pasteboard.setString_forType(&NSString::from_str(&wrapped), html_type);
+    let mut ok = pasteboard.setString_forType(&NSString::from_str(&wrapped), html_type);
     if let Some(alt) = fallback_text
         && !alt.is_empty()
     {
         // SAFETY: `NSPasteboardTypeString` is an immutable AppKit constant.
         let string_type = unsafe { NSPasteboardTypeString };
-        let _ = pasteboard.setString_forType(&NSString::from_str(alt), string_type);
+        ok &= pasteboard.setString_forType(&NSString::from_str(alt), string_type);
     }
     if ok {
         Ok(())

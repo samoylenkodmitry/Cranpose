@@ -72,5 +72,5 @@ fn macos_pasteboard_roundtrips_image_html_tiff_and_files() {
     assert_eq!(read_files.items.len(), 1);
     assert_eq!(read_files.items[0].display_name(), "clip.mp4");
     assert!(matches!(read_files.items[0].source, IncomingSource::Uri(_)));
-    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::remove_dir_all(&dir).expect("remove the scratch folder");
 }

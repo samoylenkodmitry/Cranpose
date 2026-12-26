@@ -44,7 +44,7 @@ fn hovered_cursor(shell: &mut AppShell<TestRenderer>, x: f32, y: f32) -> Pointer
     shell.set_pointer_source(PointerSource::Mouse);
     // Reset hover to empty background so each target is tested from Default.
     shell.set_cursor(380.0, 280.0);
-    let _ = shell.take_pointer_icon_change();
+    let _: Option<PointerIcon> = shell.take_pointer_icon_change();
     shell.set_cursor(x, y);
     shell
         .take_pointer_icon_change()
