@@ -30,8 +30,8 @@ pub(crate) struct MotionBands {
     // frame that waits in the queue of the display starts late on the GPU, and
     // the band behind it with it.
     queued: usize,
-    // For how many frames the bands got smaller and stayed late, and the share
-    // before.
+    // How many more frames made the bands smaller than found one done in time,
+    // and the share before.
     smaller: (u32, u64),
     // The frames since the pace was last told, and their time.
     frames: u32,
@@ -85,7 +85,7 @@ impl MotionBands {
         }
         match ended {
             Some(pixels) if held <= self.queued => {
-                self.smaller.0 = 0;
+                self.smaller.0 = self.smaller.0.saturating_sub(1);
                 self.late = LATE_FOR.min(self.late + since / EARNED);
                 if lost_one {
                     return;
@@ -126,6 +126,9 @@ impl MotionBands {
             self.late = Duration::ZERO;
         }
         self.lost = true;
+        // An uneven page loses more refreshes in one row of frames than in the
+        // next, and not all of that is the bands'.
+        self.pace += (self.time / self.frames - self.pace) / 8;
         share.settled = true;
         // A queue shows a loss late, so the last size may cost one as well.
         let kept = share.pixels.min(self.kept);

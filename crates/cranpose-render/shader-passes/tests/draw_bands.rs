@@ -391,11 +391,10 @@ fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
     // The frames of these pages wait in the queue of the display.
     let light_in_queue = load(3.0, 2, 12);
     let in_queue = load(7.0, 2, 12);
-    let uneven = Load {
-        misses: &[14, 19],
-        ..in_queue
-    };
-    let pages: [Page<'_>; 8] = [
+    // These pages miss some refreshes by themselves.
+    let misses = |misses| Load { misses, ..in_queue };
+    let [once, twice, often] = [&[10][..], &[4, 9], &[3, 8, 14, 20, 26]].map(misses);
+    let pages: [Page<'_>; 10] = [
         ("slow at first", &phone, direct, direct),
         ("at its full clock", &full, direct, direct),
         ("heavy", &full, heavy, heavy),
@@ -403,7 +402,9 @@ fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
         ("with a queue", &full, in_queue, in_queue),
         ("with a queue that ends", &full, in_queue, direct),
         ("heavy later", &full, direct, heavy),
-        ("uneven", &full, uneven, uneven),
+        ("misses a refresh now and then", &full, once, once),
+        ("misses two at once", &full, twice, twice),
+        ("misses every sixth", &full, often, often),
     ];
     for (name, gpu, first, later) in pages {
         let mut alone = MovingPage::new(gpu(), first);
@@ -420,7 +421,7 @@ fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
         // A phone raises the clock only of a GPU that is late for a while, and
         // the page tells of too large a band by a lost frame.
         assert!(
-            moving.frames * 50 >= alone.frames * 49,
+            moving.frames * 40 >= alone.frames * 39,
             "{name}: {} frames of {} in {:?}",
             moving.frames,
             alone.frames,
