@@ -228,18 +228,11 @@ impl ObservedIds {
                     visit(observed.id);
                 }
             }
-            Self::Large(large) => for_each_large_id(large, &mut visit),
+            Self::Large(large) => {
+                for &id in large.keys() {
+                    visit(id);
+                }
+            }
         }
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn for_each_large_id(
-    large: &HashMap<ObjectId, Option<Rc<dyn Any>>>,
-    visit: &mut dyn FnMut(ObjectId),
-) {
-    for &id in large.keys() {
-        visit(id);
     }
 }

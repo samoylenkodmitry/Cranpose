@@ -414,7 +414,27 @@ impl SnapshotStateObserverInner {
     where
         T: Any + Hash + 'static,
     {
-        for entry in self.remove_scopes_like(like, predicate) {
+        self.clear_at_key(owned_scope_index_key(like), &|scope_any| {
+            scope_any.downcast_ref::<T>().is_some_and(&predicate)
+        });
+    }
+
+    // One body for every predicate: removals are rare, and a copy for each
+    // caller costs 3 KB of flash on the ESP32.
+    #[inline(never)]
+    fn clear_at_key(&self, key: OwnedScopeIndexKey, predicate: &dyn Fn(&dyn Any) -> bool) {
+        let mut removed = SmallVec::<[ScopeEntryRef; 4]>::new();
+        {
+            let mut owned_scopes = self.owned_scopes.borrow_mut();
+            if let Some(bucket) = owned_scopes.get_mut(&key) {
+                take_matching(bucket, &mut removed, predicate);
+                if bucket.is_empty() {
+                    owned_scopes.remove(&key);
+                }
+                shrink_map_if_sparse(&mut owned_scopes, Self::MIN_RETAINED_SCOPE_CAPACITY);
+            }
+        }
+        for entry in removed {
             self.unregister_entry(&entry);
         }
     }
@@ -422,7 +442,7 @@ impl SnapshotStateObserverInner {
     // One body for every predicate: removals are rare, and a copy for each
     // caller costs 3 KB of flash on the ESP32.
     fn clear_if(&self, predicate: &dyn Fn(&dyn Any) -> bool) {
-        let removed = self.partition_scopes(|entry| predicate(entry.scope.as_ref()));
+        let removed = self.partition_scopes(predicate);
         for entry in removed {
             self.unregister_entry(&entry);
         }
@@ -512,41 +532,14 @@ impl SnapshotStateObserverInner {
         Some(removed)
     }
 
-    fn remove_scopes_like<T>(
-        &self,
-        like: &T,
-        predicate: impl Fn(&T) -> bool,
-    ) -> SmallVec<[Rc<RefCell<ScopeEntry>>; 4]>
-    where
-        T: Any + Hash + 'static,
-    {
-        let mut removed = SmallVec::new();
-        let mut owned_scopes = self.owned_scopes.borrow_mut();
-        if owned_scopes.is_empty() {
-            return removed;
-        }
-        let key = owned_scope_index_key(like);
-        let Some(bucket) = owned_scopes.get_mut(&key) else {
-            return removed;
-        };
-        take_matching(bucket, &mut removed, |entry| {
-            entry.scope.downcast_ref::<T>().is_some_and(&predicate)
-        });
-        if bucket.is_empty() {
-            owned_scopes.remove(&key);
-        }
-        shrink_map_if_sparse(&mut owned_scopes, Self::MIN_RETAINED_SCOPE_CAPACITY);
-        removed
-    }
-
     fn partition_scopes(
         &self,
-        should_remove: impl Fn(&ScopeEntry) -> bool,
+        should_remove: &dyn Fn(&dyn Any) -> bool,
     ) -> Vec<Rc<RefCell<ScopeEntry>>> {
         let mut owned_scopes = self.owned_scopes.borrow_mut();
         let mut removed = Vec::new();
         owned_scopes.retain(|_, bucket| {
-            take_matching(bucket, &mut removed, &should_remove);
+            take_matching(bucket, &mut removed, should_remove);
             !bucket.is_empty()
         });
         shrink_map_if_sparse(&mut owned_scopes, Self::MIN_RETAINED_SCOPE_CAPACITY);
@@ -726,11 +719,11 @@ impl SnapshotStateObserverInner {
 fn take_matching(
     bucket: &mut OwnedScopeBucket,
     removed: &mut impl Extend<Rc<RefCell<ScopeEntry>>>,
-    should_remove: impl Fn(&ScopeEntry) -> bool,
+    should_remove: &dyn Fn(&dyn Any) -> bool,
 ) {
     let mut index = 0;
     while index < bucket.len() {
-        let remove = should_remove(&bucket[index].borrow());
+        let remove = should_remove(bucket[index].borrow().scope.as_ref());
         if remove {
             removed.extend([bucket.swap_remove(index)]);
         } else {
