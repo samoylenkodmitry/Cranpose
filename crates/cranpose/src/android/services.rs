@@ -89,6 +89,7 @@ pub(crate) fn register(app: android_activity::AndroidApp, capabilities: &AppCapa
         amplitude_control: AtomicU8::new(0),
         queue: haptics_queue,
     }));
+    super::clipboard::register(app.clone());
     super::drag_and_drop::register(app.clone());
     set_platform_share_sheet(Rc::new(AndroidShareSheet { app: app.clone() }));
     super::notifier::install_activity(app.clone());

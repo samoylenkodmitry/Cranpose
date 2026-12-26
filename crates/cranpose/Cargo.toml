@@ -99,6 +99,8 @@ desktop-wayland = [
 desktop-shell = [
     "native-windows",
     "cranpose-app-shell/clipboard-native",
+    "dep:arboard",
+    "dep:png",
     "dep:objc2",
     "dep:objc2-app-kit",
     "dep:objc2-core-foundation",
@@ -660,6 +662,8 @@ objc2-app-kit = { version = "0.3", default-features = false, optional = true, fe
     "NSImageRep",
     "NSMenu",
     "NSMenuItem",
+    "NSPasteboard",
+    "NSPasteboardItem",
     "NSResponder",
     "NSRunningApplication",
     "NSScreen",
@@ -1062,7 +1066,9 @@ cranpose-ui-graphics.workspace = true
 stats_alloc = "0.1.10"
 
 [target.'cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))'.dependencies]
-# Encodes Linux and Windows screenshots (`capture_files`).
+# Desktop rich clipboard on Linux and Windows (`desktop::clipboard`).
+arboard = { version = "3.7", default-features = false, features = ["image-data"], optional = true }
+# Encodes Linux and Windows screenshots (`capture_files`) and clipboard images (`desktop::clipboard`).
 png = { version = "0.18.1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

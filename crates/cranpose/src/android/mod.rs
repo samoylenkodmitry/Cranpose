@@ -18,6 +18,8 @@ pub(crate) mod app_update;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod camera;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod clipboard;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 mod configuration;
 #[cfg(any(
     test,

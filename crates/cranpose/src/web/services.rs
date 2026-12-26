@@ -22,6 +22,7 @@ pub(crate) fn register() {
     #[cfg(feature = "video")]
     crate::install_player();
     super::power::register();
+    super::clipboard::register_service();
     set_platform_drag_and_drop(Arc::new(WebDragAndDrop));
     register_network_monitor();
 }

@@ -15,6 +15,7 @@ pub mod blob_store;
 pub mod browser_history;
 pub mod bundled_assets;
 pub mod camera;
+pub mod clipboard;
 pub mod clock;
 mod composition_locals;
 pub mod content;
@@ -158,6 +159,13 @@ pub use camera::{
     publish_camera_state, publish_camera_still, record_dropped_camera_frame, rememberCameraFrames,
     rememberCameraLenses, rememberCameraState, rememberCameraStills, request_camera_still,
     set_platform_camera, start_camera, stop_camera,
+};
+pub use clipboard::{
+    ClipboardBackend, ClipboardBackendRef, ClipboardCapabilities, ClipboardData, ClipboardError,
+    ClipboardImage, ClipboardObserver, ClipboardWriteData, clear_platform_clipboard_service,
+    clipboard_capabilities, has_clipboard_paste_observers, observe_clipboard_pastes,
+    publish_clipboard_paste, read_clipboard, rememberClipboardPastes, request_clipboard_paste,
+    rich_clipboard_supported, set_platform_clipboard_service, write_clipboard,
 };
 pub use clock::{
     ClockProvider, ClockProviderRef, clear_platform_clock, monotonic_nanos, set_platform_clock,

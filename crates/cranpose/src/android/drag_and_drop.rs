@@ -130,6 +130,36 @@ pub(crate) fn drain_into_shell(
     }
 }
 
+pub(super) fn parse_encoded_clip_uris(encoded_uris: &str) -> (Vec<IncomingContent>, Vec<String>) {
+    let mut items = Vec::new();
+    let mut non_file_uris = Vec::new();
+    for line in encoded_uris.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(3, '\t');
+        let uri = parts.next().unwrap_or_default().trim();
+        let name = parts.next().unwrap_or_default().trim();
+        let mime = parts.next().unwrap_or_default().trim();
+        if uri.is_empty() {
+            continue;
+        }
+        if uri.starts_with("content://") || uri.starts_with("file://") {
+            let mut content = IncomingContent::from_uri(uri);
+            if !name.is_empty() {
+                content = content.with_name(name);
+            }
+            if !mime.is_empty() {
+                content = content.with_mime_type(mime);
+            }
+            items.push(content);
+        } else {
+            non_file_uris.push(uri.to_owned());
+        }
+    }
+    (items, non_file_uris)
+}
+
 fn decode_kinds(mask: i32) -> Vec<DragDataKind> {
     let mut kinds = Vec::new();
     if mask & KIND_FILES != 0 {
@@ -206,32 +236,9 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
         return;
     };
 
-    let mut items = Vec::new();
-    let mut non_file_uris = Vec::new();
-    for line in encoded_uris.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        let mut parts = line.splitn(3, '\t');
-        let uri = parts.next().unwrap_or_default().trim();
-        let name = parts.next().unwrap_or_default().trim();
-        let mime = parts.next().unwrap_or_default().trim();
-        if uri.is_empty() {
-            continue;
-        }
-        if uri.starts_with("content://") || uri.starts_with("file://") {
-            let mut content = IncomingContent::from_uri(uri);
-            if !name.is_empty() {
-                content = content.with_name(name);
-            }
-            if !mime.is_empty() {
-                content = content.with_mime_type(mime);
-            }
-            publish_incoming_content(content.clone());
-            items.push(content);
-        } else {
-            non_file_uris.push(uri.to_owned());
-        }
+    let (items, non_file_uris) = parse_encoded_clip_uris(&encoded_uris);
+    for item in &items {
+        publish_incoming_content(item.clone());
     }
 
     let dropped = DroppedData {

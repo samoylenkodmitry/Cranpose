@@ -26,4 +26,5 @@ pub(super) fn register(capabilities: &AppCapabilities) {
     super::windows_network::register();
 
     super::bundled_assets::register();
+    super::clipboard::register();
 }

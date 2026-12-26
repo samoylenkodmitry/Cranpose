@@ -125,16 +125,7 @@ fn attach_clipboard_listeners(
         let app = Rc::clone(app);
         let request_frame = Rc::clone(request_frame);
         let closure = Closure::wrap(Box::new(move |event: web_sys::ClipboardEvent| {
-            if let Some(data) = event.clipboard_data()
-                && let Ok(text) = data.get_data("text/plain")
-                && !text.is_empty()
-                && let Ok(mut app_mut) = app.try_borrow_mut()
-            {
-                if app_mut.on_paste(&text) {
-                    event.prevent_default();
-                }
-                request_frame();
-            }
+            handle_dom_paste(&event, &app, &request_frame);
         }) as Box<dyn FnMut(_)>);
         document.add_event_listener_with_callback("paste", closure.as_ref().unchecked_ref())?;
         closure.forget();
@@ -174,4 +165,72 @@ fn attach_clipboard_listeners(
         closure.forget();
     }
     Ok(())
+}
+
+fn handle_dom_paste(
+    event: &web_sys::ClipboardEvent,
+    app: &Rc<RefCell<AppShell<WebRenderer>>>,
+    request_frame: &Rc<dyn Fn()>,
+) {
+    use cranpose_services::{
+        ClipboardData, has_clipboard_paste_observers, publish_clipboard_paste,
+    };
+
+    let Some(data) = event.clipboard_data() else {
+        return;
+    };
+    let files = super::drop::collect_transfer_files(&data);
+    let text = super::drop::read_transfer_string(&data, "text/plain");
+    let html = super::drop::read_transfer_string(&data, "text/html");
+    let uris = super::drop::read_transfer_string(&data, "text/uri-list")
+        .map_or_default(|raw| super::drop::parse_uri_list(&raw));
+
+    if !files.is_empty() {
+        event.prevent_default();
+        let wake = Rc::clone(request_frame);
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut items = Vec::with_capacity(files.len());
+            for file in files {
+                if let Some(content) = super::drop::read_dropped_file(file).await {
+                    items.push(content);
+                }
+            }
+            let payload = ClipboardData {
+                items,
+                text,
+                html,
+                uris,
+            };
+            if !payload.is_empty() {
+                publish_clipboard_paste(payload);
+                wake();
+            }
+        });
+        return;
+    }
+
+    let rich_observers = has_clipboard_paste_observers();
+    if rich_observers && (html.is_some() || !uris.is_empty()) {
+        event.prevent_default();
+        publish_clipboard_paste(ClipboardData {
+            items: Vec::new(),
+            text,
+            html,
+            uris,
+        });
+        request_frame();
+        return;
+    }
+
+    if let Some(plain) = text
+        && let Ok(mut app_mut) = app.try_borrow_mut()
+    {
+        if app_mut.on_paste(&plain) {
+            event.prevent_default();
+        } else if rich_observers {
+            event.prevent_default();
+            publish_clipboard_paste(ClipboardData::from_text(plain));
+        }
+        request_frame();
+    }
 }

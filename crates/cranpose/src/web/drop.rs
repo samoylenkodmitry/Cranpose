@@ -138,7 +138,7 @@ struct PendingWebDrop {
     uris: Vec<String>,
 }
 
-fn collect_transfer_files(transfer: &DataTransfer) -> Vec<File> {
+pub(super) fn collect_transfer_files(transfer: &DataTransfer) -> Vec<File> {
     let mut files = Vec::new();
     if let Some(list) = transfer.files() {
         for index in 0..list.length() {
@@ -222,14 +222,14 @@ fn build_hover(canvas: &HtmlCanvasElement, event: &DragEvent) -> DragHover {
         .with_operation(DragOperation::Copy)
 }
 
-fn read_transfer_string(transfer: &DataTransfer, mime: &str) -> Option<String> {
+pub(super) fn read_transfer_string(transfer: &DataTransfer, mime: &str) -> Option<String> {
     transfer
         .get_data(mime)
         .ok()
         .filter(|value| !value.is_empty())
 }
 
-fn parse_uri_list(raw: &str) -> Vec<String> {
+pub(super) fn parse_uri_list(raw: &str) -> Vec<String> {
     raw.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
@@ -237,7 +237,7 @@ fn parse_uri_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
-async fn read_dropped_file(file: File) -> Option<IncomingContent> {
+pub(super) async fn read_dropped_file(file: File) -> Option<IncomingContent> {
     let name = file.name();
     let mime_type = file.type_();
     let buffer = match JsFuture::from(file.array_buffer()).await {
