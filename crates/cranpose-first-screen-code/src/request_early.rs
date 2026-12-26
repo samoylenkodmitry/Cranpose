@@ -135,7 +135,7 @@ pub fn request_early(
     }
     let cpu = modules
         .cpu
-        .map_or("null".to_owned(), |module| format!("\"{module}\""));
+        .map_or_else(|| "null".to_owned(), |module| format!("\"{module}\""));
     let cache = match modules.names {
         FileNames::Fixed => "default",
         FileNames::PerBuild => "force-cache",

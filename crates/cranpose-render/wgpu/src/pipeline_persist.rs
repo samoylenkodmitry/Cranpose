@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -11,6 +11,7 @@ use web_time::{Duration, Instant};
 
 use crate::{
     cache_folder::{FileStamp, FolderBusy, FolderLock},
+    pipeline_compiler::JOBS_IN_FLIGHT,
     pipeline_disk_cache::{
         BUILD_KEY_LEN, PERSIST_LOCK, file_header_bytes, file_path, write_atomic_parts,
     },
@@ -66,8 +67,8 @@ enum CompileActivity {
 }
 
 impl CompileActivity {
-    fn current() -> Self {
-        if crate::pipeline_compiler::has_background_compiles_in_flight() {
+    fn of(compiles: &AtomicUsize) -> Self {
+        if compiles.load(Ordering::Acquire) > 0 {
             Self::Active
         } else {
             Self::Idle
@@ -311,7 +312,7 @@ fn recent<T: Copy + PartialEq>(
     out
 }
 
-static CHANGES: PersistSignal = PersistSignal::new(CompileActivity::current);
+static CHANGES: PersistSignal = PersistSignal::new(&JOBS_IN_FLIGHT);
 
 pub(crate) fn note_change() {
     CHANGES.note_change();
@@ -362,7 +363,8 @@ fn sync_dirty_dormant(state: &mut SignalState) {
 struct PersistSignal {
     state: Mutex<SignalState>,
     changed: Condvar,
-    activity: fn() -> CompileActivity,
+    // The compiles that run now.
+    compiles: &'static AtomicUsize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -372,14 +374,14 @@ enum Wake {
 }
 
 impl PersistSignal {
-    const fn new(activity: fn() -> CompileActivity) -> Self {
+    const fn new(compiles: &'static AtomicUsize) -> Self {
         Self {
             state: Mutex::new(SignalState {
                 revision: 0,
                 dormant: Vec::new(),
             }),
             changed: Condvar::new(),
-            activity,
+            compiles,
         }
     }
 
@@ -513,7 +515,7 @@ impl PersistSignal {
                 return Wake::Stopped(state.revision);
             }
             let seen = state.revision;
-            let activity = (self.activity)();
+            let activity = CompileActivity::of(self.compiles);
             let (reported_wait, real_wait) = windows.for_activity(activity, dirty_since);
             let (next, timed_out) = self.wait_quiet_window(
                 state,
@@ -543,14 +545,14 @@ impl PersistSignal {
                 .wait_while(state, |state| {
                     state.revision == seen
                         && !stopped.load(Ordering::Acquire)
-                        && (self.activity)() == activity
+                        && CompileActivity::of(self.compiles) == activity
                         && !clock.is_expired_or_released(seen)
                 })
                 .unwrap_or_else(PoisonError::into_inner);
             clock.end_wait();
             if stopped.load(Ordering::Acquire)
                 || next.revision != seen
-                || (self.activity)() != activity
+                || CompileActivity::of(self.compiles) != activity
             {
                 return (next, false);
             }
@@ -579,7 +581,7 @@ impl PersistSignal {
             .wait_timeout_while(state, wait, |state| {
                 state.revision == seen
                     && !stopped.load(Ordering::Acquire)
-                    && (self.activity)() == activity
+                    && CompileActivity::of(self.compiles) == activity
             })
             .unwrap_or_else(PoisonError::into_inner);
         (next, waited.timed_out())

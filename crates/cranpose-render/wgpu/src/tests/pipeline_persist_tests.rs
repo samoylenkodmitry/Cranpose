@@ -1,7 +1,7 @@
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
@@ -10,8 +10,8 @@ use std::{
 use web_time::{Duration, Instant};
 
 use super::{
-    CHANGES, CompileActivity, PersistSignal, PipelineRecords, Recorded, ShaderPipelineRecord,
-    WaitWindows, Wake, merge_records, note_change,
+    CHANGES, PersistSignal, PipelineRecords, Recorded, ShaderPipelineRecord, WaitWindows, Wake,
+    merge_records, note_change,
 };
 use crate::pipeline_compiler::{note_jobs_queued, note_jobs_skipped};
 
@@ -35,14 +35,8 @@ impl Drop for InFlightGuard {
 #[test]
 fn wait_uses_warmup_checkpoint_while_compiles_run_and_shortens_when_idle() {
     // Other tests of the process compile pipelines meanwhile.
-    static COMPILES: AtomicBool = AtomicBool::new(true);
-    static SIGNAL: PersistSignal = PersistSignal::new(|| {
-        if COMPILES.load(Ordering::Acquire) {
-            CompileActivity::Active
-        } else {
-            CompileActivity::Idle
-        }
-    });
+    static COMPILES: AtomicUsize = AtomicUsize::new(2);
+    static SIGNAL: PersistSignal = PersistSignal::new(&COMPILES);
     let written = SIGNAL.revision();
     let stopped = Arc::new(AtomicBool::new(false));
     let waiter_stopped = Arc::clone(&stopped);
@@ -64,7 +58,7 @@ fn wait_uses_warmup_checkpoint_while_compiles_run_and_shortens_when_idle() {
         "active warm-up must not flush on the short idle quiet window"
     );
 
-    COMPILES.store(false, Ordering::Release);
+    COMPILES.store(0, Ordering::Release);
     SIGNAL.wake();
     let wake = rx
         .recv_timeout(Duration::from_millis(450))
