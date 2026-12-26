@@ -240,7 +240,9 @@
 # The sparklines-present rows come from three hosted A/Bs (runs 51790752272,
 # 51794296978 and 51797663836) at three heads of the PR that adds them: the
 # highest value of the three and what they moved by. The spreads of live and
-# peak_malloc are those of borders-present.
+# peak_malloc are those of borders-present. One frame of 60 reallocates once
+# more in some runs of one commit (hosted run 51846009118 and the nightly
+# 51891392010): the spread of realloc.
 # The lowered copied, realloc and malloc budgets of movable-heavy,
 # patchwork-t17, feed, movable-lazy and subcompose-wear-scaling-scroll come
 # from the hosted A/B of the walk that takes slots out of the active list on
@@ -253,6 +255,9 @@
 # head of the arena pre-sizing change stacked on #3776, with the spreads of
 # ticker-present and wall-t20-start. They count the wall presented through the
 # 3-image swapchain path, including Frame 0 encode in wall-t20-present-start.
+# Its copied, realloc_bytes and peak_malloc come from the nightly on samarch-1
+# (run 51891392010), which runs this gate: at 7a4a643f8 a frame copied 63,322
+# bytes there and 51,410 on GitHub's machine (run 51899261823).
 # The falling_rings rows come from one hosted A/B (run 51416993471) at the
 # commit that adds them on 618b597f9; the spreads are those of dashboard,
 # without its realloc and malloc ones.
@@ -364,9 +369,9 @@ wall-t20-a11y-start instructions             12454.00       0.52
 wall-t20-present malloc                       89.22       0.25
 wall-t20-present realloc                      16.48       0.03
 wall-t20-present live                          0.93      49.67
-wall-t20-present copied                       54635         86
-wall-t20-present realloc_bytes                 8763          2
-wall-t20-present peak_malloc                 159.00       3.00
+wall-t20-present copied                       63322         86
+wall-t20-present realloc_bytes                 8399          2
+wall-t20-present peak_malloc                 156.00       3.00
 wall-t20-present instructions             668828.00       0.00
 wall-t20-present-start malloc                  2.94       0.01
 wall-t20-present-start realloc                 0.02       0.00
@@ -565,7 +570,7 @@ charts           realloc_bytes                   0          0
 charts           peak_malloc                 29.00       0.00
 charts           instructions          18779976.03       0.00
 sparklines-present malloc                       168.37       0.17
-sparklines-present realloc                       15.00       0.00
+sparklines-present realloc                       15.00       0.02
 sparklines-present live                           0.00       0.77
 sparklines-present copied                      2392295        516
 sparklines-present realloc_bytes                 17200          0

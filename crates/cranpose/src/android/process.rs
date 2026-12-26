@@ -67,6 +67,7 @@ fn start(settings: &AppSettings, context: impl FnOnce() -> Result<AndroidContext
             Ok(context) => {
                 let context = CONTEXT.get_or_init(|| context);
                 super::host::install_process(context);
+                super::notifier::install_process(context);
                 super::decoder_capabilities::register(context);
                 settings.capabilities.start(Moment::Process(context));
             }

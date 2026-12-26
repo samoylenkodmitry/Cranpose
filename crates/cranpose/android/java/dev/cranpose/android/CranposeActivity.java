@@ -3,10 +3,6 @@ package dev.cranpose.android;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.NativeActivity;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.graphics.Rect;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -2545,10 +2541,6 @@ public class CranposeActivity extends NativeActivity {
     // native* methods push events back into the cdylib.
     // ------------------------------------------------------------------
 
-    /** Cranpose's single notification channel. */
-    private static final String NOTIFY_CHANNEL = "cranpose";
-    /** Launch-intent extra carrying a notification deep-link payload. */
-    private static final String EXTRA_DEEPLINK = "cranpose_deeplink";
     private static final int REQ_NOTIFY_PERMISSION = 0x0C9B;
 
     /** Bytes staged for an in-flight ACTION_CREATE_DOCUMENT save. */
@@ -2947,9 +2939,9 @@ public class CranposeActivity extends NativeActivity {
         if (intent == null) {
             return;
         }
-        String deeplink = intent.getStringExtra(EXTRA_DEEPLINK);
+        String deeplink = intent.getStringExtra(CranposeNotifications.EXTRA_DEEPLINK);
         if (deeplink != null && !deeplink.isEmpty()) {
-            intent.removeExtra(EXTRA_DEEPLINK);
+            intent.removeExtra(CranposeNotifications.EXTRA_DEEPLINK);
             nativeOnOpenedLink(deeplink);
         }
     }
@@ -3440,19 +3432,6 @@ public class CranposeActivity extends NativeActivity {
         return cleaned.isEmpty() ? "file" : cleaned;
     }
 
-    /** Whether notifications are enabled for this app and POST_NOTIFICATIONS
-     * is granted on Android 13+. Called from Rust over JNI. */
-    public boolean cranposeNotificationsAllowed() {
-        NotificationManager manager =
-                (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (manager != null && !manager.areNotificationsEnabled()) {
-            return false;
-        }
-        return Build.VERSION.SDK_INT < 33
-                || checkSelfPermission("android.permission.POST_NOTIFICATIONS")
-                        == android.content.pm.PackageManager.PERMISSION_GRANTED;
-    }
-
     /** Asks for POST_NOTIFICATIONS on Android 13+. Called from Rust over JNI. */
     public void cranposeNotifyRequestPermission() {
         if (Build.VERSION.SDK_INT >= 33
@@ -3462,60 +3441,6 @@ public class CranposeActivity extends NativeActivity {
                     new String[] {"android.permission.POST_NOTIFICATIONS"},
                     REQ_NOTIFY_PERMISSION));
         }
-    }
-
-    /** Posts (or replaces, by {@code tag}) a notification. Called from Rust
-     * over JNI. */
-    @SuppressWarnings("deprecation")
-    public void cranposeNotify(final String tag, final String title, final String body,
-            final boolean ongoing, final String deeplink) {
-        runOnUiThread(() -> {
-            NotificationManager manager =
-                    (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager == null) {
-                return;
-            }
-            if (Build.VERSION.SDK_INT >= 26
-                    && manager.getNotificationChannel(NOTIFY_CHANNEL) == null) {
-                manager.createNotificationChannel(new NotificationChannel(
-                        NOTIFY_CHANNEL, "App", NotificationManager.IMPORTANCE_DEFAULT));
-            }
-            Notification.Builder builder = Build.VERSION.SDK_INT >= 26
-                    ? new Notification.Builder(this, NOTIFY_CHANNEL)
-                    : new Notification.Builder(this);
-            builder.setContentTitle(title)
-                    .setContentText(body)
-                    .setSmallIcon(getApplicationInfo().icon)
-                    .setOngoing(ongoing)
-                    .setAutoCancel(!ongoing);
-            if (deeplink != null && !deeplink.isEmpty()) {
-                Intent launch = getPackageManager()
-                        .getLaunchIntentForPackage(getPackageName());
-                if (launch != null) {
-                    launch.putExtra(EXTRA_DEEPLINK, deeplink);
-                    launch.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP
-                            | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                    builder.setContentIntent(PendingIntent.getActivity(
-                            this,
-                            tag.hashCode(),
-                            launch,
-                            PendingIntent.FLAG_UPDATE_CURRENT
-                                    | PendingIntent.FLAG_IMMUTABLE));
-                }
-            }
-            manager.notify(tag, 1, builder.build());
-        });
-    }
-
-    /** Cancels a notification posted through {@link #cranposeNotify}. */
-    public void cranposeNotifyCancel(final String tag) {
-        runOnUiThread(() -> {
-            NotificationManager manager =
-                    (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager != null) {
-                manager.cancel(tag, 1);
-            }
-        });
     }
 
     /** Presents ACTION_CREATE_DOCUMENT so the user names a destination. The new

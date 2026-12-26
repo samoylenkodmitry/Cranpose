@@ -11,13 +11,12 @@ use std::{
 use cranpose_services::{
     BackgroundActivity, BackgroundWork, BatteryStatus, BundledAssetError, BundledAssetReader,
     BundledAssets, Connectivity, HapticEffect, HapticFeedback, HapticPattern, Haptics,
-    IncomingContent, LaunchArgs, MemoryPressure, Metering, NetworkMonitor, NetworkStatus, Notifier,
-    NotifyRequest, PowerCapabilities, PowerMonitor, PowerReading, ShareContent, ShareError,
-    ShareSheet, StreamingAssetReader, ThermalState, publish_incoming_content,
-    publish_memory_pressure, publish_opened_link, set_platform_background_activity,
-    set_platform_bundled_assets, set_platform_haptics, set_platform_launch_args,
-    set_platform_network_monitor, set_platform_notifier, set_platform_power_monitor,
-    set_platform_share_sheet,
+    IncomingContent, LaunchArgs, MemoryPressure, Metering, NetworkMonitor, NetworkStatus,
+    PowerCapabilities, PowerMonitor, PowerReading, ShareContent, ShareError, ShareSheet,
+    StreamingAssetReader, ThermalState, publish_incoming_content, publish_memory_pressure,
+    publish_opened_link, set_platform_background_activity, set_platform_bundled_assets,
+    set_platform_haptics, set_platform_launch_args, set_platform_network_monitor,
+    set_platform_power_monitor, set_platform_share_sheet,
 };
 use jni::{
     EnvUnowned, Outcome, jni_sig, jni_str,
@@ -91,7 +90,7 @@ pub(crate) fn register(app: android_activity::AndroidApp, capabilities: &AppCapa
         queue: haptics_queue,
     }));
     set_platform_share_sheet(Rc::new(AndroidShareSheet { app: app.clone() }));
-    set_platform_notifier(Arc::new(AndroidNotifier { app: app.clone() }));
+    super::notifier::install_activity(app.clone());
     set_platform_network_monitor(Arc::new(AndroidNetworkMonitor { app: app.clone() }));
     set_platform_power_monitor(Arc::new(AndroidPowerMonitor { app: app.clone() }));
     set_platform_background_activity(Arc::new(AndroidBackgroundActivity { app: app.clone() }));
@@ -678,99 +677,6 @@ impl ShareSheet for AndroidShareSheet {
 
     fn is_supported(&self) -> bool {
         true
-    }
-}
-
-struct AndroidNotifier {
-    app: android_activity::AndroidApp,
-}
-
-impl AndroidNotifier {
-    fn call(&self, run: impl FnOnce(&mut jni::Env<'_>, JObject<'_>) -> Result<(), String>) {
-        let result = with_android_activity_env(&self.app, |env, activity| run(env, activity));
-        if let Err(error) = result {
-            log::warn!("Android notifier call failed: {error}");
-        }
-    }
-}
-
-impl Notifier for AndroidNotifier {
-    fn request_permission(&self) {
-        self.call(|env, activity| {
-            env.call_method(
-                &activity,
-                jni_str!("cranposeNotifyRequestPermission"),
-                jni_sig!("()V"),
-                &[],
-            )
-            .map_err(|error| {
-                clear_pending_android_jni_exception(env);
-                error.to_string()
-            })?;
-            Ok(())
-        });
-    }
-
-    fn allowed(&self) -> bool {
-        call_android_activity_bool(&self.app, jni_str!("cranposeNotificationsAllowed"), false)
-    }
-
-    fn notify(&self, request: NotifyRequest) {
-        self.call(|env, activity| {
-            let tag = env
-                .new_string(&request.id)
-                .map_err(|error| error.to_string())?;
-            let title = env
-                .new_string(&request.title)
-                .map_err(|error| error.to_string())?;
-            let body = env
-                .new_string(&request.body)
-                .map_err(|error| error.to_string())?;
-            let deeplink = env
-                .new_string(request.deeplink.as_deref().unwrap_or(""))
-                .map_err(|error| error.to_string())?;
-            let tag_obj: &JObject = tag.as_ref();
-            let title_obj: &JObject = title.as_ref();
-            let body_obj: &JObject = body.as_ref();
-            let deeplink_obj: &JObject = deeplink.as_ref();
-            env.call_method(
-                &activity,
-                jni_str!("cranposeNotify"),
-                jni_sig!(
-                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)V"
-                ),
-                &[
-                    JValue::Object(tag_obj),
-                    JValue::Object(title_obj),
-                    JValue::Object(body_obj),
-                    JValue::Bool(request.ongoing),
-                    JValue::Object(deeplink_obj),
-                ],
-            )
-            .map_err(|error| {
-                clear_pending_android_jni_exception(env);
-                error.to_string()
-            })?;
-            Ok(())
-        });
-    }
-
-    fn cancel(&self, id: &str) {
-        self.call(|env, activity| {
-            let tag = env.new_string(id).map_err(|error| error.to_string())?;
-            let tag_obj: &JObject = tag.as_ref();
-            env.call_method(
-                &activity,
-                jni_str!("cranposeNotifyCancel"),
-                jni_sig!("(Ljava/lang/String;)V"),
-                &[JValue::Object(tag_obj)],
-            )
-            .map_err(|error| {
-                clear_pending_android_jni_exception(env);
-                error.to_string()
-            })?;
-            Ok(())
-        });
     }
 }
 
