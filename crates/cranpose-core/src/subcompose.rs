@@ -697,13 +697,23 @@ impl SubcomposeState {
         &mut self,
         start_index: usize,
     ) -> SubcomposeDisposal {
-        if start_index >= self.active_slots_count() {
-            let mut disposed = SubcomposeDisposal::default();
-            self.flush_pending_slot_hosts(&mut disposed);
-            return disposed;
+        if start_index >= self.active_slots_count() && self.pending_disposed_slot_hosts.is_empty() {
+            return SubcomposeDisposal::default();
         }
+        self.dispose_or_reuse_starting_from_index_slow(start_index)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn dispose_or_reuse_starting_from_index_slow(
+        &mut self,
+        start_index: usize,
+    ) -> SubcomposeDisposal {
         let mut disposed = SubcomposeDisposal::default();
         self.flush_pending_slot_hosts(&mut disposed);
+        if start_index >= self.active_slots_count() {
+            return disposed;
+        }
 
         let retain = self
             .policy
