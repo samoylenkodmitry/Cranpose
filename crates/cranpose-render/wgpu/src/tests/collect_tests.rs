@@ -1059,9 +1059,8 @@ fn a_default_graphics_layer_child_still_clips_to_bounds_and_honors_alpha() {
         ..Default::default()
     };
     let unclipped_sibling = LayerNode {
-        size: Size::new(40.0, 20.0),
-        transform_to_parent: ProjectiveTransform::translation(10.0, 15.0),
-        children: vec![run(vec![solid(rect(0.0, 0.0, 10.0, 10.0))])],
+        size: Size::new(20.0, 20.0),
+        children: vec![run(vec![solid(rect(0.0, 0.0, 20.0, 20.0))])],
         ..Default::default()
     };
     let painted_parent = LayerNode {

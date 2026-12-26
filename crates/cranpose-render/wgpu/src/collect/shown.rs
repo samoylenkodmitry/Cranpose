@@ -373,7 +373,8 @@ fn record_drawn_area(
     if leaf && !layer.has_graphics_layer() {
         shown.push(ShownRecord::same_area(record, area, origin));
     } else {
-        let own = resolve_own_reach(layer)
+        let own = layer
+            .own_reach()
             .mapped(|rect| {
                 placement
                     .bounds_for_rect(rect)
@@ -382,15 +383,6 @@ fn record_drawn_area(
             .within(context.visual_clip);
         let own = shown_area(space.place(own), false);
         shown.push(ShownRecord::new(record, area, own, origin));
-    }
-}
-
-fn resolve_own_reach(layer: LayerRef<'_>) -> Reach {
-    let (reach, own_reach) = layer.reaches();
-    match own_reach {
-        LayerOwnReach::Empty => Reach::Empty,
-        LayerOwnReach::SameAsReach => reach,
-        LayerOwnReach::Distinct(own) => own,
     }
 }
 

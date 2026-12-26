@@ -77,7 +77,7 @@ fn push_text(out: &mut SceneBank, text: &TextPrimitiveNode, content: &ContentCon
     );
 }
 
-pub(super) fn push_text_node(
+fn push_text_node(
     out: &mut SceneBank,
     text: &TextPrimitiveNode,
     (layer_bounds, local_layer, visual_clip, snap_anchor): (
@@ -136,6 +136,7 @@ pub(super) fn run_placement_at(
     .with_rounding(rounding)
 }
 
+#[inline]
 fn run_placement(content: &ContentContext<'_>) -> RunPlacement {
     run_placement_at(
         content.layer_bounds,

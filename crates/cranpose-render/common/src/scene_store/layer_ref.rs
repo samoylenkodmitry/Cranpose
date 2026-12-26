@@ -459,28 +459,17 @@ impl<'a> LayerRef<'a> {
     /// [`SceneStore::refresh_reach`] leaves it unknown.
     #[cfg(feature = "window-damage")]
     pub fn own_reach(self) -> Reach {
-        if self.flags().contains(RecordFlags::REACH_STALE) {
-            return Reach::Unknown;
-        }
-        let index = self.id.index();
-        let states = self.store.tree[index].states;
-        if !states.own_valid() {
-            return super::reach::own_items_reach(self).within(self.visual_clip_rect());
-        }
-        match states.own_reach() {
-            super::OwnReachState::Empty => Reach::Empty,
-            super::OwnReachState::SameAsReach => Reach::Finite(self.store.geo[index].reach),
-            super::OwnReachState::Unknown => Reach::Unknown.within(self.visual_clip_rect()),
-            super::OwnReachState::SideRect => {
-                super::reach::stored_own_reach(self.store, self.id).within(self.visual_clip_rect())
-            }
+        let (reach, own) = self.reaches();
+        match own {
+            LayerOwnReach::Empty => Reach::Empty,
+            LayerOwnReach::SameAsReach => reach,
+            LayerOwnReach::Distinct(own) => own,
         }
     }
 
     /// [`Self::reach`] and how the record's own draws relate to it, from one
     /// read of the record.
     #[cfg(feature = "window-damage")]
-    #[inline]
     pub fn reaches(self) -> (Reach, LayerOwnReach) {
         if self.flags().contains(RecordFlags::REACH_STALE) {
             return (Reach::Unknown, LayerOwnReach::SameAsReach);
