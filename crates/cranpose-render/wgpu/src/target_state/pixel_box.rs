@@ -2,7 +2,7 @@
 // record areas to whole target pixels.
 
 use cranpose_render_common::scene_store::BLUR_PIXEL_SLACK;
-use cranpose_ui_graphics::{Rect, whole};
+use cranpose_ui_graphics::Rect;
 
 use super::TargetSetting;
 use crate::frame::{DamageRects, DeviceRect, MAX_DAMAGE_RECTS};
@@ -11,10 +11,10 @@ use crate::frame::{DamageRects, DeviceRect, MAX_DAMAGE_RECTS};
 // first to past the last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PixelBox {
-    x0: u16,
-    y0: u16,
-    x1: u16,
-    y1: u16,
+    pub(super) x0: u16,
+    pub(super) y0: u16,
+    pub(super) x1: u16,
+    pub(super) y1: u16,
 }
 
 // The pixels of a target that logical rects take: `scale` pixels a unit, a
@@ -26,20 +26,35 @@ pub(super) struct PixelGrid {
     margin: f32,
     width: f32,
     height: f32,
+    width_u16: u16,
+    height_u16: u16,
 }
 
 impl PixelGrid {
+    const DEVICE: Self = Self {
+        scale: 1.0,
+        margin: 0.0,
+        width: 65_535.0,
+        height: 65_535.0,
+        width_u16: u16::MAX,
+        height_u16: u16::MAX,
+    };
+
     // The grid of `setting`: a pixel past a rect for filtering and
     // snapping, and under a scale of one the blur pixels a reach leaves out.
     pub(super) fn of(setting: TargetSetting) -> Self {
         let scale = setting.root_scale;
         let (width, height) = setting.viewport;
-        let most = |pixels: u32| pixels.min(u32::from(u16::MAX)) as f32;
+        let most = |pixels: u32| u16::try_from(pixels).unwrap_or(u16::MAX);
+        let width_u16 = most(width);
+        let height_u16 = most(height);
         Self {
             scale,
             margin: 2.0 + BLUR_PIXEL_SLACK * (1.0 - scale).max(0.0),
-            width: most(width),
-            height: most(height),
+            width: f32::from(width_u16),
+            height: f32::from(height_u16),
+            width_u16,
+            height_u16,
         }
     }
 }
@@ -60,12 +75,32 @@ impl PixelBox {
             margin,
             width,
             height,
+            width_u16,
+            height_u16,
         } = grid;
-        let x0 = pixel(whole::floor(rect.x * scale - margin), width);
-        let y0 = pixel(whole::floor(rect.y * scale - margin), height);
-        let x1 = pixel(whole::ceil((rect.x + rect.width) * scale + margin), width);
-        let y1 = pixel(whole::ceil((rect.y + rect.height) * scale + margin), height);
-        (x0 < x1 && y0 < y1).then_some(Self { x0, y0, x1, y1 })
+        let x0 = bound_pixel(rect.x * scale - margin, width, width_u16, PixelRound::Floor);
+        let x1 = bound_pixel(
+            (rect.x + rect.width) * scale + margin,
+            width,
+            width_u16,
+            PixelRound::Ceil,
+        );
+        if x0 >= x1 {
+            return None;
+        }
+        let y0 = bound_pixel(
+            rect.y * scale - margin,
+            height,
+            height_u16,
+            PixelRound::Floor,
+        );
+        let y1 = bound_pixel(
+            (rect.y + rect.height) * scale + margin,
+            height,
+            height_u16,
+            PixelRound::Ceil,
+        );
+        (y0 < y1).then_some(Self { x0, y0, x1, y1 })
     }
 
     // Whole pixel range covering `rect` so integer overlap matches
@@ -81,12 +116,7 @@ impl PixelBox {
                 width: rect.width,
                 height: rect.height,
             },
-            PixelGrid {
-                scale: 1.0,
-                margin: 0.0,
-                width: f32::from(u16::MAX),
-                height: f32::from(u16::MAX),
-            },
+            PixelGrid::DEVICE,
         )
     }
 
@@ -159,23 +189,44 @@ impl PixelRegion {
 
     #[inline]
     pub(super) fn meets(&self, pixels: PixelBox) -> bool {
-        self.union.overlaps(pixels)
-            && self
-                .boxes
+        if !self.union.overlaps(pixels) {
+            return false;
+        }
+        self.len <= 1
+            || self.boxes[..self.len]
                 .iter()
-                .take(self.len)
                 .any(|part| part.overlaps(pixels))
     }
 }
 
-// The pixel `value` lies at in a window `most` pixels long, clamped to it.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the value is clamped to 0..=most, and most is at most 65,535"
-)]
-fn pixel(value: f32, most: f32) -> u16 {
-    value.clamp(0.0, most) as u16
+#[derive(Clone, Copy)]
+enum PixelRound {
+    Floor,
+    Ceil,
+}
+
+// `whole::floor`/`whole::ceil` of `value`, clamped to `0..=most`, without
+// hardware or software rounding: `limit == f32::from(most)` is a non-negative
+// integer <= 65,535.
+fn bound_pixel(value: f32, limit: f32, most: u16, round: PixelRound) -> u16 {
+    if value > 0.0 {
+        if value >= limit {
+            most
+        } else {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "0.0 < value < limit <= 65,535, so trunc fits in 0..=most"
+            )]
+            let trunc = value as u16;
+            match round {
+                PixelRound::Floor => trunc,
+                PixelRound::Ceil => trunc + u16::from(value > f32::from(trunc)),
+            }
+        }
+    } else {
+        0
+    }
 }
 
 pub(super) const MARK_STAMP_MASK: u32 = (1 << 30) - 1;

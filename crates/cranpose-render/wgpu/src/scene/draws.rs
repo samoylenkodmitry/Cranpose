@@ -6,7 +6,7 @@ use cranpose_core::NodeId;
 use cranpose_render_common::{
     graph::DrawCommandId,
     layer_shadow::ShadowRRect,
-    scene_store::{ShapeRef, SolidFill},
+    scene_store::{RecordedShapes, SolidFill},
 };
 use cranpose_ui_graphics::{
     BlendMode, Color, ColorFilter, CommandRecording, GraphicsLayer, ImageBitmap, ImageSampling,
@@ -84,19 +84,19 @@ impl RunDraw {
 
     // A run of the shapes of a shape item, in the chunk the store shares
     // among its shape items; `None` for an item that draws nothing.
-    pub(crate) fn of_shapes(
-        shape: ShapeRef<'_>,
-        placement: impl FnOnce() -> Placement,
-    ) -> Option<Self> {
-        let shapes = shape.recorded()?;
-        Some(Self::with_bounds_and_records(
+    pub(crate) fn of_recorded(
+        print: u64,
+        shapes: RecordedShapes<'_>,
+        placement: Placement,
+    ) -> Self {
+        Self::with_bounds_and_records(
             Arc::clone(shapes.recorder),
-            RunKey::Print(shape.print()),
+            RunKey::Print(print),
             shapes.segments,
             shapes.count,
             Some(shapes.coverage),
-            placement(),
-        ))
+            placement,
+        )
     }
 
     fn with_bounds_and_records(

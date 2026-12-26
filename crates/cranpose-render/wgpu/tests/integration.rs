@@ -38,6 +38,7 @@ mod conditional_overlay_cache;
 mod device_error_survival;
 mod device_limits;
 mod dialog_capsules;
+mod direct_shown_frames;
 mod direct_surface_root_parity;
 mod drop_shadow_surfaces;
 mod effect_paintings;

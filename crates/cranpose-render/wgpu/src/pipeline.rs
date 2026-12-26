@@ -535,10 +535,10 @@ fn emit_text_style_draws(
     } = placement;
     let TextPrimitiveNode {
         render_text,
-        layout,
         text_style,
         ..
     } = node;
+    let layout = node.layout();
     let (node_id, font_size) = (node.node_id(), node.font_size());
     // A box or a line of the text, in layout pixels, filled with `brush`
     // where the node draws it.
@@ -669,7 +669,7 @@ fn emit_text_glyph_draws(
         rect: text_rect,
         snap_anchor: None,
         text: DrawnText::of(Arc::clone(&node.render_text), style, node.paint().spread),
-        layout: node.layout.clone(),
+        layout: node.layout().clone(),
         color: fallback.0,
         layer_paint: fallback.1.clone(),
         text_style: style.clone(),

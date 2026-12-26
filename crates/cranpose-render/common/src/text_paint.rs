@@ -42,6 +42,7 @@ pub struct TextPaint {
     pub spread: InkSpread,
     /// Resolved font size in logical pixels used to compute this paint.
     pub font_size: f32,
+    color_rgba8: Option<[u8; 4]>,
     synthesized: SynthesizedStyle,
 }
 
@@ -67,10 +68,12 @@ impl TextPaint {
                 Some(TextDrawStyle::Stroke { width }) if width.is_finite() && width > 0.0
             )
             && !span_paint.foreground;
+        let color = resolve_text_color_without_gradient_fallback(style, Color::WHITE);
         Self {
             plain,
             glyphs_only,
-            color: resolve_text_color_without_gradient_fallback(style, Color::WHITE),
+            color,
+            color_rgba8: srgb8_bytes(color),
             baseline_shift: span_style
                 .baseline_shift
                 .filter(|shift| shift.is_specified())
@@ -92,6 +95,13 @@ impl TextPaint {
             font_size,
             synthesized: layout.synthesized_style(),
         }
+    }
+
+    /// [`Self::color`] quantized to 8-bit sRGB bytes, or `None` when any
+    /// channel is NaN.
+    #[inline]
+    pub fn color_rgba8(&self) -> Option<[u8; 4]> {
+        self.color_rgba8
     }
 
     // Whether the paint is that of a text without spans in the style whose
@@ -127,6 +137,23 @@ fn shared_paint(
             Arc::clone,
         )
     })
+}
+
+fn srgb8_bytes(color: Color) -> Option<[u8; 4]> {
+    if color.0.is_nan() || color.1.is_nan() || color.2.is_nan() || color.3.is_nan() {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "srgb_channel_8bit uses the saturating float-to-u8 cast of channel * 255.0 + 0.5"
+    )]
+    Some([
+        (color.0 * 255.0 + 0.5) as u8,
+        (color.1 * 255.0 + 0.5) as u8,
+        (color.2 * 255.0 + 0.5) as u8,
+        (color.3 * 255.0 + 0.5) as u8,
+    ])
 }
 
 // What the spans of a text paint of their own.

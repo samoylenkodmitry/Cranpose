@@ -2573,7 +2573,7 @@ fn paint_body(
     let painted_text = |root: LayerRef<'_>| {
         let painted = find_text_primitive(root, &|text| text.node_id() == body_id)
             .expect("painted paragraph");
-        layout_lines(&painted.layout, painted.render_text.text())
+        layout_lines(painted.layout(), painted.render_text.text())
     };
     let graph = built(&mut applier.borrow(), root).expect("render graph");
     applier.borrow().clear_runtime_handle();
@@ -3879,7 +3879,7 @@ fn text_node_preserves_rtl_alignment_and_baseline_shift() {
     let text = text_in_box("rtl", style, options, 180.0);
 
     assert!(
-        text.rect().x + text.layout.line_left(0) > 0.0,
+        text.rect().x + text.layout().line_left(0) > 0.0,
         "RTL start alignment should shift the line within the available width"
     );
     assert_eq!(
@@ -3910,9 +3910,9 @@ fn text_node_alignment_obeys_physical_and_relative_edges() {
             } else {
                 ltr
             };
-            let line_width = text.layout.line_right(0) - text.layout.line_left(0);
+            let line_width = text.layout().line_right(0) - text.layout().line_left(0);
             let expected = (180.0 - line_width) * fraction;
-            let left = text.rect().x + text.layout.line_left(0);
+            let left = text.rect().x + text.layout().line_left(0);
             assert!(
                 (left - expected).abs() < 0.001,
                 "{alignment:?}, {direction:?}: expected the line at x={expected}, got {left}"
@@ -3934,7 +3934,7 @@ fn a_text_that_fits_its_box_lays_out_as_wide_and_draws_uncut() {
 
     assert_eq!(
         text.rect().width,
-        text.layout.width(),
+        text.layout().width(),
         "a text in a node of a fixed width lays out as wide as the node"
     );
     assert_eq!(text.clip(), None, "a text that fits its box draws uncut");

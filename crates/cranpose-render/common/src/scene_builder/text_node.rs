@@ -209,8 +209,7 @@ pub(super) fn refresh_text_node(drawn: &mut TextPrimitiveNode, parts: &mut TextN
     if !same_text {
         drawn.render_text = text.text;
     }
-    drawn.layout = text.layout;
-    drawn.set_rect_and_clip(placement.rect, placement.clip);
+    drawn.set_layout_rect_and_clip(text.layout, placement.rect, placement.clip);
     drawn.set_overflow(placement.overflow);
     true
 }

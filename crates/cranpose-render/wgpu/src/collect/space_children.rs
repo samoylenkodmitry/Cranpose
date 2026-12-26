@@ -10,8 +10,10 @@ use cranpose_render_common::{
 
 use super::{
     LayerMotion, MeshChild, MeshChildren, SceneDraw, SeenDraw, Visit, WalkContext, WalkSettings,
-    collect_child, collect_inline, collect_isolated_child, collect_owned_leaf,
-    layer_has_pixel_sensitive_subtree, push_content,
+    collect_child, collect_inline, collect_isolated_child, layer_has_pixel_sensitive_subtree,
+    owned_leaf::{LeafSnap, collect_owned_leaf},
+    push_content::push_content,
+    rigid_snap::ContentMotion,
 };
 use crate::{scene::ContentContext, scenes::SceneWriter};
 
@@ -64,7 +66,7 @@ pub(super) fn collect_space_children(
     layer: LayerRef<'_>,
     motion: &mut LayerMotion,
     (context, content): (&WalkContext<'_>, &ContentContext<'_>),
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     // Only a scene outside every other scene's space shows to the window;
     // one inside is a doorway its window scene draws.
@@ -86,7 +88,7 @@ pub(super) fn collect_space_children(
     let mut has_pixel_sensitive_subtree = context.settings.wants_pixel_sensitive
         && (layer.own_draw_facts().pixel_sensitive
             || (is_window_scene && pending.is_none() && layer_has_pixel_sensitive_subtree(layer)));
-    let allow_rigid_snap = context.translated || !layer.motion_context_animated();
+    let snap = LeafSnap::for_layer(layer, ContentMotion::from(context.translated));
     for entry in layer.entries() {
         let child = match entry {
             LayerEntry::OwnedLeaf(leaf) => {
@@ -94,7 +96,7 @@ pub(super) fn collect_space_children(
                     layer,
                     leaf,
                     (layer.content_offset(), layer.store().items(layer.id())),
-                    (&context, content, allow_rigid_snap),
+                    (&context, snap),
                     out,
                 );
                 continue;
@@ -127,7 +129,7 @@ fn collect_seen_surfaces(
     view: EyeView<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) {
     let mesh_child = |seen: SeenSurface<'_>| {
         Arc::new(MeshChild {
