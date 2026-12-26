@@ -1,30 +1,23 @@
 #![expect(unsafe_code, reason = "Objective-C messages to UIKit")]
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU32, Ordering},
-    },
 };
 
-use cranpose_foundation::text::previous_grapheme_boundary;
 use cranpose_ui::{
-    ContentType, ImeAction, ImeEditorState, KeyEvent, KeyboardCapitalization, KeyboardOptions,
-    KeyboardType,
+    ContentType, ImeEditorState, Rect,
     text_input_session::{PlatformTextInputHandler, set_platform_text_input_handler},
 };
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
-    rc::Retained,
-    runtime::{AnyObject, ProtocolObject},
+    rc::{Allocated, Retained},
+    runtime::{AnyClass, AnyObject, ProtocolObject, Sel},
     sel,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
-    NSArray, NSComparisonResult, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol,
-    NSRange, NSString,
+    NSArray, NSComparisonResult, NSNotFound, NSObject, NSObjectProtocol, NSRange, NSString,
 };
 use objc2_ui_kit::{
     NSObjectUIAccessibility, NSWritingDirection, UIAccessibilityConvertFrameToScreenCoordinates,
@@ -35,60 +28,43 @@ use objc2_ui_kit::{
     UITextSpellCheckingType, UITextStorageDirection, UIView,
 };
 
-use super::hardware_keys::HardwareKeysView;
-
-#[derive(Default)]
-struct Mirror {
-    text: String,
-    sel: (usize, usize),
-    keyboard: KeyboardOptions,
-    single_line: bool,
-}
-
-impl Mirror {
-    /// Whether the return key runs the field's action rather than adding a
-    /// line.
-    fn return_runs_action(&self) -> bool {
-        self.single_line || self.keyboard.ime_action.resolve(false) != ImeAction::None
-    }
-}
-
-fn mirror() -> &'static Mutex<Mirror> {
-    static M: OnceLock<Mutex<Mirror>> = OnceLock::new();
-    M.get_or_init(|| Mutex::new(Mirror::default()))
-}
+use super::{
+    clipboard::{pasteboard_has_strings, read_pasteboard_text, write_pasteboard_text},
+    hardware_keys::HardwareKeysView,
+    ime_mirror::{
+        DelegateChange, ImeMirrorState, byte_for_point, caret_window_rect, mutate_mirror, queue_op,
+        range_window_rect, read_caret_geom, read_field_bounds, set_keyboard_hiding, shift_utf16,
+        sync_mirror_state, utf16_offset, with_mirror,
+    },
+    input_method_uikit::{ios_capitalization, ios_keyboard_type, ios_return_key},
+    scene::{install_keyboard_frame_observer, root_view},
+};
+pub(crate) use super::{
+    ime_mirror::{
+        ImeOp, keyboard_poll_active, queue_op, set_caret_geometry, set_field_bounds, set_wake,
+    },
+    scene::poll_keyboard_bottom_inset,
+};
 
 pub(crate) fn set_mirror(state: ImeEditorState) {
-    let Ok(mut m) = mirror().lock() else {
+    let Some(sync) = sync_mirror_state(state) else {
         return;
     };
-    let len = state.text.len();
-    let sel = (state.selection_start.min(len), state.selection_end.min(len));
-    let text_changed = m.text != state.text;
-    let selection_changed = m.sel != sel;
-    let keyboard_changed =
-        m.keyboard != state.keyboard_options || m.single_line != state.single_line;
-    m.text = state.text;
-    m.sel = sel;
-    m.keyboard = state.keyboard_options;
-    m.single_line = state.single_line;
-    drop(m);
-    if text_changed || selection_changed {
-        tell_input_delegate(text_changed);
+    if let Some(change) = sync.notify_delegate {
+        tell_input_delegate(change);
     }
-    if keyboard_changed {
+    if sync.reload_keyboard {
         reload_keyboard();
     }
 }
 
-/// Asks UIKit to read the input traits again, which it otherwise reads
-/// only when the view becomes first responder.
 fn reload_keyboard() {
     if MainThreadMarker::new().is_none() {
         return;
     }
     crate::thread_state::with(|state| {
-        if let Some(view) = state.ios.key_input_view.borrow().as_ref()
+        let view = state.ios.key_input_view.borrow().clone();
+        if let Some(view) = view
             && view.isFirstResponder()
         {
             view.reloadInputViews();
@@ -96,26 +72,18 @@ fn reload_keyboard() {
     });
 }
 
-/// Tells the keyboard and VoiceOver that the app changed the text or moved
-/// the caret on its own, which UIKit asks of a text input for any change the
-/// keyboard did not make itself. An edit the keyboard made already matches
-/// the mirror and passes here in silence.
-fn tell_input_delegate(text_changed: bool) {
+fn tell_input_delegate(change: DelegateChange) {
     if MainThreadMarker::new().is_none() {
         return;
     }
     crate::thread_state::with(|state| {
-        let cell = &state.ios.key_input_view;
-        if let Some(view) = cell.borrow().as_ref() {
-            view.notify_input_delegate(text_changed);
+        let view = state.ios.key_input_view.borrow().clone();
+        if let Some(view) = view {
+            view.notify_input_delegate(change);
         }
     });
 }
 
-/// Puts the key input view in front of VoiceOver as the text field that
-/// holds app focus, with the field's name, hint, frame and identifier, so a
-/// reader walks and edits the text through the view's `UITextInput`. Answers
-/// the view as the object to list among the accessibility elements.
 pub(crate) fn describe_for_reader(
     label: &str,
     hint: Option<&str>,
@@ -125,174 +93,53 @@ pub(crate) fn describe_for_reader(
     identifier: &str,
 ) -> Option<Retained<AnyObject>> {
     let mtm = MainThreadMarker::new()?;
-    crate::thread_state::with(|state| {
-        let cell = &state.ios.key_input_view;
-        let view = cell.borrow().clone()?;
-        if !view.isFirstResponder() {
-            return None;
-        }
-        if let Some(parent) = view.superview() {
-            view.setFrame(host.convertRect_toView(frame, Some(&parent)));
-        }
-        let object: &NSObject = &view;
-        object.setIsAccessibilityElement(true, mtm);
-        object.setAccessibilityLabel(Some(&NSString::from_str(label)), mtm);
-        object.setAccessibilityHint(hint.map(NSString::from_str).as_deref(), mtm);
-        object.setAccessibilityValue(value.map(NSString::from_str).as_deref(), mtm);
-        object.setAccessibilityFrame(
-            UIAccessibilityConvertFrameToScreenCoordinates(frame, host),
-            mtm,
-        );
-        view.setAccessibilityIdentifier(Some(&NSString::from_str(identifier)));
-        Some(view.into())
-    })
+    let view = crate::thread_state::with(|state| state.ios.key_input_view.borrow().clone())?;
+    if !view.isFirstResponder() {
+        return None;
+    }
+    if let Some(parent) = view.superview() {
+        view.setFrame(host.convertRect_toView(frame, Some(&parent)));
+    }
+    let object: &NSObject = &view;
+    object.setIsAccessibilityElement(true, mtm);
+    object.setAccessibilityLabel(Some(&NSString::from_str(label)), mtm);
+    object.setAccessibilityHint(hint.map(NSString::from_str).as_deref(), mtm);
+    object.setAccessibilityValue(value.map(NSString::from_str).as_deref(), mtm);
+    object.setAccessibilityFrame(
+        UIAccessibilityConvertFrameToScreenCoordinates(frame, host),
+        mtm,
+    );
+    view.setAccessibilityIdentifier(Some(&NSString::from_str(identifier)));
+    Some(view.into())
 }
 
 pub(crate) fn reader_input_active() -> bool {
     crate::thread_state::with(|state| {
-        let cell = &state.ios.key_input_view;
-        cell.borrow()
+        state
+            .ios
+            .key_input_view
+            .borrow()
             .as_ref()
             .is_some_and(|view| view.isFirstResponder())
     })
 }
 
-/// Takes the key input view out of VoiceOver's reach while no text field
-/// holds app focus.
 pub(crate) fn hide_from_reader() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    crate::thread_state::with(|state| {
-        let cell = &state.ios.key_input_view;
-        if let Some(view) = cell.borrow().as_ref() {
-            let object: &NSObject = view;
-            object.setIsAccessibilityElement(false, mtm);
-        }
-    });
-}
-
-/// Reads the mirror in place. `f` must not lock it again.
-fn with_mirror<R: Default>(f: impl FnOnce(&Mirror) -> R) -> R {
-    mirror().lock().map_or_default(|m| f(&m))
-}
-
-type CaretGeom = cranpose_ui::text_field_focus::ImeCaretGeometry;
-
-fn caret_geom() -> &'static Mutex<CaretGeom> {
-    static G: OnceLock<Mutex<CaretGeom>> = OnceLock::new();
-    G.get_or_init(|| Mutex::new(CaretGeom::default()))
-}
-
-pub(crate) fn set_caret_geometry(geometry: CaretGeom) {
-    if let Ok(mut g) = caret_geom().lock() {
-        *g = geometry;
+    let view = crate::thread_state::with(|state| state.ios.key_input_view.borrow().clone());
+    if let Some(view) = view {
+        let object: &NSObject = &view;
+        object.setIsAccessibilityElement(false, mtm);
     }
 }
 
-fn read_caret_geom() -> CaretGeom {
-    caret_geom().lock().map_or_default(|g| g.clone())
-}
-
-fn character_for_byte(text: &str, byte: usize) -> usize {
-    text.char_indices()
-        .take_while(|(offset, _)| *offset < byte)
-        .count()
-}
-
-fn byte_for_point(geom: &CaretGeom, text: &str, point: CGPoint) -> usize {
-    let position = cranpose_ui::Point::new(point.x as f32, point.y as f32);
-    geom.closest_character(position)
-        .and_then(|character| text.char_indices().nth(character))
-        .map_or(text.len(), |(byte, _)| byte)
-}
-
-fn native_rect(rect: cranpose_ui::Rect) -> CGRect {
+fn native_rect(rect: Rect) -> CGRect {
     CGRect::new(
         CGPoint::new(rect.x as f64, rect.y as f64),
         CGSize::new(rect.width as f64, rect.height as f64),
     )
-}
-
-pub(crate) enum ImeOp {
-    Replace(usize, usize, String),
-    SetSelection(usize, usize),
-    /// The return key, where it runs the field's keyboard action.
-    Action,
-    Key(KeyEvent),
-}
-
-fn ops() -> &'static Mutex<Vec<ImeOp>> {
-    static Q: OnceLock<Mutex<Vec<ImeOp>>> = OnceLock::new();
-    Q.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-pub(crate) fn take_ime_ops() -> Vec<ImeOp> {
-    ops().lock().map_or_default(|mut q| std::mem::take(&mut *q))
-}
-
-type WakeFn = Box<dyn Fn() + Send + Sync>;
-
-fn wake_slot() -> &'static Mutex<Option<WakeFn>> {
-    static W: OnceLock<Mutex<Option<WakeFn>>> = OnceLock::new();
-    W.get_or_init(|| Mutex::new(None))
-}
-
-pub(crate) fn set_wake(wake: WakeFn) {
-    if let Ok(mut w) = wake_slot().lock() {
-        *w = Some(wake);
-    }
-}
-
-pub(super) fn queue_op(op: ImeOp) {
-    if let Ok(mut q) = ops().lock() {
-        q.push(op);
-    }
-    wake();
-}
-
-fn apply_replace(start: usize, end: usize, text: &str) {
-    if let Ok(mut m) = mirror().lock() {
-        let (start, end) = (start.min(m.text.len()), end.min(m.text.len()));
-        if m.text.is_char_boundary(start) && m.text.is_char_boundary(end) && start <= end {
-            m.text.replace_range(start..end, text);
-            let caret = start + text.len();
-            m.sel = (caret, caret);
-        }
-    }
-    queue_op(ImeOp::Replace(start, end, text.to_owned()));
-}
-
-fn set_selection(start: usize, end: usize) {
-    if let Ok(mut m) = mirror().lock() {
-        let len = m.text.len();
-        m.sel = (start.min(len), end.min(len));
-    }
-    queue_op(ImeOp::SetSelection(start, end));
-}
-
-fn ios_keyboard_type(keyboard_type: KeyboardType) -> UIKeyboardType {
-    match keyboard_type {
-        KeyboardType::Text => UIKeyboardType::Default,
-        KeyboardType::Ascii | KeyboardType::Password => UIKeyboardType::ASCIICapable,
-        KeyboardType::Number | KeyboardType::NumberPassword => UIKeyboardType::NumberPad,
-        KeyboardType::Phone => UIKeyboardType::PhonePad,
-        KeyboardType::Uri => UIKeyboardType::URL,
-        KeyboardType::Email => UIKeyboardType::EmailAddress,
-        KeyboardType::Decimal => UIKeyboardType::DecimalPad,
-    }
-}
-
-/// iOS has no return key for Previous, so it shows the default one.
-fn ios_return_key(action: ImeAction) -> UIReturnKeyType {
-    match action {
-        ImeAction::Go => UIReturnKeyType::Go,
-        ImeAction::Search => UIReturnKeyType::Search,
-        ImeAction::Send => UIReturnKeyType::Send,
-        ImeAction::Next => UIReturnKeyType::Next,
-        ImeAction::Done => UIReturnKeyType::Done,
-        ImeAction::Default | ImeAction::None | ImeAction::Previous => UIReturnKeyType::Default,
-    }
 }
 
 fn ios_content_type(content_type: ContentType) -> &'static UITextContentType {
@@ -316,60 +163,6 @@ fn ios_content_type(content_type: ContentType) -> &'static UITextContentType {
             ContentType::CreditCardNumber => UITextContentTypeCreditCardNumber,
             ContentType::SmsOtpCode => UITextContentTypeOneTimeCode,
         }
-    }
-}
-
-fn ios_capitalization(capitalization: KeyboardCapitalization) -> UITextAutocapitalizationType {
-    match capitalization {
-        KeyboardCapitalization::None => UITextAutocapitalizationType::None,
-        KeyboardCapitalization::Characters => UITextAutocapitalizationType::AllCharacters,
-        KeyboardCapitalization::Words => UITextAutocapitalizationType::Words,
-        KeyboardCapitalization::Sentences => UITextAutocapitalizationType::Sentences,
-    }
-}
-
-fn shift_utf16(text: &str, from: usize, count: isize) -> usize {
-    if count >= 0 {
-        let mut remaining = count as usize;
-        let mut byte = from;
-        for ch in text[from..].chars() {
-            if remaining == 0 {
-                break;
-            }
-            let u = ch.len_utf16();
-            if remaining < u {
-                break;
-            }
-            remaining -= u;
-            byte += ch.len_utf8();
-        }
-        byte
-    } else {
-        let mut remaining = (-count) as usize;
-        let mut byte = from;
-        for ch in text[..from].chars().rev() {
-            if remaining == 0 {
-                break;
-            }
-            let u = ch.len_utf16();
-            if remaining < u {
-                break;
-            }
-            remaining -= u;
-            byte -= ch.len_utf8();
-        }
-        byte
-    }
-}
-
-fn utf16_offset(text: &str, from: usize, to: usize) -> isize {
-    if from <= to {
-        text[from..to].chars().map(|c| c.len_utf16() as isize).sum()
-    } else {
-        -text[to..from]
-            .chars()
-            .map(|c| c.len_utf16() as isize)
-            .sum::<isize>()
     }
 }
 
@@ -425,16 +218,99 @@ define_class!(
 
 impl TextRange {
     fn make(start: usize, end: usize, mtm: MainThreadMarker) -> Retained<Self> {
-        let (start, end) = if start <= end {
+        let ordered = if start <= end {
             (start, end)
         } else {
             (end, start)
         };
-        let this = Self::alloc(mtm).set_ivars((start, end));
+        let this = Self::alloc(mtm).set_ivars(ordered);
         unsafe { msg_send![super(this), init] }
     }
     fn bounds(range: &UITextRange) -> (usize, usize) {
         range.downcast_ref::<Self>().map_or((0, 0), |r| *r.ivars())
+    }
+}
+
+struct SelectionRectIvars {
+    rect: CGRect,
+    contains_start: bool,
+    contains_end: bool,
+}
+
+define_class!(
+    #[unsafe(super(UITextSelectionRect))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CranposeSelectionRect"]
+    #[ivars = SelectionRectIvars]
+    struct SelectionRect;
+
+    unsafe impl NSObjectProtocol for SelectionRect {}
+
+    impl SelectionRect {
+        #[unsafe(method(rect))]
+        fn rect(&self) -> CGRect {
+            self.ivars().rect
+        }
+        #[unsafe(method(writingDirection))]
+        fn writing_direction(&self) -> NSWritingDirection {
+            NSWritingDirection::LeftToRight
+        }
+        #[unsafe(method(containsStart))]
+        fn contains_start(&self) -> bool {
+            self.ivars().contains_start
+        }
+        #[unsafe(method(containsEnd))]
+        fn contains_end(&self) -> bool {
+            self.ivars().contains_end
+        }
+        #[unsafe(method(isVertical))]
+        fn is_vertical(&self) -> bool {
+            false
+        }
+    }
+);
+
+impl SelectionRect {
+    fn make(
+        rect: CGRect,
+        contains_start: bool,
+        contains_end: bool,
+        mtm: MainThreadMarker,
+    ) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(SelectionRectIvars {
+            rect,
+            contains_start,
+            contains_end,
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CranposeEditMenuDelegate"]
+    #[ivars = Cell<CGRect>]
+    struct EditMenuDelegate;
+
+    unsafe impl NSObjectProtocol for EditMenuDelegate {}
+
+    impl EditMenuDelegate {
+        #[unsafe(method(editMenuInteraction:targetRectForConfiguration:))]
+        fn target_rect_for_configuration(
+            &self,
+            _interaction: &AnyObject,
+            _configuration: &AnyObject,
+        ) -> CGRect {
+            self.ivars().get()
+        }
+    }
+);
+
+impl EditMenuDelegate {
+    fn make(target_rect: CGRect, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Cell::new(target_rect));
+        unsafe { msg_send![super(this), init] }
     }
 }
 
@@ -445,8 +321,14 @@ fn urange(range: Retained<TextRange>) -> Retained<UITextRange> {
     unsafe { Retained::cast_unchecked(range) }
 }
 
+struct EditMenuState {
+    interaction: Retained<AnyObject>,
+    delegate: Retained<EditMenuDelegate>,
+}
+
 pub(crate) struct KeyInputIvars {
     delegate: RefCell<Option<Retained<ProtocolObject<dyn UITextInputDelegate>>>>,
+    edit_menu: RefCell<Option<EditMenuState>>,
 }
 
 define_class!(
@@ -514,26 +396,15 @@ define_class!(
         #[unsafe(method(insertText:))]
         fn insert_text(&self, text: &NSString) {
             let text = text.to_string();
-            let (sel, runs_action) = with_mirror(|m| (m.sel, m.return_runs_action()));
-            if text == "\n" && runs_action {
-                queue_op(ImeOp::Action);
-            } else {
-                apply_replace(sel.0, sel.1, &text);
+            if let Some(op) = mutate_mirror(|m| m.insert_text(&text)).flatten() {
+                queue_op(op);
             }
         }
 
-        /// Deletes the selection, or the whole character before the caret.
         #[unsafe(method(deleteBackward))]
         fn delete_backward(&self) {
-            let (start, end) = with_mirror(|m| {
-                if m.sel.0 != m.sel.1 {
-                    m.sel
-                } else {
-                    (previous_grapheme_boundary(&m.text, m.sel.0), m.sel.0)
-                }
-            });
-            if start < end {
-                apply_replace(start, end, "");
+            if let Some(op) = mutate_mirror(ImeMirrorState::delete_backward).flatten() {
+                queue_op(op);
             }
         }
     }
@@ -552,7 +423,10 @@ define_class!(
         #[unsafe(method(replaceRange:withText:))]
         fn replace_range_with_text(&self, range: &UITextRange, text: &NSString) {
             let (s, e) = TextRange::bounds(range);
-            apply_replace(s, e, &text.to_string());
+            let text = text.to_string();
+            if let Some(op) = mutate_mirror(|m| m.apply_replace(s, e, &text)).flatten() {
+                queue_op(op);
+            }
         }
 
         #[unsafe(method_id(selectedTextRange))]
@@ -565,13 +439,15 @@ define_class!(
         fn set_selected_text_range(&self, range: Option<&UITextRange>) {
             if let Some(range) = range {
                 let (s, e) = TextRange::bounds(range);
-                set_selection(s, e);
+                if let Some(op) = mutate_mirror(|m| m.set_selection(s, e)) {
+                    queue_op(op);
+                }
             }
         }
 
         #[unsafe(method_id(markedTextRange))]
         fn marked_text_range(&self) -> Option<Retained<UITextRange>> {
-            None
+            with_mirror(|m| m.marked).map(|(s, e)| urange(TextRange::make(s, e, self.mtm())))
         }
 
         #[unsafe(method_id(markedTextStyle))]
@@ -589,14 +465,24 @@ define_class!(
         }
 
         #[unsafe(method(setMarkedText:selectedRange:))]
-        fn set_marked_text_selected_range(&self, marked: Option<&NSString>, _sel: NSRange) {
+        fn set_marked_text_selected_range(&self, marked: Option<&NSString>, sel: NSRange) {
             let text = marked.map_or_default(ToString::to_string);
-            let sel = with_mirror(|m| m.sel);
-            apply_replace(sel.0, sel.1, &text);
+            let sentinel = NSNotFound as usize;
+            if let Some(op) = mutate_mirror(|m| {
+                m.set_marked_text(&text, sel.location, sel.length, sentinel)
+            })
+            .flatten()
+            {
+                queue_op(op);
+            }
         }
 
         #[unsafe(method(unmarkText))]
-        fn unmark_text(&self) {}
+        fn unmark_text(&self) {
+            if let Some(op) = mutate_mirror(ImeMirrorState::unmark_text).flatten() {
+                queue_op(op);
+            }
+        }
 
         #[unsafe(method_id(beginningOfDocument))]
         fn beginning_of_document(&self) -> Retained<UITextPosition> {
@@ -654,7 +540,9 @@ define_class!(
             position: &UITextPosition,
             other: &UITextPosition,
         ) -> NSComparisonResult {
-            TextPosition::offset(position).cmp(&TextPosition::offset(other)).into()
+            TextPosition::offset(position)
+                .cmp(&TextPosition::offset(other))
+                .into()
         }
 
         #[unsafe(method(offsetFromPosition:toPosition:))]
@@ -724,30 +612,45 @@ define_class!(
         fn first_rect_for_range(&self, range: &UITextRange) -> CGRect {
             let (s, e) = TextRange::bounds(range);
             let geom = read_caret_geom();
-            let (s, e) =
-                with_mirror(|m| (character_for_byte(&m.text, s), character_for_byte(&m.text, e)));
-            native_rect(geom.range_rect(s, e))
+            let bounds = read_field_bounds();
+            with_mirror(|m| range_window_rect(geom.as_ref(), bounds, &m.text, s, e))
+                .map_or(CGRect::ZERO, |r| self.view_rect_from_window(native_rect(r)))
         }
 
         #[unsafe(method(caretRectForPosition:))]
         fn caret_rect_for_position(&self, position: &UITextPosition) -> CGRect {
             let geom = read_caret_geom();
+            let bounds = read_field_bounds();
             let byte = TextPosition::offset(position);
-            native_rect(geom.caret_rect(with_mirror(|m| character_for_byte(&m.text, byte))))
+            with_mirror(|m| caret_window_rect(geom.as_ref(), bounds, &m.text, byte))
+                .map_or(CGRect::ZERO, |r| self.view_rect_from_window(native_rect(r)))
         }
 
         #[unsafe(method_id(selectionRectsForRange:))]
         fn selection_rects_for_range(
             &self,
-            _range: &UITextRange,
+            range: &UITextRange,
         ) -> Retained<NSArray<UITextSelectionRect>> {
-            NSArray::new()
+            let (s, e) = TextRange::bounds(range);
+            if s >= e {
+                return NSArray::new();
+            }
+            let geom = read_caret_geom();
+            let bounds = read_field_bounds();
+            let Some(window_rect) =
+                with_mirror(|m| range_window_rect(geom.as_ref(), bounds, &m.text, s, e))
+            else {
+                return NSArray::new();
+            };
+            let rect = self.view_rect_from_window(native_rect(window_rect));
+            let sel_rect = SelectionRect::make(rect, true, true, self.mtm());
+            let base: Retained<UITextSelectionRect> = unsafe { Retained::cast_unchecked(sel_rect) };
+            NSArray::from_retained_slice(&[base])
         }
 
         #[unsafe(method_id(closestPositionToPoint:))]
         fn closest_position_to_point(&self, point: CGPoint) -> Option<Retained<UITextPosition>> {
-            let geom = read_caret_geom();
-            let byte = with_mirror(|m| byte_for_point(&geom, &m.text, point));
+            let byte = self.byte_at_view_point(point).unwrap_or_else(|| with_mirror(|m| m.text.len()));
             Some(upos(TextPosition::make(byte, self.mtm())))
         }
 
@@ -758,15 +661,13 @@ define_class!(
             range: &UITextRange,
         ) -> Option<Retained<UITextPosition>> {
             let (s, e) = TextRange::bounds(range);
-            let geom = read_caret_geom();
-            let byte = with_mirror(|m| byte_for_point(&geom, &m.text, point)).clamp(s, e);
+            let byte = self.byte_at_view_point(point).unwrap_or(s).clamp(s, e);
             Some(upos(TextPosition::make(byte, self.mtm())))
         }
 
         #[unsafe(method_id(characterRangeAtPoint:))]
         fn character_range_at_point(&self, point: CGPoint) -> Option<Retained<UITextRange>> {
-            let geom = read_caret_geom();
-            let byte = with_mirror(|m| byte_for_point(&geom, &m.text, point));
+            let byte = self.byte_at_view_point(point).unwrap_or_else(|| with_mirror(|m| m.text.len()));
             Some(urange(TextRange::make(byte, byte, self.mtm())))
         }
 
@@ -786,6 +687,84 @@ define_class!(
         fn can_become_first_responder(&self) -> bool {
             true
         }
+
+        #[unsafe(method(canPerformAction:withSender:))]
+        fn can_perform_action(&self, action: Sel, sender: Option<&AnyObject>) -> bool {
+            if action == sel!(cut:) || action == sel!(copy:) {
+                return with_mirror(ImeMirrorState::can_cut_or_copy);
+            }
+            if action == sel!(paste:) {
+                return pasteboard_has_strings();
+            }
+            if action == sel!(selectAll:) {
+                return with_mirror(ImeMirrorState::can_select_all);
+            }
+            if action == sel!(delete:) {
+                return with_mirror(ImeMirrorState::can_delete);
+            }
+            // SAFETY: forwarding unhandled responder actions up the UIView chain.
+            unsafe { msg_send![super(self), canPerformAction: action, withSender: sender] }
+        }
+
+        #[unsafe(method(cut:))]
+        fn action_cut(&self, _sender: Option<&AnyObject>) {
+            let cut = mutate_mirror(|m| {
+                let text = m.selected_slice_for_copy()?.to_owned();
+                let (s, e) = m.ordered_sel();
+                Some((text, m.apply_replace(s, e, "")?))
+            })
+            .flatten();
+            if let Some((text, op)) = cut {
+                write_pasteboard_text(&text);
+                queue_op(op);
+            }
+        }
+
+        #[unsafe(method(copy:))]
+        fn action_copy(&self, _sender: Option<&AnyObject>) {
+            if let Some(text) = with_mirror(|m| m.selected_slice_for_copy().map(str::to_owned)) {
+                write_pasteboard_text(&text);
+            }
+        }
+
+        #[unsafe(method(paste:))]
+        fn action_paste(&self, _sender: Option<&AnyObject>) {
+            if let Some(text) = read_pasteboard_text()
+                && let Some(op) = mutate_mirror(|m| {
+                    let (s, e) = m.marked.unwrap_or(m.sel);
+                    m.apply_replace(s, e, &text)
+                })
+                .flatten()
+            {
+                queue_op(op);
+            }
+        }
+
+        #[unsafe(method(selectAll:))]
+        fn action_select_all(&self, _sender: Option<&AnyObject>) {
+            if let Some((finish, select)) = mutate_mirror(|m| {
+                let finish = m.unmark_text();
+                let len = m.text.len();
+                (finish, m.set_selection(0, len))
+            }) {
+                if let Some(op) = finish {
+                    queue_op(op);
+                }
+                queue_op(select);
+            }
+        }
+
+        #[unsafe(method(delete:))]
+        fn action_delete(&self, _sender: Option<&AnyObject>) {
+            if let Some(op) = mutate_mirror(|m| {
+                let (s, e) = m.ordered_sel();
+                (s < e).then(|| m.apply_replace(s, e, "")).flatten()
+            })
+            .flatten()
+            {
+                queue_op(op);
+            }
+        }
     }
 );
 
@@ -793,22 +772,165 @@ impl KeyInputView {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(KeyInputIvars {
             delegate: RefCell::new(None),
+            edit_menu: RefCell::new(None),
         });
         unsafe { msg_send![super(this), init] }
     }
 
-    fn notify_input_delegate(&self, text_changed: bool) {
+    fn byte_at_view_point(&self, view_point: CGPoint) -> Option<usize> {
+        let window_point = self.window_point_from_view(view_point);
+        let geom = read_caret_geom()?;
+        Some(with_mirror(|m| {
+            byte_for_point(
+                &geom,
+                &m.text,
+                (window_point.x as f32, window_point.y as f32),
+            )
+        }))
+    }
+
+    fn view_rect_from_window(&self, window_rect: CGRect) -> CGRect {
+        match root_view(self) {
+            Some(root) => root.convertRect_toView(window_rect, Some(self)),
+            None if self.window().is_some() => self.convertRect_fromView(window_rect, None),
+            None => window_rect,
+        }
+    }
+
+    fn view_point_from_window(&self, window_point: CGPoint) -> CGPoint {
+        match root_view(self) {
+            Some(root) => root.convertPoint_toView(window_point, Some(self)),
+            None if self.window().is_some() => self.convertPoint_fromView(window_point, None),
+            None => window_point,
+        }
+    }
+
+    fn window_point_from_view(&self, view_point: CGPoint) -> CGPoint {
+        match root_view(self) {
+            Some(root) => self.convertPoint_toView(view_point, Some(&root)),
+            None if self.window().is_some() => self.convertPoint_toView(view_point, None),
+            None => view_point,
+        }
+    }
+
+    fn notify_input_delegate(&self, change: DelegateChange) {
         let delegate = self.ivars().delegate.borrow().clone();
         let Some(delegate) = delegate else {
             return;
         };
         let input: &ProtocolObject<dyn UITextInput> = ProtocolObject::from_ref(self);
-        if text_changed {
-            delegate.textWillChange(Some(input));
-            delegate.textDidChange(Some(input));
-        } else {
-            delegate.selectionWillChange(Some(input));
-            delegate.selectionDidChange(Some(input));
+        match change {
+            DelegateChange::Text => {
+                delegate.textWillChange(Some(input));
+                delegate.textDidChange(Some(input));
+            }
+            DelegateChange::Selection => {
+                delegate.selectionWillChange(Some(input));
+                delegate.selectionDidChange(Some(input));
+            }
+        }
+    }
+
+    fn ensure_edit_menu_interaction(
+        &self,
+        interaction_cls: &AnyClass,
+        target_rect: CGRect,
+    ) -> Option<Retained<AnyObject>> {
+        let existing = self.ivars().edit_menu.borrow().as_ref().map(|state| {
+            state.delegate.ivars().set(target_rect);
+            state.interaction.clone()
+        });
+        if let Some(interaction) = existing {
+            return Some(interaction);
+        }
+        let delegate = EditMenuDelegate::make(target_rect, self.mtm());
+        // SAFETY: `UIEditMenuInteraction` responds to `+alloc` and `-initWithDelegate:`.
+        let allocated: Allocated<AnyObject> = unsafe { msg_send![interaction_cls, alloc] };
+        let interaction: Option<Retained<AnyObject>> =
+            unsafe { msg_send![allocated, initWithDelegate: &*delegate] };
+        let interaction = interaction?;
+        // SAFETY: `UIView` owns added `UIInteraction` instances.
+        let _: () = unsafe { msg_send![self, addInteraction: &*interaction] };
+        *self.ivars().edit_menu.borrow_mut() = Some(EditMenuState {
+            interaction: interaction.clone(),
+            delegate,
+        });
+        Some(interaction)
+    }
+
+    fn edit_menu_target_rect(&self, local_point: CGPoint) -> CGRect {
+        let geom = read_caret_geom();
+        let bounds = read_field_bounds();
+        let window_rect = with_mirror(|m| {
+            let (s, e) = m.ordered_sel();
+            if s < e {
+                range_window_rect(geom.as_ref(), bounds, &m.text, s, e)
+            } else {
+                caret_window_rect(geom.as_ref(), bounds, &m.text, s)
+            }
+        });
+        window_rect.map_or_else(
+            || CGRect::new(local_point, CGSize::new(1.0, 1.0)),
+            |rect| self.view_rect_from_window(native_rect(rect)),
+        )
+    }
+
+    #[expect(
+        dead_code,
+        reason = "available on KeyInputView for native UIEditMenuInteraction presentation"
+    )]
+    pub(crate) fn present_edit_menu(&self, anchor_point: CGPoint) {
+        if self.window().is_none() {
+            return;
+        }
+        if !self.isFirstResponder() {
+            self.becomeFirstResponder();
+        }
+        let local_point = self.view_point_from_window(anchor_point);
+        let target_rect = self.edit_menu_target_rect(local_point);
+        if let Some(interaction_cls) = AnyClass::get(c"UIEditMenuInteraction")
+            && let Some(config_cls) = AnyClass::get(c"UIEditMenuConfiguration")
+            && let Some(interaction) =
+                self.ensure_edit_menu_interaction(interaction_cls, target_rect)
+        {
+            // SAFETY: `UIEditMenuConfiguration +configurationWithIdentifier:sourcePoint:` creates the menu config.
+            let config: Option<Retained<AnyObject>> = unsafe {
+                msg_send![
+                    config_cls,
+                    configurationWithIdentifier: Option::<&AnyObject>::None,
+                    sourcePoint: local_point
+                ]
+            };
+            if let Some(config) = config {
+                // SAFETY: presenting the iOS 16+ edit menu on the interaction attached to `self`.
+                let _: () =
+                    unsafe { msg_send![&*interaction, presentEditMenuWithConfiguration: &*config] };
+                return;
+            }
+        }
+        if let Some(menu_cls) = AnyClass::get(c"UIMenuController") {
+            // SAFETY: fallback to UIMenuController when UIEditMenuInteraction is unavailable.
+            let menu: Retained<AnyObject> = unsafe { msg_send![menu_cls, sharedMenuController] };
+            let _: () = unsafe { msg_send![&*menu, showMenuFromView: self, rect: target_rect] };
+        }
+    }
+
+    pub(crate) fn dismiss_edit_menu(&self) {
+        let interaction = self
+            .ivars()
+            .edit_menu
+            .borrow()
+            .as_ref()
+            .map(|state| state.interaction.clone());
+        if let Some(interaction) = interaction {
+            // SAFETY: dismissing the active UIEditMenuInteraction menu.
+            let _: () = unsafe { msg_send![&*interaction, dismissMenu] };
+            return;
+        }
+        if let Some(menu_cls) = AnyClass::get(c"UIMenuController") {
+            // SAFETY: dismissing UIMenuController on older iOS versions.
+            let menu: Retained<AnyObject> = unsafe { msg_send![menu_cls, sharedMenuController] };
+            let _: () = unsafe { msg_send![&*menu, hideMenuFromView: self] };
         }
     }
 }
@@ -826,6 +948,7 @@ impl PlatformTextInputHandler for IosKeyboard {
 
     fn hide_keyboard(&self) {
         set_keyboard_hiding(true);
+        self.view.dismiss_edit_menu();
         self.view.resignFirstResponder();
         if let Some(window) = self.view.window() {
             let _: bool = unsafe { msg_send![&*window, endEditing: true] };
@@ -846,146 +969,4 @@ pub(crate) fn register() {
     set_platform_text_input_handler(
         Rc::new(IosKeyboard { view, keys }) as Rc<dyn PlatformTextInputHandler>
     );
-}
-
-const KEYBOARD_POLL_BURST: u32 = 45;
-static POLL_FRAMES: AtomicU32 = AtomicU32::new(0);
-static KEYBOARD_HIDING: AtomicBool = AtomicBool::new(false);
-static KEYBOARD_BOTTOM_INSET_BITS: AtomicU32 = AtomicU32::new(0);
-static HAS_NOTIFICATION_INSET: AtomicBool = AtomicBool::new(false);
-static KEYBOARD_INSET_DIRTY: AtomicBool = AtomicBool::new(false);
-
-define_class!(
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "CranposeKeyboardFrameObserver"]
-    #[ivars = ()]
-    struct KeyboardFrameObserver;
-    unsafe impl NSObjectProtocol for KeyboardFrameObserver {}
-    impl KeyboardFrameObserver {
-        #[unsafe(method(keyboardFrameChanged:))]
-        fn frame_changed(&self, notification: &NSNotification) {
-            update_inset_from_notification(self.mtm(), notification, false);
-        }
-        #[unsafe(method(keyboardWillHide:))]
-        fn will_hide(&self, notification: &NSNotification) {
-            update_inset_from_notification(self.mtm(), notification, true);
-        }
-    }
-);
-
-struct SendObserver(Retained<KeyboardFrameObserver>);
-unsafe impl Send for SendObserver {}
-unsafe impl Sync for SendObserver {}
-
-fn install_keyboard_frame_observer(mtm: MainThreadMarker) {
-    static OBSERVER: OnceLock<SendObserver> = OnceLock::new();
-    if OBSERVER.get().is_some() {
-        return;
-    }
-    let observer = OBSERVER.get_or_init(|| {
-        let this = KeyboardFrameObserver::alloc(mtm).set_ivars(());
-        SendObserver(unsafe { msg_send![super(this), init] })
-    });
-    let center = NSNotificationCenter::defaultCenter();
-    for (name, sel) in [
-        (
-            "UIKeyboardWillShowNotification",
-            sel!(keyboardFrameChanged:),
-        ),
-        (
-            "UIKeyboardWillChangeFrameNotification",
-            sel!(keyboardFrameChanged:),
-        ),
-        (
-            "UIKeyboardDidChangeFrameNotification",
-            sel!(keyboardFrameChanged:),
-        ),
-        ("UIKeyboardWillHideNotification", sel!(keyboardWillHide:)),
-    ] {
-        let ns_name = NSString::from_str(name);
-        unsafe { center.addObserver_selector_name_object(&observer.0, sel, Some(&ns_name), None) };
-    }
-}
-
-fn update_inset_from_notification(mtm: MainThreadMarker, note: &NSNotification, hiding: bool) {
-    let overlap = if hiding {
-        0.0
-    } else {
-        notification_keyboard_overlap(mtm, note).unwrap_or(0.0)
-    };
-    if overlap > 0.5 {
-        KEYBOARD_HIDING.store(false, Ordering::Release);
-    }
-    KEYBOARD_BOTTOM_INSET_BITS.store(overlap.to_bits(), Ordering::Release);
-    HAS_NOTIFICATION_INSET.store(true, Ordering::Release);
-    KEYBOARD_INSET_DIRTY.store(true, Ordering::Release);
-    wake();
-}
-
-fn notification_keyboard_overlap(mtm: MainThreadMarker, note: &NSNotification) -> Option<f32> {
-    let info = note.userInfo()?;
-    let value = info.objectForKey(&NSString::from_str("UIKeyboardFrameEndUserInfoKey"))?;
-    let end_rect: CGRect = unsafe { msg_send![&*value, CGRectValue] };
-    let root_view = super::file_picker::root_view_controller(mtm)?.view()?;
-    let view_rect = if let Some(window) = root_view.window() {
-        let win_rect = window.convertRect_fromWindow(end_rect, None);
-        root_view.convertRect_fromView(win_rect, None)
-    } else {
-        end_rect
-    };
-    let view_h = root_view.bounds().size.height;
-    let inset = if view_rect.size.height <= 0.5 || view_rect.origin.y >= view_h - 0.5 {
-        0.0
-    } else {
-        (view_h - view_rect.origin.y).clamp(0.0, view_h) as f32
-    };
-    Some(inset)
-}
-
-fn set_keyboard_hiding(hiding: bool) {
-    KEYBOARD_HIDING.store(hiding, Ordering::Release);
-    if hiding {
-        KEYBOARD_BOTTOM_INSET_BITS.store(0.0_f32.to_bits(), Ordering::Release);
-    }
-    POLL_FRAMES.store(KEYBOARD_POLL_BURST, Ordering::Relaxed);
-    KEYBOARD_INSET_DIRTY.store(true, Ordering::Release);
-    wake();
-}
-
-fn wake() {
-    if let Ok(w) = wake_slot().lock()
-        && let Some(wake) = w.as_ref()
-    {
-        wake();
-    }
-}
-
-pub(crate) fn keyboard_poll_active() -> bool {
-    let dirty = KEYBOARD_INSET_DIRTY.swap(false, Ordering::AcqRel);
-    let remaining = POLL_FRAMES.load(Ordering::Relaxed);
-    if remaining > 0 {
-        POLL_FRAMES.store(remaining - 1, Ordering::Relaxed);
-        return true;
-    }
-    dirty
-}
-
-pub(crate) fn poll_keyboard_bottom_inset() -> Option<f32> {
-    if KEYBOARD_HIDING.load(Ordering::Acquire) {
-        return Some(0.0);
-    }
-    if HAS_NOTIFICATION_INSET.load(Ordering::Acquire) {
-        return Some(f32::from_bits(
-            KEYBOARD_BOTTOM_INSET_BITS.load(Ordering::Acquire),
-        ));
-    }
-    let mtm = MainThreadMarker::new()?;
-    let root_view = super::file_picker::root_view_controller(mtm)?.view()?;
-    let frame = root_view.keyboardLayoutGuide().layoutFrame();
-    if frame.size.height <= 0.5 {
-        return Some(0.0);
-    }
-    let view_height = root_view.bounds().size.height;
-    Some((view_height - frame.origin.y).clamp(0.0, view_height) as f32)
 }

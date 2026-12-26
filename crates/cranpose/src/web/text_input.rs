@@ -17,7 +17,7 @@ use cranpose_app_shell::AppShell;
 use cranpose_core::collections::map::HashMap;
 use cranpose_ui::{
     ContentType, ImeAction, KeyboardCapitalization, KeyboardOptions, KeyboardType,
-    text_field_focus::{self, ImeCaretGeometry, ImeEditorState},
+    text_field_focus::{self, ImeEditorState},
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
@@ -26,6 +26,7 @@ use web_sys::{
 
 use super::{
     accessibility::{MirrorLinks, Placement, node_id_attribute, on_live_tree},
+    editor_placement::{active_editor_rect, quantize_css_rect},
     renderer::WebRenderer,
     text_span::changed_span,
 };
@@ -351,6 +352,15 @@ fn browser_handles_key(event: &web_sys::KeyboardEvent, target: &Element) -> bool
                 .flatten()
                 .is_none();
     }
+    if target.has_attribute(EDITOR_ATTRIBUTE)
+        && (event.ctrl_key() || event.meta_key())
+        && !event.alt_key()
+        && matches!(key.as_str(), "z" | "Z" | "y" | "Y")
+    {
+        // Browser undo history on the hidden editor is cleared whenever app
+        // state syncs, so shortcut undo/redo routes to the app's history.
+        return false;
+    }
     if key == "Enter"
         && target.has_attribute(EDITOR_ATTRIBUTE)
         && target.is_instance_of::<HtmlInputElement>()
@@ -425,9 +435,7 @@ fn attach_composition_listener(
             else {
                 return;
             };
-            let Some((anchor, focus)) = field_selection(&target) else {
-                return;
-            };
+            let selection = field_selection(&target);
             if name == "compositionend" {
                 let _ = target.remove_attribute("data-cranpose-composition");
                 sync_field_input(&target, &app, &links);
@@ -435,6 +443,9 @@ fn attach_composition_listener(
                     shell.on_ime_finish_composing();
                 }
             } else {
+                let Some((anchor, focus)) = selection else {
+                    return;
+                };
                 let start =
                     composition_range(&target).map_or_else(|| anchor.min(focus), |range| range.0);
                 let end = start + event.data().unwrap_or_default().encode_utf16().count();
@@ -446,7 +457,7 @@ fn attach_composition_listener(
         listener.forget();
     }
     stop_events(target, &["copy", "cut", "paste"], |_, element| {
-        field_value(element).is_some()
+        field_value(element).is_some() && !element.has_attribute(EDITOR_ATTRIBUTE)
     })
 }
 
@@ -579,28 +590,6 @@ fn web_capitalization(capitalization: KeyboardCapitalization) -> &'static str {
     }
 }
 
-/// Puts an editor over the text of the focused field, so a browser opens a
-/// composition window next to it and a phone scrolls the field into view,
-/// not the corner of the page.
-fn place(
-    editor: &HtmlElement,
-    geometry: &ImeCaretGeometry,
-    placement: &Placement,
-) -> Result<(), JsValue> {
-    let text = geometry.range_rect(0, geometry.caret_xs.len().saturating_sub(1));
-    let rect = placement.rect(AccessibilityRect::new(
-        text.x,
-        text.y,
-        text.width,
-        text.height,
-    ));
-    let style = editor.style();
-    for (name, value) in ["left", "top", "width", "height"].into_iter().zip(rect) {
-        style.set_property(name, &format!("{value}px"))?;
-    }
-    Ok(())
-}
-
 /// The ends of the focused field's selection, the anchor first. The app
 /// keeps no direction for them, so a selection the browser holds backward
 /// over the same text stays backward.
@@ -639,8 +628,12 @@ pub(crate) struct WebTextInput {
     opening: Cell<bool>,
     /// The field the hidden editor holds.
     field: Cell<Option<cranpose_core::NodeId>>,
+    // The hidden editor kind open right now.
+    editor_kind: Cell<Option<EditorKind>>,
     /// The field as the hidden editor last showed it.
     shown: RefCell<Option<ImeEditorState>>,
+    // Last placed CSS rectangle quantized to 0.01 px to skip redundant DOM writes.
+    placed: Cell<Option<[i64; 4]>>,
 }
 
 impl WebTextInput {
@@ -663,7 +656,9 @@ impl WebTextInput {
             wanted: Cell::new(false),
             opening: Cell::new(false),
             field: Cell::new(None),
+            editor_kind: Cell::new(None),
             shown: RefCell::default(),
+            placed: Cell::new(None),
         })
     }
 
@@ -677,6 +672,8 @@ impl WebTextInput {
     fn release(&self) {
         self.wanted.set(false);
         self.field.set(None);
+        self.editor_kind.set(None);
+        self.placed.set(None);
         *self.shown.borrow_mut() = None;
     }
 
@@ -700,6 +697,36 @@ impl WebTextInput {
         }
     }
 
+    fn sync_placement(
+        &self,
+        editor: &HtmlElement,
+        shell: &mut AppShell<WebRenderer>,
+        state: Option<&ImeEditorState>,
+    ) -> Result<(), JsValue> {
+        let geometry = shell.ime_caret_geometry();
+        let field_bounds = shell.ime_field_bounds();
+        let Some(logical) = active_editor_rect(geometry.as_ref(), state, field_bounds) else {
+            return Ok(());
+        };
+        let placement = Placement::of(&self.canvas, shell.viewport_size());
+        let rect = placement.rect(AccessibilityRect::new(
+            logical.x,
+            logical.y,
+            logical.width.max(1.0),
+            logical.height.max(1.0),
+        ));
+        let quantized = quantize_css_rect(rect);
+        if self.placed.get() == Some(quantized) {
+            return Ok(());
+        }
+        self.placed.set(Some(quantized));
+        let style = editor.style();
+        for (name, value) in ["left", "top", "width", "height"].into_iter().zip(rect) {
+            style.set_property(name, &format!("{value}px"))?;
+        }
+        Ok(())
+    }
+
     /// Brings the hidden editor to the focused field once a frame while the
     /// mirror is off: the text and the caret the app holds after a change
     /// the app made itself, such as a click that moved the caret. A field
@@ -720,22 +747,26 @@ impl WebTextInput {
         let Some(state) = shell.ime_editor_state() else {
             return Ok(());
         };
-        if self.shown.borrow().as_ref() == Some(&state) {
-            return Ok(());
+        let kind = EditorKind::of(&state, shell.ime_field_is_password());
+        if self.editor_kind.get() != Some(kind) {
+            return self.open(shell);
         }
-        if let Some(editor) = self.active.borrow().as_ref() {
+        let Some(editor) = self.active.borrow().clone() else {
+            return Ok(());
+        };
+        if self.shown.borrow().as_ref() != Some(&state) {
             let keyboard_changed = self.shown.borrow().as_ref().is_none_or(|shown| {
                 shown.keyboard_options != state.keyboard_options
                     || shown.single_line != state.single_line
             });
             if keyboard_changed {
-                apply_keyboard(editor, &state.keyboard_options, state.single_line)?;
+                apply_keyboard(&editor, &state.keyboard_options, state.single_line)?;
             }
-            let (anchor, focus) = selection_ends(editor, &state);
-            apply_editor_text(editor, &state.text, anchor, focus)?;
+            let (anchor, focus) = selection_ends(&editor, &state);
+            apply_editor_text(&editor, &state.text, anchor, focus)?;
+            *self.shown.borrow_mut() = Some(state.clone());
         }
-        *self.shown.borrow_mut() = Some(state);
-        Ok(())
+        self.sync_placement(&editor, shell, Some(&state))
     }
 
     /// Opens the focused field in the hidden editor of its kind: placed
@@ -753,14 +784,12 @@ impl WebTextInput {
         let Some(state) = shell.ime_editor_state() else {
             return Ok(());
         };
-        let editor = self.editor(EditorKind::of(&state, shell.ime_field_is_password()))?;
-        if let Some(geometry) = shell.ime_caret_geometry() {
-            place(
-                &editor,
-                &geometry,
-                &Placement::of(&self.canvas, shell.viewport_size()),
-            )?;
-        }
+        let kind = EditorKind::of(&state, shell.ime_field_is_password());
+        let editor = self.editor(kind)?;
+        let _ = editor.remove_attribute("data-cranpose-composition");
+        self.editor_kind.set(Some(kind));
+        self.placed.set(None);
+        self.sync_placement(&editor, shell, Some(&state))?;
         apply_keyboard(&editor, &state.keyboard_options, state.single_line)?;
         let (anchor, focus) = selection_ends(&editor, &state);
         apply_editor_text(&editor, &state.text, anchor, focus)?;

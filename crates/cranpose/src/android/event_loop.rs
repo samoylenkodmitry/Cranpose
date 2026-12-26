@@ -222,15 +222,9 @@ fn sync_ime_session(
     shell: Option<&mut AppShell<WgpuRenderer>>,
     android_platform: &AndroidPlatform,
 ) {
-    let Some(shell) = shell.filter(|_| ime_session.is_active()) else {
-        return;
-    };
-    ime_session.sync_editor_state(shell.ime_editor_state());
-    ime_session.sync_field_bounds(
-        shell
-            .ime_field_bounds()
-            .map(|bounds| android_platform.physical_rect(bounds)),
-    );
+    if let Some(shell) = shell.filter(|_| ime_session.is_active()) {
+        ime_session.sync_with_shell(shell, android_platform);
+    }
 }
 
 fn update_android_platform_geometry(
@@ -1062,7 +1056,7 @@ pub fn run(
             reader_requests.take_and_perform(shell, &accessibility_elements);
             ime_event_queue.take_into(&mut ime_events);
             for event in ime_events.drain(..) {
-                dispatch_android_ime_event(shell, event);
+                dispatch_android_ime_event(&app, shell, event);
             }
         }
 

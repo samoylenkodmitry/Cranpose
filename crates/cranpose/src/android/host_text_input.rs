@@ -46,11 +46,28 @@ impl AndroidInputMethod {
             // The keyboard of an immersive app is a panel of the system, which gives the app's
             // window no inset
             if !matches!(event, AndroidImeEvent::ImeInsetsChanged { .. }) {
-                dispatch_android_ime_event(shell, event);
+                dispatch_android_ime_event(self.session.app(), shell, event);
             }
         }
         if self.session.is_active() {
-            self.session.sync_editor_state(shell.ime_editor_state());
+            let editor_state = shell.ime_editor_state();
+            self.session.sync_editor_state(editor_state.clone());
+            let geometry = shell.ime_caret_geometry();
+            let field_bounds = shell.ime_field_bounds();
+            let (bw, _) = shell.buffer_size();
+            let (vw, _) = shell.viewport_size();
+            let scale = if bw > 0 && vw > 0.0 {
+                bw as f32 / vw
+            } else {
+                super::event_loop::get_display_density(self.session.app())
+            };
+            self.session.sync_cursor_anchor(
+                editor_state.as_ref(),
+                geometry.as_ref(),
+                field_bounds,
+                scale,
+                (0.0, 0.0),
+            );
         }
     }
 }

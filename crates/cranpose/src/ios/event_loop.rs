@@ -838,29 +838,12 @@ impl<F: FnMut() + 'static> Drop for IosApp<F> {
 }
 
 fn sync_ime_with_shell(shell: &mut AppShell<WgpuRenderer>) {
-    for op in super::keyboard::take_ime_ops() {
-        match op {
-            super::keyboard::ImeOp::Replace(start, end, text) => {
-                shell.on_ime_set_selection(start, end);
-                shell.on_paste(&text);
-            }
-            super::keyboard::ImeOp::SetSelection(start, end) => {
-                shell.on_ime_set_selection(start, end);
-            }
-            super::keyboard::ImeOp::Action => {
-                shell.on_ime_action(cranpose_ui::ImeAction::Default);
-            }
-            super::keyboard::ImeOp::Key(event) => {
-                shell.on_key_event(&event);
-            }
-        }
-    }
+    super::ime_mirror::apply_ime_ops(shell);
     if let Some(state) = shell.ime_editor_state() {
         super::keyboard::set_mirror(state);
     }
-    if let Some(geom) = shell.ime_caret_geometry() {
-        super::keyboard::set_caret_geometry(geom);
-    }
+    super::keyboard::set_caret_geometry(shell.ime_caret_geometry());
+    super::keyboard::set_field_bounds(shell.ime_field_bounds());
 }
 
 fn install_ios_wakers(shell: &mut AppShell<WgpuRenderer>, event_proxy: &EventLoopProxy) {

@@ -14,12 +14,20 @@ use cranpose_app_shell::{
 };
 use cranpose_core::collections::map::HashMap;
 use cranpose_render_wgpu::WgpuRenderer;
+use cranpose_ui::{Rect, text_field_focus::ImeCaretGeometry};
 
 use super::{
     event_loop::set_android_ime_bottom_px,
     text_input::{
         AndroidImeEvent, AndroidImeEventQueue, hide_android_text_input, ime_action_from_android,
-        place_android_text_input, show_android_text_input, update_android_text_input_state,
+        place_android_text_input, read_android_clipboard_text, show_android_text_input,
+        update_android_cursor_anchor, update_android_text_input_state,
+        write_android_clipboard_text,
+    },
+    text_input_wire::{
+        AndroidTextAction, CursorAnchorSnapshot, commit_cursor_byte_offset,
+        cursor_anchor_from_geometry, delete_surrounding_code_points_bytes,
+        resolve_composing_cursor_bytes, utf16_offset,
     },
 };
 
@@ -35,6 +43,9 @@ pub(crate) struct AndroidImeSession {
     /// The field bounds last sent to the editor view; `None` after the
     /// editor shows, so it is placed again.
     last_placed: Cell<Option<[i32; 4]>>,
+    // The cursor anchor snapshot last pushed to Java; deduplicated so
+    // unchanged frames cost zero JNI calls.
+    last_cursor_anchor: Cell<Option<CursorAnchorSnapshot>>,
 }
 
 impl AndroidImeSession {
@@ -46,7 +57,12 @@ impl AndroidImeSession {
             bridge_failed: Cell::new(false),
             last_synced: RefCell::new(None),
             last_placed: Cell::new(None),
+            last_cursor_anchor: Cell::new(None),
         })
+    }
+
+    pub(crate) fn app(&self) -> &AndroidApp {
+        &self.app
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -70,6 +86,7 @@ impl AndroidImeSession {
         });
         let synced = if keyboard_changed {
             self.last_placed.set(None);
+            self.last_cursor_anchor.set(None);
             show_android_text_input(&self.app, &self.queue, &state)
         } else {
             update_android_text_input_state(&self.app, &state)
@@ -99,12 +116,63 @@ impl AndroidImeSession {
         }
     }
 
+    // Syncs editor state, field bounds, and CursorAnchorInfo with the shell.
+    pub(crate) fn sync_with_shell(
+        &self,
+        shell: &mut AppShell<WgpuRenderer>,
+        android_platform: &cranpose_platform_android::AndroidPlatform,
+    ) {
+        let editor_state = shell.ime_editor_state();
+        self.sync_editor_state(editor_state.clone());
+        let field_bounds = shell.ime_field_bounds();
+        self.sync_field_bounds(field_bounds.map(|bounds| android_platform.physical_rect(bounds)));
+        let geometry = shell.ime_caret_geometry();
+        self.sync_cursor_anchor(
+            editor_state.as_ref(),
+            geometry.as_ref(),
+            field_bounds,
+            android_platform.scale_factor(),
+            android_platform.input_surface_offset_px(),
+        );
+    }
+
+    // Pushes live caret and composing-region geometry for `CursorAnchorInfo`
+    // only when it changed since the last frame.
+    pub(crate) fn sync_cursor_anchor(
+        &self,
+        state: Option<&ImeEditorState>,
+        geometry: Option<&ImeCaretGeometry>,
+        field_bounds: Option<Rect>,
+        scale: f32,
+        offset_px: (f64, f64),
+    ) {
+        if !self.is_active() {
+            return;
+        }
+        let Some(state) = state else {
+            return;
+        };
+        let Some(snapshot) =
+            cursor_anchor_from_geometry(state, geometry, field_bounds, scale, offset_px)
+        else {
+            return;
+        };
+        if self.last_cursor_anchor.get() == Some(snapshot) {
+            return;
+        }
+        match update_android_cursor_anchor(&self.app, snapshot) {
+            Ok(()) => self.last_cursor_anchor.set(Some(snapshot)),
+            Err(error) => log::warn!("Android IME cursor anchor sync failed: {error}"),
+        }
+    }
+
     fn show(&self) {
         if self.bridge_failed.get() {
             self.show_soft_input_only();
             return;
         }
         self.last_placed.set(None);
+        self.last_cursor_anchor.set(None);
 
         let state = cranpose_ui::text_field_focus::focused_editor_state().unwrap_or_else(|| {
             ImeEditorState {
@@ -140,6 +208,8 @@ impl AndroidImeSession {
         }
         self.active.set(false);
         *self.last_synced.borrow_mut() = None;
+        self.last_placed.set(None);
+        self.last_cursor_anchor.set(None);
         if let Err(error) = hide_android_text_input(&self.app) {
             log::warn!("Android IME editor hide failed: {error}");
             self.app.hide_soft_input(false);
@@ -434,18 +504,120 @@ fn map_keycode(keycode: Keycode) -> Key {
         .map_or(Key::Unknown, |(_, key)| *key)
 }
 
+fn dispatch_commit_text(shell: &mut AppShell<WgpuRenderer>, text: &str, new_cursor_position: i32) {
+    let before = shell.ime_editor_state();
+    shell.on_ime_preedit("", None);
+    let _ = shell.on_paste(text);
+    if new_cursor_position != 1
+        && let Some(after) = shell.ime_editor_state()
+    {
+        let byte =
+            commit_cursor_byte_offset(before.as_ref(), text, &after.text, new_cursor_position);
+        let _ = shell.on_ime_set_selection(byte, byte);
+    }
+}
+
+fn dispatch_set_composing_text(
+    shell: &mut AppShell<WgpuRenderer>,
+    text: &str,
+    new_cursor_position: i32,
+) {
+    let resolved = shell.ime_editor_state().map(|state| {
+        let len = state.text.len();
+        let (s, e) = state.composition.unwrap_or((
+            state.selection_start.min(state.selection_end),
+            state.selection_start.max(state.selection_end),
+        ));
+        let start = state.text.floor_char_boundary(s.min(e).min(len));
+        let end = state.text.floor_char_boundary(s.max(e).min(len));
+        resolve_composing_cursor_bytes(
+            &state.text[..start],
+            text,
+            &state.text[end..],
+            new_cursor_position,
+        )
+    });
+    let (cursor_bytes, doc_bytes) = resolved.unwrap_or((
+        if new_cursor_position > 0 {
+            text.len()
+        } else {
+            0
+        },
+        0,
+    ));
+    shell.on_ime_preedit(text, Some((cursor_bytes, cursor_bytes)));
+    if resolved.is_some()
+        && let Some(after) = shell.ime_editor_state()
+        && after.selection_start != doc_bytes
+    {
+        let _ = shell.on_ime_set_selection(doc_bytes, doc_bytes);
+    }
+}
+
+fn dispatch_delete_surrounding_code_points(
+    shell: &mut AppShell<WgpuRenderer>,
+    before_code_points: usize,
+    after_code_points: usize,
+) {
+    let Some(state) = shell.ime_editor_state() else {
+        return;
+    };
+    let sel_start = utf16_offset(&state.text, state.selection_start).max(0) as usize;
+    let sel_end = utf16_offset(&state.text, state.selection_end).max(0) as usize;
+    let (before_bytes, after_bytes) = delete_surrounding_code_points_bytes(
+        &state.text,
+        sel_start,
+        sel_end,
+        before_code_points,
+        after_code_points,
+    );
+    let _ = shell.on_ime_delete_surrounding(before_bytes, after_bytes);
+}
+
+fn dispatch_text_action(
+    app: &AndroidApp,
+    shell: &mut AppShell<WgpuRenderer>,
+    action: AndroidTextAction,
+) {
+    match action {
+        AndroidTextAction::Cut => {
+            if let Some(text) = shell.on_cut() {
+                write_android_clipboard_text(app, &text);
+            }
+        }
+        AndroidTextAction::Copy => {
+            if let Some(text) = shell.on_copy() {
+                write_android_clipboard_text(app, &text);
+            }
+        }
+        AndroidTextAction::Paste => {
+            if let Some(text) = read_android_clipboard_text(app) {
+                let _ = shell.on_paste(&text);
+            }
+        }
+        AndroidTextAction::SelectAll => {
+            let _ = shell.on_ime_finish_composing();
+            if let Some(state) = shell.ime_editor_state() {
+                let _ = shell.on_ime_set_selection(0, state.text.len());
+            }
+        }
+    }
+}
+
 pub(super) fn dispatch_android_ime_event(
+    app: &AndroidApp,
     shell: &mut AppShell<WgpuRenderer>,
     event: AndroidImeEvent,
 ) {
     match event {
-        AndroidImeEvent::CommitText { text, .. } => {
-            shell.on_ime_preedit("", None);
-            let _ = shell.on_paste(&text);
-        }
-        AndroidImeEvent::SetComposingText { text, cursor_bytes } => {
-            shell.on_ime_preedit(&text, Some((cursor_bytes, cursor_bytes)));
-        }
+        AndroidImeEvent::CommitText {
+            text,
+            new_cursor_position,
+        } => dispatch_commit_text(shell, &text, new_cursor_position),
+        AndroidImeEvent::SetComposingText {
+            text,
+            new_cursor_position,
+        } => dispatch_set_composing_text(shell, &text, new_cursor_position),
         AndroidImeEvent::SetComposingRegion {
             start_bytes,
             end_bytes,
@@ -467,6 +639,10 @@ pub(super) fn dispatch_android_ime_event(
         } => {
             let _ = shell.on_ime_delete_surrounding(before_bytes, after_bytes);
         }
+        AndroidImeEvent::DeleteSurroundingCodePoints {
+            before_code_points,
+            after_code_points,
+        } => dispatch_delete_surrounding_code_points(shell, before_code_points, after_code_points),
         AndroidImeEvent::Key {
             action,
             key_code,
@@ -480,6 +656,7 @@ pub(super) fn dispatch_android_ime_event(
         AndroidImeEvent::EditorAction { action } => {
             let _ = shell.on_ime_action(ime_action_from_android(action));
         }
+        AndroidImeEvent::TextAction { action } => dispatch_text_action(app, shell, action),
         AndroidImeEvent::ImeInsetsChanged { bottom_px } => set_android_ime_bottom_px(bottom_px),
     }
 }

@@ -20,12 +20,33 @@ struct IosClipboard {
     cached: RefCell<Option<(isize, Option<String>)>>,
 }
 
+pub(super) fn pasteboard_has_strings() -> bool {
+    let pasteboard = UIPasteboard::generalPasteboard();
+    // SAFETY: querying whether the process-wide general pasteboard contains strings.
+    unsafe { pasteboard.hasStrings() }
+}
+
+pub(super) fn write_pasteboard_text(text: &str) {
+    let string = NSString::from_str(text);
+    let pasteboard = UIPasteboard::generalPasteboard();
+    // SAFETY: writing a string to the process-wide general pasteboard.
+    unsafe { pasteboard.setString(Some(&string)) };
+}
+
+pub(super) fn read_pasteboard_text() -> Option<String> {
+    let pasteboard = UIPasteboard::generalPasteboard();
+    // SAFETY: querying hasStrings and string on the general pasteboard.
+    if unsafe { !pasteboard.hasStrings() } {
+        return None;
+    }
+    unsafe { pasteboard.string() }.map(|string| string.to_string())
+}
+
 impl PlatformClipboard for IosClipboard {
     fn write_text(&self, text: &str) {
-        let string = NSString::from_str(text);
+        write_pasteboard_text(text);
         let pasteboard = UIPasteboard::generalPasteboard();
-        // SAFETY: writing a string to the process-wide general pasteboard.
-        unsafe { pasteboard.setString(Some(&string)) };
+        // SAFETY: reading changeCount on the general pasteboard.
         let count = unsafe { pasteboard.changeCount() };
         *self.cached.borrow_mut() = Some((count, Some(text.to_string())));
     }
@@ -40,11 +61,7 @@ impl PlatformClipboard for IosClipboard {
         {
             return cached_text.clone();
         }
-        let text = if unsafe { pasteboard.hasStrings() } {
-            unsafe { pasteboard.string() }.map(|string| string.to_string())
-        } else {
-            None
-        };
+        let text = read_pasteboard_text();
         *self.cached.borrow_mut() = Some((count, text.clone()));
         text
     }

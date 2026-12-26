@@ -40,6 +40,8 @@ pub(crate) mod host;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod image_picker;
 #[cfg(feature = "renderer-wgpu")]
+mod ime_mirror;
+#[cfg(feature = "renderer-wgpu")]
 pub(crate) mod input_method;
 #[cfg(feature = "renderer-wgpu")]
 mod input_method_uikit;

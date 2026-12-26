@@ -1,8 +1,47 @@
 //! Safe UIKit text-proxy helpers and backing-scale policy for the iOS keyboard
 //! extension.
 
+use cranpose_ui::{ImeAction, KeyboardCapitalization, KeyboardType};
 use objc2::runtime::ProtocolObject;
-use objc2_ui_kit::{UIKeyInput, UITextDocumentProxy, UITextInputTraits};
+use objc2_ui_kit::{
+    UIKeyInput, UIKeyboardType, UIReturnKeyType, UITextAutocapitalizationType, UITextDocumentProxy,
+    UITextInputTraits,
+};
+
+pub(super) fn ios_keyboard_type(keyboard_type: KeyboardType) -> UIKeyboardType {
+    match keyboard_type {
+        KeyboardType::Text => UIKeyboardType::Default,
+        KeyboardType::Ascii | KeyboardType::Password => UIKeyboardType::ASCIICapable,
+        KeyboardType::Number | KeyboardType::NumberPassword => UIKeyboardType::NumberPad,
+        KeyboardType::Phone => UIKeyboardType::PhonePad,
+        KeyboardType::Uri => UIKeyboardType::URL,
+        KeyboardType::Email => UIKeyboardType::EmailAddress,
+        KeyboardType::Decimal => UIKeyboardType::DecimalPad,
+    }
+}
+
+// iOS has no return key for Previous, so it shows the default one.
+pub(super) fn ios_return_key(action: ImeAction) -> UIReturnKeyType {
+    match action {
+        ImeAction::Go => UIReturnKeyType::Go,
+        ImeAction::Search => UIReturnKeyType::Search,
+        ImeAction::Send => UIReturnKeyType::Send,
+        ImeAction::Next => UIReturnKeyType::Next,
+        ImeAction::Done => UIReturnKeyType::Done,
+        ImeAction::Default | ImeAction::None | ImeAction::Previous => UIReturnKeyType::Default,
+    }
+}
+
+pub(super) fn ios_capitalization(
+    capitalization: KeyboardCapitalization,
+) -> UITextAutocapitalizationType {
+    match capitalization {
+        KeyboardCapitalization::None => UITextAutocapitalizationType::None,
+        KeyboardCapitalization::Characters => UITextAutocapitalizationType::AllCharacters,
+        KeyboardCapitalization::Words => UITextAutocapitalizationType::Words,
+        KeyboardCapitalization::Sentences => UITextAutocapitalizationType::Sentences,
+    }
+}
 
 // Cap 3x iOS keyboard surfaces to 2x Retina (~307 PPI) above 1.25M px (Tall)
 // so swapchain + backdrop + key caches stay well under heavy-host Jetsam.

@@ -29,6 +29,7 @@ pub(crate) mod device_loss;
 mod dom_listeners;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod drop;
+pub(crate) mod editor_placement;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod event_loop;
 #[cfg(all(target_arch = "wasm32", feature = "renderer-wgpu"))]

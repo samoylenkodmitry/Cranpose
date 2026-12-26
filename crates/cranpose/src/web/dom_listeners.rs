@@ -116,6 +116,14 @@ fn attach_keyboard_listeners(
     Ok(())
 }
 
+fn clear_active_editor_composition(document: &web_sys::Document) {
+    if let Some(active) = document.active_element()
+        && active.has_attribute("data-cranpose-editor")
+    {
+        let _ = active.remove_attribute("data-cranpose-composition");
+    }
+}
+
 fn attach_clipboard_listeners(
     document: &web_sys::Document,
     app: &Rc<RefCell<AppShell<WebRenderer>>>,
@@ -124,12 +132,14 @@ fn attach_clipboard_listeners(
     {
         let app = Rc::clone(app);
         let request_frame = Rc::clone(request_frame);
+        let doc = document.clone();
         let closure = Closure::wrap(Box::new(move |event: web_sys::ClipboardEvent| {
             if let Some(data) = event.clipboard_data()
                 && let Ok(text) = data.get_data("text/plain")
                 && !text.is_empty()
                 && let Ok(mut app_mut) = app.try_borrow_mut()
             {
+                clear_active_editor_composition(&doc);
                 if app_mut.on_paste(&text) {
                     event.prevent_default();
                 }
@@ -146,8 +156,9 @@ fn attach_clipboard_listeners(
             if let Ok(mut app_mut) = app.try_borrow_mut()
                 && let Some(text) = app_mut.on_copy()
             {
-                if let Some(data) = event.clipboard_data() {
-                    let _ = data.set_data("text/plain", &text);
+                if let Some(data) = event.clipboard_data()
+                    && data.set_data("text/plain", &text).is_ok()
+                {
                     event.prevent_default();
                 }
                 request_frame();
@@ -159,12 +170,15 @@ fn attach_clipboard_listeners(
     {
         let app = Rc::clone(app);
         let request_frame = Rc::clone(request_frame);
+        let doc = document.clone();
         let closure = Closure::wrap(Box::new(move |event: web_sys::ClipboardEvent| {
             if let Ok(mut app_mut) = app.try_borrow_mut()
                 && let Some(text) = app_mut.on_cut()
             {
-                if let Some(data) = event.clipboard_data() {
-                    let _ = data.set_data("text/plain", &text);
+                clear_active_editor_composition(&doc);
+                if let Some(data) = event.clipboard_data()
+                    && data.set_data("text/plain", &text).is_ok()
+                {
                     event.prevent_default();
                 }
                 request_frame();
