@@ -10,6 +10,8 @@ it. The script forwards the app's `PERF` console lines to the server, which a
 phone's Chrome needs: it logs a page's console nowhere a harness can read.
 """
 
+import concurrent.futures
+import gzip
 import http.server
 import re
 import socketserver
@@ -31,6 +33,12 @@ import versions
 # completed on its windows that shows more than one color, or its first such
 # change when it had no present; before it from its own line.
 FIRST_FRAME_READER_VERSION = 5
+# How the server sends a page's files, in a run's protocol: compressed, as a
+# web host does. A run without the key sent them as they are on the disk.
+PAGE_FILES = 'gzip'
+# The files that hosts compress. A picture and a woff2 font hold compressed
+# data already.
+PACKED_SUFFIXES = {'.css', '.js', '.json', '.mjs', '.otf', '.svg', '.ttf', '.txt', '.wasm'}
 
 # Every app reports through the console, whatever its framework calls it:
 # `log::info!`, `print`, `println`. The wrapped methods still print there.
@@ -326,11 +334,25 @@ def with_script(page):
     return SCRIPT_TAG + page
 
 
+def packed_files(folders):
+    """The files under `folders` that a host compresses, each path with its
+    time on the disk and its gzip bytes."""
+    files = [path for folder in folders for path in Path(folder).rglob('*')
+             if path.suffix in PACKED_SUFFIXES and path.is_file()]
+
+    def packed(path):
+        return str(path), (path.stat().st_mtime, gzip.compress(path.read_bytes(), 6))
+
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        return dict(pool.map(packed, files))
+
+
 class BrowserServer:
     """Serves `root` on a free local port and hears the pages' `PERF` lines,
     each with the `time.monotonic()` it arrived at. `isolate` sends the
     headers a browser app needs; `aliases` serves a path prefix from another
-    folder."""
+    folder. The files are compressed here, before the first page loads, so no
+    run waits for it or shares the processor with it."""
 
     def __init__(self, root, inject=True, isolate=True, aliases=None):
         self.root = root
@@ -338,6 +360,7 @@ class BrowserServer:
         self.heard = []
         self.condition = threading.Condition()
         owner = self
+        packed = packed_files([root, *(aliases or {}).values()])
 
         class Handler(http.server.SimpleHTTPRequestHandler):
             extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
@@ -379,8 +402,31 @@ class BrowserServer:
                         self.send_error(404)
                         return
                     self.reply(with_script(body), 'text/html; charset=utf-8')
-                else:
+                elif not self.sent_packed(path):
                     super().do_GET()
+
+            def sent_packed(self, path):
+                """Sends the compressed file to a browser that takes gzip.
+                False when it takes none, or the file changed since."""
+                file = self.translate_path(path)
+                if file not in packed or 'gzip' not in self.headers.get('Accept-Encoding', ''):
+                    return False
+                modified, body = packed[file]
+                if Path(file).stat().st_mtime != modified:
+                    return False
+                modified = self.date_time_string(int(modified))
+                known = self.headers.get('If-Modified-Since') == modified
+                self.send_response(304 if known else 200)
+                self.send_header('Last-Modified', modified)
+                if not known:
+                    self.send_header('Content-Type', self.guess_type(file))
+                    self.send_header('Content-Encoding', 'gzip')
+                    self.send_header('Vary', 'Accept-Encoding')
+                    self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                if not known:
+                    self.wfile.write(body)
+                return True
 
             def do_POST(self):
                 length = int(self.headers.get('Content-Length', 0))

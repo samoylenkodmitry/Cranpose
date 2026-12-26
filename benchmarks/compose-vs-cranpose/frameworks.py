@@ -36,7 +36,7 @@ from pathlib import Path
 from ab import DECIDING, REPORTED, leg_record, summarize
 from android_benchmark_support import digest
 from app_size import artifact_bytes
-from browser import FIRST_FRAME_READER_VERSION, BrowserServer
+from browser import FIRST_FRAME_READER_VERSION, PAGE_FILES, BrowserServer
 from first_content import date_first_frames, stage_watch
 from measure import (APPS, CHROME, load_extras, PRESENT_CLOCK_VERSION, STARTS, AppTarget, Device, PageTarget, RunFailure,
                      device_lock, figure, measure_run, stage_sampler)
@@ -199,7 +199,8 @@ def compare(args, device, server):
         'subjects': subjects,
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds,
                      'present_clock': PRESENT_CLOCK_VERSION, 'written_back': True,
-                     **({'first_frame_reader': FIRST_FRAME_READER_VERSION} if server or watched else {})},
+                     **({'first_frame_reader': FIRST_FRAME_READER_VERSION} if server or watched else {}),
+                     **({'page_files': PAGE_FILES} if server else {})},
         'scenarios': scenarios,
         'duration_s': round(time.monotonic() - args.started),
     }

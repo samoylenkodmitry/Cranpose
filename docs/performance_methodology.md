@@ -132,6 +132,15 @@ Two patterns appear in every app and are not measurement logic:
      app's line, on the phone up to 1.2 s before the app
      showed. Phone runs before 2026-12-21 counted from Chrome's first present
      of any kind.
+   - The harness serves every page's files itself. It sends scripts, WebAssembly,
+     fonts and texts compressed with gzip to a browser that takes it, as a web
+     host does. The rule is the same for every framework. The server compresses
+     the files before the first start and never during a run. The content type
+     stays, so a browser compiles WebAssembly while it arrives. Runs with
+     `page_files` in their protocol follow this rule. Earlier runs sent the
+     files without compression, which delays the first start of a large page the
+     most. Do not compare a page's first start across that change. `app_bytes`
+     counts the files on the disk, as before.
    - On the phone a page's leg is measured once more when the page was hidden or
      when Chrome stopped its frames for good. A frame request then waited for
      more than 2 s at the leg's end, on a shown page whose timers ran. The first

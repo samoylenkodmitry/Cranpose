@@ -105,6 +105,17 @@ fn page_first_frame(run: &PerfRun) -> &'static str {
     }
 }
 
+fn page_files(run: &PerfRun) -> &'static str {
+    if run.protocol.page_files.is_some() {
+        "Files of a page: the harness sends them compressed with gzip, as a web host does, for \
+         every app alike. It compresses them before the first start."
+    } else {
+        "Files of a page: sent without compression in this run (before protocol.page_files). A \
+         web host compresses them. A large page waits longer for its files here, so do not \
+         compare the first start of a page with a newer run."
+    }
+}
+
 fn phone_first_frame(run: &PerfRun) -> String {
     if !run.counts_from_content() {
         return "First frame: the first present of any kind (before protocol.first_frame_reader 5). \
@@ -481,6 +492,7 @@ fn linux_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
         ]),
         linux_first_frame(run).to_string(),
         page_first_frame(run).to_string(),
+        page_files(run).to_string(),
         cat(&[
             "Headline and cost: ",
             &headline,
@@ -530,6 +542,7 @@ fn macos_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
              WebKit services and WindowServer; memory uses footprint and clocks use macmon."
                 .to_string(),
             page_first_frame(run).to_string(),
+            page_files(run).to_string(),
             repeat_recipe(
                 "python3 benchmarks/compose-vs-cranpose/desktop.py --output \
                  benchmarks/compose-vs-cranpose/results/desktop --tier 16",
@@ -567,6 +580,7 @@ fn browser_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
         ]),
         cat(&["Counters: ", counter]),
         page_first_frame(run).to_string(),
+        page_files(run).to_string(),
     ];
     if !desktop {
         lines.push(phone_disk(run).to_string());

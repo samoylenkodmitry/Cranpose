@@ -97,7 +97,7 @@ from pathlib import Path
 import run_cleanup
 import versions
 from app_size import artifact_bytes
-from browser import FIRST_FRAME_READER_VERSION, BrowserServer
+from browser import FIRST_FRAME_READER_VERSION, PAGE_FILES, BrowserServer
 from timelines import STARTS, per_second
 
 
@@ -1524,7 +1524,7 @@ def run(args, apps, server, stage):
                      'max_other_cores': args.max_others,
                      'max_idle_other_cores': getattr(args, 'max_idle', MAX_IDLE_OTHERS),
                      'max_idle_wait_s': getattr(args, 'max_idle_wait', MAX_IDLE_WAIT_S),
-                     'first_frame_reader': FIRST_FRAME_READER_VERSION},
+                     'first_frame_reader': FIRST_FRAME_READER_VERSION, 'page_files': PAGE_FILES},
         'scenarios': scenarios,
     }
 
