@@ -4,9 +4,8 @@ use std::{cell::Cell, rc::Rc};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{MemoryApplier, NodeId, location_key};
-use cranpose_render_common::Renderer;
-use cranpose_render_wgpu::WgpuRenderer;
-use cranpose_ui::Size;
+use cranpose_render_common::{HitTestTarget, RenderScene, Renderer};
+use cranpose_ui::{PointerEvent, Size};
 
 use super::*;
 
@@ -19,35 +18,65 @@ enum Ask {
     Draws,
 }
 
+// A scene without a target.
+#[derive(Default)]
+struct NoScene;
+
+#[derive(Clone)]
+enum NoTarget {}
+
+impl HitTestTarget for NoTarget {
+    fn dispatch(&self, _event: PointerEvent) {
+        match *self {}
+    }
+
+    fn node_id(&self) -> NodeId {
+        match *self {}
+    }
+
+    fn capture_path(&self) -> Vec<NodeId> {
+        match *self {}
+    }
+}
+
+impl RenderScene for NoScene {
+    type HitTarget = NoTarget;
+
+    fn clear(&mut self) {}
+
+    fn hit_test(&self, _x: f32, _y: f32) -> Vec<NoTarget> {
+        Vec::new()
+    }
+
+    fn find_target(&self, _node_id: NodeId) -> Option<NoTarget> {
+        None
+    }
+}
+
 struct AskingRenderer {
-    inner: WgpuRenderer,
+    scene: NoScene,
     ask: Rc<Cell<Ask>>,
 }
 
 impl Renderer for AskingRenderer {
-    type Scene = <WgpuRenderer as Renderer>::Scene;
-    type Error = <WgpuRenderer as Renderer>::Error;
+    type Scene = NoScene;
+    type Error = std::convert::Infallible;
 
-    fn attach_app_context_services(&mut self, app_context: &cranpose_ui::AppContext) {
-        self.inner.attach_app_context_services(app_context);
+    fn scene(&self) -> &NoScene {
+        &self.scene
     }
 
-    fn scene(&self) -> &Self::Scene {
-        self.inner.scene()
-    }
-
-    fn scene_mut(&mut self) -> &mut Self::Scene {
-        self.inner.scene_mut()
+    fn scene_mut(&mut self) -> &mut NoScene {
+        &mut self.scene
     }
 
     fn rebuild_scene_from_applier(
         &mut self,
-        applier: &mut MemoryApplier,
-        root: NodeId,
-        viewport: Size,
+        _applier: &mut MemoryApplier,
+        _root: NodeId,
+        _viewport: Size,
     ) -> Result<(), Self::Error> {
-        self.inner
-            .rebuild_scene_from_applier(applier, root, viewport)
+        Ok(())
     }
 
     fn needs_frame_warmup(&self) -> bool {
@@ -63,7 +92,7 @@ impl Renderer for AskingRenderer {
 fn page_at_rest() -> (AppShell<AskingRenderer>, Rc<Cell<Ask>>) {
     let ask = Rc::new(Cell::new(Ask::WorksOn));
     let renderer = AskingRenderer {
-        inner: WgpuRenderer::new(&[]),
+        scene: NoScene,
         ask: Rc::clone(&ask),
     };
     let mut shell = AppShell::new(renderer, location_key(file!(), line!(), column!()), || {});
