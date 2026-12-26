@@ -11,6 +11,7 @@ use crate::{
     pipeline_compiler::PipelineCompiler,
     pipeline_recorder::PipelineRecorder,
     render::{RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ShapeVariant},
+    run_store::PathLayout,
 };
 
 /// A rect fill's key in `tier`, plain or with a gradient: specialized keys
@@ -129,7 +130,7 @@ fn browser_draws_take_the_universal_pipeline_until_their_own_compiled_in_the_bac
     );
     let drawn = |pipelines: &ShapePipelines<BrowserBuilder>, key| {
         pipelines
-            .get(key)
+            .get(key, PathLayout::Sides)
             .map(|((built, _, _), fallback)| (*built, fallback))
     };
     assert_eq!(
@@ -175,12 +176,12 @@ fn settled_failed_universal_pipeline_stops_reporting_unavailable_on_draw() {
     let plain = fill(RunTier::Arena, false);
     let general = plain.universal();
     pipelines.ensure(plain);
-    assert!(pipelines.get(plain).is_none());
+    assert!(pipelines.get(plain, PathLayout::Sides).is_none());
     lists.settled.lock().expect("settled keys").push(general);
     pipelines.ensure(plain);
     assert_eq!(
         pipelines
-            .get(plain)
+            .get(plain, PathLayout::Sides)
             .map(|((key, _, _), fallback)| (*key, fallback)),
         Some((general, true))
     );
@@ -334,7 +335,7 @@ fn webgl_reuses_built_clip_superset_without_building_narrower_clip_variant() {
             "superset must satisfy draw synchronously"
         );
         assert_eq!(
-            gl.get(narrow)
+            gl.get(narrow, PathLayout::Sides)
                 .map(|((key, _, _), fallback)| (*key, fallback)),
             Some((expected, false)),
             "narrower clip variant must reuse built superset without stand-in fallback"
@@ -365,7 +366,7 @@ fn webgl_reuses_built_clip_superset_without_building_narrower_clip_variant() {
     gl.build_ahead(rounded_fill);
     assert!(!gl.ensure(untested_fill));
     assert_eq!(
-        gl.get(untested_fill)
+        gl.get(untested_fill, PathLayout::Sides)
             .map(|((key, _, _), fallback)| (*key, fallback)),
         Some((tested_fill, false))
     );
@@ -436,7 +437,7 @@ fn parallel_gl_clip_superset_latches_readiness_and_reports_pending_without_rebui
     landed.lock().expect("landed keys").push(rounded_stroke);
     assert!(!gl.ensure(tested_stroke));
     assert_eq!(
-        gl.get(tested_stroke)
+        gl.get(tested_stroke, PathLayout::Sides)
             .map(|((key, _), fallback)| (*key, fallback)),
         Some((rounded_stroke, false))
     );
