@@ -204,12 +204,13 @@ pub(crate) fn first_screen_covered(
     let stands_in = crate::shape_pipelines::backend_uses_stand_ins(backend);
     let reuses_clip_superset = crate::shape_pipelines::backend_reuses_clip_superset(backend);
     let normalize_shape = |bits: u64| {
-        if stands_in {
-            crate::render::ShapePipelineKey::from_bits(bits)
-                .map_or(bits, |key| key.universal().to_bits())
-        } else {
-            bits
-        }
+        crate::render::ShapePipelineKey::from_bits(bits).map_or(bits, |key| {
+            if stands_in {
+                key.universal().to_bits()
+            } else {
+                key.drawn_with().to_bits()
+            }
+        })
     };
     let shapes_ok = target.shapes.iter().all(|need| {
         let need_key = normalize_shape(need.entry);

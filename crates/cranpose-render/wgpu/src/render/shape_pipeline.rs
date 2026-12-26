@@ -68,15 +68,12 @@ pub(crate) struct ShapeVariant {
     ablation: ShapeAblation,
 }
 
-const FLAT_FILL_ENTRIES: [[(&str, &str); 2]; 2] = [
-    [
-        ("vs_record_plain_fill", "fs_plain_fill"),
-        ("vs_record_dithered_fill", "fs_dithered_fill"),
-    ],
-    [
-        ("vs_record_clipped_fill", "fs_clipped_fill"),
-        ("vs_record_solid", "fs_solid"),
-    ],
+// The entry points of a variant that draws fills alone, flat and under no
+// clip that its fragments test: a solid brush, and a gradient between two
+// stops from the vertices.
+const FLAT_FILL_ENTRIES: [(&str, &str); 2] = [
+    ("vs_record_plain_fill", "fs_plain_fill"),
+    ("vs_record_dithered_fill", "fs_dithered_fill"),
 ];
 
 /// The entry points of a variant that draws slices of path fills alone and
@@ -224,8 +221,8 @@ impl ShapeVariant {
             });
         }
         match self.kind().map(u32::from) {
-            Some(FRAGMENT_KIND_FILL) if !self.rounded() => {
-                Some(FLAT_FILL_ENTRIES[usize::from(self.clip == SegmentClip::Tested)][dither])
+            Some(FRAGMENT_KIND_FILL) if self.clip == SegmentClip::Untested => {
+                Some(FLAT_FILL_ENTRIES[dither])
             }
             Some(FRAGMENT_KIND_FILL) if !self.dither => {
                 Some(("vs_record_rounded_fill", "fs_rounded_fill"))
@@ -639,6 +636,26 @@ impl ShapePipelineKey {
         }
     }
 
+    // The key of the pipeline that draws this one's records. The program of
+    // rounded clips draws flat solid fills under a rect clip too, with the
+    // same pixels for less: it takes a fill's inside whole.
+    pub(crate) fn drawn_with(self) -> Self {
+        let variant = self.variant;
+        let flat_fill = variant.kinds == 1 << FRAGMENT_KIND_FILL
+            && variant.shades_flat()
+            && self.turns == ShapeTurns::None;
+        if !flat_fill || variant.clip != SegmentClip::Tested {
+            return self;
+        }
+        Self {
+            variant: ShapeVariant {
+                clip: SegmentClip::Rounded,
+                ..variant
+            },
+            ..self
+        }
+    }
+
     // Keys with a wider clip test whose shader draws this key's records with
     // identical pixels: `Untested` can draw through `Tested` or `Rounded`, and
     // `Tested` through `Rounded` (except `ShapeDepth::Interior`, which has no
@@ -859,7 +876,6 @@ pub(crate) fn stage_constants<'a>(
         "vs_record"
         | "vs_record_solid"
         | "vs_record_plain_fill"
-        | "vs_record_clipped_fill"
         | "vs_record_rounded_fill"
         | "vs_record_rounded_stroke"
         | "vs_record_dithered_fill"
@@ -869,10 +885,8 @@ pub(crate) fn stage_constants<'a>(
         "vs_side_slice" => SLICE_VERTEX_CONSTANTS,
         "vs_side_gradient_slice" | "vs_side_rounded_slice" => GRADIENT_SLICE_VERTEX_CONSTANTS,
         "vs_record_interior" => INTERIOR_VERTEX_CONSTANTS,
-        "fs_main" | "fs_solid" | "fs_plain_fill" | "fs_clipped_fill" | "fs_rounded_fill"
-        | "fs_rounded_stroke" | "fs_dithered_fill" | "fs_gradient_fill" => {
-            GENERAL_FRAGMENT_CONSTANTS
-        }
+        "fs_main" | "fs_solid" | "fs_plain_fill" | "fs_rounded_fill" | "fs_rounded_stroke"
+        | "fs_dithered_fill" | "fs_gradient_fill" => GENERAL_FRAGMENT_CONSTANTS,
         "fs_slice" | "fs_gradient_slice" => SLICE_FRAGMENT_CONSTANTS,
         "fs_rounded_slice" => ROUNDED_SLICE_FRAGMENT_CONSTANTS,
         "fs_interior" => &[],
