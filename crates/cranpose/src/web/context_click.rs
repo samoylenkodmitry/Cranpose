@@ -9,6 +9,24 @@ use web_sys::MouseEvent;
 const PRIMARY: u16 = 1;
 const SECONDARY: u16 = 2;
 
+pub(super) fn is_apple_host(window: &web_sys::Window) -> bool {
+    let navigator = window.navigator();
+    let matches_apple = |value: &str| {
+        value.contains("Mac")
+            || value.contains("iPhone")
+            || value.contains("iPad")
+            || value.contains("iPod")
+    };
+    navigator
+        .platform()
+        .ok()
+        .is_some_and(|platform| matches_apple(&platform))
+        || navigator
+            .user_agent()
+            .ok()
+            .is_some_and(|ua| matches_apple(&ua))
+}
+
 pub(super) struct ContextClick {
     on_a_mac: bool,
     held: Cell<bool>,

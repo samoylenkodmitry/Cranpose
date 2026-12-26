@@ -508,7 +508,7 @@ mod text_group {
         let environment = LayoutEnvironment::current();
         let modifier = match crate::widgets::selection_container::current_selection_registrar() {
             Some(registrar) => {
-                modifier.then(registrar.attach_text(text.clone(), style.clone(), options))
+                registrar.attach_text(modifier, text.clone(), style.clone(), options)
             }
             None => modifier,
         };

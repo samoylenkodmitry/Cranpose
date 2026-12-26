@@ -1,5 +1,5 @@
 //! The edit menu of a text field: over the selection or the caret of a finger,
-//! or at the point of a secondary click.
+//! or at the point of a secondary click or context-menu key.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -19,7 +19,6 @@ use crate::{
     text_field_pointer::FieldTouch,
 };
 
-// The menu of `field` and the place where it is open.
 #[derive(Clone)]
 pub(super) struct FieldMenu {
     controller: TextFieldHandleController,
@@ -37,8 +36,6 @@ impl FieldMenu {
         self.place.set(closed.then_some(MenuPlace::Text));
     }
 
-    // Cut, Copy, Paste and Select all, then Undo and Redo of a caret, each of
-    // them only where it can act. A `secure` field gives its text to nobody.
     fn items(&self, secure: bool) -> Vec<TextMenuItem> {
         let field = self.field;
         let selection = field.selection();
@@ -85,23 +82,65 @@ fn write(text: Option<String>) {
     }
 }
 
-// The menu of `field`, which `controller` shows. A new range opens it, and a
-// caret that moves closes it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SeenFieldState {
+    revision: u64,
+    selection: TextRange,
+    focused: bool,
+    direct_manipulation: bool,
+}
+
 #[composable(no_skip)]
 pub(super) fn rememberFieldMenu(
     controller: TextFieldHandleController,
     field: TextFieldState,
 ) -> FieldMenu {
     let selection = field.selection();
+    let revision = field.text_revision();
+    let metrics = controller.metrics();
+    let focused = metrics.is_some_and(|metrics| metrics.focused);
+    let direct_manipulation = metrics.is_some_and(|metrics| metrics.direct_manipulation);
     let place = remember(move || {
-        let ranged = !selection.collapsed();
-        mutableStateOf(ranged.then_some(MenuPlace::Text))
+        let open = focused && direct_manipulation && !selection.collapsed();
+        mutableStateOf(open.then_some(MenuPlace::Text))
     })
     .with(|place| *place);
-    let seen: Rc<Cell<TextRange>> = remember(move || Rc::new(Cell::new(selection))).with(Rc::clone);
+    let seen = remember(move || {
+        Rc::new(Cell::new(SeenFieldState {
+            revision,
+            selection,
+            focused,
+            direct_manipulation,
+        }))
+    })
+    .with(Rc::clone);
+    let current = SeenFieldState {
+        revision,
+        selection,
+        focused,
+        direct_manipulation,
+    };
     SideEffect(move || {
-        if seen.replace(selection) != selection {
-            place.set((!selection.collapsed()).then_some(MenuPlace::Text));
+        let previous = seen.replace(current);
+        if !current.focused {
+            place.set(None);
+        } else if previous.revision != current.revision {
+            place.set(None);
+        } else if previous.selection != current.selection {
+            place.set(
+                (current.direct_manipulation && !current.selection.collapsed())
+                    .then_some(MenuPlace::Text),
+            );
+        } else if !previous.direct_manipulation
+            && current.direct_manipulation
+            && !current.selection.collapsed()
+        {
+            place.set(Some(MenuPlace::Text));
+        } else if previous.direct_manipulation
+            && !current.direct_manipulation
+            && place.get_non_reactive() == Some(MenuPlace::Text)
+        {
+            place.set(None);
         }
     });
     FieldMenu {
@@ -111,19 +150,27 @@ pub(super) fn rememberFieldMenu(
     }
 }
 
-// Shows `menu` while it is open: over the text at `anchor`, where a drag of a
-// finger hides it, or at the click that opened it. A menu without an item closes.
+fn prepare_menu_items(menu: &FieldMenu, secure: bool) -> Option<Vec<TextMenuItem>> {
+    let items = menu.items(secure);
+    if items.is_empty() {
+        menu.controller.set_menu_open(false);
+        let place = menu.place;
+        SideEffect(move || place.set(None));
+        return None;
+    }
+    menu.controller.set_menu_open(true);
+    Some(items)
+}
+
 #[composable(no_skip)]
 pub(super) fn ShowFieldMenu(menu: FieldMenu, anchor: MenuAnchor, visible: bool, secure: bool) {
     let Some(place) = menu.place.value() else {
+        menu.controller.set_menu_open(false);
         return;
     };
-    let items = menu.items(secure);
-    if items.is_empty() {
-        let place = menu.place;
-        SideEffect(move || place.set(None));
+    let Some(items) = prepare_menu_items(&menu, secure) else {
         return;
-    }
+    };
     match place {
         MenuPlace::Text => LiquidTextMenu(anchor, visible, items),
         MenuPlace::Click(at) => {
@@ -133,24 +180,39 @@ pub(super) fn ShowFieldMenu(menu: FieldMenu, anchor: MenuAnchor, visible: bool, 
     }
 }
 
-// Opens `menu` after what a pointer did on its field. A secondary click opens it
-// at its point, the end of a long press opens it over the text. A tap that left
-// the caret in its place opens or closes that of a caret without a handle.
+#[composable(no_skip)]
+pub(super) fn ShowClickedFieldMenu(menu: FieldMenu, secure: bool) {
+    let Some(MenuPlace::Click(at)) = menu.place.value() else {
+        menu.controller.set_menu_open(false);
+        return;
+    };
+    let Some(items) = prepare_menu_items(&menu, secure) else {
+        return;
+    };
+    let place = menu.place;
+    ClickedTextMenu(at, items, move || place.set(None));
+}
+
 #[composable(no_skip)]
 pub(super) fn WatchPointer(caret_handle: CaretHandle, menu: FieldMenu) {
     let controller = &menu.controller;
-    let focused = controller.metrics().is_some_and(|metrics| metrics.focused);
+    let metrics = controller.metrics();
+    let focused = metrics.is_some_and(|metrics| metrics.focused);
+    let direct_manipulation = metrics.is_some_and(|metrics| metrics.direct_manipulation);
     let selection = menu.field.selection();
     let caret = (focused && selection.collapsed()).then_some(selection.start);
     let touch = controller.touch();
     let before = remember(move || Rc::new(Cell::new((touch, None)))).with(Rc::clone);
     SideEffect(move || {
         let (touched, resting): (FieldTouch, Option<usize>) = before.replace((touch, caret));
-        if touch.clicks != touched.clicks {
+        if touch.dismissals != touched.dismissals {
+            menu.place.set(None);
+        } else if touch.clicks != touched.clicks {
             menu.place.set(Some(MenuPlace::Click(touch.clicked)));
-        } else if touched.selecting.is_some() && touch.selecting.is_none() {
+        } else if direct_manipulation && touched.selecting.is_some() && touch.selecting.is_none() {
             menu.open();
-        } else if caret_handle == CaretHandle::Hidden
+        } else if direct_manipulation
+            && caret_handle == CaretHandle::Hidden
             && touch.taps != touched.taps
             && caret.is_some()
             && caret == resting

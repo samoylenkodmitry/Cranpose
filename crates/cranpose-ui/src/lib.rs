@@ -99,6 +99,7 @@ mod scroll_reveal;
 mod scroll_semantics;
 pub mod scrollbar;
 pub mod selection_container;
+mod selection_gesture;
 mod semantics_dispatch;
 mod semantics_layout_log;
 mod subcompose_layout;
@@ -118,6 +119,7 @@ mod text_field_pointer;
 mod text_field_presentation;
 pub mod text_input_session;
 pub mod text_layout_result;
+pub mod text_menu_session;
 mod text_modifier_node;
 pub mod text_selection;
 mod text_selection_colors;
@@ -339,10 +341,18 @@ pub use text::{
     get_cursor_x_for_offset, get_offset_for_position, layout_text, measure_text,
     measure_text_with_options, prepare_text_layout, set_text_fonts,
 };
-pub use text_field_focus::{ImeEditorState, has_focused_field};
+pub use text_field_focus::{ImeCaretGeometry, ImeEditorState, ImeLineGeometry, has_focused_field};
+pub use text_field_input::TextEditingPlatform;
 pub use text_field_modifier_node::{TextFieldElement, TextFieldModifierNode};
 pub use text_field_pan::TextPanResolver;
-pub use text_input_session::PlatformTextInputHandler;
+pub use text_input_session::{
+    PlatformTextInputHandler, set_text_editing_platform, text_editing_platform,
+};
+pub use text_menu_session::{
+    PlatformTextMenuHandler, TextMenuAction, TextMenuActions, TextMenuMutability, TextMenuPrivacy,
+    TextMenuRequest, clear_platform_text_menu_handler, dispatch_text_menu_action,
+    has_platform_text_menu_handler, set_platform_text_menu_handler,
+};
 pub use text_modifier_node::{TextModifierElement, TextModifierNode};
 pub use text_selection_colors::{TextSelectionColors, local_text_selection_colors};
 pub use unhandled_keys::{UnhandledKeyEvents, dispatch_unhandled_key_event};
