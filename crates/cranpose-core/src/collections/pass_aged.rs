@@ -7,13 +7,17 @@ use super::{
     recent_hashes::RecentHashes,
 };
 
+/// A key's hash in a [`PassAgedCache`], returned by [`PassAgedCache::hash_key`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyHash(u64);
+
 /// Layout passes an entry may go without a lookup before it leaves, with
 /// memory to spare. Text on screen is measured again only when its layout
 /// changes, so this is how long a list may keep an item scrolled out before
 /// measuring it anew costs a miss.
 pub const IDLE_PASSES: u64 = 120;
 
-/// A value and the layout pass that last looked it up.
+// A value and the layout pass that last looked it up.
 struct Used<V> {
     value: V,
     pass: u64,
@@ -75,10 +79,20 @@ where
 
     /// Drops every entry and gives back the storage they took.
     pub fn clear(&mut self) {
-        self.slots = LinkedSlots::new();
+        self.slots = LinkedSlots::with_hasher(self.slots.hasher().clone());
         self.once = Order::default();
         self.again = Order::default();
         self.left.clear();
+    }
+
+    /// Returns the hash `self` indexes `key` by, for [`Self::find_mut_hashed`]
+    /// and [`Self::push_hashed`].
+    pub fn hash_key<Q>(&self, key: &Q) -> KeyHash
+    where
+        K: Borrow<Q>,
+        Q: Hash + ?Sized,
+    {
+        KeyHash(self.slots.hash(key))
     }
 
     /// The value under `key`, marked used in the current pass.
@@ -97,7 +111,17 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        let slot = self.slots.find(key)?;
+        self.find_mut_hashed(self.hash_key(key), key)
+    }
+
+    /// The value under `key`, whose hash from [`Self::hash_key`] is `hash`,
+    /// marked used in the current pass.
+    pub fn find_mut_hashed<Q>(&mut self, hash: KeyHash, key: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+        Q: Eq + ?Sized,
+    {
+        let slot = self.slots.find_hashed(hash.0, key)?;
         Some(self.use_again(slot))
     }
 
@@ -121,13 +145,19 @@ where
     /// Stores `value` under `key`, returning the entry it replaced or the
     /// one it pushed out of a full cache.
     pub fn push(&mut self, key: K, value: V) -> Option<(K, V)> {
-        let hash = self.slots.hash(&key);
-        if let Some(slot) = self.slots.find_hashed(hash, &key) {
+        let hash = self.hash_key(&key);
+        self.push_hashed(hash, key, value)
+    }
+
+    /// Stores `value` under `key`, whose hash from [`Self::hash_key`] is `hash`,
+    /// returning the entry it replaced or the one it pushed out of a full cache.
+    pub fn push_hashed(&mut self, hash: KeyHash, key: K, value: V) -> Option<(K, V)> {
+        if let Some(slot) = self.slots.find_hashed(hash.0, &key) {
             let old = std::mem::replace(self.use_again(slot), value);
             return Some((key, old));
         }
         // Read before the eviction, whose key may take the same tag slot.
-        let again = self.left.contains(hash);
+        let again = self.left.contains(hash.0);
         let evicted = if self.slots.len() >= self.cap.get() {
             self.evict()
         } else {
@@ -138,7 +168,7 @@ where
             pass: self.pass,
             again,
         };
-        let slot = self.slots.insert(hash, (key, used), self.cap);
+        let slot = self.slots.insert(hash.0, (key, used), self.cap);
         let order = if again {
             &mut self.again
         } else {
