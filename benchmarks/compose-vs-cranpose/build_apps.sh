@@ -334,8 +334,11 @@ build() {
         return
     fi
     mkdir -p "$cache/built"
-    rm -rf "$kept"
+    rm -rf "$kept" "$kept.stamp"
     copy "$output" "$kept"
+    # A host that loses its power keeps the stamp and loses the program: every
+    # later night then takes an empty file for the app's last build.
+    sync
     stamp "${paths[@]}" > "$kept.stamp"
 }
 

@@ -8,9 +8,9 @@ use cranpose_core::collections::pass_aged::{IDLE_PASSES, PassAgedCache};
 #[cfg(feature = "text-hyphenation")]
 use cranpose_text::HyphenationDictionary;
 use cranpose_text::{
-    AdvanceRounding, FontExtent, FontFamily, FontFamilyResolver, FontRequest, FontStyle,
-    FontWeight, LayoutInput, MultiParagraphInput, ParagraphIntrinsics, RenderString, Retired,
-    TextLayout, TextLayoutBody, TextLayouter, paragraph_line_box,
+    AdvanceRounding, CachedBody, FontExtent, FontFamily, FontFamilyResolver, FontRequest,
+    FontStyle, FontWeight, LayoutInput, MultiParagraphInput, ParagraphIntrinsics, RenderString,
+    Retired, TextLayout, TextLayoutBody, TextLayouter, paragraph_line_box,
 };
 use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom};
 
@@ -88,7 +88,7 @@ pub(crate) struct TextService {
     intrinsics: RefCell<PassAgedCache<TextKey, ParagraphIntrinsics>>,
     // The layout bodies of texts that changed: a body whose lines no scene or
     // packet holds any more takes a new text in its storage.
-    retired: RefCell<Retired<TextLayoutBody>>,
+    retired: RefCell<Retired<CachedBody>>,
     retired_strings: RefCell<Retired<Arc<RenderString>>>,
     // Short plain strings seen during initial node creation, shared across
     // repeated sibling texts without pinning steady-state dynamic updates.
@@ -268,9 +268,7 @@ impl TextService {
     // Retires an uncached compact `TextLayoutBody` and its replaced string for
     // the next changed text.
     pub(crate) fn retire_body(&self, text: AnnotatedString, body: TextLayoutBody) {
-        if !body.is_in_shared_cache() {
-            self.retired.borrow_mut().retire_layout(body);
-        }
+        self.retired.borrow_mut().retire_layout(body);
         self.retired_strings.borrow_mut().retire_text(text);
     }
 
@@ -310,7 +308,7 @@ impl TextService {
         match entry {
             CachedEntry::Compact { body, .. } => {
                 if !body.shares_lines() {
-                    self.retired.borrow_mut().retire(body);
+                    self.retired.borrow_mut().retire_layout(body);
                 }
             }
             CachedEntry::Prepared(layout) => {
@@ -324,7 +322,9 @@ impl TextService {
                         .retire_text(AnnotatedString::from(text));
                 }
                 if !free.layout.shares_lines() {
-                    self.retired.borrow_mut().retire(free.layout.into_body());
+                    self.retired
+                        .borrow_mut()
+                        .retire_layout(free.layout.into_body());
                 }
             }
         }
@@ -371,10 +371,7 @@ impl TextService {
         if source.shaped().is_some() || text.multi_paragraph().is_some() {
             return None;
         }
-        let spare = self
-            .retired
-            .borrow_mut()
-            .take(|body| !body.shares_lines())?;
+        let spare = self.retired.borrow_mut().free_layout()?;
         let mut layout = TextLayout::from_owned_body(spare);
         self.layout_single_paragraph(
             text,
