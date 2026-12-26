@@ -295,6 +295,9 @@
 # same change on main 1833cffcf (run 51610805140).
 # The stand-ins rows come from two runs of one build of that row on samarch-1
 # at the head of its PR, on main after #3771.
+# The observer-many-states rows come from one hosted run (51920043431) at the
+# head of #3809 merged with main 80f95a2d4; the spreads are those of
+# single-insert-kept-tail, a row of the same binary.
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -701,6 +704,12 @@ changed-closures live                         0.00       0.00
 changed-closures copied                      38552          0
 changed-closures realloc_bytes                   0          0
 changed-closures instructions           2975054.00       3.78
+observer-many-states malloc                4841.35       0.00
+observer-many-states realloc                  9.00       0.00
+observer-many-states live                     0.00       0.00
+observer-many-states copied                6069587          0
+observer-many-states realloc_bytes           16328          0
+observer-many-states instructions       5001317.32       3.78
 subcompose-modifiers malloc                1793.00       0.00
 subcompose-modifiers realloc                  0.00       0.00
 subcompose-modifiers live                     0.00       0.00
