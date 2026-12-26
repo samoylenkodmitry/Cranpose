@@ -10,6 +10,7 @@ use smallvec::SmallVec;
 
 use super::{
     apparent_size::Centered,
+    coordinator_chain::CoordinatorChain,
     coordinator_node::{CoordinatorNodes, DirectLayoutKind, Source},
     policy_intrinsic,
 };
@@ -92,7 +93,7 @@ pub(super) enum DirectIntrinsicLeaf<'a> {
 
 impl DirectIntrinsicLeaf<'_> {
     #[inline]
-    fn intrinsic(self, kind: IntrinsicKind) -> f32 {
+    pub(super) fn intrinsic(self, kind: IntrinsicKind) -> f32 {
         match self {
             Self::Policy {
                 policy,
@@ -103,73 +104,15 @@ impl DirectIntrinsicLeaf<'_> {
     }
 }
 
-#[inline]
-pub(super) fn direct_intrinsic(
-    nodes: &CoordinatorNodes,
-    density: f32,
-    leaf: &DirectIntrinsicLeaf<'_>,
-    kind: IntrinsicKind,
-) -> f32 {
-    direct_intrinsic_from(nodes, 0, density, leaf, kind)
-}
-
-#[inline(never)]
-fn direct_intrinsic_from(
-    nodes: &CoordinatorNodes,
-    index: usize,
-    density: f32,
-    leaf: &DirectIntrinsicLeaf<'_>,
-    kind: IntrinsicKind,
-) -> f32 {
-    let link = match nodes {
-        CoordinatorNodes::OneDirect { kind, words, .. } if index == 0 => Some((*kind, *words)),
-        CoordinatorNodes::TwoDirect(pair) if index < 2 => Some(pair.unpack(index)),
-        CoordinatorNodes::Many(slice) => slice.get(index).map(|node| match &node.source {
-            Source::Direct { kind, words, .. } => (*kind, *words),
-            _ => (DirectLayoutKind::PassThrough, [0; PLAIN_WORDS_MAX]),
-        }),
-        _ => None,
-    };
-    let Some((link_kind, words)) = link else {
-        return leaf.intrinsic(kind);
-    };
-    let next = |next_kind| direct_intrinsic_from(nodes, index + 1, density, leaf, next_kind);
-    match link_kind {
-        DirectLayoutKind::Padding => {
-            let (along, across) =
-                PaddingElement::from_words(&words).direct_intrinsic_axes_prepared(kind);
-            next(kind.with_cross((kind.cross() - across).max(0.0))) + along
-        }
-        DirectLayoutKind::Fill => {
-            let next_kind = FillElement::from_words(&words).direct_intrinsic_kind(kind, density);
-            next(next_kind)
-        }
-        DirectLayoutKind::Size => {
-            SizeElement::from_words(&words).direct_intrinsic(kind, density, &mut |next_kind| {
-                direct_intrinsic_from(nodes, index + 1, density, leaf, next_kind)
-            })
-        }
-        DirectLayoutKind::IntrinsicSize => {
-            let next_kind = IntrinsicSizeElement::from_words(&words).transform_intrinsic(kind);
-            next(next_kind)
-        }
-        DirectLayoutKind::Offset
-        | DirectLayoutKind::FractionalOffset
-        | DirectLayoutKind::PassThrough
-        | DirectLayoutKind::Unsupported => next(kind),
-    }
-}
-
 #[cold]
 #[inline(never)]
 fn enter_intrinsic_link(
     words: &Words,
     outer: Constraints,
-    density: f32,
-    (nodes, next_index, leaf): (&CoordinatorNodes, usize, &DirectIntrinsicLeaf<'_>),
+    (chain, next_index, leaf): (&CoordinatorChain, usize, &DirectIntrinsicLeaf<'_>),
 ) -> Constraints {
     IntrinsicSizeElement::from_words(words).inner_constraints(outer, &mut |kind| {
-        direct_intrinsic_from(nodes, next_index, density, leaf, kind)
+        chain.intrinsic_from_index(next_index, leaf, kind)
     })
 }
 
@@ -186,7 +129,7 @@ pub(super) struct DirectEntry {
 
 impl DirectEntry {
     pub(super) fn through(
-        nodes: &CoordinatorNodes,
+        chain: &CoordinatorChain,
         constraints: Constraints,
         density: f32,
         held: HeldLinks,
@@ -199,9 +142,9 @@ impl DirectEntry {
             density,
             held,
         };
-        match nodes {
+        match chain.nodes() {
             CoordinatorNodes::OneDirect { kind, words, .. } => {
-                entry.enter(0, *kind, words, nodes, leaf);
+                entry.enter(0, *kind, words, chain, leaf);
             }
             CoordinatorNodes::TwoDirect(pair) => {
                 for index in 0..2 {
@@ -209,7 +152,7 @@ impl DirectEntry {
                         entry.between.push(entry.inner);
                     }
                     let (kind, words) = pair.unpack(index);
-                    entry.enter(index, kind, &words, nodes, leaf);
+                    entry.enter(index, kind, &words, chain, leaf);
                 }
             }
             CoordinatorNodes::Many(slice) => {
@@ -218,7 +161,7 @@ impl DirectEntry {
                         entry.between.push(entry.inner);
                     }
                     if let Source::Direct { kind, words, .. } = &node.source {
-                        entry.enter(index, *kind, words, nodes, leaf);
+                        entry.enter(index, *kind, words, chain, leaf);
                     }
                 }
             }
@@ -233,7 +176,7 @@ impl DirectEntry {
         index: usize,
         kind: DirectLayoutKind,
         words: &Words,
-        nodes: &CoordinatorNodes,
+        chain: &CoordinatorChain,
         leaf: &DirectIntrinsicLeaf<'_>,
     ) {
         let outer = self.inner;
@@ -261,8 +204,7 @@ impl DirectEntry {
                 }
             }
             DirectLayoutKind::IntrinsicSize => {
-                self.inner =
-                    enter_intrinsic_link(words, outer, self.density, (nodes, index + 1, leaf));
+                self.inner = enter_intrinsic_link(words, outer, (chain, index + 1, leaf));
                 HoldStop::NoHold
             }
             DirectLayoutKind::Offset

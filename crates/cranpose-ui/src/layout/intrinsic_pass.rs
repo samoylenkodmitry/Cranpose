@@ -9,7 +9,6 @@ use cranpose_ui_layout::{Measurables, MeasurePolicy};
 use super::{
     LayoutBuilderState, LayoutRuntimeState, ModifierChainInputs,
     coordinator_chain::CoordinatorFrame,
-    direct_chain::DirectIntrinsicLeaf,
     layout_child_measurable::ChildMeasurableList,
     layout_child_measure_state::{ChildPass, DeferredParentDataDrop},
 };
@@ -39,14 +38,6 @@ fn runtime_state_intrinsic(
     let policy = runtime_state.measure_policy();
     if !chain.uses_chain {
         policy_intrinsic(policy, children, kind)
-    } else if runtime_state.coordinator_chain.is_direct() {
-        let leaf = DirectIntrinsicLeaf::Policy {
-            policy,
-            measurables: children,
-        };
-        runtime_state
-            .coordinator_chain
-            .direct_intrinsic(chain.density.density(), &leaf, kind)
     } else {
         let scope = crate::density::DensityMeasureScope::new(chain.density);
         let frame = CoordinatorFrame::new_local(policy, &scope, children);

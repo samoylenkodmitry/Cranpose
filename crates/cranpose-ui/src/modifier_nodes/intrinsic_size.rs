@@ -40,13 +40,15 @@ impl IntrinsicSizeElement {
         }
     }
 
-    #[inline]
-    fn along_kind(self, cross: f32) -> IntrinsicKind {
+    // The one intrinsic size the element lays its content out at, asked at
+    // `cross`, the limit of the other axis. Matches Kotlin:
+    // `calculateContentConstraints` in foundation-layout's `Intrinsic.kt`.
+    fn along(self, cross: f32) -> PlainIntrinsic {
         match (self.axis, self.size) {
-            (IntrinsicAxis::Width, IntrinsicSize::Min) => IntrinsicKind::MinWidth(cross),
-            (IntrinsicAxis::Width, IntrinsicSize::Max) => IntrinsicKind::MaxWidth(cross),
-            (IntrinsicAxis::Height, IntrinsicSize::Min) => IntrinsicKind::MinHeight(cross),
-            (IntrinsicAxis::Height, IntrinsicSize::Max) => IntrinsicKind::MaxHeight(cross),
+            (IntrinsicAxis::Width, IntrinsicSize::Min) => PlainIntrinsic::MinWidth(cross),
+            (IntrinsicAxis::Width, IntrinsicSize::Max) => PlainIntrinsic::MaxWidth(cross),
+            (IntrinsicAxis::Height, IntrinsicSize::Min) => PlainIntrinsic::MinHeight(cross),
+            (IntrinsicAxis::Height, IntrinsicSize::Max) => PlainIntrinsic::MaxHeight(cross),
         }
     }
 
@@ -55,9 +57,15 @@ impl IntrinsicSizeElement {
         constraints: Constraints,
         query: &mut dyn FnMut(IntrinsicKind) -> f32,
     ) -> Constraints {
+        let kind = |cross| match (self.axis, self.size) {
+            (IntrinsicAxis::Width, IntrinsicSize::Min) => IntrinsicKind::MinWidth(cross),
+            (IntrinsicAxis::Width, IntrinsicSize::Max) => IntrinsicKind::MaxWidth(cross),
+            (IntrinsicAxis::Height, IntrinsicSize::Min) => IntrinsicKind::MinHeight(cross),
+            (IntrinsicAxis::Height, IntrinsicSize::Max) => IntrinsicKind::MaxHeight(cross),
+        };
         match self.axis {
             IntrinsicAxis::Width => {
-                let extent = query(self.along_kind(constraints.max_height)).max(0.0);
+                let extent = query(kind(constraints.max_height)).max(0.0);
                 let width = extent.max(constraints.min_width).min(constraints.max_width);
                 Constraints {
                     min_width: width,
@@ -66,7 +74,7 @@ impl IntrinsicSizeElement {
                 }
             }
             IntrinsicAxis::Height => {
-                let extent = query(self.along_kind(constraints.max_width)).max(0.0);
+                let extent = query(kind(constraints.max_width)).max(0.0);
                 let height = extent
                     .max(constraints.min_height)
                     .min(constraints.max_height);
@@ -76,15 +84,6 @@ impl IntrinsicSizeElement {
                     ..constraints
                 }
             }
-        }
-    }
-
-    #[inline]
-    pub(crate) fn transform_intrinsic(self, kind: IntrinsicKind) -> IntrinsicKind {
-        if kind.is_width() == (self.axis == IntrinsicAxis::Width) {
-            self.along_kind(kind.cross())
-        } else {
-            kind
         }
     }
 }
@@ -148,13 +147,11 @@ impl PlainLayout for IntrinsicSizeElement {
     // Along its own axis the element reports the one intrinsic size it lays
     // out at, for both min and max; across it the content's pass through.
     fn intrinsic(&self, measurable: &dyn Measurable, kind: PlainIntrinsic, _density: f32) -> f32 {
-        let kind = match kind {
-            PlainIntrinsic::MinWidth(h) => IntrinsicKind::MinWidth(h),
-            PlainIntrinsic::MaxWidth(h) => IntrinsicKind::MaxWidth(h),
-            PlainIntrinsic::MinHeight(w) => IntrinsicKind::MinHeight(w),
-            PlainIntrinsic::MaxHeight(w) => IntrinsicKind::MaxHeight(w),
-        };
-        query_measurable(measurable, self.transform_intrinsic(kind))
+        if kind.is_width() == (self.axis == IntrinsicAxis::Width) {
+            self.along(kind.cross()).of(measurable)
+        } else {
+            kind.of(measurable)
+        }
     }
 }
 

@@ -360,40 +360,6 @@ impl SizeElement {
         };
         Size { width, height }
     }
-
-    pub(crate) fn direct_intrinsic(
-        &self,
-        kind: crate::widgets::nodes::IntrinsicKind,
-        density: f32,
-        inner: &mut dyn FnMut(crate::widgets::nodes::IntrinsicKind) -> f32,
-    ) -> f32 {
-        self.intrinsic_on(
-            if kind.is_width() {
-                SizeAxis::Width
-            } else {
-                SizeAxis::Height
-            },
-            kind.cross(),
-            density,
-            &mut |cross| inner(kind.with_cross(cross)),
-        )
-    }
-
-    fn intrinsic_on(
-        &self,
-        axis: SizeAxis,
-        cross: f32,
-        density: f32,
-        inner: &mut dyn FnMut(f32) -> f32,
-    ) -> f32 {
-        size_intrinsic(
-            self.target_constraints(density),
-            axis,
-            self.enforce_incoming(),
-            cross,
-            inner,
-        )
-    }
 }
 
 impl PlainElement for SizeElement {
@@ -494,15 +460,17 @@ impl PlainLayout for SizeElement {
     }
 
     fn intrinsic(&self, measurable: &dyn Measurable, kind: PlainIntrinsic, density: f32) -> f32 {
-        self.intrinsic_on(
-            if kind.is_width() {
-                SizeAxis::Width
-            } else {
-                SizeAxis::Height
-            },
+        let axis = if kind.is_width() {
+            SizeAxis::Width
+        } else {
+            SizeAxis::Height
+        };
+        size_intrinsic(
+            self.target_constraints(density),
+            axis,
+            self.enforce_incoming(),
             kind.cross(),
-            density,
-            &mut |cross| kind.at(cross).of(measurable),
+            |cross| kind.at(cross).of(measurable),
         )
     }
 }
@@ -537,7 +505,7 @@ fn size_intrinsic(
     axis: SizeAxis,
     enforce_incoming: bool,
     cross: f32,
-    intrinsic: &mut dyn FnMut(f32) -> f32,
+    intrinsic: impl FnOnce(f32) -> f32,
 ) -> f32 {
     let (target_min, target_max, cross_min, cross_max) = match axis {
         SizeAxis::Width => (

@@ -143,20 +143,6 @@ impl FillElement {
         };
         Size { width, height }
     }
-
-    #[inline]
-    pub(crate) fn direct_intrinsic_kind(
-        &self,
-        kind: crate::widgets::nodes::IntrinsicKind,
-        density: f32,
-    ) -> crate::widgets::nodes::IntrinsicKind {
-        let other = if kind.is_width() {
-            FillDirection::Horizontal
-        } else {
-            FillDirection::Vertical
-        };
-        kind.with_cross(self.filled(kind.cross(), other, density))
-    }
 }
 
 impl PlainElement for FillElement {

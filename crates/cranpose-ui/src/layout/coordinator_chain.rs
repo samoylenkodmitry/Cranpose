@@ -24,7 +24,7 @@ use super::{
         try_build_packed_nodes,
     },
     core::{Measurable, Placeable},
-    direct_chain::{DirectEntry, DirectIntrinsicLeaf, DirectMeasure, HeldLinks, direct_intrinsic},
+    direct_chain::{DirectEntry, DirectIntrinsicLeaf, DirectMeasure, HeldLinks},
     policy_intrinsic,
 };
 use crate::{
@@ -132,16 +132,15 @@ pub(super) struct CoordinatorFrame<'a> {
 }
 
 impl<'a> CoordinatorFrame<'a> {
-    pub(super) fn new(
-        pass: &'a LayoutBuilderState,
+    fn with_lines(
+        lines: ChainLines<'a>,
         measure_policy: &'a dyn MeasurePolicy,
         scope: &'a dyn cranpose_ui_layout::MeasureScope,
         measurables: Measurables<'a>,
     ) -> Self {
-        let density = scope.density();
         Self {
-            lines: ChainLines::Open(pass),
-            density,
+            lines,
+            density: scope.density(),
             invalidations: Cell::new(0),
             trace: None,
             leaf: CoordinatorLeaf::Policy {
@@ -152,23 +151,26 @@ impl<'a> CoordinatorFrame<'a> {
         }
     }
 
+    pub(super) fn new(
+        pass: &'a LayoutBuilderState,
+        measure_policy: &'a dyn MeasurePolicy,
+        scope: &'a dyn cranpose_ui_layout::MeasureScope,
+        measurables: Measurables<'a>,
+    ) -> Self {
+        Self::with_lines(ChainLines::Open(pass), measure_policy, scope, measurables)
+    }
+
     pub(super) fn new_local(
         measure_policy: &'a dyn MeasurePolicy,
         scope: &'a dyn cranpose_ui_layout::MeasureScope,
         measurables: Measurables<'a>,
     ) -> Self {
-        let density = scope.density();
-        Self {
-            lines: ChainLines::Local(Cell::new(AlignmentLines::default())),
-            density,
-            invalidations: Cell::new(0),
-            trace: None,
-            leaf: CoordinatorLeaf::Policy {
-                measure_policy,
-                scope,
-                measurables,
-            },
-        }
+        Self::with_lines(
+            ChainLines::Local(Cell::new(AlignmentLines::default())),
+            measure_policy,
+            scope,
+            measurables,
+        )
     }
 
     pub(super) fn trace_to(&mut self, trace: &'a ChainMeasureTrace) {
@@ -757,6 +759,11 @@ impl CoordinatorChain {
         self.nodes.is_one_node()
     }
 
+    #[inline]
+    pub(super) fn nodes(&self) -> &CoordinatorNodes {
+        &self.nodes
+    }
+
     // The constraints that a direct chain gives its measure policy. `held`
     // tells which holds `exit_direct` is to make. Out of line so layout and
     // subcompose direct paths share one copy.
@@ -768,7 +775,7 @@ impl CoordinatorChain {
         held: HeldLinks,
         leaf: &DirectIntrinsicLeaf<'_>,
     ) -> DirectEntry {
-        DirectEntry::through(&self.nodes, constraints, density, held, leaf)
+        DirectEntry::through(self, constraints, density, held, leaf)
     }
 
     // Lets what the measure policy measured out through the links of
@@ -782,13 +789,50 @@ impl CoordinatorChain {
         }
     }
 
-    pub(super) fn direct_intrinsic(
+    pub(super) fn intrinsic_from_index(
         &self,
-        density: f32,
+        start_index: usize,
         leaf: &DirectIntrinsicLeaf<'_>,
         kind: IntrinsicKind,
     ) -> f32 {
-        direct_intrinsic(&self.nodes, density, leaf, kind)
+        let len = match &self.nodes {
+            CoordinatorNodes::Empty => 0,
+            CoordinatorNodes::TwoDirect(_) => 2,
+            CoordinatorNodes::Many(slice) => slice.len(),
+            _ => 1,
+        };
+        if start_index >= len {
+            return leaf.intrinsic(kind);
+        }
+        self.intrinsic_from_index_nested(start_index, leaf, kind)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn intrinsic_from_index_nested(
+        &self,
+        start_index: usize,
+        leaf: &DirectIntrinsicLeaf<'_>,
+        kind: IntrinsicKind,
+    ) -> f32 {
+        static EMPTY_POLICY: super::policies::EmptyMeasurePolicy =
+            super::policies::EmptyMeasurePolicy;
+        let density = crate::density::density_by_id(self.state.density_id);
+        let scope = crate::density::DensityMeasureScope::new(density);
+        let frame = match *leaf {
+            DirectIntrinsicLeaf::Policy {
+                policy,
+                measurables,
+            } => CoordinatorFrame::new_local(policy, &scope, measurables),
+            DirectIntrinsicLeaf::Zero => {
+                CoordinatorFrame::new_local(&EMPTY_POLICY, &scope, Measurables::empty())
+            }
+        };
+        self.nodes.with_link(|nodes| {
+            let mut link = CoordinatorLink::new(&self.state, nodes, &frame);
+            link.index = start_index;
+            link.intrinsic_from(kind)
+        })
     }
 
     // Measures the chain under `constraints`, its coordinators from the

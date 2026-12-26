@@ -74,12 +74,18 @@ impl<'a> ChildMeasurableList<'a> {
 
     #[cold]
     #[inline(never)]
-    fn popup_layer_slow(&self, last: &LayoutParts) -> Option<usize> {
-        let record = last.record();
+    fn synced_record<'b>(&self, child: &'b LayoutParts) -> &'b super::LayoutChildMeasureState {
+        let record = child.record();
         if record.parent_data_dirty() {
-            self.pass.refresh_child_parent_data(last);
+            self.pass.refresh_child_parent_data(child);
         }
         record
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn popup_layer_slow(&self, last: &LayoutParts) -> Option<usize> {
+        self.synced_record(last)
             .is_window_popup_layer()
             .then_some(self.children.len() - 1)
     }
@@ -87,21 +93,13 @@ impl<'a> ChildMeasurableList<'a> {
     #[cold]
     #[inline(never)]
     fn flex_parent_data_slow(&self, child: &LayoutParts) -> FlexParentData {
-        let record = child.record();
-        if record.parent_data_dirty() {
-            self.pass.refresh_child_parent_data(child);
-        }
-        record.flex_parent_data()
+        self.synced_record(child).flex_parent_data()
     }
 
     #[cold]
     #[inline(never)]
     fn parent_data_slow(&self, child: &LayoutParts) -> ParentData {
-        let record = child.record();
-        if record.parent_data_dirty() {
-            self.pass.refresh_child_parent_data(child);
-        }
-        record.parent_data()
+        self.synced_record(child).parent_data()
     }
 
     // A child whose measure failed takes no room.

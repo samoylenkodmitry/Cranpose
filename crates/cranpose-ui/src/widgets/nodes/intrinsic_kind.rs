@@ -16,31 +16,6 @@ pub enum IntrinsicKind {
 }
 
 impl IntrinsicKind {
-    #[inline]
-    pub(crate) fn is_width(self) -> bool {
-        matches!(self, Self::MinWidth(_) | Self::MaxWidth(_))
-    }
-
-    #[inline]
-    pub(crate) fn cross(self) -> f32 {
-        match self {
-            Self::MinWidth(value)
-            | Self::MaxWidth(value)
-            | Self::MinHeight(value)
-            | Self::MaxHeight(value) => value,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn with_cross(self, cross: f32) -> Self {
-        match self {
-            Self::MinWidth(_) => Self::MinWidth(cross),
-            Self::MaxWidth(_) => Self::MaxWidth(cross),
-            Self::MinHeight(_) => Self::MinHeight(cross),
-            Self::MaxHeight(_) => Self::MaxHeight(cross),
-        }
-    }
-
     fn discriminant(&self) -> u8 {
         match self {
             Self::MinWidth(_) => 0,
