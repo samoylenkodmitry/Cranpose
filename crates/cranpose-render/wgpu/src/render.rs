@@ -1469,8 +1469,8 @@ use image_draws::{
 #[cfg(test)]
 pub(crate) use shape_pipeline::ShapeVariant;
 pub(crate) use shape_pipeline::{
-    LINE_KINDS, RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ViewportSnap,
-    create_shape_pipeline,
+    LINE_KINDS, PackedShapeKey, RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns,
+    ViewportSnap, create_shape_pipeline,
 };
 use text_glyph_cache::{
     CachedGpuTextGlyphRun, GlyphRunBounds, MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS,

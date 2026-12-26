@@ -184,7 +184,7 @@ impl GpuRenderer {
             viewport,
         );
         for shape in &records.shapes {
-            if let Some(key) = super::ShapePipelineKey::from_bits(shape.entry) {
+            if let Some(key) = super::PackedShapeKey::unpack(shape.entry) {
                 self.pipelines.shape_pipelines.build_ahead(key);
             }
         }

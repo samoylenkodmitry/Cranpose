@@ -85,40 +85,15 @@ fn full_output(solid: SolidOutput) -> VertexOutput {
     return output;
 }
 
-// What a solid fill drawn flat needs: `SolidOutput` without the position
-// its fragments read from the fragment coordinate instead, the stroke vector
-// whose only use for a fill is the turned flag, and the arc vector, which
-// carries a fill's interior only for a batch that tests it and a solid batch
-// never does (see `ShapeVariant::of_segment`). A tiling GPU stores every
+// What a solid fill drawn flat under a clip needs: `SolidOutput` without the
+// position its fragments read from the fragment coordinate instead, the stroke
+// vector whose only use for a fill is the turned flag, and the arc vector,
+// which carries a fill's interior only for a batch that tests it and a solid
+// batch never does (see `ShapeVariant::of_segment`). A tiling GPU stores every
 // vector a vertex writes, so the lean set saves the vertex stage those stores.
-struct ClippedFillOutput {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) color: vec4<f32>,
-    @location(3) @interpolate(flat) rect: vec4<f32>,
-    @location(4) @interpolate(flat) radii: vec4<f32>,
-    @location(5) @interpolate(flat) clip_rect: vec4<f32>,
-}
-
-fn clipped_fill_output(full: VertexOutput) -> ClippedFillOutput {
-    return ClippedFillOutput(full.clip_position, full.color, full.rect, full.radii, full.clip_rect);
-}
-
-fn full_from_clipped_fill(fill: ClippedFillOutput) -> VertexOutput {
-    var solid: SolidOutput;
-    solid.clip_position = fill.clip_position;
-    solid.color = fill.color;
-    solid.world_pos = vec4<f32>(0.0, 0.0, vec2<f32>(UNDITHERED));
-    solid.rect = fill.rect;
-    solid.radii = fill.radii;
-    solid.clip_rect = fill.clip_rect;
-    solid.stroke_params = vec4<f32>(0.0);
-    solid.arc_params = vec4<f32>(0.0);
-    return full_output(solid);
-}
-
-// `ClippedFillOutput` under a rounded clip: the clip's radius, and `interior`,
-// a rect inside both the fill's corners and the clip's (see
-// `rounded_fill_interior`), whose pixels the fill covers whole.
+// It adds the clip's radius, zero for a rect clip, and `interior`, a rect
+// inside both the fill's corners and the clip's (see `rounded_fill_interior`),
+// whose pixels the fill covers whole.
 struct RoundedFillOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) color: vec4<f32>,
@@ -173,14 +148,34 @@ fn larger_rect(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
     return select(a, b, rect_area(b) > rect_area(a));
 }
 
+// A flat solid fill as the shared fragment code reads it.
+fn full_from_fill(
+    clip_position: vec4<f32>,
+    color: vec4<f32>,
+    rect: vec4<f32>,
+    radii: vec4<f32>,
+    clip_rect: vec4<f32>,
+) -> VertexOutput {
+    var solid: SolidOutput;
+    solid.clip_position = clip_position;
+    solid.color = color;
+    solid.world_pos = vec4<f32>(0.0, 0.0, vec2<f32>(UNDITHERED));
+    solid.rect = rect;
+    solid.radii = radii;
+    solid.clip_rect = clip_rect;
+    solid.stroke_params = vec4<f32>(0.0);
+    solid.arc_params = vec4<f32>(0.0);
+    return full_output(solid);
+}
+
 fn full_from_rounded_fill(fill: RoundedFillOutput) -> VertexOutput {
-    var clipped: ClippedFillOutput;
-    clipped.clip_position = fill.clip_position;
-    clipped.color = fill.color;
-    clipped.rect = fill.rect;
-    clipped.radii = fill.radii;
-    clipped.clip_rect = fill.clip_rect;
-    var output = full_from_clipped_fill(clipped);
+    var output = full_from_fill(
+        fill.clip_position,
+        fill.color,
+        fill.rect,
+        fill.radii,
+        fill.clip_rect,
+    );
     output.brush.z = bitcast<u32>(fill.clip_radius);
     return output;
 }
@@ -227,19 +222,19 @@ fn rounded_stroke_output(full: VertexOutput) -> RoundedStrokeOutput {
 }
 
 fn full_from_rounded_stroke(stroke: RoundedStrokeOutput) -> VertexOutput {
-    var clipped: ClippedFillOutput;
-    clipped.clip_position = stroke.clip_position;
-    clipped.color = stroke.color;
-    clipped.rect = stroke.rect;
-    clipped.radii = stroke.radii;
-    clipped.clip_rect = stroke.clip_rect;
-    var output = full_from_clipped_fill(clipped);
+    var output = full_from_fill(
+        stroke.clip_position,
+        stroke.color,
+        stroke.rect,
+        stroke.radii,
+        stroke.clip_rect,
+    );
     output.stroke_params = vec4<f32>(stroke.stroke_params.xy, 0.0, 0.0);
     output.brush.z = bitcast<u32>(stroke.stroke_params.z);
     return output;
 }
 
-// `ClippedFillOutput` without the clip an unclipped fill has none of.
+// `RoundedFillOutput` without the clip an unclipped fill has none of.
 struct PlainFillOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) color: vec4<f32>,
@@ -252,9 +247,7 @@ fn plain_fill_output(full: VertexOutput) -> PlainFillOutput {
 }
 
 fn full_from_plain_fill(plain: PlainFillOutput) -> VertexOutput {
-    return full_from_clipped_fill(
-        ClippedFillOutput(plain.clip_position, plain.color, plain.rect, plain.radii, vec4<f32>(0.0)),
-    );
+    return full_from_fill(plain.clip_position, plain.color, plain.rect, plain.radii, vec4<f32>(0.0));
 }
 
 struct DitheredFillOutput {
@@ -1141,16 +1134,6 @@ fn vs_record_plain_fill(
 ) -> PlainFillOutput {
     let record = shape_record(input);
     return plain_fill_output(placed_record_vertex(record, vertex_idx, instance));
-}
-
-@vertex
-fn vs_record_clipped_fill(
-    @builtin(vertex_index) vertex_idx: u32,
-    @builtin(instance_index) instance: u32,
-    input: ShapeRecordInput,
-) -> ClippedFillOutput {
-    let record = shape_record(input);
-    return clipped_fill_output(placed_record_vertex(record, vertex_idx, instance));
 }
 
 @vertex
@@ -2249,12 +2232,6 @@ fn fs_solid(input: SolidOutput) -> @location(0) vec4<f32> {
     return fragment();
 }
 
-@fragment
-fn fs_clipped_fill(input: ClippedFillOutput) -> @location(0) vec4<f32> {
-    frag = full_from_clipped_fill(input);
-    return fragment();
-}
-
 // A pixel inside both the fill's corners and its clip's takes the colour
 // whole, as the full ladder would give it, without either distance field.
 @fragment
@@ -2263,6 +2240,14 @@ fn fs_rounded_fill(input: RoundedFillOutput) -> @location(0) vec4<f32> {
     let interior = input.interior;
     let inside = (p.x >= interior.x) & (p.x <= interior.z) & (p.y >= interior.y) & (p.y <= interior.w);
     if (!SHAPE_DISCARD & inside) {
+        // Never true for a pixel inside. A discard here keeps Mali's compiler
+        // from reading the ladder's vectors for the pixels that skip it
+        // (Mali-G76: 1.0 cycle in place of 1.5). A backend with storage buffers
+        // draws against a depth buffer, where a program that can discard costs
+        // a Mali-G31 more.
+        if (!SHAPE_BANDS & (interior.x > interior.z)) {
+            discard;
+        }
         return input.color;
     }
     frag = full_from_rounded_fill(input);

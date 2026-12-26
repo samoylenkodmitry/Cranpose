@@ -10,7 +10,10 @@ use crate::{
     ablation::ShapeAblation,
     pipeline_compiler::PipelineCompiler,
     pipeline_recorder::PipelineRecorder,
-    render::{RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ShapeVariant},
+    render::{
+        PackedShapeKey, RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns,
+        ShapeVariant,
+    },
     run_store::PathLayout,
 };
 
@@ -36,7 +39,7 @@ fn fill(tier: RunTier, gradient: bool) -> ShapePipelineKey {
         tier,
         variant: ShapeVariant::of_segment(
             &segment,
-            SegmentClip::Tested,
+            SegmentClip::Untested,
             ShapeAblation::default(),
             false,
             (true, true),
@@ -354,27 +357,23 @@ fn webgl_reuses_built_clip_superset_without_building_narrower_clip_variant() {
         .collect();
     assert_eq!(
         recorded_shapes,
-        vec![rounded_stroke.to_bits(), rounded_trap.to_bits()],
+        [rounded_stroke, rounded_trap].map(|key| PackedShapeKey::from(key).bits()),
         "recorder must note the reused superset keys, not unbuilt narrow keys"
     );
 
     // When both Tested and Rounded are built, Untested picks the narrower Tested variant.
-    let tested_fill = shape_key(FRAGMENT_KIND_FILL, SegmentClip::Tested, false);
-    let rounded_fill = shape_key(FRAGMENT_KIND_FILL, SegmentClip::Rounded, false);
-    let untested_fill = shape_key(FRAGMENT_KIND_FILL, SegmentClip::Untested, false);
-    gl.build_ahead(tested_fill);
-    gl.build_ahead(rounded_fill);
-    assert!(!gl.ensure(untested_fill));
+    gl.build_ahead(tested_stroke);
+    assert!(!gl.ensure(untested_stroke));
     assert_eq!(
-        gl.get(untested_fill, PathLayout::Sides)
+        gl.get(untested_stroke, PathLayout::Sides)
             .map(|((key, _, _), fallback)| (*key, fallback)),
-        Some((tested_fill, false))
+        Some((tested_stroke, false))
     );
 
     // Depth interior keys have no rounded variant and never map to a clip superset.
     let interior_key = ShapePipelineKey {
         depth: ShapeDepth::Interior,
-        ..tested_fill
+        ..tested_stroke
     };
     assert_eq!(interior_key.clip_supersets(), [None, None]);
 

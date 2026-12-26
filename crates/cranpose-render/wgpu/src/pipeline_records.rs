@@ -135,7 +135,7 @@ pub(crate) fn encode_first_screen(
     viewport: (u32, u32),
 ) -> Option<Vec<u8>> {
     let mut bytes = FIRST_SCREEN.to_vec();
-    bytes.extend_from_slice(&crate::render::ShapePipelineKey::DISK_LAYOUT);
+    bytes.extend_from_slice(&crate::render::PackedShapeKey::DISK_LAYOUT);
     bytes.push(backend as u8);
     bytes.extend_from_slice(&viewport.0.to_le_bytes());
     bytes.extend_from_slice(&viewport.1.to_le_bytes());
@@ -174,7 +174,7 @@ pub(crate) fn decode_first_screen(
 ) -> PipelineRecords {
     let mut nearest: Option<(f64, PipelineRecords)> = None;
     while let Some((section, rest)) = parse_first_screen_section(bytes) {
-        if section.layout == crate::render::ShapePipelineKey::DISK_LAYOUT
+        if section.layout == crate::render::PackedShapeKey::DISK_LAYOUT
             && section.backend == backend as u8
         {
             let distance = size_distance(section.viewport, viewport);
@@ -204,12 +204,13 @@ pub(crate) fn first_screen_covered(
     let stands_in = crate::shape_pipelines::backend_uses_stand_ins(backend);
     let reuses_clip_superset = crate::shape_pipelines::backend_reuses_clip_superset(backend);
     let normalize_shape = |bits: u64| {
-        if stands_in {
-            crate::render::ShapePipelineKey::from_bits(bits)
-                .map_or(bits, |key| key.universal().to_bits())
-        } else {
-            bits
-        }
+        crate::render::PackedShapeKey::unpack(bits).map_or(bits, |key| {
+            if stands_in {
+                crate::render::PackedShapeKey::from(key.universal()).bits()
+            } else {
+                crate::render::PackedShapeKey::from(key).bits()
+            }
+        })
     };
     let shapes_ok = target.shapes.iter().all(|need| {
         let need_key = normalize_shape(need.entry);
@@ -221,9 +222,9 @@ pub(crate) fn first_screen_covered(
             return true;
         }
         reuses_clip_superset
-            && crate::render::ShapePipelineKey::from_bits(need_key).is_some_and(|key| {
+            && crate::render::PackedShapeKey::unpack(need_key).is_some_and(|key| {
                 key.clip_supersets().into_iter().flatten().any(|superset| {
-                    let bits = superset.to_bits();
+                    let bits = crate::render::PackedShapeKey::from(superset).bits();
                     have.shapes.iter().any(|got| got.entry == bits)
                 })
             })
@@ -245,7 +246,7 @@ pub(crate) fn upsert_first_screen(existing: &[u8], updated: &[u8], max_sets: usi
     if max_sets == 0 {
         return Vec::new();
     }
-    let layout = crate::render::ShapePipelineKey::DISK_LAYOUT;
+    let layout = crate::render::PackedShapeKey::DISK_LAYOUT;
     let replacement = parse_first_screen_section(updated)
         .filter(|(section, rest)| rest.is_empty() && section.layout == layout)
         .map(|(section, _)| ((section.backend, section.viewport), section.raw));
@@ -290,7 +291,7 @@ pub(crate) fn decode_visited(bytes: &[u8], backend: wgpu::Backend) -> PipelineRe
     let Some((&drawn_on, section)) = section.split_first() else {
         return PipelineRecords::default();
     };
-    if *layout != crate::render::ShapePipelineKey::DISK_LAYOUT || drawn_on != backend as u8 {
+    if *layout != crate::render::PackedShapeKey::DISK_LAYOUT || drawn_on != backend as u8 {
         return PipelineRecords::default();
     }
     decode(section)
@@ -324,7 +325,7 @@ pub(crate) fn merge_visited(
         return None;
     }
     let mut bytes = VISITED.to_vec();
-    bytes.extend_from_slice(&crate::render::ShapePipelineKey::DISK_LAYOUT);
+    bytes.extend_from_slice(&crate::render::PackedShapeKey::DISK_LAYOUT);
     bytes.push(backend as u8);
     let shaders: Vec<_> = merged.shaders.iter().map(Recorded::as_ref).collect();
     let fixed: Vec<_> = merged
