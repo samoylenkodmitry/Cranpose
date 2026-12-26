@@ -109,6 +109,81 @@ fn a_text_drawn_again_in_a_narrower_rect_reuses_its_quads() {
     assert_eq!(collected, 1, "a changed text writes its quads again");
 }
 
+// A text that moves by whole pixels under a clip that stands still: whole at
+// first, then past each edge of the clip and of the page, then whole again. Its
+// box changes its height on the way. A box too low for its letters cuts them.
+#[test]
+fn a_text_that_moves_past_the_edges_of_a_clip_is_cut_as_a_new_one_there() {
+    const PLACES: [(f32, f32, f32); 12] = [
+        (60.0, 8.0, 24.0),
+        (61.0, 9.0, 24.0),
+        (120.0, 9.0, 24.0),
+        (62.0, 9.0, 24.0),
+        (24.0, 9.0, 24.0),
+        (62.0, 9.0, 24.0),
+        (62.0, 1.0, 24.0),
+        (62.0, 9.0, 24.0),
+        (62.0, 24.0, 24.0),
+        (62.0, 9.0, 24.0),
+        (63.0, 9.0, 1.0),
+        (200.0, 9.0, 24.0),
+    ];
+    let window = Rect {
+        x: 40.0,
+        y: 6.0,
+        width: 120.0,
+        height: 28.0,
+    };
+    let layer = |clip| GraphicsLayer {
+        clip,
+        ..GraphicsLayer::default()
+    };
+    for (font_size, clip, scale) in [
+        (13.0, true, 1),
+        (14.0, true, 2),
+        (15.0, true, 3),
+        (16.0, false, 1),
+    ] {
+        let mut renderer = support::headless_renderer().expect("headless renderer");
+        let mut draw = |mut text: RenderNode, (x, y, height): (f32, f32, f32)| {
+            if let RenderNode::Primitive(entry) = &mut text
+                && let PrimitiveNode::Text(text) = &mut entry.node
+            {
+                text.rect = Rect {
+                    x: x - window.x,
+                    y: y - window.y,
+                    width: 90.0,
+                    height,
+                };
+            }
+            let window = RenderNode::Layer(Box::new(shared_test_support::layer_node(
+                Rect::from_size(window.size()),
+                ProjectiveTransform::translation(window.x, window.y),
+                layer(clip),
+                vec![text],
+            )));
+            renderer.scene_mut().describe(&page(vec![window]));
+            let frame =
+                renderer.capture_frame_with_scale(WIDTH * scale, HEIGHT * scale, scale as f32);
+            let stats = renderer.last_frame_stats().expect("frame stats");
+            let collected = stats.text_glyph_runs_collected;
+            (frame.expect("frame renders").pixels, collected)
+        };
+        let text = |node| text_node(node, "Ticker gjpq", text_rect(90.0), font_size);
+        let moving = text(1);
+        for (at, place) in PLACES.into_iter().enumerate() {
+            let (moved, collected) = draw(moving.clone(), place);
+            assert!(at == 0 || collected == 0, "the text keeps its quads");
+            let (new, _) = draw(text(100 + at), place);
+            assert!(
+                moved == new,
+                "{font_size} sp at {place:?}, clip {clip}, scale {scale}"
+            );
+            draw(moving.clone(), place);
+        }
+    }
+}
+
 #[test]
 fn a_frame_of_many_texts_keeps_their_quads_for_the_next() {
     let mut renderer = match support::headless_renderer_unencoded() {
