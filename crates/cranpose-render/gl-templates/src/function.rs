@@ -23,15 +23,19 @@ pub(crate) fn functions<'t>(lines: &[&'t str]) -> Vec<Function<'t>> {
                 start,
                 end: index,
             });
-        } else if !line.starts_with([' ', '#'])
-            && line.ends_with(") {")
-            && let Some((head, _)) = line.split_once('(')
-            && let Some(name) = head.split(' ').next_back()
-        {
+        } else if let Some(name) = signature(line) {
             open = Some((name, index));
         }
     }
     found
+}
+
+// The name of the function that `line` opens.
+pub(crate) fn signature(line: &str) -> Option<&str> {
+    if line.starts_with([' ', '#']) || !line.ends_with(") {") {
+        return None;
+    }
+    line.split_once('(')?.0.split(' ').next_back()
 }
 
 // Each function with whether a call of it does more than return a value: it

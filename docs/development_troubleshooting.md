@@ -23,7 +23,7 @@
 - `cargo ndk` may omit JSON artifact records; verify the executable's freshness, source inventory and native hash explicitly.
 - Match Android robot APKs to the emulator ABI; use `ORG_GRADLE_PROJECT_cranposeReleaseAbis=x86_64 just android-robot-build` for x86_64 emulators to avoid ARM translation during native startup.
 - Run browser builds through `just web`; host builds and invented wasm feature combinations do not validate the shipped browser.
-- A shader error of a release page shows names of a letter or two. Each `*.names` file under `target/wasm32-unknown-unknown/release/build/*/out/` lists them as `short long`; a page of `apps/desktop-demo/build-web.sh --fast` keeps the long ones.
+- A shader error of a release page shows names of a letter or two. Each `*.names` file under `target/wasm32-unknown-unknown/release/build/*/out/` lists them as `short long`, and a variable of a function as `short long function`; a page of `apps/desktop-demo/build-web.sh --fast` keeps the long ones.
 - Review lint autofixes across shipped ABIs and rustflags; a cast redundant on 64-bit can be required on 32-bit.
 - `just dep-budget` covers all shipped triples; inspect `WORKSPACE_DUPLICATE_DEBT` before proposing an unavailable dependency upgrade.
 - `just fmt` includes the isolated consumer workspace; `just doc` excludes colliding demo library names.
