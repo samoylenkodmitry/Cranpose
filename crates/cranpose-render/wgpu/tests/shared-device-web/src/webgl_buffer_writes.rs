@@ -5,7 +5,7 @@ use std::sync::{
 
 use wasm_bindgen::prelude::*;
 
-use crate::webgl_errors::{errors_while, text, webgl_device};
+use crate::webgl_errors::{create_wgsl_pipeline, errors_while, text, webgl_device};
 
 const WORDS: usize = 4;
 const BYTES: u64 = 16;
@@ -58,6 +58,36 @@ impl BufferWrites {
         self.pictures.push(picture);
     }
 
+    // Submits one draw into a texture.
+    fn draw(&self, pipeline: &wgpu::RenderPipeline) {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: Default::default(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            texture_binding_view_dimension: None,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Default::default(),
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        self.queue.submit([encoder.finish()]);
+    }
+
     fn buffer(&self, mapped_at_creation: bool) -> wgpu::Buffer {
         self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -95,7 +125,8 @@ fn words_of(picture: &wgpu::Buffer) -> Option<String> {
 // app may: the same range before each of two submits, then a part of it; a part
 // of a new buffer; over a copy that still waits for the submit; into a buffer
 // while it is mapped and after; into one that is freed before the submit; past
-// the end of one; and into an index buffer.
+// the end of one; into an index buffer; and into both kinds of buffer before each
+// of ten submits that draw, of which the first has another one behind it.
 #[wasm_bindgen]
 pub async fn webgl_buffer_writes(
     canvas: wgpu::web_sys::HtmlCanvasElement,
@@ -163,5 +194,18 @@ pub async fn webgl_buffer_writes(
         mapped_at_creation: false,
     });
     writes.write(&indices, 0, &[15; WORDS]);
+
+    let drawn = writes.buffer(false);
+    wgpu::enable_wgsl_on_gl();
+    let pipeline = create_wgsl_pipeline(&writes.device, "a draw");
+    for round in 0..10 {
+        writes.write(&drawn, u64::from(round % 4), &[16 + round]);
+        writes.write(&indices, u64::from(round % 4), &[16 + round]);
+        writes.draw(&pipeline);
+        if round == 0 {
+            writes.draw(&pipeline);
+        }
+    }
+    writes.keep(&drawn);
     Ok(writes)
 }
