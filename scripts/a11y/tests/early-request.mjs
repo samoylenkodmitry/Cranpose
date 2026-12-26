@@ -83,7 +83,7 @@ try {
     const module = modulesIn(first)[0].slice(1);
     // The server's own page and script come after the read of the newer page. The
     // early script and the page's import may each ask for the script before it.
-    const newer = documentOf(page.replaceAll(module, `newer-${module}`));
+    const newer = documentOf(page.replaceAll(module, module.replace("_bg.wasm", "2_bg.wasm")));
     const answers = {
         "/": [OWN_ANSWER, () => { answers[".js"] = []; return newer; }],
         ".js": [WRONG_ANSWER, WRONG_ANSWER],
