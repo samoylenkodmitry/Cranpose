@@ -65,15 +65,20 @@ pub(crate) fn current_thread_id() -> Option<i32> {
 
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod imp {
-    use std::path::Path;
+    use std::{path::Path, sync::LazyLock};
+
+    // The CPUs that are not among the slowest, for a machine that has some:
+    // read once, since the system's files name the same capacities as long as
+    // it runs.
+    static FAST_CPUS: LazyLock<Option<Vec<usize>>> =
+        LazyLock::new(|| fast_cpus(&read_cpu_capacities(Path::new("/sys/devices/system/cpu"))));
 
     pub(super) fn pin(role: &str) {
         if cranpose_core::DIAGNOSTICS.core_pin.parse::<u8>() == Some(0) {
             log::info!("[core-pin] {role}: disabled by CRANPOSE_CORE_PIN=0");
             return;
         }
-        let capacities = read_cpu_capacities(Path::new("/sys/devices/system/cpu"));
-        let Some(fast) = fast_cpus(&capacities) else {
+        let Some(fast) = &*FAST_CPUS else {
             log::debug!("[core-pin] {role}: symmetric or unpublished topology, not pinning");
             return;
         };
@@ -89,9 +94,9 @@ mod imp {
     const NICE_BEHIND_FRAMES: i32 = 10;
 
     pub(super) fn use_every_core() {
-        let capacities = read_cpu_capacities(Path::new("/sys/devices/system/cpu"));
-        if fast_cpus(&capacities).is_some()
-            && let Err(error) = run_on(capacities.iter().map(|&(cpu, _)| cpu))
+        // The system leaves out of the set the CPUs that it does not have.
+        if FAST_CPUS.is_some()
+            && let Err(error) = run_on(0..rustix::thread::CpuSet::MAX_CPU)
         {
             log::warn!("[core-pin] background thread: sched_setaffinity failed: {error}");
         }
