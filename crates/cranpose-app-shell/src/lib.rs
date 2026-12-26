@@ -783,10 +783,10 @@ where
         (self.app.app_context).enter(|| self.surfaces[0].needs_redraw_in_context(&self.app))
     }
 
-    /// Whether the content of the primary surface is stale. In contrast to
-    /// [`Self::needs_redraw`] this leaves out what the renderer asks for itself.
-    pub fn has_stale_content(&self) -> bool {
-        (self.app.app_context).enter(|| self.surfaces[0].has_stale_content_in_context(&self.app))
+    /// Whether a frame of the primary surface would draw something new now.
+    /// [`Self::needs_redraw`] also counts a renderer that only works on.
+    pub fn owes_new_pixels(&self) -> bool {
+        (self.app.app_context).enter(|| self.surfaces[0].owes_new_pixels_in_context(&self.app))
     }
 
     /// Marks the primary surface as dirty, indicating a redraw is needed.

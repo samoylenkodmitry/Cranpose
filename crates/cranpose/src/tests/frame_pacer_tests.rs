@@ -8,6 +8,8 @@ use crate::{
 mod paced_app;
 #[path = "queue_trial_tests.rs"]
 mod queue_trial;
+#[path = "still_frames.rs"]
+mod still_frames;
 
 use paced_app::{AnimatedApp, steps, waited};
 

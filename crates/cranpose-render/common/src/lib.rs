@@ -483,6 +483,13 @@ pub trait Renderer {
         false
     }
 
+    /// Returns whether the frame that [`Self::needs_frame_warmup`] asks for draws something new,
+    /// such as an effect whose pipeline landed. Another one only ends work of the renderer, so it
+    /// may wait for the next vsync.
+    fn warmup_draws(&self) -> bool {
+        self.needs_frame_warmup()
+    }
+
     /// Returns how long until the renderer needs a frame for cache work it held back, such as
     /// fills past a fresh fill limit: the platform wakes then for that frame.
     fn frame_warmup_due_in(&self) -> Option<std::time::Duration> {

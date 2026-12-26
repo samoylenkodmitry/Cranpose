@@ -151,8 +151,12 @@ impl PresentStatus {
     // it writes its account, so a pipeline that lands in between is only in
     // the landing, and the app it woke reads it there.
     pub(crate) fn warmup_due(&self) -> bool {
-        self.needs_frame_warmup.load(Ordering::Relaxed)
-            || self.landing_is(crate::pipeline_compiler::Landing::landed)
+        self.needs_frame_warmup.load(Ordering::Relaxed) || self.warmup_draws()
+    }
+
+    // Whether that frame draws a pipeline that landed or a fill held back.
+    pub(crate) fn warmup_draws(&self) -> bool {
+        self.landing_is(crate::pipeline_compiler::Landing::landed)
             || self.warmup_due_in() == Some(Duration::ZERO)
     }
 
