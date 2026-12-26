@@ -2027,49 +2027,9 @@ fn sorted_release_dependencies(table: &toml::Table) -> Vec<(&String, &toml::Valu
     entries
 }
 
-/// Assert a lockfile resolves every Cranpose crate from crates.io.
-///
-/// `apps/isolated-demo` is the canary that proves a release is consumable by
-/// an outside project, so its lockfile has to pin the *published* crates. A
-/// local `[patch]` -- the one `cargo xtask binary-size
-/// --patch-workspace-cranpose` applies -- makes cargo drop the `source` and
-/// `checksum` lines, which silently turns the canary into a path build that
-/// verifies nothing.
-fn check_published_lock(
-    path: &Path,
-    relative: &str,
-    workspace_version: &str,
-    failures: &mut Vec<String>,
-) -> Result<(), String> {
-    let lockfile = load_toml(path)?;
-    let packages = lock_packages(&lockfile, published_release_crates(&lockfile));
-    if packages.is_empty() {
-        failures.push(format!("{relative} locks no cranpose packages"));
-        return Ok(());
-    }
-
-    for package in &packages {
-        let name = &package.name;
-        if package.source.as_deref() != Some(CRATES_IO_SOURCE) {
-            let origin = package.source.as_deref().unwrap_or("a local path");
-            failures.push(format!(
-                "{relative} resolves {name} from {origin}, expected the published crate at {CRATES_IO_SOURCE}"
-            ));
-        } else if package.checksum.is_none() {
-            failures.push(format!("{relative} package {name} has no checksum"));
-        }
-        if package.version.as_deref() != Some(workspace_version) {
-            failures.push(format!(
-                "{relative} package {name} is {}, expected {workspace_version}",
-                display_version(&package.version)
-            ));
-        }
-    }
-    Ok(())
-}
-
-// `just versions`: workspace, lockfile and `apps/isolated-demo` agree on one
-// cranpose package version, and each requirement on a fork is exact.
+// `just versions`: workspace and lockfile agree on one cranpose package version,
+// `apps/isolated-demo` on it or on the one released before it, and each
+// requirement on a fork is exact.
 fn check_versions() -> Result<(), String> {
     let root = workspace_root()?;
     check_versions_at(&root)
@@ -2104,13 +2064,7 @@ fn check_versions_at(root: &Path) -> Result<(), String> {
     )?;
     check_member_manifest_versions(root, &mut failures);
     check_fork_requirements(root, &root_manifest, &mut failures)?;
-    check_isolated_demo_manifest_versions(root, &workspace_version, &mut failures)?;
-    check_published_lock(
-        &root.join("apps/isolated-demo/Cargo.lock"),
-        "apps/isolated-demo/Cargo.lock",
-        &workspace_version,
-        &mut failures,
-    )?;
+    isolated_demo_versions::check(root, &workspace_version, &mut failures)?;
 
     if failures.is_empty() {
         println!("cranpose package versions are aligned at {workspace_version}");
@@ -2210,29 +2164,6 @@ fn all_dependency_tables(manifest: &toml::Value) -> Vec<&toml::Table> {
         .chain(targets)
         .flat_map(|scope| KINDS.iter().filter_map(|kind| scope.get(*kind)?.as_table()))
         .collect()
-}
-
-/// `apps/isolated-demo`'s manifest must also pin `workspace_version` for
-/// every cranpose dependency, in `[dependencies]` and any
-/// `[target.'cfg(..)'.dependencies]`.
-fn check_isolated_demo_manifest_versions(
-    root: &Path,
-    workspace_version: &str,
-    failures: &mut Vec<String>,
-) -> Result<(), String> {
-    let isolated_manifest = load_toml(&root.join("apps/isolated-demo/Cargo.toml"))?;
-    for table in dependency_tables(&isolated_manifest) {
-        for (name, spec) in sorted_release_dependencies(table) {
-            let version = dependency_version(spec);
-            if version.as_deref() != Some(workspace_version) {
-                failures.push(format!(
-                    "apps/isolated-demo dependency {name} is {}, expected {workspace_version}",
-                    display_version(&version)
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2976,6 +2907,7 @@ mod complexity_gate;
 mod duplicate_debt;
 mod duplication_gate;
 mod forked_crates;
+mod isolated_demo_versions;
 mod lock_versions;
 mod test_layout;
 mod thread_local_budget;
