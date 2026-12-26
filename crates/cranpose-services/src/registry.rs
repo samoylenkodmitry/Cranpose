@@ -139,6 +139,8 @@ impl Drop for TestServiceGuard {
         crate::audio::clear_platform_audio();
         crate::camera::clear_platform_camera();
         crate::device_auth::set_platform_device_authenticator(None);
+        crate::drag_and_drop::clear_platform_drag_and_drop();
+        crate::drag_and_drop::clear_drag_and_drop_events();
         crate::haptics::clear_platform_haptics();
         crate::image_picker::clear_platform_image_picker();
         crate::media::clear_platform_media_player();

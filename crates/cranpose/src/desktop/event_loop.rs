@@ -142,6 +142,9 @@ mod frame_telemetry;
 use frame_telemetry::log_desktop_frame_telemetry;
 #[path = "focus_change.rs"]
 mod focus_change;
+#[path = "gpu_start.rs"]
+mod gpu_start;
+use gpu_start::{GpuStart, OpenedGpu, request_primary_device};
 #[path = "held_modifiers.rs"]
 mod held_modifiers;
 #[path = "held_press.rs"]
@@ -549,7 +552,7 @@ struct App {
     options_probe: Option<super::accessibility_options::OptionsProbe>,
     vsync_interval: Duration,
     exiting: bool,
-    file_drops: super::incoming::FileDrops,
+    drag_and_drop: super::drag_and_drop::DesktopDragAndDrop,
 }
 
 #[expect(clippy::multiple_inherent_impl, reason = "device loss in its module")]
@@ -640,7 +643,7 @@ impl App {
                 )
             ))]
             native_menus: super::menus::NativeMenus::default(),
-            device_loss: device_loss::DeviceLoss::new(event_proxy),
+            device_loss: device_loss::DeviceLoss::new(event_proxy.clone()),
             primary_initial_present_pending: false,
             post_frame0: post_frame0::PostFrame0::Pending,
             #[cfg(target_os = "macos")]
@@ -649,7 +652,7 @@ impl App {
             options_probe,
             vsync_interval: default_vsync_interval(),
             exiting: false,
-            file_drops: super::incoming::FileDrops::default(),
+            drag_and_drop: super::drag_and_drop::DesktopDragAndDrop::new(event_proxy),
         }
     }
 
@@ -2732,6 +2735,35 @@ impl App {
         }
     }
 
+    fn deliver_native_surface_event(
+        &mut self,
+        app: &mut AppShell<WgpuRenderer>,
+        event_loop: &dyn ActiveEventLoop,
+        native: &NativeWindowSurface,
+        event: WindowEvent,
+    ) -> Option<WindowEvent> {
+        let Some(mut surface) = native_surface(app, native) else {
+            return Some(event);
+        };
+        if self
+            .drag_and_drop
+            .handle(event_loop, native.window.as_ref(), &event, &mut surface)
+        {
+            return None;
+        }
+        match event {
+            WindowEvent::KeyboardInput { event, .. } => {
+                dispatch_keyboard_input(&mut surface, self.current_modifiers, event);
+            }
+            WindowEvent::Ime(ime_event) => dispatch_ime_event(&mut surface, ime_event),
+            WindowEvent::PointerLeft { .. } if native.active_drag.is_none() => {
+                surface.cancel_gesture_unless_pressed();
+            }
+            event => return Some(event),
+        }
+        None
+    }
+
     fn native_window_event(
         &mut self,
         app: &mut AppShell<WgpuRenderer>,
@@ -2746,8 +2778,7 @@ impl App {
         if let Some(label) = native_window_lifecycle_event(&event) {
             trace_native_window!("event {label} key={:?}", native.key);
         }
-        let Some(event) = deliver_native_surface_event(app, native, self.current_modifiers, event)
-        else {
+        let Some(event) = self.deliver_native_surface_event(app, event_loop, native, event) else {
             return (true, NativeWindowEventSettlement::default());
         };
         match event {
@@ -4031,28 +4062,6 @@ fn restore_pointer_icon_the_window_system_drew_over(
     }
 }
 
-fn deliver_native_surface_event(
-    app: &mut AppShell<WgpuRenderer>,
-    native: &NativeWindowSurface,
-    current_modifiers: winit::keyboard::ModifiersState,
-    event: WindowEvent,
-) -> Option<WindowEvent> {
-    let Some(mut surface) = native_surface(app, native) else {
-        return Some(event);
-    };
-    match event {
-        WindowEvent::KeyboardInput { event, .. } => {
-            dispatch_keyboard_input(&mut surface, current_modifiers, event);
-        }
-        WindowEvent::Ime(ime_event) => dispatch_ime_event(&mut surface, ime_event),
-        WindowEvent::PointerLeft { .. } if native.active_drag.is_none() => {
-            surface.cancel_gesture_unless_pressed();
-        }
-        event => return Some(event),
-    }
-    None
-}
-
 fn initial_present_redraw_needed(initial_present_pending: bool, redraw_pending: bool) -> bool {
     initial_present_pending && !redraw_pending
 }
@@ -4318,6 +4327,8 @@ impl ApplicationHandler for App {
             self.about_to_wait(event_loop);
             return;
         }
+        self.drag_and_drop
+            .drain_outgoing(event_loop, self.window.as_deref());
         self.handle_primary_frame_requested(event_loop);
     }
 
@@ -4573,13 +4584,12 @@ impl ApplicationHandler for App {
 
         let mut sync_native_windows_after_event = false;
         self.frame_inputs.note(&event);
+        let dnd = &mut self.drag_and_drop;
+        if dnd.handle(event_loop, &**window, &event, &mut app.primary()) {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => self.begin_exit(event_loop),
-            ref drag @ (WindowEvent::DragEntered { .. }
-            | WindowEvent::DragDropped { .. }
-            | WindowEvent::DataTransferReceived { .. }) => {
-                self.file_drops.handle(event_loop, drag);
-            }
             WindowEvent::SurfaceResized(new_size) => {
                 apply_primary_surface_resize(
                     app,
@@ -4969,64 +4979,6 @@ impl ApplicationHandler for App {
         });
         event_loop.set_control_flow(control_flow);
     }
-}
-
-/// The device a desktop app's primary window draws with, requested on a
-/// thread of its own as the app starts, while the platform starts its event
-/// loop: on an Apple M5 the device took 10 to 12 ms, and the event loop
-/// 40 ms before the window could be made.
-struct GpuStart(Option<std::thread::JoinHandle<Option<OpenedGpu>>>);
-
-struct OpenedGpu {
-    instance: wgpu::Instance,
-    adapter: wgpu::Adapter,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-}
-
-impl GpuStart {
-    fn open(requirements: crate::gpu_context::GpuRequirements) -> Self {
-        let opening = std::thread::Builder::new()
-            .name("cranpose-gpu-start".into())
-            .spawn(move || {
-                let instance = crate::wgpu_surface::new_instance();
-                let adapter = crate::wgpu_surface::request_adapter(&instance, None).ok()?;
-                let (device, queue) = request_primary_device(&adapter, requirements).ok()?;
-                Some(OpenedGpu {
-                    instance,
-                    adapter,
-                    device,
-                    queue,
-                })
-            });
-        Self(opening.ok())
-    }
-
-    /// The opened GPU with `window`'s surface, when its adapter presents to
-    /// that surface.
-    fn for_window(
-        &mut self,
-        window: &Arc<dyn Window>,
-    ) -> Option<(OpenedGpu, wgpu::Surface<'static>)> {
-        let gpu = self.0.take()?.join().ok()??;
-        let surface = gpu.instance.create_surface(Arc::clone(window)).ok()?;
-        surface.keep_presented_images(true);
-        gpu.adapter
-            .is_surface_supported(&surface)
-            .then_some((gpu, surface))
-    }
-}
-
-// The device the primary window draws with, on `adapter`.
-fn request_primary_device(
-    adapter: &wgpu::Adapter,
-    requirements: crate::gpu_context::GpuRequirements,
-) -> Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError> {
-    let features =
-        cranpose_render_wgpu::optional_device_features(adapter) | requirements.features_on(adapter);
-    let limits = requirements.limits_on(adapter, wgpu::Limits::default());
-    let desc = crate::gpu_limits::device_descriptor("Main Device", features, limits);
-    pollster::block_on(adapter.request_device(&desc))
 }
 
 /// Runs a desktop Compose application with wgpu rendering.

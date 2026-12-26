@@ -10,6 +10,7 @@ pub(crate) mod bundled_assets;
 pub(crate) mod capture_files;
 pub(crate) mod cursor;
 mod display_mode;
+pub(crate) mod drag_and_drop;
 pub(crate) mod event_loop;
 mod event_loop_builder;
 mod frame_wake;

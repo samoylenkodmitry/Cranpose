@@ -123,7 +123,7 @@ const FRAGMENT_SGSR_COMMON: &str = r"
 uniform vec4 clamp_bounds;
 uniform vec2 inv_tex_size;
 uniform float sharpness;
-vec3 sgsr_sample(vec2 pos) {
+vec3 sgsr_sample(vec2 pos, float amount) {
     vec2 lo = clamp_bounds.xy;
     vec2 hi = clamp_bounds.zw;
     vec3 e = sample_rgb(clamp(pos, lo, hi));
@@ -139,20 +139,35 @@ vec3 sgsr_sample(vec2 pos) {
     float gate = smoothstep(NOISE_FLOOR, NOISE_FLOOR * 3.0, max_contrast);
     float adapt = 1.0 - 0.35 * max_contrast;
     vec3 avg = 0.25 * (b + d + f + h);
-    float gain = 0.65 * clamp(sharpness, 0.0, 2.0) * gate * adapt;
+    float gain = 0.65 * clamp(amount, 0.0, 2.0) * gate * adapt;
     return clamp(e + (e - avg) * gain, mn, mx);
 }
 ";
 
 pub(super) const FRAGMENT_SGSR: &str = r"
 void main() {
-    color = vec4(linear(sgsr_sample(uv)), 1.0);
+    color = vec4(linear(sgsr_sample(uv, sharpness)), 1.0);
 }
 ";
 
+// Restricts 5-tap SGSR to the full-density center and a smooth transition halo so peripheral
+// foveated regions (where encoded texels are already heavily stretched) take a coherent 1-tap path.
 pub(super) const FRAGMENT_FOVEATED_SGSR: &str = r"
 void main() {
-    color = vec4(linear(sgsr_sample(foveated_uv(uv))), 1.0);
+    vec2 pos = foveated_uv(uv);
+    float x = mix(uv.x, 1.0 - uv.x, mirror);
+    float edge = max(
+        max(max(unwarp[0].x - x, x - unwarp[0].y), 0.0),
+        max(max(unwarp[3].x - uv.y, uv.y - unwarp[3].y), 0.0)
+    );
+    vec3 rgb;
+    if (edge >= 0.12) {
+        rgb = sample_rgb(clamp(pos, clamp_bounds.xy, clamp_bounds.zw));
+    } else {
+        float weight = 1.0 - smoothstep(0.04, 0.12, edge);
+        rgb = sgsr_sample(pos, sharpness * weight);
+    }
+    color = vec4(linear(rgb), 1.0);
 }
 ";
 

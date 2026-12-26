@@ -12,6 +12,7 @@ use cranpose_foundation::{
 
 use crate::{
     density::{Density, density_by_id},
+    layout::modifier_chain_measure::{LeafHoldRequest, LeafMeasure, register_one_leaf_measure},
     text::{
         AnnotatedString, PreparedTextLayout, RenderString, SharedTextStyle, TextLayoutOptions,
         TextStyle, layout_cache::CacheAdmission,
@@ -429,16 +430,61 @@ impl TextModifierNode {
         crate::text::measure::min_intrinsic_text_width(&annotated, &self.style)
     }
 
-    fn measure_layout(&self, bounds: TextBounds) -> (Size, cranpose_ui_layout::AlignmentLines) {
+    #[inline]
+    fn measure_cached_layout(&self, bounds: TextBounds, lookup: HoldLookup) -> CachedTextMeasure {
         let now = LayoutStamp::now();
         let align = self.style.paragraph_style.text_align;
         self.with_cache_mut(|cache| {
-            if let Some(measured) = cache.measure_in(bounds, now, align) {
-                return measured;
+            let (size, alignment_lines) =
+                if let Some(measured) = cache.measure_in(bounds, now, align) {
+                    measured
+                } else {
+                    self.lay_out(cache, bounds, now);
+                    cache.measure_latest()
+                };
+            let kept = match lookup {
+                HoldLookup::Find => cache.find_kept(bounds, now),
+                HoldLookup::Skip => None,
+            };
+            CachedTextMeasure {
+                size,
+                alignment_lines,
+                kept,
             }
-            self.lay_out(cache, bounds, now);
-            cache.measure_latest()
         })
+    }
+
+    pub(crate) fn measure_text_node(
+        &self,
+        constraints: Constraints,
+        hold: LeafHoldRequest,
+    ) -> LeafMeasure {
+        let lookup = match hold {
+            LeafHoldRequest::Skip => HoldLookup::Skip,
+            LeafHoldRequest::IfUnchanged => {
+                if self.take_changed() {
+                    HoldLookup::Skip
+                } else {
+                    HoldLookup::Find
+                }
+            }
+            LeafHoldRequest::Compute => {
+                let _: bool = self.take_changed();
+                HoldLookup::Find
+            }
+        };
+        let bounds = self.bounds(constraints);
+        let measured = self.measure_cached_layout(bounds, lookup);
+        let density_px = self.density_px();
+        let size = fit_text_size(measured.size, constraints, density_px);
+        let hold = measured
+            .kept
+            .and_then(|kept| text_constraints_hold(constraints, bounds, size, kept, density_px));
+        LeafMeasure {
+            size,
+            alignment_lines: measured.alignment_lines,
+            hold,
+        }
     }
 
     // Returns the text drawn for `rect` without allocating an
@@ -580,6 +626,7 @@ impl TextModifierNode {
         density: Density,
         self_handle: WeakNodeHandle<Self>,
     ) -> Self {
+        register_one_leaf_measure(measure_text_node_leaf);
         let packed = pack_text_state(text, options.normalized(), density);
         let initial_flags = encode_source_bits(CacheAdmission::First, packed.overflow_kind);
         Self {
@@ -669,6 +716,85 @@ impl TextModifierNode {
             cache.latest_size(now).unwrap_or_default()
         })
     }
+
+    fn intrinsic_height(&self, width: f32) -> f32 {
+        self.pixel_size(self.measure_text_content((0.0, intrinsic_width(width))))
+            .height
+    }
+}
+
+struct CachedTextMeasure {
+    size: Size,
+    alignment_lines: cranpose_ui_layout::AlignmentLines,
+    kept: Option<(Size, cranpose_ui_layout::BoundRange)>,
+}
+
+#[inline]
+fn fit_text_size(text_size: Size, constraints: Constraints, density_px: f32) -> Size {
+    // A length at the max or past it stays there however it rounds up.
+    let fit = |text: f32, min: f32, max: f32| {
+        if text >= max {
+            max
+        } else {
+            cranpose_ui_layout::ceil_to_grid(text, density_px).clamp(min, max)
+        }
+    };
+    Size {
+        width: fit(
+            text_size.width,
+            constraints.min_width,
+            constraints.max_width,
+        ),
+        height: fit(
+            text_size.height,
+            constraints.min_height,
+            constraints.max_height,
+        ),
+    }
+}
+
+fn text_constraints_hold(
+    constraints: Constraints,
+    bounds: TextBounds,
+    size: Size,
+    (text_size, max_widths): (Size, cranpose_ui_layout::BoundRange),
+    density_px: f32,
+) -> Option<cranpose_ui_layout::ConstraintsHold> {
+    // Constraints that neither end the measured size cut leave the text
+    // its own; at an end of theirs the size may be cut.
+    let own = |size: f32, text: f32, (min, max): (f32, f32)| {
+        (min < size && size < max)
+            || size.to_bits() == cranpose_ui_layout::ceil_to_grid(text, density_px).to_bits()
+    };
+    if !own(size.width, text_size.width, bounds.widths)
+        || !own(
+            size.height,
+            text_size.height,
+            (constraints.min_height, constraints.max_height),
+        )
+    {
+        return None;
+    }
+    let mut height = cranpose_ui_layout::AxisHold::sized(size.height);
+    // A text that scales down fits the max height it was given.
+    if bounds.max_height.is_finite() {
+        height.max = height
+            .max
+            .intersect(cranpose_ui_layout::BoundRange::exactly(bounds.max_height))?;
+    }
+    Some(cranpose_ui_layout::ConstraintsHold {
+        width: cranpose_ui_layout::AxisHold {
+            min: cranpose_ui_layout::BoundRange::exactly(constraints.min_width),
+            max: cranpose_ui_layout::BoundRange::from(size.width).intersect(max_widths)?,
+        },
+        height,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HoldLookup {
+    Skip,
+    Find,
 }
 
 impl Drop for TextModifierNode {
@@ -736,37 +862,8 @@ impl LayoutModifierNode for TextModifierNode {
             return None;
         }
         let bounds = self.bounds(constraints);
-        let (text_size, max_widths) = self.cached_widths(bounds)?;
-        // Constraints that neither end the measured size cut leave the text
-        // its own; at an end of theirs the size may be cut.
-        let density_px = self.density_px();
-        let own = |size: f32, text: f32, (min, max): (f32, f32)| {
-            (min < size && size < max)
-                || size.to_bits() == cranpose_ui_layout::ceil_to_grid(text, density_px).to_bits()
-        };
-        if !own(size.width, text_size.width, bounds.widths)
-            || !own(
-                size.height,
-                text_size.height,
-                (constraints.min_height, constraints.max_height),
-            )
-        {
-            return None;
-        }
-        let mut height = cranpose_ui_layout::AxisHold::sized(size.height);
-        // A text that scales down fits the max height it was given.
-        if bounds.max_height.is_finite() {
-            height.max = height
-                .max
-                .intersect(cranpose_ui_layout::BoundRange::exactly(bounds.max_height))?;
-        }
-        Some(cranpose_ui_layout::ConstraintsHold {
-            width: cranpose_ui_layout::AxisHold {
-                min: cranpose_ui_layout::BoundRange::exactly(constraints.min_width),
-                max: cranpose_ui_layout::BoundRange::from(size.width).intersect(max_widths)?,
-            },
-            height,
-        })
+        let kept = self.cached_widths(bounds)?;
+        text_constraints_hold(constraints, bounds, size, kept, self.density_px())
     }
 
     fn measure(
@@ -775,31 +872,10 @@ impl LayoutModifierNode for TextModifierNode {
         _measurable: &dyn Measurable,
         constraints: Constraints,
     ) -> cranpose_ui_layout::LayoutModifierMeasureResult {
-        let (text_size, alignment_lines) = self.measure_layout(self.bounds(constraints));
-        let density_px = self.density_px();
-        // A length at the max or past it stays there however it rounds up.
-        let fit = |text: f32, min: f32, max: f32| {
-            if text >= max {
-                max
-            } else {
-                cranpose_ui_layout::ceil_to_grid(text, density_px).clamp(min, max)
-            }
-        };
-        let size = Size {
-            width: fit(
-                text_size.width,
-                constraints.min_width,
-                constraints.max_width,
-            ),
-            height: fit(
-                text_size.height,
-                constraints.min_height,
-                constraints.max_height,
-            ),
-        };
+        let measured = self.measure_text_node(constraints, LeafHoldRequest::Skip);
 
-        cranpose_ui_layout::LayoutModifierMeasureResult::with_size(size)
-            .with_alignment_lines(alignment_lines)
+        cranpose_ui_layout::LayoutModifierMeasureResult::with_size(measured.size)
+            .with_alignment_lines(measured.alignment_lines)
     }
 
     fn min_intrinsic_width(
@@ -822,14 +898,22 @@ impl LayoutModifierNode for TextModifierNode {
     }
 
     fn min_intrinsic_height(&self, _measurable: &dyn Measurable, width: f32, _density: f32) -> f32 {
-        self.pixel_size(self.measure_text_content((0.0, intrinsic_width(width))))
-            .height
+        self.intrinsic_height(width)
     }
 
     fn max_intrinsic_height(&self, _measurable: &dyn Measurable, width: f32, _density: f32) -> f32 {
-        self.pixel_size(self.measure_text_content((0.0, intrinsic_width(width))))
-            .height
+        self.intrinsic_height(width)
     }
+}
+
+fn measure_text_node_leaf(
+    node: &dyn ModifierNode,
+    constraints: Constraints,
+    hold: LeafHoldRequest,
+) -> Option<LeafMeasure> {
+    node.as_any()
+        .downcast_ref::<TextModifierNode>()
+        .map(|text| text.measure_text_node(constraints, hold))
 }
 
 // The max width an intrinsic height is asked at; a width that is not positive

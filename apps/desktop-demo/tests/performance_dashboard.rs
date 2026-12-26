@@ -1784,6 +1784,29 @@ fn every_card_with_pages_says_whether_their_first_frames_compare_with_a_newer_ru
 }
 
 #[test]
+fn every_card_with_pages_says_how_their_files_were_sent() {
+    let texts = [
+        "Files of a page: sent without compression in this run",
+        "Files of a page: the harness sends them compressed with gzip",
+    ];
+    let compressed = LINUX_V2_AND_ALL_CARDS_INDEX
+        .replace(r#""protocol": {"#, r#""protocol": {"page_files": "gzip", "#);
+    for (index, cards) in [
+        (LINUX_V2_AND_ALL_CARDS_INDEX, [3, 0]),
+        (compressed.as_str(), [0, 3]),
+    ] {
+        let labels = labels_of(index, FrameSource::Files(Rc::default()));
+        let shown = texts.map(|text| {
+            labels
+                .iter()
+                .filter(|label| label.starts_with(text))
+                .count()
+        });
+        assert_eq!(shown, cards, "{labels:?}");
+    }
+}
+
+#[test]
 fn every_phone_card_tells_whether_its_first_frames_compare_with_a_newer_run() {
     let run = |file: &str, kind: &str, clock: &str| {
         format!(

@@ -1,10 +1,13 @@
 //! The measure of a layout node through its modifier chain and measure
 //! policy.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::OnceLock};
 
 use cranpose_core::{Applier, NodeError, NodeId};
-use cranpose_ui_layout::{AlignmentLines, Constraints, MeasurableList, Measurables, Placement};
+use cranpose_foundation::ModifierNode;
+use cranpose_ui_layout::{
+    AlignmentLines, Constraints, ConstraintsHold, MeasurableList, Measurables, Placement,
+};
 
 use super::{
     CacheQuery, LayoutBuilderState, LayoutNodeContext, LayoutNodeVisit, LayoutRuntimeState,
@@ -21,6 +24,35 @@ use crate::{
     modifier::{Point, Size},
     widgets::nodes::{HoldDemand, LayoutNode, LayoutParts, MeasuredHold},
 };
+
+// How much work a registered single-node leaf measure performs to build a
+// `ConstraintsHold`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeafHoldRequest {
+    Skip,
+    IfUnchanged,
+    Compute,
+}
+
+// Output of a self-contained single-node leaf measure that replaces policy +
+// coordinator traversal when registered.
+pub(crate) struct LeafMeasure {
+    pub(crate) size: Size,
+    pub(crate) alignment_lines: AlignmentLines,
+    pub(crate) hold: Option<ConstraintsHold>,
+}
+
+type OneLeafMeasureFn = fn(&dyn ModifierNode, Constraints, LeafHoldRequest) -> Option<LeafMeasure>;
+
+// Populated once a leaf provider (such as `TextModifierNode`) is instantiated,
+// keeping a static link edge out of binaries that construct none.
+static ONE_LEAF_MEASURE: OnceLock<OneLeafMeasureFn> = OnceLock::new();
+
+pub(crate) fn register_one_leaf_measure(measure: OneLeafMeasureFn) {
+    if ONE_LEAF_MEASURE.get().is_none() {
+        ONE_LEAF_MEASURE.get_or_init(|| measure);
+    }
+}
 
 // A node as its measure reaches it.
 #[derive(Clone, Copy)]
@@ -379,10 +411,67 @@ impl LayoutBuilderState {
             );
         }
 
+        self.measure_through_non_direct_chain(
+            parent,
+            children,
+            &scope,
+            prev_geometry,
+            (chain, constraints, hold_demand),
+            placements,
+        )
+    }
+
+    // Out of line so `Direct` and `Bypass` nodes in `measure_changed_layout_parts`
+    // keep their exact register layout while non-direct chains can fast-path
+    // single `TextModifierNode` leaves before building a `CoordinatorFrame`.
+    #[inline(never)]
+    fn measure_through_non_direct_chain(
+        self: &Rc<Self>,
+        parent: MeasuredParent<'_>,
+        children: Measurables<'_>,
+        scope: &crate::density::DensityMeasureScope,
+        prev_geometry: (Size, Point),
+        (chain, constraints, hold_demand): (ModifierChainInputs, Constraints, HoldDemand),
+        placements: &mut Vec<Placement>,
+    ) -> ModifierChainMeasurement {
+        let leaf = if !chain.window_root
+            && parent.runtime_state.child_states().is_empty()
+            && let Some(measure_leaf) = ONE_LEAF_MEASURE.get().copied()
+            && let Some(node) = parent.runtime_state.coordinator_chain.one_layout_node()
+            && let Ok(borrowed) = node.try_borrow()
+        {
+            let hold_request = match hold_demand {
+                HoldDemand::Skip => LeafHoldRequest::Skip,
+                HoldDemand::Once => LeafHoldRequest::IfUnchanged,
+                HoldDemand::Retry => LeafHoldRequest::Compute,
+            };
+            measure_leaf(&*borrowed, constraints, hold_request)
+        } else {
+            None
+        };
+        if let Some(leaf) = leaf {
+            let outcome = self.settle_children(parent, ChildPlacements::new(placements));
+            return ModifierChainMeasurement {
+                size: leaf.size,
+                seen_size: leaf.size,
+                inner_size: None,
+                alignment_lines: leaf.alignment_lines,
+                content_offset: Point::default(),
+                offset: Point::default(),
+                own_size: OwnSize::AsSeen,
+                hold: MeasuredHold {
+                    hold: leaf.hold,
+                    alone: false,
+                },
+                ignores_child_sizes: false,
+                invalidations: 0,
+                outcome,
+            };
+        }
         let mut measurement = measure_through_general_chain(
             (self, parent),
             children,
-            &scope,
+            scope,
             (chain, constraints, hold_demand),
             prev_geometry,
             &mut *placements,
@@ -390,12 +479,17 @@ impl LayoutBuilderState {
         // The window root node is a layout modifier that no direct chain
         // holds, so a window root measures here.
         if chain.window_root {
+            let child_list = ChildMeasurableList::new(
+                parent.runtime_state.child_states(),
+                self,
+                ChildPass::Measure,
+            );
             place_popup_layer(&child_list, &measurement, placements);
             measurement.seen_size = Size::default();
             measurement.own_size = OwnSize::InLayoutState;
             measurement.alignment_lines = AlignmentLines::default();
         } else if let Some(centered) = self.center_node(
-            node_id,
+            parent.node_id,
             measurement.size,
             constraints,
             chain.density.density(),

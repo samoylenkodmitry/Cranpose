@@ -89,6 +89,7 @@ pub(crate) fn register(app: android_activity::AndroidApp, capabilities: &AppCapa
         amplitude_control: AtomicU8::new(0),
         queue: haptics_queue,
     }));
+    super::drag_and_drop::register(app.clone());
     set_platform_share_sheet(Rc::new(AndroidShareSheet { app: app.clone() }));
     super::notifier::install_activity(app.clone());
     set_platform_network_monitor(Arc::new(AndroidNetworkMonitor { app: app.clone() }));
@@ -373,6 +374,8 @@ pub(crate) fn apply_pending_platform_signals(
             shell.set_safe_area(env.safe_area());
         }
     }
+
+    super::drag_and_drop::drain_into_shell(app, shell);
 }
 
 const HAPTIC_QUEUE_CAPACITY: usize = 8;

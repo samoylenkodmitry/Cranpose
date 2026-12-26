@@ -29,6 +29,8 @@ pub(crate) mod display_link;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod downloads;
 #[cfg(feature = "renderer-wgpu")]
+pub(crate) mod drag_and_drop;
+#[cfg(feature = "renderer-wgpu")]
 pub(crate) mod event_loop;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod file_picker;

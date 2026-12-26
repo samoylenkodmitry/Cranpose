@@ -29,6 +29,11 @@ use crate::{
     shell_frame::DevOverlay, shell_input::extra_pointers::IndependentPointers,
 };
 
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "external drag routing in its own module"
+)]
+mod external_drag;
 mod text_input_routes;
 pub(crate) use text_input_routes::{TextInputRouter, TextInputRoutes};
 
