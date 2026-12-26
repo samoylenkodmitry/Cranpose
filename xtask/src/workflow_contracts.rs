@@ -887,13 +887,14 @@ fn provisioning(
             ));
         }
     }
-    ndk_version(root, heavy, release, problems)
+    let publish = workflows.named("publish.yml")?;
+    ndk_version(root, heavy, [release, publish], problems)
 }
 
 fn ndk_version(
     root: &Path,
     heavy: &Workflow,
-    release: &Workflow,
+    by_script: [&Workflow; 2],
     problems: &mut Vec<String>,
 ) -> Result<(), String> {
     let android_env = root.join("scripts/ci/android_env.sh");
@@ -912,14 +913,16 @@ fn ndk_version(
         .jobs()
         .flat_map(|(_, job)| runs(job))
         .any(|run| run.contains(&format!("sdkmanager \"ndk;{version}\"")));
-    let release_installs = release
-        .jobs()
-        .flat_map(|(_, job)| runs(job))
-        .any(|run| run.contains(&format!("install_android_ndk.sh {version}")));
-    if !heavy_installs || !release_installs {
+    let scripts_install = by_script.iter().all(|workflow| {
+        workflow
+            .jobs()
+            .flat_map(|(_, job)| runs(job))
+            .any(|run| run.contains(&format!("install_android_ndk.sh {version}")))
+    });
+    if !heavy_installs || !scripts_install {
         problems.push(format!(
-            "scripts/ci/android_env.sh points at NDK {version}; heavy-selfhosted.yml and release.yml \
-             must install that version"
+            "scripts/ci/android_env.sh points at NDK {version}; heavy-selfhosted.yml, release.yml \
+             and publish.yml must install that version"
         ));
     }
     Ok(())

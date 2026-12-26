@@ -254,6 +254,13 @@ const EDITS: [(&str, &str, &str, &str, &str); 35] = [
         "the whole robot suite runs again",
     ),
     (
+        ".github/workflows/publish.yml",
+        "- name: Install the Android NDK",
+        "install_android_ndk.sh",
+        "android_env.sh",
+        "must install that version",
+    ),
+    (
         "scripts/ci/android_env.sh",
         "ANDROID_NDK_HOME",
         "/ndk/",
