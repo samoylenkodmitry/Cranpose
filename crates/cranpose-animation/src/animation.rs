@@ -414,6 +414,17 @@ struct AnimatableInner<T: SpringScalar + 'static> {
     registration: Option<FrameCallbackRegistration>,
 }
 
+impl<T: SpringScalar + 'static> AnimatableInner<T> {
+    // The time of the last frame of the running animation. The next animation
+    // starts there, so a target that changes at each frame loses no time. An
+    // animation at rest has none, so the next one starts at its first frame.
+    fn running_until(&self) -> Option<u64> {
+        self.registration.as_ref()?;
+        let sampled = self.sampled_time_nanos.unwrap_or(0);
+        self.start_time_nanos.map(|start| start.max(sampled))
+    }
+}
+
 impl<T: SpringScalar + 'static> Animatable<T> {
     /// Create a new animatable with the given initial value.
     pub fn new(initial: T, runtime: RuntimeHandle) -> Self {
@@ -488,7 +499,7 @@ impl<T: SpringScalar + 'static> Animatable<T> {
     ) {
         {
             let mut inner = self.inner.borrow_mut();
-            let previous_animation = inner.animation_type;
+            let start_time_nanos = exact_start_time_nanos.or_else(|| inner.running_until());
 
             if let Some(registration) = inner.registration.take() {
                 registration.cancel();
@@ -497,20 +508,16 @@ impl<T: SpringScalar + 'static> Animatable<T> {
             inner.start = inner.current.clone();
             inner.target = target;
             inner.animation_type = animation;
-            inner.start_time_nanos = exact_start_time_nanos;
+            inner.start_time_nanos = start_time_nanos;
             if cranpose_ui_graphics::accessibility::platform_accessibility_options().reduce_motion {
                 Self::settle_at_target(&mut inner);
                 return;
             }
             match animation {
                 AnimationType::Spring(spec) => {
-                    let continues_spring = matches!(previous_animation, AnimationType::Spring(_));
-                    if let Some(start_time_nanos) = exact_start_time_nanos {
-                        let delay_nanos = spec.delay_millis.saturating_mul(1_000_000);
-                        inner.last_frame_nanos = Some(start_time_nanos.saturating_add(delay_nanos));
-                    } else if !continues_spring {
-                        inner.last_frame_nanos = None;
-                    }
+                    let delay_nanos = spec.delay_millis.saturating_mul(1_000_000);
+                    inner.last_frame_nanos =
+                        start_time_nanos.map(|start| start.saturating_add(delay_nanos));
                 }
                 AnimationType::Tween(_) => {
                     inner.last_frame_nanos = None;
@@ -683,45 +690,45 @@ impl<T: SpringScalar + 'static> Animatable<T> {
                         frame_time_nanos.saturating_sub(last) as f32 / 1_000_000_000.0
                     });
 
-                    if dt <= 0.0 {
-                        schedule_next = true;
-                    } else {
-                        let dimensions = T::DIMENSIONS.min(SPRING_MAX_DIMENSIONS);
-                        let mut position = [0.0f32; SPRING_MAX_DIMENSIONS];
-                        for (index, slot) in position.iter_mut().enumerate().take(dimensions) {
-                            let value = inner.current.dimension(index);
-                            let target = inner.target.dimension(index);
-                            let carried = inner.displacement[index];
-                            let displacement = if target + carried == value {
-                                carried
-                            } else {
-                                value - target
-                            };
-                            let (next_displacement, next_velocity) = advance_spring_displacement(
-                                displacement,
-                                inner.velocity[index],
-                                spec.damping_ratio,
-                                spec.stiffness,
-                                dt,
-                            );
-                            *slot = target + next_displacement;
-                            inner.displacement[index] = next_displacement;
-                            inner.velocity[index] = next_velocity;
+                    let dimensions = T::DIMENSIONS.min(SPRING_MAX_DIMENSIONS);
+                    let mut position = [0.0f32; SPRING_MAX_DIMENSIONS];
+                    for (index, slot) in position.iter_mut().enumerate().take(dimensions) {
+                        let value = inner.current.dimension(index);
+                        let target = inner.target.dimension(index);
+                        if target + inner.displacement[index] != value {
+                            inner.displacement[index] = value - target;
                         }
+                        if dt > 0.0 {
+                            (inner.displacement[index], inner.velocity[index]) =
+                                advance_spring_displacement(
+                                    inner.displacement[index],
+                                    inner.velocity[index],
+                                    spec.damping_ratio,
+                                    spec.stiffness,
+                                    dt,
+                                );
+                        }
+                        *slot = target + inner.displacement[index];
+                    }
 
+                    if dt > 0.0 {
                         inner.current = T::from_dimensions(position);
                         inner.state.set_value(inner.current.clone());
+                    }
 
-                        let settled = (0..dimensions).all(|index| {
-                            inner.velocity[index].abs() < spec.velocity_threshold
-                                && inner.displacement[index].abs() < spec.position_threshold
-                        });
-
-                        if settled {
-                            Self::settle_at_target(inner);
-                        } else {
-                            schedule_next = true;
-                        }
+                    // The first frame has no time to move the spring. A target
+                    // beside a spring at rest needs none, so the value lands on
+                    // it then. A target that follows a slow finger would find
+                    // the spring at rest at every second frame otherwise, so
+                    // only every second frame would show a move.
+                    let settled = (0..dimensions).all(|index| {
+                        inner.velocity[index].abs() < spec.velocity_threshold
+                            && inner.displacement[index].abs() < spec.position_threshold
+                    });
+                    if settled {
+                        Self::settle_at_target(inner);
+                    } else {
+                        schedule_next = true;
                     }
                 }
             }
