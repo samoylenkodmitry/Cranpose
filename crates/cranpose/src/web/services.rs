@@ -10,7 +10,8 @@ use std::{
 };
 
 use cranpose_services::{
-    Connectivity, DeviceInfo, Metering, NetworkMonitor, NetworkStatus, set_platform_device_info,
+    Connectivity, DeviceInfo, DragAndDropBackend, DragAndDropCapabilities, Metering,
+    NetworkMonitor, NetworkStatus, set_platform_device_info, set_platform_drag_and_drop,
     set_platform_network_monitor,
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -21,7 +22,20 @@ pub(crate) fn register() {
     #[cfg(feature = "video")]
     crate::install_player();
     super::power::register();
+    set_platform_drag_and_drop(Arc::new(WebDragAndDrop));
     register_network_monitor();
+}
+
+struct WebDragAndDrop;
+
+impl DragAndDropBackend for WebDragAndDrop {
+    fn capabilities(&self) -> DragAndDropCapabilities {
+        DragAndDropCapabilities {
+            can_receive_drop: true,
+            can_start_drag: false,
+            reports_hover_position: true,
+        }
+    }
 }
 
 fn navigator() -> Option<web_sys::Navigator> {

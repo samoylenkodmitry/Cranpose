@@ -615,7 +615,7 @@ fn install_post_first_present(args: PostFirstPresentArgs) {
         }
     }
     super::clipboard::install(&app, Rc::clone(&request_frame));
-    if let Err(error) = super::drop::install(&canvas, Rc::clone(&request_frame)) {
+    if let Err(error) = super::drop::install(&canvas, Rc::clone(&app), Rc::clone(&request_frame)) {
         log::error!("web drop listener install failed: {error:?}");
     }
     super::power::start_battery_probe(Rc::clone(&request_frame));

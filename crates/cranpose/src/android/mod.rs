@@ -39,6 +39,8 @@ pub(crate) mod device_motion_wire;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod display_timing;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod drag_and_drop;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 mod early_composition;
 #[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
 pub(crate) mod editor_info_wire;

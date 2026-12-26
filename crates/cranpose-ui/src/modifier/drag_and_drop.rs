@@ -175,6 +175,7 @@ struct Transfer {
 pub struct DragAndDropState {
     targets: RefCell<HashMap<NodeId, DragAndDropTarget>>,
     transfer: RefCell<Option<Transfer>>,
+    external_over: RefCell<Option<(NodeId, DragAndDropPayload)>>,
     pending: RefCell<Vec<DragAndDropEvent>>,
 }
 
@@ -190,6 +191,13 @@ impl DragAndDropState {
             && transfer.over == Some(node)
         {
             transfer.over = None;
+        }
+        let mut external_over = self.external_over.borrow_mut();
+        if external_over
+            .as_ref()
+            .is_some_and(|(existing, _)| *existing == node)
+        {
+            *external_over = None;
         }
     }
 
@@ -327,6 +335,86 @@ impl DragAndDropState {
         if let Some(on_ended) = transfer.and_then(|transfer| transfer.source.on_ended) {
             on_ended(outcome);
         }
+    }
+
+    /// Routes an external OS drag hover step to the target node under `hit`,
+    /// firing `on_exited`, `on_entered`, and `on_moved` as the pointer moves.
+    pub fn route_external_hover(
+        &self,
+        payload: DragAndDropPayload,
+        hit: Option<(NodeId, Point)>,
+    ) -> bool {
+        let previous = self.external_over.borrow().clone();
+        let prev_node = previous.as_ref().map(|(node, _)| *node);
+        let current = hit.map(|(node, _)| node);
+        let mut delivered = false;
+        if prev_node != current {
+            if let Some((exited_node, exited_payload)) = previous
+                && let Some(on_exited) =
+                    self.target(exited_node).and_then(|target| target.on_exited)
+            {
+                on_exited(&exited_payload);
+                delivered = true;
+            }
+            if let Some(entered_node) = current
+                && let Some(on_entered) = self
+                    .target(entered_node)
+                    .and_then(|target| target.on_entered)
+            {
+                on_entered(&payload);
+                delivered = true;
+            }
+            *self.external_over.borrow_mut() = current.map(|node| (node, Rc::clone(&payload)));
+        } else if let Some(node) = current {
+            *self.external_over.borrow_mut() = Some((node, Rc::clone(&payload)));
+        }
+        if let Some((node, local)) = hit
+            && let Some(on_moved) = self.target(node).and_then(|target| target.on_moved)
+        {
+            on_moved(&payload, local);
+            delivered = true;
+        }
+        delivered
+    }
+
+    /// Ends any active external OS drag hover, notifying the previously hovered target.
+    pub fn route_external_exit(&self) -> bool {
+        let Some((exited_node, exited_payload)) = self.external_over.borrow_mut().take() else {
+            return false;
+        };
+        if let Some(on_exited) = self.target(exited_node).and_then(|target| target.on_exited) {
+            on_exited(&exited_payload);
+            return true;
+        }
+        false
+    }
+
+    /// Delivers an external OS drop `payload` to the target under `hit`,
+    /// returning whether a target accepted the drop.
+    pub fn route_external_drop(
+        &self,
+        payload: DragAndDropPayload,
+        hit: Option<(NodeId, Point)>,
+    ) -> bool {
+        let previous = self.external_over.borrow_mut().take();
+        let current = hit.map(|(node, _)| node);
+        if let Some((exited_node, exited_payload)) = previous
+            && Some(exited_node) != current
+            && let Some(on_exited) = self.target(exited_node).and_then(|target| target.on_exited)
+        {
+            on_exited(&exited_payload);
+        }
+        let Some((node, local)) = hit else {
+            return false;
+        };
+        let accepted = self
+            .target(node)
+            .and_then(|target| target.on_drop)
+            .is_some_and(|on_drop| on_drop(&payload, local));
+        if let Some(on_exited) = self.target(node).and_then(|target| target.on_exited) {
+            on_exited(&payload);
+        }
+        accepted
     }
 }
 

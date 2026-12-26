@@ -291,6 +291,33 @@ fn a_payload_released_over_no_target_misses() {
     assert_eq!(log.take(), vec!["started", "ended Missed"]);
 }
 
+#[test]
+fn external_os_drag_routes_hover_exit_and_drop_to_targets() {
+    let _guard = test_guard();
+    let log = Rc::new(TransferLog::default());
+    let mut shell = drag_and_drop_shell(&log);
+    let window_id = shell
+        .window_roots()
+        .into_iter()
+        .next()
+        .expect("secondary window root")
+        .node;
+    let mut surface = shell
+        .surface(RootId::Window(window_id))
+        .expect("window surface");
+
+    surface.external_drag_hover(Rc::new(7_u64), Some(Point::new(20.0, 15.0)));
+    assert_eq!(log.take(), vec!["entered 7"]);
+
+    surface.external_drag_exit();
+    assert_eq!(log.take(), vec!["exited"]);
+
+    surface.external_drag_hover(Rc::new(7_u64), Some(Point::new(25.0, 12.0)));
+    let accepted = surface.external_drag_drop(Rc::new(7_u64), Some(Point::new(25.0, 12.0)));
+    assert!(accepted);
+    assert_eq!(log.take(), vec!["entered 7", "drop 7 at 25,12", "exited"]);
+}
+
 struct TestWindow {
     size: Cell<Size>,
 }

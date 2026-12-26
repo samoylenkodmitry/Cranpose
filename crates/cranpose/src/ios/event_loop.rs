@@ -101,9 +101,10 @@ fn touch_sample(
 }
 
 impl<F: FnMut() + 'static> IosApp<F> {
-    // The left-edge back swipe, and the clock that times every touch.
+    // The left-edge back swipe, drop target, and the clock that times every touch.
     fn install_gesture_recognizers(&mut self, window: &dyn Window) {
         super::back_gesture::register(window);
+        super::drag_and_drop::register(window, self.event_proxy.clone());
         self.touch_clock = super::touch_clock::install(window);
     }
 
@@ -616,6 +617,7 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.drain_memory_pressure();
         if let Some(shell) = self.shell.as_mut() {
+            crate::external_drag_queue::drain_into_shell(shell);
             shell.run_pending_tasks();
         }
         if let Some(window) = &self.window {

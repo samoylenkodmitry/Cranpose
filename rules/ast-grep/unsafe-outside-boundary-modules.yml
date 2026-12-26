@@ -88,6 +88,7 @@ ignores:
   - crates/cranpose/src/android/accessibility.rs
   - crates/cranpose/src/android/aeabi_memory.rs
   - crates/cranpose/src/android/display_timing.rs
+  - crates/cranpose/src/android/drag_and_drop.rs
   - crates/cranpose/src/android_entry.rs
   - crates/cranpose/src/android/file_picker.rs
   - crates/cranpose/src/android/frame_rate.rs
@@ -141,6 +142,7 @@ ignores:
   - crates/cranpose/src/ios/clipboard.rs
   - crates/cranpose/src/ios/display_link.rs
   - crates/cranpose/src/ios/downloads.rs
+  - crates/cranpose/src/ios/drag_and_drop.rs
   - crates/cranpose/src/ios/file_picker.rs
   - crates/cranpose/src/ios/hardware_keys.rs
   - crates/cranpose/src/ios/host.rs

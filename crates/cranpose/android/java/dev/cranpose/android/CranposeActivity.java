@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.NativeActivity;
 import android.graphics.Rect;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -19,6 +20,8 @@ import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.util.SparseArray;
 import android.util.SparseIntArray;
+import android.view.DragAndDropPermissions;
+import android.view.DragEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.View;
@@ -96,6 +99,12 @@ public class CranposeActivity extends NativeActivity {
     /** A step of a predictive back gesture; {@code edge} is a {@link BackEvent} edge. */
     private static native void nativeOnBackGesture(int kind, float progress, int edge);
     private static native void nativeOnIncomingContent(String name, String mimeType, String uri);
+    private static native void nativeOnDragHover(int kind, float xPx, float yPx, int kindMask);
+    private static native void nativeOnDrop(
+            float xPx, float yPx, String text, String html, String encodedUris);
+    private static native void nativeOnOutgoingDragEnded(boolean accepted);
+    private DragAndDropPermissions cranposeDropPermissions;
+    private boolean cranposeOutgoingDragActive;
     private static native void nativeOnTrimMemory(int level);
     private static native void nativeOnPermissionsResult(String results);
 
@@ -2661,6 +2670,7 @@ public class CranposeActivity extends NativeActivity {
         installTrimMemoryHook();
         focusNativeContentView();
         installInsetsListener();
+        installDragAndDropListener();
         trackAccessibilityState();
         reportAccessibilityOptions();
         registerNetworkCallback();
@@ -2900,6 +2910,7 @@ public class CranposeActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        releaseDropPermissions();
         cranposeWebViews.close();
         cranposeBackgroundServiceHandler.removeCallbacks(cranposeBackgroundServiceAsk);
         CranposeBackgroundService.stop(this);
@@ -3106,6 +3117,161 @@ public class CranposeActivity extends NativeActivity {
             Rect frame = holder.getSurfaceFrame();
             nativeOnSurfaceFrame(frame.width(), frame.height());
         }
+    }
+
+    private void releaseDropPermissions() {
+        if (cranposeDropPermissions != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            cranposeDropPermissions.release();
+            cranposeDropPermissions = null;
+        }
+    }
+
+    private int dragKindMask(ClipDescription desc) {
+        if (desc == null) {
+            return 0;
+        }
+        int mask = 0;
+        int count = desc.getMimeTypeCount();
+        for (int i = 0; i < count; i++) {
+            String mime = desc.getMimeType(i);
+            if (mime == null) {
+                continue;
+            }
+            if (ClipDescription.MIMETYPE_TEXT_PLAIN.equals(mime)) {
+                mask |= 1 << 1;
+            } else if (ClipDescription.MIMETYPE_TEXT_HTML.equals(mime)) {
+                mask |= 1 << 2;
+            } else if (ClipDescription.MIMETYPE_TEXT_URILIST.equals(mime)) {
+                mask |= 1 << 3;
+            } else if (mime.startsWith("image/")) {
+                mask |= (1 << 0) | (1 << 4);
+            } else {
+                mask |= 1 << 0;
+            }
+        }
+        return mask;
+    }
+
+    private void installDragAndDropListener() {
+        View content = findViewById(android.R.id.content);
+        if (content == null) {
+            content = getWindow().getDecorView();
+        }
+        if (content == null) {
+            return;
+        }
+        content.setOnDragListener((view, event) -> {
+            switch (event.getAction()) {
+                case DragEvent.ACTION_DRAG_STARTED:
+                    return event.getClipDescription() != null;
+                case DragEvent.ACTION_DRAG_ENTERED:
+                    nativeOnDragHover(
+                            0, event.getX(), event.getY(), dragKindMask(event.getClipDescription()));
+                    return true;
+                case DragEvent.ACTION_DRAG_LOCATION:
+                    nativeOnDragHover(
+                            1, event.getX(), event.getY(), dragKindMask(event.getClipDescription()));
+                    return true;
+                case DragEvent.ACTION_DRAG_EXITED:
+                    nativeOnDragHover(2, 0f, 0f, 0);
+                    return true;
+                case DragEvent.ACTION_DROP: {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        releaseDropPermissions();
+                        cranposeDropPermissions = requestDragAndDropPermissions(event);
+                    }
+                    ClipData clip = event.getClipData();
+                    StringBuilder text = new StringBuilder();
+                    StringBuilder html = new StringBuilder();
+                    StringBuilder uris = new StringBuilder();
+                    if (clip != null) {
+                        int count = clip.getItemCount();
+                        for (int i = 0; i < count; i++) {
+                            ClipData.Item item = clip.getItemAt(i);
+                            if (item == null) {
+                                continue;
+                            }
+                            Uri uri = item.getUri();
+                            if (uri != null) {
+                                String mime = getContentResolver().getType(uri);
+                                if (mime == null) {
+                                    mime = "";
+                                }
+                                String name = "content".equalsIgnoreCase(uri.getScheme())
+                                        ? sanitize(displayName(uri, "dropped"))
+                                        : sanitize(uri.getLastPathSegment() == null
+                                                ? "dropped"
+                                                : uri.getLastPathSegment());
+                                uris.append(uri.toString().replace('\t', ' ').replace('\n', ' '))
+                                        .append('\t')
+                                        .append(name.replace('\t', ' ').replace('\n', ' '))
+                                        .append('\t')
+                                        .append(mime.replace('\t', ' ').replace('\n', ' '))
+                                        .append('\n');
+                            }
+                            CharSequence itemText = item.getText();
+                            if (itemText != null && itemText.length() > 0) {
+                                if (text.length() > 0) {
+                                    text.append('\n');
+                                }
+                                text.append(itemText);
+                            }
+                            String itemHtml = item.getHtmlText();
+                            if (itemHtml != null && !itemHtml.isEmpty() && html.length() == 0) {
+                                html.append(itemHtml);
+                            }
+                        }
+                    }
+                    nativeOnDrop(
+                            event.getX(), event.getY(), text.toString(), html.toString(),
+                            uris.toString());
+                    return true;
+                }
+                case DragEvent.ACTION_DRAG_ENDED:
+                    if (cranposeOutgoingDragActive) {
+                        cranposeOutgoingDragActive = false;
+                        nativeOnOutgoingDragEnded(event.getResult());
+                    } else {
+                        nativeOnDragHover(2, 0f, 0f, 0);
+                    }
+                    return true;
+                default:
+                    return false;
+            }
+        });
+    }
+
+    /** Starts an outgoing Android system drag operation carrying text, HTML, or a URI. */
+    public boolean cranposeStartDragAndDrop(String text, String html, String uri) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return false;
+        }
+        ClipData clip;
+        if (uri != null && !uri.isEmpty()) {
+            clip = ClipData.newRawUri("Cranpose", Uri.parse(uri));
+        } else if (html != null && !html.isEmpty()) {
+            clip = ClipData.newHtmlText("Cranpose", text == null ? "" : text, html);
+        } else if (text != null && !text.isEmpty()) {
+            clip = ClipData.newPlainText("Cranpose", text);
+        } else {
+            return false;
+        }
+        final ClipData finalClip = clip;
+        final int flags = View.DRAG_FLAG_GLOBAL | View.DRAG_FLAG_GLOBAL_URI_READ;
+        runOnUiThread(() -> {
+            View content = findViewById(android.R.id.content);
+            if (content == null) {
+                content = getWindow().getDecorView();
+            }
+            if (content != null) {
+                cranposeOutgoingDragActive = content.startDragAndDrop(
+                        finalClip, new View.DragShadowBuilder(content), null, flags);
+                if (!cranposeOutgoingDragActive) {
+                    nativeOnOutgoingDragEnded(false);
+                }
+            }
+        });
+        return true;
     }
 
     private void installInsetsListener() {
