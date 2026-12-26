@@ -4,9 +4,10 @@ use std::{
 };
 
 use cranpose_core::{
-    Applier, ApplierHost, Composer, ConcreteApplierHost, DefaultScheduler, Key, MemoryApplier,
-    Node, NodeDisposal, NodeError, NodeId, Phase, RecomposeOptions, Runtime, SlotTable, SlotsHost,
-    remember, scheduler_ref, with_key,
+    Applier, ApplierHandle, ApplierHost, CapturedCompositionContext, Composer, ConcreteApplierHost,
+    DefaultScheduler, Key, MemoryApplier, Node, NodeDisposal, NodeError, NodeId, Phase,
+    RecomposeOptions, Runtime, SlotTable, SlotsHandle, SlotsHost, remember, scheduler_ref,
+    with_key,
 };
 
 struct DropCount(Rc<Cell<usize>>);
@@ -1230,4 +1231,190 @@ fn open_frame_direct_node_finalize_failure_preserves_stage_and_skips_reused_id()
     secondary_slots
         .reset()
         .expect("reset succeeds cleanly after direct-node finalize retry");
+}
+
+struct FailedHandleFixture {
+    applier: ApplierHandle<RetryApplier>,
+    runtime: Runtime,
+    slots: SlotsHandle,
+    root: NodeId,
+    gate: Rc<RetryGate>,
+    resource_drops: Rc<Cell<usize>>,
+    unmounts: Rc<Cell<usize>>,
+    retained_node: NodeId,
+}
+
+fn compose_retained_branch(
+    composer: &Composer,
+    branch_key: u64,
+    resource_drops: &Rc<Cell<usize>>,
+    unmounts: &Rc<Cell<usize>>,
+) -> NodeId {
+    composer.cranpose_with_reuse(Key(branch_key), RecomposeOptions::default(), |c| {
+        let drops = Rc::clone(resource_drops);
+        let _resource = c.remember(move || RememberedResource(drops));
+        let unmount_count = Rc::clone(unmounts);
+        c.emit_node(move || UnmountCount(unmount_count))
+    })
+}
+
+fn setup_failed_handle_retained_fixture() -> FailedHandleFixture {
+    const BRANCH_KEY: u64 = 0x5ec1;
+
+    let gate = Rc::new(RetryGate::default());
+    let applier = ApplierHandle::new(RetryApplier::new(Rc::clone(&gate)));
+    let runtime = Runtime::new(scheduler_ref(DefaultScheduler));
+    let slots = SlotsHandle::default();
+    let root = applier.borrow().create(Box::new(TrackedTreeNode::new(
+        Rc::new(Cell::new(0)),
+        Rc::new(Cell::new(0)),
+    )));
+    let ctx = CapturedCompositionContext::default();
+
+    let resource_drops = Rc::new(Cell::new(0));
+    let unmounts = Rc::new(Cell::new(0));
+    let retained_node =
+        Composer::subcompose_measure_slot(&applier, &runtime.handle(), &slots, root, &ctx, |c| {
+            compose_retained_branch(c, BRANCH_KEY, &resource_drops, &unmounts)
+        })
+        .expect("initial measure subcompose populates retained branch")
+        .0;
+
+    Composer::subcompose_measure_slot(&applier, &runtime.handle(), &slots, root, &ctx, |_c| {})
+        .expect("omitting branch retains subtree");
+
+    let failing_node = applier
+        .borrow()
+        .create(Box::new(DropCount(Rc::new(Cell::new(0)))));
+    let failing_gen = applier.borrow().node_generation(failing_node);
+    gate.close_all();
+    assert!(
+        applier
+            .dispose_nodes(NodeDisposal::new(vec![(failing_node, failing_gen)]))
+            .is_err(),
+        "closed gate queues pending node disposal"
+    );
+
+    FailedHandleFixture {
+        applier,
+        runtime,
+        slots,
+        root,
+        gate,
+        resource_drops,
+        unmounts,
+        retained_node,
+    }
+}
+
+#[test]
+fn applier_handle_failed_try_into_inner_preserves_weak_bindings_and_retained_nodes() {
+    let FailedHandleFixture {
+        applier,
+        runtime: _runtime,
+        slots,
+        root: _root,
+        gate,
+        resource_drops,
+        unmounts,
+        retained_node,
+    } = setup_failed_handle_retained_fixture();
+
+    let Err((applier, err)) = applier.try_into_inner() else {
+        panic!("try_into_inner must fail while pending disposal is blocked");
+    };
+    assert!(matches!(err, NodeError::TypeMismatch { .. }));
+    assert_eq!(
+        resource_drops.get(),
+        0,
+        "failed try_into_inner must not drop retained payloads"
+    );
+    assert_eq!(
+        unmounts.get(),
+        0,
+        "failed try_into_inner must not unmount retained nodes"
+    );
+    assert!(
+        applier.borrow().get_ref(retained_node).is_ok(),
+        "retained node stays live in applier after failed try_into_inner"
+    );
+
+    gate.open_all();
+    slots
+        .reset()
+        .expect("slots host must keep its live applier weak binding after failed try_into_inner");
+    assert_eq!(
+        unmounts.get(),
+        1,
+        "retained node must unmount through the surviving applier binding"
+    );
+    assert_eq!(
+        resource_drops.get(),
+        1,
+        "remembered payload drops once after unmount"
+    );
+    assert!(
+        applier.borrow().get_ref(retained_node).is_err(),
+        "retained node must be removed from the applier"
+    );
+
+    let _inner = applier
+        .try_into_inner()
+        .unwrap_or_else(|(_, error)| panic!("retry try_into_inner failed: {error}"));
+}
+
+#[test]
+fn applier_handle_failed_try_into_inner_allows_subcompose_restore_and_retry() {
+    const BRANCH_KEY: u64 = 0x5ec1;
+
+    let FailedHandleFixture {
+        applier,
+        runtime,
+        slots,
+        root,
+        gate,
+        resource_drops,
+        unmounts,
+        retained_node,
+    } = setup_failed_handle_retained_fixture();
+
+    let Err((applier, _err)) = applier.try_into_inner() else {
+        panic!("try_into_inner must fail while pending disposal is blocked");
+    };
+
+    gate.open_all();
+    let ctx = CapturedCompositionContext::default();
+    let (restored_node, _) =
+        Composer::subcompose_measure_slot(&applier, &runtime.handle(), &slots, root, &ctx, |c| {
+            compose_retained_branch(c, BRANCH_KEY, &resource_drops, &unmounts)
+        })
+        .expect("subcompose_measure_slot restores retained branch without abandoning live state");
+
+    assert_eq!(
+        restored_node, retained_node,
+        "retained node must be reused rather than abandoned as orphaned"
+    );
+    assert_eq!(
+        resource_drops.get(),
+        0,
+        "restored branch preserves remembered payload"
+    );
+    assert_eq!(unmounts.get(), 0, "restored branch does not unmount");
+
+    Composer::subcompose_measure_slot(&applier, &runtime.handle(), &slots, root, &ctx, |_c| {})
+        .expect("omitting restored branch retains subtree for reset");
+    slots.reset().expect("reset cleans up restored branch");
+    assert_eq!(unmounts.get(), 1, "restored node unmounts once on reset");
+    assert_eq!(
+        resource_drops.get(),
+        1,
+        "restored payload drops once on reset"
+    );
+    assert!(
+        applier.borrow().get_ref(retained_node).is_err(),
+        "restored node must be removed on reset"
+    );
+    let _inner = applier
+        .try_into_inner()
+        .unwrap_or_else(|(_, error)| panic!("retry try_into_inner failed: {error}"));
 }
