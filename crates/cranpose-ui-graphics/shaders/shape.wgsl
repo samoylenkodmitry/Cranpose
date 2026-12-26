@@ -2242,9 +2242,9 @@ fn fs_rounded_fill(input: RoundedFillOutput) -> @location(0) vec4<f32> {
     if (!SHAPE_DISCARD & inside) {
         // Never true for a pixel inside. A discard here keeps Mali's compiler
         // from reading the ladder's vectors for the pixels that skip it
-        // (Mali-G76: 1.0 cycle in place of 1.5). A backend with storage buffers
-        // draws against a depth buffer, where a program that can discard costs
-        // a Mali-G31 more.
+        // (Mali-G76: 1.0 cycle in place of 1.5). Only the uniform floor gets
+        // it, where no pass has a depth buffer: against one, a program that
+        // can discard costs a Mali-G31 more.
         if (!SHAPE_BANDS & (interior.x > interior.z)) {
             discard;
         }

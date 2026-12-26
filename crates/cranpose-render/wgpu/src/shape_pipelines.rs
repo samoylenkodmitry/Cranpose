@@ -94,7 +94,7 @@ impl KeyedBuild for ShapePipelineFactory {
     #[cfg(not(target_arch = "wasm32"))]
     fn shared_slot(&self, key: ShapePipelineKey) -> Arc<OnceLock<Self::Output>> {
         self.shared_pipelines
-            .shape_pipeline(self.format, self.mode, key.drawn_with())
+            .shape_pipeline(self.format, self.mode, key)
     }
 }
 
