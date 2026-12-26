@@ -199,7 +199,13 @@ pub(super) fn begin_android_frame(
     mode: FrameStartMode,
 ) -> (bool, bool) {
     dispatch_vsync_if_ready(resources, shell, registry, (driver, pacer), mode);
-    start_pending_frame(resources, shell, pacer, mode)
+    let (starts, waits) = start_pending_frame(resources, shell, pacer, mode);
+    if starts && mode == FrameStartMode::Regular {
+        crate::android_host_window::with_android_host_window_registry(registry, || {
+            driver.tick_started_frame(shell, pacer);
+        });
+    }
+    (starts, waits)
 }
 
 fn start_pending_frame(

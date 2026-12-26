@@ -590,6 +590,37 @@ fn a_frame_that_starts_before_the_callback_of_its_vsync_has_its_tick() {
     }
 }
 
+// The present thread wakes the loop as it returns a frame. That can be after the
+// slot of the next vsync opened and before the callback. A frame that starts then
+// without a tick changes nothing and takes the slot of the one that the callback
+// ticks for.
+#[test]
+fn a_frame_returned_right_before_the_callback_of_a_vsync_costs_no_refresh() {
+    for work in (8..=34).map(|halves| halves * 500_000) {
+        let mut app = AnimatedApp::launch(REPORTS[0]);
+        app.refresh();
+        app.work = 8_000_000;
+        app.refreshes(40);
+        app.updates = true;
+        app.work = work;
+        let shown = app.refreshes(60);
+        assert_eq!(steps(&shown), [1; 59], "frames of {work} ns: {shown:?}");
+    }
+}
+
+// A paced frame takes the slot from the next one, so it takes its tick as well.
+#[test]
+fn an_unpaced_frame_leaves_the_tick_to_the_callback() {
+    let vsync = SETTLED;
+    let mut paced = shallow();
+    assert!(paced.begin_frame(vsync + VSYNC, vsync, VSYNC));
+    let tick = |pacer: &FramePacer| pacer.started_tick_ns(Some(vsync), vsync, VSYNC);
+    assert_eq!(tick(&paced), Some(vsync + VSYNC));
+    let (mut unpaced, _) = unpaced();
+    assert!(unpaced.begin_frame(vsync + VSYNC, vsync, VSYNC));
+    assert_eq!(tick(&unpaced), None);
+}
+
 // A loop that rested finds an empty queue: its first frame starts on its
 // vsync, with its time.
 #[test]

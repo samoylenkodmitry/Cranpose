@@ -247,9 +247,26 @@ impl AndroidFrameDriver {
         } else {
             untaken_tick(self.fallback_frame_timestamp(now_ns), last_ns)
         };
-        let Some(timestamp) = tick else {
-            return;
-        };
+        if let Some(timestamp) = tick {
+            self.tick(timestamp, shell, pacer);
+        }
+    }
+
+    // Ticks for the frame that `pacer` just started, where the callback of its
+    // vsync did not.
+    pub(super) fn tick_started_frame(
+        &self,
+        shell: &mut AppShell<WgpuRenderer>,
+        pacer: &FramePacer,
+    ) {
+        let last_ns = self.last_frame_timestamp.get();
+        let vsync_ns = super::vsync::last_vsync_ns();
+        if let Some(timestamp) = pacer.started_tick_ns(last_ns, vsync_ns, vsync_period_ns()) {
+            self.tick(timestamp, shell, pacer);
+        }
+    }
+
+    fn tick(&self, timestamp: i64, shell: &mut AppShell<WgpuRenderer>, pacer: &FramePacer) {
         let Some(delta) = timestamp.checked_sub(self.clock_anchor.0) else {
             return;
         };
