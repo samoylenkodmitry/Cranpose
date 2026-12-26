@@ -68,6 +68,7 @@ impl LayoutBuilderState {
         }
     }
 
+    #[inline]
     fn visit_parts(
         &self,
         parts: &Rc<LayoutParts>,
@@ -119,6 +120,7 @@ impl LayoutBuilderState {
         None
     }
 
+    #[inline]
     pub(super) fn visit_layout_node(
         &self,
         applier: &MemoryApplier,

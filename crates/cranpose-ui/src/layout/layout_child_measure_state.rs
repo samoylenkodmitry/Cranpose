@@ -539,6 +539,7 @@ impl LayoutParts {
             .then(|| self.cache().last_constraints())
     }
 
+    #[inline]
     pub(super) fn measure_cached(
         self: &Rc<Self>,
         pass: &Rc<LayoutBuilderState>,

@@ -229,8 +229,7 @@ impl PackedHalf {
         Some(u32::from(lo) | (u32::from(hi) << 16))
     }
 
-    #[cold]
-    #[inline(never)]
+    #[inline]
     fn decode_q16(meta: u8, packed: u32) -> Self {
         let lo = (packed & 0xFFFF) as u16;
         let hi = (packed >> 16) as u16;
@@ -374,6 +373,7 @@ impl DirectPair {
         Self::from_halves(first.0, second.0, half0, half1)
     }
 
+    #[inline]
     fn half(&self, slot: usize) -> PackedHalf {
         let meta = self.meta[slot] & !MODE_Q16_BIT;
         if (self.meta[0] & MODE_Q16_BIT) != 0 {
@@ -405,7 +405,7 @@ impl DirectPair {
         usize::from(self.indices[slot])
     }
 
-    #[inline(never)]
+    #[inline]
     pub(in crate::layout) fn unpack(
         &self,
         slot: usize,

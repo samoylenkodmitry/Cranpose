@@ -136,6 +136,7 @@ impl LayoutParts {
             .measurement_for(constraints, self.layout_state.size())
     }
 
+    #[inline]
     pub(crate) fn lookup_keep_or_leaf(
         &self,
         constraints: Constraints,

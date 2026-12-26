@@ -170,7 +170,7 @@ impl DirectEntry {
         entry
     }
 
-    #[inline(never)]
+    #[inline]
     fn enter(
         &mut self,
         index: usize,
