@@ -354,8 +354,8 @@ impl MovingPage {
 }
 
 // Its name, its GPU, a frame's milliseconds at the full clock, and how many
-// frames the GPU gets at once with the wait of each.
-type Page<'a> = (&'a str, &'a dyn Fn() -> Gpu, f64, (usize, u64));
+// frames the GPU gets at once with the wait of each and for how long that lasts.
+type Page<'a> = (&'a str, &'a dyn Fn() -> Gpu, f64, (usize, u64), Duration);
 
 #[test]
 fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
@@ -369,25 +369,34 @@ fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
     // A phone's GPU, which stays slow under the page alone, and one that has its
     // full clock at once, also under a page that misses every second refresh.
     // Then both under a page whose frames wait in the queue of the display.
-    let pages: [Page<'_>; 5] = [
-        ("slow at first", &phone, 7.0, (1, 0)),
-        ("at its full clock", &full, 7.0, (1, 0)),
-        ("under a heavy page", &full, 20.0, (1, 0)),
-        ("slow at first, with a queue", &phone, 3.0, (3, 12)),
-        ("at its full clock, with a queue", &full, 7.0, (3, 12)),
+    let (direct, queue) = ((1, 0), (3, 12));
+    let (always, a_while) = (Duration::MAX, Duration::from_millis(1_500));
+    let pages: [Page<'_>; 6] = [
+        ("slow at first", &phone, 7.0, direct, always),
+        ("at its full clock", &full, 7.0, direct, always),
+        ("under a heavy page", &full, 20.0, direct, always),
+        ("slow at first, with a queue", &phone, 3.0, queue, always),
+        ("with a queue", &full, 7.0, queue, always),
+        ("with a queue for a while", &full, 7.0, queue, a_while),
     ];
-    for (name, gpu, page, queue) in pages {
+    for (name, gpu, page, queue, lasts) in pages {
         let mut alone = MovingPage::new(gpu(), page, queue);
         let mut moving = MovingPage::new(gpu(), page, queue);
         let mut bands = bands(&costs(), SIZE);
         while !bands.is_whole() {
             moving.refresh(Some(&mut *bands));
             alone.refresh(None);
+            if moving.time > lasts {
+                (moving.queue, alone.queue) = (1, 1);
+                (moving.waits, alone.waits) = (Duration::ZERO, Duration::ZERO);
+            }
             assert!(moving.time < Duration::from_secs(10), "{name}: the picture");
         }
-        // A phone raises the clock only of a GPU that is late for a while.
+        // A phone raises the clock only of a GPU that is late for a while. The
+        // end of a queue shows in the time of eight frames.
+        let lost = if lasts == always { 3 } else { 6 };
         assert!(
-            moving.frames + 3 >= alone.frames,
+            moving.frames + lost >= alone.frames,
             "{name}: {} frames of {} in {:?}",
             moving.frames,
             alone.frames,

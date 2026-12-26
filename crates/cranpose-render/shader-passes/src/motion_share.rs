@@ -22,17 +22,10 @@ pub(crate) struct MotionShare {
     pub(crate) settled: bool,
 }
 
-pub(crate) struct MotionPace {
+pub(crate) struct MotionBands {
     // The fewest pixels of a band.
     least: u64,
     late: Duration,
-    // The frames since the pace was last told, and their time.
-    frames: u32,
-    time: Duration,
-    // The least time of late for that many frames, and the share at which the
-    // page kept it.
-    pace: Duration,
-    kept: u64,
     // How many bands the GPU has at the end of a frame and is still in time. A
     // frame that waits in the queue of the display starts late on the GPU, and
     // the band behind it with it.
@@ -40,22 +33,23 @@ pub(crate) struct MotionPace {
     // For how many frames the bands got smaller and stayed late, and the share
     // before.
     smaller: (u32, u64),
-    // For how many frames the GPU was done with all bands.
-    idle: u32,
+    // The frames since the pace was last told, and their time.
+    frames: u32,
+    time: Duration,
+    // The least time for that many frames.
+    pace: Duration,
 }
 
-impl MotionPace {
+impl MotionBands {
     pub(crate) fn new(least: u64) -> Self {
         Self {
             least,
             late: LATE_FOR,
-            frames: 0,
-            time: Duration::ZERO,
-            pace: Duration::ZERO,
-            kept: least,
             queued: 0,
             smaller: (0, 0),
-            idle: 0,
+            frames: 0,
+            time: Duration::ZERO,
+            pace: Duration::MAX,
         }
     }
 
@@ -69,9 +63,12 @@ impl MotionPace {
         ended: Option<u64>,
         since: Duration,
     ) {
-        self.idle = if held == 0 { self.idle + 1 } else { 0 };
-        if self.idle == FRAMES {
-            self.queued = 0;
+        self.frames += 1;
+        self.time += since;
+        if self.frames == FRAMES {
+            self.frames = 0;
+            let time = std::mem::take(&mut self.time);
+            self.keep_pace(time);
         }
         match ended {
             Some(pixels) if held <= self.queued => {
@@ -89,12 +86,19 @@ impl MotionPace {
                 }
             }
         }
-        self.frames += 1;
-        self.time += since;
-        if self.frames == FRAMES {
-            self.frames = 0;
-            let time = std::mem::take(&mut self.time);
-            self.keep_pace(share, time);
+    }
+
+    // Frames that wait in no queue any more come late behind the bands that
+    // were in time until then. So a page that loses refreshes makes them
+    // smaller until the GPU is done with them, or until they tell of a queue
+    // again.
+    fn keep_pace(&mut self, time: Duration) {
+        if time > self.pace.saturating_mul(23) / 20 {
+            self.queued = 0;
+            self.late = Duration::ZERO;
+            self.pace = Duration::MAX;
+        } else {
+            self.pace = self.pace.min(time);
         }
     }
 
@@ -112,21 +116,5 @@ impl MotionPace {
         }
         share.settled = true;
         share.pixels = self.least.max(share.pixels - share.pixels / 8);
-    }
-
-    // A page that loses refreshes to the bands gives them more time, and they
-    // are done. So its frames tell what the bands do not.
-    fn keep_pace(&mut self, share: &mut MotionShare, time: Duration) {
-        if self.pace.is_zero() || time < self.pace {
-            self.pace = time;
-        }
-        if time > self.pace * 23 / 20 {
-            share.settled = true;
-            share.pixels = share.pixels.min(self.kept);
-        } else {
-            self.kept = share.pixels;
-        }
-        // The page may have more to draw than before.
-        self.pace += self.pace / 16;
     }
 }

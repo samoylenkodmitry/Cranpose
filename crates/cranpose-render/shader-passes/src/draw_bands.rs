@@ -4,7 +4,7 @@ use std::{collections::VecDeque, ops::RangeInclusive, sync::Arc, time::Duration}
 
 use crate::{
     draw_costs::EstimatedDrawCosts,
-    motion_share::{MotionPace, MotionShare},
+    motion_share::{MotionBands, MotionShare},
 };
 
 // The bands of a first painting that take as long as one submit of a draw.
@@ -86,7 +86,7 @@ pub(crate) struct EstimatedBands {
     frame: PageMotion,
     // The time since the page drew.
     still: Duration,
-    pace: MotionPace,
+    motion: MotionBands,
     // The fewest pixels of a band.
     least: u64,
     // The pixels of the bands that the GPU has, the first one first, and for
@@ -130,7 +130,7 @@ impl EstimatedBands {
             page: PageMotion::Moves,
             frame: PageMotion::Moves,
             still: REST_AFTER,
-            pace: MotionPace::new(least),
+            motion: MotionBands::new(least),
             least,
             given: VecDeque::with_capacity(BANDS_AT_ONCE),
             first: Duration::ZERO..=Duration::ZERO,
@@ -239,7 +239,7 @@ impl DrawBands for EstimatedBands {
             if held == 0 || self.given_in == PageMotion::Moves {
                 // A frame that found no room for a band makes the last one late.
                 let ended = largest.filter(|_| self.fresh > 0);
-                self.pace
+                self.motion
                     .size(&mut self.shares.in_motion, held, ended, turn.since);
             }
         }
