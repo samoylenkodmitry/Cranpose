@@ -626,7 +626,7 @@ impl<'a, 'tree> SemanticsUpdate<'a, 'tree> {
             if !fresh {
                 layout.clear_needs_semantics();
             }
-            layout.children.extend_into(child_stack);
+            layout.extend_children_into(child_stack);
             visited.reach = reach;
             visited.state = state;
             true

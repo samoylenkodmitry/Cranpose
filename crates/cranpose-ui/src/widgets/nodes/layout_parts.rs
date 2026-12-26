@@ -58,6 +58,7 @@ impl LayoutParts {
     // block keeps its room for the node that takes it.
     pub(crate) fn release_for_recycle(&self) {
         self.cache.advance_revision();
+        self.cache.mark_all_sync_dirty();
         self.record.start_over();
         self.runtime_state.borrow_mut().release_for_recycle();
     }
@@ -104,6 +105,18 @@ impl LayoutParts {
     }
 
     #[inline]
+    pub(crate) fn mark_modifier_and_parent_data_dirty(&self) {
+        self.cache.mark_modifier_dirty();
+        self.record.mark_parent_data_dirty();
+    }
+
+    #[inline]
+    pub(crate) fn mark_all_sync_dirty(&self) {
+        self.cache.mark_all_sync_dirty();
+        self.record.mark_parent_data_dirty();
+    }
+
+    #[inline]
     pub(crate) fn activate_cache(&self, epoch: u32) {
         self.cache.activate(epoch);
     }
@@ -121,6 +134,15 @@ impl LayoutParts {
     pub(crate) fn cached_measurement(&self, constraints: Constraints) -> Option<MeasuredNode> {
         self.cache
             .measurement_for(constraints, self.layout_state.size())
+    }
+
+    #[inline]
+    pub(crate) fn lookup_keep_or_leaf(
+        &self,
+        constraints: Constraints,
+    ) -> Option<super::KeptOrLeaf> {
+        self.cache
+            .lookup_keep_or_leaf(constraints, self.layout_state.size())
     }
 
     // Whether the cache holds a measurement for `constraints`, which it is

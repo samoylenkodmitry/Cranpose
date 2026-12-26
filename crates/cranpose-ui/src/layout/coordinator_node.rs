@@ -20,7 +20,8 @@ pub(super) use packed_walk::try_build_packed_nodes;
 use crate::{
     modifier::{Point, Size},
     modifier_nodes::{
-        FillElement, FractionalOffsetElement, OffsetElement, PaddingElement, SizeElement,
+        FillElement, FractionalOffsetElement, IntrinsicSizeElement, OffsetElement, PaddingElement,
+        SizeElement,
     },
 };
 
@@ -47,6 +48,7 @@ pub(super) enum DirectLayoutKind {
     Size,
     Offset,
     FractionalOffset,
+    IntrinsicSize,
 }
 
 impl DirectLayoutKind {
@@ -58,12 +60,14 @@ impl DirectLayoutKind {
         static OFFSET_FNS: PlainLayoutFns = PlainLayoutFns::of::<OffsetElement>();
         static FRACTIONAL_OFFSET_FNS: PlainLayoutFns =
             PlainLayoutFns::of::<FractionalOffsetElement>();
+        static INTRINSIC_SIZE_FNS: PlainLayoutFns = PlainLayoutFns::of::<IntrinsicSizeElement>();
         match self {
             Self::Padding => Some(&PADDING_FNS),
             Self::Fill => Some(&FILL_FNS),
             Self::Size => Some(&SIZE_FNS),
             Self::Offset => Some(&OFFSET_FNS),
             Self::FractionalOffset => Some(&FRACTIONAL_OFFSET_FNS),
+            Self::IntrinsicSize => Some(&INTRINSIC_SIZE_FNS),
             Self::PassThrough | Self::Unsupported => None,
         }
     }
@@ -290,6 +294,8 @@ impl<'a> Found<'a> {
                                     DirectLayoutKind::Offset
                                 } else if fns.read::<FractionalOffsetElement>(words).is_some() {
                                     DirectLayoutKind::FractionalOffset
+                                } else if fns.read::<IntrinsicSizeElement>(words).is_some() {
+                                    DirectLayoutKind::IntrinsicSize
                                 } else {
                                     DirectLayoutKind::Unsupported
                                 }
@@ -580,6 +586,11 @@ impl CoordinatorNodes {
                 | Self::OnePlainLarge { .. }
                 | Self::OnePassThrough(_)
         )
+    }
+
+    #[inline]
+    pub(super) fn is_one_node(&self) -> bool {
+        matches!(self, Self::OneNode { .. })
     }
 
     // The place of the outermost link that fixes the size in a chain of
@@ -951,7 +962,7 @@ pub(super) fn collect_packed_layouts(
             crate::modifier::packed::PackedOp::FractionalOffset(_) => {
                 DirectLayoutKind::FractionalOffset
             }
-            crate::modifier::packed::PackedOp::Intrinsic(_) => DirectLayoutKind::Unsupported,
+            crate::modifier::packed::PackedOp::Intrinsic(_) => DirectLayoutKind::IntrinsicSize,
             _ => return,
         };
         let (fns, words) = op.encode_plain();

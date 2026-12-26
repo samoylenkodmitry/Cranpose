@@ -10,7 +10,13 @@ use cranpose_ui_layout::{
 };
 
 use super::{
-    LayoutBuilderState, ModifierChainInputs, alignment_line_reads::lines_of_node, core::Placeable,
+    LayoutBuilderState, ModifierChainInputs,
+    alignment_line_reads::lines_of_node,
+    core::Placeable,
+    layout_child_measure_state::{
+        ChildPass, FLAG_HAS_FLEX_DATA, FLAG_HAS_PARENT_DATA, FLAG_PARENT_DATA_DIRTY,
+        FLAG_UNIT_WEIGHT, UNIT_WEIGHT,
+    },
 };
 use crate::{
     modifier::Size,
@@ -23,11 +29,20 @@ use crate::{
 pub(super) struct ChildMeasurableList<'a> {
     children: &'a [Rc<LayoutParts>],
     pass: &'a Rc<LayoutBuilderState>,
+    pass_kind: ChildPass,
 }
 
 impl<'a> ChildMeasurableList<'a> {
-    pub(super) fn new(children: &'a [Rc<LayoutParts>], pass: &'a Rc<LayoutBuilderState>) -> Self {
-        Self { children, pass }
+    pub(super) fn new(
+        children: &'a [Rc<LayoutParts>],
+        pass: &'a Rc<LayoutBuilderState>,
+        pass_kind: ChildPass,
+    ) -> Self {
+        Self {
+            children,
+            pass,
+            pass_kind,
+        }
     }
 
     // The children the node's measure policy measures: all of them but a
@@ -50,9 +65,41 @@ impl<'a> ChildMeasurableList<'a> {
     // state's borrow.
     pub(super) fn popup_layer(&self) -> Option<usize> {
         let last = self.children.last()?;
-        last.record()
+        let bits = last.record().flags_word();
+        if (bits & (FLAG_HAS_PARENT_DATA | FLAG_PARENT_DATA_DIRTY)) == 0 {
+            return None;
+        }
+        self.popup_layer_slow(last)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn synced_record<'b>(&self, child: &'b LayoutParts) -> &'b super::LayoutChildMeasureState {
+        let record = child.record();
+        if record.parent_data_dirty() {
+            self.pass.refresh_child_parent_data(child);
+        }
+        record
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn popup_layer_slow(&self, last: &LayoutParts) -> Option<usize> {
+        self.synced_record(last)
             .is_window_popup_layer()
             .then_some(self.children.len() - 1)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn flex_parent_data_slow(&self, child: &LayoutParts) -> FlexParentData {
+        self.synced_record(child).flex_parent_data()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn parent_data_slow(&self, child: &LayoutParts) -> ParentData {
+        self.synced_record(child).parent_data()
     }
 
     // A child whose measure failed takes no room.
@@ -63,7 +110,9 @@ impl<'a> ChildMeasurableList<'a> {
         if let Some(layout_state) = parts.layout_node_state() {
             layout_state.set_size(Some(record.child_id()), Size::default(), &self.pass.context);
         }
-        record.set_measured_this_pass(false);
+        if self.pass_kind == ChildPass::Measure {
+            record.set_measured_this_pass(false);
+        }
         Placeable::value(0.0, 0.0, record.child_id())
     }
 
@@ -74,26 +123,28 @@ impl<'a> ChildMeasurableList<'a> {
 
     fn intrinsic(
         &self,
-        parts: &LayoutParts,
+        parts: &Rc<LayoutParts>,
         kind: IntrinsicKind,
         constraints: Constraints,
         extent: fn(Size) -> f32,
     ) -> f32 {
         let record = parts.record();
-        if record.measures() {
-            record.set_read_intrinsics(true);
+        if self.pass_kind == ChildPass::Measure {
+            record.set_read_intrinsics_this_pass();
         }
         let cache = parts.cache();
-        if !record.force_remeasure()
-            && let Some(value) = cache.get_intrinsic(&kind)
-        {
-            return value;
+        if cache.is_clean_for_pass(self.pass.cache_floor) {
+            if let Some(value) = cache.get_intrinsic(&kind) {
+                return value;
+            }
+        } else {
+            parts.activate_if_stale(self.pass);
         }
         let seen = self.reads_seen();
         let value = match parts.layout_intrinsic(self.pass, kind) {
             Some(value) => value,
             None => parts
-                .measure_cached(self.pass, constraints)
+                .measure_cached(self.pass, ChildPass::Intrinsics, constraints)
                 .map_or(0.0, extent),
         };
         // A value that read a state holds only while the state does: the
@@ -114,12 +165,14 @@ impl MeasurableList for ChildMeasurableList<'_> {
     }
 
     fn measure(&self, index: usize, constraints: Constraints) -> Placeable {
-        let parts = &*self.children[index];
-        let Some(size) = parts.measure_cached(self.pass, constraints) else {
+        let parts = &self.children[index];
+        let Some(size) = parts.measure_cached(self.pass, self.pass_kind, constraints) else {
             return self.unmeasured(parts);
         };
         let record = parts.record();
-        record.set_measured_this_pass(true);
+        if self.pass_kind == ChildPass::Measure {
+            record.set_measured_this_pass(true);
+        }
         Placeable::value(size.width, size.height, record.child_id())
             .with_alignment_lines_from(lines_of_node)
     }
@@ -189,10 +242,23 @@ impl MeasurableList for ChildMeasurableList<'_> {
     }
 
     fn flex_parent_data(&self, index: usize) -> FlexParentData {
-        self.children[index].record().flex_parent_data()
+        let child = &self.children[index];
+        let bits = child.record().flags_word();
+        if (bits & (FLAG_HAS_FLEX_DATA | FLAG_PARENT_DATA_DIRTY)) == 0 {
+            return FlexParentData::default();
+        }
+        if (bits & (FLAG_PARENT_DATA_DIRTY | FLAG_UNIT_WEIGHT)) == FLAG_UNIT_WEIGHT {
+            return UNIT_WEIGHT;
+        }
+        self.flex_parent_data_slow(child)
     }
 
     fn parent_data(&self, index: usize) -> ParentData {
-        self.children[index].record().parent_data()
+        let child = &self.children[index];
+        let bits = child.record().flags_word();
+        if (bits & (FLAG_HAS_PARENT_DATA | FLAG_PARENT_DATA_DIRTY)) == 0 {
+            return ParentData::default();
+        }
+        self.parent_data_slow(child)
     }
 }

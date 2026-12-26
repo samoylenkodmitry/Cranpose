@@ -7,6 +7,8 @@ use cranpose_foundation::{
 };
 use cranpose_ui_layout::IntrinsicSize;
 
+use crate::widgets::nodes::IntrinsicKind;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IntrinsicAxis {
     Width,
@@ -47,6 +49,41 @@ impl IntrinsicSizeElement {
             (IntrinsicAxis::Width, IntrinsicSize::Max) => PlainIntrinsic::MaxWidth(cross),
             (IntrinsicAxis::Height, IntrinsicSize::Min) => PlainIntrinsic::MinHeight(cross),
             (IntrinsicAxis::Height, IntrinsicSize::Max) => PlainIntrinsic::MaxHeight(cross),
+        }
+    }
+
+    pub(crate) fn inner_constraints(
+        self,
+        constraints: Constraints,
+        query: &mut dyn FnMut(IntrinsicKind) -> f32,
+    ) -> Constraints {
+        let kind = |cross| match (self.axis, self.size) {
+            (IntrinsicAxis::Width, IntrinsicSize::Min) => IntrinsicKind::MinWidth(cross),
+            (IntrinsicAxis::Width, IntrinsicSize::Max) => IntrinsicKind::MaxWidth(cross),
+            (IntrinsicAxis::Height, IntrinsicSize::Min) => IntrinsicKind::MinHeight(cross),
+            (IntrinsicAxis::Height, IntrinsicSize::Max) => IntrinsicKind::MaxHeight(cross),
+        };
+        match self.axis {
+            IntrinsicAxis::Width => {
+                let extent = query(kind(constraints.max_height)).max(0.0);
+                let width = extent.max(constraints.min_width).min(constraints.max_width);
+                Constraints {
+                    min_width: width,
+                    max_width: width,
+                    ..constraints
+                }
+            }
+            IntrinsicAxis::Height => {
+                let extent = query(kind(constraints.max_width)).max(0.0);
+                let height = extent
+                    .max(constraints.min_height)
+                    .min(constraints.max_height);
+                Constraints {
+                    min_height: height,
+                    max_height: height,
+                    ..constraints
+                }
+            }
         }
     }
 }
@@ -98,28 +135,8 @@ impl PlainLayout for IntrinsicSizeElement {
         measurable: &dyn Measurable,
         constraints: Constraints,
     ) -> cranpose_ui_layout::LayoutModifierMeasureResult {
-        let content = match self.axis {
-            IntrinsicAxis::Width => {
-                let extent = self.along(constraints.max_height).of(measurable).max(0.0);
-                let width = extent.max(constraints.min_width).min(constraints.max_width);
-                Constraints {
-                    min_width: width,
-                    max_width: width,
-                    ..constraints
-                }
-            }
-            IntrinsicAxis::Height => {
-                let extent = self.along(constraints.max_width).of(measurable).max(0.0);
-                let height = extent
-                    .max(constraints.min_height)
-                    .min(constraints.max_height);
-                Constraints {
-                    min_height: height,
-                    max_height: height,
-                    ..constraints
-                }
-            }
-        };
+        let content =
+            self.inner_constraints(constraints, &mut |kind| query_measurable(measurable, kind));
         let placeable = measurable.measure(content);
         cranpose_ui_layout::LayoutModifierMeasureResult::with_size(Size {
             width: placeable.width(),
@@ -135,5 +152,14 @@ impl PlainLayout for IntrinsicSizeElement {
         } else {
             kind.of(measurable)
         }
+    }
+}
+
+fn query_measurable(measurable: &dyn Measurable, kind: IntrinsicKind) -> f32 {
+    match kind {
+        IntrinsicKind::MinWidth(height) => measurable.min_intrinsic_width(height),
+        IntrinsicKind::MaxWidth(height) => measurable.max_intrinsic_width(height),
+        IntrinsicKind::MinHeight(width) => measurable.min_intrinsic_height(width),
+        IntrinsicKind::MaxHeight(width) => measurable.max_intrinsic_height(width),
     }
 }

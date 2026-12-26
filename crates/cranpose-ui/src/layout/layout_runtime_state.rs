@@ -1,17 +1,20 @@
 //! What a layout node keeps between its measures: its children's records,
 //! its modifier coordinators and its measure policy.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 
 use cranpose_ui_layout::{Constraints, MeasurePolicy, ParentData};
 
 use super::{
-    ModifierChainInputs, SubcomposeChainPlan, apparent_size::AnsweredSizes,
-    coordinator_chain::CoordinatorChain, layout_child_measure_state::LayoutChildren,
+    SubcomposeChainPlan, apparent_size::AnsweredSizes, coordinator_chain::CoordinatorChain,
+    layout_child_measure_state::LayoutChildren,
 };
 use crate::{
     modifier::{Rect as GeometryRect, SharedParentData, Size},
-    widgets::{held_policy::StoredMeasurePolicy, nodes::LayoutNode},
+    widgets::{
+        held_policy::StoredMeasurePolicy,
+        nodes::{LayoutNode, LayoutParts},
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -135,6 +138,7 @@ pub(super) enum NextLayoutChild {
     Refuse,
     Dirty {
         child_id: cranpose_core::NodeId,
+        parts: Rc<LayoutParts>,
         constraints: Constraints,
         parent_data: ParentDataRecord,
     },
@@ -198,6 +202,7 @@ impl LayoutRuntimeState {
             };
             return NextLayoutChild::Dirty {
                 child_id: record.child_id(),
+                parts: Rc::clone(state),
                 constraints,
                 parent_data: record.parent_data_record(),
             };
@@ -205,8 +210,8 @@ impl LayoutRuntimeState {
         NextLayoutChild::End
     }
 
-    pub(super) fn bind_node(&mut self, node: &LayoutNode) -> ModifierChainInputs {
-        self.coordinator_chain.sync(node)
+    pub(super) fn sync_node(&mut self, node: &LayoutNode) {
+        self.coordinator_chain.sync(node);
     }
 
     pub(crate) fn bind_subcompose(
@@ -247,6 +252,11 @@ impl LayoutRuntimeState {
     #[inline]
     pub(super) fn answered_sizes(&self) -> AnsweredSizes {
         self.measure_policy.answered_sizes()
+    }
+
+    #[inline]
+    pub(super) fn may_ignore_child_sizes(&self, constraints: Constraints) -> bool {
+        self.measure_policy.may_ignore_child_sizes(constraints)
     }
 
     // Gives the node `policy`; false when it holds that one already.

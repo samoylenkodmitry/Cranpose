@@ -22,7 +22,7 @@ const CHAIN_INNER_RARE_BIT: u8 = 1 << 7;
 #[derive(Clone, Copy)]
 pub(super) struct SyncedInputs {
     pub(super) revision: u32,
-    pub(super) scale_id: u16,
+    pub(super) density_id: u16,
     pub(super) window_root: bool,
     pub(super) uses_chain: bool,
 }
@@ -67,8 +67,8 @@ pub(super) struct ChainState {
     // Non-zero once synced: the chain revision last synced at, or
     // `REVISION_OVERFLOW` past 2^32 - 1 updates.
     pub(super) revision: u32,
-    // Interned pixel scale (`0` = `1.0_f32`) the offsets were snapped against.
-    pub(super) scale_id: u16,
+    // Interned `Density` id (`0` = `Density::default()`) the chain was synced for.
+    pub(super) density_id: u16,
     // Trailing pass-through layout-capable entries share the inner content
     // coordinator rect, so they need no per-frame coordinator node.
     pub(super) trailing_pass_through: u8,
@@ -100,19 +100,24 @@ impl ChainState {
     pub(super) fn synced_inputs(&self) -> Option<SyncedInputs> {
         (self.revision != 0).then(|| SyncedInputs {
             revision: self.revision,
-            scale_id: self.scale_id,
+            density_id: self.density_id,
             window_root: self.flag(CHAIN_WINDOW_ROOT_BIT),
             uses_chain: self.flag(CHAIN_USES_CHAIN_BIT),
         })
     }
 
-    pub(super) fn set_synced(&mut self, revision: u32, inputs: ModifierChainInputs) {
+    pub(super) fn set_synced(
+        &mut self,
+        revision: u32,
+        density_id: u16,
+        inputs: ModifierChainInputs,
+    ) {
         self.revision = if revision == 0 || revision == REVISION_OVERFLOW {
             REVISION_OVERFLOW
         } else {
             revision
         };
-        self.scale_id = crate::density::intern_scale(inputs.density.density());
+        self.density_id = density_id;
         let mut flags = self.flags.get() & !(CHAIN_WINDOW_ROOT_BIT | CHAIN_USES_CHAIN_BIT);
         if inputs.window_root {
             flags |= CHAIN_WINDOW_ROOT_BIT;

@@ -217,13 +217,6 @@ impl NodeChildren {
         out.extend(raw.iter().copied().map(unpack_child));
     }
 
-    #[cfg(test)]
-    pub(crate) fn from_slice(children: &[NodeId]) -> Self {
-        let mut out = Self::Empty;
-        out.extend_from_slice(children);
-        out
-    }
-
     pub(crate) fn push(&mut self, child: NodeId) {
         let raw = pack_child(child);
         match self {

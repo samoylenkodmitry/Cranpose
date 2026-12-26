@@ -78,7 +78,7 @@ fn warming_builds_the_slices_of_every_node_under_a_prefetched_item() {
     };
     let leaf = applier.create(Box::new(node()));
     let mut row = node();
-    row.children.push(leaf);
+    cranpose_core::Node::insert_child(&mut row, leaf);
     let row = applier.create(Box::new(row));
     let outside = applier.create(Box::new(node()));
     let dirty = |applier: &mut cranpose_core::MemoryApplier, id| {

@@ -31,7 +31,22 @@ const HAS_MEASUREMENT_BIT: u8 = 1 << 6;
 const EMPTY_BIT: u8 = 1 << 7;
 const DIRT_BITS_MASK: u8 =
     DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | DIRT_DESC_LAYOUT_BIT | DIRT_DESC_MEASURE_BIT;
-const REVISION_MASK: u32 = (1 << 19) - 1;
+const SELF_DIRT_BITS_SHIFTED: u32 = ((DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT) as u32) << FLAGS_SHIFT;
+const ANY_DIRT_BITS_SHIFTED: u32 = (DIRT_BITS_MASK as u32) << FLAGS_SHIFT;
+const MEASURE_UNCLEAN_MASK_SHIFTED: u32 =
+    ((DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | DIRT_DESC_LAYOUT_BIT | EMPTY_BIT) as u32) << FLAGS_SHIFT;
+const PLAIN_EMPTY_MASK_SHIFTED: u32 = ((EMPTY_BIT | INTRINSICS_READ_BIT) as u32) << FLAGS_SHIFT;
+const EMPTY_BIT_SHIFTED: u32 = (EMPTY_BIT as u32) << FLAGS_SHIFT;
+const REVISION_MASK: u32 = (1 << 15) - 1;
+// Mirrored on `LayoutParts` so unchanged layout nodes bypass `MemoryApplier`
+// lookups, coordinator sync and child rebinding on steady frames, and kept
+// leaves check emptiness without borrowing `runtime_state`.
+const HAS_CHILDREN_BIT: u32 = 1 << 15;
+const CHILDREN_DIRTY_BIT: u32 = 1 << 16;
+const MODIFIER_DIRTY_BIT: u32 = 1 << 17;
+const DIRECT_SYNC_MASK: u32 = CHILDREN_DIRTY_BIT | MODIFIER_DIRTY_BIT;
+const INITIAL_SYNC_DIRTY_BITS: u32 = MODIFIER_DIRTY_BIT;
+const ALL_SYNC_DIRTY_BITS: u32 = CHILDREN_DIRTY_BIT | MODIFIER_DIRTY_BIT;
 // Set while the node gets other constraints than at its measure before: its
 // hold is of use.
 const CONSTRAINTS_MOVE_BIT: u32 = 1 << 19;
@@ -65,6 +80,21 @@ pub(crate) enum HoldUse {
     Answers,
 }
 
+// Whether a measure needs its hold and whether a general chain should retry
+// once when a changed text answers its first hold query with `None`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HoldDemand {
+    Skip,
+    Once,
+    Retry,
+}
+
+// Result of looking up a measurement for keeping or reusing a clean leaf.
+pub(crate) enum KeptOrLeaf {
+    Kept(MeasuredNode),
+    Leaf(MeasuredNode),
+}
+
 // How the measurement of a cache serves the constraints it is asked for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Answer {
@@ -90,8 +120,10 @@ pub(crate) struct MeasuredHold {
 pub(crate) struct NodeCache {
     words: Cell<MeasurementWords>,
     cold: Cell<Option<Box<ColdMeasurement>>>,
-    // Bits 0..19: `revision` (counts clears and drops so a parent's record
-    // detects recycled parts); bits 19..22: the hold's flags; bits 22..24:
+    // Bits 0..15: `revision` (counts clears and drops so a parent's record
+    // detects recycled parts); bit 15: whether the node has bound children;
+    // bits 16..18: mirrored children/modifier sync-dirty flags;
+    // bits 19..22: the hold's flags; bits 22..24:
     // whether the node has an offset and whether its baselines were read;
     // bits 24..32: `LayoutDirt`, intrinsic/ignore, and cache occupancy flags.
     revision_and_flags: Cell<u32>,
@@ -106,7 +138,8 @@ impl Default for NodeCache {
             words: Cell::default(),
             cold: Cell::default(),
             revision_and_flags: Cell::new(
-                u32::from(DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | EMPTY_BIT) << FLAGS_SHIFT,
+                INITIAL_SYNC_DIRTY_BITS
+                    | (u32::from(DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | EMPTY_BIT) << FLAGS_SHIFT),
             ),
             epoch: Cell::new(0),
         }
@@ -138,11 +171,13 @@ impl NodeCache {
         measured: &MeasuredNode,
         ignores_child_sizes: bool,
         hold_bits: u32,
+        extra_clear: u32,
     ) {
         let clear = CONSTRAINTS_MOVE_BIT
             | HOLDS_ALONE_BIT
             | HOLD_STAYS_BIT
             | HAS_NONZERO_OFFSET_BIT
+            | extra_clear
             | (u32::from(EMPTY_BIT | IGNORES_CHILD_SIZES_BIT) << FLAGS_SHIFT);
         let flags = HAS_MEASUREMENT_BIT
             | if ignores_child_sizes {
@@ -212,6 +247,7 @@ impl NodeCache {
         self.update_bits(0, u32::from(DIRT_LAYOUT_BIT) << FLAGS_SHIFT);
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) fn clear_needs_measure(&self) {
         self.update_bits(u32::from(DIRT_MEASURE_BIT) << FLAGS_SHIFT, 0);
@@ -247,8 +283,39 @@ impl NodeCache {
     }
 
     #[inline]
+    pub(crate) fn has_self_dirt(&self) -> bool {
+        (self.revision_and_flags.get() & SELF_DIRT_BITS_SHIFTED) != 0
+    }
+
+    #[inline]
+    pub(crate) fn has_any_dirt(&self) -> bool {
+        (self.revision_and_flags.get() & ANY_DIRT_BITS_SHIFTED) != 0
+    }
+
+    #[inline]
+    pub(crate) fn is_clean_for_pass(&self, cache_floor: u32) -> bool {
+        if (self.revision_and_flags.get() & MEASURE_UNCLEAN_MASK_SHIFTED) != 0 {
+            return false;
+        }
+        if cache_floor == 0 {
+            return true;
+        }
+        let child_epoch = self.epoch.get();
+        child_epoch != 0 && child_epoch.wrapping_sub(cache_floor) < (1u32 << 31)
+    }
+
+    #[inline]
+    pub(crate) fn is_stale_for_pass(&self, cache_floor: u32) -> bool {
+        self.has_self_dirt()
+            || (cache_floor != 0 && {
+                let child_epoch = self.epoch.get();
+                child_epoch == 0 || child_epoch.wrapping_sub(cache_floor) >= (1u32 << 31)
+            })
+    }
+
+    #[inline]
     pub(crate) fn clear_measure_and_layout_dirt(&self) {
-        self.update_bits(u32::from(DIRT_BITS_MASK) << FLAGS_SHIFT, 0);
+        self.update_bits(ANY_DIRT_BITS_SHIFTED, 0);
     }
 
     // Reads or writes the cold parts, which stay until the node ends.
@@ -280,7 +347,62 @@ impl NodeCache {
         let revision = self.revision_and_flags.get() & REVISION_MASK;
         let flags = DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | EMPTY_BIT;
         self.revision_and_flags
-            .set(revision | (u32::from(flags) << FLAGS_SHIFT));
+            .set(revision | INITIAL_SYNC_DIRTY_BITS | (u32::from(flags) << FLAGS_SHIFT));
+    }
+
+    #[inline]
+    pub(crate) fn is_direct_ready(&self) -> bool {
+        (self.revision_and_flags.get() & DIRECT_SYNC_MASK) == 0
+    }
+
+    #[inline]
+    pub(crate) fn is_clean_leaf(&self) -> bool {
+        (self.revision_and_flags.get() & (CHILDREN_DIRTY_BIT | HAS_CHILDREN_BIT)) == 0
+    }
+
+    #[inline]
+    pub(crate) fn mark_has_children(&self) {
+        self.update_bits(0, HAS_CHILDREN_BIT);
+    }
+
+    #[inline]
+    pub(crate) fn clear_has_children(&self) {
+        self.update_bits(HAS_CHILDREN_BIT, 0);
+    }
+
+    #[inline]
+    pub(crate) fn children_dirty(&self) -> bool {
+        (self.revision_and_flags.get() & CHILDREN_DIRTY_BIT) != 0
+    }
+
+    #[inline]
+    pub(crate) fn modifier_dirty(&self) -> bool {
+        (self.revision_and_flags.get() & MODIFIER_DIRTY_BIT) != 0
+    }
+
+    #[inline]
+    pub(crate) fn mark_children_dirty(&self) {
+        self.update_bits(0, CHILDREN_DIRTY_BIT);
+    }
+
+    #[inline]
+    pub(crate) fn clear_children_dirty(&self) {
+        self.update_bits(CHILDREN_DIRTY_BIT, 0);
+    }
+
+    #[inline]
+    pub(crate) fn mark_modifier_dirty(&self) {
+        self.update_bits(0, MODIFIER_DIRTY_BIT);
+    }
+
+    #[inline]
+    pub(crate) fn clear_modifier_dirty(&self) {
+        self.update_bits(MODIFIER_DIRTY_BIT, 0);
+    }
+
+    #[inline]
+    pub(crate) fn mark_all_sync_dirty(&self) {
+        self.update_bits(0, ALL_SYNC_DIRTY_BITS);
     }
 
     #[inline]
@@ -305,6 +427,19 @@ impl NodeCache {
         self.epoch.set(epoch);
         self.forget_intrinsics();
         self.clear_flags(HAS_MEASUREMENT_BIT | INTRINSICS_READ_BIT);
+    }
+
+    // Activates `epoch` and clears the current measurement in a single flag
+    // update before a fresh measure runs.
+    #[inline]
+    pub(crate) fn prepare_measure(&self, epoch: u32) {
+        if self.epoch.get() != epoch {
+            self.epoch.set(epoch);
+            self.forget_intrinsics();
+            self.clear_flags(HAS_MEASUREMENT_BIT | INTRINSICS_READ_BIT | IGNORES_CHILD_SIZES_BIT);
+        } else {
+            self.clear_flags(HAS_MEASUREMENT_BIT | IGNORES_CHILD_SIZES_BIT);
+        }
     }
 
     // Activates a cache that `is_plain_empty`: the epoch alone changes.
@@ -371,11 +506,30 @@ impl NodeCache {
         }
     }
 
-    // Whether the next measurement needs its hold, though the node changed:
-    // its parent watches it, or its own constraints move.
+    // Whether a measure under `constraints` needs its hold: the first
+    // measure, a watched hold, moving constraints, or constraints that differ
+    // from the last measurement.
     #[inline]
-    pub(crate) fn needs_hold(&self) -> bool {
-        (self.revision_and_flags.get() & (HOLD_STAYS_BIT | CONSTRAINTS_MOVE_BIT)) != 0
+    pub(crate) fn hold_demand(&self, constraints: Constraints) -> HoldDemand {
+        let bits = self.revision_and_flags.get();
+        if (bits & (u32::from(EMPTY_BIT) << FLAGS_SHIFT)) != 0 {
+            return HoldDemand::Once;
+        }
+        if (bits & (HOLD_STAYS_BIT | CONSTRAINTS_MOVE_BIT)) != 0
+            || !self.same_last_constraints(constraints)
+        {
+            return HoldDemand::Retry;
+        }
+        HoldDemand::Skip
+    }
+
+    #[inline]
+    fn same_last_constraints(&self, constraints: Constraints) -> bool {
+        let words = self.words.get();
+        if words.contents().has(Contents::COLD_KEY) {
+            return self.last_constraints() == constraints;
+        }
+        words.key().is_of(constraints)
     }
 
     // What became of the hold since the last `watch_hold`.
@@ -431,6 +585,9 @@ impl NodeCache {
     // became of it.
     fn hold(&self, size: Size) -> Option<ConstraintsHold> {
         let words = self.words.get();
+        if !words.contents().has(Contents::ANY_HOLD) {
+            return None;
+        }
         if words.contents().has(Contents::COLD_HOLD) {
             return self.cold_asked()?.hold;
         }
@@ -490,7 +647,7 @@ impl NodeCache {
     // Whether the cache holds nothing of an earlier epoch.
     #[inline]
     pub(crate) fn is_plain_empty(&self) -> bool {
-        (self.flags_byte() & (EMPTY_BIT | INTRINSICS_READ_BIT)) == EMPTY_BIT
+        (self.revision_and_flags.get() & PLAIN_EMPTY_MASK_SHIFTED) == EMPTY_BIT_SHIFTED
     }
 
     // Lets go of the measurement the cache holds, for a measure of the node
@@ -513,6 +670,28 @@ impl NodeCache {
     #[inline]
     pub(crate) fn epoch(&self) -> u32 {
         self.epoch.get()
+    }
+
+    #[inline]
+    pub(crate) fn lookup_keep_or_leaf(
+        &self,
+        constraints: Constraints,
+        size: Size,
+    ) -> Option<KeptOrLeaf> {
+        let answer = self.ask(constraints, size);
+        if answer == Answer::Missed {
+            return None;
+        }
+        if self.is_clean_leaf() {
+            if answer == Answer::Held {
+                self.move_key(constraints, size);
+            }
+            if self.has_any_dirt() {
+                self.clear_layout_dirt();
+            }
+            return self.held_measurement(size).map(KeptOrLeaf::Leaf);
+        }
+        self.held_measurement(size).map(KeptOrLeaf::Kept)
     }
 
     // The measurement the cache holds for `constraints`: one made under
@@ -660,7 +839,7 @@ impl NodeCache {
             return;
         }
         self.write(constraints, &measured, None);
-        self.apply_stored_bits(&measured, false, 0);
+        self.apply_stored_bits(&measured, false, 0, 0);
     }
 
     // Keeps the measurement the cache holds, with its hold, for
@@ -695,16 +874,22 @@ impl NodeCache {
             // node alone.
             if hold.is_none() {
                 hold_bits |= bits & CONSTRAINTS_MOVE_BIT;
-            } else if !alone && self.last_constraints() != constraints {
+            } else if !alone && !self.same_last_constraints(constraints) {
                 hold_bits |= CONSTRAINTS_MOVE_BIT;
             }
         }
         self.write(constraints, measured, hold);
-        self.apply_stored_bits(measured, ignores_child_sizes, hold_bits);
+        self.apply_stored_bits(
+            measured,
+            ignores_child_sizes,
+            hold_bits,
+            ANY_DIRT_BITS_SHIFTED,
+        );
     }
 
     // Whether `hold` covers the hold before. It then leaves the parent's
     // true: that came from less.
+    #[cold]
     #[inline(never)]
     fn stays_held(&self, hold: Option<ConstraintsHold>, size: Size) -> bool {
         self.hold(size)

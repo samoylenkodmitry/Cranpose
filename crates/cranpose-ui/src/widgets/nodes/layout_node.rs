@@ -39,6 +39,26 @@ const FLAG_NEEDS_FOCUS_SYNC: u8 = 1 << 5;
 const FLAG_DEBUG_MODIFIERS: u8 = 1 << 6;
 const FLAG_SLICES_STALE: u8 = 1 << 7;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InvalidationDispatch {
+    Full,
+    KeepLayout,
+    KeepSlices,
+    KeepSlicesAndLayout,
+}
+
+impl InvalidationDispatch {
+    #[inline]
+    fn refreshes_slices(self) -> bool {
+        matches!(self, Self::Full | Self::KeepLayout)
+    }
+
+    #[inline]
+    fn marks_layout_sync(self) -> bool {
+        matches!(self, Self::Full | Self::KeepSlices)
+    }
+}
+
 const REACH_PRESENT_BIT: u8 = 1 << 0;
 const REACH_MODAL_BIT: u8 = 1 << 1;
 const REACH_HIDDEN_BIT: u8 = 1 << 2;
@@ -115,7 +135,7 @@ impl PackedSemanticsReach {
 pub struct LayoutNode {
     parts: Rc<LayoutParts>,
     // The actual children of this node (folded view - includes virtual nodes as-is)
-    pub(crate) children: NodeChildren,
+    children: NodeChildren,
 
     // Packed `FLAG_*` bits: virtual kind, dirty flags, debug flag, and slices staleness.
     flags: Cell<u8>,
@@ -291,6 +311,9 @@ impl LayoutNode {
         environment: LayoutEnvironment,
     ) -> Self {
         let parts = Self::new_parts(measure_policy);
+        if is_virtual {
+            parts.cache().mark_children_dirty();
+        }
         let density_id = crate::density::intern_density(environment.density);
         let mut node = Self::without_modifier_with_chain(
             parts,
@@ -333,6 +356,26 @@ impl LayoutNode {
         self.children.ids()
     }
 
+    #[inline]
+    pub(crate) fn children_is_empty(&self) -> bool {
+        self.children.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn children_len(&self) -> usize {
+        self.children.len()
+    }
+
+    #[inline]
+    pub(crate) fn contains_child(&self, child: NodeId) -> bool {
+        self.children.contains(child)
+    }
+
+    #[inline]
+    pub(crate) fn extend_children_into(&self, out: &mut Vec<NodeId>) {
+        self.children.extend_into(out);
+    }
+
     /// Returns the modifier that was last set on this node.
     pub fn modifier(&self) -> Modifier {
         self.modifier_chain.modifier()
@@ -343,21 +386,22 @@ impl LayoutNode {
         self.dispatch_modifier_invalidations_with_prev(
             invalidations,
             NodeCapabilities::empty(),
-            false,
+            InvalidationDispatch::Full,
         );
     }
 
-    /// Applies `invalidations` to the node. Each marks the slices for a
-    /// rebuild unless `keep_slices`.
+    // Applies `invalidations` to the node. Each marks the slices for a
+    // rebuild unless `dispatch` keeps slices, and marks modifier/parent-data
+    // sync dirty on layout invalidations unless `dispatch` keeps layout sync.
     fn dispatch_modifier_invalidations_with_prev(
         &self,
         invalidations: &[ModifierInvalidation],
         prev_caps: NodeCapabilities,
-        keep_slices: bool,
+        dispatch: InvalidationDispatch,
     ) {
         let curr_caps = self.modifier_capabilities();
         for invalidation in invalidations {
-            if !keep_slices {
+            if dispatch.refreshes_slices() {
                 self.mark_modifier_slices_dirty();
             }
             let has_capability =
@@ -365,6 +409,9 @@ impl LayoutNode {
             match invalidation.kind() {
                 InvalidationKind::Layout => {
                     if has_capability(NodeCapabilities::LAYOUT) {
+                        if dispatch.marks_layout_sync() {
+                            self.mark_layout_invalidation_sync_dirty(prev_caps, curr_caps);
+                        }
                         self.mark_needs_measure();
                         if let Some(id) = self.id.get() {
                             log_layout_invalidation_dispatch(
@@ -409,6 +456,18 @@ impl LayoutNode {
         }
     }
 
+    #[inline(never)]
+    fn mark_layout_invalidation_sync_dirty(
+        &self,
+        prev_caps: NodeCapabilities,
+        curr_caps: NodeCapabilities,
+    ) {
+        self.parts.cache().mark_modifier_dirty();
+        if (curr_caps | prev_caps).contains(NodeCapabilities::PARENT_DATA) {
+            self.parts.record().mark_parent_data_dirty();
+        }
+    }
+
     // Has the pointer pass read the node's pointer input again.
     fn request_pointer_pass(&self) {
         self.mark_needs_pointer_pass();
@@ -431,6 +490,11 @@ impl LayoutNode {
     #[inline]
     pub fn density(&self) -> crate::density::Density {
         crate::density::density_by_id(self.density_id)
+    }
+
+    #[inline]
+    pub(crate) fn density_id(&self) -> u16 {
+        self.density_id
     }
 
     // Takes the grid and the layout direction that the composition provides, and
@@ -463,6 +527,7 @@ impl LayoutNode {
         self.density_id = density_id;
         self.modifier_chain.set_layout_direction(direction);
         self.parts.clear_cache();
+        self.parts.mark_modifier_and_parent_data_dirty();
         self.mark_modifier_slices_dirty();
         self.mark_needs_measure();
     }
@@ -568,12 +633,12 @@ impl LayoutNode {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn clear_needs_measure(&self) {
         self.parts.cache().clear_needs_measure();
     }
 
-    /// Clears the node's layout flag and its descendants': a layout pass
-    /// visited them.
+    #[cfg(test)]
     pub(crate) fn clear_needs_layout(&self) {
         self.parts.cache().clear_layout_dirt();
     }
@@ -617,7 +682,7 @@ impl LayoutNode {
         self.dispatch_modifier_invalidations_with_prev(
             &invalidations,
             NodeCapabilities::empty(),
-            false,
+            InvalidationDispatch::Full,
         );
     }
 
@@ -863,6 +928,7 @@ impl LayoutNode {
 impl Drop for LayoutNode {
     fn drop(&mut self) {
         self.parts.cache().advance_revision();
+        self.parts.mark_all_sync_dirty();
         if let (Some(id), Some(owner_context_id)) = (self.id.get(), self.owner_context_id.get()) {
             unregister_layout_node(owner_context_id, id);
         }

@@ -223,7 +223,7 @@ impl Scroller {
                 offset: Rc::new(Cell::new(0.0)),
             }),
         );
-        stack.children.extend_from_slice(children);
+        Node::update_children(&mut stack, children);
         let stack = mounted(&mut self.applier, stack);
         for &child in children {
             self.applier
@@ -245,9 +245,7 @@ impl Scroller {
                 .with_node::<LayoutNode, _>(child, |row| row.set_parent_for_bubbling(root))?;
         }
         self.applier.with_node::<LayoutNode, _>(root, |root| {
-            root.children.clear();
-            root.children.extend_from_slice(children);
-            root.mark_needs_measure();
+            Node::update_children(root, children);
         })
     }
 
