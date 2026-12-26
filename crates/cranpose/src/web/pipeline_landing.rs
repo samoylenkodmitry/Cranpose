@@ -506,8 +506,9 @@ impl PipelineLanding {
         }
     }
 
-    // Arms one delayed persistence pass after the 2 s first-screen window so a
-    // still page with no further user input still saves its records to IndexedDB.
+    // Arms a delayed persistence pass, and another one until the first screen
+    // has ended, so a still page with no further user input still saves its
+    // records to IndexedDB.
     pub(crate) fn schedule_quiet_cache_save(
         self: &Rc<Self>,
         app: &std::rc::Weak<RefCell<cranpose_app_shell::AppShell<super::renderer::WebRenderer>>>,
@@ -524,14 +525,14 @@ impl PipelineLanding {
         let landing = Rc::clone(self);
         let app = std::rc::Weak::clone(app);
         let callback = wasm_bindgen::closure::Closure::once_into_js(move || {
-            let Some(app) = app.upgrade() else {
-                return;
-            };
-            let Ok(mut app_mut) = app.try_borrow_mut() else {
-                return;
-            };
-            if let Some(renderer) = app_mut.renderer().as_wgpu() {
+            landing.save_timer_armed.set(false);
+            if let Some(live) = app.upgrade()
+                && let Ok(mut app_mut) = live.try_borrow_mut()
+                && let Some(renderer) = app_mut.renderer().as_wgpu()
+            {
                 landing.persist_caches(renderer);
+                // The first screen lasts longer where it drew placeholders.
+                landing.schedule_quiet_cache_save(&app);
             }
         });
         let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(

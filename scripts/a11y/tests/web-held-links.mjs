@@ -15,7 +15,9 @@
 // own, so the screen comes to its whole picture after few programs of glasses.
 // The next start of the page knows all of them and builds no program in their
 // place. So does a start that opens on that screen at once, although it reads what
-// it knows after its first frame.
+// it knows after its first frame. The clock of the compiles stands still on that
+// screen. This check moves it from one program to the next and takes a picture
+// after each, so the count is the same on a slow machine.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -29,9 +31,6 @@ const COMPILE_MS = 40;
 // The page links this many programs after its first frame at least: with fewer
 // this check would tell nothing.
 const LINKS_BEHIND_FIRST_FRAME = 10;
-// A program takes this long on the screen behind the click, which leaves the time
-// for a picture after each.
-const SLOW_COMPILE_MS = 400;
 const LATER_SCREEN = "index.html?glass-first";
 const LATER_SCREEN_IN_FRAME_LOOP = "index.html?glass-first-in-frame-loop";
 const LATER_SCREEN_AT_ONCE = "index.html?later-screen";
@@ -46,7 +45,11 @@ const ANSWERS = [
 ];
 const PAGE_SETUP = `
     Object.defineProperty(Navigator.prototype, "gpu", { get() { return undefined; } });
-    window.links = { framesDrawn: 0, sent: 0, sentInFirstFrame: 0, read: 0, glasses: 0, glassCodes: [], waits: [] };
+    window.links = {
+        framesDrawn: 0, sent: 0, sentInFirstFrame: 0, read: 0, glasses: 0, glassCodes: [], waits: [],
+        // When each program is compiled, on the clock that a check stopped, if it did.
+        compiled: [], stoppedAt: undefined,
+    };
     const ask = window.requestAnimationFrame;
     window.requestAnimationFrame = callback => ask.call(window, time => {
         callback(time);
@@ -74,7 +77,7 @@ const PAGE_SETUP = `
     };
 `;
 const DRAWS = ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced"];
-const compilesAt = (when, milliseconds = COMPILE_MS) => `
+const compilesAt = when => `
     const { getExtension, getSupportedExtensions, fenceSync, getSyncParameter } = gl;
     const parallel = "KHR_parallel_shader_compile";
     gl.getExtension = function (name) { return name === parallel ? null : getExtension.call(this, name); };
@@ -82,9 +85,11 @@ const compilesAt = (when, milliseconds = COMPILE_MS) => `
         return getSupportedExtensions.call(this).filter(name => name !== parallel);
     };
     let compiled = 0, used;
-    const uncompiled = new Set();
+    const uncompiled = new Set(), now = () => links.stoppedAt ?? performance.now();
     const compile = program => {
-        if (uncompiled.delete(program)) compiled = Math.max(performance.now(), compiled) + ${milliseconds};
+        if (!uncompiled.delete(program)) return;
+        compiled = Math.max(now(), compiled) + ${COMPILE_MS};
+        links.compiled.push(compiled);
     };
     const { linkProgram: link, useProgram } = gl;
     gl.linkProgram = function (program) {
@@ -100,10 +105,11 @@ const compilesAt = (when, milliseconds = COMPILE_MS) => `
     for (const name of ${JSON.stringify(ANSWERS)}) {
         const answer = gl[name];
         gl[name] = function (...values) {
-            const wait = compiled - performance.now();
+            const wait = compiled - now();
             if (wait > 0) {
                 if (links.framesDrawn > 0) links.waits.push({ name, milliseconds: wait, glasses: glasses.size });
-                while (performance.now() < compiled);
+                if (links.stoppedAt === undefined) while (performance.now() < compiled);
+                else links.stoppedAt = compiled;
             }
             return answer.apply(this, values);
         };
@@ -115,7 +121,7 @@ const compilesAt = (when, milliseconds = COMPILE_MS) => `
         return fence;
     };
     gl.getSyncParameter = function (fence, name) {
-        const signaled = performance.now() >= behind.get(fence);
+        const signaled = now() >= behind.get(fence);
         return name === gl.SYNC_STATUS && !signaled ? gl.UNSIGNALED : getSyncParameter.call(this, fence, name);
     };
 `;
@@ -151,17 +157,13 @@ async function open(address, setup, look) {
     }
 }
 
-// What the page noted once it read every link it sent and sends no more. It
-// runs `each` until then.
-async function settled(cdp, each = () => wait(1000)) {
+// What the page noted once it read every link it sent and sends no more.
+async function settled(cdp) {
     let noted = {}, before;
     do {
         before = noted.sent;
-        const from = performance.now();
-        do {
-            await each();
-            noted = await cdp.evaluate("links");
-        } while (performance.now() - from < 1000);
+        await wait(1000);
+        noted = await cdp.evaluate("links");
     } while (noted.sent !== before || noted.read < noted.sent);
     return noted;
 }
@@ -191,30 +193,34 @@ for (const when of ["link", "draw"]) {
     }
 }
 
-// A picture of the page and the programs of glasses that it shows. A program that
-// lands meanwhile asks for another picture. On a machine too slow for that the
-// program does not count.
-async function countedPicture(cdp, name) {
-    let data, before, after, tries = 3;
-    do {
-        before = (await cdp.evaluate("links")).glasses;
-        data = await picture(cdp, name);
-        after = (await cdp.evaluate("links")).glasses;
-    } while (after !== before && --tries > 0);
-    return { data, glasses: before };
-}
+// Moves the stopped clock to the end of the next compile and hands back whether
+// there was one: the page may send a program some frames after another. The page
+// then reads the link and draws with the program.
+const nextCompiled = cdp => cdp.evaluate(`(async () => {
+    const frame = () => new Promise(done => requestAnimationFrame(done));
+    const next = () => links.compiled.find(end => end > links.stoppedAt);
+    for (const from = performance.now(); next() === undefined; await frame()) {
+        if (performance.now() - from > 1000) return false;
+    }
+    links.stoppedAt = next();
+    const landed = links.compiled.filter(end => end <= links.stoppedAt).length;
+    while (links.read < landed) await frame();
+    for (let left = 3; left > 0; left--) await frame();
+    return true;
+})()`);
 
 // Clicks for the later screen and hands back after how many programs of glasses
 // it was whole, with what the page noted from its start until it came to rest.
 async function laterScreen(cdp, name) {
-    const { glasses: before } = await cdp.evaluate("links"), shots = [];
+    const { glasses: before } = await cdp.evaluate("links.stoppedAt = performance.now(), links"), shots = [];
     for (const type of ["mousePressed", "mouseReleased"]) {
         await cdp.send("Input.dispatchMouseEvent", { type, x: 90, y: 45, button: "left", clickCount: 1 });
     }
-    const noted = await settled(cdp, async () => {
-        const { data, glasses } = await countedPicture(cdp, `${name}.png`);
+    do {
+        const { glasses } = await cdp.evaluate("links"), data = await picture(cdp, `${name}.png`);
         if (data !== shots.at(-1)?.data) shots.push({ data, glasses: glasses - before });
-    });
+    } while (await nextCompiled(cdp));
+    const noted = await cdp.evaluate("links");
     let first = shots.length - 1;
     while (first > 0 && await difference(cdp, shots[first - 1].data, shots.at(-1).data) <= 1) first--;
     writeFileSync(join(output, `${name}-first-whole.png`), Buffer.from(shots[first].data, "base64"));
@@ -222,13 +228,14 @@ async function laterScreen(cdp, name) {
     return { ...noted, whole: shots[first].glasses, data: shots.at(-1).data };
 }
 
-const laterWhole = await open(LATER_SCREEN, compilesAt("link", SLOW_COMPILE_MS), async cdp => {
+const laterWhole = await open(LATER_SCREEN, compilesAt("link"), async cdp => {
     await settled(cdp);
     const first = await laterScreen(cdp, "later-screen");
     assert.ok(first.whole <= GLASSES_BEFORE_WHOLE_SCREEN, `the later screen is whole after ${first.whole} programs of glasses`);
     console.log(`ok   (web-held-links) a later screen: whole after ${first.whole} of ${first.glasses} programs of glasses`);
-    // The page knows the programs of both screens now, so its next start builds
-    // no program that draws in place of them.
+    // The page knows the programs of both screens once it kept them, so its next
+    // start builds no program that draws in place of them.
+    await cdp.until('Object.keys(localStorage).some(key => key.startsWith("cranpose_gpu_cache"))');
     await start(cdp, LATER_SCREEN);
     const second = await laterScreen(cdp, "second-start");
     assert.ok(second.glasses < first.glasses, `the second start builds ${second.glasses} programs of glasses, the first ${first.glasses}`);
