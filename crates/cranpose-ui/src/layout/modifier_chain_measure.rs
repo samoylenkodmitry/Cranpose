@@ -1,13 +1,11 @@
 //! The measure of a layout node through its modifier chain and measure
 //! policy.
 
-use std::{rc::Rc, sync::OnceLock};
+use std::rc::Rc;
 
 use cranpose_core::{Applier, NodeError, NodeId};
-use cranpose_foundation::ModifierNode;
-use cranpose_ui_layout::{
-    AlignmentLines, Constraints, ConstraintsHold, MeasurableList, Measurables, Placement,
-};
+use cranpose_foundation::{LeafHoldRequest, ModifierNode};
+use cranpose_ui_layout::{AlignmentLines, Constraints, MeasurableList, Measurables, Placement};
 
 use super::{
     CacheQuery, LayoutBuilderState, LayoutNodeContext, LayoutNodeVisit, LayoutRuntimeState,
@@ -24,35 +22,6 @@ use crate::{
     modifier::{Point, Size},
     widgets::nodes::{HoldDemand, LayoutNode, LayoutParts, MeasuredHold},
 };
-
-// How much work a registered single-node leaf measure performs to build a
-// `ConstraintsHold`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LeafHoldRequest {
-    Skip,
-    IfUnchanged,
-    Compute,
-}
-
-// Output of a self-contained single-node leaf measure that replaces policy +
-// coordinator traversal when registered.
-pub(crate) struct LeafMeasure {
-    pub(crate) size: Size,
-    pub(crate) alignment_lines: AlignmentLines,
-    pub(crate) hold: Option<ConstraintsHold>,
-}
-
-type OneLeafMeasureFn = fn(&dyn ModifierNode, Constraints, LeafHoldRequest) -> Option<LeafMeasure>;
-
-// Populated once a leaf provider (such as `TextModifierNode`) is instantiated,
-// keeping a static link edge out of binaries that construct none.
-static ONE_LEAF_MEASURE: OnceLock<OneLeafMeasureFn> = OnceLock::new();
-
-pub(crate) fn register_one_leaf_measure(measure: OneLeafMeasureFn) {
-    if ONE_LEAF_MEASURE.get().is_none() {
-        ONE_LEAF_MEASURE.get_or_init(|| measure);
-    }
-}
 
 // A node as its measure reaches it.
 #[derive(Clone, Copy)]
@@ -423,7 +392,8 @@ impl LayoutBuilderState {
 
     // Out of line so `Direct` and `Bypass` nodes in `measure_changed_layout_parts`
     // keep their exact register layout while non-direct chains can fast-path
-    // single `TextModifierNode` leaves before building a `CoordinatorFrame`.
+    // single leaf `LayoutModifierNode::measure_leaf` nodes before building a
+    // `CoordinatorFrame`.
     #[inline(never)]
     fn measure_through_non_direct_chain(
         self: &Rc<Self>,
@@ -436,16 +406,16 @@ impl LayoutBuilderState {
     ) -> ModifierChainMeasurement {
         let leaf = if !chain.window_root
             && parent.runtime_state.child_states().is_empty()
-            && let Some(measure_leaf) = ONE_LEAF_MEASURE.get().copied()
             && let Some(node) = parent.runtime_state.coordinator_chain.one_layout_node()
             && let Ok(borrowed) = node.try_borrow()
+            && let Some(layout) = borrowed.as_layout_node()
         {
             let hold_request = match hold_demand {
                 HoldDemand::Skip => LeafHoldRequest::Skip,
                 HoldDemand::Once => LeafHoldRequest::IfUnchanged,
                 HoldDemand::Retry => LeafHoldRequest::Compute,
             };
-            measure_leaf(&*borrowed, constraints, hold_request)
+            layout.measure_leaf(chain.density.density(), constraints, hold_request)
         } else {
             None
         };

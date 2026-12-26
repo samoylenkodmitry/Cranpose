@@ -162,7 +162,8 @@ pub use cranpose_ui_graphics::{
     WindowCoordinates,
 };
 pub use cranpose_ui_layout::{
-    AlignmentLines, Axis, IntrinsicSize, LayoutModifierMeasureResult, Measurement,
+    AlignmentLines, Axis, IntrinsicSize, LayoutModifierMeasureResult, LeafHoldRequest,
+    LeafMeasureResult, Measurement,
 };
 pub use cursor_animation::{
     is_cursor_visible, next_cursor_blink_time, reset_cursor_blink, start_cursor_blink,

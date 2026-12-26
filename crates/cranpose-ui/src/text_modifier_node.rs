@@ -5,14 +5,13 @@ use std::{
 };
 
 use cranpose_foundation::{
-    Constraints, DelegatableNode, DrawModifierNode, LayoutModifierNode, Measurable, ModifierNode,
-    ModifierNodeContext, NodeCapabilities, NodeHandle, NodeState, SemanticsConfiguration,
-    SemanticsNode, Size, WeakNodeHandle,
+    Constraints, DelegatableNode, DrawModifierNode, LayoutModifierNode, LeafHoldRequest,
+    LeafMeasureResult, Measurable, ModifierNode, ModifierNodeContext, NodeCapabilities, NodeHandle,
+    NodeState, SemanticsConfiguration, SemanticsNode, Size, WeakNodeHandle,
 };
 
 use crate::{
     density::{Density, density_by_id},
-    layout::modifier_chain_measure::{LeafHoldRequest, LeafMeasure, register_one_leaf_measure},
     text::{
         AnnotatedString, PreparedTextLayout, RenderString, SharedTextStyle, TextLayoutOptions,
         TextStyle, layout_cache::CacheAdmission,
@@ -454,39 +453,6 @@ impl TextModifierNode {
         })
     }
 
-    pub(crate) fn measure_text_node(
-        &self,
-        constraints: Constraints,
-        hold: LeafHoldRequest,
-    ) -> LeafMeasure {
-        let lookup = match hold {
-            LeafHoldRequest::Skip => HoldLookup::Skip,
-            LeafHoldRequest::IfUnchanged => {
-                if self.take_changed() {
-                    HoldLookup::Skip
-                } else {
-                    HoldLookup::Find
-                }
-            }
-            LeafHoldRequest::Compute => {
-                let _: bool = self.take_changed();
-                HoldLookup::Find
-            }
-        };
-        let bounds = self.bounds(constraints);
-        let measured = self.measure_cached_layout(bounds, lookup);
-        let density_px = self.density_px();
-        let size = fit_text_size(measured.size, constraints, density_px);
-        let hold = measured
-            .kept
-            .and_then(|kept| text_constraints_hold(constraints, bounds, size, kept, density_px));
-        LeafMeasure {
-            size,
-            alignment_lines: measured.alignment_lines,
-            hold,
-        }
-    }
-
     // Returns the text drawn for `rect` without allocating an
     // `Rc<PreparedTextLayout>`.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
@@ -626,7 +592,6 @@ impl TextModifierNode {
         density: Density,
         self_handle: WeakNodeHandle<Self>,
     ) -> Self {
-        register_one_leaf_measure(measure_text_node_leaf);
         let packed = pack_text_state(text, options.normalized(), density);
         let initial_flags = encode_source_bits(CacheAdmission::First, packed.overflow_kind);
         Self {
@@ -847,6 +812,43 @@ impl ModifierNode for TextModifierNode {
 }
 
 impl LayoutModifierNode for TextModifierNode {
+    // Out of line so `measure` shares this single measure-cache call site
+    // instead of duplicating `measure_cached_layout` in the vtable.
+    #[inline(never)]
+    fn measure_leaf(
+        &self,
+        _density: f32,
+        constraints: Constraints,
+        hold: LeafHoldRequest,
+    ) -> Option<LeafMeasureResult> {
+        let lookup = match hold {
+            LeafHoldRequest::Skip => HoldLookup::Skip,
+            LeafHoldRequest::IfUnchanged => {
+                if self.take_changed() {
+                    HoldLookup::Skip
+                } else {
+                    HoldLookup::Find
+                }
+            }
+            LeafHoldRequest::Compute => {
+                let _: bool = self.take_changed();
+                HoldLookup::Find
+            }
+        };
+        let bounds = self.bounds(constraints);
+        let measured = self.measure_cached_layout(bounds, lookup);
+        let density_px = self.density_px();
+        let size = fit_text_size(measured.size, constraints, density_px);
+        let hold = measured
+            .kept
+            .and_then(|kept| text_constraints_hold(constraints, bounds, size, kept, density_px));
+        Some(LeafMeasureResult {
+            size,
+            alignment_lines: measured.alignment_lines,
+            hold,
+        })
+    }
+
     // A text holds while its layout does and the bounds keep its size: it
     // measures nothing it wraps.
     fn measure_hold(
@@ -868,11 +870,13 @@ impl LayoutModifierNode for TextModifierNode {
 
     fn measure(
         &self,
-        _context: &mut dyn ModifierNodeContext,
+        context: &mut dyn ModifierNodeContext,
         _measurable: &dyn Measurable,
         constraints: Constraints,
     ) -> cranpose_ui_layout::LayoutModifierMeasureResult {
-        let measured = self.measure_text_node(constraints, LeafHoldRequest::Skip);
+        let measured = self
+            .measure_leaf(context.density(), constraints, LeafHoldRequest::Skip)
+            .unwrap_or_default();
 
         cranpose_ui_layout::LayoutModifierMeasureResult::with_size(measured.size)
             .with_alignment_lines(measured.alignment_lines)
@@ -904,16 +908,6 @@ impl LayoutModifierNode for TextModifierNode {
     fn max_intrinsic_height(&self, _measurable: &dyn Measurable, width: f32, _density: f32) -> f32 {
         self.intrinsic_height(width)
     }
-}
-
-fn measure_text_node_leaf(
-    node: &dyn ModifierNode,
-    constraints: Constraints,
-    hold: LeafHoldRequest,
-) -> Option<LeafMeasure> {
-    node.as_any()
-        .downcast_ref::<TextModifierNode>()
-        .map(|text| text.measure_text_node(constraints, hold))
 }
 
 // The max width an intrinsic height is asked at; a width that is not positive
