@@ -1540,6 +1540,16 @@ impl App {
         }
     }
 
+    fn primary_gpu(
+        &mut self,
+        window: &Arc<dyn Window>,
+    ) -> Result<(OpenedGpu, wgpu::Surface<'static>), LaunchError> {
+        let requirements = self.settings.gpu_requirements;
+        self.gpu_start.for_window(window, |adapter| {
+            request_primary_device(adapter, requirements)
+        })
+    }
+
     fn resolve_native_window_options(&self, options: &NativeWindowOptions) -> NativeWindowOptions {
         let mut options = options.clone();
         if options.position_origin == NativeWindowPositionOrigin::HostWindow {
@@ -4317,7 +4327,6 @@ impl ApplicationHandler for App {
         let initial_width = self.settings.initial_width;
         let initial_height = self.settings.initial_height;
         let headless = self.settings.headless;
-        let requirements = self.settings.gpu_requirements;
 
         let window: Arc<dyn Window> = match event_loop.create_window(with_application_icon(
             WindowAttributes::default()
@@ -4350,9 +4359,7 @@ impl ApplicationHandler for App {
                 queue,
             },
             surface,
-        ) = match self.gpu_start.for_window(&window, |adapter| {
-            request_primary_device(adapter, requirements)
-        }) {
+        ) = match self.primary_gpu(&window) {
             Ok(gpu) => gpu,
             Err(error) => {
                 self.abort_launch(event_loop, error);
