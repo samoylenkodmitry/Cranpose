@@ -5,7 +5,7 @@ use std::{
 };
 
 use cranpose_core::{collections::bounded_lru::BoundedLruCache, hash::default as default_hash};
-use cranpose_ui_graphics::Rect;
+use cranpose_ui_graphics::{Rect, whole};
 
 use super::{
     GlyphDrawCmd, GlyphExtent, GlyphInstance, GlyphInstances, GlyphQuads, TargetRect, TurnedGlyph,
@@ -204,6 +204,11 @@ pub(super) fn within_edges(covered: [f32; 4], edges: Option<[f32; 4]>) -> bool {
             && covered[2] <= edges[2]
             && covered[3] <= edges[3]
     })
+}
+
+// Whether nothing of `rect` lies inside `edges`.
+fn outside_edges(rect: [f32; 4], edges: [f32; 4]) -> bool {
+    rect[3] <= edges[1] || rect[1] >= edges[3] || rect[2] <= edges[0] || rect[0] >= edges[2]
 }
 
 fn rect_inset_contains(outer: [f32; 4], inner: [f32; 4]) -> bool {
@@ -602,41 +607,32 @@ pub(super) enum CutDraw {
 // Emits the parts of `quads`, moved by `delta`, that `cut` leaves, with their
 // draw command.
 pub(super) fn emit_cut_run(
-    (quads, delta): (&[GlyphInstance], [f32; 2]),
+    quads: (&[GlyphInstance], [f32; 2]),
     cut: RunCut,
     (viewport, root_scale, atlas): (ViewportUniformParams, f32, &TextGlyphAtlas),
     out: &mut GlyphEmitOut<'_, '_>,
 ) -> CutDraw {
+    let Some(visible) = visible_logical_rect(cut.clip, viewport, root_scale) else {
+        return CutDraw::Nothing;
+    };
     let turned = !viewport.transform.is_identity();
     let start = out.instances.len_for(viewport.transform);
-    let mut extent = GlyphExtent::EMPTY;
-    let mut kind = if turned {
-        GlyphQuads::Turned
-    } else {
-        GlyphQuads::Aligned
-    };
     let whole = (cut.bounds).within_viewport(cut.raster_rect, cut.clip, viewport, root_scale);
-    let visible = visible_logical_rect(cut.clip, viewport, root_scale);
-    for glyph in quads {
-        let glyph = glyph.moved(delta);
-        if !whole && !visible.is_some_and(|visible| glyph.shows_in(visible, root_scale)) {
-            continue;
-        }
-        if turned {
-            let quad = glyph.quad();
-            if let Some(quad) = (cut.edges).map_or(Some(quad), |edges| quad.clipped_to(edges)) {
-                let turned = TurnedGlyph::new(quad, viewport.transform);
-                out.instances.turned.push(turned);
-            }
-        } else if let Some(glyph) = (cut.edges).map_or(Some(glyph), |edges| glyph.cut_to(edges)) {
-            let rect = glyph.rect();
-            if !glyph_rect_aligned(rect, viewport.offset) {
-                kind = GlyphQuads::Plain;
-            }
-            extent.add(rect);
-            out.instances.plain.push(glyph);
-        }
-    }
+    let shows = |glyph: &GlyphInstance| whole || glyph.shows_in(visible, root_scale);
+    let (extent, kind) = if turned {
+        let edges = cut.edges;
+        append_turned_quads(quads, (edges, shows), viewport, &mut out.instances.turned);
+        (GlyphExtent::EMPTY, GlyphQuads::Turned)
+    } else {
+        let edges = cut.edges.unwrap_or(UNCUT);
+        let uncut = shown_pixels(visible, root_scale, edges);
+        append_cut_quads(
+            quads,
+            (edges, uncut, shows),
+            viewport.offset,
+            &mut out.instances.plain,
+        )
+    };
     let range = start..out.instances.len_for(viewport.transform);
     if let Some(stats) = out.hit_stats {
         stats.record_text_glyph_atlas_hits(u32::try_from(range.len()).unwrap_or(u32::MAX));
@@ -648,6 +644,82 @@ pub(super) fn emit_cut_run(
         Some(_) if turned => CutDraw::Turned(range),
         Some(exact) => CutDraw::Plain(range, exact),
     }
+}
+
+// The edges of a run that nothing cuts.
+const UNCUT: [f32; 4] = [
+    f32::NEG_INFINITY,
+    f32::NEG_INFINITY,
+    f32::INFINITY,
+    f32::INFINITY,
+];
+
+// The box of whole pixels within `edges` that `visible` shows entirely: a
+// glyph inside it shows and is not cut.
+fn shown_pixels(visible: Rect, root_scale: f32, edges: [f32; 4]) -> [f32; 4] {
+    [
+        whole::ceil(visible.x * root_scale).max(edges[0]),
+        whole::ceil(visible.y * root_scale).max(edges[1]),
+        whole::floor((visible.x + visible.width) * root_scale).min(edges[2]),
+        whole::floor((visible.y + visible.height) * root_scale).min(edges[3]),
+    ]
+}
+
+// Adds to `plain` the parts of `quads` that lie within `edges` and `shows`
+// lets through, and tells their extent and kind. A run that its clip cuts has
+// most glyphs whole inside or whole outside, which one look at two boxes tells.
+fn append_cut_quads(
+    (quads, delta): (&[GlyphInstance], [f32; 2]),
+    (edges, uncut, shows): ([f32; 4], [f32; 4], impl Fn(&GlyphInstance) -> bool),
+    offset: [f32; 2],
+    plain: &mut Vec<GlyphInstance>,
+) -> (GlyphExtent, GlyphQuads) {
+    let mut extent = GlyphExtent::EMPTY;
+    let mut kind = GlyphQuads::Aligned;
+    // The glyphs of a run lie whole pixels apart, so its first one tells
+    // whether the others lie on the pixels of the target.
+    if let Some(first) = quads.first() {
+        kind = GlyphQuads::plain_at(first.moved(delta).rect(), offset);
+    }
+    for glyph in quads {
+        let mut glyph = glyph.moved(delta);
+        let mut rect = glyph.rect();
+        if outside_edges(rect, edges) {
+            continue;
+        }
+        if !within_edges(rect, Some(uncut)) {
+            let Some(cut) = Some(glyph)
+                .filter(&shows)
+                .and_then(|glyph| glyph.cut_to(edges))
+            else {
+                continue;
+            };
+            glyph = cut;
+            rect = glyph.rect();
+        }
+        extent.add(rect);
+        plain.push(glyph);
+    }
+    (extent, kind)
+}
+
+fn append_turned_quads(
+    (quads, delta): (&[GlyphInstance], [f32; 2]),
+    (edges, shows): (Option<[f32; 4]>, impl Fn(&GlyphInstance) -> bool),
+    viewport: ViewportUniformParams,
+    turned: &mut Vec<TurnedGlyph>,
+) {
+    turned.extend(
+        quads
+            .iter()
+            .map(|glyph| glyph.moved(delta))
+            .filter(shows)
+            .filter_map(|glyph| {
+                let quad = glyph.quad();
+                edges.map_or(Some(quad), |edges| quad.clipped_to(edges))
+            })
+            .map(|quad| TurnedGlyph::new(quad, viewport.transform)),
+    );
 }
 
 #[inline]

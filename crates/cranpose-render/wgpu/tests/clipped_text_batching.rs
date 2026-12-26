@@ -223,3 +223,113 @@ fn a_clip_cuts_a_text_between_the_pixels_at_its_edges() {
         "the clip cuts the ink: {kept}, {dropped}"
     );
 }
+
+// Five rows of text from past the top left corner of `window` to past its
+// bottom right one, scrolled by `scroll` both ways, which the window clips or
+// shows whole. Each row starts elsewhere, so a clip cuts each in another place.
+fn rows_in(window: Rect, scroll: f32, clip: bool) -> LayerNode {
+    let rows = (0..5)
+        .map(|row| {
+            let rect = Rect {
+                x: -9.0 - scroll - 3.0 * row as f32,
+                y: 13.0f32.mul_add(row as f32, -6.0 - scroll),
+                width: 122.0,
+                height: 16.0,
+            };
+            support::text_node(row, "Wgjpq MNWH 01234", rect, 13.0)
+        })
+        .collect();
+    let window = shared_test_support::layer_node(
+        Rect::from_size(window.size()),
+        ProjectiveTransform::translation(window.x, window.y),
+        GraphicsLayer {
+            clip,
+            ..GraphicsLayer::default()
+        },
+        rows,
+    );
+    support::page_graph(
+        ROWS_PAGE.0,
+        ROWS_PAGE.1,
+        vec![RenderNode::Layer(Box::new(window))],
+    )
+}
+
+const ROWS_PAGE: (u32, u32) = (140, 96);
+
+// How far the point (`x`, `y`) lies within `window`, scaled by `scale`, from
+// its nearest edge.
+fn depth_within(window: Rect, scale: f32, (x, y): (f32, f32)) -> f32 {
+    (x - window.x * scale)
+        .min((window.x + window.width) * scale - x)
+        .min(y - window.y * scale)
+        .min((window.y + window.height) * scale - y)
+}
+
+// Checks that `clipped` shows `whole` inside `window` and the ground of the
+// page outside it, but for the pixels `margin` or less from its edges.
+fn assert_shows_within(
+    (window, scale, margin): (Rect, f32, f32),
+    (clipped, whole): (&[u8], &[u8]),
+    width: u32,
+) {
+    let whole = whole.as_chunks::<4>().0;
+    let ground = whole[0];
+    let (mut kept, mut dropped) = (0, 0);
+    for (index, (clipped, whole)) in clipped.as_chunks::<4>().0.iter().zip(whole).enumerate() {
+        let (x, y) = (index as u32 % width, index as u32 / width);
+        let depth = depth_within(window, scale, (x as f32 + 0.5, y as f32 + 0.5));
+        let ink = usize::from(*whole != ground);
+        if depth > margin {
+            assert_eq!(clipped, whole, "({x}, {y}) in {window:?} at {scale}");
+            kept += ink;
+        } else if depth < -margin {
+            assert_eq!(clipped, &ground, "({x}, {y}) past {window:?} at {scale}");
+            dropped += ink;
+        }
+    }
+    assert!(
+        kept > 0 && dropped > 0,
+        "{window:?} at {scale} cuts ink: {kept}, {dropped}"
+    );
+}
+
+#[test]
+fn a_window_shows_the_pixels_of_its_texts_within_its_edges_and_no_others() {
+    let mut renderer = support::headless_renderer().expect("GPU required");
+    let window = |[x, y, width, height]: [f32; 4]| Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    for (window, scale, margin) in [
+        (window([30.0, 24.0, 62.0, 37.0]), 1.0, 0.0),
+        (window([31.0, 25.0, 57.0, 38.0]), 2.0, 0.0),
+        (window([30.4, 24.3, 61.7, 36.9]), 1.0, 1.0),
+        (window([30.4, 24.3, 61.7, 36.9]), 1.5, 1.0),
+    ] {
+        let size = [ROWS_PAGE.0, ROWS_PAGE.1].map(|side| (side as f32 * scale) as u32);
+        for scroll in 0..13u8 {
+            let mut drawn = |clip| {
+                let page = rows_in(window, f32::from(scroll), clip);
+                let frame = support::capture_graph_with_scale(
+                    &mut renderer,
+                    &page,
+                    size[0],
+                    size[1],
+                    scale,
+                );
+                let stats = renderer.last_frame_stats().expect("frame stats");
+                (frame.pixels, stats.draw_calls)
+            };
+            let (whole, whole_draws) = drawn(false);
+            let (clipped, draws) = drawn(true);
+            assert_shows_within((window, scale, margin), (&clipped, &whole), size[0]);
+            assert_eq!(
+                draws, whole_draws,
+                "the parts of the rows that show in {window:?} at {scale} draw together"
+            );
+        }
+    }
+}
