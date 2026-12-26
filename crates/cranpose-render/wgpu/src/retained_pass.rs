@@ -7,8 +7,8 @@ use std::{ops::Range, rc::Rc};
 
 pub(crate) use catalog::{
     RetainedCatalog, RetainedCatalogEntry, RetainedCatalogUpdate, RetainedChunkKey,
-    RetainedChunkMeta, RetainedChunkRef, RetainedKeyBuilder, RetainedSpan, ShownChunks,
-    ShownRecorded, ShownReset,
+    RetainedChunkMeta, RetainedChunkRef, RetainedKeyBuilder, RetainedSpan, ShownChunkMask,
+    ShownChunks, ShownRecorded, ShownReset,
 };
 use cranpose_core::collections::map::{Entry, HashMap};
 use cranpose_ui_graphics::{BrushRecord, GradientStopRecord, ShapeRecordBody, ShapeRecordCurve};

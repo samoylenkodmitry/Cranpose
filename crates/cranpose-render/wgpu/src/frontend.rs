@@ -14,7 +14,8 @@ use web_time::Instant;
 
 use crate::{
     collect::{
-        LayerMotion, RetainedCollect, RetainedSkip, ShownRecord, collect_overlay, collect_root,
+        LayerMotion, RetainedCollect, RetainedSkip, ShownRecord, ShownSink, collect_overlay,
+        collect_root,
     },
     fill_budget::FreshFillLimit,
     frame::{
@@ -27,7 +28,7 @@ use crate::{
     retained_pass::RetainedCatalog,
     scene::Scene,
     scenes::{FrameScenes, LayerIndex, RoomRetention, room},
-    target_state::{Prediction, TargetSetting, TargetState},
+    target_state::{Prediction, ShownWrite, TargetSetting, TargetState},
     window_packets::{PacketDraws, WindowPackets},
 };
 
@@ -57,12 +58,11 @@ pub(crate) struct RendererFrontend {
     // The scenes of packets that came back, cleared, for the next packets
     // to write: the scene returned last goes out first.
     spare_scenes: Vec<FrameScenes>,
-    // How a window walk of the root and one of the overlays drew each
-    // record, which their targets read as the walk ends: the lists stay
-    // here, as no packet in flight needs them.
+    // How a culled window walk of the root drew each record, which its target
+    // reads as the walk ends: the list stays here, as no packet in flight
+    // needs it, and remains empty on unculled walks that write directly.
     root_shown: Vec<ShownRecord>,
     root_shown_retention: RoomRetention,
-    overlay_shown: Vec<ShownRecord>,
     pub(crate) layer_motion: LayerMotion,
     pub(crate) frame_sequence: u64,
     pub(crate) transparent_background: bool,
@@ -104,6 +104,13 @@ pub(crate) struct RendererFrontend {
     pub(crate) unmounted_nodes: Vec<cranpose_core::NodeId>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pending_background_work: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+enum RootShownMode {
+    None,
+    Direct,
+    Buffered,
 }
 
 impl RendererFrontend {
@@ -190,7 +197,6 @@ impl RendererFrontend {
             spare_scenes: Vec::with_capacity(MAX_FRAMES_IN_FLIGHT),
             root_shown: Vec::new(),
             root_shown_retention: RoomRetention::default(),
-            overlay_shown: Vec::new(),
             layer_motion: LayerMotion::default(),
             frame_sequence: 0,
             transparent_background: false,
@@ -382,15 +388,24 @@ impl RendererFrontend {
     ) -> Option<LayerIndex> {
         let window = purpose == PacketFor::Window;
         let records = window && self.overlay_target.records();
-        let shown = &mut self.overlay_shown;
         let overlay = self.dev_overlay.root_layer().map(|overlay| {
-            collect_overlay(overlay, (root_scale, records.then_some(shown)), scenes)
+            let shown = if records {
+                ShownSink::Direct(self.overlay_target.direct_writer(&self.dev_overlay))
+            } else {
+                ShownSink::None
+            };
+            collect_overlay(overlay, root_scale, shown, scenes)
         });
         if window {
+            let write = if records && overlay.is_some() {
+                ShownWrite::Direct
+            } else {
+                ShownWrite::None
+            };
             self.overlay_target.end(
                 &self.dev_overlay,
                 overlay.map(|overlay| scenes.view(overlay)),
-                recorded(&self.overlay_shown, records && overlay.is_some()),
+                write,
                 damage,
                 &mut self.damage_pool,
             );
@@ -399,6 +414,35 @@ impl RendererFrontend {
                 .give_damage(std::mem::replace(damage, Damage::Full));
         }
         overlay
+    }
+
+    fn root_shown_mode(&self, purpose: PacketFor, cull: Option<&OwnedRects>) -> RootShownMode {
+        if purpose != PacketFor::Window || !self.target.needs_shown() {
+            RootShownMode::None
+        } else if cull.is_some() {
+            RootShownMode::Buffered
+        } else {
+            RootShownMode::Direct
+        }
+    }
+
+    fn finish_root_collect(
+        &mut self,
+        view: SceneView<'_>,
+        mode: RootShownMode,
+        damage: &mut Damage,
+    ) {
+        let store = self.scene.store();
+        let write = match mode {
+            RootShownMode::None => ShownWrite::None,
+            RootShownMode::Direct => ShownWrite::Direct,
+            RootShownMode::Buffered => ShownWrite::Buffered(&self.root_shown),
+        };
+        self.target
+            .end(store, Some(view), write, damage, &mut self.damage_pool);
+        if matches!(mode, RootShownMode::Buffered) {
+            self.trim_root_shown();
+        }
     }
 
     // The scene's root scene for a frame of `viewport` at `root_scale` for
@@ -435,10 +479,10 @@ impl RendererFrontend {
         }
         let overlay_backdrops =
             overlay.is_some_and(|overlay| scenes.view(overlay).contains_backdrop());
-        // Whether the walk records how it draws each record: only the first
-        // walk of a window frame whose target needs updated `Shown` entries
-        // does. A still full-repaint retry keeps its `Shown` table intact.
-        let mut records = window && self.target.needs_shown();
+        // Only the first walk of a window frame whose target needs updated
+        // `Shown` entries records how it draws each record; a culled walk
+        // buffers into `root_shown`, while a full walk writes directly.
+        let mut shown_mode = self.root_shown_mode(purpose, cull.as_deref());
         let allow_skip = if std::mem::take(&mut self.recompile_retained_next) {
             RetainedSkip::Recompile
         } else {
@@ -454,24 +498,16 @@ impl RendererFrontend {
         let root = loop {
             let root = self.walk_root_layer(
                 (viewport, root_scale),
-                (window, records, allow_skip),
+                (window, shown_mode, allow_skip),
                 cull.as_deref(),
                 scenes,
             );
             if !window {
                 break root;
             }
-            let store = self.scene.store();
             let view = scenes.view(root);
             if !again {
-                self.target.end(
-                    store,
-                    Some(view),
-                    recorded(&self.root_shown, records),
-                    &mut damage.damage,
-                    &mut self.damage_pool,
-                );
-                self.trim_root_shown();
+                self.finish_root_collect(view, shown_mode, &mut damage.damage);
                 damage
                     .damage
                     .add(overlay_damage, viewport, &mut self.damage_pool);
@@ -504,7 +540,7 @@ impl RendererFrontend {
                 Self::drop_cull(&mut self.damage_pool, cull);
             }
             again = true;
-            records = false;
+            shown_mode = RootShownMode::None;
         };
         if cull.is_none() {
             self.backdrops = window && (overlay_backdrops || scenes.view(root).contains_backdrop());
@@ -534,16 +570,20 @@ impl RendererFrontend {
     fn walk_root_layer(
         &mut self,
         (viewport, root_scale): ((u32, u32), f32),
-        (window, records, allow_skip): (bool, bool, RetainedSkip),
+        (window, shown_mode, allow_skip): (bool, RootShownMode, RetainedSkip),
         cull: Option<&OwnedRects>,
         scenes: &mut FrameScenes,
     ) -> LayerIndex {
         let store = self.scene.store();
         let root_layer = store.root_layer().expect("the scene has a root");
-        let shown = records.then_some(&mut self.root_shown);
         match cull {
             Some(region) => {
                 let culled = self.target.cull(store, region);
+                self.root_shown.clear();
+                let shown = match shown_mode {
+                    RootShownMode::Buffered => ShownSink::Buffered(&mut self.root_shown),
+                    RootShownMode::Direct | RootShownMode::None => ShownSink::None,
+                };
                 collect_root(
                     root_layer,
                     (store.update(), shown),
@@ -554,12 +594,22 @@ impl RendererFrontend {
                 )
             }
             None => {
-                let retained = (window && self.retained_ready).then(|| RetainedCollect {
+                let setting = self.target.current_setting();
+                let (validity, shown) = match shown_mode {
+                    RootShownMode::Direct => {
+                        let (validity, writer) = self.target.direct_walk_parts(store);
+                        (validity, ShownSink::Direct(writer))
+                    }
+                    RootShownMode::Buffered | RootShownMode::None => {
+                        (self.target.shown_validity(), ShownSink::None)
+                    }
+                };
+                let retained = (window && self.retained_ready).then_some(RetainedCollect {
                     catalog: &self.retained_catalog,
-                    shown: Some(&self.target),
+                    shown: Some(validity),
                     viewport,
                     root_scale,
-                    setting: self.target.current_setting(),
+                    setting,
                     allow_skip,
                 });
                 collect_root(
@@ -897,11 +947,6 @@ impl RendererFrontend {
             self.spare_scenes.push(scenes);
         }
     }
-}
-
-// What a walk recorded into `list`: nothing when it did not record.
-fn recorded(list: &[ShownRecord], records: bool) -> &[ShownRecord] {
-    if records { list } else { &[] }
 }
 
 #[cfg(test)]

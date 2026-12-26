@@ -41,7 +41,7 @@ fn collect_layer(root: &LayerNode, motion: &mut LayerMotion, root_scale: f32) ->
     let mut scenes = FrameScenes::default();
     let root = collect_root(
         layer,
-        (store.update(), None),
+        (store.update(), ShownSink::None),
         (None, None),
         motion,
         root_scale,

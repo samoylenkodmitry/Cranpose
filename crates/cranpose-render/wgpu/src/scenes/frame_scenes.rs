@@ -8,7 +8,7 @@ use super::{
     room_retention::{RoomRetention, room},
     scene_bank::{LayerNode, ListMarks, SceneBank},
 };
-use crate::{collect::ShownRecord, thread_state};
+use crate::{collect::ShownSink, thread_state};
 
 // A layer of a frame's scenes, by its place among them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,9 +36,6 @@ pub(crate) struct FrameScenes {
     // The bank of the first depth, which holds the bank of the next; on
     // the heap, as a packet carries the scenes from thread to thread.
     banks: Box<SceneBank>,
-    // How the walk of a window's root drew each record it drew in place,
-    // while the walk runs.
-    shown: Vec<ShownRecord>,
     // Where the layers and every bank stood at the last `save`.
     saved_layers: usize,
     saved_banks: Vec<ListMarks>,
@@ -60,7 +57,6 @@ impl Default for FrameScenes {
             layers: Vec::new(),
             layer_retention: RoomRetention::default(),
             banks: Box::default(),
-            shown: Vec::new(),
             saved_layers: 0,
             saved_banks: Vec::new(),
         }
@@ -68,9 +64,14 @@ impl Default for FrameScenes {
 }
 
 impl FrameScenes {
-    // Opens a root layer, at the first depth, for a walk to write.
+    // Opens a root layer, at the first depth, for a walk that records no shown areas.
     pub(crate) fn open_root(&mut self) -> SceneWriter<'_> {
-        SceneWriter::open(&mut self.banks, (&mut self.layers, &mut self.shown), 0)
+        SceneWriter::open(&mut self.banks, &mut self.layers, ShownSink::None, 0)
+    }
+
+    // Opens a root layer, at the first depth, for a walk writing shown areas to `shown`.
+    pub(crate) fn open_root_with_shown<'a>(&'a mut self, shown: ShownSink<'a>) -> SceneWriter<'a> {
+        SceneWriter::open(&mut self.banks, &mut self.layers, shown, 0)
     }
 
     // The draws of `layer`.
@@ -108,12 +109,9 @@ impl FrameScenes {
     }
 
     // Gives back at rest the room the layer table and the banks keep past
-    // what they hold, and the room of the list of records shown, which a
-    // walk lends again cleared.
+    // what they hold.
     pub(crate) fn trim(&mut self) {
         self.layers.trim_growth_slack();
-        self.shown.clear();
-        self.shown.trim_growth_slack();
         self.banks.for_each_depth(|_, bank| bank.trim());
     }
 
@@ -122,24 +120,9 @@ impl FrameScenes {
         self.banks.total_texts()
     }
 
-    // The bytes of room the layer table, the list of records shown and the
-    // banks keep, with the banks themselves.
+    // The bytes of room the layer table and the banks keep, with the banks
+    // themselves.
     pub(crate) fn heap_bytes(&self) -> usize {
-        room(&self.layers).1
-            + room(&self.shown).1
-            + room(&self.saved_banks).1
-            + self.banks.heap_bytes()
-    }
-
-    // Takes the list a window's walk records how it draws each record
-    // into, for the walk that writes these scenes next.
-    pub(crate) fn lend_shown(&mut self, shown: &mut Vec<ShownRecord>) {
-        shown.clear();
-        std::mem::swap(&mut self.shown, shown);
-    }
-
-    // Gives back the list [`Self::lend_shown`] lent.
-    pub(crate) fn return_shown(&mut self, shown: &mut Vec<ShownRecord>) {
-        std::mem::swap(&mut self.shown, shown);
+        room(&self.layers).1 + room(&self.saved_banks).1 + self.banks.heap_bytes()
     }
 }

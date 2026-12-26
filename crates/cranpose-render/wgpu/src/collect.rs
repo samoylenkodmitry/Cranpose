@@ -64,7 +64,7 @@ use shown::{
     Drawn, ShownSpace, clipped_away, culled, isolated_clipped_away, record_drawn, record_hidden,
     surface_space,
 };
-pub(crate) use shown::{ShownArea, ShownRecord};
+pub(crate) use shown::{ShownArea, ShownRecord, ShownSink};
 use space_children::collect_space_children;
 use walk_light::WalkLight;
 
@@ -283,16 +283,13 @@ fn rounding_within(layer_clip: Option<Rect>, context: &WalkContext<'_>) -> Optio
 
 pub(crate) fn collect_root(
     root: LayerRef<'_>,
-    (update, mut shown): (SceneUpdate, Option<&mut Vec<ShownRecord>>),
+    (update, shown): (SceneUpdate, ShownSink<'_>),
     (cull, retained): (Option<&Cull<'_>>, Option<RetainedCollect<'_>>),
     motion: &mut LayerMotion,
     root_scale: f32,
     scenes: &mut FrameScenes,
 ) -> LayerIndex {
-    let shown_space = shown.is_some().then_some(ShownSpace::ROOT);
-    if let Some(shown) = shown.as_deref_mut() {
-        scenes.lend_shown(shown);
-    }
+    let shown_space = shown.is_recording().then_some(ShownSpace::ROOT);
     let window = root.local_bounds();
     let light = ShadowLight::for_window(window.width, window.height, 1.0, root_scale);
     let settings = WalkSettings {
@@ -314,12 +311,9 @@ pub(crate) fn collect_root(
         settings: &settings,
         cull,
     };
-    let mut out = scenes.open_root();
+    let mut out = scenes.open_root_with_shown(shown);
     collect_child(root, motion, &context, &mut out);
     let layer = out.close();
-    if let Some(shown) = shown {
-        scenes.return_shown(shown);
-    }
     match cull {
         Some(_) => motion.end_culled_frame(root.store()),
         None => motion.end_frame(),
@@ -329,7 +323,8 @@ pub(crate) fn collect_root(
 
 pub(crate) fn collect_overlay(
     root: LayerRef<'_>,
-    (root_scale, shown): (f32, Option<&mut Vec<ShownRecord>>),
+    root_scale: f32,
+    shown: ShownSink<'_>,
     scenes: &mut FrameScenes,
 ) -> LayerIndex {
     collect_root(

@@ -22,7 +22,7 @@ use crate::{
     retained_pass::{RetainedCatalog, RetainedChunkRef, RetainedKeyBuilder, RetainedSpan},
     scene::ContentContext,
     scenes::SceneWriter,
-    target_state::{TargetSetting, TargetState},
+    target_state::{ShownValidity, TargetSetting},
 };
 
 const MIN_CHUNK_ITEMS: u32 = 128;
@@ -53,7 +53,7 @@ pub(crate) enum RetainedSkip {
 #[derive(Clone, Copy)]
 pub(crate) struct RetainedCollect<'a> {
     pub(crate) catalog: &'a RetainedCatalog,
-    pub(crate) shown: Option<&'a TargetState>,
+    pub(crate) shown: Option<ShownValidity<'a>>,
     pub(crate) viewport: (u32, u32),
     pub(crate) root_scale: f32,
     pub(crate) setting: Option<TargetSetting>,
@@ -511,7 +511,7 @@ fn can_skip_chunk(
     if context.settings.shown.is_some() {
         let target = retained.shown?;
         let setting = retained.setting?;
-        if !target.shown_valid_for_chunk(first_record, key, bounds, setting) {
+        if !target.valid_for_chunk(first_record, key, bounds, setting) {
             return None;
         }
     }
