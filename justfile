@@ -1388,12 +1388,14 @@ web-touch-scroll-check site output:
 # Open a packaged web demo in headless Chrome across boot-failure and CPU
 # fallback paths: Lockdown Mode (no WebAssembly), noscript, no-GPU CPU 2D
 # canvas fallback, forced GPU backend errors, and native-vs-browser CPU
-# frame-hash parity. Then open the demo's GPU module from a document that asks
-# early for it and for the files of its first screen, as a packaged app's does.
+# frame-hash parity. Then put a newer release of the demo on the server between
+# two visits. Last, open the demo's GPU module from a document that asks early
+# for it and for the files of its first screen, as a packaged app's does.
 web-boot-check site output:
     #!/usr/bin/env bash
     set -euo pipefail
     python3 scripts/a11y/web_robot.py --check boot --site {{quote(site)}} --output {{quote(output)}}
+    python3 scripts/a11y/web_robot.py --check page-releases --site {{quote(site)}} --output {{quote(output / "page-releases")}}
     stage="$(mktemp -d "${TMPDIR:-/tmp}/web-boot.XXXXXX")"
     trap 'rm -rf "$stage"' EXIT
     cp scripts/a11y/tests/early-links.html "$stage/index.html"

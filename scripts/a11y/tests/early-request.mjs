@@ -4,12 +4,13 @@
 // 1. with one request for the module, which goes ahead of the module's script;
 // 2. at a later visit from the code that Chrome compiled at an earlier one;
 // 3. after the early request found no answer or a wrong one, by its own request;
-// 4. where the page's policy forbids the early script, by its own request.
+// 4. from the newer page, once the server has no script for this one;
+// 5. where the page's policy forbids the early script, by its own request.
 // Without WebAssembly, or without both WebGPU and WebGL 2, the early script asks
 // for nothing.
 import assert from "node:assert/strict";
 import { GPU_FLAGS, launchChrome } from "../chrome.mjs";
-import { NO_ANSWER, WRONG_ANSWER, pageRequests } from "../page-requests.mjs";
+import { NO_ANSWER, OWN_ANSWER, WRONG_ANSWER, pageRequests } from "../page-requests.mjs";
 
 const [url, output] = process.argv.slice(2);
 assert.ok(url && output, "pass the URL of the page and an output directory");
@@ -68,21 +69,32 @@ try {
     console.log(`ok   (early-request) visit ${visits} starts from code compiled earlier`);
 
     for (const [name, wrong] of [["no answer", NO_ANSWER], ["a wrong answer", WRONG_ANSWER]]) {
-        const files = await openWith("*.wasm", [wrong]);
+        const files = await openWith({ ".wasm": [wrong] });
         assert.equal(modulesIn(files).length, 2, `${name}: the page asks again`);
         console.log(`ok   (early-request) the app starts after ${name}`);
     }
 
     const page = await (await fetch(url)).text();
-    const guarded = ["Fetch.fulfillRequest", {
+    const documentOf = (text, headers = []) => ["Fetch.fulfillRequest", {
         responseCode: 200,
-        responseHeaders: [
-            { name: "Content-Type", value: "text/html; charset=utf-8" },
-            { name: "Content-Security-Policy", value: "script-src 'self' 'nonce-app' 'wasm-unsafe-eval'" },
-        ],
-        body: Buffer.from(page.replaceAll('<script type="module"', '<script nonce="app" type="module"')).toString("base64"),
+        responseHeaders: [{ name: "Content-Type", value: "text/html; charset=utf-8" }, ...headers],
+        body: Buffer.from(text).toString("base64"),
     }];
-    const files = await openWith(url, [guarded]);
+    const module = modulesIn(first)[0].slice(1);
+    // The server's own page and script come after the read of the newer page. The
+    // early script and the page's import may each ask for the script before it.
+    const newer = documentOf(page.replaceAll(module, `newer-${module}`));
+    const answers = {
+        "/": [OWN_ANSWER, () => { answers[".js"] = []; return newer; }],
+        ".js": [WRONG_ANSWER, WRONG_ANSWER],
+    };
+    const replaced = await openWith(answers);
+    assert.equal(replaced.filter(file => file === new URL(url).pathname).length, 3, `the page, the newer one and a visit to it: ${replaced}`);
+    console.log("ok   (early-request) a newer page takes the place of one without its script");
+
+    const policy = { name: "Content-Security-Policy", value: "script-src 'self' 'nonce-app' 'wasm-unsafe-eval'" };
+    const guarded = documentOf(page.replaceAll('<script type="module"', '<script nonce="app" type="module"'), [policy]);
+    const files = await openWith({ "/": [guarded] });
     assert.equal(modulesIn(files).length, 1, "the page's own request");
     assert.ok(files.indexOf(script) < files.indexOf(modulesIn(files)[0]), `the policy forbids the early request: ${files}`);
     console.log("ok   (early-request) the app starts where the page's policy forbids the early script");
