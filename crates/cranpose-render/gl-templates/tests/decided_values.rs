@@ -1,7 +1,7 @@
 //! What a pipeline's constants decide reaches the browser decided: through
 //! floats, calls, locals and the returns before it, as naga folds them.
 
-use cranpose_gl_templates::module_templates;
+use cranpose_gl_templates::{module_templates, with_decided};
 use support::expand;
 
 mod support;
@@ -116,6 +116,22 @@ fn a_uniform_a_constant_fixes_at_zero_drops_what_it_switches_on() {
     for side in ["0.0625", "0.4375", "0.71875"] {
         assert!(holds(&[("FLAG_OFF", 0.0)], side), "{side}");
         assert!(!holds(&[("FLAG_OFF", 1.0)], side), "{side}");
+    }
+}
+
+#[test]
+fn a_constant_of_one_value_leaves_the_template() {
+    let source = with_decided(SHADER, &[("EARLY", "true"), ("MODE", "1i")]);
+    let templates = module_templates(&source).expect("generates");
+    let macros = &templates[0].generated.macros;
+    let named: Vec<&str> = macros.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(named, ["FLAG_OFF"]);
+    let glsl = &templates[0].generated.glsl;
+    for kept in ["0.03125", "0.125"] {
+        assert!(glsl.contains(kept), "{kept}");
+    }
+    for gone in ["0.09375", "0.1875", "0.3125"] {
+        assert!(!glsl.contains(gone), "{gone}");
     }
 }
 
