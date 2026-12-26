@@ -38,7 +38,10 @@ impl TextEditingPlatform {
         }
     }
 
-    pub(crate) const fn is_command(self, modifiers: Modifiers) -> bool {
+    /// Whether `modifiers` holds this platform's primary command shortcut key
+    /// (`Cmd` on Apple platforms, `Ctrl` elsewhere) without conflicting
+    /// modifiers.
+    pub const fn is_command(self, modifiers: Modifiers) -> bool {
         match self {
             Self::MacOs => modifiers.meta && !modifiers.ctrl && !modifiers.alt,
             Self::Standard => modifiers.ctrl && !modifiers.meta && !modifiers.alt,
