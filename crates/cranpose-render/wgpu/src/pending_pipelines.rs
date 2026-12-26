@@ -407,10 +407,15 @@ impl PendingPipeline {
             Self::DeferredFill(_) | Self::AnyLanding => return true,
         };
         match kind {
-            PendingKind::Shape(key) => scene.runs().iter().any(|run| {
-                run.segment_records()
-                    .any(|segment| key.may_draw_segment(segment))
-            }),
+            PendingKind::Shape(key) => {
+                scene.runs().iter().any(|run| {
+                    run.segment_records()
+                        .any(|segment| key.may_draw_segment(segment))
+                }) || scene
+                    .solid_fills()
+                    .iter()
+                    .any(|fill| key.may_draw_segment(&fill.gpu_record().2))
+            }
             PendingKind::Glyph => !scene.texts().is_empty(),
             // Large glyphs that miss the glyph atlas draw through image quads.
             PendingKind::Image => !scene.images().is_empty() || !scene.texts().is_empty(),

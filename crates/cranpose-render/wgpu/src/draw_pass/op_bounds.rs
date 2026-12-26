@@ -4,7 +4,7 @@ use crate::{
     geometry::snap_delta_for_anchor,
     render::{clipped_bounds, image_draw_bounds, text_draw_bounds},
     rrect_shadow::rrect_shadow_bounds,
-    scene::{DrawOp, DrawOpKind, RunDraw},
+    scene::{DrawOp, DrawOpKind, Placement, RunDraw, SolidFillDraw},
     scenes::SceneView,
 };
 
@@ -15,6 +15,7 @@ use crate::{
 pub(crate) fn op_draw_bounds(scene: SceneView<'_>, op: DrawOp, root_scale: f32) -> Option<Rect> {
     match op.kind() {
         DrawOpKind::Run(index) => run_draw_bounds(scene.run(index), root_scale),
+        DrawOpKind::SolidFill(index) => solid_fill_draw_bounds(scene.solid_fill(index), root_scale),
         DrawOpKind::Image(index) => image_draw_bounds(scene.image(index), root_scale),
         DrawOpKind::Text(index) => text_draw_bounds(scene.text(index), root_scale),
         DrawOpKind::RRectShadow(index) => {
@@ -44,16 +45,27 @@ fn shadow_draw_bounds(shadow: &crate::scene::ShadowDraw, root_scale: f32) -> Opt
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(crate) fn run_draw_bounds(run: &RunDraw, root_scale: f32) -> Option<Rect> {
-    clipped_bounds(run_snapped_bounds(run, root_scale), run.placement.clip())
+    placed_draw_bounds(run.bounds, &run.placement, root_scale)
 }
 
-// The logical rect `run`'s records draw into, snapped, before its clip.
-pub(super) fn run_snapped_bounds(run: &RunDraw, root_scale: f32) -> Rect {
-    let snap_delta = run
-        .placement
+pub(crate) fn solid_fill_draw_bounds(fill: &SolidFillDraw, root_scale: f32) -> Option<Rect> {
+    placed_draw_bounds(fill.bounds(), &fill.placement, root_scale)
+}
+
+#[inline]
+fn placed_draw_bounds(bounds: Rect, placement: &Placement, root_scale: f32) -> Option<Rect> {
+    clipped_bounds(
+        placed_snapped_bounds(bounds, placement, root_scale),
+        placement.clip(),
+    )
+}
+
+// The logical rect a placed shape draws into, snapped, before its clip.
+pub(super) fn placed_snapped_bounds(bounds: Rect, placement: &Placement, root_scale: f32) -> Rect {
+    let snap_delta = placement
         .snap_anchor()
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, root_scale));
-    run.bounds.translate(snap_delta.x, snap_delta.y)
+    bounds.translate(snap_delta.x, snap_delta.y)
 }
 
 /// The snapped bounds of an unblurred shadow's casters, within the

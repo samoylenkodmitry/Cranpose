@@ -4,7 +4,7 @@ use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, Point, Rect, ShapeRecord
 
 use super::{held_draws::held_cells, op_items::merge_items, *};
 use crate::{
-    scene::{Placement, ShadowDraw},
+    scene::{Placement, RunDraw, ShadowDraw},
     scenes::test_layers::WrittenLayer,
     scissor::target_rects_overlap,
 };
@@ -70,12 +70,12 @@ fn shadow_run_items_preserve_geometry_culling_and_first_run_window() {
     )
     .collect::<Vec<_>>();
     assert_eq!(items.len(), 2);
-    let Item::Run(ordinary, window, _) = &items[0] else {
+    let Item::Run(ShapeItem::Run(ordinary), window, _) = &items[0] else {
         panic!("expected the ordinary run")
     };
     assert!(std::ptr::eq(*ordinary, &scene.runs()[0]));
     assert_eq!(*window, Some(FirstRun::Window(1..2)));
-    let Item::Run(shadow, window, _) = &items[1] else {
+    let Item::Run(ShapeItem::Run(shadow), window, _) = &items[1] else {
         panic!("expected the visible shadow run")
     };
     assert!(std::ptr::eq(
@@ -97,7 +97,7 @@ fn shadow_run_items_preserve_geometry_culling_and_first_run_window() {
             Texts::Drawn,
         );
         match (visible.next(), expected) {
-            (Some(Item::Run(run, None, _)), Some(index)) => assert!(std::ptr::eq(
+            (Some(Item::Run(ShapeItem::Run(run), None, _)), Some(index)) => assert!(std::ptr::eq(
                 run,
                 scene.shadow_draws()[index].shapes.as_ref().unwrap()
             )),

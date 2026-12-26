@@ -208,14 +208,19 @@ fn op_item(
             let run = scene.run(index);
             visible_run_bounds(run, viewport_rect, root_scale)
                 .filter(|_| run_has_shapes(run))
-                .map(|bounds| Item::Run(run, window, bounds))
+                .map(|bounds| Item::Run(super::item::ShapeItem::Run(run), window, bounds))
+        }
+        DrawOpKind::SolidFill(index) => {
+            let fill = scene.solid_fill(index);
+            visible_solid_fill_bounds(fill, viewport_rect, root_scale)
+                .map(|bounds| Item::Run(super::item::ShapeItem::Solid(fill), window, bounds))
         }
         _ if !op_is_visible_in_rect(scene, op, viewport_rect, root_scale) => None,
         DrawOpKind::Shadow(index) => {
             let shadow = scene.shadow_draw(index);
             let casters = shadow.shapes.as_ref().and_then(|run| {
                 visible_run_bounds(run, viewport_rect, root_scale)
-                    .map(|bounds| Item::Run(run, None, bounds))
+                    .map(|bounds| Item::Run(super::item::ShapeItem::Run(run), None, bounds))
             });
             return OpItem::Shadow(shadow.texts.iter(), casters);
         }
@@ -234,6 +239,15 @@ pub(super) fn visible_run_bounds(
     root_scale: f32,
 ) -> Option<Rect> {
     run_draw_bounds(run, root_scale).filter(|bounds| bounds.intersect(viewport_rect).is_some())
+}
+
+pub(super) fn visible_solid_fill_bounds(
+    fill: &crate::scene::SolidFillDraw,
+    viewport_rect: Rect,
+    root_scale: f32,
+) -> Option<Rect> {
+    super::op_bounds::solid_fill_draw_bounds(fill, root_scale)
+        .filter(|bounds| bounds.intersect(viewport_rect).is_some())
 }
 
 fn composite_visible(

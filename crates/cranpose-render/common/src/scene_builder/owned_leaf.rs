@@ -285,6 +285,7 @@ pub(super) fn lower_child_into(
     let outcome = read_placed_node_data(applier, node_id, Level::Child, |data| {
         if lowers_inline(&data) {
             if let Some(sink) = &mut out
+                && sink.owned.len() < u16::MAX as usize
                 && can_own_inline_in_parent(&data, node_id, ownership)
                 && fits_owned_slot(&data, sink.list.len())
             {

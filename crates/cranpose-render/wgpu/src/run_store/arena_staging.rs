@@ -330,23 +330,53 @@ impl ArenaStaging {
     }
 
     #[inline]
+    fn prepare_folded_placement(
+        &mut self,
+        placement: &Placement,
+        root_scale: f32,
+        skip: u32,
+    ) -> (u32, cranpose_ui_graphics::Point) {
+        if placement.is_plain_unclipped() {
+            let idx = self.plain_zero_placement(root_scale, skip);
+            return (idx, placement.offset);
+        }
+        let idx = self.folded_placement(placement, root_scale, skip);
+        (idx, snapped_offset(placement, root_scale))
+    }
+
+    #[inline]
+    pub(super) fn prepare_solid_placement(
+        &mut self,
+        placement: &Placement,
+        (root_scale, turn, shift, skip): (f32, crate::geometry::SegmentTransform, [f32; 2], u32),
+    ) -> (u32, Option<cranpose_ui_graphics::Point>) {
+        if turn.is_identity() && ((shift[0].to_bits() | shift[1].to_bits()) & 0x7fff_ffff) == 0 {
+            let (idx, offset) = self.prepare_folded_placement(placement, root_scale, skip);
+            return (idx, Some(offset));
+        }
+        let data = PlacementData::of(placement, root_scale, turn, shift);
+        (self.push_placement(data.with_depth_skip(skip)), None)
+    }
+
+    #[inline]
+    fn push_placement(&mut self, placement: PlacementData) -> u32 {
+        let index = table_index(self.placements.len());
+        self.placements.push(placement);
+        index
+    }
+
+    #[inline]
     pub(super) fn prepare_placement(
         &mut self,
         run: &crate::scene::RunDraw,
         (root_scale, turn, shift, skip): (f32, crate::geometry::SegmentTransform, [f32; 2], u32),
     ) -> (u32, Option<cranpose_ui_graphics::Point>) {
         if super::retained::can_fold_plain_run(run, turn, shift) {
-            let p = &run.placement;
-            if p.is_plain_unclipped() {
-                let idx = self.plain_zero_placement(root_scale, skip);
-                return (idx, Some(p.offset));
-            }
-            let idx = self.folded_placement(p, root_scale, skip);
-            return (idx, Some(snapped_offset(p, root_scale)));
+            let (idx, offset) = self.prepare_folded_placement(&run.placement, root_scale, skip);
+            return (idx, Some(offset));
         }
-        let idx = self.placements.len() as u32;
-        let placement = PlacementData::of(&run.placement, root_scale, turn, shift);
-        self.placements.push(placement.with_depth_skip(skip));
+        let data = PlacementData::of(&run.placement, root_scale, turn, shift);
+        let idx = self.push_placement(data.with_depth_skip(skip));
         let brushes = run.tables().brushes();
         if !brushes.is_empty() {
             self.brush_map.clear();

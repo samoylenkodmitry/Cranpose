@@ -196,7 +196,7 @@ impl RecordFlags {
     // after the one that created it.
     #[cfg(feature = "window-damage")]
     pub(crate) const MUTATED: Self = Self(1 << 14);
-    // `warm[index].own_marks` holds the marks of this record's own draws as of
+    // `marks.entries` holds the marks of this record's own draws as of
     // the last completed update (or the baseline snapshotted before the
     // current update's first mutation).
     #[cfg(feature = "window-damage")]
@@ -336,17 +336,8 @@ impl PackedOffset {
 pub(crate) struct WarmRecord {
     pub(crate) node: Option<RecordNode>,
     pub(crate) content_offset: PackedOffset,
-    // The marks of the record's own draws as an update last left them.
-    #[cfg(feature = "window-damage")]
-    pub(crate) own_marks: Span,
 }
 
-#[cfg(feature = "window-damage")]
-const _: () = assert!(
-    size_of::<WarmRecord>() <= 16,
-    "WarmRecord stays at most 16 B"
-);
-#[cfg(not(feature = "window-damage"))]
 const _: () = assert!(size_of::<WarmRecord>() <= 8, "WarmRecord stays at most 8 B");
 
 impl WarmRecord {
@@ -354,8 +345,6 @@ impl WarmRecord {
         Self {
             node: node.map(RecordNode::of),
             content_offset: PackedOffset::ZERO,
-            #[cfg(feature = "window-damage")]
-            own_marks: Span::default(),
         }
     }
 }
@@ -444,16 +433,7 @@ const _: () = assert!(
     size_of::<GeoRecord>() == 16,
     "a geometry record fills a quarter of a cache line"
 );
-#[cfg(feature = "window-damage")]
-const _: () = assert!(
-    size_of::<WarmRecord>() <= 24,
-    "WarmRecord stays at most 24 B"
-);
-#[cfg(not(feature = "window-damage"))]
-const _: () = assert!(
-    size_of::<WarmRecord>() <= 16,
-    "WarmRecord stays at most 16 B without window-damage"
-);
+const _: () = assert!(size_of::<WarmRecord>() == 8, "WarmRecord stays 8 B");
 
 // Whether two pairs hold the same numbers, bit for bit.
 pub(super) fn same_pair(a: [f32; 2], b: [f32; 2]) -> bool {

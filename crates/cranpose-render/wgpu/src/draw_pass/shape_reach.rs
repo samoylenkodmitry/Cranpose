@@ -1,10 +1,9 @@
 use cranpose_ui_graphics::{Rect, whole};
 
-use super::SegmentRun;
+use super::{SegmentRun, item::ShapeItem};
 use crate::{
     geometry::{DEVICE_SNAP_SUBPIXEL_STEPS, canonicalize_device_coordinate, snap_delta_for_anchor},
     render::{TargetRect, scissor_rect_for_rect},
-    scene::RunDraw,
     scissor::target_rect_between,
 };
 
@@ -26,14 +25,14 @@ const CLIP_SLACK: f32 = 1.0 / 16.0;
 // asks for it: whether the run ends the held draws, and the scissor of its
 // chunk in a slot.
 pub(super) struct RunReach<'a, 's, 'r> {
-    pub(super) draw: &'a RunDraw,
+    pub(super) draw: ShapeItem<'s>,
     pub(super) run: &'a SegmentRun<'s, 'r>,
     bounds: Rect,
     reach: Option<Option<TargetRect>>,
 }
 
 impl<'a, 's, 'r> RunReach<'a, 's, 'r> {
-    pub(super) fn new(draw: &'a RunDraw, bounds: Rect, run: &'a SegmentRun<'s, 'r>) -> Self {
+    pub(super) fn new(draw: ShapeItem<'s>, bounds: Rect, run: &'a SegmentRun<'s, 'r>) -> Self {
         Self {
             draw,
             run,
@@ -64,7 +63,7 @@ impl<'a, 's, 'r> RunReach<'a, 's, 'r> {
 // rect before its clip.
 #[inline(never)]
 pub(super) fn unclipped_reach(
-    draw: &RunDraw,
+    draw: ShapeItem<'_>,
     bounds: Rect,
     run: &SegmentRun<'_, '_>,
 ) -> Option<TargetRect> {
@@ -96,7 +95,7 @@ enum Clipping {
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 #[cfg_attr(not(target_arch = "wasm32"), inline)]
 fn shape_reach(
-    draw: &RunDraw,
+    draw: ShapeItem<'_>,
     bounds: Rect,
     run: &SegmentRun<'_, '_>,
     clipping: Clipping,
@@ -113,12 +112,12 @@ fn shape_reach(
         };
         return scissor_rect_for_rect(wide, scale, viewport);
     }
-    let placement = &draw.placement;
+    let placement = draw.placement();
     let snapped = placement.has_snap_anchor();
     let delta = placement
         .snap_anchor()
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
-    let shapes = draw.bounds;
+    let shapes = draw.bounds();
     let logical = [
         shapes.x + delta.x,
         shapes.y + delta.y,
@@ -158,7 +157,7 @@ fn shape_reach(
         return Some((0, 0, viewport.width, viewport.height));
     }
     if clipping == Clipping::Clipped
-        && let Some(clip) = draw.placement.clip()
+        && let Some(clip) = placement.clip()
     {
         let cut = [
             clip.x * scale,
