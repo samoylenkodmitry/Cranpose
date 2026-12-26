@@ -126,15 +126,18 @@ impl LaneCells {
         self.union.is_none()
     }
 
-    // Whether a draw touching `rect` would cover a held draw: one that
-    // shares a pixel with it shares that pixel's cell.
+    // Whether a draw touching `rect` would cover a held draw. Most lanes hold
+    // nothing near it.
+    #[inline]
     fn overlaps(&self, rect: TargetRect) -> bool {
-        if !self
-            .union
+        self.union
             .is_some_and(|union| target_rects_overlap(union, rect))
-        {
-            return false;
-        }
+            && self.overlaps_in_cells(rect)
+    }
+
+    // A held draw that shares a pixel with `rect` shares that pixel's cell.
+    #[inline(never)]
+    fn overlaps_in_cells(&self, rect: TargetRect) -> bool {
         let (rows, mask) = held_cells(rect);
         let end = rows.end.min(self.used);
         let start = rows.start.min(end);
