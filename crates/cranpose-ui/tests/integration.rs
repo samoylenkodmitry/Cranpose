@@ -62,6 +62,7 @@ mod static_density_integration;
 mod static_text_advances;
 mod subcompose_child_left_out;
 mod subcompose_disposal;
+mod subcompose_ownership;
 mod subcompose_panicked_measure;
 mod subcomposed_parents;
 mod subcomposed_recompose_order;
