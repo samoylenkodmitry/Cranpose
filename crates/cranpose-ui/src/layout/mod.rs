@@ -24,7 +24,7 @@ mod layout_tree_build;
 mod live_layout_node;
 mod measure_telemetry;
 mod measured_node;
-mod modifier_chain_measure;
+pub(crate) mod modifier_chain_measure;
 mod node_semantics;
 mod placed_children;
 mod placed_root_measurements;

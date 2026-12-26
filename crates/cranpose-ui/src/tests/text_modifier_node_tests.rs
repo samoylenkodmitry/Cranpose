@@ -82,7 +82,9 @@ fn hash_matches_for_equal_elements() {
 fn a_measured_node_exposes_the_layout_it_measured() {
     let (measured, prepared) = in_app(|| {
         let node = text_node("reuse", TextStyle::default(), TextLayoutOptions::default());
-        let (measured, _) = node.measure_layout(TextBounds::between((0.0, 120.0)));
+        let measured = node
+            .measure_cached_layout(TextBounds::between((0.0, 120.0)), HoldLookup::Skip)
+            .size;
         let prepared = node
             .measured_layout()
             .expect("measured node exposes its layout");
@@ -110,7 +112,7 @@ fn new_fonts_lay_the_text_out_again() {
 // The glyphs of each line of the layout `node` measured at `widths`, and
 // where they draw.
 fn glyphs(node: &TextModifierNode, widths: (f32, f32)) -> Vec<Vec<(u32, u32)>> {
-    node.measure_layout(TextBounds::between(widths));
+    node.measure_cached_layout(TextBounds::between(widths), HoldLookup::Skip);
     let prepared = node
         .measured_layout()
         .expect("a measured node has a layout");
@@ -223,11 +225,14 @@ fn lines_at(
         widths
             .iter()
             .map(|width| {
-                node.measure_layout(TextBounds::between((0.0, *width)));
+                node.measure_cached_layout(TextBounds::between((0.0, *width)), HoldLookup::Skip);
                 let measured = node.measured_layout().expect("a measured layout");
                 let fresh = in_app(move || {
                     let node = text_node(text, TextStyle::default(), options);
-                    node.measure_layout(TextBounds::between((0.0, *width)));
+                    node.measure_cached_layout(
+                        TextBounds::between((0.0, *width)),
+                        HoldLookup::Skip,
+                    );
                     lines(&node.measured_layout().expect("a measured layout"))
                 });
                 (lines(&measured), fresh)
@@ -293,7 +298,7 @@ fn an_update_to_an_equal_style_keeps_the_layout_and_a_new_style_lays_out_again()
         let first = element(TextStyle::default());
         let mut node = first.create();
         let layout = |node: &TextModifierNode| {
-            node.measure_layout(TextBounds::between((0.0, 200.0)));
+            node.measure_cached_layout(TextBounds::between((0.0, 200.0)), HoldLookup::Skip);
             node.measured_layout().expect("a measured layout")
         };
         let before = layout(&node);
@@ -336,7 +341,10 @@ fn a_text_changed_in_place_gives_no_hold_until_it_measures_unchanged() {
         let mut node = element("12.50").create();
         let constraints = Constraints::loose(200.0, f32::INFINITY);
         let holds = |node: &TextModifierNode| {
-            let size = node.pixel_size(node.measure_layout(TextBounds::between((0.0, 200.0))).0);
+            let size = node.pixel_size(
+                node.measure_cached_layout(TextBounds::between((0.0, 200.0)), HoldLookup::Skip)
+                    .size,
+            );
             let wrapped = cranpose_ui_layout::WrappedHold { size, hold: None };
             node.measure_hold(1.0, constraints, size, wrapped).is_some()
         };
@@ -365,7 +373,9 @@ fn scaling_down() -> TextLayoutOptions {
 
 fn height_at(node: &TextModifierNode, max_height: f32) -> f32 {
     let constraints = Constraints::loose(100.0, max_height);
-    node.measure_layout(node.bounds(constraints)).0.height
+    node.measure_cached_layout(node.bounds(constraints), HoldLookup::Skip)
+        .size
+        .height
 }
 
 #[test]
@@ -390,7 +400,10 @@ fn a_text_that_scales_down_gives_no_hold_for_another_max_height() {
     let holds = in_app(|| {
         let node = text_node(LONG_WORDS, sized(20.0), scaling_down());
         let short = Constraints::loose(100.0, 30.0);
-        let size = node.pixel_size(node.measure_layout(node.bounds(short)).0);
+        let size = node.pixel_size(
+            node.measure_cached_layout(node.bounds(short), HoldLookup::Skip)
+                .size,
+        );
         let wrapped = cranpose_ui_layout::WrappedHold { size, hold: None };
         let same = node.measure_hold(1.0, short, size, wrapped).is_some();
         let taller = Constraints::loose(100.0, 60.0);
@@ -409,7 +422,7 @@ fn measured_layout_survives_intrinsics_source_update_and_large_max_lines() {
         };
         let mut node = text_node(LONG_WORDS, sized(16.0), options);
         let narrow = Constraints::loose(80.0, f32::INFINITY);
-        let (_size, _lines) = node.measure_layout(node.bounds(narrow));
+        node.measure_cached_layout(node.bounds(narrow), HoldLookup::Skip);
         let before = node
             .measured_layout()
             .expect("measured layout available after measure");
@@ -475,7 +488,9 @@ fn rare_text_options_preserve_scale_down_and_transitions_across_updates() {
         };
         let mut node = text_node(LONG_WORDS, sized(16.0), scale_down_opts);
         let bounded = Constraints::loose(80.0, 40.0);
-        let (size, _lines) = node.measure_layout(node.bounds(bounded));
+        let size = node
+            .measure_cached_layout(node.bounds(bounded), HoldLookup::Skip)
+            .size;
         let cached = node
             .measured_layout()
             .expect("measured layout cached for rare options");
@@ -496,7 +511,10 @@ fn rare_text_options_preserve_scale_down_and_transitions_across_updates() {
             common_opts,
             Density::default(),
         );
-        let (_s2, _l2) = node.measure_layout(node.bounds(Constraints::loose(200.0, 200.0)));
+        node.measure_cached_layout(
+            node.bounds(Constraints::loose(200.0, 200.0)),
+            HoldLookup::Skip,
+        );
         let common_max = node.options().max_lines;
 
         node.show(

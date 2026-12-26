@@ -764,6 +764,15 @@ impl CoordinatorChain {
         &self.nodes
     }
 
+    #[inline]
+    pub(super) fn one_layout_node(
+        &self,
+    ) -> Option<&Rc<RefCell<dyn cranpose_foundation::ModifierNode>>> {
+        match &self.nodes {
+            CoordinatorNodes::OneNode { node, .. } => Some(node),
+            _ => None,
+        }
+    }
     // The constraints that a direct chain gives its measure policy. `held`
     // tells which holds `exit_direct` is to make.
     #[inline]
