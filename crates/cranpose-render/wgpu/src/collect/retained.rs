@@ -12,7 +12,8 @@ use cranpose_render_common::{
 use cranpose_ui_graphics::{Point, Rect};
 
 use super::{
-    LayerMotion, WalkContext, WalkSettings, collect_child, collect_inline,
+    LayerMotion, Visit, WalkContext, WalkSettings, collect_child, collect_inline,
+    content_context_for,
     owned_leaf::{LeafSnap, collect_owned_leaf},
     push_content::push_content,
     rigid_snap::ContentMotion,
@@ -61,14 +62,9 @@ pub(crate) struct RetainedCollect<'a> {
 
 #[inline]
 pub(super) fn try_collect_retained(
-    layer: LayerRef<'_>,
+    visit: &Visit<'_>,
     content_offset: Point,
-    (context, child_context, content, translated): (
-        &WalkContext<'_>,
-        &WalkContext<'_>,
-        &ContentContext<'_>,
-        bool,
-    ),
+    (context, child_context, translated): (&WalkContext<'_>, &WalkContext<'_>, bool),
     motion: &mut LayerMotion,
     out: &mut SceneWriter<'_>,
 ) -> bool {
@@ -79,17 +75,18 @@ pub(super) fn try_collect_retained(
         || context.rounding.is_some()
         || context.settings.wants_pixel_sensitive
         || translated
-        || layer.item_count() == 0
-        || layer
+        || visit.layer.item_count() == 0
+        || visit
+            .layer
             .cached_subtree_items()
             .is_some_and(|count| u32::from(count) < MIN_CHUNK_ITEMS)
     {
         return false;
     }
     collect_retained_items(
-        layer,
+        visit,
         content_offset,
-        (child_context, content, retained),
+        (child_context, retained),
         motion,
         out,
     );
@@ -292,16 +289,15 @@ fn collect_ineligible_item(
 
 #[inline(never)]
 fn collect_retained_items(
-    layer: LayerRef<'_>,
+    visit: &Visit<'_>,
     content_offset: Point,
-    (child_context, content, retained): (
-        &WalkContext<'_>,
-        &ContentContext<'_>,
-        RetainedCollect<'_>,
-    ),
+    (child_context, retained): (&WalkContext<'_>, RetainedCollect<'_>),
     motion: &mut LayerMotion,
     out: &mut SceneWriter<'_>,
 ) {
+    let layer = visit.layer;
+    let content_ctx = content_context_for(visit, child_context);
+    let content = &content_ctx;
     let total = layer.item_count();
     let layer_mutated = layer.was_mutated();
     let plain_settings = WalkSettings {

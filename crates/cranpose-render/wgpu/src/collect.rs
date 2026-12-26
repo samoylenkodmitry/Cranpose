@@ -7,7 +7,7 @@ use cranpose_render_common::{
     layer_shadow::ShadowLight,
     layer_transform::layer_uniform_scale,
     primitive_emit::resolve_clip,
-    scene_store::{self, Item, ItemRef, LayerRef},
+    scene_store::{self, Item, ItemRef, LayerRef, OwnedLeaf},
     space::SeenDoor,
 };
 use cranpose_ui_graphics::{
@@ -520,9 +520,10 @@ fn collect_into(
     collect_content(visit, motion, context, clip_mode, out)
 }
 
-#[cold]
-#[inline(never)]
-fn content_context_for<'s>(visit: &Visit<'_>, context: &WalkContext<'s>) -> ContentContext<'s> {
+pub(super) fn content_context_for<'s>(
+    visit: &Visit<'_>,
+    context: &WalkContext<'s>,
+) -> ContentContext<'s> {
     let layer = visit.layer;
     let layer_bounds = visit.bounds.translate(context.offset.x, context.offset.y);
     let allow_rigid_snap = context.translated || !layer.motion_context_animated();
@@ -598,39 +599,52 @@ fn collect_content(
         return collect_space_children(layer, motion, (&child_context, &content), out);
     }
     let content_offset = layer.content_offset();
-    if context.settings.retained.is_some() {
-        let content = content_context_for(visit, &child_context);
-        if try_collect_retained(
-            layer,
+    if context.settings.retained.is_some()
+        && try_collect_retained(
+            visit,
             content_offset,
-            (context, &child_context, &content, translated),
+            (context, &child_context, translated),
             motion,
             out,
-        ) {
-            return false;
-        }
+        )
+    {
+        return false;
     }
     collect_layer_entries(visit, content_offset, &child_context, motion, out)
 }
 
-#[inline]
-fn collect_raw_item<'s>(
+#[inline(never)]
+fn push_own_item<'s>(
     visit: &Visit<'_>,
-    content_offset: Point,
     child_context: &WalkContext<'s>,
     content: &mut Option<ContentContext<'s>>,
-    motion: &mut LayerMotion,
-    (out, raw): (&mut SceneWriter<'_>, Item),
+    out: &mut SceneWriter<'_>,
+    item: ItemRef<'_>,
+) {
+    let content = content.get_or_insert_with(|| content_context_for(visit, child_context));
+    push_content(out.bank(), item, content);
+}
+
+#[inline(never)]
+fn collect_trailing_leaves(
+    layer: LayerRef<'_>,
+    owned: &[OwnedLeaf],
+    raw_items: &[Item],
+    content_offset: Point,
+    (child_context, snap, leaf_cursor): (&WalkContext<'_>, LeafSnap, usize),
+    out: &mut SceneWriter<'_>,
 ) -> bool {
-    match visit.layer.resolve_item(raw) {
-        ItemRef::Layer(child_layer) => collect_child(child_layer, motion, child_context, out),
-        ItemRef::Leaf(inline) => collect_inline(inline, content_offset, child_context, out),
-        item => {
-            let content = content.get_or_insert_with(|| content_context_for(visit, child_context));
-            push_content(out.bank(), item, content);
-            false
-        }
+    let mut pixel_sensitive = false;
+    for &leaf in &owned[leaf_cursor..] {
+        pixel_sensitive |= collect_owned_leaf(
+            layer,
+            leaf,
+            (content_offset, raw_items),
+            (child_context, snap),
+            out,
+        );
     }
+    pixel_sensitive
 }
 
 fn collect_layer_entries<'s>(
@@ -646,57 +660,57 @@ fn collect_layer_entries<'s>(
     let mut content: Option<ContentContext<'s>> = None;
     let raw_items = layer.store().items(layer.id());
     let owned = layer.owned_leaves();
-    if owned.is_empty() {
-        for &raw in raw_items {
-            has_pixel_sensitive_subtree |= collect_raw_item(
-                visit,
-                content_offset,
-                child_context,
-                &mut content,
-                motion,
-                (out, raw),
-            );
-        }
-        return has_pixel_sensitive_subtree;
-    }
-    let snap = LeafSnap::for_layer(layer, ContentMotion::from(child_context.translated));
+    let (snap, mut next_leaf) = if let Some(first) = owned.first() {
+        (
+            LeafSnap::for_layer(layer, ContentMotion::from(child_context.translated)),
+            first.item_start(),
+        )
+    } else {
+        (LeafSnap::TranslatedOnly, usize::MAX)
+    };
     let total = raw_items.len();
     let mut pos = 0usize;
     let mut leaf_cursor = 0usize;
     while pos < total {
-        while let Some(&leaf) = owned.get(leaf_cursor)
-            && leaf.item_start() == pos
-        {
-            leaf_cursor += 1;
-            pos += leaf.item_len();
-            has_pixel_sensitive_subtree |= collect_owned_leaf(
-                layer,
-                leaf,
-                (content_offset, raw_items),
-                (child_context, snap),
-                out,
-            );
+        if pos == next_leaf {
+            let mut end_pos = pos;
+            while let Some(&leaf) = owned.get(leaf_cursor)
+                && leaf.item_start() == end_pos
+            {
+                leaf_cursor += 1;
+                end_pos += leaf.item_len();
+                has_pixel_sensitive_subtree |= collect_owned_leaf(
+                    layer,
+                    leaf,
+                    (content_offset, raw_items),
+                    (child_context, snap),
+                    out,
+                );
+            }
+            pos = end_pos;
+            next_leaf = owned
+                .get(leaf_cursor)
+                .map_or(usize::MAX, OwnedLeaf::item_start);
+            continue;
         }
-        let Some(&raw) = raw_items.get(pos) else {
-            break;
-        };
+        let raw = raw_items[pos];
         pos += 1;
-        has_pixel_sensitive_subtree |= collect_raw_item(
-            visit,
-            content_offset,
-            child_context,
-            &mut content,
-            motion,
-            (out, raw),
-        );
+        has_pixel_sensitive_subtree |= match layer.resolve_item(raw) {
+            ItemRef::Layer(child_layer) => collect_child(child_layer, motion, child_context, out),
+            ItemRef::Leaf(inline) => collect_inline(inline, content_offset, child_context, out),
+            item => {
+                push_own_item(visit, child_context, &mut content, out, item);
+                false
+            }
+        };
     }
-    while let Some(&leaf) = owned.get(leaf_cursor) {
-        leaf_cursor += 1;
-        has_pixel_sensitive_subtree |= collect_owned_leaf(
+    if leaf_cursor < owned.len() {
+        has_pixel_sensitive_subtree |= collect_trailing_leaves(
             layer,
-            leaf,
-            (content_offset, raw_items),
-            (child_context, snap),
+            owned,
+            raw_items,
+            content_offset,
+            (child_context, snap, leaf_cursor),
             out,
         );
     }
