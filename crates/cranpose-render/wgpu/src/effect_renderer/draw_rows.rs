@@ -5,6 +5,7 @@ use cranpose_ui_graphics::RuntimeShader;
 
 use super::{EffectRenderer, PreparedShaderDraw, QuadPlacement};
 use crate::{
+    anv_fast_clear::AnvFastClear,
     draw_cost::DrawSplit,
     draw_pass::TrackedPass,
     frame_graph::FrameCommandRecorder,
@@ -57,7 +58,8 @@ impl EffectRenderer {
             None
         };
         let parts = (split.as_ref(), scissor);
-        let passes = encode_parts(recorder, device, pass, parts, &mut |pass, rows| {
+        let gpu = (device, &self.anv_fast_clear);
+        let passes = encode_parts(recorder, gpu, pass, parts, &mut |pass, rows| {
             bind(pass);
             if let Some((x, y, width, height)) = rows {
                 pass.set_scissor_rect(x, y, width, height);
@@ -82,7 +84,8 @@ impl EffectRenderer {
     ) -> u32 {
         let whole = prepared.scissor_in(viewport);
         let parts = (prepared.split.as_deref(), Some(whole));
-        encode_parts(recorder, device, pass, parts, &mut |pass, rows| {
+        let gpu = (device, &self.anv_fast_clear);
+        encode_parts(recorder, gpu, pass, parts, &mut |pass, rows| {
             let mut pass = TrackedPass::new(pass, viewport, bounds);
             let rows = rows.unwrap_or(whole);
             self.draw_prepared_shader_rect(&mut pass, prepared, texture, rows);
@@ -95,7 +98,7 @@ impl EffectRenderer {
 // with `whole`. Returns the passes encoded.
 fn encode_parts<C: FrameCommandRecorder>(
     recorder: &mut C,
-    device: &wgpu::Device,
+    (device, fast_clear): (&wgpu::Device, &AnvFastClear),
     (label, view, mut load_op): QuadPass<'_>,
     (split, whole): (Option<&DrawSplit>, Option<TargetRect>),
     draw: &mut dyn FnMut(&mut wgpu::RenderPass<'_>, Option<TargetRect>),
@@ -103,10 +106,14 @@ fn encode_parts<C: FrameCommandRecorder>(
     let mut part = 0;
     loop {
         let rows = split.map(|split| split.rows(part));
-        draw(
-            &mut recorder.begin_color_pass(label, view, load_op),
-            rows.or(whole),
-        );
+        // The parts after it blend over the clear in other submits.
+        let clear = split.map(|_| fast_clear.prepare_whole(device, view.texture(), load_op));
+        let mut pass = recorder.begin_color_pass(label, view, load_op);
+        if let Some(clear) = &clear {
+            fast_clear.draw_whole(&mut pass, clear);
+        }
+        draw(&mut pass, rows.or(whole));
+        drop(pass);
         part += 1;
         let Some(split) = split else { return part };
         recorder.cut(device, &split.clock);

@@ -217,11 +217,20 @@ impl EffectRenderer {
             let viewport = (target.width, target.height);
             let bounds = AtlasViewportBounds::WithinTarget;
             let mut passes = 0;
+            let splits = prepared.iter().any(|draw| draw.split.is_some());
             let mut rest = prepared.iter();
             loop {
                 // Draws that stay whole share a pass, up to one that splits.
                 let split = {
+                    // The draws after a split one blend over the clear in
+                    // other submits.
+                    let fast_clear = &self.anv_fast_clear;
+                    let atlas = target.view.texture();
+                    let clear = splits.then(|| fast_clear.prepare_whole(device, atlas, load_op));
                     let mut raw_pass = recorder.begin_color_pass(label, &target.view, load_op);
+                    if let Some(clear) = &clear {
+                        fast_clear.draw_whole(&mut raw_pass, clear);
+                    }
                     let mut pass = TrackedPass::new(&mut raw_pass, viewport, bounds);
                     loop {
                         let Some((draw, item)) = rest.next().zip(draw_items.next()) else {

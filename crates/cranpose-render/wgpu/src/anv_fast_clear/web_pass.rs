@@ -12,7 +12,9 @@ use super::{
 use crate::{
     GpuTarget,
     draw_pass::{PassSegments, TrackedPass},
-    frame_graph::{BufferUpload, FrameCommandRecorder, UploadAllocatorSpec},
+    frame_graph::{
+        BufferUpload, FrameCommandRecorder, UploadAllocatorSpec, UploadMode, create_filled_buffer,
+    },
     render::{PassDepth, create_render_pipeline_logged},
 };
 
@@ -54,6 +56,10 @@ impl PreClearInstance {
             rgba,
         }
     }
+}
+
+fn rgba_of(color: wgpu::Color) -> [f32; 4] {
+    [color.r, color.g, color.b, color.a].map(|channel| channel as f32)
 }
 
 pub(crate) enum PreClearToken {
@@ -118,6 +124,31 @@ impl WebPreClearResources {
         }
     }
 
+    fn fill_whole(&self, device: &wgpu::Device, color: wgpu::Color) -> PreClearToken {
+        let depth = PassDepth::Off;
+        if !self.pipelines[depth.index()].is_ready() {
+            return PreClearToken::Empty;
+        }
+        let whole = PreClearInstance::full_target(rgba_of(color));
+        let bytes = bytemuck::bytes_of(&whole);
+        let buffer = create_filled_buffer(
+            device,
+            UploadMode::Copied,
+            "ANV Whole Clear Instance Buffer",
+            wgpu::BufferUsages::VERTEX,
+            bytes,
+        );
+        PreClearToken::Fill {
+            depth,
+            instances: BufferUpload {
+                buffer,
+                offset: 0,
+                len: bytes.len() as u64,
+            },
+            count: 1,
+        }
+    }
+
     // Out of line: only a device with the bug fills.
     #[inline(never)]
     fn fill_blended<C: FrameCommandRecorder>(
@@ -143,12 +174,7 @@ impl WebPreClearResources {
         if collected.is_empty() {
             return PreClearToken::Empty;
         }
-        let rgba = [
-            color.r as f32,
-            color.g as f32,
-            color.b as f32,
-            color.a as f32,
-        ];
+        let rgba = rgba_of(color);
         let mut instances = [PreClearInstance::full_target(rgba); MAX_PRE_CLEAR_RECTS];
         let mut count = 0usize;
         let mut full_target = false;
@@ -193,6 +219,7 @@ impl WebPreClearResources {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct AnvFastClear {
     resources: Option<WebPreClearResources>,
 }
@@ -225,21 +252,50 @@ impl AnvFastClear {
         }
     }
 
-    pub(crate) fn draw_pre_clear(&self, pass: &mut TrackedPass<'_, '_>, token: &PreClearToken) {
+    // Lets the pass that begins next with `load_op` write its clear into all of
+    // its target, for the submits after it that blend over it.
+    pub(crate) fn prepare_whole(
+        &self,
+        device: &wgpu::Device,
+        _target: &wgpu::Texture,
+        load_op: wgpu::LoadOp<wgpu::Color>,
+    ) -> PreClearToken {
+        match (&self.resources, load_op) {
+            (Some(resources), wgpu::LoadOp::Clear(color)) => resources.fill_whole(device, color),
+            _ => PreClearToken::Empty,
+        }
+    }
+
+    fn fill_of<'a>(
+        &'a self,
+        token: &'a PreClearToken,
+    ) -> Option<(&'a wgpu::RenderPipeline, wgpu::BufferSlice<'a>, u32)> {
         let PreClearToken::Fill {
             depth,
             instances,
             count,
         } = token
         else {
-            return;
+            return None;
         };
-        let Some(resources) = &self.resources else {
-            return;
-        };
-        pass.set_pipeline(&resources.pipelines[depth.index()]);
-        pass.set_vertex_buffer(0, instances.slice());
-        pass.draw(0..4, 0..*count);
+        let pipeline = &self.resources.as_ref()?.pipelines[depth.index()];
+        Some((pipeline, instances.slice(), *count))
+    }
+
+    pub(crate) fn draw_whole(&self, pass: &mut wgpu::RenderPass<'_>, token: &PreClearToken) {
+        if let Some((pipeline, instances, count)) = self.fill_of(token) {
+            pass.set_pipeline(pipeline);
+            pass.set_vertex_buffer(0, instances);
+            pass.draw(0..4, 0..count);
+        }
+    }
+
+    pub(crate) fn draw_pre_clear(&self, pass: &mut TrackedPass<'_, '_>, token: &PreClearToken) {
+        if let Some((pipeline, instances, count)) = self.fill_of(token) {
+            pass.set_pipeline(pipeline);
+            pass.set_vertex_buffer(0, instances);
+            pass.draw(0..4, 0..count);
+        }
     }
 
     pub(crate) fn finish_pass(&self, _device: &wgpu::Device, _token: &PreClearToken) {}

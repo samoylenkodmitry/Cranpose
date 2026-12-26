@@ -205,7 +205,7 @@ impl GpuRenderer {
         (batches, segments, buffers): (&[Batch], PassSegments<'_>, &PassBuffers),
     ) -> Result<(), String> {
         let mut load_op = load_op;
-        let pre_clear = self.anv_fast_clear.prepare_pass(
+        let pre_clear = self.effect_renderer.anv_fast_clear.prepare_pass(
             &self.device,
             recorder,
             segments,
@@ -220,7 +220,9 @@ impl GpuRenderer {
             let bounds = self.surface_atlases.viewport_bounds();
             let mut pass = self.begin_scene_pass(recorder, label, target, load_op, depth);
             let mut tracked = TrackedPass::new(&mut pass, frame.size, bounds);
-            self.anv_fast_clear.draw_pre_clear(&mut tracked, &pre_clear);
+            self.effect_renderer
+                .anv_fast_clear
+                .draw_pre_clear(&mut tracked, &pre_clear);
             self.draw_batches(
                 &mut tracked,
                 frame,
@@ -229,7 +231,9 @@ impl GpuRenderer {
                 (buffers, &scratch.pending_retained),
             )
         };
-        self.anv_fast_clear.finish_pass(&self.device, &pre_clear);
+        self.effect_renderer
+            .anv_fast_clear
+            .finish_pass(&self.device, &pre_clear);
         draw_result
     }
 

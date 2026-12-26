@@ -138,14 +138,21 @@ impl GpuRenderer {
         } else {
             wgpu::LoadOp::Load
         };
+        let view = &running.target.view;
+        let fast_clear = &self.effect_renderer.anv_fast_clear;
+        // The next bands blend over the clear in other submits.
+        let clear = fast_clear.prepare_whole(&self.device, view.texture(), load);
         submit_pass(
             (&self.device, &self.queue),
             &wgpu::RenderPassDescriptor {
                 label: Some("Painting Band"),
-                color_attachments: &[Some(color_attachment(&running.target.view, load))],
+                color_attachments: &[Some(color_attachment(view, load))],
                 ..Default::default()
             },
-            |pass| running.draw.draw_band(pass, area),
+            |pass| {
+                fast_clear.draw_whole(pass, &clear);
+                running.draw.draw_band(pass, area);
+            },
         );
         running.band_submitted(&self.queue);
         let bands = &self.frame_stats.effect_bands;

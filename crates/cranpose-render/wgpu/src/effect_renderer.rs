@@ -6,6 +6,7 @@ use cranpose_ui::Axis;
 use cranpose_ui_graphics::{BlendMode, MAX_SUBSTRATES, RenderEffect, RuntimeShader, TileMode};
 
 use crate::{
+    anv_fast_clear::AnvFastClear,
     fixed_pipeline::{FixedPipeline, FixedPipelineJob},
     frame_graph::{
         BufferUpload, FrameCommandRecorder, FrameCommandStats, FrameTextureDescriptor,
@@ -153,6 +154,7 @@ struct SkippedDraws {
 }
 
 pub(crate) struct EffectRenderer {
+    pub(crate) anv_fast_clear: AnvFastClear,
     offscreen_pool: OffscreenPool,
     pub shader_cache: ShaderPipelineCache,
     pipeline_cache: Option<wgpu::PipelineCache>,
@@ -168,7 +170,6 @@ pub(crate) struct EffectRenderer {
     offset_shader: SharedShader,
     offset_pipeline: FixedPipeline,
     offset_uniform_bind_group_layout: wgpu::BindGroupLayout,
-
     blit_shader: SharedShader,
     blit_pipeline: [FixedPipeline; CompositeVariant::COUNT],
     blit_pipeline_src: [FixedPipeline; CompositeVariant::COUNT],
@@ -178,12 +179,9 @@ pub(crate) struct EffectRenderer {
     projective_blit_pipeline: [FixedPipeline; ProjectiveVariant::COUNT],
     projective_blit_pipeline_src: [FixedPipeline; ProjectiveVariant::COUNT],
     projective_blit_pipeline_dst_out: [FixedPipeline; ProjectiveVariant::COUNT],
-
     pub effect_texture_bind_group_layout: wgpu::BindGroupLayout,
     pub effect_uniform_bind_group_layout: wgpu::BindGroupLayout,
-
     pub effect_linear_sampler: wgpu::Sampler,
-
     surface_format: wgpu::TextureFormat,
     adapter_backend: wgpu::Backend,
 
@@ -683,7 +681,7 @@ impl EffectRenderer {
         device: &wgpu::Device,
         compiler: PipelineCompiler,
         pipeline_cache: PipelineCacheTarget,
-        surface_format: wgpu::TextureFormat,
+        (surface_format, anv_fast_clear): (wgpu::TextureFormat, AnvFastClear),
         adapter_backend: wgpu::Backend,
         recorder: PipelineRecorder,
     ) -> Self {
@@ -775,6 +773,7 @@ impl EffectRenderer {
         let glass_interior =
             GlassInteriorPipeline::new(device, layouts.map(Some), &blurs, &pipeline_cache);
         Self {
+            anv_fast_clear,
             offscreen_pool: OffscreenPool::new(device, surface_format),
             shader_cache: ShaderPipelineCache::new(
                 device,

@@ -357,7 +357,6 @@ pub(crate) struct GpuRenderer {
     /// How run tables and retained glyph runs reach the GPU, and whether
     /// kept layer surfaces stay in their atlas: see [`UploadMode::copy_free`].
     pub(crate) copy_free: UploadMode,
-    pub(crate) anv_fast_clear: AnvFastClear,
     pub(crate) stage_side_scratch: StageSideScratch,
     deferred_offscreen_releases: Vec<OffscreenTarget>,
     pub(crate) effect_renderer: EffectRenderer,
@@ -465,7 +464,7 @@ impl GpuRenderer {
             &device,
             pipeline_compiler.clone(),
             cache.clone(),
-            composition_format,
+            (composition_format, anv_fast_clear),
             adapter_backend,
             recorder.clone(),
         );
@@ -503,7 +502,6 @@ impl GpuRenderer {
             renderer_pipelines::overlay_shaders(&device, adapter_backend, layouts);
 
         let mut renderer = Self {
-            anv_fast_clear,
             queue,
             device_errors: init.device_errors,
             renderer_epoch: init.renderer_epoch,
