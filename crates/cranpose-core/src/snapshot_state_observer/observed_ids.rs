@@ -228,7 +228,12 @@ impl ObservedIds {
                     visit(observed.id);
                 }
             }
-            Self::Large(large) => {
+            Self::Large(large) =>
+            {
+                #[expect(
+                    clippy::iter_over_hash_type,
+                    reason = "distinct state keys register and unregister in independent map buckets"
+                )]
                 for &id in large.keys() {
                     visit(id);
                 }
