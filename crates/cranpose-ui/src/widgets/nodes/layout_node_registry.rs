@@ -86,7 +86,7 @@ impl Vacant for RegisteredParent {
 // and rare >32-bit parent ids sit apart.
 pub(crate) struct LayoutNodeRegistryState {
     parents: RefCell<IdPages<RegisteredParent, 256, 32>>,
-    overflow_parents: RefCell<Vec<(NodeId, NodeId)>>,
+    overflow_parents: RefCell<HashMap<NodeId, NodeId>>,
     locals: RefCell<HashMap<NodeId, ModifierLocalsHandle>>,
     has_locals: std::cell::Cell<bool>,
     has_overflow_parents: std::cell::Cell<bool>,
@@ -120,12 +120,7 @@ impl LayoutNodeRegistryState {
     #[cold]
     #[inline(never)]
     fn insert_overflow_parent(&self, id: NodeId, parent: NodeId) {
-        let mut overflow = self.overflow_parents.borrow_mut();
-        if let Some((_, stored)) = overflow.iter_mut().find(|(k, _)| *k == id) {
-            *stored = parent;
-        } else {
-            overflow.push((id, parent));
-        }
+        self.overflow_parents.borrow_mut().insert(id, parent);
         self.has_overflow_parents.set(true);
     }
 
@@ -133,9 +128,7 @@ impl LayoutNodeRegistryState {
     #[inline(never)]
     fn remove_overflow_parent(&self, id: NodeId) {
         let mut overflow = self.overflow_parents.borrow_mut();
-        if let Some(pos) = overflow.iter().position(|(k, _)| *k == id) {
-            overflow.swap_remove(pos);
-        }
+        overflow.remove(&id);
         if overflow.is_empty() {
             self.has_overflow_parents.set(false);
         }
@@ -246,11 +239,7 @@ impl LayoutNodeRegistryState {
                 .copied()
                 .and_then(|entry| {
                     if entry.is_overflow() {
-                        self.overflow_parents
-                            .borrow()
-                            .iter()
-                            .find(|(k, _)| *k == node)
-                            .map(|&(_, parent)| parent)
+                        self.overflow_parents.borrow().get(&node).copied()
                     } else {
                         entry.inline_parent()
                     }
@@ -294,3 +283,7 @@ pub(super) fn resolve_modifier_local_from_parent_chain(
         registry.resolve_modifier_local_from_parent_chain(start, token)
     })
 }
+
+#[cfg(test)]
+#[path = "tests/layout_node_registry_tests.rs"]
+mod tests;

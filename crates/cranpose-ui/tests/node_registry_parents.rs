@@ -27,10 +27,10 @@ fn render_consumer(key: ModifierLocalKey<u32>, seen: Rc<Cell<u32>>, capture: Cap
     );
 }
 
-fn render_keyed_providers(key: ModifierLocalKey<u32>, seen: Rc<Cell<u32>>) {
+fn render_keyed_providers(key: &ModifierLocalKey<u32>, seen: &Rc<Cell<u32>>) {
     for i in 0..32u32 {
         let key = key.clone();
-        let seen = Rc::clone(&seen);
+        let seen = Rc::clone(seen);
         cranpose_core::key(i, move || {
             let key = key.clone();
             let seen = Rc::clone(&seen);
@@ -58,7 +58,7 @@ fn render_inner_mode(mode: u8, key: ModifierLocalKey<u32>, seen: Rc<Cell<u32>>) 
             );
         }
         1 => render_consumer(key, seen, Capture::Record),
-        _ => render_keyed_providers(key, seen),
+        _ => render_keyed_providers(&key, &seen),
     }
 }
 
