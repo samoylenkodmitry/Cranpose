@@ -1,19 +1,61 @@
 // A child whose backdrop must read what lies beneath it in the child's own
 // space, under a transform or a composite that is not plain.
 
-use cranpose_render_common::graph::ProjectiveTransform;
+use cranpose_render_common::{
+    graph::ProjectiveTransform, layer_composition::content_alpha, primitive_emit::resolve_clip,
+    scene_store::LayerRef,
+};
 use cranpose_ui_graphics::{
-    BlendMode, GraphicsLayer, RenderEffect, is_liquid_glass_content_mask,
+    BlendMode, GraphicsLayer, Point, RenderEffect, is_liquid_glass_content_mask,
     opaque_resting_liquid_glass,
 };
 
 use super::{
-    ChildExtras, ChildLayer, assign_shadow_anchor, direct_translation, uniform_scale_translation,
+    ChildExtras, ChildLayer, WalkContext, assign_shadow_anchor, direct_translation,
+    rigid_snap::rigid_snap_anchor, rounded_clip_for_layer, uniform_scale_translation,
 };
 use crate::{
     scene::{BackdropLayer, LayerRoundedClip},
     scenes::{SceneWriter, ShadowMark},
 };
+
+#[inline(never)]
+pub(super) fn push_backdrop_layer(
+    layer: LayerRef<'_>,
+    offset: Point,
+    context: &WalkContext<'_>,
+    scene: &mut SceneWriter<'_>,
+) {
+    let Some(effect) = layer.backdrop() else {
+        return;
+    };
+    let rect = layer.local_bounds().translate(offset.x, offset.y);
+    let clip = resolve_clip(
+        context.visual_clip,
+        layer
+            .visual_clip_rect()
+            .map(|clip| clip.translate(offset.x, offset.y)),
+    );
+    let rounded_clip =
+        rounded_clip_for_layer(layer, layer.graphics_layer()).map(|clip| LayerRoundedClip {
+            rect: clip.rect.translate(offset.x, offset.y),
+            radii: clip.radii,
+        });
+    let snap_anchor = context
+        .snap_anchor
+        .unwrap_or_else(|| rigid_snap_anchor(rect));
+    scene.push_backdrop_layer(BackdropLayer {
+        node_id: layer.node_id(),
+        alpha: content_alpha(layer.graphics_layer()) * context.settings.paint.alpha,
+        rect,
+        clip,
+        reach: context.visual_clip,
+        rounded_clip,
+        snap_anchor: Some(snap_anchor),
+        effect: effect.clone(),
+        z_index: 0,
+    });
+}
 
 // The effect, backdrop and alpha a child composites with.
 pub(super) struct ChildEffects {
