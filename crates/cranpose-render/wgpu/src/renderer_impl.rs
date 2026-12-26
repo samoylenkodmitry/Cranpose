@@ -448,6 +448,15 @@ impl Renderer for WgpuRenderer {
         }
     }
 
+    fn warmup_draws(&self) -> bool {
+        match &self.backend {
+            PresentBackend::Sync(sync) => sync.renderer.warmup_draws(),
+            #[cfg(not(target_arch = "wasm32"))]
+            PresentBackend::Threaded(handle) => handle.status().warmup_draws(),
+            PresentBackend::None => false,
+        }
+    }
+
     fn frame_warmup_due_in(&self) -> Option<std::time::Duration> {
         match &self.backend {
             PresentBackend::Sync(sync) => sync.renderer.warmup_due_in(),

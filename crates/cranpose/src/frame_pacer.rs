@@ -89,6 +89,9 @@
 //! Until the display has reported a frame, and on a swapchain that never
 //! does, frames start as soon as the renderer takes them.
 
+use cranpose_app_shell::AppShell;
+use cranpose_render_common::Renderer;
+
 use crate::{
     displayed_frame::DisplayedFrame,
     frame_queue::{BUFFERED_DEPTH, FrameQueue, Kept, Queued, queue_depth},
@@ -523,6 +526,19 @@ impl FramePacer {
 
     pub(crate) fn note_visual_work(&mut self) {
         self.idle_until_ns = None;
+    }
+
+    // Notes the visual work of `shell`. A renderer that only works on may find
+    // nothing to draw in a frame, and an unpaced loop would start the next one
+    // at once.
+    pub(crate) fn note_work_of<R>(&mut self, shell: &AppShell<R>)
+    where
+        R: Renderer,
+        R::Error: std::fmt::Debug,
+    {
+        if shell.owes_new_pixels() {
+            self.note_visual_work();
+        }
     }
 
     // Whether an unpaced loop waits at `now_ns` for the vsync after a frame

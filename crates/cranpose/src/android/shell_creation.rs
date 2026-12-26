@@ -216,11 +216,10 @@ fn start_pending_frame(
 ) -> (bool, bool) {
     let on_screen = resources.has_surface();
     let surface_dirty = resources.surface_dirty || mode == FrameStartMode::Initial;
-    // A frame for the renderer alone may find nothing to draw. An unpaced loop
-    // would start the next one at once.
-    if surface_dirty || shell.has_stale_content() {
+    if surface_dirty {
         pacer.note_visual_work();
     }
+    pacer.note_work_of(shell);
     let frame_due = on_screen
         && (surface_dirty || shell.needs_update_without_frame())
         && shell.renderer().has_frame_credit();
