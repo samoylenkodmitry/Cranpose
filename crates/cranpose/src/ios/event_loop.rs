@@ -18,9 +18,10 @@ use winit::{
     window::{Window, WindowAttributes, WindowId},
 };
 
+use super::gpu::{ios_surface_config, request_ios_device};
 use crate::{
     app_launcher::{AppSettings, LaunchError},
-    gpu_start::{GpuStart, OpenedDevice, OpenedGpu},
+    gpu_start::{GpuStart, OpenedGpu},
     wgpu_surface::{
         PresentStep, SurfaceFrame, SurfaceRenderAction, current_surface_texture,
         present_initial_placeholder_frame, render_surface_frame, surface_present_step,
@@ -903,54 +904,6 @@ fn safe_area_insets(window: &Arc<dyn Window>) -> EdgeInsets {
         (insets.right as f64 / scale) as f32,
         (insets.bottom as f64 / scale) as f32,
     )
-}
-
-// The device the iOS app opens on `adapter`, at launch and after a loss.
-fn request_ios_device(adapter: &wgpu::Adapter) -> OpenedDevice {
-    pollster::block_on(adapter.request_device(&ios_device_descriptor(adapter)))
-}
-
-pub(crate) fn ios_device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
-    crate::gpu_limits::device_descriptor(
-        "Cranpose iOS Device",
-        cranpose_render_wgpu::optional_device_features(adapter),
-        crate::gpu_limits::mobile_device_limits(adapter.limits()),
-    )
-}
-
-pub(crate) fn ios_surface_config(
-    surface: &wgpu::Surface<'static>,
-    adapter: &wgpu::Adapter,
-    width: u32,
-    height: u32,
-) -> Result<wgpu::SurfaceConfiguration, LaunchError> {
-    ios_surface_config_with_latency(surface, adapter, width, height, 2)
-}
-
-pub(crate) fn ios_surface_config_with_latency(
-    surface: &wgpu::Surface<'static>,
-    adapter: &wgpu::Adapter,
-    width: u32,
-    height: u32,
-    desired_maximum_frame_latency: u32,
-) -> Result<wgpu::SurfaceConfiguration, LaunchError> {
-    let caps = surface.get_capabilities(adapter);
-    let format = crate::surface_format::select_display_surface_format(&caps.formats)
-        .ok_or(LaunchError::NoSurfaceFormat)?;
-    let alpha_mode = caps
-        .alpha_modes
-        .first()
-        .copied()
-        .ok_or(LaunchError::NoSurfaceAlphaMode)?;
-    let present_mode = crate::present_mode::select_present_mode(&caps);
-    Ok(crate::wgpu_surface::root_surface_config(
-        &caps,
-        format,
-        (width, height),
-        present_mode,
-        alpha_mode,
-        desired_maximum_frame_latency,
-    ))
 }
 
 /// Runs a Cranpose application on iOS, blocking for the lifetime of the app.
