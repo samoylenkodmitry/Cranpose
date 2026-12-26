@@ -131,6 +131,7 @@ pub(super) fn PaintSection(size: Size, scroll: ScrollState, (top, next): (f32, f
                 (body_top + blocks.body.get().height) / u,
                 (size.width / u - setting.margin).max(0.0),
             ),
+            height: size.height / u,
             button: look(&hovered, &pressed),
         }
     };

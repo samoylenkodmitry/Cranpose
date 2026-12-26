@@ -37,6 +37,33 @@ pub(super) const LABEL: Color = Color(0.1, 0.1, 0.1, 1.0);
 const BAKE_WGSL: &str = cranpose_ui::include_wgsl!("noise.wgsl", "oil_bake.wgsl");
 const LIGHT_WGSL: &str = cranpose_ui::include_wgsl!("noise.wgsl", "oil_light.wgsl");
 
+// The paints of the bake: the blues of the ground, its primer, the whites of
+// the letters and the cadmium oranges.
+const PAINTS: [[f32; 3]; 20] = [
+    [0.09, 0.11, 0.42],
+    [0.07, 0.08, 0.30],
+    [0.12, 0.20, 0.58],
+    [0.16, 0.30, 0.69],
+    [0.25, 0.44, 0.78],
+    [0.44, 0.63, 0.86],
+    [0.21, 0.18, 0.52],
+    [0.05, 0.08, 0.22],
+    [0.74, 0.66, 0.62],
+    [0.80, 0.72, 0.67],
+    [0.69, 0.62, 0.60],
+    [0.965, 0.95, 0.895],
+    [0.985, 0.97, 0.93],
+    [0.985, 0.965, 0.76],
+    [0.91, 0.92, 0.93],
+    [0.95, 0.36, 0.05],
+    [0.90, 0.20, 0.05],
+    [1.0, 0.55, 0.08],
+    [0.98, 0.43, 0.06],
+    [0.82, 0.15, 0.06],
+];
+// The uniform of the first one.
+const PAINTS_AT: usize = 16;
+
 // Where things stand on the painted page, in its unit u, and how the
 // button looks.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,6 +76,8 @@ pub(super) struct OilPage {
     pub head: (f32, f32),
     // The small type's top, bottom and right edge.
     pub body: (f32, f32, f32),
+    // The page's height.
+    pub height: f32,
     pub button: ButtonLook,
 }
 
@@ -79,6 +108,17 @@ pub(super) fn painted(modifier: Modifier, page: impl Fn() -> OilPage + 'static) 
         shader.set_float4(0, page.unit, page.head_em, page.body_em, page.button.code());
         shader.set_float4(4, page.head.0, page.head.1, page.body.0, page.body.1);
         shader.set_float(8, page.body.2);
+        let row = |at: f32| at / page.height;
+        shader.set_float4(
+            12,
+            row(page.head.0 - 0.5 * page.head_em),
+            row(page.head.1 + 0.5 * page.head_em),
+            row(page.body.0 - 2.0 * page.body_em),
+            row(page.body.1 + 2.0 * page.body_em),
+        );
+        for (at, [red, green, blue]) in (PAINTS_AT..).step_by(4).zip(PAINTS) {
+            shader.set_float4(at, red, green, blue, 0.0);
+        }
         layer(shader)
     })
 }

@@ -68,6 +68,7 @@ pub(crate) enum PreClearToken {
     },
 }
 
+#[derive(Clone)]
 struct WebPreClearResources {
     pipelines: [wgpu::RenderPipeline; 2],
     // The instance that clears a whole target to nothing.
@@ -205,6 +206,7 @@ impl WebPreClearResources {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct AnvFastClear {
     resources: Option<WebPreClearResources>,
 }
