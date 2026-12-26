@@ -50,7 +50,7 @@ async function start({ on: [platform, platformVersion], gpu, later = false, quer
         userAgentMetadata: { platform, platformVersion, architecture: "", model: "", mobile: false },
     });
     const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: watched(gpu) });
-    await (answer ? openWith(`*${PROGRAMS}`, [answer]) : open({ query }));
+    await (answer ? openWith({ [PROGRAMS]: [answer] }) : open({ query }));
     await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     const drawsOn = await cdp.evaluate("document.querySelector('canvas').dataset.cranposeBackend");
     // The next start goes by what this one leaves once its pipelines compiled.

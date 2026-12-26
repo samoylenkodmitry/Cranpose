@@ -182,8 +182,7 @@ if [ "$BUILD_VARIANT" != "cpu" ]; then
     if [ "${RELEASE_GPU_BUILT:-0}" = "1" ] && [ "${CRANPOSE_WEB_RECORD_FIRST_SCREEN:-1}" != "0" ]; then
         REPO_ROOT="$SCRIPT_DIR/../.."
         RECORDED="$PLATFORM_DIR/target/first-screen"
-        # The page starts only from a packaged site, whose asset-manifest.json
-        # names the bundle.
+        # The page it records is the packaged one, which is what ships.
         RECORD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/first-screen.XXXXXX")"
         trap 'rm -rf "$RECORD_DIR"' EXIT
         if "$SCRIPT_DIR/package-web.sh" "$RECORD_DIR/site" >/dev/null; then

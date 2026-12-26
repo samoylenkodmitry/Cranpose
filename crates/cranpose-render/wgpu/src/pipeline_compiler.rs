@@ -44,17 +44,13 @@ pub(crate) enum QueueState {
 use crate::{frame_packet::SceneMotion, pending_pipelines::PendingPipeline};
 
 #[cfg(not(target_arch = "wasm32"))]
-static JOBS_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(crate) static JOBS_IN_FLIGHT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[doc(hidden)]
 pub fn background_compiles_in_flight() -> usize {
     JOBS_IN_FLIGHT.load(Ordering::Acquire)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn has_background_compiles_in_flight() -> bool {
-    JOBS_IN_FLIGHT.load(Ordering::Acquire) > 0
 }
 
 #[cfg(not(target_arch = "wasm32"))]

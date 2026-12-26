@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -11,6 +11,7 @@ use web_time::{Duration, Instant};
 
 use crate::{
     cache_folder::{FileStamp, FolderBusy, FolderLock},
+    pipeline_compiler::JOBS_IN_FLIGHT,
     pipeline_disk_cache::{
         BUILD_KEY_LEN, PERSIST_LOCK, file_header_bytes, file_path, write_atomic_parts,
     },
@@ -66,8 +67,8 @@ enum CompileActivity {
 }
 
 impl CompileActivity {
-    fn current() -> Self {
-        if crate::pipeline_compiler::has_background_compiles_in_flight() {
+    fn of(compiles: &AtomicUsize) -> Self {
+        if compiles.load(Ordering::Acquire) > 0 {
             Self::Active
         } else {
             Self::Idle
@@ -311,15 +312,14 @@ fn recent<T: Copy + PartialEq>(
     out
 }
 
-static CHANGES: PersistSignal = PersistSignal::new();
+static CHANGES: PersistSignal = PersistSignal::new(&JOBS_IN_FLIGHT);
 
 pub(crate) fn note_change() {
     CHANGES.note_change();
 }
 
 pub(crate) fn note_compile_state_changed() {
-    let _held = CHANGES.lock();
-    CHANGES.changed.notify_all();
+    CHANGES.wake();
 }
 
 pub(crate) fn activate_dormant_with_scratch(scratch: &mut Vec<Weak<DormantWatcher>>) {
@@ -363,6 +363,8 @@ fn sync_dirty_dormant(state: &mut SignalState) {
 struct PersistSignal {
     state: Mutex<SignalState>,
     changed: Condvar,
+    // The compiles that run now.
+    compiles: &'static AtomicUsize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -372,13 +374,14 @@ enum Wake {
 }
 
 impl PersistSignal {
-    const fn new() -> Self {
+    const fn new(compiles: &'static AtomicUsize) -> Self {
         Self {
             state: Mutex::new(SignalState {
                 revision: 0,
                 dormant: Vec::new(),
             }),
             changed: Condvar::new(),
+            compiles,
         }
     }
 
@@ -489,8 +492,12 @@ impl PersistSignal {
 
     fn stop(&self, stopped: &AtomicBool) {
         stopped.store(true, Ordering::Release);
-        // Holding the lock orders the flag against a watcher between its
-        // check and its wait, so the wake below cannot be lost.
+        self.wake();
+    }
+
+    // Holding the lock orders what the caller changed against a watcher between
+    // its check and its wait, so the wake cannot be lost.
+    fn wake(&self) {
         let _held = self.lock();
         self.changed.notify_all();
     }
@@ -508,7 +515,7 @@ impl PersistSignal {
                 return Wake::Stopped(state.revision);
             }
             let seen = state.revision;
-            let activity = CompileActivity::current();
+            let activity = CompileActivity::of(self.compiles);
             let (reported_wait, real_wait) = windows.for_activity(activity, dirty_since);
             let (next, timed_out) = self.wait_quiet_window(
                 state,
@@ -538,14 +545,14 @@ impl PersistSignal {
                 .wait_while(state, |state| {
                     state.revision == seen
                         && !stopped.load(Ordering::Acquire)
-                        && CompileActivity::current() == activity
+                        && CompileActivity::of(self.compiles) == activity
                         && !clock.is_expired_or_released(seen)
                 })
                 .unwrap_or_else(PoisonError::into_inner);
             clock.end_wait();
             if stopped.load(Ordering::Acquire)
                 || next.revision != seen
-                || CompileActivity::current() != activity
+                || CompileActivity::of(self.compiles) != activity
             {
                 return (next, false);
             }
@@ -574,7 +581,7 @@ impl PersistSignal {
             .wait_timeout_while(state, wait, |state| {
                 state.revision == seen
                     && !stopped.load(Ordering::Acquire)
-                    && CompileActivity::current() == activity
+                    && CompileActivity::of(self.compiles) == activity
             })
             .unwrap_or_else(PoisonError::into_inner);
         (next, waited.timed_out())

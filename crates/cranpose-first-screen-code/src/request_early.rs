@@ -2,9 +2,32 @@ use crate::Error;
 
 const OPEN: &str = "<script data-cranpose-early>\n";
 const CLOSE: &str = "</script>\n";
-// What the requests for the files of the first screen read.
-const BACKEND: &str =
-    "    const backend = new URLSearchParams(location.search).get(\"backend\");\n";
+
+/// What a new build does with the names of a page's files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileNames {
+    /// It writes other bytes under the same names. The browser asks the server
+    /// whether its copy of a file is still the one.
+    Fixed,
+    /// It gives each file another name, such as one with a hash of its content.
+    /// The browser takes its copy of a file without a question.
+    PerBuild,
+}
+
+/// The modules that a page may load, each as its path from the page's folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageModules<'a> {
+    /// The module that draws on WebGPU or WebGL, such as `pkg/app_bg.wasm`. A
+    /// page with one module names it here.
+    pub gpu: &'a str,
+    /// A second module that draws without a GPU. The page loads it with
+    /// `?backend=cpu` and in a browser that gives neither a WebGPU adapter nor a
+    /// WebGL 2 context.
+    pub cpu: Option<&'a str>,
+    /// Whether the names of the modules, their scripts and the files of the first
+    /// screen stay the same from build to build.
+    pub names: FileNames,
+}
 
 /// The files of a page's first screen that a build wrote beside its module,
 /// each as its path from the page's folder.
@@ -19,9 +42,8 @@ pub struct FirstScreenFiles<'a> {
 
 /// Makes a page ask for its module while the browser still reads its document.
 ///
-/// `document` is the text of the page. `module` is the path of the module from
-/// the page's folder, such as `pkg/app_bg.wasm`. `files` are those of the first
-/// screen, where the build wrote them.
+/// `document` is the text of the page. `modules` are those that it loads. `files`
+/// are those of the first screen, where the build wrote them.
 ///
 /// Without this step the browser first loads the document, then the script that
 /// wasm-bindgen wrote beside the module. That script asks for the module as it
@@ -36,6 +58,20 @@ pub struct FirstScreenFiles<'a> {
 /// no WebAssembly, or neither WebGPU nor WebGL 2, gets no early request. A page
 /// whose policy forbids inline scripts loads the module as before.
 ///
+/// A page with a second module asks early for the one that it will load, with
+/// `?backend=cpu` and in a browser that knows neither WebGPU nor WebGL 2 for the
+/// second. When the page asks for the second one after all, the request for the
+/// first ends.
+///
+/// A browser may keep the document longer than its server keeps the files that
+/// the document names. When the server gives no module or no script, the script
+/// reads the document again past the browser's cache. A document that names other
+/// modules replaces the page, once for each build that is gone. The page's own
+/// `fetch` of the module gets its answer after that. A page that shows an error
+/// of its own when an `import()` fails first awaits
+/// `globalThis.__cranposeNewerPage?.()`. That promise settles once no newer page
+/// is there.
+///
 /// The script asks for the programs too where the page will draw on WebGL. A browser
 /// without `navigator.gpu` tells that at once. Chrome has `navigator.gpu` and no
 /// WebGPU adapter on Android before version 12. In a first start there the script
@@ -49,26 +85,28 @@ pub struct FirstScreenFiles<'a> {
 ///
 /// # Errors
 ///
-/// [`Error::Document`] for a document that may load another module or none. Its
-/// scripts import no script of that module by name, or they work out a name as
-/// they run, or the document names another module. Such a document has to stay as
-/// it is. A document that already has the script gets the same text again.
+/// [`Error::Document`] for a document that may load another module, or not all
+/// of `modules`. Its scripts import no script of such a module by name, or they
+/// work out a name as they run, or the document names another module. Such a
+/// document has to stay as it is. A document that already has the script gets the
+/// same text again.
 pub fn request_early(
     document: &str,
-    module: &str,
+    modules: PageModules<'_>,
     files: FirstScreenFiles<'_>,
 ) -> Result<String, Error> {
-    let script = module
-        .strip_suffix("_bg.wasm")
-        .filter(|name| is_plain(name))
-        .map(|name| format!("{name}.js"))
+    let paths: Vec<&str> = [modules.gpu].into_iter().chain(modules.cpu).collect();
+    let scripts = paths
+        .iter()
+        .map(|module| script_of(module))
+        .collect::<Option<Vec<String>>>()
         .ok_or(Error::Document("the module has no name of wasm-bindgen"))?;
     let document = without_request(document);
     let place = first_load(&document)?;
-    if !names_one_module(&document, module) {
+    if !names_only(&document, &paths) {
         return Err(Error::Document("it names another module"));
     }
-    if !imports_one_script(&document, &script)? {
+    if !imports_all(&document, &scripts)? {
         return Err(Error::Document("no script in it imports the module"));
     }
     // The entry `adapter` among the files that the script asked for keeps its
@@ -93,17 +131,32 @@ pub fn request_early(
                 "a file of its first screen has no plain name",
             ));
         }
-        if ask_for_files.is_empty() {
-            ask_for_files.push_str(BACKEND);
-        }
         ask_for_files.push_str(&ask.replace(name, file));
     }
+    let cpu = modules
+        .cpu
+        .map_or_else(|| "null".to_owned(), |module| format!("\"{module}\""));
+    let cache = match modules.names {
+        FileNames::Fixed => "default",
+        FileNames::PerBuild => "force-cache",
+    };
     let request = include_str!("request_early.js")
         .replace("    ASK_FOR_FILES;\n", &ask_for_files)
-        .replace("MODULE_FILE", module)
-        .replace("SCRIPT_FILE", &script);
+        .replace("CPU_FILE", &cpu)
+        .replace("CACHE_MODE", cache)
+        .replace("MODULE_FILE", modules.gpu);
+    let request: String = request
+        .split_inclusive('\n')
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
     let (before, after) = document.split_at(place);
     Ok([before, OPEN, &request, CLOSE, after].concat())
+}
+
+// The script that wasm-bindgen wrote beside `module`.
+fn script_of(module: &str) -> Option<String> {
+    let name = module.strip_suffix("_bg.wasm")?;
+    is_plain(name).then(|| format!("{name}.js"))
 }
 
 // Whether the script can hold the path `name` between quotes.
@@ -146,12 +199,15 @@ fn first_load(document: &str) -> Result<usize, Error> {
     place.ok_or(Error::Document("it has no head"))
 }
 
-// Whether each module that `document` names is `module`.
-fn names_one_module(document: &str, module: &str) -> bool {
-    let name = module.strip_suffix(".wasm").unwrap_or(module);
+// Whether each module that `document` names is one of `modules`.
+fn names_only(document: &str, modules: &[&str]) -> bool {
     let mut rest = document;
     while let Some((before, after)) = rest.split_once(".wasm") {
-        if !before.ends_with(name) || after.starts_with(['?', '#']) {
+        let known = modules.iter().any(|module| {
+            let name = module.strip_suffix(".wasm").unwrap_or(module);
+            before.ends_with(name)
+        });
+        if !known || after.starts_with(['?', '#']) {
             return false;
         }
         rest = after;
@@ -159,11 +215,11 @@ fn names_one_module(document: &str, module: &str) -> bool {
     true
 }
 
-// Whether the scripts of `document` import `script`. An import whose name the
-// page works out as it runs may load any module.
-fn imports_one_script(document: &str, script: &str) -> Result<bool, Error> {
+// Whether the scripts of `document` import each of `scripts`. An import whose
+// name the page works out as it runs may load any module.
+fn imports_all(document: &str, scripts: &[String]) -> Result<bool, Error> {
     let in_name = |c: char| c.is_alphanumeric() || "_$.".contains(c);
-    let mut found = false;
+    let mut missing: Vec<&str> = scripts.iter().map(String::as_str).collect();
     let mut rest = document;
     while let Some((before, after)) = rest.split_once("import") {
         rest = after;
@@ -181,13 +237,14 @@ fn imports_one_script(document: &str, script: &str) -> Result<bool, Error> {
                 None => continue,
             },
         };
-        if name.strip_prefix("./").unwrap_or(name) == script {
-            found = true;
+        let name = name.strip_prefix("./").unwrap_or(name);
+        if scripts.iter().any(|script| script == name) {
+            missing.retain(|script| *script != name);
         } else if argument.is_some() {
             return Err(Error::Document("a script in it chooses what it imports"));
         }
     }
-    Ok(found)
+    Ok(missing.is_empty())
 }
 
 // The text between the quotes at the start of `text`, with what follows it.
