@@ -1,13 +1,17 @@
 use std::{
-    sync::{Arc, Mutex, atomic::AtomicBool, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
 };
 
 use web_time::{Duration, Instant};
 
 use super::{
-    CHANGES, CompileActivity, PipelineRecords, Recorded, ShaderPipelineRecord, WaitWindows, Wake,
-    merge_records, note_change,
+    CHANGES, CompileActivity, PersistSignal, PipelineRecords, Recorded, ShaderPipelineRecord,
+    WaitWindows, Wake, merge_records, note_change,
 };
 use crate::pipeline_compiler::{note_jobs_queued, note_jobs_skipped};
 
@@ -20,27 +24,26 @@ impl InFlightGuard {
         note_jobs_queued(count);
         Self(count)
     }
-
-    fn release(mut self) {
-        note_jobs_skipped(self.0);
-        self.0 = 0;
-    }
 }
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        if self.0 > 0 {
-            note_jobs_skipped(self.0);
-        }
+        note_jobs_skipped(self.0);
     }
 }
 
 #[test]
 fn wait_uses_warmup_checkpoint_while_compiles_run_and_shortens_when_idle() {
-    let _guard = TEST_LOCK.lock().expect("persist test lock");
-    assert_eq!(CompileActivity::current(), CompileActivity::Idle);
-    let in_flight = InFlightGuard::new(2);
-    let written = CHANGES.revision();
+    // Other tests of the process compile pipelines meanwhile.
+    static COMPILES: AtomicBool = AtomicBool::new(true);
+    static SIGNAL: PersistSignal = PersistSignal::new(|| {
+        if COMPILES.load(Ordering::Acquire) {
+            CompileActivity::Active
+        } else {
+            CompileActivity::Idle
+        }
+    });
+    let written = SIGNAL.revision();
     let stopped = Arc::new(AtomicBool::new(false));
     let waiter_stopped = Arc::clone(&stopped);
     let windows = WaitWindows {
@@ -49,18 +52,20 @@ fn wait_uses_warmup_checkpoint_while_compiles_run_and_shortens_when_idle() {
     };
     let (tx, rx) = mpsc::channel();
     let handle = thread::spawn(move || {
-        tx.send(CHANGES.wait_for_quiet(written, windows, &waiter_stopped))
+        tx.send(SIGNAL.wait_for_quiet(written, windows, &waiter_stopped))
             .expect("send wake");
     });
 
-    note_change();
+    SIGNAL.lock().revision += 1;
+    SIGNAL.wake();
     assert_eq!(
         rx.recv_timeout(Duration::from_millis(90)),
         Err(mpsc::RecvTimeoutError::Timeout),
         "active warm-up must not flush on the short idle quiet window"
     );
 
-    in_flight.release();
+    COMPILES.store(false, Ordering::Release);
+    SIGNAL.wake();
     let wake = rx
         .recv_timeout(Duration::from_millis(450))
         .expect("draining warm-up must switch back to the short quiet window immediately");

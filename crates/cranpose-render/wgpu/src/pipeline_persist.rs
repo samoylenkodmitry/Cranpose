@@ -311,15 +311,14 @@ fn recent<T: Copy + PartialEq>(
     out
 }
 
-static CHANGES: PersistSignal = PersistSignal::new();
+static CHANGES: PersistSignal = PersistSignal::new(CompileActivity::current);
 
 pub(crate) fn note_change() {
     CHANGES.note_change();
 }
 
 pub(crate) fn note_compile_state_changed() {
-    let _held = CHANGES.lock();
-    CHANGES.changed.notify_all();
+    CHANGES.wake();
 }
 
 pub(crate) fn activate_dormant_with_scratch(scratch: &mut Vec<Weak<DormantWatcher>>) {
@@ -363,6 +362,7 @@ fn sync_dirty_dormant(state: &mut SignalState) {
 struct PersistSignal {
     state: Mutex<SignalState>,
     changed: Condvar,
+    activity: fn() -> CompileActivity,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -372,13 +372,14 @@ enum Wake {
 }
 
 impl PersistSignal {
-    const fn new() -> Self {
+    const fn new(activity: fn() -> CompileActivity) -> Self {
         Self {
             state: Mutex::new(SignalState {
                 revision: 0,
                 dormant: Vec::new(),
             }),
             changed: Condvar::new(),
+            activity,
         }
     }
 
@@ -489,8 +490,12 @@ impl PersistSignal {
 
     fn stop(&self, stopped: &AtomicBool) {
         stopped.store(true, Ordering::Release);
-        // Holding the lock orders the flag against a watcher between its
-        // check and its wait, so the wake below cannot be lost.
+        self.wake();
+    }
+
+    // Holding the lock orders what the caller changed against a watcher between
+    // its check and its wait, so the wake cannot be lost.
+    fn wake(&self) {
         let _held = self.lock();
         self.changed.notify_all();
     }
@@ -508,7 +513,7 @@ impl PersistSignal {
                 return Wake::Stopped(state.revision);
             }
             let seen = state.revision;
-            let activity = CompileActivity::current();
+            let activity = (self.activity)();
             let (reported_wait, real_wait) = windows.for_activity(activity, dirty_since);
             let (next, timed_out) = self.wait_quiet_window(
                 state,
@@ -538,14 +543,14 @@ impl PersistSignal {
                 .wait_while(state, |state| {
                     state.revision == seen
                         && !stopped.load(Ordering::Acquire)
-                        && CompileActivity::current() == activity
+                        && (self.activity)() == activity
                         && !clock.is_expired_or_released(seen)
                 })
                 .unwrap_or_else(PoisonError::into_inner);
             clock.end_wait();
             if stopped.load(Ordering::Acquire)
                 || next.revision != seen
-                || CompileActivity::current() != activity
+                || (self.activity)() != activity
             {
                 return (next, false);
             }
@@ -574,7 +579,7 @@ impl PersistSignal {
             .wait_timeout_while(state, wait, |state| {
                 state.revision == seen
                     && !stopped.load(Ordering::Acquire)
-                    && CompileActivity::current() == activity
+                    && (self.activity)() == activity
             })
             .unwrap_or_else(PoisonError::into_inner);
         (next, waited.timed_out())
