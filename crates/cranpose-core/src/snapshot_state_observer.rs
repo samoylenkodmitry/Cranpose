@@ -286,39 +286,41 @@ impl SnapshotStateObserverInner {
         T: Any + Clone + 'static,
         C: Fn(&dyn Any) + 'static,
     {
-        enum Outcome<C> {
-            Done(Option<C>),
-            ReplaceCaptureFree(C),
-            ReplaceNew(C),
-        }
-        let (prev_scope, outcome) = {
+        let prev = {
             let mut entry_mut = entry.borrow_mut();
-            let prev_scope = entry_mut.update_scope(scope);
-            let outcome = if size_of_val(&callback) == 0 {
+            if let Some(stored) = entry_mut.scope.downcast_mut::<T>() {
+                stored.clone_from(scope);
+            } else {
+                drop(entry_mut);
+                self.replace_entry_scope(entry, Box::new(scope.clone()));
+                entry_mut = entry.borrow_mut();
+            }
+            if size_of_val(&callback) == 0 {
                 if (&*entry_mut.on_changed as &dyn Any).is::<C>() {
-                    Outcome::Done(Some(callback))
-                } else {
-                    Outcome::ReplaceCaptureFree(callback)
+                    return;
                 }
-            } else if let Some(stored) = Rc::get_mut(&mut entry_mut.on_changed)
+                drop(entry_mut);
+                self.replace_entry_callback(entry, self.capture_free_callback(callback));
+                return;
+            }
+            if let Some(stored) = Rc::get_mut(&mut entry_mut.on_changed)
                 .and_then(|stored| (stored as &mut dyn Any).downcast_mut::<C>())
             {
-                Outcome::Done(Some(std::mem::replace(stored, callback)))
+                std::mem::replace(stored, callback)
             } else {
-                Outcome::ReplaceNew(callback)
-            };
-            (prev_scope, outcome)
-        };
-        drop(prev_scope);
-        match outcome {
-            Outcome::Done(prev) => drop(prev),
-            Outcome::ReplaceCaptureFree(callback) => {
-                self.replace_entry_callback(entry, self.capture_free_callback(callback));
-            }
-            Outcome::ReplaceNew(callback) => {
+                drop(entry_mut);
                 self.replace_entry_callback(entry, Rc::new(callback));
+                return;
             }
-        }
+        };
+        drop(prev);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn replace_entry_scope(&self, entry: &RefCell<ScopeEntry>, fresh: Box<dyn Any>) {
+        let old = std::mem::replace(&mut entry.borrow_mut().scope, fresh);
+        drop(old);
     }
 
     #[cold]
@@ -472,36 +474,12 @@ impl SnapshotStateObserverInner {
         &self,
         callback: F,
     ) -> Rc<dyn ScopeChangedCallback> {
-        let mut callback = Some(callback);
-        self.capture_free_callback_at(TypeId::of::<F>(), &mut || {
-            Rc::new(
-                callback
-                    .take()
-                    .expect("capture-free callback constructed once"),
-            )
-        })
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn capture_free_callback_at(
-        &self,
-        type_id: TypeId,
-        make: &mut dyn FnMut() -> Rc<dyn ScopeChangedCallback>,
-    ) -> Rc<dyn ScopeChangedCallback> {
-        if let Some((_, callback)) = self
-            .capture_free_callbacks
-            .borrow()
-            .iter()
-            .find(|(id, _)| *id == type_id)
-        {
+        let type_id = TypeId::of::<F>();
+        let mut shared = self.capture_free_callbacks.borrow_mut();
+        if let Some((_, callback)) = shared.iter().find(|(id, _)| *id == type_id) {
             return Rc::clone(callback);
         }
-        let callback = make();
-        let mut shared = self.capture_free_callbacks.borrow_mut();
-        if let Some((_, existing)) = shared.iter().find(|(id, _)| *id == type_id) {
-            return Rc::clone(existing);
-        }
+        let callback: Rc<dyn ScopeChangedCallback> = Rc::new(callback);
         shared.push((type_id, Rc::clone(&callback)));
         callback
     }
@@ -824,25 +802,11 @@ impl ScopeEntry {
     where
         T: Any + Clone + 'static,
     {
-        let prev = self.update_scope(new_scope);
-        drop(prev);
-        self.on_changed = on_changed;
-    }
-
-    fn update_scope<T>(&mut self, new_scope: &T) -> Option<Box<dyn Any>>
-    where
-        T: Any + Clone + 'static,
-    {
         match self.scope.downcast_mut::<T>() {
-            Some(stored) => {
-                stored.clone_from(new_scope);
-                None
-            }
-            None => Some(std::mem::replace(
-                &mut self.scope,
-                Box::new(new_scope.clone()),
-            )),
+            Some(stored) => stored.clone_from(new_scope),
+            None => self.scope = Box::new(new_scope.clone()),
         }
+        self.on_changed = on_changed;
     }
 
     fn matches_scope<T>(&self, scope: &T) -> bool

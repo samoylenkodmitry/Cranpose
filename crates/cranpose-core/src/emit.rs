@@ -93,8 +93,10 @@ impl Composer {
             let id = found.id;
             let stale_root = self.stale_root_parent_id();
             let mut applier = self.borrow_applier();
-            if let Some(root_parent) = stale_root {
-                self.pop_if_stale_root(root_parent, &*applier);
+            if let Some(root_parent) = stale_root
+                && applier.get_ref(root_parent).is_err()
+            {
+                self.pop_stale_root_parent();
             }
             let node = if let Some(memory) = applier.as_memory_applier_mut() {
                 memory
@@ -175,14 +177,6 @@ impl Composer {
         let root = self.core.root.get()?;
         let top = self.parent_stack().last().map(|frame| frame.id)?;
         (top == root).then_some(root)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn pop_if_stale_root(&self, root_parent: NodeId, applier: &dyn Applier) {
-        if applier.get_ref(root_parent).is_err() {
-            self.pop_stale_root_parent();
-        }
     }
 
     #[cold]
@@ -395,18 +389,13 @@ impl Composer {
     }
 
     #[inline(never)]
-    fn made_parent_for_new_node(&self) -> Option<NodeId> {
-        let trace_enabled = log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace);
-        (!trace_enabled).then(|| self.made_parent_hint()).flatten()
-    }
-
-    #[inline(never)]
     fn emit_new_node<N: Node + 'static, R>(
         &self,
         source: crate::Key,
         insert_node: impl FnOnce(&mut dyn Applier, Option<NodeId>) -> (EmittedNode, R),
     ) -> (NodeId, R) {
-        let made_parent = self.made_parent_for_new_node();
+        let trace_enabled = log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace);
+        let made_parent = (!trace_enabled).then(|| self.made_parent_hint()).flatten();
         let (emitted, result) = {
             let mut applier = self.borrow_applier();
             insert_node(&mut *applier, made_parent)
