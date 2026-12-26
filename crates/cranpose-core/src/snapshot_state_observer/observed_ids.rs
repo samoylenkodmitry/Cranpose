@@ -221,15 +221,18 @@ impl ObservedIds {
         }
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = ObjectId> + '_ {
-        let (small, large) = match self {
-            Self::Small(small) => (Some(small.as_slice()), None),
-            Self::Large(large) => (None, Some(large)),
-        };
-        small
-            .into_iter()
-            .flatten()
-            .map(|observed| observed.id)
-            .chain(large.into_iter().flat_map(|states| states.keys().copied()))
+    pub(super) fn for_each_id(&self, mut visit: impl FnMut(ObjectId)) {
+        match self {
+            Self::Small(small) => {
+                for observed in small {
+                    visit(observed.id);
+                }
+            }
+            Self::Large(large) => {
+                for &id in large.keys() {
+                    visit(id);
+                }
+            }
+        }
     }
 }

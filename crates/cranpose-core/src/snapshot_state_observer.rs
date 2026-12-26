@@ -582,71 +582,62 @@ impl SnapshotStateObserverInner {
     }
 
     fn handle_apply(&self, modified: &[Rc<dyn StateObject>]) {
-        if let [state] = modified {
-            let should_flush = {
-                let observed_to_scopes = self.observed_to_scopes.borrow();
-                let Some(scopes) = observed_to_scopes.get(&state.object_id()) else {
-                    return;
-                };
-                if scopes.is_empty() {
-                    return;
-                }
-                let mut pending = self.pending.borrow_mut();
-                scopes.push_entries_into(&mut pending);
-                !pending.is_empty() && !self.flush_queued.get()
-            };
-            if should_flush {
-                self.flush_queued.set(true);
-                (self.executor)(Rc::clone(&self.flush));
-            }
-            return;
-        }
-        if modified.is_empty() {
-            return;
-        }
-        self.handle_apply_many(modified);
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn handle_apply_many(&self, modified: &[Rc<dyn StateObject>]) {
-        let should_flush = {
+        let should_flush = if let [state] = modified {
             let observed_to_scopes = self.observed_to_scopes.borrow();
-            let mut first_scopes: Option<&ObservedScopeBucket> = None;
-            let mut merged: Vec<ObservedScope> = Vec::new();
-            let mut scratch: Vec<ObservedScope> = Vec::new();
-            for state in modified {
-                let Some(scopes) = observed_to_scopes.get(&state.object_id()) else {
-                    continue;
-                };
-                if scopes.is_empty() {
-                    continue;
-                }
-                if merged.is_empty() {
-                    let Some(first) = first_scopes.take() else {
-                        first_scopes = Some(scopes);
-                        continue;
-                    };
-                    first.clone_into_vec(&mut merged);
-                }
-                scopes.merge_into(&mut merged, &mut scratch);
+            let Some(scopes) = observed_to_scopes.get(&state.object_id()) else {
+                return;
+            };
+            if scopes.is_empty() {
+                return;
             }
             let mut pending = self.pending.borrow_mut();
-            if let Some(first) = first_scopes {
-                first.push_entries_into(&mut pending);
-            } else if !merged.is_empty() {
-                pending.reserve(merged.len());
-                for (_, entry) in merged {
-                    pending.push(entry);
-                }
-            }
+            scopes.push_entries_into(&mut pending);
             !pending.is_empty() && !self.flush_queued.get()
+        } else if modified.is_empty() {
+            return;
+        } else {
+            self.enqueue_many_states(modified)
         };
         if should_flush {
             // One task notifies every scope in turn, as one task a scope would.
             self.flush_queued.set(true);
             (self.executor)(Rc::clone(&self.flush));
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn enqueue_many_states(&self, modified: &[Rc<dyn StateObject>]) -> bool {
+        let observed_to_scopes = self.observed_to_scopes.borrow();
+        let mut first_scopes: Option<&ObservedScopeBucket> = None;
+        let mut merged: Vec<ObservedScope> = Vec::new();
+        let mut scratch: Vec<ObservedScope> = Vec::new();
+        for state in modified {
+            let Some(scopes) = observed_to_scopes.get(&state.object_id()) else {
+                continue;
+            };
+            if scopes.is_empty() {
+                continue;
+            }
+            if merged.is_empty() {
+                let Some(first) = first_scopes.take() else {
+                    first_scopes = Some(scopes);
+                    continue;
+                };
+                first.merge_into(&mut merged, &mut scratch);
+            }
+            scopes.merge_into(&mut merged, &mut scratch);
+        }
+        let mut pending = self.pending.borrow_mut();
+        if let Some(first) = first_scopes {
+            first.push_entries_into(&mut pending);
+        } else if !merged.is_empty() {
+            pending.reserve(merged.len());
+            for (_, entry) in merged {
+                pending.push(entry);
+            }
+        }
+        !pending.is_empty() && !self.flush_queued.get()
     }
 
     // Notifies the scopes whose states changed since the flush task was
@@ -687,12 +678,12 @@ impl SnapshotStateObserverInner {
         observed: &ObservedIds,
     ) {
         let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
-        for state_id in observed.iter() {
+        observed.for_each_id(|state_id| {
             observed_to_scopes
                 .entry(state_id)
                 .or_default()
                 .insert(entry_id, entry);
-        }
+        });
     }
 
     fn unregister_observed_ids(
@@ -703,7 +694,7 @@ impl SnapshotStateObserverInner {
         let mut detached = SmallVec::<[Rc<RefCell<ScopeEntry>>; MAX_OBSERVED_STATES]>::new();
         let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
         let mut emptied = SmallVec::<[ObjectId; MAX_OBSERVED_STATES]>::new();
-        for state_id in observed.iter() {
+        observed.for_each_id(|state_id| {
             if let Some(scopes) = observed_to_scopes.get_mut(&state_id) {
                 if let Some(removed) = scopes.remove(entry_id) {
                     detached.push(removed);
@@ -712,7 +703,7 @@ impl SnapshotStateObserverInner {
                     emptied.push(state_id);
                 }
             }
-        }
+        });
         for state_id in emptied {
             observed_to_scopes.remove(&state_id);
         }

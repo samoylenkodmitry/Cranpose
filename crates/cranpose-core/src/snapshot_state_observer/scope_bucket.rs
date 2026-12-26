@@ -26,47 +26,49 @@ impl ObservedScopeBucket {
                 self.live += 1;
                 return;
             }
-            self.compact_if_crowded();
+            if self.entries.len() == self.entries.capacity()
+                && self.entries.len() > TOMBSTONE_THRESHOLD
+                && (self.entries.len() - self.live) * 4 >= self.entries.len()
+            {
+                self.compact();
+            }
             self.entries.push((entry_id, Some(Rc::clone(entry))));
             self.live += 1;
             return;
         }
-        let pos = match self.entries.binary_search_by_key(&entry_id, |(id, _)| *id) {
+        self.insert_sorted(entry_id, entry);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn insert_sorted(&mut self, entry_id: usize, entry: &ScopeEntryRef) {
+        match self.entries.binary_search_by_key(&entry_id, |(id, _)| *id) {
             Ok(pos) => {
-                if self.entries[pos].1.is_none() {
-                    self.entries[pos].1 = Some(Rc::clone(entry));
+                if let Some(slot) = self.entries.get_mut(pos)
+                    && slot.1.is_none()
+                {
+                    slot.1 = Some(Rc::clone(entry));
                     self.live += 1;
                 }
-                return;
             }
-            Err(pos) => pos,
-        };
-        if let Some(prev) = pos.checked_sub(1).and_then(|idx| self.entries.get_mut(idx))
-            && prev.1.is_none()
-        {
-            *prev = (entry_id, Some(Rc::clone(entry)));
-            self.live += 1;
-            return;
+            Err(pos) => {
+                self.live += 1;
+                let tombstone_idx = pos
+                    .checked_sub(1)
+                    .filter(|&idx| self.entries.get(idx).is_some_and(|slot| slot.1.is_none()))
+                    .or_else(|| {
+                        self.entries
+                            .get(pos)
+                            .is_some_and(|slot| slot.1.is_none())
+                            .then_some(pos)
+                    });
+                if let Some(slot) = tombstone_idx.and_then(|idx| self.entries.get_mut(idx)) {
+                    *slot = (entry_id, Some(Rc::clone(entry)));
+                } else {
+                    self.entries.insert(pos, (entry_id, Some(Rc::clone(entry))));
+                }
+            }
         }
-        if let Some(slot) = self.entries.get_mut(pos)
-            && slot.1.is_none()
-        {
-            *slot = (entry_id, Some(Rc::clone(entry)));
-            self.live += 1;
-            return;
-        }
-        let insert_pos = if self.compact_if_crowded() {
-            let Err(recomputed) = self.entries.binary_search_by_key(&entry_id, |(id, _)| *id)
-            else {
-                return;
-            };
-            recomputed
-        } else {
-            pos
-        };
-        self.entries
-            .insert(insert_pos, (entry_id, Some(Rc::clone(entry))));
-        self.live += 1;
     }
 
     pub(super) fn remove(&mut self, entry_id: usize) -> Option<ScopeEntryRef> {
@@ -74,42 +76,22 @@ impl ObservedScopeBucket {
             .entries
             .binary_search_by_key(&entry_id, |(id, _)| *id)
             .ok()?;
-        if self.entries.len() <= TOMBSTONE_THRESHOLD {
-            self.live -= 1;
-            return self.entries.remove(pos).1;
-        }
-        let removed = self.entries[pos].1.take()?;
+        let removed = if self.entries.len() <= TOMBSTONE_THRESHOLD {
+            self.entries.remove(pos).1?
+        } else {
+            self.entries.get_mut(pos)?.1.take()?
+        };
         self.live -= 1;
-        if self.live == 0 {
-            self.entries.clear();
-        } else if self.entries.len() > self.live.saturating_mul(2).max(TOMBSTONE_THRESHOLD) {
+        if self.entries.len() > self.live.saturating_mul(2) {
             self.compact();
         }
         Some(removed)
     }
 
-    fn compact_if_crowded(&mut self) -> bool {
-        if self.entries.len() == self.entries.capacity()
-            && self.entries.len() > TOMBSTONE_THRESHOLD
-            && (self.entries.len() - self.live) * 4 >= self.entries.len()
-        {
-            self.compact();
-            return true;
-        }
-        false
-    }
-
+    #[cold]
+    #[inline(never)]
     fn compact(&mut self) {
-        let mut write = 0;
-        for read in 0..self.entries.len() {
-            if self.entries[read].1.is_some() {
-                if write != read {
-                    self.entries.swap(write, read);
-                }
-                write += 1;
-            }
-        }
-        self.entries.truncate(write);
+        self.entries.retain(|slot| slot.1.is_some());
     }
 
     pub(super) fn push_entries_into(&self, pending: &mut Vec<ScopeEntryRef>) {
@@ -117,15 +99,6 @@ impl ObservedScopeBucket {
         for (_, entry) in &self.entries {
             if let Some(entry) = entry {
                 pending.push(Rc::clone(entry));
-            }
-        }
-    }
-
-    pub(super) fn clone_into_vec(&self, out: &mut Vec<ObservedScope>) {
-        out.reserve(self.live);
-        for (id, entry) in &self.entries {
-            if let Some(entry) = entry {
-                out.push((*id, Rc::clone(entry)));
             }
         }
     }
@@ -140,25 +113,26 @@ impl ObservedScopeBucket {
         scratch.clear();
         scratch.reserve(merged.len() + self.live);
         for (left_id, left_entry) in merged.drain(..) {
-            while right < incoming.len() {
-                let (id, ref entry) = incoming[right];
+            while let Some((id, entry)) = incoming.get(right) {
                 let Some(entry) = entry else {
                     right += 1;
                     continue;
                 };
-                if id > left_id {
+                if *id > left_id {
                     break;
                 }
-                if id < left_id {
-                    scratch.push((id, Rc::clone(entry)));
+                if *id < left_id {
+                    scratch.push((*id, Rc::clone(entry)));
                 }
                 right += 1;
             }
             scratch.push((left_id, left_entry));
         }
-        for (id, entry) in &incoming[right..] {
-            if let Some(entry) = entry {
-                scratch.push((*id, Rc::clone(entry)));
+        if let Some(tail) = incoming.get(right..) {
+            for (id, entry) in tail {
+                if let Some(entry) = entry {
+                    scratch.push((*id, Rc::clone(entry)));
+                }
             }
         }
         std::mem::swap(merged, scratch);
