@@ -6,11 +6,11 @@ use crate::draw_costs::EstimatedDrawCosts;
 
 // The bands of a first painting that take as long as one submit of a draw.
 const BANDS_A_SUBMIT: u64 = 50;
-// How many rows a band takes that is less wide than the picture: a tile of
-// the GPUs that draw in tiles.
-const STRIP_ROWS: u32 = 16;
-// The fewest pixels of a band: two columns of a strip.
-const LEAST_PIXELS: u64 = 2 * STRIP_ROWS as u64;
+// The edge of a tile of the GPUs that draw in tiles. A tile in two bands is
+// drawn twice.
+const TILE: u32 = 16;
+// The fewest pixels of a band.
+const LEAST_PIXELS: u64 = (TILE * TILE) as u64;
 // The most bands of a picture, so that it ends on a page that keeps the GPU
 // at work.
 const MOST_BANDS: u64 = 1800;
@@ -122,8 +122,9 @@ impl EstimatedBands {
         }
     }
 
-    // Sizes the bands of a page at rest: `since` is the most that the GPU
-    // needed for the fresh ones where it is done with all.
+    // Sizes the bands of a page at rest. `since` is the most that the GPU
+    // needed for the fresh ones where it is done with all. It was without work
+    // then, and a phone's GPU at work gets faster.
     fn size_at_rest(&mut self, since: Duration) {
         let share = &mut self.shares.at_rest;
         match self.given.front() {
@@ -131,7 +132,11 @@ impl EstimatedBands {
                 *share = (*share).min(pixels_in_a_band(first, self.waited));
             }
             Some(_) => {}
-            None => *share = (*share).max(pixels_in_a_band(self.fresh, since)),
+            None if since < BAND_AT_REST * 2 => {
+                let more = *share + *share / 8;
+                *share = more.max(pixels_in_a_band(self.fresh, since));
+            }
+            None => {}
         }
     }
 
@@ -150,26 +155,28 @@ impl EstimatedBands {
         }
     }
 
-    // The next band of about `pixels`: whole rows, or a part of a strip.
+    // The next band of `pixels` at most: whole rows of tiles, or an equal part
+    // of what is left of a row.
     fn cut(&mut self, pixels: u64) -> (u32, u32, u32, u32) {
         let ((width, height), (x, y)) = (self.size, self.at);
+        let tiles = |pixels: u64| u32::try_from(pixels).unwrap_or(u32::MAX) / TILE * TILE;
         let left = height - y;
-        let strip = left.min(STRIP_ROWS);
-        let rows = u32::try_from(pixels / u64::from(width)).unwrap_or(u32::MAX);
-        if x == 0 && rows >= strip {
-            // The GPU shades two rows at a time.
-            let rows = if rows >= left { left } else { rows & !1 };
+        let rows = tiles(pixels / u64::from(width));
+        if x == 0 && rows >= left.min(TILE) {
+            let rows = rows.min(left);
             self.at = (0, y + rows);
             return (0, y, width, rows);
         }
-        let columns = u32::try_from(pixels / u64::from(strip)).unwrap_or(u32::MAX);
-        let columns = (columns.max(2) & !1).min(width - x);
+        let row = left.min(TILE);
+        let most = tiles(pixels / u64::from(row)).max(TILE);
+        let part = (width - x).div_ceil((width - x).div_ceil(most));
+        let columns = part.next_multiple_of(TILE).min(width - x);
         self.at = if x + columns == width {
-            (0, y + strip)
+            (0, y + row)
         } else {
             (x + columns, y)
         };
-        (x, y, columns, strip)
+        (x, y, columns, row)
     }
 }
 
