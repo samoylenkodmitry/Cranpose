@@ -276,9 +276,9 @@ pub struct TextPrimitiveNode {
     /// threads, shared with the prepared layout it came from so no frame
     /// converts or copies it.
     pub render_text: std::sync::Arc<RenderString>,
-    /// The lines and glyphs the text draws, from its top left corner at
-    /// `rect`'s.
-    pub layout: cranpose_text::TextLayout,
+    // The lines and glyphs the text draws, from its top left corner at
+    // `rect`'s. Private so callers update it together with `rect` and `clip`.
+    layout: cranpose_text::TextLayout,
     /// Shared so every frame's draws of this text hand over the same style
     /// instead of copying it.
     pub text_style: SharedTextStyle,
@@ -393,6 +393,25 @@ impl TextPrimitiveNode {
                 width: self.layout.width(),
                 height: self.layout.height(),
             })
+    }
+
+    /// The lines and glyphs the text draws, from its top left corner at
+    /// [`Self::rect`]'s.
+    #[inline]
+    pub fn layout(&self) -> &cranpose_text::TextLayout {
+        &self.layout
+    }
+
+    /// Updates the text layout, laid-out box and clip rectangle together so
+    /// the packed box encoding always matches the layout's dimensions.
+    pub fn set_layout_rect_and_clip(
+        &mut self,
+        layout: cranpose_text::TextLayout,
+        rect: Rect,
+        clip: Option<Rect>,
+    ) {
+        self.layout = layout;
+        self.set_rect_and_clip(rect, clip);
     }
 
     /// Updates the box of the laid-out text while preserving any existing clip.

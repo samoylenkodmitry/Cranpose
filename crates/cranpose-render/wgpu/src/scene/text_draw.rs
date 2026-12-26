@@ -225,7 +225,7 @@ impl TextDraw {
             text_style: node.text_style.clone(),
             style_hash: paint.style_hash,
             extra,
-            layout: node.layout.clone(),
+            layout: node.layout().clone(),
             rect,
             clip_rect,
             snap_origin,

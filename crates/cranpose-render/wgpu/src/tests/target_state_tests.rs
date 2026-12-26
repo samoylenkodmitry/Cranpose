@@ -446,63 +446,95 @@ fn parity_layer_tree(spec: ParitySceneSpec) -> LayerNode {
     }
 }
 
-fn step_direct_and_buffered(
-    stores: (&mut SceneStore, &mut SceneStore),
-    targets: (&mut TargetState, &mut TargetState),
-    setting: TargetSetting,
-    pool: &mut DamageRectsPool,
-    motions: (
-        &mut crate::collect::LayerMotion,
-        &mut crate::collect::LayerMotion,
-    ),
-) -> (Damage, Damage) {
-    targets.0.begin(stores.0, setting, pool);
-    stores.0.follow(targets.0.followed());
-    stores.0.refresh_reach();
-    targets.1.begin(stores.1, setting, pool);
-    stores.1.follow(targets.1.followed());
-    stores.1.refresh_reach();
+struct ParityHarness {
+    direct_store: SceneStore,
+    buffered_store: SceneStore,
+    target_direct: TargetState,
+    target_buffered: TargetState,
+    pool: DamageRectsPool,
+    motion_direct: crate::collect::LayerMotion,
+    motion_buffered: crate::collect::LayerMotion,
+}
 
-    let mut scenes_direct = crate::scenes::FrameScenes::default();
-    let (_, writer) = targets.0.direct_walk_parts(stores.0);
-    let mut direct_sink = crate::collect::ShownSink::Direct(writer);
-    let root_direct = crate::collect::collect_root(
-        stores.0.root_layer().expect("direct store has root"),
-        (stores.0.update(), Some(&mut direct_sink)),
-        (None, None),
-        motions.0,
-        setting.root_scale,
-        &mut scenes_direct,
-    );
-    let mut damage_direct = Damage::Full;
-    targets.0.end(
-        stores.0,
-        Some(scenes_direct.view(root_direct)),
-        ShownWrite::Direct,
-        &mut damage_direct,
-        pool,
-    );
+impl ParityHarness {
+    fn new(initial: &LayerNode) -> Self {
+        Self {
+            direct_store: SceneStore::from_layer(initial),
+            buffered_store: SceneStore::from_layer(initial),
+            target_direct: TargetState::default(),
+            target_buffered: TargetState::default(),
+            pool: DamageRectsPool::producer(),
+            motion_direct: crate::collect::LayerMotion::default(),
+            motion_buffered: crate::collect::LayerMotion::default(),
+        }
+    }
 
-    let mut scenes_buffered = crate::scenes::FrameScenes::default();
-    let mut buf = Vec::new();
-    let mut buffered_sink = crate::collect::ShownSink::Buffered(&mut buf);
-    let root_buffered = crate::collect::collect_root(
-        stores.1.root_layer().expect("buffered store has root"),
-        (stores.1.update(), Some(&mut buffered_sink)),
-        (None, None),
-        motions.1,
-        setting.root_scale,
-        &mut scenes_buffered,
-    );
-    let mut damage_buffered = Damage::Full;
-    targets.1.end(
-        stores.1,
-        Some(scenes_buffered.view(root_buffered)),
-        ShownWrite::Buffered(&buf),
-        &mut damage_buffered,
-        pool,
-    );
-    (damage_direct, damage_buffered)
+    fn describe(&mut self, layer: &LayerNode) {
+        self.direct_store.describe(layer);
+        self.buffered_store.describe(layer);
+    }
+
+    fn clear(&mut self) {
+        self.direct_store.clear();
+        self.buffered_store.clear();
+    }
+
+    fn assert_step(&mut self, setting: TargetSetting) {
+        self.target_direct
+            .begin(&self.direct_store, setting, &mut self.pool);
+        self.direct_store.follow(self.target_direct.followed());
+        self.direct_store.refresh_reach();
+        self.target_buffered
+            .begin(&self.buffered_store, setting, &mut self.pool);
+        self.buffered_store.follow(self.target_buffered.followed());
+        self.buffered_store.refresh_reach();
+
+        let mut scenes_direct = crate::scenes::FrameScenes::default();
+        let (_, writer) = self.target_direct.direct_walk_parts(&self.direct_store);
+        let mut direct_sink = crate::collect::ShownSink::Direct(writer);
+        let root_direct = crate::collect::collect_root(
+            self.direct_store
+                .root_layer()
+                .expect("direct store has root"),
+            (self.direct_store.update(), Some(&mut direct_sink)),
+            (None, None),
+            &mut self.motion_direct,
+            setting.root_scale,
+            &mut scenes_direct,
+        );
+        let mut damage_direct = Damage::Full;
+        self.target_direct.end(
+            &self.direct_store,
+            Some(scenes_direct.view(root_direct)),
+            ShownWrite::Direct,
+            &mut damage_direct,
+            &mut self.pool,
+        );
+
+        let mut scenes_buffered = crate::scenes::FrameScenes::default();
+        let mut buf = Vec::new();
+        let mut buffered_sink = crate::collect::ShownSink::Buffered(&mut buf);
+        let root_buffered = crate::collect::collect_root(
+            self.buffered_store
+                .root_layer()
+                .expect("buffered store has root"),
+            (self.buffered_store.update(), Some(&mut buffered_sink)),
+            (None, None),
+            &mut self.motion_buffered,
+            setting.root_scale,
+            &mut scenes_buffered,
+        );
+        let mut damage_buffered = Damage::Full;
+        self.target_buffered.end(
+            &self.buffered_store,
+            Some(scenes_buffered.view(root_buffered)),
+            ShownWrite::Buffered(&buf),
+            &mut damage_buffered,
+            &mut self.pool,
+        );
+        assert_damage_matches(&damage_direct, &damage_buffered);
+        assert_shown_tables_match(&self.target_direct, &self.target_buffered);
+    }
 }
 
 fn assert_shown_tables_match(direct: &TargetState, buffered: &TargetState) {
@@ -534,27 +566,6 @@ fn assert_damage_matches(direct: &Damage, buffered: &Damage) {
     }
 }
 
-fn assert_parity_step(
-    stores: (&mut SceneStore, &mut SceneStore),
-    targets: (&mut TargetState, &mut TargetState),
-    setting: TargetSetting,
-    pool: &mut DamageRectsPool,
-    motions: (
-        &mut crate::collect::LayerMotion,
-        &mut crate::collect::LayerMotion,
-    ),
-) {
-    let (damage_direct, damage_buffered) = step_direct_and_buffered(
-        stores,
-        (&mut *targets.0, &mut *targets.1),
-        setting,
-        pool,
-        motions,
-    );
-    assert_damage_matches(&damage_direct, &damage_buffered);
-    assert_shown_tables_match(targets.0, targets.1);
-}
-
 #[test]
 fn direct_shown_walk_matches_buffered_across_updates_resizes_and_clears() {
     let initial = parity_layer_tree(ParitySceneSpec {
@@ -562,24 +573,15 @@ fn direct_shown_walk_matches_buffered_across_updates_resizes_and_clears() {
         hide_distinct: false,
         include_removed_gap: true,
     });
-    let mut direct_store = SceneStore::from_layer(&initial);
-    let mut buffered_store = SceneStore::from_layer(&initial);
+    let mut harness = ParityHarness::new(&initial);
     let without_gap = parity_layer_tree(ParitySceneSpec {
         inline_x: 10.0,
         hide_distinct: false,
         include_removed_gap: false,
     });
-    direct_store.describe(&without_gap);
-    buffered_store.describe(&without_gap);
-    assert!(direct_store.record_count() < direct_store.record_slots());
+    harness.describe(&without_gap);
+    assert!(harness.direct_store.record_count() < harness.direct_store.record_slots());
 
-    let mut target_direct = TargetState::default();
-    let mut target_buffered = TargetState::default();
-    let mut pool = DamageRectsPool::producer();
-    let (mut motion_d, mut motion_b) = (
-        crate::collect::LayerMotion::default(),
-        crate::collect::LayerMotion::default(),
-    );
     let s800 = TargetSetting {
         viewport: (800, 600),
         ..TEST_SETTING
@@ -589,38 +591,19 @@ fn direct_shown_walk_matches_buffered_across_updates_resizes_and_clears() {
         ..TEST_SETTING
     };
 
-    assert_parity_step(
-        (&mut direct_store, &mut buffered_store),
-        (&mut target_direct, &mut target_buffered),
-        s800,
-        &mut pool,
-        (&mut motion_d, &mut motion_b),
-    );
-    assert_eq!(target_direct.shown.rare_own.len(), 1);
+    harness.assert_step(s800);
+    assert_eq!(harness.target_direct.shown.rare_own.len(), 1);
 
-    assert_parity_step(
-        (&mut direct_store, &mut buffered_store),
-        (&mut target_direct, &mut target_buffered),
-        s1024,
-        &mut pool,
-        (&mut motion_d, &mut motion_b),
-    );
+    harness.assert_step(s1024);
 
     let updated = parity_layer_tree(ParitySceneSpec {
         inline_x: 60.0,
         hide_distinct: true,
         include_removed_gap: false,
     });
-    direct_store.describe(&updated);
-    buffered_store.describe(&updated);
-    assert_parity_step(
-        (&mut direct_store, &mut buffered_store),
-        (&mut target_direct, &mut target_buffered),
-        s1024,
-        &mut pool,
-        (&mut motion_d, &mut motion_b),
-    );
-    assert!(target_direct.shown.rare_own.is_empty());
+    harness.describe(&updated);
+    harness.assert_step(s1024);
+    assert!(harness.target_direct.shown.rare_own.is_empty());
 
     let probe = damage_rects(&[DeviceRect {
         x: 55.0,
@@ -628,39 +611,44 @@ fn direct_shown_walk_matches_buffered_across_updates_resizes_and_clears() {
         width: 30.0,
         height: 24.0,
     }]);
-    target_direct.begin(&direct_store, s1024, &mut pool);
-    target_buffered.begin(&buffered_store, s1024, &mut pool);
+    harness
+        .target_direct
+        .begin(&harness.direct_store, s1024, &mut harness.pool);
+    harness
+        .target_buffered
+        .begin(&harness.buffered_store, s1024, &mut harness.pool);
     {
         let (cull_d, cull_b) = (
-            target_direct.cull(&direct_store, &probe),
-            target_buffered.cull(&buffered_store, &probe),
+            harness.target_direct.cull(&harness.direct_store, &probe),
+            harness
+                .target_buffered
+                .cull(&harness.buffered_store, &probe),
         );
-        for (ld, lb) in direct_store
+        for (ld, lb) in harness
+            .direct_store
             .root_layer()
             .expect("root")
             .children()
-            .zip(buffered_store.root_layer().expect("root").children())
+            .zip(
+                harness
+                    .buffered_store
+                    .root_layer()
+                    .expect("root")
+                    .children(),
+            )
         {
             assert_eq!(cull_d.step(ld).is_some(), cull_b.step(lb).is_some());
         }
     }
 
-    direct_store.clear();
-    buffered_store.clear();
+    harness.clear();
     let small = LayerNode {
         size: Size::new(200.0, 200.0),
         children: vec![rect_draw_node(20.0, 20.0, Color::RED)],
         ..Default::default()
     };
-    direct_store.describe(&small);
-    buffered_store.describe(&small);
-    assert_parity_step(
-        (&mut direct_store, &mut buffered_store),
-        (&mut target_direct, &mut target_buffered),
-        s1024,
-        &mut pool,
-        (&mut motion_d, &mut motion_b),
-    );
+    harness.describe(&small);
+    harness.assert_step(s1024);
 }
 
 fn test_retained_chunk(

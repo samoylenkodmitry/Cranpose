@@ -199,7 +199,7 @@ fn push_glyphs(
         rect: apply_layer_to_rect(placement.text_rect, placement.bounds, placement.layer),
         snap_anchor: None,
         text: Arc::clone(&node.render_text),
-        layout: node.layout.clone(),
+        layout: node.layout().clone(),
         color: color.srgb_8bit(),
         layer_paint: TextDraw::layer_paint_of(placement.layer),
         text_style: style,
@@ -216,7 +216,7 @@ fn push_decorated_text(
     placement: TextPlacement<'_>,
 ) {
     let (rect, node_layer, text_clip) = (placement.bounds, placement.layer, placement.clip);
-    let (text, text_style, layout) = (&node.render_text, &node.text_style, &node.layout);
+    let (text, text_style, layout) = (&node.render_text, &node.text_style, node.layout());
     let text_rect = placement.text_rect;
     // A line or a box of the text, in layout pixels, where the node draws it.
     let placed = |part: Rect| {

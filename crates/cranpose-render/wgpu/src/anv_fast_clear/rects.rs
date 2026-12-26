@@ -10,7 +10,7 @@ use crate::{
     },
     geometry::{device_rect, snap_delta_for_anchor},
     run_geometry::device_shape_edges,
-    scene::{DrawOpKind, RunDraw},
+    scene::DrawOpKind,
 };
 
 const MAX_COVERS: usize = 16;
@@ -370,8 +370,7 @@ fn inspect_composite(
     }
 }
 
-struct RunContext<'a> {
-    tables: Option<&'a RecordTables>,
+struct RunContext {
     scale: f32,
     offset: [f32; 2],
     canonicalize: bool,
@@ -381,11 +380,10 @@ struct RunContext<'a> {
     seg_clip: Rect4,
 }
 
-impl<'a> RunContext<'a> {
+impl RunContext {
     fn new(
         segment: &PassSegment<'_>,
         placement: &crate::scene::Placement,
-        tables: Option<&'a RecordTables>,
         seg_clip: Rect4,
     ) -> Self {
         let scale = segment.scale;
@@ -414,7 +412,6 @@ impl<'a> RunContext<'a> {
             y1: c.y1.floor(),
         });
         Self {
-            tables,
             scale,
             offset,
             canonicalize,
@@ -425,7 +422,12 @@ impl<'a> RunContext<'a> {
         }
     }
 
-    fn inspect_shape(&self, record: &ShapeRecord, collector: &mut RectCollector) {
+    fn inspect_shape(
+        &self,
+        tables: Option<&RecordTables>,
+        record: &ShapeRecord,
+        collector: &mut RectCollector,
+    ) {
         let half_width = if record.is_stroked() {
             record.stroke_width * 0.5
         } else {
@@ -459,7 +461,7 @@ impl<'a> RunContext<'a> {
         };
 
         let blend = record.blend_mode();
-        if is_opaque_rect(self.tables, record, blend) {
+        if is_opaque_rect(tables, record, blend) {
             self.record_opaque_rect(
                 record,
                 [left, top, right, bottom],
@@ -613,15 +615,15 @@ fn inspect_shape_op(
         record_op_fallback(segment, op, seg_clip, &mut recorded_fallback, collector);
         return;
     }
-    let ctx = RunContext::new(segment, placement, run.map(RunDraw::tables), seg_clip);
+    let ctx = RunContext::new(segment, placement, seg_clip);
     let Some(run) = run else {
         if drawn_range.start < 1 {
             let record = segment.scene.solid_fill(index).shape_record();
-            ctx.inspect_shape(&record, collector);
+            ctx.inspect_shape(None, &record, collector);
         }
         return;
     };
-    let tables = ctx.tables.expect("RunDraw context carries RecordTables");
+    let tables = run.tables();
     let mut ordinal = 0u32;
     let mut group_depth = 0u32;
     for seg_idx in run.segments.clone() {
@@ -650,7 +652,7 @@ fn inspect_shape_op(
                     record_op_fallback(segment, op, seg_clip, &mut recorded_fallback, collector);
                     continue;
                 }
-                if !inspect_shape_range(&ctx, rec_seg.start, seg_start, active, collector) {
+                if !inspect_shape_range(&ctx, tables, rec_seg.start, seg_start, active, collector) {
                     record_op_fallback(segment, op, seg_clip, &mut recorded_fallback, collector);
                 }
             }
@@ -659,18 +661,18 @@ fn inspect_shape_op(
 }
 
 fn inspect_shape_range(
-    ctx: &RunContext<'_>,
+    ctx: &RunContext,
+    tables: &RecordTables,
     seg_shape_start: u32,
     seg_start: u32,
     active: std::ops::Range<u32>,
     collector: &mut RectCollector,
 ) -> bool {
-    let tables = ctx.tables.expect("shape range belongs to a RunDraw");
     let mut all_present = true;
     for ord in active {
         let rec_idx = seg_shape_start + (ord - seg_start);
         match tables.shapes.get(rec_idx as usize) {
-            Some(record) => ctx.inspect_shape(&record, collector),
+            Some(record) => ctx.inspect_shape(Some(tables), &record, collector),
             None => all_present = false,
         }
     }

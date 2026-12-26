@@ -65,7 +65,7 @@ impl Default for FrameScenes {
 
 impl FrameScenes {
     // Opens a root layer, at the first depth, for a walk that records no shown areas.
-    pub(crate) fn open_root<'a, 'b>(&'a mut self) -> SceneWriter<'a, 'b> {
+    pub(crate) fn open_root<'b>(&mut self) -> SceneWriter<'_, 'b> {
         SceneWriter::open(&mut self.banks, &mut self.layers, None, 0)
     }
 
