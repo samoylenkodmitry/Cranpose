@@ -377,10 +377,7 @@ pub(super) fn record_shared_glyph_cmd(
         glyph_cmds,
     );
     Some(ExactPlainDraw {
-        alignment: match kind {
-            GlyphQuads::Aligned => CachedPlainAlignment::Aligned,
-            GlyphQuads::Plain | GlyphQuads::Turned => CachedPlainAlignment::Plain,
-        },
+        alignment: CachedPlainAlignment::of(kind),
         scissor: clip,
         bounds,
     })
@@ -409,13 +406,9 @@ pub(super) fn emit_exact_text_hit(
                 let moved = instances.iter().map(|glyph| glyph.moved(moved));
                 glyph_instances.plain.extend(moved);
                 let end = glyph_instances.plain.len();
-                let kind = match draw.alignment {
-                    CachedPlainAlignment::Aligned => GlyphQuads::Aligned,
-                    CachedPlainAlignment::Plain => GlyphQuads::Plain,
-                };
                 push_shared_glyph_cmd(
                     atlas,
-                    (start..end, kind),
+                    (start..end, draw.alignment.quads()),
                     (draw.scissor, draw.bounds),
                     &SegmentTransform::IDENTITY,
                     glyph_cmds,
@@ -469,12 +462,27 @@ pub(super) fn emit_cached_text_run(
     atlas: &TextGlyphAtlas,
     (text_draw, logical): (&TextDraw, (Rect, f32)),
     (viewport, root_scale): (ViewportUniformParams, f32),
-    out: GlyphEmitOut<'_, '_>,
+    mut out: GlyphEmitOut<'_, '_>,
 ) -> CachedEmit {
     let (_, raster_rect, _, _, _) = text_raster_geometry_at(text_draw, logical, root_scale);
     let origin = [raster_rect.x, raster_rect.y];
     if origin[0].abs() >= MAX_EXACT_ORIGIN || origin[1].abs() >= MAX_EXACT_ORIGIN {
         return CachedEmit::Fallback;
+    }
+    let uncut = moved_uncut_draw(
+        (item_cache, slot),
+        (text_draw, logical.0, raster_rect),
+        (viewport, root_scale),
+    );
+    if let Some(exact) = uncut {
+        emit_cached_whole_plain(
+            (item_cache, slot),
+            (text_draw, logical.0, origin),
+            (exact, viewport),
+            atlas,
+            &mut out,
+        );
+        return CachedEmit::Done;
     }
     let reach = text_draw.glyph_reach(raster_rect, text_draw.scale() * root_scale);
     let Some(scissor) = text_draw_scissor(text_draw, reach, root_scale, viewport) else {
@@ -493,9 +501,6 @@ pub(super) fn emit_cached_text_run(
     let cut = glyph_cut_edges(text_draw.clip(), scissor, viewport, root_scale);
     let bounds = run_bounds.at(origin);
     let delta = [origin[0] - base_origin[0], origin[1] - base_origin[1]];
-    if (delta[0] != 0.0 || delta[1] != 0.0) && text_draw.has_gradient() {
-        return CachedEmit::Fallback;
-    }
     let turned = !viewport.transform.is_identity();
     if !turned
         && cut.is_none_or(|edges| {
@@ -506,12 +511,24 @@ pub(super) fn emit_cached_text_run(
         })
         && run_bounds.within_viewport(raster_rect, text_draw.clip(), viewport, root_scale)
     {
+        let mut extent = GlyphExtent::EMPTY;
+        extent.add(bounds);
+        let kind = GlyphQuads::plain_at(
+            [origin[0], origin[1], origin[0], origin[1]],
+            viewport.offset,
+        );
+        let (clip, cmd_bounds) = shared_glyph_clip(extent, scissor, viewport);
+        let exact = ExactPlainDraw {
+            alignment: CachedPlainAlignment::of(kind),
+            scissor: clip,
+            bounds: cmd_bounds,
+        };
         emit_cached_whole_plain(
             (item_cache, slot),
-            (text_draw, logical.0, origin, bounds),
-            (scissor, viewport),
+            (text_draw, logical.0, origin),
+            (exact, viewport),
             atlas,
-            (&mut out.instances.plain, out.cmds, out.hit_stats),
+            &mut out,
         );
         return CachedEmit::Done;
     }
@@ -636,30 +653,12 @@ pub(super) fn emit_cut_run(
 #[inline]
 fn emit_cached_whole_plain(
     (item_cache, slot): (&mut TextItemCache, u32),
-    (text_draw, logical, origin, bounds): (&TextDraw, Rect, [f32; 2], [f32; 4]),
-    (scissor, viewport): (TargetRect, ViewportUniformParams),
+    (text_draw, logical, origin): (&TextDraw, Rect, [f32; 2]),
+    (exact, viewport): (ExactPlainDraw, ViewportUniformParams),
     atlas: &TextGlyphAtlas,
-    (plain, glyph_cmds, hit_stats): (
-        &mut Vec<GlyphInstance>,
-        &mut GlyphCmdSink<'_>,
-        Option<&FrameStats>,
-    ),
+    out: &mut GlyphEmitOut<'_, '_>,
 ) {
-    let mut extent = GlyphExtent::EMPTY;
-    extent.add(bounds);
-    let kind = GlyphQuads::plain_at(
-        [origin[0], origin[1], origin[0], origin[1]],
-        viewport.offset,
-    );
-    let (clip, cmd_bounds) = shared_glyph_clip(extent, scissor, viewport);
-    let exact = ExactPlainDraw {
-        alignment: match kind {
-            GlyphQuads::Aligned => CachedPlainAlignment::Aligned,
-            GlyphQuads::Plain | GlyphQuads::Turned => CachedPlainAlignment::Plain,
-        },
-        scissor: clip,
-        bounds: cmd_bounds,
-    };
+    let plain = &mut out.instances.plain;
     let instance_start = plain.len();
     item_cache.shift_whole_plain_in_place(
         slot,
@@ -671,16 +670,44 @@ fn emit_cached_whole_plain(
     let instance_end = plain.len();
     push_shared_glyph_cmd(
         atlas,
-        (instance_start..instance_end, kind),
-        (clip, cmd_bounds),
+        (instance_start..instance_end, exact.alignment.quads()),
+        (exact.scissor, exact.bounds),
         &viewport.transform,
-        glyph_cmds,
+        out.cmds,
     );
-    if let Some(stats) = hit_stats {
+    if let Some(stats) = &mut out.hit_stats {
         stats.record_text_glyph_atlas_hits(
             u32::try_from(instance_end - instance_start).unwrap_or(u32::MAX),
         );
     }
+}
+
+// The draw of a cached run that moved to `raster_rect` by whole pixels since it
+// drew whole inside its own reach: that reach holds it here too, so only the
+// clip and the edges of the target can cut it. `None` when they do.
+#[inline]
+fn moved_uncut_draw(
+    (item_cache, slot): (&TextItemCache, u32),
+    (text_draw, logical, raster_rect): (&TextDraw, Rect, Rect),
+    (viewport, root_scale): (ViewportUniformParams, f32),
+) -> Option<ExactPlainDraw> {
+    let [left, top, right, bottom] = item_cache.uncut_run_bounds(slot, logical)?;
+    let origin = [raster_rect.x, raster_rect.y];
+    let bounds = GlyphRunBounds {
+        min: [left, top],
+        max: [right, bottom],
+    };
+    let uncut = viewport.transform.is_identity()
+        && glyph_rect_aligned(
+            [origin[0], origin[1], origin[0], origin[1]],
+            viewport.offset,
+        )
+        && bounds.within_viewport(raster_rect, text_draw.clip(), viewport, root_scale);
+    uncut.then(|| ExactPlainDraw {
+        alignment: CachedPlainAlignment::Aligned,
+        scissor: None,
+        bounds: unclipped_glyph_bounds(bounds.at(origin), viewport.offset),
+    })
 }
 
 fn visible_logical_rect(
