@@ -806,6 +806,12 @@ define_process_info!(any(
 #[cfg(feature = "renderer-wgpu")]
 mod gpu_memory_budget;
 
+#[cfg(all(
+    feature = "renderer-wgpu",
+    any(feature = "desktop-shell", all(feature = "ios", target_os = "ios"))
+))]
+mod gpu_start;
+
 #[cfg(any(
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios")

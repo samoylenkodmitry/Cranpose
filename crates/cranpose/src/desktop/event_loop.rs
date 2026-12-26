@@ -34,6 +34,7 @@ use super::{
 };
 use crate::{
     app_launcher::{AppSettings, LaunchError},
+    gpu_start::{GpuStart, OpenedGpu},
     native_window::{
         self, NativeWindowEvents, NativeWindowKey, NativeWindowOptions, NativeWindowPositionOrigin,
         NativeWindowRequest, WindowFocus, WindowResizeDirection, WindowState,
@@ -142,9 +143,6 @@ mod frame_telemetry;
 use frame_telemetry::log_desktop_frame_telemetry;
 #[path = "focus_change.rs"]
 mod focus_change;
-#[path = "gpu_start.rs"]
-mod gpu_start;
-use gpu_start::{GpuStart, OpenedGpu, request_primary_device};
 #[path = "held_modifiers.rs"]
 mod held_modifiers;
 #[path = "held_press.rs"]
@@ -159,6 +157,9 @@ mod native_window_wakes;
 mod post_frame0;
 #[path = "present_choice.rs"]
 mod present_choice;
+#[path = "primary_device.rs"]
+mod primary_device;
+use primary_device::request_primary_device;
 #[path = "primary_frame.rs"]
 mod primary_frame;
 #[path = "primary_pointer_poll.rs"]
@@ -1539,28 +1540,14 @@ impl App {
         }
     }
 
-    /// The GPU the primary window draws with, and `window`'s surface on it:
-    /// the one opened while the platform started, or else one opened now.
     fn primary_gpu(
         &mut self,
         window: &Arc<dyn Window>,
     ) -> Result<(OpenedGpu, wgpu::Surface<'static>), LaunchError> {
-        if let Some(opened) = self.gpu_start.for_window(window) {
-            return Ok(opened);
-        }
-        let (instance, surface, adapter) =
-            crate::wgpu_surface::create_wgpu_surface_and_adapter(window)?;
-        let (device, queue) = request_primary_device(&adapter, self.settings.gpu_requirements)
-            .map_err(LaunchError::DeviceCreate)?;
-        Ok((
-            OpenedGpu {
-                instance,
-                adapter,
-                device,
-                queue,
-            },
-            surface,
-        ))
+        let requirements = self.settings.gpu_requirements;
+        self.gpu_start.for_window(window, |adapter| {
+            request_primary_device(adapter, requirements)
+        })
     }
 
     fn resolve_native_window_options(&self, options: &NativeWindowOptions) -> NativeWindowOptions {
@@ -5000,7 +4987,8 @@ pub fn try_run(settings: AppSettings, content: impl FnMut() + 'static) -> Result
 fn try_run_boxed(mut settings: AppSettings, content: Box<dyn FnMut()>) -> Result<(), LaunchError> {
     crate::application_id::register(settings.application_id.as_deref());
 
-    let gpu_start = GpuStart::open(settings.gpu_requirements);
+    let requirements = settings.gpu_requirements;
+    let gpu_start = GpuStart::open(move |adapter| request_primary_device(adapter, requirements));
     let event_loop = super::event_loop_builder::build_event_loop(settings.presence)
         .map_err(LaunchError::EventLoopCreate)?;
     let event_proxy = event_loop.create_proxy();
