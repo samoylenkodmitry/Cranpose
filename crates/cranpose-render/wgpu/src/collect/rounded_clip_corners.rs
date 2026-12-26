@@ -9,7 +9,7 @@ use cranpose_ui_graphics::{
     primitive_coverage_rect,
 };
 
-use super::{AFFINE_TOLERANCE, RasterScale, placed_translation};
+use super::{RasterScale, even_transform::AFFINE_TOLERANCE, placed_translation};
 use crate::{pipeline::layer_casts_shadow, scene::LayerRoundedClip};
 
 #[inline]

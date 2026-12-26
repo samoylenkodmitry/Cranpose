@@ -6,12 +6,13 @@ use cranpose_render_common::{
     primitive_emit::{PrimitiveClipSpace, resolve_primitive_clip},
     scene_store::{ItemRef, ShapeRef},
 };
-use cranpose_ui_graphics::{Point, RecordLane};
+use cranpose_ui_graphics::{GraphicsLayer, Point, RecordLane, Rect};
 
 use crate::{
     pipeline::{TextPlacement, push_draw_primitive, push_text_style_draws},
     scene::{
-        ContentContext, Placement as RunPlacement, RunDraw, ShadowDraw, ShadowOwner, SnapAnchor,
+        ClipRounding, ContentContext, Placement as RunPlacement, RunDraw, ShadowDraw, ShadowOwner,
+        SnapAnchor,
     },
     scenes::{DrawsMark, SceneBank, ShadowMark},
 };
@@ -64,13 +65,28 @@ fn push_draw(out: &mut SceneBank, draw: &DrawPrimitiveNode, content: &ContentCon
 }
 
 fn push_text(out: &mut SceneBank, text: &TextPrimitiveNode, content: &ContentContext<'_>) {
-    let ContentContext {
-        layer_bounds,
-        local_layer,
-        visual_clip,
-        anchor: snap_anchor,
-        ..
-    } = *content;
+    push_text_node(
+        out,
+        text,
+        (
+            content.layer_bounds,
+            content.local_layer,
+            content.visual_clip,
+            content.anchor,
+        ),
+    );
+}
+
+pub(super) fn push_text_node(
+    out: &mut SceneBank,
+    text: &TextPrimitiveNode,
+    (layer_bounds, local_layer, visual_clip, snap_anchor): (
+        Rect,
+        &GraphicsLayer,
+        Option<Rect>,
+        Option<SnapAnchor>,
+    ),
+) {
     let text_rect = text.rect.translate(layer_bounds.x, layer_bounds.y);
     let text_clip = match text.clip() {
         None => visual_clip,
@@ -103,15 +119,13 @@ fn push_text(out: &mut SceneBank, text: &TextPrimitiveNode, content: &ContentCon
 /// them, in the order the command drew.
 // Where a run of the layer's content draws: at the layer's origin, painted
 // by its layer and cut by its visual clip.
-fn run_placement(content: &ContentContext<'_>) -> RunPlacement {
-    let ContentContext {
-        layer_bounds,
-        local_layer,
-        visual_clip,
-        rounding,
-        anchor,
-        ..
-    } = *content;
+pub(super) fn run_placement_at(
+    layer_bounds: Rect,
+    local_layer: &GraphicsLayer,
+    visual_clip: Option<Rect>,
+    rounding: Option<ClipRounding>,
+    anchor: Option<SnapAnchor>,
+) -> RunPlacement {
     RunPlacement::painted(
         Point::new(layer_bounds.x, layer_bounds.y),
         anchor,
@@ -119,6 +133,17 @@ fn run_placement(content: &ContentContext<'_>) -> RunPlacement {
         local_layer,
     )
     .with_rounding(rounding)
+}
+
+#[inline]
+fn run_placement(content: &ContentContext<'_>) -> RunPlacement {
+    run_placement_at(
+        content.layer_bounds,
+        content.local_layer,
+        content.visual_clip,
+        content.rounding,
+        content.anchor,
+    )
 }
 
 // Places a shape item: its shapes draw as one run of the chunk they sit in.

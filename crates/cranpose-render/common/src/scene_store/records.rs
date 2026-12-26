@@ -478,3 +478,12 @@ pub(super) fn same_bits(a: ProjectiveTransform, b: ProjectiveTransform) -> bool 
     };
     bits(a) == bits(b)
 }
+
+#[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
+impl super::SceneStore {
+    /// Exclusive upper bound on record row indices held in this store.
+    #[inline]
+    pub fn record_slots(&self) -> usize {
+        self.tree.len()
+    }
+}

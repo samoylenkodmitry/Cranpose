@@ -10,7 +10,7 @@ use super::{
 #[cfg(test)]
 use crate::scene::{RunDraw, TextDraw};
 use crate::{
-    collect::{ChildExtras, ChildLayer, ExtrasIndex, ShownRecord},
+    collect::{ChildExtras, ChildLayer, ExtrasIndex, ShownSink},
     retained_pass::RetainedSpan,
     scene::{BackdropLayer, DrawOp, EffectLayer, ImageDraw, RRectShadowDraw, ShadowDraw},
 };
@@ -22,7 +22,7 @@ pub(crate) struct SceneWriter<'a> {
     bank: &'a mut SceneBank,
     // The frame's layers, which the layer joins as it closes.
     layers: &'a mut Vec<LayerNode>,
-    shown: &'a mut Vec<ShownRecord>,
+    shown: ShownSink<'a>,
     // Where the layer's parts of its bank's lists start.
     start: ListMarks,
     depth: u32,
@@ -35,7 +35,8 @@ impl<'a> SceneWriter<'a> {
     // Opens a layer at `depth`, whose draws go to `bank`, for `layers`.
     pub(super) fn open(
         bank: &'a mut SceneBank,
-        (layers, shown): (&'a mut Vec<LayerNode>, &'a mut Vec<ShownRecord>),
+        layers: &'a mut Vec<LayerNode>,
+        shown: ShownSink<'a>,
         depth: u32,
     ) -> Self {
         Self {
@@ -60,7 +61,8 @@ impl<'a> SceneWriter<'a> {
         let deeper = self.bank.deeper.get_or_insert_with(Box::default);
         SceneWriter::open(
             deeper,
-            (&mut *self.layers, &mut *self.shown),
+            &mut *self.layers,
+            self.shown.reborrow(),
             self.depth + 1,
         )
     }
@@ -91,20 +93,19 @@ impl<'a> SceneWriter<'a> {
         SceneView::at(&*self.layers, layer, (&*self.bank, self.depth))
     }
 
-    // The list a window's walk records how it draws each record into.
-    pub(crate) fn shown(&mut self) -> &mut Vec<ShownRecord> {
-        self.shown
+    // Where a window's walk records how it draws each record.
+    pub(crate) fn shown(&mut self) -> &mut ShownSink<'a> {
+        &mut self.shown
     }
 
-    // The list a window's walk records how it draws each record into, and
-    // the rounded-rect shadows the layer pushed since `mark`, none without
-    // one.
+    // Where a window's walk records how it draws each record, and the
+    // rounded-rect shadows the layer pushed since `mark`, none without one.
     pub(crate) fn shown_with_shadows(
         &mut self,
         mark: Option<ShadowMark>,
-    ) -> (&mut Vec<ShownRecord>, &[RRectShadowDraw]) {
+    ) -> (&mut ShownSink<'a>, &[RRectShadowDraw]) {
         let shadows = mark.map_or(&[][..], |mark| &self.bank.rrect_shadows[mark.0..]);
-        (self.shown, shadows)
+        (&mut self.shown, shadows)
     }
 
     pub(crate) fn push_backdrop_layer(&mut self, mut layer: BackdropLayer) {

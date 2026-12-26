@@ -4,7 +4,7 @@
 use cranpose_render_common::layer_composition::content_layer_within;
 use cranpose_ui_graphics::{CompositingStrategy, GraphicsLayer, RenderHash};
 
-use super::{LayerMotion, Visit, WalkContext, WalkSettings, collect_content};
+use super::{LayerClip, LayerMotion, Visit, WalkContext, WalkSettings, collect_content};
 use crate::scenes::SceneWriter;
 
 // Collects what the layer of `visit` draws in place, its own paint over the one
@@ -16,6 +16,7 @@ pub(super) fn collect_painted(
     visit: &Visit<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
+    clip_mode: LayerClip,
     out: &mut SceneWriter<'_>,
 ) -> bool {
     let paint = content_layer_within(visit.graphics, context.settings.paint);
@@ -28,7 +29,7 @@ pub(super) fn collect_painted(
         settings: &settings,
         ..*context
     };
-    collect_content(visit, motion, &context, out)
+    collect_content(visit, motion, &context, clip_mode, out)
 }
 
 // The paint that the content of the child of `visit` takes from `around` it, and

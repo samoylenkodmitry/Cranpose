@@ -256,17 +256,14 @@ impl Placement {
     // The placement whose records take the coverage of `rounding`.
     #[inline]
     pub(crate) fn with_rounding(mut self, rounding: Option<ClipRounding>) -> Self {
-        match rounding {
-            Some(rounding) => {
-                self.flags |= PLACEMENT_FLAG_HAS_ROUNDING;
-                self.rounding_rect = rounding.rect;
-                self.rounding_radius = rounding.radius;
-            }
-            None => {
-                self.flags &= !PLACEMENT_FLAG_HAS_ROUNDING;
-                self.rounding_rect = Rect::default();
-                self.rounding_radius = 0.0;
-            }
+        if let Some(rounding) = rounding {
+            self.flags |= PLACEMENT_FLAG_HAS_ROUNDING;
+            self.rounding_rect = rounding.rect;
+            self.rounding_radius = rounding.radius;
+        } else if (self.flags & PLACEMENT_FLAG_HAS_ROUNDING) != 0 {
+            self.flags &= !PLACEMENT_FLAG_HAS_ROUNDING;
+            self.rounding_rect = Rect::default();
+            self.rounding_radius = 0.0;
         }
         self
     }
@@ -349,6 +346,22 @@ impl Placement {
     // drawn direct.
     #[inline]
     pub(crate) fn painted(
+        offset: Point,
+        snap_anchor: Option<SnapAnchor>,
+        clip: Option<Rect>,
+        layer: &GraphicsLayer,
+    ) -> Self {
+        if std::ptr::eq(layer, &GraphicsLayer::DEFAULT)
+            || (layer.alpha.to_bits() == 1.0_f32.to_bits() && layer.color_filter.is_none())
+        {
+            return Self::at(offset, snap_anchor, clip);
+        }
+        Self::painted_with_layer(offset, snap_anchor, clip, layer)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn painted_with_layer(
         offset: Point,
         snap_anchor: Option<SnapAnchor>,
         clip: Option<Rect>,

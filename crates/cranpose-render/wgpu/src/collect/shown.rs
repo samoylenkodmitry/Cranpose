@@ -6,7 +6,7 @@ use cranpose_core::RecordRef;
 use cranpose_render_common::{
     graph::ProjectiveTransform,
     primitive_emit::resolve_clip,
-    scene_store::{LayerRef, Reach},
+    scene_store::{LayerOwnReach, LayerRef, Reach},
 };
 use cranpose_ui_graphics::{Point, Rect, RenderEffect};
 
@@ -15,7 +15,7 @@ use crate::{
     rrect_shadow::rrect_shadow_bounds,
     scene::RRectShadowDraw,
     scenes::{SceneWriter, ShadowMark},
-    target_state::{Cull, Visit},
+    target_state::{AreaKind, Cull, ShownDirectWriter, ShownOwn},
 };
 
 // Where a walk that records how it draws each record lies in the space of
@@ -211,6 +211,74 @@ impl ShownRecord {
     }
 }
 
+// Where a walk records its per-record shown areas: omitted, buffered into
+// `ShownRecord`s for a culled walk, or written straight into `TargetState`.
+pub(crate) enum ShownSink<'a> {
+    None,
+    Direct(ShownDirectWriter<'a>),
+    Buffered(&'a mut Vec<ShownRecord>),
+}
+
+impl ShownSink<'_> {
+    #[inline]
+    pub(crate) fn is_recording(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    #[inline]
+    pub(crate) fn reborrow(&mut self) -> ShownSink<'_> {
+        match self {
+            Self::None => ShownSink::None,
+            Self::Direct(writer) => ShownSink::Direct(writer.reborrow()),
+            Self::Buffered(list) => ShownSink::Buffered(list),
+        }
+    }
+
+    fn write_hidden(&mut self, record: RecordRef) {
+        match self {
+            Self::None => {}
+            Self::Direct(writer) => writer.write_hidden(record),
+            Self::Buffered(list) => list.push(ShownRecord::hidden(record)),
+        }
+    }
+
+    #[inline]
+    fn write_reach(
+        &mut self,
+        record: RecordRef,
+        kind: AreaKind,
+        reach: Reach,
+        own: ShownOwn<Reach>,
+        origin: Option<Point>,
+    ) {
+        match self {
+            Self::None => {}
+            Self::Direct(writer) => writer.write_reach(record, kind, reach, own, origin),
+            Self::Buffered(list) => push_buffered_reach(list, record, kind, reach, own, origin),
+        }
+    }
+}
+
+#[inline(never)]
+fn push_buffered_reach(
+    list: &mut Vec<ShownRecord>,
+    record: RecordRef,
+    kind: AreaKind,
+    reach: Reach,
+    own: ShownOwn<Reach>,
+    origin: Option<Point>,
+) {
+    let area = shown_area(reach, kind == AreaKind::Composite);
+    let entry = match own {
+        ShownOwn::Empty => ShownRecord::new(record, area, ShownArea::Hidden, origin),
+        ShownOwn::SameAsArea => ShownRecord::same_area(record, area, origin),
+        ShownOwn::Distinct(own_reach) => {
+            ShownRecord::new(record, area, shown_area(own_reach, false), origin)
+        }
+    };
+    list.push(entry);
+}
+
 // The cull `layer`'s subtree walks under, from `cull`, its parent's;
 // `None` when the walk leaves `layer` out.
 #[inline]
@@ -219,17 +287,8 @@ pub(super) fn culled<'s>(
     cull: Option<&'s Cull<'s>>,
 ) -> Option<Option<&'s Cull<'s>>> {
     match cull {
-        Some(cull) => visit(layer, cull),
+        Some(cull) => cull.step(layer),
         None => Some(None),
-    }
-}
-
-#[inline(never)]
-fn visit<'s>(layer: LayerRef<'_>, cull: &'s Cull<'s>) -> Option<Option<&'s Cull<'s>>> {
-    match cull.visit(layer.store().record_ref(layer.id())) {
-        Visit::Skip => None,
-        Visit::Walk => Some(Some(cull)),
-        Visit::WalkAll => Some(None),
     }
 }
 
@@ -241,9 +300,13 @@ pub(super) fn record_hidden(
     out: &mut SceneWriter<'_>,
 ) {
     if context.settings.shown.is_some() && !context.settings.in_space {
-        out.shown()
-            .push(ShownRecord::hidden(layer.store().record_ref(layer.id())));
+        record_hidden_area(layer, out.shown());
     }
+}
+
+#[inline(never)]
+fn record_hidden_area(layer: LayerRef<'_>, shown: &mut ShownSink<'_>) {
+    shown.write_hidden(layer.store().record_ref(layer.id()));
 }
 
 // How a walk drew a record.
@@ -299,6 +362,14 @@ pub(super) fn record_drawn(
     }
 }
 
+#[inline]
+fn place_shown_reach(reach: Reach, origin: Point, clip: Option<Rect>, space: ShownSpace) -> Reach {
+    let clipped = reach
+        .mapped(|rect| rect.translate(origin.x, origin.y))
+        .within(clip);
+    space.place(clipped)
+}
+
 // Records into `shown` the areas `layer` takes, with the rounded-rect
 // `shadows` it pushed, drawn through a surface of its own when `Composite`.
 #[inline(never)]
@@ -306,7 +377,7 @@ fn record_drawn_area(
     layer: LayerRef<'_>,
     (context, space): (&WalkContext<'_>, ShownSpace),
     kind: DrawnKind,
-    (shown, shadows): (&mut Vec<ShownRecord>, &[RRectShadowDraw]),
+    (shown, shadows): (&mut ShownSink<'_>, &[RRectShadowDraw]),
 ) {
     let record = layer.store().record_ref(layer.id());
     if shadows.is_empty()
@@ -316,23 +387,27 @@ fn record_drawn_area(
             _ => None,
         }
     {
-        let place_reach = |reach: Reach| {
-            let clipped = reach
-                .mapped(|rect| rect.translate(total_origin.x, total_origin.y))
-                .within(context.visual_clip);
-            shown_area(space.place(clipped), false)
+        let (reach, own_reach) = if same_own {
+            (layer.reach(), LayerOwnReach::SameAsReach)
+        } else {
+            layer.reaches()
         };
-        let area = place_reach(layer.reach());
+        let area = place_shown_reach(reach, total_origin, context.visual_clip, space);
         let origin = Some(Point::new(
             total_origin.x + space.origin.x,
             total_origin.y + space.origin.y,
         ));
-        let entry = if same_own {
-            ShownRecord::same_area(record, area, origin)
-        } else {
-            ShownRecord::new(record, area, place_reach(layer.own_reach()), origin)
+        let own = match own_reach {
+            LayerOwnReach::Empty => ShownOwn::Empty,
+            LayerOwnReach::SameAsReach => ShownOwn::SameAsArea,
+            LayerOwnReach::Distinct(own) => ShownOwn::Distinct(place_shown_reach(
+                own,
+                total_origin,
+                context.visual_clip,
+                space,
+            )),
         };
-        shown.push(entry);
+        shown.write_reach(record, AreaKind::Drawn, area, own, origin);
         return;
     }
     let composite = matches!(kind, DrawnKind::Composite);
@@ -343,15 +418,22 @@ fn record_drawn_area(
     } else {
         pushed_shadows(shadows, context.settings.raster_scale.nominal())
     };
-    let reach = layer
-        .extent()
-        .reach
-        .mapped(|rect| rect.translate(offset.x, offset.y))
-        .union(shadow_reach)
-        .within(context.visual_clip);
-    let area = shown_area(space.place(reach), composite);
+    let reach = space.place(
+        layer
+            .extent()
+            .reach
+            .mapped(|rect| rect.translate(offset.x, offset.y))
+            .union(shadow_reach)
+            .within(context.visual_clip),
+    );
     if composite {
-        shown.push(ShownRecord::same_area(record, area, None));
+        shown.write_reach(
+            record,
+            AreaKind::Composite,
+            reach,
+            ShownOwn::SameAsArea,
+            None,
+        );
         return;
     }
     let placement = layer.placement();
@@ -363,20 +445,23 @@ fn record_drawn_area(
     });
     // A leaf without a graphics layer draws nothing beside its own
     // draws, where its reach lies: its own area is its area.
-    if leaf && !layer.has_graphics_layer() {
-        shown.push(ShownRecord::same_area(record, area, origin));
+    let own = if leaf && !layer.has_graphics_layer() {
+        ShownOwn::SameAsArea
     } else {
-        let own = layer
-            .own_reach()
-            .mapped(|rect| {
-                placement
-                    .bounds_for_rect(rect)
-                    .translate(offset.x, offset.y)
-            })
-            .within(context.visual_clip);
-        let own = shown_area(space.place(own), false);
-        shown.push(ShownRecord::new(record, area, own, origin));
-    }
+        ShownOwn::Distinct(
+            space.place(
+                layer
+                    .own_reach()
+                    .mapped(|rect| {
+                        placement
+                            .bounds_for_rect(rect)
+                            .translate(offset.x, offset.y)
+                    })
+                    .within(context.visual_clip),
+            ),
+        )
+    };
+    shown.write_reach(record, AreaKind::Drawn, reach, own, origin);
 }
 
 fn shown_area(reach: Reach, composite: bool) -> ShownArea {

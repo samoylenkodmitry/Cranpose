@@ -49,6 +49,8 @@ use journal::Journal;
 pub use journal::{JournalEntry, JournalRead, RecordEvent, RecordEvents};
 pub(crate) use layer_head::{HeadKind, LayerHead};
 pub use layer_props::LayerProps;
+#[cfg(feature = "window-damage")]
+pub use layer_ref::LayerOwnReach;
 pub use layer_ref::{ItemRef, LayerEntries, LayerEntry, LayerRef, RecordChanges};
 pub use leaf_write::Leaf;
 pub(crate) use motion::MotionState;
