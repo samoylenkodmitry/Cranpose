@@ -188,6 +188,7 @@ impl EstimatedDrawCosts {
             Some(at) => known.shares[at].1 = shares,
             None => known.shares.push((source, shares)),
         }
+        drop(known);
         before.is_none()
     }
 
@@ -219,7 +220,9 @@ impl EstimatedDrawCosts {
             source,
             operations_per_ms,
         };
-        self.note(&mut known, pace)
+        let noted = self.note(&mut known, pace);
+        drop(known);
+        noted
     }
 }
 
