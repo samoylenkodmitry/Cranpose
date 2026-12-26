@@ -690,6 +690,7 @@ fn collect_layer_entries<'s>(
             pos = end_pos;
             next_leaf = owned
                 .get(leaf_cursor)
+                .copied()
                 .map_or(usize::MAX, OwnedLeaf::item_start);
             continue;
         }
