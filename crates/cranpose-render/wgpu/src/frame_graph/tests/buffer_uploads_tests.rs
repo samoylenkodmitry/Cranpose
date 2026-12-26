@@ -1,4 +1,4 @@
-use super::*;
+use super::{staged_writes::BULK_UPLOAD_BYTES, *};
 
 #[test]
 fn discarded_copies_and_reused_staging_keep_destination_offsets() {
@@ -216,7 +216,6 @@ fn a_write_too_large_for_a_block_keeps_its_turn() {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn bulk_upload_lands_whole_across_consecutive_and_isolated_frames() {
     const OFFSET: usize = 256;

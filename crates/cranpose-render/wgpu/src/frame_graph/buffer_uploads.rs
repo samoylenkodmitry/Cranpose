@@ -1,66 +1,24 @@
-use super::belt::Belt;
+#[cfg(not(target_arch = "wasm32"))]
+mod staged_writes;
+
+#[cfg(not(target_arch = "wasm32"))]
+use staged_writes::StagedWrites;
+
 #[cfg(any(target_arch = "wasm32", test))]
 use crate::idle_pool::RecentPeak;
 
 const STAGING_CHUNK_BYTES: u64 = 256 * 1024;
-#[cfg(not(target_arch = "wasm32"))]
-const BULK_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
-const SHRINK_FACTOR: u64 = 4;
-const BURST_WINDOW_FRAMES: u32 = 30;
 // Chrome passes a write of more than this through shared memory of its own.
 #[cfg(any(target_arch = "wasm32", test))]
 const SHARED_WRITE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Default)]
 pub(crate) struct BufferUploads {
-    belt: Option<Belt>,
-    before_passes: Option<wgpu::CommandEncoder>,
-    frame_bytes: u64,
-    retained_workload: u64,
-    window_peak: u64,
-    window_frames: u32,
-    belt_unfinished: bool,
-    belt_unrecalled: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    bulk_phase: BulkUploadPhase,
+    staged: StagedWrites,
+    before_passes: Option<wgpu::CommandEncoder>,
     #[cfg(any(target_arch = "wasm32", test))]
     queued: QueuedWrites,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Copy, Default)]
-enum BulkUploadPhase {
-    #[default]
-    Idle,
-    BurstFrame,
-    AfterBulk,
-    SustainedFrame,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl BulkUploadPhase {
-    // Only an isolated burst takes the one-shot staging path; consecutive
-    // heavy frames stay on the belt so its chunks are reused instead of
-    // allocating and freeing a large buffer every frame.
-    fn take_bulk(&mut self) -> bool {
-        match *self {
-            Self::Idle | Self::BurstFrame => {
-                *self = Self::BurstFrame;
-                true
-            }
-            Self::AfterBulk | Self::SustainedFrame => {
-                *self = Self::SustainedFrame;
-                false
-            }
-        }
-    }
-
-    fn end_frame(&mut self) {
-        *self = match *self {
-            Self::Idle | Self::AfterBulk => Self::Idle,
-            Self::BurstFrame | Self::SustainedFrame => Self::AfterBulk,
-        };
-    }
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -131,6 +89,8 @@ fn align_up(value: u64, step: u64) -> u64 {
 }
 
 impl BufferUploads {
+    // Writes `bytes` through `encoder`, or ahead of the frame's passes.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn write(
         &mut self,
         device: &wgpu::Device,
@@ -143,56 +103,8 @@ impl BufferUploads {
             return 0;
         }
         let encoder = encoder.unwrap_or_else(|| before_passes_in(&mut self.before_passes, device));
-        #[cfg(not(target_arch = "wasm32"))]
-        if bytes.len() >= BULK_UPLOAD_BYTES
-            && (bytes.len() as u64).is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
-            && offset.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
-            && self.bulk_phase.take_bulk()
-        {
-            return write_bulk(device, encoder, destination, offset, bytes);
-        }
-        let belt = self
-            .belt
-            .get_or_insert_with(|| Belt::new(device, STAGING_CHUNK_BYTES));
-        const ALIGNMENT: wgpu::BufferSize = match wgpu::BufferSize::new(wgpu::COPY_BUFFER_ALIGNMENT)
-        {
-            Some(size) => size,
-            None => unreachable!(),
-        };
-        // A write larger than a chunk would get a chunk of its own size,
-        // which later writes of other sizes rarely fit: the belt kept every
-        // such chunk, so pieces of one chunk keep all chunks reusable.
-        let mut piece_offset = offset;
-        let mut written = 0u64;
-        for piece in bytes.chunks(STAGING_CHUNK_BYTES as usize) {
-            let Some(size) = wgpu::BufferSize::new(piece.len() as u64) else {
-                continue;
-            };
-            let slice = belt.allocate(size, ALIGNMENT);
-            // A lost or destroyed device yields an invalid staging buffer whose
-            // mapped range returns `Err`; skip the copy so the frame reports
-            // the device failure instead of panicking inside `StagingBelt`.
-            let Ok(mut mapped) = slice.get_mapped_range_mut() else {
-                break;
-            };
-            mapped.copy_from_slice(piece);
-            drop(mapped);
-            encoder.copy_buffer_to_buffer(
-                slice.buffer(),
-                slice.offset(),
-                destination,
-                piece_offset,
-                size.get(),
-            );
-            piece_offset += size.get();
-            written += size.get();
-        }
-        if written > 0 {
-            self.belt_unfinished = true;
-            self.belt_unrecalled = true;
-        }
-        self.frame_bytes += written;
-        written
+        self.staged
+            .write(device, encoder, (destination, offset), bytes)
     }
 
     pub(crate) fn before_passes(&mut self, device: &wgpu::Device) -> &mut wgpu::CommandEncoder {
@@ -285,22 +197,14 @@ impl BufferUploads {
         queued.block = Vec::with_capacity(room);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn finish(&mut self) {
-        if self.belt_unfinished {
-            self.belt_unfinished = false;
-            if let Some(belt) = &mut self.belt {
-                belt.finish();
-            }
-        }
+        self.staged.finish();
     }
 
     pub(crate) fn recall(&mut self) {
-        if self.belt_unrecalled {
-            self.belt_unrecalled = false;
-            if let Some(belt) = &mut self.belt {
-                belt.recall();
-            }
-        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.staged.recall();
     }
 
     pub(crate) fn reset(&mut self) {
@@ -312,45 +216,13 @@ impl BufferUploads {
             self.queued.encoded = 0;
             self.queued.flushed = 0;
         }
-        self.finish();
-        self.recall();
-        self.window_peak = self.window_peak.max(self.frame_bytes);
-        self.window_frames = self.window_frames.saturating_add(1);
-        if self.frame_bytes.saturating_mul(SHRINK_FACTOR) < self.retained_workload {
-            self.belt = None;
-            self.retained_workload = self.frame_bytes;
-            self.window_peak = 0;
-            self.window_frames = 0;
-        } else if self.window_frames >= BURST_WINDOW_FRAMES {
-            if self.retained_workload > STAGING_CHUNK_BYTES * 2
-                && self.window_peak.saturating_mul(2) < self.retained_workload
-            {
-                self.belt = None;
-                self.retained_workload = self.window_peak;
-            } else {
-                self.retained_workload = self.retained_workload.max(self.window_peak);
-            }
-            self.window_peak = 0;
-            self.window_frames = 0;
-        } else {
-            self.retained_workload = self.retained_workload.max(self.frame_bytes);
-        }
-        self.frame_bytes = 0;
         #[cfg(not(target_arch = "wasm32"))]
-        self.bulk_phase.end_frame();
+        self.staged.end_frame();
     }
 
     pub(crate) fn trim_idle(&mut self) {
-        if !self.belt_unfinished && !self.belt_unrecalled {
-            self.belt = None;
-            self.retained_workload = 0;
-            self.window_peak = 0;
-            self.window_frames = 0;
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.bulk_phase = BulkUploadPhase::Idle;
-            }
-        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.staged.trim_idle();
     }
 }
 
@@ -365,10 +237,14 @@ pub(crate) trait BeforePassWriter {
         offset: u64,
         bytes: &[u8],
     ) -> u64;
+
+    // Ends the frame's writes, ahead of its submit.
+    fn finish(&self, uploads: &mut BufferUploads);
 }
 
 /// Through the staging belt, into the encoder the device makes for the
 /// copies submitted ahead of the frame's passes.
+#[cfg(not(target_arch = "wasm32"))]
 impl BeforePassWriter for wgpu::Device {
     fn write_before_passes(
         &self,
@@ -378,6 +254,10 @@ impl BeforePassWriter for wgpu::Device {
         bytes: &[u8],
     ) -> u64 {
         belt.write(self, None, destination, offset, bytes)
+    }
+
+    fn finish(&self, uploads: &mut BufferUploads) {
+        uploads.finish();
     }
 }
 
@@ -422,6 +302,10 @@ impl BeforePassWriter for wgpu::Queue {
         belt.queued.stage(destination, offset, bytes);
         bytes.len() as u64
     }
+
+    fn finish(&self, uploads: &mut BufferUploads) {
+        uploads.flush_queued(self);
+    }
 }
 
 fn before_passes_in<'a>(
@@ -433,38 +317,6 @@ fn before_passes_in<'a>(
             label: Some("Frame Buffer Uploads"),
         })
     })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[cold]
-#[inline(never)]
-fn write_bulk(
-    device: &wgpu::Device,
-    encoder: &mut wgpu::CommandEncoder,
-    destination: &wgpu::Buffer,
-    offset: u64,
-    bytes: &[u8],
-) -> u64 {
-    let size = bytes.len() as u64;
-    let staging = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Frame Bulk Upload Staging"),
-        size,
-        usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: true,
-    });
-    // A lost or destroyed device yields an invalid staging buffer whose
-    // mapped range returns `Err`; skip the copy so the frame reports
-    // the device failure instead of panicking.
-    let Ok(mut mapped) = staging.slice(..).get_mapped_range_mut() else {
-        crate::retired::retire_buffer(staging);
-        return 0;
-    };
-    mapped.copy_from_slice(bytes);
-    drop(mapped);
-    staging.unmap();
-    encoder.copy_buffer_to_buffer(&staging, 0, destination, offset, size);
-    crate::retired::retire_buffer(staging);
-    size
 }
 
 #[cfg(test)]

@@ -132,9 +132,10 @@ fn draw_queued(renderer: &mut GpuRenderer, commands: &mut [GlyphDrawCmd]) -> wgp
         Some("Queued glyph test"),
     );
     let view = target.create_view(&Default::default());
-    let mut graph = WgpuFrameGraph::new(None);
-    graph.add_fallible_command_pass(None, &[], &[], |recorder| {
+    let mut executor = WgpuFrameGraphExecutor::new();
+    let execution = executor.execute_single_recorded_pass(&device, &queue, None, |recorder| {
         renderer.stage_frame_uploads(recorder);
+        recorder.record_pass();
         let mut pass = recorder.begin_color_pass(
             "Queued glyph test",
             &view,
@@ -152,9 +153,7 @@ fn draw_queued(renderer: &mut GpuRenderer, commands: &mut [GlyphDrawCmd]) -> wgp
             },
         )
     });
-    WgpuFrameGraphExecutor::new()
-        .execute_recorded_graph(&device, &queue, graph)
-        .expect("draw queued glyphs");
+    execution.expect("draw queued glyphs");
     target
 }
 
@@ -569,8 +568,8 @@ fn draw_scenes(renderer: &mut GpuRenderer, scenes: &[SceneView<'_>]) -> (Vec<u8>
         .collect();
     let (device, queue) = (Arc::clone(&renderer.device), Arc::clone(&renderer.queue));
     let mut pass_scratch = crate::draw_pass::PassScratch::default();
-    let mut graph = WgpuFrameGraph::new(None);
-    graph.add_fallible_command_pass(None, &[], &[], |recorder| {
+    let mut executor = WgpuFrameGraphExecutor::new();
+    let execution = executor.execute_single_recorded_pass(&device, &queue, None, |recorder| {
         for (index, segments) in passes.iter().enumerate() {
             let load = if index == 0 {
                 wgpu::LoadOp::Clear(wgpu::Color::BLACK)
@@ -594,9 +593,7 @@ fn draw_scenes(renderer: &mut GpuRenderer, scenes: &[SceneView<'_>]) -> (Vec<u8>
         renderer.run_store.finish_frame();
         Ok(())
     });
-    WgpuFrameGraphExecutor::new()
-        .execute_recorded_graph(&device, &queue, graph)
-        .expect("draw the scene");
+    execution.expect("draw the scene");
     let pixels = crate::frame_graph::read_test_texture(&renderer.device, &renderer.queue, &target);
     assert_eq!(renderer.device_error_count(), 0);
     (pixels, renderer.frame_stats.draw_calls.get())

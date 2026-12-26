@@ -1,6 +1,6 @@
 use super::{
-    FrameTextureDescriptor, MIN_UPLOAD_BUFFER_BYTES, UploadPlacement, WgpuFrameGraph,
-    WgpuFrameGraphExecutor, build_pass_schedule, mapped_pool::ring_outlives_frame, place_upload,
+    FrameTextureDescriptor, MIN_UPLOAD_BUFFER_BYTES, UploadPlacement, WgpuFrameGraphExecutor,
+    mapped_pool::ring_outlives_frame, place_upload,
 };
 use crate::{idle_pool::IDLE_FRAMES, offscreen::OffscreenTarget};
 
@@ -456,54 +456,6 @@ fn a_binding_wider_than_its_bytes_reserves_the_binding() {
 }
 
 #[test]
-fn pass_schedule_orders_reads_after_last_writer() {
-    let mut graph = WgpuFrameGraph::new(None);
-    let target = graph.import_surface("surface");
-    graph.add_fallible_command_pass(Some("writer"), &[], &[target], |_| Ok(()));
-    graph.add_fallible_command_pass(Some("independent"), &[], &[], |_| Ok(()));
-    graph.add_fallible_command_pass(Some("reader"), &[target], &[], |_| Ok(()));
-
-    let order = build_pass_schedule(&graph.passes).expect("valid pass schedule");
-    let writer_index = order
-        .iter()
-        .position(|index| *index == 0)
-        .expect("writer pass should be scheduled");
-    let reader_index = order
-        .iter()
-        .position(|index| *index == 2)
-        .expect("reader pass should be scheduled");
-
-    assert!(writer_index < reader_index);
-}
-
-#[test]
-fn pass_schedule_keeps_later_writes_after_earlier_reads() {
-    let mut graph = WgpuFrameGraph::new(None);
-    let target = graph.import_surface("surface");
-    let dependency = graph.import_surface("dependency");
-    graph.add_fallible_command_pass(Some("dependency writer"), &[], &[dependency], |_| Ok(()));
-    graph.add_fallible_command_pass(
-        Some("target reader"),
-        &[target, dependency],
-        &[],
-        |_| Ok(()),
-    );
-    graph.add_fallible_command_pass(Some("target writer"), &[], &[target], |_| Ok(()));
-
-    let order = build_pass_schedule(&graph.passes).expect("valid pass schedule");
-    let reader_index = order
-        .iter()
-        .position(|index| *index == 1)
-        .expect("reader pass should be scheduled");
-    let writer_index = order
-        .iter()
-        .position(|index| *index == 2)
-        .expect("writer pass should be scheduled");
-
-    assert!(reader_index < writer_index);
-}
-
-#[test]
 fn transient_texture_descriptor_clamps_and_accounts_bytes() {
     let descriptor =
         FrameTextureDescriptor::render_attachment("scratch", 0, 2, wgpu::TextureFormat::Bgra8Unorm);
@@ -511,27 +463,6 @@ fn transient_texture_descriptor_clamps_and_accounts_bytes() {
     assert_eq!(descriptor.width, 1);
     assert_eq!(descriptor.height, 2);
     assert_eq!(descriptor.estimated_bytes(), 8);
-}
-
-#[test]
-fn frame_graph_records_imported_texture_resources() {
-    let mut graph = WgpuFrameGraph::new(None);
-    let handle = graph.import_surface("surface");
-
-    assert_eq!(handle.0, 0);
-    assert_eq!(graph.resources.textures[0].label, "surface");
-}
-
-#[test]
-fn command_nodes_declare_wgpu_pass_count() {
-    let mut graph = WgpuFrameGraph::new(None);
-    let source = graph.import_surface("source");
-    let dest = graph.import_surface("dest");
-
-    graph.add_fallible_command_pass(Some("copy"), &[source], &[dest], |_| Ok(()));
-
-    assert_eq!(graph.node_count(), 1);
-    assert_eq!(graph.declared_pass_count(), 1);
 }
 
 fn dynamic_uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {

@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::frame_graph::PassContext;
 #[cfg(target_arch = "wasm32")]
 use crate::frame_graph::WgpuFrameEncoder;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::frame_graph::{FrameGraphError, PassContext};
 use crate::{
-    frame_graph::{FrameGraphError, FrameGraphExecution, WgpuFrameGraph, WgpuFrameGraphExecutor},
+    frame_graph::{FrameGraphExecution, WgpuFrameGraphExecutor},
     gpu_target::GpuRendererInit,
 };
 
@@ -71,12 +71,13 @@ impl FrameSubmit {
     }
 
     #[inline]
-    pub(crate) fn execute(
+    pub(crate) fn execute_commands(
         &mut self,
-        graph: WgpuFrameGraph<'_>,
-    ) -> Result<FrameGraphExecution, FrameGraphError> {
+        label: Option<&'static str>,
+        record: impl FnOnce(&mut wgpu::CommandEncoder),
+    ) -> FrameGraphExecution {
         self.executor
-            .execute_recorded_graph(&self.device, &self.queue, graph)
+            .execute_commands(&self.device, &self.queue, label, record)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

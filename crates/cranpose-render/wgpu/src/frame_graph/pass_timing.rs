@@ -6,8 +6,6 @@ use std::{
     },
 };
 
-use web_time::Instant;
-
 use super::submit::submit;
 
 const QUERY_CAPACITY: u32 = 512;
@@ -531,19 +529,40 @@ pub(crate) fn frame_graph_pass_telemetry_threshold_ms() -> Option<f64> {
 
 #[cold]
 #[inline(never)]
+// The pass label extended with its first color target's size, so passes on
+// the full-screen target rank apart from the same pass on a small layer.
+pub(super) fn sized_label(descriptor: &wgpu::RenderPassDescriptor<'_>) -> String {
+    let label = descriptor.label.unwrap_or("<unlabeled>");
+    match descriptor
+        .color_attachments
+        .first()
+        .and_then(|attachment| attachment.as_ref())
+    {
+        Some(attachment) => {
+            let texture = attachment.view.texture();
+            let load = match attachment.ops.load {
+                wgpu::LoadOp::Load => "load",
+                wgpu::LoadOp::Clear(_) => "clear",
+                wgpu::LoadOp::DontCare(_) => "dontcare",
+            };
+            format!("{label} {}x{} {load}", texture.width(), texture.height())
+        }
+        None => label.to_owned(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn log_frame_graph_pass_timing(
-    start: Instant,
+    start: web_time::Instant,
     threshold_ms: f64,
     label: Option<&'static str>,
-    pass_index: usize,
 ) {
     let total_ms = start.elapsed().as_secs_f64() * 1000.0;
     if total_ms < threshold_ms {
         return;
     }
     log::warn!(
-        "[wgpu-render-stage:frame-graph-pass] total_ms={total_ms:.2} index={} label={}",
-        pass_index,
+        "[wgpu-render-stage:frame-graph-pass] total_ms={total_ms:.2} label={}",
         label.unwrap_or("<unnamed>")
     );
 }

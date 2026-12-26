@@ -633,8 +633,8 @@ fn upload_frame(
     store.begin_frame(false);
     let mut readbacks = Vec::new();
     let mut executor = crate::frame_graph::WgpuFrameGraphExecutor::new();
-    let mut graph = crate::frame_graph::WgpuFrameGraph::new(None);
-    graph.add_fallible_command_pass(Some("stored run uploads"), &[], &[], |context| {
+    let execution = executor.execute_single_recorded_pass(device, queue, None, |context| {
+        context.record_pass();
         for run in runs {
             let (_, _, tables) =
                 store.upload_stored(device, context, run, 1.0, &(0..u32::MAX), &[]);
@@ -642,12 +642,10 @@ fn upload_frame(
         }
         Ok(())
     });
-    let execution = executor
-        .execute_recorded_graph(device, queue, graph)
-        .expect("the frame submits");
+    let submission = execution.expect("the frame submits").submission;
     store.finish_frame();
     store.recall();
-    (readbacks, execution.submission)
+    (readbacks, submission)
 }
 
 #[test]
