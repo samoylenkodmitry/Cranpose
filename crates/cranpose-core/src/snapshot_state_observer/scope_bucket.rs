@@ -1,15 +1,36 @@
-use std::{collections::BTreeMap, rc::Rc};
+use std::rc::Rc;
 
 use smallvec::SmallVec;
 
 use super::{ObservedScope, ScopeEntryRef};
+use crate::collections::map::{Entry, HashMap};
 
 const MAX_INLINE_OBSERVED_SCOPES: usize = 32;
 const SHRINK_TO_INLINE_OBSERVED_SCOPES: usize = 8;
 
+pub(super) struct LargeScopeBucket {
+    entries: HashMap<usize, ScopeEntryRef>,
+    sorted_ids: Vec<usize>,
+    dirty: bool,
+}
+
+impl LargeScopeBucket {
+    #[cold]
+    #[inline(never)]
+    fn ensure_sorted(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        self.sorted_ids.clear();
+        self.sorted_ids.extend(self.entries.keys().copied());
+        self.sorted_ids.sort_unstable();
+        self.dirty = false;
+    }
+}
+
 pub(super) enum ObservedScopeBucket {
     Small(SmallVec<[ObservedScope; 2]>),
-    Large(BTreeMap<usize, ScopeEntryRef>),
+    Large(Box<LargeScopeBucket>),
 }
 
 impl Default for ObservedScopeBucket {
@@ -20,7 +41,10 @@ impl Default for ObservedScopeBucket {
 
 pub(super) enum BucketIter<'a> {
     Small(std::slice::Iter<'a, ObservedScope>),
-    Large(std::collections::btree_map::Iter<'a, usize, ScopeEntryRef>),
+    Large {
+        ids: std::slice::Iter<'a, usize>,
+        entries: &'a HashMap<usize, ScopeEntryRef>,
+    },
 }
 
 impl<'a> Iterator for BucketIter<'a> {
@@ -30,7 +54,14 @@ impl<'a> Iterator for BucketIter<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Small(iter) => iter.next().map(|(id, entry)| (*id, entry)),
-            Self::Large(iter) => iter.next().map(|(id, entry)| (*id, entry)),
+            Self::Large { ids, entries } => {
+                for &id in ids.by_ref() {
+                    if let Some(entry) = entries.get(&id) {
+                        return Some((id, entry));
+                    }
+                }
+                None
+            }
         }
     }
 }
@@ -43,14 +74,23 @@ impl ObservedScopeBucket {
     pub(super) fn len(&self) -> usize {
         match self {
             Self::Small(small) => small.len(),
-            Self::Large(large) => large.len(),
+            Self::Large(large) => large.entries.len(),
         }
     }
 
-    pub(super) fn iter(&self) -> BucketIter<'_> {
+    pub(super) fn prepare_for_read(&mut self) {
+        if let Self::Large(large) = self {
+            large.ensure_sorted();
+        }
+    }
+
+    fn iter(&self) -> BucketIter<'_> {
         match self {
             Self::Small(small) => BucketIter::Small(small.iter()),
-            Self::Large(large) => BucketIter::Large(large.iter()),
+            Self::Large(large) => BucketIter::Large {
+                ids: large.sorted_ids.iter(),
+                entries: &large.entries,
+            },
         }
     }
 
@@ -69,17 +109,36 @@ impl ObservedScopeBucket {
                     small.insert(pos, (entry_id, Rc::clone(entry)));
                     return;
                 }
-                let mut large = BTreeMap::new();
-                for (id, existing) in small.drain(..) {
-                    large.insert(id, existing);
-                }
-                large.insert(entry_id, Rc::clone(entry));
-                *self = Self::Large(large);
+                *self = Self::spill_to_large(small, entry_id, entry);
             }
-            Self::Large(large) => {
-                large.entry(entry_id).or_insert_with(|| Rc::clone(entry));
-            }
+            Self::Large(large) => insert_large(large, entry_id, entry),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn spill_to_large(
+        small: &mut SmallVec<[ObservedScope; 2]>,
+        entry_id: usize,
+        entry: &ScopeEntryRef,
+    ) -> Self {
+        let mut entries = HashMap::default();
+        entries.reserve(small.len() + 1);
+        let mut sorted_ids = Vec::with_capacity(small.len() + 1);
+        for (id, existing) in small.drain(..) {
+            sorted_ids.push(id);
+            entries.insert(id, existing);
+        }
+        let dirty = sorted_ids.last().is_some_and(|&last| last >= entry_id);
+        if !dirty {
+            sorted_ids.push(entry_id);
+        }
+        entries.insert(entry_id, Rc::clone(entry));
+        Self::Large(Box::new(LargeScopeBucket {
+            entries,
+            sorted_ids,
+            dirty,
+        }))
     }
 
     pub(super) fn remove(&mut self, entry_id: usize) -> Option<ScopeEntryRef> {
@@ -89,30 +148,23 @@ impl ObservedScopeBucket {
                 Some(small.remove(pos).1)
             }
             Self::Large(large) => {
-                let removed = large.remove(&entry_id)?;
-                if !large.is_empty() && large.len() <= SHRINK_TO_INLINE_OBSERVED_SCOPES {
-                    let mut small = SmallVec::with_capacity(large.len());
-                    small.extend(std::mem::take(large));
-                    *self = Self::Small(small);
+                let removed = large.entries.remove(&entry_id)?;
+                large.dirty = true;
+                if !large.entries.is_empty()
+                    && large.entries.len() <= SHRINK_TO_INLINE_OBSERVED_SCOPES
+                {
+                    *self = shrink_to_small(large);
                 }
                 Some(removed)
             }
         }
     }
 
-    pub(super) fn push_entries_into(&self, pending: &mut Vec<ScopeEntryRef>) {
+    pub(super) fn push_entries_into(&mut self, pending: &mut Vec<ScopeEntryRef>) {
+        self.prepare_for_read();
         pending.reserve(self.len());
-        match self {
-            Self::Small(small) => {
-                for (_, entry) in small {
-                    pending.push(Rc::clone(entry));
-                }
-            }
-            Self::Large(large) => {
-                for entry in large.values() {
-                    pending.push(Rc::clone(entry));
-                }
-            }
+        for (_, entry) in self.iter() {
+            pending.push(Rc::clone(entry));
         }
     }
 
@@ -152,4 +204,33 @@ impl ObservedScopeBucket {
         }
         std::mem::swap(merged, scratch);
     }
+}
+
+#[cold]
+#[inline(never)]
+fn insert_large(large: &mut LargeScopeBucket, entry_id: usize, entry: &ScopeEntryRef) {
+    let Entry::Vacant(slot) = large.entries.entry(entry_id) else {
+        return;
+    };
+    slot.insert(Rc::clone(entry));
+    if !large.dirty {
+        if large.sorted_ids.last().is_none_or(|&last| last < entry_id) {
+            large.sorted_ids.push(entry_id);
+        } else {
+            large.dirty = true;
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn shrink_to_small(large: &mut LargeScopeBucket) -> ObservedScopeBucket {
+    large.ensure_sorted();
+    let mut small = SmallVec::with_capacity(large.sorted_ids.len());
+    for &id in &large.sorted_ids {
+        if let Some(entry) = large.entries.remove(&id) {
+            small.push((id, entry));
+        }
+    }
+    ObservedScopeBucket::Small(small)
 }
