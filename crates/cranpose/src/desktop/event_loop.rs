@@ -178,7 +178,7 @@ use held_press::{
     HandedPress, HeldPressStep, PressBelongsHere, PressToHandOver, held_press_after_step,
     held_press_on_screen, held_press_step, native_window_press_anchor, press_belongs_here,
 };
-use native_window_size::{sync_native_window_state_size, update_native_options_size};
+use native_window_size::{DeclaredSize, sync_native_window_state_size, update_native_options_size};
 use native_window_wakes::native_window_wakes;
 use primary_pointer_poll::{PrimaryPointerGesturePollAction, primary_pointer_gesture_poll_action};
 use primary_surface::{
@@ -200,6 +200,7 @@ struct DesktopGpuContext {
 struct NativeWindowSurface {
     key: NativeWindowKey,
     revision: u64,
+    declared_size: DeclaredSize,
     options: NativeWindowOptions,
     events: NativeWindowEvents,
     state: Option<WindowState>,
@@ -407,6 +408,48 @@ impl PendingNativeWindowPositions {
 }
 
 impl NativeWindowSurface {
+    fn new(
+        request: NativeWindowRequest,
+        window: Arc<dyn Window>,
+        surface: wgpu::Surface<'static>,
+        surface_config: wgpu::SurfaceConfiguration,
+        surface_caps: wgpu::SurfaceCapabilities,
+        viewport: (f32, f32),
+    ) -> Self {
+        let mut platform = DesktopWinitPlatform::default();
+        platform.set_scale_factor(window.scale_factor());
+        let declared_size = DeclaredSize::from_options(&request.options);
+        let mut options = request.options;
+        options.width = viewport.0;
+        options.height = viewport.1;
+        Self {
+            key: request.key,
+            revision: request.revision,
+            declared_size,
+            options,
+            events: request.events,
+            state: request.state,
+            window,
+            surface,
+            surface_config,
+            surface_caps,
+            surface_dirty: true,
+            occluded: false,
+            minimized: false,
+            root: request.root,
+            platform,
+            last_cursor_position: None,
+            last_cursor_physical_position: None,
+            last_frame_start_time: None,
+            last_redraw_empty: false,
+            vsync_interval: default_vsync_interval(),
+            pending_outer_positions: PendingNativeWindowPositions::default(),
+            active_drag: None,
+            held_press: None,
+            robot: RobotWindowPresents::default(),
+        }
+    }
+
     fn presentable(&self) -> bool {
         self.options.visible && !self.occluded && !self.minimized
     }
@@ -934,12 +977,15 @@ impl App {
         headless: bool,
         app: &mut AppShell<WgpuRenderer>,
         native: &mut NativeWindowSurface,
-        request: &NativeWindowRequest,
+        request: &mut NativeWindowRequest,
         target: &mut native_frame::NativeDrawTarget<'_>,
     ) {
         native.events = request.events.clone();
         native.state = request.state;
         native.root = Rc::clone(&request.root);
+        native
+            .declared_size
+            .reconcile(&native.options, &mut request.options);
         let revision_changed = native.revision != request.revision;
         let options_changed = native.options != request.options;
         let position_only_options_change = options_changed
@@ -1212,7 +1258,7 @@ impl App {
                 continue;
             }
 
-            let request = self.native_window_request_for_host(&request);
+            let mut request = self.native_window_request_for_host(&request);
             if let Some(window_id) = self.native_window_ids.get(&request.key).copied() {
                 if let Some(native) = self.native_windows.get_mut(&window_id) {
                     let was_hidden = !native.options.visible;
@@ -1222,7 +1268,7 @@ impl App {
                         self.settings.headless,
                         app,
                         native,
-                        &request,
+                        &mut request,
                         &mut target,
                     );
                     if window_shown_again_takes_a_held_press(was_hidden, native.options.visible) {
@@ -1676,36 +1722,17 @@ impl App {
         }
         trace_step("surface");
 
-        let mut platform = DesktopWinitPlatform::default();
-        platform.set_scale_factor(scale_factor);
         window.request_redraw();
         trace_step("create done");
 
-        let mut native = NativeWindowSurface {
-            key: request.key,
-            revision: request.revision,
-            options: request.options.clone(),
-            events: request.events.clone(),
-            state: request.state,
+        let mut native = NativeWindowSurface::new(
+            request,
             window,
             surface,
             surface_config,
             surface_caps,
-            surface_dirty: true,
-            occluded: false,
-            minimized: false,
-            root: Rc::clone(&request.root),
-            platform,
-            last_cursor_position: None,
-            last_cursor_physical_position: None,
-            last_frame_start_time: None,
-            last_redraw_empty: false,
-            vsync_interval: default_vsync_interval(),
-            pending_outer_positions: PendingNativeWindowPositions::default(),
-            active_drag: None,
-            held_press: None,
-            robot: RobotWindowPresents::default(),
-        };
+            viewport,
+        );
         self.present_first_native_frame(app, &mut native);
         Ok(native)
     }
@@ -1850,6 +1877,9 @@ impl App {
         width: u32,
         height: u32,
     ) {
+        if width == 0 || height == 0 {
+            return;
+        }
         let previous_state_size = native.state.map(WindowState::size_non_reactive);
         update_native_options_size(&mut native.options, &native.window, width, height);
         tell_the_application_the_window_frame(native.state, &native.window);

@@ -4,6 +4,39 @@ use winit::window::Window;
 
 use crate::native_window::{NativeWindowOptions, WindowState};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct DeclaredSize {
+    width: f32,
+    height: f32,
+}
+
+impl DeclaredSize {
+    pub(super) fn from_options(options: &NativeWindowOptions) -> Self {
+        Self {
+            width: options.width,
+            height: options.height,
+        }
+    }
+
+    // Keep the live OS size while the composition declares the same size, so an
+    // external resize stays instead of reverting on the next sync. A change in
+    // the declared size updates this record and leaves `requested` intact so the
+    // geometry sync resizes the OS window when it differs from `current`.
+    pub(super) fn reconcile(
+        &mut self,
+        current: &NativeWindowOptions,
+        requested: &mut NativeWindowOptions,
+    ) {
+        let next = Self::from_options(requested);
+        if next == *self {
+            requested.width = current.width;
+            requested.height = current.height;
+        } else {
+            *self = next;
+        }
+    }
+}
+
 pub(super) fn update_native_options_size(
     options: &mut NativeWindowOptions,
     window: &Arc<dyn Window>,
@@ -41,3 +74,7 @@ pub(super) fn sync_native_window_state_size(
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "tests/native_window_size_tests.rs"]
+mod tests;
