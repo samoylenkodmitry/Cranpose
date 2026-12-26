@@ -121,6 +121,69 @@ fn precompiled_metallib_and_spirv_render_identical_pixels_to_wgsl() {
     }
 }
 
+// An app ships the variant of its shader that it draws with. No module of the
+// whole text is ever read, and the variant tells what the shader costs.
+#[test]
+fn a_small_shader_shipped_for_its_constants_alone_draws_in_one_submit() {
+    use cranpose_render_wgpu::pipeline_disk_cache::{
+        clear_registered_precompiled_shader_variants, register_precompiled_shader_variants,
+    };
+
+    let _lock = support::gpu_test_lock();
+    let (width, height) = (400, 300);
+    let target = if cfg!(target_os = "macos") {
+        PrecompileTarget::MacOsMetal
+    } else {
+        PrecompileTarget::VulkanSpirV
+    };
+    let shader = |tint: &str| {
+        let mut shader = RuntimeShader::new(&format!(
+            "{RUNTIME_SHADER_PRELUDE_WGSL}
+            override BRIGHT: f32 = 0.0;
+            @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+                return vec4<f32>(input.uv * BRIGHT, {tint}, 1.0);
+            }}"
+        ));
+        shader.set_override("BRIGHT", 0.75);
+        shader
+    };
+    let submits = |shader| {
+        let mut renderer = support::LockedRenderer::compiling_in_background_beside_locked()
+            .expect("the test needs a GPU");
+        let scene = parity_scene(shader, width, height);
+        let frame = support::capture_graph_settled(&mut renderer, &scene, width, height);
+        let features = renderer.try_device().expect("device").features();
+        let takes_modules = features.contains(wgpu::Features::PASSTHROUGH_SHADERS);
+        let stats = renderer.last_frame_stats().expect("frame stats");
+        (takes_modules, stats.submit_count, frame.pixels)
+    };
+    let (takes_modules, read, _) = submits(shader("0.25"));
+    if !takes_modules {
+        return;
+    }
+    let shipped = shader("0.5");
+    let mut bundle = RuntimeShaderBundle::new("constants_alone").with_target(target);
+    bundle.add_runtime_shader("bright", &shipped);
+    let dir = parity_test_dir("constants_alone");
+    let compiled = bundle
+        .compile_in_memory_bundle(&dir)
+        .expect("the shader compiles");
+    drop(std::fs::remove_dir_all(&dir));
+    register_precompiled_shader_variants(
+        compiled
+            .variants
+            .into_iter()
+            .map(|(_, source, overrides, variant)| (source, overrides, variant)),
+    );
+    let (_, unread, picture) = submits(shipped);
+    clear_registered_precompiled_shader_variants();
+    assert!(
+        support::distinct_colors(&picture) > 100,
+        "the page shows the shader"
+    );
+    assert_eq!(unread, read, "the shader draws whole");
+}
+
 #[test]
 fn precompiled_shader_persists_into_pipeline_cache_and_reloads_cleanly() {
     use std::ffi::OsStr;

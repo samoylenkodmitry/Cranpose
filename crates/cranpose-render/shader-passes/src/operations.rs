@@ -18,7 +18,8 @@ const SLOW_FUNCTION: u64 = 4;
 ///
 /// Each component of an arithmetic result counts as one, a texture read and
 /// a function such as `sin` or `pow` as several. A loop with a constant
-/// bound counts its body that many times and any other loop 32 times. Of two
+/// bound counts its body that many times. A loop up to `min(count, 8)` counts
+/// it 8 times, and one whose bound the module does not tell 32 times. Of two
 /// branches the longer one counts. The estimate tells a shader that needs
 /// thousands of operations from one that needs hundreds. It is no measure of
 /// time.
@@ -269,21 +270,59 @@ impl Counter<'_> {
             None => self.constant_start(counter)?,
         };
         let step = self.step(counter, body, continuing)?;
+        let bound = self.farthest(bound, step > 0.0)?;
         rounds_over((bound - start) / step, step > 0.0, op)
     }
 
-    // The variable and the constant that `condition` compares, with the
-    // variable to the left.
+    // The variable and the bound that `condition` compares, with the variable to
+    // the left.
     fn compared(
         &self,
         condition: Handle<Expression>,
-    ) -> Option<(Handle<LocalVariable>, BinaryOperator, f64)> {
+    ) -> Option<(Handle<LocalVariable>, BinaryOperator, Handle<Expression>)> {
         let Expression::Binary { op, left, right } = self.function.expressions[condition] else {
             return None;
         };
         match (self.loaded(left), self.loaded(right)) {
-            (Some(counter), None) => Some((counter, op, self.constant(right)?)),
-            (None, Some(counter)) => Some((counter, mirrored(op)?, self.constant(left)?)),
+            (Some(counter), None) => Some((counter, op, right)),
+            (None, Some(counter)) => Some((counter, mirrored(op)?, left)),
+            _ => None,
+        }
+    }
+
+    // The constant that `bound` equals or never passes: from below for a counter
+    // that rises, from above for one that falls.
+    fn farthest(&self, bound: Handle<Expression>, rises: bool) -> Option<f64> {
+        if let Some(constant) = self.constant(bound) {
+            return Some(constant);
+        }
+        let limits = |limit: Handle<Expression>| self.farthest(limit, rises);
+        match self.function.expressions[bound] {
+            Expression::Math {
+                fun: MathFunction::Min,
+                arg,
+                arg1: Some(other),
+                ..
+            } if rises => {
+                let known = [arg, other].into_iter().filter_map(limits);
+                known.reduce(f64::min)
+            }
+            Expression::Math {
+                fun: MathFunction::Max,
+                arg,
+                arg1: Some(other),
+                ..
+            } if !rises => {
+                let known = [arg, other].into_iter().filter_map(limits);
+                known.reduce(f64::max)
+            }
+            Expression::Math {
+                fun: MathFunction::Clamp,
+                arg1: Some(least),
+                arg2: Some(most),
+                ..
+            } => limits(if rises { most } else { least }),
+            Expression::As { expr, .. } => limits(expr),
             _ => None,
         }
     }

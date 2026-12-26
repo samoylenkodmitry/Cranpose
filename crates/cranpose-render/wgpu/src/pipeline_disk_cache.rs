@@ -317,6 +317,10 @@ impl Contents<'_> {
     fn into_records(self) -> PipelineRecords {
         let mut records = self.records;
         records.from_other_build = !self.this_build;
+        // The costs of draws tell the pace of one GPU under one driver.
+        if records.from_other_build {
+            records.draw_costs.clear();
+        }
         records.shapes.splice(
             0..0,
             self.first_screen.map(|key| Recorded {

@@ -1,11 +1,13 @@
 //! An app's shader that takes the GPU too long for one submit draws in rows
 //! with a submit each. The picture stays the picture of one draw.
 
-use std::{cell::Cell, sync::Arc};
+use std::{cell::Cell, fs, sync::Arc};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{MutableState, location_key, rememberMutableStateOf};
-use cranpose_render_wgpu::{CapturedFrame, RenderStatsSnapshot, WgpuRenderer};
+use cranpose_render_wgpu::{
+    CapturedFrame, RenderStatsSnapshot, WgpuRenderer, pipeline_disk_cache::seed,
+};
 use cranpose_ui::{
     Box, BoxSpec, Color, Modifier, Size, composable,
     space::{Camera, Light, Mat4, Material, Mesh, MeshSurface, Multisample, Scene3d, Vec3},
@@ -15,7 +17,7 @@ use cranpose_ui_graphics::{
     RenderEffect, RoundedCornerShape, RuntimeShader,
 };
 
-use crate::support;
+use crate::{pipeline_cache_lifecycle::CacheFiles, support};
 
 thread_local! {
     pub(crate) static PHASE: Cell<Option<MutableState<f32>>> = const { Cell::new(None) };
@@ -63,10 +65,12 @@ pub(crate) const PAGES: [Page; 8] = [
 ];
 
 // Two loops around the shader's work run it once. The module of a light shader
-// tells that, and the module of a heavy one leaves it open.
+// tells that, the module of a heavy one leaves it open and the module of a
+// bounded one tells the most rounds there may be.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Weight {
     Light,
+    Bounded,
     Heavy,
 }
 
@@ -83,6 +87,7 @@ fn shader(page: Page, weight: Weight, opacity: f32, phase: f32) -> RuntimeShader
     };
     let bound = match weight {
         Weight::Light => "1",
+        Weight::Bounded => "min(i32(u[0].x), 2)",
         Weight::Heavy => "i32(u[0].x)",
     };
     let mut shader = RuntimeShader::new(&format!(
@@ -336,19 +341,24 @@ fn a_draw_too_long_for_one_submit_keeps_its_picture() {
     }
 }
 
+// The submits and the picture of each frame while the shader changes.
+fn changing_frames(renderer: WgpuRenderer, weight: Weight) -> Vec<(u32, Vec<u8>)> {
+    let mut shell = shell(renderer, (Page::Backdrops, weight, 1.0));
+    let phase = PHASE.with(Cell::get).expect("the page is composed");
+    let frames = (0..6u8).map(|frame| {
+        shell.debug_enter_app_context(|| phase.set(f32::from(frame)));
+        let (stats, frame) = support::update_and_capture(&mut shell, WIDTH, HEIGHT);
+        (stats.submit_count, frame.pixels)
+    });
+    frames.collect()
+}
+
 #[test]
 fn a_draw_that_proved_fast_is_one_submit_again() {
-    // The submits and the picture of each frame while the shader changes.
+    let _lock = support::gpu_test_lock();
     let frames = |weight| {
-        let (_lock, renderer) = support::headless_renderer_parts().expect("the test needs a GPU");
-        let mut shell = shell(renderer, (Page::Backdrops, weight, 1.0));
-        let phase = PHASE.with(Cell::get).expect("the page is composed");
-        let frames = (0..6u8).map(|frame| {
-            shell.debug_enter_app_context(|| phase.set(f32::from(frame)));
-            let (stats, frame) = support::update_and_capture(&mut shell, WIDTH, HEIGHT);
-            (stats.submit_count, frame.pixels)
-        });
-        frames.collect::<Vec<_>>()
+        let renderer = support::headless_renderer_beside_locked().expect("the test needs a GPU");
+        changing_frames(renderer, weight)
     };
     let (light, heavy) = (frames(Weight::Light), frames(Weight::Heavy));
     assert_ne!(light[0].1, light[5].1, "each frame draws the shader anew");
@@ -356,6 +366,24 @@ fn a_draw_that_proved_fast_is_one_submit_again() {
     let settled = heavy[5].0;
     assert_eq!(settled, light[5].0, "three rounds a pixel are fast");
     assert_same("the last frame", &light[5].1, &heavy[5].1);
+}
+
+#[test]
+fn a_start_takes_the_pace_that_an_earlier_one_told_of_the_same_driver() {
+    let _lock = support::gpu_test_lock();
+    let files = CacheFiles::new();
+    let cache = files.select("paces.bin");
+    let first_submits = || {
+        let renderer = support::headless_renderer_beside_locked().expect("the test needs a GPU");
+        changing_frames(renderer, Weight::Heavy)[0].0
+    };
+    let untold = first_submits();
+    let told = first_submits();
+    assert!(told < untold, "{told}: the shader is fast, not {untold}");
+    let records = fs::read(&cache).expect("the records of both starts");
+    fs::remove_file(&cache).expect("a fresh install has no records");
+    seed(&cache, records, false);
+    assert_eq!(first_submits(), untold, "another driver told the pace");
 }
 
 #[test]

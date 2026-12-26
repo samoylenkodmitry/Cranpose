@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
-use cranpose_ui_graphics::{FxHashMap, PrecompiledShader};
+use cranpose_ui_graphics::{FxHashMap, PrecompiledShader, RuntimeShader};
 
 use crate::lazy_resource::LazyGpuResource;
 #[cfg(not(target_arch = "wasm32"))]
@@ -75,30 +75,19 @@ pub fn clear_registered_precompiled_shader_variants() {
     map.clear();
 }
 
+// The facts of `shader`'s source, which each of its variants holds. An app may
+// ship no other variant than the one it draws with.
 pub(crate) fn lookup_precompiled_facts(
-    source_hash: u64,
-    shader_attached: Option<&Arc<PrecompiledShader>>,
+    shader: &RuntimeShader,
 ) -> Option<crate::shader_cache::ModuleFacts> {
-    let from = |pre: &PrecompiledShader| crate::shader_cache::ModuleFacts {
+    let source = shader.source_hash();
+    let pre = lookup_precompiled(source, 0, shader.precompiled())
+        .or_else(|| lookup_precompiled(source, shader.overrides_hash(), None))?;
+    Some(crate::shader_cache::ModuleFacts {
         position_independent: pre.position_independent,
         sizes_input: pre.sizes_input,
         operations: pre.operations,
-    };
-    if let Some(pre) = shader_attached {
-        return Some(from(pre));
-    }
-    if let Some(facts) = registered_variants()
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&(source_hash, 0))
-        .map(|pre| from(pre))
-    {
-        return Some(facts);
-    }
-    if let Some(pre) = manifest_runtime_shaders::precompiled_variant(source_hash, 0) {
-        return Some(from(&pre));
-    }
-    framework_runtime_shaders::precompiled_variant(source_hash, 0).map(|pre| from(&pre))
+    })
 }
 
 pub(crate) fn lookup_precompiled(

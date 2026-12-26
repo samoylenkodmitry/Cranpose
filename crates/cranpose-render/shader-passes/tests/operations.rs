@@ -60,6 +60,26 @@ fn a_loop_with_a_constant_bound_counts_each_round() {
 }
 
 #[test]
+fn a_loop_counts_as_far_as_the_module_lets_it_run() {
+    let four = counted(4);
+    for body in [
+        "let most = min(u.rounds, 4); for (var i = 0; i < most; i++) { ROUND }",
+        "let most = min(FOUR, u.rounds); for (var i = 1; most >= i; i++) { ROUND }",
+        "let most = min(9, min(4, u.rounds)); for (var i = 0; i < most; i++) { ROUND }",
+        "let most = i32(min(at.x, 4.0)); for (var i = 0; i < most; i++) { ROUND }",
+        "let most = clamp(u.rounds, 1, 4); for (var i = 0; i < most; i++) { ROUND }",
+        "let least = clamp(u.rounds, 4, 9); for (var i = 8; i > least; i--) { ROUND }",
+        "let least = max(u.rounds, 4); for (var i = 8; i > least; i--) { ROUND }",
+    ] {
+        let count = operations(&body.replace("ROUND", ROUND));
+        assert!(
+            (four..=four + 16).contains(&count),
+            "{body}: {count} for {four}"
+        );
+    }
+}
+
+#[test]
 fn loops_multiply_and_calls_count_at_each_round() {
     let still = operations("");
     let nested = operations(&format!(
@@ -82,6 +102,8 @@ fn a_loop_whose_bound_the_module_does_not_tell_counts_as_32_rounds() {
     for body in [
         "for (var i = 0; i < u.rounds; i++) { ROUND }",
         "for (var i = u.rounds; i < 4; i++) { ROUND }",
+        "let least = max(u.rounds, 4); for (var i = 0; i < least; i++) { ROUND }",
+        "let most = min(u.rounds, 4); for (var i = 9; i > most; i--) { ROUND }",
         "for (var i = 0; i < 4; i += u.rounds) { ROUND }",
         "for (var i = 0; i < 4; i++) { ROUND if (at.x > 3.0) { i = 0; } }",
         "for (var i = 0; i < 4; i++) { ROUND rewind(&i); }",

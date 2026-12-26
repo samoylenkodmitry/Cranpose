@@ -12,6 +12,7 @@ use crate::{
     heavy_draws::{
         AWAY, HEIGHT, PAGES, PHASE, Page, SPAN, Shown, WIDTH, Weight, assert_same, shell,
     },
+    pipeline_cache_lifecycle::CacheFiles,
     present_runtime_contract::{drain_outcomes, threaded_parts_beside_locked},
     support,
 };
@@ -40,6 +41,20 @@ struct Window {
 impl Window {
     fn open(shown: Shown) -> Self {
         let renderer = support::headless_renderer_beside_locked().expect("the test needs a GPU");
+        Self::of(renderer, shown)
+    }
+
+    // The window of an app that starts and compiles in the background. What it
+    // recorded in earlier starts is built.
+    fn start(shown: Shown) -> Self {
+        let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+        let renderer = support::headless_renderer_compiling_in_background_for_beside_locked(format);
+        let renderer = renderer.expect("the test needs a GPU");
+        support::wait_for_background_compiler_idle();
+        Self::of(renderer, shown)
+    }
+
+    fn of(renderer: WgpuRenderer, shown: Shown) -> Self {
         let mut shell = shell(renderer, shown);
         let device = shell.renderer().try_device().expect("device").clone();
         let (texture, view) = support::swapchain_target(&device, WIDTH, HEIGHT);
@@ -212,6 +227,21 @@ fn a_capture_while_a_painting_runs_is_complete() {
     window.settle();
     let settled = settled(shown(Weight::Light), &[]);
     assert_same("the window after it", &settled, &window.picture());
+}
+
+#[test]
+fn a_small_shader_draws_without_bands_at_every_start() {
+    let _lock = support::gpu_test_lock();
+    let whole = settled((Page::Tail, Weight::Light, 1.0), &[]);
+    let files = CacheFiles::new();
+    files.select("small-shader.bin");
+    for start in ["the first start", "the second start"] {
+        let mut window = Window::start((Page::Tail, Weight::Bounded, 1.0));
+        window.settle();
+        let bands = window.bands.iter().sum::<u32>();
+        assert_eq!(bands, 0, "{start}: four rounds at most are no heavy draw");
+        assert_same(start, &whole, &window.picture());
+    }
 }
 
 #[test]
