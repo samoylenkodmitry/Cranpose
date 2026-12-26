@@ -954,7 +954,17 @@ async function explainerScrollInvariant() {
     try {
         await open("tab=explainer", backend);
         await cdp.until("window.__appFrames >= 3", FIRST_DRAW_WAIT_MS);
-        await pause(400);
+        // The GPU paints the first section's oil in bands between the frames, and
+        // the page asks for frames until the picture is whole. A frozen clock
+        // would stop the bands.
+        await cdp.evaluate(`(async () => {
+            let seen = -1;
+            for (let still = 0, turn = 0; still < 3 && turn < ${FIRST_DRAW_WAIT_MS / 100}; turn++) {
+                still = seen === window.__appFrames ? still + 1 : 0;
+                seen = window.__appFrames;
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+        })()`);
         await cdp.evaluate("window.__clockFrozen = true;");
         await waitPresent();
         const init = await capture();
