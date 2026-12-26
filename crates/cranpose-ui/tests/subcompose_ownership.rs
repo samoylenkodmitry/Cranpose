@@ -210,6 +210,7 @@ fn pool_eviction_keeps_different_precomposed_node_for_same_slot() {
     assert!(harness.state.precomposed().is_empty());
 }
 
+#[derive(Clone, Copy)]
 enum TransferSourceState {
     Active,
     Pooled,
@@ -227,13 +228,27 @@ fn assert_direct_transfer_releases_old_slot(source: TransferSourceState) {
     // Pass 1: slot A is active with node, composition, and callback.
     harness.state.begin_pass();
     harness.state.register_active(slot_a, &[node], &[]);
-    assert!(harness.state.finish_pass().nodes().is_empty());
-    assert_eq!((host_drops.get(), cb_drops.get()), (0, 0));
+    assert!(
+        harness.state.finish_pass().nodes().is_empty(),
+        "initial active pass must dispose nothing"
+    );
+    assert_eq!(
+        (host_drops.get(), cb_drops.get()),
+        (0, 0),
+        "active slot must keep its composition host and callback alive"
+    );
 
     if matches!(source, TransferSourceState::Pooled) {
         harness.state.begin_pass();
-        assert!(harness.state.finish_pass().nodes().is_empty());
-        assert_eq!(harness.state.reusable(), vec![node]);
+        assert!(
+            harness.state.finish_pass().nodes().is_empty(),
+            "moving slot A into the reuse pool must dispose nothing"
+        );
+        assert_eq!(
+            harness.state.reusable(),
+            vec![node],
+            "omitted slot A must enter the reuse pool"
+        );
     }
 
     // Directly transfer node to slot B without calling take_node_from_reusables.
@@ -250,8 +265,15 @@ fn assert_direct_transfer_releases_old_slot(source: TransferSourceState) {
         .expect("dispose released slot host");
 
     assert_eq!(unmounts.get(), 0, "transferred live node stays mounted");
-    assert_eq!(harness.state.active_slot_for_node(node), Some(slot_b));
-    assert!(!harness.state.slot_is_retained(slot_a));
+    assert_eq!(
+        harness.state.active_slot_for_node(node),
+        Some(slot_b),
+        "slot B must own the transferred node"
+    );
+    assert!(
+        !harness.state.slot_is_retained(slot_a),
+        "old slot A must no longer be retained after direct transfer"
+    );
     assert_eq!(
         cb_drops.get(),
         1,

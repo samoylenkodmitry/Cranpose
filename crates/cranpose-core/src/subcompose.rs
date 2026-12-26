@@ -506,7 +506,11 @@ impl SubcomposeState {
     fn release_slot_nodes(&mut self, slot_id: SlotId, nodes: &[NodeId]) {
         for &old_node in nodes {
             if let Some(previous) = self.node_owners.remove(&old_node) {
-                debug_assert_eq!(previous.slot(), slot_id);
+                debug_assert_eq!(
+                    previous.slot(),
+                    slot_id,
+                    "slot {slot_id:?} held node {old_node:?} owned by {previous:?}",
+                );
                 if matches!(previous, NodeOwner::Reusable(_)) {
                     let _: Option<SlotId> = self.pool.remove_node(old_node);
                     self.decrement_reusable_slot(slot_id);
@@ -663,7 +667,11 @@ impl SubcomposeState {
         let previous = self
             .node_owners
             .insert(node_id, NodeOwner::Claimed(new_slot));
-        debug_assert_eq!(previous, Some(NodeOwner::Reusable(old_slot)));
+        debug_assert_eq!(
+            previous,
+            Some(NodeOwner::Reusable(old_slot)),
+            "pooled node {node_id:?} moved from {old_slot:?} had unexpected owner {previous:?}",
+        );
         let _: Option<NodeOwner> = previous;
         if old_slot == new_slot {
             self.clear_exact_reactivation(new_slot);
@@ -750,7 +758,11 @@ impl SubcomposeState {
         let content_type = record.content_type;
         for &node in nodes {
             let previous = self.node_owners.insert(node, NodeOwner::Reusable(slot));
-            debug_assert_eq!(previous, Some(NodeOwner::Active(slot)));
+            debug_assert_eq!(
+                previous,
+                Some(NodeOwner::Active(slot)),
+                "active slot {slot:?} recycled node {node:?} with unexpected owner {previous:?}",
+            );
             let _: Option<NodeOwner> = previous;
         }
         record.reusable_nodes += nodes.len();
@@ -944,7 +956,11 @@ impl SubcomposeState {
             if let Some(nodes) = self.precomposed_nodes.remove(&slot) {
                 for node in nodes {
                     let previous = self.node_owners.remove(&node);
-                    debug_assert_eq!(previous, Some(NodeOwner::Precomposed(slot)));
+                    debug_assert_eq!(
+                        previous,
+                        Some(NodeOwner::Precomposed(slot)),
+                        "precomposed node {node:?} drained from {slot:?} had unexpected owner {previous:?}",
+                    );
                     let _: Option<NodeOwner> = previous;
                     self.precomposed_count = self.precomposed_count.saturating_sub(1);
                     disposed.nodes.push(node);
