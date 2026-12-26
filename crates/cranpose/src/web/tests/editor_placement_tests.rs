@@ -4,7 +4,7 @@ use cranpose_ui::{
 };
 use cranpose_ui_graphics::ProjectiveTransform;
 
-use super::{active_editor_rect, clamp_rect_to_bounds, quantize_css_rect};
+use super::{active_editor_rect, clamp_rect_to_bounds, css_rects_match};
 
 fn state(text: &str, sel: (usize, usize)) -> ImeEditorState {
     ImeEditorState {
@@ -71,8 +71,12 @@ fn falls_back_to_field_bounds_for_multiline_text_and_quantizes_changes() {
         active_editor_rect(None, Some(&editor), Some(bounds)),
         Some(bounds)
     );
-    assert_eq!(
-        quantize_css_rect([12.344, 56.789, 2.0, 24.0]),
-        [1234, 5679, 200, 2400]
-    );
+    assert!(css_rects_match(
+        [12.344, 56.789, 2.0, 24.0],
+        [12.349, 56.791, 2.0, 24.0]
+    ));
+    assert!(!css_rects_match(
+        [12.344, 56.789, 2.0, 24.0],
+        [13.0, 56.789, 2.0, 24.0]
+    ));
 }

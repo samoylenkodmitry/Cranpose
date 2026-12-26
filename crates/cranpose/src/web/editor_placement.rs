@@ -36,8 +36,16 @@ pub(crate) fn active_editor_rect(
                     .text
                     .floor_char_boundary(state.selection_start.min(len));
                 let end = state.text.floor_char_boundary(state.selection_end.min(len));
-                let start_char = state.text[..start.min(end)].chars().count();
-                let end_char = state.text[..start.max(end)].chars().count();
+                let start_char = state
+                    .text
+                    .char_indices()
+                    .take_while(|(byte, _)| *byte < start.min(end))
+                    .count();
+                let end_char = state
+                    .text
+                    .char_indices()
+                    .take_while(|(byte, _)| *byte < start.max(end))
+                    .count();
                 geom.range_rect(start_char, end_char)
             }
             None => geom.range_rect(0, geom.caret_xs.len().saturating_sub(1)),
@@ -50,8 +58,10 @@ pub(crate) fn active_editor_rect(
     field_bounds
 }
 
-pub(crate) fn quantize_css_rect(rect: [f64; 4]) -> [i64; 4] {
-    rect.map(|value| (value * 100.0).round() as i64)
+pub(crate) fn css_rects_match(a: [f64; 4], b: [f64; 4]) -> bool {
+    a.into_iter()
+        .zip(b)
+        .all(|(lhs, rhs)| (lhs - rhs).abs() < 0.01)
 }
 
 #[cfg(test)]

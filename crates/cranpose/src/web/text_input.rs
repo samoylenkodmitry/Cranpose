@@ -26,7 +26,7 @@ use web_sys::{
 
 use super::{
     accessibility::{MirrorLinks, Placement, node_id_attribute, on_live_tree},
-    editor_placement::{active_editor_rect, quantize_css_rect},
+    editor_placement::{active_editor_rect, css_rects_match},
     renderer::WebRenderer,
     text_span::changed_span,
 };
@@ -632,8 +632,8 @@ pub(crate) struct WebTextInput {
     editor_kind: Cell<Option<EditorKind>>,
     /// The field as the hidden editor last showed it.
     shown: RefCell<Option<ImeEditorState>>,
-    // Last placed CSS rectangle quantized to 0.01 px to skip redundant DOM writes.
-    placed: Cell<Option<[i64; 4]>>,
+    // Last placed CSS rectangle to skip redundant DOM writes.
+    placed: Cell<Option<[f64; 4]>>,
 }
 
 impl WebTextInput {
@@ -715,11 +715,14 @@ impl WebTextInput {
             logical.width.max(1.0),
             logical.height.max(1.0),
         ));
-        let quantized = quantize_css_rect(rect);
-        if self.placed.get() == Some(quantized) {
+        if self
+            .placed
+            .get()
+            .is_some_and(|prev| css_rects_match(prev, rect))
+        {
             return Ok(());
         }
-        self.placed.set(Some(quantized));
+        self.placed.set(Some(rect));
         let style = editor.style();
         for (name, value) in ["left", "top", "width", "height"].into_iter().zip(rect) {
             style.set_property(name, &format!("{value}px"))?;

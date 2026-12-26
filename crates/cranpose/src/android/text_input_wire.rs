@@ -36,6 +36,26 @@ pub(crate) struct CursorAnchorSnapshot {
     pub(crate) comp_end_utf16: i32,
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "constructed for native Android floating ActionMode callers and tests"
+    )
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PasteAvailability {
+    Unavailable,
+    Available,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "constructed for native Android floating ActionMode callers and tests"
+    )
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AndroidActionMenuOptions {
     pub(crate) bounds: [i32; 4],
@@ -45,12 +65,46 @@ pub(crate) struct AndroidActionMenuOptions {
     pub(crate) can_select_all: bool,
 }
 
-pub(crate) fn utf16_offset(text: &str, byte_offset: usize) -> i32 {
-    let mut offset = byte_offset.min(text.len());
-    while offset > 0 && !text.is_char_boundary(offset) {
-        offset -= 1;
+impl AndroidActionMenuOptions {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "constructed for native Android floating ActionMode callers and tests"
+        )
+    )]
+    pub(crate) fn from_editor(
+        bounds: [i32; 4],
+        state: &ImeEditorState,
+        paste: PasteAvailability,
+    ) -> Self {
+        let len = state.text.len();
+        let sel = (state.selection_start.min(len), state.selection_end.min(len));
+        let ordered = (sel.0.min(sel.1), sel.0.max(sel.1));
+        let has_selection = ordered.0 < ordered.1;
+        let is_password = state.keyboard_options.keyboard_type.is_password();
+        Self {
+            bounds,
+            can_cut: has_selection && !is_password,
+            can_copy: has_selection && !is_password,
+            can_paste: paste == PasteAvailability::Available,
+            can_select_all: !state.text.is_empty() && ordered != (0, len),
+        }
     }
-    text[..offset].encode_utf16().count() as i32
+}
+
+pub(crate) fn utf16_offset(text: &str, byte_offset: usize) -> i32 {
+    let target = text.floor_char_boundary(byte_offset.min(text.len()));
+    let count: usize = text.get(..target).unwrap_or("").encode_utf16().count();
+    i32::try_from(count).unwrap_or(i32::MAX)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "Android CursorAnchorInfo insertion coordinates are 32-bit floats"
+)]
+fn to_f32(value: f64) -> f32 {
+    value as f32
 }
 
 pub(crate) fn cursor_anchor_from_geometry(
@@ -64,17 +118,20 @@ pub(crate) fn cursor_anchor_from_geometry(
         return None;
     }
     let rect = if let Some(geom) = geometry.filter(|g| !g.caret_xs.is_empty()) {
-        let char_index = state.text[..state.selection_end.min(state.text.len())]
-            .chars()
+        let target = state.selection_end.min(state.text.len());
+        let char_index = state
+            .text
+            .char_indices()
+            .take_while(|(byte, _)| *byte < target)
             .count();
         geom.caret_rect(char_index)
     } else {
         field_bounds?
     };
     let scale = f64::from(scale);
-    let insertion_x = (f64::from(rect.x) * scale - offset_px.0) as f32;
-    let insertion_top = (f64::from(rect.y) * scale - offset_px.1) as f32;
-    let insertion_bottom = (f64::from(rect.y + rect.height) * scale - offset_px.1) as f32;
+    let insertion_x = to_f32(f64::from(rect.x) * scale - offset_px.0);
+    let insertion_top = to_f32(f64::from(rect.y) * scale - offset_px.1);
+    let insertion_bottom = to_f32(f64::from(rect.y + rect.height) * scale - offset_px.1);
     let insertion_baseline = insertion_top + (insertion_bottom - insertion_top) * 0.8;
     if ![
         insertion_x,
@@ -113,13 +170,17 @@ pub(crate) fn delete_surrounding_code_points_bytes(
 ) -> (usize, usize) {
     let start_byte = byte_offset_for_utf16_clamped(text, sel_start_utf16.min(sel_end_utf16));
     let end_byte = byte_offset_for_utf16_clamped(text, sel_start_utf16.max(sel_end_utf16));
-    let before_bytes: usize = text[..start_byte]
+    let before_bytes: usize = text
+        .get(..start_byte)
+        .unwrap_or("")
         .chars()
         .rev()
         .take(before_code_points)
         .map(char::len_utf8)
         .sum();
-    let after_bytes: usize = text[end_byte..]
+    let after_bytes: usize = text
+        .get(end_byte..)
+        .unwrap_or("")
         .chars()
         .take(after_code_points)
         .map(char::len_utf8)
@@ -137,18 +198,22 @@ pub(crate) fn commit_cursor_byte_offset(
         let len = state.text.len();
         let span_start = state
             .composition
-            .map(|(s, e)| s.min(e))
-            .unwrap_or_else(|| state.selection_start.min(state.selection_end))
+            .map_or_else(
+                || state.selection_start.min(state.selection_end),
+                |(s, e)| s.min(e),
+            )
             .min(len);
         utf16_offset(&state.text, span_start)
     });
     let inserted_utf16 = utf16_offset(inserted, inserted.len());
-    let target_utf16 = if new_cursor_position > 0 {
-        start_utf16 + inserted_utf16 + (new_cursor_position - 1)
+    let target_i32 = if new_cursor_position > 0 {
+        start_utf16
+            .saturating_add(inserted_utf16)
+            .saturating_add(new_cursor_position.saturating_sub(1))
     } else {
-        start_utf16 + new_cursor_position
-    }
-    .max(0) as usize;
+        start_utf16.saturating_add(new_cursor_position)
+    };
+    let target_utf16 = usize::try_from(target_i32).unwrap_or(0);
     byte_offset_for_utf16_clamped(after_text, target_utf16)
 }
 
@@ -163,9 +228,10 @@ pub(crate) fn resolve_composing_cursor_bytes(
     let after_utf16 = after_comp.encode_utf16().count();
     let total_utf16 = before_utf16 + comp_utf16 + after_utf16;
     let abs_utf16 = if new_cursor_position > 0 {
+        let extra = usize::try_from(new_cursor_position.saturating_sub(1)).unwrap_or(0);
         before_utf16
             .saturating_add(comp_utf16)
-            .saturating_add((new_cursor_position - 1) as usize)
+            .saturating_add(extra)
             .min(total_utf16)
     } else {
         before_utf16.saturating_sub(new_cursor_position.unsigned_abs() as usize)

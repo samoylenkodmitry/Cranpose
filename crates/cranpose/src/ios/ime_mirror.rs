@@ -300,9 +300,9 @@ pub(crate) fn caret_window_rect(
 pub(crate) fn shift_utf16(text: &str, from: usize, count: isize) -> usize {
     let from = text.floor_char_boundary(from.min(text.len()));
     if count >= 0 {
-        let mut remaining = count as usize;
+        let mut remaining = count.unsigned_abs();
         let mut byte = from;
-        for ch in text[from..].chars() {
+        for ch in text.get(from..).unwrap_or("").chars() {
             if remaining == 0 {
                 break;
             }
@@ -317,7 +317,7 @@ pub(crate) fn shift_utf16(text: &str, from: usize, count: isize) -> usize {
     } else {
         let mut remaining = count.unsigned_abs();
         let mut byte = from;
-        for ch in text[..from].chars().rev() {
+        for ch in text.get(..from).unwrap_or("").chars().rev() {
             if remaining == 0 {
                 break;
             }
@@ -336,12 +336,21 @@ pub(crate) fn utf16_offset(text: &str, from: usize, to: usize) -> isize {
     let from = text.floor_char_boundary(from.min(text.len()));
     let to = text.floor_char_boundary(to.min(text.len()));
     if from <= to {
-        text[from..to].chars().map(|c| c.len_utf16() as isize).sum()
-    } else {
-        -text[to..from]
+        let units: usize = text
+            .get(from..to)
+            .unwrap_or("")
             .chars()
-            .map(|c| c.len_utf16() as isize)
-            .sum::<isize>()
+            .map(char::len_utf16)
+            .sum();
+        isize::try_from(units).unwrap_or(isize::MAX)
+    } else {
+        let units: usize = text
+            .get(to..from)
+            .unwrap_or("")
+            .chars()
+            .map(char::len_utf16)
+            .sum();
+        -isize::try_from(units).unwrap_or(isize::MAX)
     }
 }
 

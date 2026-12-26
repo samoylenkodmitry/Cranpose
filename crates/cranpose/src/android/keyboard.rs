@@ -524,10 +524,12 @@ fn dispatch_set_composing_text(
 ) {
     let resolved = shell.ime_editor_state().map(|state| {
         let len = state.text.len();
-        let (s, e) = state.composition.unwrap_or((
-            state.selection_start.min(state.selection_end),
-            state.selection_start.max(state.selection_end),
-        ));
+        let (s, e) = state.composition.unwrap_or_else(|| {
+            (
+                state.selection_start.min(state.selection_end),
+                state.selection_start.max(state.selection_end),
+            )
+        });
         let start = state.text.floor_char_boundary(s.min(e).min(len));
         let end = state.text.floor_char_boundary(s.max(e).min(len));
         resolve_composing_cursor_bytes(
@@ -562,8 +564,8 @@ fn dispatch_delete_surrounding_code_points(
     let Some(state) = shell.ime_editor_state() else {
         return;
     };
-    let sel_start = utf16_offset(&state.text, state.selection_start).max(0) as usize;
-    let sel_end = utf16_offset(&state.text, state.selection_end).max(0) as usize;
+    let sel_start = usize::try_from(utf16_offset(&state.text, state.selection_start)).unwrap_or(0);
+    let sel_end = usize::try_from(utf16_offset(&state.text, state.selection_end)).unwrap_or(0);
     let (before_bytes, after_bytes) = delete_surrounding_code_points_bytes(
         &state.text,
         sel_start,

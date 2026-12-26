@@ -3,9 +3,10 @@ use cranpose_ui::{KeyboardOptions, Rect, text_field_focus::ImeCaretGeometry};
 use cranpose_ui_graphics::ProjectiveTransform;
 
 use super::{
-    AndroidTextAction, CursorAnchorSnapshot, TEXT_ACTION_COPY, TEXT_ACTION_CUT, TEXT_ACTION_PASTE,
-    TEXT_ACTION_SELECT_ALL, commit_cursor_byte_offset, cursor_anchor_from_geometry,
-    delete_surrounding_code_points_bytes, resolve_composing_cursor_bytes, utf16_offset,
+    AndroidActionMenuOptions, AndroidTextAction, CursorAnchorSnapshot, PasteAvailability,
+    TEXT_ACTION_COPY, TEXT_ACTION_CUT, TEXT_ACTION_PASTE, TEXT_ACTION_SELECT_ALL,
+    commit_cursor_byte_offset, cursor_anchor_from_geometry, delete_surrounding_code_points_bytes,
+    resolve_composing_cursor_bytes, utf16_offset,
 };
 
 fn editor_state(
@@ -153,4 +154,36 @@ fn action_wire_codes_decode_known_actions() {
         Some(AndroidTextAction::SelectAll)
     );
     assert_eq!(AndroidTextAction::from_wire(99), None);
+}
+
+#[test]
+fn action_menu_options_gate_password_and_selection_states() {
+    let normal = editor_state("hello", (1, 4), None);
+    assert_eq!(
+        AndroidActionMenuOptions::from_editor([1, 2, 3, 4], &normal, PasteAvailability::Available),
+        AndroidActionMenuOptions {
+            bounds: [1, 2, 3, 4],
+            can_cut: true,
+            can_copy: true,
+            can_paste: true,
+            can_select_all: true,
+        }
+    );
+
+    let mut secure = normal;
+    secure.keyboard_options.keyboard_type = cranpose_ui::KeyboardType::Password;
+    assert_eq!(
+        AndroidActionMenuOptions::from_editor(
+            [0, 0, 10, 10],
+            &secure,
+            PasteAvailability::Unavailable
+        ),
+        AndroidActionMenuOptions {
+            bounds: [0, 0, 10, 10],
+            can_cut: false,
+            can_copy: false,
+            can_paste: false,
+            can_select_all: true,
+        }
+    );
 }
