@@ -15,6 +15,7 @@ use super::{
 const LEN_MASK: u16 = 0x3FFF;
 const PIXEL_SENSITIVE_BIT: u16 = 1 << 14;
 const CONTAINED_BIT: u16 = 1 << 15;
+const DENSE_ROW_RESERVE_THRESHOLD: usize = 1024;
 
 /// A simple leaf node whose draws and text live directly in its parent record's
 /// item span.
@@ -178,7 +179,7 @@ impl OwnedLeaf {
 pub(crate) struct OwnedLeafRef {
     pub(crate) parent: RecordRef,
     pub(crate) slot: u32,
-    pub(crate) span_gen: u32,
+    pub(crate) span_gen: u16,
 }
 
 // Where a layout node currently lives in a `SceneStore`: either its own record
@@ -200,8 +201,24 @@ pub(crate) enum DrawnAs {
 
 #[derive(Clone, Copy, Default)]
 struct ParentLeaves {
-    span: Span,
-    generation: u32,
+    start: u32,
+    len: u16,
+    generation: u16,
+}
+
+const _: () = assert!(size_of::<ParentLeaves>() == 8, "ParentLeaves stays 8 B");
+
+impl ParentLeaves {
+    #[inline]
+    fn span(self) -> Span {
+        Span::from_raw(self.start, u32::from(self.len))
+    }
+
+    #[inline]
+    fn set_span(&mut self, span: Span) {
+        self.start = span.start();
+        self.len = u16::try_from(span.len()).expect("owned leaf count per parent fits in u16");
+    }
 }
 
 #[derive(Clone, Default)]
@@ -220,20 +237,18 @@ impl OwnedLeaves {
     #[inline]
     pub(super) fn slice(&self, parent: RecordId) -> &[OwnedLeaf] {
         match self.rows.get(parent.index()) {
-            Some(row) if row.span.len() > 0 => self.pool.span(row.span),
+            Some(row) if row.len > 0 => self.pool.span(row.span()),
             _ => &[],
         }
     }
 
     #[inline]
     pub(super) fn has_leaves(&self, parent: RecordId) -> bool {
-        self.rows
-            .get(parent.index())
-            .is_some_and(|row| row.span.len() > 0)
+        self.rows.get(parent.index()).is_some_and(|row| row.len > 0)
     }
 
     #[inline]
-    pub(super) fn generation(&self, parent: RecordId) -> u32 {
+    pub(super) fn generation(&self, parent: RecordId) -> u16 {
         self.rows
             .get(parent.index())
             .map_or(0, |row| row.generation)
@@ -244,14 +259,16 @@ impl OwnedLeaves {
         parent: RecordId,
         leaves: &[OwnedLeaf],
         generation: SpanGeneration,
+        row_capacity_hint: usize,
     ) {
         let index = parent.index();
         if leaves.is_empty() {
             if let Some(row) = self.rows.get_mut(index)
-                && row.span.len() > 0
+                && row.len > 0
             {
-                self.pool.free_span(row.span);
-                row.span = Span::default();
+                self.pool.free_span(row.span());
+                row.start = 0;
+                row.len = 0;
                 if generation == SpanGeneration::Bump {
                     row.generation = row.generation.wrapping_add(1);
                 }
@@ -259,10 +276,15 @@ impl OwnedLeaves {
             return;
         }
         if index >= self.rows.len() {
+            if index >= DENSE_ROW_RESERVE_THRESHOLD && self.rows.capacity() < row_capacity_hint {
+                self.rows
+                    .reserve_exact(row_capacity_hint.saturating_sub(self.rows.len()));
+            }
             self.rows.resize(index + 1, ParentLeaves::default());
         }
         let row = &mut self.rows[index];
-        row.span = self.pool.write(row.span, leaves);
+        let written = self.pool.write(row.span(), leaves);
+        row.set_span(written);
         if generation == SpanGeneration::Bump {
             row.generation = row.generation.wrapping_add(1);
         }
@@ -270,22 +292,23 @@ impl OwnedLeaves {
 
     pub(super) fn update_slot(&mut self, parent: RecordId, slot: usize, leaf: OwnedLeaf) {
         let row = &self.rows[parent.index()];
-        self.pool.span_mut(row.span)[slot] = leaf;
+        self.pool.span_mut(row.span())[slot] = leaf;
     }
 
     pub(super) fn slice_mut(&mut self, parent: RecordId) -> &mut [OwnedLeaf] {
         match self.rows.get(parent.index()) {
-            Some(row) if row.span.len() > 0 => self.pool.span_mut(row.span),
+            Some(row) if row.len > 0 => self.pool.span_mut(row.span()),
             _ => &mut [],
         }
     }
 
     pub(super) fn clear_row(&mut self, parent: RecordId) {
         if let Some(row) = self.rows.get_mut(parent.index())
-            && row.span.len() > 0
+            && row.len > 0
         {
-            self.pool.free_span(row.span);
-            row.span = Span::default();
+            self.pool.free_span(row.span());
+            row.start = 0;
+            row.len = 0;
             row.generation = row.generation.wrapping_add(1);
         }
     }
@@ -302,11 +325,14 @@ impl OwnedLeaves {
     }
 
     pub(super) fn trim(&mut self) {
-        while matches!(self.rows.last(), Some(row) if row.span.len() == 0 && row.generation == 0) {
+        while matches!(self.rows.last(), Some(row) if row.len == 0 && row.generation == 0) {
             self.rows.pop();
         }
-        self.pool
-            .pack(self.rows.iter_mut().map(|row| &mut row.span));
+        self.pool.pack_mapped(
+            self.rows.iter_mut(),
+            |row| row.span(),
+            |row, span| row.set_span(span),
+        );
         self.rows.trim_growth_slack();
         self.pool.trim_growth_slack();
     }
@@ -314,7 +340,7 @@ impl OwnedLeaves {
     pub(super) fn max_span_len(&self) -> usize {
         self.rows
             .iter()
-            .map(|row| row.span.len())
+            .map(|row| usize::from(row.len))
             .max()
             .unwrap_or(0)
     }
@@ -414,7 +440,8 @@ impl SceneStore {
         leaves: &[OwnedLeaf],
         generation: SpanGeneration,
     ) {
-        self.owned_leaves.write(parent, leaves, generation);
+        self.owned_leaves
+            .write(parent, leaves, generation, self.tree.capacity());
         for (slot, leaf) in leaves.iter().enumerate() {
             self.node_records.claim_owned(
                 parent,
@@ -446,7 +473,8 @@ impl SceneStore {
             self.tree[index].items = self.items.write(Span::default(), items);
         }
         if !leaves.is_empty() {
-            self.owned_leaves.write(id, leaves, SpanGeneration::Keep);
+            self.owned_leaves
+                .write(id, leaves, SpanGeneration::Keep, self.tree.capacity());
             for (slot, leaf) in leaves.iter().enumerate() {
                 self.node_records.claim_owned(
                     id,

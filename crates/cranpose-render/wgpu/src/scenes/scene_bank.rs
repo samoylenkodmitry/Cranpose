@@ -6,6 +6,7 @@
 use std::{ops::Range, sync::Arc};
 
 use cranpose_core::{NodeId, collections::growth_slack::GrowthSlack};
+use cranpose_render_common::scene_store::SolidFill;
 use cranpose_ui_graphics::{DrawPrimitive, Point, Recorded, ShapeRecorder};
 
 use super::{
@@ -18,8 +19,9 @@ use crate::{
     retained_pass::{RetainedChunkRef, RetainedSpan},
     scene::{
         BackdropLayer, DRAW_OP_TAG_IMAGE, DRAW_OP_TAG_RETAINED_CHUNK, DRAW_OP_TAG_RRECT_SHADOW,
-        DRAW_OP_TAG_RUN, DRAW_OP_TAG_SHADOW, DRAW_OP_TAG_TEXT, DrawOp, EffectLayer, ImageDraw,
-        Placement, RRectShadowDraw, RunDraw, ShadowDraw, TextDraw,
+        DRAW_OP_TAG_RUN, DRAW_OP_TAG_SHADOW, DRAW_OP_TAG_SOLID_FILL, DRAW_OP_TAG_TEXT, DrawOp,
+        EffectLayer, ImageDraw, Placement, RRectShadowDraw, RunDraw, ShadowDraw, SolidFillDraw,
+        TextDraw,
     },
 };
 
@@ -43,6 +45,7 @@ impl Default for LooseRun {
 #[derive(Default)]
 pub(crate) struct SceneBank {
     pub(super) runs: Vec<RunDraw>,
+    pub(super) solid_fills: Vec<SolidFillDraw>,
     pub(super) images: Vec<ImageDraw>,
     pub(super) texts: Vec<TextDraw>,
     pub(super) shadow_draws: Vec<ShadowDraw>,
@@ -106,6 +109,7 @@ impl DrawIndex {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ListMarks {
     pub(super) runs: usize,
+    pub(super) solid_fills: usize,
     pub(super) images: usize,
     pub(super) texts: usize,
     pub(super) shadow_draws: usize,
@@ -128,6 +132,7 @@ pub(crate) struct LayerNode {
 
 const NO_MARKS: ListMarks = ListMarks {
     runs: 0,
+    solid_fills: 0,
     images: 0,
     texts: 0,
     shadow_draws: 0,
@@ -292,6 +297,15 @@ impl SceneBank {
         self.push_drawn(run, |bank| &mut bank.runs, DRAW_OP_TAG_RUN);
     }
 
+    pub(crate) fn push_solid_fill(&mut self, fill: SolidFill, placement: Placement) {
+        self.flush_loose();
+        self.push_drawn(
+            SolidFillDraw { fill, placement },
+            |bank| &mut bank.solid_fills,
+            DRAW_OP_TAG_SOLID_FILL,
+        );
+    }
+
     pub(crate) fn push_image(&mut self, draw: ImageDraw) {
         self.flush_loose();
         let draw = ImageDraw {
@@ -347,6 +361,7 @@ impl SceneBank {
     pub(super) fn marks(&self) -> ListMarks {
         ListMarks {
             runs: self.runs.len(),
+            solid_fills: self.solid_fills.len(),
             images: self.images.len(),
             texts: self.texts.len(),
             shadow_draws: self.shadow_draws.len(),
@@ -370,6 +385,7 @@ impl SceneBank {
     fn truncate_keeping(&mut self, marks: &ListMarks, (shadow_limit, loose_limit): (usize, usize)) {
         self.recycle_shadows(marks.shadow_draws, shadow_limit);
         self.recycle_loose_runs(marks.runs, loose_limit);
+        self.solid_fills.truncate(marks.solid_fills);
         self.images.truncate(marks.images);
         self.texts.truncate(marks.texts);
         self.rrect_shadows.truncate(marks.rrect_shadows);
@@ -470,6 +486,7 @@ impl SceneBank {
     // Gives back the room past the lists' draws, past an eighth of them.
     fn give_back_room(&mut self) {
         self.runs.trim_growth_slack();
+        self.solid_fills.trim_growth_slack();
         self.images.trim_growth_slack();
         self.texts.trim_growth_slack();
         self.shadow_draws.trim_growth_slack();
@@ -513,6 +530,7 @@ impl SceneBank {
     fn room(&self) -> (usize, usize) {
         [
             room(&self.runs),
+            room(&self.solid_fills),
             room(&self.images),
             room(&self.texts),
             room(&self.shadow_draws),

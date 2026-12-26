@@ -15,7 +15,7 @@ use super::{
     ChildOrder, ChunkedSlab, Facts, GeoRecord, HashCache, Item, ItemKind, ItemLists, Journal,
     JournalEntry, JournalRead, LayerProps, LayerRef, NodeRecords, OwnedLeaves, Reach, RecordEvent,
     RecordEvents, RecordFlags, RecordKind, RecordNode, RecordSeed, RowStates, ShapeChunks,
-    ShapeRun, Slab, Span, SpanPool, TreeRecord, WarmRecord, recordings::Recordings,
+    ShapeRun, Slab, SolidFill, Span, SpanPool, TreeRecord, WarmRecord, recordings::Recordings,
 };
 #[cfg(feature = "window-damage")]
 use super::{ReachState, own_marks};
@@ -51,6 +51,7 @@ pub struct SceneStore {
     pub(super) draws: Slab<DrawPrimitiveNode>,
     pub(super) texts: ChunkedSlab<TextPrimitiveNode>,
     pub(super) runs: Slab<DrawRunNode>,
+    pub(super) solid_fills: ChunkedSlab<SolidFill>,
     pub(super) shape_runs: ChunkedSlab<ShapeRun>,
     pub(super) shape_chunks: ShapeChunks,
     pub(super) hashes: HashCache,
@@ -122,6 +123,7 @@ impl SceneStore {
             draws: Slab::default(),
             texts: Slab::default(),
             runs: Slab::default(),
+            solid_fills: Slab::default(),
             shape_runs: Slab::default(),
             shape_chunks: ShapeChunks::default(),
             hashes: HashCache::default(),
@@ -620,7 +622,7 @@ impl SceneStore {
                     self.keep_released(run.command, &run.recording);
                 }
             }
-            ItemKind::Shape => self.remove_shapes(item.index()),
+            ItemKind::Shape => self.remove_shape_item(item),
         }
     }
 

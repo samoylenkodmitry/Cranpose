@@ -1,9 +1,9 @@
-use std::{hash::Hasher, ops::Range, rc::Rc};
+use std::{ops::Range, rc::Rc};
 
 use cranpose_core::{NodeId, RecordId};
 use cranpose_ui::{BackgroundDraw, Color, DrawCommand, Point, Rect, Size};
 use cranpose_ui_graphics::{
-    CommandRecording, CornerRadii, DrawGroup, DrawPlacement, FxHasher, GraphicsLayer, RecordLane,
+    CommandRecording, CornerRadii, DrawGroup, DrawPlacement, GraphicsLayer, RecordLane,
 };
 
 use super::{
@@ -583,13 +583,7 @@ fn update_reused_background_shape(
     shape: (Rect, Option<CornerRadii>),
     color: Color,
 ) -> Item {
-    let print = background_print(shape, color);
-    if store.shapes_print(item) != print {
-        store.redraw_shapes(record, item, print, |recorder| {
-            BackgroundDraw::record_shape(color, shape, recorder);
-        });
-    }
-    item
+    store.update_background_shapes(record, item, shape.0, shape.1, color)
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), inline)]
@@ -730,32 +724,7 @@ pub(super) fn add_background_shape_with_coverage(
     shape: (Rect, Option<CornerRadii>),
     color: Color,
 ) -> (Item, Option<Rect>) {
-    let print = background_print(shape, color);
-    store.add_background_shapes(print, shape.0, shape.1, color)
-}
-
-// A hash of a background's shape: its rect, its corners when they are
-// round, and its color. Two numbers take one word: a fold of a word costs a
-// 32-bit target several multiplies.
-fn background_print(
-    (rect, radii): (Rect, Option<CornerRadii>),
-    Color(red, green, blue, alpha): Color,
-) -> u64 {
-    let pair = |a: f32, b: f32| u64::from(a.to_bits()) << 32 | u64::from(b.to_bits());
-    let mut print = FxHasher::default();
-    for word in [
-        pair(rect.x, rect.y),
-        pair(rect.width, rect.height),
-        pair(red, green),
-        pair(blue, alpha),
-    ] {
-        print.write_u64(word);
-    }
-    if let Some(radii) = radii {
-        print.write_u64(pair(radii.top_left, radii.top_right));
-        print.write_u64(pair(radii.bottom_right, radii.bottom_left));
-    }
-    print.finish()
+    store.add_background_shapes(shape.0, shape.1, color)
 }
 
 // Records `command`, the command `id`, anew into storage its kept

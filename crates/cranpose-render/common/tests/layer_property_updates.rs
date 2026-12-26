@@ -83,7 +83,7 @@ fn graph_output(
             ItemRef::Text(text) => {
                 texts.push((
                     text.node_id(),
-                    transform.bounds_for_rect(text.rect),
+                    transform.bounds_for_rect(text.rect()),
                     text.render_text.text().to_owned(),
                 ));
                 continue;

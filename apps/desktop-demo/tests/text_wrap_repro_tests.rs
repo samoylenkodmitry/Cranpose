@@ -80,9 +80,9 @@ fn repro_screen_paragraphs_paint_the_height_they_measured() {
              {measured_height}"
         );
         assert!(
-            (painted.rect.height - measured_height).abs() < 0.5,
+            (painted.rect().height - measured_height).abs() < 0.5,
             "{needle:?} painted {:.2} tall into a box layout measured at {measured_height:.2}",
-            painted.rect.height
+            painted.rect().height
         );
     }
 }
