@@ -298,7 +298,9 @@ impl DrawCosts for EstimatedDrawCosts {
             source: draw.source,
             operations_per_ms: told,
         };
-        self.note(&mut known, pace)
+        let noted = self.note(&mut known, pace);
+        drop(known);
+        noted
     }
 
     fn bands(self: Arc<Self>, source: u64, size: (u32, u32)) -> Box<dyn DrawBands> {
