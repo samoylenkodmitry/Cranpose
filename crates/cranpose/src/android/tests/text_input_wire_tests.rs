@@ -52,7 +52,12 @@ fn cursor_anchor_computes_physical_marker_and_composing_span() {
 #[test]
 fn cursor_anchor_falls_back_to_field_bounds_when_caret_geometry_missing() {
     let state = editor_state("line1\nline2", (2, 2), None);
-    let bounds = Rect::new(12.0, 40.0, 200.0, 80.0);
+    let bounds = Rect {
+        x: 12.0,
+        y: 40.0,
+        width: 200.0,
+        height: 80.0,
+    };
     let snapshot = cursor_anchor_from_geometry(&state, None, Some(bounds), 1.5, (0.0, 0.0))
         .expect("fallback cursor anchor");
     assert_eq!(snapshot.insertion_x, 18.0);

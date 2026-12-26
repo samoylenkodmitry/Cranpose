@@ -350,7 +350,9 @@ fn ops() -> &'static Mutex<Vec<ImeOp>> {
     Q.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-pub(crate) fn apply_ime_ops(shell: &mut cranpose_app_shell::AppShell<crate::WgpuRenderer>) {
+pub(crate) fn apply_ime_ops(
+    shell: &mut cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>,
+) {
     for op in take_ime_ops() {
         match op {
             ImeOp::Replace(start, end, text) => {

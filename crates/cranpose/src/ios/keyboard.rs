@@ -32,7 +32,7 @@ use super::{
     clipboard::{pasteboard_has_strings, read_pasteboard_text, write_pasteboard_text},
     hardware_keys::HardwareKeysView,
     ime_mirror::{
-        DelegateChange, ImeMirrorState, byte_for_point, caret_window_rect, mutate_mirror, queue_op,
+        DelegateChange, ImeMirrorState, byte_for_point, caret_window_rect, mutate_mirror,
         range_window_rect, read_caret_geom, read_field_bounds, set_keyboard_hiding, shift_utf16,
         sync_mirror_state, utf16_offset, with_mirror,
     },
@@ -631,21 +631,7 @@ define_class!(
             &self,
             range: &UITextRange,
         ) -> Retained<NSArray<UITextSelectionRect>> {
-            let (s, e) = TextRange::bounds(range);
-            if s >= e {
-                return NSArray::new();
-            }
-            let geom = read_caret_geom();
-            let bounds = read_field_bounds();
-            let Some(window_rect) =
-                with_mirror(|m| range_window_rect(geom.as_ref(), bounds, &m.text, s, e))
-            else {
-                return NSArray::new();
-            };
-            let rect = self.view_rect_from_window(native_rect(window_rect));
-            let sel_rect = SelectionRect::make(rect, true, true, self.mtm());
-            let base: Retained<UITextSelectionRect> = unsafe { Retained::cast_unchecked(sel_rect) };
-            NSArray::from_retained_slice(&[base])
+            self.selection_rects_impl(range)
         }
 
         #[unsafe(method_id(closestPositionToPoint:))]
@@ -690,20 +676,14 @@ define_class!(
 
         #[unsafe(method(canPerformAction:withSender:))]
         fn can_perform_action(&self, action: Sel, sender: Option<&AnyObject>) -> bool {
-            if action == sel!(cut:) || action == sel!(copy:) {
-                return with_mirror(ImeMirrorState::can_cut_or_copy);
+            if let Some(allowed) = self.handles_edit_action(action) {
+                allowed
+            } else {
+                // SAFETY: forwarding unhandled responder actions up the UIView chain.
+                let handled: bool =
+                    unsafe { msg_send![super(self), canPerformAction: action, withSender: sender] };
+                handled
             }
-            if action == sel!(paste:) {
-                return pasteboard_has_strings();
-            }
-            if action == sel!(selectAll:) {
-                return with_mirror(ImeMirrorState::can_select_all);
-            }
-            if action == sel!(delete:) {
-                return with_mirror(ImeMirrorState::can_delete);
-            }
-            // SAFETY: forwarding unhandled responder actions up the UIView chain.
-            unsafe { msg_send![super(self), canPerformAction: action, withSender: sender] }
         }
 
         #[unsafe(method(cut:))]
@@ -787,6 +767,38 @@ impl KeyInputView {
                 (window_point.x as f32, window_point.y as f32),
             )
         }))
+    }
+
+    fn selection_rects_impl(&self, range: &UITextRange) -> Retained<NSArray<UITextSelectionRect>> {
+        let (s, e) = TextRange::bounds(range);
+        if s >= e {
+            return NSArray::new();
+        }
+        let geom = read_caret_geom();
+        let bounds = read_field_bounds();
+        let Some(window_rect) =
+            with_mirror(|m| range_window_rect(geom.as_ref(), bounds, &m.text, s, e))
+        else {
+            return NSArray::new();
+        };
+        let rect = self.view_rect_from_window(native_rect(window_rect));
+        let sel_rect = SelectionRect::make(rect, true, true, self.mtm());
+        let base: Retained<UITextSelectionRect> = unsafe { Retained::cast_unchecked(sel_rect) };
+        NSArray::from_retained_slice(&[base])
+    }
+
+    fn handles_edit_action(&self, action: Sel) -> Option<bool> {
+        if action == sel!(cut:) || action == sel!(copy:) {
+            Some(with_mirror(ImeMirrorState::can_cut_or_copy))
+        } else if action == sel!(paste:) {
+            Some(pasteboard_has_strings())
+        } else if action == sel!(selectAll:) {
+            Some(with_mirror(ImeMirrorState::can_select_all))
+        } else if action == sel!(delete:) {
+            Some(with_mirror(ImeMirrorState::can_delete))
+        } else {
+            None
+        }
     }
 
     fn view_rect_from_window(&self, window_rect: CGRect) -> CGRect {

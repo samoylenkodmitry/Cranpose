@@ -139,13 +139,34 @@ fn selection_rect_uses_caret_geom_and_falls_back_to_field_bounds() {
         line_height: 22.0,
         local_to_window: ProjectiveTransform::identity(),
     };
-    let bounds = Rect::new(8.0, 48.0, 180.0, 60.0);
+    let bounds = Rect {
+        x: 8.0,
+        y: 48.0,
+        width: 180.0,
+        height: 60.0,
+    };
 
     let sel = range_window_rect(Some(&geom), Some(bounds), "ab", 1, 2).expect("range rect");
-    assert_eq!(sel, Rect::new(20.0, 50.0, 14.0, 22.0));
+    assert_eq!(
+        sel,
+        Rect {
+            x: 20.0,
+            y: 50.0,
+            width: 14.0,
+            height: 22.0,
+        }
+    );
 
     let caret = caret_window_rect(Some(&geom), Some(bounds), "ab", 1).expect("caret rect");
-    assert_eq!(caret, Rect::new(20.0, 50.0, 2.0, 22.0));
+    assert_eq!(
+        caret,
+        Rect {
+            x: 20.0,
+            y: 50.0,
+            width: 2.0,
+            height: 22.0,
+        }
+    );
 
     // Multi-line fields have empty/missing caret_geom and fall back to field_bounds.
     assert_eq!(
