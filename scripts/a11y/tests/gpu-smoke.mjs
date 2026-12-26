@@ -887,6 +887,19 @@ async function explainerScrollInvariant() {
         mobile: false,
     });
     const waitPresent = () => cdp.evaluate("new Promise(r => window.__origRaf(() => window.__origRaf(r)))");
+    // The GPU paints a heavy shader in bands between the frames, and the page
+    // asks for frames until the picture is whole. A frozen clock would stop the
+    // bands, so they end before it freezes.
+    const pageRests = () => cdp.evaluate(`(async () => {
+        let seen = -1;
+        let still = 0;
+        for (let turn = 0; still < 3 && turn < ${FIRST_DRAW_WAIT_MS / 100}; turn++) {
+            still = seen === window.__appFrames ? still + 1 : 0;
+            seen = window.__appFrames;
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        return still;
+    })()`);
     const capture = async () => {
         const { data } = await cdp.send("Page.captureScreenshot", {
             format: "png",
@@ -954,7 +967,7 @@ async function explainerScrollInvariant() {
     try {
         await open("tab=explainer", backend);
         await cdp.until("window.__appFrames >= 3", FIRST_DRAW_WAIT_MS);
-        await pause(400);
+        await pageRests();
         await cdp.evaluate("window.__clockFrozen = true;");
         await waitPresent();
         const init = await capture();
@@ -1007,7 +1020,7 @@ async function explainerScrollInvariant() {
             logStep(`(explainer-scroll:${section.name})`);
             await cdp.evaluate("window.__clockFrozen = false;");
             await scrollTo(section.y);
-            await pause(400);
+            await pageRests();
             if (backend === "webgpu") {
                 await cdp.until("window.__pendingPipelines === 0", FIRST_DRAW_WAIT_MS);
             }
