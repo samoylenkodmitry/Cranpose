@@ -12,6 +12,9 @@ mod dispose_order;
 mod effect_cancellation;
 mod effects_and_frames;
 mod emit_in_place;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "support/finish.rs"]
+mod finish;
 #[cfg(feature = "fixed-hash-seed")]
 mod fixed_hash_seed;
 mod global_writes;
@@ -46,6 +49,7 @@ mod scene_attachment_scratch;
 mod scope_read_fast_path;
 mod scopes_on_demand;
 mod shadowed_names;
+mod short_delays;
 mod slot_payload_slab;
 mod snapshot_observation;
 mod snapshot_runtime_thread_isolation;
