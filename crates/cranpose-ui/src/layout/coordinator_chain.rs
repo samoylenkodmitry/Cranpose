@@ -189,6 +189,7 @@ impl<'a> CoordinatorFrame<'a> {
         }
     }
 
+    #[inline]
     fn note_link(&self, own: AlignmentLines, offset: f32) {
         match &self.lines {
             ChainLines::Local(lines) => {

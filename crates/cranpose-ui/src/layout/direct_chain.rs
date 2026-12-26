@@ -364,8 +364,6 @@ impl DirectMeasure {
         }
     }
 
-    #[cold]
-    #[inline(never)]
     fn leave_many(
         &mut self,
         slice: &[super::coordinator_node::CoordinatorNode],
@@ -444,25 +442,13 @@ impl DirectMeasure {
         (asked, density): (AskHold, f32),
     ) {
         if asked == AskHold::Compute {
-            self.wrap_hold(element, outer, size, density);
+            let wrapped = WrappedHold {
+                size: self.size,
+                hold: self.hold,
+            };
+            self.hold = element.measure_hold(density, *outer, size, wrapped);
         }
         self.size = size;
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn wrap_hold(
-        &mut self,
-        element: &impl PlainLayout,
-        outer: &Constraints,
-        size: Size,
-        density: f32,
-    ) {
-        let wrapped = WrappedHold {
-            size: self.size,
-            hold: self.hold,
-        };
-        self.hold = element.measure_hold(density, *outer, size, wrapped);
     }
 
     #[inline]

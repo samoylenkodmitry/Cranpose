@@ -42,9 +42,9 @@ const FLAG_SLICES_STALE: u8 = 1 << 7;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InvalidationDispatch {
     Full,
+    KeepLayout,
     KeepSlices,
     KeepSlicesAndLayout,
-    KeepLayout,
 }
 
 impl InvalidationDispatch {
@@ -410,10 +410,7 @@ impl LayoutNode {
                 InvalidationKind::Layout => {
                     if has_capability(NodeCapabilities::LAYOUT) {
                         if dispatch.marks_layout_sync() {
-                            self.parts.cache().mark_modifier_dirty();
-                            if has_capability(NodeCapabilities::PARENT_DATA) {
-                                self.parts.record().mark_parent_data_dirty();
-                            }
+                            self.mark_layout_invalidation_sync_dirty(prev_caps, curr_caps);
                         }
                         self.mark_needs_measure();
                         if let Some(id) = self.id.get() {
@@ -456,6 +453,18 @@ impl LayoutNode {
                     }
                 }
             }
+        }
+    }
+
+    #[inline(never)]
+    fn mark_layout_invalidation_sync_dirty(
+        &self,
+        prev_caps: NodeCapabilities,
+        curr_caps: NodeCapabilities,
+    ) {
+        self.parts.cache().mark_modifier_dirty();
+        if (curr_caps | prev_caps).contains(NodeCapabilities::PARENT_DATA) {
+            self.parts.record().mark_parent_data_dirty();
         }
     }
 

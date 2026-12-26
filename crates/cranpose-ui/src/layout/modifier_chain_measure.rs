@@ -638,7 +638,6 @@ fn place_popup_layer(
     ));
 }
 
-#[inline(never)]
 fn measure_through_general_chain(
     (pass, parent): (&LayoutBuilderState, MeasuredParent<'_>),
     children: Measurables<'_>,
