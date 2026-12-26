@@ -159,6 +159,7 @@ ignores:
   - crates/cranpose/src/ios/touch_clock.rs
   - crates/cranpose/src/ios/uri_handler.rs
   - crates/cranpose/src/ios/writable_folder.rs
+  - crates/cranpose/src/desktop/macos_clipboard.rs
   - crates/cranpose/src/desktop/macos_cursor.rs
   - crates/cranpose/src/desktop/macos_menu.rs
   - crates/cranpose/src/desktop/macos_open.rs

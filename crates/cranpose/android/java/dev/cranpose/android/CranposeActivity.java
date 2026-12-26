@@ -3182,51 +3182,8 @@ public class CranposeActivity extends NativeActivity {
                         releaseDropPermissions();
                         cranposeDropPermissions = requestDragAndDropPermissions(event);
                     }
-                    ClipData clip = event.getClipData();
-                    StringBuilder text = new StringBuilder();
-                    StringBuilder html = new StringBuilder();
-                    StringBuilder uris = new StringBuilder();
-                    if (clip != null) {
-                        int count = clip.getItemCount();
-                        for (int i = 0; i < count; i++) {
-                            ClipData.Item item = clip.getItemAt(i);
-                            if (item == null) {
-                                continue;
-                            }
-                            Uri uri = item.getUri();
-                            if (uri != null) {
-                                String mime = getContentResolver().getType(uri);
-                                if (mime == null) {
-                                    mime = "";
-                                }
-                                String name = "content".equalsIgnoreCase(uri.getScheme())
-                                        ? sanitize(displayName(uri, "dropped"))
-                                        : sanitize(uri.getLastPathSegment() == null
-                                                ? "dropped"
-                                                : uri.getLastPathSegment());
-                                uris.append(uri.toString().replace('\t', ' ').replace('\n', ' '))
-                                        .append('\t')
-                                        .append(name.replace('\t', ' ').replace('\n', ' '))
-                                        .append('\t')
-                                        .append(mime.replace('\t', ' ').replace('\n', ' '))
-                                        .append('\n');
-                            }
-                            CharSequence itemText = item.getText();
-                            if (itemText != null && itemText.length() > 0) {
-                                if (text.length() > 0) {
-                                    text.append('\n');
-                                }
-                                text.append(itemText);
-                            }
-                            String itemHtml = item.getHtmlText();
-                            if (itemHtml != null && !itemHtml.isEmpty() && html.length() == 0) {
-                                html.append(itemHtml);
-                            }
-                        }
-                    }
-                    nativeOnDrop(
-                            event.getX(), event.getY(), text.toString(), html.toString(),
-                            uris.toString());
+                    String[] payload = extractClipPayload(event.getClipData(), "dropped");
+                    nativeOnDrop(event.getX(), event.getY(), payload[0], payload[1], payload[2]);
                     return true;
                 }
                 case DragEvent.ACTION_DRAG_ENDED:
@@ -3575,6 +3532,172 @@ public class CranposeActivity extends NativeActivity {
             Thread.currentThread().interrupt();
         }
         return result[0];
+    }
+
+    private String[] extractClipPayload(ClipData clip, String fallbackName) {
+        StringBuilder text = new StringBuilder();
+        StringBuilder html = new StringBuilder();
+        StringBuilder uris = new StringBuilder();
+        if (clip != null) {
+            int count = clip.getItemCount();
+            for (int i = 0; i < count; i++) {
+                ClipData.Item item = clip.getItemAt(i);
+                if (item == null) {
+                    continue;
+                }
+                Uri uri = item.getUri();
+                if (uri != null) {
+                    String mime = getContentResolver().getType(uri);
+                    if (mime == null) {
+                        mime = "";
+                    }
+                    String name = "content".equalsIgnoreCase(uri.getScheme())
+                            ? sanitize(displayName(uri, fallbackName))
+                            : sanitize(uri.getLastPathSegment() == null
+                                    ? fallbackName
+                                    : uri.getLastPathSegment());
+                    uris.append(uri.toString().replace('\t', ' ').replace('\n', ' '))
+                            .append('\t')
+                            .append(name.replace('\t', ' ').replace('\n', ' '))
+                            .append('\t')
+                            .append(mime.replace('\t', ' ').replace('\n', ' '))
+                            .append('\n');
+                }
+                CharSequence itemText = item.getText();
+                if (itemText != null && itemText.length() > 0) {
+                    if (text.length() > 0) {
+                        text.append('\n');
+                    }
+                    text.append(itemText);
+                }
+                String itemHtml = item.getHtmlText();
+                if (itemHtml != null && !itemHtml.isEmpty() && html.length() == 0) {
+                    html.append(itemHtml);
+                }
+            }
+        }
+        return new String[] { text.toString(), html.toString(), uris.toString() };
+    }
+
+    /** Reads text, HTML, and content URIs from the system clipboard as a 3-element
+     * array {@code [text, html, encodedUris]}. Called from Rust over JNI. */
+    public String[] cranposeClipboardGetRich() {
+        final String[][] result = { new String[] { "", "", "" } };
+        final java.util.concurrent.CountDownLatch latch =
+                new java.util.concurrent.CountDownLatch(1);
+        runOnUiThread(() -> {
+            try {
+                ClipboardManager clipboard =
+                        (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard != null && clipboard.hasPrimaryClip()) {
+                    ClipData clip = clipboard.getPrimaryClip();
+                    if (clip != null && clip.getItemCount() > 0) {
+                        String[] extracted = extractClipPayload(clip, "pasted");
+                        if (extracted[0].isEmpty()
+                                && extracted[1].isEmpty()
+                                && extracted[2].isEmpty()) {
+                            CharSequence coerced =
+                                    clip.getItemAt(0).coerceToText(CranposeActivity.this);
+                            if (coerced != null) {
+                                extracted[0] = coerced.toString();
+                            }
+                        }
+                        result[0] = extracted;
+                    }
+                }
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(250, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        return result[0];
+    }
+
+    /** Writes plain text, HTML, or a staged local file to the system clipboard. */
+    public boolean cranposeClipboardSetRich(
+            final String text, final String html, final String filePath) {
+        final boolean hasFile = filePath != null && !filePath.isEmpty();
+        final boolean hasHtml = html != null && !html.isEmpty();
+        final boolean hasText = text != null && !text.isEmpty();
+        if (!hasFile && !hasHtml && !hasText) {
+            return false;
+        }
+        if (hasFile) {
+            try {
+                java.io.File source = new java.io.File(filePath);
+                Uri uri = stageForSharing(
+                        source.getName(), new java.io.FileInputStream(source));
+                runOnUiThread(() -> {
+                    ClipboardManager clipboard =
+                            (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(
+                                ClipData.newUri(getContentResolver(), "cranpose", uri));
+                    }
+                });
+                return true;
+            } catch (IOException error) {
+                android.util.Log.w("cranpose", "clipboard file write failed", error);
+                return false;
+            }
+        }
+        runOnUiThread(() -> {
+            ClipboardManager clipboard =
+                    (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                ClipData clip = hasHtml
+                        ? ClipData.newHtmlText("cranpose", hasText ? text : "", html)
+                        : ClipData.newPlainText("cranpose", text);
+                clipboard.setPrimaryClip(clip);
+            }
+        });
+        return true;
+    }
+
+    /** Encodes RGBA8 pixels to PNG and writes the staged URI to the system clipboard. */
+    public boolean cranposeClipboardSetRgba(
+            final int width, final int height, final byte[] rgba) {
+        if (width <= 0 || height <= 0 || rgba == null || rgba.length != width * height * 4) {
+            return false;
+        }
+        try {
+            int count = width * height;
+            int[] argb = new int[count];
+            for (int i = 0; i < count; i++) {
+                int base = i * 4;
+                int r = rgba[base] & 0xFF;
+                int g = rgba[base + 1] & 0xFF;
+                int b = rgba[base + 2] & 0xFF;
+                int a = rgba[base + 3] & 0xFF;
+                argb[i] = (a << 24) | (r << 16) | (g << 8) | b;
+            }
+            android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
+                    argb, width, height, android.graphics.Bitmap.Config.ARGB_8888);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            boolean compressed = bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out);
+            bitmap.recycle();
+            if (!compressed) {
+                return false;
+            }
+            Uri uri = stageForSharing(
+                    "pasted.png", new java.io.ByteArrayInputStream(out.toByteArray()));
+            runOnUiThread(() -> {
+                ClipboardManager clipboard =
+                        (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(
+                            ClipData.newUri(getContentResolver(), "cranpose", uri));
+                }
+            });
+            return true;
+        } catch (Exception error) {
+            android.util.Log.w("cranpose", "clipboard image write failed", error);
+            return false;
+        }
     }
 
     /** Copies {@code content} to the folder that {@link CranposeShareProvider}

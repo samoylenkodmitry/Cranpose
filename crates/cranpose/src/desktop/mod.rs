@@ -8,6 +8,7 @@ pub(crate) mod apple_pool;
 pub(crate) mod bundled_assets;
 #[cfg(feature = "screen-capture-desktop")]
 pub(crate) mod capture_files;
+pub(crate) mod clipboard;
 pub(crate) mod cursor;
 mod display_mode;
 pub(crate) mod drag_and_drop;
@@ -21,6 +22,8 @@ pub(crate) mod integration;
 pub(crate) mod lifecycle;
 #[cfg(all(feature = "screen-capture-desktop", target_os = "linux"))]
 mod linux_screen_capture;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_clipboard;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_cursor;
 #[cfg(target_os = "macos")]
