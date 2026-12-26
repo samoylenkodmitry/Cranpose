@@ -10,7 +10,7 @@ const PIXELS: f64 = 2_000_000.0;
 const REFRESH: Duration = Duration::from_micros(16_667);
 // The steps of the modelled GPU, and how many of them its clock looks back.
 const STEP: Duration = Duration::from_micros(100);
-const CLOCK_STEPS: u32 = 200;
+const CLOCK_STEPS: u32 = 1000;
 
 fn costs() -> Arc<EstimatedDrawCosts> {
     let costs = EstimatedDrawCosts::default();
@@ -86,9 +86,9 @@ impl Gpu {
             self.steps += 1;
             if self.steps == CLOCK_STEPS {
                 let load = f64::from(self.busy) / f64::from(CLOCK_STEPS);
-                if load > 0.85 {
+                if load > 0.9 {
                     self.clock = (self.clock * 1.25).min(1.0);
-                } else if load < 0.6 {
+                } else if load < 0.8 {
                     self.clock = (self.clock / 1.25).max(self.slowest);
                 }
                 (self.steps, self.busy) = (0, 0);
@@ -324,7 +324,9 @@ impl MovingPage {
             });
             PageMotion::Moves
         };
-        let since = self.time - std::mem::replace(&mut self.last, self.time);
+        // The frames come some milliseconds early or late.
+        let now = self.time + Duration::from_millis([0, 3, 1, 4, 2][self.frames % 5]);
+        let since = now - std::mem::replace(&mut self.last, now);
         if let Some(bands) = bands {
             bands.turn(BandTurn {
                 page,
@@ -346,8 +348,8 @@ fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
         slowest: 1.0,
         ..Gpu::new(whole)
     };
-    // A phone's GPU, slow at first, and one that has its full clock at once,
-    // also under a page that misses every second refresh by itself.
+    // A phone's GPU, which stays slow under the page alone, and one that has its
+    // full clock at once, also under a page that misses every second refresh.
     let pages: [(&str, &dyn Fn() -> Gpu, f64); 3] = [
         ("slow at first", &|| Gpu::new(whole), 7.0),
         ("at its full clock", &full, 7.0),

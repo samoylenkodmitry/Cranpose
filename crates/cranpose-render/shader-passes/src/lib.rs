@@ -14,6 +14,7 @@ mod draw_costs;
 mod facts;
 mod flatten;
 mod fold;
+mod motion_share;
 mod operands;
 mod operations;
 mod shade_alpha;
