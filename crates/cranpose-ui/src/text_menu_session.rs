@@ -12,10 +12,7 @@
 //! applications without text fields or selection containers dead-strip it
 //! completely.
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 use cranpose_ui_graphics::{Point, Rect};
 
@@ -150,28 +147,17 @@ pub trait PlatformTextMenuHandler {
 
 pub(crate) struct PlatformTextMenuState {
     handler: RefCell<Option<Rc<dyn PlatformTextMenuHandler>>>,
-    dismiss_fn: Cell<Option<fn(&Self)>>,
 }
 
 impl PlatformTextMenuState {
     pub(crate) fn new() -> Self {
         Self {
             handler: RefCell::new(None),
-            dismiss_fn: Cell::new(None),
         }
     }
 
     fn set_handler(&self, handler: Option<Rc<dyn PlatformTextMenuHandler>>) {
-        self.dismiss_fn
-            .set(handler.is_some().then_some(Self::dismiss_installed));
         *self.handler.borrow_mut() = handler;
-    }
-
-    fn dismiss_installed(&self) {
-        let handler = self.handler.borrow().clone();
-        if let Some(handler) = handler {
-            handler.dismiss_text_menu();
-        }
     }
 
     fn handler(&self) -> Option<Rc<dyn PlatformTextMenuHandler>> {
@@ -206,10 +192,9 @@ pub(crate) fn present_text_menu(request: TextMenuRequest) -> bool {
 }
 
 pub(crate) fn dismiss_text_menu() {
-    let context =
-        crate::render_state::require_current_app_context("platform text input session access");
-    if let Some(dismiss) = context.text_input_session.menu.dismiss_fn.get() {
-        dismiss(&context.text_input_session.menu);
+    let handler = crate::render_state::with_text_input_session(|state| state.menu.handler());
+    if let Some(handler) = handler {
+        handler.dismiss_text_menu();
     }
 }
 
