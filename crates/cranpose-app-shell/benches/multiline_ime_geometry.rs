@@ -9,7 +9,6 @@ use std::{cell::Cell, hint::black_box, rc::Rc, time::Instant};
 use cranpose_app_shell::AppShell;
 use cranpose_core::{MutableState, location_key, remember, rememberMutableStateOf};
 use cranpose_foundation::text::{TextFieldLineLimits, TextFieldState};
-use cranpose_macros::composable;
 use cranpose_ui::{
     BasicTextFieldOptions, BasicTextFieldWithOptions, Box, BoxSpec, Column, ColumnSpec,
     FocusRequester, Modifier, Size,
@@ -68,16 +67,16 @@ fn note_body() -> String {
         .join("\n")
 }
 
-#[composable]
-fn MultilineNoteRoot(
-    focus: FocusRequester,
-    tick_slot: Rc<Cell<Option<MutableState<usize>>>>,
-    state_slot: Rc<Cell<Option<TextFieldState>>>,
+fn compose_multiline_note(
+    focus: &FocusRequester,
+    tick_slot: &Rc<Cell<Option<MutableState<usize>>>>,
+    state_slot: &Rc<Cell<Option<TextFieldState>>>,
 ) {
     let tick = rememberMutableStateOf(|| 0usize);
     let field = remember(|| TextFieldState::new(note_body())).with(|s| *s);
     tick_slot.set(Some(tick));
     state_slot.set(Some(field));
+    let focus = focus.clone();
     Column(
         Modifier::empty().size(Size::new(VIEWPORT.0 as f32, VIEWPORT.1 as f32)),
         ColumnSpec::default(),
@@ -161,7 +160,7 @@ fn main() {
     let mut shell = AppShell::new_with_size(
         GraphRenderer::default(),
         location_key(file!(), line!(), column!()),
-        move || MultilineNoteRoot(focus_in.clone(), Rc::clone(&tick_in), Rc::clone(&state_in)),
+        move || compose_multiline_note(&focus_in, &tick_in, &state_in),
         VIEWPORT,
         (VIEWPORT.0 as f32, VIEWPORT.1 as f32),
     );

@@ -125,39 +125,42 @@ fn clipboard(robot: &mut Robot) -> Option<String> {
 
 #[test]
 fn a_right_click_on_the_selection_of_a_field_offers_all_that_can_act() {
-    let (mut robot, state) = plain_field(WINDOW_WIDTH);
-    copy_to_clipboard(&mut robot, "four");
-    state.set_selection(TextRange::new(4, 7));
-    let at = after(&mut robot, "one t");
-    right_click(&mut robot, at);
+    for platform in [TextEditingPlatform::Standard, TextEditingPlatform::MacOs] {
+        let (mut robot, state) = plain_field(WINDOW_WIDTH);
+        robot.shell_mut().set_text_editing_platform(platform);
+        copy_to_clipboard(&mut robot, "four");
+        state.set_selection(TextRange::new(4, 7));
+        let at = after(&mut robot, "one t");
+        right_click(&mut robot, at);
 
-    let shown = items(&mut robot);
-    let labels: Vec<&str> = shown.iter().map(|(label, _)| label.as_str()).collect();
-    assert_eq!(labels, ["Cut", "Copy", "Paste", "Select all"]);
-    let (left, right) = (shown[0].1.x, shown[3].1.x + shown[3].1.width);
-    assert!(left < at.0 && at.0 < right, "{left} to {right} at {at:?}");
-    assert!(
-        (at.1 - shown[0].1.y).abs() < 60.0,
-        "the menu stands at the click, {shown:?}"
-    );
+        let shown = items(&mut robot);
+        let labels: Vec<&str> = shown.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(labels, ["Cut", "Copy", "Paste", "Select all"]);
+        let (left, right) = (shown[0].1.x, shown[3].1.x + shown[3].1.width);
+        assert!(left < at.0 && at.0 < right, "{left} to {right} at {at:?}");
+        assert!(
+            (at.1 - shown[0].1.y).abs() < 60.0,
+            "the menu stands at the click, {shown:?}"
+        );
 
-    assert!(
-        !modal_open(&mut robot),
-        "on the web a modal menu takes the focus of the field and with it the menu"
-    );
+        assert!(
+            !modal_open(&mut robot),
+            "on the web a modal menu takes the focus of the field and with it the menu"
+        );
 
-    choose(&mut robot, "Copy");
-    assert_eq!(clipboard(&mut robot).as_deref(), Some("two"));
-    assert_eq!(state.selection(), TextRange::new(4, 7));
-    assert!(items(&mut robot).is_empty(), "an item closes the menu");
+        choose(&mut robot, "Copy");
+        assert_eq!(clipboard(&mut robot).as_deref(), Some("two"));
+        assert_eq!(state.selection(), TextRange::new(4, 7));
+        assert!(items(&mut robot).is_empty(), "an item closes the menu");
 
-    right_click(&mut robot, at);
-    choose(&mut robot, "Cut");
-    assert_eq!(state.text(), "one  three");
-    right_click(&mut robot, (380.0, 205.0));
-    assert!(items(&mut robot).iter().any(|(label, _)| label == "Undo"));
-    choose(&mut robot, "Paste");
-    assert!(state.text().contains("two"), "{}", state.text());
+        right_click(&mut robot, at);
+        choose(&mut robot, "Cut");
+        assert_eq!(state.text(), "one  three");
+        right_click(&mut robot, (380.0, 205.0));
+        assert!(items(&mut robot).iter().any(|(label, _)| label == "Undo"));
+        choose(&mut robot, "Paste");
+        assert!(state.text().contains("two"), "{}", state.text());
+    }
 }
 
 #[test]
@@ -185,15 +188,18 @@ fn a_reader_runs_each_item_as_a_button() {
 
 #[test]
 fn an_item_that_cannot_act_is_left_out() {
-    let (mut robot, state) = plain_field(WINDOW_WIDTH);
-    right_click(&mut robot, (380.0, 205.0));
-    assert_eq!(labels(&mut robot), ["Select all"], "only a caret");
-    choose(&mut robot, "Select all");
-    assert_eq!(state.selection(), TextRange::new(0, TEXT.len()));
+    for platform in [TextEditingPlatform::Standard, TextEditingPlatform::MacOs] {
+        let (mut robot, state) = plain_field(WINDOW_WIDTH);
+        robot.shell_mut().set_text_editing_platform(platform);
+        right_click(&mut robot, (380.0, 205.0));
+        assert_eq!(labels(&mut robot), ["Select all"], "only a caret");
+        choose(&mut robot, "Select all");
+        assert_eq!(state.selection(), TextRange::new(0, TEXT.len()));
 
-    let at = after(&mut robot, "one t");
-    right_click(&mut robot, at);
-    assert_eq!(labels(&mut robot), ["Cut", "Copy"], "the whole text");
+        let at = after(&mut robot, "one t");
+        right_click(&mut robot, at);
+        assert_eq!(labels(&mut robot), ["Cut", "Copy"], "the whole text");
+    }
 }
 
 #[test]

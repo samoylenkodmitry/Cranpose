@@ -199,6 +199,7 @@ impl FieldPointer {
         if !self.selection_holds(pos) {
             let granularity = if crate::text_input_session::text_editing_platform()
                 == crate::TextEditingPlatform::MacOs
+                && self.has_text_at(event.position)
             {
                 SelectionGranularity::Word
             } else {
