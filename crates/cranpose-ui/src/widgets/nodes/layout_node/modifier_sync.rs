@@ -4,7 +4,9 @@ use cranpose_foundation::{
     InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
 };
 
-use super::{LayoutNode, ModifierApply, resolve_modifier_local_from_parent_chain};
+use super::{
+    LayoutNode, LayoutSyncMark, ModifierApply, SliceSync, resolve_modifier_local_from_parent_chain,
+};
 use crate::{
     modifier::{
         InPlaceUpdate, Modifier, ModifierLocalToken, ModifierNodeSlices, ModifierSlicesRef,
@@ -41,16 +43,6 @@ impl ChainSyncKind {
     fn is_in_place(self) -> bool {
         self != Self::Full
     }
-}
-
-const SYNC_DIRTY_CAPS: NodeCapabilities = NodeCapabilities::LAYOUT
-    .union(NodeCapabilities::WINDOW_ROOT)
-    .union(NodeCapabilities::PARENT_DATA);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SyncScope {
-    Full,
-    InPlace,
 }
 
 impl LayoutNode {
@@ -292,25 +284,6 @@ impl LayoutNode {
         )
     }
 
-    #[inline(never)]
-    fn mark_layout_sync_dirty(&self, touched_caps: NodeCapabilities, sync_kind: ChainSyncKind) {
-        match sync_kind {
-            ChainSyncKind::Full | ChainSyncKind::InPlaceResolved => {
-                if touched_caps.intersects(NodeCapabilities::LAYOUT | NodeCapabilities::WINDOW_ROOT)
-                {
-                    self.parts.cache().mark_modifier_dirty();
-                }
-                if touched_caps.contains(NodeCapabilities::PARENT_DATA) {
-                    self.parts.record().mark_parent_data_dirty();
-                }
-            }
-            ChainSyncKind::InPlaceMeasure => {
-                self.parts.cache().mark_modifier_dirty();
-            }
-            ChainSyncKind::InPlaceNode => {}
-        }
-    }
-
     fn finish_chain_sync(
         &self,
         prev_caps: NodeCapabilities,
@@ -320,20 +293,26 @@ impl LayoutNode {
         modifier_local_invalidations: ModifierInvalidations,
     ) -> bool {
         let curr_caps = self.modifier_capabilities();
-        if prev_caps.contains(NodeCapabilities::WINDOW_ROOT)
-            != curr_caps.contains(NodeCapabilities::WINDOW_ROOT)
-        {
-            self.note_semantics_layout_change();
+        let structural = prev_len != self.modifier_chain.chain().len() || prev_caps != curr_caps;
+        if structural {
+            if prev_caps.contains(NodeCapabilities::WINDOW_ROOT)
+                != curr_caps.contains(NodeCapabilities::WINDOW_ROOT)
+            {
+                self.note_semantics_layout_change();
+            }
+            let touched = prev_caps | curr_caps;
+            if touched.intersects(NodeCapabilities::LAYOUT | NodeCapabilities::WINDOW_ROOT) {
+                self.parts.cache().mark_modifier_dirty();
+            }
+            if touched.contains(NodeCapabilities::PARENT_DATA) {
+                self.parts.record().mark_parent_data_dirty();
+            }
         }
-        let scope = if sync_kind.is_in_place() {
-            SyncScope::InPlace
-        } else {
-            SyncScope::Full
-        };
+        let in_place = sync_kind.is_in_place();
         // An element updated in place reaches nothing, so the update leaves
         // the chain's reach as it was, and the modal count does not read it
         // again.
-        if scope == SyncScope::Full {
+        if !in_place {
             self.forget_semantics_reach();
         }
         let mut invalidations = context.take_invalidations();
@@ -342,33 +321,14 @@ impl LayoutNode {
         if !modifier_local_invalidations.is_empty() {
             invalidations.extend(modifier_local_invalidations);
         }
-        let structural = prev_len != self.modifier_chain.chain().len() || prev_caps != curr_caps;
-        let mut non_draw_change = structural;
-        let mut layout_invalidation = false;
-        for inv in &invalidations {
-            match inv.kind() {
-                InvalidationKind::Layout => {
-                    non_draw_change = true;
-                    layout_invalidation = true;
-                }
-                InvalidationKind::Draw => {}
-                _ => non_draw_change = true,
-            }
-        }
-        let touched_caps = prev_caps | curr_caps;
-        if sync_kind != ChainSyncKind::InPlaceNode
-            && touched_caps.intersects(SYNC_DIRTY_CAPS)
-            && (sync_kind != ChainSyncKind::Full
-                || structural
-                || layout_invalidation
-                || touched_caps.contains(NodeCapabilities::PARENT_DATA))
-        {
-            self.mark_layout_sync_dirty(touched_caps, sync_kind);
-        }
-        self.dispatch_chain_update(&invalidations, prev_caps, scope);
+        let non_draw_change = structural
+            || invalidations
+                .iter()
+                .any(|inv| inv.kind() != InvalidationKind::Draw);
+        self.dispatch_chain_update(&invalidations, prev_caps, sync_kind);
         // An update in place leaves the node's parent, capabilities and
         // modifier locals as the registry holds them.
-        if scope == SyncScope::Full {
+        if !in_place {
             self.refresh_registry_state();
         }
         non_draw_change
@@ -381,13 +341,28 @@ impl LayoutNode {
         &self,
         invalidations: &[ModifierInvalidation],
         prev_caps: NodeCapabilities,
-        scope: SyncScope,
+        sync_kind: ChainSyncKind,
     ) {
-        let keep_slices = scope == SyncScope::InPlace && !self.flag(super::FLAG_SLICES_STALE);
+        let keep_slices = sync_kind.is_in_place() && !self.flag(super::FLAG_SLICES_STALE);
         if !keep_slices {
             self.mark_modifier_slices_dirty();
         }
-        self.dispatch_modifier_invalidations_with_prev(invalidations, prev_caps, keep_slices);
+        let slices = if keep_slices {
+            SliceSync::Keep
+        } else {
+            SliceSync::Refresh
+        };
+        let layout_sync = if sync_kind == ChainSyncKind::InPlaceNode {
+            LayoutSyncMark::Skip
+        } else {
+            LayoutSyncMark::Mark
+        };
+        self.dispatch_modifier_invalidations_with_prev(
+            invalidations,
+            prev_caps,
+            slices,
+            layout_sync,
+        );
     }
 
     // Takes an update its caller made in place to the values of the chain's
@@ -397,7 +372,11 @@ impl LayoutNode {
         let prev_caps = self.modifier_capabilities();
         let mut context = self.modifier_chain.context(self.id.get());
         self.modifier_chain.invalidate_last(&mut context);
-        self.dispatch_chain_update(&context.take_invalidations(), prev_caps, SyncScope::InPlace);
+        self.dispatch_chain_update(
+            &context.take_invalidations(),
+            prev_caps,
+            ChainSyncKind::InPlaceNode,
+        );
         self.parts.clear_cache();
         self.request_semantics_update();
     }

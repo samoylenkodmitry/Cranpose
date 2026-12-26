@@ -106,7 +106,12 @@ impl PaddingElement {
         kind: crate::widgets::nodes::IntrinsicKind,
         density: f32,
     ) -> (f32, f32) {
-        padding_axes(self.device(density), kind.is_width())
+        let axis = if kind.is_width() {
+            PaddingAxis::Width
+        } else {
+            PaddingAxis::Height
+        };
+        padding_axes(self.device(density), axis)
     }
 }
 
@@ -205,17 +210,27 @@ impl PlainLayout for PaddingElement {
 
     fn intrinsic(&self, measurable: &dyn Measurable, kind: PlainIntrinsic, density: f32) -> f32 {
         let padding = self.device(density);
-        let (along, across) = padding_axes(padding, kind.is_width());
+        let axis = if kind.is_width() {
+            PaddingAxis::Width
+        } else {
+            PaddingAxis::Height
+        };
+        let (along, across) = padding_axes(padding, axis);
         kind.at((kind.cross() - across).max(0.0)).of(measurable) + along
     }
 }
 
+#[derive(Clone, Copy)]
+enum PaddingAxis {
+    Width,
+    Height,
+}
+
 #[inline]
-fn padding_axes(padding: EdgeInsets, is_width: bool) -> (f32, f32) {
-    if is_width {
-        (padding.horizontal_sum(), padding.vertical_sum())
-    } else {
-        (padding.vertical_sum(), padding.horizontal_sum())
+fn padding_axes(padding: EdgeInsets, axis: PaddingAxis) -> (f32, f32) {
+    match axis {
+        PaddingAxis::Width => (padding.horizontal_sum(), padding.vertical_sum()),
+        PaddingAxis::Height => (padding.vertical_sum(), padding.horizontal_sum()),
     }
 }
 

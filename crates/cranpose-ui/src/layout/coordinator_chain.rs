@@ -214,7 +214,7 @@ impl<'a> CoordinatorFrame<'a> {
         match &self.lines {
             ChainLines::Local(lines) => {
                 let current = lines.get();
-                lines.set(if offset == 0.0 {
+                lines.set(if (offset.to_bits() << 1) == 0 {
                     current.with_overrides(own)
                 } else {
                     current.translated(offset).with_overrides(own)

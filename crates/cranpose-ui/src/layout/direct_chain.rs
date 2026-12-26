@@ -203,11 +203,13 @@ impl DirectEntry {
                 entry.enter(0, *kind, words, nodes, leaf);
             }
             CoordinatorNodes::TwoDirect(pair) => {
-                let (k0, w0) = pair.unpack(0);
-                entry.enter(0, k0, &w0, nodes, leaf);
-                entry.between.push(entry.inner);
-                let (k1, w1) = pair.unpack(1);
-                entry.enter(1, k1, &w1, nodes, leaf);
+                for index in 0..2 {
+                    if index > 0 {
+                        entry.between.push(entry.inner);
+                    }
+                    let (kind, words) = pair.unpack(index);
+                    entry.enter(index, kind, &words, nodes, leaf);
+                }
             }
             CoordinatorNodes::Many(slice) => {
                 for (index, node) in slice.iter().enumerate() {
@@ -338,15 +340,22 @@ impl DirectMeasure {
             }
             CoordinatorNodes::TwoDirect(pair) => {
                 let mid = entry.between.first().unwrap_or(&entry.outer);
-                let (k1, w1) = pair.unpack(1);
-                self.leave_link((k1, &w1), (mid, inner), (entry.held.asks(1), density));
-                self.moved |= pair.inner_measured_size().replace(self.size) != self.size;
-                let (k0, w0) = pair.unpack(0);
-                self.leave_link(
-                    (k0, &w0),
-                    (&entry.outer, mid),
-                    (entry.held.asks(0), density),
-                );
+                for index in (0..2).rev() {
+                    let (outer, inner_constraints) = if index == 1 {
+                        (mid, inner)
+                    } else {
+                        (&entry.outer, mid)
+                    };
+                    let (kind, words) = pair.unpack(index);
+                    self.leave_link(
+                        (kind, &words),
+                        (outer, inner_constraints),
+                        (entry.held.asks(index), density),
+                    );
+                    if index == 1 {
+                        self.moved |= pair.inner_measured_size().replace(self.size) != self.size;
+                    }
+                }
             }
             CoordinatorNodes::Many(slice) => self.leave_many(slice, entry),
             _ => {}

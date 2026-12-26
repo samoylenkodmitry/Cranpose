@@ -361,12 +361,13 @@ impl NodeCache {
     }
 
     #[inline]
-    pub(crate) fn set_has_children(&self, has_children: bool) {
-        if has_children {
-            self.update_bits(0, HAS_CHILDREN_BIT);
-        } else {
-            self.update_bits(HAS_CHILDREN_BIT, 0);
-        }
+    pub(crate) fn mark_has_children(&self) {
+        self.update_bits(0, HAS_CHILDREN_BIT);
+    }
+
+    #[inline]
+    pub(crate) fn clear_has_children(&self) {
+        self.update_bits(HAS_CHILDREN_BIT, 0);
     }
 
     #[inline]

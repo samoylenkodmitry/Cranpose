@@ -85,9 +85,7 @@ impl StoredMeasurePolicy {
     ) -> bool {
         match self.0.as_deref() {
             Some(PolicySlot::Box(policy)) => {
-                constraints.min_width == constraints.max_width
-                    && constraints.min_height == constraints.max_height
-                    && !policy.layout_direction.is_rtl()
+                constraints.is_tight() && !policy.layout_direction.is_rtl()
             }
             Some(PolicySlot::Custom(_)) => true,
             _ => false,

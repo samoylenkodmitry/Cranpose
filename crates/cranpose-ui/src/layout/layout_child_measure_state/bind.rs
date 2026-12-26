@@ -21,7 +21,7 @@ pub(in crate::layout) fn sync_layout_children_into(
     dropped_data: &mut DeferredParentDataDrop,
 ) {
     let Some(list) = runtime_state.children_for_pass(parent.children_len(), dropped_data) else {
-        parts.cache().set_has_children(false);
+        parts.cache().clear_has_children();
         if !Node::is_virtual(parent) {
             parts.cache().clear_children_dirty();
         }
@@ -50,7 +50,11 @@ pub(in crate::layout) fn sync_layout_children_into(
         bound += 1;
     }
     list.truncate(bound, dropped_data);
-    parts.cache().set_has_children(bound > 0);
+    if bound > 0 {
+        parts.cache().mark_has_children();
+    } else {
+        parts.cache().clear_has_children();
+    }
     if all_layout_children && !Node::is_virtual(parent) {
         parts.cache().clear_children_dirty();
     }

@@ -403,7 +403,6 @@ impl DirectPair {
         usize::from(self.indices[slot])
     }
 
-    #[inline(never)]
     pub(in crate::layout) fn unpack(
         &self,
         slot: usize,

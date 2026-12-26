@@ -7,7 +7,7 @@ use cranpose_core::{NodeError, NodeId};
 use cranpose_ui_layout::{Measurables, MeasurePolicy};
 
 use super::{
-    LayoutBuilderState,
+    LayoutBuilderState, LayoutRuntimeState, ModifierChainInputs,
     coordinator_chain::CoordinatorFrame,
     direct_chain::DirectIntrinsicLeaf,
     layout_child_measurable::ChildMeasurableList,
@@ -26,6 +26,31 @@ pub(super) fn policy_intrinsic(
         IntrinsicKind::MaxWidth(height) => policy.max_intrinsic_width(measurables, height),
         IntrinsicKind::MinHeight(width) => policy.min_intrinsic_height(measurables, width),
         IntrinsicKind::MaxHeight(width) => policy.max_intrinsic_height(measurables, width),
+    }
+}
+
+#[inline]
+fn runtime_state_intrinsic(
+    runtime_state: &LayoutRuntimeState,
+    chain: &ModifierChainInputs,
+    children: Measurables<'_>,
+    kind: IntrinsicKind,
+) -> f32 {
+    let policy = runtime_state.measure_policy();
+    if !chain.uses_chain {
+        policy_intrinsic(policy, children, kind)
+    } else if runtime_state.coordinator_chain.is_direct() {
+        let leaf = DirectIntrinsicLeaf::Policy {
+            policy,
+            measurables: children,
+        };
+        runtime_state
+            .coordinator_chain
+            .direct_intrinsic(chain.density.density(), &leaf, kind)
+    } else {
+        let scope = crate::density::DensityMeasureScope::new(chain.density);
+        let frame = CoordinatorFrame::for_intrinsic(policy, &scope, children);
+        runtime_state.coordinator_chain.intrinsic(&frame, kind)
     }
 }
 
@@ -49,22 +74,7 @@ impl LayoutBuilderState {
         let _child_errors = has_children.then(|| self.child_error.enter());
         let child_list = ChildMeasurableList::new(child_states, self, ChildPass::Intrinsics);
         let children = child_list.measurables(&chain);
-        let policy = runtime_state.measure_policy();
-        let value = if !chain.uses_chain {
-            policy_intrinsic(policy, children, kind)
-        } else if runtime_state.coordinator_chain.is_direct() {
-            let leaf = DirectIntrinsicLeaf::Policy {
-                policy,
-                measurables: children,
-            };
-            runtime_state
-                .coordinator_chain
-                .direct_intrinsic(chain.density.density(), &leaf, kind)
-        } else {
-            let scope = crate::density::DensityMeasureScope::new(chain.density);
-            let frame = CoordinatorFrame::for_intrinsic(policy, &scope, children);
-            runtime_state.coordinator_chain.intrinsic(&frame, kind)
-        };
+        let value = runtime_state_intrinsic(&runtime_state, &chain, children, kind);
         drop(runtime_state);
         if has_children && let Some(err) = self.child_error.take() {
             return Err(err);
