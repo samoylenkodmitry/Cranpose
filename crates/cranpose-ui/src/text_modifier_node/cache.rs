@@ -1,6 +1,6 @@
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
-use cranpose_text::{TextAlign, TextLayout, TextLayoutBody};
+use cranpose_text::{RenderString, TextAlign, TextLayout, TextLayoutBody};
 use smallvec::{SmallVec, smallvec};
 
 use super::RareTextOptions;
@@ -300,7 +300,7 @@ impl KeptLayouts {
     // node measured it between.
     fn retire(
         &mut self,
-        replaced: AnnotatedString,
+        replaced: Option<Arc<RenderString>>,
         context: Option<&crate::render_state::AppContext>,
     ) {
         if let Some(bounds) = self.measured_bounds() {
@@ -311,11 +311,14 @@ impl KeptLayouts {
         let mut kept_string = false;
         for kept in self.layouts.drain(..) {
             if let Some(context) = context {
-                kept_string |= context.text.retire_prepared(&replaced, kept.layout);
+                kept_string |= context.text.retire_prepared(replaced.as_ref(), kept.layout);
             }
         }
-        if !kept_string && let Some(context) = context {
-            context.text.retire_text(replaced);
+        if !kept_string
+            && let Some(replaced) = replaced
+            && let Some(context) = context
+        {
+            context.text.retire_render(replaced);
         }
     }
 
@@ -695,12 +698,12 @@ impl TextLayoutCache {
     // service of `context`.
     pub(super) fn retire(
         &mut self,
-        replaced: AnnotatedString,
+        replaced: Arc<RenderString>,
         context: Option<&crate::render_state::AppContext>,
     ) {
         let part = self.cache_part_mut();
         if let Self::Many(kept) = part {
-            kept.retire(replaced, context);
+            kept.retire(Some(replaced), context);
             return;
         }
         let unlaid = part
@@ -716,9 +719,39 @@ impl TextLayoutCache {
             }
             _ => {
                 if let Some(context) = context {
-                    context.text.retire_text(replaced);
+                    context.text.retire_render(replaced);
                 }
             }
+        }
+    }
+
+    // Drops cached layouts after `self.text` was refilled in place, keeping
+    // measured widths and borrowing `AppContext` only if a layout must retire.
+    pub(super) fn retire_in_place(&mut self) {
+        let part = self.cache_part_mut();
+        if let Self::Many(kept) = part {
+            if kept.layouts.is_empty() {
+                if let Some(bounds) = kept.measured_bounds() {
+                    kept.measured = Measured::Replaced {
+                        widths: bounds.widths,
+                    };
+                }
+                return;
+            }
+            let context = crate::render_state::current_app_context();
+            kept.retire(None, context.as_deref());
+            return;
+        }
+        let unlaid = part
+            .measured_bounds()
+            .map_or(Self::Empty, |bounds| Self::Unlaid {
+                widths: bounds.widths,
+            });
+        if let Self::OneBody { body, .. } = std::mem::replace(part, unlaid)
+            && !body.is_in_shared_cache()
+            && let Some(context) = crate::render_state::current_app_context()
+        {
+            context.text.retire_body_only(body);
         }
     }
 

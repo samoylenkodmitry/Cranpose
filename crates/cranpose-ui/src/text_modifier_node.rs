@@ -63,6 +63,8 @@ mod cache;
 mod element;
 #[path = "text_modifier_node/packed_state.rs"]
 mod packed_state;
+#[path = "text_modifier_node/update.rs"]
+mod update;
 use cache::{LayoutStamp, MeasuredEntry, TextBounds, TextLayoutCache};
 pub use element::TextModifierElement;
 pub(crate) use element::{RecentTextStyles, shared_text_style};
@@ -308,73 +310,6 @@ impl TextModifierNode {
         }
     }
 
-    // Lays the text out from `text`, `style` and normalized `options` from
-    // now on, dropping the layouts prepared from the old ones. The node
-    // takes the element's style even when it equals the current one, so
-    // the element, the node and the layouts prepared next share one
-    // copy; the old one leaves with the layouts that hold it.
-    fn update_source(
-        &mut self,
-        text: AnnotatedString,
-        style: &SharedTextStyle,
-        options: TextLayoutOptions,
-        density: Density,
-    ) {
-        let normalized = options.normalized();
-        let shared_style = self.style.ptr_eq(style);
-        let same_style = shared_style || *self.style == **style;
-        if self.equals_annotated(&text) && same_style && self.options() == normalized {
-            if self.density() != density {
-                self.update_density(density);
-            }
-            return;
-        }
-        if !shared_style {
-            self.style = style.clone();
-        }
-        self.replace_text(text, normalized, density);
-    }
-
-    // Out of line in a page: most elements give a text what it shows already.
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
-    fn replace_text(
-        &mut self,
-        text: AnnotatedString,
-        options: TextLayoutOptions,
-        density: Density,
-    ) {
-        let packed = pack_text_state(text, options, density);
-        let replaced = self.annotated_text();
-        self.text = packed.content;
-        self.max_lines = packed.max_lines;
-        self.min_lines_and_wrap = packed.min_lines_and_wrap;
-        let next_flags =
-            FLAG_CHANGED | encode_source_bits(CacheAdmission::Changed, packed.overflow_kind);
-        self.density_and_flags
-            .set(u16::from_le_bytes([next_flags, packed.density_id]));
-        self.retire_layouts(replaced);
-        self.cache.get_mut().replace_rare(packed.rare);
-    }
-
-    fn update_density(&mut self, density: Density) {
-        let (density_id, is_rare) = encode_density_id(density);
-        let max_lines = u32::try_from(self.max_lines_value()).unwrap_or(u32::MAX);
-        let min_lines = u16::try_from(self.min_lines_value()).unwrap_or(u16::MAX);
-        self.set_density_id(density_id);
-        let cache = self.cache.get_mut();
-        if let Some(rare) = cache.rare_mut() {
-            rare.rare_density = density;
-        } else if is_rare {
-            cache.replace_rare(Some(Box::new(RareTextOptions {
-                scale_down_min_sp: 1.0,
-                max_lines,
-                min_lines,
-                rare_density: density,
-                annotated_with_handlers: None,
-            })));
-        }
-    }
-
     #[cold]
     #[inline(never)]
     fn materialize_compact(
@@ -591,21 +526,6 @@ impl TextModifierNode {
         }
     }
 
-    #[cold]
-    #[inline(never)]
-    fn retire_text_on_drop(&mut self) {
-        let Some(context) = crate::render_state::current_app_context() else {
-            return;
-        };
-        let replaced = std::mem::replace(
-            &mut self.text,
-            Arc::clone(AnnotatedString::default().render_string()),
-        );
-        context
-            .text
-            .try_retire_text(AnnotatedString::from(replaced));
-    }
-
     // The layout the node measured, whose size it takes; `None` before it
     // measures.
     fn measured_layout(&self) -> Option<Rc<PreparedTextLayout>> {
@@ -641,42 +561,6 @@ impl TextModifierNode {
     // Whether the node shows `text`.
     pub(crate) fn reads(&self, text: &crate::widgets::StaticText) -> bool {
         self.with_cache(|cache| text.is_shown(&self.text, cache.handled_text()))
-    }
-
-    // Shows `text`, which differs from what the node shows, in `style`, equal
-    // to its own, and as the node showed the other: what a ticker asks for
-    // each frame.
-    pub(crate) fn show_text(&mut self, text: AnnotatedString, style: &SharedTextStyle) {
-        if !self.style.ptr_eq(style) {
-            self.style = style.clone();
-        }
-        // The handlers of a text's links stand among the rare options.
-        if text.has_clickable_links() || self.cache.get_mut().handled_text().is_some() {
-            self.replace_text(text, self.options(), self.density());
-            return;
-        }
-        let replaced = std::mem::replace(&mut self.text, text.into_render_string());
-        let overflow = self.flags() & FLAG_OVERFLOW_MASK;
-        self.set_flags(FLAG_CHANGED | overflow | encode_source_bits(CacheAdmission::Changed, 0));
-        self.retire_layouts(AnnotatedString::from(replaced));
-    }
-
-    // Lets go of the layouts of `replaced`, which the node shows no more.
-    fn retire_layouts(&mut self, replaced: AnnotatedString) {
-        let context = crate::render_state::current_app_context();
-        self.cache.get_mut().retire(replaced, context.as_deref());
-    }
-
-    // Shows `text` in `style` with `options` on `density`'s grid in place
-    // of what the node showed, as an equal element's update does.
-    pub(crate) fn show(
-        &mut self,
-        text: AnnotatedString,
-        style: &SharedTextStyle,
-        options: TextLayoutOptions,
-        density: Density,
-    ) {
-        self.update_source(text, style, options, density);
     }
 
     /// A text node sized on `density`'s device pixel grid.
@@ -717,9 +601,9 @@ impl TextModifierNode {
             .map(TextPreparedLayoutHandle::from_handle)
     }
 
-    /// The text's size rounded up to whole device pixels, as Compose sizes a
-    /// text node (`TextLayoutResult.size` is the paragraph's size, `ceil`ed),
-    /// so whatever follows it starts on the pixel grid.
+    // The text's size rounded up to whole device pixels, as Compose sizes a
+    // text node (`TextLayoutResult.size` is the paragraph's size, `ceil`ed),
+    // so whatever follows it starts on the pixel grid.
     #[inline]
     fn pixel_size(&self, size: Size) -> Size {
         let density_px = self.density_px();
@@ -837,8 +721,8 @@ impl ModifierNode for TextModifierNode {
 }
 
 impl LayoutModifierNode for TextModifierNode {
-    /// A text holds while its layout does and the bounds keep its size: it
-    /// measures nothing it wraps.
+    // A text holds while its layout does and the bounds keep its size: it
+    // measures nothing it wraps.
     fn measure_hold(
         &self,
         _density: f32,

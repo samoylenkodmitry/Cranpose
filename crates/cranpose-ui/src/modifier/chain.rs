@@ -9,8 +9,8 @@ use cranpose_core::NodeId;
 #[expect(unused_imports, reason = "only some cfgs read it")]
 use cranpose_foundation::InvalidationKind;
 use cranpose_foundation::{
-    BasicModifierNodeContext, ModifierInvalidations, ModifierNode, ModifierNodeChain,
-    ModifierNodeContext, NodeCapabilities,
+    BasicModifierNodeContext, ModifierInvalidations, ModifierNodeChain, ModifierNodeContext,
+    NodeCapabilities,
 };
 
 use super::{
@@ -104,14 +104,14 @@ fn inspector_of(modifier: &Modifier) -> Option<Rc<Vec<super::InspectorMetadata>>
     modifier.inspector().cloned()
 }
 
-/// What an update in place of a modifier element changes beyond its own
-/// node. A chain takes a change in place only in elements whose values the
-/// node's slices, coordinators, semantics and registry entry do not read:
-/// those stay as they were.
+// What an update in place of a modifier element changes beyond its own
+// node. A chain takes a change in place only in elements whose values the
+// node's slices, coordinators, semantics and registry entry do not read:
+// those stay as they were.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InPlaceReach {
-    /// Nothing else: a text's slices read its layout through a handle that
-    /// the update changes in place.
+    // Nothing else: a text's slices read its layout through a handle that
+    // the update changes in place.
     Node,
     // The node's own measure, which reads the element's new value: a size
     // enters nothing the node's parent reads.
@@ -120,8 +120,8 @@ pub(crate) enum InPlaceReach {
     Resolved,
 }
 
-/// An update in place of a modifier's chain: how far it reaches, and the
-/// elements whose nodes take it, one bit an element index.
+// An update in place of a modifier's chain: how far it reaches, and the
+// elements whose nodes take it, one bit an element index.
 #[derive(Clone, Copy)]
 pub(crate) struct InPlaceUpdate {
     pub(crate) reach: InPlaceReach,
@@ -129,9 +129,9 @@ pub(crate) struct InPlaceUpdate {
 }
 
 impl InPlaceReach {
-    /// The reach of an update in place of an element of `element_type`;
-    /// `None` when something else reads its values and a change to it
-    /// updates the whole chain.
+    // The reach of an update in place of an element of `element_type`;
+    // `None` when something else reads its values and a change to it
+    // updates the whole chain.
     pub(crate) fn of(element_type: TypeId) -> Option<Self> {
         if element_type == TypeId::of::<TextModifierElement>() {
             Some(Self::Node)
@@ -210,7 +210,7 @@ impl ModifierChainHandle {
         self.chain.layout_direction()
     }
 
-    /// The chain's current revision; see the field.
+    // The chain's current revision; see the field.
     pub(crate) fn revision(&self) -> Option<NonZeroU32> {
         self.revision
     }
@@ -309,7 +309,7 @@ impl ModifierChainHandle {
         self.update_on_node(None, modifier)
     }
 
-    /// [`Self::update`] for the chain of node `node_id`.
+    // [`Self::update`] for the chain of node `node_id`.
     pub(crate) fn update_on_node(
         &mut self,
         node_id: Option<NodeId>,
@@ -323,8 +323,8 @@ impl ModifierChainHandle {
         invalidations
     }
 
-    /// A context for an operation on the chain of node `node_id`, holding
-    /// what the chain's nodes asked for since the last one.
+    // A context for an operation on the chain of node `node_id`, holding
+    // what the chain's nodes asked for since the last one.
     pub(crate) fn context(&mut self, node_id: Option<NodeId>) -> BasicModifierNodeContext {
         let pending = self.with_rare_mut(ModifierInvalidations::default(), |rare| {
             std::mem::take(&mut rare.pending_invalidations)
@@ -347,10 +347,10 @@ impl ModifierChainHandle {
         }
     }
 
-    /// Updates in place the chain's elements `update` names, for a modifier
-    /// that differs from the last one only in those, as a text's string or
-    /// an animated fill fraction does. `false` when the chain cannot take it
-    /// so; the caller then updates the whole chain.
+    // Updates in place the chain's elements `update` names, for a modifier
+    // that differs from the last one only in those, as a text's string or
+    // an animated fill fraction does. `false` when the chain cannot take it
+    // so; the caller then updates the whole chain.
     pub(crate) fn update_elements_in_place(
         &mut self,
         modifier: &Modifier,
@@ -504,8 +504,8 @@ impl ModifierChainHandle {
         modifier_local_invalidations
     }
 
-    /// Reconciles the chain with `modifier`, its nodes asking `context` for
-    /// what they invalidate. Returns the invalidations of its modifier locals.
+    // Reconciles the chain with `modifier`, its nodes asking `context` for
+    // what they invalidate. Returns the invalidations of its modifier locals.
     pub(crate) fn update_with_resolver(
         &mut self,
         modifier: &Modifier,
@@ -529,8 +529,8 @@ impl ModifierChainHandle {
         }
     }
 
-    /// Moves the chain from node `previous` to the node `context` is for,
-    /// attaching its nodes again for the new id.
+    // Moves the chain from node `previous` to the node `context` is for,
+    // attaching its nodes again for the new id.
     pub(crate) fn has_pending_invalidations(&self) -> bool {
         self.with_rare(false, |rare| !rare.pending_invalidations.is_empty())
     }
@@ -573,16 +573,16 @@ impl ModifierChainHandle {
         }
     }
 
-    /// [`Self::move_to_node`] for a caller that reports what the nodes ask
-    /// for at its next operation.
+    // [`Self::move_to_node`] for a caller that reports what the nodes ask
+    // for at its next operation.
     pub(crate) fn move_to_node_later(&mut self, previous: Option<NodeId>, id: Option<NodeId>) {
         let mut context = self.context(id);
         self.move_to_node(previous, &mut context);
         self.keep_for_next(context);
     }
 
-    /// Attaches the chain's nodes again on a remount of node `node_id`; what
-    /// they ask for, its next chain operation reports.
+    // Attaches the chain's nodes again on a remount of node `node_id`; what
+    // they ask for, its next chain operation reports.
     pub(crate) fn remount(&mut self, node_id: Option<NodeId>) {
         // A chain whose nodes are attached, as a new node's are when it
         // mounts, stays as it is.
@@ -616,21 +616,28 @@ impl ModifierChainHandle {
         element_match::elements_match(self.chain.held_elements(), modifier, rule)
     }
 
-    // The node after `modifier`'s elements, when the chain holds them, as
-    // they compare equal, and that one node more.
-    pub(crate) fn node_after(&self, modifier: &Modifier) -> Option<&Rc<RefCell<dyn ModifierNode>>> {
-        if modifier.is_empty() {
-            return (self.chain.len() == 1)
-                .then(|| self.chain.get_node_rc(0))
-                .flatten();
-        }
-        element_match::elements_match_but_last(
-            self.chain.held_elements(),
-            modifier,
-            ElementMatch::Equal,
-        )
-        .then(|| self.chain.get_node_rc(modifier.element_count()))
-        .flatten()
+    // Passes the `TextModifierNode` after `modifier` (or the sole chain node
+    // when `modifier` is empty) mutably to `f` when the chain reads no
+    // modifier locals.
+    #[inline]
+    pub(crate) fn with_text_node_after<R>(
+        &self,
+        modifier: &Modifier,
+        f: impl FnOnce(&mut crate::text_modifier_node::TextModifierNode) -> R,
+    ) -> Option<R> {
+        let index = if modifier.is_empty() {
+            None
+        } else {
+            if !element_match::elements_match_but_last(
+                self.chain.held_elements(),
+                modifier,
+                ElementMatch::Equal,
+            ) {
+                return None;
+            }
+            Some(modifier.element_count())
+        };
+        self.chain.with_node_mut_without_locals(index, f)
     }
 
     // How `elements` compare with the chain's, for a set of them.
@@ -704,9 +711,9 @@ impl ModifierChainHandle {
         resolution::resolve_modifiers(&self.chain)
     }
 
-    /// What the chain tells the parent's measure policy about its node.
-    /// The outermost node of each kind wins, as Compose folds
-    /// `modifyParentData` from the innermost node out.
+    // What the chain tells the parent's measure policy about its node.
+    // The outermost node of each kind wins, as Compose folds
+    // `modifyParentData` from the innermost node out.
     pub(crate) fn parent_data(&self) -> SharedParentData {
         self.with_rare(SharedParentData::default(), |rare| rare.parent_data.clone())
     }

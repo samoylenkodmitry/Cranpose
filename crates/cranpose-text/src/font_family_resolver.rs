@@ -153,26 +153,48 @@ impl FontFamilyResolver {
         language: Option<&str>,
         mut visit: impl FnMut(Range<usize>, usize),
     ) {
-        let Some(primary) = self.primary(request) else {
-            return;
-        };
-        if text.is_empty() {
+        if self.primary(request).is_none() || text.is_empty() {
             return;
         }
+        if let Some(primary) = self.single_run_typeface(text, request, language) {
+            visit(0..text.len(), primary);
+            return;
+        }
+        self.fallback_runs(text, request, language, &mut visit);
+    }
+
+    // Returns the resolved primary typeface when `text` renders in a single
+    // non-fallback run without language-specific Han substitutions.
+    #[inline]
+    pub(crate) fn single_plain_typeface(
+        &self,
+        text: &str,
+        request: FontRequest<'_>,
+    ) -> Option<&Typeface> {
+        self.single_run_typeface(text, request, None)
+            .map(|primary| &self.typefaces[primary])
+    }
+
+    fn single_run_typeface(
+        &self,
+        text: &str,
+        request: FontRequest<'_>,
+        language: Option<&str>,
+    ) -> Option<usize> {
+        if text.is_empty() {
+            return None;
+        }
+        let primary = self.primary(request)?;
         let primary_face = &self.typefaces[primary];
-        if self.typefaces.len() == 1
+        (self.typefaces.len() == 1
             || (!primary_face.is_color()
                 && draws_plainly(primary_face.coverage(), text)
                 && language.is_none_or(|language| {
                     !may_write_han(language)
                         || text.is_ascii()
                         || !draws_other_forms(primary_face, text, request, language)
-                }))
-        {
-            visit(0..text.len(), primary);
-            return;
-        }
-        self.fallback_runs(text, request, language, &mut visit);
+                })))
+        .then_some(primary)
     }
 
     // `typeface_runs` of a text the primary typeface does not draw alone.

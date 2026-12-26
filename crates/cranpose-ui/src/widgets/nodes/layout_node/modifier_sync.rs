@@ -1,4 +1,4 @@
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 use cranpose_foundation::{
     InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
@@ -129,17 +129,15 @@ impl LayoutNode {
     // chain holds them and that one node more, and a set of an equal
     // modifier would leave the chain as it is: `None` too for a chain that
     // reads modifier locals, which a set syncs again.
-    pub(crate) fn node_after(
+    // Passes the `TextModifierNode` after `modifier` (or the sole chain node
+    // when `modifier` is empty) mutably to `f` when no entry reads locals.
+    #[inline]
+    pub(crate) fn with_text_node_after<R>(
         &self,
         modifier: &Modifier,
-    ) -> Option<&Rc<RefCell<dyn cranpose_foundation::ModifierNode>>> {
-        if self
-            .modifier_capabilities()
-            .contains(NodeCapabilities::MODIFIER_LOCALS)
-        {
-            return None;
-        }
-        self.modifier_chain.node_after(modifier)
+        f: impl FnOnce(&mut crate::text_modifier_node::TextModifierNode) -> R,
+    ) -> Option<R> {
+        self.modifier_chain.with_text_node_after(modifier, f)
     }
 
     // Reconciles the chain with `modifier` and an optional stack-held text tail.

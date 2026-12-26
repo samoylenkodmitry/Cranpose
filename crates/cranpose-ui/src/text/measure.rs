@@ -74,11 +74,11 @@ enum LayoutForm {
     Prepared,
 }
 
-/// The app's fonts and the text engine its text lays out with, and the
-/// layouts and intrinsic widths recent passes used.
+// The app's fonts and the text engine its text lays out with, and the
+// layouts and intrinsic widths recent passes used.
 pub(crate) struct TextService {
-    /// Whether a frame started since the last pass began: the first use of
-    /// the service outside a layout pass then begins one.
+    // Whether a frame started since the last pass began: the first use of
+    // the service outside a layout pass then begins one.
     pass_owed: Cell<bool>,
     fonts: RefCell<FontFamilyResolver>,
     // What rounds in a paragraph of `TextMotion::Static`.
@@ -112,7 +112,7 @@ impl TextService {
         }
     }
 
-    /// Lays text out with `fonts` from now on.
+    // Lays text out with `fonts` from now on.
     pub(crate) fn set_fonts(&self, fonts: FontFamilyResolver) {
         self.layouter.borrow_mut().forget_faces();
         *self.fonts.borrow_mut() = fonts;
@@ -261,22 +261,27 @@ impl TextService {
     }
 
     // Retires only the replaced string when the cache held no layout.
-    pub(crate) fn retire_text(&self, text: AnnotatedString) {
-        self.retired_strings.borrow_mut().retire_text(text);
+    pub(crate) fn retire_render(&self, text: Arc<RenderString>) {
+        self.retired_strings.borrow_mut().retire_render_string(text);
+    }
+
+    // Retires an uncached compact `TextLayoutBody` without retiring its text.
+    pub(crate) fn retire_body_only(&self, body: TextLayoutBody) {
+        self.retired.borrow_mut().retire_layout(body);
     }
 
     // Retires an uncached compact `TextLayoutBody` and its replaced string for
     // the next changed text.
-    pub(crate) fn retire_body(&self, text: AnnotatedString, body: TextLayoutBody) {
-        self.retired.borrow_mut().retire_layout(body);
-        self.retired_strings.borrow_mut().retire_text(text);
+    pub(crate) fn retire_body(&self, text: Arc<RenderString>, body: TextLayoutBody) {
+        self.retire_body_only(body);
+        self.retire_render(text);
     }
 
     // Retires a plain string from a dropped `TextModifierNode` whose layout
     // lives in `LayoutCache` (without panicking if already borrowed on teardown).
-    pub(crate) fn try_retire_text(&self, text: AnnotatedString) {
+    pub(crate) fn try_retire_render(&self, text: Arc<RenderString>) {
         if let Ok(mut strings) = self.retired_strings.try_borrow_mut() {
-            strings.retire_text(text);
+            strings.retire_render_string(text);
         }
     }
 
@@ -284,7 +289,7 @@ impl TextService {
     // returning whether `text` is still pinned by a shared prepared layout.
     pub(crate) fn retire_prepared(
         &self,
-        text: &AnnotatedString,
+        text: Option<&Arc<RenderString>>,
         layout: Rc<PreparedTextLayout>,
     ) -> bool {
         match Rc::try_unwrap(layout) {
@@ -295,7 +300,7 @@ impl TextService {
                     .retire_layout(free.layout.into_body());
                 false
             }
-            Err(shared) => Arc::ptr_eq(&shared.text, text.render_string()),
+            Err(shared) => text.is_some_and(|text| Arc::ptr_eq(&shared.text, text)),
         }
     }
 
@@ -317,9 +322,7 @@ impl TextService {
                 };
                 let mut text = free.take_text();
                 if Arc::get_mut(&mut text).is_some() {
-                    self.retired_strings
-                        .borrow_mut()
-                        .retire_text(AnnotatedString::from(text));
+                    self.retired_strings.borrow_mut().retire_render_string(text);
                 }
                 if !free.layout.shares_lines() {
                     self.retired
@@ -630,7 +633,7 @@ impl TextService {
             .map_or(0.0, |line| line.block_height(min_lines))
     }
 
-    /// Starts a layout pass: the caches drop what recent passes did not use.
+    // Starts a layout pass: the caches drop what recent passes did not use.
     pub(crate) fn begin_layout_pass(&self) {
         self.pass_owed.set(false);
         let headroom = crate::current_memory_headroom();
@@ -664,14 +667,14 @@ impl TextService {
         layouter.rest();
     }
 
-    /// A frame starts: the first use of the service in it outside a layout
-    /// pass begins a pass.
+    // A frame starts: the first use of the service in it outside a layout
+    // pass begins a pass.
     pub(crate) fn owe_pass(&self) {
         self.pass_owed.set(true);
     }
 
-    /// Begins the pass a frame owes, if no layout pass began one: what a
-    /// frame that only draws measures then ages out as a layout pass's does.
+    // Begins the pass a frame owes, if no layout pass began one: what a
+    // frame that only draws measures then ages out as a layout pass's does.
     pub(crate) fn pay_owed_pass(&self) {
         if self.pass_owed.get() {
             self.begin_layout_pass();

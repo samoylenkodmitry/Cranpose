@@ -109,9 +109,14 @@ impl Retired<Arc<RenderString>> {
     /// string made later: only a short string with no styles, annotations
     /// or links.
     pub fn retire_text(&mut self, text: AnnotatedString) {
-        let Some(content) = text.into_plain_content() else {
-            return;
-        };
+        if let Some(content) = text.into_plain_content() {
+            self.retire_render_string(content);
+        }
+    }
+
+    /// Keeps the room of `content`, a plain string a text stops showing, when
+    /// it is a short unstyled string with at most passing holders.
+    pub fn retire_render_string(&mut self, content: Arc<RenderString>) {
         if Arc::strong_count(&content) <= PASSING_HOLDERS
             && content
                 .plain_capacity()

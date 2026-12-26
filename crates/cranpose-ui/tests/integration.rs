@@ -73,6 +73,7 @@ mod text_cache_headroom;
 mod text_contract;
 mod text_font_features;
 mod text_hyphenation_contract_integration;
+mod text_inplace_updates;
 mod text_measured_layout_integration;
 mod text_options_contract_integration;
 mod text_overflow_ellipsis_integration;
