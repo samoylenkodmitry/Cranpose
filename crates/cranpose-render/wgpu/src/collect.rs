@@ -7,7 +7,7 @@ use cranpose_render_common::{
     layer_shadow::ShadowLight,
     layer_transform::layer_uniform_scale,
     primitive_emit::resolve_clip,
-    scene_store::{self, ItemRef, LayerRef},
+    scene_store::{ItemRef, LayerRef},
     space::SeenDoor,
 };
 use cranpose_ui_graphics::{
@@ -44,7 +44,7 @@ mod space_children;
 mod walk_light;
 use backdrop_space::{push_backdrop_child, resting_glass_effects};
 pub(crate) use child_extras::{ChildExtras, ExtrasIndex};
-use even_transform::AFFINE_TOLERANCE;
+use even_transform::{AFFINE_TOLERANCE, placed_translation};
 pub(crate) use even_transform::{direct_translation, similarity_scale, uniform_scale_translation};
 use isolated_rounding::{isolated_rounding, rounded_content_key};
 use layer_motion::HeldRaster;
@@ -307,11 +307,7 @@ enum Placement {
 
 fn child_placement(visit: &Visit<'_>, raster_scale: RasterScale) -> Placement {
     let layer = visit.layer;
-    let translation = match layer.placement() {
-        scene_store::Placement::At(origin) => Some(origin),
-        scene_store::Placement::By(transform) => direct_translation(transform),
-    };
-    let Some(translation) = translation else {
+    let Some(translation) = placed_translation(layer.placement()) else {
         return Placement::Isolated;
     };
     if layer.needs_surface_with(visit.graphics) {

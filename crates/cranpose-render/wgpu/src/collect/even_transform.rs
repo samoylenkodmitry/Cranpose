@@ -1,8 +1,17 @@
-use cranpose_render_common::graph::ProjectiveTransform;
+use cranpose_render_common::{graph::ProjectiveTransform, scene_store::Placement};
 use cranpose_ui_graphics::Point;
 
 // How far a matrix may sit from one that only moves, turns and scales evenly.
 pub(super) const AFFINE_TOLERANCE: f32 = 1e-4;
+
+// Where a placement that only moves its record puts it.
+#[inline]
+pub(super) fn placed_translation(placement: Placement) -> Option<Point> {
+    match placement {
+        Placement::At(origin) => Some(origin),
+        Placement::By(transform) => direct_translation(transform),
+    }
+}
 
 pub(crate) fn direct_translation(transform: ProjectiveTransform) -> Option<Point> {
     uniform_scale_translation(transform)

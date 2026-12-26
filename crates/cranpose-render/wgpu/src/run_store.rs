@@ -65,6 +65,7 @@ pub(crate) use draw_call::{ArcTrig, PathLayout, RunDrawCall, window_draws};
 use draw_call::{DrawnSegment, stored_sides};
 use paint::{PaintKey, painted_stops};
 pub(crate) use placement_data::PlacementData;
+use placement_data::{FoldedPlacement, snapped_offset};
 pub(crate) use run_buffer_mode::RunBufferMode;
 use seen::{Candidates, Seen, TablesChange};
 use strip_index_buffer::StripIndexBuffer;
