@@ -4,7 +4,7 @@ use std::{collections::VecDeque, ops::RangeInclusive, sync::Arc, time::Duration}
 
 use crate::{
     draw_costs::EstimatedDrawCosts,
-    motion_share::{LastBand, MotionPace, MotionShare},
+    motion_share::{MotionPace, MotionShare},
 };
 
 // The bands of a first painting that take as long as one submit of a draw.
@@ -211,6 +211,7 @@ impl DrawBands for EstimatedBands {
         let drew = (frame_before, turn.page) == (PageMotion::Moves, PageMotion::Moves);
         let rests = (page_before, page) == (PageMotion::Rests, PageMotion::Rests);
         let (least, most) = (*self.first.start(), *self.first.end() + turn.since);
+        let largest = self.given.iter().take(done).copied().max();
         let ended = (self.given.drain(..done).next()).map(|pixels| (pixels, most));
         self.first = if self.given.is_empty() {
             Duration::ZERO..=Duration::ZERO
@@ -234,14 +235,12 @@ impl DrawBands for EstimatedBands {
                 share.pixels = share.pixels.max(self.shares.at_rest / 4);
             }
         } else if drew && self.bands > 0 {
-            let band = if self.given.is_empty() {
-                Some(LastBand::Done { pixels: self.fresh })
-            } else {
-                (self.given_in == PageMotion::Moves).then_some(LastBand::Late)
-            };
-            if let Some(band) = band {
+            let held = self.given.len();
+            if held == 0 || self.given_in == PageMotion::Moves {
+                // A frame that found no room for a band makes the last one late.
+                let ended = largest.filter(|_| self.fresh > 0);
                 self.pace
-                    .size(&mut self.shares.in_motion, &band, turn.since);
+                    .size(&mut self.shares.in_motion, held, ended, turn.since);
             }
         }
         self.fresh = 0;

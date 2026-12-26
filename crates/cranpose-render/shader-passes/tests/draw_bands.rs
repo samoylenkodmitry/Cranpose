@@ -31,6 +31,7 @@ struct Gpu {
     busy: u32,
     steps: u32,
     submits: VecDeque<Submit>,
+    time: Duration,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -43,6 +44,8 @@ struct Submit {
     of: Of,
     // What is left of it, in milliseconds at the full clock.
     left: f64,
+    // When its image is free.
+    from: Duration,
 }
 
 impl Gpu {
@@ -54,6 +57,7 @@ impl Gpu {
             busy: 0,
             steps: 0,
             submits: VecDeque::new(),
+            time: Duration::ZERO,
         }
     }
 
@@ -63,6 +67,7 @@ impl Gpu {
         self.submits.push_back(Submit {
             of: Of::Picture,
             left: 1.0 + whole * pixels / PIXELS,
+            from: self.time,
         });
     }
 
@@ -74,8 +79,11 @@ impl Gpu {
     fn run(&mut self, time: Duration) {
         for _ in 0..time.as_micros() / STEP.as_micros() {
             let mut left = self.clock * STEP.as_secs_f64() * 1000.0;
-            self.busy += u32::from(!self.submits.is_empty());
-            while let Some(submit) = self.submits.front_mut() {
+            self.time += STEP;
+            let now = self.time;
+            let works = |submit: &Submit| submit.from < now;
+            self.busy += u32::from(self.submits.front().is_some_and(works));
+            while let Some(submit) = self.submits.front_mut().filter(|submit| works(submit)) {
                 submit.left -= left;
                 if submit.left > 0.0 {
                     break;
@@ -286,21 +294,25 @@ fn a_painting_tells_the_pace_of_a_whole_draw() {
 }
 
 // A page that a finger moves, which draws a frame in `page` at the full clock of
-// the GPU. A frame starts at the first refresh after the GPU is done with the
-// one before.
+// the GPU. The GPU gets a frame at the first refresh at which it holds fewer
+// than `queue` of them. The image of the frame is free `waits` later.
 struct MovingPage {
     gpu: Gpu,
     page: f64,
+    queue: usize,
+    waits: Duration,
     frames: usize,
     last: Duration,
     time: Duration,
 }
 
 impl MovingPage {
-    fn new(gpu: Gpu, page: f64) -> Self {
+    fn new(gpu: Gpu, page: f64, (queue, waits): (usize, u64)) -> Self {
         Self {
             gpu,
             page,
+            queue,
+            waits: Duration::from_millis(waits),
             frames: 0,
             last: Duration::ZERO,
             time: Duration::ZERO,
@@ -310,7 +322,7 @@ impl MovingPage {
     fn refresh(&mut self, bands: Option<&mut dyn DrawBands>) {
         self.gpu.run(REFRESH);
         self.time += REFRESH;
-        if self.gpu.at_work(Of::Page) > 0 {
+        if self.gpu.at_work(Of::Page) >= self.queue {
             return;
         }
         self.frames += 1;
@@ -321,6 +333,7 @@ impl MovingPage {
             self.gpu.submits.push_back(Submit {
                 of: Of::Page,
                 left: self.page,
+                from: self.gpu.time + self.waits,
             });
             PageMotion::Moves
         };
@@ -348,16 +361,20 @@ fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
         slowest: 1.0,
         ..Gpu::new(whole)
     };
+    let phone = || Gpu::new(whole);
     // A phone's GPU, which stays slow under the page alone, and one that has its
     // full clock at once, also under a page that misses every second refresh.
-    let pages: [(&str, &dyn Fn() -> Gpu, f64); 3] = [
-        ("slow at first", &|| Gpu::new(whole), 7.0),
-        ("at its full clock", &full, 7.0),
-        ("under a heavy page", &full, 20.0),
+    // Then both under a page whose frames wait in the queue of the display.
+    let pages: [(&str, &dyn Fn() -> Gpu, f64, (usize, u64)); 5] = [
+        ("slow at first", &phone, 7.0, (1, 0)),
+        ("at its full clock", &full, 7.0, (1, 0)),
+        ("under a heavy page", &full, 20.0, (1, 0)),
+        ("slow at first, with a queue", &phone, 3.0, (3, 12)),
+        ("at its full clock, with a queue", &full, 7.0, (3, 12)),
     ];
-    for (name, gpu, page) in pages {
-        let mut alone = MovingPage::new(gpu(), page);
-        let mut moving = MovingPage::new(gpu(), page);
+    for (name, gpu, page, queue) in pages {
+        let mut alone = MovingPage::new(gpu(), page, queue);
+        let mut moving = MovingPage::new(gpu(), page, queue);
         let mut bands = bands(&costs(), SIZE);
         while !bands.is_whole() {
             moving.refresh(Some(&mut *bands));

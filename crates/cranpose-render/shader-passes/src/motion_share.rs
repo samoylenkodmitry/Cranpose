@@ -10,6 +10,9 @@ const EARNED: u32 = 8;
 // How many frames tell the pace of the page. One of them comes some milliseconds
 // early or late.
 const FRAMES: u32 = 8;
+// After how many frames with ever smaller bands their size is not what makes
+// them late.
+const SMALLER: u32 = 6;
 
 // The pixels of one band.
 #[derive(Clone, Copy)]
@@ -17,12 +20,6 @@ pub(crate) struct MotionShare {
     pub(crate) pixels: u64,
     // The bands got smaller once, so they are near what the GPU can do.
     pub(crate) settled: bool,
-}
-
-// What a frame finds of the band after the frame before.
-pub(crate) enum LastBand {
-    Done { pixels: u64 },
-    Late,
 }
 
 pub(crate) struct MotionPace {
@@ -36,6 +33,15 @@ pub(crate) struct MotionPace {
     // page kept it.
     pace: Duration,
     kept: u64,
+    // How many bands the GPU has at the end of a frame and is still in time. A
+    // frame that waits in the queue of the display starts late on the GPU, and
+    // the band behind it with it.
+    queued: usize,
+    // For how many frames the bands got smaller and stayed late, and the share
+    // before.
+    smaller: (u32, u64),
+    // For how many frames the GPU was done with all bands.
+    idle: u32,
 }
 
 impl MotionPace {
@@ -47,24 +53,39 @@ impl MotionPace {
             time: Duration::ZERO,
             pace: Duration::ZERO,
             kept: least,
+            queued: 0,
+            smaller: (0, 0),
+            idle: 0,
         }
     }
 
-    // Sizes the next band after a frame that came `since` the one before.
-    pub(crate) fn size(&mut self, share: &mut MotionShare, band: &LastBand, since: Duration) {
-        match *band {
-            LastBand::Done { pixels } => {
+    // Sizes the next band after a frame that came `since` the one before. The
+    // GPU has `held` bands then. `ended` are the pixels of the largest one with
+    // which it is done.
+    pub(crate) fn size(
+        &mut self,
+        share: &mut MotionShare,
+        held: usize,
+        ended: Option<u64>,
+        since: Duration,
+    ) {
+        self.idle = if held == 0 { self.idle + 1 } else { 0 };
+        if self.idle == FRAMES {
+            self.queued = 0;
+        }
+        match ended {
+            Some(pixels) if held <= self.queued => {
+                self.smaller.0 = 0;
                 self.late = LATE_FOR.min(self.late + since / EARNED);
                 // Each step past what the GPU can do makes a frame late.
                 let more = share.pixels / if share.settled { 16 } else { 8 };
                 // The last band of a strip says nothing of a larger one.
                 share.pixels = share.pixels.max((share.pixels + more).min(pixels * 2));
             }
-            LastBand::Late => {
+            _ => {
                 self.late = self.late.saturating_sub(since);
                 if self.late.is_zero() {
-                    share.settled = true;
-                    share.pixels = self.least.max(share.pixels - share.pixels / 8);
+                    self.get_smaller(share, held);
                 }
             }
         }
@@ -75,6 +96,22 @@ impl MotionPace {
             let time = std::mem::take(&mut self.time);
             self.keep_pace(share, time);
         }
+    }
+
+    fn get_smaller(&mut self, share: &mut MotionShare, held: usize) {
+        if self.smaller.0 == 0 {
+            self.smaller.1 = share.pixels;
+        }
+        self.smaller.0 += 1;
+        if self.smaller.0 > SMALLER && held > self.queued {
+            self.queued = held;
+            self.late = LATE_FOR;
+            share.pixels = self.smaller.1;
+            self.smaller.0 = 0;
+            return;
+        }
+        share.settled = true;
+        share.pixels = self.least.max(share.pixels - share.pixels / 8);
     }
 
     // A page that loses refreshes to the bands gives them more time, and they
