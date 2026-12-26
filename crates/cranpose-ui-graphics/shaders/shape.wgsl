@@ -385,7 +385,7 @@ fn full_from_gradient_fill(fill: GradientFillOutput) -> VertexOutput {
 //   flags bit 0  canonicalize: the placement is rigidly snapped, so every
 //                device coordinate rounds to the 1/16 px grid
 //   flags bit 1  clip: `clip` holds a device clip rect
-//   flags bit 2  color filter: `color_matrix`/`color_offset` apply
+//   flags bit 2  color filter: the `filter_*` columns and `color_offset` apply
 //   flags bit 3  painted: the layer's alpha or filter applies, so a solid
 //                colour is quantized to 8-bit sRGB first, as the CPU
 //                brush resolution did; an unpainted colour passes as is
@@ -399,7 +399,13 @@ struct Placement {
     alpha: f32,
     // The corner radius of `clip` in device pixels; `0.0` for a rect clip.
     clip_radius: f32,
-    color_matrix: mat4x4<f32>,
+    // The color filter's matrix by its columns. Metal's compiler loads its
+    // matrix types for a module that holds a `mat4x4`, used or not: a fifth
+    // of the time that the universal pipeline takes to compile in Chrome.
+    filter_red: vec4<f32>,
+    filter_green: vec4<f32>,
+    filter_blue: vec4<f32>,
+    filter_alpha: vec4<f32>,
     color_offset: vec4<f32>,
     // The turn of the layer the records draw in place under: `transform`
     // (row-major 2x2) and `translation` carry their device space into the
@@ -543,12 +549,10 @@ fn placement_at(index: u32) -> Placement {
         dither.xy,
         dither.z,
         dither.w,
-        mat4x4<f32>(
-            placement_words[first + 3u],
-            placement_words[first + 4u],
-            placement_words[first + 5u],
-            placement_words[first + 6u],
-        ),
+        placement_words[first + 3u],
+        placement_words[first + 4u],
+        placement_words[first + 5u],
+        placement_words[first + 6u],
         placement_words[first + 7u],
         placement_words[first + 8u],
         tail.xy,
@@ -691,8 +695,9 @@ fn paint(color: vec4<f32>) -> vec4<f32> {
     var painted = floor(clamp(color, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0 + 0.5) / 255.0;
     painted.a = clamp(painted.a * placement.alpha, 0.0, 1.0);
     if ((placement.flags & PLACEMENT_FILTERED) != 0u) {
-        painted = clamp(placement.color_matrix * painted + placement.color_offset,
-                        vec4<f32>(0.0), vec4<f32>(1.0));
+        let filtered = placement.filter_red * painted.r + placement.filter_green * painted.g
+            + placement.filter_blue * painted.b + placement.filter_alpha * painted.a;
+        painted = clamp(filtered + placement.color_offset, vec4<f32>(0.0), vec4<f32>(1.0));
     }
     return painted;
 }
