@@ -36,8 +36,7 @@ const FLAG_DESCENDANT_NEEDS_SEMANTICS: u8 = 1 << 2;
 const FLAG_NEEDS_REDRAW: u8 = 1 << 3;
 const FLAG_NEEDS_POINTER_PASS: u8 = 1 << 4;
 const FLAG_NEEDS_FOCUS_SYNC: u8 = 1 << 5;
-const FLAG_DEBUG_MODIFIERS: u8 = 1 << 6;
-const FLAG_SLICES_STALE: u8 = 1 << 7;
+const FLAG_SLICES_STALE: u8 = 1 << 6;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InvalidationDispatch {
@@ -760,13 +759,12 @@ impl LayoutNode {
 
     /// Turns debug logging of the modifier chain on or off.
     pub fn set_debug_modifiers(&mut self, enabled: bool) {
-        self.set_flag(FLAG_DEBUG_MODIFIERS, enabled);
         self.modifier_chain.set_debug_logging(enabled);
     }
 
     /// Returns whether debug logging of the modifier chain is on.
     pub fn debug_modifiers_enabled(&self) -> bool {
-        self.flag(FLAG_DEBUG_MODIFIERS)
+        self.modifier_chain.logs()
     }
 
     /// The node's modifier locals, or `None` while its modifiers have never

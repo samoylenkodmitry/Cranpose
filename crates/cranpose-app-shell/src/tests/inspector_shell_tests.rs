@@ -219,3 +219,59 @@ fn cancelled_launcher_drag_never_opens_or_keeps_moving() {
     press(&mut shell, InspectorAction::Toggle);
     assert!(shell.inspector_state().open);
 }
+
+fn project_many_lines(
+    semantics: &SemanticsTree,
+    bounds: &cranpose_core::collections::map::HashMap<NodeId, Rect>,
+) -> Vec<InspectorNode> {
+    let mut nodes = project(semantics, bounds);
+    for node in &mut nodes {
+        node.details = "a line of details\n".repeat(40);
+    }
+    nodes
+}
+
+#[test]
+fn an_app_with_an_inspector_gets_the_input_beside_it() {
+    let _guard = test_guard();
+    let mut shell = AppShell::new(
+        HitGraphRenderer::default(),
+        location_key(file!(), line!(), column!()),
+        app_shell_demo_like_clickable_tab_host,
+    );
+    shell.set_inspector_projector(Some(project_many_lines));
+    shell.update();
+    let button =
+        find_layout_box_with_text(shell.layout_tree().expect("layout").root(), "Increment")
+            .expect("button")
+            .rect;
+    shell.set_cursor(
+        button.x + button.width / 2.0,
+        button.y + button.height / 2.0,
+    );
+    shell.pointer_pressed();
+    shell.pointer_released();
+    shell.update();
+    let texts = layout_tree_texts(shell.layout_tree().expect("clicked layout"));
+    assert!(
+        texts.iter().any(|text| text == "Counter: 1"),
+        "a click beside the launcher reaches the app: {texts:?}"
+    );
+
+    press(&mut shell, InspectorAction::Toggle);
+    press(&mut shell, InspectorAction::Next);
+    assert!(shell.pointer_scrolled(0.0, -40.0), "the panel scrolls");
+    shell.update();
+    assert_eq!(shell.inspector_state().detail_offset, 3);
+    assert!(shell.pointer_scrolled(0.0, 40.0), "the panel scrolls back");
+    shell.update();
+    assert_eq!(shell.inspector_state().detail_offset, 0);
+    shell.set_cursor(1.0, 1.0);
+    shell.pointer_scrolled(0.0, -40.0);
+    shell.update();
+    assert_eq!(
+        shell.inspector_state().detail_offset,
+        0,
+        "a scroll beside the panel is the app's"
+    );
+}

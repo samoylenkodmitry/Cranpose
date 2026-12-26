@@ -1,7 +1,17 @@
+use std::{
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
 use cranpose_ui::{
-    Modifier, RecordedRenderScene, ZoomState, command_draw_scope, format_layout_tree,
-    format_modifier_chain, format_render_scene, format_screen_summary, log_layout_tree,
-    log_modifier_chain, log_render_scene, log_screen_summary, measure_layout, run_test_composition,
+    AppContext, Constraints, LayoutNode, MeasureResult, Modifier, RecordedRenderScene,
+    SubcomposeLayoutNode, SubcomposeMeasureScopeImpl, ZoomState, command_draw_scope,
+    format_layout_tree, format_modifier_chain, format_render_scene, format_screen_summary,
+    install_modifier_chain_trace, log_layout_tree, log_modifier_chain, log_render_scene,
+    log_screen_summary, measure_layout, run_test_composition,
 };
 use cranpose_ui_graphics::Size;
 
@@ -109,5 +119,51 @@ fn a_zoom_state_starts_with_limits_that_admit_the_identity_scale() {
             state.min_scale() > 0.0,
             "a minimum scale of zero would let content vanish"
         );
+    });
+}
+
+// How many chains each of `set`'s modifiers writes while the log is on, off
+// and on again.
+fn logged_chains(set: &mut dyn FnMut(Option<bool>, Modifier)) -> [usize; 3] {
+    let logged = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&logged);
+    let _trace = install_modifier_chain_trace(move |_| {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    let padded = || Modifier::empty().padding(1.0);
+    let sized = || padded().size(Size::new(4.0, 2.0));
+    [Some(true), Some(false), Some(true)].map(|on| {
+        logged.store(0, Ordering::Relaxed);
+        set(on, padded());
+        set(None, sized());
+        set(None, Modifier::empty());
+        logged.load(Ordering::Relaxed)
+    })
+}
+
+#[test]
+fn a_node_logs_each_modifier_from_the_switch_on() {
+    AppContext::new().enter(|| {
+        let mut layout = LayoutNode::new_virtual();
+        let of_layout = logged_chains(&mut |on, modifier| {
+            if let Some(on) = on {
+                layout.set_debug_modifiers(on);
+                assert_eq!(layout.debug_modifiers_enabled(), on);
+            }
+            layout.set_modifier(modifier);
+        });
+        assert_eq!(of_layout, [3, 0, 3], "a layout node");
+
+        let policy = |_: &mut SubcomposeMeasureScopeImpl<'_>, _: Constraints| {
+            MeasureResult::new(Size::new(0.0, 0.0), Vec::new())
+        };
+        let mut subcompose = SubcomposeLayoutNode::new(Modifier::empty(), Rc::new(policy));
+        let of_subcompose = logged_chains(&mut |on, modifier| {
+            if let Some(on) = on {
+                subcompose.set_debug_modifiers(on);
+            }
+            subcompose.set_modifier(modifier);
+        });
+        assert_eq!(of_subcompose, [3, 0, 3], "a subcompose node");
     });
 }

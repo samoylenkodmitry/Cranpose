@@ -4,14 +4,14 @@ use std::num::NonZeroU32;
 
 use cranpose_foundation::ModifierInvalidations;
 
-use super::{ModifierLocalsHandle, SharedParentData};
+use super::{ModifierLocalsHandle, SharedParentData, chain::ChainLog};
 
 #[derive(Default)]
 pub(super) struct RareChainState {
     pub(super) pending_invalidations: ModifierInvalidations,
     pub(super) modifier_locals: Option<ModifierLocalsHandle>,
     pub(super) parent_data: SharedParentData,
-    pub(super) debug_logging: bool,
+    pub(super) debug_log: Option<ChainLog>,
 }
 
 pub(crate) struct RareChainStates {
