@@ -567,7 +567,7 @@ pub(super) fn first_screen_shape_pipeline_keys(
         .filter(|shape| shape.first_screen)
         .map(|shape| shape.entry)
         .filter(|&bits| bits != crate::arc_trig_fill::FIRST_SCREEN_KEY)
-        .filter_map(crate::render::ShapePipelineKey::from_bits)
+        .filter_map(crate::render::PackedShapeKey::unpack)
 }
 
 // Shape keys eligible for recorded pipeline warm-up.
@@ -579,7 +579,7 @@ pub(super) fn recorded_shape_keys(
         .iter()
         .map(|shape| shape.entry)
         .filter(|&bits| bits != crate::arc_trig_fill::FIRST_SCREEN_KEY)
-        .filter_map(crate::render::ShapePipelineKey::from_bits)
+        .filter_map(crate::render::PackedShapeKey::unpack)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

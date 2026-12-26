@@ -10,7 +10,10 @@ use crate::{
     ablation::ShapeAblation,
     pipeline_compiler::PipelineCompiler,
     pipeline_recorder::PipelineRecorder,
-    render::{RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ShapeVariant},
+    render::{
+        PackedShapeKey, RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns,
+        ShapeVariant,
+    },
     run_store::PathLayout,
 };
 
@@ -354,7 +357,7 @@ fn webgl_reuses_built_clip_superset_without_building_narrower_clip_variant() {
         .collect();
     assert_eq!(
         recorded_shapes,
-        vec![rounded_stroke.to_bits(), rounded_trap.to_bits()],
+        [rounded_stroke, rounded_trap].map(|key| PackedShapeKey::from(key).bits()),
         "recorder must note the reused superset keys, not unbuilt narrow keys"
     );
 

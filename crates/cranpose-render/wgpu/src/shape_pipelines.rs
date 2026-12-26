@@ -10,7 +10,7 @@ use smallvec::SmallVec;
 use crate::{
     lazy_resource::Pending,
     pipeline_compiler::{CompileLane, CompilerSend, CompilerSync, PipelineCompiler},
-    render::{ShapePipelineKey, create_shape_pipeline},
+    render::{PackedShapeKey, ShapePipelineKey, create_shape_pipeline},
     run_store::{PathLayout, RunBufferMode},
     shared_shader::SharedShader,
 };
@@ -281,8 +281,10 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         }
         let need = self.slots.need(key);
         if need.first {
-            self.recorder
-                .note_shape(key.to_bits(), self.recorder.in_first_screen());
+            self.recorder.note_shape(
+                PackedShapeKey::from(key).bits(),
+                self.recorder.in_first_screen(),
+            );
         }
         if self.draws_when_ready && self.slots.holds_key(key) {
             if !need.ready {
@@ -519,18 +521,7 @@ pub(crate) struct Need {
     pub(crate) first: bool,
 }
 
-// A key in the one word that the table hashes and compares.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct PackedKey(u64);
-
-impl From<ShapePipelineKey> for PackedKey {
-    #[inline]
-    fn from(key: ShapePipelineKey) -> Self {
-        Self(key.to_bits())
-    }
-}
-
-type Entries<T> = HashMap<PackedKey, Entry<T>>;
+type Entries<T> = HashMap<PackedShapeKey, Entry<T>>;
 
 struct Entry<T> {
     value: Arc<OnceLock<T>>,
