@@ -16,6 +16,7 @@ use crate::{
     idle_pool::IDLE_FRAMES,
     kept_pixels::{KeptPixels, KeptSurface},
     offscreen::OffscreenTarget,
+    paintings::Paintings,
     pending_pipelines::{DeferredFills, RetainedPixels},
 };
 
@@ -202,6 +203,7 @@ pub(crate) struct LayerCache {
     evict_scratch: Vec<LayerRasterCacheKey>,
     pub(crate) fills: FillBudget,
     pub(crate) disk: KeptPixels,
+    pub(crate) paintings: Paintings,
 }
 
 impl LayerCache {
@@ -243,6 +245,7 @@ impl LayerCache {
             evict_scratch: Vec::new(),
             fills: FillBudget::default(),
             disk,
+            paintings: Paintings::default(),
         }
     }
 
@@ -422,6 +425,7 @@ impl LayerCache {
     // Drops every cached raster owned by a sorted slice of unmounted node ids,
     // ignoring `idle_floor` because removed node ids are never mounted again.
     pub(crate) fn remove_nodes(&mut self, nodes: &[NodeId]) {
+        self.paintings.remove_nodes(nodes);
         if self.node_keyed_entries == 0 || nodes.is_empty() {
             return;
         }
@@ -600,7 +604,7 @@ impl LayerCache {
     }
 
     pub(crate) fn bytes(&self) -> u64 {
-        self.ledger.bytes
+        self.ledger.bytes + self.paintings.bytes()
     }
 }
 

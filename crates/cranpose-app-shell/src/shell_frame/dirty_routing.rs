@@ -53,6 +53,26 @@ impl SurfaceDirtyLane {
             .scene_updates
             .extend(nodes.map(|node| (node, update)));
     }
+
+    // Adds `shown` as `add` does. A surface that holds no node of a lane yet
+    // takes the list itself and leaves its empty one there.
+    fn add_shown<R: Renderer>(
+        self,
+        (surface, index): (&mut RootSurface<R>, usize),
+        shown: &mut Vec<NodeId>,
+        seen: &mut HashSet<(usize, NodeId)>,
+    ) {
+        let held = match self {
+            Self::Draw => &mut surface.scoped_draw_nodes,
+            Self::LayerProperties => &mut surface.scoped_layer_property_nodes,
+            _ => return self.add((surface, index), shown, seen),
+        };
+        if held.is_empty() {
+            std::mem::swap(held, shown);
+        } else {
+            held.extend_from_slice(shown);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -156,7 +176,7 @@ fn route_batch_by_surface<R: Renderer>(
             };
             found.push(node);
         }
-        lane.add((surface, index), &scratch.shown, &mut scratch.seen);
+        lane.add_shown((surface, index), &mut scratch.shown, &mut scratch.seen);
         if scratch.undrawn.is_empty() {
             return;
         }
@@ -174,7 +194,7 @@ fn route_batch_by_surface<R: Renderer>(
             scratch.shown.clear();
             scratch.shown.extend(scratch.attached.iter().flatten());
             let surface = (&mut surfaces[index], index);
-            lane.add(surface, &scratch.shown, &mut scratch.seen);
+            lane.add_shown(surface, &mut scratch.shown, &mut scratch.seen);
         }
         None => route_to_owners(&mut applier, surfaces, primary_root, lane, scratch),
     }

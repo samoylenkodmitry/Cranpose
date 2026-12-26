@@ -119,6 +119,8 @@ pub(crate) struct PresentStatus {
     /// Whether the last frame drew a placeholder for an effect whose
     /// pipelines compile.
     pub(crate) drew_placeholder: AtomicBool,
+    // Whether the GPU paints an effect that the page waits for.
+    pub(crate) paints: AtomicBool,
     // The renderer's compiler account, to tell whether pipelines a
     // placeholder waits for still compile.
     pub(crate) landing: OnceLock<Arc<crate::pipeline_compiler::Landing>>,
@@ -866,6 +868,7 @@ impl PresentState {
     }
 
     fn finish_returns(&mut self, returns: RenderReturns) {
+        self.gpu_renderer.advance_painting(Some(returns.outcome));
         *self
             .status
             .last_frame_stats
@@ -881,6 +884,10 @@ impl PresentState {
             .unwrap_or_else(PoisonError::into_inner) = self.gpu_renderer.layer_cache.fills.due();
         self.status.drew_placeholder.store(
             self.gpu_renderer.pipelines.drew_placeholder.get(),
+            Ordering::Relaxed,
+        );
+        self.status.paints.store(
+            self.gpu_renderer.layer_cache.paintings.at_work(),
             Ordering::Relaxed,
         );
         if returns.outcome == PresentOutcome::Presented {

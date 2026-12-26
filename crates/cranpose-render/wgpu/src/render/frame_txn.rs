@@ -717,6 +717,7 @@ impl GpuRenderer {
         }
         if any_failed {
             self.drop_unsubmitted_frame(false);
+            self.drop_painting();
             self.invalidate_kept_damage();
             self.frame_txn.retry_needed = true;
             return SettleOutcome::Failed;

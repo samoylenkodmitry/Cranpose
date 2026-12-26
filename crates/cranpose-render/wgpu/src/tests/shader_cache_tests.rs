@@ -6,6 +6,7 @@ use web_time::{Duration, Instant};
 
 use super::{PipelineCacheTarget, ShaderPipelineCache, ShaderPipelineFit};
 use crate::{
+    anv_fast_clear::AnvFastClear,
     effect_renderer::{EffectRenderer, framework_shader_sources},
     pipeline_compiler::{CompileLane, PipelineCompiler, tests::hold_warm_ups},
     pipeline_records::ShaderPipelineRecord,
@@ -19,7 +20,7 @@ fn cache(device: &wgpu::Device, compiler: PipelineCompiler) -> ShaderPipelineCac
         device,
         PipelineCompiler::inactive(),
         PipelineCacheTarget::unshared(None),
-        FORMAT,
+        (FORMAT, AnvFastClear::default()),
         device.adapter_info().backend,
         crate::pipeline_recorder::PipelineRecorder::default(),
     );

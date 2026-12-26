@@ -16,10 +16,11 @@ use super::{
     AtlasPlacement, ChildFrame, ChildLayer, CompositeSlot, CompositeSource, DeviceRect,
     FrameExecutor, ResolvedComposite, SourceContent, SurfaceBudget, SurfacePlan, SurfaceRender,
     TRANSPARENT_SOURCE, child_composite_support, child_surface_rect, draws_nothing, expand_rect,
-    grid_rounded_mask, layer_pixel_rect, placeholder_mask, projected_child_composite,
+    grid_rounded_mask, layer_pixel_rect, placeholder_mask,
+    shader_place::{ShaderPlace, ShaderPlacement, composite_kept_shader},
 };
 use crate::{
-    effect_renderer::{EffectReads, QuadPlacement, RoundedCompositeMask, ShaderCompositeBatchItem},
+    effect_renderer::{EffectReads, QuadPlacement, ShaderCompositeBatchItem},
     frame_graph::FrameCommandRecorder,
     kept_pixels::disk_key,
     layer_cache::Retained,
@@ -147,18 +148,65 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 .position_independent(shader)
     }
 
-    // Whether a child's runtime shader can draw in the final pass over the
-    // child's content: the shader must apply the child's clip and alpha
-    // itself unless the child has neither.
+    // Whether a child's runtime shader can draw over `size` pixels in the
+    // final pass over the child's content: the shader must apply the child's
+    // clip and alpha itself unless the child has neither, and the GPU must be
+    // done with it in one submit.
     pub(super) fn shader_tail_composites(
         &mut self,
         child: &ChildLayer,
         shader: &RuntimeShader,
+        size: (u32, u32),
     ) -> bool {
         let plain = child.alpha >= 1.0 && child.corner_radii.is_none();
         child.blend_mode == BlendMode::SrcOver
             && (plain || shader.batched_source())
             && self.shader_only_atlas_eligible(shader)
+            && !self.is_heavy(shader, size)
+    }
+
+    pub(super) fn is_heavy(&mut self, shader: &RuntimeShader, size: (u32, u32)) -> bool {
+        let cache = &mut self.renderer.effect_renderer.shader_cache;
+        cache.is_heavy(shader, size)
+    }
+
+    // Whether a shader of `effect` over `size` pixels takes the GPU too long
+    // for one submit.
+    pub(super) fn effect_is_heavy(&mut self, effect: &RenderEffect, size: (u32, u32)) -> bool {
+        match effect {
+            RenderEffect::Shader { shader } => self.is_heavy(shader, size),
+            RenderEffect::Chain { first, second } => {
+                self.effect_is_heavy(first, size) || self.effect_is_heavy(second, size)
+            }
+            _ => false,
+        }
+    }
+
+    // Whether the effect of `child`, a child of `layer` at `scale`, takes the
+    // GPU so long that the child resolves alone, in no batch.
+    pub(super) fn child_is_heavy(
+        &mut self,
+        (layer, child): (SceneView<'_>, &ChildLayer),
+        scale: f32,
+    ) -> bool {
+        layer.effect(child).is_some_and(|effect| {
+            effect.contains_runtime_shader()
+                && self.shader_child_is_heavy((layer, child), effect, scale)
+        })
+    }
+
+    // Out of line: most effects hold no shader.
+    #[inline(never)]
+    fn shader_child_is_heavy(
+        &mut self,
+        (layer, child): (SceneView<'_>, &ChildLayer),
+        effect: &RenderEffect,
+        scale: f32,
+    ) -> bool {
+        child_surface_rect((layer, child), scale).is_some_and(|rect| {
+            let rect = DeviceRect::from_logical(rect, scale * child.surface_scale);
+            self.effect_is_heavy(effect, rect.snap_out().pixel_size())
+        })
     }
 
     /// The child's shader drawn in the final pass over its surface: `None`
@@ -178,14 +226,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         let dest = surface.grid_dest?;
         let visible = dest.intersect(visible)?;
-        if !self.shader_tail_composites(child, shader) {
+        let source_size = surface.pixel_size();
+        if !self.shader_tail_composites(child, shader, source_size) {
             return None;
         }
         if surface.region.is_some() && !shader.batched_source() {
             return None;
         }
         let layer_pixel_rect = layer_pixel_rect(child, surface.rect, surface.scale);
-        let source_size = surface.pixel_size();
         if !self.effect_draws_now(effect, source_size) {
             return Some(None);
         }
@@ -354,11 +402,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     ) -> bool {
         shader.substrates().is_empty()
             && (surface.region.is_none() || shader.batched_source())
-            && self
-                .renderer
-                .effect_renderer
-                .shader_cache
-                .position_independent(shader)
+            && self.shader_only_atlas_eligible(shader)
+            && !self.is_heavy(shader, surface.pixel_size())
     }
 
     pub(super) fn should_bake_foreground_shader(
@@ -527,7 +572,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         {
             return Some(kept);
         }
-        if !self.shader_tail_composites(child, shader) {
+        if !self.shader_tail_composites(child, shader, place.size) {
             return None;
         }
         if !self.shader_draws_or_paces(effect, shader, place.size, 1) {
@@ -566,12 +611,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         source_size: (u32, u32),
         budget_pixels: u64,
     ) -> bool {
-        if self
-            .renderer
-            .effect_renderer
-            .shader_cache
-            .is_ready_without_queueing(shader)
-        {
+        let cache = &self.renderer.effect_renderer.shader_cache;
+        if cache.is_ready_without_queueing(shader) && !cache.is_planned_blind(shader) {
             return true;
         }
         let already_queued = self.renderer.effect_renderer.shader_cache.is_queued(shader);
@@ -711,12 +752,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if !self.shader_draws_or_paces(effect, shader, place.size, pixels) {
             return Some(self.shader_placeholder(child, shader, place));
         }
+        let input = self.transparent_input(shader);
+        let source = (self.renderer).transparent_source(self.recorder, (width, height), input);
+        let heavy = self.is_heavy(shader, place.size);
+        if heavy
+            && let Some(painted) = self.painted_kept_shader((child, effect), place, key, &source)
+        {
+            return Some(painted);
+        }
         self.renderer
             .frame_stats
             .record_layer_cache_miss(&key, width, height);
         let kept = Rc::new(self.renderer.acquire_retained_surface(width, height));
-        let input = self.transparent_input(shader);
-        let source = (self.renderer).transparent_source(self.recorder, (width, height), input);
         let mark = self.renderer.stand_in_mark();
         self.apply_effect_into(
             &source,
@@ -734,6 +781,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if final_pixels {
             let gpu = (&*self.renderer.device, &*self.renderer.queue);
             self.renderer.layer_cache.disk.drew(gpu, key);
+            if heavy && let Some(node) = child.node_id {
+                self.keep_whole_painting(node, key, place.surface_rect);
+            }
         }
         Some(composite_kept_shader(child, place, key, kept, None))
     }
@@ -850,58 +900,6 @@ fn can_project_transient_shader(child: &ChildLayer) -> bool {
     child.cache_policy != CachePolicy::Offscreen
 }
 
-pub(super) fn composite_kept_shader(
-    child: &ChildLayer,
-    place: &ShaderPlace,
-    key: LayerRasterCacheKey,
-    texture: Rc<OffscreenTarget>,
-    region: Option<DeviceRect>,
-) -> Option<ResolvedComposite> {
-    composite_shader_atlas_output(child, place, SourceContent::retained(&key), texture, region)
-}
-
-pub(super) fn composite_shader_atlas_output(
-    child: &ChildLayer,
-    place: &ShaderPlace,
-    content: SourceContent,
-    texture: Rc<OffscreenTarget>,
-    region: Option<DeviceRect>,
-) -> Option<ResolvedComposite> {
-    let source = CompositeSource { texture, content };
-    match place.placement {
-        ShaderPlacement::Grid(dest) => Some(
-            CompositeSlot {
-                z: place.z,
-                source,
-                dest,
-                visible: place.visible,
-            }
-            .grid_child(child, region, place.snap, place.scale),
-        ),
-        ShaderPlacement::Projected { .. } => {
-            let surface = SurfaceRender {
-                source: source.clone(),
-                rect: place.surface_rect,
-                scale: place.surface_scale,
-                grid_dest: None,
-                region,
-                pixels: RetainedPixels::Final,
-                // A shader draws the layer.
-                flat: false,
-            };
-            projected_child_composite(
-                child,
-                place.z,
-                source,
-                &surface,
-                place.snap,
-                place.scale,
-                place.visible,
-            )
-        }
-    }
-}
-
 // Whether `transform` is an axis-aligned downscale (or unit scale) plus
 // translation with no rotation, shear, or perspective.
 pub(super) fn axis_aligned_downscale(transform: ProjectiveTransform) -> bool {
@@ -916,27 +914,6 @@ pub(super) fn axis_aligned_downscale(transform: ProjectiveTransform) -> bool {
         && d > EPS
         && a <= 1.0 + EPS
         && d <= 1.0 + EPS
-}
-
-// How a shader-only layer composites onto its parent page.
-#[derive(Clone, Copy)]
-pub(super) enum ShaderPlacement {
-    Grid(DeviceRect),
-    Projected { dest: DeviceRect },
-}
-
-// Where a layer that its shader alone draws goes.
-pub(super) struct ShaderPlace {
-    pub(super) z: usize,
-    pub(super) surface_rect: DeviceRect,
-    pub(super) surface_scale: f32,
-    pub(super) placement: ShaderPlacement,
-    pub(super) visible: DeviceRect,
-    pub(super) layer_pixel_rect: [f32; 4],
-    pub(super) size: (u32, u32),
-    pub(super) scale: f32,
-    pub(super) snap: Point,
-    pub(super) rounded_mask: Option<RoundedCompositeMask>,
 }
 
 // The input of a layer its shader alone draws: nothing.

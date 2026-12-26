@@ -4,7 +4,7 @@ use std::{ops::Range, rc::Rc};
 
 use cranpose_core::NodeId;
 use cranpose_render_common::{graph::ProjectiveTransform, raster_cache::LayerRasterCacheKey};
-use cranpose_ui_graphics::{Point, Rect, RenderEffect, RenderHash};
+use cranpose_ui_graphics::{Point, Rect, RenderEffect};
 
 use super::{
     AtlasPlacement, Beneath, CompositeSource, DeviceRect, FrameExecutor, Page, PagePlacement,
@@ -12,9 +12,10 @@ use super::{
     effect_batch::{
         AdmittedEffect, BlurWorkItem, EffectOutcome, EffectWork, PackedEffectSlot, ShaderWorkItem,
     },
+    effect_output::EffectOutput,
     flat_children::SurfaceBatchMember,
     foreground_batch::FgNode,
-    layer_pixel_rect, quad_device_bounds, shader_layers, snap_delta_for_anchor,
+    quad_device_bounds, snap_delta_for_anchor,
     surface_atlas::{PackScratch, ScratchPacking, pack_sizes_into},
 };
 use crate::{
@@ -23,7 +24,7 @@ use crate::{
         ResolvedComposite, SourceContent,
         pass_segment::{OpsSpan, PassSegmentScratch},
     },
-    effect_renderer::{BlurInput, BlurRegion, EffectReads},
+    effect_renderer::{BlurInput, BlurRegion},
     frame_graph::{
         FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy, copy_compatible,
     },
@@ -266,6 +267,15 @@ impl BlurBatchScratch {
 }
 
 impl SurfaceRender {
+    // Puts the picture of `rect` in the place of this surface, at the size it
+    // has.
+    pub(super) fn show_earlier(&mut self, rect: DeviceRect) {
+        if let Some(dest) = &mut self.grid_dest {
+            *dest = super::shader_place::moved_with(*dest, self.rect, rect);
+        }
+        self.rect = rect;
+    }
+
     pub(super) fn source_rect(&self) -> (u32, u32, u32, u32) {
         #[expect(
             clippy::cast_possible_truncation,
@@ -317,11 +327,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 pixels,
             ));
         }
-        SourceDecision::Render(
-            key.filter(|key| {
-                self.admits_source(child.node_id, *key, (plan.width, plan.height), gate)
-            }),
-        )
+        SourceDecision::Render(key.filter(|key| {
+            let size = (plan.width, plan.height);
+            self.admits_source(child.node_id, *key, size, gate)
+                || self.paints_from((layer, child), size)
+        }))
     }
 
     pub(super) fn render_planned_surface(
@@ -393,7 +403,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     pub(super) fn surface_through_effect<'l>(
         &mut self,
         (child, effect): (&'l ChildLayer, Option<&'l RenderEffect>),
-        surface: &SurfaceRender,
+        surface: &mut SurfaceRender,
         snap: Point,
         z: usize,
         scale: f32,
@@ -406,98 +416,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .shader_effect_over_surface((child, surface, effect), (snap, z, scale, shown))?
         {
             Some(Some(composite)) => return Ok(ThroughEffect::Tail(composite)),
-            Some(None) => None,
+            Some(None) => EffectOutput::Waits,
             None => self.effect_over_surface(child, surface, effect)?,
         };
-        Ok(match drawn {
-            Some(source) => ThroughEffect::Source {
-                source,
-                waiting: None,
-            },
-            None => ThroughEffect::Source {
-                source: surface.source.clone(),
-                waiting: Some(effect),
-            },
-        })
-    }
-
-    // The child's effect applied over its surface. Over a retained surface
-    // the output is a pure function of the surface's content and the
-    // effect, so it lives in the layer cache once the same output was
-    // wanted two frames running: an animated effect over still content is
-    // drawn afresh, and content that changes carries its effect with it.
-    // None while the effect's pipelines compile. Out of line: most surfaces
-    // carry no effect.
-    #[inline(never)]
-    fn effect_over_surface(
-        &mut self,
-        child: &ChildLayer,
-        surface: &SurfaceRender,
-        effect: &RenderEffect,
-    ) -> Result<Option<CompositeSource>, String> {
-        let layer_pixel_rect = layer_pixel_rect(child, surface.rect, surface.scale);
-        let source = &surface.source.texture;
-        let (width, height) = surface.pixel_size();
-        if !self.effect_draws_now(effect, (width, height)) {
-            return Ok(None);
-        }
-        let content = surface.source.content.derived(&effect.render_hash());
-        if let Some((node_id, key)) =
-            shader_layers::surface_effect_cache_key(child, surface, effect, layer_pixel_rect)
-        {
-            if let Some(cached) = self.renderer.cached_layer(&key) {
-                let texture = Rc::clone(&cached.texture);
-                self.renderer
-                    .frame_stats
-                    .record_layer_cache_hit(&key, width, height);
-                if let Some(gate) = self.renderer.gates.node(node_id, NodeGate::Effect) {
-                    gate.hit(key);
-                }
-                return Ok(Some(CompositeSource { texture, content }));
+        let (source, waiting) = match drawn {
+            EffectOutput::Drawn(source) => (source, None),
+            EffectOutput::Waits => (surface.source.clone(), Some(effect)),
+            EffectOutput::Earlier(source, rect) => {
+                surface.show_earlier(rect);
+                (source, None)
             }
-            self.renderer
-                .frame_stats
-                .record_layer_cache_miss(&key, width, height);
-            let admits = self.renderer.gates.observe_node(
-                (node_id, NodeGate::Effect),
-                key,
-                AdmissionGate::copied,
-                &mut self.renderer.frame_txn,
-            );
-            if admits && self.renderer.layer_cache.fits(width, height) {
-                let dest = Rc::new(self.renderer.acquire_retained_surface(width, height));
-                let mark = self.renderer.stand_in_mark();
-                self.apply_effect_into(
-                    source,
-                    &dest,
-                    effect,
-                    layer_pixel_rect,
-                    EffectReads::default(),
-                )?;
-                let pixels = surface.pixels.with(&self.retained_pixels_since(mark));
-                if self.renderer.stage_layer_insert(
-                    key,
-                    Retained::surface(Rc::clone(&dest), pixels),
-                    None,
-                ) {
-                    self.renderer
-                        .frame_txn
-                        .stage_node_admission(node_id, NodeGate::Effect);
-                }
-                return Ok(Some(CompositeSource {
-                    texture: dest,
-                    content,
-                }));
-            }
-        }
-        let texture = self.apply_effect(
-            source,
-            effect,
-            layer_pixel_rect,
-            EffectReads::default(),
-            "Layer Effect",
-        )?;
-        Ok(Some(CompositeSource { texture, content }))
+        };
+        Ok(ThroughEffect::Source { source, waiting })
     }
 
     // The retained surface under `key` of `child`, a child of `layer`. A

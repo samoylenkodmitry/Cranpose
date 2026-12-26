@@ -1,9 +1,16 @@
 use std::{collections::VecDeque, sync::Arc};
 
-use crate::annotated_string::{AnnotatedString, RenderString};
+use crate::{
+    annotated_string::{AnnotatedString, RenderString},
+    text_layout_body::{CachedBody, TextLayoutBody},
+};
 
 // The most kept items a take looks at for one nothing holds.
 const LOOKS: usize = 8;
+// The most holders of a layout or a string that all let it go in a frame or
+// two: the text, the scene's record of it and the draw list of the CPU
+// renderer.
+const PASSING_HOLDERS: usize = 3;
 // The most bytes a kept string holds: a ticker's text is short, and a kept
 // string holds its room.
 const LONGEST: usize = 128;
@@ -80,6 +87,23 @@ impl<T> Retired<T> {
     }
 }
 
+impl Retired<CachedBody> {
+    /// Keeps the room of `body`, a layout a text stops showing, for a text
+    /// laid out later. Equal texts share one layout and each gives it up:
+    /// the pool holds it once, as a layout held twice is never free.
+    pub fn retire_layout(&mut self, body: TextLayoutBody) {
+        if !body.is_in_shared_cache() && body.strong_count() <= PASSING_HOLDERS {
+            self.retire(CachedBody::new(body));
+        }
+    }
+
+    /// A kept layout that nothing else holds any more.
+    pub fn free_layout(&mut self) -> Option<TextLayoutBody> {
+        self.take(|kept| !kept.body().shares_lines())
+            .map(CachedBody::into_body)
+    }
+}
+
 impl Retired<Arc<RenderString>> {
     /// Keeps the room of `text`, a string a text stops showing, for a plain
     /// string made later: only a short string with no styles, annotations
@@ -88,7 +112,7 @@ impl Retired<Arc<RenderString>> {
         let Some(content) = text.into_plain_content() else {
             return;
         };
-        if Arc::strong_count(&content) <= 2
+        if Arc::strong_count(&content) <= PASSING_HOLDERS
             && content
                 .plain_capacity()
                 .is_some_and(|capacity| capacity <= LONGEST)

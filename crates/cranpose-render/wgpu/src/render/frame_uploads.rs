@@ -642,6 +642,7 @@ impl GpuRenderer {
     // Releases transient and deferred pool textures after an aborted or failed
     // frame without aging or evicting committed cache entries and gates.
     pub(super) fn flush_unsubmitted_releases(&mut self, executor: &mut WgpuFrameGraphExecutor) {
+        self.layer_cache.paintings.forget_ask();
         for target in self.deferred_offscreen_releases.drain(..) {
             self.effect_renderer.release_offscreen(target);
         }

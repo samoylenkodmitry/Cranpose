@@ -13,9 +13,9 @@ use super::{
     effect_batch::EffectAtlasStorage,
     foreground_batch::{FgNode, FgNodeKind},
     pack_sizes_into,
-    shader_layers::{
-        ShaderAtlasSlot, ShaderPlace, ShaderPlacement, composite_kept_shader,
-        composite_shader_atlas_output, kept_shader_key, shader_atlas_batch_item,
+    shader_layers::{ShaderAtlasSlot, kept_shader_key, shader_atlas_batch_item},
+    shader_place::{
+        ShaderPlace, ShaderPlacement, composite_kept_shader, composite_shader_atlas_output,
     },
     square_width,
 };
@@ -602,7 +602,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         plan: &mut FillPlan<'_>,
     ) {
         if matches!(place.placement, ShaderPlacement::Grid(_))
-            && self.shader_tail_composites(child, shader)
+            && self.shader_tail_composites(child, shader, place.size)
         {
             if node.parent.is_some() {
                 *nested_slot = self.resolve_transient_shader_only(child, effect, shader, place);
@@ -754,7 +754,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     // Resolves standalone backdrop captures in a stage, collapsing two or more
     // independent shader backdrops that cannot draw in the parent pass into one
-    // shared shader atlas pass while keeping each capture texture isolated.
+    // shared shader atlas pass while keeping each capture texture isolated. The
+    // cache keeps the output of a heavy one, so that one draws alone.
     pub(super) fn resolve_single_backdrops(
         &mut self,
         items: &[PendingBackdrop<'_>],
@@ -767,6 +768,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         for (index, item) in items.iter().enumerate() {
             if singles[index].is_some()
                 && let RenderEffect::Shader { shader } = item.effect
+                && !item.heavy
                 && !item.composites_tail(shader)
                 && self.shader_only_atlas_eligible(shader)
             {

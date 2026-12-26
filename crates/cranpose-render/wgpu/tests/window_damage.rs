@@ -3558,6 +3558,9 @@ fn an_unchanged_threaded_frame_recycles_producer_damage_and_cull_buffers() {
         after.render_damage_allocations, before.render_damage_allocations,
         "unchanged threaded frames must not allocate render damage buffers"
     );
+    let mut rest = (0..40).map(|_| run_frame(&mut shell, &mut runtime, 63));
+    let still = rest.all(|outcome| outcome == PresentOutcome::Unchanged);
+    assert!(still, "each frame of a long rest draws nothing");
 }
 
 // Checking `shows_scene` ahead of drawing (both when the frame changed and

@@ -168,6 +168,16 @@ Each section holds the rules for one kind of operation. They are project require
 - Check system dialogs with device UI tests; iOS tests require USB and Settings > Developer > Enable UI Automation.
 - Check Jetpack Compose sources at ssh samarch `/media/huge/projects/android/androidx`; verify freshness before treating this mid-2023 checkout as current.
 
+### New Cranpose apps
+
+Agents writing or structuring a new Cranpose application follow [docs/app_architecture.md](docs/app_architecture.md), this repository's `AGENTS.md` and [cranpose-showcase](https://github.com/samoylenkodmitry/cranpose-showcase).
+
+- Structure the app into `data`, `presentation` and UI layers on `coroflow`, `cranpose-coroflow` and `cranpose-navigation`. Keep repositories and view models free of Cranpose imports (`rules/ast-grep/presentation-imports-cranpose.yml`).
+- Scope screen view models to `NavHost` entries. Wrap dialogs and standalone panes in `ViewModelStoreOwner`. Resolve stateful child parts with keyed `viewModel(key, |scope| ...)`. Route sibling events through a store-scoped bus view model (`SharedFlow`). Collect `StateFlow` with `collectAsStateWithLifecycle()` or `collectAsState()`. Observe UI text and state inputs with `snapshotFlow` and `CollectFlow`. Never poll a raw `Rc<RefCell<Service>>` inside a root composable `LaunchedEffect`.
+- Copy Cranpose's `[workspace.lints]`, `clippy.toml`, `rustfmt.toml`, `rust-toolchain*.toml`, `sgconfig.yml` and applicable `rules/ast-grep/` rules (including `presentation-imports-cranpose.yml` and `state-holder-rebuilt.yml`). Carry `dylint` where applicable.
+- Include GitHub Actions CI checking `fmt`, `ast-grep`, `clippy --workspace --all-targets -- -D warnings` and every shipped target platform. Include a tag-driven `.github/workflows/release.yml` with `scripts/verify-release-version.sh`.
+- Configure `cranpose-build` with `CranposeBuild.toml` and `.github/workflows/cranpose-build.yml` (`cranpose-build init-ci`) for cross-platform packaging and device launch.
+
 ### Release and lessons
 
 - Release: a bare `v*` tag at green main, never a hand bump: [runbook](docs/release.md).

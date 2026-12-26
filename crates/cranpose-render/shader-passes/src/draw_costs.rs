@@ -6,12 +6,15 @@
 //! estimate of its module, and from the time of its draws once one was split.
 
 use std::{
+    ops::RangeInclusive,
     sync::{
-        Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
+
+use crate::draw_bands::{DrawBands, EstimatedBands, Shares};
 
 // The operations that one submit runs while no draw of the device was timed.
 const SUBMIT_OPERATIONS: u64 = 1 << 32;
@@ -60,6 +63,9 @@ pub trait DrawCosts: Send + Sync {
     /// Learns from the time that `draw` took. Returns all that is known, for
     /// the next launch, where that is new.
     fn learn(&self, draw: TimedDraw<'_>) -> Option<Vec<u8>>;
+
+    /// The bands of a picture of `size` pixels that `source` paints.
+    fn bands(self: Arc<Self>, source: u64, size: (u32, u32)) -> Box<dyn DrawBands>;
 }
 
 /// [`DrawCosts`] by the estimate of each module and the time of its draws.
@@ -76,6 +82,8 @@ struct Known {
     // The few shaders that the app drew with.
     shaders: Vec<ShaderCost>,
     paces: Vec<ShaderPace>,
+    // The shares of the bands for each shader that painted a picture.
+    shares: Vec<(u64, Shares)>,
 }
 
 // How many operations, as `fragment_operations` counts them, a GPU ran in a
@@ -163,6 +171,61 @@ impl EstimatedDrawCosts {
         let most = weights.max().unwrap_or(0);
         self.heaviest.store(most, Ordering::Relaxed);
     }
+
+    // Notes `pace`. Returns all that is known where that changed something.
+    fn note(&self, pace: ShaderPace) -> Option<Vec<u8>> {
+        let mut known = self.known();
+        let changed = known.note(pace);
+        self.weigh(&known);
+        let bytes = changed.then(|| known.to_bytes());
+        drop(known);
+        bytes
+    }
+
+    // Keeps the shares of `source` for its next painting. Returns whether these
+    // were its first ones.
+    pub(crate) fn keep_shares(&self, source: u64, shares: Shares) -> bool {
+        let mut known = self.known();
+        let before = known.shares.iter().position(|(of, _)| *of == source);
+        match before {
+            Some(at) => known.shares[at].1 = shares,
+            None => known.shares.push((source, shares)),
+        }
+        drop(known);
+        before.is_none()
+    }
+
+    // Learns from a painting of `size` pixels as `learn` does from a draw. The
+    // GPU worked on it for a time in the range of `took`.
+    pub(crate) fn learn_painting(
+        &self,
+        source: u64,
+        size: (u32, u32),
+        took: RangeInclusive<Duration>,
+    ) -> Option<Vec<u8>> {
+        let known = self.known();
+        let taken = known.pace(source);
+        let each = known.shader(source).map(|cost| cost.operations);
+        drop(known);
+        let pixels = u64::from(size.0) * u64::from(size.1);
+        let operations = each?.saturating_mul(pixels);
+        // The longest time proves the shader fast and the shortest one proves
+        // it slow.
+        let least = pace_over(operations, *took.end());
+        let most = pace_over(operations, *took.start());
+        let operations_per_ms = if least > taken {
+            least
+        } else if *took.start() >= TELLING && most < taken {
+            most
+        } else {
+            return None;
+        };
+        let pace = ShaderPace {
+            source,
+            operations_per_ms,
+        };
+        self.note(pace)
+    }
 }
 
 impl DrawCosts for EstimatedDrawCosts {
@@ -217,30 +280,39 @@ impl DrawCosts for EstimatedDrawCosts {
         let mut known = self.known();
         let taken = known.pace(draw.source);
         let mut shaders = known.shaders.iter_mut();
-        let cost = shaders.find(|cost| cost.source == draw.source)?;
-        if !std::mem::replace(&mut cost.logged, true) {
+        let cost = shaders.find(|cost| cost.source == draw.source);
+        let cost = cost.map(|cost| (cost.operations, std::mem::replace(&mut cost.logged, true)));
+        drop(known);
+        let (each, logged) = cost?;
+        if !logged {
             log::info!(
                 "[heavy draw] shader {:x}, about {} operations a pixel: {submits} submits took {:.0} ms",
                 draw.source,
-                cost.operations,
+                each,
                 whole.as_secs_f64() * 1000.0,
             );
         }
         let pixels = u64::from(draw.size.0) * u64::from(draw.size.1);
-        let operations = cost.operations.saturating_mul(pixels);
+        let operations = each.saturating_mul(pixels);
         let told = pace_of_submits(operations / submits, draw.done).or_else(|| {
             // A poll may come long after the draw ended, so this time proves
             // a shader fast and never slow.
             Some(pace_over(operations, whole)).filter(|&least| least > taken)
         })?;
-        let changed = known.note(ShaderPace {
+        let pace = ShaderPace {
             source: draw.source,
             operations_per_ms: told,
-        });
-        self.weigh(&known);
-        let bytes = changed.then(|| known.to_bytes());
+        };
+        self.note(pace)
+    }
+
+    fn bands(self: Arc<Self>, source: u64, size: (u32, u32)) -> Box<dyn DrawBands> {
+        let submits = self.submits(source, size);
+        let known = self.known();
+        let shares = known.shares.iter().find(|(of, _)| *of == source);
+        let shares = shares.map(|(_, shares)| *shares);
         drop(known);
-        bytes
+        Box::new(EstimatedBands::new(self, (source, size), submits, shares))
     }
 }
 

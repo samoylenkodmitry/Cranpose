@@ -165,15 +165,21 @@ impl SwapchainHistory {
 
     // Whether `frame` draws what the surface shows: the frame presented last
     // on the frame's surface, into an image the history follows, with
-    // nothing changed since. Such a frame needs no image and no present.
+    // nothing changed since. Such a frame needs no image and no present. It
+    // counts as the one presented last from then on: the damages kept reach
+    // back to it, however many still frames follow.
     pub(crate) fn shows(
-        &self,
+        &mut self,
         frame: &FrameWindow<'_>,
         damages: &FrameDamages,
         scratch: &mut DamageRects,
     ) -> bool {
-        frame.packet.surface_epoch == self.surface_epoch
-            && damages.is_unchanged(self.presented.as_ref(), frame, scratch)
+        let shows = frame.packet.surface_epoch == self.surface_epoch
+            && damages.is_unchanged(self.presented.as_ref(), frame, scratch);
+        if shows && let Some(presented) = &mut self.presented {
+            presented.frame = frame.packet.frame_id;
+        }
+        shows
     }
 
     pub(crate) fn presented_keeps_stand_ins(&self) -> bool {

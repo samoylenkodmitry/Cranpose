@@ -2,6 +2,7 @@ use super::{
     DeviceRect, MAX_SURFACE_PIXELS, Rect, rendered_surface,
     surface_plan::{surface_pixels, surface_within_budget},
 };
+use crate::scene::BackdropLayer;
 
 fn rect(width: f32, height: f32) -> Rect {
     Rect {

@@ -6,6 +6,7 @@ use cranpose_ui::Axis;
 use cranpose_ui_graphics::{BlendMode, MAX_SUBSTRATES, RenderEffect, RuntimeShader, TileMode};
 
 use crate::{
+    anv_fast_clear::AnvFastClear,
     fixed_pipeline::{FixedPipeline, FixedPipelineJob},
     frame_graph::{
         BufferUpload, FrameCommandRecorder, FrameCommandStats, FrameTextureDescriptor,
@@ -35,6 +36,7 @@ mod composite;
 mod draw_rows;
 mod glass_interior;
 mod offscreen_targets;
+mod painting_draw;
 mod projective_variant;
 mod readiness;
 mod reserved_uniforms;
@@ -52,6 +54,7 @@ pub(crate) use blur_region::{BlurInput, BlurRegion};
 pub(crate) use capture_substrates::CaptureSubstrates;
 use chained_substrates::ChainedSubstrates;
 use glass_interior::GlassInteriorPipeline;
+pub(crate) use painting_draw::PaintingDraw;
 use projective_variant::ProjectiveVariant;
 use reserved_uniforms::ReservedShaderUniforms;
 use scratch_targets::acquire_recorded_effect_scratch_textures_into;
@@ -151,6 +154,7 @@ struct SkippedDraws {
 }
 
 pub(crate) struct EffectRenderer {
+    pub(crate) anv_fast_clear: AnvFastClear,
     offscreen_pool: OffscreenPool,
     pub shader_cache: ShaderPipelineCache,
     pipeline_cache: Option<wgpu::PipelineCache>,
@@ -166,7 +170,6 @@ pub(crate) struct EffectRenderer {
     offset_shader: SharedShader,
     offset_pipeline: FixedPipeline,
     offset_uniform_bind_group_layout: wgpu::BindGroupLayout,
-
     blit_shader: SharedShader,
     blit_pipeline: [FixedPipeline; CompositeVariant::COUNT],
     blit_pipeline_src: [FixedPipeline; CompositeVariant::COUNT],
@@ -176,12 +179,9 @@ pub(crate) struct EffectRenderer {
     projective_blit_pipeline: [FixedPipeline; ProjectiveVariant::COUNT],
     projective_blit_pipeline_src: [FixedPipeline; ProjectiveVariant::COUNT],
     projective_blit_pipeline_dst_out: [FixedPipeline; ProjectiveVariant::COUNT],
-
     pub effect_texture_bind_group_layout: wgpu::BindGroupLayout,
     pub effect_uniform_bind_group_layout: wgpu::BindGroupLayout,
-
     pub effect_linear_sampler: wgpu::Sampler,
-
     surface_format: wgpu::TextureFormat,
     adapter_backend: wgpu::Backend,
 
@@ -681,25 +681,24 @@ impl EffectRenderer {
         device: &wgpu::Device,
         compiler: PipelineCompiler,
         pipeline_cache: PipelineCacheTarget,
-        surface_format: wgpu::TextureFormat,
+        (surface_format, anv_fast_clear): (wgpu::TextureFormat, AnvFastClear),
         adapter_backend: wgpu::Backend,
         recorder: PipelineRecorder,
     ) -> Self {
         let effect_texture_bind_group_layout = OffscreenPool::texture_bind_group_layout(device);
         let effect_uniform_bind_group_layout = OffscreenPool::uniform_bind_group_layout(device);
 
-        let blur_uniform_bind_group_layout = crate::offscreen::dynamic_uniform_layout(
-            device,
+        let uniform_layout =
+            |label, stages| crate::offscreen::dynamic_uniform_layout(device, label, stages);
+        let blur_uniform_bind_group_layout = uniform_layout(
             "Blur Uniform Bind Group Layout",
             wgpu::ShaderStages::FRAGMENT,
         );
-        let offset_uniform_bind_group_layout = crate::offscreen::dynamic_uniform_layout(
-            device,
+        let offset_uniform_bind_group_layout = uniform_layout(
             "Offset Uniform Bind Group Layout",
             wgpu::ShaderStages::FRAGMENT,
         );
-        let blit_uniform_bind_group_layout = crate::offscreen::dynamic_uniform_layout(
-            device,
+        let blit_uniform_bind_group_layout = uniform_layout(
             "Blit Uniform Bind Group Layout",
             wgpu::ShaderStages::VERTEX_FRAGMENT,
         );
@@ -773,6 +772,7 @@ impl EffectRenderer {
         let glass_interior =
             GlassInteriorPipeline::new(device, layouts.map(Some), &blurs, &pipeline_cache);
         Self {
+            anv_fast_clear,
             offscreen_pool: OffscreenPool::new(device, surface_format),
             shader_cache: ShaderPipelineCache::new(
                 device,
@@ -1754,14 +1754,10 @@ impl EffectRenderer {
     ) -> bool {
         let mut padded = [0.0f32; RuntimeShader::MAX_UNIFORMS];
         ReservedShaderUniforms {
-            placement: [0.0; 4],
-            layer_pixel_rect: target.layer_pixel_rect,
             substrate_regions: options.substrate_regions,
             source_region: options.source_region,
-            mask: None,
             logical_size: options.source_logical_size,
-            alpha: 1.0,
-            input_size: target.source.input_size(),
+            ..ReservedShaderUniforms::of_layer(target.layer_pixel_rect, target.source.input_size())
         }
         .write_padded(shader, &mut padded);
         let uniform = recorder.upload_uniform(

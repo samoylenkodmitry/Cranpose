@@ -7,6 +7,7 @@ use crate::{
 
 pub(crate) struct PreClearToken;
 
+#[derive(Default)]
 pub(crate) struct AnvFastClear;
 
 impl AnvFastClear {
@@ -24,6 +25,17 @@ impl AnvFastClear {
     ) -> PreClearToken {
         PreClearToken
     }
+
+    pub(crate) fn prepare_whole(
+        &self,
+        _device: &wgpu::Device,
+        _target: &wgpu::Texture,
+        _load_op: wgpu::LoadOp<wgpu::Color>,
+    ) -> PreClearToken {
+        PreClearToken
+    }
+
+    pub(crate) fn draw_whole(&self, _pass: &mut wgpu::RenderPass<'_>, _token: &PreClearToken) {}
 
     pub(crate) fn draw_pre_clear(&self, _pass: &mut TrackedPass<'_, '_>, _token: &PreClearToken) {}
 
