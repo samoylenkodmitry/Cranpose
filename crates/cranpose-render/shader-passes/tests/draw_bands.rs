@@ -27,10 +27,22 @@ fn bands(costs: &Arc<EstimatedDrawCosts>, size: (u32, u32)) -> Box<dyn DrawBands
 struct Gpu {
     whole: Duration,
     clock: f64,
+    slowest: f64,
     busy: u32,
     steps: u32,
-    // What is left of each submit, in milliseconds at the full clock.
-    submits: VecDeque<f64>,
+    submits: VecDeque<Submit>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Of {
+    Page,
+    Picture,
+}
+
+struct Submit {
+    of: Of,
+    // What is left of it, in milliseconds at the full clock.
+    left: f64,
 }
 
 impl Gpu {
@@ -38,6 +50,7 @@ impl Gpu {
         Self {
             whole,
             clock: 0.2,
+            slowest: 0.2,
             busy: 0,
             steps: 0,
             submits: VecDeque::new(),
@@ -47,7 +60,15 @@ impl Gpu {
     // A pass also loads the picture's tiles and stores them.
     fn paint(&mut self, pixels: f64) {
         let whole = self.whole.as_secs_f64() * 1000.0;
-        self.submits.push_back(1.0 + whole * pixels / PIXELS);
+        self.submits.push_back(Submit {
+            of: Of::Picture,
+            left: 1.0 + whole * pixels / PIXELS,
+        });
+    }
+
+    // How many submits of the page or of its picture it is not done with.
+    fn at_work(&self, of: Of) -> usize {
+        self.submits.iter().filter(|submit| submit.of == of).count()
     }
 
     fn run(&mut self, time: Duration) {
@@ -55,11 +76,11 @@ impl Gpu {
             let mut left = self.clock * STEP.as_secs_f64() * 1000.0;
             self.busy += u32::from(!self.submits.is_empty());
             while let Some(submit) = self.submits.front_mut() {
-                *submit -= left;
-                if *submit > 0.0 {
+                submit.left -= left;
+                if submit.left > 0.0 {
                     break;
                 }
-                left = -*submit;
+                left = -submit.left;
                 self.submits.pop_front();
             }
             self.steps += 1;
@@ -68,7 +89,7 @@ impl Gpu {
                 if load > 0.85 {
                     self.clock = (self.clock * 1.25).min(1.0);
                 } else if load < 0.6 {
-                    self.clock = (self.clock / 1.25).max(0.2);
+                    self.clock = (self.clock / 1.25).max(self.slowest);
                 }
                 (self.steps, self.busy) = (0, 0);
             }
@@ -77,7 +98,9 @@ impl Gpu {
 
     // For how long the GPU works on what it has.
     fn ahead(&self) -> Duration {
-        Duration::from_secs_f64(self.submits.iter().sum::<f64>() / self.clock / 1000.0)
+        Duration::from_secs_f64(
+            self.submits.iter().map(|submit| submit.left).sum::<f64>() / self.clock / 1000.0,
+        )
     }
 }
 
@@ -104,7 +127,7 @@ impl Screen {
         self.time += since;
         bands.turn(BandTurn {
             page,
-            at_work: self.gpu.submits.len(),
+            at_work: self.gpu.at_work(Of::Picture),
             since,
         });
         while let Some((_, _, width, height)) = bands.next() {
@@ -260,4 +283,92 @@ fn a_painting_tells_the_pace_of_a_whole_draw() {
     assert!(told && submits < 6, "fast: {submits}");
     let (told, submits) = after(Duration::from_secs(9));
     assert!((60..200).contains(&submits) && told, "slow: {submits}");
+}
+
+// A page that a finger moves, which draws a frame in `page` at the full clock of
+// the GPU. A frame starts at the first refresh after the GPU is done with the
+// one before.
+struct MovingPage {
+    gpu: Gpu,
+    page: f64,
+    frames: usize,
+    last: Duration,
+    time: Duration,
+}
+
+impl MovingPage {
+    fn new(gpu: Gpu, page: f64) -> Self {
+        Self {
+            gpu,
+            page,
+            frames: 0,
+            last: Duration::ZERO,
+            time: Duration::ZERO,
+        }
+    }
+
+    fn refresh(&mut self, bands: Option<&mut dyn DrawBands>) {
+        self.gpu.run(REFRESH);
+        self.time += REFRESH;
+        if self.gpu.at_work(Of::Page) > 0 {
+            return;
+        }
+        self.frames += 1;
+        // The finger did not move since every seventh frame.
+        let page = if self.frames.is_multiple_of(7) {
+            PageMotion::Rests
+        } else {
+            self.gpu.submits.push_back(Submit {
+                of: Of::Page,
+                left: self.page,
+            });
+            PageMotion::Moves
+        };
+        let since = self.time - std::mem::replace(&mut self.last, self.time);
+        if let Some(bands) = bands {
+            bands.turn(BandTurn {
+                page,
+                at_work: self.gpu.at_work(Of::Picture),
+                since,
+            });
+            while let Some((_, _, width, height)) = bands.next() {
+                self.gpu.paint(f64::from(width) * f64::from(height));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
+    let whole = Duration::from_millis(2_500);
+    let full = || Gpu {
+        clock: 1.0,
+        slowest: 1.0,
+        ..Gpu::new(whole)
+    };
+    // A phone's GPU, slow at first, and one that has its full clock at once,
+    // also under a page that misses every second refresh by itself.
+    let pages: [(&str, &dyn Fn() -> Gpu, f64); 3] = [
+        ("slow at first", &|| Gpu::new(whole), 7.0),
+        ("at its full clock", &full, 7.0),
+        ("under a heavy page", &full, 20.0),
+    ];
+    for (name, gpu, page) in pages {
+        let mut alone = MovingPage::new(gpu(), page);
+        let mut moving = MovingPage::new(gpu(), page);
+        let mut bands = bands(&costs(), SIZE);
+        while !bands.is_whole() {
+            moving.refresh(Some(&mut *bands));
+            alone.refresh(None);
+            assert!(moving.time < Duration::from_secs(10), "{name}: the picture");
+        }
+        // A phone raises the clock only of a GPU that is late for a while.
+        assert!(
+            moving.frames + 3 >= alone.frames,
+            "{name}: {} frames of {} in {:?}",
+            moving.frames,
+            alone.frames,
+            moving.time
+        );
+    }
 }

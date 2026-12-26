@@ -14,12 +14,20 @@ const LEAST_PIXELS: u64 = (TILE * TILE) as u64;
 // The most bands of a picture, so that it ends on a page that keeps the GPU
 // at work.
 const MOST_BANDS: u64 = 1800;
-// How many bands the GPU has at once while the page rests. With the second one
-// it works until the next frame comes, and stays at the speed that it found.
-const BANDS_AT_REST: usize = 2;
+// How many bands the GPU has at once. While the page rests the second one keeps
+// it at work until the next frame comes. While the page moves it is there for a
+// late first one: a phone raises the clock of a GPU that is never without work,
+// and the page gets its refreshes back.
+const BANDS_AT_ONCE: usize = 2;
 // For how long one of these bands keeps the GPU at most. A page that starts to
 // move waits for both.
 const BAND_AT_REST: Duration = Duration::from_millis(16);
+// A page that drew nothing for that long rests. Under a slow finger some frames
+// have nothing to draw.
+const REST_AFTER: Duration = Duration::from_millis(100);
+// For how long in all the bands of a page in motion may be late in one picture
+// before they get smaller. A phone raises the clock of its GPU in that time.
+const LATE_FOR: Duration = Duration::from_millis(400);
 
 /// Whether the frame before a band drew the page or left it as it was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +72,8 @@ pub trait DrawBands {
 pub(crate) struct Shares {
     at_rest: u64,
     in_motion: u64,
-    // A band in motion was late, so the share is near what the GPU can do.
+    // The bands in motion got smaller, so the share is near what the GPU can
+    // do.
     settled: bool,
 }
 
@@ -75,7 +84,17 @@ pub(crate) struct EstimatedBands {
     // Where the next band starts.
     at: (u32, u32),
     shares: Shares,
+    // What the page does, and what the last frame did.
     page: PageMotion,
+    frame: PageMotion,
+    // The time since the page drew, and for how long the bands may still be
+    // late.
+    still: Duration,
+    late: Duration,
+    // The time between the last two frames that drew a page in motion, and the
+    // least of late for three of them.
+    between: Duration,
+    pace: Duration,
     // The pixels of the bands that the GPU has, the first one first, and for
     // how long it worked on that one at least and at most.
     given: VecDeque<u64>,
@@ -112,7 +131,12 @@ impl EstimatedBands {
                 settled: false,
             }),
             page: PageMotion::Moves,
-            given: VecDeque::with_capacity(BANDS_AT_REST),
+            frame: PageMotion::Moves,
+            still: REST_AFTER,
+            late: LATE_FOR,
+            between: Duration::ZERO,
+            pace: Duration::ZERO,
+            given: VecDeque::with_capacity(BANDS_AT_ONCE),
             first: Duration::ZERO..=Duration::ZERO,
             fresh: 0,
             given_in: PageMotion::Moves,
@@ -144,19 +168,39 @@ impl EstimatedBands {
         }
     }
 
-    // Sizes the one band after each frame of a page in motion. The frame after
-    // it finds it done, or waited for it.
-    fn size_in_motion(&mut self) {
+    // Sizes the band after each frame of a page in motion. The frame after it
+    // finds it done `since` the one before, or waited for it.
+    fn size_in_motion(&mut self, since: Duration) {
+        let slower = self.is_slower(since);
         let share = &mut self.shares.in_motion;
-        if self.given.is_empty() {
+        if self.given.is_empty() && !slower {
             // Each step past what the GPU can do makes a frame late.
-            let more = *share / if self.shares.settled { 16 } else { 2 };
+            let more = *share / if self.shares.settled { 16 } else { 8 };
             // The last band of a strip says nothing of a larger one.
             *share = (*share).max((*share + more).min(self.fresh * 2));
-        } else if self.given_in == PageMotion::Moves {
-            self.shares.settled = true;
-            *share = *share * 3 / 4;
+        } else if slower || self.given_in == PageMotion::Moves {
+            self.late = self.late.saturating_sub(since);
+            if self.late.is_zero() {
+                self.shares.settled = true;
+                *share -= *share / 8;
+            }
         }
+    }
+
+    // Whether the last frames were further apart than those before: a page that
+    // loses refreshes to the bands gives them more time.
+    fn is_slower(&mut self, since: Duration) -> bool {
+        let before = std::mem::replace(&mut self.between, since);
+        if before.is_zero() {
+            return false;
+        }
+        let three = before + since;
+        if self.pace.is_zero() || three < self.pace {
+            self.pace = three;
+        }
+        let slower = three > self.pace * 5 / 4;
+        self.pace += self.pace / 32;
+        slower
     }
 
     // The next band of `pixels` at most: whole rows of tiles, or an equal part
@@ -190,8 +234,21 @@ impl DrawBands for EstimatedBands {
         if !self.given.is_empty() {
             self.whole += turn.since;
         }
-        let page_before = std::mem::replace(&mut self.page, turn.page);
-        let rests = (page_before, turn.page) == (PageMotion::Rests, PageMotion::Rests);
+        match turn.page {
+            PageMotion::Rests => self.still += turn.since,
+            // The first turn is that of the frame that asked for the picture.
+            PageMotion::Moves if self.bands == 0 => {}
+            PageMotion::Moves => self.still = Duration::ZERO,
+        }
+        let page = if turn.page == PageMotion::Rests && self.still >= REST_AFTER {
+            PageMotion::Rests
+        } else {
+            PageMotion::Moves
+        };
+        let page_before = std::mem::replace(&mut self.page, page);
+        let frame_before = std::mem::replace(&mut self.frame, turn.page);
+        let drew = (frame_before, turn.page) == (PageMotion::Moves, PageMotion::Moves);
+        let rests = (page_before, page) == (PageMotion::Rests, PageMotion::Rests);
         let (least, most) = (*self.first.start(), *self.first.end() + turn.since);
         let ended = (self.given.drain(..done).next()).map(|pixels| (pixels, most));
         self.first = if self.given.is_empty() {
@@ -209,20 +266,24 @@ impl DrawBands for EstimatedBands {
                 self.at_work += turn.since;
             }
             self.size_at_rest(ended, turn.since);
-        } else if page_before == turn.page {
-            self.size_in_motion();
+        } else if drew && self.bands > 0 {
+            self.size_in_motion(turn.since);
+        } else {
+            self.between = Duration::ZERO;
         }
         self.fresh = 0;
     }
 
     fn next(&mut self) -> Option<(u32, u32, u32, u32)> {
-        let (share, most) = match self.page {
-            PageMotion::Rests => (self.shares.at_rest, BANDS_AT_REST),
-            PageMotion::Moves => (self.shares.in_motion, 1),
-        };
-        if self.at.1 >= self.size.1 || self.given.len() >= most {
+        // A page in motion gets one band after each frame.
+        let more = self.page == PageMotion::Rests || self.fresh == 0;
+        if self.at.1 >= self.size.1 || self.given.len() >= BANDS_AT_ONCE || !more {
             return None;
         }
+        let share = match self.page {
+            PageMotion::Rests => self.shares.at_rest,
+            PageMotion::Moves => self.shares.in_motion,
+        };
         let least = LEAST_PIXELS.max(pixels_of(self.size) / MOST_BANDS);
         let band = self.cut(share.max(least));
         let pixels = pixels_of((band.2, band.3));
