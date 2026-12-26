@@ -165,6 +165,12 @@ impl GpuRenderer {
             || self.warmup_due_in() == Some(Duration::ZERO)
     }
 
+    // Whether the frame it needs draws a pipeline that landed or a fill held
+    // back.
+    pub(crate) fn warmup_draws(&self) -> bool {
+        self.pipelines.placeholder_awaits_frame() || self.warmup_due_in() == Some(Duration::ZERO)
+    }
+
     // Builds ahead of the first frame the shapes, fixed pipelines, and
     // built-in runtime shaders named by the recorded first screen nearest
     // `viewport` (on WebGPU via `createRenderPipelineAsync`).

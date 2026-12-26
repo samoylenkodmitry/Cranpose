@@ -303,11 +303,19 @@ impl<R: Renderer> RootSurface<R> {
     }
 
     pub(crate) fn needs_redraw_in_context(&self, app: &ShellApp) -> bool {
+        self.is_stale_in_context(app) || self.renderer_warmup_due(app)
+    }
+
+    pub(crate) fn owes_new_pixels_in_context(&self, app: &ShellApp) -> bool {
+        self.is_stale_in_context(app)
+            || (self.renderer_warmup_due(app) && self.renderer.warmup_draws())
+    }
+
+    fn is_stale_in_context(&self, app: &ShellApp) -> bool {
         app.has_stale_work_in_context()
             || app.composition.should_recompose()
             || self.is_dirty
             || self.scene_dirty
-            || self.renderer_warmup_due(app)
     }
 
     pub(crate) fn compute_frame_schedule(
