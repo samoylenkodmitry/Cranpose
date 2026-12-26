@@ -584,8 +584,8 @@ impl SnapshotStateObserverInner {
     fn handle_apply(&self, modified: &[Rc<dyn StateObject>]) {
         if let [state] = modified {
             let should_flush = {
-                let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
-                let Some(scopes) = observed_to_scopes.get_mut(&state.object_id()) else {
+                let observed_to_scopes = self.observed_to_scopes.borrow();
+                let Some(scopes) = observed_to_scopes.get(&state.object_id()) else {
                     return;
                 };
                 if scopes.is_empty() {
@@ -611,36 +611,28 @@ impl SnapshotStateObserverInner {
     #[inline(never)]
     fn handle_apply_many(&self, modified: &[Rc<dyn StateObject>]) {
         let should_flush = {
-            let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
-            let mut first_state: Option<ObjectId> = None;
+            let observed_to_scopes = self.observed_to_scopes.borrow();
+            let mut first_scopes: Option<&ObservedScopeBucket> = None;
             let mut merged: Vec<ObservedScope> = Vec::new();
             let mut scratch: Vec<ObservedScope> = Vec::new();
             for state in modified {
-                let state_id = state.object_id();
-                let Some(scopes) = observed_to_scopes.get_mut(&state_id) else {
+                let Some(scopes) = observed_to_scopes.get(&state.object_id()) else {
                     continue;
                 };
                 if scopes.is_empty() {
                     continue;
                 }
-                scopes.prepare_for_read();
                 if merged.is_empty() {
-                    let Some(first_id) = first_state.take() else {
-                        first_state = Some(state_id);
+                    let Some(first) = first_scopes.take() else {
+                        first_scopes = Some(scopes);
                         continue;
                     };
-                    if let Some(first) = observed_to_scopes.get(&first_id) {
-                        first.clone_into_vec(&mut merged);
-                    }
+                    first.clone_into_vec(&mut merged);
                 }
-                if let Some(scopes) = observed_to_scopes.get(&state_id) {
-                    scopes.merge_into(&mut merged, &mut scratch);
-                }
+                scopes.merge_into(&mut merged, &mut scratch);
             }
             let mut pending = self.pending.borrow_mut();
-            if let Some(first_id) = first_state
-                && let Some(first) = observed_to_scopes.get_mut(&first_id)
-            {
+            if let Some(first) = first_scopes {
                 first.push_entries_into(&mut pending);
             } else if !merged.is_empty() {
                 pending.reserve(merged.len());
