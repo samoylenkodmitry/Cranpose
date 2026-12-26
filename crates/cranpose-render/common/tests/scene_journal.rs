@@ -238,6 +238,27 @@ fn a_page_described_again_reports_only_the_draw_that_changed() {
 }
 
 #[test]
+fn a_page_that_rests_between_changes_reports_only_the_draw_that_changed() {
+    let mut store = SceneStore::new();
+    store.describe(&page(Color::RED));
+    store.follow(RecordEvents::ALL);
+    let mut reader = Reader::of(&store);
+
+    for (change, dot) in [Color::WHITE, Color::RED, Color::BLUE]
+        .into_iter()
+        .enumerate()
+    {
+        store.trim();
+        store.describe(&page(dot));
+        assert_eq!(
+            reader.events(&store),
+            Some(vec![(RecordEvent::Redrawn(Reach::Finite(DOT)), NodeId(1))]),
+            "change {change} after a rest redrew the dot alone"
+        );
+    }
+}
+
+#[test]
 fn a_reader_that_follows_reaches_again_learns_each_redraw_after() {
     let mut store = SceneStore::new();
     store.describe(&page(Color::RED));

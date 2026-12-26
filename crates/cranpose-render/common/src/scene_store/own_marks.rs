@@ -6,10 +6,7 @@
 
 use std::mem::{size_of, size_of_val};
 
-use cranpose_core::{
-    RecordId, RecordRef,
-    collections::{growth_slack::GrowthSlack, map::HashMap},
-};
+use cranpose_core::{RecordId, RecordRef, collections::map::HashMap};
 use cranpose_ui::{Point, Rect};
 
 use super::{
@@ -126,17 +123,6 @@ impl Marks {
         self.tracks_redrawn_reach = false;
     }
 
-    pub(super) fn trim_growth_slack(&mut self) {
-        self.pool
-            .pack(self.entries.values_mut().map(|entry| &mut entry.own_marks));
-        self.pool.trim_growth_slack();
-        if self.entries.is_empty() {
-            self.entries.shrink_to_fit();
-        } else {
-            self.entries.trim_growth_slack();
-        }
-    }
-
     pub(super) fn heap_bytes(&self) -> usize {
         self.pool.heap_bytes()
             + size_of_val(self.scratch.as_slice())
@@ -199,6 +185,29 @@ fn drop_marks(store: &mut SceneStore, id: RecordId) {
     *flags = flags.without(RecordFlags::OWN_MARKS_HELD);
     let span = store.marks.take_own_marks_span(id);
     store.marks.pool.free_span(span);
+}
+
+// Lets go, at rest, of what the next work on a record finds out anew: every
+// record's marks, which an update takes before it edits the record, and the
+// own reach of a record whose reach is stale, which the refresh reads from its
+// items. An update at work keeps its own.
+pub(super) fn trim(store: &mut SceneStore) {
+    let (marks, tree) = (&mut store.marks, &mut store.tree);
+    if !marks.redrawn.is_empty() {
+        return;
+    }
+    marks.entries.retain(|id, entry| {
+        let row = &mut tree[id.index()];
+        row.flags = row.flags.without(RecordFlags::OWN_MARKS_HELD);
+        entry.own_marks = Span::default();
+        if row.flags.contains(RecordFlags::REACH_STALE) {
+            row.states.invalidate_own();
+            return false;
+        }
+        !entry.is_empty()
+    });
+    marks.pool = SpanPool::default();
+    marks.entries.shrink_to_fit();
 }
 
 // Logs where the own draws of each record the update may have redrawn
