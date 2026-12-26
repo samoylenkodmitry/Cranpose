@@ -4,8 +4,6 @@ use smallvec::SmallVec;
 
 use super::{ObservedScope, ScopeEntryRef};
 
-const TOMBSTONE_THRESHOLD: usize = 32;
-
 #[derive(Default)]
 pub(super) struct ObservedScopeBucket {
     entries: SmallVec<[(usize, Option<ScopeEntryRef>); 2]>,
@@ -18,25 +16,19 @@ impl ObservedScopeBucket {
     }
 
     pub(super) fn insert(&mut self, entry_id: usize, entry: &ScopeEntryRef) {
-        if self.entries.last().is_none_or(|(id, _)| *id < entry_id) {
-            if let Some(last) = self.entries.last_mut()
-                && last.1.is_none()
-            {
+        if let Some(last) = self.entries.last_mut() {
+            if last.0 >= entry_id {
+                self.insert_sorted(entry_id, entry);
+                return;
+            }
+            if last.1.is_none() {
                 *last = (entry_id, Some(Rc::clone(entry)));
                 self.live += 1;
                 return;
             }
-            if self.entries.len() == self.entries.capacity()
-                && self.entries.len() > TOMBSTONE_THRESHOLD
-                && (self.entries.len() - self.live) * 4 >= self.entries.len()
-            {
-                self.compact();
-            }
-            self.entries.push((entry_id, Some(Rc::clone(entry))));
-            self.live += 1;
-            return;
         }
-        self.insert_sorted(entry_id, entry);
+        self.entries.push((entry_id, Some(Rc::clone(entry))));
+        self.live += 1;
     }
 
     #[cold]
@@ -53,19 +45,23 @@ impl ObservedScopeBucket {
             }
             Err(pos) => {
                 self.live += 1;
-                let tombstone_idx = pos
-                    .checked_sub(1)
-                    .filter(|&idx| self.entries.get(idx).is_some_and(|slot| slot.1.is_none()))
-                    .or_else(|| {
-                        self.entries
-                            .get(pos)
-                            .is_some_and(|slot| slot.1.is_none())
-                            .then_some(pos)
-                    });
-                if let Some(slot) = tombstone_idx.and_then(|idx| self.entries.get_mut(idx)) {
-                    *slot = (entry_id, Some(Rc::clone(entry)));
+                let item = (entry_id, Some(Rc::clone(entry)));
+                let target = if pos > 0
+                    && self
+                        .entries
+                        .get(pos - 1)
+                        .is_some_and(|slot| slot.1.is_none())
+                {
+                    Some(pos - 1)
+                } else if self.entries.get(pos).is_some_and(|slot| slot.1.is_none()) {
+                    Some(pos)
                 } else {
-                    self.entries.insert(pos, (entry_id, Some(Rc::clone(entry))));
+                    None
+                };
+                if let Some(slot) = target.and_then(|idx| self.entries.get_mut(idx)) {
+                    *slot = item;
+                } else {
+                    self.entries.insert(pos, item);
                 }
             }
         }
@@ -76,13 +72,9 @@ impl ObservedScopeBucket {
             .entries
             .binary_search_by_key(&entry_id, |(id, _)| *id)
             .ok()?;
-        let removed = if self.entries.len() <= TOMBSTONE_THRESHOLD {
-            self.entries.remove(pos).1?
-        } else {
-            self.entries.get_mut(pos)?.1.take()?
-        };
+        let removed = self.entries.get_mut(pos)?.1.take()?;
         self.live -= 1;
-        if self.entries.len() > self.live.saturating_mul(2) {
+        if self.live > 0 && self.entries.len() > self.live.saturating_mul(2) {
             self.compact();
         }
         Some(removed)
