@@ -1,16 +1,14 @@
 use std::{any::Any, rc::Rc};
 
-use smallvec::SmallVec;
-
 use crate::{CallbackHolder, NodeId, RecomposeScope, SlotsHost};
 
 // What the state keeps for one slot, found with one lookup: activating a
 // kept slot reads all of it.
 #[derive(Default)]
 pub(super) struct SlotRecord {
-    // The root nodes the slot's content composed, stored inline for the common
-    // 1- or 2-root case.
-    pub(super) nodes: SmallVec<[NodeId; 2]>,
+    // The root nodes the slot's content composed, keeping capacity across
+    // empty toggles while avoiding inline/heap tag checks on every read.
+    pub(super) nodes: Vec<NodeId>,
     // The recompose scopes of the slot's content.
     pub(super) scopes: Option<Vec<RecomposeScope>>,
     // The slot is active: the last pass kept it, or the current one did.

@@ -511,6 +511,9 @@ impl SubcomposeState {
             let previous = self
                 .node_owners
                 .replace_owner(node, NodeOwner::Active(slot_id));
+            if record.nodes.capacity() == 0 {
+                record.nodes.reserve_exact(1);
+            }
             record.nodes.push(node);
             if let Some(previous) = previous {
                 self.cleanup_detached_owner(node, previous, Some(slot_id));
@@ -530,7 +533,7 @@ impl SubcomposeState {
     fn replace_slot_nodes_general(
         &mut self,
         slot_id: SlotId,
-        mut reused_nodes: SmallVec<[NodeId; 2]>,
+        mut reused_nodes: Vec<NodeId>,
         node_ids: &[NodeId],
     ) {
         self.release_slot_nodes(slot_id, &reused_nodes);
@@ -549,9 +552,7 @@ impl SubcomposeState {
             }
             reused_nodes.push(node);
         }
-        if !reused_nodes.is_empty()
-            && let Some(record) = self.slots.get_mut(&slot_id)
-        {
+        if let Some(record) = self.slots.get_mut(&slot_id) {
             record.nodes = reused_nodes;
         }
     }
@@ -696,14 +697,13 @@ impl SubcomposeState {
         &mut self,
         start_index: usize,
     ) -> SubcomposeDisposal {
-        if start_index >= self.active_slots_count() && self.pending_disposed_slot_hosts.is_empty() {
-            return SubcomposeDisposal::default();
+        if start_index >= self.active_slots_count() {
+            let mut disposed = SubcomposeDisposal::default();
+            self.flush_pending_slot_hosts(&mut disposed);
+            return disposed;
         }
         let mut disposed = SubcomposeDisposal::default();
         self.flush_pending_slot_hosts(&mut disposed);
-        if start_index >= self.active_slots_count() {
-            return disposed;
-        }
 
         let retain = self
             .policy
