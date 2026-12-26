@@ -53,19 +53,23 @@ impl ObservedScopeBucket {
             }
             Err(pos) => {
                 self.live += 1;
-                let tombstone_idx = pos
-                    .checked_sub(1)
-                    .filter(|&idx| self.entries.get(idx).is_some_and(|slot| slot.1.is_none()))
-                    .or_else(|| {
-                        self.entries
-                            .get(pos)
-                            .is_some_and(|slot| slot.1.is_none())
-                            .then_some(pos)
-                    });
-                if let Some(slot) = tombstone_idx.and_then(|idx| self.entries.get_mut(idx)) {
-                    *slot = (entry_id, Some(Rc::clone(entry)));
+                let item = (entry_id, Some(Rc::clone(entry)));
+                let target = if pos > 0
+                    && self
+                        .entries
+                        .get(pos - 1)
+                        .is_some_and(|slot| slot.1.is_none())
+                {
+                    Some(pos - 1)
+                } else if self.entries.get(pos).is_some_and(|slot| slot.1.is_none()) {
+                    Some(pos)
                 } else {
-                    self.entries.insert(pos, (entry_id, Some(Rc::clone(entry))));
+                    None
+                };
+                if let Some(slot) = target.and_then(|idx| self.entries.get_mut(idx)) {
+                    *slot = item;
+                } else {
+                    self.entries.insert(pos, item);
                 }
             }
         }
