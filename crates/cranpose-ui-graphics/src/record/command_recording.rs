@@ -675,18 +675,22 @@ impl<'a> CommandRecorder<'a> {
         }
     }
 
+    // Records a path fill, whose slices' sides `lay` writes into the record.
+    // False when it finds none that cover the path.
     pub(crate) fn push_path(
         &mut self,
         brush_rect: Rect,
-        sides: &[SliceSide],
-        brush: &Brush,
-        blend: BlendMode,
-    ) {
-        if sides.is_empty() {
-            return;
+        (brush, blend): (&Brush, BlendMode),
+        lay: impl FnOnce(&mut Vec<SliceSide>) -> Option<()>,
+    ) -> bool {
+        let Some(from) = self.shapes.lay_sides(lay) else {
+            return false;
+        };
+        if from < self.shapes.tables().shapes.sides().len() {
+            self.shapes.push_path(brush_rect, from, brush, blend);
+            self.note_shape();
         }
-        self.shapes.push_path(brush_rect, sides, brush, blend);
-        self.note_shape();
+        true
     }
 
     /// Records a primitive in the non-shape lane and updates its metadata.

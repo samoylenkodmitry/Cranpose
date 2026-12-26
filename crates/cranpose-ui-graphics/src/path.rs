@@ -329,7 +329,8 @@ impl DashPathEffect {
         // Where in the pattern the walk is, and which interval it is in.
         let mut into = self.phase.rem_euclid(period);
         let mut index = 0;
-        while into >= interval(index) {
+        // A dash with no length starts the pattern as a dot, so it is not passed.
+        while into >= interval(index).max(f32::MIN_POSITIVE) {
             into -= interval(index);
             index = (index + 1) % self.count;
         }
@@ -389,7 +390,8 @@ pub enum DrawStyle {
 /// for a miter, which is exact at a right angle. A segment whose two ends
 /// want the same cap draws with it; one whose ends differ draws butt ends,
 /// grown by half the width at a square end, and a dot of the stroke at a
-/// round one.
+/// round one. A polyline with no length gives one line with no length, which
+/// draws its caps alone.
 pub fn for_each_stroke_line(
     points: &[Point],
     closed: bool,
@@ -411,6 +413,12 @@ pub fn for_each_stroke_line(
         .chain(closing)
         .filter(|(start, end)| start != end)
         .peekable();
+    if edges.peek().is_none()
+        && let [place, _, ..] = *points
+    {
+        line(LineGeometry::new(place, place, stroke));
+        return;
+    }
     let mut first = true;
     while let Some((start, end)) = edges.next() {
         let start_cap = if closed || !first { corner } else { stroke.cap };
@@ -420,31 +428,42 @@ pub fn for_each_stroke_line(
         } else {
             stroke.cap
         };
-        let with_cap = |cap| Stroke { cap, ..stroke };
         if start_cap == end_cap {
-            line(LineGeometry::new(start, end, with_cap(start_cap)));
-            continue;
+            let cap = start_cap;
+            line(LineGeometry::new(start, end, Stroke { cap, ..stroke }));
+        } else {
+            split_segment((start, end), (start_cap, end_cap), stroke, &mut line);
         }
-        let half_width = stroke.half_width();
-        let delta = end - start;
-        let length = delta.distance();
-        let grow = |cap: StrokeCap| {
-            if cap == StrokeCap::Square {
-                half_width / length
-            } else {
-                0.0
-            }
-        };
-        let (back, ahead) = (grow(start_cap), grow(end_cap));
-        line(LineGeometry::new(
-            Point::new(start.x - delta.x * back, start.y - delta.y * back),
-            Point::new(end.x + delta.x * ahead, end.y + delta.y * ahead),
-            with_cap(StrokeCap::Butt),
-        ));
-        for (point, cap) in [(start, start_cap), (end, end_cap)] {
-            if cap == StrokeCap::Round {
-                line(LineGeometry::new(point, point, with_cap(StrokeCap::Round)));
-            }
+    }
+}
+
+// Hands `line` the parts of a segment whose two ends want different caps.
+fn split_segment(
+    (start, end): (Point, Point),
+    (start_cap, end_cap): (StrokeCap, StrokeCap),
+    stroke: Stroke,
+    line: &mut impl FnMut(LineGeometry),
+) {
+    let with_cap = |cap| Stroke { cap, ..stroke };
+    let half_width = stroke.half_width();
+    let delta = end - start;
+    let length = delta.distance();
+    let grow = |cap: StrokeCap| {
+        if cap == StrokeCap::Square {
+            half_width / length
+        } else {
+            0.0
+        }
+    };
+    let (back, ahead) = (grow(start_cap), grow(end_cap));
+    line(LineGeometry::new(
+        Point::new(start.x - delta.x * back, start.y - delta.y * back),
+        Point::new(end.x + delta.x * ahead, end.y + delta.y * ahead),
+        with_cap(StrokeCap::Butt),
+    ));
+    for (point, cap) in [(start, start_cap), (end, end_cap)] {
+        if cap == StrokeCap::Round {
+            line(LineGeometry::new(point, point, with_cap(StrokeCap::Round)));
         }
     }
 }

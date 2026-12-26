@@ -5,8 +5,11 @@
 
 use crate::{
     BlendMode, Brush, CommandRecorder, DashPathEffect, DrawPrimitive, ImageSampling, PathContour,
-    PathFillRule, Point, Rect, Size, Stroke, StrokeCap, StrokeJoin, TileMode, VectorPath,
+    PathFillRule, Point, Rect, Size, SliceSide, Stroke, StrokeCap, StrokeJoin, TileMode,
+    VectorPath,
     path::{DrawStyle, Path},
+    path_fill::PathSlicer,
+    polyline_slices::slice_polyline,
     stroke::LineGeometry,
     stroke_outline::ContourClosure,
     vector_path_mask::{
@@ -87,28 +90,31 @@ fn record_stroke_outline(
     brush: &Brush,
     blend_mode: BlendMode,
 ) {
+    let open = match path.contours() {
+        [contour] if dash.is_none() && stroke.cap != StrokeCap::Round && !contour.closed => {
+            Some(&contour.points)
+        }
+        _ => None,
+    };
+    if let Some(points) = open
+        && recording.push_path(Rect::from_size(size), (brush, blend_mode), |sides| {
+            slice_polyline(points, stroke, sides)
+        })
+    {
+        return;
+    }
     let mut outline = crate::thread_state::with(|state| state.stroke_outline.take());
     outline.clear();
-    if dash.is_none()
-        && stroke.cap != StrokeCap::Round
-        && let [contour] = path.contours()
-        && !contour.closed
-        && let Some((pos, neg)) = outline.build_open_sides(&contour.points, stroke)
+    if let Some(points) = open
+        && let Some((pos, neg)) = outline.build_open_sides(points, stroke)
     {
-        let brush_rect = Rect::from_size(size);
-        let sliced = crate::thread_state::with(|state| {
-            let mut slicer = state.path_slicer.borrow_mut();
-            slicer
-                .slice_sides(pos, neg)
-                .map(|sides| recording.push_path(brush_rect, sides, brush, blend_mode))
-                .is_some()
+        let sliced = record_slices(recording, size, (brush, blend_mode), |slicer, sides| {
+            slicer.slice_sides(pos, neg, sides)
         });
-        if sliced {
-            crate::thread_state::with(|state| state.stroke_outline.replace(outline));
-            return;
+        if !sliced {
+            outline.materialize_open_sides();
+            record_path_fill(recording, size, outline.contours(), brush, blend_mode);
         }
-        outline.materialize_open_sides();
-        record_path_fill(recording, size, outline.contours(), brush, blend_mode);
         crate::thread_state::with(|state| state.stroke_outline.replace(outline));
         return;
     }
@@ -180,25 +186,33 @@ fn record_path_fill(
     brush: &Brush,
     blend_mode: BlendMode,
 ) {
-    let brush_rect = Rect::from_size(size);
-    let sliced = crate::thread_state::with(|state| {
-        let mut slicer = state.path_slicer.borrow_mut();
-        let contours = path.iter().map(|contour| contour.points.as_slice());
-        slicer
-            .slice(contours, PathFillRule::NonZero)
-            .map(|sides| recording.push_path(brush_rect, sides, brush, blend_mode))
-            .is_some()
+    let contours = path.iter().map(|contour| contour.points.as_slice());
+    let sliced = record_slices(recording, size, (brush, blend_mode), |slicer, sides| {
+        slicer.slice(contours, PathFillRule::NonZero, sides)
     });
     if !sliced {
         record_vector_path(
             recording,
             &crate::path::contours_vector_path(path, PathFillRule::NonZero),
             brush,
-            brush_rect,
+            Rect::from_size(size),
             blend_mode,
             PathSide::Inside,
         );
     }
+}
+
+// Records the slices that `slice` cuts with the thread's slicer, their brush
+// resolved against the scope's rect. False when they do not cover the path.
+fn record_slices(
+    recording: &mut CommandRecorder<'_>,
+    size: Size,
+    paint: (&Brush, BlendMode),
+    slice: impl FnOnce(&mut PathSlicer, &mut Vec<SliceSide>) -> Option<()>,
+) -> bool {
+    recording.push_path(Rect::from_size(size), paint, |sides| {
+        crate::thread_state::with(|state| slice(&mut state.path_slicer.borrow_mut(), sides))
+    })
 }
 
 /// Rasterizes the `side` of `path`'s edge into a cached image and

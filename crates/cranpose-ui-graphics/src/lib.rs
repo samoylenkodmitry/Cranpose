@@ -123,6 +123,7 @@ mod path_fill;
 mod path_recording;
 mod point;
 mod pointer_icon;
+mod polyline_slices;
 mod precompiled_shader;
 mod rare_list;
 mod record;

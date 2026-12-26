@@ -8,7 +8,9 @@ use std::slice::ArrayWindows;
 
 use crate::{
     Point, SliceSide,
+    float::finite_points,
     path_fill::{Crossing, Edge, MAX_EDGES, MAX_SLICES, TOLERANCE, ordered_pair},
+    slice_side::side_at,
 };
 
 // What slicing an outline as two chains came to.
@@ -78,7 +80,7 @@ impl ChainSlicer {
         let (&[a_start, .., a_end], &[b_start, .., b_end]) = (a, b) else {
             return ChainSlicing::NotChains;
         };
-        if !(all_finite(a) && all_finite(b)) {
+        if !(finite_points(a) && finite_points(b)) {
             return ChainSlicing::Unsliceable;
         }
         if a_start.x < a_end.x && b_start.x < b_end.x {
@@ -190,17 +192,10 @@ impl<'a> Chain<'a> {
     }
 }
 
-// Whether every coordinate is finite, with no branch for a point.
-fn all_finite(points: &[Point]) -> bool {
-    points.iter().fold(true, |finite, point| {
-        finite & point.x.is_finite() & point.y.is_finite()
-    })
-}
-
 // Cuts the fill between two chains into slices, and lays their sides out in
 // `sides` from left to right.
 fn slice_chains(first: Chain<'_>, second: Chain<'_>, sides: &mut Vec<SliceSide>) -> ChainSlicing {
-    sides.clear();
+    let from = sides.len();
     let (Some(first), Some(second)) = (first.left_to_right(), second.left_to_right()) else {
         return ChainSlicing::NotChains;
     };
@@ -211,7 +206,8 @@ fn slice_chains(first: Chain<'_>, second: Chain<'_>, sides: &mut Vec<SliceSide>)
     sides.reserve(points);
     slice_between(&first, &second, sides);
     let ends = |side: &&SliceSide| side.word & SliceSide::ENDS != 0;
-    if sides.len() > MAX_SLICES && sides.len() - sides.iter().filter(ends).count() > MAX_SLICES {
+    let laid = &sides[from..];
+    if laid.len() > MAX_SLICES && laid.len() - laid.iter().filter(ends).count() > MAX_SLICES {
         ChainSlicing::Unsliceable
     } else {
         ChainSlicing::Sliced
@@ -267,23 +263,86 @@ impl<'a> Walk<'a> {
         true
     }
 
-    // Its y at the right side `x` of a slice, which lies on the edge: what
-    // `Edge::y_at` finds there, with fewer comparisons.
-    #[inline]
-    fn y_at_end(&self, x: f32) -> f32 {
-        let [from, to] = self.edge;
-        if to.x <= x {
-            to.y
-        } else if from.y.to_bits() == to.y.to_bits() {
-            from.y
-        } else {
-            from.y + (x - from.x) * (to.y - from.y) / (to.x - from.x)
-        }
-    }
-
     fn edge(&self) -> Edge {
         Edge::new(self.edge[0], self.edge[1], 0)
     }
+}
+
+// The y of an edge at the right side `x` of a slice, which lies on the edge:
+// what `Edge::y_at` finds there, with fewer comparisons.
+#[inline]
+fn y_at_end([from, to]: &[Point; 2], x: f32) -> f32 {
+    if to.x <= x {
+        to.y
+    } else if from.y.to_bits() == to.y.to_bits() {
+        from.y
+    } else {
+        from.y + (x - from.x) * (to.y - from.y) / (to.x - from.x)
+    }
+}
+
+// Whether the upper of two edges, given by their y at the left and at the right
+// side of a slice, lies above the lower one all along it.
+#[inline]
+fn stay_apart(at_left: [f32; 2], at_right: [f32; 2]) -> bool {
+    at_left[0] + TOLERANCE < at_left[1] && at_right[0] <= at_right[1] + TOLERANCE
+}
+
+// Lays the right sides of the slices that end at the points of one chain where
+// the other's edge goes on, from the side laid last at `left`, as long as
+// `upper` stays above `lower`. Gives the x of the side laid last.
+fn slice_apart(
+    upper: &mut Walk<'_>,
+    lower: &mut Walk<'_>,
+    left: f32,
+    sides: &mut Vec<SliceSide>,
+) -> f32 {
+    let mut right = left;
+    loop {
+        let from = right;
+        right = if upper.edge[1].x < lower.edge[1].x {
+            slice_along(upper, lower, from, |along, across| [along, across], sides)
+        } else {
+            slice_along(lower, upper, from, |along, across| [across, along], sides)
+        };
+        if right <= from {
+            return right;
+        }
+    }
+}
+
+// Lays the right sides of the slices that end at the points of `along` ahead of
+// the right end of the edge that `across` is on, as the points of a chart's
+// line lie over its base. `order` puts the y of the upper chain first.
+#[inline]
+fn slice_along(
+    along: &mut Walk<'_>,
+    across: &mut Walk<'_>,
+    mut left: f32,
+    order: impl Fn(f32, f32) -> [f32; 2],
+    sides: &mut Vec<SliceSide>,
+) -> f32 {
+    let edge = *across.edge;
+    let mut at_left = [along.y, across.y];
+    loop {
+        let to = along.edge[1];
+        if to.x >= edge[1].x {
+            break;
+        }
+        let at_right = [to.y, y_at_end(&edge, to.x)];
+        let [top, bottom] = order(at_right[0], at_right[1]);
+        if !stay_apart(order(at_left[0], at_left[1]), [top, bottom]) {
+            break;
+        }
+        sides.push(side_at([to.x, top, bottom]));
+        (left, at_left) = (to.x, at_right);
+        if !along.advance() {
+            break;
+        }
+        at_left[0] = along.y;
+    }
+    (along.y, across.y) = (at_left[0], at_left[1]);
+    left
 }
 
 // Where the next slice starts.
@@ -300,6 +359,8 @@ enum Start {
 // Cuts the fill between `first` and `second`, which start at one x and end at
 // one x, at every point of either and where they cross.
 fn slice_between(first: &Chain<'_>, second: &Chain<'_>, sides: &mut Vec<SliceSide>) {
+    // A slice lays two sides at most.
+    let most = sides.len() + 2 * MAX_SLICES;
     let (Some(mut upper), Some(mut lower)) = (Walk::along(first), Walk::along(second)) else {
         return;
     };
@@ -312,19 +373,20 @@ fn slice_between(first: &Chain<'_>, second: &Chain<'_>, sides: &mut Vec<SliceSid
         } else {
             lower_end
         };
-        let upper_y = upper.y_at_end(right);
-        let lower_y = lower.y_at_end(right);
-        if upper.y + TOLERANCE < lower.y && upper_y <= lower_y + TOLERANCE {
+        let upper_y = y_at_end(upper.edge, right);
+        let lower_y = y_at_end(lower.edge, right);
+        if stay_apart([upper.y, lower.y], [upper_y, lower_y]) {
             if start != Start::AtLastSide {
                 lay_start(sides, [left, upper.y, lower.y], start);
             }
             sides.push(side_at([right, upper_y, lower_y]));
             start = Start::AtLastSide;
             (left, upper.y, lower.y) = (right, upper_y, lower_y);
-            if upper.pass(left) && lower.pass(left) {
-                continue;
+            if !upper.pass(left) || !lower.pass(left) {
+                break;
             }
-            break;
+            left = slice_apart(&mut upper, &mut lower, left, sides);
+            continue;
         }
         let (top, bottom, cut) = ordered_pair(
             Crossing::new(upper.edge(), upper.y, upper_y),
@@ -345,8 +407,7 @@ fn slice_between(first: &Chain<'_>, second: &Chain<'_>, sides: &mut Vec<SliceSid
         if cut.is_some() {
             upper.y = upper.edge().y_at(right);
             lower.y = lower.edge().y_at(right);
-            // A slice lays two sides at most.
-            if sides.len() > 2 * MAX_SLICES {
+            if sides.len() > most {
                 return;
             }
             continue;
@@ -360,16 +421,6 @@ fn slice_between(first: &Chain<'_>, second: &Chain<'_>, sides: &mut Vec<SliceSid
         }
     }
     close(sides, start);
-}
-
-// A side from which a slice goes on, until `close` or `lay_start` ends it.
-fn side_at([x, top, bottom]: [f32; 3]) -> SliceSide {
-    SliceSide {
-        x,
-        top,
-        bottom,
-        word: 0,
-    }
 }
 
 // Lays the left side of a slice that starts at `ends`, unless it is the side
