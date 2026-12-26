@@ -354,10 +354,15 @@ impl ArenaStaging {
             let (idx, offset) = self.prepare_folded_placement(placement, root_scale, skip);
             return (idx, Some(offset));
         }
-        let idx = self.placements.len() as u32;
         let data = PlacementData::of(placement, root_scale, turn, shift);
-        self.placements.push(data.with_depth_skip(skip));
-        (idx, None)
+        (self.push_placement(data.with_depth_skip(skip)), None)
+    }
+
+    #[inline]
+    fn push_placement(&mut self, placement: PlacementData) -> u32 {
+        let index = table_index(self.placements.len());
+        self.placements.push(placement);
+        index
     }
 
     #[inline]
@@ -370,9 +375,8 @@ impl ArenaStaging {
             let (idx, offset) = self.prepare_folded_placement(&run.placement, root_scale, skip);
             return (idx, Some(offset));
         }
-        let idx = self.placements.len() as u32;
-        let placement = PlacementData::of(&run.placement, root_scale, turn, shift);
-        self.placements.push(placement.with_depth_skip(skip));
+        let data = PlacementData::of(&run.placement, root_scale, turn, shift);
+        let idx = self.push_placement(data.with_depth_skip(skip));
         let brushes = run.tables().brushes();
         if !brushes.is_empty() {
             self.brush_map.clear();

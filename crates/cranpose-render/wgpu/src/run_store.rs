@@ -755,7 +755,7 @@ impl RunStore {
         let staging = &mut self.staging;
         let (placement_index, folded_offset) =
             staging.prepare_solid_placement(&solid.placement, (root_scale, turn, shift, skip));
-        let records_start = staging.bodies.len() as u32;
+        let records_start = staging.record_count();
         if let Some(offset) = folded_offset {
             body.rect[0] += offset.x;
             body.rect[1] += offset.y;
