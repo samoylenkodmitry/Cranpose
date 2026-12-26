@@ -66,7 +66,7 @@ pub(super) fn collect_space_children(
     layer: LayerRef<'_>,
     motion: &mut LayerMotion,
     (context, content): (&WalkContext<'_>, &ContentContext<'_>),
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     // Only a scene outside every other scene's space shows to the window;
     // one inside is a doorway its window scene draws.
@@ -129,7 +129,7 @@ fn collect_seen_surfaces(
     view: EyeView<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) {
     let mesh_child = |seen: SeenSurface<'_>| {
         Arc::new(MeshChild {

@@ -17,7 +17,7 @@ pub(super) fn collect_painted(
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
     clip_mode: LayerClip,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let paint = content_layer_within(visit.graphics, context.settings.paint);
     let settings = WalkSettings {

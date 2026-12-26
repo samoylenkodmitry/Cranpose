@@ -150,8 +150,12 @@ fn run_placement(content: &ContentContext<'_>) -> RunPlacement {
 fn push_shapes(out: &mut SceneBank, shape: ShapeRef<'_>, content: &ContentContext<'_>) {
     if let Some(fill) = shape.as_solid_fill() {
         out.push_solid_fill(fill, run_placement(content));
-    } else if let Some(run) = RunDraw::of_shapes(shape, || run_placement(content)) {
-        out.push_run(run);
+    } else if let Some(shapes) = shape.recorded() {
+        out.push_run(RunDraw::of_recorded(
+            shape.print(),
+            shapes,
+            run_placement(content),
+        ));
     }
 }
 

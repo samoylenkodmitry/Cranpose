@@ -481,21 +481,22 @@ impl<'a> LayerRef<'a> {
             super::ReachState::Finite => Reach::Finite(self.store.geo[index].reach),
             super::ReachState::Unknown => Reach::Unknown,
         };
-        if !states.own_valid() {
-            let own = super::reach::own_items_reach(self).within(self.visual_clip_rect());
-            return (reach, LayerOwnReach::Distinct(own));
-        }
-        let own = match states.own_reach() {
-            super::OwnReachState::Empty => LayerOwnReach::Empty,
-            super::OwnReachState::SameAsReach => LayerOwnReach::SameAsReach,
-            super::OwnReachState::Unknown => {
-                LayerOwnReach::Distinct(Reach::Unknown.within(self.visual_clip_rect()))
+        let raw_own = if !states.own_valid() {
+            super::reach::own_items_reach(self)
+        } else {
+            match states.own_reach() {
+                super::OwnReachState::Empty => return (reach, LayerOwnReach::Empty),
+                super::OwnReachState::SameAsReach => return (reach, LayerOwnReach::SameAsReach),
+                super::OwnReachState::Unknown => Reach::Unknown,
+                super::OwnReachState::SideRect => {
+                    super::reach::stored_own_reach(self.store, self.id)
+                }
             }
-            super::OwnReachState::SideRect => LayerOwnReach::Distinct(
-                super::reach::stored_own_reach(self.store, self.id).within(self.visual_clip_rect()),
-            ),
         };
-        (reach, own)
+        (
+            reach,
+            LayerOwnReach::Distinct(raw_own.within(self.visual_clip_rect())),
+        )
     }
 
     /// What the record draws in its parent's space.

@@ -65,3 +65,119 @@ fn dev_overlay_collects_into_packet() {
         .expect("the dev overlay is collected producer-side");
     assert!(overlay.children().is_empty());
 }
+
+fn solid_layer(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    color: cranpose_ui_graphics::Color,
+) -> LayerNode {
+    layer_node(
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        },
+        ProjectiveTransform::default(),
+        GraphicsLayer::default(),
+        vec![RenderNode::Primitive(
+            cranpose_render_common::graph::PrimitiveEntry {
+                phase: cranpose_render_common::graph::PrimitivePhase::BeforeChildren,
+                node: cranpose_render_common::graph::PrimitiveNode::Draw(Box::new(
+                    cranpose_render_common::graph::DrawPrimitiveNode {
+                        primitive: cranpose_ui_graphics::DrawPrimitive::Rect {
+                            rect: Rect {
+                                x: 0.0,
+                                y: 0.0,
+                                width,
+                                height,
+                            },
+                            brush: cranpose_ui_graphics::Brush::solid(color),
+                            stroke: None,
+                        },
+                        clip: None,
+                    },
+                )),
+            },
+        )],
+    )
+}
+
+#[test]
+fn full_scene_walk_writes_target_directly_without_root_shown_buffer() {
+    let mut frontend = frontend();
+    let scene_at = |x: f32| {
+        layer_node(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 400.0,
+                height: 300.0,
+            },
+            ProjectiveTransform::default(),
+            GraphicsLayer::default(),
+            vec![
+                RenderNode::Layer(Box::new(solid_layer(
+                    x,
+                    10.0,
+                    20.0,
+                    20.0,
+                    cranpose_ui_graphics::Color::RED,
+                ))),
+                RenderNode::Layer(Box::new(solid_layer(
+                    220.0,
+                    10.0,
+                    30.0,
+                    30.0,
+                    cranpose_ui_graphics::Color::BLUE,
+                ))),
+            ],
+        )
+    };
+    frontend.scene.describe(&scene_at(10.0));
+    frontend.dev_overlay.describe(&solid_layer(
+        0.0,
+        0.0,
+        12.0,
+        12.0,
+        cranpose_ui_graphics::Color::GREEN,
+    ));
+
+    let p1 = frontend
+        .build_frame_packet(320, 240, 0, 0)
+        .expect("first packet builds");
+    assert!(p1.culled.is_none());
+    assert_eq!(
+        frontend.root_shown.capacity(),
+        0,
+        "full-scene walk writes directly into TargetState without allocating root_shown"
+    );
+    frontend.apply_returns(RenderReturns::drawn_in_place(p1));
+
+    let p2 = frontend
+        .build_frame_packet(400, 300, 0, 0)
+        .expect("resized packet builds");
+    assert!(p2.culled.is_none());
+    assert_eq!(
+        frontend.root_shown.capacity(),
+        0,
+        "uncullled resize walk still avoids allocating root_shown"
+    );
+    frontend.apply_returns(RenderReturns::drawn_in_place(p2));
+
+    frontend.scene.describe(&scene_at(60.0));
+    let p3 = frontend
+        .build_frame_packet(400, 300, 0, 0)
+        .expect("partial packet builds");
+    assert!(
+        p3.culled.is_some(),
+        "small move after resize uses culled walk"
+    );
+    assert!(
+        matches!(p3.damage.damage, Damage::Part(ref rects) if !rects.is_empty()),
+        "direct full walk before update recorded exact areas for partial damage"
+    );
+    frontend.apply_returns(RenderReturns::drawn_in_place(p3));
+}

@@ -65,7 +65,7 @@ use shown::{
     Drawn, ShownSpace, clipped_away, culled, isolated_clipped_away, record_drawn, record_hidden,
     surface_space,
 };
-pub(crate) use shown::{ShownArea, ShownRecord};
+pub(crate) use shown::{ShownArea, ShownRecord, ShownSink};
 use space_children::collect_space_children;
 use walk_light::WalkLight;
 
@@ -280,16 +280,13 @@ fn rounding_within(layer_clip: Option<Rect>, context: &WalkContext<'_>) -> Optio
 
 pub(crate) fn collect_root(
     root: LayerRef<'_>,
-    (update, mut shown): (SceneUpdate, Option<&mut Vec<ShownRecord>>),
+    (update, shown): (SceneUpdate, Option<&mut ShownSink<'_>>),
     (cull, retained): (Option<&Cull<'_>>, Option<RetainedCollect<'_>>),
     motion: &mut LayerMotion,
     root_scale: f32,
     scenes: &mut FrameScenes,
 ) -> LayerIndex {
     let shown_space = shown.is_some().then_some(ShownSpace::ROOT);
-    if let Some(shown) = shown.as_deref_mut() {
-        scenes.lend_shown(shown);
-    }
     let window = root.local_bounds();
     let light = ShadowLight::for_window(window.width, window.height, 1.0, root_scale);
     let settings = WalkSettings {
@@ -311,12 +308,9 @@ pub(crate) fn collect_root(
         settings: &settings,
         cull,
     };
-    let mut out = scenes.open_root();
+    let mut out = scenes.open_root_with_shown(shown);
     collect_child(root, motion, &context, &mut out);
     let layer = out.close();
-    if let Some(shown) = shown {
-        scenes.return_shown(shown);
-    }
     match cull {
         Some(_) => motion.end_culled_frame(root.store()),
         None => motion.end_frame(),
@@ -326,7 +320,8 @@ pub(crate) fn collect_root(
 
 pub(crate) fn collect_overlay(
     root: LayerRef<'_>,
-    (root_scale, shown): (f32, Option<&mut Vec<ShownRecord>>),
+    root_scale: f32,
+    shown: Option<&mut ShownSink<'_>>,
     scenes: &mut FrameScenes,
 ) -> LayerIndex {
     collect_root(
@@ -365,7 +360,7 @@ fn surface_content(
     visit: &Visit<'_>,
     motion: &mut LayerMotion,
     (settings, translated, rounding): (&WalkSettings<'_>, bool, Option<ClipRounding>),
-    parent: &mut SceneWriter<'_>,
+    parent: &mut SceneWriter<'_, '_>,
 ) -> (LayerIndex, bool) {
     let context = WalkContext {
         offset: Point::default(),
@@ -393,7 +388,7 @@ fn isolated_child(
     context: &WalkContext<'_>,
     (mesh, shown, shadows_before): (MeshChildren, Option<ShownSpace>, ShadowMark),
     (to_parent, transform): (ProjectiveTransform, ProjectiveTransform),
-    parent: &mut SceneWriter<'_>,
+    parent: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let (layer, graphics) = (visit.layer, visit.graphics);
     let around = context.settings.paint;
@@ -509,7 +504,7 @@ fn collect_into(
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
     clip_mode: LayerClip,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     if paints_content(visit.graphics) {
         return collect_painted(visit, motion, context, clip_mode, out);
@@ -517,10 +512,7 @@ fn collect_into(
     collect_content(visit, motion, context, clip_mode, out)
 }
 
-pub(super) fn content_context_for<'s>(
-    visit: &Visit<'_>,
-    context: &WalkContext<'s>,
-) -> ContentContext<'s> {
+fn content_context_for<'s>(visit: &Visit<'_>, context: &WalkContext<'s>) -> ContentContext<'s> {
     let layer = visit.layer;
     let layer_bounds = visit.bounds.translate(context.offset.x, context.offset.y);
     let allow_rigid_snap = context.translated || !layer.motion_context_animated();
@@ -551,7 +543,7 @@ fn collect_content(
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
     clip_mode: LayerClip,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let layer = visit.layer;
     let (visual_clip, rounding) = match clip_mode {
@@ -615,7 +607,7 @@ fn push_own_item<'s>(
     visit: &Visit<'_>,
     child_context: &WalkContext<'s>,
     content: &mut Option<ContentContext<'s>>,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
     item: ItemRef<'_>,
 ) {
     let content = content.get_or_insert_with(|| content_context_for(visit, child_context));
@@ -629,7 +621,7 @@ fn collect_trailing_leaves(
     raw_items: &[Item],
     content_offset: Point,
     (child_context, snap, leaf_cursor): (&WalkContext<'_>, LeafSnap, usize),
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let mut pixel_sensitive = false;
     for &leaf in &owned[leaf_cursor..] {
@@ -649,7 +641,7 @@ fn collect_layer_entries<'s>(
     content_offset: Point,
     child_context: &WalkContext<'s>,
     motion: &mut LayerMotion,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let layer = visit.layer;
     let mut has_pixel_sensitive_subtree =
@@ -731,7 +723,7 @@ fn is_empty_opaque_resting_glass_graphics(child: LayerRef<'_>, graphics: &Graphi
 fn hidden_child_result(
     child: LayerRef<'_>,
     context: &WalkContext<'_>,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     record_hidden(child, context, out);
     context.settings.wants_pixel_sensitive && layer_has_pixel_sensitive_subtree(child)
@@ -785,7 +777,7 @@ fn collect_direct_child(
     kind: ChildGraphics,
     motion: &mut LayerMotion,
     (context, cull, translation, radius): (&WalkContext<'_>, Option<&Cull<'_>>, Point, Option<f32>),
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let child = visit.layer;
     let custom = kind == ChildGraphics::Custom;
@@ -838,7 +830,7 @@ fn collect_child(
     child: LayerRef<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let Some(cull) = culled(child, context.cull) else {
         return false;
@@ -907,7 +899,7 @@ fn collect_isolated_child(
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
     mesh: MeshChildren,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let child = visit.layer;
     let to_parent = child.transform_to_parent();

@@ -24,7 +24,7 @@ pub(super) fn push_backdrop_layer(
     layer: LayerRef<'_>,
     offset: Point,
     context: &WalkContext<'_>,
-    scene: &mut SceneWriter<'_>,
+    scene: &mut SceneWriter<'_, '_>,
 ) {
     let Some(effect) = layer.backdrop() else {
         return;
@@ -123,7 +123,7 @@ fn is_content_mask(effect: &RenderEffect) -> bool {
 pub(super) fn push_backdrop_child(
     (mut child, mut extras): (ChildLayer, ChildExtras),
     shadows_before: ShadowMark,
-    parent: &mut SceneWriter<'_>,
+    parent: &mut SceneWriter<'_, '_>,
 ) {
     wrap_backdrop_in_own_space((&mut child, &mut extras), parent);
     assign_shadow_anchor(parent.bank(), shadows_before, child.snap_anchor);
@@ -136,7 +136,7 @@ pub(super) fn push_backdrop_child(
 // into the wrapper's content.
 fn wrap_backdrop_in_own_space(
     (child, extras): (&mut ChildLayer, &mut ChildExtras),
-    parent: &mut SceneWriter<'_>,
+    parent: &mut SceneWriter<'_, '_>,
 ) {
     if extras.backdrop.is_none()
         || (uniform_scale_translation(child.transform).is_some()
@@ -186,7 +186,7 @@ fn wrap_backdrop_in_own_space(
 
 fn detach_flat_backdrop(
     (child, extras): (&mut ChildLayer, &mut ChildExtras),
-    scene: &mut SceneWriter<'_>,
+    scene: &mut SceneWriter<'_, '_>,
 ) {
     if child.alpha != 1.0
         || child.blend_mode != BlendMode::SrcOver

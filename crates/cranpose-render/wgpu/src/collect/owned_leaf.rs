@@ -94,21 +94,26 @@ fn push_leaf_items(
         match raw.kind() {
             ItemKind::Shape => {
                 let shape = store.shapes(raw);
-                let placement =
-                    || run_placement_at(bounds, layer_paint, visual_clip, rounding, anchor);
                 if let Some(fill) = shape.as_solid_fill() {
                     flush(&mut needs_flush, bank);
-                    bank.push_solid_fill_unflushed(fill, placement());
-                } else if let Some(run) = RunDraw::of_shapes(shape, placement) {
+                    bank.push_solid_fill_unflushed(
+                        fill,
+                        run_placement_at(bounds, layer_paint, visual_clip, rounding, anchor),
+                    );
+                } else if let Some(shapes) = shape.recorded() {
                     flush(&mut needs_flush, bank);
-                    bank.push_run_unflushed(run);
+                    bank.push_run_unflushed(RunDraw::of_recorded(
+                        shape.print(),
+                        shapes,
+                        run_placement_at(bounds, layer_paint, visual_clip, rounding, anchor),
+                    ));
                 }
             }
             ItemKind::Text => {
+                flush(&mut needs_flush, bank);
                 let text = store.text(raw);
                 let paint = text.paint();
                 if paint.plain && text.clip().is_none() {
-                    flush(&mut needs_flush, bank);
                     let text_rect = corner_bounds(text.rect().translate(bounds.x, bounds.y));
                     bank.push_text_unflushed(TextDraw::plain_srgb8(
                         text,
@@ -119,7 +124,6 @@ fn push_leaf_items(
                         layer_paint,
                     ));
                 } else {
-                    flush(&mut needs_flush, bank);
                     push_text_node_slow(bank, text, (bounds, layer_paint, visual_clip, anchor));
                 }
             }
@@ -137,7 +141,7 @@ pub(super) fn collect_owned_leaf(
     leaf: OwnedLeaf,
     (content_offset, raw_items): (Point, &[Item]),
     (child_context, snap): (&WalkContext<'_>, LeafSnap),
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let range = leaf.item_range();
     let pixel_sensitive = leaf.pixel_sensitive();
@@ -176,11 +180,12 @@ pub(super) fn collect_owned_leaf(
 // offsets: its content takes the place, clip and snap anchor a child layer
 // that only moves would give it. Returns whether it draws pixel-sensitive
 // content, when the walk wants to know.
+#[inline(never)]
 pub(super) fn collect_inline(
     inline: LayerRef<'_>,
     parent_content_offset: Point,
     context: &WalkContext<'_>,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     // A leaf holds no records, so the cull beneath it goes unused.
     if culled(inline, context.cull).is_none() {

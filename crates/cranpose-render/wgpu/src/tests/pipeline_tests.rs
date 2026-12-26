@@ -104,7 +104,7 @@ fn push_text_style_draws_for_test(
 /// Every recorded shape of the scene with the placement it draws
 /// under, the open loose run closed first.
 fn shape_records(
-    scene: &mut SceneWriter<'_>,
+    scene: &mut SceneWriter<'_, '_>,
 ) -> Vec<(cranpose_ui_graphics::ShapeRecord, Placement)> {
     scene.bank().flush_loose();
     scene
