@@ -96,7 +96,7 @@ fn sync_read_write_and_request_paste_roundtrip() {
     assert_eq!(clipboard_capabilities(), caps);
     assert_eq!(read_clipboard(), Ok(payload.clone()));
 
-    let write_req = ClipboardWriteData::files(vec![PathBuf::from("/tmp/sample.mp4")]);
+    let write_req = ClipboardWriteData::files(vec![PathBuf::from("sample.mp4")]);
     assert_eq!(write_clipboard(&write_req), Ok(()));
     assert_eq!(written.lock().expect("lock").as_slice(), &[write_req]);
 
