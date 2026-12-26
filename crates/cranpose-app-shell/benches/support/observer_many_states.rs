@@ -18,7 +18,8 @@ pub(crate) fn ObserverManyStatesRoot(handle: Rc<RefCell<Vec<MutableState<usize>>
                 .map(|_| mutableStateOf(0usize))
                 .collect::<Vec<_>>(),
         )
-    });
+    })
+    .with(Rc::clone);
     let mut slot = handle.borrow_mut();
     if slot.is_empty() {
         slot.extend_from_slice(&states);

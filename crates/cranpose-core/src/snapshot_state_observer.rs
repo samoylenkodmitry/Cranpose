@@ -289,10 +289,6 @@ impl SnapshotStateObserverInner {
             let mut entry_mut = entry.borrow_mut();
             if let Some(stored) = entry_mut.scope.downcast_mut::<T>() {
                 stored.clone_from(scope);
-            } else {
-                drop(entry_mut);
-                self.replace_entry_scope(entry, Box::new(scope.clone()));
-                entry_mut = entry.borrow_mut();
             }
             if size_of_val(&callback) == 0 {
                 if (&*entry_mut.on_changed as &dyn Any).is::<C>() {
@@ -313,13 +309,6 @@ impl SnapshotStateObserverInner {
             }
         };
         drop(prev);
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn replace_entry_scope(&self, entry: &RefCell<ScopeEntry>, fresh: Box<dyn Any>) {
-        let old = std::mem::replace(&mut entry.borrow_mut().scope, fresh);
-        drop(old);
     }
 
     #[cold]

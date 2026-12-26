@@ -446,7 +446,8 @@ fn snapshot_observer_two_applies_before_one_flush_notify_once_and_clear_suppress
     let runtime = Runtime::new(scheduler_ref(DefaultScheduler));
     let s1 = OwnedMutableState::with_runtime(0_i32, runtime.handle());
     let s2 = OwnedMutableState::with_runtime(0_i32, runtime.handle());
-    let queued_tasks: Rc<RefCell<Vec<Rc<dyn Fn() + 'static>>>> = Rc::new(RefCell::new(Vec::new()));
+    type FlushTask = Rc<dyn Fn() + 'static>;
+    let queued_tasks: Rc<RefCell<Vec<FlushTask>>> = Rc::new(RefCell::new(Vec::new()));
     let tasks_sink = Rc::clone(&queued_tasks);
     let observer = SnapshotStateObserver::new(move |task| tasks_sink.borrow_mut().push(task));
     observer.start();
