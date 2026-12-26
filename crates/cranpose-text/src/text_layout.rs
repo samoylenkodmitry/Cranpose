@@ -150,10 +150,10 @@ pub(crate) struct LineRun {
 
 // One cluster of a run, left to right: the offset its text starts at, its
 // glyphs within the run and its width with the run's spacing.
-struct Cluster {
-    offset: usize,
-    glyphs: Range<usize>,
-    width: f32,
+pub(crate) struct Cluster {
+    pub(crate) offset: usize,
+    pub(crate) glyphs: Range<usize>,
+    pub(crate) width: f32,
 }
 
 impl LineRun {
@@ -163,12 +163,12 @@ impl LineRun {
     }
 
     // The right edge from the line's left edge.
-    fn right(&self) -> f32 {
+    pub(crate) fn right(&self) -> f32 {
         self.left() + self.width + self.word_spacing * f32::from(self.spaces)
     }
 
     // Pixels per design unit of `face`, the run's typeface.
-    fn scale(&self, face: &Typeface) -> f32 {
+    pub(crate) fn scale(&self, face: &Typeface) -> f32 {
         self.size / f32::from(face.units_per_em())
     }
 
@@ -179,28 +179,11 @@ impl LineRun {
         glyphs: RunGlyphs<'a>,
         face: &Typeface,
     ) -> impl Iterator<Item = Cluster> + 'a {
-        let scale = self.scale(face);
-        let space = face.space();
         let mut at = 0;
         std::iter::from_fn(move || {
-            let first = glyphs.get(at)?;
-            let start = at;
-            let mut width = self.spacing;
-            while let Some(glyph) = glyphs
-                .get(at)
-                .filter(|glyph| glyph.cluster == first.cluster)
-            {
-                width += font_units(glyph.advance) * scale;
-                if space == Some(glyph.id()) {
-                    width += self.word_spacing;
-                }
-                at += 1;
-            }
-            Some(Cluster {
-                offset: first.text_offset(),
-                glyphs: start..at,
-                width,
-            })
+            let (cluster, next_at) = crate::line_caret_cursor::cluster_at(self, glyphs, face, at)?;
+            at = next_at;
+            Some(cluster)
         })
     }
 
@@ -720,33 +703,25 @@ impl TextLayout {
         self.position_on_line(line, offset, CaretDirection::Primary)
     }
 
+    /// A cursor that computes caret x positions across `line` in linear total
+    /// time for monotonically increasing offsets, without allocating.
+    pub fn line_caret_cursor(&self, line: usize) -> crate::LineCaretCursor<'_> {
+        crate::LineCaretCursor::new(self, line)
+    }
+
     fn position_on_line(&self, line_index: usize, offset: usize, direction: CaretDirection) -> f32 {
         let line = self.body.line(line_index);
         let runs = self.body.line_runs(line_index);
-        let after = runs
-            .iter()
-            .find(|run| run.text.start() <= offset && offset < run.text.end());
-        let before = runs
-            .iter()
-            .find(|run| run.text.start() < offset && offset <= run.text.end());
-        let run = match (before, after) {
-            (Some(before), Some(after)) if before.level != after.level => {
-                if (before.level == line.level) == (direction == CaretDirection::Primary) {
-                    before
-                } else {
-                    after
-                }
-            }
-            (_, Some(run)) | (Some(run), None) => run,
-            (None, None) => {
-                return if line.level.is_rtl() {
-                    line.right()
-                } else {
-                    line.left
-                };
-            }
+        let Some(run_index) =
+            crate::line_caret_cursor::pick_run_index(&runs, line.level, offset, direction)
+        else {
+            return if line.level.is_rtl() {
+                line.right()
+            } else {
+                line.left
+            };
         };
-        line.left + self.caret_in_run(run, offset)
+        line.left + crate::line_caret_cursor::caret_in_run(&self.body, &runs[run_index], offset)
     }
 
     /// The offset of the caret nearest to the point `x`, `y`.
@@ -871,21 +846,6 @@ impl TextLayout {
             width: held.width,
             height: whole::ceil(held.height * grid) / grid,
         })
-    }
-
-    // The caret x of `offset` inside `run`, from the line's left edge.
-    fn caret_in_run(&self, run: &LineRun, offset: usize) -> f32 {
-        let (glyphs, face) = self.body.run_glyphs(run);
-        let before: f32 = run
-            .clusters(glyphs, face)
-            .filter(|cluster| cluster.offset < offset)
-            .map(|cluster| cluster.width)
-            .sum();
-        if run.level.is_rtl() {
-            run.right() - before
-        } else {
-            run.left() + before
-        }
     }
 
     // The offset nearest to `x` pixels from the left edge of `run`: each

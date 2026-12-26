@@ -34,6 +34,7 @@ use crate::{
     reason = "external drag routing in its own module"
 )]
 mod external_drag;
+mod text_edit;
 mod text_input_routes;
 pub(crate) use text_input_routes::{TextInputRouter, TextInputRoutes};
 

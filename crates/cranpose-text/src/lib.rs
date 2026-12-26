@@ -53,6 +53,7 @@ mod line_balancer;
 pub mod line_box;
 mod line_break;
 mod line_breaker;
+mod line_caret_cursor;
 mod line_flags;
 mod line_hold;
 mod line_runs;
@@ -129,6 +130,7 @@ pub use layout_input::{AdvanceRounding, LayoutInput, ParagraphLengths};
 pub use layout_options::{TextLayoutOptions, TextOptions, TextOverflow};
 pub use line_box::{FontExtent, LineBox, line_box, paragraph_line_box};
 pub use line_break::{LineBreak, LineBreakStrategy, LineBreakStrictness, WordBreak};
+pub use line_caret_cursor::LineCaretCursor;
 pub use multi_paragraph::{MultiParagraph, MultiParagraphInput, ParagraphInput};
 pub use paragraph::{
     Hyphens, ResolvedTextDirection, TextAlign, TextDirection, TextIndent, resolve_text_direction,

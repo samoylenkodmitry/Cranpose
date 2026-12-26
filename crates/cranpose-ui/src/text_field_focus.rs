@@ -357,6 +357,14 @@ pub trait FocusedTextFieldHandler {
     fn delete_selection(&self) -> bool {
         false
     }
+    /// Whether an undo step is available in this field.
+    fn can_undo(&self) -> bool {
+        false
+    }
+    /// Whether a redo step is available in this field.
+    fn can_redo(&self) -> bool {
+        false
+    }
     /// Undoes the last edit. Returns whether an edit was undone.
     fn undo(&self) -> bool {
         false
@@ -591,6 +599,16 @@ impl TextFieldFocusState {
         self.editing_handler().is_some_and(|handler| handler.redo())
     }
 
+    fn focused_can_undo(&self) -> bool {
+        self.focused_handler()
+            .is_some_and(|handler| handler.can_undo())
+    }
+
+    fn focused_can_redo(&self) -> bool {
+        self.focused_handler()
+            .is_some_and(|handler| handler.can_redo())
+    }
+
     fn dispatch_ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) -> bool {
         if let Some(handler) = self.editing_handler() {
             handler.set_composition(text, cursor);
@@ -823,6 +841,16 @@ pub fn dispatch_undo() -> bool {
 /// Returns true if an edit was redone.
 pub fn dispatch_redo() -> bool {
     crate::render_state::with_text_field_focus(TextFieldFocusState::dispatch_redo)
+}
+
+/// Whether the focused text field currently has an undo step available.
+pub fn focused_can_undo() -> bool {
+    crate::render_state::with_text_field_focus(TextFieldFocusState::focused_can_undo)
+}
+
+/// Whether the focused text field currently has a redo step available.
+pub fn focused_can_redo() -> bool {
+    crate::render_state::with_text_field_focus(TextFieldFocusState::focused_can_redo)
 }
 
 /// Dispatches IME preedit (composition) state to the focused text field.

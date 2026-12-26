@@ -792,6 +792,32 @@ impl Unit {
     }
 }
 
+/// Availability snapshot of the active read-only [`SelectionContainer`](crate::widgets::SelectionContainer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveSelectionState {
+    /// Whether the active selection container holds non-empty selected text.
+    pub has_selection: bool,
+    /// Whether the active selection container has unselected text that Select All can include.
+    pub can_select_all: bool,
+}
+
+/// Returns the active read-only selection container's availability, or `None` when none is active.
+pub fn active_selection_state() -> Option<ActiveSelectionState> {
+    let active = crate::thread_state::with(|state| state.active_selection.borrow().upgrade())?;
+    let registrar = SelectionRegistrar { inner: active };
+    Some(ActiveSelectionState {
+        has_selection: !registrar.selected_text().is_empty(),
+        can_select_all: registrar.leaves_out(),
+    })
+}
+
+/// Copies the selected text from the active read-only selection container, if any.
+pub fn copy_active_selection() -> Option<String> {
+    let active = crate::thread_state::with(|state| state.active_selection.borrow().upgrade())?;
+    let text = SelectionRegistrar { inner: active }.selected_text();
+    (!text.is_empty()).then_some(text)
+}
+
 pub(crate) fn dispatch_active_selection_action(action: TextMenuAction) -> bool {
     let active = crate::thread_state::with(|state| state.active_selection.borrow().upgrade());
     let Some(inner) = active else {

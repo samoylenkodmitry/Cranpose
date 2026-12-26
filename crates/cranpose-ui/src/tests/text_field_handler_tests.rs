@@ -364,3 +364,63 @@ fn enter_on_single_line_field_runs_its_action_without_a_new_line() {
         text_field_focus::clear_focus();
     });
 }
+
+#[test]
+fn long_single_line_caret_geometry_matches_layout_positions_and_tracks_undo_redo() {
+    let _app_context = crate::render_state::app_context_test_scope();
+    with_test_runtime(|| {
+        let long_text = "fi cafe\u{0301} café alpha ".repeat(120);
+        let (state, focus) = focused_state(&long_text, TextFieldLineLimits::SingleLine);
+        let geom = text_field_focus::focused_caret_geometry().expect("long single-line geometry");
+        let char_count = long_text.chars().count();
+        assert_eq!(
+            geom.caret_xs().len(),
+            char_count + 1,
+            "caret_xs has one entry per character boundary"
+        );
+        assert_eq!(geom.lines().len(), 1, "unwrapped single line has one line");
+
+        let field_lines = FieldLines::of(&long_text, &TextStyle::default(), None);
+        let layout = field_lines.layout();
+        let offsets: Vec<usize> = long_text
+            .char_indices()
+            .map(|(idx, _)| idx)
+            .chain(std::iter::once(long_text.len()))
+            .collect();
+        let step = (offsets.len() / 32).max(1);
+        for (char_idx, &byte_offset) in offsets
+            .iter()
+            .enumerate()
+            .take(20)
+            .chain(offsets.iter().enumerate().step_by(step))
+            .chain(offsets.iter().enumerate().rev().take(10))
+        {
+            let expected = layout.horizontal_position_on_line(0, byte_offset);
+            let actual = geom.caret_xs()[char_idx];
+            assert!(
+                (actual - expected).abs() <= 1e-3,
+                "caret_xs[{char_idx}]={actual} expected={expected} at byte {byte_offset}"
+            );
+        }
+
+        assert!(
+            !text_field_focus::focused_can_undo(),
+            "fresh field has no undo history"
+        );
+        assert!(
+            !text_field_focus::focused_can_redo(),
+            "fresh field has no redo history"
+        );
+        state.edit_as_user(None, |buffer| {
+            buffer.place_cursor_at_end();
+            buffer.insert("!");
+        });
+        assert!(
+            text_field_focus::focused_can_undo(),
+            "user edit enables undo"
+        );
+        assert!(text_field_focus::dispatch_undo(), "undo succeeds");
+        assert!(text_field_focus::focused_can_redo(), "undo enables redo");
+        drop(focus);
+    });
+}

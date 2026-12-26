@@ -363,6 +363,14 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
         true
     }
 
+    fn can_undo(&self) -> bool {
+        self.state.can_undo()
+    }
+
+    fn can_redo(&self) -> bool {
+        self.state.can_redo()
+    }
+
     fn undo(&self) -> bool {
         if !self.state.can_undo() {
             return false;
@@ -592,6 +600,7 @@ fn build_caret_geometry(
         let mut caret_xs = Vec::with_capacity(estimated);
         let mut caret_lines = Vec::with_capacity(estimated);
         let mut caret_line = 0usize;
+        let mut cursor = layout.line_caret_cursor(0);
         let mut start_line = 0usize;
         let mut end_line = 0usize;
         let mut char_idx = 0usize;
@@ -607,8 +616,9 @@ fn build_caret_geometry(
                     break;
                 }
                 caret_line += 1;
+                cursor = layout.line_caret_cursor(caret_line);
             }
-            caret_xs.push(base_x + layout.horizontal_position_on_line(caret_line, shown_offset));
+            caret_xs.push(base_x + cursor.position(shown_offset));
             caret_lines.push(caret_line);
 
             while start_line < line_count && shown_offset >= line_ranges[start_line].0 {
