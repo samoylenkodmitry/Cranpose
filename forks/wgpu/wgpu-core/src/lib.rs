@@ -175,9 +175,12 @@ const DOWNLEVEL_ERROR_MESSAGE: &str = concat!(
 macro_rules! api_log {
     ($($arg:tt)+) => (log::info!($($arg)+))
 }
+// A release build formats no call of the API: the texts and the `Debug` code of
+// the descriptors take 11 KB of a web page's download. `api_log_info` brings
+// the lines back at the level Info.
 #[cfg(not(feature = "api_log_info"))]
 macro_rules! api_log {
-    ($($arg:tt)+) => (log::trace!($($arg)+))
+    ($($arg:tt)+) => (if cfg!(debug_assertions) { log::trace!($($arg)+) })
 }
 
 #[cfg(feature = "api_log_info")]
@@ -186,7 +189,7 @@ macro_rules! api_log_debug {
 }
 #[cfg(not(feature = "api_log_info"))]
 macro_rules! api_log_debug {
-    ($($arg:tt)+) => (log::debug!($($arg)+))
+    ($($arg:tt)+) => (if cfg!(debug_assertions) { log::debug!($($arg)+) })
 }
 
 pub(crate) use api_log;
@@ -196,9 +199,10 @@ pub(crate) use api_log_debug;
 macro_rules! resource_log {
     ($($arg:tt)+) => (log::info!($($arg)+))
 }
+// `resource_log_info` brings the lines back in a release build.
 #[cfg(not(feature = "resource_log_info"))]
 macro_rules! resource_log {
-    ($($arg:tt)+) => (log::trace!($($arg)+))
+    ($($arg:tt)+) => (if cfg!(debug_assertions) { log::trace!($($arg)+) })
 }
 pub(crate) use resource_log;
 
