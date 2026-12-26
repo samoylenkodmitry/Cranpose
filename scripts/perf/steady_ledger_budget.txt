@@ -245,6 +245,9 @@
 # peak_malloc are those of borders-present. One frame of 60 reallocates once
 # more in some runs of one commit (hosted run 51846009118 and the nightly
 # 51891392010): the spread of realloc.
+# The article-present and paragraphs-present rows come from three runs of one
+# build on samarch-1, at the commit that takes a glyph to 20 bytes, on main
+# 4284308cf: the highest value of the three and what they moved by.
 # The lowered copied, realloc and malloc budgets of movable-heavy,
 # patchwork-t17, feed, movable-lazy and subcompose-wear-scaling-scroll come
 # from the hosted A/B of the walk that takes slots out of the active list on
@@ -580,6 +583,18 @@ sparklines-present live                           0.00       0.77
 sparklines-present copied                      2392295        516
 sparklines-present realloc_bytes                 17200          0
 sparklines-present peak_malloc                  176.00       1.00
+article-present    malloc                       83.90       0.19
+article-present    realloc                      17.08       0.00
+article-present    live                          0.00       1.20
+article-present    copied                       81929         40
+article-present    realloc_bytes                15225          0
+article-present    peak_malloc                  92.00       1.00
+paragraphs-present malloc                       92.20       0.45
+paragraphs-present realloc                      19.15       0.02
+paragraphs-present live                          0.35       1.30
+paragraphs-present copied                      107024         66
+paragraphs-present realloc_bytes                30082          4
+paragraphs-present peak_malloc                 120.00       1.00
 dashboard        malloc                      25.23       0.05
 dashboard        realloc                      0.30       0.20
 dashboard        live                         0.00       0.00
