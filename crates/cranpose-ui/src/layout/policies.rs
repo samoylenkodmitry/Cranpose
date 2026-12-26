@@ -3,6 +3,7 @@ mod empty_measure_policy;
 mod flex_measure_policy;
 mod flow_measure_policy;
 mod leaf_measure_policy;
+mod pixel_grid;
 mod spare_flex_lists;
 
 pub use box_measure_policy::BoxMeasurePolicy;

@@ -18,6 +18,20 @@ pub struct BoxMeasurePolicy {
     pub layout_direction: crate::LayoutDirection,
 }
 
+#[inline]
+fn place_in_box(
+    alignment: Alignment,
+    direction: crate::LayoutDirection,
+    density: f32,
+    (width, height): (f32, f32),
+    (child_width, child_height): (f32, f32),
+) -> (f32, f32) {
+    let x = alignment.horizontal.align(width, child_width, density);
+    let x = direction.place_x(x, width, child_width);
+    let y = alignment.vertical.align(height, child_height, density);
+    (x, y)
+}
+
 impl BoxMeasurePolicy {
     /// Creates a policy that places children by `content_alignment` in a left-to-right layout
     /// direction.
@@ -27,6 +41,52 @@ impl BoxMeasurePolicy {
             propagate_min_constraints,
             layout_direction: crate::LayoutDirection::Ltr,
         }
+    }
+
+    #[inline(never)]
+    fn measure_many_into(
+        &self,
+        scope: &dyn MeasureScope,
+        measurables: Measurables<'_>,
+        constraints: Constraints,
+        child_constraints: Constraints,
+        placements: &mut Vec<Placement>,
+    ) -> cranpose_ui_layout::Measurement {
+        let mut max_width = 0.0_f32;
+        let mut max_height = 0.0_f32;
+        let mut placeables: SmallVec<[(cranpose_core::NodeId, f32, f32, Alignment); 8]> =
+            SmallVec::new();
+
+        for measurable in measurables {
+            let placeable = measurable.measure(child_constraints);
+            let child_width = placeable.width();
+            let child_height = placeable.height();
+            max_width = max_width.max(child_width);
+            max_height = max_height.max(child_height);
+            let alignment = measurable
+                .parent_data()
+                .box_alignment
+                .unwrap_or(self.content_alignment);
+            placeables.push((placeable.node_id(), child_width, child_height, alignment));
+        }
+
+        let width = max_width.clamp(constraints.min_width, constraints.max_width);
+        let height = max_height.clamp(constraints.min_height, constraints.max_height);
+        let density = scope.density();
+
+        placements.reserve(placeables.len());
+        for &(node_id, child_width, child_height, alignment) in &placeables {
+            let (x, y) = place_in_box(
+                alignment,
+                self.layout_direction,
+                density,
+                (width, height),
+                (child_width, child_height),
+            );
+            placements.push(Placement::new(node_id, x, y, 0.0));
+        }
+
+        crate::modifier::Size { width, height }.into()
     }
 }
 
@@ -105,6 +165,11 @@ impl MeasurePolicy for BoxMeasurePolicy {
         placements: &mut Vec<Placement>,
     ) -> cranpose_ui_layout::Measurement {
         placements.clear();
+        let count = measurables.len();
+        if count == 0 {
+            let (width, height) = constraints.constrain(0.0, 0.0);
+            return crate::modifier::Size { width, height }.into();
+        }
         let child_constraints = if self.propagate_min_constraints {
             constraints
         } else {
@@ -115,45 +180,39 @@ impl MeasurePolicy for BoxMeasurePolicy {
                 max_height: constraints.max_height,
             }
         };
-
-        let mut max_width = 0.0_f32;
-        let mut max_height = 0.0_f32;
-        let mut placeables: SmallVec<[(cranpose_ui_layout::Placeable, Alignment); 8]> =
-            SmallVec::new();
-
-        for measurable in measurables {
-            let placeable = measurable.measure(child_constraints);
-            max_width = max_width.max(placeable.width());
-            max_height = max_height.max(placeable.height());
-            let alignment = measurable
+        if count == 1 {
+            let child = measurables.at(0);
+            let placeable = child.measure(child_constraints);
+            let child_width = placeable.width();
+            let child_height = placeable.height();
+            let width = 0.0_f32
+                .max(child_width)
+                .clamp(constraints.min_width, constraints.max_width);
+            let height = 0.0_f32
+                .max(child_height)
+                .clamp(constraints.min_height, constraints.max_height);
+            let alignment = child
                 .parent_data()
                 .box_alignment
                 .unwrap_or(self.content_alignment);
-            placeables.push((placeable, alignment));
-        }
-
-        let width = max_width.clamp(constraints.min_width, constraints.max_width);
-        let height = max_height.clamp(constraints.min_height, constraints.max_height);
-
-        placements.reserve(placeables.len());
-        // In place: a by-value loop moves the list's inline storage, hundreds
-        // of bytes, before its first step.
-        for (placeable, alignment) in &placeables {
-            let child_width = placeable.width();
-            let child_height = placeable.height();
-
-            let x = alignment
-                .horizontal
-                .align(width, child_width, scope.density());
-            let x = self.layout_direction.place_x(x, width, child_width);
-            let y = alignment
-                .vertical
-                .align(height, child_height, scope.density());
-
+            let (x, y) = place_in_box(
+                alignment,
+                self.layout_direction,
+                scope.density(),
+                (width, height),
+                (child_width, child_height),
+            );
             placements.push(Placement::new(placeable.node_id(), x, y, 0.0));
+            return crate::modifier::Size { width, height }.into();
         }
 
-        crate::modifier::Size { width, height }.into()
+        self.measure_many_into(
+            scope,
+            measurables,
+            constraints,
+            child_constraints,
+            placements,
+        )
     }
 
     fn min_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
