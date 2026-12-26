@@ -156,6 +156,7 @@ impl GpuRenderer {
         scratch.held = prep.held;
         scratch.unpainted = prep.unpainted.into_room();
         let buffers = if prepared.is_ok() {
+            scratch.images.lay_indices();
             self.upload_pass_buffers(recorder, scratch)
         } else {
             PassBuffers::default()

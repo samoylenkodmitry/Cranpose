@@ -70,6 +70,10 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             if self.held.overlaps_behind(bounds) {
                 self.draw_held(renderer, run.binding, scratch);
             }
+            if let Some(held) = self.held.first_image() {
+                let clear = || !self.held.covers_image(bounds);
+                scratch.images.join_held(held, clear);
+            }
             self.held
                 .hold_image(mark.cmds..scratch.images.cmds.len(), viewport, bounds);
         }

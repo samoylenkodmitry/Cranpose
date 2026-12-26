@@ -1171,7 +1171,7 @@ impl GpuRenderer {
             let variant = ImageVariant {
                 depth,
                 alpha_mask: cmd.image.alpha_mask,
-                rounded: cmd.clip.is_some(),
+                rounded: cmd.rounded,
             };
             if bound_pipeline != Some(variant) {
                 match self
@@ -1187,25 +1187,15 @@ impl GpuRenderer {
                 bound_pipeline = Some(variant);
             }
             pass.set_bind_group(1, &cmd.image.bind_group, &[]);
-            let instance = match cmd.clip {
-                Some(clip) => {
-                    if !clips_bound {
-                        let clips = image_slot
-                            .clips
-                            .as_ref()
-                            .ok_or_else(|| "rounded image without clip instances".to_string())?;
-                        pass.set_vertex_buffer(1, clips.slice());
-                        clips_bound = true;
-                    }
-                    clip
-                }
-                None => 0,
-            };
-            pass.draw_indexed(
-                cmd.index_start..(cmd.index_start + 6),
-                0,
-                instance..instance + 1,
-            );
+            if cmd.rounded && !clips_bound {
+                let clips = image_slot
+                    .clips
+                    .as_ref()
+                    .ok_or_else(|| "rounded image without clips".to_string())?;
+                pass.set_vertex_buffer(1, clips.slice());
+                clips_bound = true;
+            }
+            pass.draw_indexed(cmd.indices(), 0, 0..1);
         }
         Ok(())
     }

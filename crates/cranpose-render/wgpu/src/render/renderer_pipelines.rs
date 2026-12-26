@@ -486,7 +486,7 @@ impl RendererPipelines {
             let variant = ImageVariant {
                 depth,
                 alpha_mask: cmd.image.alpha_mask,
-                rounded: cmd.clip.is_some(),
+                rounded: cmd.rounded,
             };
             if last.replace(variant) == Some(variant) {
                 continue;

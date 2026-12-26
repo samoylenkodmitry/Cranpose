@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use bytemuck::{Pod, Zeroable};
 use cranpose_ui_graphics::{BlendMode, ColorFilter, ImageBitmap, ImageSampling, Point, Rect};
 
@@ -16,6 +18,7 @@ use crate::{
     instant_triangles::InstantTexels,
     rect_to_quad,
     scene::ImageDraw,
+    scissor::target_rect_union,
     shared_shader::SharedShader,
 };
 
@@ -75,7 +78,7 @@ impl DeviceRoundedClip {
     fn desc() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
             array_stride: size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
+            step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &Self::ATTRIBS,
         }
     }
@@ -137,7 +140,7 @@ pub(super) fn create_image_pipeline(
         (true, true) => ("image_rounded_vs_main", "image_mask_rounded_fs_main"),
     };
     let stages = shader.stages((vertex_entry, fragment_entry), &[]);
-    // A rounded image reads its clip from an instance beside its vertices.
+    // A rounded image reads its clip beside each of its vertices.
     let buffers = [Some(Vertex::desc()), Some(DeviceRoundedClip::desc())];
     create_render_pipeline_logged(
         device,
@@ -182,30 +185,132 @@ pub(super) fn create_image_pipeline(
     )
 }
 
-// The image draws a pass collects: their quads' vertices and indices,
-// their rounded clips and their commands.
+// The image draws a pass collects.
 #[derive(Default)]
 pub(crate) struct ImageBatch {
     pub(crate) vertices: FrameScratch<Vertex>,
-    pub(crate) indices: FrameScratch<u32>,
+    // The rounded clip of each vertex, up to the last that has one.
     pub(crate) clips: FrameScratch<DeviceRoundedClip>,
+    // The command that draws each quad.
+    quads: FrameScratch<u32>,
+    // The quads' triangles, those of one command side by side.
+    pub(crate) indices: FrameScratch<u32>,
     pub(crate) cmds: FrameScratch<ImageDrawCmd>,
 }
+
+// Two triangles.
+const QUAD_INDICES: u32 = 6;
+
+// How many held commands an image looks back through for one of its texture.
+const TEXTURES_BACK: usize = 16;
 
 impl ImageBatch {
     pub(crate) fn clear(&mut self) {
         self.vertices.clear();
-        self.indices.clear();
         self.clips.clear();
+        self.quads.clear();
+        self.indices.clear();
         self.cmds.clear();
     }
 
     pub(crate) fn end_frame(&mut self) {
         self.vertices.end_frame();
-        self.indices.end_frame();
         self.clips.end_frame();
+        self.quads.end_frame();
+        self.indices.end_frame();
         self.cmds.end_frame();
     }
+
+    // Appends the quad `device_quad` tinted by `color` and the command that
+    // draws it.
+    fn push_quad(
+        &mut self,
+        (device_quad, uv_rect): ([[f32; 2]; 4], &ImageUvRect),
+        (color, clip): ([f32; 4], Option<DeviceRoundedClip>),
+        (scissor, image): (TargetRect, ImageBinding),
+    ) {
+        if let Some(clip) = clip {
+            let vertices = self.vertices.len();
+            self.clips.resize(vertices, DeviceRoundedClip::zeroed());
+            self.clips.extend_from_slice(&[clip; 4]);
+        }
+        let corners = [
+            [uv_rect.min[0], uv_rect.min[1]],
+            [uv_rect.max[0], uv_rect.min[1]],
+            [uv_rect.min[0], uv_rect.max[1]],
+            [uv_rect.max[0], uv_rect.max[1]],
+        ];
+        let vertex = |(position, uv)| Vertex {
+            position,
+            color,
+            uv,
+            uv_bounds: uv_rect.sample_bounds,
+        };
+        self.vertices
+            .extend(device_quad.into_iter().zip(corners).map(vertex));
+        let first_quad = self.quads.len() as u32;
+        self.quads.push(self.cmds.len() as u32);
+        self.cmds.push(ImageDrawCmd {
+            first_quad,
+            quads: 1,
+            index_end: 0,
+            scissor,
+            image,
+            rounded: clip.is_some(),
+        });
+    }
+
+    // Lets a held command, one of those from `held` on, draw the quad
+    // appended last as well, in place of the command appended with it. It
+    // draws the same texture and neither scissor cuts a quad. The quad then
+    // draws ahead of the commands after that one, so where there are any,
+    // `clear` has to say that it covers no held image.
+    pub(crate) fn join_held(&mut self, held: usize, clear: impl FnOnce() -> bool) {
+        let Some((added, before)) = self.cmds.split_last_mut() else {
+            return;
+        };
+        let oldest = held.max(before.len().saturating_sub(TEXTURES_BACK));
+        let same = |cmd: &ImageDrawCmd| cmd.draws_with(added);
+        let Some(at) = before[oldest..].iter().rposition(same) else {
+            return;
+        };
+        let at = oldest + at;
+        if !added.is_whole(&self.vertices)
+            || !before[at].is_whole(&self.vertices)
+            || at + 1 < before.len() && !clear()
+        {
+            return;
+        }
+        before[at].scissor = target_rect_union(before[at].scissor, added.scissor);
+        before[at].quads += 1;
+        self.quads[added.first_quad as usize] = at as u32;
+        self.cmds.pop();
+    }
+
+    // Lays the triangles of the pass's quads by command.
+    pub(crate) fn lay_indices(&mut self) {
+        let mut end = 0;
+        for cmd in self.cmds.iter_mut() {
+            cmd.index_end = end;
+            end += cmd.quads * QUAD_INDICES;
+        }
+        self.indices.resize(end as usize, 0);
+        for (quad, cmd) in self.quads.iter().enumerate() {
+            let cmd = &mut self.cmds[*cmd as usize];
+            let vertex = quad as u32 * 4;
+            let start = cmd.index_end as usize;
+            cmd.index_end += QUAD_INDICES;
+            self.indices[start..cmd.index_end as usize].copy_from_slice(&[
+                vertex,
+                vertex + 1,
+                vertex + 2,
+                vertex + 2,
+                vertex + 1,
+                vertex + 3,
+            ]);
+        }
+    }
+
     pub(crate) fn push_image_draw(
         &mut self,
         image_draw: &ImageDraw,
@@ -247,23 +352,13 @@ impl ImageBatch {
         let Some(uv_rect) = image_uv_rect(&image_draw.image, image_draw.src_rect) else {
             return Ok(());
         };
-        let device_quad = geometry.device_quad(root_scale);
-        let index_start = push_image_quad(
-            (&mut self.vertices, &mut self.indices),
-            device_quad,
-            tint,
-            &uv_rect,
+        let image = textures.binding(prepared_image, geometry.sampling, upload)?;
+        let clip = DeviceRoundedClip::of(image_draw, root_scale);
+        self.push_quad(
+            (geometry.device_quad(root_scale), &uv_rect),
+            (tint, clip),
+            (scissor, image),
         );
-        let clip = DeviceRoundedClip::of(image_draw, root_scale).map(|clip| {
-            self.clips.push(clip);
-            self.clips.len() as u32 - 1
-        });
-        self.cmds.push(ImageDrawCmd {
-            index_start,
-            scissor,
-            image: textures.binding(prepared_image, geometry.sampling, upload)?,
-            clip,
-        });
         Ok(())
     }
 
@@ -317,18 +412,8 @@ impl ImageBatch {
             return Ok(());
         };
 
-        let index_start = push_image_quad(
-            (&mut self.vertices, &mut self.indices),
-            device_quad,
-            [1.0, 1.0, 1.0, 1.0],
-            &uv_rect,
-        );
-        self.cmds.push(ImageDrawCmd {
-            index_start,
-            scissor,
-            image: textures.binding(image, sampling, upload)?,
-            clip: None,
-        });
+        let image = textures.binding(image, sampling, upload)?;
+        self.push_quad((device_quad, &uv_rect), ([1.0; 4], None), (scissor, image));
         Ok(())
     }
 }
@@ -391,22 +476,48 @@ impl ImageVariant {
 }
 
 pub(crate) struct ImageDrawCmd {
-    pub(super) index_start: u32,
-    pub(super) scissor: (u32, u32, u32, u32),
+    first_quad: u32,
+    quads: u32,
+    // Where the command's triangles end once they are laid.
+    index_end: u32,
+    pub(super) scissor: TargetRect,
     pub(super) image: ImageBinding,
-    /// The rounded clip whose coverage the image takes in place: its index
-    /// among the pass's clip instances.
-    pub(super) clip: Option<u32>,
+    // Whether its quads take the coverage of rounded clips in place.
+    pub(super) rounded: bool,
 }
 
 impl ImageDrawCmd {
+    // The indices of the command's triangles.
+    pub(super) fn indices(&self) -> Range<u32> {
+        self.index_end - self.quads * QUAD_INDICES..self.index_end
+    }
+
+    // Whether `other` draws with the same texture and pipeline.
+    fn draws_with(&self, other: &Self) -> bool {
+        self.image.bind_group == other.image.bind_group && self.rounded == other.rounded
+    }
+
+    // Whether the scissor cuts nothing off the command's first quad, and so
+    // off none, as only such quads join a command.
+    fn is_whole(&self, vertices: &[Vertex]) -> bool {
+        let (left, top, width, height) = self.scissor;
+        let across = left as f32..=(left + width) as f32;
+        let down = top as f32..=(top + height) as f32;
+        let first = self.first_quad as usize * 4;
+        vertices[first..first + 4]
+            .iter()
+            .all(|Vertex { position, .. }| {
+                across.contains(&position[0]) && down.contains(&position[1])
+            })
+    }
+
     /// Target pixels the draw can touch: its scissor.
     pub(crate) fn bounds(&self) -> TargetRect {
         self.scissor
     }
 }
 
-/// Moves image quads and the rounded clips they take by `shift` (see
+/// Moves image quads and the rounded clips of their vertices by `shift` (see
 /// [`PlacementData::of`]) and keeps their commands within `slot`.
 pub(crate) fn place_image_draws(
     (vertices, clips, cmds): (&mut [Vertex], &mut [DeviceRoundedClip], &mut [ImageDrawCmd]),
@@ -439,7 +550,7 @@ pub(super) struct ImageUvRect {
 pub(crate) struct ImageSlot {
     pub(super) vertices: BufferUpload,
     pub(super) indices: BufferUpload,
-    /// The rounded clips the pass's images take in place, one instance each.
+    /// The rounded clips the pass's images take in place, one for each vertex.
     pub(super) clips: Option<BufferUpload>,
 }
 
@@ -530,44 +641,6 @@ pub(super) fn tint_for_image(
         Some(filter) => ([1.0, 1.0, 1.0, alpha], Some(filter)),
         None => ([1.0, 1.0, 1.0, alpha], None),
     }
-}
-
-/// Appends an image quad over `device_quad` and its two triangles, and
-/// returns the index its triangles start at.
-pub(super) fn push_image_quad(
-    (vertices, indices): (&mut Vec<Vertex>, &mut Vec<u32>),
-    device_quad: [[f32; 2]; 4],
-    color: [f32; 4],
-    uv_rect: &ImageUvRect,
-) -> u32 {
-    let base_vertex = vertices.len() as u32;
-    let index_start = indices.len() as u32;
-    indices.extend_from_slice(&[
-        base_vertex,
-        base_vertex + 1,
-        base_vertex + 2,
-        base_vertex + 2,
-        base_vertex + 1,
-        base_vertex + 3,
-    ]);
-    let corners = [
-        [uv_rect.min[0], uv_rect.min[1]],
-        [uv_rect.max[0], uv_rect.min[1]],
-        [uv_rect.min[0], uv_rect.max[1]],
-        [uv_rect.max[0], uv_rect.max[1]],
-    ];
-    vertices.extend(
-        device_quad
-            .into_iter()
-            .zip(corners)
-            .map(|(position, uv)| Vertex {
-                position,
-                color,
-                uv,
-                uv_bounds: uv_rect.sample_bounds,
-            }),
-    );
-    index_start
 }
 
 pub(super) fn image_uv_rect(image: &ImageBitmap, src_rect: Option<Rect>) -> Option<ImageUvRect> {
