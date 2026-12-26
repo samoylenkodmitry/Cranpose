@@ -28,13 +28,13 @@ fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     let edge = select(u[0].zw, u[1].xy, from_focus > vec2<f32>(0.0)) - focus;
     let out = abs(edge) / max(abs(from_focus), vec2<f32>(1.0e-6));
     let steps = max(ceil(log2(min(out.x, out.y)) / STEP_LOG2), 1.0);
-    if (steps > 6.0) {
+    if (!(steps <= 6.0)) {
         return vec4<f32>(0.93, 0.91, 0.86, 1.0);
     }
     let size = exp2(steps * STEP_LOG2);
     p = focus + from_focus * size;
     // Reads halfway between texels take four at once.
-    let count = i32(ceil(size * 0.5 + 0.5));
+    let count = min(i32(ceil(size * 0.5 + 0.5)), 32);
     let spread = size / f32(count);
     let first = p * wall.zw - vec2<f32>(0.5 * size - 0.5 * spread);
     var sum = vec4<f32>(0.0);
