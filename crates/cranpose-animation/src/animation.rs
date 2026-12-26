@@ -683,45 +683,45 @@ impl<T: SpringScalar + 'static> Animatable<T> {
                         frame_time_nanos.saturating_sub(last) as f32 / 1_000_000_000.0
                     });
 
-                    if dt <= 0.0 {
-                        schedule_next = true;
-                    } else {
-                        let dimensions = T::DIMENSIONS.min(SPRING_MAX_DIMENSIONS);
-                        let mut position = [0.0f32; SPRING_MAX_DIMENSIONS];
-                        for (index, slot) in position.iter_mut().enumerate().take(dimensions) {
-                            let value = inner.current.dimension(index);
-                            let target = inner.target.dimension(index);
-                            let carried = inner.displacement[index];
-                            let displacement = if target + carried == value {
-                                carried
-                            } else {
-                                value - target
-                            };
-                            let (next_displacement, next_velocity) = advance_spring_displacement(
-                                displacement,
-                                inner.velocity[index],
-                                spec.damping_ratio,
-                                spec.stiffness,
-                                dt,
-                            );
-                            *slot = target + next_displacement;
-                            inner.displacement[index] = next_displacement;
-                            inner.velocity[index] = next_velocity;
+                    let dimensions = T::DIMENSIONS.min(SPRING_MAX_DIMENSIONS);
+                    let mut position = [0.0f32; SPRING_MAX_DIMENSIONS];
+                    for (index, slot) in position.iter_mut().enumerate().take(dimensions) {
+                        let value = inner.current.dimension(index);
+                        let target = inner.target.dimension(index);
+                        if target + inner.displacement[index] != value {
+                            inner.displacement[index] = value - target;
                         }
+                        if dt > 0.0 {
+                            (inner.displacement[index], inner.velocity[index]) =
+                                advance_spring_displacement(
+                                    inner.displacement[index],
+                                    inner.velocity[index],
+                                    spec.damping_ratio,
+                                    spec.stiffness,
+                                    dt,
+                                );
+                        }
+                        *slot = target + inner.displacement[index];
+                    }
 
+                    if dt > 0.0 {
                         inner.current = T::from_dimensions(position);
                         inner.state.set_value(inner.current.clone());
+                    }
 
-                        let settled = (0..dimensions).all(|index| {
-                            inner.velocity[index].abs() < spec.velocity_threshold
-                                && inner.displacement[index].abs() < spec.position_threshold
-                        });
-
-                        if settled {
-                            Self::settle_at_target(inner);
-                        } else {
-                            schedule_next = true;
-                        }
+                    // The first frame has no time to move the spring. A target
+                    // beside a spring at rest needs none, so the value lands on
+                    // it then. A target that follows a slow finger would find
+                    // the spring at rest at every second frame otherwise, so
+                    // only every second frame would show a move.
+                    let settled = (0..dimensions).all(|index| {
+                        inner.velocity[index].abs() < spec.velocity_threshold
+                            && inner.displacement[index].abs() < spec.position_threshold
+                    });
+                    if settled {
+                        Self::settle_at_target(inner);
+                    } else {
+                        schedule_next = true;
                     }
                 }
             }

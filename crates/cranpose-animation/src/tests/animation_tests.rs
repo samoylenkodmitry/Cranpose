@@ -764,6 +764,28 @@ fn spring_retargeted_every_frame_tracks_a_moving_target() {
     );
 }
 
+// Each step of a slow finger is smaller than the distance at which a spring
+// comes to rest. The spring starts from rest then at each step.
+#[test]
+fn a_spring_that_follows_a_slow_target_moves_at_every_frame() {
+    let composition: Composition<MemoryApplier> = Composition::new(MemoryApplier::new());
+    let mut animatable = Animatable::new(0.0f32, composition.runtime_handle());
+    let runtime = composition.runtime_handle();
+    let spring = spring(Spring::DampingRatioNoBouncy, Spring::StiffnessVeryLow);
+
+    let mut shown = Vec::new();
+    for step in 1..=60_u8 {
+        animatable.animateTo(f32::from(step) * 0.001, spring);
+        runtime.drain_frame_callbacks(u64::from(step) * 16_666_667);
+        shown.push(animatable.state().get());
+    }
+
+    assert!(
+        shown.is_sorted_by(|before, after| before < after),
+        "a frame showed the value of the one before: {shown:?}"
+    );
+}
+
 #[test]
 fn animate_to_with_velocity_seeds_gesture_handoff() {
     let composition: Composition<MemoryApplier> = Composition::new(MemoryApplier::new());
