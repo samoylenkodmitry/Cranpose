@@ -23,6 +23,7 @@ pub use webdav::WebDavFolder;
 pub mod device_auth;
 pub mod device_info;
 pub mod device_motion;
+pub mod drag_and_drop;
 mod durable_save;
 pub mod entropy;
 pub mod external_surface;
@@ -194,6 +195,16 @@ pub use device_motion::{
     publish_device_motion, publish_device_motion_permission, rememberDeviceMotion,
     rememberDeviceMotionSample, request_device_motion_permission, set_platform_device_motion,
     start_device_motion,
+};
+pub use drag_and_drop::{
+    DragAndDropBackend, DragAndDropBackendRef, DragAndDropCapabilities, DragAndDropError,
+    DragAndDropObserver, DragAndDropServiceEvent, DragDataKind, DragHover, DragOperation,
+    DragPosition, DroppedData, OutgoingDragData, OutgoingDragItem, clear_drag_and_drop_events,
+    clear_platform_drag_and_drop, drag_and_drop_capabilities, drag_and_drop_hover,
+    drag_and_drop_supported, observe_drag_and_drop_drops, observe_drag_and_drop_events,
+    observe_drag_and_drop_hover, publish_drag_and_drop_event, rememberDragAndDropDrops,
+    rememberDragAndDropEvents, rememberDragAndDropHover, set_platform_drag_and_drop,
+    start_drag_and_drop,
 };
 pub use durable_save::SaveableRegistration;
 pub use entropy::{

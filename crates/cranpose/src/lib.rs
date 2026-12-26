@@ -5,6 +5,11 @@ extern crate self as cranpose;
 
 #[cfg(feature = "image-loading")]
 mod async_image;
+#[cfg(any(
+    all(feature = "android", target_os = "android"),
+    all(feature = "ios", target_os = "ios")
+))]
+mod external_drag_queue;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(all(
