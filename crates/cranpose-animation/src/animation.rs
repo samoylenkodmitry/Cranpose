@@ -499,7 +499,7 @@ impl<T: SpringScalar + 'static> Animatable<T> {
     ) {
         {
             let mut inner = self.inner.borrow_mut();
-            let start_time_nanos = exact_start_time_nanos.or(inner.running_until());
+            let start_time_nanos = exact_start_time_nanos.or_else(|| inner.running_until());
 
             if let Some(registration) = inner.registration.take() {
                 registration.cancel();
