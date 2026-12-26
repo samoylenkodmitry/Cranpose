@@ -353,6 +353,10 @@ impl MovingPage {
     }
 }
 
+// Its name, its GPU, a frame's milliseconds at the full clock, and how many
+// frames the GPU gets at once with the wait of each.
+type Page<'a> = (&'a str, &'a dyn Fn() -> Gpu, f64, (usize, u64));
+
 #[test]
 fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
     let whole = Duration::from_millis(2_500);
@@ -365,7 +369,7 @@ fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
     // A phone's GPU, which stays slow under the page alone, and one that has its
     // full clock at once, also under a page that misses every second refresh.
     // Then both under a page whose frames wait in the queue of the display.
-    let pages: [(&str, &dyn Fn() -> Gpu, f64, (usize, u64)); 5] = [
+    let pages: [Page<'_>; 5] = [
         ("slow at first", &phone, 7.0, (1, 0)),
         ("at its full clock", &full, 7.0, (1, 0)),
         ("under a heavy page", &full, 20.0, (1, 0)),
