@@ -21,8 +21,7 @@ use crate::{
     fixed_pipeline::FixedPipeline,
     frame::{ImageContent, Repaint, StageSideScratch},
     frame_graph::{
-        BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, UploadAllocatorSpec,
-        UploadMode, WgpuFrameGraph,
+        BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, UploadAllocatorSpec, UploadMode,
     },
     frame_packet::{CancelReason, FramePacket, PresentOutcome, RenderReturns},
     geometry::{anchored_device_rect, canonicalize_device_coordinate, snap_delta_for_anchor},
@@ -928,10 +927,8 @@ impl GpuRenderer {
             mapped_at_creation: false,
         });
 
-        let mut graph = WgpuFrameGraph::new(Some("Screenshot Copy Encoder"));
-        let source = graph.import_surface("screenshot-copy-source");
-        graph.add_fallible_command_pass(Some("Screenshot Copy Pass"), &[source], &[], |context| {
-            context.encoder.copy_texture_to_buffer(
+        let execution = submit.execute_commands(Some("Screenshot Copy Encoder"), |encoder| {
+            encoder.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
                     texture: output_texture,
                     mip_level: 0,
@@ -952,11 +949,8 @@ impl GpuRenderer {
                     depth_or_array_layers: 1,
                 },
             );
-            Ok(())
         });
-        let execution = submit.execute(graph);
         self.recall_frame_uploads();
-        let execution = execution.map_err(|error| error.to_string())?;
         let submission_index = execution.submission;
         let copy_stats = execution.stats;
         self.history.add_command_stats(copy_stats);

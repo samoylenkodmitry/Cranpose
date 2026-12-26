@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::frame_graph::fence_profile::Profile;
 
 pub(crate) struct WgpuThreadState {
@@ -16,6 +17,7 @@ pub(crate) struct WgpuThreadState {
     pub(crate) upload_write_calls: Cell<u32>,
     pub(crate) render_pass_pixels: Cell<u64>,
     pub(crate) render_pass_labels: RefCell<Vec<(String, u32)>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fence_profile: RefCell<Profile>,
     #[cfg(any(all(target_arch = "wasm32", target_os = "unknown"), test))]
     pub(crate) retired: RefCell<Vec<crate::retired::Retired>>,
@@ -35,6 +37,7 @@ impl WgpuThreadState {
             upload_write_calls: Cell::new(0),
             render_pass_pixels: Cell::new(0),
             render_pass_labels: RefCell::new(Vec::new()),
+            #[cfg(not(target_arch = "wasm32"))]
             fence_profile: RefCell::new(Profile::new()),
             #[cfg(any(all(target_arch = "wasm32", target_os = "unknown"), test))]
             retired: RefCell::new(Vec::new()),

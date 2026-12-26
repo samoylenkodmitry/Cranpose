@@ -143,8 +143,8 @@ fn arena_frame(
     let mut spans = Vec::new();
     let mut readbacks = Vec::new();
     let mut executor = crate::frame_graph::WgpuFrameGraphExecutor::new();
-    let mut graph = crate::frame_graph::WgpuFrameGraph::new(None);
-    graph.add_fallible_command_pass(Some("glyph runs"), &[], &[], |context| {
+    let execution = executor.execute_single_recorded_pass(device, queue, None, |context| {
+        context.record_pass();
         spans = body(arena);
         arena.stage_pending(device, context);
         for span in &spans {
@@ -166,10 +166,7 @@ fn arena_frame(
         }
         Ok(())
     });
-    let submission = executor
-        .execute_recorded_graph(device, queue, graph)
-        .expect("the frame submits")
-        .submission;
+    let submission = execution.expect("the frame submits").submission;
     spans
         .into_iter()
         .zip(readbacks)

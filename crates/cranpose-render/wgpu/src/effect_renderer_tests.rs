@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use super::*;
 use crate::{
     draw_pass::TrackedPass,
-    frame_graph::{PassContext, WgpuFrameGraph, WgpuFrameGraphExecutor, read_uploaded_bytes},
+    frame_graph::{PassContext, WgpuFrameGraphExecutor, read_uploaded_bytes},
 };
 
 const MODES: [TileMode; 4] = [
@@ -75,9 +75,10 @@ fn capture_effect_batch(
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let mut graph = WgpuFrameGraph::new(None);
-    graph.add_fallible_command_pass(None, &[], &[], |recorder| {
+    let mut executor = WgpuFrameGraphExecutor::new();
+    let execution = executor.execute_single_recorded_pass(device, queue, None, |recorder| {
         record(recorder, &target);
+        recorder.record_pass();
         recorder.encoder.copy_texture_to_buffer(
             target.texture().as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -92,10 +93,8 @@ fn capture_effect_batch(
         );
         Ok(())
     });
-    let execution = WgpuFrameGraphExecutor::new()
-        .execute_recorded_graph(device, queue, graph)
-        .expect("effect batch");
-    read_uploaded_bytes(device, &readback, execution.submission)
+    let submission = execution.expect("effect batch").submission;
+    read_uploaded_bytes(device, &readback, submission)
 }
 
 fn patterned_source(device: &wgpu::Device, queue: &wgpu::Queue) -> OffscreenTarget {
