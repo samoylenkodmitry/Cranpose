@@ -6,7 +6,7 @@ use crate::{
     Rect, ShapeRecord, SliceSide,
     rare_list::RareList,
     record::{rect_row, row_rect},
-    slice_side::bounds_of,
+    slice_side::{SideBounds, bounds_of},
 };
 
 /// Shape properties independent of an arc's angles, in instance-buffer layout.
@@ -275,25 +275,62 @@ impl ShapeRecords {
         }
     }
 
-    // Adds the slices between `added` to the path recorded last, after those
-    // it has, and returns their box. The first of them shares the path's last
-    // side where it goes on from there.
-    pub(crate) fn extend_path(&mut self, added: &[SliceSide]) -> Rect {
+    // Has `lay` append the sides of the next path, which has no record yet, and
+    // gives the first one's index in the table. `None` when it finds none.
+    #[inline]
+    pub(crate) fn lay_sides(
+        &mut self,
+        lay: impl FnOnce(&mut Vec<SliceSide>) -> Option<()>,
+    ) -> Option<usize> {
+        self.sides.write(|sides| {
+            let from = sides.len();
+            let laid = lay(sides);
+            if laid.is_none() {
+                sides.truncate(from);
+            }
+            laid.map(|()| from)
+        })
+    }
+
+    // Appends the sides of the next path, and gives the first one's index in
+    // the table.
+    pub(crate) fn push_sides(&mut self, added: &[SliceSide]) -> usize {
+        let from = self.sides.len();
+        self.sides.storage().extend_from_slice(added);
+        from
+    }
+
+    // Drops the sides from `from` on, which no path has, and gives their box.
+    pub(crate) fn drop_sides(&mut self, from: usize) -> Rect {
+        let sides = self.sides.storage();
+        let bounds = bounds_of(&sides[from..]);
+        sides.truncate(from);
+        bounds
+    }
+
+    // Gives the sides from `from` on to the path recorded last, after those it
+    // has, and returns their box. The first of them takes the place of the
+    // path's last side where it goes on from there.
+    pub(crate) fn extend_path(&mut self, mut from: usize) -> Rect {
         let index = column_index(self.bodies.len()) - 1;
         let path = self.bodies.last_mut().expect("a path was recorded");
         let sides = self.sides.storage();
         let held = path.path_sides();
-        let bounds = bounds_of(added);
+        if !held.is_empty() && sides[from - 1].meets(sides[from]) {
+            from -= 1;
+            sides.remove(from);
+        }
+        let mut bounds = SideBounds::EMPTY;
+        for side in &mut sides[from..] {
+            bounds.include(side);
+            *side = side.of_path(index);
+        }
+        let bounds = bounds.rect();
         let (start, whole) = if held.is_empty() {
-            (sides.len(), bounds)
+            (from, bounds)
         } else {
-            let ends = sides.last().zip(added.first());
-            if ends.is_some_and(|(last, first)| last.meets(*first)) {
-                sides.pop();
-            }
             (held.start, row_rect(path.rect).union(bounds))
         };
-        sides.extend(added.iter().map(|side| side.of_path(index)));
         path.rect = rect_row(whole);
         *path = path.with_path_sides(column_index(start)..column_index(sides.len()));
         bounds

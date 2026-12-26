@@ -1012,7 +1012,9 @@ impl ShapeRecorder {
                 brush,
                 trapezoid,
             } => {
-                self.push_path(rect, &SliceSide::pair_of(&trapezoid), &brush, blend_mode);
+                let sides = SliceSide::pair_of(&trapezoid);
+                let from = self.tables_mut().shapes.push_sides(&sides);
+                self.push_path(rect, from, &brush, blend_mode);
                 trapezoid.bounds()
             }
             other => return Recorded::Other(other),

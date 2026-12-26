@@ -7,31 +7,41 @@ use super::{
 };
 use crate::{
     BlendMode, Brush, Rect, ShapeRecordBody, ShapeRecordCurve, SliceSide, StrokeCap,
-    float::same_bits, slice_side::bounds_of,
+    float::same_bits,
 };
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl ShapeRecorder {
-    // Records a path fill, whose slices lie between `sides`, as one record
-    // that names them. `brush` paints it, resolved against `brush_rect`. A
-    // fill that comes right after another with the same paint joins its
-    // record. A path without a slice leaves no record, so `sides` holds two at
-    // least.
+    // Has `lay` append the sides of a path's slices to the table of sides, as
+    // [`crate::ShapeRecords::lay_sides`] does.
+    #[inline]
+    pub(crate) fn lay_sides(
+        &mut self,
+        lay: impl FnOnce(&mut Vec<SliceSide>) -> Option<()>,
+    ) -> Option<usize> {
+        self.tables_mut().shapes.lay_sides(lay)
+    }
+
+    // Records a path fill as one record that names the sides of its slices,
+    // which lie in the table from `from` on. `brush` paints it, resolved
+    // against `brush_rect`. A fill that comes right after another with the same
+    // paint joins its record. A path without a slice leaves no record, so two
+    // sides at least lie there.
     pub(crate) fn push_path(
         &mut self,
         brush_rect: Rect,
-        sides: &[SliceSide],
+        from: usize,
         brush: &Brush,
         blend: BlendMode,
     ) {
         let paint = self.intern_path_brush(brush);
-        self.push_painted_path(rect_row(brush_rect), sides, paint, blend);
+        self.push_painted_path(rect_row(brush_rect), from, paint, blend);
     }
 
     fn push_painted_path(
         &mut self,
         brush_rect: [f32; 4],
-        sides: &[SliceSide],
+        from: usize,
         (brush, color): (u32, [f32; 4]),
         blend: BlendMode,
     ) {
@@ -54,12 +64,13 @@ impl ShapeRecorder {
         let shading = self.brush_shading(&body, &curve);
         if !self.goes_on_path(&body, &curve, (blend, shading)) {
             if paints_nothing(&body, blend) {
-                self.include_bounds(bounds_of(sides));
+                let bounds = self.tables_mut().shapes.drop_sides(from);
+                self.include_bounds(bounds);
                 return;
             }
             self.push_shaded(body, curve, [0.0; 4], (blend, shading), None);
         }
-        let bounds = self.tables_mut().shapes.extend_path(sides);
+        let bounds = self.tables_mut().shapes.extend_path(from);
         self.include_bounds(bounds);
     }
 
@@ -73,9 +84,10 @@ impl ShapeRecorder {
             return;
         }
         let brush_rect = shapes.curves()[index].radii;
-        let sides = &shapes.sides()[body.path_sides()];
         let brush = self.intern_brush_of(source, body.brush);
-        self.push_painted_path(brush_rect, sides, (brush, body.color), blend_of(body.flags));
+        let sides = &shapes.sides()[body.path_sides()];
+        let from = self.tables_mut().shapes.push_sides(sides);
+        self.push_painted_path(brush_rect, from, (brush, body.color), blend_of(body.flags));
     }
 
     // Whether the path of `body` and `curve` goes on from the one recorded

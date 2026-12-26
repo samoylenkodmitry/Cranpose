@@ -7,6 +7,8 @@
 //! thread in them. These return the same values for the operands the
 //! recorder passes.
 
+use crate::Point;
+
 /// `value.max(floor)` for a `floor` that is not NaN: a NaN `value` gives
 /// `floor`, as `f32::max` does.
 #[inline(always)]
@@ -39,6 +41,14 @@ pub(crate) fn within(value: f32, low: f32, high: f32) -> f32 {
 #[inline(always)]
 pub(crate) fn all_finite<const N: usize>(values: [f32; N]) -> bool {
     values.iter().fold(0.0, |sum, value| sum + value * 0.0) == 0.0
+}
+
+// Whether every coordinate is finite, as `all_finite` tells.
+pub(crate) fn finite_points(points: &[Point]) -> bool {
+    points
+        .iter()
+        .fold(0.0, |sum, point| sum + point.x * 0.0 + point.y * 0.0)
+        == 0.0
 }
 
 #[inline]
