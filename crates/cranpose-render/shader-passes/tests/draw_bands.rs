@@ -293,26 +293,31 @@ fn a_painting_tells_the_pace_of_a_whole_draw() {
     assert!((60..200).contains(&submits) && told, "slow: {submits}");
 }
 
-// A page that a finger moves, which draws a frame in `page` at the full clock of
-// the GPU. The GPU gets a frame at the first refresh at which it holds fewer
-// than `queue` of them. The image of the frame is free `waits` later.
+// What a page asks of the GPU.
+#[derive(Clone, Copy)]
+struct Load {
+    // The milliseconds of a frame at the full clock.
+    page: f64,
+    // The GPU gets a frame at the first refresh at which it holds fewer frames
+    // than that. The image of the frame is free some milliseconds later.
+    queue: usize,
+    waits: u64,
+}
+
+// A page that a finger moves.
 struct MovingPage {
     gpu: Gpu,
-    page: f64,
-    queue: usize,
-    waits: Duration,
+    load: Load,
     frames: usize,
     last: Duration,
     time: Duration,
 }
 
 impl MovingPage {
-    fn new(gpu: Gpu, page: f64, (queue, waits): (usize, u64)) -> Self {
+    fn new(gpu: Gpu, load: Load) -> Self {
         Self {
             gpu,
-            page,
-            queue,
-            waits: Duration::from_millis(waits),
+            load,
             frames: 0,
             last: Duration::ZERO,
             time: Duration::ZERO,
@@ -322,7 +327,7 @@ impl MovingPage {
     fn refresh(&mut self, bands: Option<&mut dyn DrawBands>) {
         self.gpu.run(REFRESH);
         self.time += REFRESH;
-        if self.gpu.at_work(Of::Page) >= self.queue {
+        if self.gpu.at_work(Of::Page) >= self.load.queue {
             return;
         }
         self.frames += 1;
@@ -332,8 +337,8 @@ impl MovingPage {
         } else {
             self.gpu.submits.push_back(Submit {
                 of: Of::Page,
-                left: self.page,
-                from: self.gpu.time + self.waits,
+                left: self.load.page,
+                from: self.gpu.time + Duration::from_millis(self.load.waits),
             });
             PageMotion::Moves
         };
@@ -353,50 +358,52 @@ impl MovingPage {
     }
 }
 
-// Its name, its GPU, a frame's milliseconds at the full clock, and how many
-// frames the GPU gets at once with the wait of each and for how long that lasts.
-type Page<'a> = (&'a str, &'a dyn Fn() -> Gpu, f64, (usize, u64), Duration);
+// Its name, its GPU, and its load at first and 1.5 s later.
+type Page<'a> = (&'a str, &'a dyn Fn() -> Gpu, Load, Load);
 
 #[test]
 fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
     let whole = Duration::from_millis(2_500);
+    // A phone's GPU, which stays slow under the page alone, and one that has its
+    // full clock at once.
+    let phone = || Gpu::new(whole);
     let full = || Gpu {
         clock: 1.0,
         slowest: 1.0,
         ..Gpu::new(whole)
     };
-    let phone = || Gpu::new(whole);
-    // A phone's GPU, which stays slow under the page alone, and one that has its
-    // full clock at once, also under a page that misses every second refresh.
-    // Then both under a page whose frames wait in the queue of the display.
-    let (direct, queue) = ((1, 0), (3, 12));
-    let (always, a_while) = (Duration::MAX, Duration::from_millis(1_500));
-    let pages: [Page<'_>; 6] = [
-        ("slow at first", &phone, 7.0, direct, always),
-        ("at its full clock", &full, 7.0, direct, always),
-        ("under a heavy page", &full, 20.0, direct, always),
-        ("slow at first, with a queue", &phone, 3.0, queue, always),
-        ("with a queue", &full, 7.0, queue, always),
-        ("with a queue for a while", &full, 7.0, queue, a_while),
+    let load = |page, queue, waits| Load { page, queue, waits };
+    let direct = load(7.0, 1, 0);
+    // This page misses every second refresh.
+    let heavy = load(20.0, 1, 0);
+    // The frames of these pages wait in the queue of the display.
+    let light_in_queue = load(3.0, 2, 12);
+    let in_queue = load(7.0, 2, 12);
+    let pages: [Page<'_>; 7] = [
+        ("slow at first", &phone, direct, direct),
+        ("at its full clock", &full, direct, direct),
+        ("heavy", &full, heavy, heavy),
+        ("slow with a queue", &phone, light_in_queue, light_in_queue),
+        ("with a queue", &full, in_queue, in_queue),
+        ("with a queue that ends", &full, in_queue, direct),
+        ("heavy later", &full, direct, heavy),
     ];
-    for (name, gpu, page, queue, lasts) in pages {
-        let mut alone = MovingPage::new(gpu(), page, queue);
-        let mut moving = MovingPage::new(gpu(), page, queue);
+    for (name, gpu, first, later) in pages {
+        let mut alone = MovingPage::new(gpu(), first);
+        let mut moving = MovingPage::new(gpu(), first);
         let mut bands = bands(&costs(), SIZE);
         while !bands.is_whole() {
             moving.refresh(Some(&mut *bands));
             alone.refresh(None);
-            if moving.time > lasts {
-                (moving.queue, alone.queue) = (1, 1);
-                (moving.waits, alone.waits) = (Duration::ZERO, Duration::ZERO);
+            if moving.time > Duration::from_millis(1_500) {
+                (moving.load, alone.load) = (later, later);
             }
             assert!(moving.time < Duration::from_secs(10), "{name}: the picture");
         }
-        // A phone raises the clock only of a GPU that is late for a while. The
-        // end of a queue shows in the time of eight frames.
-        let lost = if lasts == always { 3 } else { 6 };
+        // A phone raises the clock only of a GPU that is late for a while, and
+        // the page tells of too large a band by a lost frame.
         assert!(
-            moving.frames + lost >= alone.frames,
+            moving.frames + 4 >= alone.frames,
             "{name}: {} frames of {} in {:?}",
             moving.frames,
             alone.frames,
