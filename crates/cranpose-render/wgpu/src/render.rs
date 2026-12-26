@@ -7,7 +7,7 @@ use std::{
 };
 
 use cranpose_render_common::scene_store::SceneVersion;
-use cranpose_ui_graphics::{BlendMode, Rect};
+use cranpose_ui_graphics::{BlendMode, Rect, whole};
 use web_time::Instant;
 
 use crate::{
@@ -198,11 +198,11 @@ fn text_raster_geometry_at(
         raster_rect.y = canonicalize_device_coordinate(raster_rect.y);
     }
     if static_text_motion {
-        raster_rect.x = raster_rect.x.round();
-        raster_rect.y = raster_rect.y.round();
+        raster_rect.x = whole::round(raster_rect.x);
+        raster_rect.y = whole::round(raster_rect.y);
     }
-    raster_rect.width = raster_rect.width.ceil().max(1.0);
-    raster_rect.height = raster_rect.height.ceil().max(1.0);
+    raster_rect.width = whole::ceil(raster_rect.width).max(1.0);
+    raster_rect.height = whole::ceil(raster_rect.height).max(1.0);
     (
         logical_rect,
         raster_rect,
@@ -1345,10 +1345,10 @@ pub(crate) fn scissor_rect_for_rect(
     }
     target_rect_between(
         [
-            cranpose_ui_graphics::whole::floor(left - viewport.offset[0]),
-            cranpose_ui_graphics::whole::floor(top - viewport.offset[1]),
-            cranpose_ui_graphics::whole::ceil(right - viewport.offset[0]),
-            cranpose_ui_graphics::whole::ceil(bottom - viewport.offset[1]),
+            whole::floor(left - viewport.offset[0]),
+            whole::floor(top - viewport.offset[1]),
+            whole::ceil(right - viewport.offset[0]),
+            whole::ceil(bottom - viewport.offset[1]),
         ],
         (viewport.width, viewport.height),
     )

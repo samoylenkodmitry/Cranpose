@@ -84,81 +84,14 @@ pub(crate) fn scaled_quad(mut quad: [[f32; 2]; 4], scale: f32) -> [[f32; 2]; 4] 
 }
 
 pub(crate) fn canonicalize_device_coordinate(value: f32) -> f32 {
-    // Power-of-two scaling is exact in `f32`. Every target rounds halves away
-    // from zero bit for bit identically to `f64::round`.
+    // Power-of-two scaling is exact in `f32`, so a `value` whose sixteenths
+    // are whole already comes back as it is.
     let steps = DEVICE_SNAP_SUBPIXEL_STEPS;
     let scaled = value * steps;
-    if !scaled.is_finite() {
-        return value;
-    }
-    whole::round(scaled) / steps
-}
-
-#[inline(always)]
-fn round_half_away(value: f64) -> f64 {
-    #[cfg(target_arch = "wasm32")]
-    {
-        truncated_round(value)
-    }
-    #[cfg(all(
-        any(target_arch = "x86", target_arch = "x86_64"),
-        not(target_feature = "sse4.1")
-    ))]
-    {
-        int_split_round(value)
-    }
-    #[cfg(not(any(
-        target_arch = "wasm32",
-        all(
-            any(target_arch = "x86", target_arch = "x86_64"),
-            not(target_feature = "sse4.1")
-        )
-    )))]
-    {
-        value.round()
-    }
-}
-
-#[cfg(any(
-    all(
-        any(target_arch = "x86", target_arch = "x86_64"),
-        not(target_feature = "sse4.1")
-    ),
-    test
-))]
-#[inline(always)]
-fn int_split_round(value: f64) -> f64 {
-    const WHOLE_FROM: f64 = 4_503_599_627_370_496.0;
-    if value.abs() < WHOLE_FROM {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "magnitude is below 2^52, which fits in i64 without truncation"
-        )]
-        let whole = (value as i64) as f64;
-        let fraction = value - whole;
-        if fraction >= 0.5 {
-            whole + 1.0
-        } else if fraction <= -0.5 {
-            whole - 1.0
-        } else {
-            whole.copysign(value)
-        }
+    if scaled.abs() < whole::WHOLE_FROM {
+        whole::round(scaled) / steps
     } else {
         value
-    }
-}
-
-#[cfg(any(target_arch = "wasm32", test))]
-#[inline(always)]
-fn truncated_round(value: f64) -> f64 {
-    let whole = value.trunc();
-    let rest = value - whole;
-    if rest >= 0.5 {
-        whole + 1.0
-    } else if rest <= -0.5 {
-        whole - 1.0
-    } else {
-        whole
     }
 }
 
@@ -214,73 +147,66 @@ pub(crate) fn canonicalized_anchored_scaled_quad(
     quad
 }
 
-fn snapped_anchor_device_axis(origin: f32, root_scale: f64, device_pixel_step: f64) -> f64 {
-    let snap_units = f64::from(origin) * root_scale / device_pixel_step;
-    let steps = f64::from(DEVICE_SNAP_SUBPIXEL_STEPS);
-    let canonical_snap_units = round_half_away(snap_units * steps) / steps;
-    round_half_away(canonical_snap_units) * device_pixel_step
+// How far below the next whole pixel a place snaps up to it: half a pixel,
+// and the half step within which the 1/16 pixel grid takes it to that half.
+const SNAP_UP_WITHIN: f64 = 0.5 + 0.5 / DEVICE_SNAP_SUBPIXEL_STEPS as f64;
+
+// The device place that the logical `origin` snaps to: the 1/16 pixel grid
+// first and a whole pixel then, halves away from zero both times, which is
+// one rounding down past `SNAP_UP_WITHIN`.
+#[inline(always)]
+fn snapped_place(origin: Point, root_scale: f64) -> [f64; 2] {
+    let place = [origin.x, origin.y].map(|axis| f64::from(axis) * root_scale);
+    // One test for both axes leaves the arithmetic of the two to SIMD.
+    if holds_fractions(place[0]) && holds_fractions(place[1]) {
+        place.map(snapped_axis)
+    } else {
+        snapped_far_place(place)
+    }
+}
+
+#[inline(always)]
+fn holds_fractions(axis: f64) -> bool {
+    axis.abs() < whole::WHOLE_FROM_F64
+}
+
+#[inline(always)]
+fn snapped_axis(axis: f64) -> f64 {
+    whole::floor_size(axis.abs() + SNAP_UP_WITHIN).copysign(axis)
+}
+
+#[cold]
+#[inline(never)]
+fn snapped_far_place(place: [f64; 2]) -> [f64; 2] {
+    place.map(|axis| {
+        if holds_fractions(axis) {
+            snapped_axis(axis)
+        } else {
+            axis
+        }
+    })
+}
+
+fn is_scale(value: f32) -> bool {
+    value > 0.0 && value <= f32::MAX
 }
 
 pub(crate) fn snapped_anchor_device_origin(anchor: SnapAnchor, root_scale: f32) -> Point {
-    if !root_scale.is_finite() || root_scale <= 0.0 {
+    if !is_scale(root_scale) {
         return Point::default();
     }
-    let root_scale_f64 = f64::from(root_scale);
-    let device_pixel_step_f64 = f64::from(anchor_device_pixel_step(anchor));
-    let snapped = |origin: f32| {
-        snapped_anchor_device_axis(origin, root_scale_f64, device_pixel_step_f64) as f32
-    };
-    Point::new(snapped(anchor.origin.x), snapped(anchor.origin.y))
-}
-
-fn anchor_device_pixel_step(anchor: SnapAnchor) -> f32 {
-    if anchor.device_pixel_step.is_finite() && anchor.device_pixel_step > 0.0 {
-        anchor.device_pixel_step
-    } else {
-        1.0
-    }
+    let [x, y] = snapped_place(anchor.origin, f64::from(root_scale));
+    Point::new(x as f32, y as f32)
 }
 
 pub(crate) fn snap_delta_for_anchor(anchor: SnapAnchor, root_scale: f32) -> Point {
-    if !root_scale.is_finite() || root_scale <= 0.0 {
+    if !is_scale(root_scale) {
         return Point::default();
     }
-    let device_pixel_step = anchor_device_pixel_step(anchor);
-    #[cfg(not(target_arch = "wasm32"))]
-    if device_pixel_step.to_bits() == 1.0_f32.to_bits()
-        && (root_scale.to_bits() == 1.0_f32.to_bits() || root_scale.to_bits() == 2.0_f32.to_bits())
-    {
-        let x = anchor.origin.x;
-        let y = anchor.origin.y;
-        if x.abs() < 262_144.0 && y.abs() < 262_144.0 {
-            let inv_scale = 1.0 / root_scale;
-            let snap_axis = |origin: f32| {
-                let scaled = origin * root_scale;
-                let canonical =
-                    whole::round(scaled * DEVICE_SNAP_SUBPIXEL_STEPS) / DEVICE_SNAP_SUBPIXEL_STEPS;
-                let snapped = f64::from(whole::round(canonical)) * f64::from(inv_scale);
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "anchor snap delta is at most half a pixel and fits in f32"
-                )]
-                let delta = (snapped - f64::from(origin)) as f32;
-                delta
-            };
-            return Point::new(snap_axis(x), snap_axis(y));
-        }
-    }
-    let root_scale_f64 = f64::from(root_scale);
-    let device_pixel_step_f64 = f64::from(device_pixel_step);
-    let snapped_axis_delta = |origin: f32| {
-        let snapped_logical =
-            snapped_anchor_device_axis(origin, root_scale_f64, device_pixel_step_f64)
-                / root_scale_f64;
-        (snapped_logical - f64::from(origin)) as f32
-    };
-    Point::new(
-        snapped_axis_delta(anchor.origin.x),
-        snapped_axis_delta(anchor.origin.y),
-    )
+    let root_scale = f64::from(root_scale);
+    let [x, y] = snapped_place(anchor.origin, root_scale);
+    let delta = |place: f64, origin: f32| (place / root_scale - f64::from(origin)) as f32;
+    Point::new(delta(x, anchor.origin.x), delta(y, anchor.origin.y))
 }
 
 fn quad_is_axis_aligned_rect(quad: [[f32; 2]; 4]) -> bool {
