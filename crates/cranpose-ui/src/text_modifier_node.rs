@@ -507,8 +507,10 @@ impl TextModifierNode {
     }
 
     // Returns the text drawn for `rect` without allocating an
-    // `Rc<PreparedTextLayout>`.
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    // `Rc<PreparedTextLayout>`. A board holds one copy of it: its code runs from
+    // flash, and each copy takes 5 KB there.
+    #[cfg_attr(target_os = "espidf", inline(never))]
+    #[cfg_attr(not(any(target_arch = "wasm32", target_os = "espidf")), inline)]
     pub(crate) fn drawn_text(&self, rect: cranpose_ui_graphics::Rect) -> Option<crate::DrawnText> {
         let now = LayoutStamp::now();
         let cache = self.cache.take();
