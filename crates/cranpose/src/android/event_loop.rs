@@ -30,7 +30,8 @@ use super::{
     pipeline_cache::keep_pipeline_cache,
     shell_creation::{
         AndroidPresentResult, ShellInputs, begin_android_frame, finish_initial_present,
-        note_initial_shell_created, publish_to_present_thread, update_shell_frame,
+        note_empty_frame, note_initial_shell_created, publish_to_present_thread,
+        update_shell_frame,
     },
     surface::AndroidSurfaceError,
     surface_border, text_input,
@@ -278,7 +279,10 @@ fn render_once(
     resources: &mut GpuResources,
     shell: &mut AppShell<WgpuRenderer>,
     device_loss: &crate::gpu_loss::LossSignal,
-    telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
+    (pacer, telemetry): (
+        &mut FramePacer,
+        &mut super::frame_telemetry::AndroidFrameTelemetry,
+    ),
     timings: &mut super::frame_telemetry::FrameTimings,
 ) -> AndroidPresentResult {
     timings.handed_off_ns = super::frame_telemetry::monotonic_nanos();
@@ -301,10 +305,14 @@ fn render_once(
                 resources.surface_dirty = false;
                 return AndroidPresentResult::Presented;
             }
+            resources.surface_dirty = action != SurfaceRenderAction::Unchanged;
+            if !resources.surface_dirty {
+                note_empty_frame(pacer, telemetry);
+                return AndroidPresentResult::Skipped;
+            }
             if action == SurfaceRenderAction::WaitForRecovery {
                 device_loss.note_if_device_invalid(device);
             }
-            resources.surface_dirty = action != SurfaceRenderAction::Unchanged;
         }
         frame @ (SurfaceFrame::Reconfigure | SurfaceFrame::Skip) => {
             resources.surface_dirty = true;
@@ -323,7 +331,10 @@ fn render_once(
 fn drain_present_returns_into_loop(
     app_shell: Option<&mut AppShell<WgpuRenderer>>,
     (gpu_resources, device_loss): (&mut Option<GpuResources>, &crate::gpu_loss::LossSignal),
-    telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
+    (pacer, telemetry): (
+        &mut FramePacer,
+        &mut super::frame_telemetry::AndroidFrameTelemetry,
+    ),
     pending_present_timings: &mut Vec<(u64, super::frame_telemetry::FrameTimings)>,
 ) -> Option<super::present_credit::PresentedFrame> {
     let shell = app_shell?;
@@ -350,7 +361,7 @@ fn drain_present_returns_into_loop(
                     }
                 }
                 // The surface already showed the frame: nothing was drawn.
-                PresentOutcome::Unchanged => telemetry.note_idle_iteration(),
+                PresentOutcome::Unchanged => note_empty_frame(pacer, telemetry),
                 PresentOutcome::Cancelled(_) | PresentOutcome::NotRun => {
                     refused = true;
                     telemetry.note_idle_iteration();
@@ -597,7 +608,7 @@ pub fn run(
         let drained_presented = drain_present_returns_into_loop(
             app_shell.as_mut(),
             (&mut gpu_resources, &device_loss),
-            &mut frame_telemetry,
+            (&mut frame_pacer, &mut frame_telemetry),
             &mut pending_present_timings,
         );
         android_frame_driver.pace_displayed_frames(&mut frame_pacer, &mut frame_telemetry);
@@ -1166,7 +1177,7 @@ pub fn run(
                             resources,
                             shell,
                             &device_loss,
-                            &mut frame_telemetry,
+                            (&mut frame_pacer, &mut frame_telemetry),
                             &mut frame_timings,
                         )
                     };
@@ -1177,12 +1188,7 @@ pub fn run(
                         shell,
                     );
                 } else {
-                    frame_pacer.note_empty_frame(
-                        super::frame_telemetry::monotonic_nanos(),
-                        super::vsync::last_vsync_ns(),
-                        vsync_period_ns(),
-                    );
-                    frame_telemetry.note_idle_iteration();
+                    note_empty_frame(&mut frame_pacer, &mut frame_telemetry);
                 }
             } else {
                 frame_telemetry.note_idle_iteration();

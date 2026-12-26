@@ -811,10 +811,17 @@ fn renderer_warmup_keeps_frame_schedule_until_renderer_clears_it() {
         "renderer warmup requests a frame, not UI update work"
     );
     assert!(warmup_schedule.needs_frame);
+    assert!(
+        !shell.has_stale_content(),
+        "a frame for the renderer alone may wait for the vsync"
+    );
+    shell.mark_dirty();
+    assert!(shell.has_stale_content(), "a change of the page is due now");
 
     needs_warmup.set(false);
     shell.update();
     assert!(!shell.needs_redraw());
+    assert!(!shell.has_stale_content());
     assert!(!shell.frame_schedule().needs_frame);
 }
 
