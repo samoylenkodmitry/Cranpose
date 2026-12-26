@@ -20,8 +20,8 @@ use crate::{
     composable,
     modifier::{Brush, Color, Modifier, Point},
     round_scroll_indicator::{
-        IndicatorGeometry, IndicatorPart, IndicatorSegment, indicator_arc, indicator_segments,
-        scaling_list_geometry,
+        IndicatorGeometry, IndicatorPart, IndicatorSegment, ScalingList, indicator_arc,
+        indicator_segments, scaling_list_geometry,
     },
     widgets::{
         Canvas,
@@ -82,18 +82,55 @@ impl ScrollIndicatorSpec {
 /// 0.83 under this one.
 ///
 /// Whether a list is scrollable at all is a separate question, and Wear leaves
-/// it to `ScreenScaffold` rather than to the adapter — so it is asked here,
-/// against the list's own travel, and not inside the geometry.
+/// it to `ScreenScaffold` rather than to the adapter — checking
+/// `canScrollBackward || canScrollForward`, regardless of whether the raw rows
+/// fit inside the viewport. Here that is asked against the list's own travel
+/// (`info.travel() > 0`), so a short centring list whose rows still travel
+/// across the centre line shows an indicator, while an unscrollable list shows
+/// none.
 ///
 /// Read during draw, it subscribes that draw to the layout of the list. A list
-/// that grows past its viewport gets its indicator too.
+/// that becomes scrollable gets its indicator too.
 pub fn indicator_for_scaling_list(state: &WearScalingListState) -> Option<IndicatorGeometry> {
     let info = state.layout_info();
     let travel = info.travel();
-    if travel <= 0.0 || info.viewport <= 0.0 || info.content <= info.viewport {
+    if !travel.is_finite() || travel <= 0.0 || !info.viewport.is_finite() || info.viewport <= 0.0 {
         return None;
     }
-    state.with_indicator_list(scaling_list_geometry)
+    state.with_indicator_list(|thumb, list| {
+        let mut geometry = scaling_list_geometry(thumb, list)?;
+        if !adapter_has_travel(list) {
+            let scrolled = info.scrolled();
+            let position = if scrolled.is_finite() {
+                (scrolled / travel).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            geometry.offset = position * (1.0 - geometry.thumb);
+        }
+        Some(geometry)
+    })
+}
+
+// Whether Wear's item-index adapter has non-zero travel across this list's
+// scroll range. When every row fits on screen and the auto-centring padding
+// does not extend both virtual ends past the viewport edges at the scroll
+// extremes, `position_fraction` collapses to a constant even though the list
+// scrolls between item centres; `indicator_for_scaling_list` then tracks
+// `scrolled / travel` while keeping the adapter's thumb length.
+fn adapter_has_travel(list: ScalingList<'_>) -> bool {
+    let (Some(first), Some(last)) = (list.visible.first(), list.visible.last()) else {
+        return false;
+    };
+    if first.index > 0 || last.index + 1 < list.total {
+        return true;
+    }
+    let half = list.viewport * 0.5;
+    let start_at_bottom =
+        first.start_offset - list.before_padding - (last.start_offset + last.size * 0.5);
+    let end_at_top = last.start_offset + last.size + list.after_padding
+        - (first.start_offset + first.size * 0.5);
+    start_at_bottom < -half && end_at_top > half
 }
 
 /// Draws the indicator into a scope whose bounds are the whole display.
@@ -169,7 +206,7 @@ fn with_alpha(color: Color, alpha: f32) -> Color {
 
 /// The curved scroll indicator, sized to the display it sits on.
 ///
-/// It draws nothing when the list fits on screen, which is what Wear does.
+/// It draws nothing when the list cannot scroll, which is what Wear does.
 #[composable]
 pub fn ScrollIndicator(
     modifier: Modifier,
