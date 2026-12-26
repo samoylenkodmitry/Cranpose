@@ -7,7 +7,7 @@ use cranpose_text::{
 use cranpose_ui_graphics::DEFAULT_FONT_SIZE;
 use smallvec::SmallVec;
 
-use super::{AnnotatedString, SpanStyle, TextMotion, TextStyle, TextUnit, text_frame::TextFrame};
+use super::{RenderString, SpanStyle, TextMotion, TextStyle, TextUnit, text_frame::TextFrame};
 use crate::density::Density;
 
 // How a text's sizes become pixels: the density and its font scale, and a
@@ -103,7 +103,7 @@ impl<'a> ShapingStyle<'a> {
 
 impl<'a> ParagraphSpans<'a> {
     // The spans of `text` in `style` with sizes in `units`.
-    pub(crate) fn new(text: &'a AnnotatedString, style: &'a TextStyle, units: TextUnits) -> Self {
+    pub(crate) fn new(text: &'a RenderString, style: &'a TextStyle, units: TextUnits) -> Self {
         let size = units.sp(style.resolve_font_size(DEFAULT_FONT_SIZE));
         let base = ShapingStyle {
             family: &FontFamily::Default,
@@ -224,7 +224,7 @@ impl<'a> ParagraphSpans<'a> {
 // The stretches of `text` between its span boundaries with the settings
 // each shapes with, adjacent stretches with the same settings joined.
 fn stretches<'a>(
-    text: &'a AnnotatedString,
+    text: &'a RenderString,
     base: ShapingStyle<'a>,
     units: TextUnits,
 ) -> SmallVec<[Stretch<'a>; 1]> {
@@ -241,7 +241,7 @@ fn stretches<'a>(
 // none.
 #[inline(never)]
 fn spanned_stretches<'a>(
-    text: &'a AnnotatedString,
+    text: &'a RenderString,
     base: ShapingStyle<'a>,
     units: TextUnits,
 ) -> SmallVec<[Stretch<'a>; 1]> {

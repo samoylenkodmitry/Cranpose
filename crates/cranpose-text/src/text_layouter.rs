@@ -9,7 +9,7 @@ use crate::{
     break_finder::find_breaks,
     ellipsis_at::{ELLIPSIS, EllipsisAt, EllipsisCut, ellipsis_at, take_rest_of_paragraph},
     font_family_resolver::FontFamilyResolver,
-    glyph_ink::{InkReach, line_band},
+    glyph_ink::InkReach,
     glyph_scratch::GlyphScratch,
     index_range::narrow,
     itemizer::{Itemizer, TextItem},
@@ -27,6 +27,7 @@ use crate::{
     line_hold::{fitting_hold, wrapped_hold},
     line_runs::{line_extent, place_runs},
     line_text::{LineDepth, LineEdges, LineText, before_hard_break, indent},
+    one_line::{self, OneLineScratch},
     paragraph::{Hyphens, ResolvedTextDirection, TextAlign},
     paragraph_intrinsics::ParagraphIntrinsics,
     paragraph_measures::ParagraphMeasures,
@@ -207,11 +208,12 @@ impl TextLayouter {
             .filter(|&line| line <= wrap.width);
         // A lone item that fits with no ellipsis is the line, and needs no
         // cluster widths.
-        if let Some(line) = fits.filter(|&line| line <= fitting)
+        let ellipsis = ellipsis_at(&options);
+        if let Some(line) = fits.filter(|&line| line <= fitting || ellipsis.is_none())
             && let Some(piece) = lone.take()
         {
             let mut hold = fitting_hold(&options, line);
-            if ellipsis_at(&options).is_some() {
+            if ellipsis.is_some() {
                 hold.narrow(line, f32::INFINITY);
             }
             self.pending_hold = Some(hold);
@@ -376,15 +378,8 @@ impl TextLayouter {
     // glyphs and at least the paragraph's least height, and its lines align
     // across the paragraph's width.
     fn finish_lines(&mut self, input: &LayoutInput<'_>, bottom: f32, layout: &mut LayoutBody) {
-        // A relayout that added no glyphs keeps those it took.
-        if layout.glyphs.len() != self.glyphs.len() {
-            layout.glyphs =
-                LaidGlyphs::new_in(&self.glyphs, std::mem::take(&mut self.spare_glyphs));
-        }
-        self.glyphs.end_text();
-        let crate::layout_input::ParagraphLengths {
-            grid, min_height, ..
-        } = input.lengths;
+        layout.take_glyphs(&mut self.glyphs, &mut self.spare_glyphs);
+        let (grid, min_height) = (input.lengths.grid, input.lengths.min_height);
         layout.height = if min_height > bottom {
             whole::round(min_height * grid) / grid
         } else {
@@ -394,17 +389,7 @@ impl TextLayouter {
         self.built.store_into(&mut layout.lines, line_ctx);
         layout.set_shaped(self.pending_shaped);
         layout.set_line_width(input.lengths.whole_width(layout.widest));
-        let slack = input.lengths.fit_slack();
-        layout.set_hold(
-            self.pending_hold
-                .map(|hold| slack.map_or(hold, |slack| hold.less(slack))),
-        );
-        // New lines start at their indents, unstretched.
-        let align = input.paragraph.text_align;
-        if !layout.keeps_lines_at_indent(align) {
-            let width = layout.width_between(input.min_width, input.max_width);
-            layout.align_lines(width, align);
-        }
+        layout.finish_hold_and_align(input, self.pending_hold);
     }
 
     // The widest paragraph of the text measured last on one line, with its
@@ -519,7 +504,6 @@ impl TextLayouter {
         }
     }
 
-    // Fast path checked inside `shape`; build_lines follows.
     fn build_lines(
         &mut self,
         input: &LayoutInput<'_>,
@@ -592,6 +576,23 @@ impl TextLayouter {
         width: f32,
         layout: &mut LayoutBody,
     ) {
+        let paragraph_level = self.paragraph_level(input, 0);
+        if one_line::try_fill(
+            input,
+            &piece,
+            &mut OneLineScratch {
+                paragraph_level,
+                pending_shaped: self.pending_shaped,
+                pending_hold: self.pending_hold,
+                line_box: &mut self.line_box,
+                shaper: &mut self.shaper,
+                glyphs: &mut self.glyphs,
+                spare_glyphs: &mut self.spare_glyphs,
+            },
+            layout,
+        ) {
+            return;
+        }
         self.built.clear();
         self.pieces.clear();
         self.pieces.push(piece);
@@ -661,9 +662,13 @@ impl TextLayouter {
             flags: edges.flags,
         });
         layout.widest = layout.widest.max(width + line.indent);
-        let band = || line_band(&self.pieces, layout.faces());
         let height = bottom.layout - top.layout;
-        let reach = InkReach::of_line(baseline - top.layout, height, (extent, band));
+        let reach = InkReach::of_line(
+            baseline - top.layout,
+            height,
+            extent,
+            (&self.pieces, layout.faces()),
+        );
         (bottom, reach)
     }
 

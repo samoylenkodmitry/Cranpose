@@ -2,11 +2,14 @@ use cranpose_ui_graphics::Rect;
 
 use crate::{
     bidi_level::BidiLevel,
-    body_lines::{BodyLines, RunSlice, SingleLineContext},
+    body_lines::{BodyLines, RunSlice},
     glyph_ink::InkReach,
+    glyph_scratch::GlyphScratch,
     index_range::{narrow, widen},
     laid_glyphs::{LaidGlyphs, RunGlyphs},
+    layout_input::LayoutInput,
     paragraph::TextAlign,
+    single_line_run::SingleLineContext,
     small_one::{SmallOne, SmallOneWord},
     synthesized_style::SynthesizedStyle,
     text_layout::{GlyphRun, LayoutLine, LineRun, WidthRange},
@@ -455,7 +458,7 @@ impl LayoutBody {
         &self,
         from: usize,
         range: &std::ops::Range<usize>,
-        out: &mut crate::glyph_scratch::GlyphScratch,
+        out: &mut GlyphScratch,
     ) -> usize {
         self.glyphs.take(from..self.shaped_len(), range, out)
     }
@@ -553,6 +556,32 @@ impl LayoutBody {
             SmallOne::Many(Box::new(faces))
         } else {
             SmallOne::Empty
+        }
+    }
+
+    // Takes newly shaped glyphs from `glyphs` into `self` (using `spare_glyphs`
+    // storage), keeping existing glyphs on a relayout that added none.
+    pub(crate) fn take_glyphs(&mut self, glyphs: &mut GlyphScratch, spare_glyphs: &mut LaidGlyphs) {
+        if self.glyphs.len() != glyphs.len() {
+            self.glyphs = LaidGlyphs::new_in(glyphs, std::mem::take(spare_glyphs));
+        }
+        glyphs.end_text();
+    }
+
+    // Records `pending_hold` adjusted for rounding slack and aligns lines that
+    // do not stay at their indents.
+    pub(crate) fn finish_hold_and_align(
+        &mut self,
+        input: &LayoutInput<'_>,
+        pending_hold: Option<WidthRange>,
+    ) {
+        let slack = input.lengths.fit_slack();
+        self.set_hold(pending_hold.map(|hold| slack.map_or(hold, |slack| hold.less(slack))));
+        // New lines start at their indents, unstretched.
+        let align = input.paragraph.text_align;
+        if !self.keeps_lines_at_indent(align) {
+            let width = self.width_between(input.min_width, input.max_width);
+            self.align_lines(width, align);
         }
     }
 

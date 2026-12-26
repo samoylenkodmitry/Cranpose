@@ -44,12 +44,20 @@ where
     K: Eq + Hash,
 {
     pub(super) fn new() -> Self {
+        Self::with_hasher(RandomState::default())
+    }
+
+    pub(super) fn with_hasher(hasher: RandomState) -> Self {
         Self {
             index: HashTable::new(),
-            hasher: RandomState::default(),
+            hasher,
             slots: Vec::new(),
             free: Vec::new(),
         }
+    }
+
+    pub(super) fn hasher(&self) -> &RandomState {
+        &self.hasher
     }
 
     pub(super) fn len(&self) -> usize {

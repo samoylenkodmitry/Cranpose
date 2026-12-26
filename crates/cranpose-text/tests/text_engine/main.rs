@@ -16,6 +16,7 @@ mod intrinsics;
 mod itemizer;
 mod line_box_pixels;
 mod line_break;
+mod one_line;
 mod paragraph_lengths;
 mod paragraph_width;
 mod plain_words;

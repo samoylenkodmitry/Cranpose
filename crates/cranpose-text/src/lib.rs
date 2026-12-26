@@ -59,6 +59,7 @@ mod line_runs;
 mod line_text;
 /// Paragraphs in styles of their own, one below another.
 pub mod multi_paragraph;
+mod one_line;
 /// Paragraph settings: alignment, direction, line breaking, hyphenation and indent.
 pub mod paragraph;
 mod paragraph_intrinsics;
@@ -86,6 +87,7 @@ pub mod shaping_span;
 /// A text style shared by the texts that show it.
 pub mod shared_text_style;
 mod simple_glyf;
+mod single_line_run;
 mod small_one;
 /// Text styles: `SpanStyle`, `ParagraphStyle` and `TextStyle`.
 pub mod style;

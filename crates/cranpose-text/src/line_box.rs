@@ -257,24 +257,35 @@ impl LineBoxInputs {
     }
 }
 
-// The line box last made, kept for the next line of the same font and
-// style: most lines of a paragraph, and the line of a text laid out again
-// each frame, as a number that changes, need no rounding of their own.
+// The two line boxes last made (MRU at index 0), kept for the next line of
+// the same font and style: most lines of a paragraph, alternating label/value
+// text sizes on a grid, and text laid out again each frame need no rounding of
+// their own.
 #[derive(Default)]
-pub(crate) struct LastLineBox(Option<(LineBoxInputs, LinePixels)>);
+pub(crate) struct LastLineBox([Option<(LineBoxInputs, LinePixels)>; 2]);
 
 impl LastLineBox {
     // The box of the line of `inputs` at `edges`. A line after the first
     // takes the box of the line before it, unless each line of the text is
     // worked out for itself.
     pub(crate) fn of(&mut self, inputs: LineBoxInputs, edges: &LineEdges) -> LinePixels {
-        if let Some((kept, pixels)) = &self.0
-            && (kept.same(&inputs) || !(edges.first || inputs.for_each_line()))
+        let each = edges.first || inputs.for_each_line();
+        if let Some((kept, pixels)) = &self.0[0]
+            && (kept.same(&inputs) || !each)
         {
             return *pixels;
         }
+        if each
+            && let Some((kept, pixels)) = &self.0[1]
+            && kept.same(&inputs)
+        {
+            let pixels = *pixels;
+            self.0.swap(0, 1);
+            return pixels;
+        }
         let pixels = inputs.pixels();
-        self.0 = Some((inputs, pixels));
+        self.0[1] = self.0[0];
+        self.0[0] = Some((inputs, pixels));
         pixels
     }
 }
