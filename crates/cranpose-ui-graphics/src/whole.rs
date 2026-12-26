@@ -114,7 +114,7 @@ pub fn is_whole(value: f32) -> bool {
     }
     let size = value.abs();
     if size < WHOLE_FROM {
-        nearest(size, 0) == size
+        nearest(size, 0) - size == 0.0
     } else {
         size < f32::INFINITY
     }

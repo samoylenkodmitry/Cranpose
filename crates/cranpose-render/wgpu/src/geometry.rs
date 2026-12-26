@@ -195,8 +195,8 @@ pub(crate) fn snapped_anchor_device_origin(anchor: SnapAnchor, root_scale: f32) 
     if !is_scale(root_scale) {
         return Point::default();
     }
-    let [x, y] = snapped_place(anchor.origin, f64::from(root_scale));
-    Point::new(x as f32, y as f32)
+    let [x, y] = snapped_place(anchor.origin, f64::from(root_scale)).map(|axis| axis as f32);
+    Point::new(x, y)
 }
 
 pub(crate) fn snap_delta_for_anchor(anchor: SnapAnchor, root_scale: f32) -> Point {

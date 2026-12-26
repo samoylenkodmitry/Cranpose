@@ -80,7 +80,7 @@ fn round_matches_f32_round() {
 #[test]
 fn is_whole_holds_for_the_finite_floats_without_a_fraction() {
     for value in edge_values().into_iter().chain(sweep()) {
-        let expected = value.is_finite() && value.trunc() == value;
+        let expected = value.is_finite() && value.fract() == 0.0;
         assert_eq!(whole::is_whole(value), expected, "{value:?}");
     }
 }
