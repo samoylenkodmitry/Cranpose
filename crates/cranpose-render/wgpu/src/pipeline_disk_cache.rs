@@ -619,7 +619,11 @@ pub(crate) fn vulkan_spirv_options(
     )]
     // SAFETY: only copies options that the device never changes.
     let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }?;
-    Some(hal.naga_options().clone())
+    let mut options = hal.naga_options().clone();
+    // A debug build asks for the names of the source, for a debugger. They
+    // would take the room of other stages in the stage file.
+    options.flags.remove(naga::back::spv::WriterFlags::DEBUG);
+    Some(options)
 }
 
 /// Whether the Vulkan driver of `device` guards the reads of buffers, so that
