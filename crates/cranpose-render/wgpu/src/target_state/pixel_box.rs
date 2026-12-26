@@ -78,13 +78,28 @@ impl PixelBox {
             width_u16,
             height_u16,
         } = grid;
-        let x0 = floor_pixel(rect.x * scale - margin, width, width_u16);
-        let x1 = ceil_pixel((rect.x + rect.width) * scale + margin, width, width_u16);
+        let x0 = bound_pixel(rect.x * scale - margin, width, width_u16, PixelRound::Floor);
+        let x1 = bound_pixel(
+            (rect.x + rect.width) * scale + margin,
+            width,
+            width_u16,
+            PixelRound::Ceil,
+        );
         if x0 >= x1 {
             return None;
         }
-        let y0 = floor_pixel(rect.y * scale - margin, height, height_u16);
-        let y1 = ceil_pixel((rect.y + rect.height) * scale + margin, height, height_u16);
+        let y0 = bound_pixel(
+            rect.y * scale - margin,
+            height,
+            height_u16,
+            PixelRound::Floor,
+        );
+        let y1 = bound_pixel(
+            (rect.y + rect.height) * scale + margin,
+            height,
+            height_u16,
+            PixelRound::Ceil,
+        );
         (y0 < y1).then_some(Self { x0, y0, x1, y1 })
     }
 
@@ -184,31 +199,16 @@ impl PixelRegion {
     }
 }
 
-// `whole::floor(value).clamp(0.0, limit) as u16` without hardware or software
-// rounding: `limit == f32::from(most)` is a non-negative integer <= 65,535.
-#[inline]
-fn floor_pixel(value: f32, limit: f32, most: u16) -> u16 {
-    if value > 0.0 {
-        if value >= limit {
-            most
-        } else {
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "0.0 < value < limit <= 65,535, so truncation matches floor in u16"
-            )]
-            let trunc = value as u16;
-            trunc
-        }
-    } else {
-        0
-    }
+#[derive(Clone, Copy)]
+enum PixelRound {
+    Floor,
+    Ceil,
 }
 
-// `whole::ceil(value).clamp(0.0, limit) as u16` without hardware or software
-// rounding: `limit == f32::from(most)` is a non-negative integer <= 65,535.
-#[inline]
-fn ceil_pixel(value: f32, limit: f32, most: u16) -> u16 {
+// `whole::floor`/`whole::ceil` of `value`, clamped to `0..=most`, without
+// hardware or software rounding: `limit == f32::from(most)` is a non-negative
+// integer <= 65,535.
+fn bound_pixel(value: f32, limit: f32, most: u16, round: PixelRound) -> u16 {
     if value > 0.0 {
         if value >= limit {
             most
@@ -216,10 +216,13 @@ fn ceil_pixel(value: f32, limit: f32, most: u16) -> u16 {
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
-                reason = "0.0 < value < limit <= 65,535, so trunc fits in 0..most"
+                reason = "0.0 < value < limit <= 65,535, so trunc fits in 0..=most"
             )]
             let trunc = value as u16;
-            trunc + u16::from(value > f32::from(trunc))
+            match round {
+                PixelRound::Floor => trunc,
+                PixelRound::Ceil => trunc + u16::from(value > f32::from(trunc)),
+            }
         }
     } else {
         0

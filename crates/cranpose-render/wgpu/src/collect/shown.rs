@@ -290,7 +290,6 @@ pub(super) fn record_drawn(
     }
 }
 
-#[inline]
 fn place_shown_reach(
     reach: Reach,
     origin: Point,

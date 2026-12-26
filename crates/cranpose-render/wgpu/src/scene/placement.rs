@@ -375,7 +375,6 @@ impl Placement {
         Self::from_parts(offset, snap_anchor, clip, color_filter, alpha)
     }
 
-    #[inline]
     pub(crate) fn translated_bounds(&self, local: Rect) -> Rect {
         local.translate(self.offset.x, self.offset.y)
     }

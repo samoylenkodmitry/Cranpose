@@ -7,7 +7,7 @@ use cranpose_render_common::{
     layer_shadow::ShadowLight,
     layer_transform::layer_uniform_scale,
     primitive_emit::resolve_clip,
-    scene_store::{self, ItemRef, LayerRef},
+    scene_store::{self, Item, ItemRef, LayerRef},
     space::SeenDoor,
 };
 use cranpose_ui_graphics::{
@@ -507,7 +507,6 @@ enum LayerClip {
     Applied,
 }
 
-#[inline]
 fn collect_into(
     visit: &Visit<'_>,
     motion: &mut LayerMotion,
@@ -614,15 +613,23 @@ fn collect_content(
     collect_layer_entries(visit, content_offset, &child_context, motion, out)
 }
 
-fn push_own_item<'s>(
+fn collect_layer_item<'s>(
     visit: &Visit<'_>,
+    content_offset: Point,
     child_context: &WalkContext<'s>,
     content: &mut Option<ContentContext<'s>>,
-    out: &mut SceneWriter<'_>,
-    item: ItemRef<'_>,
-) {
-    let content = content.get_or_insert_with(|| content_context_for(visit, child_context));
-    push_content(out.bank(), item, content);
+    motion: &mut LayerMotion,
+    (out, raw): (&mut SceneWriter<'_>, Item),
+) -> bool {
+    match visit.layer.resolve_item(raw) {
+        ItemRef::Layer(child_layer) => collect_child(child_layer, motion, child_context, out),
+        ItemRef::Leaf(inline) => collect_inline(inline, content_offset, child_context, out),
+        item => {
+            let content = content.get_or_insert_with(|| content_context_for(visit, child_context));
+            push_content(out.bank(), item, content);
+            false
+        }
+    }
 }
 
 fn collect_layer_entries<'s>(
@@ -640,16 +647,14 @@ fn collect_layer_entries<'s>(
     let mut content: Option<ContentContext<'s>> = None;
     if owned.is_empty() {
         for &raw in raw_items {
-            has_pixel_sensitive_subtree |= match layer.resolve_item(raw) {
-                ItemRef::Layer(child_layer) => {
-                    collect_child(child_layer, motion, child_context, out)
-                }
-                ItemRef::Leaf(inline) => collect_inline(inline, content_offset, child_context, out),
-                item => {
-                    push_own_item(visit, child_context, &mut content, out, item);
-                    false
-                }
-            };
+            has_pixel_sensitive_subtree |= collect_layer_item(
+                visit,
+                content_offset,
+                child_context,
+                &mut content,
+                motion,
+                (out, raw),
+            );
         }
         return has_pixel_sensitive_subtree;
     }
@@ -675,14 +680,14 @@ fn collect_layer_entries<'s>(
             break;
         };
         pos += 1;
-        has_pixel_sensitive_subtree |= match layer.resolve_item(raw) {
-            ItemRef::Layer(child_layer) => collect_child(child_layer, motion, child_context, out),
-            ItemRef::Leaf(inline) => collect_inline(inline, content_offset, child_context, out),
-            item => {
-                push_own_item(visit, child_context, &mut content, out, item);
-                false
-            }
-        };
+        has_pixel_sensitive_subtree |= collect_layer_item(
+            visit,
+            content_offset,
+            child_context,
+            &mut content,
+            motion,
+            (out, raw),
+        );
     }
     while let Some(&leaf) = owned.get(leaf_cursor) {
         leaf_cursor += 1;
@@ -697,13 +702,11 @@ fn collect_layer_entries<'s>(
     has_pixel_sensitive_subtree
 }
 
-#[inline]
 fn is_hidden_transparent_graphics(graphics: &GraphicsLayer) -> bool {
     layer_composite_params(graphics)
         .is_some_and(|(alpha, blend)| alpha == 0.0 && blend == BlendMode::SrcOver)
 }
 
-#[inline]
 fn is_empty_opaque_resting_glass_graphics(child: LayerRef<'_>, graphics: &GraphicsLayer) -> bool {
     child.items().next().is_none()
         && graphics
@@ -712,7 +715,6 @@ fn is_empty_opaque_resting_glass_graphics(child: LayerRef<'_>, graphics: &Graphi
             .is_some_and(|effect| opaque_resting_liquid_glass(effect).is_some())
 }
 
-#[inline]
 fn hidden_child_result(
     child: LayerRef<'_>,
     context: &WalkContext<'_>,
@@ -722,7 +724,6 @@ fn hidden_child_result(
     context.settings.wants_pixel_sensitive && layer_has_pixel_sensitive_subtree(child)
 }
 
-#[inline]
 fn child_clip_context<'s>(
     visit: &Visit<'_>,
     child_offset: Point,
@@ -766,7 +767,6 @@ enum ChildGraphics {
     Custom,
 }
 
-#[inline]
 fn collect_direct_child(
     visit: &Visit<'_>,
     kind: ChildGraphics,

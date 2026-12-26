@@ -103,7 +103,6 @@ impl Default for Shown {
 }
 
 impl Shown {
-    #[inline]
     fn same_area(generation: u32, area: Area, origin: Option<Point>) -> Self {
         let (area_kind, area_box) = area.split();
         let (origin_point, origin_bit) = match origin {

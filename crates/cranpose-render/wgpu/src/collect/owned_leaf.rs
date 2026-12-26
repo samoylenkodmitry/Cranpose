@@ -71,7 +71,6 @@ fn push_leaf_fallback(
     push_content(bank, layer.resolve_item(raw), &content);
 }
 
-#[inline]
 fn push_leaf_items(
     bank: &mut SceneBank,
     layer: LayerRef<'_>,

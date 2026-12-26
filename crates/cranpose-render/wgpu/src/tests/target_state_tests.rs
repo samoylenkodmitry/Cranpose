@@ -27,7 +27,7 @@ fn reference_pixel_box(
     margin: f32,
     viewport: (u32, u32),
 ) -> Option<PixelBox> {
-    let most = |pixels: u32| pixels.min(u32::from(u16::MAX)) as u16;
+    let most = |pixels: u32| u16::try_from(pixels).unwrap_or(u16::MAX);
     let width = most(viewport.0);
     let height = most(viewport.1);
     let x0 = reference_pixel(whole::floor(rect.x * scale - margin), width);
@@ -94,6 +94,14 @@ fn pixel_box_matches_whole_floor_ceil_across_float_edge_cases() {
     }
 }
 
+fn damage_rects(rects: &[DeviceRect]) -> DamageRects {
+    let mut damage = DamageRects::EMPTY;
+    for &rect in rects {
+        damage.add(rect);
+    }
+    damage
+}
+
 #[test]
 fn pixel_region_meets_handles_empty_single_and_disjoint_damage() {
     let mut region = PixelRegion::default();
@@ -106,7 +114,7 @@ fn pixel_region_meets_handles_empty_single_and_disjoint_damage() {
     .expect("probe pixel box is non-empty");
     assert!(!region.meets(probe), "empty region meets nothing");
 
-    let single = DamageRects::from_slice(&[DeviceRect {
+    let single = damage_rects(&[DeviceRect {
         x: 40.0,
         y: 40.0,
         width: 20.0,
@@ -131,7 +139,7 @@ fn pixel_region_meets_handles_empty_single_and_disjoint_damage() {
 
     // Union of (0..10, 0..10) and (80..90, 80..90) overlaps `probe` (50..70),
     // but neither constituent box does.
-    let disjoint = DamageRects::from_slice(&[
+    let disjoint = damage_rects(&[
         DeviceRect {
             x: 0.0,
             y: 0.0,
@@ -224,7 +232,7 @@ fn target_state_grows_unsorted_rows_and_clears_rare_own() {
     let root = store.root_layer().expect("store has root layer");
     let children: Vec<_> = root.children().collect();
     let mut target = TargetState::default();
-    let mut pool = DamageRectsPool::default();
+    let mut pool = DamageRectsPool::producer();
     let mut damage = Damage::Full;
     target.begin(&store, TEST_SETTING, &mut pool);
 
@@ -276,7 +284,7 @@ fn cull_step_checks_marks_shown_box_and_stale_generation() {
         .children()
         .collect();
     let mut target = TargetState::default();
-    let mut pool = DamageRectsPool::default();
+    let mut pool = DamageRectsPool::producer();
     let mut damage = Damage::Full;
     target.begin(&store, TEST_SETTING, &mut pool);
     let shown = [
@@ -285,7 +293,7 @@ fn cull_step_checks_marks_shown_box_and_stale_generation() {
     ];
     target.end(&store, None, &shown, &mut damage, &mut pool);
 
-    let partial = DamageRects::from_slice(&[DeviceRect {
+    let partial = damage_rects(&[DeviceRect {
         x: 85.0,
         y: 5.0,
         width: 10.0,

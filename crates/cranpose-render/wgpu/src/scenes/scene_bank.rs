@@ -232,7 +232,6 @@ impl SceneBank {
         self.next_z += 1;
     }
 
-    #[inline]
     pub(super) fn take_z(&mut self) -> usize {
         let z_index = self.next_z;
         self.next_z += 1;
@@ -284,13 +283,11 @@ impl SceneBank {
         self.push_run_unflushed(run);
     }
 
-    #[inline]
     pub(crate) fn push_run(&mut self, run: RunDraw) {
         self.flush_loose();
         self.push_run_unflushed(run);
     }
 
-    #[inline]
     pub(crate) fn push_run_unflushed(&mut self, run: RunDraw) {
         self.push_drawn(run, |bank| &mut bank.runs, DRAW_OP_TAG_RUN);
     }
@@ -304,13 +301,11 @@ impl SceneBank {
         self.push_drawn(draw, |bank| &mut bank.images, DRAW_OP_TAG_IMAGE);
     }
 
-    #[inline]
     pub(crate) fn push_text(&mut self, draw: TextDraw) {
         self.flush_loose();
         self.push_text_unflushed(draw);
     }
 
-    #[inline]
     pub(crate) fn push_text_unflushed(&mut self, draw: TextDraw) {
         self.push_drawn(draw, |bank| &mut bank.texts, DRAW_OP_TAG_TEXT);
     }

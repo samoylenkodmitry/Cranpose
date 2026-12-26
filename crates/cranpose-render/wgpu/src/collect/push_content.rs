@@ -17,7 +17,6 @@ use crate::{
     scenes::{DrawsMark, SceneBank, ShadowMark},
 };
 
-#[inline]
 pub(super) fn push_content(out: &mut SceneBank, node: ItemRef<'_>, content: &ContentContext<'_>) {
     match node {
         ItemRef::Draw(draw) => push_draw(out, draw, content),
@@ -65,7 +64,6 @@ fn push_draw(out: &mut SceneBank, draw: &DrawPrimitiveNode, content: &ContentCon
     assign_snap_anchor_since(out, mark);
 }
 
-#[inline]
 fn push_text(out: &mut SceneBank, text: &TextPrimitiveNode, content: &ContentContext<'_>) {
     push_text_node(
         out,
@@ -79,7 +77,6 @@ fn push_text(out: &mut SceneBank, text: &TextPrimitiveNode, content: &ContentCon
     );
 }
 
-#[inline]
 pub(super) fn push_text_node(
     out: &mut SceneBank,
     text: &TextPrimitiveNode,
@@ -122,7 +119,6 @@ pub(super) fn push_text_node(
 /// them, in the order the command drew.
 // Where a run of the layer's content draws: at the layer's origin, painted
 // by its layer and cut by its visual clip.
-#[inline]
 pub(super) fn run_placement_at(
     layer_bounds: Rect,
     local_layer: &GraphicsLayer,
@@ -139,7 +135,6 @@ pub(super) fn run_placement_at(
     .with_rounding(rounding)
 }
 
-#[inline]
 fn run_placement(content: &ContentContext<'_>) -> RunPlacement {
     run_placement_at(
         content.layer_bounds,
@@ -151,7 +146,6 @@ fn run_placement(content: &ContentContext<'_>) -> RunPlacement {
 }
 
 // Places a shape item: its shapes draw as one run of the chunk they sit in.
-#[inline]
 fn push_shapes(out: &mut SceneBank, shape: ShapeRef<'_>, content: &ContentContext<'_>) {
     if let Some(run) = RunDraw::of_shapes(shape, || run_placement(content)) {
         out.push_run(run);
