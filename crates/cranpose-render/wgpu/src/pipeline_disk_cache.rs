@@ -368,7 +368,7 @@ pub(crate) fn read_records(
 
 fn current_contents(file: &[u8], expected_build_key: [u8; BUILD_KEY_LEN]) -> Option<Contents<'_>> {
     let (build, rest) = file.split_first_chunk::<BUILD_KEY_LEN>()?;
-    let rest = rest.strip_prefix(crate::render::ShapePipelineKey::DISK_LAYOUT.as_slice())?;
+    let rest = rest.strip_prefix(crate::render::PackedShapeKey::DISK_LAYOUT.as_slice())?;
     let (count, rest) = rest.split_first_chunk::<4>()?;
     let keys_len = usize::try_from(u32::from_le_bytes(*count))
         .ok()?
@@ -401,7 +401,7 @@ pub(crate) fn file_header_bytes(
 ) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(4096);
     bytes.extend_from_slice(&build_key);
-    bytes.extend_from_slice(&crate::render::ShapePipelineKey::DISK_LAYOUT);
+    bytes.extend_from_slice(&crate::render::PackedShapeKey::DISK_LAYOUT);
     let first_count = shapes.iter().filter(|shape| shape.first_screen).count();
     bytes.extend_from_slice(&u32::try_from(first_count).ok()?.to_le_bytes());
     for shape in shapes.iter().filter(|shape| shape.first_screen) {

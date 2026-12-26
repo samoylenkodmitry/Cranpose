@@ -104,7 +104,6 @@ fn shape_vertices_receive_every_record_field_from_its_column() {
         "vs_record",
         "vs_record_solid",
         "vs_record_plain_fill",
-        "vs_record_clipped_fill",
         "vs_record_rounded_fill",
         "vs_record_rounded_stroke",
         "vs_record_dithered_fill",
@@ -251,7 +250,6 @@ fn shape_fragment_inputs_fit_the_gles_varying_floor() {
     for entry_point in [
         "fs_main",
         "fs_solid",
-        "fs_clipped_fill",
         "fs_rounded_fill",
         "fs_rounded_stroke",
         "fs_plain_fill",
@@ -279,15 +277,10 @@ fn shape_fragment_inputs_fit_the_gles_varying_floor() {
          and nothing of the brush"
     );
     assert_eq!(
-        fragment_input_locations(SHADER, "fs_clipped_fill").len(),
-        4,
-        "a clipped fill drawn flat carries its colour, rect, radii and clip"
-    );
-    assert_eq!(
         fragment_input_locations(SHADER, "fs_rounded_fill").len(),
         6,
-        "a fill drawn flat under a rounded clip adds the clip's radius and the interior both \
-         distance fields leave whole"
+        "a fill drawn flat under a clip carries its colour, rect, radii, clip, the clip's radius \
+         and the interior both distance fields leave whole"
     );
     assert_eq!(
         fragment_input_locations(SHADER, "fs_rounded_stroke").len(),
