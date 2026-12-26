@@ -18,7 +18,7 @@ use super::{
 use crate::{
     SpaceWarp, StreamedView, StreamedViews,
     foveated_unwarp::FoveatedUnwarp,
-    frame_queue::FrameQueue,
+    frame_queue::{FrameChoice, FrameQueue},
     openxr::{
         external_texture::{ExternalTexture, Pass, Target},
         graphics::{Api, Graphics},
@@ -190,25 +190,42 @@ impl StreamLayers {
             }
             stream.intake(&source);
             if let (Some(importer), false) = (self.importer.as_mut(), stream.failed) {
-                if let Some(ready) = stream.queue.choose(display_time) {
-                    self.costs.begin(importer);
-                    let drawn = draw_frame(
-                        importer,
-                        &mut self.space_warp_pass,
-                        &self.formats,
-                        xr_session,
-                        stream,
-                        ready,
-                    );
-                    self.costs.end(importer);
-                    if let Err(error) = drawn {
-                        log::error!("cranpose xr: the streamed scene {id} ends: {error}");
-                        stream.failed = true;
+                match stream.queue.choose(display_time) {
+                    FrameChoice::Show(ready) => {
+                        self.costs.begin(importer);
+                        let drawn = draw_frame(
+                            importer,
+                            &mut self.space_warp_pass,
+                            &self.formats,
+                            xr_session,
+                            stream,
+                            ready,
+                        );
+                        self.costs.end(importer);
+                        if let Err(error) = drawn {
+                            log::error!("cranpose xr: the streamed scene {id} ends: {error}");
+                            stream.failed = true;
+                        }
                     }
-                } else if let Some(params) = &mut stream.space_warp_params {
-                    // No new frame arrived this tick: mark frame-skip so the compositor does not
-                    // extrapolate a repeated picture with stale motion vectors.
-                    params.skip_frame = true;
+                    FrameChoice::PaceRepeat => {
+                        if let Some(params) = &mut stream.space_warp_params {
+                            params.skip_frame = true;
+                        }
+                        self.costs.begin(importer);
+                        let drawn = redraw_held(importer, stream);
+                        self.costs.end(importer);
+                        if let Err(error) = drawn {
+                            log::error!("cranpose xr: the streamed scene {id} ends: {error}");
+                            stream.failed = true;
+                        }
+                    }
+                    FrameChoice::Keep => {
+                        if let Some(params) = &mut stream.space_warp_params {
+                            // No new frame arrived this tick: mark frame-skip so the compositor
+                            // does not extrapolate a repeated picture with stale motion vectors.
+                            params.skip_frame = true;
+                        }
+                    }
                 }
             } else {
                 stream.queue.clear();
@@ -436,22 +453,8 @@ fn draw_frame(
     let [Some(left), Some(right)] = &mut stream.eyes else {
         return Ok(());
     };
-    let indices = [left.acquire()?, right.acquire()?];
-    let targets = [left.targets.get(indices[0]), right.targets.get(indices[1])];
-    let [Some(left_target), Some(right_target)] = targets else {
-        return Err("a stream image with no target".into());
-    };
     let unwarps = eyes.map(|view| view.foveation.as_ref().map(FoveatedUnwarp::new));
-    draw_color_eyes(
-        importer,
-        &frames,
-        &views,
-        [left, right],
-        [left_target, right_target],
-        &unwarps,
-    )?;
-    left.release()?;
-    right.release()?;
+    draw_swapchain_eyes(importer, &frames, &views, [left, right], &unwarps)?;
 
     if let (Some(sw), Some(mv_size), Some(depth_format)) = (
         views.space_warp,
@@ -474,6 +477,45 @@ fn draw_frame(
     Ok(())
 }
 
+fn redraw_held(importer: &mut ExternalTexture, stream: &mut Stream) -> Result<(), String> {
+    let (Some(frames), Some(views)) = (&stream.held, &stream.views) else {
+        return Ok(());
+    };
+    let [Some(left), Some(right)] = &mut stream.eyes else {
+        return Ok(());
+    };
+    let unwarps =
+        [views.left, views.right].map(|view| view.foveation.as_ref().map(FoveatedUnwarp::new));
+    draw_swapchain_eyes(importer, frames, views, [left, right], &unwarps)
+}
+
+fn draw_swapchain_eyes(
+    importer: &mut ExternalTexture,
+    frames: &ReadyFrames,
+    views: &StreamedViews,
+    eyes: [&mut EyeTarget; 2],
+    unwarps: &[Option<FoveatedUnwarp>; 2],
+) -> Result<(), String> {
+    let [left, right] = eyes;
+    let indices = [left.acquire()?, right.acquire()?];
+    let [Some(left_target), Some(right_target)] =
+        [left.targets.get(indices[0]), right.targets.get(indices[1])]
+    else {
+        return Err("a stream image with no target".into());
+    };
+    draw_color_eyes(
+        importer,
+        frames,
+        views,
+        [left, right],
+        [left_target, right_target],
+        unwarps,
+    )?;
+    left.release()?;
+    right.release()?;
+    Ok(())
+}
+
 fn draw_color_eyes(
     importer: &mut ExternalTexture,
     frames: &ReadyFrames,
@@ -492,7 +534,9 @@ fn draw_color_eyes(
             view.rect.height,
         ],
         unwarp,
-        sharpness: view.super_resolution.map(|sr| sr.sharpness),
+        sharpness: view
+            .super_resolution
+            .and_then(|sr| (sr.sharpness > 0.0).then_some(sr.sharpness)),
     };
     match frames {
         ReadyFrames::Combined(frame) => {

@@ -6,7 +6,7 @@ use super::android::{EyeTarget, ensure_eye_targets};
 use crate::{
     CompressedFrame, CompressedFrames, StreamCounts, StreamedView, StreamedViews,
     foveated_unwarp::FoveatedUnwarp,
-    frame_queue::FrameQueue,
+    frame_queue::{FrameChoice, FrameQueue},
     openxr::{
         eac_texture::EacTexture,
         external_texture::{ExternalTexture, Pass},
@@ -106,26 +106,35 @@ impl CompressedState {
         self.last_size = last_size;
         self.pending_dirty |= skipped_dirty;
 
-        let Some(ReadyCompressed { frame, views }) = chosen else {
-            return Ok(());
-        };
-        let draw_result = self.draw(
-            draw.importer,
-            draw.color_format,
-            draw.xr_session,
-            draw.eyes,
-            &frame,
-            &views,
-        );
-        if draw_result.is_ok() {
-            self.pending_dirty = 0;
-            self.last_size = Some(frame.size());
-            *draw.shown_views = Some(views);
-        } else {
-            self.merge_dirty(&frame);
+        match chosen {
+            FrameChoice::Show(ReadyCompressed { frame, views }) => {
+                let draw_result = self.draw(
+                    draw.importer,
+                    draw.color_format,
+                    draw.xr_session,
+                    draw.eyes,
+                    &frame,
+                    &views,
+                );
+                if draw_result.is_ok() {
+                    self.pending_dirty = 0;
+                    self.last_size = Some(frame.size());
+                    *draw.shown_views = Some(views);
+                } else {
+                    self.merge_dirty(&frame);
+                }
+                frames.recycle(frame);
+                draw_result
+            }
+            FrameChoice::PaceRepeat => {
+                if let Some(views) = *draw.shown_views {
+                    self.redraw(draw.importer, draw.eyes, &views)
+                } else {
+                    Ok(())
+                }
+            }
+            FrameChoice::Keep => Ok(()),
         }
-        frames.recycle(frame);
-        draw_result
     }
 
     pub(super) fn clear_without_importer(&mut self, frames: &CompressedFrames) {
@@ -154,6 +163,39 @@ impl CompressedState {
     ) -> Result<(), String> {
         let eye_views = [views.left, views.right];
         ensure_eye_targets(importer, color_format, xr_session, eyes, eye_views)?;
+        if self.texture.is_none() {
+            self.texture = Some(EacTexture::new(importer)?);
+        }
+        let dirty = if self.last_size == Some(frame.size()) {
+            self.pending_dirty | frame.dirty_bands()
+        } else {
+            u64::MAX
+        };
+        self.run_eye_passes(eyes, views, |texture, passes| {
+            texture.draw(importer, frame, dirty, passes)
+        })
+    }
+
+    fn redraw(
+        &mut self,
+        importer: &ExternalTexture,
+        eyes: &mut [Option<EyeTarget>; 2],
+        views: &StreamedViews,
+    ) -> Result<(), String> {
+        self.run_eye_passes(eyes, views, |texture, passes| {
+            texture.redraw(importer, passes)
+        })
+    }
+
+    fn run_eye_passes(
+        &mut self,
+        eyes: &mut [Option<EyeTarget>; 2],
+        views: &StreamedViews,
+        draw_passes: impl FnOnce(&mut EacTexture, &[Pass<'_>]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let Some(texture) = &mut self.texture else {
+            return Ok(());
+        };
         let [Some(left), Some(right)] = eyes else {
             return Ok(());
         };
@@ -163,27 +205,19 @@ impl CompressedState {
         else {
             return Err("a stream image with no target".into());
         };
+        let eye_views = [views.left, views.right];
         let unwarps = eye_views.map(|view| view.foveation.as_ref().map(FoveatedUnwarp::new));
         let pass = |target, eye: &EyeTarget, view: &StreamedView, unwarp| Pass {
             target,
             size: eye.size(),
             part: [view.rect.x, view.rect.y, view.rect.width, view.rect.height],
             unwarp,
-            sharpness: view.super_resolution.map(|sr| sr.sharpness),
+            sharpness: view
+                .super_resolution
+                .and_then(|sr| (sr.sharpness > 0.0).then_some(sr.sharpness)),
         };
-        let texture = match &mut self.texture {
-            Some(tex) => tex,
-            slot @ None => slot.insert(EacTexture::new(importer)?),
-        };
-        let dirty = if self.last_size == Some(frame.size()) {
-            self.pending_dirty | frame.dirty_bands()
-        } else {
-            u64::MAX
-        };
-        texture.draw(
-            importer,
-            frame,
-            dirty,
+        draw_passes(
+            texture,
             &[
                 pass(left_target, left, &views.left, unwarps[0].as_ref()),
                 pass(right_target, right, &views.right, unwarps[1].as_ref()),
