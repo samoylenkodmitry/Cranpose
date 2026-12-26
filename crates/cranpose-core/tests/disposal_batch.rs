@@ -893,3 +893,79 @@ fn reset_with_live_applier_and_reentrant_scope_drop_does_not_reenter_borrow() {
         "scope closure drop ran and re-entered host cleanly"
     );
 }
+
+#[test]
+fn subcompose_measure_slot_uses_handle_api_end_to_end() {
+    fn compose_noop(_c: &Composer) {}
+
+    type MeasureSlotResult = Result<((), Vec<cranpose_core::RecomposeScope>), NodeError>;
+    type MeasureSlotFn = fn(
+        &ApplierHandle<MemoryApplier>,
+        &cranpose_core::RuntimeHandle,
+        &SlotsHandle,
+        NodeId,
+        &CapturedCompositionContext,
+        fn(&Composer),
+    ) -> MeasureSlotResult;
+
+    let measure_slot_fn: MeasureSlotFn = Composer::subcompose_measure_slot;
+
+    let local = cranpose_core::compositionLocalOf(|| 7_i32);
+    let provided_local = local.clone();
+    let mut comp = Composition::new(MemoryApplier::new());
+    let captured_ctx = Rc::new(RefCell::new(None));
+    let captured_root = Rc::new(Cell::new(None));
+    let ctx_slot = Rc::clone(&captured_ctx);
+    let root_slot = Rc::clone(&captured_root);
+    comp.render(location_key!(), move || {
+        let ctx_slot = Rc::clone(&ctx_slot);
+        let root_slot = Rc::clone(&root_slot);
+        cranpose_core::CompositionLocalProvider(vec![provided_local.provides(42)], move || {
+            let ctx = with_current_composer(Composer::capture_composition_context);
+            *ctx_slot.borrow_mut() = Some(ctx);
+            root_slot.set(Some(with_current_composer(|c| {
+                c.emit_node(OrderedParent::default)
+            })));
+        });
+    })
+    .expect("render host composition with CompositionLocalProvider");
+    let ctx = captured_ctx.borrow().clone().expect("captured context");
+    let root = captured_root.get().expect("captured root node");
+
+    let applier = comp.applier_handle();
+    let runtime = comp.runtime_handle();
+    let slots = SlotsHandle::default();
+
+    let log = LifecycleLog::new();
+    let ((observed_local, child_id), scopes) =
+        Composer::subcompose_measure_slot(&applier, &runtime, &slots, root, &ctx, |composer| {
+            let value = composer.read_composition_local(&local);
+            let child = emit_keyed_probe(composer, 99, &log);
+            (value, child)
+        })
+        .expect("subcompose_measure_slot composes using handle API");
+    assert_eq!(
+        observed_local, 42,
+        "captured composition local must resolve"
+    );
+    assert!(!scopes.is_empty(), "measure slot must return child scopes");
+    assert!(
+        applier.borrow().get_ref(child_id).is_ok(),
+        "emitted child node must exist in applier"
+    );
+    log.assert_untouched("child alive after first measure subcompose");
+
+    measure_slot_fn(&applier, &runtime, &slots, root, &ctx, compose_noop)
+        .expect("subcompose_measure_slot disposes omitted child cleanly");
+    log.assert_clean_disposal("child disposed after omitting in second pass");
+    assert!(
+        applier.borrow().get_ref(child_id).is_err(),
+        "omitted child node must be removed from applier"
+    );
+
+    slots.reset().expect("reset measure slots handle");
+    drop(comp);
+    let _inner = applier
+        .try_into_inner()
+        .unwrap_or_else(|(_, error)| panic!("extract applier handle: {error}"));
+}
