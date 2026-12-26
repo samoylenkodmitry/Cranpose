@@ -672,7 +672,6 @@ impl NodeCache {
         self.epoch.get()
     }
 
-    #[inline]
     pub(crate) fn lookup_keep_or_leaf(
         &self,
         constraints: Constraints,

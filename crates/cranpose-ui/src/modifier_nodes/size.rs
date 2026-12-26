@@ -361,7 +361,6 @@ impl SizeElement {
         Size { width, height }
     }
 
-    #[inline]
     pub(crate) fn direct_intrinsic(
         &self,
         kind: crate::widgets::nodes::IntrinsicKind,
@@ -380,7 +379,6 @@ impl SizeElement {
         )
     }
 
-    #[inline]
     fn intrinsic_on(
         &self,
         axis: SizeAxis,

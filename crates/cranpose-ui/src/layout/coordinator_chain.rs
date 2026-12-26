@@ -83,7 +83,6 @@ enum CoordinatorLeaf<'a> {
 enum ChainLines<'a> {
     Open(&'a LayoutBuilderState),
     Local(Cell<AlignmentLines>),
-    Ignore,
 }
 
 // What one measure of a chain gave its coordinators and its measure policy,
@@ -172,25 +171,6 @@ impl<'a> CoordinatorFrame<'a> {
         }
     }
 
-    pub(super) fn for_intrinsic(
-        measure_policy: &'a dyn MeasurePolicy,
-        scope: &'a dyn cranpose_ui_layout::MeasureScope,
-        measurables: Measurables<'a>,
-    ) -> Self {
-        let density = scope.density();
-        Self {
-            lines: ChainLines::Ignore,
-            density,
-            invalidations: Cell::new(0),
-            trace: None,
-            leaf: CoordinatorLeaf::Policy {
-                measure_policy,
-                scope,
-                measurables,
-            },
-        }
-    }
-
     pub(super) fn trace_to(&mut self, trace: &'a ChainMeasureTrace) {
         self.trace = Some(trace);
     }
@@ -209,7 +189,6 @@ impl<'a> CoordinatorFrame<'a> {
         }
     }
 
-    #[inline]
     fn note_link(&self, own: AlignmentLines, offset: f32) {
         match &self.lines {
             ChainLines::Local(lines) => {
@@ -221,7 +200,6 @@ impl<'a> CoordinatorFrame<'a> {
                 });
             }
             ChainLines::Open(pass) => pass.note_chain_link(own, offset),
-            ChainLines::Ignore => {}
         }
     }
 
@@ -235,7 +213,7 @@ impl<'a> CoordinatorFrame<'a> {
     pub(super) fn take_local_lines(&self) -> AlignmentLines {
         match &self.lines {
             ChainLines::Local(lines) => lines.get(),
-            ChainLines::Open(_) | ChainLines::Ignore => AlignmentLines::default(),
+            ChainLines::Open(_) => AlignmentLines::default(),
         }
     }
 
@@ -300,7 +278,7 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
             } => {
                 let mut placements = match &self.frame.lines {
                     ChainLines::Open(pass) => pass.take_chain_placements(),
-                    ChainLines::Local(_) | ChainLines::Ignore => Vec::new(),
+                    ChainLines::Local(_) => Vec::new(),
                 };
                 let measurement =
                     measure_policy.measure_into(*scope, *measurables, constraints, &mut placements);
@@ -309,7 +287,6 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
                         pass.note_chain_policy(placements, measurement.alignment_lines);
                     }
                     ChainLines::Local(lines) => lines.set(measurement.alignment_lines),
-                    ChainLines::Ignore => {}
                 }
                 if let Some(trace) = self.frame.trace {
                     trace.policy.set(Some((constraints, measurement.size)));
@@ -434,7 +411,7 @@ impl Measurable for CoordinatorLink<'_, '_, '_> {
         let placeable = Placeable::value(size.width, size.height, NodeId::default());
         match &self.frame.lines {
             ChainLines::Open(_) => placeable.with_alignment_lines_from(lines_of_chain_content),
-            ChainLines::Local(_) | ChainLines::Ignore => placeable,
+            ChainLines::Local(_) => placeable,
         }
     }
 
@@ -780,8 +757,9 @@ impl CoordinatorChain {
     }
 
     // The constraints that a direct chain gives its measure policy. `held`
-    // tells which holds `exit_direct` is to make.
-    #[inline]
+    // tells which holds `exit_direct` is to make. Out of line so layout and
+    // subcompose direct paths share one copy.
+    #[inline(never)]
     pub(super) fn enter_direct(
         &self,
         constraints: Constraints,
@@ -793,8 +771,9 @@ impl CoordinatorChain {
     }
 
     // Lets what the measure policy measured out through the links of
-    // `entry`.
-    #[inline]
+    // `entry`. Out of line so layout and subcompose direct paths share one
+    // copy.
+    #[inline(never)]
     pub(super) fn exit_direct(&self, entry: &DirectEntry, measure: &mut DirectMeasure) {
         measure.leave(&self.nodes, entry);
         if measure.moved {

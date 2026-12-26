@@ -103,7 +103,7 @@ impl DirectIntrinsicLeaf<'_> {
     }
 }
 
-#[inline(never)]
+#[inline]
 pub(super) fn direct_intrinsic(
     nodes: &CoordinatorNodes,
     density: f32,
@@ -113,6 +113,7 @@ pub(super) fn direct_intrinsic(
     direct_intrinsic_from(nodes, 0, density, leaf, kind)
 }
 
+#[inline(never)]
 fn direct_intrinsic_from(
     nodes: &CoordinatorNodes,
     index: usize,
@@ -136,7 +137,7 @@ fn direct_intrinsic_from(
     match link_kind {
         DirectLayoutKind::Padding => {
             let (along, across) =
-                PaddingElement::from_words(&words).direct_intrinsic_axes(kind, density);
+                PaddingElement::from_words(&words).direct_intrinsic_axes_prepared(kind);
             next(kind.with_cross((kind.cross() - across).max(0.0))) + along
         }
         DirectLayoutKind::Fill => {
@@ -226,6 +227,7 @@ impl DirectEntry {
         entry
     }
 
+    #[inline(never)]
     fn enter(
         &mut self,
         index: usize,
@@ -362,6 +364,8 @@ impl DirectMeasure {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn leave_many(
         &mut self,
         slice: &[super::coordinator_node::CoordinatorNode],
@@ -440,13 +444,25 @@ impl DirectMeasure {
         (asked, density): (AskHold, f32),
     ) {
         if asked == AskHold::Compute {
-            let wrapped = WrappedHold {
-                size: self.size,
-                hold: self.hold,
-            };
-            self.hold = element.measure_hold(density, *outer, size, wrapped);
+            self.wrap_hold(element, outer, size, density);
         }
         self.size = size;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn wrap_hold(
+        &mut self,
+        element: &impl PlainLayout,
+        outer: &Constraints,
+        size: Size,
+        density: f32,
+    ) {
+        let wrapped = WrappedHold {
+            size: self.size,
+            hold: self.hold,
+        };
+        self.hold = element.measure_hold(density, *outer, size, wrapped);
     }
 
     #[inline]

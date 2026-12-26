@@ -100,18 +100,16 @@ impl PaddingElement {
         .place_size_prepared(constraints, child)
     }
 
-    #[inline]
-    pub(crate) fn direct_intrinsic_axes(
+    pub(crate) fn direct_intrinsic_axes_prepared(
         &self,
         kind: crate::widgets::nodes::IntrinsicKind,
-        density: f32,
     ) -> (f32, f32) {
         let axis = if kind.is_width() {
             PaddingAxis::Width
         } else {
             PaddingAxis::Height
         };
-        padding_axes(self.device(density), axis)
+        padding_axes(self.padding, axis)
     }
 }
 

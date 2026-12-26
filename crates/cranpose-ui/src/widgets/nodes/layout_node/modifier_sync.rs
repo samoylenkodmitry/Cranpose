@@ -5,7 +5,7 @@ use cranpose_foundation::{
 };
 
 use super::{
-    LayoutNode, LayoutSyncMark, ModifierApply, SliceSync, resolve_modifier_local_from_parent_chain,
+    InvalidationDispatch, LayoutNode, ModifierApply, resolve_modifier_local_from_parent_chain,
 };
 use crate::{
     modifier::{
@@ -347,22 +347,13 @@ impl LayoutNode {
         if !keep_slices {
             self.mark_modifier_slices_dirty();
         }
-        let slices = if keep_slices {
-            SliceSync::Keep
-        } else {
-            SliceSync::Refresh
+        let dispatch = match (keep_slices, sync_kind == ChainSyncKind::InPlaceNode) {
+            (false, false) => InvalidationDispatch::Full,
+            (true, false) => InvalidationDispatch::KeepSlices,
+            (true, true) => InvalidationDispatch::KeepSlicesAndLayout,
+            (false, true) => InvalidationDispatch::KeepLayout,
         };
-        let layout_sync = if sync_kind == ChainSyncKind::InPlaceNode {
-            LayoutSyncMark::Skip
-        } else {
-            LayoutSyncMark::Mark
-        };
-        self.dispatch_modifier_invalidations_with_prev(
-            invalidations,
-            prev_caps,
-            slices,
-            layout_sync,
-        );
+        self.dispatch_modifier_invalidations_with_prev(invalidations, prev_caps, dispatch);
     }
 
     // Takes an update its caller made in place to the values of the chain's

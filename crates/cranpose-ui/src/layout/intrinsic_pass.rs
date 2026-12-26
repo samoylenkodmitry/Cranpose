@@ -49,7 +49,7 @@ fn runtime_state_intrinsic(
             .direct_intrinsic(chain.density.density(), &leaf, kind)
     } else {
         let scope = crate::density::DensityMeasureScope::new(chain.density);
-        let frame = CoordinatorFrame::for_intrinsic(policy, &scope, children);
+        let frame = CoordinatorFrame::new_local(policy, &scope, children);
         runtime_state.coordinator_chain.intrinsic(&frame, kind)
     }
 }

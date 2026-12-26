@@ -40,15 +40,23 @@ const FLAG_DEBUG_MODIFIERS: u8 = 1 << 6;
 const FLAG_SLICES_STALE: u8 = 1 << 7;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SliceSync {
-    Refresh,
-    Keep,
+enum InvalidationDispatch {
+    Full,
+    KeepSlices,
+    KeepSlicesAndLayout,
+    KeepLayout,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LayoutSyncMark {
-    Mark,
-    Skip,
+impl InvalidationDispatch {
+    #[inline]
+    fn refreshes_slices(self) -> bool {
+        matches!(self, Self::Full | Self::KeepLayout)
+    }
+
+    #[inline]
+    fn marks_layout_sync(self) -> bool {
+        matches!(self, Self::Full | Self::KeepSlices)
+    }
 }
 
 const REACH_PRESENT_BIT: u8 = 1 << 0;
@@ -378,24 +386,22 @@ impl LayoutNode {
         self.dispatch_modifier_invalidations_with_prev(
             invalidations,
             NodeCapabilities::empty(),
-            SliceSync::Refresh,
-            LayoutSyncMark::Mark,
+            InvalidationDispatch::Full,
         );
     }
 
     // Applies `invalidations` to the node. Each marks the slices for a
-    // rebuild unless `slices` is `Keep`, and marks modifier/parent-data sync
-    // dirty on layout invalidations unless `layout_sync` is `Skip`.
+    // rebuild unless `dispatch` keeps slices, and marks modifier/parent-data
+    // sync dirty on layout invalidations unless `dispatch` keeps layout sync.
     fn dispatch_modifier_invalidations_with_prev(
         &self,
         invalidations: &[ModifierInvalidation],
         prev_caps: NodeCapabilities,
-        slices: SliceSync,
-        layout_sync: LayoutSyncMark,
+        dispatch: InvalidationDispatch,
     ) {
         let curr_caps = self.modifier_capabilities();
         for invalidation in invalidations {
-            if slices == SliceSync::Refresh {
+            if dispatch.refreshes_slices() {
                 self.mark_modifier_slices_dirty();
             }
             let has_capability =
@@ -403,7 +409,7 @@ impl LayoutNode {
             match invalidation.kind() {
                 InvalidationKind::Layout => {
                     if has_capability(NodeCapabilities::LAYOUT) {
-                        if layout_sync == LayoutSyncMark::Mark {
+                        if dispatch.marks_layout_sync() {
                             self.parts.cache().mark_modifier_dirty();
                             if has_capability(NodeCapabilities::PARENT_DATA) {
                                 self.parts.record().mark_parent_data_dirty();
@@ -667,8 +673,7 @@ impl LayoutNode {
         self.dispatch_modifier_invalidations_with_prev(
             &invalidations,
             NodeCapabilities::empty(),
-            SliceSync::Refresh,
-            LayoutSyncMark::Mark,
+            InvalidationDispatch::Full,
         );
     }
 
