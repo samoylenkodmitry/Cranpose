@@ -85,8 +85,10 @@ its high-water index (minimum 64 once a resource type recycles), reserves a
 16-entry floor on `CommandAllocator::free_encoders` and
 `LifetimeTracker::ready_to_map` on first use, exposes the GL
 viewport limit and non-blocking GL link polling, hands each pipeline stage
-the shader module's IR without a copy and keeps ray tracing behind the
-`ray-tracing` feature.
+the shader module's IR without a copy, keeps ray tracing behind the
+`ray-tracing` feature and writes its log of API calls and resources in builds
+with debug assertions alone. In a release build the features `api_log_info` and
+`resource_log_info` bring those lines back, at the level Info.
 `cranpose-wgpu` carries the background compiles, the pipeline readiness, the
 kept swapchain images (`keep_presented_images` and
 `forget_presented_images`), the GL viewport limit, WebKit
