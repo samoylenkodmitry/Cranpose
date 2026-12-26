@@ -64,6 +64,9 @@ driver (skipping known PCI vendor libraries absent from
 Intel Mesa ANV through 26.3.x and issue scissored `vkCmdClearAttachments`
 on un-occluded blended regions over fast clears while keeping `CCS_E`
 compression.
+`wgpu_hal::vulkan::Device::naga_options` gives the options with which the
+device writes the SPIR-V of its own modules, so the stages that Cranpose
+writes and keeps in a file are the ones that the device would write.
 `cranpose-wgpu-core` requires those, forwards ANV scissored color-clear
 tickets across deferred render passes, makes template modules, allocates
 `zero_buffer` lazily on first zero-fill, initializes `IndirectValidation` lazily

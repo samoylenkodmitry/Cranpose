@@ -1,7 +1,13 @@
 // Writes one folded shader stage as Vulkan SPIR-V, as `wgpu-hal` would write
 // it for the pipeline layout that the stage's bindings come from.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    hash::{Hash, Hasher},
+};
+
+use cranpose_ui_graphics::FxHasher;
+use naga::back::spv::Options;
 
 use crate::folded_stage_cache::fnv1a_bytes;
 
@@ -100,49 +106,20 @@ pub(crate) fn dense_binding_map_from_module(
     Some(map)
 }
 
-fn vulkan_spv_options(
-    binding_map: naga::back::spv::BindingMap,
-) -> naga::back::spv::Options<'static> {
-    use naga::back::spv;
-    // Match `shader-precompile` and `wgpu-hal` Vulkan flags (`FORCE_POINT_SIZE`
-    // only, no `ADJUST_COORDINATE_SPACE`, no `LABEL_VARYINGS` for Adreno, and
-    // `fake_missing_bindings: false` so every descriptor matches the Vulkan layout).
-    spv::Options {
-        lang_version: (1, 0),
-        flags: spv::WriterFlags::FORCE_POINT_SIZE,
-        capabilities: Some(
-            [
-                spv::Capability::Shader,
-                spv::Capability::Matrix,
-                spv::Capability::Sampled1D,
-                spv::Capability::Image1D,
-                spv::Capability::ImageQuery,
-                spv::Capability::DerivativeControl,
-                spv::Capability::StorageImageExtendedFormats,
-            ]
-            .into_iter()
-            .collect(),
-        ),
-        bounds_check_policies: naga::proc::BoundsCheckPolicies {
-            index: naga::proc::BoundsCheckPolicy::Restrict,
-            buffer: naga::proc::BoundsCheckPolicy::Restrict,
-            image_load: naga::proc::BoundsCheckPolicy::Restrict,
-            binding_array: naga::proc::BoundsCheckPolicy::Unchecked,
-        },
-        zero_initialize_workgroup_memory: spv::ZeroInitializeWorkgroupMemoryMode::Polyfill,
-        force_loop_bounding: true,
-        use_storage_input_output_16: false,
-        fake_missing_bindings: false,
-        binding_map,
-        ..spv::Options::default()
-    }
+// Names what of `options` changes the words of a stage.
+pub(crate) fn options_key(options: &Options<'_>) -> u64 {
+    let mut hasher = FxHasher::default();
+    options.lang_version.hash(&mut hasher);
+    options.flags.bits().hash(&mut hasher);
+    options.bounds_check_policies.hash(&mut hasher);
+    hasher.finish()
 }
 
 pub(crate) fn compile_naga_to_spirv(
     module: &naga::Module,
     stage: naga::ShaderStage,
     entry: &str,
-    binding_map: naga::back::spv::BindingMap,
+    options: &Options<'_>,
 ) -> Option<Vec<u8>> {
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
@@ -154,13 +131,7 @@ pub(crate) fn compile_naga_to_spirv(
         shader_stage: stage,
         entry_point: entry.to_owned(),
     };
-    let words = naga::back::spv::write_vec(
-        module,
-        &info,
-        &vulkan_spv_options(binding_map),
-        Some(&pipeline_options),
-    )
-    .ok()?;
+    let words = naga::back::spv::write_vec(module, &info, options, Some(&pipeline_options)).ok()?;
     let mut bytes = Vec::with_capacity(words.len() * 4);
     for word in words {
         bytes.extend_from_slice(&word.to_le_bytes());

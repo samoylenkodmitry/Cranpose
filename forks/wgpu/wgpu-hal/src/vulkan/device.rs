@@ -927,6 +927,13 @@ impl super::Device {
         &self.shared.instance
     }
 
+    /// The options with which the device writes the SPIR-V of its own shader
+    /// modules, with no binding map. A caller that hands the device SPIR-V of
+    /// its own writes it with these.
+    pub fn naga_options(&self) -> &naga::back::spv::Options<'static> {
+        &self.naga_options
+    }
+
     /// Reports whether this Vulkan device runs on Intel Mesa ANV through 26.3.x
     /// with the Gen12 `FCV_CCS_E` fast-clear pixel-leak defect.
     pub fn has_anv_fast_clear_bug(&self) -> bool {

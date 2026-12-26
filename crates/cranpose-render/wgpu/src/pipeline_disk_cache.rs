@@ -604,6 +604,34 @@ pub(crate) fn create_vulkan_spirv_passthrough_module(
     Some(create_validated_passthrough_module(device, desc))
 }
 
+// The options with which `device` writes the SPIR-V of its own modules. They
+// depend on its driver: one that guards buffer reads itself
+// (`robustBufferAccess2`) gets no code that clamps an index to the length of
+// its table. On the Adreno 702 of the Pixel Watch 3 that clamp gave shapes the
+// placements of others.
+#[cfg(vulkan_spirv_cache)]
+pub(crate) fn vulkan_spirv_options(
+    device: &wgpu::Device,
+) -> Option<naga::back::spv::Options<'static>> {
+    #[expect(
+        unsafe_code,
+        reason = "wgpu tells how a device writes SPIR-V only through as_hal"
+    )]
+    // SAFETY: only copies options that the device never changes.
+    let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }?;
+    Some(hal.naga_options().clone())
+}
+
+/// Whether the Vulkan driver of `device` guards the reads of buffers, so that
+/// its shaders hold no code for that.
+#[cfg(all(vulkan_spirv_cache, feature = "test-support"))]
+#[doc(hidden)]
+pub fn driver_guards_buffer_reads(device: &wgpu::Device) -> bool {
+    vulkan_spirv_options(device).is_some_and(|options| {
+        options.bounds_check_policies.buffer == naga::proc::BoundsCheckPolicy::Unchecked
+    })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn create_validated_passthrough_module(
     device: &wgpu::Device,
