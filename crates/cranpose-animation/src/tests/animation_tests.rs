@@ -764,26 +764,54 @@ fn spring_retargeted_every_frame_tracks_a_moving_target() {
     );
 }
 
-// Each step of a slow finger is smaller than the distance at which a spring
-// comes to rest. The spring starts from rest then at each step.
-#[test]
-fn a_spring_that_follows_a_slow_target_moves_at_every_frame() {
+// What each of 60 frames shows of an animation whose target moves on by `step`
+// before it. The value ends on the last target and asks for no frame then.
+fn follow(animation: AnimationType, step: f32) -> Vec<f32> {
     let composition: Composition<MemoryApplier> = Composition::new(MemoryApplier::new());
     let mut animatable = Animatable::new(0.0f32, composition.runtime_handle());
     let runtime = composition.runtime_handle();
-    let spring = spring(Spring::DampingRatioNoBouncy, Spring::StiffnessVeryLow);
-
+    let mut frames = (1_u64..).map(|frame| frame * 16_666_667);
+    let mut target = 0.0;
     let mut shown = Vec::new();
-    for step in 1..=60_u8 {
-        animatable.animateTo(f32::from(step) * 0.001, spring);
-        runtime.drain_frame_callbacks(u64::from(step) * 16_666_667);
+    for time in frames.by_ref().take(60) {
+        target += step;
+        animatable.animateTo(target, animation);
+        runtime.drain_frame_callbacks(time);
         shown.push(animatable.state().get());
     }
+    for time in frames.take(300) {
+        runtime.drain_frame_callbacks(time);
+    }
+    assert_eq!(animatable.state().get(), target, "the value at rest");
+    assert!(
+        !animatable.is_running() && !runtime.has_transient_frame_callbacks(),
+        "an animation at rest asks for no frame"
+    );
+    shown
+}
 
+fn assert_moves_at_every_frame(shown: &[f32]) {
     assert!(
         shown.is_sorted_by(|before, after| before < after),
         "a frame showed the value of the one before: {shown:?}"
     );
+}
+
+// Each step of a slow finger is smaller than the distance at which a spring
+// comes to rest. The spring starts from rest then at each step.
+#[test]
+fn a_spring_that_follows_a_slow_target_moves_at_every_frame() {
+    let spring = spring(Spring::DampingRatioNoBouncy, Spring::StiffnessVeryLow);
+    assert_moves_at_every_frame(&follow(spring, 0.001));
+    assert_moves_at_every_frame(&follow(spring, 10.0));
+}
+
+// A tween that takes over from a running one goes on from its last frame.
+#[test]
+fn a_tween_that_follows_a_target_moves_at_every_frame() {
+    let tween = AnimationType::Tween(AnimationSpec::linear(300));
+    assert_moves_at_every_frame(&follow(tween, 0.001));
+    assert_moves_at_every_frame(&follow(tween, 10.0));
 }
 
 #[test]
