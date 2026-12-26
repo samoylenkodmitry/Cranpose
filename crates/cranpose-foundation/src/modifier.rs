@@ -8,7 +8,7 @@
 use std::{any::Any, cell::Cell, fmt, hash::Hash, rc::Rc};
 
 pub use cranpose_ui_graphics::{DrawScope, Size};
-pub use cranpose_ui_layout::{Constraints, Measurable};
+pub use cranpose_ui_layout::{Constraints, LeafHoldRequest, LeafMeasureResult, Measurable};
 
 use crate::nodes::input::types::PointerEvent;
 
@@ -356,6 +356,22 @@ pub trait LayoutModifierNode: ModifierNode {
         _size: Size,
         _wrapped: cranpose_ui_layout::WrappedHold,
     ) -> Option<cranpose_ui_layout::ConstraintsHold> {
+        None
+    }
+
+    /// Measures this node as a standalone leaf when it ignores wrapped
+    /// content, requests no pipeline invalidations during measure, and keeps
+    /// its measured size within `constraints`, returning its size, alignment
+    /// lines, and hold in one call.
+    ///
+    /// Returns `None`, the default, when wrapped content or full chain
+    /// measurement is needed.
+    fn measure_leaf(
+        &self,
+        _density: f32,
+        _constraints: Constraints,
+        _hold: LeafHoldRequest,
+    ) -> Option<LeafMeasureResult> {
         None
     }
 

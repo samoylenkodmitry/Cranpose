@@ -1,13 +1,14 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fmt,
     hash::{Hash, Hasher},
     rc::Rc,
 };
 
 use cranpose_foundation::{
-    DelegatableNode, LayoutModifierNode, Measurable as FoundationMeasurable, ModifierNode,
-    ModifierNodeContext, ModifierNodeElement, NodeCapabilities, NodeState,
+    DelegatableNode, LayoutModifierNode, LeafHoldRequest, LeafMeasureResult,
+    Measurable as FoundationMeasurable, ModifierNode, ModifierNodeContext, ModifierNodeElement,
+    NodeCapabilities, NodeState,
 };
 use cranpose_ui::{
     Alignment, AlignmentLines, BasicTextWithOptions, Box, BoxSpec, Color, Constraints, Layout,
@@ -1273,6 +1274,389 @@ fn one_node_custom_modifier_node_fallback() {
             AlignmentLines::new(Some(0.0), Some(0.0))
         ),
         "custom OneNode fallback centers constrained size"
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum CustomLeafMode {
+    Leaf,
+    DeferToMeasure,
+}
+
+#[derive(Clone)]
+struct CustomLeafElement {
+    width_dp: f32,
+    height_dp: f32,
+    mode: CustomLeafMode,
+    leaf_runs: Rc<Cell<usize>>,
+    general_runs: Rc<Cell<usize>>,
+    seen_density: Rc<Cell<f32>>,
+    seen_hold_requests: Rc<RefCell<Vec<LeafHoldRequest>>>,
+}
+
+impl CustomLeafElement {
+    fn new(width_dp: f32, height_dp: f32) -> Self {
+        Self {
+            width_dp,
+            height_dp,
+            mode: CustomLeafMode::Leaf,
+            leaf_runs: Rc::new(Cell::new(0)),
+            general_runs: Rc::new(Cell::new(0)),
+            seen_density: Rc::new(Cell::new(0.0)),
+            seen_hold_requests: Rc::new(RefCell::new(Vec::new())),
+        }
+    }
+}
+
+impl PartialEq for CustomLeafElement {
+    fn eq(&self, other: &Self) -> bool {
+        self.width_dp.to_bits() == other.width_dp.to_bits()
+            && self.height_dp.to_bits() == other.height_dp.to_bits()
+            && self.mode == other.mode
+            && Rc::ptr_eq(&self.leaf_runs, &other.leaf_runs)
+            && Rc::ptr_eq(&self.general_runs, &other.general_runs)
+            && Rc::ptr_eq(&self.seen_density, &other.seen_density)
+            && Rc::ptr_eq(&self.seen_hold_requests, &other.seen_hold_requests)
+    }
+}
+
+impl fmt::Debug for CustomLeafElement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CustomLeafElement")
+            .field("width_dp", &self.width_dp)
+            .field("height_dp", &self.height_dp)
+            .finish()
+    }
+}
+
+impl Hash for CustomLeafElement {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.width_dp.to_bits().hash(state);
+        self.height_dp.to_bits().hash(state);
+        self.mode.hash(state);
+        Rc::as_ptr(&self.leaf_runs).hash(state);
+        Rc::as_ptr(&self.general_runs).hash(state);
+        Rc::as_ptr(&self.seen_density).hash(state);
+        Rc::as_ptr(&self.seen_hold_requests).hash(state);
+    }
+}
+
+struct CustomLeafNode {
+    width_dp: f32,
+    height_dp: f32,
+    mode: CustomLeafMode,
+    leaf_runs: Rc<Cell<usize>>,
+    general_runs: Rc<Cell<usize>>,
+    seen_density: Rc<Cell<f32>>,
+    seen_hold_requests: Rc<RefCell<Vec<LeafHoldRequest>>>,
+    state: NodeState,
+}
+
+impl CustomLeafNode {
+    fn target_size(&self, density: f32) -> Size {
+        Size::new(self.width_dp * density, self.height_dp * density)
+    }
+
+    fn alignment_lines(&self, density: f32) -> AlignmentLines {
+        let baseline = 3.0 * density;
+        AlignmentLines::new(Some(baseline), Some(baseline + 4.0 * density))
+    }
+}
+
+impl DelegatableNode for CustomLeafNode {
+    fn node_state(&self) -> &NodeState {
+        &self.state
+    }
+}
+
+impl ModifierNode for CustomLeafNode {
+    fn as_layout_node(&self) -> Option<&dyn LayoutModifierNode> {
+        Some(self)
+    }
+
+    fn as_layout_node_mut(&mut self) -> Option<&mut dyn LayoutModifierNode> {
+        Some(self)
+    }
+}
+
+impl LayoutModifierNode for CustomLeafNode {
+    fn measure_leaf(
+        &self,
+        density: f32,
+        constraints: Constraints,
+        hold: LeafHoldRequest,
+    ) -> Option<LeafMeasureResult> {
+        self.leaf_runs.set(self.leaf_runs.get() + 1);
+        self.seen_density.set(density);
+        self.seen_hold_requests.borrow_mut().push(hold);
+        if self.mode == CustomLeafMode::DeferToMeasure {
+            return None;
+        }
+        let target = self.target_size(density);
+        let (width, height) = constraints.constrain(target.width, target.height);
+        let computed_hold = match hold {
+            LeafHoldRequest::Skip => None,
+            LeafHoldRequest::IfUnchanged | LeafHoldRequest::Compute => {
+                Some(ConstraintsHold::sized(width, height))
+            }
+        };
+        Some(
+            LeafMeasureResult::with_size(Size::new(width, height))
+                .with_alignment_lines(self.alignment_lines(density))
+                .with_hold(computed_hold),
+        )
+    }
+
+    fn measure(
+        &self,
+        context: &mut dyn ModifierNodeContext,
+        _measurable: &dyn FoundationMeasurable,
+        _constraints: Constraints,
+    ) -> LayoutModifierMeasureResult {
+        self.general_runs.set(self.general_runs.get() + 1);
+        let density = context.density();
+        LayoutModifierMeasureResult::with_size(self.target_size(density))
+            .with_alignment_lines(self.alignment_lines(density))
+    }
+
+    fn measure_hold(
+        &self,
+        _density: f32,
+        constraints: Constraints,
+        size: Size,
+        _wrapped: WrappedHold,
+    ) -> Option<ConstraintsHold> {
+        (constraints.min_width <= 0.0
+            && constraints.min_height <= 0.0
+            && size.width <= constraints.max_width
+            && size.height <= constraints.max_height)
+            .then_some(ConstraintsHold::sized(size.width, size.height))
+    }
+}
+
+impl ModifierNodeElement for CustomLeafElement {
+    type Node = CustomLeafNode;
+
+    fn create(&self) -> Self::Node {
+        CustomLeafNode {
+            width_dp: self.width_dp,
+            height_dp: self.height_dp,
+            mode: self.mode,
+            leaf_runs: Rc::clone(&self.leaf_runs),
+            general_runs: Rc::clone(&self.general_runs),
+            seen_density: Rc::clone(&self.seen_density),
+            seen_hold_requests: Rc::clone(&self.seen_hold_requests),
+            state: NodeState::new(),
+        }
+    }
+
+    fn update(&self, node: &mut Self::Node) {
+        node.width_dp = self.width_dp;
+        node.height_dp = self.height_dp;
+        node.mode = self.mode;
+        node.leaf_runs = Rc::clone(&self.leaf_runs);
+        node.general_runs = Rc::clone(&self.general_runs);
+        node.seen_density = Rc::clone(&self.seen_density);
+        node.seen_hold_requests = Rc::clone(&self.seen_hold_requests);
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        NodeCapabilities::LAYOUT
+    }
+}
+
+fn setup_custom_leaf_probe(
+    element_template: CustomLeafElement,
+) -> (
+    cranpose_ui::TestComposition,
+    HoldProbeParent,
+    cranpose_core::MutableState<Constraints>,
+    cranpose_core::MutableState<CustomLeafMode>,
+    cranpose_core::MutableState<bool>,
+) {
+    let probe = HoldProbeParent::new();
+    let probe_handle = probe.clone();
+    let slot = Rc::new(Cell::new(None));
+    let states = Rc::clone(&slot);
+    let comp = cranpose_ui::run_test_composition(move || {
+        let constraints =
+            cranpose_core::rememberMutableStateOf(|| Constraints::loose(200.0, 120.0));
+        let mode = cranpose_core::rememberMutableStateOf(|| CustomLeafMode::Leaf);
+        let wrap_padding = cranpose_core::rememberMutableStateOf(|| false);
+        states.set(Some((constraints, mode, wrap_padding)));
+        let mut element = element_template.clone();
+        element.mode = mode.get();
+        let modifier = if wrap_padding.get() {
+            Modifier::empty()
+                .padding(4.0)
+                .then(Modifier::with_element(element))
+        } else {
+            Modifier::with_element(element)
+        };
+        let probe = probe_handle.clone();
+        ProvideDensity(Density::new(2.0, 1.0), move || {
+            let (probe, modifier) = (probe.clone(), modifier.clone());
+            Layout(
+                Modifier::empty(),
+                ConstrainedHost(constraints.get()),
+                move || {
+                    let modifier = modifier.clone();
+                    Layout(Modifier::empty(), probe.clone(), move || {
+                        Layout(modifier.clone(), EmptyMeasurePolicy::new(), || {});
+                    });
+                },
+            );
+        });
+    });
+    let (constraints, mode, wrap_padding) = slot.take().expect("leaf states");
+    (comp, probe, constraints, mode, wrap_padding)
+}
+
+#[test]
+fn custom_layout_modifier_leaf_uses_measure_leaf_fast_path() {
+    // Runs without constructing any `TextModifierNode` to confirm the
+    // `LayoutModifierNode::measure_leaf` fast path works generically for any
+    // standalone leaf node.
+    let template = CustomLeafElement::new(15.0, 10.0);
+    let (mut comp, probe, constraints_state, _, _) = setup_custom_leaf_probe(template.clone());
+
+    // Frame 0: `measure_leaf` takes the fast path instead of `measure`.
+    layout_composition(&mut comp, VIEWPORT);
+    assert_eq!(
+        (
+            template.leaf_runs.get(),
+            template.general_runs.get(),
+            probe.runs.get(),
+        ),
+        (1, 0, 1)
+    );
+    assert_eq!(template.seen_density.get(), 2.0);
+    assert_eq!(
+        &*template.seen_hold_requests.borrow(),
+        &[LeafHoldRequest::IfUnchanged]
+    );
+    assert_eq!(
+        probe.seen.get(),
+        (
+            Size::new(30.0, 20.0),
+            AlignmentLines::new(Some(6.0), Some(14.0)),
+        ),
+    );
+
+    // Resizing inside the hold reuses Frame 0 without invoking `measure_leaf` or `measure`.
+    constraints_state.set(Constraints::loose(150.0, 90.0));
+    while comp.process_invalid_scopes().expect("recompose") {}
+    layout_composition(&mut comp, VIEWPORT);
+    assert_eq!(
+        (
+            template.leaf_runs.get(),
+            template.general_runs.get(),
+            probe.runs.get(),
+        ),
+        (1, 0, 1)
+    );
+
+    // Tightening below 30.0 breaks the hold and invokes `measure_leaf` with `Compute`.
+    constraints_state.set(Constraints::loose(24.0, 20.0));
+    while comp.process_invalid_scopes().expect("recompose") {}
+    layout_composition(&mut comp, VIEWPORT);
+    assert_eq!(
+        (
+            template.leaf_runs.get(),
+            template.general_runs.get(),
+            probe.runs.get(),
+        ),
+        (2, 0, 2)
+    );
+    assert_eq!(
+        &*template.seen_hold_requests.borrow(),
+        &[LeafHoldRequest::IfUnchanged, LeafHoldRequest::Compute]
+    );
+    assert_eq!(probe.seen.get().0, Size::new(24.0, 20.0));
+}
+
+#[test]
+fn custom_leaf_fallback_on_none_and_multi_node_chain() {
+    let template = CustomLeafElement::new(15.0, 10.0);
+    let (mut comp, probe, constraints_state, mode_state, wrap_padding_state) =
+        setup_custom_leaf_probe(template.clone());
+    layout_composition(&mut comp, VIEWPORT);
+
+    // Returning `None` from `measure_leaf` falls back to `measure` and centers broken sizes.
+    mode_state.set(CustomLeafMode::DeferToMeasure);
+    constraints_state.set(Constraints::tight(12.0, 8.0));
+    while comp.process_invalid_scopes().expect("recompose") {}
+    layout_composition(&mut comp, VIEWPORT);
+    assert_eq!(
+        (
+            template.leaf_runs.get(),
+            template.general_runs.get(),
+            probe.runs.get(),
+        ),
+        (2, 1, 2)
+    );
+    assert_eq!(probe.seen.get().0, Size::new(12.0, 8.0));
+
+    // Multi-modifier chain bypasses `OneNode` fast path and runs `measure` directly.
+    mode_state.set(CustomLeafMode::Leaf);
+    wrap_padding_state.set(true);
+    constraints_state.set(Constraints::loose(200.0, 120.0));
+    while comp.process_invalid_scopes().expect("recompose") {}
+    layout_composition(&mut comp, VIEWPORT);
+    assert_eq!(
+        (
+            template.leaf_runs.get(),
+            template.general_runs.get(),
+            probe.runs.get(),
+        ),
+        (2, 2, 3)
+    );
+    assert_eq!(
+        probe.seen.get(),
+        (
+            Size::new(38.0, 28.0),
+            AlignmentLines::new(Some(10.0), Some(18.0)),
+        ),
+    );
+}
+
+#[test]
+fn custom_leaf_skip_request_passes_through_fast_path() {
+    // Updating the node at unchanged constraints when no parent watches holds passes
+    // `LeafHoldRequest::Skip` into `measure_leaf`.
+    let skip_template = CustomLeafElement::new(12.0, 8.0);
+    let leaf_runs = Rc::clone(&skip_template.leaf_runs);
+    let general_runs = Rc::clone(&skip_template.general_runs);
+    let skip_requests = Rc::clone(&skip_template.seen_hold_requests);
+    let slot = Rc::new(Cell::new(None));
+    let states = Rc::clone(&slot);
+    let mut comp = cranpose_ui::run_test_composition(move || {
+        let width_dp = cranpose_core::rememberMutableStateOf(|| 12.0_f32);
+        states.set(Some(width_dp));
+        let mut element = skip_template.clone();
+        element.width_dp = width_dp.get();
+        Box(
+            Modifier::empty().size_points(100.0, 80.0),
+            BoxSpec::default(),
+            move || {
+                Layout(
+                    Modifier::with_element(element.clone()),
+                    EmptyMeasurePolicy::new(),
+                    || {},
+                );
+            },
+        );
+    });
+    let width = slot.take().expect("skip width state");
+    layout_composition(&mut comp, VIEWPORT);
+    width.set(20.0);
+    while comp.process_invalid_scopes().expect("recompose") {}
+    layout_composition(&mut comp, VIEWPORT);
+    assert_eq!((leaf_runs.get(), general_runs.get()), (2, 0));
+    assert_eq!(
+        &*skip_requests.borrow(),
+        &[LeafHoldRequest::IfUnchanged, LeafHoldRequest::Skip],
+        "same-constraint invalidation without hold watch passes LeafHoldRequest::Skip"
     );
 }
 

@@ -468,3 +468,54 @@ impl LayoutModifierMeasureResult {
         self
     }
 }
+
+/// How a standalone leaf layout modifier measure builds a [`crate::ConstraintsHold`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LeafHoldRequest {
+    /// Does not build a [`crate::ConstraintsHold`].
+    #[default]
+    Skip,
+    /// Builds a [`crate::ConstraintsHold`] when the node's own inputs did not
+    /// change in place since the previous measure.
+    IfUnchanged,
+    /// Builds a [`crate::ConstraintsHold`] unconditionally when the node can
+    /// provide one.
+    Compute,
+}
+
+/// Result of measuring a standalone leaf layout modifier that ignores its
+/// wrapped content.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LeafMeasureResult {
+    /// Size this modifier occupies, kept within the incoming constraints.
+    pub size: Size,
+    /// Explicit baselines in this modifier's coordinates; unspecified lines
+    /// are absent.
+    pub alignment_lines: crate::AlignmentLines,
+    /// Incoming constraints for which this measurement holds, or `None` when
+    /// it holds only for the constraints it was measured under.
+    pub hold: Option<crate::ConstraintsHold>,
+}
+
+impl LeafMeasureResult {
+    /// Creates a leaf measurement result of `size` with no baselines or hold.
+    pub fn with_size(size: Size) -> Self {
+        Self {
+            size,
+            alignment_lines: crate::AlignmentLines::default(),
+            hold: None,
+        }
+    }
+
+    /// Sets the explicit alignment lines in this modifier's coordinates.
+    pub fn with_alignment_lines(mut self, alignment_lines: crate::AlignmentLines) -> Self {
+        self.alignment_lines = alignment_lines;
+        self
+    }
+
+    /// Sets the incoming constraint hold for this measurement.
+    pub fn with_hold(mut self, hold: Option<crate::ConstraintsHold>) -> Self {
+        self.hold = hold;
+        self
+    }
+}
