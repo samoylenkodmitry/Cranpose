@@ -156,7 +156,7 @@ struct SnapshotStateObserverInner {
     apply_handle: RefCell<Option<crate::snapshot_v2::ObserverHandle>>,
     // The scopes whose states changed, which the flush task notifies, and
     // that task, with whether it is queued.
-    pending: RefCell<Vec<Rc<RefCell<ScopeEntry>>>>,
+    pending: RefCell<Vec<ScopeEntryRef>>,
     flush: Rc<dyn Fn() + 'static>,
     flush_queued: Cell<bool>,
     next_entry_id: Cell<usize>,
@@ -171,8 +171,7 @@ struct OwnedScopeIndexKey {
     value_hash: u64,
 }
 
-type ScopeEntryRef = Rc<RefCell<ScopeEntry>>;
-type ObservedScope = (usize, ScopeEntryRef);
+type ScopeEntryRef = Rc<ScopeSlot>;
 type OwnedScopeBucket = SmallVec<[ScopeEntryRef; 1]>;
 
 /// The shared `Rc` of each type of callback that captures nothing.
@@ -240,7 +239,7 @@ impl SnapshotStateObserverInner {
         };
         let pending_new = match existing_entry.as_ref() {
             Some(entry) => {
-                self.prepare_existing_entry(entry, &scope, callback);
+                self.prepare_existing_entry(&entry.entry, &scope, callback);
                 None
             }
             None => Some((scope, callback)),
@@ -362,8 +361,12 @@ impl SnapshotStateObserverInner {
         &self,
         prev_depth: usize,
         scope_key: OwnedScopeIndexKey,
-        entry: &Rc<RefCell<ScopeEntry>>,
+        entry: &ScopeEntryRef,
     ) {
+        if entry.removed.get() {
+            self.read_targets.clear_slot(prev_depth);
+            return;
+        }
         if self.read_targets.is_slot_empty(prev_depth) {
             let removed = self.remove_scope_entry_by_ptr(scope_key, entry);
             if let Some(removed) = removed {
@@ -394,15 +397,15 @@ impl SnapshotStateObserverInner {
         let observed = self.read_targets.take_slot(prev_depth);
         let entry_id = self.next_entry_id.get();
         self.next_entry_id.set(entry_id.wrapping_add(1));
-        let entry = Rc::new(RefCell::new(ScopeEntry::with_observed(
+        let entry = Rc::new(ScopeSlot::with_observed(
             entry_id, scope, on_changed, observed,
-        )));
+        ));
         self.owned_scopes
             .borrow_mut()
             .entry(scope_key)
             .or_default()
             .push(Rc::clone(&entry));
-        self.register_observed_ids(entry_id, &entry, &entry.borrow().observed);
+        self.register_observed_ids(entry_id, &entry, &entry.entry.borrow().observed);
     }
 
     fn with_no_observations<R>(&self, block: impl FnOnce() -> R) -> R {
@@ -445,6 +448,20 @@ impl SnapshotStateObserverInner {
         let owned = std::mem::take(&mut *self.owned_scopes.borrow_mut());
         let observed = std::mem::take(&mut *self.observed_to_scopes.borrow_mut());
         let pending = std::mem::take(&mut *self.pending.borrow_mut());
+        #[expect(
+            clippy::iter_over_hash_type,
+            reason = "clearing every entry sets independent removed and queued flags"
+        )]
+        for bucket in owned.values() {
+            for slot in bucket {
+                slot.removed.set(true);
+                slot.queued.set(false);
+            }
+        }
+        for slot in &pending {
+            slot.removed.set(true);
+            slot.queued.set(false);
+        }
         drop((owned, observed, pending));
     }
 
@@ -489,31 +506,23 @@ impl SnapshotStateObserverInner {
         &self,
         key: OwnedScopeIndexKey,
         scope: &T,
-    ) -> Option<Rc<RefCell<ScopeEntry>>>
+    ) -> Option<ScopeEntryRef>
     where
         T: Any + Eq + Hash + 'static,
     {
         self.owned_scopes.borrow().get(&key).and_then(|bucket| {
             bucket
                 .iter()
-                .find(|entry| entry.borrow().matches_scope(scope))
+                .find(|slot| slot.entry.borrow().matches_scope(scope))
                 .cloned()
         })
-    }
-
-    #[cfg(test)]
-    fn find_scope_entry<T>(&self, scope: &T) -> Option<Rc<RefCell<ScopeEntry>>>
-    where
-        T: Any + Eq + Hash + 'static,
-    {
-        self.find_scope_entry_by_key(owned_scope_index_key(scope), scope)
     }
 
     fn remove_scope_entry_by_ptr(
         &self,
         key: OwnedScopeIndexKey,
-        target: &Rc<RefCell<ScopeEntry>>,
-    ) -> Option<Rc<RefCell<ScopeEntry>>> {
+        target: &ScopeEntryRef,
+    ) -> Option<ScopeEntryRef> {
         let mut owned_scopes = self.owned_scopes.borrow_mut();
         let bucket = owned_scopes.get_mut(&key)?;
         let pos = bucket.iter().position(|entry| Rc::ptr_eq(entry, target))?;
@@ -529,7 +538,7 @@ impl SnapshotStateObserverInner {
         &self,
         like: &T,
         predicate: impl Fn(&T) -> bool,
-    ) -> SmallVec<[Rc<RefCell<ScopeEntry>>; 4]>
+    ) -> SmallVec<[ScopeEntryRef; 4]>
     where
         T: Any + Hash + 'static,
     {
@@ -552,10 +561,7 @@ impl SnapshotStateObserverInner {
         removed
     }
 
-    fn partition_scopes(
-        &self,
-        should_remove: impl Fn(&ScopeEntry) -> bool,
-    ) -> Vec<Rc<RefCell<ScopeEntry>>> {
+    fn partition_scopes(&self, should_remove: impl Fn(&ScopeEntry) -> bool) -> Vec<ScopeEntryRef> {
         let mut owned_scopes = self.owned_scopes.borrow_mut();
         let mut removed = Vec::new();
         owned_scopes.retain(|_, bucket| {
@@ -577,8 +583,8 @@ impl SnapshotStateObserverInner {
         for bucket in owned_scopes.values() {
             owned_bucket_cap += bucket.capacity();
             scopes_len += bucket.len();
-            for entry in bucket {
-                let entry = entry.borrow();
+            for slot in bucket {
+                let entry = slot.entry.borrow();
                 observed_state_count += entry.observed.len();
                 observed_state_capacity += entry.observed.capacity();
                 stateless_scope_count += usize::from(entry.observed.is_empty());
@@ -595,82 +601,67 @@ impl SnapshotStateObserverInner {
     }
 
     fn handle_apply(&self, modified: &[Rc<dyn StateObject>]) {
-        let should_flush = if let [state] = modified {
-            let observed_to_scopes = self.observed_to_scopes.borrow();
-            let Some(scopes) = observed_to_scopes.get(&state.object_id()) else {
-                return;
-            };
-            if scopes.is_empty() {
-                return;
-            }
-            let mut pending = self.pending.borrow_mut();
-            scopes.push_entries_into(&mut pending);
-            !pending.is_empty() && !self.flush_queued.get()
-        } else if modified.is_empty() {
+        if modified.is_empty() {
             return;
-        } else {
-            self.enqueue_many_states(modified)
-        };
-        if should_flush {
-            // One task notifies every scope in turn, as one task a scope would.
-            self.flush_queued.set(true);
-            (self.executor)(Rc::clone(&self.flush));
         }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn enqueue_many_states(&self, modified: &[Rc<dyn StateObject>]) -> bool {
-        let observed_to_scopes = self.observed_to_scopes.borrow();
-        let mut first_scopes: Option<&ObservedScopeBucket> = None;
-        let mut merged: Vec<ObservedScope> = Vec::new();
-        let mut scratch: Vec<ObservedScope> = Vec::new();
-        for state in modified {
-            let Some(scopes) = observed_to_scopes.get(&state.object_id()) else {
-                continue;
-            };
-            if scopes.is_empty() {
-                continue;
+        {
+            let observed_to_scopes = self.observed_to_scopes.borrow();
+            let mut pending = self.pending.borrow_mut();
+            for state in modified {
+                if let Some(scopes) = observed_to_scopes.get(&state.object_id()) {
+                    scopes.enqueue_into(&mut pending);
+                }
             }
-            if merged.is_empty() {
-                let Some(first) = first_scopes.take() else {
-                    first_scopes = Some(scopes);
-                    continue;
-                };
-                first.merge_into(&mut merged, &mut scratch);
-            }
-            scopes.merge_into(&mut merged, &mut scratch);
-        }
-        let mut pending = self.pending.borrow_mut();
-        if let Some(first) = first_scopes {
-            first.push_entries_into(&mut pending);
-        } else if !merged.is_empty() {
-            pending.reserve(merged.len());
-            for (_, entry) in merged {
-                pending.push(entry);
+            if pending.is_empty() || self.flush_queued.get() {
+                return;
             }
         }
-        !pending.is_empty() && !self.flush_queued.get()
+        // One task notifies every scope in turn, as one task a scope would.
+        self.flush_queued.set(true);
+        (self.executor)(Rc::clone(&self.flush));
     }
 
     // Notifies the scopes whose states changed since the flush task was
     // queued. The list keeps its storage for the next change.
     fn notify_pending(&self) {
+        struct PendingBatch {
+            slots: Vec<ScopeEntryRef>,
+            next: usize,
+        }
+        impl Drop for PendingBatch {
+            fn drop(&mut self) {
+                for slot in self.slots.get(self.next..).unwrap_or(&[]) {
+                    slot.queued.set(false);
+                }
+            }
+        }
+
         self.flush_queued.set(false);
-        let mut batch = std::mem::take(&mut *self.pending.borrow_mut());
-        for entry in batch.drain(..) {
-            if let Ok(entry) = entry.try_borrow() {
+        let mut batch = PendingBatch {
+            slots: std::mem::take(&mut *self.pending.borrow_mut()),
+            next: 0,
+        };
+        while batch.next < batch.slots.len() {
+            let index = batch.next;
+            batch.next += 1;
+            let slot = &batch.slots[index];
+            slot.queued.set(false);
+            if !slot.removed.get()
+                && let Ok(entry) = slot.entry.try_borrow()
+            {
                 entry.notify();
             }
         }
+        batch.slots.clear();
+        let slots = std::mem::take(&mut batch.slots);
         let mut pending = self.pending.borrow_mut();
         if pending.is_empty() {
-            *pending = batch;
+            *pending = slots;
         }
     }
 
-    fn replace_observed_ids(&self, entry: &Rc<RefCell<ScopeEntry>>, collected: &mut ObservedIds) {
-        let mut entry_mut = entry.borrow_mut();
+    fn replace_observed_ids(&self, entry: &ScopeEntryRef, collected: &mut ObservedIds) {
+        let mut entry_mut = entry.entry.borrow_mut();
         if entry_mut.observed.same_ids(collected) {
             entry_mut.observed.take_leases(collected);
             collected.clear();
@@ -687,7 +678,7 @@ impl SnapshotStateObserverInner {
     fn register_observed_ids(
         &self,
         entry_id: usize,
-        entry: &Rc<RefCell<ScopeEntry>>,
+        entry: &ScopeEntryRef,
         observed: &ObservedIds,
     ) {
         let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
@@ -703,8 +694,8 @@ impl SnapshotStateObserverInner {
         &self,
         entry_id: usize,
         observed: &ObservedIds,
-    ) -> SmallVec<[Rc<RefCell<ScopeEntry>>; MAX_OBSERVED_STATES]> {
-        let mut detached = SmallVec::<[Rc<RefCell<ScopeEntry>>; MAX_OBSERVED_STATES]>::new();
+    ) -> SmallVec<[ScopeEntryRef; MAX_OBSERVED_STATES]> {
+        let mut detached = SmallVec::<[ScopeEntryRef; MAX_OBSERVED_STATES]>::new();
         let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
         let mut emptied = SmallVec::<[ObjectId; MAX_OBSERVED_STATES]>::new();
         observed.for_each_id(|state_id| {
@@ -724,9 +715,10 @@ impl SnapshotStateObserverInner {
         detached
     }
 
-    fn unregister_entry(&self, entry: &Rc<RefCell<ScopeEntry>>) {
+    fn unregister_entry(&self, entry: &ScopeEntryRef) {
+        entry.removed.set(true);
         let (entry_id, observed) = {
-            let mut entry_mut = entry.borrow_mut();
+            let mut entry_mut = entry.entry.borrow_mut();
             let observed = std::mem::replace(&mut entry_mut.observed, ObservedIds::new());
             (entry_mut.id, observed)
         };
@@ -738,12 +730,12 @@ impl SnapshotStateObserverInner {
 // Moves the scopes of `bucket` that `should_remove` picks to `removed`.
 fn take_matching(
     bucket: &mut OwnedScopeBucket,
-    removed: &mut impl Extend<Rc<RefCell<ScopeEntry>>>,
+    removed: &mut impl Extend<ScopeEntryRef>,
     should_remove: impl Fn(&ScopeEntry) -> bool,
 ) {
     let mut index = 0;
     while index < bucket.len() {
-        let remove = should_remove(&bucket[index].borrow());
+        let remove = should_remove(&bucket[index].entry.borrow());
         if remove {
             removed.extend([bucket.swap_remove(index)]);
         } else {
@@ -767,6 +759,27 @@ where
     *map = rebuilt;
 }
 
+struct ScopeSlot {
+    queued: Cell<bool>,
+    removed: Cell<bool>,
+    entry: RefCell<ScopeEntry>,
+}
+
+impl ScopeSlot {
+    fn with_observed(
+        id: usize,
+        scope: Box<dyn Any>,
+        on_changed: Rc<dyn ScopeChangedCallback>,
+        observed: ObservedIds,
+    ) -> Self {
+        Self {
+            queued: Cell::new(false),
+            removed: Cell::new(false),
+            entry: RefCell::new(ScopeEntry::with_observed(id, scope, on_changed, observed)),
+        }
+    }
+}
+
 struct ScopeEntry {
     id: usize,
     scope: Box<dyn Any>,
@@ -787,26 +800,6 @@ impl ScopeEntry {
             on_changed,
             observed,
         }
-    }
-
-    #[cfg(test)]
-    fn new<T>(id: usize, scope: T, on_changed: Rc<dyn ScopeChangedCallback>) -> Self
-    where
-        T: Any + 'static,
-    {
-        Self::with_observed(id, Box::new(scope), on_changed, ObservedIds::new())
-    }
-
-    #[cfg(test)]
-    fn update<T>(&mut self, new_scope: &T, on_changed: Rc<dyn ScopeChangedCallback>)
-    where
-        T: Any + Clone + 'static,
-    {
-        match self.scope.downcast_mut::<T>() {
-            Some(stored) => stored.clone_from(new_scope),
-            None => self.scope = Box::new(new_scope.clone()),
-        }
-        self.on_changed = on_changed;
     }
 
     fn matches_scope<T>(&self, scope: &T) -> bool

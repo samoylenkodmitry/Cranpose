@@ -233,13 +233,7 @@ trait PolicyUpdate {
 impl<P: MeasurePolicy + Clone + PartialEq> PolicyUpdate for P {
     #[inline]
     fn held(&self) -> StoredMeasurePolicy {
-        if std::any::TypeId::of::<P>()
-            == std::any::TypeId::of::<crate::layout::policies::EmptyMeasurePolicy>()
-        {
-            StoredMeasurePolicy::empty()
-        } else {
-            held_policy(self)
-        }
+        held_policy(self)
     }
 
     #[inline]

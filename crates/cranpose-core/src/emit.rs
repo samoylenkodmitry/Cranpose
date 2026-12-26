@@ -533,29 +533,24 @@ impl Composer {
         source: crate::Key,
         init: impl FnOnce() -> N,
     ) -> NodeId {
-        if let Some(found) = self.with_slot_session_mut(|slots| slots.peek_node_for_emit(source, 0))
-            && let Ok((id, ())) = self.try_reuse_emitted_node::<N, (), ()>(
-                source,
-                found,
-                (),
-                noop_on_reuse::<N> as fn((), &mut N),
-            )
-        {
-            return id;
-        }
-        self.emit_new_node::<N, ()>(source, |applier, mount_parent| {
-            let emitted = if let Some(memory) = applier.as_memory_applier_mut() {
-                memory.create_typed(init, mount_parent)
-            } else {
-                let id = applier.create(Box::new(init()));
-                EmittedNode {
-                    id,
-                    generation: applier.node_generation(id),
-                    mounted_under: None,
-                }
-            };
-            (emitted, ())
-        })
+        self.emit_node_with::<N, (), ()>(
+            source,
+            (),
+            |(), applier, mount_parent| {
+                let emitted = if let Some(memory) = applier.as_memory_applier_mut() {
+                    memory.create_typed(init, mount_parent)
+                } else {
+                    let id = applier.create(Box::new(init()));
+                    EmittedNode {
+                        id,
+                        generation: applier.node_generation(id),
+                        mounted_under: None,
+                    }
+                };
+                (emitted, ())
+            },
+            noop_on_reuse::<N> as fn((), &mut N),
+        )
         .0
     }
 

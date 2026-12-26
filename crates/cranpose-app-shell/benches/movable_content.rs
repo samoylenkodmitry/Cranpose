@@ -4,7 +4,12 @@
     reason = "a benchmark prints its measurements and steady-ledger phase markers"
 )]
 
-use std::{cell::Cell, hint::black_box, rc::Rc, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    hint::black_box,
+    rc::Rc,
+    time::Instant,
+};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{
@@ -26,9 +31,12 @@ mod graph_renderer;
 use graph_renderer::GraphRenderer;
 #[path = "support/ledger_alloc.rs"]
 mod ledger_alloc;
+#[path = "support/observer_many_states.rs"]
+mod observer_many_states;
 #[path = "support/recomposed_closures.rs"]
 mod recomposed_closures;
 use ledger_alloc::{LEDGER, LedgerRegion, PhaseCalls};
+use observer_many_states::ObserverManyStatesRoot;
 use recomposed_closures::{Captures, ClosuresRoot};
 
 const DEFAULT_WARMUP: usize = 32;
@@ -100,10 +108,11 @@ enum BenchCase {
     FrontEightParts,
     EqualClosures,
     ChangedClosures,
+    ObserverManyStates,
 }
 
 impl BenchCase {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::LazyMovableScroll,
         Self::LazyMovableHeavy,
         Self::LazyContextMenuScroll,
@@ -121,6 +130,7 @@ impl BenchCase {
         Self::FrontEightParts,
         Self::EqualClosures,
         Self::ChangedClosures,
+        Self::ObserverManyStates,
     ];
 
     fn name(self) -> &'static str {
@@ -142,6 +152,7 @@ impl BenchCase {
             Self::FrontEightParts => "front_eight_parts",
             Self::EqualClosures => "equal_closures",
             Self::ChangedClosures => "changed_closures",
+            Self::ObserverManyStates => "observer_many_states",
         }
     }
 
@@ -164,6 +175,7 @@ impl BenchCase {
             "front_eight_parts" => Some(Self::FrontEightParts),
             "equal_closures" => Some(Self::EqualClosures),
             "changed_closures" => Some(Self::ChangedClosures),
+            "observer_many_states" => Some(Self::ObserverManyStates),
             _ => None,
         }
     }
@@ -226,6 +238,10 @@ enum Driver {
         nested: Rc<Cell<Option<MutableState<usize>>>>,
         steps_left: Cell<usize>,
     },
+    ManyStates {
+        states: Vec<MutableState<usize>>,
+        next: Cell<usize>,
+    },
 }
 
 impl Driver {
@@ -264,6 +280,20 @@ impl Driver {
                     step_once::<WARMUP>(shell, if left > NESTED_STEPS { step } else { nested });
                 }
             },
+            Self::ManyStates { states, next } => {
+                let value = next.get() + 1;
+                next.set(value);
+                shell.app_context().enter(|| {
+                    let snapshot = cranpose_core::snapshot_v2::take_mutable_snapshot(None, None);
+                    snapshot.enter(|| {
+                        for state in states {
+                            state.set(value);
+                        }
+                    });
+                    snapshot.apply().check();
+                });
+                update_shell::<WARMUP>(shell);
+            }
         }
     }
 }
@@ -798,7 +828,44 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::FrontEightParts
         | BenchCase::EqualClosures
         | BenchCase::ChangedClosures => start_stepped_shell(case, key, (width, height)),
+        BenchCase::ObserverManyStates => start_many_states_shell(key, (width, height)),
     }
+}
+
+fn start_many_states_shell(
+    key: Key,
+    (width, height): (u32, u32),
+) -> (AppShell<GraphRenderer>, Driver) {
+    cranpose_ui::set_idle_prefetch_passes(false);
+    let states_handle: Rc<RefCell<Vec<MutableState<usize>>>> = Rc::new(RefCell::new(Vec::new()));
+    let captured = Rc::clone(&states_handle);
+    let mut shell = AppShell::new_with_size(
+        GraphRenderer::default(),
+        key,
+        move || ObserverManyStatesRoot(Rc::clone(&captured)),
+        (width, height),
+        (width as f32, height as f32),
+    );
+    shell.update();
+    let states = std::mem::take(&mut *states_handle.borrow_mut());
+    assert_eq!(
+        states.len(),
+        1_000,
+        "observer_many_states captures 1,000 states"
+    );
+    assert!(
+        states
+            .iter()
+            .all(|state| state.as_state().has_subscribers()),
+        "every state in observer_many_states is observed by the draw observer",
+    );
+    (
+        shell,
+        Driver::ManyStates {
+            states,
+            next: Cell::new(0),
+        },
+    )
 }
 
 // The shell of a case whose frames step a state of its root: the unordered
