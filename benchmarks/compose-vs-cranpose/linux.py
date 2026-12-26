@@ -117,7 +117,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from app_size import artifact_bytes
-from browser import FIRST_FRAME_READER_VERSION
+from browser import FIRST_FRAME_READER_VERSION, PAGE_FILES
 import desktop
 import pictures
 import run_cleanup
@@ -1872,7 +1872,7 @@ def main():
                      'requested_presents': list(args.presents),
                      'display': mode, 'display_hz': report_refresh_hz(legs, xrandr), 'driver': driver_name(legs),
                      'update_reader': UPDATE_READER_VERSION, 'first_frame_reader': FIRST_FRAME_READER_VERSION,
-                     'scale': args.scale, 'mangohud': mangohud_version(),
+                     'page_files': PAGE_FILES, 'scale': args.scale, 'mangohud': mangohud_version(),
                      'mangohud_config': {present: mangohud_config('LEG_FOLDER', present) for present in args.presents}},
         'display': {'name': args.display, 'mode': mode, 'outputs': found, 'scanout': scans_out(found)},
         'scenarios': scenarios,

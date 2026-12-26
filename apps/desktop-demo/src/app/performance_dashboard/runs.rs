@@ -82,6 +82,10 @@ pub struct PerfProtocol {
     // line).
     #[serde(default)]
     pub first_frame_reader: Option<u32>,
+    // How the harness sent a page's files: `PAGE_FILES` of the benchmark's
+    // `browser.py`. A run without it sent them as they are on the disk.
+    #[serde(default)]
+    pub page_files: Option<String>,
     // How an Android run puts its presents on the clock of the start command
     // (2 = by the phone's two clocks read at one moment; before it, by its
     // latency polls).
