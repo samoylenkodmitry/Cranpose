@@ -540,6 +540,7 @@ impl RendererFrontend {
     ) -> LayerIndex {
         let store = self.scene.store();
         let root_layer = store.root_layer().expect("the scene has a root");
+        let records = records && std::env::var_os("PROBE_NO_SHOWN").is_none();
         let shown = records.then_some(&mut self.root_shown);
         match cull {
             Some(region) => {

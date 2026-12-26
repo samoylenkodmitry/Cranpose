@@ -287,7 +287,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let scene = segment.scene;
         let scale = segment.scale;
         let draw_texts = Texts::under(&renderer.ablation) == Texts::Drawn;
-        for (op_index, &op) in segment.ops.iter().enumerate() {
+        for (op_index, &op) in op_items::probe_cut(segment.ops).iter().enumerate() {
             match op.kind() {
                 DrawOpKind::Run(index) => {
                     let draw = scene.run(index);

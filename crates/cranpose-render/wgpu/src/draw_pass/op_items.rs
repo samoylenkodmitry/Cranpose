@@ -300,7 +300,7 @@ pub(crate) fn segment_draws_anything(target: PassTarget<'_>, segment: &PassSegme
 }
 
 // PROBE: the first ops alone, as many as PROBE_ENCODE_OPS names.
-fn probe_cut(ops: &[DrawOp]) -> &[DrawOp] {
+pub(super) fn probe_cut(ops: &[DrawOp]) -> &[DrawOp] {
     static MOST: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
         std::env::var("PROBE_ENCODE_OPS").ok().and_then(|n| n.parse().ok()).unwrap_or(usize::MAX)
     });
