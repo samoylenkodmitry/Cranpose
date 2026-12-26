@@ -774,22 +774,19 @@ where
         });
     }
 
-    /// Returns true if the primary surface owes the display a frame: stale
-    /// pixels, or a renderer that has not warmed its swapchain yet.
-    ///
-    /// An app that merely holds an open `next_frame()` await - a game loop, a
-    /// polling effect - keeps [`Self::needs_update`] true forever without
-    /// changing a single pixel. Such an app must still be *ticked* every frame,
-    /// but the frame it produces is byte-identical to the last one, and
-    /// presenting it costs a full swapchain rotation and pins the panel at its
-    /// maximum refresh rate. Callers pair this with
-    /// [`FrameUpdateResult::visual_changed`] from the update they just ran,
-    /// which reports the work that update actually did.
-    /// Note: Cursor blink is now timer-based and uses WaitUntil scheduling, not continuous redraw.
+    /// Whether the primary surface owes the display a frame: stale pixels, or a
+    /// renderer with work of its own to end. An open `next_frame()` await owes
+    /// none: its frame may equal the last one, and presenting that costs a
+    /// swapchain rotation at the panel's highest rate. Callers pair this with
+    /// [`FrameUpdateResult::visual_changed`] of the update that they just ran.
     pub fn needs_redraw(&self) -> bool {
-        self.app
-            .app_context
-            .enter(|| self.surfaces[0].needs_redraw_in_context(&self.app))
+        (self.app.app_context).enter(|| self.surfaces[0].needs_redraw_in_context(&self.app))
+    }
+
+    /// Whether the content of the primary surface is stale. In contrast to
+    /// [`Self::needs_redraw`] this leaves out what the renderer asks for itself.
+    pub fn has_stale_content(&self) -> bool {
+        (self.app.app_context).enter(|| self.surfaces[0].has_stale_content_in_context(&self.app))
     }
 
     /// Marks the primary surface as dirty, indicating a redraw is needed.

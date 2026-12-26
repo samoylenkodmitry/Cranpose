@@ -216,7 +216,9 @@ fn start_pending_frame(
 ) -> (bool, bool) {
     let on_screen = resources.has_surface();
     let surface_dirty = resources.surface_dirty || mode == FrameStartMode::Initial;
-    if surface_dirty || shell.needs_redraw() {
+    // A frame for the renderer alone may find nothing to draw. An unpaced loop
+    // would start the next one at once.
+    if surface_dirty || shell.has_stale_content() {
         pacer.note_visual_work();
     }
     let frame_due = on_screen
@@ -251,13 +253,21 @@ pub(super) fn publish_to_present_thread(
         }
         cranpose_render_wgpu::PublishOutcome::NoGraph
         | cranpose_render_wgpu::PublishOutcome::NoCredit => {
-            frame_pacer.note_empty_frame(
-                super::frame_telemetry::monotonic_nanos(),
-                super::vsync::last_vsync_ns(),
-                super::frame_driver::vsync_period_ns(),
-            );
-            frame_telemetry.note_idle_iteration();
+            note_empty_frame(frame_pacer, frame_telemetry);
             AndroidPresentResult::Skipped
         }
     }
+}
+
+// Notes a frame that left the screen as it was.
+pub(super) fn note_empty_frame(
+    pacer: &mut FramePacer,
+    telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
+) {
+    pacer.note_empty_frame(
+        super::frame_telemetry::monotonic_nanos(),
+        super::vsync::last_vsync_ns(),
+        super::frame_driver::vsync_period_ns(),
+    );
+    telemetry.note_idle_iteration();
 }
