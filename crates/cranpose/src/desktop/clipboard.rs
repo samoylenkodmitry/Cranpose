@@ -161,13 +161,13 @@ fn write_arboard(
     if let Some(html) = &data.html {
         return clipboard
             .set()
-            .html(html, data.text.as_deref())
+            .html(html.as_str(), data.text.as_deref())
             .map_err(|error| ClipboardError::Failed(error.to_string()));
     }
     if let Some(text) = &data.text {
         return clipboard
             .set()
-            .text(text)
+            .text(text.as_str())
             .map_err(|error| ClipboardError::Failed(error.to_string()));
     }
     Err(ClipboardError::Empty)
