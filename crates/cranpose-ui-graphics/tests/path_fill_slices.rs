@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use cranpose_ui_graphics::{
-    Brush, Color, CommandRecording, DrawPrimitive, DrawScope, DrawScopeDefault, DrawStyle, Path,
-    Point, Size, Stroke, StrokeCap, StrokeJoin, TileMode, Trapezoid,
+    Brush, Color, CommandRecording, DashPathEffect, DrawPrimitive, DrawScope, DrawScopeDefault,
+    DrawStyle, Path, Point, Rect, Size, Stroke, StrokeCap, StrokeJoin, TileMode, Trapezoid,
 };
 
 const FRAME: f32 = 128.0;
@@ -358,6 +358,63 @@ fn paths_of_one_recording_lie_side_by_side_as_each_does_alone() {
         expected
     );
     assert_eq!(sides.len(), shapes.sides().len());
+}
+
+// Jetpack Compose draws a path from a point to the same point as a dot with a
+// round cap, as a square with a square cap and as nothing with a butt cap.
+#[test]
+fn a_stroke_with_no_length_draws_its_caps_alone() {
+    for paint in [Color::WHITE, Color(1.0, 1.0, 1.0, 0.5)] {
+        for cap in [StrokeCap::Butt, StrokeCap::Square, StrokeCap::Round] {
+            for join in [StrokeJoin::Miter, StrokeJoin::Round] {
+                let stroke = Stroke {
+                    cap,
+                    join,
+                    ..Stroke::new(6.0)
+                };
+                for count in 1..=3 {
+                    let mut path = Path::new();
+                    add_line(&mut path, &vec![(40.0, 60.0); count]);
+                    let style = DrawStyle::Stroke(stroke);
+                    let recording = recorded(&[&path], &Brush::solid(paint), style);
+                    // A path that only moves to a point has no segment to cap.
+                    let draws = count > 1 && cap != StrokeCap::Butt;
+                    let name = format!("{count} points with {stroke:?} in {paint:?}");
+                    assert_eq!(recording.shapes().len(), usize::from(draws), "{name}");
+                    let reach = |bounds: Rect| {
+                        [bounds.x, bounds.y, bounds.width, bounds.height].map(f32::round)
+                    };
+                    let caps = draws.then_some([37.0, 57.0, 6.0, 6.0]);
+                    assert_eq!(recording.bounds().map(reach), caps, "{name}");
+                }
+            }
+        }
+    }
+}
+
+// Jetpack Compose draws a dash with no length as a dot, the first one at the
+// start of the path.
+#[test]
+fn dashes_with_no_length_draw_a_dotted_line() {
+    for paint in [Color::WHITE, Color(1.0, 1.0, 1.0, 0.5)] {
+        let stroke = Stroke {
+            cap: StrokeCap::Round,
+            join: StrokeJoin::Round,
+            ..Stroke::new(6.0)
+        };
+        let mut path = Path::new();
+        add_line(&mut path, &[(30.0, 60.0), (80.0, 60.0)]);
+        let dashes = DashPathEffect::new(&[0.0, 10.0], 0.0);
+        let style = DrawStyle::DashedStroke(stroke, dashes);
+        let recording = recorded(&[&path], &Brush::solid(paint), style);
+        let bounds = recording.bounds().expect("the line has dots");
+        assert_eq!(
+            [bounds.x, bounds.width].map(f32::round),
+            [27.0, 46.0],
+            "{paint:?}"
+        );
+        assert_eq!(recording.shapes().len(), 5, "{paint:?}");
+    }
 }
 
 #[test]
