@@ -21,11 +21,12 @@ const _: () = assert!(
     "TextLayoutBody stays a single pointer (8 B)"
 );
 
-/// A handle to a [`TextLayoutBody`] held by a shared layout cache.
+/// A handle to a [`TextLayoutBody`] held by a shared layout cache or by a
+/// pool of retired layouts.
 ///
 /// While at least one `CachedBody` is alive for a body,
-/// [`TextLayoutBody::is_in_shared_cache`] returns `true` so callers do not
-/// retire that body into a reuse pool while the cache still retains it.
+/// [`TextLayoutBody::is_in_shared_cache`] returns `true`, so no caller
+/// retires a body that the cache still retains or that the pool holds.
 #[derive(Debug)]
 pub struct CachedBody(TextLayoutBody);
 
@@ -90,7 +91,7 @@ impl TextLayoutBody {
     }
 
     /// Whether any [`CachedBody`] handle currently retains this body in a
-    /// shared layout cache.
+    /// shared layout cache or in a pool of retired layouts.
     #[inline]
     pub fn is_in_shared_cache(&self) -> bool {
         self.0.lines.is_in_shared_cache()
