@@ -688,18 +688,17 @@ impl EffectRenderer {
         let effect_texture_bind_group_layout = OffscreenPool::texture_bind_group_layout(device);
         let effect_uniform_bind_group_layout = OffscreenPool::uniform_bind_group_layout(device);
 
-        let blur_uniform_bind_group_layout = crate::offscreen::dynamic_uniform_layout(
-            device,
+        let uniform_layout =
+            |label, stages| crate::offscreen::dynamic_uniform_layout(device, label, stages);
+        let blur_uniform_bind_group_layout = uniform_layout(
             "Blur Uniform Bind Group Layout",
             wgpu::ShaderStages::FRAGMENT,
         );
-        let offset_uniform_bind_group_layout = crate::offscreen::dynamic_uniform_layout(
-            device,
+        let offset_uniform_bind_group_layout = uniform_layout(
             "Offset Uniform Bind Group Layout",
             wgpu::ShaderStages::FRAGMENT,
         );
-        let blit_uniform_bind_group_layout = crate::offscreen::dynamic_uniform_layout(
-            device,
+        let blit_uniform_bind_group_layout = uniform_layout(
             "Blit Uniform Bind Group Layout",
             wgpu::ShaderStages::VERTEX_FRAGMENT,
         );
