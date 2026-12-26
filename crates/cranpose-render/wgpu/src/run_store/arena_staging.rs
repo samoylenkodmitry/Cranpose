@@ -4,14 +4,14 @@ use cranpose_ui_graphics::{
 };
 
 use super::{
-    ArenaUpload, BRUSH_CHUNK, DrawnSegment, PLACEMENT_CHUNK, PathLayout, PlacementData,
-    RunBufferMode, RunDrawCall, STOP_CHUNK,
+    ArenaUpload, BRUSH_CHUNK, DrawnSegment, FoldedPlacement, PLACEMENT_CHUNK, PathLayout,
+    PlacementData, RunBufferMode, RunDrawCall, STOP_CHUNK,
     occlusion_cut::OcclusionCut,
     painted_stops,
     path_row::PathRow,
     record_frame::{frame_strokes, frames_strokes, joined_vertices},
     record_order::{RecordOrder, laid, push},
-    table_index,
+    snapped_offset, table_index,
 };
 use crate::{
     ablation::Ablation,
@@ -69,6 +69,9 @@ pub(crate) struct ArenaStaging {
     cut: OcclusionCut,
     peaks: StagingPeaks,
 }
+
+// How many of the last placements a folded one is looked up among.
+const FOLDED_LOOK_BACK: usize = 8;
 
 impl ArenaStaging {
     pub(super) fn note_lens(&mut self) {
@@ -338,16 +341,8 @@ impl ArenaStaging {
                 let idx = self.plain_zero_placement(root_scale, skip);
                 return (idx, Some(p.offset));
             }
-            let mut candidate = PlacementData::of(p, root_scale, turn, shift).with_depth_skip(skip);
-            let fold_offset = cranpose_ui_graphics::Point {
-                x: candidate.offset[0],
-                y: candidate.offset[1],
-            };
-            candidate.offset = [0.0, 0.0];
-            // Solid non-gradient records never sample `dither_origin`.
-            candidate.dither_origin = [0.0, 0.0];
-            let idx = self.dedup_folded_placement(candidate);
-            return (idx, Some(fold_offset));
+            let idx = self.folded_placement(p, root_scale, skip);
+            return (idx, Some(snapped_offset(p, root_scale)));
         }
         let idx = self.placements.len() as u32;
         let placement = PlacementData::of(&run.placement, root_scale, turn, shift);
@@ -621,15 +616,20 @@ impl ArenaStaging {
         idx
     }
 
-    fn dedup_folded_placement(&mut self, candidate: PlacementData) -> u32 {
-        let candidate_bytes = bytemuck::bytes_of(&candidate);
-        for (i, existing) in self.placements.iter().enumerate().rev().take(8) {
-            if bytemuck::bytes_of(existing) == candidate_bytes {
-                return table_index(i);
-            }
+    // The entry of `placement` for records that carry its offset: one of the
+    // last entries, or a new one.
+    #[inline(never)]
+    fn folded_placement(&mut self, placement: &Placement, root_scale: f32, skip: u32) -> u32 {
+        let folded = FoldedPlacement::of(placement, root_scale, skip);
+        let first = self.placements.len().saturating_sub(FOLDED_LOOK_BACK);
+        let same = self.placements[first..]
+            .iter()
+            .rposition(|placement| folded.is(placement));
+        if let Some(at) = same {
+            return table_index(first + at);
         }
         let idx = table_index(self.placements.len());
-        self.placements.push(candidate);
+        self.placements.push(folded.data());
         idx
     }
 }

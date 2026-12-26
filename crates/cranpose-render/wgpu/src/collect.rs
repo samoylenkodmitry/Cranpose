@@ -7,7 +7,7 @@ use cranpose_render_common::{
     layer_shadow::ShadowLight,
     layer_transform::layer_uniform_scale,
     primitive_emit::resolve_clip,
-    scene_store::{self, ItemRef, LayerRef},
+    scene_store::{ItemRef, LayerRef},
     space::SeenDoor,
 };
 use cranpose_ui_graphics::{
@@ -29,6 +29,7 @@ use crate::{
 
 mod backdrop_space;
 mod child_extras;
+mod even_transform;
 mod isolated_rounding;
 mod layer_motion;
 mod owned_leaf;
@@ -43,6 +44,8 @@ mod space_children;
 mod walk_light;
 use backdrop_space::{push_backdrop_child, resting_glass_effects};
 pub(crate) use child_extras::{ChildExtras, ExtrasIndex};
+use even_transform::{AFFINE_TOLERANCE, placed_translation};
+pub(crate) use even_transform::{direct_translation, similarity_scale, uniform_scale_translation};
 use isolated_rounding::{isolated_rounding, rounded_content_key};
 use layer_motion::HeldRaster;
 pub(crate) use layer_motion::LayerMotion;
@@ -65,8 +68,6 @@ use shown::{
 pub(crate) use shown::{ShownArea, ShownRecord};
 use space_children::collect_space_children;
 use walk_light::WalkLight;
-
-const AFFINE_TOLERANCE: f32 = 1e-4;
 
 /// An isolated child composited into its parent at `z_index`: its content is
 /// rendered into its own texture, then drawn with `transform`, `alpha`,
@@ -192,45 +193,6 @@ struct WalkSettings<'s> {
     retained: Option<RetainedCollect<'s>>,
 }
 
-pub(crate) fn direct_translation(transform: ProjectiveTransform) -> Option<Point> {
-    uniform_scale_translation(transform)
-        .filter(|(scale, _)| (scale - 1.0).abs() <= AFFINE_TOLERANCE)
-        .map(|(_, translation)| translation)
-}
-
-pub(crate) fn uniform_scale_translation(transform: ProjectiveTransform) -> Option<(f32, Point)> {
-    let matrix = transform.matrix();
-    let scale = matrix[0][0];
-    if scale <= 0.0
-        || (matrix[1][1] - scale).abs() > AFFINE_TOLERANCE
-        || matrix[0][1].abs() > AFFINE_TOLERANCE
-        || matrix[1][0].abs() > AFFINE_TOLERANCE
-        || matrix[2][0].abs() > AFFINE_TOLERANCE
-        || matrix[2][1].abs() > AFFINE_TOLERANCE
-        || (matrix[2][2] - 1.0).abs() > AFFINE_TOLERANCE
-    {
-        return None;
-    }
-    Some((scale, Point::new(matrix[0][2], matrix[1][2])))
-}
-
-/// The scale of a `transform` that only scales evenly, turns and moves:
-/// affine, with a linear part that is an orthonormal one times the scale.
-/// Content drawn at that scale under the rest of the transform resamples
-/// nothing.
-pub(crate) fn similarity_scale(transform: ProjectiveTransform) -> Option<f32> {
-    let [[a, b, _], [c, d, _], perspective] = transform.matrix();
-    let near = |value: f32, target: f32| (value - target).abs() <= AFFINE_TOLERANCE;
-    let squared = a * a + c * c;
-    (near(perspective[0], 0.0)
-        && near(perspective[1], 0.0)
-        && near(perspective[2], 1.0)
-        && squared.is_normal()
-        && near((b * b + d * d) / squared, 1.0)
-        && near((a * b + c * d) / squared, 0.0))
-    .then(|| squared.sqrt())
-}
-
 /// The scale a layer whose transform scales by `scale` draws its content at
 /// in place, against its parent's, for a layer rasterized at `raster_scale`:
 /// one that keeps content's size draws it at the parent's scale, and one
@@ -345,11 +307,7 @@ enum Placement {
 
 fn child_placement(visit: &Visit<'_>, raster_scale: RasterScale) -> Placement {
     let layer = visit.layer;
-    let translation = match layer.placement() {
-        scene_store::Placement::At(origin) => Some(origin),
-        scene_store::Placement::By(transform) => direct_translation(transform),
-    };
-    let Some(translation) = translation else {
+    let Some(translation) = placed_translation(layer.placement()) else {
         return Placement::Isolated;
     };
     if layer.needs_surface_with(visit.graphics) {
