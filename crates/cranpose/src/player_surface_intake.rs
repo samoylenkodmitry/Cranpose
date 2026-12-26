@@ -133,11 +133,15 @@ pub(crate) fn pump_with(
     shown: MutableState<Option<Painter>>,
     intake: impl FnMut(&DecodedFrames, &mut FramePresenter) + 'static,
 ) {
-    // A lost device gives a new context, which makes a new converter
+    // A lost device gives a new context, which makes a new converter. Clear the shown painter
+    // only when the GPU context changes, not when `frames` switches to a new decoder on the same
+    // device (e.g. resolution change or playlist transition), avoiding a blank flash.
     let gpu: Gpu = gpu();
-    LaunchedEffect((frames.clone(), gpu.clone()), async move |scope| {
+    LaunchedEffect(gpu.clone(), async move |_| {
         // A painter of the old context's textures does not draw on the new device
         shown.set(None);
+    });
+    LaunchedEffect((frames.clone(), gpu.clone()), async move |scope| {
         let mut presenter = FramePresenter {
             shown,
             converter: converter_of(&gpu),
