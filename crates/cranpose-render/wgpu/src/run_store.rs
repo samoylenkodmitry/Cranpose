@@ -4,7 +4,7 @@ use cranpose_core::collections::map::{Entry, HashMap};
 use cranpose_render_common::graph::DrawCommandId;
 use cranpose_ui_graphics::{
     ARC_BUCKETS, BrushRecord, FRAGMENT_KIND_ARC, GradientStopRecord, RecordLane, RecordSegment,
-    ShapeRecordBody, ShapeRecordCurve, band_class_segments,
+    ShapeRecordBody, ShapeRecordCurve, SliceSide, band_class_segments,
 };
 
 use crate::{
@@ -25,7 +25,7 @@ pub(crate) const PLACEMENT_CHUNK: usize = 64; // 10 KB of a WebGL 2 block's sure
 
 // Large runs whose recording settles across frames keep retained GPU buffers;
 // smaller or newly changing runs stay in the frame arena to share a draw.
-pub(crate) const STORE_RUN_MIN_RECORDS: u32 = 64;
+const STORE_RUN_MIN_WEIGHT: usize = 64;
 const STORE_IDLE_FRAMES: u64 = 120;
 const STORES_RUNS: bool = cfg!(not(target_arch = "wasm32"));
 const INITIAL_ARENA_RECORDS: usize = 1024;
@@ -36,10 +36,12 @@ const INITIAL_PLACEMENTS: usize = 64;
 mod arena_generation;
 mod arena_staging;
 mod arena_tables;
+mod arena_upload;
 mod draw_call;
 mod empty_tables;
 mod occlusion_cut;
 mod paint;
+mod path_row;
 mod placement_data;
 mod record_frame;
 mod record_order;
@@ -56,10 +58,11 @@ mod uniform_placement_chunks;
 use arena_generation::ArenaGeneration;
 use arena_staging::{ArenaStaging, FillTracking};
 use arena_tables::ArenaTables;
-use draw_call::DrawnSegment;
+use arena_upload::ArenaUpload;
 #[cfg(test)]
 use draw_call::JOINED_PLAIN_RECORDS;
-pub(crate) use draw_call::{ArcTrig, RunDrawCall};
+pub(crate) use draw_call::{ArcTrig, PathLayout, RunDrawCall, window_draws};
+use draw_call::{DrawnSegment, stored_sides};
 use paint::{PaintKey, painted_stops};
 pub(crate) use placement_data::PlacementData;
 pub(crate) use run_buffer_mode::RunBufferMode;
@@ -99,9 +102,18 @@ const LABELS: [&str; BUFFER_COUNT] = [
     "Run Placements",
 ];
 
-/// The tables a stored run keeps: its record bodies and curves, brushes
-/// and stops. The store tier reads its placement from its uniform.
-const STORED_TABLES: usize = 4;
+// The tables a stored run keeps: its record bodies and curves, brushes,
+// stops and the sides of its paths. The store tier reads its placement from
+// its uniform.
+const STORED_TABLES: usize = 5;
+const SIDE_TABLE: usize = 4;
+const STORED_SIZES: [usize; STORED_TABLES] = [
+    ELEMENT_SIZES[BODY_BUFFER],
+    ELEMENT_SIZES[CURVE_BUFFER],
+    ELEMENT_SIZES[BRUSH_BUFFER],
+    ELEMENT_SIZES[STOP_BUFFER],
+    size_of::<SliceSide>(),
+];
 
 /// The most versions a stored run keeps besides the one its draws bind.
 const MAX_SPARE_VERSIONS: usize = 3;
@@ -112,6 +124,9 @@ const MAX_SPARE_VERSIONS: usize = 3;
 pub(crate) struct StoredTables {
     buffer: wgpu::Buffer,
     records: [u32; 2],
+    sides: u64,
+    // Where the bodies and the curves begin behind the brushes, in vectors.
+    pub(crate) record_columns: [f32; 2],
     bind_group: wgpu::BindGroup,
 }
 
@@ -119,6 +134,7 @@ impl StoredTables {
     pub(crate) fn binding(&self) -> ArenaBinding<'_> {
         ArenaBinding {
             records: [&self.buffer, &self.buffer],
+            sides: (&self.buffer, self.sides),
             bind_group: &self.bind_group,
             offsets: [self.records[0], self.records[1], 0, 0, 0],
         }
@@ -133,6 +149,9 @@ fn buffer_usage(mode: RunBufferMode, index: usize) -> wgpu::BufferUsages {
         } else {
             wgpu::BufferUsages::VERTEX
         }
+    } else if index == BRUSH_BUFFER {
+        // The sides of the chunk's paths stand behind its brushes.
+        mode.usage() | wgpu::BufferUsages::VERTEX
     } else {
         mode.usage()
     }
@@ -339,11 +358,15 @@ impl StoredRun {
 struct ArenaChunk {
     generation: usize,
     offsets: [u32; BUFFER_COUNT],
+    // Where the sides of its paths begin in the buffer of its brushes.
+    sides: u64,
 }
 
 /// The tables a chunk's draws bind.
 pub(crate) struct ArenaBinding<'a> {
     pub(crate) records: [&'a wgpu::Buffer; 2],
+    // The sides of its paths: their buffer and where they begin there.
+    pub(crate) sides: (&'a wgpu::Buffer, u64),
     pub(crate) bind_group: &'a wgpu::BindGroup,
     pub(crate) offsets: [u32; BUFFER_COUNT],
 }
@@ -477,14 +500,17 @@ impl RunStore {
     ) {
         let start = out.len();
         for segment in run.segment_records() {
+            let key = key_for(segment);
+            let records = segment.start..segment.start + segment.count;
             let drawn = DrawnSegment {
-                key: key_for(segment),
+                key,
                 band_class: if self.mode.storage {
                     segment.band_class
                 } else {
                     0
                 },
-                records: segment.start..segment.start + segment.count,
+                sides: stored_sides(run, key, &records),
+                records,
                 occluders: segment.occluders,
                 kinds: segment.kinds,
                 arc_trig: ArcTrig::of(self.mode, self.trig_fill.as_ref(), segment),
@@ -580,6 +606,7 @@ impl RunStore {
                 &generation.buffers[BODY_BUFFER],
                 &generation.buffers[CURVE_BUFFER],
             ],
+            sides: (&generation.buffers[BRUSH_BUFFER], chunk.sides),
             bind_group: &generation.bind_group,
             offsets: chunk.offsets,
         }
@@ -710,13 +737,16 @@ impl RunStore {
         run: &RunDraw,
         window: std::ops::Range<u32>,
         (root_scale, turn, shift, skip): (f32, SegmentTransform, [f32; 2], u32),
-        mut key_for: impl FnMut(&RecordSegment) -> crate::render::ShapePipelineKey,
+        (mut key_for, mut layout_of): (
+            impl FnMut(&RecordSegment) -> crate::render::ShapePipelineKey,
+            impl FnMut(crate::render::ShapePipelineKey) -> PathLayout,
+        ),
         (pipelines, oldest): (
             &mut crate::shape_pipelines::PipelineDemand,
             &mut dyn FnMut() -> usize,
         ),
     ) -> Appended {
-        if STORES_RUNS && run.record_count() >= STORE_RUN_MIN_RECORDS {
+        if STORES_RUNS && fills_tables(run) {
             self.note_arena_run(run);
         }
         let (from, mode, fill_tracking) = (window.start, self.mode, self.fill_tracking());
@@ -738,6 +768,7 @@ impl RunStore {
                 break;
             }
             let key = key_for(segment);
+            let paths = segment.holds_paths().then(|| layout_of(key));
             let band_class = if mode.storage { segment.band_class } else { 0 };
             staging.arcs |= segment_holds_arcs(segment);
             let skip_in_segment = from.saturating_sub(skipped);
@@ -745,7 +776,8 @@ impl RunStore {
             let available = (segment.count - skip_in_segment).min(window.end - (from + taken));
             let slice_start = (segment.start + skip_in_segment) as usize;
             let slice_end = slice_start + available as usize;
-            let records_start = staging.bodies.len() as u32;
+            let records_start = staging.record_count();
+            let sides_start = paths.map(|_| staging.side_count());
             let segment_start = taken;
             let mut stopped = false;
             if let Some(fold_offset) = folded_offset {
@@ -753,14 +785,15 @@ impl RunStore {
                 let opts = (mode.storage, fill_tracking, placement_index);
                 staging.extend_folded(tables, slice_start..slice_end, target, opts);
                 taken += available;
-            } else if segment.brushes <= 1 && fill_tracking == FillTracking::Off {
+            } else if paths.is_none() && segment.brushes <= 1 && fill_tracking == FillTracking::Off
+            {
                 staging.extend_plain(tables, slice_start..slice_end, placement_index);
                 taken += available;
             } else {
                 let room = staging.extend_brushed(
                     run,
                     slice_start..slice_end,
-                    (root_scale, band_class),
+                    (root_scale, band_class, paths),
                     (mode, fill_tracking, placement_index),
                 );
                 stopped = room < available;
@@ -770,7 +803,10 @@ impl RunStore {
                 let drawn = DrawnSegment::of(
                     key,
                     band_class,
-                    records_start..staging.record_count(),
+                    (
+                        records_start..staging.record_count(),
+                        sides_start.map_or(0..0, |start| start..staging.side_count()),
+                    ),
                     segment,
                     ArcTrig::of(self.mode, self.trig_fill.as_ref(), segment),
                 );
@@ -809,6 +845,7 @@ impl RunStore {
                 curves: &staging.curves,
                 brushes: &staging.brushes,
                 stops: &staging.stops,
+                sides: &staging.sides,
             },
             &staging.placements,
         )
@@ -852,19 +889,9 @@ impl RunStore {
             return None;
         }
         self.cut_arena(device, chunk, out);
-        let placed = self.arena.place(
-            device,
-            &self.layout,
-            [
-                bytemuck::cast_slice(&self.staging.bodies),
-                bytemuck::cast_slice(&self.staging.curves),
-                bytemuck::cast_slice(&self.staging.brushes),
-                bytemuck::cast_slice(&self.staging.stops),
-                bytemuck::cast_slice(&self.staging.placements),
-            ],
-            self.staging.ranges(),
-            record_hint,
-        );
+        let placed = self
+            .arena
+            .place(device, &self.layout, &self.staging.tables(), record_hint);
         self.arena.generations[placed.generation].arcs |= self.staging.arcs;
         self.arena.chunks[chunk] = placed;
         self.fill_stats.then_some(self.staging.fill)
@@ -876,6 +903,20 @@ impl RunStore {
 pub(crate) struct Appended {
     pub(crate) records: u32,
     pub(crate) newest: usize,
+}
+
+// Whether `run` holds enough for tables of its own.
+#[inline]
+fn fills_tables(run: &RunDraw) -> bool {
+    run.weight() >= STORE_RUN_MIN_WEIGHT
+}
+
+#[inline]
+fn table_index(index: usize) -> u32 {
+    let Ok(index) = u32::try_from(index) else {
+        panic!("a run's tables fit in u32");
+    };
+    index
 }
 
 pub(crate) fn run_has_shapes(run: &RunDraw) -> bool {

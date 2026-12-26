@@ -182,9 +182,7 @@ impl WholeBudget {
         }
         for op in layer.draw_ops() {
             let extra = match op.kind() {
-                DrawOpKind::Run(index) => {
-                    (layer.run(index).record_count() as usize).saturating_sub(1)
-                }
+                DrawOpKind::Run(index) => layer.run(index).weight().saturating_sub(1),
                 DrawOpKind::RetainedChunk(index) => {
                     (layer.retained_chunk(index).item_count as usize).saturating_sub(1)
                 }
@@ -221,7 +219,7 @@ impl WholeBudget {
             return false;
         }
         for run in layer.runs() {
-            let extra = (run.record_count() as usize).saturating_sub(1);
+            let extra = run.weight().saturating_sub(1);
             self.items = self.items.saturating_add(extra);
             if self.items >= self.item_limit {
                 return false;

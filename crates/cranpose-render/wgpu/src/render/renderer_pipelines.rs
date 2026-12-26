@@ -22,7 +22,7 @@ use crate::{
     pending_pipelines::{FrameLanding, PendingKind, PendingPipeline},
     pipeline_compiler::PipelineCompiler,
     rrect_shadow::create_rrect_shadow_pipeline,
-    run_store::{ArcTrig, RunDrawCall},
+    run_store::{ArcTrig, PathLayout, RunDrawCall},
     shaders,
     shape_pipelines::PipelineDemand,
 };
@@ -129,7 +129,11 @@ impl RendererPipelines {
     }
 
     fn draws_with_own_pipeline(&self, draw: &RunDrawCall) -> bool {
-        draw.arc_trig == ArcTrig::Written && self.shape_pipelines.get(draw.key).is_some()
+        draw.arc_trig == ArcTrig::Written
+            && self
+                .shape_pipelines
+                .get(draw.key, draw.path_layout())
+                .is_some()
     }
 
     /// See [`crate::WgpuRenderer::compile_pipelines_in_background`].
@@ -874,11 +878,11 @@ impl RendererPipelines {
     // pipeline, the fill `trig` of its arcs, or both.
     pub(super) fn pending_run_draw(
         &self,
-        key: super::ShapePipelineKey,
+        (key, layout): (super::ShapePipelineKey, PathLayout),
         trig: Option<Pending<wgpu::ComputePipeline>>,
     ) -> PendingPipeline {
         let trig = trig.map(PendingPipeline::Trig);
-        if self.shape_pipelines.get(key).is_some()
+        if self.shape_pipelines.get(key, layout).is_some()
             && let Some(trig) = trig
         {
             return trig;

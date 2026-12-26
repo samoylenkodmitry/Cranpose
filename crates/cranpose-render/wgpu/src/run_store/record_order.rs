@@ -85,52 +85,69 @@ impl RecordOrder {
         });
     }
 
+    // Whether records since the last cut joined an older draw.
+    pub(super) fn moves(&self) -> bool {
+        !self.moved.is_empty()
+    }
+
     // Gives `draws`, those since the last cut, the ranges at which the buffer
-    // holds their records. `end` is the count of the chunk's records.
-    pub(super) fn cut(&mut self, draws: &mut [RunDrawCall], end: u32) {
+    // holds their records. `end` is the count of the chunk's records. Where
+    // records moved, hands `laid` each stretch of them and its place in the
+    // buffer.
+    pub(super) fn cut(
+        &mut self,
+        draws: &mut [RunDrawCall],
+        end: u32,
+        laid: &mut dyn FnMut(Range<u32>, u32),
+    ) {
         let mut place = std::mem::replace(&mut self.window, end);
-        if self.moved.is_empty() {
-            self.push(place..end);
+        if !self.moves() {
+            push(&mut self.ranges, place..end);
             return;
         }
         for (index, draw) in draws.iter_mut().enumerate() {
             let chain = self.chains.get_mut(index).and_then(Option::take);
             let Range { start, end } = draw.records;
             let moved = chain.as_ref().map_or(0, |chain| chain.records);
-            self.push(start..end - moved);
+            draw.records = place..place + (end - start);
+            let mut lay = |records: Range<u32>| {
+                laid(records.clone(), place);
+                place += records.end - records.start;
+                push(&mut self.ranges, records);
+            };
+            lay(start..end - moved);
             let mut next = chain.map(|chain| chain.first);
             while let Some(at) = next {
                 next = self.moved[at].next;
-                self.push(self.moved[at].records.clone());
+                lay(self.moved[at].records.clone());
             }
-            draw.records = place..place + (end - start);
-            place = draw.records.end;
         }
         self.moved.clear();
-    }
-
-    // Lays `records`, a table of the chunk, in the buffer's order.
-    pub(super) fn laid<T: Copy>(&self, records: &[T]) -> Vec<T> {
-        self.ranges
-            .iter()
-            .flat_map(|range| &records[range.start as usize..range.end as usize])
-            .copied()
-            .collect()
     }
 
     // Notes that the tables now hold their records in the buffer's order.
     pub(super) fn settle(&mut self) {
         self.ranges.clear();
-        self.push(0..self.window);
+        push(&mut self.ranges, 0..self.window);
     }
+}
 
-    fn push(&mut self, range: Range<u32>) {
-        if let Some(last) = self.ranges.last_mut()
-            && last.end == range.start
-        {
-            last.end = range.end;
-        } else {
-            self.ranges.push(range);
-        }
+// Adds `range` to `ranges`, as a part of the last one where it goes on from it.
+pub(super) fn push(ranges: &mut Vec<Range<u32>>, range: Range<u32>) {
+    if let Some(last) = ranges.last_mut()
+        && last.end == range.start
+    {
+        last.end = range.end;
+    } else {
+        ranges.push(range);
     }
+}
+
+// `rows`, a table of the chunk, in the order of `ranges`.
+pub(super) fn laid<T: Copy>(ranges: &[Range<u32>], rows: &[T]) -> Vec<T> {
+    let mut laid = Vec::with_capacity(rows.len());
+    for range in ranges {
+        laid.extend_from_slice(&rows[range.start as usize..range.end as usize]);
+    }
+    laid
 }

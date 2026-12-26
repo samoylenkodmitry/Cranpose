@@ -3,14 +3,14 @@
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
-use cranpose_ui_graphics::ShapeRecordBody;
+use cranpose_ui_graphics::{ShapeRecordBody, slices_of};
 
 use super::{
     placement::{MeshPlacement, MeshRecords, MeshTarget, record_edges},
     record::Record,
     record_vertices::RecordVertices,
     shade::Shade,
-    slice::{CUT_SLICE_STRIPS, PathFill, SLICE_ENDS, slice_corners},
+    slice::{CUT_SLICE_STRIPS, SLICE_ENDS, slice_corners},
     strips::{RESTART, Strips},
 };
 
@@ -144,20 +144,27 @@ impl MeshBuilder {
         for run in bodies.chunk_by(|body, next| body.placement == next.placement) {
             let curves = &tables.curves[index..index + run.len()];
             if let Some(placement) = placement(&run[0]) {
-                let mut laid = 0;
-                while laid < run.len() {
-                    let (body, curve) = (&run[laid], &curves[laid]);
+                for (record, (body, curve)) in (index..).zip(run.iter().zip(curves)) {
                     let edges = record_edges(body, &placement);
                     let shade = Shade::of(body, curve, &placement, edges, tables);
                     let mut vertices = RecordVertices::new(shade, &placement, target);
-                    let depth = |record: usize| target.depth(index + record);
+                    let depth = target.depth(record);
                     strips.clear();
-                    // The slices of one path fill share its shade, and mostly
-                    // their sides.
-                    let slices = PathFill::slices(&run[laid..], &curves[laid..]);
-                    for slice in laid..laid + slices {
-                        let (body, curve) = (&run[slice], &curves[slice]);
-                        let corners = slice_corners(body, curve, &placement, depth(slice));
+                    if !body.is_path() {
+                        let record = Record {
+                            body,
+                            curve,
+                            placement: &placement,
+                            edges,
+                            depth,
+                        };
+                        record.lay(strips);
+                        vertices.lay(&strips.corners, &strips.indices, mesh);
+                        continue;
+                    }
+                    let sides = tables.sides.get(body.path_sides()).unwrap_or_default();
+                    for slice in slices_of(sides) {
+                        let corners = slice_corners(&slice, &placement, depth);
                         let whole = vertices.shows(&SLICE_ENDS.map(|corner| corners[corner]));
                         if !whole || strips.corners.len() >= MOST_SLICE_CORNERS {
                             vertices.lay_whole(&strips.corners, &strips.indices, mesh);
@@ -169,20 +176,7 @@ impl MeshBuilder {
                             vertices.lay(&corners, &CUT_SLICE_STRIPS, mesh);
                         }
                     }
-                    if slices == 0 {
-                        let record = Record {
-                            body,
-                            curve,
-                            placement: &placement,
-                            edges,
-                            depth: depth(laid),
-                        };
-                        record.lay(strips);
-                        vertices.lay(&strips.corners, &strips.indices, mesh);
-                    } else {
-                        vertices.lay_whole(&strips.corners, &strips.indices, mesh);
-                    }
-                    laid += slices.max(1);
+                    vertices.lay_whole(&strips.corners, &strips.indices, mesh);
                 }
             }
             index += run.len();

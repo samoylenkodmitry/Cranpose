@@ -610,22 +610,26 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 None => self.open_chunk(renderer),
             };
             let depth_skip = self.depth_seq - self.chunk_base;
+            let shape_pipelines = &mut renderer.pipelines.shape_pipelines;
             let taken = renderer.run_store.append_arena(
                 open,
                 draw,
                 from..total,
                 (space.scale, turn, run.shift, depth_skip),
-                |segment| {
-                    ShapePipelineKey::of_run(
-                        segment,
-                        placement,
-                        RunTier::Arena,
-                        ablation,
-                        turns,
-                        (depth, segment_clip),
-                        snap,
-                    )
-                },
+                (
+                    |segment: &_| {
+                        ShapePipelineKey::of_run(
+                            segment,
+                            placement,
+                            RunTier::Arena,
+                            ablation,
+                            turns,
+                            (depth, segment_clip),
+                            snap,
+                        )
+                    },
+                    |key| shape_pipelines.path_layout(key),
+                ),
                 (&mut self.pipelines, &mut || {
                     self.unpainted.oldest_draw(reach)
                 }),

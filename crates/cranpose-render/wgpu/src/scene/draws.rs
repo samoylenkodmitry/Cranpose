@@ -156,6 +156,28 @@ impl RunDraw {
         self.records
     }
 
+    // What the run weighs among others: its records, and each side of a slice
+    // of its path fills as one more.
+    #[inline]
+    pub(crate) fn weight(&self) -> usize {
+        let sides = if self.tables().shapes.sides().is_empty() {
+            0
+        } else {
+            self.path_sides()
+        };
+        self.records as usize + sides
+    }
+
+    // Out of the callers' way: few runs hold paths.
+    #[inline(never)]
+    fn path_sides(&self) -> usize {
+        let shapes = &self.tables().shapes;
+        self.segment_records()
+            .filter(|segment| segment.holds_paths())
+            .map(|segment| shapes.sides_of(segment.range()).len())
+            .sum()
+    }
+
     // Whether every record of the run is a rect or a rounded rect, filled or
     // stroked: no line, path slice or arc.
     pub(crate) fn holds_only_rects(&self) -> bool {

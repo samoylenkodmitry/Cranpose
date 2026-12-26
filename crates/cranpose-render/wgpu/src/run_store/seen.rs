@@ -4,7 +4,7 @@ use cranpose_core::collections::map::HashMap;
 use cranpose_render_common::graph::DrawCommandId;
 use cranpose_ui_graphics::ShapeRecorder;
 
-use super::{RunStore, STORE_RUN_MIN_RECORDS, STORES_RUNS, TableUpdate};
+use super::{RunStore, STORES_RUNS, TableUpdate, fills_tables};
 use crate::scene::RunDraw;
 
 // A stored run whose recording changed most of its tables in this many
@@ -82,8 +82,8 @@ impl Seen {
     }
 }
 
-// The recordings of runs of `STORE_RUN_MIN_RECORDS` or more records drawn
-// from the frame arena and not stored, by command. Such a run is stored once
+// The recordings of runs that fill tables of their own, drawn from the frame
+// arena and not stored, by command. Such a run is stored once
 // the next frame draws the recording it drew or one that changed little of
 // its tables; a run whose recording changes most of its tables frame after
 // frame (an animated sparkline) stays in the arena and needs no `Store`
@@ -139,19 +139,21 @@ fn changes_little(previous: &ShapeRecorder, run: &RunDraw) -> bool {
 impl RunStore {
     #[inline]
     pub(crate) fn is_stored(&self, run: &RunDraw) -> bool {
-        STORES_RUNS
-            && self.mode.storage
-            && run.record_count() >= STORE_RUN_MIN_RECORDS
-            && run
-                .command()
-                .is_some_and(|command| match self.stored.get(&command) {
-                    Some(stored) => !stored.seen.volatile(self.frame),
-                    None => self.candidates.is_settled(command, run, self.frame),
-                })
+        STORES_RUNS && self.mode.storage && fills_tables(run) && self.is_settled(run)
     }
 
-    // Notes the recording of `run`, which draws from the arena: a stored run
-    // goes back to its tables once a frame leaves its recording as it was; a
+    // Out of the callers' way: few runs hold enough for tables of their own.
+    #[inline(never)]
+    fn is_settled(&self, run: &RunDraw) -> bool {
+        run.command()
+            .is_some_and(|command| match self.stored.get(&command) {
+                Some(stored) => !stored.seen.volatile(self.frame),
+                None => self.candidates.is_settled(command, run, self.frame),
+            })
+    }
+
+    // Notes the recording of `run`, which draws from the arena though it holds
+    // enough for tables of its own: a stored run goes back to its tables once a frame leaves its recording as it was; a
     // run not yet stored becomes a candidate that is stored once it settles.
     pub(super) fn note_arena_run(&mut self, run: &RunDraw) {
         let Some(command) = run.command() else { return };

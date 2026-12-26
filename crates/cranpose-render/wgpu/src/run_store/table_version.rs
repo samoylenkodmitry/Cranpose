@@ -3,8 +3,8 @@
 use cranpose_ui_graphics::RecordTables;
 
 use super::{
-    BODY_BUFFER, BRUSH_BUFFER, CURVE_BUFFER, ELEMENT_SIZES, EmptyRunTables, PLACEMENT_BUFFER,
-    STOP_BUFFER, STORED_TABLES, StoredTables, UPLOAD_CHUNK_BYTES, segment_holds_arcs,
+    BODY_BUFFER, BRUSH_BUFFER, CURVE_BUFFER, EmptyRunTables, PLACEMENT_BUFFER, SIDE_TABLE,
+    STOP_BUFFER, STORED_SIZES, STORED_TABLES, StoredTables, UPLOAD_CHUNK_BYTES, segment_holds_arcs,
     table_update::TableUpdate,
 };
 use crate::{
@@ -25,8 +25,18 @@ pub(super) struct StoreContext<'a> {
     pub(super) trig_fill: Option<&'a ArcTrigFill>,
 }
 
+// The order of the tables in their buffer. The brush table's binding holds the
+// bodies and the curves too: a slice of a path reads its path's record there.
+const TABLE_ORDER: [usize; STORED_TABLES] = [
+    BRUSH_BUFFER,
+    BODY_BUFFER,
+    CURVE_BUFFER,
+    STOP_BUFFER,
+    SIDE_TABLE,
+];
+
 // One copy of a stored run's tables, each at an aligned offset of one
-// buffer, and the bind group over its brushes and stops.
+// buffer, and the bind group over its brushes, records and stops.
 pub(super) struct TableVersion {
     buffer: wgpu::Buffer,
     offsets: [u64; STORED_TABLES],
@@ -38,6 +48,9 @@ pub(super) struct TableVersion {
     // The run's update whose bytes it holds.
     pub(super) held: u64,
 }
+
+// The bytes of an element of the brush table's binding in the shader.
+const VECTOR_BYTES: u64 = 16;
 
 impl MappedBuffers for TableVersion {
     fn mapped_buffers(&self) -> &[wgpu::Buffer] {
@@ -53,7 +66,7 @@ pub(super) enum CapacityGrowth {
 
 impl TableVersion {
     // Tables for `needed` elements, mapped from the start in the mapped
-    // mode; an empty brush or stop table binds the empty stand-in.
+    // mode; an empty stop table binds the empty stand-in.
     pub(super) fn new(
         context: &StoreContext<'_>,
         needed: [usize; STORED_TABLES],
@@ -62,9 +75,9 @@ impl TableVersion {
         let capacities = std::array::from_fn(|index| stored_capacity(needed[index], growth));
         let mut offsets = [0; STORED_TABLES];
         let mut end = 0;
-        for index in 0..STORED_TABLES {
+        for index in TABLE_ORDER {
             offsets[index] = align_u64_to(end, context.alignment);
-            end = offsets[index] + (ELEMENT_SIZES[index] * capacities[index]) as u64;
+            end = offsets[index] + (STORED_SIZES[index] * capacities[index]) as u64;
         }
         let buffer = context.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Stored Run Tables"),
@@ -74,16 +87,18 @@ impl TableVersion {
                 .writable(wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | TEST_READBACK),
             mapped_at_creation: context.upload.is_mapped(),
         });
-        let region = |index: usize| {
-            if capacities[index] == 0 {
-                context.empty.buffer(index).as_entire_binding()
-            } else {
-                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &buffer,
-                    offset: offsets[index],
-                    size: wgpu::BufferSize::new((ELEMENT_SIZES[index] * capacities[index]) as u64),
-                })
-            }
+        let region = |first: usize, last: usize| {
+            let end = offsets[last] + (STORED_SIZES[last] * capacities[last]) as u64;
+            wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &buffer,
+                offset: offsets[first],
+                size: wgpu::BufferSize::new(end - offsets[first]),
+            })
+        };
+        let stops = if capacities[STOP_BUFFER] == 0 {
+            context.empty.buffer(STOP_BUFFER).as_entire_binding()
+        } else {
+            region(STOP_BUFFER, STOP_BUFFER)
         };
         let bind_group = context
             .device
@@ -93,11 +108,11 @@ impl TableVersion {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: region(BRUSH_BUFFER),
+                        resource: region(BRUSH_BUFFER, CURVE_BUFFER),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: region(STOP_BUFFER),
+                        resource: stops,
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
@@ -128,11 +143,15 @@ impl TableVersion {
     }
 
     pub(super) fn bound(&self) -> StoredTables {
+        let columns = [self.offsets[BODY_BUFFER], self.offsets[CURVE_BUFFER]];
         StoredTables {
             buffer: self.buffer.clone(),
-            records: [self.offsets[BODY_BUFFER], self.offsets[CURVE_BUFFER]].map(|offset| {
+            records: columns.map(|offset| {
                 u32::try_from(offset).expect("a stored run's tables fit u32 offsets")
             }),
+            sides: self.offsets[SIDE_TABLE],
+            record_columns: columns
+                .map(|offset| ((offset - self.offsets[BRUSH_BUFFER]) / VECTOR_BYTES) as f32),
             bind_group: self.bind_group.clone(),
         }
     }
@@ -250,6 +269,7 @@ pub(super) fn stored_needs(tables: &RecordTables) -> [usize; STORED_TABLES] {
         tables.shapes.len().max(1),
         tables.brushes().len(),
         tables.stops().len(),
+        tables.shapes.sides().len(),
     ]
 }
 

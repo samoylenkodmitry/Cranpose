@@ -11,7 +11,7 @@ use crate::{
     lazy_resource::Pending,
     pipeline_compiler::{CompileLane, CompilerSend, CompilerSync, PipelineCompiler},
     render::{ShapePipelineKey, create_shape_pipeline},
-    run_store::RunBufferMode,
+    run_store::{PathLayout, RunBufferMode},
     shared_shader::SharedShader,
 };
 
@@ -330,15 +330,61 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         }
     }
 
-    pub(crate) fn get(&self, key: ShapePipelineKey) -> Option<(&B::Output, bool)> {
+    // The pipeline built for `key`, or one of a wider clip that draws its
+    // records with the same pixels.
+    #[inline]
+    fn own(&self, key: ShapePipelineKey) -> Option<&B::Output> {
         if let Some(pipeline) = self.slot_for_draw(key) {
+            return Some(pipeline);
+        }
+        self.slot_for_draw(self.ready_clip_superset(key)?)
+    }
+
+    // How a frame lays out the paths that it draws with `key`. Readies the key
+    // where another pipeline may stand in for it, so the frame's draws find
+    // what this answer found.
+    #[inline]
+    pub(crate) fn path_layout(&mut self, key: ShapePipelineKey) -> PathLayout {
+        if self.stands_in {
+            self.awaited_path_layout(key)
+        } else {
+            PathLayout::Sides
+        }
+    }
+
+    fn awaited_path_layout(&mut self, key: ShapePipelineKey) -> PathLayout {
+        if self.own(key).is_some() {
+            return PathLayout::Sides;
+        }
+        self.ensure(key);
+        if self.own(key).is_none() && self.slot_for_draw(key.universal()).is_some() {
+            PathLayout::Records
+        } else {
+            PathLayout::Sides
+        }
+    }
+
+    // The pipeline that draws `key`'s records, and whether it stands in for the
+    // key's own. Paths have `layout`: the key's own pipeline draws them from
+    // their sides alone, and one that stands in from records alone.
+    pub(crate) fn get(
+        &self,
+        key: ShapePipelineKey,
+        layout: PathLayout,
+    ) -> Option<(&B::Output, bool)> {
+        let records_of_paths =
+            self.stands_in && layout == PathLayout::Records && key.variant.draws_paths();
+        if !records_of_paths && let Some(pipeline) = self.own(key) {
             return Some((pipeline, false));
         }
-        if let Some(superset) = self.ready_clip_superset(key)
-            && let Some(pipeline) = self.slot_for_draw(superset)
-        {
-            return Some((pipeline, false));
+        if layout == PathLayout::Sides && key.variant.draws_paths() {
+            return None;
         }
+        self.stand_in(key).map(|pipeline| (pipeline, true))
+    }
+
+    // The pipeline of more kinds that draws `key`'s records in place of its own.
+    fn stand_in(&self, key: ShapePipelineKey) -> Option<&B::Output> {
         let stand_in = if self.stands_in {
             key.universal()
         } else {
@@ -347,7 +393,13 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         (stand_in != key)
             .then(|| self.slot_for_draw(stand_in))
             .flatten()
-            .map(|pipeline| (pipeline, true))
+    }
+
+    // Whether a pipeline draws `key`'s records this frame, or its paths as
+    // [`Self::path_layout`] lays them out.
+    pub(crate) fn can_draw(&self, key: ShapePipelineKey) -> bool {
+        self.own(key).is_some()
+            || ((self.stands_in || !key.variant.draws_paths()) && self.stand_in(key).is_some())
     }
 
     pub(crate) fn stands_in(&self) -> bool {

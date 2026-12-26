@@ -77,7 +77,7 @@ fn arena_draws(runs: &[(RunDraw, crate::render::ShapePipelineKey)]) -> Vec<RunDr
             run,
             0..records,
             (1.0, SegmentTransform::IDENTITY, [0.0; 2], 0),
-            |_| *key,
+            (|_: &_| *key, |_| PathLayout::Sides),
             (&mut wanted, &mut || usize::MAX),
         );
         assert_eq!(
@@ -485,7 +485,7 @@ fn arena_wants(
         run,
         window,
         (1.0, SegmentTransform::IDENTITY, [0.0; 2], 0),
-        arena_key,
+        (arena_key, |_| PathLayout::Sides),
         (&mut wanted, &mut || usize::MAX),
     );
     (taken.records, wanted.keys().collect())
