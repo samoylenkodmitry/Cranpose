@@ -6,7 +6,7 @@ use cranpose_core::RecordRef;
 use cranpose_render_common::{
     graph::ProjectiveTransform,
     primitive_emit::resolve_clip,
-    scene_store::{LayerRef, Reach},
+    scene_store::{LayerOwnReach, LayerRef, Reach},
 };
 use cranpose_ui_graphics::{Point, Rect, RenderEffect};
 
@@ -15,7 +15,7 @@ use crate::{
     rrect_shadow::rrect_shadow_bounds,
     scene::RRectShadowDraw,
     scenes::{SceneWriter, ShadowMark},
-    target_state::{Cull, Visit},
+    target_state::Cull,
 };
 
 // Where a walk that records how it draws each record lies in the space of
@@ -219,17 +219,8 @@ pub(super) fn culled<'s>(
     cull: Option<&'s Cull<'s>>,
 ) -> Option<Option<&'s Cull<'s>>> {
     match cull {
-        Some(cull) => visit(layer, cull),
+        Some(cull) => cull.step(layer),
         None => Some(None),
-    }
-}
-
-#[inline(never)]
-fn visit<'s>(layer: LayerRef<'_>, cull: &'s Cull<'s>) -> Option<Option<&'s Cull<'s>>> {
-    match cull.visit(layer.store().record_ref(layer.id())) {
-        Visit::Skip => None,
-        Visit::Walk => Some(Some(cull)),
-        Visit::WalkAll => Some(None),
     }
 }
 
@@ -299,6 +290,20 @@ pub(super) fn record_drawn(
     }
 }
 
+#[inline]
+fn place_shown_reach(
+    reach: Reach,
+    origin: Point,
+    clip: Option<Rect>,
+    space: ShownSpace,
+    composite: bool,
+) -> ShownArea {
+    let clipped = reach
+        .mapped(|rect| rect.translate(origin.x, origin.y))
+        .within(clip);
+    shown_area(space.place(clipped), composite)
+}
+
 // Records into `shown` the areas `layer` takes, with the rounded-rect
 // `shadows` it pushed, drawn through a surface of its own when `Composite`.
 #[inline(never)]
@@ -316,21 +321,24 @@ fn record_drawn_area(
             _ => None,
         }
     {
-        let place_reach = |reach: Reach| {
-            let clipped = reach
-                .mapped(|rect| rect.translate(total_origin.x, total_origin.y))
-                .within(context.visual_clip);
-            shown_area(space.place(clipped), false)
+        let (reach, own_reach) = if same_own {
+            (layer.reach(), LayerOwnReach::SameAsReach)
+        } else {
+            layer.reaches()
         };
-        let area = place_reach(layer.reach());
+        let area = place_shown_reach(reach, total_origin, context.visual_clip, space, false);
         let origin = Some(Point::new(
             total_origin.x + space.origin.x,
             total_origin.y + space.origin.y,
         ));
-        let entry = if same_own {
-            ShownRecord::same_area(record, area, origin)
-        } else {
-            ShownRecord::new(record, area, place_reach(layer.own_reach()), origin)
+        let entry = match own_reach {
+            LayerOwnReach::Empty => ShownRecord::new(record, area, ShownArea::Hidden, origin),
+            LayerOwnReach::SameAsReach => ShownRecord::same_area(record, area, origin),
+            LayerOwnReach::Distinct(own) => {
+                let own_area =
+                    place_shown_reach(own, total_origin, context.visual_clip, space, false);
+                ShownRecord::new(record, area, own_area, origin)
+            }
         };
         shown.push(entry);
         return;

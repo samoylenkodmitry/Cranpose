@@ -17,6 +17,18 @@ use crate::{
     raster_cache::LayerRasterCacheHashes,
 };
 
+/// How a record's own draws relate to its subtree reach.
+#[cfg(feature = "window-damage")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LayerOwnReach {
+    /// The record draws nothing of its own.
+    Empty,
+    /// The record's own draws reach the same area as [`LayerRef::reach`].
+    SameAsReach,
+    /// The record's own draws reach an area distinct from [`LayerRef::reach`].
+    Distinct(Reach),
+}
+
 /// One record of a [`SceneStore`]: a layer, a wrapper, a draw group or a
 /// leaf drawn in its parent's layer.
 #[derive(Clone, Copy)]
@@ -463,6 +475,38 @@ impl<'a> LayerRef<'a> {
                 super::reach::stored_own_reach(self.store, self.id).within(self.visual_clip_rect())
             }
         }
+    }
+
+    /// [`Self::reach`] and how the record's own draws relate to it, from one
+    /// read of the record.
+    #[cfg(feature = "window-damage")]
+    #[inline]
+    pub fn reaches(self) -> (Reach, LayerOwnReach) {
+        if self.flags().contains(RecordFlags::REACH_STALE) {
+            return (Reach::Unknown, LayerOwnReach::SameAsReach);
+        }
+        let index = self.id.index();
+        let states = self.store.tree[index].states;
+        let reach = match states.reach() {
+            super::ReachState::Empty => Reach::Empty,
+            super::ReachState::Finite => Reach::Finite(self.store.geo[index].reach),
+            super::ReachState::Unknown => Reach::Unknown,
+        };
+        if !states.own_valid() {
+            let own = super::reach::own_items_reach(self).within(self.visual_clip_rect());
+            return (reach, LayerOwnReach::Distinct(own));
+        }
+        let own = match states.own_reach() {
+            super::OwnReachState::Empty => LayerOwnReach::Empty,
+            super::OwnReachState::SameAsReach => LayerOwnReach::SameAsReach,
+            super::OwnReachState::Unknown => {
+                LayerOwnReach::Distinct(Reach::Unknown.within(self.visual_clip_rect()))
+            }
+            super::OwnReachState::SideRect => LayerOwnReach::Distinct(
+                super::reach::stored_own_reach(self.store, self.id).within(self.visual_clip_rect()),
+            ),
+        };
+        (reach, own)
     }
 
     /// What the record draws in its parent's space.

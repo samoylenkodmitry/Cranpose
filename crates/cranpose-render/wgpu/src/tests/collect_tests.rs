@@ -1042,3 +1042,67 @@ fn a_plain_texts_draw_carries_its_nodes_style() {
     assert_eq!(scene.texts().len(), 1);
     assert!(scene.texts()[0].text_style.ptr_eq(&style));
 }
+
+#[test]
+fn a_default_graphics_layer_child_still_clips_to_bounds_and_honors_alpha() {
+    let clipped = LayerNode {
+        size: Size::new(40.0, 20.0),
+        clip_to_bounds: true,
+        transform_to_parent: ProjectiveTransform::translation(10.0, 15.0),
+        children: vec![
+            run(vec![solid(rect(-20.0, -10.0, 100.0, 100.0))]),
+            text_root(cranpose_ui::TextStyle::default()).0.children[0].clone(),
+        ],
+        ..Default::default()
+    };
+    let unclipped_sibling = LayerNode {
+        size: Size::new(40.0, 20.0),
+        transform_to_parent: ProjectiveTransform::translation(10.0, 15.0),
+        children: vec![run(vec![solid(rect(0.0, 0.0, 10.0, 10.0))])],
+        ..Default::default()
+    };
+    let painted_parent = LayerNode {
+        size: Size::new(120.0, 120.0),
+        graphics_layer: GraphicsLayer {
+            alpha: 0.5,
+            compositing_strategy: CompositingStrategy::ModulateAlpha,
+            clip: true,
+            shape: LayerShape::Rounded(RoundedCornerShape::uniform(8.0)),
+            ..Default::default()
+        }
+        .into(),
+        children: vec![
+            RenderNode::Layer(Box::new(clipped)),
+            RenderNode::Layer(Box::new(unclipped_sibling)),
+        ],
+        ..Default::default()
+    };
+    let root = LayerNode {
+        size: Size::new(200.0, 200.0),
+        children: vec![RenderNode::Layer(Box::new(painted_parent))],
+        ..Default::default()
+    };
+    let collected = collect_layer(&root, &mut LayerMotion::default(), 1.0);
+    let scene = collected.root();
+    assert_eq!(scene.runs().len(), 2);
+    assert_eq!(
+        scene.runs()[0].placement.clip(),
+        Some(rect(10.0, 15.0, 40.0, 20.0)),
+        "clip_to_bounds without GraphicsLayer cuts direct child draws to child bounds"
+    );
+    assert_eq!(
+        scene.runs()[1].placement.clip(),
+        Some(rect(0.0, 0.0, 120.0, 120.0)),
+        "unclipped sibling keeps parent's clip"
+    );
+    assert!(
+        scene.runs()[1].placement.rounding().is_some(),
+        "sibling kept under parent's rounded clip keeps rounding"
+    );
+    assert_eq!(scene.texts().len(), 1);
+    assert_eq!(scene.texts()[0].clip(), Some(rect(10.0, 15.0, 40.0, 20.0)));
+    assert!(
+        (scene.texts()[0].layer_paint().alpha() - 0.5).abs() < 1e-3,
+        "ModulateAlpha parent paints descendant text even without GraphicsLayer on child"
+    );
+}

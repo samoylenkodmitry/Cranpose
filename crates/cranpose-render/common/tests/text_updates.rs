@@ -122,6 +122,18 @@ fn a_text_restyled_or_changed_in_place_paints_as_a_fresh_scene_does() {
         assert_eq!(painted.len(), 1);
         assert_eq!(painted[0].0, value);
         assert_eq!(painted[0].1.color, tint, "{value}");
+        let srgb = tint.srgb_8bit();
+        let expected_rgba = [
+            (srgb.0 * 255.0 + 0.5) as u8,
+            (srgb.1 * 255.0 + 0.5) as u8,
+            (srgb.2 * 255.0 + 0.5) as u8,
+            (srgb.3 * 255.0 + 0.5) as u8,
+        ];
+        assert_eq!(
+            painted[0].1.color_rgba8(),
+            Some(expected_rgba),
+            "{value} prequantized rgba8 matches srgb_8bit"
+        );
         assert_eq!(
             painted,
             painted_with_paint(&fresh_graph(&mut composition, root)),

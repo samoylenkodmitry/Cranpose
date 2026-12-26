@@ -260,3 +260,112 @@ fn fresh_nested_backgrounds_and_clips_settle_reach_matching_painted_bounds() {
         "inline fresh reach clips the second box to 50x20 and unions with 60x30"
     );
 }
+
+fn resolve_reaches(layer: LayerRef<'_>) -> (Reach, Reach) {
+    use cranpose_render_common::scene_store::LayerOwnReach;
+    let (reach, own) = layer.reaches();
+    let own_resolved = match own {
+        LayerOwnReach::Empty => Reach::Empty,
+        LayerOwnReach::SameAsReach => reach,
+        LayerOwnReach::Distinct(distinct) => distinct,
+    };
+    (reach, own_resolved)
+}
+
+fn assert_reaches_match(layer: LayerRef<'_>) {
+    assert_eq!(
+        resolve_reaches(layer),
+        (layer.reach(), layer.own_reach()),
+        "reaches() matches (reach(), own_reach()) on layer {:?}",
+        layer.id()
+    );
+    for child in layer.children() {
+        assert_reaches_match(child);
+    }
+}
+
+#[test]
+fn layer_reaches_matches_reach_and_own_reach_across_states() {
+    let overhang = Rc::new(RefCell::new(None));
+    let slot = Rc::clone(&overhang);
+    let mut composition = run_test_composition(move || {
+        let past = cranpose_core::rememberMutableStateOf(|| 4.0_f32);
+        *slot.borrow_mut() = Some(past);
+        Column(
+            Modifier::empty().size(Size::new(200.0, 200.0)),
+            ColumnSpec::default(),
+            move || {
+                // Empty container (OwnReach::Empty, Reach::Empty).
+                Box(
+                    Modifier::empty().size(Size::new(20.0, 20.0)),
+                    BoxSpec::default(),
+                    || {},
+                );
+                // Own-draw-only leaf/container (SameAsReach).
+                Box(
+                    Modifier::empty()
+                        .size(Size::new(40.0, 20.0))
+                        .background(Color::RED),
+                    BoxSpec::default(),
+                    || {},
+                );
+                // Container with both own background and larger child (Distinct / SideRect).
+                Box(
+                    Modifier::empty()
+                        .size(Size::new(30.0, 30.0))
+                        .background(Color::GREEN),
+                    BoxSpec::default(),
+                    || {
+                        Box(
+                            Modifier::empty()
+                                .size(Size::new(70.0, 50.0))
+                                .background(Color::BLUE),
+                            BoxSpec::default(),
+                            || {},
+                        );
+                    },
+                );
+                // Clipped container with overflowing canvas (clipped finite reach).
+                Canvas(
+                    Modifier::empty()
+                        .size(Size::new(32.0, 18.0))
+                        .clip_to_bounds(),
+                    move |scope| {
+                        let extra = past.get();
+                        scope.draw_rect_at(
+                            Rect {
+                                x: -extra,
+                                y: -extra,
+                                width: 32.0 + 2.0 * extra,
+                                height: 18.0 + 2.0 * extra,
+                            },
+                            Brush::solid(Color::WHITE),
+                        );
+                    },
+                );
+                // Unclipped shadow-caster parent (Unknown reach).
+                Box(
+                    Modifier::empty()
+                        .size(Size::new(24.0, 24.0))
+                        .graphics_layer(|| GraphicsLayer {
+                            shadow_elevation: 6.0,
+                            ..Default::default()
+                        }),
+                    BoxSpec::default(),
+                    || {},
+                );
+            },
+        );
+    });
+    let root = composition.root().expect("a root");
+    let mut scene = initial_graph(&mut composition, root, VIEWPORT);
+    assert_reaches_match(scene.root_layer().expect("stale root"));
+    scene.refresh_reach();
+    assert_reaches_match(scene.root_layer().expect("settled root"));
+
+    overhang.borrow().expect("overhang").set(12.0);
+    update_scene(&mut composition, root, VIEWPORT, &mut scene);
+    assert_reaches_match(scene.root_layer().expect("stale after update"));
+    scene.refresh_reach();
+    assert_reaches_match(scene.root_layer().expect("settled after update"));
+}

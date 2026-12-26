@@ -101,6 +101,23 @@ fn pack_srgb8_color(color: Color) -> Option<[u8; 4]> {
     .then_some(rgba)
 }
 
+#[cold]
+#[inline(never)]
+fn plain_srgb8_extra(
+    layer: &GraphicsLayer,
+    spread: InkSpread,
+    exact_color: Option<Color>,
+    snap_step: f32,
+) -> Option<Box<TextDrawExtra>> {
+    Some(Box::new(TextDrawExtra {
+        layer_paint: LayerPaint::of(layer),
+        spread,
+        exact_color,
+        scale: 1.0,
+        snap_step,
+    }))
+}
+
 #[derive(Clone)]
 struct TextDrawExtra {
     layer_paint: LayerPaint,
@@ -155,24 +172,6 @@ pub(crate) struct TextDraw {
 
 const _: () = assert!(size_of::<TextDraw>() <= 128, "TextDraw stays at most 128 B");
 
-#[inline]
-fn srgb8_bytes(color: Color) -> Option<[u8; 4]> {
-    if color.0.is_nan() || color.1.is_nan() || color.2.is_nan() || color.3.is_nan() {
-        return None;
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "srgb_channel_8bit uses the saturating float-to-u8 cast of channel * 255.0 + 0.5"
-    )]
-    Some([
-        (color.0 * 255.0 + 0.5) as u8,
-        (color.1 * 255.0 + 0.5) as u8,
-        (color.2 * 255.0 + 0.5) as u8,
-        (color.3 * 255.0 + 0.5) as u8,
-    ])
-}
-
 impl TextDraw {
     // Fast constructor for a plain text draw whose color is quantized to
     // 8-bit sRGB directly without an intermediate float round-trip.
@@ -205,25 +204,20 @@ impl TextDraw {
             }
             None => (Point::default(), 1.0),
         };
-        let (color_rgba8, exact_color) = match srgb8_bytes(paint.color) {
+        let (color_rgba8, exact_color) = match paint.color_rgba8() {
             Some(rgba) => (rgba, None),
             None => ([0; 4], Some(paint.color.srgb_8bit())),
         };
-        let layer_paint = LayerPaint::of(layer);
-        let extra = if layer_paint == LayerPaint::NONE
+        let painted_layer = !std::ptr::eq(layer, &GraphicsLayer::DEFAULT)
+            && (layer.alpha != 1.0 || layer.color_filter.is_some());
+        let extra = if !painted_layer
             && paint.spread == InkSpread::default()
             && exact_color.is_none()
             && snap_step.to_bits() == 1.0f32.to_bits()
         {
             None
         } else {
-            Some(Box::new(TextDrawExtra {
-                layer_paint,
-                spread: paint.spread,
-                exact_color,
-                scale: 1.0,
-                snap_step,
-            }))
+            plain_srgb8_extra(layer, paint.spread, exact_color, snap_step)
         };
         Self {
             node_id: node.node_id(),

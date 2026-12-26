@@ -2,26 +2,141 @@
 // each leaf's clipping, pixel-sensitivity propagation and rigid snap anchor
 // identical to a standalone inline leaf record without allocating one.
 
-use cranpose_render_common::scene_store::{Item, LayerRef, OwnedLeaf};
-use cranpose_ui_graphics::{Point, Rect};
+use cranpose_render_common::{
+    graph::TextPrimitiveNode,
+    layer_transform::corner_bounds,
+    scene_store::{Item, ItemKind, LayerRef, OwnedLeaf},
+};
+use cranpose_ui_graphics::{GraphicsLayer, Point, Rect};
 
 use super::{
-    WalkContext, push_content,
+    WalkContext,
+    push_content::{push_content, push_text_node, run_placement_at},
     rigid_snap::{ContentMotion, content_needs_rigid_snap, rigid_snap_anchor},
     shown::{Drawn, culled, outside_clip, record_drawn, record_hidden},
 };
-use crate::{scene::ContentContext, scenes::SceneWriter};
+use crate::{
+    scene::{ContentContext, RunDraw, SnapAnchor, TextDraw},
+    scenes::{SceneBank, SceneWriter},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LeafSnap {
+    Allow,
+    TranslatedOnly,
+}
+
+impl LeafSnap {
+    #[inline]
+    pub(super) fn for_layer(layer: LayerRef<'_>, motion: ContentMotion) -> Self {
+        if motion == ContentMotion::Translated || !layer.motion_context_animated() {
+            Self::Allow
+        } else {
+            Self::TranslatedOnly
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn push_text_node_slow(
+    bank: &mut SceneBank,
+    text: &TextPrimitiveNode,
+    (bounds, layer_paint, visual_clip, anchor): (
+        Rect,
+        &GraphicsLayer,
+        Option<Rect>,
+        Option<SnapAnchor>,
+    ),
+) {
+    push_text_node(bank, text, (bounds, layer_paint, visual_clip, anchor));
+}
+
+#[cold]
+#[inline(never)]
+fn push_leaf_fallback(
+    bank: &mut SceneBank,
+    layer: LayerRef<'_>,
+    raw: Item,
+    (bounds, context, anchor): (Rect, &WalkContext<'_>, Option<SnapAnchor>),
+) {
+    let content = ContentContext {
+        layer_bounds: bounds,
+        local_layer: context.settings.paint,
+        visual_clip: context.visual_clip,
+        rounding: context.rounding,
+        anchor,
+        motion_context_animated: layer.motion_context_animated() || context.translated,
+    };
+    push_content(bank, layer.resolve_item(raw), &content);
+}
+
+#[inline]
+fn push_leaf_items(
+    bank: &mut SceneBank,
+    layer: LayerRef<'_>,
+    slice: &[Item],
+    bounds: Rect,
+    context: &WalkContext<'_>,
+    anchor: Option<SnapAnchor>,
+) {
+    let store = layer.store();
+    let layer_paint = context.settings.paint;
+    let visual_clip = context.visual_clip;
+    let rounding = context.rounding;
+    let mut needs_flush = true;
+    for &raw in slice {
+        match raw.kind() {
+            ItemKind::Shape => {
+                if let Some(run) = RunDraw::of_shapes(store.shapes(raw), || {
+                    run_placement_at(bounds, layer_paint, visual_clip, rounding, anchor)
+                }) {
+                    if needs_flush {
+                        bank.flush_loose();
+                        needs_flush = false;
+                    }
+                    bank.push_run_unflushed(run);
+                }
+            }
+            ItemKind::Text => {
+                let text = store.text(raw);
+                let paint = text.paint();
+                if paint.plain && text.clip().is_none() {
+                    if needs_flush {
+                        bank.flush_loose();
+                        needs_flush = false;
+                    }
+                    let text_rect = corner_bounds(text.rect.translate(bounds.x, bounds.y));
+                    bank.push_text_unflushed(TextDraw::plain_srgb8(
+                        text,
+                        paint,
+                        text_rect,
+                        anchor,
+                        visual_clip,
+                        layer_paint,
+                    ));
+                } else {
+                    if needs_flush {
+                        bank.flush_loose();
+                        needs_flush = false;
+                    }
+                    push_text_node_slow(bank, text, (bounds, layer_paint, visual_clip, anchor));
+                }
+            }
+            _ => {
+                push_leaf_fallback(bank, layer, raw, (bounds, context, anchor));
+                needs_flush = true;
+            }
+        }
+    }
+}
 
 #[inline(never)]
 pub(super) fn collect_owned_leaf(
     layer: LayerRef<'_>,
     leaf: OwnedLeaf,
     (content_offset, raw_items): (Point, &[Item]),
-    (child_context, parent_content, allow_rigid_snap): (
-        &WalkContext<'_>,
-        &ContentContext<'_>,
-        bool,
-    ),
+    (child_context, snap): (&WalkContext<'_>, LeafSnap),
     out: &mut SceneWriter<'_>,
 ) -> bool {
     let range = leaf.item_range();
@@ -44,25 +159,15 @@ pub(super) fn collect_owned_leaf(
     {
         return wants_pixel_sensitive;
     }
+    let Some(slice) = raw_items.get(range) else {
+        return wants_pixel_sensitive;
+    };
     let translated = child_context.translated;
     let anchor = child_context.snap_anchor.or_else(|| {
-        (translated || (allow_rigid_snap && pixel_sensitive))
+        (translated || (snap == LeafSnap::Allow && pixel_sensitive))
             .then(|| rigid_snap_anchor(leaf_bounds))
     });
-    let leaf_content = ContentContext {
-        layer_bounds: leaf_bounds,
-        local_layer: child_context.settings.paint,
-        visual_clip: child_context.visual_clip,
-        rounding: child_context.rounding,
-        anchor,
-        motion_context_animated: parent_content.motion_context_animated,
-    };
-    let bank = out.bank();
-    if let Some(slice) = raw_items.get(range) {
-        for &raw in slice {
-            push_content(bank, layer.resolve_item(raw), &leaf_content);
-        }
-    }
+    push_leaf_items(out.bank(), layer, slice, leaf_bounds, child_context, anchor);
     wants_pixel_sensitive
 }
 
@@ -104,17 +209,13 @@ pub(super) fn collect_inline(
                 && content_needs_rigid_snap(inline, ContentMotion::Still))
         .then(|| rigid_snap_anchor(bounds))
     });
-    let content = ContentContext {
-        layer_bounds: bounds,
-        local_layer: context.settings.paint,
-        visual_clip: context.visual_clip,
-        rounding: context.rounding,
+    push_leaf_items(
+        out.bank(),
+        inline,
+        inline.store().items(inline.id()),
+        bounds,
+        context,
         anchor,
-        motion_context_animated: inline.motion_context_animated() || translated,
-    };
-    let bank = out.bank();
-    for &raw in inline.store().items(inline.id()) {
-        push_content(bank, inline.resolve_item(raw), &content);
-    }
+    );
     context.settings.wants_pixel_sensitive && inline.own_draw_facts().pixel_sensitive
 }

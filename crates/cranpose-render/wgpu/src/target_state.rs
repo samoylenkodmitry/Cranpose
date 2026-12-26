@@ -12,7 +12,8 @@ mod shown;
 use cranpose_core::{RecordId, RecordRef, collections::growth_slack::GrowthSlack};
 use cranpose_render_common::{
     scene_store::{
-        JournalEntry, JournalRead, Reach, RecordEvent, RecordEvents, SceneStore, SceneVersion,
+        JournalEntry, JournalRead, LayerRef, Reach, RecordEvent, RecordEvents, SceneStore,
+        SceneVersion,
     },
     space::scene_of,
 };
@@ -79,23 +80,35 @@ pub(crate) struct Cull<'a> {
     stamp: u32,
 }
 
-impl Cull<'_> {
-    // How the walk takes `record`.
-    pub(crate) fn visit(&self, record: RecordRef) -> Visit {
-        let row = record.id.index();
+impl<'a> Cull<'a> {
+    // How a culled walk steps into `layer`: `None` to skip, `Some(Some(self))`
+    // to cull beneath it, `Some(None)` to walk the whole subtree unculled.
+    pub(crate) fn step(&self, layer: LayerRef<'_>) -> Option<Option<&'a Cull<'a>>>
+    where
+        'a: '_,
+    {
+        match self.visit_layer(layer) {
+            Visit::Skip => None,
+            Visit::Walk => Some(Some(self)),
+            Visit::WalkAll => Some(None),
+        }
+    }
+
+    fn visit_layer(&self, layer: LayerRef<'_>) -> Visit {
+        let id = layer.id();
+        let row = id.index();
         if let Some(&packed) = self.marks.get(row) {
             let (stamp, visit) = unpack_mark(packed);
             if stamp == self.stamp {
                 return visit;
             }
         }
-        let Some(shown) = self
-            .shown
-            .get(row)
-            .filter(|shown| shown.generation == record.generation)
-        else {
+        let Some(shown) = self.shown.get(row) else {
             return Visit::Walk;
         };
+        if shown.generation != layer.store().record_ref(id).generation {
+            return Visit::Walk;
+        }
         match shown.area() {
             Area::Drawn(pixels) | Area::Composite(pixels) if !self.region.meets(pixels) => {
                 Visit::Skip
@@ -897,3 +910,7 @@ impl TargetState {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/target_state_tests.rs"]
+mod tests;

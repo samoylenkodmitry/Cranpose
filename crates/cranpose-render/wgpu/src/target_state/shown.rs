@@ -103,6 +103,21 @@ impl Default for Shown {
 }
 
 impl Shown {
+    #[inline]
+    fn same_area(generation: u32, area: Area, origin: Option<Point>) -> Self {
+        let (area_kind, area_box) = area.split();
+        let (origin_point, origin_bit) = match origin {
+            Some(point) => (point, HAS_ORIGIN_BIT),
+            None => (Point { x: 0.0, y: 0.0 }, 0),
+        };
+        Self {
+            generation,
+            origin: origin_point,
+            area: area_box,
+            flags: area_kind | (OWN_SAME_AS_AREA << OWN_SHIFT) | origin_bit,
+        }
+    }
+
     fn new(
         row: usize,
         generation: u32,
@@ -214,6 +229,30 @@ impl Shown {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn grow_rows_for(rows: &mut Vec<Shown>, remaining: &[ShownRecord]) {
+    let max_row = remaining
+        .iter()
+        .map(|entry| entry.record.id.index())
+        .max()
+        .unwrap_or(0);
+    let needed = max_row + 1;
+    if needed > rows.len() {
+        if rows.capacity() == 0 {
+            rows.reserve_exact(needed);
+        }
+        rows.resize(needed, Shown::default());
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn remove_rare_own(row: usize, rare_own: &mut FxHashMap<u32, PixelBox>) {
+    let key = u32::try_from(row).expect("shown row index fits in u32");
+    rare_own.remove(&key);
+}
+
 // Writes into `rows`, at each record's row, the areas that `shown` took on
 // `grid`; the rows grow to take a record. The loop is a function of its own
 // so that its registers do not depend on its caller's.
@@ -224,36 +263,32 @@ pub(super) fn record_shown(
     shown: &[ShownRecord],
     grid: PixelGrid,
 ) {
-    let Some(max_row) = shown.iter().map(|entry| entry.record.id.index()).max() else {
-        return;
-    };
-    let needed = max_row + 1;
-    if needed > rows.len() {
-        if rows.capacity() == 0 {
-            rows.reserve_exact(needed);
+    for (idx, entry) in shown.iter().enumerate() {
+        let row = entry.record.id.index();
+        if row >= rows.len() {
+            grow_rows_for(rows, &shown[idx..]);
         }
-        rows.resize(needed, Shown::default());
-    }
-    for shown in shown {
-        let row = shown.record.id.index();
         let slot = &mut rows[row];
         let prev_was_rare = slot.is_rare_own();
-        let area = Area::of(shown.area(), grid);
+        let area = Area::of(entry.area(), grid);
         // Most records draw all they draw themselves: a leaf, and a
         // record drawn through its own surface.
-        let own = if shown.own_equals_area() {
-            area
+        *slot = if entry.own_equals_area() {
+            if prev_was_rare {
+                remove_rare_own(row, rare_own);
+            }
+            Shown::same_area(entry.record.generation, area, entry.origin())
         } else {
-            Area::of(shown.own(), grid)
+            let own = Area::of(entry.own(), grid);
+            Shown::new(
+                row,
+                entry.record.generation,
+                area,
+                own,
+                entry.origin(),
+                prev_was_rare,
+                rare_own,
+            )
         };
-        *slot = Shown::new(
-            row,
-            shown.record.generation,
-            area,
-            own,
-            shown.origin(),
-            prev_was_rare,
-            rare_own,
-        );
     }
 }

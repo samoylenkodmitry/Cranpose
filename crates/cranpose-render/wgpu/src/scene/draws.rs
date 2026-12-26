@@ -81,6 +81,7 @@ impl RunDraw {
 
     // A run of the shapes of a shape item, in the chunk the store shares
     // among its shape items; `None` for an item that draws nothing.
+    #[inline]
     pub(crate) fn of_shapes(
         shape: ShapeRef<'_>,
         placement: impl FnOnce() -> Placement,
@@ -96,6 +97,7 @@ impl RunDraw {
         ))
     }
 
+    #[inline]
     fn with_bounds_and_records(
         recorder: Arc<ShapeRecorder>,
         key: RunKey,
