@@ -12,7 +12,7 @@ use crate::{
 
 // Syncs the child parts list of `parent` into `runtime_state`, binding only
 // entries that changed and clearing `CHILDREN_DIRTY_BIT` when every child is a
-// live `LayoutNode` and the parent is non-virtual.
+// bound `LayoutNode` or `SubcomposeLayoutNode` and the parent is non-virtual.
 pub(in crate::layout) fn sync_layout_children_into(
     applier: &MemoryApplier,
     parent: &LayoutNode,
@@ -30,7 +30,7 @@ pub(in crate::layout) fn sync_layout_children_into(
     let mut layout_nodes = applier.typed_nodes::<LayoutNode>();
     let mut subcompose_nodes = None;
     let mut bound = 0usize;
-    let mut all_layout_children = true;
+    let mut all_bound = true;
     for child_id in parent.children() {
         if !list.is_still_bound((bound, child_id)) {
             let binding = if let Some(node) = layout_nodes.get(child_id) {
@@ -39,10 +39,9 @@ pub(in crate::layout) fn sync_layout_children_into(
                 .get_or_insert_with(|| applier.typed_nodes::<SubcomposeLayoutNode>())
                 .get(child_id)
             {
-                all_layout_children = false;
                 subcompose_node_binding(node)
             } else {
-                all_layout_children = false;
+                all_bound = false;
                 continue;
             };
             list.bind((bound, child_id), binding, dropped_data);
@@ -55,7 +54,7 @@ pub(in crate::layout) fn sync_layout_children_into(
     } else {
         parts.cache().clear_has_children();
     }
-    if all_layout_children && !Node::is_virtual(parent) {
+    if all_bound && !Node::is_virtual(parent) {
         parts.cache().clear_children_dirty();
     }
 }

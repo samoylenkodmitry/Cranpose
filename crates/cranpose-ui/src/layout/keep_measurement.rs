@@ -11,7 +11,7 @@ use super::{
     CacheQuery, LayoutBuilderState, MeasuredNode,
     for_parent::{ForParent, FromChildren, KeptFor},
     layout_runtime_state::NextLayoutChild,
-    live_layout_node::{LiveLayoutNode, live_layout_node, live_subcompose_layout_node},
+    live_layout_node::{LiveLayoutNode, live_subcompose_layout_node},
 };
 use crate::{
     subcompose_layout::SubcomposeLayoutNode,
@@ -61,35 +61,6 @@ enum NextSubcomposeChild {
     },
 }
 
-struct ChildView {
-    self_dirty: bool,
-    // The child's parent data, read only when the child changed itself:
-    // only its own modifiers give it.
-    parent_data: Option<crate::modifier::SharedParentData>,
-    previous: Option<ForParent>,
-    cached_constraints: Option<Constraints>,
-    read_intrinsics: bool,
-}
-
-impl ChildView {
-    #[inline]
-    fn of(node: &LiveLayoutNode<'_>, parent: HoldUse) -> Option<Self> {
-        let cache = node.cache();
-        let dirt = cache.dirt();
-        let self_dirty = dirt.measure || dirt.layout;
-        if !self_dirty && !dirt.descendant.layout {
-            return None;
-        }
-        Some(Self {
-            self_dirty,
-            parent_data: self_dirty.then(|| node.parent_data()),
-            previous: ForParent::watch(node.parts(), parent),
-            cached_constraints: cache.measured_constraints(),
-            read_intrinsics: cache.has_intrinsics(),
-        })
-    }
-}
-
 enum WatchedChild {
     Skip,
     Refuse,
@@ -101,67 +72,36 @@ enum WatchedChild {
     reason = "kept measurement walk in its own module"
 )]
 impl LayoutBuilderState {
-    fn read_child_view(&self, child_id: NodeId, parent: HoldUse) -> Option<Option<ChildView>> {
-        let applier = self.applier.try_borrow().ok()?;
-        let node = live_layout_node(&applier, child_id)?;
-        Some(ChildView::of(&node, parent))
-    }
-
-    fn read_layout_parent_data(
-        &self,
-        child_id: NodeId,
-    ) -> Option<crate::modifier::SharedParentData> {
-        let applier = self.applier.try_borrow().ok()?;
-        applier
-            .typed_ref::<LayoutNode>(child_id)
-            .map(LayoutNode::parent_data)
-    }
-
-    // Watches a dirty child of a kept layout parent: reads `LayoutParts`
-    // directly when the child is a layout node, borrowing `MemoryApplier` only
-    // if the child's own parent data is dirty or the child is a subcompose node.
+    // Watches a dirty bound child of a kept layout parent: reads `LayoutParts`
+    // directly for both layout and subcompose children, borrowing `MemoryApplier`
+    // only if the child's own parent data is dirty.
     fn watch_kept_layout_child(
         &self,
         parent: &LayoutParts,
-        (child_id, child_parts): (NodeId, &LayoutParts),
+        child_parts: &LayoutParts,
         parent_data_record: super::layout_runtime_state::ParentDataRecord,
         hold_use: HoldUse,
     ) -> WatchedChild {
-        if child_parts.record().is_layout_node() {
-            let cache = child_parts.cache();
-            let dirt = cache.dirt();
-            let self_dirty = dirt.measure || dirt.layout;
-            if !self_dirty && !dirt.descendant.layout {
-                return WatchedChild::Skip;
-            }
-            if self_dirty && child_parts.record().parent_data_dirty() {
-                let Some(data) = self.read_layout_parent_data(child_id) else {
-                    return WatchedChild::Refuse;
-                };
-                if parent_data_record.reads_parent_data_change(parent.runtime_state(), &data) {
-                    return WatchedChild::Refuse;
-                }
-                let old = child_parts.record().set_parent_data(data);
-                child_parts
-                    .record()
-                    .mark_parent_data_synced(cache.revision());
-                drop(old);
-            }
-            return WatchedChild::Watch(ForParent::watch(child_parts, hold_use));
-        }
-        let Some(view) = self.read_child_view(child_id, hold_use) else {
-            return WatchedChild::Refuse;
-        };
-        let Some(view) = view else {
+        let cache = child_parts.cache();
+        let dirt = cache.dirt();
+        let self_dirty = dirt.measure || dirt.layout;
+        if !self_dirty && !dirt.descendant.layout {
             return WatchedChild::Skip;
-        };
-        let parent_data_changed = view.parent_data.as_ref().is_some_and(|data| {
-            parent_data_record.reads_parent_data_change(parent.runtime_state(), data)
-        });
-        if parent_data_changed {
-            return WatchedChild::Refuse;
         }
-        WatchedChild::Watch(view.previous)
+        if self_dirty && child_parts.record().parent_data_dirty() {
+            let Some(data) = self.read_child_parent_data(child_parts) else {
+                return WatchedChild::Refuse;
+            };
+            if parent_data_record.reads_parent_data_change(parent.runtime_state(), &data) {
+                return WatchedChild::Refuse;
+            }
+            let old = child_parts.record().set_parent_data(data);
+            child_parts
+                .record()
+                .mark_parent_data_synced(cache.revision());
+            drop(old);
+        }
+        WatchedChild::Watch(ForParent::watch(child_parts, hold_use))
     }
 
     // Measures again the children of `node` that changed, at their last
@@ -204,7 +144,7 @@ impl LayoutBuilderState {
             };
             let previous = match self.watch_kept_layout_child(
                 &parts,
-                (child_id, &child_parts),
+                &child_parts,
                 parent_data_record,
                 hold_use,
             ) {
@@ -302,19 +242,27 @@ impl LayoutBuilderState {
                 return NextSubcomposeChild::Refuse;
             };
             // The node's measurement holds for its own constraints alone.
-            let Some(view) = ChildView::of(&node, HoldUse::None) else {
+            let cache = node.cache();
+            let dirt = cache.dirt();
+            if dirt.measure || dirt.layout {
+                return NextSubcomposeChild::Refuse;
+            }
+            if !dirt.descendant.layout {
                 continue;
-            };
-            return match view.cached_constraints.filter(|_| !view.self_dirty) {
-                Some(constraints) if !view.read_intrinsics => NextSubcomposeChild::Dirty {
+            }
+            return match cache
+                .measured_constraints()
+                .filter(|_| !cache.has_intrinsics())
+            {
+                Some(constraints) => NextSubcomposeChild::Dirty {
                     child_id,
                     parts: Rc::clone(node.parts()),
                     child: ChangedChild {
-                        previous: view.previous,
+                        previous: ForParent::watch(node.parts(), HoldUse::None),
                         constraints,
                     },
                 },
-                _ => NextSubcomposeChild::Refuse,
+                None => NextSubcomposeChild::Refuse,
             };
         }
         NextSubcomposeChild::End

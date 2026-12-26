@@ -8,8 +8,7 @@ use cranpose_core::{
     RuntimeHandle, SlotId, SlotTable, SlotsHandle, SlotsHost, SubcomposeState,
 };
 use cranpose_foundation::{
-    InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
-    SemanticsSources,
+    NodeCapabilities, SemanticsSources,
     lazy::{LazyItemRoots, SmallNodeVec},
 };
 pub use cranpose_ui_layout::{Constraints, MeasureResult, Placement};
@@ -18,7 +17,7 @@ use web_time::Instant;
 
 use crate::{
     layout::MeasuredNode,
-    modifier::{ElementMatch, Modifier, ModifierChainHandle, ResolvedModifiers, Size},
+    modifier::{Modifier, ModifierChainHandle, ResolvedModifiers, Size},
     render_state::AppContext,
     widgets::nodes::{LayoutNode, LayoutParts, LayoutState, NodeCache},
 };
@@ -27,6 +26,7 @@ mod last_placements;
 mod lent_state;
 mod measure_scratch;
 mod modifier_slices;
+mod modifier_sync;
 mod retained_measure_scope;
 mod retained_slot_children;
 mod subcompose_child;
@@ -517,7 +517,13 @@ pub struct SubcomposeLayoutNode {
 impl SubcomposeLayoutNode {
     /// Creates a node with `modifier` whose children `measure_policy` subcomposes and measures.
     pub fn new(modifier: Modifier, measure_policy: Rc<MeasurePolicy>) -> Self {
-        let inner = Rc::new(RefCell::new(SubcomposeLayoutNodeInner::new(measure_policy)));
+        Self::from_inner(
+            Rc::new(RefCell::new(SubcomposeLayoutNodeInner::new(measure_policy))),
+            modifier,
+        )
+    }
+
+    fn from_inner(inner: Rc<RefCell<SubcomposeLayoutNodeInner>>, modifier: Modifier) -> Self {
         let mut node = Self {
             inner,
             modifier_chain: ModifierChainHandle::detached(crate::LayoutDirection::Ltr),
@@ -554,25 +560,7 @@ impl SubcomposeLayoutNode {
             .state
             .get_or_insert_default()
             .set_policy(Box::new(cranpose_core::ContentTypeReusePolicy));
-        let inner = Rc::new(RefCell::new(inner_data));
-        let mut node = Self {
-            inner,
-            modifier_chain: ModifierChainHandle::detached(crate::LayoutDirection::Ltr),
-            modifier_capabilities: NodeCapabilities::default(),
-            debug_modifiers: false,
-            parent: Cell::new(None),
-            id: Cell::new(None),
-            needs_semantics: Cell::new(true),
-            needs_redraw: Cell::new(true),
-            needs_pointer_pass: Cell::new(false),
-            needs_focus_sync: Cell::new(false),
-            parts: Rc::new(LayoutParts::empty()),
-            slices_stale: Cell::new(true),
-        };
-        let (invalidations, _) = node.set_modifier_collect(modifier);
-        node.dispatch_modifier_invalidations(&invalidations, NodeCapabilities::empty());
-        node.note_host_to_the_composition_that_made_it();
-        node
+        Self::from_inner(Rc::new(RefCell::new(inner_data)), modifier)
     }
 
     /// Returns a cloneable handle that shares this node's state.
@@ -643,6 +631,7 @@ impl SubcomposeLayoutNode {
         if inner.density != density {
             inner.density = density;
             drop(inner);
+            self.parts.record().mark_parent_data_dirty();
             self.mark_modifier_slices_dirty();
             self.mark_needs_measure();
         }
@@ -651,33 +640,10 @@ impl SubcomposeLayoutNode {
     /// Updates relative modifier placement for this node's composition scope.
     pub fn set_layout_direction(&mut self, direction: crate::LayoutDirection) {
         if self.modifier_chain.set_layout_direction(direction) {
+            self.parts.record().mark_parent_data_dirty();
             self.mark_modifier_slices_dirty();
             self.mark_needs_measure();
         }
-    }
-
-    /// Replaces the modifier chain and invalidates the layout, draw, pointer input and semantics
-    /// work that the changed modifier nodes affect.
-    pub fn set_modifier(&mut self, modifier: Modifier) {
-        let prev_caps = self.modifier_capabilities;
-        let (invalidations, modifier_changed) = self.set_modifier_collect(modifier);
-        self.dispatch_modifier_invalidations(&invalidations, prev_caps);
-        self.mark_modifier_slices_dirty();
-        crate::modal_nodes::reach_changed(self.id.get());
-        if modifier_changed {
-            self.request_semantics_update();
-        }
-    }
-
-    fn set_modifier_collect(&mut self, modifier: Modifier) -> (ModifierInvalidations, bool) {
-        let modifier_changed = !self
-            .modifier_chain
-            .holds(&modifier, ElementMatch::Structural);
-        self.modifier_chain.set_debug_logging(self.debug_modifiers);
-        let invalidations = self.modifier_chain.update_on_node(self.id.get(), &modifier);
-        self.modifier_capabilities = self.modifier_chain.capabilities();
-
-        (invalidations, modifier_changed)
     }
 
     pub(crate) fn begin_measure(&self) -> crate::layout::SubcomposeMeasureStart {
@@ -901,7 +867,7 @@ impl SubcomposeLayoutNode {
         self.needs_focus_sync.set(false);
     }
 
-    fn request_semantics_update(&self) {
+    pub(super) fn request_semantics_update(&self) {
         let already_dirty = self.needs_semantics.replace(true);
         if already_dirty {
             return;
@@ -946,65 +912,18 @@ impl SubcomposeLayoutNode {
         self.modifier_capabilities()
             .contains(NodeCapabilities::FOCUS)
     }
-
-    fn dispatch_modifier_invalidations(
-        &self,
-        invalidations: &[ModifierInvalidation],
-        prev_caps: NodeCapabilities,
-    ) {
-        let curr_caps = self.modifier_capabilities();
-        for invalidation in invalidations {
-            let invalidation_caps = invalidation.capabilities();
-            let has_capability = |capability| {
-                curr_caps.contains(capability)
-                    || prev_caps.contains(capability)
-                    || invalidation_caps.contains(capability)
-            };
-            match invalidation.kind() {
-                InvalidationKind::Layout => {
-                    if has_capability(NodeCapabilities::LAYOUT) {
-                        self.mark_needs_measure();
-                    }
-                }
-                InvalidationKind::Draw => {
-                    if has_capability(NodeCapabilities::DRAW) {
-                        self.mark_needs_redraw();
-                    }
-                }
-                InvalidationKind::PointerInput => {
-                    if has_capability(NodeCapabilities::POINTER_INPUT) {
-                        self.mark_needs_pointer_pass();
-                        crate::request_pointer_invalidation();
-                        if let Some(id) = self.id.get() {
-                            crate::schedule_pointer_repass(id);
-                        }
-                    }
-                }
-                InvalidationKind::Semantics => {
-                    self.request_semantics_update();
-                }
-                InvalidationKind::Focus => {
-                    if has_capability(NodeCapabilities::FOCUS) {
-                        self.mark_needs_focus_sync();
-                        crate::request_focus_invalidation();
-                        if let Some(id) = self.id.get() {
-                            crate::schedule_focus_invalidation(id);
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 impl cranpose_core::Node for SubcomposeLayoutNode {
     fn mount(&mut self) {
         self.modifier_chain.remount(self.id.get());
+        self.parts.record().mark_parent_data_dirty();
         crate::modal_nodes::reach_changed(self.id.get());
     }
 
     fn unmount(&mut self) {
         self.modifier_chain.chain_mut().detach_nodes();
+        self.parts.record().mark_parent_data_dirty();
         if let Some(node_id) = self.id.get()
             && let Some(context) = crate::render_state::current_app_context()
         {
@@ -1067,6 +986,9 @@ impl cranpose_core::Node for SubcomposeLayoutNode {
 
     fn set_node_id(&mut self, id: NodeId) {
         let previous = self.id.replace(Some(id));
+        if previous.is_some() {
+            self.parts.record().mark_parent_data_dirty();
+        }
         self.inner.borrow_mut().node_id = Some(id);
         self.modifier_chain.move_to_node_later(previous, Some(id));
         // The slices carry the node's id; they are collected again.

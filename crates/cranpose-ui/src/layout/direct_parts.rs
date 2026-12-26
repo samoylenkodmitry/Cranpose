@@ -174,24 +174,33 @@ impl LayoutBuilderState {
         self.measure_changed_layout_parts(node_id, parts, constraints)
     }
 
-    // Refreshes a layout child's cached parent data on demand after its
+    pub(super) fn read_child_parent_data(
+        &self,
+        child: &LayoutParts,
+    ) -> Option<crate::modifier::SharedParentData> {
+        let record = child.record();
+        let child_id = record.child_id();
+        let applier = self.applier.try_borrow().ok()?;
+        if record.is_layout_node() {
+            applier
+                .typed_ref::<LayoutNode>(child_id)
+                .map(LayoutNode::parent_data)
+        } else {
+            applier
+                .typed_ref::<crate::subcompose_layout::SubcomposeLayoutNode>(child_id)
+                .map(crate::subcompose_layout::SubcomposeLayoutNode::parent_data)
+        }
+    }
+
+    // Refreshes a bound child's cached parent data on demand after its
     // modifiers changed while its parent skipped child rebinding.
     #[cold]
     #[inline(never)]
     pub(super) fn refresh_child_parent_data(&self, child: &LayoutParts) {
-        let record = child.record();
-        if !record.is_layout_node() {
-            return;
-        }
-        let child_id = record.child_id();
-        let data = self.applier.try_borrow().ok().and_then(|applier| {
-            applier
-                .typed_ref::<LayoutNode>(child_id)
-                .map(LayoutNode::parent_data)
-        });
-        let Some(data) = data else {
+        let Some(data) = self.read_child_parent_data(child) else {
             return;
         };
+        let record = child.record();
         let old = record.set_parent_data(data);
         record.mark_parent_data_synced(child.cache().revision());
         drop(old);

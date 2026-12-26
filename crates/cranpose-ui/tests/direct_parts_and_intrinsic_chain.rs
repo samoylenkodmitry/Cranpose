@@ -1,10 +1,10 @@
 use std::{cell::Cell, rc::Rc};
 
-use cranpose_core::{rememberMutableStateOf, with_key};
+use cranpose_core::{SlotId, rememberMutableStateOf, with_key};
 use cranpose_ui::{
     Alignment, Box, BoxSpec, Column, ColumnSpec, Constraints, Density, IntrinsicSize, Layout,
     LayoutDirection, LayoutTree, MeasureResult, Modifier, Placement, ProvideLayoutDirection, Row,
-    RowSpec, Size, Text, density::ProvideDensity,
+    RowSpec, Size, SubcomposeLayout, SubcomposeMeasureScope, Text, density::ProvideDensity,
 };
 use cranpose_ui_layout::{Measurables, MeasurePolicy, MeasureScope};
 
@@ -627,5 +627,200 @@ fn out_of_order_and_z_indexed_placements_use_lazy_sorted_lookup() {
             ((idx as f32) * 30.0, (idx as f32) * 10.0, 20.0, 15.0),
             "remaining reverse-placed child z-{idx} rect mismatch"
         );
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubcomposeParentDataStep {
+    Initial,
+    WeightHeavy,
+    AlignBottomEnd,
+    SubcomposeChildGrew,
+    FixedWidthNoWeight,
+}
+
+fn emit_weighted_subcompose_row(row_sub_mod: Modifier, box_h: f32) {
+    Row(
+        Modifier::empty()
+            .fill_max_width()
+            .height(60.0)
+            .content_description("sub-row"),
+        RowSpec::default(),
+        move || {
+            SubcomposeLayout(
+                row_sub_mod.clone().content_description("sub-weighted"),
+                move |scope, constraints| {
+                    let children = scope.subcompose(SlotId::new(0), box_h.to_bits(), move || {
+                        Box(
+                            Modifier::empty()
+                                .size_points(20.0, box_h)
+                                .content_description("sub-row-inner"),
+                            BoxSpec::default(),
+                            || {},
+                        );
+                    });
+                    let mut placements = Vec::new();
+                    for child in children {
+                        let p = scope.measure(child, constraints.loosen());
+                        placements.push(Placement::new(p.node_id(), 0.0, 0.0, 0.0));
+                    }
+                    let (width, height) = constraints.constrain(20.0, box_h);
+                    MeasureResult::new(Size::new(width, height), placements)
+                },
+            );
+            Box(
+                Modifier::empty()
+                    .weight(1.0)
+                    .height(40.0)
+                    .content_description("sub-row-sibling"),
+                BoxSpec::default(),
+                || {},
+            );
+        },
+    );
+}
+
+fn emit_aligned_subcompose_box(box_align: Alignment, box_w: f32, box_h: f32) {
+    Box(
+        Modifier::empty()
+            .size_points(120.0, 80.0)
+            .content_description("sub-box"),
+        BoxSpec::default(),
+        move || {
+            SubcomposeLayout(
+                Modifier::empty()
+                    .align(box_align)
+                    .content_description("sub-aligned"),
+                move |scope, constraints| {
+                    let children = scope.subcompose(
+                        SlotId::new(1),
+                        (box_w.to_bits(), box_h.to_bits()),
+                        move || {
+                            Box(
+                                Modifier::empty()
+                                    .size_points(box_w, box_h)
+                                    .content_description("sub-box-inner"),
+                                BoxSpec::default(),
+                                || {},
+                            );
+                        },
+                    );
+                    let mut placements = Vec::new();
+                    let mut width = 0.0f32;
+                    let mut height = 0.0f32;
+                    for child in children {
+                        let p = scope.measure(child, constraints.loosen());
+                        width = width.max(p.width());
+                        height = height.max(p.height());
+                        placements.push(Placement::new(p.node_id(), 0.0, 0.0, 0.0));
+                    }
+                    let (width, height) = constraints.constrain(width, height);
+                    MeasureResult::new(Size::new(width, height), placements)
+                },
+            );
+        },
+    );
+}
+
+fn emit_subcompose_parent_data_scene(step: SubcomposeParentDataStep) {
+    let row_sub_mod = match step {
+        SubcomposeParentDataStep::Initial => Modifier::empty().weight(1.0).height(40.0),
+        SubcomposeParentDataStep::WeightHeavy
+        | SubcomposeParentDataStep::AlignBottomEnd
+        | SubcomposeParentDataStep::SubcomposeChildGrew => {
+            Modifier::empty().weight(3.0).height(40.0)
+        }
+        SubcomposeParentDataStep::FixedWidthNoWeight => Modifier::empty().width(60.0).height(40.0),
+    };
+    let box_align = match step {
+        SubcomposeParentDataStep::Initial | SubcomposeParentDataStep::WeightHeavy => {
+            Alignment::TOP_START
+        }
+        SubcomposeParentDataStep::AlignBottomEnd
+        | SubcomposeParentDataStep::SubcomposeChildGrew
+        | SubcomposeParentDataStep::FixedWidthNoWeight => Alignment::BOTTOM_END,
+    };
+    let (box_w, box_h) = match step {
+        SubcomposeParentDataStep::SubcomposeChildGrew => (50.0, 34.0),
+        _ => (30.0, 20.0),
+    };
+    Column(
+        Modifier::empty().width(240.0),
+        ColumnSpec::default(),
+        move || {
+            emit_weighted_subcompose_row(row_sub_mod.clone(), box_h);
+            emit_aligned_subcompose_box(box_align, box_w, box_h);
+        },
+    );
+}
+
+#[test]
+fn subcompose_child_settles_and_updates_parent_data_accurately() {
+    let step_slot = Rc::new(Cell::new(None));
+    let slot_ui = Rc::clone(&step_slot);
+
+    let mut comp = cranpose_ui::run_test_composition(move || {
+        let step = rememberMutableStateOf(|| SubcomposeParentDataStep::Initial);
+        slot_ui.set(Some(step));
+        emit_subcompose_parent_data_scene(step.get());
+    });
+    // Settle two frames so parents clear CHILDREN_DIRTY and stay direct-ready.
+    let _f1 = layout_frame(&mut comp, VIEWPORT);
+    let settled = layout_frame(&mut comp, VIEWPORT);
+    assert_eq!(
+        rect_of(&settled, "sub-weighted").2.to_bits(),
+        120.0f32.to_bits(),
+        "initial 1:1 weight share should give 120 px"
+    );
+    let (bx0, by0, _, _) = rect_of(&settled, "sub-box");
+    let (ax0, ay0, _, _) = rect_of(&settled, "sub-aligned");
+    assert_eq!(
+        ((ax0 - bx0).to_bits(), (ay0 - by0).to_bits()),
+        (0.0f32.to_bits(), 0.0f32.to_bits()),
+        "initial TOP_START alignment should place child at box origin"
+    );
+
+    let step = step_slot.take().expect("subcompose step state");
+    for next in [
+        SubcomposeParentDataStep::WeightHeavy,
+        SubcomposeParentDataStep::AlignBottomEnd,
+        SubcomposeParentDataStep::SubcomposeChildGrew,
+        SubcomposeParentDataStep::FixedWidthNoWeight,
+        SubcomposeParentDataStep::Initial,
+    ] {
+        step.set(next);
+        let updated = layout_frame(&mut comp, VIEWPORT);
+        let mut fresh_comp =
+            cranpose_ui::run_test_composition(move || emit_subcompose_parent_data_scene(next));
+        let fresh = layout_frame(&mut fresh_comp, VIEWPORT);
+        for tag in [
+            "sub-row",
+            "sub-weighted",
+            "sub-row-sibling",
+            "sub-box",
+            "sub-aligned",
+            "sub-box-inner",
+        ] {
+            assert_eq!(
+                rect_of(&updated, tag),
+                rect_of(&fresh, tag),
+                "{tag} mismatch after transitioning to {next:?}"
+            );
+        }
+        if next == SubcomposeParentDataStep::WeightHeavy {
+            assert_eq!(
+                rect_of(&updated, "sub-weighted").2.to_bits(),
+                180.0f32.to_bits(),
+                "3:1 weight share should expand SubcomposeLayout child to 180 px"
+            );
+        } else if next == SubcomposeParentDataStep::AlignBottomEnd {
+            let (bx, by, bw, bh) = rect_of(&updated, "sub-box");
+            let (ax, ay, aw, ah) = rect_of(&updated, "sub-aligned");
+            assert_eq!(
+                ((ax - bx).to_bits(), (ay - by).to_bits()),
+                ((bw - aw).to_bits(), (bh - ah).to_bits()),
+                "BOTTOM_END alignment should place SubcomposeLayout child at bottom-right"
+            );
+        }
     }
 }
