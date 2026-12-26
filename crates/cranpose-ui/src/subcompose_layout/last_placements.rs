@@ -1,8 +1,7 @@
 // The children a subcompose node placed in its last layout, in the order of
 // their placement.
 
-use std::cmp::Ordering;
-use std::rc::Rc;
+use std::{cmp::Ordering, rc::Rc};
 
 use cranpose_core::NodeId;
 use cranpose_ui_graphics::shared_sort::sort_positions;
