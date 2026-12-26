@@ -30,12 +30,12 @@ impl DragAndDropBackend for StubBackend {
 }
 
 #[test]
-fn hover_observer_does_not_steal_queued_drop_backlog() {
+fn an_observer_registered_after_a_drop_does_not_receive_it() {
     let _guard = serial();
     clear_platform_drag_and_drop();
     clear_drag_and_drop_events();
 
-    let drop_payload = DroppedData {
+    let before = DroppedData {
         position: Some(DragPosition::new(42.0, 84.0)),
         items: vec![IncomingContent::from_bytes(b"hello".to_vec()).with_name("hello.txt")],
         text: Some("hello".to_owned()),
@@ -43,7 +43,7 @@ fn hover_observer_does_not_steal_queued_drop_backlog() {
         uris: Vec::new(),
         operation: DragOperation::Copy,
     };
-    publish_drag_and_drop_event(DragAndDropServiceEvent::Dropped(drop_payload.clone()));
+    publish_drag_and_drop_event(DragAndDropServiceEvent::Dropped(before.clone()));
 
     let hover_updates = Arc::new(Mutex::new(Vec::new()));
     let hover_sink = Arc::clone(&hover_updates);
@@ -57,8 +57,15 @@ fn hover_observer_does_not_steal_queued_drop_backlog() {
         drop_sink.lock().expect("lock").push(data);
     });
 
-    assert_eq!(drops.lock().expect("lock").as_slice(), &[drop_payload]);
+    assert!(drops.lock().expect("lock").is_empty());
     assert!(hover_updates.lock().expect("lock").is_empty());
+
+    let after = DroppedData {
+        text: Some("now".to_owned()),
+        ..before
+    };
+    publish_drag_and_drop_event(DragAndDropServiceEvent::Dropped(after.clone()));
+    assert_eq!(drops.lock().expect("lock").as_slice(), &[after]);
     clear_drag_and_drop_events();
 }
 

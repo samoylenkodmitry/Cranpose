@@ -166,10 +166,9 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     kind_mask: jint,
 ) {
     let event = match kind {
+        // Android gives no coordinates with `ACTION_DRAG_ENTERED`: `getX` is 0.
         HOVER_ENTERED => DragAndDropServiceEvent::Entered(
-            DragHover::new(decode_kinds(kind_mask))
-                .with_position(Some(logical_position(x_px, y_px)))
-                .with_operation(DragOperation::Copy),
+            DragHover::new(decode_kinds(kind_mask)).with_operation(DragOperation::Copy),
         ),
         HOVER_MOVED => DragAndDropServiceEvent::Moved(
             DragHover::new(decode_kinds(kind_mask))

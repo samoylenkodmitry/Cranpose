@@ -42,6 +42,9 @@ impl DragAndDropBackend for OutgoingSlot {
     }
 
     fn start_drag(&self, data: OutgoingDragData) -> Result<(), DragAndDropError> {
+        if !data.items.iter().any(can_be_sent) {
+            return Err(DragAndDropError::Unsupported);
+        }
         if self.active.load(Ordering::Acquire) {
             return Err(DragAndDropError::Busy);
         }
@@ -553,6 +556,11 @@ fn to_winit_actions(operations: &[DragOperation]) -> Vec<DndAction> {
         out.push(DndAction::Copy);
     }
     out
+}
+
+// winit names no type for bytes that are not an image.
+fn can_be_sent(item: &OutgoingDragItem) -> bool {
+    !matches!(item, OutgoingDragItem::Bytes { mime_type, .. } if !mime_type.starts_with("image/"))
 }
 
 #[derive(Debug, Default)]

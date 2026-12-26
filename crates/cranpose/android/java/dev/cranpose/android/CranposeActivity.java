@@ -105,6 +105,7 @@ public class CranposeActivity extends NativeActivity {
     private static native void nativeOnOutgoingDragEnded(boolean accepted);
     private DragAndDropPermissions cranposeDropPermissions;
     private boolean cranposeOutgoingDragActive;
+    private boolean cranposeDragHovers;
     private static native void nativeOnTrimMemory(int level);
     private static native void nativeOnPermissionsResult(String results);
 
@@ -3165,17 +3166,18 @@ public class CranposeActivity extends NativeActivity {
                 case DragEvent.ACTION_DRAG_STARTED:
                     return event.getClipDescription() != null;
                 case DragEvent.ACTION_DRAG_ENTERED:
-                    nativeOnDragHover(
-                            0, event.getX(), event.getY(), dragKindMask(event.getClipDescription()));
+                    cranposeDragHovers = true;
+                    nativeOnDragHover(0, 0f, 0f, dragKindMask(event.getClipDescription()));
                     return true;
                 case DragEvent.ACTION_DRAG_LOCATION:
                     nativeOnDragHover(
                             1, event.getX(), event.getY(), dragKindMask(event.getClipDescription()));
                     return true;
                 case DragEvent.ACTION_DRAG_EXITED:
-                    nativeOnDragHover(2, 0f, 0f, 0);
+                    endDragHover();
                     return true;
                 case DragEvent.ACTION_DROP: {
+                    cranposeDragHovers = false;
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                         releaseDropPermissions();
                         cranposeDropPermissions = requestDragAndDropPermissions(event);
@@ -3231,9 +3233,8 @@ public class CranposeActivity extends NativeActivity {
                     if (cranposeOutgoingDragActive) {
                         cranposeOutgoingDragActive = false;
                         nativeOnOutgoingDragEnded(event.getResult());
-                    } else {
-                        nativeOnDragHover(2, 0f, 0f, 0);
                     }
+                    endDragHover();
                     return true;
                 default:
                     return false;
@@ -3241,37 +3242,67 @@ public class CranposeActivity extends NativeActivity {
         });
     }
 
+    /** Reports the end of a hover once: the system sends ACTION_DRAG_ENDED after
+     * a drop and to windows that the drag never entered. */
+    private void endDragHover() {
+        if (cranposeDragHovers) {
+            cranposeDragHovers = false;
+            nativeOnDragHover(2, 0f, 0f, 0);
+        }
+    }
+
     /** Starts an outgoing Android system drag operation carrying text, HTML, or a URI. */
     public boolean cranposeStartDragAndDrop(String text, String html, String uri) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
             return false;
         }
-        ClipData clip;
         if (uri != null && !uri.isEmpty()) {
-            clip = ClipData.newRawUri("Cranpose", Uri.parse(uri));
+            Uri dragged = Uri.parse(uri);
+            if ("file".equalsIgnoreCase(dragged.getScheme())) {
+                startFileDrag(dragged.getPath());
+            } else {
+                startSystemDrag(ClipData.newRawUri("Cranpose", dragged));
+            }
         } else if (html != null && !html.isEmpty()) {
-            clip = ClipData.newHtmlText("Cranpose", text == null ? "" : text, html);
+            startSystemDrag(ClipData.newHtmlText("Cranpose", text == null ? "" : text, html));
         } else if (text != null && !text.isEmpty()) {
-            clip = ClipData.newPlainText("Cranpose", text);
+            startSystemDrag(ClipData.newPlainText("Cranpose", text));
         } else {
             return false;
         }
-        final ClipData finalClip = clip;
+        return true;
+    }
+
+    /** Drags the file at {@code path} as a {@code content://} URI of
+     * {@link CranposeShareProvider}: Android throws at a {@code file://} URI that
+     * leaves the application. */
+    private void startFileDrag(final String path) {
+        new Thread(() -> {
+            try {
+                java.io.File source = new java.io.File(String.valueOf(path));
+                Uri uri = stageForSharing(
+                        source.getName(), new java.io.FileInputStream(source));
+                startSystemDrag(ClipData.newUri(getContentResolver(), "Cranpose", uri));
+            } catch (IOException error) {
+                android.util.Log.w("cranpose", "dragged file could not be read", error);
+                nativeOnOutgoingDragEnded(false);
+            }
+        }).start();
+    }
+
+    private void startSystemDrag(final ClipData clip) {
         final int flags = View.DRAG_FLAG_GLOBAL | View.DRAG_FLAG_GLOBAL_URI_READ;
         runOnUiThread(() -> {
             View content = findViewById(android.R.id.content);
             if (content == null) {
                 content = getWindow().getDecorView();
             }
-            if (content != null) {
-                cranposeOutgoingDragActive = content.startDragAndDrop(
-                        finalClip, new View.DragShadowBuilder(content), null, flags);
-                if (!cranposeOutgoingDragActive) {
-                    nativeOnOutgoingDragEnded(false);
-                }
+            cranposeOutgoingDragActive = content.startDragAndDrop(
+                    clip, new View.DragShadowBuilder(content), null, flags);
+            if (!cranposeOutgoingDragActive) {
+                nativeOnOutgoingDragEnded(false);
             }
         });
-        return true;
     }
 
     private void installInsetsListener() {
@@ -3546,20 +3577,31 @@ public class CranposeActivity extends NativeActivity {
         return result[0];
     }
 
+    /** Copies {@code content} to the folder that {@link CranposeShareProvider}
+     * serves and returns its {@code content://} URI. */
+    private Uri stageForSharing(String fileName, InputStream content) throws IOException {
+        java.io.File dir = new java.io.File(getCacheDir(), CranposeShareProvider.SHARE_DIR);
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        java.io.File staged = new java.io.File(dir, sanitizeFileName(fileName));
+        try (InputStream in = content;
+                OutputStream out = new java.io.FileOutputStream(staged)) {
+            byte[] block = new byte[64 * 1024];
+            for (int read = in.read(block); read >= 0; read = in.read(block)) {
+                out.write(block, 0, read);
+            }
+        }
+        return CranposeShareProvider.uriFor(this, staged);
+    }
+
     /** Stages {@code bytes} and presents the system share sheet. Called from
      * Rust over JNI. */
     public void cranposeShare(final String fileName, final String mimeType,
             final byte[] bytes, final String text) {
         new Thread(() -> {
             try {
-                java.io.File dir = new java.io.File(getCacheDir(), "cranpose_share");
-                //noinspection ResultOfMethodCallIgnored
-                dir.mkdirs();
-                java.io.File staged = new java.io.File(dir, sanitizeFileName(fileName));
-                try (OutputStream out = new java.io.FileOutputStream(staged)) {
-                    out.write(bytes);
-                }
-                final Uri uri = CranposeShareProvider.uriFor(this, staged);
+                final Uri uri =
+                        stageForSharing(fileName, new java.io.ByteArrayInputStream(bytes));
                 runOnUiThread(() -> {
                     Intent send = new Intent(Intent.ACTION_SEND);
                     send.setType(mimeType);

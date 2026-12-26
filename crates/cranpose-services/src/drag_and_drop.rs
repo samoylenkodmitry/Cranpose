@@ -9,7 +9,6 @@
 //! [`start_drag_and_drop`], without platform conditionals.
 
 use std::{
-    collections::VecDeque,
     path::Path,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -19,8 +18,6 @@ use portable_atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
 use crate::{incoming_share::IncomingContent, media::uri_for_path, registry::ServiceRegistry};
-
-const MAX_PENDING_DROPS: usize = 32;
 
 /// Logical window coordinates of a drag-and-drop pointer sample.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -314,7 +311,6 @@ struct DragHubState {
     hover: Option<DragHover>,
     event_observers: Vec<(u64, EventObserverFn)>,
     hover_observers: Vec<(u64, HoverObserverFn)>,
-    drop_backlog: VecDeque<DroppedData>,
 }
 
 static PLATFORM_BACKEND: ServiceRegistry<dyn DragAndDropBackend> = ServiceRegistry::new();
@@ -323,7 +319,6 @@ static DRAG_HUB: Mutex<DragHubState> = Mutex::new(DragHubState {
     hover: None,
     event_observers: Vec::new(),
     hover_observers: Vec::new(),
-    drop_backlog: VecDeque::new(),
 });
 
 fn lock_hub() -> std::sync::MutexGuard<'static, DragHubState> {
@@ -398,9 +393,9 @@ pub fn drag_and_drop_hover() -> Option<DragHover> {
 
 /// Publishes an event from the platform drag-and-drop host.
 ///
-/// Callable from any thread. Hover transitions update [`drag_and_drop_hover`];
-/// drops that arrive before any event/drop observer is registered wait in a
-/// bounded backlog and replay to the first subscriber.
+/// Callable from any thread. Hover transitions update [`drag_and_drop_hover`].
+/// A drop reaches the observers registered at that time: a screen opened later
+/// does not receive what was dropped onto the one before it.
 pub fn publish_drag_and_drop_event(event: DragAndDropServiceEvent) {
     let (event_observers, hover_update) = {
         let mut hub = lock_hub();
@@ -420,14 +415,6 @@ pub fn publish_drag_and_drop_event(event: DragAndDropServiceEvent) {
             .iter()
             .map(|(_, cb)| Arc::clone(cb))
             .collect();
-        if event_observers.is_empty()
-            && let DragAndDropServiceEvent::Dropped(data) = &event
-        {
-            while hub.drop_backlog.len() >= MAX_PENDING_DROPS {
-                hub.drop_backlog.pop_front();
-            }
-            hub.drop_backlog.push_back(data.clone());
-        }
         let hover_observers: Vec<HoverObserverFn> = if hover_update.is_some() {
             hub.hover_observers
                 .iter()
@@ -455,36 +442,25 @@ pub fn publish_drag_and_drop_event(event: DragAndDropServiceEvent) {
     }
 }
 
-/// Discards live hover state and any queued drops. Used by tests and host teardown.
+/// Discards live hover state. Used by tests and host teardown.
 pub fn clear_drag_and_drop_events() {
-    let mut hub = lock_hub();
-    hub.hover = None;
-    hub.drop_backlog.clear();
+    lock_hub().hover = None;
 }
 
-/// Registers an observer for all [`DragAndDropServiceEvent`] notifications,
-/// replaying any drops that arrived before an observer registered.
+/// Registers an observer for all [`DragAndDropServiceEvent`] notifications.
 pub fn observe_drag_and_drop_events(
     observer: impl Fn(DragAndDropServiceEvent) + Send + Sync + 'static,
 ) -> DragAndDropObserver {
     let id = NEXT_OBSERVER_ID.fetch_add(1, Ordering::Relaxed);
     let cb: EventObserverFn = Arc::new(observer);
-    let replay = {
-        let mut hub = lock_hub();
-        hub.event_observers.push((id, Arc::clone(&cb)));
-        std::mem::take(&mut hub.drop_backlog)
-    };
-    for dropped in replay {
-        cb(DragAndDropServiceEvent::Dropped(dropped));
-    }
+    lock_hub().event_observers.push((id, cb));
     DragAndDropObserver {
         id,
         kind: ObserverKind::Event,
     }
 }
 
-/// Registers an observer that receives dropped payloads, replaying any queued
-/// drops that arrived before a subscriber registered.
+/// Registers an observer that receives dropped payloads.
 pub fn observe_drag_and_drop_drops(
     observer: impl Fn(DroppedData) + Send + Sync + 'static,
 ) -> DragAndDropObserver {
@@ -495,7 +471,7 @@ pub fn observe_drag_and_drop_drops(
     })
 }
 
-/// Registers an observer for live [`DragHover`] changes without consuming queued drops.
+/// Registers an observer for live [`DragHover`] changes.
 pub fn observe_drag_and_drop_hover(
     observer: impl Fn(Option<DragHover>) + Send + Sync + 'static,
 ) -> DragAndDropObserver {
