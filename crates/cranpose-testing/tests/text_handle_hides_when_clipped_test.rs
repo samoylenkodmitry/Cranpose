@@ -6,6 +6,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use cranpose_app_shell::PointerSource;
 use cranpose_core::{CompositionLocalProvider, remember};
 use cranpose_testing::{RobotTestRule, TestRenderer, create_headless_robot_test};
 use cranpose_ui::{
@@ -98,6 +99,7 @@ impl ClippedField {
             measure_text(&AnnotatedString::from("hello world"), &TextStyle::default()).height
         });
         let field_top = field.get().y;
+        robot.shell_mut().set_pointer_source(PointerSource::Touch);
         robot.mouse_move(FIELD_X + 1.0, field_top + 0.5 * line_height);
         robot.mouse_down();
         robot.mouse_up();

@@ -3,28 +3,35 @@ use std::{
     rc::Rc,
 };
 
+use cranpose_core::MutableState;
 use cranpose_foundation::text::{
     InputTransformation, TextFieldBuffer, TextFieldLineLimits, TextFieldState,
 };
-use cranpose_ui_graphics::{Rect, WindowCoordinates};
+use cranpose_ui_graphics::{Point, Rect, WindowCoordinates};
 
 use crate::{
+    clipboard_session::clipboard_can_paste,
     text::{AnnotatedString, TextStyle, measure_text},
-    text_field_focus::ImeCaretGeometry,
-    text_field_input::{KeyInput, handle_key_event_impl},
+    text_field_focus::{ImeCaretGeometry, ImeLineGeometry},
+    text_field_input::{KeyInput, handle_key_event_impl, is_context_menu_key},
     text_field_lines::FieldLines,
+    text_field_modifier_node::TextFieldRefs,
     text_field_pan::CURSOR_WIDTH,
+    text_field_pointer::FieldTouch,
+    text_menu_session::{
+        TextMenuAction, TextMenuActions, TextMenuMutability, TextMenuPrivacy, TextMenuRequest,
+        dismiss_text_menu, present_text_menu,
+    },
     text_selection::LineAffinity,
 };
 
-/// The field's keyboard and input filter, as its latest composition set
-/// them.
 pub(crate) struct InputRefs {
     pub keyboard_options: Rc<Cell<crate::KeyboardOptions>>,
     pub keyboard_action: Rc<RefCell<Option<crate::KeyboardActionHandler>>>,
     pub transformation: Rc<RefCell<Option<InputTransformation>>>,
-    /// A secret's field keeps its text out of copy and cut.
     pub secure: bool,
+    pub touch: MutableState<FieldTouch>,
+    pub menu_open: Rc<Cell<bool>>,
 }
 
 #[derive(Clone)]
@@ -47,7 +54,121 @@ pub(crate) struct TextFieldHandler {
     geometry: CaretGeometryRefs,
 }
 
+pub(crate) fn field_menu_actions(
+    state: TextFieldState,
+    privacy: TextMenuPrivacy,
+) -> TextMenuActions {
+    let selection = state.selection();
+    let mut actions = TextMenuActions::EMPTY;
+    if !selection.collapsed() {
+        if privacy == TextMenuPrivacy::Plain {
+            actions.insert(TextMenuAction::Cut);
+            actions.insert(TextMenuAction::Copy);
+        }
+        actions.insert(TextMenuAction::Delete);
+    }
+    if clipboard_can_paste() {
+        actions.insert(TextMenuAction::Paste);
+    }
+    if selection.max() - selection.min() < state.with_text(str::len) {
+        actions.insert(TextMenuAction::SelectAll);
+    }
+    if state.can_undo() {
+        actions.insert(TextMenuAction::Undo);
+    }
+    if state.can_redo() {
+        actions.insert(TextMenuAction::Redo);
+    }
+    actions
+}
+
+pub(crate) fn field_window_anchor_rect(
+    state: TextFieldState,
+    geometry: &CaretGeometryRefs,
+) -> Rect {
+    let presentation = geometry.presentation.get(state);
+    let selection = state.selection();
+    let lines = FieldLines::of(
+        &presentation.shown,
+        &geometry.style,
+        geometry.wrap_width.get(),
+    );
+    let content = geometry.content_origin.borrow().origin();
+    let pan = geometry.pan.offset();
+    let dx = content.x - pan.x;
+    let dy = content.y - pan.y;
+    let local_rect = if !selection.collapsed() {
+        let (start, end) = presentation.range_to_shown(selection);
+        lines
+            .range_rects(start..end)
+            .first()
+            .copied()
+            .map(|rect| rect.translate(dx, dy))
+    } else {
+        None
+    }
+    .unwrap_or_else(|| {
+        let at = presentation.to_shown(geometry.pan.moved_end(selection));
+        let caret = lines.caret(at, LineAffinity::Upstream).translate(dx, dy);
+        Rect {
+            width: CURSOR_WIDTH,
+            ..caret
+        }
+    });
+    geometry
+        .window
+        .get()
+        .local_to_window
+        .bounds_for_rect(local_rect)
+}
+
+pub(crate) fn field_menu_request(
+    state: TextFieldState,
+    geometry: &CaretGeometryRefs,
+    privacy: TextMenuPrivacy,
+    pointer_position: Option<Point>,
+) -> TextMenuRequest {
+    TextMenuRequest {
+        anchor_rect: field_window_anchor_rect(state, geometry),
+        pointer_position,
+        actions: field_menu_actions(state, privacy),
+        mutability: TextMenuMutability::Editable,
+        privacy,
+    }
+}
+
 impl TextFieldHandler {
+    pub(crate) fn from_refs(
+        state: TextFieldState,
+        refs: &TextFieldRefs,
+        line_limits: TextFieldLineLimits,
+        style: &TextStyle,
+    ) -> Rc<Self> {
+        Self::new(
+            state,
+            refs.node_id.get(),
+            refs.focus_node.get(),
+            line_limits,
+            refs.show_keyboard_on_focus(),
+            InputRefs {
+                keyboard_options: Rc::clone(&refs.keyboard_options),
+                keyboard_action: Rc::clone(&refs.keyboard_action),
+                transformation: Rc::clone(&refs.input_transformation),
+                secure: refs.is_secure(),
+                touch: refs.touch,
+                menu_open: Rc::clone(&refs.menu_open),
+            },
+            CaretGeometryRefs {
+                window: Rc::clone(&refs.window),
+                content_origin: Rc::clone(&refs.content_origin),
+                pan: Rc::clone(&refs.pan),
+                wrap_width: Rc::clone(&refs.wrap_width),
+                presentation: Rc::clone(&refs.presentation),
+                style: style.clone(),
+            },
+        )
+    }
+
     pub(crate) fn new(
         state: TextFieldState,
         node_id: Option<cranpose_core::NodeId>,
@@ -72,14 +193,11 @@ impl TextFieldHandler {
         matches!(self.line_limits, TextFieldLineLimits::SingleLine)
     }
 
-    /// Edits as the person's input: through the field's input
-    /// transformation.
     fn edit_as_user(&self, f: impl FnOnce(&mut TextFieldBuffer)) {
         self.state
             .edit_as_user(self.input.transformation.borrow().as_ref(), f);
     }
 
-    /// The selection and its text, unless nothing is selected.
     fn selected_text(&self) -> Option<(cranpose_foundation::text::TextRange, String)> {
         let selection = self.state.selection();
         if selection.collapsed() || self.input.secure {
@@ -95,6 +213,28 @@ impl TextFieldHandler {
         crate::cursor_animation::reset_cursor_blink();
         if let Some(node_id) = self.node_id {
             crate::schedule_layout_repass(node_id);
+        }
+        crate::request_render_invalidation();
+    }
+
+    fn open_context_menu_from_keyboard(&self) {
+        let privacy = if self.input.secure {
+            TextMenuPrivacy::Secure
+        } else {
+            TextMenuPrivacy::Plain
+        };
+        let request = field_menu_request(self.state, &self.geometry, privacy, None);
+        if present_text_menu(request) {
+            self.input.touch.update(|touch| {
+                touch.dismissals = touch.dismissals.wrapping_add(1);
+            });
+        } else {
+            let anchor = request.anchor_rect;
+            let point = Point::new(anchor.x + anchor.width * 0.5, anchor.y);
+            self.input.touch.update(|touch| {
+                touch.clicks = touch.clicks.wrapping_add(1);
+                touch.clicked = point;
+            });
         }
         crate::request_render_invalidation();
     }
@@ -120,10 +260,26 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
             return false;
         }
 
+        if is_context_menu_key(event) {
+            self.open_context_menu_from_keyboard();
+            return true;
+        }
+
+        if event.key() == Key::Escape && self.input.menu_open.get() {
+            self.input.menu_open.set(false);
+            self.input.touch.update(|touch| {
+                touch.dismissals = touch.dismissals.wrapping_add(1);
+            });
+            dismiss_text_menu();
+            crate::request_render_invalidation();
+            return true;
+        }
+
         if matches!(event.key(), Key::Enter | Key::NumPadEnter) && self.single_line() {
             return self.perform_ime_action(crate::ImeAction::Default);
         }
 
+        let revision_before = self.state.text_revision();
         let consumed = handle_key_event_impl(
             &self.state,
             event,
@@ -132,10 +288,15 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
                 transformation: self.input.transformation.borrow().as_ref(),
                 style: &self.geometry.style,
                 wrap_width: self.geometry.wrap_width.get(),
+                viewport_height: self.geometry.window.get().size.height,
+                platform: crate::text_input_session::text_editing_platform(),
             },
         );
 
         if consumed {
+            if self.state.text_revision() != revision_before {
+                dismiss_text_menu();
+            }
             self.on_text_mutated();
         }
 
@@ -144,6 +305,7 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
 
     fn insert_text(&self, text: &str) {
         self.edit_as_user(|buffer| buffer.insert(text));
+        dismiss_text_menu();
         self.on_text_mutated();
     }
 
@@ -154,6 +316,7 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
 
         self.edit_as_user(|buffer| buffer.delete_surrounding(before_bytes, after_bytes));
         self.state.set_desired_x(None);
+        dismiss_text_menu();
         self.on_text_mutated();
     }
 
@@ -164,8 +327,43 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
     fn cut_selection(&self) -> Option<String> {
         let (selection, text) = self.selected_text()?;
         self.edit_as_user(|buffer| buffer.delete(selection));
+        dismiss_text_menu();
         self.on_text_mutated();
         Some(text)
+    }
+
+    fn delete_selection(&self) -> bool {
+        let selection = self.state.selection();
+        if selection.collapsed() {
+            return false;
+        }
+        self.edit_as_user(|buffer| buffer.delete(selection));
+        self.state.set_desired_x(None);
+        dismiss_text_menu();
+        self.on_text_mutated();
+        true
+    }
+
+    fn undo(&self) -> bool {
+        if !self.state.can_undo() {
+            return false;
+        }
+        self.state.undo();
+        self.state.set_desired_x(None);
+        dismiss_text_menu();
+        self.on_text_mutated();
+        true
+    }
+
+    fn redo(&self) -> bool {
+        if !self.state.can_redo() {
+            return false;
+        }
+        self.state.redo();
+        self.state.set_desired_x(None);
+        dismiss_text_menu();
+        self.on_text_mutated();
+        true
     }
 
     fn set_composition(&self, text: &str, cursor: Option<(usize, usize)>) {
@@ -249,10 +447,6 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
         })
     }
 
-    /// Finishes any composition, then runs the field's resolved action: a
-    /// new line where that is [`ImeAction::None`](crate::ImeAction::None) in a
-    /// multi-line field, else its handler or default. A single-line field
-    /// whose action is `None` does nothing and leaves the press unhandled.
     fn perform_ime_action(&self, action: crate::ImeAction) -> bool {
         let field_action = self.input.keyboard_options.get().ime_action;
         let action = match action {
@@ -273,40 +467,70 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
         true
     }
 
-    /// One caret x for each character boundary of the text, measured on the
-    /// text as shown.
     fn caret_geometry(&self) -> Option<ImeCaretGeometry> {
         let g = &self.geometry;
         let presentation = g.presentation.get(self.state);
-        let shown = presentation.text();
-        if shown.contains('\n') {
-            return None;
-        }
         let content = g.content_origin.borrow().origin();
         let pan = g.pan.offset();
         let base_x = content.x - pan.x;
-        let top = content.y - pan.y;
-        let line_height = measure_text(&AnnotatedString::from("Ag"), &g.style).line_height;
+        let base_y = content.y - pan.y;
+        let fallback_line_height = measure_text(&AnnotatedString::from("Ag"), &g.style).line_height;
 
-        // One layout of the shown text answers every caret position.
-        let layout = crate::text::layout_text(&presentation.shown, &g.style);
-        let caret_xs = self.state.with_text(|text| {
+        let field_lines = FieldLines::of(&presentation.shown, &g.style, g.wrap_width.get());
+        let layout = field_lines.layout();
+
+        let shown_offsets: Vec<usize> = self.state.with_text(|text| {
             std::iter::once(0)
                 .chain(text.char_indices().map(|(index, ch)| index + ch.len_utf8()))
-                .map(|offset| {
-                    base_x
-                        + layout.layout().horizontal_position(
-                            presentation.to_shown(offset),
-                            cranpose_text::CaretDirection::Primary,
-                        )
-                })
+                .map(|offset| presentation.to_shown(offset))
                 .collect()
         });
+
+        let mut caret_xs = Vec::with_capacity(shown_offsets.len());
+        let mut caret_lines = Vec::with_capacity(shown_offsets.len());
+        for &shown_offset in &shown_offsets {
+            let line = field_lines.line_at(shown_offset, LineAffinity::Upstream);
+            caret_xs.push(base_x + layout.horizontal_position_on_line(line, shown_offset));
+            caret_lines.push(line);
+        }
+
+        let line_count = field_lines.line_count();
+        let mut lines = Vec::with_capacity(line_count);
+        for line_index in 0..line_count {
+            let range = field_lines.line_range(line_index);
+            let (covered_top, covered_height) = field_lines.covered(line_index);
+            let char_start = shown_offsets
+                .iter()
+                .position(|&offset| offset >= range.start)
+                .unwrap_or_else(|| shown_offsets.len().saturating_sub(1));
+            let char_end = shown_offsets
+                .iter()
+                .rposition(|&offset| offset <= range.end)
+                .unwrap_or(char_start)
+                .max(char_start);
+            lines.push(ImeLineGeometry {
+                char_start,
+                char_end,
+                top: base_y + covered_top,
+                height: covered_height.max(1.0),
+                left: base_x + layout.line_left(line_index),
+                right: base_x + layout.line_right(line_index),
+            });
+        }
+
+        let (top, line_height) = lines
+            .first()
+            .map_or((base_y, fallback_line_height), |line| {
+                (line.top, line.height)
+            });
+
         Some(ImeCaretGeometry {
             caret_xs,
             top,
             line_height,
             local_to_window: g.window.get().local_to_window,
+            lines,
+            caret_lines,
         })
     }
 

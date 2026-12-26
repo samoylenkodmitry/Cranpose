@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use cranpose_foundation::PointerUptime;
+use cranpose_foundation::{PointerSource, PointerUptime};
 use cranpose_ui_graphics::Point;
 
 use crate::text_selection::{MULTI_TAP_SLOP_PX, MULTI_TAP_TIMEOUT_MS};
@@ -9,6 +9,7 @@ use crate::text_selection::{MULTI_TAP_SLOP_PX, MULTI_TAP_TIMEOUT_MS};
 struct Tap {
     uptime: PointerUptime,
     position: Point,
+    source: PointerSource,
     count: u8,
 }
 
@@ -18,13 +19,19 @@ pub(crate) struct TapCounter {
 }
 
 impl TapCounter {
-    pub(crate) fn count_at(&self, uptime: PointerUptime, position: Point) -> u8 {
+    pub(crate) fn count_at(
+        &self,
+        uptime: PointerUptime,
+        position: Point,
+        source: PointerSource,
+    ) -> u8 {
         self.last
             .get()
             .filter(|last| {
-                uptime
-                    .millis_since(last.uptime)
-                    .is_some_and(|millis| millis <= MULTI_TAP_TIMEOUT_MS)
+                last.source.is_touch_like() == source.is_touch_like()
+                    && uptime
+                        .millis_since(last.uptime)
+                        .is_some_and(|millis| millis <= MULTI_TAP_TIMEOUT_MS)
                     && within_slop(last.position, position)
             })
             .map_or(1, |last| last.count.saturating_add(1))
@@ -42,10 +49,17 @@ impl TapCounter {
             .is_some_and(|last| within_slop(last.position, position))
     }
 
-    pub(crate) fn record(&self, uptime: PointerUptime, position: Point, count: u8) {
+    pub(crate) fn record(
+        &self,
+        uptime: PointerUptime,
+        position: Point,
+        source: PointerSource,
+        count: u8,
+    ) {
         self.last.set(Some(Tap {
             uptime,
             position,
+            source,
             count,
         }));
     }

@@ -611,7 +611,7 @@ fn text_values(scene: &crate::renderer::RecordedRenderScene) -> Vec<String> {
 }
 
 #[test]
-fn context_menu_shows_for_pointer_selection_on_every_platform() {
+fn context_menu_shows_only_for_touch_direct_manipulation() {
     let _app_context = crate::render_state::app_context_test_scope();
 
     let touch = text_values(&render_range_menu(true));
@@ -628,15 +628,10 @@ fn context_menu_shows_for_pointer_selection_on_every_platform() {
         "expected Select all, got {touch:?}"
     );
 
-    let mouse = text_values(&render_range_menu(true));
+    let indirect = text_values(&render_range_menu(false));
     assert!(
-        mouse.iter().any(|t| t == "Copy"),
-        "mouse selection must expose the same direct-manipulation menu, got {mouse:?}"
-    );
-    let keyboard = text_values(&render_range_menu(false));
-    assert!(
-        !keyboard.iter().any(|t| t == "Copy"),
-        "keyboard-only focus must keep a clean caret, got {keyboard:?}"
+        !indirect.iter().any(|t| t == "Copy"),
+        "mouse or keyboard focus must not auto-open the floating mobile menu, got {indirect:?}"
     );
 }
 
@@ -706,7 +701,7 @@ fn image_count(scene: &crate::renderer::RecordedRenderScene) -> usize {
 }
 
 #[test]
-fn cursor_handle_shows_for_pointer_selection_on_every_platform() {
+fn cursor_handle_shows_only_for_touch_direct_manipulation() {
     let _app_context = crate::render_state::app_context_test_scope();
     assert_eq!(
         image_count(&render_collapsed_handles(true)),
@@ -714,14 +709,9 @@ fn cursor_handle_shows_for_pointer_selection_on_every_platform() {
         "a touch caret should show one finger cursor handle in the overlay"
     );
     assert_eq!(
-        image_count(&render_collapsed_handles(true)),
-        1,
-        "a mouse-created caret should expose its draggable handle"
-    );
-    assert_eq!(
         image_count(&render_collapsed_handles(false)),
         0,
-        "keyboard-only focus should keep a clean caret"
+        "mouse or keyboard focus must keep a clean caret with no touch handle"
     );
 }
 

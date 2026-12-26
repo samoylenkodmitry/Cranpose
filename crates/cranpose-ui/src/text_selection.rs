@@ -9,7 +9,9 @@
 //! Keeping these as free functions makes the touch behavior testable without a
 //! renderer and keeps `TextFieldModifierNode` focused on wiring.
 
-use cranpose_foundation::text::TextRange;
+use cranpose_foundation::text::{
+    TextRange, floor_grapheme_boundary, next_grapheme_boundary, previous_grapheme_boundary,
+};
 
 /// Maximum time between taps that still counts as a multi-tap, in milliseconds.
 /// The taps are timed by their pointer events'
@@ -393,6 +395,31 @@ pub fn selection_after_handle_drag(
             (fixed, end)
         }
         HandleKind::Cursor => (dragged_offset, dragged_offset),
+    }
+}
+
+/// Grapheme-safe variant of [`selection_after_handle_drag`]: clamps dragged
+/// endpoints to valid extended grapheme boundaries in `text` so multi-byte
+/// characters and emoji are never split when handles are dragged toward each
+/// other.
+pub fn selection_after_handle_drag_in_text(
+    text: &str,
+    dragged: HandleKind,
+    fixed_edge: usize,
+    dragged_offset: usize,
+) -> (usize, usize) {
+    let fixed = floor_grapheme_boundary(text, fixed_edge.min(text.len()));
+    let offset = floor_grapheme_boundary(text, dragged_offset.min(text.len()));
+    match dragged {
+        HandleKind::SelectionStart => {
+            let max_start = previous_grapheme_boundary(text, fixed);
+            (offset.min(max_start), fixed)
+        }
+        HandleKind::SelectionEnd => {
+            let min_end = next_grapheme_boundary(text, fixed);
+            (fixed, offset.max(min_end).min(text.len()))
+        }
+        HandleKind::Cursor => (offset, offset),
     }
 }
 

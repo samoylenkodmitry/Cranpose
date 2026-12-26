@@ -325,10 +325,12 @@ fn the_first_highlighted_line_is_where_the_menu_goes() {
 
 fn gesture(page: &Page) -> Rc<SelectionGesture> {
     let menu = MutableState::with_runtime(None, page.runtime.handle());
+    let direct_manipulation = MutableState::with_runtime(false, page.runtime.handle());
     Rc::new(SelectionGesture::new(
         page.registrar.clone(),
         page.runtime.handle().frame_clock(),
         menu,
+        direct_manipulation,
     ))
 }
 

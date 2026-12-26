@@ -91,6 +91,8 @@ mod text_field_window_bounds_test;
 mod text_handle_follows_field_test;
 mod text_handle_glide_test;
 mod text_handle_hides_when_clipped_test;
+mod text_input_counterfactual_test;
+mod text_input_handles_polish_test;
 mod text_loupe_window_test;
 mod text_modifier_updates_test;
 mod warped_surface_input_test;

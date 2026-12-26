@@ -41,6 +41,10 @@ impl FieldLines {
         self.prepared.layout.line_count()
     }
 
+    pub(crate) fn layout(&self) -> &cranpose_text::TextLayout {
+        &self.prepared.layout
+    }
+
     // The line the caret at `offset` sits on.
     pub(crate) fn line_at(&self, offset: usize, affinity: LineAffinity) -> usize {
         let layout = &self.prepared.layout;
@@ -112,7 +116,7 @@ impl FieldLines {
     // The part of `line` a caret and a highlight cover, as its top and its
     // height: the font of the field's style on the line's baseline, or the
     // whole line where a taller font of another script made it higher.
-    fn covered(&self, line: usize) -> (f32, f32) {
+    pub(crate) fn covered(&self, line: usize) -> (f32, f32) {
         const ROUNDING: f32 = 0.01;
         let layout = &self.prepared.layout;
         let top = layout.line_top(line);

@@ -4,6 +4,7 @@
 //! case its lens keeps magnifying the grabbed line at the finger. A window
 //! with room shows it where it always was.
 
+use cranpose_app_shell::PointerSource;
 use cranpose_core::remember;
 use cranpose_testing::{RobotTestRule, TestRenderer, create_headless_robot_test};
 use cranpose_ui::{
@@ -61,8 +62,9 @@ impl Drag {
         let line_height = robot.shell_mut().app_context().enter(|| {
             measure_text(&AnnotatedString::from("hello world"), &TextStyle::default()).height
         });
-        // A tap focuses the field and puts the caret, with its handle, at the
-        // start of the text.
+        // A touch tap focuses the field and puts the caret, with its handle,
+        // at the start of the text.
+        robot.shell_mut().set_pointer_source(PointerSource::Touch);
         robot.mouse_move(FIELD_X + 1.0, field_y + 0.5 * line_height);
         robot.mouse_down();
         robot.mouse_up();

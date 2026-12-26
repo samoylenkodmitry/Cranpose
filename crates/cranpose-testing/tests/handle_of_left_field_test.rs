@@ -122,7 +122,7 @@ impl TwoFields {
 
 #[test]
 fn a_press_on_the_handle_of_a_field_that_lost_the_focus_reaches_the_field() {
-    let mut fields = TwoFields::new(PointerSource::Mouse);
+    let mut fields = TwoFields::new(PointerSource::Touch);
     fields.focus_other();
     fields.press_handle();
     assert_eq!(
@@ -134,15 +134,18 @@ fn a_press_on_the_handle_of_a_field_that_lost_the_focus_reaches_the_field() {
 
 #[test]
 fn the_handle_goes_with_the_first_frame_after_its_field_lost_the_focus() {
-    let mut fields = TwoFields::new(PointerSource::Mouse);
+    let mut fields = TwoFields::new(PointerSource::Touch);
     fields.focus_other();
     fields.robot.shell_mut().update();
-    assert!(!fields.shows_handle());
+    assert!(
+        !fields.shows_handle(),
+        "the handle must disappear on focus loss"
+    );
 }
 
 #[test]
 fn the_handle_of_a_focused_field_takes_the_press_before_the_field() {
-    for source in [PointerSource::Mouse, PointerSource::Touch] {
+    for source in [PointerSource::Touch, PointerSource::Stylus] {
         let mut fields = TwoFields::new(source);
         fields.press_handle();
         fields.robot.wait_for_idle();
@@ -155,7 +158,7 @@ fn the_handle_of_a_focused_field_takes_the_press_before_the_field() {
 
 #[test]
 fn a_press_on_the_menu_of_a_field_that_lost_the_focus_leaves_the_other_field_alone() {
-    let mut fields = TwoFields::new(PointerSource::Mouse);
+    let mut fields = TwoFields::new(PointerSource::Touch);
     fields.press_handle();
     fields.robot.wait_for_idle();
     let select_all = fields.robot.find_by_text("Select all").bounds();

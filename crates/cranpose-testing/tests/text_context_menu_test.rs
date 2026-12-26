@@ -196,17 +196,20 @@ fn an_item_that_cannot_act_is_left_out() {
 }
 
 #[test]
-fn a_right_click_beside_the_selection_picks_the_word_on_macos_alone() {
+fn a_right_click_beside_the_selection_places_the_caret() {
     let (mut robot, state) = plain_field(WINDOW_WIDTH);
     state.set_selection(TextRange::new(0, 3));
     let at = after(&mut robot, "one two t");
     right_click(&mut robot, at);
-    let picked = if cfg!(target_os = "macos") {
-        TextRange::new(8, 13)
-    } else {
-        TextRange::new(0, 3)
-    };
-    assert_eq!(state.selection(), picked);
+    let selection = state.selection();
+    assert!(
+        selection.collapsed(),
+        "right-clicking outside a selection places a collapsed caret, got {selection:?}"
+    );
+    assert!(
+        (8..=13).contains(&selection.start),
+        "right-clicking inside 'three' places the caret there, got {selection:?}"
+    );
 }
 
 #[test]

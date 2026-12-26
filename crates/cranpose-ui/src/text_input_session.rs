@@ -28,6 +28,8 @@ use std::{
     rc::Rc,
 };
 
+use crate::{text_field_input::TextEditingPlatform, text_menu_session::PlatformTextMenuState};
+
 /// Callbacks a platform installs to control its on-screen keyboard.
 ///
 /// Implementations must be idempotent: `show_keyboard` may be invoked while
@@ -46,6 +48,8 @@ pub(crate) struct PlatformTextInputState {
     keyboard_requested: Cell<bool>,
     // Set while a focus request must leave the keyboard closed.
     keyboard_held: Cell<bool>,
+    pub(crate) menu: PlatformTextMenuState,
+    editing_platform: Cell<TextEditingPlatform>,
 }
 
 impl PlatformTextInputState {
@@ -54,6 +58,8 @@ impl PlatformTextInputState {
             handler: RefCell::new(None),
             keyboard_requested: Cell::new(false),
             keyboard_held: Cell::new(false),
+            menu: PlatformTextMenuState::new(),
+            editing_platform: Cell::new(TextEditingPlatform::current()),
         }
     }
 
@@ -88,6 +94,21 @@ pub fn set_platform_text_input_handler(handler: Rc<dyn PlatformTextInputHandler>
 /// Removes the installed platform soft-keyboard handler, if any.
 pub fn clear_platform_text_input_handler() {
     crate::render_state::with_text_input_session(|state| state.set_handler(None));
+}
+
+/// Sets the keyboard editing shortcut convention for the current app context.
+///
+/// Defaults to [`TextEditingPlatform::current`]. Web hosts on macOS can switch
+/// to [`TextEditingPlatform::MacOs`] so browser users receive native macOS text
+/// navigation and deletion shortcuts.
+pub fn set_text_editing_platform(platform: TextEditingPlatform) {
+    crate::render_state::with_text_input_session(|state| state.editing_platform.set(platform));
+}
+
+/// Returns the active keyboard editing shortcut convention for the current app
+/// context.
+pub fn text_editing_platform() -> TextEditingPlatform {
+    crate::render_state::with_text_input_session(|state| state.editing_platform.get())
 }
 
 pub(crate) fn notify_text_input_focus_gained() {

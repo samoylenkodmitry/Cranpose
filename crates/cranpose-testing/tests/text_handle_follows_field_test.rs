@@ -6,6 +6,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use cranpose_app_shell::PointerSource;
 use cranpose_core::{MutableState, remember, rememberMutableStateOf};
 use cranpose_testing::{RobotTestRule, TestRenderer, create_headless_robot_test};
 use cranpose_ui::{
@@ -94,6 +95,7 @@ impl Page {
         let line_height = robot.shell_mut().app_context().enter(|| {
             measure_text(&AnnotatedString::from("hello world"), &TextStyle::default()).height
         });
+        robot.shell_mut().set_pointer_source(PointerSource::Touch);
         robot.mouse_move(FIELD_X + 1.0, FIELD_TOP + 0.5 * line_height);
         robot.mouse_down();
         robot.mouse_up();
@@ -225,6 +227,7 @@ impl NarrowingField {
         let line_height = robot.shell_mut().app_context().enter(|| {
             measure_text(&AnnotatedString::from(LONG_TEXT), &TextStyle::default()).height
         });
+        robot.shell_mut().set_pointer_source(PointerSource::Touch);
         robot.mouse_move(FIELD_X + CARET_X, FIELD_TOP + 0.5 * line_height);
         robot.mouse_down();
         robot.mouse_up();
