@@ -173,10 +173,13 @@ impl EstimatedDrawCosts {
     }
 
     // Notes `pace`. Returns all that is known where that changed something.
-    fn note(&self, known: &mut Known, pace: ShaderPace) -> Option<Vec<u8>> {
+    fn note(&self, pace: ShaderPace) -> Option<Vec<u8>> {
+        let mut known = self.known();
         let changed = known.note(pace);
-        self.weigh(known);
-        changed.then(|| known.to_bytes())
+        self.weigh(&known);
+        let bytes = changed.then(|| known.to_bytes());
+        drop(known);
+        bytes
     }
 
     // Keeps the shares of `source` for its next painting. Returns whether these
@@ -200,11 +203,12 @@ impl EstimatedDrawCosts {
         size: (u32, u32),
         took: RangeInclusive<Duration>,
     ) -> Option<Vec<u8>> {
-        let mut known = self.known();
+        let known = self.known();
         let taken = known.pace(source);
-        let cost = known.shader(source)?;
+        let each = known.shader(source).map(|cost| cost.operations);
+        drop(known);
         let pixels = u64::from(size.0) * u64::from(size.1);
-        let operations = cost.operations.saturating_mul(pixels);
+        let operations = each?.saturating_mul(pixels);
         // The longest time proves the shader fast and the shortest one proves
         // it slow.
         let least = pace_over(operations, *took.end());
@@ -220,9 +224,7 @@ impl EstimatedDrawCosts {
             source,
             operations_per_ms,
         };
-        let noted = self.note(&mut known, pace);
-        drop(known);
-        noted
+        self.note(pace)
     }
 }
 
@@ -278,17 +280,20 @@ impl DrawCosts for EstimatedDrawCosts {
         let mut known = self.known();
         let taken = known.pace(draw.source);
         let mut shaders = known.shaders.iter_mut();
-        let cost = shaders.find(|cost| cost.source == draw.source)?;
-        if !std::mem::replace(&mut cost.logged, true) {
+        let cost = shaders.find(|cost| cost.source == draw.source);
+        let cost = cost.map(|cost| (cost.operations, std::mem::replace(&mut cost.logged, true)));
+        drop(known);
+        let (each, logged) = cost?;
+        if !logged {
             log::info!(
                 "[heavy draw] shader {:x}, about {} operations a pixel: {submits} submits took {:.0} ms",
                 draw.source,
-                cost.operations,
+                each,
                 whole.as_secs_f64() * 1000.0,
             );
         }
         let pixels = u64::from(draw.size.0) * u64::from(draw.size.1);
-        let operations = cost.operations.saturating_mul(pixels);
+        let operations = each.saturating_mul(pixels);
         let told = pace_of_submits(operations / submits, draw.done).or_else(|| {
             // A poll may come long after the draw ended, so this time proves
             // a shader fast and never slow.
@@ -298,9 +303,7 @@ impl DrawCosts for EstimatedDrawCosts {
             source: draw.source,
             operations_per_ms: told,
         };
-        let noted = self.note(&mut known, pace);
-        drop(known);
-        noted
+        self.note(pace)
     }
 
     fn bands(self: Arc<Self>, source: u64, size: (u32, u32)) -> Box<dyn DrawBands> {
