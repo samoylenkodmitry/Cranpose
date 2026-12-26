@@ -162,6 +162,25 @@ fn fills_under_a_rect_clip_wait_for_no_pipeline_after_a_rounded_one() {
     assert_eq!(waits(LayerShape::Rectangle), 0);
 }
 
+// The clip drawn first builds the program for both.
+#[test]
+fn a_rounded_clip_keeps_its_corners_after_a_rect_clip() {
+    let clipped = |shape| badges(&clipped_to(shape), &list());
+    let rounded = clipped(LayerShape::Rounded(RoundedCornerShape::uniform(9.0)));
+    let rect = clipped(LayerShape::Rectangle);
+    let last_of = |graphs: &[&LayerNode]| {
+        let mut renderer = support::headless_renderer().expect("headless renderer");
+        let mut pixels = Vec::new();
+        for graph in graphs {
+            pixels = support::capture_graph_settled(&mut renderer, graph, WIDTH, HEIGHT).pixels;
+        }
+        pixels
+    };
+    let corners = last_of(&[&rounded]);
+    assert_ne!(corners, last_of(&[&rect]), "the clip rounds its corners");
+    assert_eq!(corners, last_of(&[&rect, &rounded]));
+}
+
 // Solid fills and fills with a gradient share a draw under a rect clip as they
 // do without one.
 #[test]
