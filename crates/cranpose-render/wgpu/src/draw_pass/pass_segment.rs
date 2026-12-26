@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use cranpose_ui_graphics::whole;
+
 use super::ResolvedComposite;
 use crate::{
     geometry::SegmentTransform,
@@ -97,8 +99,8 @@ fn is_member_fields(
     transform.is_identity()
         && composites_empty
         && has_scissor
-        && offset[0].fract() == 0.0
-        && offset[1].fract() == 0.0
+        && whole::is_whole(offset[0])
+        && whole::is_whole(offset[1])
 }
 
 #[derive(Clone, Copy)]

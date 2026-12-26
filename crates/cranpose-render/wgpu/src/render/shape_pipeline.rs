@@ -2,7 +2,7 @@ use std::{borrow::Cow, hash::Hash};
 
 use cranpose_ui_graphics::{
     BlendMode, FRAGMENT_KIND_ARC, FRAGMENT_KIND_FILL, FRAGMENT_KIND_LINE, FRAGMENT_KIND_STROKE,
-    FRAGMENT_KIND_TRAPEZOID, RecordSegment, framework_shaders,
+    FRAGMENT_KIND_TRAPEZOID, RecordSegment, framework_shaders, whole,
 };
 
 use super::{
@@ -630,7 +630,7 @@ pub(crate) enum ViewportSnap {
 
 impl ViewportSnap {
     pub(crate) fn of(offset: [f32; 2]) -> Self {
-        if offset.iter().all(|value| value.fract() == 0.0) {
+        if offset.iter().all(|&value| whole::is_whole(value)) {
             Self::Whole
         } else {
             Self::Fractional

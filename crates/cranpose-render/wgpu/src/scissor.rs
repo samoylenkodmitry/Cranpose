@@ -1,4 +1,4 @@
-use cranpose_ui_graphics::TileMode;
+use cranpose_ui_graphics::{TileMode, whole};
 
 use crate::render::TargetRect;
 
@@ -8,14 +8,10 @@ pub(crate) fn scissor_in_target(
     segment_offset: [f32; 2],
 ) -> Option<(u32, u32, u32, u32)> {
     let (x, y, width, height) = scissor;
-    let left = (x - segment_offset[0]).floor().max(0.0);
-    let top = (y - segment_offset[1]).floor().max(0.0);
-    let right = (x + width - segment_offset[0])
-        .ceil()
-        .min(target_size.0 as f32);
-    let bottom = (y + height - segment_offset[1])
-        .ceil()
-        .min(target_size.1 as f32);
+    let left = whole::floor(x - segment_offset[0]).max(0.0);
+    let top = whole::floor(y - segment_offset[1]).max(0.0);
+    let right = whole::ceil(x + width - segment_offset[0]).min(target_size.0 as f32);
+    let bottom = whole::ceil(y + height - segment_offset[1]).min(target_size.1 as f32);
     if right <= left || bottom <= top {
         return None;
     }

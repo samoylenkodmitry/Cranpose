@@ -1,5 +1,5 @@
 use bytemuck::{Pod, Zeroable};
-use cranpose_ui_graphics::Rect;
+use cranpose_ui_graphics::{Rect, whole};
 
 use crate::geometry::SegmentTransform;
 
@@ -129,7 +129,7 @@ impl GlyphInstance {
         };
         let [[left, width], [top, height]] = [side(0)?, side(1)?];
         let cut = [left, top, width, height];
-        if cut.iter().any(|length| length.fract() != 0.0) {
+        if !cut.iter().all(|&length| whole::is_whole(length)) {
             return Some(self);
         }
         #[expect(

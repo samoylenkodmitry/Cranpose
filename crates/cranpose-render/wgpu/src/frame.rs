@@ -9,7 +9,7 @@ use std::{
 use cranpose_render_common::{graph::quad_bounds, raster_cache::LayerRasterCacheKey};
 use cranpose_ui_graphics::{
     BlendMode, Color, FrontPolygon, MAX_SUBSTRATES, Point, Rect, RenderEffect, RuntimeShader,
-    ShaderPlaceholder, SubstrateSpec, TileMode, expand_rect,
+    ShaderPlaceholder, SubstrateSpec, TileMode, expand_rect, whole,
 };
 
 use crate::{
@@ -53,9 +53,9 @@ pub(crate) struct DeviceRect {
 impl DeviceRect {
     pub(crate) fn from_logical(rect: Rect, scale: f32) -> Self {
         let pixel = |value: f32| {
-            let whole = value.round();
-            if (value - whole).abs() <= value.abs().max(1.0) * f32::EPSILON * 2.0 {
-                whole
+            let near = whole::round(value);
+            if (value - near).abs() <= value.abs().max(1.0) * f32::EPSILON * 2.0 {
+                near
             } else {
                 value
             }
@@ -132,10 +132,10 @@ impl DeviceRect {
 
     // Snaps to whole pixels, growing outward.
     pub(crate) fn snap_out(self) -> Self {
-        let left = self.x.floor();
-        let top = self.y.floor();
-        let right = (self.x + self.width).ceil();
-        let bottom = (self.y + self.height).ceil();
+        let left = whole::floor(self.x);
+        let top = whole::floor(self.y);
+        let right = whole::ceil(self.x + self.width);
+        let bottom = whole::ceil(self.y + self.height);
         Self {
             x: left,
             y: top,
@@ -146,8 +146,8 @@ impl DeviceRect {
 
     pub(crate) fn pixel_size(self) -> (u32, u32) {
         (
-            (self.width.ceil().max(1.0)) as u32,
-            (self.height.ceil().max(1.0)) as u32,
+            whole::ceil(self.width).max(1.0) as u32,
+            whole::ceil(self.height).max(1.0) as u32,
         )
     }
 }
