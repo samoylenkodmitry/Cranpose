@@ -2,6 +2,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use cranpose_app_shell::AppShell;
 use cranpose_platform_web::WebPlatform;
+use cranpose_services::{ClipboardData, has_clipboard_paste_observers, publish_clipboard_paste};
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{HtmlCanvasElement, WheelEvent};
 
@@ -167,70 +168,56 @@ fn attach_clipboard_listeners(
     Ok(())
 }
 
+// Copied text often comes with HTML and a picture of itself, as from a table. The
+// focused field takes its text. A copied file comes with its name as plain text and
+// without HTML: it goes to the app, where the app observes pastes.
 fn handle_dom_paste(
     event: &web_sys::ClipboardEvent,
     app: &Rc<RefCell<AppShell<WebRenderer>>>,
     request_frame: &Rc<dyn Fn()>,
 ) {
-    use cranpose_services::{
-        ClipboardData, has_clipboard_paste_observers, publish_clipboard_paste,
-    };
+    use super::drop::{collect_transfer_files, parse_uri_list, read_transfer_string};
 
-    let Some(data) = event.clipboard_data() else {
+    let Some(transfer) = event.clipboard_data() else {
         return;
     };
-    let files = super::drop::collect_transfer_files(&data);
-    let text = super::drop::read_transfer_string(&data, "text/plain");
-    let html = super::drop::read_transfer_string(&data, "text/html");
-    let uris = super::drop::read_transfer_string(&data, "text/uri-list")
-        .map_or_default(|raw| super::drop::parse_uri_list(&raw));
+    let text = read_transfer_string(&transfer, "text/plain");
+    let html = read_transfer_string(&transfer, "text/html");
+    let observed = has_clipboard_paste_observers();
+    let files = if observed {
+        collect_transfer_files(&transfer)
+    } else {
+        Vec::new()
+    };
 
-    if !files.is_empty() {
-        event.prevent_default();
-        let wake = Rc::clone(request_frame);
-        wasm_bindgen_futures::spawn_local(async move {
-            let mut items = Vec::with_capacity(files.len());
-            for file in files {
-                if let Some(content) = super::drop::read_dropped_file(file).await {
-                    items.push(content);
-                }
-            }
-            let payload = ClipboardData {
-                items,
-                text,
-                html,
-                uris,
-            };
-            if !payload.is_empty() {
-                publish_clipboard_paste(payload);
-                wake();
-            }
-        });
-        return;
-    }
-
-    let rich_observers = has_clipboard_paste_observers();
-    if rich_observers && (html.is_some() || !uris.is_empty()) {
-        event.prevent_default();
-        publish_clipboard_paste(ClipboardData {
-            items: Vec::new(),
-            text,
-            html,
-            uris,
-        });
-        request_frame();
-        return;
-    }
-
-    if let Some(plain) = text
-        && let Ok(mut app_mut) = app.try_borrow_mut()
+    let copied_files = !files.is_empty() && html.is_none();
+    if !copied_files
+        && let Some(plain) = &text
+        && let Ok(mut app) = app.try_borrow_mut()
+        && app.on_paste(plain)
     {
-        if app_mut.on_paste(&plain) {
-            event.prevent_default();
-        } else if rich_observers {
-            event.prevent_default();
-            publish_clipboard_paste(ClipboardData::from_text(plain));
-        }
+        event.prevent_default();
         request_frame();
+        return;
     }
+    if !observed {
+        return;
+    }
+    event.prevent_default();
+    let mut data = ClipboardData {
+        items: Vec::with_capacity(files.len()),
+        text,
+        html,
+        uris: read_transfer_string(&transfer, "text/uri-list")
+            .map_or_default(|raw| parse_uri_list(&raw)),
+    };
+    let request_frame = Rc::clone(request_frame);
+    wasm_bindgen_futures::spawn_local(async move {
+        for file in files {
+            data.items
+                .extend(super::drop::read_dropped_file(file).await);
+        }
+        publish_clipboard_paste(data);
+        request_frame();
+    });
 }
