@@ -313,7 +313,8 @@ fn external_os_drag_routes_hover_exit_and_drop_to_targets() {
     assert_eq!(log.take(), vec!["exited"]);
 
     surface.external_drag_hover(Rc::new(7_u64), Some(Point::new(25.0, 12.0)));
-    let accepted = surface.external_drag_drop(Rc::new(7_u64), Some(Point::new(25.0, 12.0)));
+    let drop_payload: cranpose_ui::DragAndDropPayload = Rc::new(7_u64);
+    let accepted = surface.external_drag_drop(&drop_payload, Some(Point::new(25.0, 12.0)));
     assert!(accepted);
     assert_eq!(log.take(), vec!["entered 7", "drop 7 at 25,12", "exited"]);
 }

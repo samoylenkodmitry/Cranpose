@@ -15,7 +15,7 @@ use cranpose_services::{
     OutgoingDragData, OutgoingDragItem, path_from_uri, publish_drag_and_drop_event,
     publish_incoming_content, set_platform_drag_and_drop,
 };
-use cranpose_ui::Point;
+use cranpose_ui::{DragAndDropPayload, Point};
 use winit::{
     data_transfer::{
         DataTransferId, DataTransferSendBuilder, SendData, TransferType, TypeHint, TypedData,
@@ -395,7 +395,8 @@ impl DesktopDragAndDrop {
                     publish_incoming_content(item.clone());
                 }
                 publish_drag_and_drop_event(DragAndDropServiceEvent::Dropped(dropped.clone()));
-                surface.external_drag_drop(Rc::new(dropped), local);
+                let payload: DragAndDropPayload = Rc::new(dropped);
+                surface.external_drag_drop(&payload, local);
             }
         }
     }
@@ -521,8 +522,8 @@ fn fetch_kind_for_hint(hint: Option<TypeHint>) -> Option<FetchKind> {
 }
 
 fn logical_position(pos: PhysicalPosition<f64>, scale_factor: f64) -> DragPosition {
-    let logical = pos.to_logical::<f64>(scale_factor.max(f64::EPSILON));
-    DragPosition::new(logical.x as f32, logical.y as f32)
+    let logical = pos.to_logical::<f32>(scale_factor.max(f64::EPSILON));
+    DragPosition::new(logical.x, logical.y)
 }
 
 fn to_ui_point(pos: DragPosition) -> Point {

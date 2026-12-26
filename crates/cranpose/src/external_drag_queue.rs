@@ -7,7 +7,7 @@ use std::{
 use cranpose_app_shell::AppShell;
 use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_services::DragAndDropServiceEvent;
-use cranpose_ui::Point;
+use cranpose_ui::{DragAndDropPayload, Point};
 
 const MAX_PENDING_SHELL_EVENTS: usize = 32;
 
@@ -37,7 +37,8 @@ pub(crate) fn drain_into_shell(shell: &mut AppShell<WgpuRenderer>) {
             }
             DragAndDropServiceEvent::Dropped(data) => {
                 let local = data.position.map(|p| Point { x: p.x, y: p.y });
-                shell.primary().external_drag_drop(Rc::new(data), local);
+                let payload: DragAndDropPayload = Rc::new(data);
+                shell.primary().external_drag_drop(&payload, local);
             }
             DragAndDropServiceEvent::OutgoingFinished(_) => {}
         }

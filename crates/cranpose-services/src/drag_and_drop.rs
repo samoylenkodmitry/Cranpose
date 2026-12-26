@@ -447,8 +447,11 @@ pub fn publish_drag_and_drop_event(event: DragAndDropServiceEvent) {
             observer(next_hover.clone());
         }
     }
-    for observer in event_observers {
-        observer(event.clone());
+    if let Some((last, rest)) = event_observers.split_last() {
+        for observer in rest {
+            observer(event.clone());
+        }
+        last(event);
     }
 }
 

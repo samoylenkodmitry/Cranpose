@@ -1,7 +1,11 @@
-use cranpose_core::run_in_mutable_snapshot;
-use cranpose_ui::{DragAndDropPayload, DragAndDropPoint};
+use std::fmt::Debug;
 
-use super::*;
+use cranpose_core::{NodeId, run_in_mutable_snapshot};
+use cranpose_render_common::Renderer;
+use cranpose_ui::{DragAndDropPayload, DragAndDropPoint};
+use cranpose_ui_graphics::Point;
+
+use super::SurfaceMut;
 
 impl<R> SurfaceMut<'_, R>
 where
@@ -56,7 +60,7 @@ where
     /// under `local`, returning whether a target accepted the drop.
     pub fn external_drag_drop(
         &mut self,
-        payload: DragAndDropPayload,
+        payload: &DragAndDropPayload,
         local: Option<Point>,
     ) -> bool {
         let hit = self.external_drag_hit(local);

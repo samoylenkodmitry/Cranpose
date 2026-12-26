@@ -8,7 +8,7 @@ use cranpose_services::{
     DragAndDropServiceEvent, DragDataKind, DragHover, DragOperation, DragPosition, DroppedData,
     IncomingContent, publish_drag_and_drop_event, publish_incoming_content,
 };
-use cranpose_ui::Point;
+use cranpose_ui::{DragAndDropPayload, Point};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{DataTransfer, DragEvent, File, HtmlCanvasElement};
@@ -175,9 +175,10 @@ async fn deliver_drop(
         app.borrow_mut().primary().external_drag_exit();
     } else {
         publish_drag_and_drop_event(DragAndDropServiceEvent::Dropped(dropped.clone()));
+        let payload: DragAndDropPayload = Rc::new(dropped);
         app.borrow_mut()
             .primary()
-            .external_drag_drop(Rc::new(dropped), Some(to_ui_point(pending.position)));
+            .external_drag_drop(&payload, Some(to_ui_point(pending.position)));
     }
     wake();
 }

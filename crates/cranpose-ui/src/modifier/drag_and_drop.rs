@@ -364,9 +364,6 @@ impl DragAndDropState {
                 on_entered(&payload);
                 delivered = true;
             }
-            *self.external_over.borrow_mut() = current.map(|node| (node, Rc::clone(&payload)));
-        } else if let Some(node) = current {
-            *self.external_over.borrow_mut() = Some((node, Rc::clone(&payload)));
         }
         if let Some((node, local)) = hit
             && let Some(on_moved) = self.target(node).and_then(|target| target.on_moved)
@@ -374,6 +371,7 @@ impl DragAndDropState {
             on_moved(&payload, local);
             delivered = true;
         }
+        *self.external_over.borrow_mut() = current.map(|node| (node, payload));
         delivered
     }
 
@@ -393,7 +391,7 @@ impl DragAndDropState {
     /// returning whether a target accepted the drop.
     pub fn route_external_drop(
         &self,
-        payload: DragAndDropPayload,
+        payload: &DragAndDropPayload,
         hit: Option<(NodeId, Point)>,
     ) -> bool {
         let previous = self.external_over.borrow_mut().take();
@@ -410,9 +408,9 @@ impl DragAndDropState {
         let accepted = self
             .target(node)
             .and_then(|target| target.on_drop)
-            .is_some_and(|on_drop| on_drop(&payload, local));
+            .is_some_and(|on_drop| on_drop(payload, local));
         if let Some(on_exited) = self.target(node).and_then(|target| target.on_exited) {
-            on_exited(&payload);
+            on_exited(payload);
         }
         accepted
     }
