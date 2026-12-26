@@ -1,12 +1,16 @@
 #![expect(unsafe_code, reason = "Objective-C messages to UIKit")]
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use objc2::{
     ClassType, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, rc::Retained,
-    runtime::AnyClass,
+    runtime::AnyClass, sel,
 };
-use objc2_foundation::{NSObject, NSObjectProtocol, NSSet, NSURL, NSUserActivity};
+use objc2_core_foundation::CGRect;
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSSet, NSString, NSURL,
+    NSUserActivity,
+};
 use objc2_ui_kit::{
     UIOpenURLContext, UIScene, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView,
     UIWindowScene, UIWindowSceneDelegate,
@@ -123,6 +127,106 @@ pub(crate) fn hold_window(window: Arc<dyn Window>) {
         link();
     }
     super::host::hold_window(window);
+}
+
+pub(crate) fn root_view(view: &UIView) -> Option<Retained<UIView>> {
+    view.window()?.rootViewController().and_then(|vc| vc.view())
+}
+
+pub(crate) fn install_keyboard_frame_observer(mtm: MainThreadMarker) {
+    static OBSERVER: OnceLock<SendObserver> = OnceLock::new();
+    if OBSERVER.get().is_some() {
+        return;
+    }
+    let observer = OBSERVER.get_or_init(|| {
+        let this = KeyboardFrameObserver::alloc(mtm).set_ivars(());
+        SendObserver(unsafe { msg_send![super(this), init] })
+    });
+    let center = NSNotificationCenter::defaultCenter();
+    for (name, sel) in [
+        (
+            "UIKeyboardWillShowNotification",
+            sel!(keyboardFrameChanged:),
+        ),
+        (
+            "UIKeyboardWillChangeFrameNotification",
+            sel!(keyboardFrameChanged:),
+        ),
+        (
+            "UIKeyboardDidChangeFrameNotification",
+            sel!(keyboardFrameChanged:),
+        ),
+        ("UIKeyboardWillHideNotification", sel!(keyboardWillHide:)),
+    ] {
+        let ns_name = NSString::from_str(name);
+        unsafe { center.addObserver_selector_name_object(&observer.0, sel, Some(&ns_name), None) };
+    }
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CranposeKeyboardFrameObserver"]
+    #[ivars = ()]
+    struct KeyboardFrameObserver;
+    unsafe impl NSObjectProtocol for KeyboardFrameObserver {}
+    impl KeyboardFrameObserver {
+        #[unsafe(method(keyboardFrameChanged:))]
+        fn frame_changed(&self, notification: &NSNotification) {
+            update_inset_from_notification(self.mtm(), notification, false);
+        }
+        #[unsafe(method(keyboardWillHide:))]
+        fn will_hide(&self, notification: &NSNotification) {
+            update_inset_from_notification(self.mtm(), notification, true);
+        }
+    }
+);
+
+struct SendObserver(Retained<KeyboardFrameObserver>);
+unsafe impl Send for SendObserver {}
+unsafe impl Sync for SendObserver {}
+
+fn update_inset_from_notification(mtm: MainThreadMarker, note: &NSNotification, hiding: bool) {
+    let overlap = if hiding {
+        0.0
+    } else {
+        notification_keyboard_overlap(mtm, note).unwrap_or(0.0)
+    };
+    super::ime_mirror::store_notification_inset(overlap);
+}
+
+fn notification_keyboard_overlap(mtm: MainThreadMarker, note: &NSNotification) -> Option<f32> {
+    let info = note.userInfo()?;
+    let value = info.objectForKey(&NSString::from_str("UIKeyboardFrameEndUserInfoKey"))?;
+    let end_rect: CGRect = unsafe { msg_send![&*value, CGRectValue] };
+    let root_view = super::file_picker::root_view_controller(mtm)?.view()?;
+    let view_rect = if let Some(window) = root_view.window() {
+        let win_rect = window.convertRect_fromWindow(end_rect, None);
+        root_view.convertRect_fromView(win_rect, None)
+    } else {
+        end_rect
+    };
+    let view_h = root_view.bounds().size.height;
+    let inset = if view_rect.size.height <= 0.5 || view_rect.origin.y >= view_h - 0.5 {
+        0.0
+    } else {
+        (view_h - view_rect.origin.y).clamp(0.0, view_h) as f32
+    };
+    Some(inset)
+}
+
+pub(crate) fn poll_keyboard_bottom_inset() -> Option<f32> {
+    if let Some(cached) = super::ime_mirror::cached_keyboard_bottom_inset() {
+        return Some(cached);
+    }
+    let mtm = MainThreadMarker::new()?;
+    let root_view = super::file_picker::root_view_controller(mtm)?.view()?;
+    let frame = root_view.keyboardLayoutGuide().layoutFrame();
+    if frame.size.height <= 0.5 {
+        return Some(0.0);
+    }
+    let view_height = root_view.bounds().size.height;
+    Some((view_height - frame.origin.y).clamp(0.0, view_height) as f32)
 }
 
 // The scene and the window come in either order, so both call this.

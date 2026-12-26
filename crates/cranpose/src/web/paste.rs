@@ -30,6 +30,7 @@ fn holds_files(transfer: &DataTransfer) -> bool {
 // Takes a paste that no editable element of the page keeps for itself.
 pub(super) fn handle(
     event: &ClipboardEvent,
+    document: &web_sys::Document,
     app: &Rc<RefCell<AppShell<WebRenderer>>>,
     request_frame: &Rc<dyn Fn()>,
 ) {
@@ -42,6 +43,7 @@ pub(super) fn handle(
         && let Ok(mut app) = app.try_borrow_mut()
         && app.on_paste(plain)
     {
+        super::dom_listeners::clear_active_editor_composition(document);
         event.prevent_default();
         request_frame();
         return;
