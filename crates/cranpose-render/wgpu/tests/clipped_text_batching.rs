@@ -271,13 +271,13 @@ fn depth_within(window: Rect, scale: f32, (x, y): (f32, f32)) -> f32 {
 fn assert_shows_within(
     (window, scale, margin): (Rect, f32, f32),
     (clipped, whole): (&[u8], &[u8]),
-    width: u32,
+    width: usize,
 ) {
     let whole = whole.as_chunks::<4>().0;
     let ground = whole[0];
     let (mut kept, mut dropped) = (0, 0);
     for (index, (clipped, whole)) in clipped.as_chunks::<4>().0.iter().zip(whole).enumerate() {
-        let (x, y) = (index as u32 % width, index as u32 / width);
+        let (x, y) = (index % width, index / width);
         let depth = depth_within(window, scale, (x as f32 + 0.5, y as f32 + 0.5));
         let ink = usize::from(*whole != ground);
         if depth > margin {
@@ -303,13 +303,23 @@ fn a_window_shows_the_pixels_of_its_texts_within_its_edges_and_no_others() {
         width,
         height,
     };
-    for (window, scale, margin) in [
-        (window([30.0, 24.0, 62.0, 37.0]), 1.0, 0.0),
-        (window([31.0, 25.0, 57.0, 38.0]), 2.0, 0.0),
-        (window([30.4, 24.3, 61.7, 36.9]), 1.0, 1.0),
-        (window([30.4, 24.3, 61.7, 36.9]), 1.5, 1.0),
+    let (width, height) = ROWS_PAGE;
+    for (window, scale, size, margin) in [
+        (window([30.0, 24.0, 62.0, 37.0]), 1.0, [width, height], 0.0),
+        (
+            window([31.0, 25.0, 57.0, 38.0]),
+            2.0,
+            [2 * width, 2 * height],
+            0.0,
+        ),
+        (window([30.4, 24.3, 61.7, 36.9]), 1.0, [width, height], 1.0),
+        (
+            window([30.4, 24.3, 61.7, 36.9]),
+            1.5,
+            [width * 3 / 2, height * 3 / 2],
+            1.0,
+        ),
     ] {
-        let size = [ROWS_PAGE.0, ROWS_PAGE.1].map(|side| (side as f32 * scale) as u32);
         for scroll in 0..13u8 {
             let mut drawn = |clip| {
                 let page = rows_in(window, f32::from(scroll), clip);
@@ -325,7 +335,11 @@ fn a_window_shows_the_pixels_of_its_texts_within_its_edges_and_no_others() {
             };
             let (whole, whole_draws) = drawn(false);
             let (clipped, draws) = drawn(true);
-            assert_shows_within((window, scale, margin), (&clipped, &whole), size[0]);
+            assert_shows_within(
+                (window, scale, margin),
+                (&clipped, &whole),
+                size[0] as usize,
+            );
             assert_eq!(
                 draws, whole_draws,
                 "the parts of the rows that show in {window:?} at {scale} draw together"
