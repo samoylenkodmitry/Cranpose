@@ -1,9 +1,11 @@
 // The children a subcompose node placed in its last layout, in the order of
 // their placement.
 
+use std::cmp::Ordering;
 use std::rc::Rc;
 
 use cranpose_core::NodeId;
+use cranpose_ui_graphics::shared_sort::sort_positions;
 
 #[derive(Default)]
 pub(super) struct LastPlacements(Rc<Vec<NodeId>>);
@@ -44,11 +46,19 @@ impl LastPlacements {
     // that the scene drew twice would leave it twice.
     pub(super) fn keep_last(&mut self) {
         let children = Rc::make_mut(&mut self.0);
-        let mut places: Vec<(NodeId, usize)> = children.iter().copied().zip(0..).collect();
-        places.sort_unstable_by(|a, b| b.cmp(a));
-        places.dedup_by_key(|&mut (child, _)| child);
-        places.sort_unstable_by_key(|&(_, place)| place);
-        children.clear();
-        children.extend(places.iter().map(|&(child, _)| child));
+        let mut places: Vec<usize> = (0..children.len()).collect();
+        sort_positions(&mut places, &mut |a, b| children[a].cmp(&children[b]));
+        places.dedup_by(|later, kept| {
+            let same = children[*later] == children[*kept];
+            if same {
+                *kept = *later;
+            }
+            same
+        });
+        sort_positions(&mut places, &mut |_, _| Ordering::Equal);
+        for (to, &from) in places.iter().enumerate() {
+            children[to] = children[from];
+        }
+        children.truncate(places.len());
     }
 }

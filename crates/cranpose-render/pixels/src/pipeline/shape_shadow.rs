@@ -66,6 +66,19 @@ fn push_blurred(
     });
 }
 
+// Out of line: a shadow places its shapes at four calls, and a copy at each
+// took 7 KB of a board's flash.
+#[inline(never)]
+fn place_shape(
+    primitive: &DrawPrimitive,
+    layer_bounds: Rect,
+    layer: &GraphicsLayer,
+    blend_mode: BlendMode,
+) -> Option<DrawShape> {
+    draw_shape_params_for_primitive(primitive, layer_bounds, layer, None, blend_mode)
+        .map(DrawShape::of_params)
+}
+
 pub(super) fn push_shadow_primitive(
     primitive: &ShadowPrimitive,
     layer_bounds: Rect,
@@ -74,8 +87,7 @@ pub(super) fn push_shadow_primitive(
     scene: &mut RasterScene,
 ) {
     let place = |primitive: &DrawPrimitive, blend_mode: BlendMode| {
-        draw_shape_params_for_primitive(primitive, layer_bounds, layer, None, blend_mode)
-            .map(DrawShape::of_params)
+        place_shape(primitive, layer_bounds, layer, blend_mode)
     };
     let scale = layer_uniform_scale(layer);
     match primitive {
