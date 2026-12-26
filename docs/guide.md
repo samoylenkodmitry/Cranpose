@@ -54,7 +54,7 @@ cargo run --features desktop,renderer-wgpu
 ```
 
 The starter holds the shared Rust UI and the build files of each platform: Gradle files for Android, scripts for iOS and a build script for the web. Replace the sample screens in `src/screens`. Keep data access in
-`src/data` and screen models in `src/presentation`.
+`src/data` and screen models in `src/presentation`. Follow [app_architecture.md](app_architecture.md) for ViewModel/Flow layering, lints, CI, releases and `cranpose-build`.
 
 ### Preview in the IDE
 

@@ -17,6 +17,7 @@ half_state_words = 0
 "get-prefix" = 67
 "hashset-of-node-ids" = 10
 "manager-helper-util" = 8
+"presentation-imports-cranpose" = 0
 "rc-refcell-in-public-signature" = 2
 "sleep-in-blocking-pool" = 0
 "state-holder-rebuilt" = 0
