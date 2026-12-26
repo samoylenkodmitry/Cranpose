@@ -189,7 +189,7 @@ pub(crate) struct TargetDrawn {
 }
 
 // Shared read-only view of a `TargetState`'s retained-chunk validity during an
-// uncullled walk whose `ShownTable` is being updated directly.
+// unculled walk whose `ShownTable` is being updated directly.
 #[derive(Clone, Copy)]
 pub(crate) struct ShownValidity<'a> {
     chunks: &'a ShownChunks,

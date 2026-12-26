@@ -385,7 +385,7 @@ impl ShownTable {
 }
 
 // Writes per-record shown areas straight into a `TargetState`'s table during an
-// uncullled walk of the whole scene without allocating an intermediate list.
+// unculled walk of the whole scene without allocating an intermediate list.
 pub(crate) struct ShownDirectWriter<'a> {
     table: &'a mut ShownTable,
     grid: PixelGrid,

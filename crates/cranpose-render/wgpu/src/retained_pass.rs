@@ -223,7 +223,7 @@ impl RetainedPassCache {
         self.last_ablation = ablation;
     }
 
-    pub(crate) fn end_uncullled_frame(&mut self) {
+    pub(crate) fn end_unculled_frame(&mut self) {
         self.epoch = self.epoch.saturating_add(1);
         let cutoff = self.epoch.saturating_sub(RETAINED_IDLE_EPOCHS);
         let before = self.chunks.len();
@@ -647,7 +647,7 @@ impl GpuRenderer {
         returns: &mut crate::frame_packet::RenderReturns,
     ) {
         if scope == FrameScope::Whole {
-            self.retained_chunks.end_uncullled_frame();
+            self.retained_chunks.end_unculled_frame();
         }
         returns.retained_catalog = self.retained_chunks.take_catalog_update();
         returns.retained_ready = Some(self.retained_ready());

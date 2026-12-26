@@ -125,6 +125,7 @@ fn push_leaf_items(
                     ));
                 } else {
                     push_text_node_slow(bank, text, (bounds, layer_paint, visual_clip, anchor));
+                    needs_flush = true;
                 }
             }
             _ => {

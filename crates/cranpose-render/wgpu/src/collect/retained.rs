@@ -1,4 +1,4 @@
-// Retained flat-subtree grouping during an uncullled collect walk: consecutive
+// Retained flat-subtree grouping during an unculled collect walk: consecutive
 // flat retainable siblings whose combined draw items fall in
 // `MIN_CHUNK_ITEMS..=MAX_CHUNK_ITEMS` and stay strictly inside the viewport
 // either skip straight to a cached GPU chunk or emit a `RetainedSpan` for

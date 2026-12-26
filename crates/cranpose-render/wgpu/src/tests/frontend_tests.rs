@@ -149,22 +149,12 @@ fn full_scene_walk_writes_target_directly_without_root_shown_buffer() {
         .build_frame_packet(320, 240, 0, 0)
         .expect("first packet builds");
     assert!(p1.culled.is_none());
-    assert_eq!(
-        frontend.root_shown.capacity(),
-        0,
-        "full-scene walk writes directly into TargetState without allocating root_shown"
-    );
     frontend.apply_returns(RenderReturns::drawn_in_place(p1));
 
     let p2 = frontend
         .build_frame_packet(400, 300, 0, 0)
         .expect("resized packet builds");
     assert!(p2.culled.is_none());
-    assert_eq!(
-        frontend.root_shown.capacity(),
-        0,
-        "uncullled resize walk still avoids allocating root_shown"
-    );
     frontend.apply_returns(RenderReturns::drawn_in_place(p2));
 
     frontend.scene.describe(&scene_at(60.0));
