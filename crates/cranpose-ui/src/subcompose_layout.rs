@@ -503,7 +503,6 @@ pub struct SubcomposeLayoutNode {
     inner: Rc<RefCell<SubcomposeLayoutNodeInner>>,
     modifier_chain: ModifierChainHandle,
     modifier_capabilities: NodeCapabilities,
-    debug_modifiers: bool,
     parent: Cell<Option<NodeId>>,
     id: Cell<Option<NodeId>>,
     needs_semantics: Cell<bool>,
@@ -528,7 +527,6 @@ impl SubcomposeLayoutNode {
             inner,
             modifier_chain: ModifierChainHandle::detached(crate::LayoutDirection::Ltr),
             modifier_capabilities: NodeCapabilities::default(),
-            debug_modifiers: false,
             parent: Cell::new(None),
             id: Cell::new(None),
             needs_semantics: Cell::new(true),
@@ -673,7 +671,6 @@ impl SubcomposeLayoutNode {
 
     /// Turns debug logging of the modifier chain on or off.
     pub fn set_debug_modifiers(&mut self, enabled: bool) {
-        self.debug_modifiers = enabled;
         self.modifier_chain.set_debug_logging(enabled);
     }
 
