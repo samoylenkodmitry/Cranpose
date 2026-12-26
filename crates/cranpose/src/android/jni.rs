@@ -435,11 +435,11 @@ pub(crate) fn native_window_from_surface(
     env: &mut Env<'_>,
     surface: JObject<'_>,
 ) -> Result<NativeWindow, String> {
-    // SAFETY: The Java overlay helper calls this with the current JNI
-    // environment and a live android.view.Surface from SurfaceHolder.
+    // SAFETY: Java calls this with the current JNI environment and a live
+    // android.view.Surface from SurfaceHolder.
     unsafe { NativeWindow::from_surface(env.get_raw().cast(), surface.as_raw()) }.ok_or_else(|| {
         clear_pending_android_jni_exception(env);
-        "Android overlay Surface did not provide an ANativeWindow".to_string()
+        "the android.view.Surface has no ANativeWindow".to_string()
     })
 }
 

@@ -130,7 +130,7 @@ class Phone(measure.Device):
             return f'    nowRTC={wall}=2026-12-22 nowELAPSED={booted}\nUptime: {awake} Realtime: {booted}\n'
         if args[:1] == ('pidof',):
             return str(self.pid)
-        if args == ('dumpsys', 'window'):
+        if args[:2] == ('dumpsys', 'window'):
             return f'mCurrentFocus=Window{{1a2b u0 {self.package}/dev.cranpose.android.CranposeActivity}}'
         return ''
 

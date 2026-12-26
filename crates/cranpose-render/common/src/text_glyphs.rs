@@ -34,6 +34,11 @@ impl StyledTextRef<'_> {
         self.text.is_empty()
     }
 
+    #[inline]
+    pub(crate) fn is_plain(&self) -> bool {
+        self.span_styles.is_empty()
+    }
+
     // The offsets where a span starts or ends, with the text's ends.
     fn span_boundaries(&self) -> SpanBoundaries {
         let mut boundaries: SpanBoundaries = smallvec::smallvec![0, self.text.len()];
@@ -352,8 +357,31 @@ pub(crate) trait DrawGlyphs<'a> {
 }
 
 // Gives `to` each glyph `layout` draws at `scale` device pixels a layout
+// pixel, all in `paint`.
+pub(crate) fn place_single_paint_glyphs<'a, D: DrawGlyphs<'a>>(
+    layout: &'a TextLayout,
+    paint: &'a D::Paint,
+    scale: f32,
+    mut to: D,
+) {
+    for line in 0..layout.line_count() {
+        for run in layout.glyph_runs(line) {
+            let typeface = run.typeface;
+            let size = run.size * scale;
+            let fixed_y =
+                (!run.has_offsets()).then(|| whole::to_i32(whole::round(run.baseline() * scale)));
+            let style = to.style(paint, typeface, size, scale);
+            run.for_each_position(|glyph| {
+                let x = whole::to_i32(whole::round(glyph.x * scale));
+                let y = fixed_y.unwrap_or_else(|| whole::to_i32(whole::round(glyph.y * scale)));
+                to.draw(&style, typeface, glyph.id, (x, y));
+            });
+        }
+    }
+}
+
+// Gives `to` each glyph `layout` draws at `scale` device pixels a layout
 // pixel, in the paint `paints` give it.
-#[inline]
 pub(crate) fn place_glyphs<'a, D: DrawGlyphs<'a>>(
     layout: &'a TextLayout,
     paints: &'a SpanPaints<D::Paint>,

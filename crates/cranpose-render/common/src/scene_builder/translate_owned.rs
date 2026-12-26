@@ -219,13 +219,17 @@ pub(super) fn prepare_mixed_branch(
     let before_own = translated.own_draws(store.layer(container), || {
         own_draws || old_range.len() != held.items.len()
     });
-    scratch.children.pair(
-        applier,
-        held,
-        old_range.clone(),
-        inputs.fresh_children,
-        dirty_nodes,
-    )?;
+    if inputs.leaves_children(store.layer(container)) {
+        scratch.children.leave();
+    } else {
+        scratch.children.pair(
+            applier,
+            held,
+            old_range.clone(),
+            inputs.fresh_children,
+            dirty_nodes,
+        )?;
+    }
     let branch = &mut scratch.prep.branch;
     publish_translated_geometry_for(
         store,

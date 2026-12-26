@@ -1,14 +1,17 @@
 use std::iter::Peekable;
 
-use cranpose_ui_graphics::expand_rect;
+use cranpose_ui_graphics::{Rect, expand_rect};
 
 use crate::{
     frame_graph::FrameCommandRecorder,
     geometry::SegmentTransform,
     idle_pool::FrameScratch,
-    render::{ArenaPlacement, GpuRenderer, PassDepth, TargetRect, ViewportUniformParams},
-    run_store::RunDrawCall,
-    scene::{RunDraw, clip_holds},
+    render::{
+        ArenaPlacement, GpuRenderer, PassDepth, TargetRect, ViewportUniformParams,
+        text_draw_geometry_in_rect,
+    },
+    run_store::{RunDrawCall, run_has_shapes},
+    scene::{DrawOpKind, RunDraw, clip_holds},
     scissor::{intersect_target_rects, target_rect_within},
     shape_pipelines::PipelineDemand,
 };
@@ -27,7 +30,7 @@ mod tracked_pass;
 pub(crate) use tracked_pass::TrackedPass;
 mod op_items;
 pub(crate) use op_items::segment_draws_anything;
-use op_items::{OpItems, Texts, merge_items, segment_viewport_rect};
+use op_items::{OpItems, PassItems, Texts, merge_items, segment_viewport_rect, visible_run_bounds};
 mod op_bounds;
 use op_bounds::run_snapped_bounds;
 pub(crate) use op_bounds::{op_draw_bounds, op_is_visible_in_rect};
@@ -96,6 +99,8 @@ struct PassPrep<'a, 's, C> {
     chunk_clip: Option<TargetRect>,
     chunk_scissor: Option<TargetRect>,
     clip_scissor: crate::render::clip_scissor::Last,
+    // Remaining shape records expected from the current full-scene segment.
+    remaining_shape_records: usize,
     // What the open chunk's records since its last cut can colour.
     unpainted: Unpainted,
 }
@@ -133,7 +138,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             chunk_clip: None,
             chunk_scissor: None,
             clip_scissor: Default::default(),
-            unpainted: std::mem::take(&mut scratch.unpainted),
+            remaining_shape_records: 0,
+            unpainted: Unpainted::reusing(std::mem::take(&mut scratch.unpainted)),
         }
     }
 
@@ -235,7 +241,29 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         if !segment.scene.retained_spans().is_empty()
             && self.can_use_retained_spans(segment, renderer.ablation)
         {
+            self.remaining_shape_records = 0;
             return self.segment_retained_spans(renderer, segment, &run, viewport_rect, scratch);
+        }
+        self.remaining_shape_records = 0;
+        if segment.ops.len() == segment.scene.draw_ops().len() {
+            if segment.transform.is_identity()
+                && !renderer.ablation.text
+                && scratch.glyph_instances.needs_plain_reserve()
+            {
+                scratch
+                    .glyph_instances
+                    .reserve_plain(segment.scene.glyph_count());
+            }
+            if renderer.run_store.needs_record_hint() {
+                self.remaining_shape_records = segment.scene.shape_record_count();
+            }
+        }
+        if segment.composites.is_empty()
+            && segment.scene.shadow_draws().is_empty()
+            && segment.scene.rrect_shadows().is_empty()
+            && segment.scene.images().is_empty()
+        {
+            return self.plain_ops(renderer, segment, viewport_rect, &run, scratch);
         }
         let mut items = merge_items(
             segment,
@@ -245,6 +273,61 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         )
         .peekable();
         self.items(renderer, &mut items, &run, scratch)
+    }
+
+    #[inline(never)]
+    fn plain_ops(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        segment: &PassSegment<'s>,
+        viewport_rect: Rect,
+        run: &SegmentRun<'s, '_>,
+        scratch: &mut PassScratch,
+    ) -> Result<(), String> {
+        let scene = segment.scene;
+        let scale = segment.scale;
+        let draw_texts = Texts::under(&renderer.ablation) == Texts::Drawn;
+        for (op_index, &op) in segment.ops.iter().enumerate() {
+            match op.kind() {
+                DrawOpKind::Run(index) => {
+                    let draw = scene.run(index);
+                    if run_has_shapes(draw)
+                        && let Some(bounds) = visible_run_bounds(draw, viewport_rect, scale)
+                    {
+                        let window = (op_index == 0)
+                            .then(|| segment.first_run_window.clone())
+                            .flatten();
+                        self.run_item(renderer, (draw, window, bounds), (run, scratch));
+                    }
+                }
+                DrawOpKind::Text(index) => {
+                    if draw_texts {
+                        let text = scene.text(index);
+                        if let Some(geometry) =
+                            text_draw_geometry_in_rect(text, viewport_rect, scale)
+                        {
+                            self.text_item(renderer, (text, geometry), run, scratch)?;
+                        }
+                    }
+                }
+                DrawOpKind::RetainedChunk(index) => {
+                    let chunk_ref = scene.retained_chunk(index);
+                    if chunk_ref.bounds.intersect(viewport_rect).is_some() {
+                        self.replay_retained_chunk(renderer, chunk_ref, run, scratch)?;
+                        if scratch.retained_miss {
+                            return Ok(());
+                        }
+                    }
+                }
+                DrawOpKind::Image(_) | DrawOpKind::Shadow(_) | DrawOpKind::RRectShadow(_) => {
+                    debug_assert!(
+                        false,
+                        "plain_ops runs only when images and shadows are empty"
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     // Draws side-by-side atlas members in lockstep under one shared binding.
@@ -258,6 +341,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let Some(first) = members.first() else {
             return Ok(());
         };
+        self.remaining_shape_records = 0;
         let bound = ViewportUniformParams {
             offset: [0.0; 2],
             ..self.viewport_of(&first)
@@ -275,7 +359,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     .then(|| segment.first_run_window.clone())
                     .flatten();
                 let viewport_rect = segment_viewport_rect(self.target, &segment);
-                let mut items = OpItems::of(
+                let mut items = PassItems::single_op(
                     segment.scene,
                     *op,
                     window,
@@ -292,11 +376,11 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         Ok(())
     }
 
-    #[inline]
+    #[inline(never)]
     fn items(
         &mut self,
         renderer: &mut GpuRenderer,
-        items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
+        items: &mut Peekable<PassItems<'s>>,
         run: &SegmentRun<'s, '_>,
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
@@ -341,7 +425,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     }
 
     fn open_chunk(&mut self, renderer: &mut GpuRenderer) -> usize {
-        let open = renderer.open_arena();
+        let open = renderer.open_arena(self.remaining_shape_records);
         self.chunk = Some(open);
         self.chunk_start = self.arena_draws.len();
         self.chunk_base = self.depth_seq;
@@ -378,6 +462,9 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         };
         self.unpainted.clear();
         let records = renderer.open_arena_records();
+        self.remaining_shape_records = self
+            .remaining_shape_records
+            .saturating_sub(records as usize);
         let paint_start = self.arena_draws.len();
         renderer.close_arena(open, &mut self.arena_draws);
         let end = self.arena_draws.len();
@@ -438,6 +525,14 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             .map(|_| self.depth_seq.saturating_add(renderer.open_arena_records()))
     }
 
+    // The place of a draw that goes ahead of the open chunk's records since its
+    // last cut, all of which it misses or lies under. It is the place of the
+    // first of them, since a cut may move each of the others.
+    fn place_ahead(&self, renderer: &GpuRenderer) -> Option<u32> {
+        self.chunk
+            .map(|_| self.depth_seq.saturating_add(renderer.cut_arena_records()))
+    }
+
     // Draws what is held behind the glyphs and images, which are drawn: its
     // runs join the chunk and paint, and the glyphs held behind draw over
     // them. Returns the place after them in a pass with a depth buffer.
@@ -476,7 +571,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     /// chunk's uniform places them.
     fn mesh_arena(
         &mut self,
-        renderer: &GpuRenderer,
+        renderer: &mut GpuRenderer,
         binding: SegmentBinding,
         range: std::ops::Range<usize>,
     ) {
@@ -621,75 +716,85 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     fn run_items(
         &mut self,
         renderer: &mut GpuRenderer,
-        items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
+        items: &mut Peekable<PassItems<'s>>,
         (run, scratch): (&SegmentRun<'s, '_>, &mut PassScratch),
     ) {
         while matches!(items.peek(), Some(Item::Run(..))) {
             let Some(Item::Run(draw, window, bounds)) = items.next() else {
                 break;
             };
-            let mut reach = RunReach::new(draw, bounds, run);
-            let stored = renderer.run_is_stored(draw);
-            let lane = if self.held.is_empty() {
-                ShapeLane::Chunk
-            } else {
-                self.held.place_shapes(reach.get())
-            };
-            match lane {
-                ShapeLane::Chunk => {}
-                ShapeLane::Behind(held) if !stored => {
-                    self.held.hold_shapes(held);
-                    self.held_runs
-                        .push(HeldRun::new((draw, window, bounds), run));
-                    continue;
-                }
-                ShapeLane::Behind(_) | ShapeLane::Flush => {
-                    self.draw_held(renderer, run.binding, scratch);
-                }
-            }
-            let (snapped, window) = FirstRun::split(window);
-            if let Some(color) = snapped {
-                self.append_run(renderer, (draw, 0..1), &mut reach, run);
-                renderer.run_store.recolor_last_arena_body(color);
-                if draw.record_count() <= 1 {
-                    continue;
-                }
-            }
-            if !stored {
-                self.append_run(renderer, (draw, window), &mut reach, run);
-                continue;
-            }
-            // The chunk stays open, its paint so far drawn first; `depth_seq`
-            // moves past the stored run's places, which its later records skip.
-            if let Some(open) = self.chunk {
-                self.cut_paint(renderer, run.binding, open);
-            }
-            let open = self.chunk.map_or(0, |_| renderer.open_arena_records());
-            let space = run.space().at_place(self.depth_seq.saturating_add(open));
-            let batch = renderer.prepare_store_run(
-                self.recorder,
-                draw,
-                (space, &mut self.clip_scissor),
-                &window,
-                (self.depth, self.depth_keys.as_mut()),
-                (&mut self.arena_draws, &mut self.pipelines),
-            );
-            renderer.mesh_store_run(
-                draw,
-                space,
-                batch.draws.clone(),
-                &self.arena_draws,
-                self.depth,
-                &mut self.meshes,
-            );
-            if self.depth.is_on() {
-                self.take_depth_range(batch.draws.clone());
-            }
-            self.batches.push(Batch::StoreRun {
-                batch,
-                scissor: run.segment.scissor,
-            });
+            self.run_item(renderer, (draw, window, bounds), (run, scratch));
         }
+    }
+
+    #[inline(never)]
+    fn run_item(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        (draw, window, bounds): (&'s RunDraw, Option<FirstRun>, Rect),
+        (run, scratch): (&SegmentRun<'s, '_>, &mut PassScratch),
+    ) {
+        let mut reach = RunReach::new(draw, bounds, run);
+        let stored = renderer.run_is_stored(draw);
+        let lane = if self.held.is_empty() {
+            ShapeLane::Chunk
+        } else {
+            self.held.place_shapes(reach.get())
+        };
+        match lane {
+            ShapeLane::Chunk => {}
+            ShapeLane::Behind(held) if !stored => {
+                self.held.hold_shapes(held);
+                self.held_runs
+                    .push(HeldRun::new((draw, window, bounds), run));
+                return;
+            }
+            ShapeLane::Behind(_) | ShapeLane::Flush => {
+                self.draw_held(renderer, run.binding, scratch);
+            }
+        }
+        let (snapped, window) = FirstRun::split(window);
+        if let Some(color) = snapped {
+            self.append_run(renderer, (draw, 0..1), &mut reach, run);
+            renderer.run_store.recolor_last_arena_body(color);
+            if draw.record_count() <= 1 {
+                return;
+            }
+        }
+        if !stored {
+            self.append_run(renderer, (draw, window), &mut reach, run);
+            return;
+        }
+        // The chunk stays open, its paint so far drawn first; `depth_seq`
+        // moves past the stored run's places, which its later records skip.
+        if let Some(open) = self.chunk {
+            self.cut_paint(renderer, run.binding, open);
+        }
+        let open = self.chunk.map_or(0, |_| renderer.open_arena_records());
+        let space = run.space().at_place(self.depth_seq.saturating_add(open));
+        let batch = renderer.prepare_store_run(
+            self.recorder,
+            draw,
+            (space, &mut self.clip_scissor),
+            &window,
+            (self.depth, self.depth_keys.as_mut()),
+            (&mut self.arena_draws, &mut self.pipelines),
+        );
+        renderer.mesh_store_run(
+            draw,
+            space,
+            batch.draws.clone(),
+            &self.arena_draws,
+            self.depth,
+            &mut self.meshes,
+        );
+        if self.depth.is_on() {
+            self.take_depth_range(batch.draws.clone());
+        }
+        self.batches.push(Batch::StoreRun {
+            batch,
+            scissor: run.segment.scissor,
+        });
     }
 
     // Appends the records of `draw` in `window` to the open chunk, opening
@@ -715,6 +820,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         }
         self.chunk_clip = clip.paint;
         let segment_clip = clip.tested;
+        let mut newest = 0;
         let at = ArenaPlacement {
             space: run.space(),
             shift: run.shift,
@@ -736,17 +842,20 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 from..total,
                 (at, self.depth_seq - self.chunk_base),
                 segment_clip,
-                (&mut self.pipelines, self.depth_keys.as_mut()),
+                (&mut self.pipelines, self.depth_keys.as_mut(), &mut || {
+                    self.unpainted.oldest_draw(reach)
+                }),
             );
-            if taken == 0 {
+            if taken.records == 0 {
                 self.close_chunk(renderer, run.binding);
                 continue;
             }
-            from += taken;
+            newest = taken.newest;
+            from += taken.records;
         }
         // The open chunk holds the records a close in the loop left.
         if from > window.start {
-            self.unpainted.mark(reach);
+            self.unpainted.mark(reach, newest);
         }
     }
 }

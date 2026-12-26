@@ -40,7 +40,7 @@ pub async fn webgl_errors(
     ])
 }
 
-async fn webgl_device(
+pub(crate) async fn webgl_device(
     canvas: wgpu::web_sys::HtmlCanvasElement,
 ) -> Result<(wgpu::Device, wgpu::Queue), Box<dyn std::error::Error>> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -60,7 +60,7 @@ async fn webgl_device(
 }
 
 // The errors that `device` reports while `work` runs.
-fn errors_while(device: &wgpu::Device, work: impl FnOnce()) -> Vec<wgpu::Error> {
+pub(crate) fn errors_while(device: &wgpu::Device, work: impl FnOnce()) -> Vec<wgpu::Error> {
     let errors = Arc::new(Mutex::new(Vec::new()));
     let reported = Arc::clone(&errors);
     device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
@@ -72,7 +72,7 @@ fn errors_while(device: &wgpu::Device, work: impl FnOnce()) -> Vec<wgpu::Error> 
     std::mem::take(&mut *errors)
 }
 
-fn text(errors: &[wgpu::Error]) -> String {
+pub(crate) fn text(errors: &[wgpu::Error]) -> String {
     errors.iter().map(ToString::to_string).collect()
 }
 

@@ -80,6 +80,14 @@ impl RobotTurn<'_> {
         event_loop: &dyn ActiveEventLoop,
         now: Instant,
     ) -> std::ops::ControlFlow<()> {
+        if app
+            .robot
+            .controller
+            .as_mut()
+            .is_some_and(RobotController::stage_pending_command)
+        {
+            app.run_post_frame0_now();
+        }
         let registry = Rc::clone(&app.native_window_registry);
         let primary_visible = app.primary_visible();
         let Some(window) = app.window.clone() else {

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=scripts/ci/end_child.sh
+source "$(dirname "$0")/end_child.sh"
+
 # Runs a command on an X server of its own.
 #
 #   with_private_display.sh SCREEN command [args...]
@@ -34,8 +37,7 @@ server_pid=""
 
 cleanup() {
     if [[ -n "$server_pid" ]]; then
-        kill "$server_pid" 2>/dev/null || true
-        wait "$server_pid" 2>/dev/null || true
+        end_child "$server_pid"
     fi
     rm -r -- "$work_dir" 2>/dev/null || true
 }

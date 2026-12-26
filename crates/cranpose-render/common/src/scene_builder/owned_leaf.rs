@@ -13,7 +13,7 @@ use super::{
     draw_recording::{background_shape_item_with_coverage, text_item},
     inline_leaf::{lowers_inline, write_leaf_child},
     read_placed_node_data,
-    text_node::{TextNodeParts, refresh_text_node},
+    text_node::{TextNodeParts, add_text_from_slices, refresh_text_node},
 };
 #[cfg(feature = "window-damage")]
 use crate::graph::{CONTAINED_DRAW_SLACK, inflate_rect, rect_within};
@@ -185,7 +185,12 @@ pub(super) fn write_owned_leaf_items(
         }
     }
     let mut pixel_sensitive = false;
-    if let Some(item) = text.and_then(|text| text_item(store, own, text)) {
+    let added_text = match text {
+        Some(parts) => text_item(store, own, parts),
+        None if slices.has_text() => add_text_from_slices(store, node_id, slices, size),
+        None => None,
+    };
+    if let Some(item) = added_text {
         pixel_sensitive = true;
         #[cfg(feature = "window-damage")]
         {
@@ -240,11 +245,10 @@ fn append_owned_leaf(
     data: &SnapshotNodeData<'_>,
 ) {
     let item_start = sink.list.len();
-    let mut text = leaf_text(node_id, data);
     let (leaf, leaf_reach) = write_owned_leaf_items(
         store,
         (sink.list, &mut OwnDraws::none()),
-        (node_id, text.as_mut()),
+        (node_id, None),
         data,
         item_start,
     );

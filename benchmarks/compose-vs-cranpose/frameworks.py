@@ -37,6 +37,7 @@ from ab import DECIDING, REPORTED, leg_record, summarize
 from android_benchmark_support import digest
 from app_size import artifact_bytes
 from browser import FIRST_FRAME_READER_VERSION, BrowserServer
+from first_content import date_first_frames, stage_watch
 from measure import (APPS, CHROME, load_extras, PRESENT_CLOCK_VERSION, STARTS, AppTarget, Device, PageTarget, RunFailure,
                      device_lock, figure, measure_run, stage_sampler)
 import versions
@@ -60,9 +61,10 @@ def in_turn(apps, day):
     return sorted(apps, key=lambda app: (app.removesuffix('-release'), app.endswith('-release') != bool(day % 2)))
 
 
-def measure_scenario(device, name, extras, targets, args, install_errors):
+def measure_scenario(device, name, extras, targets, args, install_errors, watched):
     """Measures every app of `targets` (app to target) on one scenario: its
-    record in the run."""
+    record in the run. With `watched`, the first frames of installed apps count
+    from their content."""
     # An app whose first launch fails leaves its legs out and the run goes
     # on: a page can fail where the browser lacks what its framework needs.
     legs = []
@@ -101,10 +103,13 @@ def measure_scenario(device, name, extras, targets, args, install_errors):
                           f'run {run["run_s"]:4.1f} s{page_note(leg)}', flush=True)
                     if not leg.get('disturbed'):
                         break
+    contents = {app: date_first_frames(device, targets[app], name, args, [leg for leg in legs if leg['subject'] == app])
+                for app in running} if watched else {}
     return {
         'scenario': name,
         'extras': extras,
         'legs': legs,
+        'first_content': contents,
         'failures': failures,
         'starts': {start: {'summary': summarize(legs, list(targets), [*DECIDING, *REPORTED], start), 'verdicts': {}}
                    for start in STARTS},
@@ -147,6 +152,8 @@ def compare(args, device, server):
                 install_errors[app] = str(error)[:300]
                 print(f'{app}: {error}', flush=True)
     stage_sampler(device)
+    # A page tells its first picture itself.
+    watched = server is None and stage_watch(device)
     # The versions macm3 built with, and the browser or WebView the web page
     # runs in.
     folder = args.browser or args.install
@@ -159,7 +166,8 @@ def compare(args, device, server):
         webview = device.shell('dumpsys', 'package', 'com.google.android.webview')
         if match := re.search(r'versionName=(\S+)', webview):
             built['web'] = f'WebView {match.group(1)}, {built.get("web") or versions.version("web", "android")}'
-    scenarios = [measure_scenario(device, name, extras, targets, args, install_errors) for name, extras, targets in loads]
+    scenarios = [measure_scenario(device, name, extras, targets, args, install_errors, watched)
+                 for name, extras, targets in loads]
     if args.browser:
         sizes = {app: artifact_bytes(args.browser / app) for app in apps}
     elif apks:
@@ -190,8 +198,8 @@ def compare(args, device, server):
         'device': identity,
         'subjects': subjects,
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds,
-                     'present_clock': PRESENT_CLOCK_VERSION,
-                     **({'first_frame_reader': FIRST_FRAME_READER_VERSION} if server else {})},
+                     'present_clock': PRESENT_CLOCK_VERSION, 'written_back': True,
+                     **({'first_frame_reader': FIRST_FRAME_READER_VERSION} if server or watched else {})},
         'scenarios': scenarios,
         'duration_s': round(time.monotonic() - args.started),
     }

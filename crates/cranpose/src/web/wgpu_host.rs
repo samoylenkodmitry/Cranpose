@@ -104,7 +104,7 @@ pub(super) async fn start(
     // 30-40 ms sooner, and its first content in a cold Chrome came about
     // 35 ms sooner.
     let fonts = settings.resolve_fonts();
-    let mut renderer = crate::gpu_memory_budget::apply(WgpuRenderer::with_text_fonts(fonts));
+    let mut renderer = WgpuRenderer::with_text_fonts(fonts);
     let (device, queue) = (Arc::new(device), Arc::new(queue));
     let device_loss = WebDeviceLoss::new(
         crate::GpuContext {

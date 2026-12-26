@@ -42,6 +42,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from browser import FIRST_FRAME_READER_VERSION
+from first_content import REMOTE_WATCH, date_first_frames, stage_watch
 from measure import (APPS, load_extras, PRESENT_CLOCK_VERSION, REMOTE_MALI_CYCLES, REMOTE_WINDOW, STARTS, AppTarget, Device,
                      device_lock, figure, measure_run, memory_mb, stage_sampler)
 
@@ -52,7 +54,7 @@ DECIDING = {
     'cpu_ms_per_frame': (0.03, True, False),
     'desired_to_present_p50_ms': (2.0, False, False),
 }
-REPORTED = ['first_frame_s', 'janky_pct', 'interval_p99_ms', 'cpu_cores', 'cpu_mhz', 'gpu_mhz', 'ram_mb', 'gpu_ram_mb']
+REPORTED = ['first_frame_s', 'blank_s', 'janky_pct', 'interval_p99_ms', 'cpu_cores', 'cpu_mhz', 'gpu_mhz', 'ram_mb', 'gpu_ram_mb']
 
 
 def metric_values(legs, subject, metric, start):
@@ -166,7 +168,7 @@ def verdicts(legs, subjects, start, last):
     return judged
 
 
-def compare_scenario(device, scenario, subjects, args):
+def compare_scenario(device, scenario, subjects, args, watched):
     legs, judged = [], {}
     for pair in range(args.max_pairs):
         order = subjects if pair % 2 == 0 else subjects[::-1]
@@ -182,10 +184,14 @@ def compare_scenario(device, scenario, subjects, args):
         judged = {start: verdicts(legs, subjects, start, pair == args.max_pairs - 1) for start in STARTS}
         if all(value is not None for start in STARTS for value in judged[start].values()):
             break
+    contents = {subject: date_first_frames(device, AppTarget(subject), scenario, args,
+                                           [leg for leg in legs if leg['subject'] == subject])
+                for subject in subjects} if watched else {}
     return {
         'scenario': scenario,
         'extras': load_extras(scenario, args),
         'legs': legs,
+        'first_content': contents,
         'starts': {
             start: {
                 'summary': summarize(legs, subjects, [*DECIDING, *REPORTED], start),
@@ -230,6 +236,7 @@ def compare_builds(args):
     for app in subjects:
         device.compile_ahead(app)
     stage_sampler(device)
+    watched = stage_watch(device)
     scenarios = args.scenarios.split(',')
     run = {
         'kind': 'ab',
@@ -239,13 +246,14 @@ def compare_builds(args):
         'subjects': [{'name': name, 'package': APPS[name]['package'], 'label': label}
                      for name, label in ((args.a, args.label_a), (args.b, args.label_b))],
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'max_pairs': args.max_pairs,
-                     'present_clock': PRESENT_CLOCK_VERSION,
+                     'present_clock': PRESENT_CLOCK_VERSION, 'written_back': True,
+                     **({'first_frame_reader': FIRST_FRAME_READER_VERSION} if watched else {}),
                      'deciding': {metric: rule[0] for metric, rule in DECIDING.items()}},
         'scenarios': [],
     }
     sizes = {app: size for app in subjects if (size := device.apk_bytes(app)) is not None}
     for scenario in scenarios:
-        measured = compare_scenario(device, scenario, subjects, args)
+        measured = compare_scenario(device, scenario, subjects, args, watched)
         run['scenarios'].append({**measured, 'app_bytes': sizes})
         (args.output / 'ab.json').write_text(json.dumps(run, indent=1))
     run['duration_s'] = round(time.monotonic() - args.started)
@@ -255,7 +263,8 @@ def compare_builds(args):
             print('VERDICT', scenario['scenario'], start, len(scenario['legs']), 'legs',
                   json.dumps(judged['verdicts']))
     print('DURATION', run['duration_s'], 's')
-    subprocess.run(['adb', '-s', args.serial, 'shell', 'rm', '-f', REMOTE_WINDOW, REMOTE_MALI_CYCLES], check=False)
+    subprocess.run(['adb', '-s', args.serial, 'shell', 'rm', '-f', REMOTE_WINDOW, REMOTE_MALI_CYCLES,
+                    REMOTE_WATCH], check=False)
 
 
 if __name__ == '__main__':

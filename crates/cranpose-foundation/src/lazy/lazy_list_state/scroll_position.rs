@@ -190,8 +190,15 @@ impl LazyListScrollPosition {
 
     /// Returns the nearest range for optimized key lookups.
     pub fn nearest_range(&self) -> std::ops::Range<usize> {
+        self.first_item_and_nearest_range().1
+    }
+
+    pub(super) fn first_item_and_nearest_range(&self) -> (usize, std::ops::Range<usize>) {
         self.inner
-            .try_with(|cell| cell.borrow().nearest_range_state.range())
-            .unwrap_or(0..0)
+            .try_with(|cell| {
+                let inner = cell.borrow();
+                (inner.current_index, inner.nearest_range_state.range())
+            })
+            .unwrap_or((0, 0..0))
     }
 }

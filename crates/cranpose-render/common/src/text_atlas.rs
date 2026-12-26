@@ -6,7 +6,10 @@ use cranpose_ui::{Color, text::TextMotion};
 
 use crate::{
     glyph_mask::GlyphMaskKey,
-    text_glyphs::{DrawGlyphs, SolidPaint, SpanPaints, place_glyphs, visit_span_styles},
+    text_glyphs::{
+        DrawGlyphs, SolidPaint, SpanPaints, place_glyphs, place_single_paint_glyphs,
+        visit_span_styles,
+    },
     text_raster::TextRasterRequest,
 };
 
@@ -68,6 +71,48 @@ pub fn draw_solid_text(
     {
         return false;
     }
+    if request.text.is_plain() {
+        let Some(paint) = SolidPaint::of(&request.style.span_style, &request, hinting) else {
+            return false;
+        };
+        place_single_paint_glyphs(request.layout, &paint, request.scale, SolidText(to));
+        return true;
+    }
+    draw_solid_spanned_text(request, hinting, to)
+}
+
+// Keeps the cold multi-span fallback from duplicating `GlyphWriter::draw` and
+// `GlyphWriter::style` beside the plain-text fast path.
+struct ColdSolidText<'d, D>(&'d mut D);
+
+impl<'a, D: DrawAtlasGlyphs> DrawGlyphs<'a> for ColdSolidText<'_, D> {
+    type Paint = SolidPaint;
+    type Style = D::Style;
+
+    #[inline(never)]
+    fn style(
+        &mut self,
+        paint: &'a SolidPaint,
+        typeface: &'a Typeface,
+        size: f32,
+        scale: f32,
+    ) -> D::Style {
+        SolidText(self.0).style(paint, typeface, size, scale)
+    }
+
+    #[inline(never)]
+    fn draw(&mut self, style: &D::Style, typeface: &'a Typeface, glyph: GlyphId, at: (i32, i32)) {
+        SolidText(self.0).draw(style, typeface, glyph, at);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn draw_solid_spanned_text(
+    request: TextRasterRequest<'_>,
+    hinting: FontHinting,
+    to: &mut impl DrawAtlasGlyphs,
+) -> bool {
     let mut paints = SpanPaints::default();
     let mut solid = true;
     visit_span_styles(
@@ -79,7 +124,7 @@ pub fn draw_solid_text(
         },
     );
     if solid {
-        place_glyphs(request.layout, &paints, request.scale, SolidText(to));
+        place_glyphs(request.layout, &paints, request.scale, ColdSolidText(to));
     }
     solid
 }

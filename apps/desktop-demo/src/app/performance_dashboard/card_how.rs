@@ -105,6 +105,43 @@ fn page_first_frame(run: &PerfRun) -> &'static str {
     }
 }
 
+fn phone_first_frame(run: &PerfRun) -> String {
+    if !run.counts_from_content() {
+        return "First frame: the first present of any kind (before protocol.first_frame_reader 5). \
+                Cranpose, React Native and the web page first present an empty window. Flutter and \
+                Lynx first present under Android's starting window. So their first frames are too \
+                early in this run: Cranpose's by 0.05 to 0.2 s, React Native's by 2 s or more. Do \
+                not compare them with a newer run."
+            .to_string();
+    }
+    let mut text = "First frame: the first present that shows content, for every app. The method \
+                    changed on 2026-12-26: earlier runs counted an app's first present of any kind, \
+                    an empty window too, so a later first frame than in an earlier run is no loss of \
+                    speed. A present says nothing of its picture. So the harness starts each app \
+                    again after its measured launches, reads a small copy of the screen and counts \
+                    the presents before the content. Those starts are not part of the numbers."
+        .to_string();
+    for (label, spread) in run.unsteady_first_frames() {
+        text.push_str(&format!(
+            " The content of {label} came up to {spread:.0} ms apart in those starts, so its first \
+             frame here can be wrong by as much."
+        ));
+    }
+    text
+}
+
+fn phone_disk(run: &PerfRun) -> &'static str {
+    if run.protocol.written_back {
+        "Disk: before each launch the device writes to its flash what it still holds in memory \
+         (sync), the same for every app and page. A launch creates files. Android holds it up while \
+         it writes many of its own."
+    } else {
+        "Disk: this run did not have the device write what it still held in memory before a \
+         launch (before protocol.written_back). A launch could wait for those writes, on the Mi TV \
+         Stick for up to a second."
+    }
+}
+
 fn phone_clock(run: &PerfRun) -> &'static str {
     if run.protocol.present_clock.unwrap_or(1) >= EXACT_PRESENT_CLOCK {
         "Clock: the phone tells its two clocks at one moment, so every frame counts from the start \
@@ -335,6 +372,8 @@ pub(super) fn nightly_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
              Beside cycles, a rise of the milliseconds is a loss only where main also showed fewer \
              frames in every launch."
                 .to_string(),
+            phone_first_frame(run),
+            phone_disk(run).to_string(),
             phone_clock(run).to_string(),
             "Repeat: just perf-nightly SERIAL OUTPUT".to_string(),
         ],
@@ -530,6 +569,7 @@ fn browser_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
         page_first_frame(run).to_string(),
     ];
     if !desktop {
+        lines.push(phone_disk(run).to_string());
         lines.push(phone_clock(run).to_string());
         lines.push(
             "Marks: 2 attempts means the browser hid the page in the first launch or stopped its \
@@ -560,6 +600,8 @@ fn android_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
              round trips during the run, reads CPU from /proc, PSS and GL/EGL GPU memory from \
              dumpsys meminfo, and clocks from sysfs."
                 .to_string(),
+            phone_first_frame(run),
+            phone_disk(run).to_string(),
             phone_clock(run).to_string(),
             "Repeat: just perf-frameworks SERIAL OUTPUT APKS".to_string(),
         ],

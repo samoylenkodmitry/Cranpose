@@ -38,10 +38,7 @@ use crate::{
         self, NativeWindowEvents, NativeWindowKey, NativeWindowOptions, NativeWindowPositionOrigin,
         NativeWindowRequest, WindowFocus, WindowResizeDirection, WindowState,
     },
-    wgpu_surface::{
-        PresentStep, SurfaceFrame, current_surface_texture, present_initial_placeholder_frame,
-        surface_present_step,
-    },
+    wgpu_surface::{PresentStep, SurfaceFrame, current_surface_texture, surface_present_step},
     winit_pointer::{
         is_primary_pointer_button, other_mouse_button, pointer_source_from_button,
         pointer_source_from_winit,
@@ -153,6 +150,8 @@ mod held_press;
 mod native_frame;
 #[path = "native_window_wakes.rs"]
 mod native_window_wakes;
+#[path = "post_frame0.rs"]
+mod post_frame0;
 #[path = "present_choice.rs"]
 mod present_choice;
 #[path = "primary_frame.rs"]
@@ -494,6 +493,7 @@ struct App {
     native_menus: super::menus::NativeMenus,
     device_loss: device_loss::DeviceLoss,
     primary_initial_present_pending: bool,
+    post_frame0: post_frame0::PostFrame0,
     /// Whether the primary window is on the screen transparent, waiting for
     /// its first frame with content (`macos_window::stage`).
     #[cfg(target_os = "macos")]
@@ -596,6 +596,7 @@ impl App {
             native_menus: super::menus::NativeMenus::default(),
             device_loss: device_loss::DeviceLoss::new(event_proxy),
             primary_initial_present_pending: false,
+            post_frame0: post_frame0::PostFrame0::Pending,
             #[cfg(target_os = "macos")]
             primary_staged: false,
             gpu_start,
@@ -1053,6 +1054,7 @@ impl App {
         self.application_menu.install_when_due(
             !self.settings.headless && self.app.is_some() && !self.primary_visible(),
         );
+        self.run_post_frame0();
         #[cfg(feature = "robot")]
         self.serve_robot_device_losses(event_loop);
         self.recover_lost_device(event_loop);
@@ -1643,17 +1645,13 @@ impl App {
         );
 
         let scale_factor = window.scale_factor();
-        let mut renderer = wgpu_renderer(
-            context.text_system.clone(),
+        let mut renderer = post_frame0::native_window_renderer(
+            context,
             scale_factor,
             self.device_loss.handler(&self.event_proxy),
-            GpuTarget::on_adapter(
-                &context.gpu.adapter,
-                Arc::clone(&context.gpu.device),
-                Arc::clone(&context.gpu.queue),
-                crate::surface_format::display_surface_view_format(surface_config.format),
-            ),
+            surface_config.format,
         );
+        self.sync_primary_origin_before_native_window(app);
         renderer.set_transparent_background(options.transparent);
         trace_step("renderer");
         let viewport = (
@@ -3451,19 +3449,6 @@ fn window_surface_config(
     Ok((surface_caps, config))
 }
 
-fn wgpu_renderer(
-    text_system: WgpuTextSystem,
-    scale_factor: f64,
-    on_device_lost: cranpose_render_wgpu::DeviceLostHandler,
-    target: GpuTarget,
-) -> WgpuRenderer {
-    let mut renderer = crate::gpu_memory_budget::with_text(text_system);
-    renderer.set_root_scale(scale_factor as f32);
-    renderer.set_device_lost_handler(on_device_lost);
-    renderer.init_gpu(target);
-    renderer
-}
-
 fn select_surface_format(
     surface_caps: &wgpu::SurfaceCapabilities,
 ) -> Result<wgpu::TextureFormat, LaunchError> {
@@ -4372,6 +4357,7 @@ impl ApplicationHandler for App {
             self.primary_staged = true;
         }
 
+        let text_system = WgpuTextSystem::from_text_fonts(self.settings.resolve_fonts());
         let (
             OpenedGpu {
                 instance,
@@ -4410,12 +4396,12 @@ impl ApplicationHandler for App {
         let device = Arc::new(device);
         let queue = Arc::new(queue);
         crate::wgpu_surface::configure_initial_surface(&surface, &device, &surface_config);
-        present_initial_placeholder_frame(
+        self.present_initial_placeholder_if_needed(
+            window.as_ref(),
             &surface,
             &device,
             &queue,
             surface_format,
-            "primary window initial present",
         );
 
         // The first composition reads the window's theme. Without it the
@@ -4426,9 +4412,8 @@ impl ApplicationHandler for App {
                 .set_system_theme(system_theme_from_winit(theme));
         }
 
-        let text_system = WgpuTextSystem::from_text_fonts(self.settings.resolve_fonts());
         let initial_scale = window.scale_factor();
-        let renderer = wgpu_renderer(
+        let renderer = post_frame0::wgpu_renderer(
             text_system.clone(),
             initial_scale,
             self.device_loss.handler(&self.event_proxy),
@@ -4438,6 +4423,7 @@ impl ApplicationHandler for App {
                 Arc::clone(&queue),
                 crate::surface_format::display_surface_view_format(surface_format),
             ),
+            post_frame0::BudgetInit::Default,
         );
 
         let viewport = primary_viewport_for_surface_size(
@@ -4468,6 +4454,8 @@ impl ApplicationHandler for App {
             content,
         );
         let mut probe = self.take_options_probe();
+        #[cfg(target_os = "linux")]
+        post_frame0::seed_theme_from_probe_with(&self.platform_env, &mut probe);
         let mut app = crate::window_shell::window_shell(
             renderer,
             &self.native_window_registry,
@@ -4477,12 +4465,7 @@ impl ApplicationHandler for App {
             probe.initial_display_scale(initial_scale as f32),
         );
         self.settings.developer_tools.install(&mut app);
-        let mut accessibility = super::accessibility::DesktopAccessibilityBridge::new(
-            window.as_ref(),
-            self.event_proxy.clone(),
-            probe,
-        );
-        accessibility.sync(&mut app);
+        let accessibility = self.init_primary_accessibility(window.as_ref(), &mut app, probe);
         self.primary_wrap_size = wrap_primary_window_to_content(
             window.as_ref(),
             &mut app,
@@ -4496,10 +4479,6 @@ impl ApplicationHandler for App {
         app.set_dev_options(tools.overlay_options(self.frame_pacing_mode()));
 
         DesktopTextInput::install(&mut app.primary(), &window);
-        app.set_screen_origin(native_window_surface_origin(
-            &self.native_window_platform_probe,
-            &window,
-        ));
 
         self.install_primary_frame_waker(&mut app, &window);
 
@@ -4513,7 +4492,7 @@ impl ApplicationHandler for App {
         self.surface_config = Some(surface_config);
         self.surface_caps = Some(surface_caps);
         self.app = Some(app);
-        self.accessibility = Some(accessibility);
+        self.accessibility = accessibility;
         self.platform = Some(platform);
         if let (Some(window), Some(app)) = (self.window.as_ref(), self.app.as_mut()) {
             self.integration.window_opened(

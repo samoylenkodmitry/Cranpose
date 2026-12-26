@@ -682,7 +682,7 @@ workflow-lint *files:
 
 # The gates fast enough to run before every commit: what `.githooks/pre-commit`
 # runs. Everything here finishes in seconds against a warm xtask build.
-precommit: fmt-check typos workflow-lint complexity-gate duplication-gate wrapper-gate thread-local-budget source-budgets shear twin-matrix-check ci-contract-gates
+precommit: fmt-check typos lock-files workflow-lint complexity-gate duplication-gate wrapper-gate thread-local-budget source-budgets shear twin-matrix-check ci-contract-gates
 
 # The gates that describe CI to itself: which scheduling class each robot
 # example is in, what a parallel worker can reach, and the twenty-minute cap
@@ -698,6 +698,7 @@ ci-contract-gates:
     scripts/ci/robot_worker_contract_test.sh
     scripts/ci/pr_budget_test.sh
     scripts/ci/terminate_descendants_test.sh
+    scripts/ci/with_window_manager_test.sh
     scripts/ci/cancel_pr_runs_test.sh
     scripts/ci/cancel_young_main_runs_test.sh
     scripts/ci/nightly_should_run_test.sh
@@ -1136,6 +1137,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     scripts/perf/ledger_ab_test.sh
     scripts/perf/minimal_submit_gate_test.sh
     python3 benchmarks/compose-vs-cranpose/tests/test_surfaceflinger_report.py
+    python3 benchmarks/compose-vs-cranpose/tests/test_first_content.py
     python3 benchmarks/compose-vs-cranpose/tests/test_clock_samples.py
     python3 benchmarks/compose-vs-cranpose/tests/test_run_samples.py
     python3 benchmarks/compose-vs-cranpose/tests/test_ab_decisions.py
@@ -1293,6 +1295,11 @@ typos:
 versions:
     cargo xtask versions
     cargo xtask publish-order > /dev/null
+
+# The lock files of the benchmark apps and the demos name every dependency of
+# the crates that they build: eight seconds, one when nothing is to download.
+lock-files:
+    scripts/ci/lock_files_current.sh
 
 # Everything the architecture-budget job enforces.
 # This is the heavy job on the machine the robot suite measures on --
@@ -1494,8 +1501,8 @@ web-combined-check output: _disk-guard
 
 # Build the standalone two-renderer WebGPU probe and verify independent per-renderer
 # submit validation pools and error recovery on one shared browser GPUDevice. The
-# page also takes a WebGL device and hands it WGSL before and after
-# `wgpu::enable_wgsl_on_gl()`.
+# page also takes a WebGL device, hands it WGSL before and after
+# `wgpu::enable_wgsl_on_gl()` and reads back what queued writes left in buffers.
 web-shared-device-check output: _disk-guard
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1505,6 +1512,7 @@ web-shared-device-check output: _disk-guard
     just _web-page crates/cranpose-render/wgpu/tests/shared-device-web "$stage/pkg"
     python3 scripts/a11y/web_robot.py --check shared-device --site "$stage" --output {{quote(output)}}
     python3 scripts/a11y/web_robot.py --check webgl-errors --site "$stage" --output {{quote(output)}}/webgl-errors
+    python3 scripts/a11y/web_robot.py --check webgl-buffer-writes --site "$stage" --output {{quote(output)}}/webgl-buffer-writes
 
 # Build a page that uses what a browser has for the services and check in
 # headless Chrome that each works without a setup call and stays cleared.
@@ -1926,14 +1934,15 @@ vulkan-sync:
     scripts/ci/vulkan_sync.sh
 
 # The X11 cases against a disposable X server: a custom cursor shown again,
-# where winit frees a cursor's server image when a window drops its copy, and
-# an app that draws on a server without DRI3.
+# where winit frees a cursor's server image when a window drops its copy, an
+# app that draws on a server without DRI3, the window's place on the screen
+# before the first pointer event, and a drag from one window into another.
 x11:
     scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,embedded-default-font --lib x11_tests -- --include-ignored
     scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-menus,renderer-wgpu --test x11_cursor -- --include-ignored
     scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-shell,renderer-wgpu --test x11_cursor -- --include-ignored
     env -u WAYLAND_DISPLAY scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-wayland,renderer-wgpu --test x11_cursor -- --include-ignored
-    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,robot --test x11_software_present -- --include-ignored
+    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,robot --test x11_software_present --test x11_startup_origin --test x11_cross_window_drag -- --include-ignored
 
 # Render the liquid-glass cheatsheet montages.
 cheatsheets:
@@ -2056,7 +2065,7 @@ _disk-guard:
 # all seven on every pull request.
 
 # What a pull request is gated on. Run this before pushing.
-ci: fmt-check typos workflow-lint versions twin-matrix-check check-forks test-forks test clippy clippy-linux dylint clippy-release clippy-optional-backends clippy-svg clippy-hyphenation clippy-robot clippy-no-atomic64 clippy-wasm doc budgets complexity-gate duplication-gate source-budgets deny shear public-api-diff test-robot-discovery test-shell-helpers test-host-lock test-ci-filters test-features test-property bench-smoke test-ci-gate-reachability test-layout platform-contracts test-robot-suite-partition test-android-accessibility-contract test-ide
+ci: fmt-check typos workflow-lint versions lock-files twin-matrix-check check-forks test-forks test clippy clippy-linux dylint clippy-release clippy-optional-backends clippy-svg clippy-hyphenation clippy-robot clippy-no-atomic64 clippy-wasm doc budgets complexity-gate duplication-gate source-budgets deny shear public-api-diff test-robot-discovery test-shell-helpers test-host-lock test-ci-filters test-features test-property bench-smoke test-ci-gate-reachability test-layout platform-contracts test-robot-suite-partition test-android-accessibility-contract test-ide
 
 # Needs a Linux box with the X11 stack, an Android SDK and (on macOS) Xcode.
 

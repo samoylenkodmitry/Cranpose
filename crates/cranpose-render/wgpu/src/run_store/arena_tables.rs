@@ -1,12 +1,14 @@
 // The frame's arena tables: the per-pass chunks small runs are copied
 // into, in generations a copied arena keeps and a mapped arena cycles.
 
+use std::ops::Range;
+
 use super::{
     ArcTrigFill, ArenaChunk, ArenaGeneration, BODY_BUFFER, BRUSH_BUFFER, BRUSH_CHUNK, BUFFER_COUNT,
     CURVE_BUFFER, ELEMENT_SIZES, FrameCommandRecorder, FrameCommandStats, INITIAL_ARENA_RECORDS,
     INITIAL_BRUSHES, INITIAL_PLACEMENTS, INITIAL_STOPS, MAX_POOLED_GENERATIONS, MapRequests,
-    MappedPool, PLACEMENT_CHUNK, RECORD_CHUNK, RunBufferMode, STOP_CHUNK, UploadMode,
-    UploadPlacement, align_u64_to, place_upload,
+    MappedPool, PLACEMENT_CHUNK, RunBufferMode, STOP_CHUNK, UploadMode, UploadPlacement,
+    align_u64_to, place_upload,
 };
 use crate::idle_pool::RecentPeak;
 
@@ -23,7 +25,7 @@ pub(crate) struct ArenaTables {
     pub(super) bindings: [u64; BUFFER_COUNT],
     pub(super) generations: Vec<ArenaGeneration>,
     pub(super) chunks: Vec<ArenaChunk>,
-    pool: MappedPool<ArenaGeneration>,
+    pool: Option<MappedPool<ArenaGeneration>>,
     pub(super) requests: MapRequests,
     // The bytes of each table the last mapped frame placed: a frame opens
     // in a generation that holds them.
@@ -39,15 +41,35 @@ pub(crate) struct ArenaTables {
 }
 
 fn grown_capacities(
+    mode: RunBufferMode,
+    max_storage_binding: u64,
     placements: &[UploadPlacement; BUFFER_COUNT],
     current: Option<&ArenaGeneration>,
+    record_hint: usize,
 ) -> [u64; BUFFER_COUNT] {
     std::array::from_fn(|index| {
         let least = (INITIAL_ARENA_CAPACITIES[index] * ELEMENT_SIZES[index]) as u64;
+        let floor = if index < BRUSH_BUFFER {
+            let hinted = (record_hint as u64).saturating_mul(ELEMENT_SIZES[index] as u64);
+            (if mode.storage {
+                hinted.min(max_storage_binding)
+            } else {
+                hinted
+            })
+            .max(least)
+        } else {
+            least
+        };
         match placements[index] {
-            UploadPlacement::Grow(capacity) => capacity.max(least),
+            // Without storage buffers a page's first chunk ends at any count of
+            // records. The buffer takes a power of two of them, so the page's
+            // other chunks mostly fit and it does not grow again.
+            UploadPlacement::Grow(capacity) if !mode.storage && index < BRUSH_BUFFER => {
+                capacity.max(floor).next_power_of_two()
+            }
+            UploadPlacement::Grow(capacity) => capacity.max(floor),
             UploadPlacement::At(_) => current
-                .map_or(least, |generation| generation.capacities[index])
+                .map_or(floor, |generation| generation.capacities[index])
                 .max(least),
         }
     })
@@ -61,13 +83,9 @@ const INITIAL_ARENA_CAPACITIES: [usize; BUFFER_COUNT] = [
     INITIAL_PLACEMENTS,
 ];
 
-const UNIFORM_CHUNKS: [usize; BUFFER_COUNT] = [
-    RECORD_CHUNK,
-    RECORD_CHUNK,
-    BRUSH_CHUNK,
-    STOP_CHUNK,
-    PLACEMENT_CHUNK,
-];
+// The elements a uniform block binds of each table. Record bodies and curves
+// bind as vertex buffers (`set_vertex_buffer`), so no block bounds them.
+const UNIFORM_CHUNKS: [usize; BUFFER_COUNT] = [0, 0, BRUSH_CHUNK, STOP_CHUNK, PLACEMENT_CHUNK];
 
 impl ArenaTables {
     pub(super) fn new(
@@ -84,7 +102,7 @@ impl ArenaTables {
             bindings: first_bindings(mode),
             generations: Vec::new(),
             chunks: Vec::new(),
-            pool: MappedPool::default(),
+            pool: upload.pool(),
             requests: MapRequests::default(),
             last_totals: [0; BUFFER_COUNT],
             sealed: false,
@@ -93,11 +111,18 @@ impl ArenaTables {
         }
     }
 
+    #[inline]
+    pub(super) fn needs_record_hint(&self) -> bool {
+        self.generations.is_empty() && self.last_totals[BODY_BUFFER] == 0
+    }
+
     pub(super) fn place(
         &mut self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         tables: [&[u8]; BUFFER_COUNT],
+        records: &[Range<u32>],
+        record_hint: usize,
     ) -> ArenaChunk {
         if self.mode.storage {
             for index in BRUSH_BUFFER..BUFFER_COUNT {
@@ -136,7 +161,13 @@ impl ArenaTables {
             .any(|placement| matches!(placement, UploadPlacement::Grow(_)))
             || (stale && current.is_some_and(ArenaGeneration::placed));
         if grows {
-            let capacities = grown_capacities(&placements, current);
+            let capacities = grown_capacities(
+                self.mode,
+                self.max_storage_binding,
+                &placements,
+                current,
+                record_hint,
+            );
             let generation = self.open(device, layout, capacities);
             self.generations.push(generation);
         } else if stale && let Some(generation) = self.generations.last_mut() {
@@ -154,7 +185,7 @@ impl ArenaTables {
                 UploadPlacement::At(offset) if !grows => offset,
                 _ => 0,
             };
-            written += generation.write(table, offset, tables[table], upload);
+            written += generation.write(table, offset, (tables[table], records), upload);
             u32::try_from(offset).expect("a frame's arena tables fit a dynamic offset")
         });
         self.written += written;
@@ -176,7 +207,7 @@ impl ArenaTables {
         capacities: [u64; BUFFER_COUNT],
     ) -> ArenaGeneration {
         let modes = (self.mode, self.upload);
-        if self.upload == UploadMode::Copied {
+        if !self.upload.is_mapped() {
             return ArenaGeneration::new(device, layout, modes, capacities, self.bindings);
         }
         let wanted = if self.generations.is_empty() {
@@ -189,15 +220,17 @@ impl ArenaTables {
         };
         let recent = &self.recent;
         let upload = self.upload;
-        let taken = self.pool.take(device, |free| {
-            free.retain(|generation| {
-                generation.holds(wanted) && !oversized(generation, recent, upload)
-            });
-            free.pop()
+        let taken = self.pool.as_mut().and_then(|pool| {
+            pool.take(device, |free| {
+                free.retain(|generation| {
+                    generation.holds(wanted) && !oversized(generation, recent, upload)
+                });
+                free.pop()
+            })
         });
         match taken {
             Some(mut generation) => {
-                generation.clear();
+                generation.clear(&self.recent);
                 if generation.bindings != self.bindings {
                     generation.rebind(device, layout, self.bindings);
                 }
@@ -262,7 +295,7 @@ impl ArenaTables {
         if self.generations.is_empty() {
             return std::mem::take(&mut self.written);
         }
-        if self.upload == UploadMode::Mapped {
+        if self.upload.is_mapped() {
             for generation in &self.generations {
                 for buffer in &generation.buffers {
                     buffer.unmap();
@@ -328,10 +361,12 @@ impl ArenaTables {
                     .max(floor);
             }
         }
-        if std::mem::take(&mut self.sealed) {
+        if std::mem::take(&mut self.sealed)
+            && let Some(pool) = &mut self.pool
+        {
             let recent = &self.recent;
             let upload = self.upload;
-            self.pool.recycle_frame(
+            pool.recycle_frame(
                 std::iter::from_fn(|| self.generations.pop()),
                 |generation| !oversized(generation, recent, upload),
                 MAX_POOLED_GENERATIONS,
@@ -340,12 +375,7 @@ impl ArenaTables {
             return;
         }
         if self.generations.is_empty() {
-            let recent = &self.recent;
-            let upload = self.upload;
-            self.pool
-                .trim_idle_retaining(MAX_POOLED_GENERATIONS, |generation| {
-                    !oversized(generation, recent, upload)
-                });
+            self.trim_pool();
             return;
         }
         let last_oversized = self
@@ -354,37 +384,40 @@ impl ArenaTables {
             .is_some_and(|generation| oversized(generation, &self.recent, self.upload));
         let kept = usize::from(!last_oversized);
         let cut = self.generations.len() - kept;
-        if cut > 0 {
-            self.generations.drain(..cut);
+        for generation in self.generations.drain(..cut) {
+            for buffer in generation.buffers {
+                crate::retired::retire_buffer(buffer);
+            }
         }
         for generation in &mut self.generations {
-            generation.clear();
+            generation.clear(&self.recent);
         }
     }
     pub(crate) fn trim_idle(&mut self) {
         for recent in &mut self.recent {
             recent.end_frame();
         }
+        self.trim_pool();
+    }
+
+    fn trim_pool(&mut self) {
         let recent = &self.recent;
         let upload = self.upload;
-        self.pool
-            .trim_idle_retaining(MAX_POOLED_GENERATIONS, |generation| {
+        if let Some(pool) = &mut self.pool {
+            pool.trim_idle_retaining(MAX_POOLED_GENERATIONS, |generation| {
                 !oversized(generation, recent, upload)
             });
+        }
     }
 }
 
 // The binding sizes an arena starts with: zero for record vertex buffers
-// (bound with `set_vertex_buffer`, not in the bind group), one element a
-// table for storage bindings, which grow with the tables, and the fixed
-// windows of uniform ones.
+// (not in the bind group), one element a table for storage bindings, which
+// grow with the tables, and the fixed windows of uniform ones.
 fn first_bindings(mode: RunBufferMode) -> [u64; BUFFER_COUNT] {
     std::array::from_fn(|index| {
-        if index == BODY_BUFFER || index == CURVE_BUFFER {
-            return 0;
-        }
         let elements = if mode.storage {
-            1
+            UNIFORM_CHUNKS[index].min(1)
         } else {
             UNIFORM_CHUNKS[index]
         };
@@ -406,7 +439,7 @@ fn oversized(
 ) -> bool {
     let factor = match upload {
         UploadMode::Copied => 4,
-        UploadMode::Mapped => 2,
+        UploadMode::Mapped(_) => 2,
     };
     (0..BUFFER_COUNT).any(|table| {
         let least = ((INITIAL_ARENA_CAPACITIES[table] * ELEMENT_SIZES[table])
@@ -422,7 +455,7 @@ fn oversized(
 fn far_above(size: u64, recent: &RecentPeak, least: u64, upload: UploadMode) -> bool {
     let factor = match upload {
         UploadMode::Copied => 4,
-        UploadMode::Mapped => 2,
+        UploadMode::Mapped(_) => 2,
     };
     size > factor * recent.value().max(least)
 }

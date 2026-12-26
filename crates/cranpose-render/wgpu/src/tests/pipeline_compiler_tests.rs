@@ -32,6 +32,47 @@ fn each_lane_runs_its_jobs_off_the_calling_thread() {
     }
 }
 
+// Android boosts the threads of the app in front, and a thread takes over the
+// priority of its creator, which for a compile thread may be another one. Most
+// desktops keep a thread behind once it lowered its priority, so there it does
+// not.
+#[cfg(any(target_os = "android", target_os = "linux"))]
+#[test]
+fn compiles_yield_the_cpu_to_frames_unless_a_frame_waits_for_them() {
+    use rustix::process::{getpid, getpriority_process, setpriority_process};
+    let nice = |thread| getpriority_process(thread).expect("a thread's priority can be read");
+    let (frames, queues) = (nice(Some(getpid())), nice(None));
+    let threads_return = std::thread::spawn(move || {
+        setpriority_process(None, frames + 1).expect("a thread may lower its priority");
+        setpriority_process(None, frames).is_ok()
+    })
+    .join()
+    .expect("the thread ends");
+    let yielding = if threads_return { 10 } else { 0 };
+    let compiler = PipelineCompiler::spawn(wgpu::Backend::Vulkan);
+    for (lane, behind) in [
+        (CompileLane::WarmUp, yielding),
+        (CompileLane::StandIn, 0),
+        (CompileLane::Demanded, yielding),
+        (CompileLane::StandIn, 0),
+    ] {
+        let (sent, received) = mpsc::channel();
+        compiler.enqueue(lane, move || {
+            sent.send(nice(None))
+                .expect("the test waits for the compile");
+        });
+        let compiles = received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the compile runs");
+        assert_eq!(compiles, (frames + behind).min(19), "{lane:?}");
+    }
+    assert_eq!(
+        nice(None),
+        queues,
+        "the thread that queues keeps its priority"
+    );
+}
+
 #[test]
 fn a_demanded_job_runs_while_a_warm_up_is_still_compiling() {
     let compiler = PipelineCompiler::spawn(wgpu::Backend::Vulkan);

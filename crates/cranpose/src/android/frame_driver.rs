@@ -16,7 +16,8 @@ use super::{
     loss_drill::{FrameLoss, FrameLossObserver},
 };
 use crate::{
-    frame_pacer::{DisplayedFrame, EarlyTick, FramePacer, FrameStartMode, VsyncWake, untaken_tick},
+    displayed_frame::DisplayedFrame,
+    frame_pacer::{EarlyTick, FramePacer, FrameStartMode, VsyncWake, untaken_tick},
     gpu_loss::{LossDrill, LossSignal},
 };
 
@@ -31,6 +32,25 @@ pub(super) struct AndroidFrameDriver {
     displayed_tx: std::sync::mpsc::Sender<DisplayedFrame>,
     displayed_rx: std::sync::mpsc::Receiver<DisplayedFrame>,
     frame_loss: OnceCell<Arc<FrameLoss>>,
+}
+
+// Where a present thread reports the frames that reached the screen.
+pub(super) struct PresentReports {
+    displayed: std::sync::mpsc::Sender<DisplayedFrame>,
+    frame_loss: Option<Arc<FrameLoss>>,
+}
+
+impl PresentReports {
+    // Watches the presents `device` makes and reports when frames reached the
+    // screen, if the device can say.
+    pub(super) fn of(self, device: &Arc<wgpu::Device>) -> Option<Box<dyn PresentObserver>> {
+        let observer = DisplayTimingObserver::new(Arc::clone(device), self.displayed)
+            .map(|observer| -> Box<dyn PresentObserver> { Box::new(observer) });
+        let Some(loss) = self.frame_loss else {
+            return observer;
+        };
+        Some(Box::new(FrameLossObserver { loss, observer }))
+    }
 }
 
 impl AndroidFrameDriver {
@@ -63,18 +83,11 @@ impl AndroidFrameDriver {
         })
     }
 
-    /// Watches the presents `device` makes and reports when frames reached
-    /// the screen, if the device can say.
-    pub(super) fn present_observer(
-        &self,
-        device: &Arc<wgpu::Device>,
-    ) -> Option<Box<dyn PresentObserver>> {
-        let observer = DisplayTimingObserver::new(Arc::clone(device), self.displayed_tx.clone())
-            .map(|observer| -> Box<dyn PresentObserver> { Box::new(observer) });
-        let Some(loss) = self.frame_loss.get().cloned() else {
-            return observer;
-        };
-        Some(Box::new(FrameLossObserver { loss, observer }))
+    pub(super) fn present_reports(&self) -> PresentReports {
+        PresentReports {
+            displayed: self.displayed_tx.clone(),
+            frame_loss: self.frame_loss.get().cloned(),
+        }
     }
 
     /// Hands every frame the display has reported since the last call to

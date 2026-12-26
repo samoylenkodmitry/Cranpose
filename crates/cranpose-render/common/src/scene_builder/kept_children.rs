@@ -4,7 +4,7 @@
 use std::{iter::Peekable, ops::Range};
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId};
-use cranpose_ui::{LayoutNode, Point, Size};
+use cranpose_ui::LayoutNode;
 
 use super::{
     PlacedGeometry, SnapshotChildren, child_identity,
@@ -77,6 +77,16 @@ pub(super) struct TranslateChildrenScratch {
 }
 
 impl TranslateChildrenScratch {
+    // Takes the children of a container as they are, none of them read.
+    pub(super) fn leave(&mut self) {
+        self.placed_fresh.clear();
+        self.fresh_slices = false;
+        self.in_order = true;
+        self.may_demote = false;
+        self.leaves_changed = false;
+        self.moves = false;
+    }
+
     // Pairs the children the node places now, `fresh_children`, with those in
     // `children_range` of the items the container holds. `None` when the step
     // cannot keep them: the container must be lowered again.
@@ -111,8 +121,9 @@ impl TranslateChildrenScratch {
             }
             let mut kept = KeptChild::Left;
             if let Some(child) = old {
-                kept = held.kept(child, id, geometry.size, dirty_nodes)?;
-                moves |= kept == KeptChild::Retexted || !held.lies_at(child, geometry.position);
+                let lay = held.geometry(child)?;
+                kept = held.kept(child, id, lay.size == geometry.size, dirty_nodes)?;
+                moves |= kept == KeptChild::Retexted || lay.position != geometry.position;
                 if kept != KeptChild::Moved {
                     fresh_slices |= kept == KeptChild::Retexted;
                     match child {
@@ -289,24 +300,25 @@ impl<'a> HeldChildren<'a> {
             .is_some_and(|record| self.store.kind(record) == RecordKind::Leaf)
     }
 
-    // The size the child's node took before the step.
+    // Where the child's node lay before the step, and the size it had.
     #[inline]
-    fn size(self, child: OldChild) -> Option<Size> {
-        match child {
-            OldChild::Record(item) => Some(self.store.layer(item.as_child()?).size()),
-            OldChild::Owned(leaf) => Some(self.leaves[leaf as usize].size()),
-        }
-    }
-
-    // Whether the child's node lay at `position` before the step.
-    #[inline]
-    fn lies_at(self, child: OldChild, position: Point) -> bool {
-        match child {
-            OldChild::Record(item) => item
-                .as_child()
-                .is_some_and(|record| self.store.origin_in_parent(record) == position),
-            OldChild::Owned(leaf) => self.leaves[leaf as usize].origin() == position,
-        }
+    fn geometry(self, child: OldChild) -> Option<PlacedGeometry> {
+        Some(match child {
+            OldChild::Record(item) => {
+                let record = item.as_child()?;
+                PlacedGeometry {
+                    position: self.store.origin_in_parent(record),
+                    size: self.store.layer(record).size(),
+                }
+            }
+            OldChild::Owned(leaf) => {
+                let leaf = &self.leaves[leaf as usize];
+                PlacedGeometry {
+                    position: leaf.origin(),
+                    size: leaf.size(),
+                }
+            }
+        })
     }
 
     // Whether the child draws one text and nothing else.
@@ -326,17 +338,17 @@ impl<'a> HeldChildren<'a> {
         }
     }
 
-    // What the step does with `child`, whose node `id` takes `size` now.
-    // `None` when the child changed its size and no update named it.
+    // What the step does with `child` of the node `id`, which still has the
+    // size it had when it `fits`. `None` when it does not and no update named
+    // the node.
     #[inline]
     fn kept(
         self,
         child: OldChild,
         id: NodeId,
-        size: Size,
+        fits: bool,
         dirty_nodes: &mut DirtyNodes,
     ) -> Option<KeptChild> {
-        let fits = size == self.size(child)?;
         let mut none = None;
         let update = dirty_nodes.update_of(id).unwrap_or(&mut none);
         Some(match *update {
@@ -353,7 +365,13 @@ impl<'a> HeldChildren<'a> {
             // The child moves with the others; the walk beneath the container
             // then gives it its new layer properties or draws where it now lies.
             Some(NodeUpdate::Layer | NodeUpdate::Draws) if fits => KeptChild::Moved,
-            Some(NodeUpdate::Content) if self.text_alone(child) => KeptChild::Retexted,
+            // A guard of an or-pattern is compiled once for each update.
+            Some(update)
+                if matches!(update, NodeUpdate::Content | NodeUpdate::Resized)
+                    && self.text_alone(child) =>
+            {
+                KeptChild::Retexted
+            }
             Some(_) => KeptChild::Left,
         })
     }

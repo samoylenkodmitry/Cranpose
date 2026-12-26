@@ -28,6 +28,7 @@ CHECKS = {
     'web-services': ('scripts/a11y/tests/web-services.mjs', [], 60),
     'shared-device': ('scripts/a11y/tests/shared-device-two-renderers.mjs', [], 180),
     'webgl-errors': ('scripts/a11y/tests/webgl-errors.mjs', [], 60),
+    'webgl-buffer-writes': ('scripts/a11y/tests/webgl-buffer-writes.mjs', [], 60),
     'effect-launch-webgpu': ('scripts/a11y/tests/effect-launch-web.mjs', ['webgpu'], 240),
     'effect-launch-webgl': ('scripts/a11y/tests/effect-launch-web.mjs', ['gl'], 240),
     'gauntlet-programs': ('scripts/a11y/tests/gauntlet-programs.mjs', [], 300),

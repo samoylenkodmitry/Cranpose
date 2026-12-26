@@ -1,7 +1,7 @@
 use cranpose_ui_graphics::space::Multisample;
 
 use super::depth_targets::transient_attachment;
-use crate::{idle_pool::IdlePool, scene_pass::SCENE_DEPTH_FORMAT};
+use crate::{idle_pool::IdlePool, owned::Owned, scene_pass::SCENE_DEPTH_FORMAT};
 
 const KEPT_SAMPLED_TARGETS: usize = 2;
 
@@ -17,8 +17,8 @@ pub(crate) struct SampledTargets {
 struct SampledTarget {
     size: (u32, u32),
     samples: Multisample,
-    colour: wgpu::TextureView,
-    depth: wgpu::TextureView,
+    colour: Owned<wgpu::TextureView>,
+    depth: Owned<wgpu::TextureView>,
 }
 
 impl SampledTargets {
@@ -53,7 +53,10 @@ impl SampledTargets {
                 ),
             },
         };
-        let views = (target.colour.clone(), target.depth.clone());
+        let views = (
+            wgpu::TextureView::clone(&target.colour),
+            wgpu::TextureView::clone(&target.depth),
+        );
         self.kept.put(target, KEPT_SAMPLED_TARGETS, u64::MAX, |_| 0);
         views
     }

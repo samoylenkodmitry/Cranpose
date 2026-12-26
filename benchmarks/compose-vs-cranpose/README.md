@@ -698,6 +698,12 @@ the launch command. The report reads:
   the first frame with no present, so a slow start, a ramp or a stall cannot
   hide in the mean. When the first poll already holds a full history, frames
   of the launch may be lost and the run says so (`first_poll_full`).
+  `frameworks.py` and `ab.py` count the first frame from the first present with
+  content ([the rule](../../docs/performance_methodology.md#content)). For it
+  they start each new build two or three times more beside `screenwatch/`, about
+  3 s a start on a Mate 20 X. That tool needs a JDK, and a platform and build
+  tools in the Android SDK. `measure.py` alone counts the first present of any
+  kind.
 - **CPU:** every process whose name starts with the app's package, with the
   ticks it spent since it started; the launch stopped the earlier ones, so
   these are the run's, its start included.

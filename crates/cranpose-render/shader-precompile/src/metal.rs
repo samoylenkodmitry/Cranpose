@@ -87,15 +87,17 @@ pub(crate) struct MetalLibOutput {
     pub(crate) fragment_entries: Vec<String>,
 }
 
+// Whether the compiler runs: without its download, Xcode 26 and later hold a
+// `metal` that only tells how to load it.
 pub(crate) fn toolchain_available(sdk: AppleSdk) -> bool {
-    xcrun_cmd(sdk)
-        .args(["--find", "metal"])
-        .output()
-        .is_ok_and(|out| out.status.success())
-        && xcrun_cmd(sdk)
-            .args(["--find", "metallib"])
-            .output()
-            .is_ok_and(|out| out.status.success())
+    [["metal", "--version"], ["--find", "metallib"]]
+        .iter()
+        .all(|args| {
+            xcrun_cmd(sdk)
+                .args(args)
+                .output()
+                .is_ok_and(|out| out.status.success())
+        })
 }
 
 #[derive(Clone, Copy)]

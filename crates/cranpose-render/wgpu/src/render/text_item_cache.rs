@@ -68,7 +68,8 @@ pub(crate) struct ExactPlainDraw {
 #[derive(Clone, Copy)]
 enum ExactDraw {
     Empty,
-    WholePlain(ExactPlainDraw),
+    // The run's quads, moved by this from where they lie in the cache.
+    WholePlain(ExactPlainDraw, [f32; 2]),
     ClippedPlain(ExactPlainDraw),
     Turned { scissor: TargetRect },
 }
@@ -289,6 +290,7 @@ pub(crate) enum ExactHit<'a> {
     Empty,
     Plain {
         instances: &'a [GlyphInstance],
+        moved: [f32; 2],
         draw: ExactPlainDraw,
     },
     Turned {
@@ -351,6 +353,11 @@ pub(crate) struct TextItemCache {
 impl TextItemCache {
     pub(crate) fn set_frame_text_count(&mut self, total_texts: usize) {
         self.suppress_stores = total_texts > MAX_TEXT_ITEM_CACHE_ENTRIES;
+    }
+
+    #[inline]
+    pub(super) fn stores_suppressed(&self) -> bool {
+        self.suppress_stores
     }
 
     pub(crate) fn paint_slots(&self) -> u32 {
@@ -486,12 +493,14 @@ impl TextItemCache {
         {
             return TextItemHit::Exact(match exact {
                 ExactDraw::Empty => ExactHit::Empty,
-                ExactDraw::WholePlain(draw) => ExactHit::Plain {
+                ExactDraw::WholePlain(draw, moved) => ExactHit::Plain {
                     instances: &self.plain[entry.run.range()],
+                    moved,
                     draw,
                 },
                 ExactDraw::ClippedPlain(draw) => ExactHit::Plain {
                     instances: &self.exact_plain[entry.exact_plain.range()],
+                    moved: [0.0; 2],
                     draw,
                 },
                 ExactDraw::Turned { scissor } => ExactHit::Turned {
@@ -529,26 +538,13 @@ impl TextItemCache {
     ) {
         let entry = &mut self.entries[slot as usize];
         let range = entry.run.range();
-        let dx = origin[0] - entry.base_origin[0];
-        let dy = origin[1] - entry.base_origin[1];
-        if dx == 0.0 && dy == 0.0 {
-            out.extend_from_slice(&self.plain[range]);
-        } else {
-            let slice = &mut self.plain[range];
-            out.reserve(slice.len());
-            for glyph in slice.iter_mut() {
-                glyph.rect = [
-                    glyph.rect[0] + dx,
-                    glyph.rect[1] + dy,
-                    glyph.rect[2] + dx,
-                    glyph.rect[3] + dy,
-                ];
-                out.push(*glyph);
-            }
-            entry.base_origin = origin;
-        }
+        let moved = [
+            origin[0] - entry.base_origin[0],
+            origin[1] - entry.base_origin[1],
+        ];
+        out.extend(self.plain[range].iter().map(|glyph| glyph.moved(moved)));
         entry.exact_key = ExactKey::of(text_draw, logical, viewport);
-        entry.exact = Some(ExactDraw::WholePlain(draw));
+        entry.exact = Some(ExactDraw::WholePlain(draw, moved));
     }
 
     #[inline]
@@ -649,7 +645,7 @@ impl TextItemCache {
         };
         let run_len = u32::try_from(len).ok()?;
         let exact = match exact {
-            Some(draw) => Some(ExactDraw::WholePlain(draw)),
+            Some(draw) => Some(ExactDraw::WholePlain(draw, [0.0; 2])),
             None if len == 0 => Some(ExactDraw::Empty),
             None => None,
         };

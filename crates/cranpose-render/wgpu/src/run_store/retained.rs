@@ -74,6 +74,7 @@ pub(crate) fn take_staged_arena(store: &mut RunStore, chunk: usize) -> Option<St
         return None;
     }
     store.staging.note_lens();
+    store.staging.lay_in_order();
     let staged = StagedArenaSubchunk {
         bodies: std::mem::take(&mut store.staging.bodies),
         curves: std::mem::take(&mut store.staging.curves),
@@ -128,6 +129,7 @@ pub(crate) fn place_staged_as_ordinary(
     staged: StagedArenaSubchunk,
 ) -> (usize, Option<ShapeFill>) {
     let chunk = store.arena.chunks.len();
+    let records = u32::try_from(staged.bodies.len()).expect("a chunk's records fit in u32");
     let placed = store.arena.place(
         device,
         &store.layout,
@@ -138,6 +140,8 @@ pub(crate) fn place_staged_as_ordinary(
             bytemuck::cast_slice(&staged.stops),
             bytemuck::cast_slice(&staged.placements),
         ],
+        std::slice::from_ref(&(0..records)),
+        0,
     );
     store.arena.generations[placed.generation].arcs |= staged.arcs;
     store.arena.chunks.push(placed);

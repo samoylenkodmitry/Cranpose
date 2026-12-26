@@ -21,6 +21,56 @@ const _: () = assert!(
     "TextLayoutBody stays a single pointer (8 B)"
 );
 
+/// A handle to a [`TextLayoutBody`] held by a shared layout cache.
+///
+/// While at least one `CachedBody` is alive for a body,
+/// [`TextLayoutBody::is_in_shared_cache`] returns `true` so callers do not
+/// retire that body into a reuse pool while the cache still retains it.
+#[derive(Debug)]
+pub struct CachedBody(TextLayoutBody);
+
+const _: () = assert!(
+    size_of::<CachedBody>() <= 8,
+    "CachedBody stays a single pointer (8 B)"
+);
+
+impl CachedBody {
+    /// Wraps `body` as a shared-cache entry, incrementing its cache handle count.
+    #[inline]
+    pub fn new(body: TextLayoutBody) -> Self {
+        body.0.lines.increment_cache_refs();
+        Self(body)
+    }
+
+    /// Borrows the underlying [`TextLayoutBody`].
+    #[inline]
+    pub fn body(&self) -> &TextLayoutBody {
+        &self.0
+    }
+
+    /// Releases this shared-cache handle and returns the underlying [`TextLayoutBody`].
+    #[inline]
+    pub fn into_body(self) -> TextLayoutBody {
+        let body = self.0.clone();
+        drop(self);
+        body
+    }
+}
+
+impl Clone for CachedBody {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self::new(self.0.clone())
+    }
+}
+
+impl Drop for CachedBody {
+    #[inline]
+    fn drop(&mut self) {
+        self.0.0.lines.decrement_cache_refs();
+    }
+}
+
 impl TextLayoutBody {
     /// Number of strong handles sharing these lines and glyphs.
     #[inline]
@@ -40,10 +90,45 @@ impl TextLayoutBody {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    /// Whether any [`CachedBody`] handle currently retains this body in a
+    /// shared layout cache.
+    #[inline]
+    pub fn is_in_shared_cache(&self) -> bool {
+        self.0.lines.is_in_shared_cache()
+    }
+
     /// The height of all lines.
     #[inline]
     pub fn height(&self) -> f32 {
         self.0.height
+    }
+
+    /// The paragraph's intrinsic content width.
+    #[inline]
+    pub fn content_width(&self) -> f32 {
+        self.0.content_width
+    }
+
+    /// Whether this body is a single-line paragraph whose wrap width and
+    /// measured width both equal `content_width` without width overflow under
+    /// `(0.0, max_width)`.
+    #[inline]
+    pub fn is_single_exact_content(&self, max_width: f32) -> bool {
+        self.0.lines.is_single()
+            && self.0.follows_max()
+            && self.0.content_width <= max_width
+            && self.0.widest <= self.0.content_width
+    }
+
+    /// Whether this body is a single-line paragraph whose wrap width and
+    /// measured width both equal `max_width`, whose kept width range extends
+    /// to infinity, and that has no width overflow under `(max_width, max_width)`.
+    #[inline]
+    pub fn is_single_exact_max(&self, max_width: f32) -> bool {
+        self.0.lines.is_single()
+            && self.0.follows_max()
+            && self.0.content_width <= max_width
+            && self.0.widest <= max_width
     }
 
     /// The width the lines wrap at between `min_width` and `max_width`.
@@ -92,19 +177,6 @@ impl TextLayoutBody {
     /// laid out between `(min_width, max_width)` keeps its width and its lines.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn kept_width_range(&self, (min_width, max_width): (f32, f32)) -> (f32, (f32, f32)) {
-        let body = &self.0;
-        if body.lines.is_single() && body.follows_max() && min_width < max_width {
-            let width = body.content_width.max(min_width);
-            if width <= max_width {
-                return (width, (width, f32::INFINITY));
-            }
-        }
-        self.kept_width_range_slow((min_width, max_width))
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn kept_width_range_slow(&self, (min_width, max_width): (f32, f32)) -> (f32, (f32, f32)) {
         let wrap = self.0.wrap_width(min_width, max_width);
         let width = self.0.width_at(wrap, min_width);
         let kept = self.0.max_widths_kept_at(min_width, wrap, width);
@@ -112,30 +184,30 @@ impl TextLayoutBody {
     }
 
     /// Aligns this body in place from `current` widths to `target` widths when
-    /// the same lines hold and either no line moves or this body is unshared.
+    /// the same lines hold and either no line moves or this body is unshared,
+    /// returning the clamped paragraph width on success.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn try_realign(
         &mut self,
         current: (f32, f32),
         target: (f32, f32),
         align: TextAlign,
-    ) -> bool {
+    ) -> Option<f32> {
         let target_wrap = self.0.wrap_width(target.0, target.1);
-        if !self
-            .0
-            .holds_wrap(self.0.wrap_width(current.0, current.1), target_wrap)
-        {
-            return false;
+        let holds = match self.0.hold() {
+            Some(hold) => hold.min <= target_wrap && target_wrap < hold.max,
+            None => target_wrap.to_bits() == self.0.wrap_width(current.0, current.1).to_bits(),
+        };
+        if !holds {
+            return None;
         }
         let width = self.0.width_at(target_wrap, target.0);
         if !self.0.lines_move(width, align) {
-            return true;
+            return Some(width.min(target.1));
         }
-        let Some(body) = Arc::get_mut(&mut self.0) else {
-            return false;
-        };
+        let body = Arc::get_mut(&mut self.0)?;
         align_body_in_place(body, width, align);
-        true
+        Some(width.min(target.1))
     }
 
     /// Returns a body aligned for `target`, sharing this allocation when no
@@ -148,6 +220,21 @@ impl TextLayoutBody {
         let mut aligned = (*self.0).clone();
         align_body_in_place(&mut aligned, width, align);
         Self(Arc::new(aligned))
+    }
+
+    /// Clones this body into a [`TextLayout`] with pre-verified exact `width`
+    /// (`wrap == width` and no width overflow) and no heap allocation.
+    #[inline]
+    pub fn to_exact_layout(&self, width: f32) -> TextLayout {
+        let (synthesizes, has_glyphs) = self.0.draw_flags();
+        TextLayout {
+            body: Arc::clone(&self.0),
+            width,
+            wrap: width,
+            did_overflow_width: false,
+            synthesizes,
+            has_glyphs,
+        }
     }
 
     /// Clones this body into a [`TextLayout`] laid out between `widths` with

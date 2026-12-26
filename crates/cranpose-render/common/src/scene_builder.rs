@@ -58,7 +58,8 @@ mod translate_owned;
 mod undrawn_nodes;
 pub(crate) use translate_layer::TranslateScratch;
 use translate_layer::{
-    ItemParts, translate_tracking_hits, translated_container, write_own_content_around_children,
+    ChildPairing, ItemParts, translate_tracking_hits, translated_container,
+    write_own_content_around_children,
 };
 use undrawn_nodes::update_nodes_without_record;
 
@@ -386,6 +387,7 @@ enum Wrapping {
     Bare,
 }
 
+#[inline]
 fn try_update_retained_layer(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
@@ -397,14 +399,21 @@ fn try_update_retained_layer(
 ) -> Option<GraphChanges> {
     match kind {
         NodeUpdate::Moved if level == Level::Child => {
-            move_retained_layer(applier, store, layer, ancestors)
-                .or_else(|| translate_tracking_hits(applier, store, layer, dirty_nodes, ancestors))
+            move_retained_layer(applier, store, layer, ancestors).or_else(|| {
+                let pairing = ChildPairing::Needed;
+                translate_tracking_hits(applier, store, (layer, pairing), dirty_nodes, ancestors)
+            })
         }
         // A translate keeps the layer's graphics layer: one that changed is
         // lowered again. A draws update that `redraw_retained_layer` could
         // not take comes here.
         NodeUpdate::Content | NodeUpdate::Draws | NodeUpdate::Moved => {
-            translate_tracking_hits(applier, store, layer, dirty_nodes, ancestors)
+            let pairing = ChildPairing::Needed;
+            translate_tracking_hits(applier, store, (layer, pairing), dirty_nodes, ancestors)
+        }
+        NodeUpdate::Resized => {
+            let pairing = ChildPairing::Spared;
+            translate_tracking_hits(applier, store, (layer, pairing), dirty_nodes, ancestors)
         }
         NodeUpdate::Layer => {
             update_layer_properties(applier, store, layer, level, Position::Kept, ancestors)

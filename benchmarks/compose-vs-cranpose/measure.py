@@ -18,7 +18,6 @@ the rest of the run does, and the frames of every second are kept.
 import argparse
 import bisect
 import contextlib
-import hashlib
 import json
 import math
 import os
@@ -36,6 +35,7 @@ HERE = Path(__file__).resolve().parent
 # file by its path.
 sys.path[:0] = [str(HERE), str(HERE.parent.parent / 'scripts')]
 from android_robot_device import device_lock  # noqa: E402  (the shared per-device lock)
+from kept_build import kept_build  # noqa: E402
 from timelines import STARTS  # noqa: E402,F401  (STARTS: the harnesses' starts)
 import versions  # noqa: E402
 APPS = {
@@ -256,6 +256,11 @@ class Device:
         # device's shell: quote each, so a layer name with spaces stays one.
         return self.adb('shell', *(shlex.quote(arg) for arg in args), timeout=timeout, check=check)
 
+    def shell_command(self, *args):
+        """The command on this machine that runs `args` on the device, for a
+        caller that reads its output as it comes."""
+        return ['adb', '-s', self.serial, 'shell', *(shlex.quote(arg) for arg in args)]
+
     def apk_bytes(self, app):
         package = APPS[app]['package']
         paths = self.shell('pm', 'path', package, check=False).splitlines()
@@ -289,6 +294,13 @@ class Device:
         result = self.shell('pm', 'clear', package, check=False)
         if 'Success' not in result:
             raise RuntimeError(f'pm clear {package} failed: {result.strip()}')
+
+    def write_back(self):
+        """Has the device write to its flash what it still holds in memory, as
+        the last step before a start. An app's start creates files, and the
+        file system holds that up while it writes many others: 3 of 12 first
+        starts on a Mi TV Stick waited for 0.5 to 1 s, none of 8 after this."""
+        self.shell('sync')
 
 
 # Hardware clock ceilings of the Kirin 980 domains the window samples, in the
@@ -419,8 +431,11 @@ def app_log(device, app):
 
 def focused_window(device):
     """The package of the window with the input focus, or the window's own
-    name when no package owns it; None when no window has the focus."""
-    match = re.search(r'mCurrentFocus=Window\{\S+ u\d+ ([^/}]+)', device.shell('dumpsys', 'window'))
+    name when no package owns it; None when no window has the focus.
+    The whole `dumpsys window` starts with the focus as the last ANR found
+    it, so this asks for the displays alone."""
+    windows = device.shell('dumpsys', 'window', 'displays')
+    match = re.search(r'mCurrentFocus=Window\{\S+ u\d+ ([^/}]+)', windows)
     return match.group(1) if match else None
 
 
@@ -634,12 +649,13 @@ def memory_mb(memory):
 
 
 def ready_to_launch(device):
-    """Stops every app of the comparison, wakes the screen and empties the
-    log, as each launch starts."""
+    """Stops every app of the comparison, wakes the screen, empties the log
+    and leaves nothing for the flash to write, as each launch starts."""
     device.shell('sh', '-c', '; '.join(f'am force-stop {spec["package"]}' for spec in APPS.values()))
     time.sleep(1.0)
     device.shell('input', 'keyevent', 'KEYCODE_WAKEUP')
     device.adb('logcat', '-c')
+    device.write_back()
 
 
 def app_start_args(app, scenario, extra):
@@ -768,18 +784,11 @@ def current_mali_cycles(abi):
     """The Mali cycle reader for devices of `abi`, built again when its source
     changed since the kept build; None, with the reason printed, where it does
     not build."""
-    source = HERE / 'mali_cycles'
-    digest = hashlib.sha256((source / 'mali_cycles.cpp').read_bytes()
-                            + (source / 'CMakeLists.txt').read_bytes()).hexdigest()
     folder = MALI_CYCLES_BUILD / abi
-    built = folder / 'source-sha256'
-    if not built.exists() or built.read_text().strip() != digest:
-        result = subprocess.run(['sh', str(source / 'build.sh'), abi, str(folder)],
-                                capture_output=True, text=True)
-        if result.returncode:
-            print(f'mali_cycles did not build, so the legs read no GPU cycles: {result.stderr.strip()[-300:]}',
-                  flush=True)
-            return None
+    failure = kept_build(HERE / 'mali_cycles', ['mali_cycles.cpp', 'CMakeLists.txt'], folder, abi)
+    if failure:
+        print(f'{failure}; the legs read no GPU cycles', flush=True)
+        return None
     return folder / 'mali_cycles'
 
 
@@ -1033,6 +1042,7 @@ class PageTarget:
         device.shell('am', 'force-stop', CHROME)
         time.sleep(1.0)
         device.shell('input', 'keyevent', 'KEYCODE_WAKEUP')
+        device.write_back()
         self.mark = self.server.mark()
 
     def start_args(self, scenario, extras):

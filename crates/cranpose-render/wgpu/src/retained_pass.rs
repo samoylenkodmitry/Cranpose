@@ -17,6 +17,7 @@ use crate::{
     ablation::Ablation,
     draw_pass::{RunCalls, TrackedPass},
     frame_graph::{FrameCommandStats, TEST_READBACK, UploadMode, align_u64_to, write_mapped},
+    owned::Owned,
     render::{
         GlyphInstance, GlyphQuads, GpuRenderer, PassDepth, PassFrame, TargetRect, bounded_scissor,
     },
@@ -98,7 +99,7 @@ impl RetainedArenaSubchunk {
 // Coalesced plain-glyph draw inside a `RetainedChunk`.
 #[derive(Clone)]
 pub(crate) struct RetainedGlyphDraw {
-    pub(crate) atlas: Rc<wgpu::BindGroup>,
+    pub(crate) atlas: Rc<Owned<wgpu::BindGroup>>,
     pub(crate) instances: Range<u32>,
     pub(crate) quads: GlyphQuads,
     pub(crate) scissor: Option<TargetRect>,
@@ -545,7 +546,7 @@ fn create_retained_buffer(
 ) -> wgpu::Buffer {
     let usage = match upload {
         UploadMode::Copied => base_usage | TEST_READBACK,
-        UploadMode::Mapped => upload.writable(base_usage | TEST_READBACK),
+        UploadMode::Mapped(_) => upload.writable(base_usage | TEST_READBACK),
     };
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
@@ -566,7 +567,7 @@ pub(crate) fn upload_retained_glyphs(
     let size = align_u64_to(bytes.len().max(1) as u64, wgpu::COPY_BUFFER_ALIGNMENT);
     let usage = match upload {
         UploadMode::Copied => wgpu::BufferUsages::VERTEX | TEST_READBACK,
-        UploadMode::Mapped => upload.writable(wgpu::BufferUsages::VERTEX | TEST_READBACK),
+        UploadMode::Mapped(_) => upload.writable(wgpu::BufferUsages::VERTEX | TEST_READBACK),
     };
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Retained Chunk Glyphs"),
@@ -705,7 +706,7 @@ impl GpuRenderer {
             .ok_or_else(|| "retained glyph batch without glyph buffer".to_string())?;
         let whole_target = frame.scissor(bound);
         self.frame_stats.bump_text();
-        let mut bound_atlas: Option<&Rc<wgpu::BindGroup>> = None;
+        let mut bound_atlas: Option<&Rc<Owned<wgpu::BindGroup>>> = None;
         let mut bound_pipeline: Option<GlyphQuads> = None;
         let mut vertex_bound = false;
         let mut count = 0u32;
@@ -718,7 +719,7 @@ impl GpuRenderer {
             };
             pass.set_scissor_rect(x, y, width, height);
             if !bound_atlas.is_some_and(|atlas| Rc::ptr_eq(atlas, &draw.atlas)) {
-                pass.set_bind_group(1, draw.atlas.as_ref(), &[]);
+                pass.set_bind_group(1, &draw.atlas, &[]);
                 bound_atlas = Some(&draw.atlas);
             }
             if bound_pipeline != Some(draw.quads) {

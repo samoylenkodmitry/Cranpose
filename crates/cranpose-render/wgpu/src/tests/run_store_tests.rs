@@ -68,7 +68,7 @@ fn drawn_run(draw: impl FnOnce(&mut DrawScopeDefault)) -> RunDraw {
 fn arena_draws(runs: &[(RunDraw, crate::render::ShapePipelineKey)]) -> Vec<RunDrawCall> {
     let (_lock, device, _queue) = crate::frame_graph::upload_test_device();
     let mut store = storage_store(&device, UploadMode::Copied);
-    let chunk = store.open_arena();
+    let chunk = store.open_arena(0);
     let mut wanted = crate::shape_pipelines::PipelineDemand::default();
     for (run, key) in runs {
         let records = run.record_count();
@@ -78,9 +78,12 @@ fn arena_draws(runs: &[(RunDraw, crate::render::ShapePipelineKey)]) -> Vec<RunDr
             0..records,
             (1.0, SegmentTransform::IDENTITY, [0.0; 2], 0),
             |_| *key,
-            &mut wanted,
+            (&mut wanted, &mut || usize::MAX),
         );
-        assert_eq!(taken, records, "the chunk takes every record of the run");
+        assert_eq!(
+            taken.records, records,
+            "the chunk takes every record of the run"
+        );
     }
     let mut draws = Vec::new();
     store.cut_arena(&device, chunk, &mut draws);
@@ -210,14 +213,15 @@ fn test_draw(
     records: std::ops::Range<u32>,
     occluders: bool,
 ) -> RunDrawCall {
-    RunDrawCall::new(&DrawnSegment {
+    let segment = DrawnSegment {
         key,
         band_class,
         records,
         occluders,
         kinds: 0,
         arc_trig: ArcTrig::Written,
-    })
+    };
+    RunDrawCall::new(&segment, None)
 }
 
 #[test]
@@ -474,7 +478,7 @@ fn arena_wants(
     run: &RunDraw,
     window: std::ops::Range<u32>,
 ) -> (u32, Vec<crate::render::ShapePipelineKey>) {
-    let chunk = store.open_arena();
+    let chunk = store.open_arena(0);
     let mut wanted = crate::shape_pipelines::PipelineDemand::default();
     let taken = store.append_arena(
         chunk,
@@ -482,9 +486,9 @@ fn arena_wants(
         window,
         (1.0, SegmentTransform::IDENTITY, [0.0; 2], 0),
         arena_key,
-        &mut wanted,
+        (&mut wanted, &mut || usize::MAX),
     );
-    (taken, wanted.keys().collect())
+    (taken.records, wanted.keys().collect())
 }
 
 #[test]
@@ -524,11 +528,12 @@ fn an_arena_chunk_that_fills_up_wants_only_the_records_it_took() {
         },
         UploadMode::Copied,
     );
-    let records = RECORD_CHUNK as u32 + 40;
-    let run = fill_run(records as usize, 0);
+    // Each gradient fill takes two of the chunk's stops.
+    let room = STOP_CHUNK as u32 / 2;
+    let run = fill_run(0, room as usize + 40);
     let key = arena_key(run.segment_records().next().expect("one segment"));
     let (first, wanted) = arena_wants(&mut store, &run, 0..u32::MAX);
-    assert_eq!(first, RECORD_CHUNK as u32);
+    assert_eq!(first, room);
     assert_eq!(wanted, [key]);
     let (rest, wanted) = arena_wants(&mut store, &run, first..u32::MAX);
     assert_eq!(rest, 40);
@@ -539,8 +544,8 @@ fn an_arena_chunk_that_fills_up_wants_only_the_records_it_took() {
 /// one when the device maps its primary buffers.
 fn upload_modes(device: &wgpu::Device) -> Vec<UploadMode> {
     let mut modes = vec![UploadMode::Copied];
-    if UploadMode::for_device(device) == UploadMode::Mapped {
-        modes.push(UploadMode::Mapped);
+    if UploadMode::for_device(device) == UploadMode::MAPPED {
+        modes.push(UploadMode::MAPPED);
     }
     modes
 }

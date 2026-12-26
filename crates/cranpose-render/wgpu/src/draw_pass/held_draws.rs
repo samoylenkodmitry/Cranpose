@@ -213,6 +213,7 @@ pub(super) enum GlyphLane {
 #[derive(Default)]
 pub(crate) struct HeldDraws {
     cmds: Option<std::ops::Range<usize>>,
+    has_non_plain_front: bool,
     /// The held image commands and the viewport they draw under.
     images: Option<(std::ops::Range<usize>, ViewportUniformParams)>,
     /// How many draws are held.
@@ -242,6 +243,34 @@ impl HeldDraws {
             self.front.mark(rect);
             self.held += 1;
         }
+    }
+
+    // Marks that a non-plain glyph command (turned or retained) entered `Front`,
+    // stopping eager front coalescing until flush so `group_glyph_kinds` sees
+    // exact per-command bounds.
+    pub(super) fn note_non_plain_front(&mut self) {
+        self.has_non_plain_front = true;
+    }
+
+    // Start of the held front glyph commands when a new plain shared command
+    // may coalesce directly into the tail command in `Front` without reordering
+    // past images, behind-lane draws, non-plain front draws, or `MAX_HELD_DRAWS`.
+    pub(super) fn front_merge_start(&self, cmds_len: usize) -> Option<usize> {
+        let cmds = self.cmds.as_ref()?;
+        (cmds.end == cmds_len
+            && !self.has_non_plain_front
+            && !self.full()
+            && !self.has_behind()
+            && self.image_bounds.is_empty())
+        .then_some(cmds.start)
+    }
+
+    // Records the bounds of a glyph draw that coalesced directly into the tail
+    // held front command.
+    pub(super) fn hold_merged_front(&mut self, bounds: TargetRect) {
+        self.used_this_frame = true;
+        self.front.mark(bounds);
+        self.held += 1;
     }
 
     /// Holds the image command at `cmds`, drawn under `viewport` within
@@ -348,6 +377,7 @@ impl HeldDraws {
     pub(super) fn take(&mut self) -> HeldCmds {
         let behind = self.has_behind();
         self.held = 0;
+        self.has_non_plain_front = false;
         self.image_bounds.clear();
         self.front.clear();
         self.shapes.clear();

@@ -892,6 +892,7 @@ objc2-user-notifications = { version = "0.3", default-features = false, optional
     "UNNotificationRequest",
     "UNNotificationContent",
     "UNNotificationResponse",
+    "UNNotificationSettings",
     "UNNotificationSound",
     "UNNotificationTrigger",
     "UNError",
@@ -1126,6 +1127,18 @@ harness = false
 name = "x11_software_present"
 path = "tests/x11_software_present.rs"
 required-features = ["desktop-x11", "renderer-wgpu", "robot"]
+harness = false
+
+[[test]]
+name = "x11_startup_origin"
+path = "tests/x11_startup_origin.rs"
+required-features = ["desktop-x11", "renderer-wgpu", "robot"]
+harness = false
+
+[[test]]
+name = "x11_cross_window_drag"
+path = "tests/x11_cross_window_drag.rs"
+required-features = ["desktop-x11", "renderer-wgpu"]
 harness = false
 
 [[bench]]

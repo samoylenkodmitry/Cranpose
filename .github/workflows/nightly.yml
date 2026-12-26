@@ -401,6 +401,7 @@ jobs:
           scripts/ci/start_sccache.sh
           java -version
           test -f "$ANDROID_NDK_HOME/source.properties"
+          compgen -G "$ANDROID_NDK_HOME/shader-tools/*/spirv-opt"
       - name: Clippy Android ABIs
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just clippy-android
@@ -450,6 +451,7 @@ jobs:
             x86_64-linux-android
           command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
           test -f "$ANDROID_NDK_HOME/source.properties"
+          compgen -G "$ANDROID_NDK_HOME/shader-tools/*/spirv-opt"
 
       - name: Report the library's size by crate
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}

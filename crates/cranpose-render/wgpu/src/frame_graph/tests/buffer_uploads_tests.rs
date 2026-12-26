@@ -144,6 +144,134 @@ fn queued_writes_land_in_order_across_frames_and_buffers() {
             super::super::read_uploaded_bytes(&device, &readback[1], submission),
             expected.1
         );
+        uploads.recall();
         uploads.reset();
+    }
+}
+
+#[test]
+fn a_write_too_large_for_a_block_keeps_its_turn() {
+    const LARGE: usize = 5 * 1024 * 1024;
+    const SMALL: usize = 64 * 1024;
+    let (_lock, device, queue) = super::super::upload_test_device();
+    let buffer = |usage: wgpu::BufferUsages| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: LARGE as u64,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let copy = wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
+    let destination = buffer(copy);
+    let other = buffer(copy);
+    let readback = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    let mut uploads = BufferUploads::default();
+    uploads.batch_queued(Some(device.clone()));
+    // Small writes: whether each goes to the large write's buffer, and where.
+    type Writes = &'static [(bool, usize)];
+    // The writes of a frame before and after the large one. The fourth frame's
+    // outgrow the block that they start in.
+    let turns: [(Writes, Writes); 4] = [
+        (&[], &[(true, SMALL)]),
+        (&[(false, 0)], &[]),
+        (&[(true, SMALL), (false, 0)], &[(true, 0)]),
+        (
+            &[
+                (true, SMALL),
+                (false, 0),
+                (false, SMALL),
+                (false, 0),
+                (false, SMALL),
+            ],
+            &[],
+        ),
+    ];
+    for (frame, (before, after)) in (1..).zip(turns) {
+        let mut expected = vec![frame; LARGE];
+        let small = |uploads: &mut BufferUploads, (same, at): (bool, usize), byte: u8| {
+            let into = if same { &destination } else { &other };
+            queue.write_before_passes(uploads, into, at as u64, &vec![byte; SMALL]);
+        };
+        for write in before {
+            small(&mut uploads, *write, frame + 100);
+        }
+        queue.write_before_passes(&mut uploads, &destination, 0, &expected);
+        for write in after {
+            small(&mut uploads, *write, frame + 200);
+            expected[write.1..][..SMALL].fill(frame + 200);
+        }
+        uploads.flush_queued(&queue);
+        let mut encoder = uploads.take_before_passes().unwrap_or_else(|| {
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default())
+        });
+        encoder.copy_buffer_to_buffer(&destination, 0, &readback, 0, LARGE as u64);
+        let submission = queue.submit([encoder.finish()]);
+        uploads.recall();
+        assert!(
+            super::super::read_uploaded_bytes(&device, &readback, submission) == expected,
+            "frame {frame}: each write of the frame lands in its turn"
+        );
+        uploads.reset();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn bulk_upload_lands_whole_across_consecutive_and_isolated_frames() {
+    const OFFSET: usize = 256;
+    const LARGE_OFFSET_LEN: usize = BULK_UPLOAD_BYTES + 1_024;
+    const TOTAL_LEN: usize = OFFSET + LARGE_OFFSET_LEN;
+    let (_lock, device, queue) = super::super::upload_test_device();
+    let size = TOTAL_LEN as u64;
+    let destination = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size,
+        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut uploads = BufferUploads::default();
+    let mut expected = vec![0u8; TOTAL_LEN];
+    // Frame 0: isolated bulk write. Frames 1-2: consecutive large writes fall
+    // back to the belt. Frame 3: small write resets the window so Frame 4
+    // takes the bulk path again.
+    let frames = [
+        (0usize, BULK_UPLOAD_BYTES),
+        (OFFSET, LARGE_OFFSET_LEN),
+        (0usize, BULK_UPLOAD_BYTES),
+        (0usize, 16usize),
+        (OFFSET, LARGE_OFFSET_LEN),
+    ];
+    for (frame, (offset, len)) in frames.into_iter().enumerate() {
+        let bytes: Vec<u8> = (0..len)
+            .map(|i| u8::try_from((i * 31 + frame * 17 + offset) % 251).expect("pattern fits u8"))
+            .collect();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let written = uploads.write(
+            &device,
+            Some(&mut encoder),
+            &destination,
+            offset as u64,
+            &bytes,
+        );
+        encoder.copy_buffer_to_buffer(&destination, 0, &readback, 0, size);
+        uploads.finish();
+        let submission = queue.submit([encoder.finish()]);
+        uploads.recall();
+        uploads.reset();
+        crate::retired::destroy();
+        assert_eq!(written, len as u64);
+        expected[offset..offset + len].copy_from_slice(&bytes);
+        let read = super::super::read_uploaded_bytes(&device, &readback, submission);
+        assert!(
+            read == expected,
+            "frame {frame}: upload of {len} bytes at offset {offset} lands whole"
+        );
     }
 }

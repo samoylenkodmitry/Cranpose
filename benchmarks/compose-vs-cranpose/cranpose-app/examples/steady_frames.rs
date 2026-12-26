@@ -309,12 +309,10 @@ fn frames_arg(name: &str) -> usize {
 #[inline(never)]
 fn start(
     window: DesktopWindow,
-    options: PresentOptions,
+    present: Option<(WgpuRenderer, PresentSurface)>,
     semantics_every: usize,
 ) -> (AppShell<WgpuRenderer>, Option<PresentSurface>) {
-    let (mut shell, surface) = if options.images > 0 {
-        let mut renderer = DesktopWindow::new_renderer();
-        let mut surface = PresentSurface::new(&mut renderer, window.size, options);
+    let (mut shell, surface) = if let Some((renderer, mut surface)) = present {
         let mut shell = window.new_shell(renderer);
         surface.frame(&mut shell);
         (shell, Some(surface))
@@ -372,15 +370,22 @@ fn main() {
         false,
     )));
     let window = DesktopWindow::new(density);
-    let region = LedgerRegion::new();
     let options = PresentOptions {
         images: present_images,
         force_full_repaint,
         print_stats,
     };
-    let (mut shell, mut surface) = start(window, options, semantics_every);
+    let present = (options.images > 0).then(|| {
+        let mut renderer = DesktopWindow::new_renderer();
+        let surface = PresentSurface::new(&mut renderer, window.size, options);
+        (renderer, surface)
+    });
+    let region = LedgerRegion::new();
+    let (mut shell, mut surface) = start(window, present, semantics_every);
     let started = region.change();
-    if let Some(surface) = surface.as_ref() {
+    if (warmup > 0 || frames > 0)
+        && let Some(surface) = surface.as_ref()
+    {
         surface.wait_initial_pipelines(&mut shell);
     }
     let nodes = shell.debug_runtime_leak_stats().applier_stats.nodes_len;
@@ -392,7 +397,9 @@ fn main() {
         }
         read_semantics(&mut shell, frame, semantics_every);
     }
-    if let Some(surface) = surface.as_mut() {
+    if (warmup > 0 || frames > 0)
+        && let Some(surface) = surface.as_mut()
+    {
         surface.settle_pipelines(&mut shell, warmup, scenario_cycle_period());
     }
     let region = LedgerRegion::new();

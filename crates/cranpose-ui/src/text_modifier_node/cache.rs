@@ -1,23 +1,26 @@
 use std::rc::Rc;
 
-use cranpose_text::{TextAlign, TextLayoutBody};
+use cranpose_text::{TextAlign, TextLayout, TextLayoutBody};
 use smallvec::{SmallVec, smallvec};
 
 use super::RareTextOptions;
 use crate::{
     modifier::Size,
-    text::{AnnotatedString, PreparedTextLayout, measure::CompactLayout},
+    text::{AnnotatedString, PreparedTextLayout},
 };
 
 const BODY_FLAG_FIXED_WIDTH: u8 = 1 << 0;
-const BODY_FLAG_MEASURED: u8 = 1 << 1;
-const BODY_FLAG_IN_CACHE: u8 = 1 << 2;
+pub(super) const BODY_FLAG_MEASURED: u8 = 1 << 1;
+const BODY_FLAG_EXACT_CONTENT: u8 = 1 << 2;
+const BODY_FLAG_EXACT_MAX: u8 = 1 << 3;
+const BODY_EXACT_MASK: u8 = BODY_FLAG_EXACT_CONTENT | BODY_FLAG_EXACT_MAX;
 
 // A cached layout entry borrowed from `TextLayoutCache` without forcing an
 // `Rc<PreparedTextLayout>` allocation.
 pub(super) enum MeasuredEntry<'a> {
     Compact {
-        widths: (f32, f32),
+        flags: u8,
+        max_width: f32,
         body: &'a TextLayoutBody,
     },
     Prepared(&'a Rc<PreparedTextLayout>),
@@ -39,6 +42,32 @@ pub(super) struct InlineBody {
 }
 
 #[inline]
+fn exact_shape_flags(body: &TextLayoutBody, flags: u8, max_width: f32) -> u8 {
+    if (flags & BODY_FLAG_FIXED_WIDTH) != 0 {
+        if body.is_single_exact_max(max_width) {
+            BODY_FLAG_EXACT_MAX
+        } else {
+            0
+        }
+    } else if body.is_single_exact_content(max_width) {
+        BODY_FLAG_EXACT_CONTENT
+    } else {
+        0
+    }
+}
+
+#[inline]
+pub(super) fn compact_to_layout(body: &TextLayoutBody, flags: u8, max_width: f32) -> TextLayout {
+    if (flags & BODY_FLAG_EXACT_CONTENT) != 0 {
+        body.to_exact_layout(body.content_width())
+    } else if (flags & BODY_FLAG_EXACT_MAX) != 0 {
+        body.to_exact_layout(max_width)
+    } else {
+        body.to_layout(compact_widths(flags, max_width))
+    }
+}
+
+#[inline]
 fn compact_alignment_lines(body: &TextLayoutBody) -> cranpose_ui_layout::AlignmentLines {
     let (first, last) = body.baselines();
     cranpose_ui_layout::AlignmentLines::new(Some(first), Some(last))
@@ -52,15 +81,52 @@ fn compact_size(body: &TextLayoutBody, (min_width, max_width): (f32, f32)) -> Si
     )
 }
 
+#[inline]
+fn compact_size_fast(body: &TextLayoutBody, flags: u8, max_width: f32) -> Size {
+    if (flags & BODY_FLAG_EXACT_CONTENT) != 0 {
+        Size::new(body.content_width(), body.height())
+    } else if (flags & BODY_FLAG_EXACT_MAX) != 0 {
+        Size::new(max_width, body.height())
+    } else {
+        compact_size(body, compact_widths(flags, max_width))
+    }
+}
+
 #[cfg_attr(not(target_arch = "wasm32"), inline)]
 fn compact_kept_size_and_widths(
     body: &TextLayoutBody,
-    (min_width, max_width): (f32, f32),
+    flags: u8,
+    max_width: f32,
     bounds: TextBounds,
 ) -> Option<(Size, cranpose_ui_layout::BoundRange)> {
-    if bounds.widths.0.to_bits() != min_width.to_bits()
-        || bounds.max_height.to_bits() != f32::INFINITY.to_bits()
-    {
+    if bounds.max_height.to_bits() != f32::INFINITY.to_bits() {
+        return None;
+    }
+    if (flags & BODY_FLAG_EXACT_CONTENT) != 0 {
+        if bounds.widths.0.to_bits() != 0 {
+            return None;
+        }
+        let width = body.content_width();
+        return (bounds.widths.1 >= width).then_some((
+            Size::new(width, body.height()),
+            cranpose_ui_layout::BoundRange {
+                low: width,
+                high: f32::INFINITY,
+            },
+        ));
+    }
+    if (flags & BODY_FLAG_EXACT_MAX) != 0 {
+        return (bounds.widths.0.to_bits() == max_width.to_bits() && bounds.widths.1 >= max_width)
+            .then_some((
+                Size::new(max_width, body.height()),
+                cranpose_ui_layout::BoundRange {
+                    low: max_width,
+                    high: f32::INFINITY,
+                },
+            ));
+    }
+    let (min_width, max_width) = compact_widths(flags, max_width);
+    if bounds.widths.0.to_bits() != min_width.to_bits() {
         return None;
     }
     let (width, (low, high)) = body.kept_width_range((min_width, max_width));
@@ -78,7 +144,7 @@ fn compact_kept_size_and_widths(
 }
 
 #[inline]
-fn compact_widths(flags: u8, max_width: f32) -> (f32, f32) {
+pub(super) fn compact_widths(flags: u8, max_width: f32) -> (f32, f32) {
     let min_width = if (flags & BODY_FLAG_FIXED_WIDTH) != 0 {
         max_width
     } else {
@@ -99,7 +165,7 @@ impl LayoutStamp {
     }
 
     #[inline]
-    fn matches_short(self, stamp: u16) -> bool {
+    pub(super) fn matches_short(self, stamp: u16) -> bool {
         u32::from(stamp) == self.0
     }
 }
@@ -436,7 +502,8 @@ impl TextLayoutCache {
                 body,
             } if (*flags & BODY_FLAG_MEASURED) != 0 && now.matches_short(*stamp) => {
                 Some(MeasuredEntry::Compact {
-                    widths: compact_widths(*flags, *max_width),
+                    flags: *flags,
+                    max_width: *max_width,
                     body,
                 })
             }
@@ -494,7 +561,7 @@ impl TextLayoutCache {
                 body,
             } => now
                 .matches_short(*stamp)
-                .then(|| compact_size(body, compact_widths(*flags, *max_width))),
+                .then(|| compact_size_fast(body, *flags, *max_width)),
             Self::Many(kept) => kept
                 .layouts
                 .first()
@@ -543,7 +610,7 @@ impl TextLayoutCache {
                 max_width,
                 body,
             } if now.matches_short(*stamp) => {
-                compact_kept_size_and_widths(body, compact_widths(*flags, *max_width), bounds)
+                compact_kept_size_and_widths(body, *flags, *max_width, bounds)
             }
             Self::Many(kept) => kept
                 .layouts
@@ -581,24 +648,27 @@ impl TextLayoutCache {
                     && current.1.to_bits() == bounds.widths.1.to_bits()
                 {
                     *flags |= BODY_FLAG_MEASURED;
-                    return Some((compact_size(body, current), compact_alignment_lines(body)));
-                }
-                if let Some(fixed) = inline_kind(bounds.widths)
-                    && body.try_realign(current, bounds.widths, align)
-                {
-                    *max_width = bounds.widths.1;
-                    if fixed {
-                        *flags |= BODY_FLAG_FIXED_WIDTH;
-                    } else {
-                        *flags &= !BODY_FLAG_FIXED_WIDTH;
-                    }
-                    *flags |= BODY_FLAG_MEASURED;
                     return Some((
-                        compact_size(body, bounds.widths),
+                        compact_size_fast(body, *flags, *max_width),
                         compact_alignment_lines(body),
                     ));
                 }
-                let (size, _) = compact_kept_size_and_widths(body, current, bounds)?;
+                if let Some(fixed) = inline_kind(bounds.widths)
+                    && let Some(width) = body.try_realign(current, bounds.widths, align)
+                {
+                    *max_width = bounds.widths.1;
+                    let fixed_bit = if fixed { BODY_FLAG_FIXED_WIDTH } else { 0 };
+                    let shape = exact_shape_flags(body, fixed_bit, bounds.widths.1);
+                    *flags = (*flags & !(BODY_FLAG_FIXED_WIDTH | BODY_EXACT_MASK))
+                        | fixed_bit
+                        | shape
+                        | BODY_FLAG_MEASURED;
+                    return Some((
+                        Size::new(width, body.height()),
+                        compact_alignment_lines(body),
+                    ));
+                }
+                let (size, _) = compact_kept_size_and_widths(body, *flags, *max_width, bounds)?;
                 *flags |= BODY_FLAG_MEASURED;
                 Some((size, compact_alignment_lines(body)))
             }
@@ -616,7 +686,7 @@ impl TextLayoutCache {
     pub(super) fn has_cached_compact_body(&self) -> bool {
         matches!(
             self.cache_part(),
-            Self::OneBody { flags, .. } if (*flags & BODY_FLAG_IN_CACHE) != 0
+            Self::OneBody { body, .. } if body.is_in_shared_cache()
         )
     }
 
@@ -661,23 +731,15 @@ impl TextLayoutCache {
         }
     }
 
-    // Stores `compact` inline in `OneBody` into the slot returned by `inline_slot`.
+    // Stores `body` inline in `OneBody` into the slot returned by `inline_slot`.
     #[inline]
-    pub(super) fn set_one_body(
-        &mut self,
-        slot: InlineSlot,
-        max_width: f32,
-        compact: CompactLayout,
-    ) {
-        let mut flags = slot.flags;
-        if compact.in_cache {
-            flags |= BODY_FLAG_IN_CACHE;
-        }
+    pub(super) fn set_one_body(&mut self, slot: InlineSlot, max_width: f32, body: TextLayoutBody) {
+        let flags = slot.flags | exact_shape_flags(&body, slot.flags, max_width);
         *self.cache_part_mut() = Self::OneBody {
             flags,
             stamp: slot.stamp,
             max_width,
-            body: compact.body,
+            body,
         };
     }
 
@@ -815,8 +877,10 @@ impl TextLayoutCache {
                 ..
             } => {
                 *flags |= BODY_FLAG_MEASURED;
-                let widths = compact_widths(*flags, *max_width);
-                (compact_size(body, widths), compact_alignment_lines(body))
+                (
+                    compact_size_fast(body, *flags, *max_width),
+                    compact_alignment_lines(body),
+                )
             }
             Self::Many(kept) => {
                 let layout = kept.measure_newest();

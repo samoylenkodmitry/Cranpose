@@ -330,6 +330,7 @@ impl PipelineLanding {
     // after the first visible frame presents.
     pub(crate) fn warm_visited_after_first_present(&self, renderer: &mut WgpuRenderer) {
         if !self.first_visible_presented.replace(true) {
+            crate::gpu_memory_budget::refresh(renderer);
             super::first_screen_glsl::refresh_webgpu_probe();
         }
         if self.recording.get() || self.visited_warmed.replace(true) {

@@ -4,18 +4,21 @@ use cranpose_core::collections::bounded_lru::BoundedLruCache;
 use cranpose_render_common::{
     glyph_mask::{GlyphMask, GlyphMaskCache},
     scene_store::SceneVersion,
+    text_mask_gamma::TextLuminance,
 };
 use cranpose_text::{GlyphId, Typeface};
-use cranpose_ui_graphics::BlendMode;
+use cranpose_ui_graphics::{BlendMode, Color};
 
 use super::{
-    GlyphInstance, GlyphQuads, ImageUvRect, PassDepth, TurnedGlyph, blend_state_for_mode,
+    GlyphInstance, GlyphQuads, PassDepth, TurnedGlyph, blend_state_for_mode,
     create_render_pipeline_logged,
+    glyph_instance::AtlasTexels,
     glyph_table::{GlyphPlace, GlyphStyle, GlyphStyleKey, GlyphTable},
 };
 use crate::{
     geometry::SegmentTransform,
     gpu_stats::{self},
+    owned::Owned,
     shared_shader::SharedShader,
 };
 
@@ -34,7 +37,10 @@ pub(super) const GLYPH_ATLAS_PIPELINES: [&str; 6] = [
     "glyph/atlas/turned/depth",
 ];
 
-const _: () = assert!(TEXT_GLYPH_ATLAS_MAX_SIZE <= u16::MAX as u32);
+const _: () = assert!(
+    TEXT_GLYPH_ATLAS_MAX_SIZE <= AtlasTexels::MAX_SIDE,
+    "a glyph's row names its first texel in 14 bits an axis"
+);
 
 const TEXT_GLYPH_ATLAS_PADDING: u32 = 1;
 
@@ -123,9 +129,8 @@ pub(super) struct GlyphSamplers<'a> {
 
 struct AtlasGpu {
     texture: wgpu::Texture,
-    _view: wgpu::TextureView,
-    texel_bind_group: Rc<wgpu::BindGroup>,
-    filtered_bind_group: Rc<wgpu::BindGroup>,
+    texel_bind_group: Rc<Owned<wgpu::BindGroup>>,
+    filtered_bind_group: Rc<Owned<wgpu::BindGroup>>,
 }
 
 pub(super) struct TextGlyphAtlas {
@@ -160,8 +165,8 @@ impl TextGlyphAtlas {
         samplers: GlyphSamplers<'_>,
         size: u32,
     ) -> Self {
-        // The side stays a power of two, whose texel is exact: see
-        // [`TextGlyphAtlas::texel`].
+        // The side stays a power of two: a glyph's row names it by the power, and
+        // the share that a texel is of it is exact.
         let device_max = device.limits().max_texture_dimension_2d.max(1);
         let max_size = TEXT_GLYPH_ATLAS_MAX_SIZE.min(1 << device_max.ilog2());
         let size = size
@@ -233,9 +238,9 @@ impl TextGlyphAtlas {
             return;
         }
         let texture = Self::create_texture(&self.device, self.size);
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = Owned::view_of(&texture);
         let bind = |label: &'static str, sampler: &wgpu::Sampler| {
-            Rc::new(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout: &self.image_layout,
                 entries: &[
@@ -248,14 +253,14 @@ impl TextGlyphAtlas {
                         resource: wgpu::BindingResource::Sampler(sampler),
                     },
                 ],
-            }))
+            });
+            Rc::new(view.shared_with(group))
         };
         let texel_bind_group = bind("Text Glyph Atlas Bind Group", &self.nearest_sampler);
         let filtered_bind_group =
             bind("Filtered Text Glyph Atlas Bind Group", &self.linear_sampler);
         self.gpu = Some(AtlasGpu {
             texture,
-            _view: view,
             texel_bind_group,
             filtered_bind_group,
         });
@@ -296,16 +301,23 @@ impl TextGlyphAtlas {
     /// The atlas bound for glyphs drawn under `transform`: texel for texel
     /// on the pixel grid, filtered once a transform turns the glyph quads
     /// off it. Requires [`Self::prepare`] before binding.
-    pub(crate) fn bind_group(&self, transform: SegmentTransform) -> Rc<wgpu::BindGroup> {
+    pub(crate) fn bind_group(&self, transform: SegmentTransform) -> Rc<Owned<wgpu::BindGroup>> {
+        Rc::clone(self.bind_group_ref(transform))
+    }
+
+    pub(crate) fn bind_group_ref(
+        &self,
+        transform: SegmentTransform,
+    ) -> &Rc<Owned<wgpu::BindGroup>> {
         let gpu = self
             .gpu
             .as_ref()
             .expect("glyph atlas must be prepared before binding");
-        Rc::clone(if transform.is_identity() {
+        if transform.is_identity() {
             &gpu.texel_bind_group
         } else {
             &gpu.filtered_bind_group
-        })
+        }
     }
 
     pub(super) fn generation(&self) -> u64 {
@@ -321,17 +333,15 @@ impl TextGlyphAtlas {
         self.size == self.max_size
     }
 
-    /// One texel's share of the atlas side. The side is a power of two, so
-    /// this reciprocal is exact and a coordinate times it is the coordinate
-    /// divided by the side: a glyph's quad takes eight of them.
-    pub(crate) fn texel(&self) -> f32 {
-        (self.size() as f32).recip()
-    }
-
     // The style whose glyphs are those of `key`: see [`GlyphTable::style`].
     #[inline]
     pub(super) fn style(&mut self, key: GlyphStyleKey) -> GlyphStyle {
         self.table.style(key)
+    }
+
+    #[inline]
+    pub(super) fn luminance(&mut self, color: Color) -> TextLuminance {
+        self.table.luminance(color)
     }
 
     // The place of `glyph` in `style`, when this frame looked it up lately.
@@ -513,28 +523,5 @@ impl TextGlyphAtlas {
         }
         self.pending.clear();
         self.pending_coverage.clear();
-    }
-}
-
-/// `entry`'s rect in an atlas whose texel is `texel` of its side, an
-/// exact power of two: the products are the quotients by the side.
-pub(super) fn glyph_atlas_uv_rect(entry: GlyphAtlasEntry, texel: f32) -> ImageUvRect {
-    let min = [entry.x as f32 * texel, entry.y as f32 * texel];
-    let max = [
-        (entry.x + entry.width) as f32 * texel,
-        (entry.y + entry.height) as f32 * texel,
-    ];
-    let center_min = [
-        (entry.x as f32 + 0.5) * texel,
-        (entry.y as f32 + 0.5) * texel,
-    ];
-    let center_max = [
-        (entry.x as f32 + entry.width as f32 - 0.5).max(entry.x as f32 + 0.5) * texel,
-        (entry.y as f32 + entry.height as f32 - 0.5).max(entry.y as f32 + 0.5) * texel,
-    ];
-    ImageUvRect {
-        min,
-        max,
-        sample_bounds: [center_min[0], center_min[1], center_max[0], center_max[1]],
     }
 }

@@ -6,7 +6,7 @@ use cranpose_services::{
     DeviceMotionLease, MediaItem, MotionConfig, NotifyRequest, ShareContent,
     clear_platform_device_motion, clear_platform_haptics, clear_platform_media_player,
     clear_platform_notifier, clear_platform_share_sheet, default_haptics, default_notifier,
-    default_share_sheet, device_motion_available, latest_device_motion, open_media,
+    default_share_sheet, device_motion_available, fill_random, latest_device_motion, open_media,
     request_device_motion_permission, start_device_motion,
 };
 use wasm_bindgen::prelude::*;
@@ -17,16 +17,30 @@ pub fn start() {
 }
 
 // Notifies, vibrates, shares and opens a sound. Returns what the share sheet
-// and the player answer, and whether the page has a motion sensor.
+// and the player answer, whether the page may notify and whether it has a
+// motion sensor.
 #[wasm_bindgen]
 pub fn use_services() -> String {
-    default_notifier().notify(NotifyRequest::new("id", "Title", "Body"));
+    let notifier = default_notifier();
+    notifier.request_permission();
+    notifier.notify(NotifyRequest::new("id", "Title", "Body"));
+    let notifies = notifier.allowed();
     default_haptics().vibrate(20, 255);
     let shared =
         default_share_sheet().share(ShareContent::file("a.txt", "text/plain", b"text".to_vec()));
     let opened = open_media(MediaItem::new("data:audio/wav;base64,"));
     let motion = device_motion_available();
-    format!("share {shared:?}, media {opened:?}, motion {motion}")
+    format!("share {shared:?}, media {opened:?}, notifies {notifies}, motion {motion}")
+}
+
+// The same number of random bytes twice.
+#[wasm_bindgen]
+pub fn random_bytes() -> Result<Vec<u8>, String> {
+    let mut bytes = vec![0; 64];
+    for part in bytes.chunks_exact_mut(32) {
+        fill_random(part).map_err(|err| err.to_string())?;
+    }
+    Ok(bytes)
 }
 
 // Takes each service away.

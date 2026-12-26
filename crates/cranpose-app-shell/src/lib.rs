@@ -102,7 +102,7 @@ pub(crate) struct ShellApp {
     pub(crate) modifiers: Option<Modifiers>,
     pub(crate) rotary_scroll_factor: f32,
     #[cfg(all(feature = "clipboard-native", target_os = "linux"))]
-    pub(crate) clipboard: Option<arboard::Clipboard>,
+    pub(crate) clipboard: system_clipboard::PrimaryClipboard,
     pub(crate) dev_options: DevOptions,
     pub(crate) inspector: Option<inspector::InspectorCode>,
     pub(crate) fps_monitor: fps_monitor::FpsMonitor,
@@ -650,14 +650,14 @@ where
         self.surfaces[0].dev_overlay.control_center(mode)
     }
 
-    /// Sets the primary surface's viewport and lays out and renders at once.
-    /// The size the surface already has changes nothing.
+    /// Sets the size, in logical pixels, that the primary surface shows. The
+    /// next update lays out and renders for it, once for any number of sizes
+    /// set since the last one. The size the surface already has changes
+    /// nothing.
     pub fn set_viewport(&mut self, width: f32, height: f32) {
-        if self.surfaces[0].viewport == (width, height) {
-            return;
+        if self.surfaces[0].viewport != (width, height) {
+            self.primary().set_viewport(width, height);
         }
-        self.primary().set_viewport(width, height);
-        self.process_frame_restarting_rest();
     }
 
     /// Returns the width and height of the primary surface's viewport in logical pixels.

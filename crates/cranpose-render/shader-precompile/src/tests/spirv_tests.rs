@@ -141,21 +141,6 @@ fn resolve_spirv_opt_discovers_vulkan_sdk_and_newest_android_sdk_ndk() {
 }
 
 #[test]
-fn spirv_opt_policy_fails_release_without_the_tool_unless_opted_out() {
-    let policy = |profile, allow_unoptimized, tool_found| {
-        evaluate_spirv_opt_policy(SpirvOptPolicyInputs {
-            profile: Some(profile),
-            allow_unoptimized,
-            tool_found,
-        })
-    };
-    assert_eq!(policy("release", false, true), SpirvOptPolicy::Available);
-    assert_eq!(policy("release", false, false), SpirvOptPolicy::Fail);
-    assert_eq!(policy("release", true, false), SpirvOptPolicy::Warn);
-    assert_eq!(policy("debug", false, false), SpirvOptPolicy::Warn);
-}
-
-#[test]
 fn spirv_opt_none_skips_the_tool_found_on_path() {
     let runs_everywhere = |_: &Path| true;
     assert_eq!(

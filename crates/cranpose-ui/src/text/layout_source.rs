@@ -4,19 +4,11 @@ use cranpose_text::{RenderString, SharedTextStyle, TextLayout, TextLayoutBody};
 
 use super::{AnnotatedString, PreparedTextLayout, style::TextStyle, text_frame::TextFrame};
 
-// Compact layout body paired with whether the shared `LayoutCache` also holds
-// it, so node retirement and drop can mirror `PreparedTextLayout`'s ownership
-// checks without allocating an `Rc`.
-pub(crate) struct CompactLayout {
-    pub(crate) body: TextLayoutBody,
-    pub(crate) in_cache: bool,
-}
-
 // Result of preparing a text layout: either a single-pointer `TextLayoutBody`
 // (zero `Rc<PreparedTextLayout>` allocation) or a full `Rc<PreparedTextLayout>`
 // for custom overflow / finite `max_height` / draw-scope callers.
 pub(crate) enum PreparedLayout {
-    Compact(CompactLayout),
+    Compact(TextLayoutBody),
     Prepared(Rc<PreparedTextLayout>),
 }
 
@@ -29,10 +21,10 @@ impl PreparedLayout {
     ) -> Rc<PreparedTextLayout> {
         match self {
             Self::Prepared(prepared) => prepared,
-            Self::Compact(compact) => Rc::new(PreparedTextLayout::from_compact(
+            Self::Compact(body) => Rc::new(PreparedTextLayout::from_compact(
                 source.shared_render_string(),
                 source.shared_style(),
-                &compact.body,
+                &body,
                 (frame.min_width, frame.max_width),
                 frame.options,
             )),

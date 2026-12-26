@@ -28,6 +28,7 @@ import {
     DEVICE_REFUSAL, FIRST_SCREEN_RECORDS_PROBE, FIRST_STARTS, NO_DEVICE,
     firstScreenObjectErrors, firstScreenObjects, firstScreenObjectsProbe,
 } from "../first-screen-objects.mjs";
+import { GPU_GARBAGE_PROBE, gpuGarbage } from "../gpu-garbage.mjs";
 
 const url = process.argv[2];
 const output = process.argv[3];
@@ -648,14 +649,14 @@ async function firstFrameCommitsBeforeFrameOne() {
 
 // Opens the page with `probe` in it and checks what `read` finds there. The
 // console may hold what `expected` matches.
-async function firstScreenAheadOfTheApp(page, probe, read, { expected = /^$/, pageBackend = backend } = {}) {
+async function firstScreenAheadOfTheApp(page, probe, read, { expected = /^$/, pageBackend = backend, query = "" } = {}) {
     logStep(page);
     const start = cdp.logs.length;
     const errors = [];
     const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: probe });
     let found = {};
     try {
-        await open("", pageBackend);
+        await open(query, pageBackend);
         found = await read(errors);
         await leave();
     } finally {
@@ -712,6 +713,27 @@ async function firstScreenObjectsWithoutADevice() {
     await cdp.send("Storage.clearDataForOrigin", { origin: new URL(url).origin, storageTypes: "local_storage" });
 }
 
+// The first frames outgrow their upload buffers and drop targets. Each size of a
+// scene's page needs a depth of its own.
+const DROPS = [
+    { page: "(gpu-garbage)" },
+    { page: "(gpu-garbage-resized)", query: "tab=room", sizes: [[900, 700], [1100, 760], [1000, 640]] },
+];
+
+async function droppedGpuMemoryIsFreed({ page, query, sizes = [] }) {
+    await firstScreenAheadOfTheApp(page, GPU_GARBAGE_PROBE, async errors => {
+        for (const [width, height] of sizes) {
+            const afterDrawnSubmits = await cdp.evaluate("window.__smokeProbe.drawnSubmits");
+            await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+            await waitForSettledFrame(backend, { afterDrawnSubmits });
+        }
+        const garbage = await gpuGarbage(cdp);
+        errors.push(...garbage.map(name => `the page dropped ${name} and did not destroy it`));
+        return { garbage };
+    }, { query });
+    if (sizes.length) await cdp.send("Emulation.clearDeviceMetricsOverride");
+}
+
 async function pressCounts() {
     logStep("(press)");
     const start = cdp.logs.length;
@@ -742,6 +764,8 @@ async function pressCounts() {
 
 // On WebGPU, opening Liquid UI while its shaders compile in the background must
 // draw placeholders without spinning redraws, then replace them once compiled.
+// The compiles end when this check says so: a page that spins never comes to rest
+// before that, however slow the machine is.
 async function liquidPlaceholdersWhileCompiling() {
     logStep("(liquid-placeholders)");
     const start = cdp.logs.length;
@@ -755,6 +779,8 @@ async function liquidPlaceholdersWhileCompiling() {
         window.__resolvedPipelines = 0;
         window.__submitsDuringCompile = 0;
         window.__compiling = false;
+        window.__lastSubmitAt = performance.now();
+        const release = new Promise(resolve => { window.__endCompiles = resolve; });
         const origAsync = GPUDevice.prototype.createRenderPipelineAsync;
         GPUDevice.prototype.createRenderPipelineAsync = function(desc) {
             const pending = origAsync.call(this, desc);
@@ -762,20 +788,21 @@ async function liquidPlaceholdersWhileCompiling() {
             if (label.includes('RuntimeShader') || label.includes('Blur') || label.includes('Mean')) {
                 window.__heldPipelines++;
                 window.__compiling = true;
-                return pending.then(pipe => new Promise(resolve => setTimeout(() => {
+                return Promise.all([pending, release]).then(([pipe]) => {
                     window.__resolvedPipelines++;
                     if (window.__resolvedPipelines >= window.__heldPipelines) {
                         window.__compiling = false;
                         window.__drawnSubmitsAtResolve = window.__smokeProbe?.drawnSubmits ?? 0;
                     }
-                    resolve(pipe);
-                }, 400)));
+                    return pipe;
+                });
             }
             return pending;
         };
         const origSubmit = GPUQueue.prototype.submit;
         GPUQueue.prototype.submit = function(commandBuffers) {
             if (window.__compiling) window.__submitsDuringCompile++;
+            window.__lastSubmitAt = performance.now();
             return origSubmit.call(this, commandBuffers);
         };
     })()`);
@@ -789,14 +816,21 @@ async function liquidPlaceholdersWhileCompiling() {
         // hover still owes a frame hides a second frame of the opened tab.
         if (type === "mouseMoved") await pause(100);
     }
-    await pause(150);
+    await cdp.until("window.__heldPipelines > 0", 10000);
+    try {
+        await cdp.until("performance.now() - window.__lastSubmitAt > 500", 10000);
+    } catch {
+        errors.push("Liquid UI never came to rest while its shaders compiled");
+    }
     const stubPng = (await cdp.send("Page.captureScreenshot", { format: "png" })).data;
     const during = await cdp.evaluate(`({
         held: window.__heldPipelines,
         resolved: window.__resolvedPipelines,
         submits: window.__submitsDuringCompile,
     })`);
-    await cdp.until("window.__heldPipelines > 0 && window.__resolvedPipelines >= window.__heldPipelines", 10000);
+    if (during.resolved > 0) errors.push(`${during.resolved} compiles ended before the check let them`);
+    await cdp.evaluate("window.__endCompiles()");
+    await cdp.until("window.__resolvedPipelines >= window.__heldPipelines", 10000);
     const afterDrawnSubmits = await cdp.evaluate("window.__drawnSubmitsAtResolve ?? 0");
     await waitForSettledFrame("webgpu", { afterDrawnSubmits });
     const finalPng = (await cdp.send("Page.captureScreenshot", { format: "png" })).data;
@@ -806,8 +840,6 @@ async function liquidPlaceholdersWhileCompiling() {
         submits: window.__submitsDuringCompile,
     })`);
     await leave();
-    if (during.held === 0) errors.push("Liquid UI started no async shader/blur compiles");
-    if (during.submits > 3) errors.push(`Liquid UI spun ${during.submits} submits while shaders compiled`);
     if (stubPng === finalPng) errors.push("Liquid UI did not replace its placeholder frame after shaders compiled");
     errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
     results.push({ page: "(liquid-placeholders)", errors, console: cdp.logs.slice(start) });
@@ -1783,6 +1815,7 @@ try {
     if (backend === "webgpu") {
         for (const firstStart of FIRST_STARTS) await firstScreenObjectsAheadOfTheApp(firstStart);
         await firstScreenObjectsWithoutADevice();
+        for (const drops of DROPS) await droppedGpuMemoryIsFreed(drops);
         await liquidPlaceholdersWhileCompiling();
         await deferredSubmitLifecycle();
         for (const storage of Object.keys(STORAGE)) await corePipelineFailureFallsBackToWebGl(storage);

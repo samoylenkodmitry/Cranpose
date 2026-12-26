@@ -2,13 +2,16 @@
 //!
 //! The Vulkan loader loads every installed driver into each process that
 //! makes an instance. Lavapipe, the CPU driver in the default driver packages
-//! of common distributions, brings LLVM with it. Where a hardware driver is
-//! installed beside a software one, the instance names the hardware drivers
-//! itself through `VK_LUNARG_direct_driver_loading` in exclusive mode, so the
-//! software drivers stay unloaded. A driver selection in the environment, a
-//! loader without the extension, a driver with a device that the loader would
-//! not take directly, a process that runs with privileges its user lacks, a
-//! driver manifest in a directory that only some loaders read and a host where
+//! of common distributions, brings LLVM with it, and an installed driver for an
+//! absent PCI GPU vendor (such as NVIDIA on an Intel host) still maps its
+//! libraries and probes devices. Where a software or absent-vendor driver is
+//! installed beside a present hardware driver, the instance names the matching
+//! hardware drivers itself through `VK_LUNARG_direct_driver_loading` in
+//! exclusive mode, so the skipped drivers stay unloaded. A driver selection in
+//! the environment, a loader without the extension, a driver with a device that
+//! the loader would not take directly, a process that runs with privileges its
+//! user lacks, a driver manifest in a directory that only some loaders read, an
+//! empty or unreadable PCI bus (which skips no vendor driver) and a host where
 //! no hardware driver finds a device leave the drivers to the loader.
 
 use alloc::{borrow::ToOwned as _, vec, vec::Vec};
@@ -38,6 +41,25 @@ const SELECTION_VARIABLES: [&str; 5] = [
 
 /// File name prefixes of the drivers that run on the CPU.
 const SOFTWARE_DRIVERS: [&str; 2] = ["libvulkan_lvp", "libvk_swiftshader"];
+
+/// Sysfs directory listing PCI devices on Linux.
+const PCI_DEVICES_DIR: &str = "/sys/bus/pci/devices";
+
+/// PCI base class for display controllers (`0x03xxxx`: VGA, 3D, display).
+const PCI_CLASS_DISPLAY: u32 = 0x03;
+
+const VENDOR_NVIDIA: u16 = 0x10de;
+const VENDOR_AMD: u16 = 0x1002;
+const VENDOR_INTEL: u16 = 0x8086;
+
+/// File name prefixes of drivers tied to a specific PCI GPU vendor.
+const VENDOR_DRIVERS: [(&str, u16); 5] = [
+    ("libGLX_nvidia", VENDOR_NVIDIA),
+    ("libvulkan_nouveau", VENDOR_NVIDIA),
+    ("libvulkan_radeon", VENDOR_AMD),
+    ("amdvlk", VENDOR_AMD),
+    ("libvulkan_intel", VENDOR_INTEL),
+];
 
 /// The first loader that offers `VK_LUNARG_direct_driver_loading`.
 const FIRST_LOADER: u32 = vk::make_api_version(0, 1, 3, 238);
@@ -100,15 +122,14 @@ impl DirectDrivers {
             return None;
         }
         let libraries = driver_libraries();
-        if !libraries.iter().any(|library| is_software(library)) {
-            return None;
-        }
+        let pci_vendors = pci_display_vendors(Path::new(PCI_DEVICES_DIR));
+        let candidates = select_hardware_libraries(&libraries, pci_vendors.as_deref())?;
         let mut drivers = Self {
             infos: Vec::new(),
             extensions: Vec::new(),
             _libraries: Vec::new(),
         };
-        for path in libraries.iter().filter(|library| !is_software(library)) {
+        for path in candidates {
             // The loader skips a library it cannot open, such as the 32-bit
             // driver of a multilib system.
             let Ok(library) = (unsafe { libloading::Library::new(path) }) else {
@@ -185,6 +206,74 @@ fn is_software(library: &Path) -> bool {
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| SOFTWARE_DRIVERS.iter().any(|prefix| name.starts_with(prefix)))
+}
+
+fn driver_vendor(library: &Path) -> Option<u16> {
+    let name = library.file_name()?.to_str()?;
+    VENDOR_DRIVERS
+        .iter()
+        .find_map(|&(prefix, vendor)| name.starts_with(prefix).then_some(vendor))
+}
+
+fn is_absent_vendor(library: &Path, pci_vendors: Option<&[u16]>) -> bool {
+    let Some(vendors) = pci_vendors else {
+        return false;
+    };
+    driver_vendor(library).is_some_and(|vendor| !vendors.contains(&vendor))
+}
+
+/// Selects the non-software, present-vendor libraries to load directly, or
+/// `None` when no library would be skipped or none would remain.
+fn select_hardware_libraries<'a>(
+    libraries: &'a [PathBuf],
+    pci_vendors: Option<&[u16]>,
+) -> Option<Vec<&'a PathBuf>> {
+    let skips_any = libraries
+        .iter()
+        .any(|library| is_software(library) || is_absent_vendor(library, pci_vendors));
+    if !skips_any {
+        return None;
+    }
+    let kept: Vec<&'a PathBuf> = libraries
+        .iter()
+        .filter(|library| !is_software(library) && !is_absent_vendor(library, pci_vendors))
+        .collect();
+    (!kept.is_empty()).then_some(kept)
+}
+
+fn parse_hex_u32(text: &str) -> Option<u32> {
+    let trimmed = text.trim();
+    let hex = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))?;
+    u32::from_str_radix(hex, 16).ok()
+}
+
+/// PCI vendor IDs of display controllers (`class` `0x03xxxx`) under
+/// `pci_devices_dir`. Returns `None` when the bus is unreadable, has no
+/// display controllers, or has a display controller whose vendor cannot be
+/// read, so callers conservatively skip no vendor driver.
+fn pci_display_vendors(pci_devices_dir: &Path) -> Option<Vec<u16>> {
+    let entries = fs::read_dir(pci_devices_dir).ok()?;
+    let mut vendors = Vec::new();
+    for entry in entries {
+        let path = entry.ok()?.path();
+        let Ok(class_text) = fs::read_to_string(path.join("class")) else {
+            continue;
+        };
+        let Some(class) = parse_hex_u32(&class_text) else {
+            continue;
+        };
+        if (class >> 16) != PCI_CLASS_DISPLAY {
+            continue;
+        }
+        let vendor_text = fs::read_to_string(path.join("vendor")).ok()?;
+        let vendor = u16::try_from(parse_hex_u32(&vendor_text)?).ok()?;
+        if !vendors.contains(&vendor) {
+            vendors.push(vendor);
+        }
+    }
+    (!vendors.is_empty()).then_some(vendors)
 }
 
 /// The directories the loader reads driver manifests from, in its order.
@@ -295,4 +384,217 @@ unsafe fn driver_extensions(
     }
     extensions.truncate(count as usize);
     Some(extensions)
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{format, string::String};
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    use super::*;
+
+    struct FakePciBus {
+        root: PathBuf,
+    }
+
+    impl FakePciBus {
+        fn new(devices: &[(&str, Option<&str>, Option<&str>)]) -> Self {
+            static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+            let id = NEXT_ID.fetch_add(1, AtomicOrdering::Relaxed);
+            let root = env::temp_dir().join(format!(
+                "wgpu-hal-direct-drivers-test-{}-{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).expect("create fake PCI bus dir");
+            for &(slot, class, vendor) in devices {
+                let dir = root.join(slot);
+                fs::create_dir_all(&dir).expect("create fake PCI device dir");
+                if let Some(class) = class {
+                    fs::write(dir.join("class"), class).expect("write fake PCI class");
+                }
+                if let Some(vendor) = vendor {
+                    fs::write(dir.join("vendor"), vendor).expect("write fake PCI vendor");
+                }
+            }
+            Self { root }
+        }
+    }
+
+    impl Drop for FakePciBus {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn selects_libraries_for_present_pci_display_vendors() {
+        enum Bus<'a> {
+            Missing,
+            Devices(&'a [(&'a str, Option<&'a str>, Option<&'a str>)]),
+        }
+
+        struct Case<'a> {
+            name: &'a str,
+            bus: Bus<'a>,
+            libraries: &'a [&'a str],
+            expected: Option<&'a [&'a str]>,
+        }
+
+        let cases = [
+            Case {
+                name: "intel alone keeps hasvk and unknown drivers, skips nvidia and amd",
+                bus: Bus::Devices(&[
+                    ("0000:00:00.0", Some("0x060000\n"), Some("0x8086\n")),
+                    ("0000:00:02.0", Some("0x030000\n"), Some("0x8086\n")),
+                ]),
+                libraries: &[
+                    "/usr/lib/libvulkan_intel_hasvk.so",
+                    "/usr/lib/libvulkan_intel.so",
+                    "/usr/lib/libvulkan_lvp.so",
+                    "/usr/lib/libvk_swiftshader.so",
+                    "libGLX_nvidia.so.0",
+                    "/usr/lib/libvulkan_nouveau.so",
+                    "/usr/lib/libvulkan_radeon.so",
+                    "/usr/lib/amdvlk64.so",
+                    "/usr/lib/libvulkan_dzn.so",
+                    "/usr/lib/libvulkan_virtio.so",
+                ],
+                expected: Some(&[
+                    "/usr/lib/libvulkan_intel_hasvk.so",
+                    "/usr/lib/libvulkan_intel.so",
+                    "/usr/lib/libvulkan_dzn.so",
+                    "/usr/lib/libvulkan_virtio.so",
+                ]),
+            },
+            Case {
+                name: "intel with nvidia keeps both vendors and skips amd and software",
+                bus: Bus::Devices(&[
+                    ("0000:00:02.0", Some("0x030000\n"), Some("0x8086\n")),
+                    ("0000:01:00.0", Some("0x030200\n"), Some("0x10de\n")),
+                ]),
+                libraries: &[
+                    "/usr/lib/libvulkan_intel_hasvk.so",
+                    "/usr/lib/libvulkan_intel.so",
+                    "/usr/lib/libvulkan_lvp.so",
+                    "libGLX_nvidia.so.0",
+                    "/usr/lib/libvulkan_nouveau.so",
+                    "/usr/lib/libvulkan_radeon.so",
+                    "/usr/lib/amdvlk64.so",
+                ],
+                expected: Some(&[
+                    "/usr/lib/libvulkan_intel_hasvk.so",
+                    "/usr/lib/libvulkan_intel.so",
+                    "libGLX_nvidia.so.0",
+                    "/usr/lib/libvulkan_nouveau.so",
+                ]),
+            },
+            Case {
+                name: "missing pci bus skips only software drivers",
+                bus: Bus::Missing,
+                libraries: &[
+                    "/usr/lib/libvulkan_intel.so",
+                    "/usr/lib/libvulkan_lvp.so",
+                    "libGLX_nvidia.so.0",
+                    "/usr/lib/libvulkan_radeon.so",
+                    "/usr/lib/libvulkan_dzn.so",
+                ],
+                expected: Some(&[
+                    "/usr/lib/libvulkan_intel.so",
+                    "libGLX_nvidia.so.0",
+                    "/usr/lib/libvulkan_radeon.so",
+                    "/usr/lib/libvulkan_dzn.so",
+                ]),
+            },
+            Case {
+                name: "empty pci bus skips only software drivers",
+                bus: Bus::Devices(&[]),
+                libraries: &[
+                    "/usr/lib/libvulkan_intel.so",
+                    "/usr/lib/libvulkan_lvp.so",
+                    "libGLX_nvidia.so.0",
+                ],
+                expected: Some(&["/usr/lib/libvulkan_intel.so", "libGLX_nvidia.so.0"]),
+            },
+            Case {
+                name: "nvidia without drm still detected from pci class 0x030200",
+                bus: Bus::Devices(&[("0000:01:00.0", Some("0x030200\n"), Some("0x10de\n"))]),
+                libraries: &[
+                    "/usr/lib/libvulkan_intel_hasvk.so",
+                    "/usr/lib/libvulkan_intel.so",
+                    "/usr/lib/libvulkan_lvp.so",
+                    "libGLX_nvidia.so.0",
+                    "/usr/lib/libvulkan_nouveau.so",
+                    "/usr/lib/libvulkan_radeon.so",
+                    "/usr/lib/libvulkan_virtio.so",
+                ],
+                expected: Some(&[
+                    "libGLX_nvidia.so.0",
+                    "/usr/lib/libvulkan_nouveau.so",
+                    "/usr/lib/libvulkan_virtio.so",
+                ]),
+            },
+            Case {
+                name: "no matching hardware library leaves discovery to loader",
+                bus: Bus::Devices(&[("0000:03:00.0", Some("0x030000\n"), Some("0x1002\n"))]),
+                libraries: &[
+                    "/usr/lib/libvulkan_intel.so",
+                    "/usr/lib/libvulkan_lvp.so",
+                    "libGLX_nvidia.so.0",
+                ],
+                expected: None,
+            },
+            Case {
+                name: "absent vendor skipped even without software driver installed",
+                bus: Bus::Devices(&[("0000:00:02.0", Some("0x030000\n"), Some("0x8086\n"))]),
+                libraries: &["/usr/lib/libvulkan_intel.so", "libGLX_nvidia.so.0"],
+                expected: Some(&["/usr/lib/libvulkan_intel.so"]),
+            },
+            Case {
+                name: "no software and no absent vendor leaves discovery to loader",
+                bus: Bus::Devices(&[("0000:00:02.0", Some("0x030000\n"), Some("0x8086\n"))]),
+                libraries: &["/usr/lib/libvulkan_intel.so"],
+                expected: None,
+            },
+            Case {
+                name: "unreadable display vendor conservatively skips no vendor driver",
+                bus: Bus::Devices(&[
+                    ("0000:00:02.0", Some("0x030000\n"), Some("0x8086\n")),
+                    ("0000:01:00.0", Some("0x030200\n"), None),
+                ]),
+                libraries: &[
+                    "/usr/lib/libvulkan_intel.so",
+                    "/usr/lib/libvulkan_lvp.so",
+                    "libGLX_nvidia.so.0",
+                ],
+                expected: Some(&["/usr/lib/libvulkan_intel.so", "libGLX_nvidia.so.0"]),
+            },
+        ];
+
+        for case in cases {
+            let fake_bus;
+            let pci_vendors = match case.bus {
+                Bus::Missing => {
+                    let missing = env::temp_dir().join("wgpu-hal-direct-drivers-missing-bus");
+                    pci_display_vendors(&missing)
+                }
+                Bus::Devices(devices) => {
+                    fake_bus = FakePciBus::new(devices);
+                    pci_display_vendors(&fake_bus.root)
+                }
+            };
+            let libraries: Vec<PathBuf> = case.libraries.iter().map(PathBuf::from).collect();
+            let got: Option<Vec<String>> =
+                select_hardware_libraries(&libraries, pci_vendors.as_deref()).map(|selected| {
+                    selected
+                        .into_iter()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .collect()
+                });
+            let expected: Option<Vec<String>> = case
+                .expected
+                .map(|items| items.iter().map(|&item| String::from(item)).collect());
+            assert_eq!(got, expected, "case: {}", case.name);
+        }
+    }
 }

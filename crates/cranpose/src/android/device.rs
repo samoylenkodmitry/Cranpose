@@ -3,7 +3,10 @@ use std::sync::Arc;
 use ndk::native_window::NativeWindow;
 
 use super::surface::{AndroidSurfaceError, create_android_wgpu_surface};
-use crate::{GpuContext, app_launcher::AndroidGpuBackend, shared_gpu::ProcessGpuOwner};
+use crate::{
+    GpuContext, app_launcher::AndroidGpuBackend, gpu_context::GpuContextSlot,
+    shared_gpu::ProcessGpuOwner,
+};
 
 // Single GPU device shared by the Android activity, IME service, and update prewarmer.
 static SHARED_GPU: ProcessGpuOwner<AndroidGpuBackend> = ProcessGpuOwner::new();
@@ -60,6 +63,12 @@ pub(super) fn open_ahead(configured: AndroidGpuBackend) {
 // no window to fit; `shared_gpu_for_window` serves a driver that breaks this.
 pub(crate) fn shared_gpu(configured: AndroidGpuBackend) -> Result<GpuContext, AndroidSurfaceError> {
     acquire(configured, None)
+}
+
+// What the composition reads the GPU context from. A read before the window
+// waits for the device.
+pub(super) fn context_slot(configured: AndroidGpuBackend) -> GpuContextSlot {
+    GpuContextSlot::opening(move || shared_gpu(configured).ok())
 }
 
 // Opens a device whose adapter draws into `window` in place of `unfit`, which does not.

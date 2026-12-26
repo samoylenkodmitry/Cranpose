@@ -49,6 +49,8 @@ const GLASS: [f32; 4] = [60.0, 80.0, 200.0, 100.0];
 const UPPER_GLASS: [f32; 4] = [140.0, 140.0, 140.0, 90.0];
 /// A spinner beside the glass, over the cards.
 const SPINNER: [f32; 4] = [180.0, 10.0, 24.0, 24.0];
+// The most draws of a frame that draws a card and what lies over it again.
+const CARD_DRAWS: u32 = 12;
 // A small 3D scene over the cards, below the glass.
 const TURNING_SCENE: [f32; 4] = [100.0, 220.0, 120.0, 120.0];
 
@@ -2250,16 +2252,11 @@ fn assert_spinner_repaints_only_itself_over(scene: Scene, keeper: Keeper) {
     let mut harness = Harness::new(renderer, scene, 1.0, keeper);
     let whole_frames = keeper.start_frames();
     let spinner_pixels = (SPINNER[2] * SPINNER[3]) as u64;
-    let mut whole_draws = 0;
     for step in 0..whole_frames + PARTIAL_FRAMES {
         let frame = harness.frame(step);
         let stats = frame.stats;
         let label = format!("{scene:?} {keeper:?} frame {step}: {stats:?}");
         support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
-        // The first frame draws whole: the target holds no frame before.
-        if step == 0 {
-            whole_draws = stats.draw_calls;
-        }
         if step < whole_frames {
             continue;
         }
@@ -2269,8 +2266,8 @@ fn assert_spinner_repaints_only_itself_over(scene: Scene, keeper: Keeper) {
             stats.repainted_pixels
         );
         assert!(
-            stats.draw_calls * 5 < whole_draws,
-            "{label}: {} draws against {whole_draws} for the whole window",
+            stats.draw_calls <= CARD_DRAWS,
+            "{label}: {} draws",
             stats.draw_calls
         );
         assert_eq!(
@@ -2305,22 +2302,17 @@ fn two_small_animations_far_apart_repaint_only_their_areas() {
         };
         let mut harness = Harness::new(renderer, Scene::SpinnerAndCaret, 1.0, keeper);
         let start = keeper.start_frames();
-        let mut whole_draws = 0;
         for step in 0..start + PARTIAL_FRAMES {
             let frame = harness.frame(step);
             let stats = frame.stats;
             let label = format!("{keeper:?} frame {step}: {stats:?}");
             support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
-            // The first frame draws whole: the target holds no frame before.
-            if step == 0 {
-                whole_draws = stats.draw_calls;
-            }
             if step < start {
                 continue;
             }
             assert!(
-                stats.draw_calls * 5 < whole_draws,
-                "{label}: {} draws against {whole_draws} for the whole window",
+                stats.draw_calls <= CARD_DRAWS,
+                "{label}: {} draws",
                 stats.draw_calls
             );
             assert_eq!(

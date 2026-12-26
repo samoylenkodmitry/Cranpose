@@ -337,6 +337,7 @@ impl ImageBatch {
 pub(super) struct CachedImageTexture {
     pub(super) bind_groups: ImageBindGroups,
     pub(super) _texture: wgpu::Texture,
+    pub(super) _owner: crate::retired::Owner,
     pub(super) _view: wgpu::TextureView,
     pub(super) bytes: usize,
     pub(super) last_used_frame: u64,

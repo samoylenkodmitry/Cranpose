@@ -12,12 +12,11 @@ use std::{
 
 use cranpose_core::{NodeId, SlotId};
 use cranpose_foundation::lazy::{
-    LazyItemRoots, LazyListIntervalContent, LazyListMeasureConfig, LazyListMeasureResult,
-    LazyListMeasuredItem, LazyListState, SmallNodeVec, measure_lazy_list_with_beyond_bounds_policy,
+    LazyListIntervalContent, LazyListMeasureConfig, LazyListMeasureResult, LazyListMeasuredItem,
+    LazyListState, SmallNodeVec, measure_lazy_list_with_beyond_bounds_policy,
 };
 pub use cranpose_foundation::lazy::{LazyListItemInfo, LazyListLayoutInfo};
 use cranpose_ui_layout::{Axis, Constraints, LinearArrangement, MeasureResult, round_to_px};
-use smallvec::SmallVec;
 use web_time::Instant;
 
 use super::PaddingValues;
@@ -25,7 +24,6 @@ use crate::{
     MemoryHeadroom,
     caret_reveal::{KeyboardRoom, SharedKeyboardRoom},
     composable,
-    layout::MeasuredNode,
     layout_direction::LayoutDirection,
     modifier::Modifier,
     scroll::{OverscrollEffect, ScrollMotionContextKey, scroll_motion_context_for_key},
@@ -199,8 +197,12 @@ pub use grid::{
     GridCells, LazyGridState, LazyHorizontalGrid, LazyHorizontalGridSpec, LazyVerticalGrid,
     LazyVerticalGridSpec, rememberLazyGridState,
 };
-use item_cache::{LazyMeasuredItemCache, end_lazy_cache_pass, note_candidate_miss};
-use item_roots::measure_item_roots;
+use item_cache::{
+    ComposeClock, LazyMeasuredItemCache, end_lazy_cache_pass, log_lazy_item_telemetry,
+    note_candidate_miss, note_repeated_key, remeasure_matched_item, telemetry_now, unchanged_item,
+};
+pub(crate) use item_roots::root_measurements;
+use item_roots::{RootMeasurements, measure_item_roots};
 use placements::push_lazy_list_placements;
 use skipped_slots::{recycle_out_of_reach, recycle_skipped_active_slots};
 pub use staggered::{
@@ -298,18 +300,6 @@ impl<'a> LazyListItemMeasureInputs<'a> {
     }
 }
 
-/// The measurements of all an item's roots, in the order of its roots: what
-/// [`LazyItemRoots::measurements`] holds as `dyn Any`.
-pub(crate) type RootMeasurements = SmallVec<[MeasuredNode; 4]>;
-
-/// The measurement of each of `roots`, when the item holds one for each.
-pub(crate) fn root_measurements(roots: &LazyItemRoots) -> Option<&RootMeasurements> {
-    roots
-        .measurements
-        .as_ref()?
-        .downcast_ref::<RootMeasurements>()
-}
-
 fn measure_lazy_list_item(
     scope: &mut SubcomposeMeasureScopeImpl<'_>,
     index: usize,
@@ -327,8 +317,6 @@ fn measure_lazy_list_item(
         cross_axis_size: inputs.cross_axis_size,
     };
 
-    scope.update_content_type(slot_id, content_type);
-
     // The cache stays borrowed while the slot activates: activating it runs
     // no composition and reads no lazy list cache, so the candidate found
     // here is still the cache's when the slot turns out clean.
@@ -336,6 +324,7 @@ fn measure_lazy_list_item(
     let candidate = candidate_cache.candidate(&item_context);
 
     if let Some(cached) = candidate {
+        scope.update_content_type(slot_id, content_type);
         match scope
             .activate_exact_retained_slot_with_known_children(slot_id, &cached.item.roots.node_ids)
         {
@@ -347,50 +336,64 @@ fn measure_lazy_list_item(
                 cache.record_exact_reuse();
                 return item;
             }
-            Some(RetainedSlotChildren::Remeasure {
-                children,
-                children_match,
-            }) => {
+            Some(RetainedSlotChildren::RemeasureMatched) => {
                 drop(candidate_cache);
-                let mut cache = inputs.measured_item_cache.borrow_mut();
-                cache.record_candidate_hit();
-                cache.remove(index);
-                if children_match {
-                    cache.record_dirty_children();
-                } else {
-                    cache.record_exact_miss();
-                }
-                drop(cache);
+                return remeasure_matched_item(
+                    scope,
+                    inputs.measured_item_cache,
+                    &item_context,
+                    telemetry_now(),
+                );
+            }
+            Some(RetainedSlotChildren::RemeasureChanged(children)) => {
+                drop(candidate_cache);
+                inputs
+                    .measured_item_cache
+                    .borrow_mut()
+                    .record_exact_miss_at(index);
                 return measure_lazy_list_children(
                     scope,
                     children,
                     inputs.measured_item_cache,
                     item_context,
-                    crate::lazy_prefetch::lazy_prefetch_now(),
+                    telemetry_now(),
                 );
             }
             None => {
                 drop(candidate_cache);
-                let mut cache = inputs.measured_item_cache.borrow_mut();
-                cache.record_candidate_hit();
-                cache.record_exact_miss();
-                cache.remove(index);
+                inputs
+                    .measured_item_cache
+                    .borrow_mut()
+                    .record_exact_miss_at(index);
             }
         }
     } else {
         drop(candidate_cache);
+        if note_repeated_key(inputs, index) {
+            return measure_lazy_list_item(scope, index, inputs);
+        }
+        scope.update_content_type(slot_id, content_type);
         note_candidate_miss(inputs.measured_item_cache, index);
         recycle_out_of_reach(scope, inputs, index, slot_id);
     }
 
-    // An item the cache keeps reads no clock: only composing and measuring
-    // one costs time worth recording.
-    let measure_start = crate::lazy_prefetch::lazy_prefetch_now();
-    let Some(root_children) = subcompose_lazy_list_item(scope, index, key, inputs) else {
+    compose_and_measure_lazy_item(scope, key, inputs, item_context)
+}
+
+fn compose_and_measure_lazy_item(
+    scope: &mut SubcomposeMeasureScopeImpl<'_>,
+    key: cranpose_foundation::lazy::LazyLayoutKey,
+    inputs: &LazyListItemMeasureInputs<'_>,
+    item_context: LazyItemMeasureContext,
+) -> LazyListMeasuredItem {
+    // Only read the clock when idle prefetch budgeting or item telemetry asks for it.
+    let clock = ComposeClock::start();
+    let Some(root_children) = subcompose_lazy_list_item(scope, item_context.index, key, inputs)
+    else {
         return LazyListMeasuredItem::new(
-            index,
-            key_slot_id,
-            content_type,
+            item_context.index,
+            item_context.key_slot_id,
+            item_context.content_type,
             1.0,
             0.0,
             Rc::default(),
@@ -400,25 +403,13 @@ fn measure_lazy_list_item(
     let was_reused = scope.was_last_slot_reused().unwrap_or(false);
     inputs.state.record_composition(was_reused);
 
-    let cache = inputs.measured_item_cache.borrow();
-    let has_cached_item = cache.get(&item_context, &root_children).is_some();
-    let mut remove_cache_entry = !has_cached_item && cache.contains_index(index);
-    drop(cache);
-
-    if has_cached_item {
-        if !scope.children_need_relayout(&root_children) {
-            let cache = inputs.measured_item_cache.borrow();
-            if let Some(cached) = cache.get(&item_context, &root_children) {
-                let item = cached.item.clone();
-                drop(cache);
-                return item;
-            }
-            drop(cache);
-        }
-        remove_cache_entry = true;
-    }
-    if remove_cache_entry {
-        inputs.measured_item_cache.borrow_mut().remove(index);
+    if let Some(item) = unchanged_item(
+        scope,
+        inputs.measured_item_cache,
+        &item_context,
+        &root_children,
+    ) {
+        return item;
     }
 
     let item = measure_lazy_list_children(
@@ -426,9 +417,9 @@ fn measure_lazy_list_item(
         root_children,
         inputs.measured_item_cache,
         item_context,
-        measure_start,
+        clock.instant(),
     );
-    crate::lazy_prefetch::record_lazy_item_cost(measure_start);
+    clock.finish();
     item
 }
 
@@ -487,11 +478,11 @@ fn measure_lazy_list_children(
     node_ids: SmallNodeVec,
     measured_item_cache: &Rc<RefCell<LazyMeasuredItemCache>>,
     context: LazyItemMeasureContext,
-    measure_start: Instant,
+    measure_start: Option<Instant>,
 ) -> LazyListMeasuredItem {
     let room = measured_item_cache.borrow_mut().take_room(context.index);
     let (roots, main_axis_size, cross_axis_size) =
-        measure_item_roots(scope, node_ids, room, &context);
+        measure_item_roots(scope, Some(node_ids), room, &context);
     let item = LazyListMeasuredItem::new(
         context.index,
         context.key_slot_id,
@@ -504,17 +495,7 @@ fn measure_lazy_list_children(
     measured_item_cache
         .borrow_mut()
         .insert(item.clone(), context.cross_axis_size);
-    if cranpose_core::DIAGNOSTICS.lazy_item_telemetry.is_set() {
-        let elapsed = crate::lazy_prefetch::elapsed_since(measure_start);
-        log::warn!(
-            "[lazy-item-telemetry] index={} children={} main={:.2} cross={:.2} elapsed_ms={:.2}",
-            context.index,
-            item.roots.node_ids.len(),
-            item.main_axis_size,
-            item.cross_axis_size,
-            elapsed.as_secs_f64() * 1000.0
-        );
-    }
+    log_lazy_item_telemetry(&context, &item, measure_start);
     measured_item_cache.borrow_mut().record_uncached_measure();
     item
 }
@@ -689,10 +670,10 @@ fn measure_list_viewport(
         .begin_pass(frame.axis, frame.item_cross_axis_size, &|slot| {
             scope.slot_is_retained(slot)
         });
-    let near = state.nearest_range();
+    let (first, near) = state.first_item_and_nearest_range();
     if items_count > 0 {
         state.update_scroll_position_if_item_moved(items_count, |slot_id| {
-            content.get_index_by_slot_id_in_range(slot_id, near.clone())
+            content.index_by_last_known(slot_id, first, near.clone())
         });
     }
 

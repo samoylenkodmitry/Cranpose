@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     collect::ChildLayer,
-    frame_graph::{FrameCommandRecorder, UploadMode},
+    frame_graph::FrameCommandRecorder,
     pending_pipelines::RetainedPixels,
     render::admission_gate::AdmissionGate,
     scenes::{LayerIndex, SceneView},
@@ -371,6 +371,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             candidate.scale,
             candidate.frame.grid,
             candidate.shown,
+            self.surface_budget(),
         ) else {
             resolved[candidate.index] = Some(match candidate.mode {
                 PlacementMode::InPlace => Resolved::InPlace,
@@ -487,7 +488,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     ) -> (Vec<usize>, usize) {
         let mut sub_children = Vec::with_capacity(content.children().len());
         let mut max_level = 0;
-        let content_layer = content.layer();
+        let budget = self.surface_budget();
         for (child_index, child) in content.children().iter().enumerate() {
             if composites_nothing(content, child) {
                 continue;
@@ -498,7 +499,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             };
             let pair = (content, child);
             let node = |shown, kind| FgNode {
-                layer: content_layer,
+                layer: content.layer(),
                 parent: Some(parent_id),
                 child_index,
                 scale,
@@ -516,7 +517,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 continue;
             }
             let shown = child_surface_bound(child, frame.snap, scale, target).unwrap_or(visible);
-            let Some(plan) = SurfacePlan::of(pair, scale, frame.grid, shown) else {
+            let Some(plan) = SurfacePlan::of(pair, scale, frame.grid, shown, budget) else {
                 continue;
             };
             if let Some(composite) =
@@ -593,8 +594,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if !draws_nothing(layer.content(child)) || !self.shader_only_atlas_eligible(shader) {
             return None;
         }
-        let z = child.z_index;
-        shader_only_place((layer, child), effect, shader, z, scale, frame, visible)
+        let budget = self.surface_budget();
+        shader_only_place(
+            (layer, child),
+            effect,
+            shader,
+            scale,
+            frame,
+            visible,
+            budget,
+        )
     }
 
     fn shader_only_needs_atlas(
@@ -626,9 +635,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     ) -> fn(LayerRasterCacheKey) -> AdmissionGate {
         if mode == PlacementMode::InPlace {
             AdmissionGate::drawn_in_place
-        } else if scope == SurfaceBatchScope::Single
-            || self.renderer.copy_free == UploadMode::Mapped
-        {
+        } else if scope == SurfaceBatchScope::Single || self.renderer.copy_free.is_mapped() {
             AdmissionGate::rendered
         } else {
             AdmissionGate::copied_out_of_atlas

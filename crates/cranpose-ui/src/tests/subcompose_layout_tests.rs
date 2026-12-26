@@ -277,11 +277,10 @@ fn retained_slot_activation_checks_child_identity_order_and_length() {
                 .activate_exact_retained_slot_with_known_children(SlotId::new(99), expected)
                 .expect("retained slot activates")
             {
-                RetainedSlotChildren::Clean => (expected.iter().copied().collect(), true),
-                RetainedSlotChildren::Remeasure {
-                    children,
-                    children_match,
-                } => (children, children_match),
+                RetainedSlotChildren::Clean | RetainedSlotChildren::RemeasureMatched => {
+                    (expected.iter().copied().collect(), true)
+                }
+                RetainedSlotChildren::RemeasureChanged(children) => (children, false),
             },
             None => (
                 scope.subcompose_roots(SlotId::new(99), (), || {
@@ -408,11 +407,8 @@ fn active_children_follow_last_rendered_placements() {
         Rc::new(|scope, _constraints| scope.layout(0.0, 0.0, Vec::new()));
     let node = SubcomposeLayoutNode::new(Modifier::empty(), Rc::clone(&policy));
 
-    {
-        let mut inner = node.inner.borrow_mut();
-        inner.children = vec![NodeId(11), NodeId(22)];
-        inner.last_placements = Rc::new((33..45).map(NodeId).collect());
-    }
+    node.inner.borrow_mut().children = vec![NodeId(11), NodeId(22)];
+    node.handle().set_active_children((33..45).map(NodeId));
 
     let expected: Vec<_> = (33..45).map(NodeId).collect();
     node.with_active_children(|active| assert_eq!(active, expected.as_slice()));
@@ -449,7 +445,6 @@ fn active_child_storage_is_shared_only_until_the_reader_returns() {
             assert_ne!(changed.as_ptr(), original);
         });
     });
-    assert_eq!(Rc::strong_count(&node.inner.borrow().last_placements), 1);
     let exclusive = node.with_active_children(<[NodeId]>::as_ptr);
     handle.set_active_children([NodeId(9), NodeId(8), NodeId(7)]);
     node.with_active_children(|children| {

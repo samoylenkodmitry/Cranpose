@@ -58,7 +58,8 @@ simulator's and a macOS virtual machine's paravirtual GPU), whether a
 pipeline cache holds pipelines not yet read out (Metal's archive adds, Vulkan's
 data size), one Vulkan memory allocator, naga IR shared through `Arc` and,
 on Linux, the hardware Vulkan drivers loaded directly beside a software
-driver below. `wgpu_hal::vulkan::Device::has_anv_fast_clear_bug`,
+driver (skipping known PCI vendor libraries absent from
+`/sys/bus/pci/devices`) below. `wgpu_hal::vulkan::Device::has_anv_fast_clear_bug`,
 `arm_anv_pass_clear_rects`, and `clear_anv_pass_clear_rects` identify
 Intel Mesa ANV through 26.3.x and issue scissored `vkCmdClearAttachments`
 on un-occluded blended regions over fast clears while keeping `CCS_E`
@@ -439,6 +440,25 @@ and the attributes of the last pointed buffer pointed first, it makes 4,600
 calls a frame where it made 6,475 (headless Chrome at the Mate's viewport),
 with byte-identical pictures. On the Mate in Chrome (8 visits each, one
 session) the median rAF callback went from 13.78 to 13.68 ms.
+
+### WebGL writes a buffer at once
+
+`Queue::write_buffer` puts the bytes into a staging buffer and records a copy,
+which runs before the commands of the next submit. The GL backend emulates the
+staging buffer of WebGL with a block of the page's memory. So each write
+allocated a block, zeroed it, filled it, handed it to `bufferSubData` at the
+submit and kept it until the GPU had passed that submit.
+
+GL takes the bytes with the call itself. The fork's GL queue writes them there
+and then (`Queue::write_buffer` in wgpu-hal), after the commands of all earlier
+submits and before those of the next. The browser gets the same calls with the
+same bytes in the same order. A buffer that was mapped at its creation is
+written so as well when it is unmapped, and its block is freed there. A copy to
+the buffer that waits for the next submit, one of `write_buffer_with`, has to
+land first: `write_buffer` submits what waits and writes then. The staging path
+of `write_buffer` is not part of a page. WebGL fills a new buffer with zeros
+itself, so the fork clears neither the padding of a vertex buffer nor what no
+write reached.
 
 ### Web surfaces can be copied and sampled; the WebGL canvas has no depth
 
@@ -890,6 +910,11 @@ encoders leave the binary; a command that reaches them fails with
 creates no acceleration structure. An engine that builds the fork without
 `wgpu`'s default features, as Cranpose does, gets ray queries and
 acceleration structures only when it names `ray-tracing`.
+
+Such a build has no ray tracing error in `CommandEncoderError` either. A
+command that fails for ray tracing gives `MissingFeatures`, so the texts and
+the copies of `BuildAccelerationStructureError` and `RayTracingPassError`
+leave the binary.
 
 ### naga's SPIR-V writer formats no opcode name
 
