@@ -4,11 +4,11 @@ import assert from "node:assert/strict";
 import { ENABLE_MIRROR } from "./cdp.mjs";
 
 // Answers as the DevTools method that gives them, its parameters and the
-// milliseconds before it.
+// milliseconds before it, or a function that gives such an answer.
 export const NO_ANSWER = ["Fetch.failRequest", { errorReason: "ConnectionReset" }];
 export const WRONG_ANSWER = ["Fetch.fulfillRequest", { responseCode: 503 }];
 export const LATE_ANSWER = ["Fetch.continueRequest", {}, 3_000];
-const OWN_ANSWER = ["Fetch.continueRequest", {}];
+export const OWN_ANSWER = ["Fetch.continueRequest", {}];
 
 const SHOWS_TEXT = "!!document.querySelector('span[data-cranpose-node]')";
 
@@ -16,7 +16,7 @@ const pathOf = url => new URL(url).pathname;
 
 export function pageRequests(cdp, url) {
     let requests = [];
-    let left = [];
+    let left = {};
     cdp.ws.addEventListener("message", ({ data }) => {
         const { method, params } = JSON.parse(data);
         if (method === "Network.requestWillBeSent") {
@@ -26,7 +26,9 @@ export function pageRequests(cdp, url) {
             requests.push({ file, by: callers.find(caller => caller !== pathOf(url)) ?? pathOf(url) });
         }
         if (method !== "Fetch.requestPaused") return;
-        const [answer, how, after = 0] = left.shift() ?? OWN_ANSWER;
+        const file = pathOf(params.request.url);
+        const next = left[Object.keys(left).find(end => file.endsWith(end))]?.shift() ?? OWN_ANSWER;
+        const [answer, how, after = 0] = typeof next === "function" ? next() : next;
         setTimeout(() => cdp.send(answer, { requestId: params.requestId, ...how }), after);
     });
 
@@ -41,14 +43,15 @@ export function pageRequests(cdp, url) {
         return requests.map(({ file }) => file);
     }
 
-    // Opens the page while `answers` get the requests for files that match
-    // `pattern`, one each. A request beyond them goes to the server.
-    async function openWith(pattern, answers) {
-        left = [...answers];
-        await cdp.send("Fetch.enable", { patterns: [{ urlPattern: pattern }] });
+    // Opens the page while `answers`, a list for each end of a file's path, get
+    // the requests for such files, one each. A request beyond them goes to the
+    // server.
+    async function openWith(answers) {
+        left = answers;
+        await cdp.send("Fetch.enable", { patterns: Object.keys(left).map(end => ({ urlPattern: `*${end}` })) });
         const files = await open();
         await cdp.send("Fetch.disable");
-        assert.equal(left.length, 0, `the page asks for ${pattern}`);
+        for (const [end, unasked] of Object.entries(left)) assert.equal(unasked.length, 0, `the page asks for ${end}`);
         return files;
     }
 

@@ -167,7 +167,7 @@ fn write_arboard(
     if let Some(text) = &data.text {
         return clipboard
             .set()
-            .text(text)
+            .text(text.as_str())
             .map_err(|error| ClipboardError::Failed(error.to_string()));
     }
     Err(ClipboardError::Empty)

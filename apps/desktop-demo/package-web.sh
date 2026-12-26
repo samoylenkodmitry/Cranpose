@@ -72,12 +72,12 @@ module_hash="$(sha256 "$MODULE_FILE")"
 wasm_hash="$(sha256 "$WASM_FILE")"
 snippet_hash="$(hash_snippets "$PACKAGE_DIR")"
 glsl_hash="$(if [ -f "$GLSL_FILE" ]; then sha256 "$GLSL_FILE"; fi)"
-bundle_hash="$(printf '%s%s%s%s' "$module_hash" "$wasm_hash" "$snippet_hash" "$glsl_hash" | sha256)"
+webgpu_hash="$(if [ -f "$WEBGPU_FILE" ]; then sha256 "$WEBGPU_FILE"; fi)"
+bundle_hash="$(printf '%s%s%s%s%s' "$module_hash" "$wasm_hash" "$snippet_hash" "$glsl_hash" "$webgpu_hash" | sha256)"
 bundle_relative="assets/$bundle_hash"
 bundle_dir="$OUTPUT_DIR/$bundle_relative"
 
 mkdir -p "$bundle_dir"
-cp "$INDEX_HTML" "$OUTPUT_DIR/index.html"
 cp "$FAVICON_FILE" "$OUTPUT_DIR/favicon.svg"
 cp "$TOUCH_ICON_FILE" "$OUTPUT_DIR/apple-touch-icon.png"
 cp "$MODULE_FILE" "$bundle_dir/desktop_app.js"
@@ -107,6 +107,23 @@ if [ "$has_cpu" -eq 1 ]; then
         cp -R "$CPU_DIR/snippets" "$cpu_bundle_dir/snippets"
     fi
 fi
+
+# The page names the files of its own build, so it loads them without a question
+# about their names. A build without the CPU module has null in its place.
+if [ "$has_cpu" -eq 1 ]; then
+    cpu_names="s|\./pkg/cpu/|./$cpu_bundle_relative/|g"
+    cpu_early=(--cpu "$OUTPUT_DIR/$cpu_bundle_relative/desktop_app_bg.wasm")
+else
+    cpu_names="s|= .*\./pkg/cpu/.*|= null;|"
+    cpu_early=()
+fi
+sed -e "$cpu_names" -e "s|\./pkg/|./$bundle_relative/|g" "$INDEX_HTML" > "$OUTPUT_DIR/index.html"
+"$SCRIPT_DIR/../../scripts/web/request_early.sh" "$SCRIPT_DIR/../.." \
+    --per-build ${cpu_early[@]+"${cpu_early[@]}"} \
+    "$OUTPUT_DIR/index.html" \
+    "$bundle_dir/desktop_app_bg.wasm" \
+    "$bundle_dir/first_screen_glsl.txt" \
+    "$bundle_dir/first_screen_webgpu.json"
 
 VIDEO_ASSETS_DIR="$SCRIPT_DIR/../player-demo/assets"
 if [ -d "$VIDEO_ASSETS_DIR" ]; then

@@ -5,11 +5,13 @@
 # <links> is where the build puts the WebGL programs of the first screen, and
 # <pipelines> where it puts the WebGPU ones. A page on WebGL then asks for the
 # first too, and a first start on WebGPU for the second. A page whose build wrote
-# neither file asks for the module alone.
+# neither file asks for the module alone. --cpu names the module of a page that
+# has a second one for browsers without a GPU. --per-build is for files whose names
+# change with each build: the browser then takes its copy without a question.
 set -euo pipefail
 
-if [ "$#" -lt 3 ] || [ "$#" -gt 5 ]; then
-    echo "usage: $0 <repo-root> <document> <module> [<links> [<pipelines>]]" >&2
+if [ "$#" -lt 3 ]; then
+    echo "usage: $0 <repo-root> [--per-build] [--cpu <cpu-module>] <document> <module> [<links> [<pipelines>]]" >&2
     exit 2
 fi
 
