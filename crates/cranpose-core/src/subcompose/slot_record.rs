@@ -56,9 +56,7 @@ impl SlotRecord {
 
     pub(super) fn remove_node(&mut self, node_id: NodeId) {
         if let Some(nodes) = self.nodes.as_mut() {
-            if let Some(index) = nodes.iter().position(|candidate| *candidate == node_id) {
-                nodes.remove(index);
-            }
+            nodes.retain(|candidate| *candidate != node_id);
             if nodes.is_empty() {
                 self.nodes = None;
                 self.scopes = None;
@@ -83,19 +81,26 @@ impl SlotRecord {
         node_id: NodeId,
         composition: Option<Rc<SlotsHost>>,
         callback: Option<CallbackHolder>,
-    ) {
+    ) -> Option<Rc<SlotsHost>> {
         let nodes = self.nodes.get_or_insert_default();
         if !nodes.contains(&node_id) {
             nodes.push(node_id);
         }
         self.capture_key = None;
         self.composed_generation = None;
-        if composition.is_some() {
-            self.composition = composition;
-        }
+        let displaced = if let Some(new_host) = composition {
+            self.composition.replace(new_host).filter(|old| {
+                self.composition
+                    .as_ref()
+                    .is_none_or(|cur| !Rc::ptr_eq(old, cur))
+            })
+        } else {
+            None
+        };
         if callback.is_some() {
             self.callback = callback;
         }
+        displaced
     }
 }
 

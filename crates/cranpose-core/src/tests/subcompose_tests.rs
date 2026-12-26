@@ -613,34 +613,6 @@ fn moving_last_reusable_node_transfers_slot_composition() {
 }
 
 #[test]
-fn reusable_pool_removal_tolerates_missing_slot_count() {
-    let mut state = SubcomposeState::default();
-    let slot = SlotId::new(1);
-    state.pool.push(None, slot, [NodeId(10)]);
-    state.reusable_count = 1;
-
-    let removed = state.remove_from_reusable_pools(NodeId(10));
-
-    assert_eq!(removed, Some(slot));
-    assert_eq!(state.pool.untyped_len(), 0);
-    assert_eq!(state.reusable_count, 0);
-}
-
-#[test]
-fn typed_reusable_pool_removal_tolerates_missing_slot_count() {
-    let mut state = SubcomposeState::default();
-    let slot = SlotId::new(1);
-    state.pool.push(Some(7), slot, [NodeId(10)]);
-    state.reusable_count = 1;
-
-    let removed = state.remove_from_reusable_pools(NodeId(10));
-
-    assert_eq!(removed, Some(slot));
-    assert_eq!(state.pool.type_count(), 0);
-    assert_eq!(state.reusable_count, 0);
-}
-
-#[test]
 fn a_slot_is_retained_while_active_or_in_the_reuse_pool() {
     let mut pooled = SubcomposeState::default();
     let slot = SlotId::new(1);

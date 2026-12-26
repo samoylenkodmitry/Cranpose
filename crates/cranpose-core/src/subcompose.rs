@@ -15,11 +15,15 @@ use crate::{
 };
 
 mod active_slots;
+mod disposal;
+mod node_owner;
 mod reuse_pool;
 mod slot_record;
 mod slot_reuse_policy;
 
 use active_slots::ActiveSlots;
+pub use disposal::SubcomposeDisposal;
+use node_owner::{NodeOwner, PoolReactivation, SlotReuseStatus};
 use reuse_pool::ReusePool;
 use slot_record::{RetainedCaptureKey, SlotRecord};
 pub use slot_reuse_policy::{
@@ -57,51 +61,25 @@ pub struct ExactSlotActivation<'a> {
     pub was_recycled: bool,
 }
 
-/// Evicted roots and the slot state that stays alive until their nodes are disposed.
-/// Pass this batch to [`crate::Composer::dispose_subcomposed_nodes`].
-#[derive(Default)]
-pub struct SubcomposeDisposal {
-    pub(crate) nodes: Vec<NodeId>,
-    pub(crate) slot_hosts: Vec<Rc<SlotsHost>>,
-}
-
-impl SubcomposeDisposal {
-    /// Returns the roots awaiting disposal.
-    ///
-    /// ```
-    /// use cranpose_core::SubcomposeState;
-    /// let mut state = SubcomposeState::default();
-    /// let disposed = state.finish_pass();
-    /// assert!(disposed.nodes().is_empty());
-    /// ```
-    pub fn nodes(&self) -> &[NodeId] {
-        &self.nodes
-    }
-
-    fn append(&mut self, mut other: Self) {
-        self.nodes.append(&mut other.nodes);
-        self.slot_hosts.append(&mut other.slot_hosts);
-    }
-}
-
 /// Tracks the state of nodes produced by subcomposition, enabling reuse between
 /// measurement passes.
 pub struct SubcomposeState {
     slots: HashMap<SlotId, SlotRecord>,
-    node_to_slot: HashMap<NodeId, SlotId>,
+    node_owners: HashMap<NodeId, NodeOwner>,
     active: ActiveSlots,
-    /// The running pass, counted from one: a slot activated in it has it as
-    /// its `active_pass`.
+    // The running pass, counted from one: a slot activated in it has it as
+    // its `active_pass`.
     pass: u64,
     pool: ReusePool,
     precomposed_nodes: HashMap<SlotId, Vec<NodeId>>,
+    pending_disposed_slot_hosts: Vec<Rc<SlotsHost>>,
     policy: Box<dyn SlotReusePolicy>,
     pub(crate) reusable_count: usize,
     pub(crate) precomposed_count: usize,
     last_slot_reused: Option<bool>,
     content_generation: std::cell::Cell<u64>,
-    /// The content generation from which slots compose under changed
-    /// static composition locals; zero while none changed.
+    // The content generation from which slots compose under changed
+    // static composition locals; zero while none changed.
     locals_generation: std::cell::Cell<u64>,
 }
 
@@ -109,7 +87,7 @@ impl fmt::Debug for SubcomposeState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SubcomposeState")
             .field("slots_count", &self.slots.len())
-            .field("node_to_slot", &self.node_to_slot)
+            .field("node_owners", &self.node_owners)
             .field("active", &self.active)
             .field("reusable_by_type_count", &self.pool.type_count())
             .field("reusable_untyped_count", &self.pool.untyped_len())
@@ -131,11 +109,12 @@ impl SubcomposeState {
     pub fn new(policy: Box<dyn SlotReusePolicy>) -> Self {
         Self {
             slots: HashMap::default(),
-            node_to_slot: HashMap::default(),
+            node_owners: HashMap::default(),
             active: ActiveSlots::default(),
             pass: 1,
             pool: ReusePool::new(),
             precomposed_nodes: HashMap::default(),
+            pending_disposed_slot_hosts: Vec::new(),
             policy,
             reusable_count: 0,
             precomposed_count: 0,
@@ -216,8 +195,10 @@ impl SubcomposeState {
     /// Descendants must be resolved to their slot root by the caller. Reusable
     /// and removed slots are excluded.
     pub fn active_slot_for_node(&self, node_id: NodeId) -> Option<SlotId> {
-        let slot = *self.node_to_slot.get(&node_id)?;
-        self.slot_is_active(slot).then_some(slot)
+        match self.node_owners.get(&node_id) {
+            Some(&NodeOwner::Active(slot)) => Some(slot),
+            _ => None,
+        }
     }
 
     /// Starts a new subcompose pass.
@@ -242,13 +223,13 @@ impl SubcomposeState {
 
     /// Moves an active slot out of the rendered set and into the reusable pool.
     pub fn recycle_active_slot(&mut self, slot_id: SlotId) -> SubcomposeDisposal {
-        self.recycle_active_slot_internal(slot_id, false)
+        self.recycle_active_slot_internal(slot_id, PoolReactivation::Standard)
     }
 
     /// Like `recycle_active_slot`, for a slot that was composed ahead of need. The slot can be
     /// reactivated as it was when its id is asked for again, unless its effects were forgotten.
     pub fn recycle_prefetched_active_slot(&mut self, slot_id: SlotId) -> SubcomposeDisposal {
-        self.recycle_active_slot_internal(slot_id, true)
+        self.recycle_active_slot_internal(slot_id, PoolReactivation::Exact)
     }
 
     /// Recycles every active slot that `predicate` accepts and that the current pass has not used.
@@ -270,9 +251,10 @@ impl SubcomposeState {
             stays
         });
         let mut disposed = SubcomposeDisposal::default();
+        self.flush_pending_slot_hosts(&mut disposed);
         for slot in slots {
-            self.move_slot_to_reusable(slot, false);
-            disposed.append(self.enforce_reusable_pool_limits());
+            self.move_slot_to_reusable(slot, PoolReactivation::Standard, &mut disposed);
+            self.enforce_reusable_pool_limits(&mut disposed);
         }
         disposed
     }
@@ -280,13 +262,16 @@ impl SubcomposeState {
     fn recycle_active_slot_internal(
         &mut self,
         slot_id: SlotId,
-        allow_exact_reactivation: bool,
+        mode: PoolReactivation,
     ) -> SubcomposeDisposal {
+        let mut disposed = SubcomposeDisposal::default();
+        self.flush_pending_slot_hosts(&mut disposed);
         if !self.active.remove(slot_id) {
-            return SubcomposeDisposal::default();
+            return disposed;
         }
-        self.move_slot_to_reusable(slot_id, allow_exact_reactivation);
-        self.enforce_reusable_pool_limits()
+        self.move_slot_to_reusable(slot_id, mode, &mut disposed);
+        self.enforce_reusable_pool_limits(&mut disposed);
+        disposed
     }
 
     /// Finishes a subcompose pass, disposing slots that were not used.
@@ -296,6 +281,7 @@ impl SubcomposeState {
         for (slot, node_id) in self.pool.end_pass() {
             self.dispose_reusable_node(slot, node_id, &mut disposed);
         }
+        self.flush_pending_slot_hosts(&mut disposed);
         disposed
     }
 
@@ -373,7 +359,7 @@ impl SubcomposeState {
     /// A pending precomposition means the retained mapping is about to be
     /// superseded, so clean-slot reuse must reject and compose.
     pub fn has_pending_precompositions(&self, slot_id: SlotId) -> bool {
-        self.precomposed_nodes.contains_key(&slot_id)
+        self.precomposed_count != 0 && self.precomposed_nodes.contains_key(&slot_id)
     }
 
     /// Whether the slot's stored capture key equals `key`. A missing key never
@@ -408,9 +394,9 @@ impl SubcomposeState {
         })
     }
 
-    /// Activates `slot_id` as it was away from the cursor: active further on,
-    /// or waiting in the reuse pool to be reactivated as it was. Returns
-    /// whether it came from the pool.
+    // Activates `slot_id` as it was away from the cursor: active further on,
+    // or waiting in the reuse pool to be reactivated as it was. Returns
+    // whether it came from the pool.
     fn reactivate_exact_slot(&mut self, slot_id: SlotId) -> Option<bool> {
         let active_position = self.active.position(slot_id);
         let record = self.slots.get(&slot_id)?;
@@ -423,15 +409,14 @@ impl SubcomposeState {
                 scope.reactivate();
             }
             for &node in &nodes {
-                let _ = self.remove_from_reusable_pools(node);
+                if self.node_owners.get(&node) == Some(&NodeOwner::Reusable(slot_id)) {
+                    let _: Option<SlotId> = self.pool.remove_node(node);
+                    self.decrement_reusable_slot(slot_id);
+                }
+                self.node_owners.insert(node, NodeOwner::Active(slot_id));
             }
         }
-        self.mark_slot_active(slot_id, true);
-        if self.precomposed_count != 0 {
-            for &node in &nodes {
-                self.remove_node_from_precomposed(node);
-            }
-        }
+        self.mark_slot_active(slot_id, SlotReuseStatus::Reused);
         Some(active_position.is_none())
     }
 
@@ -447,135 +432,132 @@ impl SubcomposeState {
             scope.reactivate();
         }
         let record = self.slots.entry(slot_id).or_default();
-        let was_reused = record.nodes.is_some();
-        let needs_node_update = record.nodes.as_deref() != Some(node_ids)
-            || (record.reusable_nodes | self.precomposed_count) != 0;
+        let reuse_status = if record.live || record.nodes.is_some() {
+            SlotReuseStatus::Reused
+        } else {
+            SlotReuseStatus::Fresh
+        };
+        let current_nodes = record.nodes.as_deref().unwrap_or(&[]);
+        let needs_node_update = !record.live || current_nodes != node_ids;
         let held_scopes = record.scopes.get_or_insert_default();
         held_scopes.clear();
         held_scopes.extend_from_slice(scopes);
         if needs_node_update {
             self.replace_slot_nodes(slot_id, node_ids);
         }
-        self.mark_slot_active(slot_id, was_reused);
+        self.mark_slot_active(slot_id, reuse_status);
     }
 
-    fn remove_node_from_precomposed(&mut self, node_id: NodeId) {
-        let mut removed = 0usize;
-        self.precomposed_nodes.retain(|_, nodes| {
-            let before = nodes.len();
-            nodes.retain(|candidate| *candidate != node_id);
-            removed += before - nodes.len();
-            !nodes.is_empty()
-        });
-        self.precomposed_count = self.precomposed_count.saturating_sub(removed);
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn detach_node_from_pools(&mut self, node_id: NodeId) {
-        if self.reusable_count != 0 {
-            let _: Option<SlotId> = self.remove_from_reusable_pools(node_id);
-        }
-        if self.precomposed_count != 0 {
-            self.remove_node_from_precomposed(node_id);
+    #[inline]
+    fn flush_pending_slot_hosts(&mut self, disposed: &mut SubcomposeDisposal) {
+        if !self.pending_disposed_slot_hosts.is_empty() {
+            disposed
+                .slot_hosts
+                .append(&mut self.pending_disposed_slot_hosts);
         }
     }
 
-    #[cold]
-    #[inline(never)]
-    fn detach_node_from_slot_record(&mut self, slot_id: SlotId, node_id: NodeId) {
+    fn prune_abandoned_slot(&mut self, slot_id: SlotId) {
+        if let Some(host) = self.prune_slot_if_unused(slot_id) {
+            self.pending_disposed_slot_hosts.push(host);
+        }
+    }
+
+    fn detach_record_node(&mut self, slot_id: SlotId, node_id: NodeId) {
         if let Some(record) = self.slots.get_mut(&slot_id) {
             record.exact_reactivation = false;
             record.remove_node(node_id);
         }
     }
 
-    fn transfer_node_owner(&mut self, node_id: NodeId, target_slot: SlotId) {
-        if (self.reusable_count | self.precomposed_count) != 0 {
-            self.detach_node_from_pools(node_id);
-        }
-        if let Some(prev_slot) = self.node_to_slot.insert(node_id, target_slot)
-            && prev_slot != target_slot
-        {
-            self.detach_node_from_slot_record(prev_slot, node_id);
-        }
-    }
-
     #[cold]
     #[inline(never)]
-    fn restore_node_mapping(
-        node_to_slot: &mut HashMap<NodeId, SlotId>,
+    fn cleanup_detached_owner(
+        &mut self,
         node_id: NodeId,
-        owner: SlotId,
+        previous: NodeOwner,
+        keep_slot: Option<SlotId>,
     ) {
-        node_to_slot.insert(node_id, owner);
-    }
-
-    #[inline]
-    fn take_owned_node_mapping(
-        node_to_slot: &mut HashMap<NodeId, SlotId>,
-        slot: SlotId,
-        node_id: NodeId,
-    ) -> bool {
-        match node_to_slot.remove(&node_id) {
-            Some(owner) if owner == slot => true,
-            Some(other) => {
-                Self::restore_node_mapping(node_to_slot, node_id, other);
-                false
+        let old_slot = previous.slot();
+        match previous {
+            NodeOwner::Active(_) | NodeOwner::Claimed(_) => {
+                self.detach_record_node(old_slot, node_id);
             }
-            None => false,
+            NodeOwner::Reusable(_) => {
+                let _: Option<SlotId> = self.pool.remove_node(node_id);
+                self.decrement_reusable_slot(old_slot);
+                self.detach_record_node(old_slot, node_id);
+            }
+            NodeOwner::Precomposed(_) => {
+                if let Some(nodes) = self.precomposed_nodes.get_mut(&old_slot) {
+                    nodes.retain(|candidate| *candidate != node_id);
+                    if nodes.is_empty() {
+                        self.precomposed_nodes.remove(&old_slot);
+                    }
+                }
+                self.precomposed_count = self.precomposed_count.saturating_sub(1);
+            }
+        }
+        if keep_slot != Some(old_slot) {
+            self.prune_abandoned_slot(old_slot);
         }
     }
 
-    #[cold]
-    #[inline(never)]
-    fn remove_replaced_slot_nodes_from_pools(&mut self, slot_id: SlotId, node_ids: &[NodeId]) {
-        let mut stale_pooled = SmallVec::<[NodeId; 4]>::new();
-        if let Some(previous) = self
-            .slots
-            .get(&slot_id)
-            .and_then(|record| record.nodes.as_ref())
-        {
-            for &old_node in previous {
-                if !node_ids.contains(&old_node)
-                    && self.node_to_slot.get(&old_node) == Some(&slot_id)
-                {
-                    stale_pooled.push(old_node);
+    fn release_slot_nodes(&mut self, slot_id: SlotId, nodes: &[NodeId]) {
+        for &old_node in nodes {
+            if let Some(previous) = self.node_owners.remove(&old_node) {
+                debug_assert_eq!(previous.slot(), slot_id);
+                if matches!(previous, NodeOwner::Reusable(_)) {
+                    let _: Option<SlotId> = self.pool.remove_node(old_node);
+                    self.decrement_reusable_slot(slot_id);
                 }
             }
-        }
-        for old_node in stale_pooled {
-            let _: Option<SlotId> = self.remove_from_reusable_pools(old_node);
         }
     }
 
     #[cold]
     #[inline(never)]
     fn replace_slot_nodes(&mut self, slot_id: SlotId, node_ids: &[NodeId]) {
-        if self.reusable_count != 0 {
-            self.remove_replaced_slot_nodes_from_pools(slot_id, node_ids);
-        }
-        let Some(record) = self.slots.get_mut(&slot_id) else {
-            return;
-        };
-        if let Some(previous) = record.nodes.as_ref() {
-            for &old_node in previous {
-                if !node_ids.contains(&old_node) {
-                    let _: bool =
-                        Self::take_owned_node_mapping(&mut self.node_to_slot, slot_id, old_node);
+        if let Some(record) = self.slots.get(&slot_id)
+            && record.reusable_nodes == 0
+            && record.nodes.as_deref().unwrap_or(&[]) == node_ids
+        {
+            for &node in node_ids {
+                if let Some(owner) = self.node_owners.get_mut(&node) {
+                    *owner = NodeOwner::Active(slot_id);
                 }
             }
+            return;
         }
-        let nodes = record.nodes.get_or_insert_default();
-        nodes.clear();
-        nodes.extend_from_slice(node_ids);
+        let Some(mut reused_vec) = self
+            .slots
+            .get_mut(&slot_id)
+            .map(|record| record.nodes.take().unwrap_or_default())
+        else {
+            return;
+        };
+        self.release_slot_nodes(slot_id, &reused_vec);
+        reused_vec.clear();
+        if reused_vec.capacity() < node_ids.len() {
+            reused_vec.reserve_exact(node_ids.len());
+        }
         for &node in node_ids {
-            self.transfer_node_owner(node, slot_id);
+            match self.node_owners.insert(node, NodeOwner::Active(slot_id)) {
+                Some(NodeOwner::Active(owner)) if owner == slot_id => continue,
+                Some(previous) => self.cleanup_detached_owner(node, previous, Some(slot_id)),
+                None => {}
+            }
+            reused_vec.push(node);
+        }
+        if !reused_vec.is_empty()
+            && let Some(record) = self.slots.get_mut(&slot_id)
+        {
+            record.nodes = Some(reused_vec);
         }
     }
 
-    fn mark_slot_active(&mut self, slot_id: SlotId, was_reused: bool) {
-        self.last_slot_reused = Some(was_reused);
+    fn mark_slot_active(&mut self, slot_id: SlotId, reuse_status: SlotReuseStatus) {
+        self.last_slot_reused = Some(reuse_status.as_bool());
         let pass = self.pass;
         let record = self.record(slot_id);
         record.live = true;
@@ -588,6 +570,14 @@ impl SubcomposeState {
     /// Stores a precomposed node for the provided slot. Precomposed nodes stay
     /// detached from the tree until they are activated by `register_active`.
     pub fn register_precomposed(&mut self, slot_id: SlotId, node_id: NodeId) {
+        match self
+            .node_owners
+            .insert(node_id, NodeOwner::Precomposed(slot_id))
+        {
+            Some(NodeOwner::Precomposed(owner)) if owner == slot_id => return,
+            Some(previous) => self.cleanup_detached_owner(node_id, previous, Some(slot_id)),
+            None => {}
+        }
         self.precomposed_nodes
             .entry(slot_id)
             .or_default()
@@ -618,25 +608,17 @@ impl SubcomposeState {
     }
 
     fn prune_slot_if_unused(&mut self, slot_id: SlotId) -> Option<Rc<SlotsHost>> {
-        if self.slot_is_retained(slot_id) {
+        let record = self.slots.get(&slot_id)?;
+        if record.live || record.nodes.is_some() || self.has_pending_precompositions(slot_id) {
             return None;
         }
-
-        debug_assert!(
-            self.slot_nodes(slot_id).is_none(),
-            "inactive slot {slot_id:?} still has mapped nodes",
+        debug_assert_eq!(
+            record.reusable_nodes, 0,
+            "inactive slot {slot_id:?} without mapped nodes still counts reusable nodes",
         );
-
-        let host = self
-            .slots
+        self.slots
             .remove(&slot_id)
-            .and_then(|record| record.composition);
-        if self.precomposed_count != 0
-            && let Some(nodes) = self.precomposed_nodes.remove(&slot_id)
-        {
-            self.precomposed_count = self.precomposed_count.saturating_sub(nodes.len());
-        }
-        host
+            .and_then(|record| record.composition)
     }
 
     /// Returns the node that previously rendered this slot, if it is still
@@ -654,7 +636,12 @@ impl SubcomposeState {
             .slot_nodes(slot_id)
             .and_then(|nodes| nodes.first().copied())
         {
-            let _ = self.remove_from_reusable_pools(node_id);
+            if self.node_owners.get(&node_id) == Some(&NodeOwner::Reusable(slot_id)) {
+                let _: Option<SlotId> = self.pool.remove_node(node_id);
+                self.decrement_reusable_slot(slot_id);
+                self.node_owners
+                    .insert(node_id, NodeOwner::Claimed(slot_id));
+            }
             self.clear_exact_reactivation(slot_id);
             return Some((node_id, false));
         }
@@ -668,31 +655,37 @@ impl SubcomposeState {
             .and_then(|content_type| pool.take(Some(content_type), accepts))
             .or_else(|| pool.take(None, accepts))?;
         self.decrement_reusable_slot(old_slot);
-        self.move_node_to_slot(node_id, old_slot, slot_id);
+        self.move_reusable_node_to_slot(node_id, old_slot, slot_id);
         Some((node_id, true))
     }
 
-    fn remove_from_reusable_pools(&mut self, node_id: NodeId) -> Option<SlotId> {
-        let slot = self.pool.remove_node(node_id)?;
-        self.decrement_reusable_slot(slot);
-        Some(slot)
-    }
-
-    fn move_node_to_slot(&mut self, node_id: NodeId, old_slot: SlotId, new_slot: SlotId) {
+    fn move_reusable_node_to_slot(&mut self, node_id: NodeId, old_slot: SlotId, new_slot: SlotId) {
+        let previous = self
+            .node_owners
+            .insert(node_id, NodeOwner::Claimed(new_slot));
+        debug_assert_eq!(previous, Some(NodeOwner::Reusable(old_slot)));
+        let _: Option<NodeOwner> = previous;
         if old_slot == new_slot {
+            self.clear_exact_reactivation(new_slot);
             return;
         }
 
-        self.transfer_node_owner(node_id, new_slot);
-        let (composition, callback, remove_old) = self
-            .slots
-            .get_mut(&old_slot)
-            .map_or((None, None, false), SlotRecord::take_transfer_parts);
+        let (composition, callback, remove_old) =
+            self.slots
+                .get_mut(&old_slot)
+                .map_or((None, None, false), |record| {
+                    record.remove_node(node_id);
+                    record.take_transfer_parts()
+                });
         if remove_old {
             let _: Option<SlotRecord> = self.slots.remove(&old_slot);
         }
-        self.record(new_slot)
-            .install_transferred_node(node_id, composition, callback);
+        if let Some(displaced) =
+            self.record(new_slot)
+                .install_transferred_node(node_id, composition, callback)
+        {
+            self.pending_disposed_slot_hosts.push(displaced);
+        }
     }
 
     /// Moves active slots starting from `start_index` to the reusable bucket.
@@ -702,8 +695,10 @@ impl SubcomposeState {
         &mut self,
         start_index: usize,
     ) -> SubcomposeDisposal {
+        let mut disposed = SubcomposeDisposal::default();
+        self.flush_pending_slot_hosts(&mut disposed);
         if start_index >= self.active_slots_count() {
-            return SubcomposeDisposal::default();
+            return disposed;
         }
 
         let retain = self
@@ -715,15 +710,23 @@ impl SubcomposeState {
                 retained.push(slot);
                 continue;
             }
-            self.move_slot_to_reusable(slot, false);
+            self.move_slot_to_reusable(slot, PoolReactivation::Standard, &mut disposed);
         }
         self.active.extend(retained.into_iter().rev());
 
-        self.enforce_reusable_pool_limits()
+        self.enforce_reusable_pool_limits(&mut disposed);
+        disposed
     }
 
-    fn move_slot_to_reusable(&mut self, slot: SlotId, allow_exact_reactivation: bool) {
-        let record = self.slots.entry(slot).or_default();
+    fn move_slot_to_reusable(
+        &mut self,
+        slot: SlotId,
+        mode: PoolReactivation,
+        disposed: &mut SubcomposeDisposal,
+    ) {
+        let Some(record) = self.slots.get_mut(&slot) else {
+            return;
+        };
         record.live = false;
         record.active_pass = 0;
         for scope in record.scopes.iter().flatten() {
@@ -733,68 +736,60 @@ impl SubcomposeState {
             .composition
             .as_ref()
             .is_some_and(|host| host.forget_effects());
-        record.exact_reactivation = allow_exact_reactivation && !forgot_effects;
 
+        let Some(nodes) = record.nodes.as_deref() else {
+            record.exact_reactivation = false;
+            if let Some(host) = self.prune_slot_if_unused(slot) {
+                disposed.slot_hosts.push(host);
+            }
+            return;
+        };
+        debug_assert!(!nodes.is_empty(), "slot record nodes must not be Some([])");
+
+        record.exact_reactivation = mode == PoolReactivation::Exact && !forgot_effects;
         let content_type = record.content_type;
-        let nodes = record.nodes.as_deref().unwrap_or_default();
+        for &node in nodes {
+            let previous = self.node_owners.insert(node, NodeOwner::Reusable(slot));
+            debug_assert_eq!(previous, Some(NodeOwner::Active(slot)));
+            let _: Option<NodeOwner> = previous;
+        }
         record.reusable_nodes += nodes.len();
         self.reusable_count += nodes.len();
         self.pool.push(content_type, slot, nodes.iter().copied());
     }
 
-    fn enforce_reusable_pool_limits(&mut self) -> SubcomposeDisposal {
-        let mut disposed = SubcomposeDisposal::default();
+    fn enforce_reusable_pool_limits(&mut self, disposed: &mut SubcomposeDisposal) {
         for (slot, node_id) in self.pool.take_excess() {
-            self.dispose_reusable_node(slot, node_id, &mut disposed);
+            self.dispose_reusable_node(slot, node_id, disposed);
         }
-        disposed
     }
 
-    /// Disposes `node_id`, which waited in a reuse pool for `slot`.
+    // Disposes `node_id`, which waited in a reuse pool for `slot`.
     fn dispose_reusable_node(
         &mut self,
         slot: SlotId,
         node_id: NodeId,
         disposed: &mut SubcomposeDisposal,
     ) {
+        let is_owned_reusable = self.node_owners.get(&node_id) == Some(&NodeOwner::Reusable(slot));
+        debug_assert!(
+            is_owned_reusable,
+            "pool entry ({slot:?}, {node_id:?}) must match NodeOwner::Reusable",
+        );
+        if !is_owned_reusable {
+            return;
+        }
+        self.node_owners.remove(&node_id);
         self.reusable_count = self.reusable_count.saturating_sub(1);
-        let owned = Self::take_owned_node_mapping(&mut self.node_to_slot, slot, node_id);
-        let mut prune_slot = true;
-        let mut remove_record = false;
         if let Some(record) = self.slots.get_mut(&slot) {
             record.reusable_nodes = record.reusable_nodes.saturating_sub(1);
             record.exact_reactivation = false;
-            if owned {
-                record.remove_node(node_id);
-            }
-            if record.live || record.reusable_nodes != 0 {
-                prune_slot = false;
-            } else {
-                debug_assert!(
-                    record.nodes.is_none(),
-                    "inactive slot {slot:?} still has mapped nodes",
-                );
-                remove_record = true;
-            }
+            record.remove_node(node_id);
         }
-        if remove_record
-            && let Some(host) = self
-                .slots
-                .remove(&slot)
-                .and_then(|record| record.composition)
-        {
+        if let Some(host) = self.prune_slot_if_unused(slot) {
             disposed.slot_hosts.push(host);
         }
-        let pruned = prune_slot;
-        if pruned
-            && self.precomposed_count != 0
-            && let Some(nodes) = self.precomposed_nodes.remove(&slot)
-        {
-            self.precomposed_count = self.precomposed_count.saturating_sub(nodes.len());
-        }
-        if owned {
-            disposed.nodes.push(node_id);
-        }
+        disposed.nodes.push(node_id);
     }
 
     /// Returns a snapshot of currently reusable nodes.
@@ -935,24 +930,36 @@ impl SubcomposeState {
     /// current pass and returns their identifiers for disposal.
     pub fn drain_inactive_precomposed(&mut self) -> SubcomposeDisposal {
         let mut disposed = SubcomposeDisposal::default();
-        let mut empty_slots = Vec::new();
-        for (slot, nodes) in &self.precomposed_nodes {
-            if !self.slot_active_in_pass(*slot) {
-                disposed.nodes.extend(nodes.iter().copied());
-                empty_slots.push(*slot);
+        self.flush_pending_slot_hosts(&mut disposed);
+        if self.precomposed_count == 0 {
+            return disposed;
+        }
+        let empty_slots: SmallVec<[SlotId; 4]> = self
+            .precomposed_nodes
+            .keys()
+            .copied()
+            .filter(|slot| !self.slot_active_in_pass(*slot))
+            .collect();
+        for slot in empty_slots {
+            if let Some(nodes) = self.precomposed_nodes.remove(&slot) {
+                for node in nodes {
+                    let previous = self.node_owners.remove(&node);
+                    debug_assert_eq!(previous, Some(NodeOwner::Precomposed(slot)));
+                    let _: Option<NodeOwner> = previous;
+                    self.precomposed_count = self.precomposed_count.saturating_sub(1);
+                    disposed.nodes.push(node);
+                }
+            }
+            if let Some(host) = self.prune_slot_if_unused(slot) {
+                disposed.slot_hosts.push(host);
             }
         }
-        for slot in empty_slots {
-            self.precomposed_nodes.remove(&slot);
-            disposed.slot_hosts.extend(self.prune_slot_if_unused(slot));
-        }
-        self.precomposed_count = self.precomposed_count.saturating_sub(disposed.nodes.len());
         disposed
     }
 }
 
-/// Whether the node pooled for `existing` may compose `requested`: the slot
-/// waits to be reactivated as it was, and `policy` decides the rest.
+// Whether the node pooled for `existing` may compose `requested`: the slot
+// waits to be reactivated as it was, and `policy` decides the rest.
 fn reusable_for(
     slots: &HashMap<SlotId, SlotRecord>,
     policy: &dyn SlotReusePolicy,
