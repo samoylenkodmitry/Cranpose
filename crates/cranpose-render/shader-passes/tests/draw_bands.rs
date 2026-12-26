@@ -302,12 +302,15 @@ struct Load {
     // than that. The image of the frame is free some milliseconds later.
     queue: usize,
     waits: u64,
+    // The refreshes, of every 30, at which the page itself has no frame.
+    misses: &'static [u32],
 }
 
 // A page that a finger moves.
 struct MovingPage {
     gpu: Gpu,
     load: Load,
+    refreshes: u32,
     frames: usize,
     last: Duration,
     time: Duration,
@@ -318,6 +321,7 @@ impl MovingPage {
         Self {
             gpu,
             load,
+            refreshes: 0,
             frames: 0,
             last: Duration::ZERO,
             time: Duration::ZERO,
@@ -327,7 +331,10 @@ impl MovingPage {
     fn refresh(&mut self, bands: Option<&mut dyn DrawBands>) {
         self.gpu.run(REFRESH);
         self.time += REFRESH;
-        if self.gpu.at_work(Of::Page) >= self.load.queue {
+        self.refreshes += 1;
+        if self.gpu.at_work(Of::Page) >= self.load.queue
+            || self.load.misses.contains(&(self.refreshes % 30))
+        {
             return;
         }
         self.frames += 1;
@@ -372,14 +379,23 @@ fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
         slowest: 1.0,
         ..Gpu::new(whole)
     };
-    let load = |page, queue, waits| Load { page, queue, waits };
+    let load = |page, queue, waits| Load {
+        page,
+        queue,
+        waits,
+        misses: &[],
+    };
     let direct = load(7.0, 1, 0);
     // This page misses every second refresh.
     let heavy = load(20.0, 1, 0);
     // The frames of these pages wait in the queue of the display.
     let light_in_queue = load(3.0, 2, 12);
     let in_queue = load(7.0, 2, 12);
-    let pages: [Page<'_>; 7] = [
+    let uneven = Load {
+        misses: &[14, 19],
+        ..in_queue
+    };
+    let pages: [Page<'_>; 8] = [
         ("slow at first", &phone, direct, direct),
         ("at its full clock", &full, direct, direct),
         ("heavy", &full, heavy, heavy),
@@ -387,6 +403,7 @@ fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
         ("with a queue", &full, in_queue, in_queue),
         ("with a queue that ends", &full, in_queue, direct),
         ("heavy later", &full, direct, heavy),
+        ("uneven", &full, uneven, uneven),
     ];
     for (name, gpu, first, later) in pages {
         let mut alone = MovingPage::new(gpu(), first);
@@ -403,7 +420,7 @@ fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
         // A phone raises the clock only of a GPU that is late for a while, and
         // the page tells of too large a band by a lost frame.
         assert!(
-            moving.frames + 4 >= alone.frames,
+            moving.frames * 50 >= alone.frames * 49,
             "{name}: {} frames of {} in {:?}",
             moving.frames,
             alone.frames,
