@@ -34,7 +34,7 @@ fn reference_pixel_box(
     let y0 = reference_pixel(whole::floor(rect.y * scale - margin), height);
     let x1 = reference_pixel(whole::ceil((rect.x + rect.width) * scale + margin), width);
     let y1 = reference_pixel(whole::ceil((rect.y + rect.height) * scale + margin), height);
-    (x0 < x1 && y0 < y1).then(|| PixelBox { x0, y0, x1, y1 })
+    (x0 < x1 && y0 < y1).then_some(PixelBox { x0, y0, x1, y1 })
 }
 
 #[test]

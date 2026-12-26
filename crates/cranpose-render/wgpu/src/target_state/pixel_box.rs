@@ -11,10 +11,10 @@ use crate::frame::{DamageRects, DeviceRect, MAX_DAMAGE_RECTS};
 // first to past the last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PixelBox {
-    x0: u16,
-    y0: u16,
-    x1: u16,
-    y1: u16,
+    pub(super) x0: u16,
+    pub(super) y0: u16,
+    pub(super) x1: u16,
+    pub(super) y1: u16,
 }
 
 // The pixels of a target that logical rects take: `scale` pixels a unit, a
@@ -45,7 +45,7 @@ impl PixelGrid {
     pub(super) fn of(setting: TargetSetting) -> Self {
         let scale = setting.root_scale;
         let (width, height) = setting.viewport;
-        let most = |pixels: u32| pixels.min(u32::from(u16::MAX)) as u16;
+        let most = |pixels: u32| u16::try_from(pixels).unwrap_or(u16::MAX);
         let width_u16 = most(width);
         let height_u16 = most(height);
         Self {

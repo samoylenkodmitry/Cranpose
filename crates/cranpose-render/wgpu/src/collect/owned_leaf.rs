@@ -3,11 +3,10 @@
 // identical to a standalone inline leaf record without allocating one.
 
 use cranpose_render_common::{
-    graph::TextPrimitiveNode,
     layer_transform::corner_bounds,
     scene_store::{Item, ItemKind, LayerRef, OwnedLeaf},
 };
-use cranpose_ui_graphics::{GraphicsLayer, Point, Rect};
+use cranpose_ui_graphics::{Point, Rect};
 
 use super::{
     WalkContext,
@@ -35,21 +34,6 @@ impl LeafSnap {
             Self::TranslatedOnly
         }
     }
-}
-
-#[cold]
-#[inline(never)]
-fn push_text_node_slow(
-    bank: &mut SceneBank,
-    text: &TextPrimitiveNode,
-    (bounds, layer_paint, visual_clip, anchor): (
-        Rect,
-        &GraphicsLayer,
-        Option<Rect>,
-        Option<SnapAnchor>,
-    ),
-) {
-    push_text_node(bank, text, (bounds, layer_paint, visual_clip, anchor));
 }
 
 #[cold]
@@ -115,11 +99,8 @@ fn push_leaf_items(
                         layer_paint,
                     ));
                 } else {
-                    if needs_flush {
-                        bank.flush_loose();
-                        needs_flush = false;
-                    }
-                    push_text_node_slow(bank, text, (bounds, layer_paint, visual_clip, anchor));
+                    push_text_node(bank, text, (bounds, layer_paint, visual_clip, anchor));
+                    needs_flush = true;
                 }
             }
             _ => {

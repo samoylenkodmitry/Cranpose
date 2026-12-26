@@ -119,6 +119,7 @@ pub(super) fn push_text_node(
 /// them, in the order the command drew.
 // Where a run of the layer's content draws: at the layer's origin, painted
 // by its layer and cut by its visual clip.
+#[inline]
 pub(super) fn run_placement_at(
     layer_bounds: Rect,
     local_layer: &GraphicsLayer,
