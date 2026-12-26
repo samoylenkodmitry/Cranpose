@@ -9,6 +9,7 @@ mod key_navigation;
 mod pointer_claim;
 mod pointer_press;
 mod rotary_scroll;
+mod text_menu;
 pub(crate) mod wheel_hover;
 
 use dispatch_stop::Stop;
@@ -1535,9 +1536,7 @@ where
     }
 
     /// Primary-surface form of [`SurfaceMut::ime_caret_geometry`].
-    pub fn ime_caret_geometry(
-        &mut self,
-    ) -> Option<cranpose_ui::text_field_focus::ImeCaretGeometry> {
+    pub fn ime_caret_geometry(&mut self) -> Option<cranpose_ui::ImeCaretGeometry> {
         self.primary().ime_caret_geometry()
     }
 

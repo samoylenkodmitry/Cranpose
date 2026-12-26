@@ -36,58 +36,220 @@ pub struct ImeEditorState {
     pub keyboard_options: crate::KeyboardOptions,
 }
 
+/// One laid-out visual line in [`ImeCaretGeometry`], in the field's local
+/// logical coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ImeLineGeometry {
+    /// First character-boundary index (Unicode scalar count) on this line.
+    pub char_start: usize,
+    /// Last character-boundary index (Unicode scalar count) on this line
+    /// (excluding any trailing `\n`).
+    pub char_end: usize,
+    /// Local top y of this visual line.
+    pub top: f32,
+    /// Local height of this visual line.
+    pub height: f32,
+    /// Local left edge of this visual line.
+    pub left: f32,
+    /// Local right edge of this visual line.
+    pub right: f32,
+}
+
 /// Window-space caret geometry for the focused field, used by platforms whose
-/// native text input positions the caret by coordinates rather than key events
-/// (iOS `UITextInput`: spacebar-trackpad cursor movement and tap-to-position).
-/// Caret advances are local logical pixels. Use the conversion methods for
-/// native window rectangles and pointer positions, including transformed fields.
+/// native text input positions the caret or IME window by coordinates (iOS
+/// `UITextInput`, Android `CursorAnchorInfo`, Web caret tracking, native menus).
+/// Caret coordinates are local logical pixels. Use the conversion methods for
+/// native window rectangles and pointer positions, including transformed and
+/// multi-line or soft-wrapped fields.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ImeCaretGeometry {
     /// Local caret x for each character-boundary offset, in text order: entry `k` is
     /// the caret after `k` characters, so `caret_xs.len() == chars + 1`.
     pub caret_xs: Vec<f32>,
-    /// Local top y of the (single) caret line.
+    /// Local top y of the first caret line.
     pub top: f32,
-    /// Local height of one line (the caret's height).
+    /// Local height of the first line (fallback when `lines` is empty).
     pub line_height: f32,
     /// Maps the field's local coordinates into its window.
     pub local_to_window: cranpose_ui_graphics::ProjectiveTransform,
+    /// Visual lines laid out for this field. Empty when constructed for a
+    /// single unindexed line, in which case `top` and `line_height` apply.
+    pub lines: Vec<ImeLineGeometry>,
+    /// Visual line index in `lines` for each character boundary in `caret_xs`.
+    pub caret_lines: Vec<usize>,
 }
 
 impl ImeCaretGeometry {
+    fn caret_x(&self, index: usize) -> f32 {
+        self.caret_xs
+            .get(index)
+            .or_else(|| self.caret_xs.last())
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    fn clamped_index(&self, character: usize) -> usize {
+        character.min(self.caret_xs.len().saturating_sub(1))
+    }
+
+    fn line_box_for(&self, index: usize) -> (f32, f32) {
+        self.caret_lines
+            .get(index)
+            .and_then(|&line| self.lines.get(line))
+            .map_or((self.top, self.line_height), |line| (line.top, line.height))
+    }
+
+    fn x_on_line(&self, index: usize, line_index: usize) -> f32 {
+        if self.caret_lines.get(index) == Some(&line_index) {
+            return self.caret_x(index);
+        }
+        if let Some(line) = self.lines.get(line_index) {
+            if index <= line.char_start {
+                return line.left;
+            }
+            if index >= line.char_end {
+                return line.right;
+            }
+        }
+        self.caret_x(index)
+    }
+
     /// The native caret's window rectangle after `character` Unicode scalars.
     pub fn caret_rect(&self, character: usize) -> cranpose_ui_graphics::Rect {
-        self.range_rect(character, character)
+        let index = self.clamped_index(character);
+        let x = self.caret_x(index);
+        let (top, height) = self.line_box_for(index);
+        self.local_to_window
+            .bounds_for_rect(cranpose_ui_graphics::Rect {
+                x,
+                y: top,
+                width: 2.0,
+                height,
+            })
+    }
+
+    /// Window-space highlight rectangles for `start..end` (Unicode scalar
+    /// indices), one per covered visual line. Empty when `start == end`.
+    pub fn selection_rects(&self, start: usize, end: usize) -> Vec<cranpose_ui_graphics::Rect> {
+        let (lo, hi) = (start.min(end), start.max(end));
+        if lo == hi {
+            return Vec::new();
+        }
+        if self.lines.is_empty() {
+            let (left, right) = (self.caret_x(lo), self.caret_x(hi));
+            return vec![
+                self.local_to_window
+                    .bounds_for_rect(cranpose_ui_graphics::Rect {
+                        x: left.min(right),
+                        y: self.top,
+                        width: (right - left).abs().max(2.0),
+                        height: self.line_height,
+                    }),
+            ];
+        }
+        let mut rects = Vec::new();
+        for (line_index, line) in self.lines.iter().enumerate() {
+            if line.char_end < lo || line.char_start > hi {
+                continue;
+            }
+            if line.char_start == hi && line.char_start < line.char_end {
+                continue;
+            }
+            if line.char_end == lo && line.char_start < line.char_end {
+                continue;
+            }
+            if line.char_start == line.char_end && line.char_start == hi {
+                continue;
+            }
+            let x0 = if lo <= line.char_start {
+                line.left
+            } else {
+                self.x_on_line(lo, line_index)
+            };
+            let x1 = if hi >= line.char_end {
+                line.right
+            } else {
+                self.x_on_line(hi, line_index)
+            };
+            rects.push(
+                self.local_to_window
+                    .bounds_for_rect(cranpose_ui_graphics::Rect {
+                        x: x0.min(x1),
+                        y: line.top,
+                        width: (x1 - x0).abs().max(2.0),
+                        height: line.height,
+                    }),
+            );
+        }
+        rects
     }
 
     /// Window bounds of a range whose endpoints count Unicode scalars.
+    /// For multi-line ranges, returns the bounding box enclosing every covered
+    /// visual line.
     pub fn range_rect(&self, start: usize, end: usize) -> cranpose_ui_graphics::Rect {
-        let x = |index: usize| {
-            self.caret_xs
-                .get(index)
-                .or_else(|| self.caret_xs.last())
-                .copied()
-                .unwrap_or(0.0)
+        if start == end {
+            return self.caret_rect(start);
+        }
+        let rects = self.selection_rects(start, end);
+        let Some((first, rest)) = rects.split_first() else {
+            return self.caret_rect(start.min(end));
         };
-        let (left, right) = (x(start), x(end));
-        self.local_to_window
-            .bounds_for_rect(cranpose_ui_graphics::Rect {
-                x: left.min(right),
-                y: self.top,
-                width: (right - left).abs().max(2.0),
-                height: self.line_height,
-            })
+        let mut min_x = first.x;
+        let mut min_y = first.y;
+        let mut max_x = first.x + first.width;
+        let mut max_y = first.y + first.height;
+        for rect in rest {
+            min_x = min_x.min(rect.x);
+            min_y = min_y.min(rect.y);
+            max_x = max_x.max(rect.x + rect.width);
+            max_y = max_y.max(rect.y + rect.height);
+        }
+        cranpose_ui_graphics::Rect {
+            x: min_x,
+            y: min_y,
+            width: (max_x - min_x).max(2.0),
+            height: max_y - min_y,
+        }
     }
 
     /// Character boundary nearest a window-space pointer position.
     /// A singular transform has no visible editable plane and returns `None`.
     pub fn closest_character(&self, position: cranpose_ui_graphics::Point) -> Option<usize> {
         let local = self.local_to_window.inverse()?.map_point(position);
-        self.caret_xs
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| (*a - local.x).abs().total_cmp(&(*b - local.x).abs()))
-            .map(|(index, _)| index)
+        if self.lines.is_empty() {
+            return self
+                .caret_xs
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| (*a - local.x).abs().total_cmp(&(*b - local.x).abs()))
+                .map(|(index, _)| index);
+        }
+        let (line_index, line) = self.lines.iter().enumerate().min_by(|(_, a), (_, b)| {
+            vertical_distance(local.y, a.top, a.top + a.height).total_cmp(&vertical_distance(
+                local.y,
+                b.top,
+                b.top + b.height,
+            ))
+        })?;
+        let max_index = self.caret_xs.len().saturating_sub(1);
+        let range_start = line.char_start.min(max_index);
+        let range_end = line.char_end.min(max_index);
+        (range_start..=range_end).min_by(|&a, &b| {
+            let da = (self.x_on_line(a, line_index) - local.x).abs();
+            let db = (self.x_on_line(b, line_index) - local.x).abs();
+            da.total_cmp(&db)
+        })
+    }
+}
+
+fn vertical_distance(y: f32, top: f32, bottom: f32) -> f32 {
+    if y < top {
+        top - y
+    } else if y > bottom {
+        y - bottom
+    } else {
+        0.0
     }
 }
 
@@ -124,6 +286,19 @@ pub trait FocusedTextFieldHandler {
     fn cut_selection(&self) -> Option<String>;
     /// Selects all the field's text (contextual-menu "Select all").
     fn select_all(&self) {}
+    /// Deletes the current selection without copying it. Returns whether a
+    /// non-empty selection was deleted.
+    fn delete_selection(&self) -> bool {
+        false
+    }
+    /// Undoes the last edit. Returns whether an edit was undone.
+    fn undo(&self) -> bool {
+        false
+    }
+    /// Redoes the last undone edit. Returns whether an edit was redone.
+    fn redo(&self) -> bool {
+        false
+    }
     /// Set IME composition (preedit) state.
     /// - `text`: The composition text being typed (empty string to clear,
     ///   which *deletes* the preedit text)
@@ -268,6 +443,7 @@ impl TextFieldFocusState {
             crate::schedule_draw_repass(node_id);
         }
         crate::cursor_animation::stop_cursor_blink();
+        crate::text_menu_session::dismiss_text_menu();
     }
 
     fn focused_handler(&self) -> Option<Rc<dyn FocusedTextFieldHandler>> {
@@ -334,6 +510,19 @@ impl TextFieldFocusState {
         } else {
             false
         }
+    }
+
+    fn dispatch_delete_selection(&self) -> bool {
+        self.editing_handler()
+            .is_some_and(|handler| handler.delete_selection())
+    }
+
+    fn dispatch_undo(&self) -> bool {
+        self.editing_handler().is_some_and(|handler| handler.undo())
+    }
+
+    fn dispatch_redo(&self) -> bool {
+        self.editing_handler().is_some_and(|handler| handler.redo())
     }
 
     fn dispatch_ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) -> bool {
@@ -438,6 +627,9 @@ pub fn request_focus(
 
     crate::cursor_animation::start_cursor_blink();
     crate::caret_reveal::ask_caret_reveal();
+    if previous_field != gaining_field {
+        crate::text_menu_session::dismiss_text_menu();
+    }
 
     if show_keyboard {
         crate::text_input_session::notify_text_input_focus_gained();
@@ -478,6 +670,7 @@ pub fn clear_focus() {
     }
 
     crate::cursor_animation::stop_cursor_blink();
+    crate::text_menu_session::dismiss_text_menu();
 
     crate::text_input_session::notify_text_input_focus_lost();
 
@@ -546,6 +739,24 @@ pub fn dispatch_cut() -> Option<String> {
 /// all"). Returns true if a text field was focused.
 pub fn dispatch_select_all() -> bool {
     crate::render_state::with_text_field_focus(TextFieldFocusState::dispatch_select_all)
+}
+
+/// Deletes the selected text in the focused text field without copying it.
+/// Returns true if a non-collapsed selection was deleted.
+pub fn dispatch_delete_selection() -> bool {
+    crate::render_state::with_text_field_focus(TextFieldFocusState::dispatch_delete_selection)
+}
+
+/// Undoes the last edit in the focused text field.
+/// Returns true if an edit was undone.
+pub fn dispatch_undo() -> bool {
+    crate::render_state::with_text_field_focus(TextFieldFocusState::dispatch_undo)
+}
+
+/// Redoes the last undone edit in the focused text field.
+/// Returns true if an edit was redone.
+pub fn dispatch_redo() -> bool {
+    crate::render_state::with_text_field_focus(TextFieldFocusState::dispatch_redo)
 }
 
 /// Dispatches IME preedit (composition) state to the focused text field.

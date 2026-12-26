@@ -174,8 +174,8 @@ fn every_primary_pointer_source_publishes_direct_manipulation_metrics() {
             .metrics()
             .expect("focused field publishes handle metrics");
         assert!(
-            metrics.direct_manipulation,
-            "a mouse tap must expose the same direct-manipulation handles"
+            !metrics.direct_manipulation,
+            "a mouse click must keep direct_manipulation off so no touch handles show"
         );
 
         tap_at(&handler, PointerSource::Stylus, at, 2_000);
@@ -185,7 +185,17 @@ fn every_primary_pointer_source_publishes_direct_manipulation_metrics() {
             .expect("focused field publishes handle metrics");
         assert!(
             metrics.direct_manipulation,
-            "a stylus contact must expose the same direct-manipulation handles"
+            "a stylus contact must expose direct-manipulation handles"
+        );
+
+        tap_at(&handler, PointerSource::Unknown, at, 3_000);
+        run_draw();
+        let metrics = controller
+            .metrics()
+            .expect("focused field publishes handle metrics");
+        assert!(
+            !metrics.direct_manipulation,
+            "an unknown pointer source must not trigger touch-only handles"
         );
 
         crate::text_field_focus::clear_focus();

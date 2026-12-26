@@ -1,9 +1,9 @@
-use crate::{robot_exit, robot_handle_probe, robot_launch};
-
 use std::time::Duration;
 
 use cranpose::{RobotScreenshot, SemanticElement};
 use cranpose_testing::{find_button, find_button_in_semantics, find_in_semantics, find_text};
+
+use crate::{robot_exit, robot_handle_probe, robot_launch};
 
 type SelectedEditable = ((f32, f32, f32, f32), (usize, usize));
 
@@ -55,20 +55,20 @@ fn drag_selection_survives_tab_switch(robot: &cranpose::Robot) {
     }
     std::thread::sleep(Duration::from_millis(150));
 
-    let start_x = field_x + field_w - 10.0;
+    let start_x = field_x + field_w * 0.5;
     let end_x = field_x + 10.0;
     let center_y = field_y + field_h * 0.5;
-    let _ = robot.mouse_move(start_x, center_y);
-    std::thread::sleep(Duration::from_millis(30));
-    let _ = robot.mouse_down();
+    let _ = robot.drag(start_x, center_y, start_x, center_y);
+    std::thread::sleep(Duration::from_millis(120));
+    let _ = robot.touch_down(start_x, center_y);
     std::thread::sleep(Duration::from_millis(30));
     for step in 1..=3 {
         let t = step as f32 / 3.0;
-        let _ = robot.mouse_move(start_x + (end_x - start_x) * t, center_y);
+        let _ = robot.touch_move(start_x + (end_x - start_x) * t, center_y);
         std::thread::sleep(Duration::from_millis(30));
     }
-    let _ = robot.mouse_up();
-    std::thread::sleep(Duration::from_millis(100));
+    let _ = robot.touch_up(end_x, center_y);
+    std::thread::sleep(Duration::from_millis(150));
 
     assert!(
         robot.has_focused_text_field().unwrap_or(false),
@@ -184,10 +184,8 @@ fn handle_survives_field_to_field_focus_handoff(robot: &cranpose::Robot) {
     .expect("field1 must be present");
 
     let center_y1 = field1_y + field1_h * 0.5;
-    let _ = robot.click(field1_x + field1_w - 20.0, center_y1);
-    std::thread::sleep(Duration::from_millis(150));
-    let _ = robot.click(field1_x + 20.0, center_y1);
-    std::thread::sleep(Duration::from_millis(150));
+    let _ = robot.drag(field1_x + 20.0, center_y1, field1_x + 20.0, center_y1);
+    std::thread::sleep(Duration::from_millis(200));
 
     assert!(
         robot.has_focused_text_field().unwrap_or(false),

@@ -14,30 +14,25 @@ use std::{
 };
 
 use cranpose_core::MutableState;
-use cranpose_foundation::text::TextRange;
+use cranpose_foundation::text::{TextRange, next_grapheme_boundary, previous_grapheme_boundary};
 use cranpose_ui_graphics::{
     Point, ProjectiveTransform, Rect, Size, WindowCoordinates, shared_sort,
 };
 
+pub(crate) use crate::selection_gesture::SelectionGesture;
 use crate::{
-    tap_counter::TapCounter,
+    modifier::Modifier,
     text::{
         AnnotatedString, PreparedTextLayout, SharedTextStyle, TextLayoutOptions,
         layout_cache::CacheAdmission,
         measure::{SharedText, prepare_shared},
         text_frame::TextFrame,
     },
+    text_menu_session::TextMenuAction,
     text_selection::{
-        SelectionAnchor, SelectionGranularity, granularity_boundaries, tap_selection_granularity,
+        HandleKind, LineAffinity, SelectionAnchor, SelectionGranularity, granularity_boundaries,
     },
-    widgets::text_selection_menu::MenuPlace,
 };
-
-/// Hold before a resting touch selects the word under it.
-const LONG_PRESS_MS: u64 = 500;
-/// Travel before the hold ends that makes a touch a scroll rather than a
-/// long press.
-const LONG_PRESS_SLOP: f32 = 12.0;
 
 /// One end of a selection: a byte offset into one registered text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,9 +86,26 @@ impl SelectableGeometry {
             .bounds_for_rect(Rect::from_origin_size(offset, size))
     }
 
-    fn content_to_window(&self) -> ProjectiveTransform {
+    pub(crate) fn content_to_window(&self) -> ProjectiveTransform {
         let offset = self.content_origin.borrow().origin();
         ProjectiveTransform::translation(offset.x, offset.y).then(self.window.get().local_to_window)
+    }
+
+    pub(crate) fn shows_window_point(&self, at: Point) -> bool {
+        crate::text_field_handle_controller::window_coordinates_show_point(self.window.get(), at)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct SelectableHandleEdge {
+    pub(crate) local_tip: Point,
+    pub(crate) line_height: f32,
+    pub(crate) geometry: Rc<SelectableGeometry>,
+}
+
+impl SelectableHandleEdge {
+    pub(crate) fn window_tip(&self) -> Point {
+        self.geometry.content_to_window().map_point(self.local_tip)
     }
 }
 
@@ -125,21 +137,42 @@ impl Selectable {
         self.layout().layout.offset_for_position(local.x, local.y)
     }
 
-    /// The highlight for bytes `start..end`, a rectangle per visual line, in
-    /// the content's coordinates.
     fn highlight(&self, start: usize, end: usize) -> Vec<Rect> {
         let mut rects = Vec::new();
         self.layout().layout.selection_rects(start, end, &mut rects);
         rects
     }
+
+    fn handle_edge(&self, offset: usize, affinity: LineAffinity) -> SelectableHandleEdge {
+        let prepared = self.layout();
+        let layout = &prepared.layout;
+        let offset = offset.min(self.len());
+        let raw_line = layout.line_for_offset(offset);
+        let wraps_here = raw_line > 0
+            && layout.line_start(raw_line) == offset
+            && prepared.line_range(raw_line - 1).end == offset;
+        let line = match affinity {
+            LineAffinity::Upstream if wraps_here => raw_line - 1,
+            LineAffinity::Upstream | LineAffinity::Downstream => raw_line,
+        };
+        let x = layout.horizontal_position_on_line(line, offset);
+        let top = layout.line_top(line);
+        let bottom = layout.line_bottom(line);
+        SelectableHandleEdge {
+            local_tip: Point::new(x, bottom),
+            line_height: (bottom - top).max(1.0),
+            geometry: Rc::clone(&self.geometry),
+        }
+    }
 }
 
 type SelectableTextBuilder = fn(
     SelectionRegistrar,
+    Modifier,
     AnnotatedString,
     SharedTextStyle,
     TextLayoutOptions,
-) -> crate::modifier::Modifier;
+) -> Modifier;
 
 pub(crate) struct RegistrarInner {
     next_key: Cell<u64>,
@@ -175,11 +208,12 @@ impl SelectionRegistrar {
 
     pub(crate) fn attach_text(
         self,
+        modifier: Modifier,
         text: AnnotatedString,
         style: SharedTextStyle,
         options: TextLayoutOptions,
-    ) -> crate::modifier::Modifier {
-        (self.inner.attach_text)(self, text, style, options)
+    ) -> Modifier {
+        (self.inner.attach_text)(self, modifier, text, style, options)
     }
 
     /// A key for a text joining the container.
@@ -236,8 +270,163 @@ impl SelectionRegistrar {
         self.inner.selection.get()
     }
 
+    pub(crate) fn selection_non_reactive(&self) -> Option<TextSelection> {
+        self.inner.selection.get_non_reactive()
+    }
+
     pub(crate) fn set_selection(&self, selection: Option<TextSelection>) {
         self.inner.selection.set(selection);
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        crate::thread_state::with(|state| {
+            state
+                .active_selection
+                .borrow()
+                .upgrade()
+                .is_some_and(|held| Rc::ptr_eq(&held, &self.inner))
+        })
+    }
+
+    pub(crate) fn has_selectable(&self, key: u64) -> bool {
+        self.inner
+            .selectables
+            .borrow()
+            .iter()
+            .any(|held| held.key == key)
+    }
+
+    pub(crate) fn handle_edges(&self) -> Option<(SelectableHandleEdge, SelectableHandleEdge)> {
+        let selection = self.selection()?;
+        if selection.anchor == selection.focus {
+            return None;
+        }
+        let (first, last) = self.ordered(selection)?;
+        let start = self.with_selectable(first.selectable, |held| {
+            held.handle_edge(first.offset, LineAffinity::Downstream)
+        })?;
+        let end = self.with_selectable(last.selectable, |held| {
+            held.handle_edge(last.offset, LineAffinity::Upstream)
+        })?;
+        Some((start, end))
+    }
+
+    pub(crate) fn live_handle_edge(&self, kind: HandleKind) -> Option<SelectableHandleEdge> {
+        let selection = self.selection_non_reactive()?;
+        if selection.anchor == selection.focus {
+            return None;
+        }
+        let (first, last) = self.ordered(selection)?;
+        let (edge, affinity) = match kind {
+            HandleKind::SelectionStart => (first, LineAffinity::Downstream),
+            HandleKind::SelectionEnd | HandleKind::Cursor => (last, LineAffinity::Upstream),
+        };
+        self.with_selectable(edge.selectable, |held| {
+            held.handle_edge(edge.offset, affinity)
+        })
+    }
+
+    pub(crate) fn drag_handle(&self, kind: HandleKind, window_pos: Point) {
+        let Some(current) = self.selection_non_reactive() else {
+            return;
+        };
+        let Some((first, last)) = self.ordered(current) else {
+            return;
+        };
+        let Some(dragged) = self.edge_at(window_pos) else {
+            return;
+        };
+        let order = self.reading_order();
+        let rank = |edge: SelectionEdge| {
+            order
+                .iter()
+                .position(|key| *key == edge.selectable)
+                .map(|index| (index, edge.offset))
+        };
+        let (Some(drag_rank), Some(first_rank), Some(last_rank)) =
+            (rank(dragged), rank(first), rank(last))
+        else {
+            return;
+        };
+        let next = match kind {
+            HandleKind::SelectionStart => {
+                let start = if drag_rank < last_rank {
+                    dragged
+                } else {
+                    self.step_edge_backward(&order, last).unwrap_or(first)
+                };
+                TextSelection {
+                    anchor: start,
+                    focus: last,
+                }
+            }
+            HandleKind::SelectionEnd | HandleKind::Cursor => {
+                let end = if drag_rank > first_rank {
+                    dragged
+                } else {
+                    self.step_edge_forward(&order, first).unwrap_or(last)
+                };
+                TextSelection {
+                    anchor: first,
+                    focus: end,
+                }
+            }
+        };
+        self.set_selection(Some(next));
+        crate::request_render_invalidation();
+    }
+
+    fn step_edge_backward(&self, order: &[u64], edge: SelectionEdge) -> Option<SelectionEdge> {
+        if edge.offset > 0 {
+            let offset = self.with_selectable(edge.selectable, |held| {
+                previous_grapheme_boundary(held.text.text(), edge.offset)
+            })?;
+            return Some(SelectionEdge {
+                selectable: edge.selectable,
+                offset,
+            });
+        }
+        let pos = order.iter().position(|&key| key == edge.selectable)?;
+        for &prev_key in order.get(..pos)?.iter().rev() {
+            let len = self.with_selectable(prev_key, Selectable::len).unwrap_or(0);
+            if len > 0 {
+                let offset = self.with_selectable(prev_key, |held| {
+                    previous_grapheme_boundary(held.text.text(), len)
+                })?;
+                return Some(SelectionEdge {
+                    selectable: prev_key,
+                    offset,
+                });
+            }
+        }
+        None
+    }
+
+    fn step_edge_forward(&self, order: &[u64], edge: SelectionEdge) -> Option<SelectionEdge> {
+        let len = self.with_selectable(edge.selectable, Selectable::len)?;
+        if edge.offset < len {
+            let offset = self.with_selectable(edge.selectable, |held| {
+                next_grapheme_boundary(held.text.text(), edge.offset)
+            })?;
+            return Some(SelectionEdge {
+                selectable: edge.selectable,
+                offset,
+            });
+        }
+        let pos = order.iter().position(|&key| key == edge.selectable)?;
+        for &next_key in order.get(pos + 1..)? {
+            let next_len = self.with_selectable(next_key, Selectable::len).unwrap_or(0);
+            if next_len > 0 {
+                let offset = self.with_selectable(next_key, |held| {
+                    next_grapheme_boundary(held.text.text(), 0)
+                })?;
+                return Some(SelectionEdge {
+                    selectable: next_key,
+                    offset,
+                });
+            }
+        }
+        None
     }
 
     /// Keys in reading order: top to bottom, then left to right, in the order
@@ -451,7 +640,7 @@ impl SelectionRegistrar {
 
     // Makes this container the one a copy acts on, clearing the selection of
     // the container that held it before.
-    fn activate(&self) {
+    pub(crate) fn activate(&self) {
         crate::thread_state::with(|state| {
             let active = &state.active_selection;
             let previous = active.borrow().upgrade();
@@ -510,8 +699,7 @@ impl SelectionRegistrar {
         self.everything().and_then(|all| self.ordered(all)) != selected
     }
 
-    // Whether the selection holds `edge`.
-    fn holds(&self, edge: SelectionEdge) -> bool {
+    pub(crate) fn holds(&self, edge: SelectionEdge) -> bool {
         self.inner
             .selection
             .get_non_reactive()
@@ -519,18 +707,18 @@ impl SelectionRegistrar {
             .is_some_and(|range| range.start <= edge.offset && edge.offset <= range.end)
     }
 
-    /// The unit under `edge` that `granularity` selects.
-    fn unit_at(&self, edge: SelectionEdge, granularity: SelectionGranularity) -> Option<Unit> {
+    pub(crate) fn unit_at(
+        &self,
+        edge: SelectionEdge,
+        granularity: SelectionGranularity,
+    ) -> Option<Unit> {
         self.with_selectable(edge.selectable, |held| Unit {
             selectable: edge.selectable,
             anchor: SelectionAnchor::at(held.text.text(), edge.offset, granularity),
         })
     }
 
-    /// The selection a drag from the pressed `unit` to `edge` makes: the
-    /// pressed unit together with the unit under `edge`, anchored at the far
-    /// side of the pressed unit.
-    fn dragged(&self, unit: Unit, edge: SelectionEdge) -> Option<TextSelection> {
+    pub(crate) fn dragged(&self, unit: Unit, edge: SelectionEdge) -> Option<TextSelection> {
         let granularity = unit.anchor.granularity;
         if edge.selectable == unit.selectable {
             let range = self.with_selectable(edge.selectable, |held| {
@@ -583,15 +771,14 @@ impl SelectionRegistrar {
     }
 }
 
-/// What a press selected in one text, grown by a drag in the same unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Unit {
-    selectable: u64,
-    anchor: SelectionAnchor,
+pub(crate) struct Unit {
+    pub(crate) selectable: u64,
+    pub(crate) anchor: SelectionAnchor,
 }
 
 impl Unit {
-    fn selection(self) -> TextSelection {
+    pub(crate) fn selection(self) -> TextSelection {
         TextSelection {
             anchor: SelectionEdge {
                 selectable: self.selectable,
@@ -605,263 +792,26 @@ impl Unit {
     }
 }
 
-/// A pointer held down on the container.
-#[derive(Clone, Copy)]
-struct Press {
-    start: Point,
-    touch: bool,
-    /// The unit the press selected, once it selects: at once for a mouse,
-    /// after the hold for a touch.
-    unit: Option<Unit>,
-    /// A touch that moved before its hold ended: the finger is scrolling.
-    released_to_scroll: bool,
-}
-
-/// Turns a container's pointer input into its selection.
-pub(crate) struct SelectionGesture {
-    registrar: SelectionRegistrar,
-    press: Cell<Option<Press>>,
-    taps: TapCounter,
-    frame_clock: cranpose_core::internal::FrameClock,
-    long_press: RefCell<Option<cranpose_core::internal::FrameCallbackRegistration>>,
-    long_press_start: Cell<Option<u64>>,
-    // Where the menu is open.
-    menu: MutableState<Option<MenuPlace>>,
-    // The container's own frame in the window, the frame the texts'
-    // geometry is in.
-    window: Rc<Cell<WindowCoordinates>>,
-}
-
-impl SelectionGesture {
-    pub(crate) fn new(
-        registrar: SelectionRegistrar,
-        frame_clock: cranpose_core::internal::FrameClock,
-        menu: MutableState<Option<MenuPlace>>,
-    ) -> Self {
-        Self {
-            registrar,
-            press: Cell::new(None),
-            taps: TapCounter::default(),
-            frame_clock,
-            long_press: RefCell::new(None),
-            long_press_start: Cell::new(None),
-            menu,
-            window: Rc::default(),
-        }
-    }
-
-    // Where the container publishes its frame in the window.
-    pub(crate) fn window_sink(&self) -> Rc<Cell<WindowCoordinates>> {
-        Rc::clone(&self.window)
-    }
-
-    // The pointer in the frame the texts' geometry is in. On a mesh surface
-    // the window point under the pointer is not the laid-out point of the
-    // words shown there; the event's local position followed the mesh to
-    // them.
-    fn window_point(&self, event: &crate::PointerEvent) -> Point {
-        self.window.get().local_to_window.map_point(event.position)
-    }
-
-    fn is_active(&self) -> bool {
-        crate::thread_state::with(|state| {
-            state
-                .active_selection
-                .borrow()
-                .upgrade()
-                .is_some_and(|held| Rc::ptr_eq(&held, &self.registrar.inner))
-        })
-    }
-
-    // Takes the keys and the focus and closes the menu for a new selection.
-    fn begin(&self) {
-        self.registrar.activate();
-        crate::text_field_focus::clear_focus();
-        self.menu.set(None);
-    }
-
-    pub(crate) fn on_down(self: &Rc<Self>, event: &crate::PointerEvent) {
-        let touch = event.source.is_touch_like();
-        let point = self.window_point(event);
-        let mut press = Press {
-            start: point,
-            touch,
-            unit: None,
-            released_to_scroll: false,
-        };
-        if touch {
-            self.press.set(Some(press));
-            self.arm_long_press();
-            return;
-        }
-        self.begin();
-        let uptime = event.uptime();
-        let count = self.taps.count_at(uptime, point);
-        self.taps.record(uptime, point, count);
-        let granularity = tap_selection_granularity(count);
-        press.unit = self
-            .registrar
-            .edge_at(point)
-            .and_then(|edge| self.registrar.unit_at(edge, granularity));
-        let selection = press
-            .unit
-            .filter(|unit| unit.anchor.start < unit.anchor.end)
-            .map(Unit::selection);
-        self.registrar.set_selection(selection);
-        self.press.set(Some(press));
-    }
-
-    /// Grows the selection with the pointer. Says whether the move belongs to
-    /// the selection, so the container can keep it from scrolling.
-    pub(crate) fn on_move(&self, event: &crate::PointerEvent) -> bool {
-        let Some(mut press) = self.press.get() else {
-            return false;
-        };
-        let point = self.window_point(event);
-        let Some(unit) = press.unit else {
-            if press.touch && !press.released_to_scroll {
-                let moved = (point.x - press.start.x)
-                    .abs()
-                    .max((point.y - press.start.y).abs());
-                if moved > LONG_PRESS_SLOP {
-                    press.released_to_scroll = true;
-                    self.press.set(Some(press));
-                    self.cancel_long_press();
-                }
+pub(crate) fn dispatch_active_selection_action(action: TextMenuAction) -> bool {
+    let active = crate::thread_state::with(|state| state.active_selection.borrow().upgrade());
+    let Some(inner) = active else {
+        return false;
+    };
+    let registrar = SelectionRegistrar { inner };
+    match action {
+        TextMenuAction::Copy => {
+            let text = registrar.selected_text();
+            if text.is_empty() {
+                return false;
             }
-            return false;
-        };
-        if let Some(selection) = self
-            .registrar
-            .edge_at(point)
-            .and_then(|edge| self.registrar.dragged(unit, edge))
-        {
-            self.registrar.set_selection(Some(selection));
+            crate::clipboard_session::clipboard_write_text(&text);
+            true
         }
-        true
-    }
-
-    pub(crate) fn on_up(&self) {
-        self.cancel_long_press();
-        let Some(press) = self.press.take() else {
-            return;
-        };
-        if press.touch && press.unit.is_none() {
-            // The tap of a finger ends the selection. The drag of one scrolls.
-            if !press.released_to_scroll {
-                self.begin();
-                self.registrar.set_selection(None);
-            }
-            return;
+        TextMenuAction::SelectAll => {
+            registrar.select_all();
+            true
         }
-        let selected = self
-            .registrar
-            .selection()
-            .is_some_and(|selection| selection.anchor != selection.focus);
-        if press.touch && selected {
-            self.menu.set(Some(MenuPlace::Text));
-        }
-    }
-
-    pub(crate) fn on_cancel(&self) {
-        self.cancel_long_press();
-        self.press.set(None);
-    }
-
-    // Opens the menu where `event` clicked. On macOS the click selects the word
-    // under it, unless the selection holds it.
-    pub(crate) fn on_secondary_click(&self, event: &crate::PointerEvent) {
-        self.begin();
-        if cfg!(target_os = "macos")
-            && let Some(edge) = self.registrar.edge_at(self.window_point(event))
-            && !self.registrar.holds(edge)
-        {
-            let word = self.registrar.unit_at(edge, SelectionGranularity::Word);
-            self.registrar.set_selection(word.map(Unit::selection));
-        }
-        self.menu.set(Some(MenuPlace::Click(event.global_position)));
-    }
-
-    fn arm_long_press(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        let registration = self.frame_clock.with_frame_nanos(move |now| {
-            if let Some(gesture) = weak.upgrade() {
-                gesture.long_press_tick(now);
-            }
-        });
-        *self.long_press.borrow_mut() = Some(registration);
-        crate::request_render_invalidation();
-    }
-
-    fn cancel_long_press(&self) {
-        self.long_press.borrow_mut().take();
-        self.long_press_start.set(None);
-    }
-
-    fn long_press_tick(self: Rc<Self>, now: u64) {
-        self.long_press.borrow_mut().take();
-        let Some(mut press) = self.press.get() else {
-            return;
-        };
-        if press.released_to_scroll || press.unit.is_some() {
-            return;
-        }
-        let start = self.long_press_start.get().unwrap_or(now);
-        self.long_press_start.set(Some(start));
-        if now.saturating_sub(start) < LONG_PRESS_MS * 1_000_000 {
-            self.arm_long_press();
-            return;
-        }
-        self.begin();
-        press.unit = self
-            .registrar
-            .edge_at(press.start)
-            .and_then(|edge| self.registrar.unit_at(edge, SelectionGranularity::Word));
-        self.press.set(Some(press));
-        self.registrar
-            .set_selection(press.unit.map(Unit::selection));
-        crate::request_render_invalidation();
-    }
-
-    /// Copy, select all and dismiss for the container a person last pressed.
-    /// Says whether the key was one of them.
-    pub(crate) fn on_key(&self, event: &crate::KeyEvent) -> bool {
-        if !event.is_key_down() || !self.is_active() {
-            return false;
-        }
-        let command = event.modifiers().command_or_ctrl();
-        match event.key() {
-            crate::Key::C if command => self.copy(),
-            crate::Key::A if command => {
-                self.registrar.select_all();
-                true
-            }
-            crate::Key::Escape if self.registrar.selection().is_some() => {
-                self.dismiss();
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Puts the selection on the clipboard. Says whether there was one.
-    pub(crate) fn copy(&self) -> bool {
-        let text = self.registrar.selected_text();
-        if text.is_empty() {
-            return false;
-        }
-        crate::clipboard_session::clipboard_write_text(&text);
-        true
-    }
-
-    /// Clears the selection and closes its menu.
-    pub(crate) fn dismiss(&self) {
-        self.registrar.set_selection(None);
-        self.close_menu();
-    }
-
-    pub(crate) fn close_menu(&self) {
-        self.menu.set(None);
+        _ => false,
     }
 }
 

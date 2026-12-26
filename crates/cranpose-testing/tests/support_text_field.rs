@@ -5,10 +5,11 @@ use std::{cell::RefCell, rc::Rc};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{location_key, remember};
-use cranpose_testing::robot::TestRenderer;
+use cranpose_testing::robot::{RobotTestRule, TestRenderer};
 use cranpose_ui::{
     BasicTextFieldOptions, BasicTextFieldWithOptions, FocusRequester, Key, KeyEvent, Modifier,
-    Modifiers, PlatformTextInputHandler, TextFieldState,
+    Modifiers, PlatformTextInputHandler, Rect, TextFieldState,
+    text_selection::{HANDLE_GRAB_SLOP, HANDLE_RADIUS},
 };
 
 pub(crate) const SHIFT: Modifiers = Modifiers {
@@ -180,4 +181,22 @@ impl FocusedField {
         let editor = self.shell.ime_editor_state().expect("focused field");
         (editor.selection_start, editor.selection_end)
     }
+}
+
+// Returns the hit rect of an on-screen lower selection handle below `min_y`.
+pub(crate) fn find_end_selection_handle(
+    robot: &mut RobotTestRule<TestRenderer>,
+    min_y: f32,
+) -> Option<Rect> {
+    let handle_width = 2.0 * (HANDLE_RADIUS + HANDLE_GRAB_SLOP);
+    robot
+        .shell_mut()
+        .scene()
+        .hit_targets()
+        .iter()
+        .rev()
+        .map(|target| target.rect)
+        .find(|rect| {
+            (rect.width - handle_width).abs() < 1.0 && rect.height > 48.0 && rect.y >= min_y
+        })
 }

@@ -54,35 +54,6 @@ pub(crate) fn intersect_rect(rect: Rect, bounds: Rect) -> Option<Rect> {
     })
 }
 
-fn build_focus_handler(
-    state: TextFieldState,
-    refs: &TextFieldRefs,
-    line_limits: TextFieldLineLimits,
-    style: &TextStyle,
-) -> Rc<dyn crate::text_field_focus::FocusedTextFieldHandler> {
-    crate::text_field_handler::TextFieldHandler::new(
-        state,
-        refs.node_id.get(),
-        refs.focus_node.get(),
-        line_limits,
-        refs.focus_options.get().show_keyboard_on_focus,
-        crate::text_field_handler::InputRefs {
-            keyboard_options: Rc::clone(&refs.keyboard_options),
-            keyboard_action: Rc::clone(&refs.keyboard_action),
-            transformation: Rc::clone(&refs.input_transformation),
-            secure: refs.is_secure(),
-        },
-        crate::text_field_handler::CaretGeometryRefs {
-            window: Rc::clone(&refs.window),
-            content_origin: Rc::clone(&refs.content_origin),
-            pan: Rc::clone(&refs.pan),
-            wrap_width: Rc::clone(&refs.wrap_width),
-            presentation: Rc::clone(&refs.presentation),
-            style: style.clone(),
-        },
-    )
-}
-
 pub(crate) fn request_pointer_focus(
     state: TextFieldState,
     refs: &TextFieldRefs,
@@ -100,7 +71,7 @@ pub(crate) fn request_pointer_focus(
     if !routed {
         crate::text_field_focus::request_focus(
             Rc::clone(&refs.is_focused),
-            build_focus_handler(state, refs, line_limits, style),
+            crate::text_field_handler::TextFieldHandler::from_refs(state, refs, line_limits, style),
             modal_depth,
         );
     }
@@ -138,7 +109,12 @@ impl crate::focus_dispatch::FocusTargetHandle for TextFieldFocusBridge {
         if state.is_focused() {
             crate::text_field_focus::request_focus(
                 Rc::clone(&self.refs.is_focused),
-                build_focus_handler(self.state, &self.refs, self.line_limits, &self.style),
+                crate::text_field_handler::TextFieldHandler::from_refs(
+                    self.state,
+                    &self.refs,
+                    self.line_limits,
+                    &self.style,
+                ),
                 self.refs.focus_options.get().modal_depth,
             );
         } else if crate::text_field_focus::focused_field_node() == self.refs.node_id.get() {
@@ -169,7 +145,7 @@ pub(crate) struct TextFieldRefs {
     pub focus_node: Rc<Cell<Option<cranpose_core::NodeId>>>,
     pub(crate) pan: Rc<FieldPan>,
     pub direct_manipulation: Rc<Cell<bool>>,
-    /// The field's size and window transform, written by layout.
+    pub(crate) menu_open: Rc<Cell<bool>>,
     pub window: Rc<Cell<WindowCoordinates>>,
     pub line_height: Rc<Cell<f32>>,
     pub wrap_width: Rc<Cell<Option<f32>>>,
@@ -195,6 +171,7 @@ impl TextFieldRefs {
             focus_node: Rc::new(Cell::new(None::<cranpose_core::NodeId>)),
             pan: Rc::default(),
             direct_manipulation: Rc::new(Cell::new(false)),
+            menu_open: Rc::new(Cell::new(false)),
             window: Rc::new(Cell::new(WindowCoordinates::default())),
             line_height: Rc::new(Cell::new(DEFAULT_LINE_HEIGHT)),
             wrap_width: Rc::new(Cell::new(None::<f32>)),
@@ -216,9 +193,12 @@ impl TextFieldRefs {
         Rc::as_ptr(&self.is_focused) as usize as u64
     }
 
-    /// Whether the field holds a secret.
     pub(crate) fn is_secure(&self) -> bool {
         self.focus_options.get().secure
+    }
+
+    pub(crate) fn show_keyboard_on_focus(&self) -> bool {
+        self.focus_options.get().show_keyboard_on_focus
     }
 }
 

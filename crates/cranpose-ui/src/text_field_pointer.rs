@@ -8,7 +8,7 @@ use std::{
 };
 
 use cranpose_foundation::{
-    PointerEvent, PointerEventKind,
+    PointerEvent, PointerEventKind, PointerSource,
     gesture_constants::LONG_PRESS_TIMEOUT_NANOS,
     nodes::input::prelude::{TapGesture, TapGestureEvent},
     text::{TextFieldLineLimits, TextFieldState, TextRange},
@@ -20,10 +20,12 @@ use crate::{
     modifier::{DragAfterLongPress, LongPress, OnDrag, RunningDragGesture},
     tap_counter::TapCounter,
     text::TextStyle,
+    text_field_handler::{CaretGeometryRefs, field_menu_request},
     text_field_lines::FieldLines,
     text_field_modifier_node::{TextFieldRefs, request_pointer_focus},
     text_field_pan::PanTarget,
     text_input_session::{notify_text_input_focus_gained, without_keyboard},
+    text_menu_session::{TextMenuPrivacy, dismiss_text_menu, present_text_menu},
     text_selection::{
         SelectionAnchor, SelectionGranularity, resolve_selection_tap_count,
         tap_selection_granularity,
@@ -37,10 +39,12 @@ pub(crate) struct FieldTouch {
     pub(crate) taps: u32,
     // Where in the window the finger is that selects after its long press.
     pub(crate) selecting: Option<Point>,
-    // The clicks of a secondary button so far, each of which asks for the menu.
+    // The clicks of a secondary button (or keyboard menu key) so far.
     pub(crate) clicks: u32,
     // Where in the window the last of them was.
     pub(crate) clicked: Point,
+    // Explicit requests to dismiss any open in-tree menu.
+    pub(crate) dismissals: u32,
 }
 
 // The gesture on a field, kept while the field builds its handler anew.
@@ -128,29 +132,41 @@ impl FieldPointer {
         self.refs
             .gesture
             .presses
-            .count_at(event.uptime(), event.position)
+            .count_at(event.uptime(), event.position, event.source)
             > 1
     }
 
-    // Takes the focus and selects what the press of `event` asks for: the first
-    // one places the caret, and the ones that follow it select more and more.
+    // Takes the focus and selects what the press of `event` asks for: Shift+Click
+    // extends from the existing selection anchor; otherwise the first press places
+    // the caret, and rapid presses escalate through word, line and paragraph.
     fn press(&self, event: &PointerEvent) -> SelectionAnchor {
-        self.focus();
+        self.focus(event.source);
+        dismiss_text_menu();
         let presses = &self.refs.gesture.presses;
         let uptime = event.uptime();
         let pos = self.offset_at(event.position);
+        if event.modifiers.is_some_and(|modifiers| modifiers.shift) {
+            let anchor = self.state.selection().start;
+            presses.record(uptime, event.position, event.source, 1);
+            self.state.set_selection(TextRange::new(anchor, pos));
+            return SelectionAnchor {
+                granularity: SelectionGranularity::Caret,
+                start: anchor,
+                end: anchor,
+            };
+        }
         let count = resolve_selection_tap_count(
-            presses.count_at(uptime, event.position),
+            presses.count_at(uptime, event.position, event.source),
             presses.last_count(),
             self.selection_holds(pos),
             presses.in_place(event.position),
         );
-        presses.record(uptime, event.position, count);
+        presses.record(uptime, event.position, event.source, count);
         self.select(pos, tap_selection_granularity(count))
     }
 
-    fn focus(&self) {
-        self.refs.direct_manipulation.set(true);
+    fn focus(&self, source: PointerSource) {
+        self.refs.direct_manipulation.set(source.is_touch_like());
         request_pointer_focus(
             self.state,
             &self.refs,
@@ -173,17 +189,40 @@ impl FieldPointer {
         anchor
     }
 
-    // Asks for the menu where `event` clicked. On macOS the click selects the
-    // word under it, unless the selection holds it.
+    // Preserves a non-collapsed selection if the click falls inside it; places
+    // the caret otherwise, then offers the request to the platform menu hook
+    // before falling back to Cranpose's floating menu.
     fn click_secondary(&self, event: &PointerEvent) {
-        self.focus();
-        if cfg!(target_os = "macos") && !self.selection_holds(self.offset_at(event.position)) {
-            self.select_word_at(event.position);
+        self.focus(event.source);
+        let pos = self.offset_at(event.position);
+        if !self.selection_holds(pos) {
+            self.select(pos, SelectionGranularity::Caret);
         }
-        self.refs.touch.update(|touch| {
-            touch.clicks = touch.clicks.wrapping_add(1);
-            touch.clicked = event.global_position;
-        });
+        let geometry = CaretGeometryRefs {
+            window: Rc::clone(&self.refs.window),
+            content_origin: Rc::clone(&self.refs.content_origin),
+            pan: Rc::clone(&self.refs.pan),
+            wrap_width: Rc::clone(&self.refs.wrap_width),
+            presentation: Rc::clone(&self.refs.presentation),
+            style: self.style.clone(),
+        };
+        let privacy = if self.refs.is_secure() {
+            TextMenuPrivacy::Secure
+        } else {
+            TextMenuPrivacy::Plain
+        };
+        let request =
+            field_menu_request(self.state, &geometry, privacy, Some(event.global_position));
+        if present_text_menu(request) {
+            self.refs.touch.update(|touch| {
+                touch.dismissals = touch.dismissals.wrapping_add(1);
+            });
+        } else {
+            self.refs.touch.update(|touch| {
+                touch.clicks = touch.clicks.wrapping_add(1);
+                touch.clicked = event.global_position;
+            });
+        }
     }
 
     // Extends the selection of `anchor` to the pointer at `position`. A finger
@@ -288,7 +327,7 @@ impl FieldPointer {
     }
 
     fn select_held(&self) {
-        self.focus();
+        self.focus(PointerSource::Touch);
         let anchor = self.select_word_at(self.refs.gesture.down.get());
         self.refs.gesture.anchor.set(Some(SelectionAnchor {
             granularity: SelectionGranularity::Word,
