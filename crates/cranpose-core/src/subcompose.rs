@@ -653,20 +653,29 @@ impl SubcomposeState {
         Some((node_id, true))
     }
 
+    fn claimed_owner_for(&self, slot_id: SlotId) -> NodeOwner {
+        if self.slot_is_active(slot_id) {
+            NodeOwner::Active(slot_id)
+        } else {
+            NodeOwner::Claimed(slot_id)
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn claim_reusable_node_from_slot(&mut self, slot_id: SlotId, node_id: NodeId) {
         if self.node_owners.is_reusable_in(node_id, slot_id) {
             let _: Option<SlotId> = self.pool.remove_node(node_id);
             self.decrement_reusable_slot(slot_id);
-            self.node_owners
-                .transition_reusable_to_claimed(node_id, slot_id, slot_id);
+            let next = self.claimed_owner_for(slot_id);
+            self.node_owners.transition_reusable(node_id, slot_id, next);
         }
     }
 
     fn move_reusable_node_to_slot(&mut self, node_id: NodeId, old_slot: SlotId, new_slot: SlotId) {
+        let next = self.claimed_owner_for(new_slot);
         self.node_owners
-            .transition_reusable_to_claimed(node_id, old_slot, new_slot);
+            .transition_reusable(node_id, old_slot, next);
         if old_slot == new_slot {
             self.clear_exact_reactivation(new_slot);
             return;

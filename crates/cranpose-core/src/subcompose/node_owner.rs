@@ -104,13 +104,17 @@ impl NodeOwnerMap {
     }
 
     #[inline]
-    pub(super) fn transition_reusable_to_claimed(
+    pub(super) fn transition_reusable(
         &mut self,
         node_id: NodeId,
         old_slot: SlotId,
-        new_slot: SlotId,
+        next: NodeOwner,
     ) {
-        let previous = self.entries.insert(node_id, NodeOwner::Claimed(new_slot));
+        debug_assert!(
+            matches!(next, NodeOwner::Active(_) | NodeOwner::Claimed(_)),
+            "reusable node {node_id:?} claimed into unexpected owner {next:?}",
+        );
+        let previous = self.entries.insert(node_id, next);
         debug_assert_eq!(
             previous,
             Some(NodeOwner::Reusable(old_slot)),

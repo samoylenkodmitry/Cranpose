@@ -370,3 +370,31 @@ fn duplicate_node_ids_in_registration_leave_no_stale_entries() {
     assert_eq!(pre_unmounts.get(), 1);
     assert!(precompose_harness.state.precomposed().is_empty());
 }
+
+#[test]
+fn a_slot_kept_empty_owns_the_pooled_node_it_claims() {
+    let mut state = SubcomposeState::new(Box::new(cranpose_core::ContentTypeReusePolicy));
+    let harness = OwnershipHarness::new();
+    let (node, _unmounts) = harness.alloc_node();
+    let [empty, donor] = [SlotId::new(1), SlotId::new(2)];
+
+    state.begin_pass();
+    state.register_active(empty, &[], &[]);
+    state.register_active(donor, &[node], &[]);
+    assert!(state.finish_pass().nodes().is_empty());
+
+    state.begin_pass();
+    state.register_active(empty, &[], &[]);
+    assert!(state.finish_pass().nodes().is_empty());
+    assert_eq!(state.reusable(), vec![node]);
+
+    state.begin_pass();
+    assert_eq!(state.take_node_from_reusables(empty), Some((node, true)));
+    state.register_active(empty, &[node], &[]);
+    assert!(state.finish_pass().nodes().is_empty());
+    assert_eq!(state.active_slot_for_node(node), Some(empty));
+
+    state.begin_pass();
+    assert!(state.finish_pass().nodes().is_empty());
+    assert_eq!(state.reusable(), vec![node]);
+}
