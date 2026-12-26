@@ -34,7 +34,7 @@ fn shader_kept(low: f32, width: f32, offset: f32, extent: u32) -> Vec<u32> {
 #[test]
 fn an_unturned_clip_keeps_exactly_the_pixels_the_clip_test_would() {
     let edges = [-3.0, 0.0, 0.25, 0.5, 1.0, 2.5, 7.49, 7.5, 7.51, 30.0, 70.0];
-    let widths = [0.0, 0.2, 1.0, 5.5, 12.25, 40.0, 100.0];
+    let widths = [-1.0, 0.0, 0.2, 1.0, 5.5, 12.25, 40.0, 100.0];
     let offsets = [0.0, 0.5, -2.0, 3.25, 17.0];
     for x in edges {
         for width in widths {

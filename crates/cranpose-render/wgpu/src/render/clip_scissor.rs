@@ -121,8 +121,26 @@ impl Key {
 /// `low..=high`, within `0..extent`: stepped with the shader's own float
 /// sums so the edges fall where its comparisons put them.
 fn kept_pixels(low: f32, high: f32, offset: f32, extent: u32) -> std::ops::Range<u32> {
+    if [low, high, offset].into_iter().all(splits_no_pixel) {
+        // Every centre lies half a pixel from the edges.
+        let start = pixel_at(low - offset, extent);
+        return start..pixel_at(high - offset, extent).max(start);
+    }
     let start = first_past(low, true, (0, extent), offset);
     start..first_past(high, false, (start, extent), offset)
+}
+
+// Whether `value` is whole and small enough that adding half a pixel to it is
+// exact, as snapped clips and the places of an atlas are.
+#[inline]
+fn splits_no_pixel(value: f32) -> bool {
+    value.abs() < whole::WHOLE_FROM / 2.0 && whole::is_whole(value)
+}
+
+// The pixel at `place`, held to `0..=extent`.
+#[inline]
+fn pixel_at(place: f32, extent: u32) -> u32 {
+    place.clamp(0.0, extent as f32) as u32
 }
 
 // The first pixel of `from..extent` whose centre, moved by `offset`, lies past
@@ -145,8 +163,7 @@ fn first_past(edge: f32, on: bool, (from, extent): (u32, u32), offset: f32) -> u
             centre(pixel) <= edge
         }
     };
-    let guess = whole::ceil(edge - offset - 0.5).clamp(0.0, extent as f32) as u32;
-    let mut pixel = guess.max(from);
+    let mut pixel = pixel_at(whole::ceil(edge - offset - 0.5), extent).max(from);
     while pixel > from && past(pixel - 1) {
         pixel -= 1;
     }
