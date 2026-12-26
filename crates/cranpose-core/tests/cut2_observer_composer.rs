@@ -180,46 +180,69 @@ fn snapshot_observer_large_bucket_preserves_ascending_order_and_leases() {
     observer.start();
 
     let notified: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
-    let observe_scope = |id: usize, also_small: bool| {
+    let observe_scope = |id: usize, read_large: bool, read_small: bool| {
         let sink = Rc::clone(&notified);
         let (large, small) = (shared_large.clone(), shared_small.clone());
         observer.observe_reads(
             OrderScope(id),
             move |scope| sink.borrow_mut().push(scope.0),
             move || {
-                let _: i32 = large.get();
-                if also_small {
+                if read_large {
+                    let _: i32 = large.get();
+                }
+                if read_small {
                     let _: i32 = small.get();
                 }
             },
         );
     };
 
-    for id in 0..40 {
-        observe_scope(id, id % 3 == 0);
+    for id in 0..42 {
+        let read_large = id != 15 && id != 41;
+        let read_small = id == 15 || id == 41 || id % 3 == 0;
+        observe_scope(id, read_large, read_small);
     }
 
     let snap = snapshot_v2::take_mutable_snapshot(None, None);
     snap.enter(|| shared_large.set(1));
     snap.apply().check();
-    let expected_all: Vec<usize> = (0..40).collect();
+    let expected_initial: Vec<usize> = (0..41).filter(|&id| id != 15).collect();
     assert_eq!(
         *notified.borrow(),
-        expected_all,
+        expected_initial,
         "large bucket (>32 scopes) notifies single-state apply in registration order",
     );
+
+    // Detach and reattach scope 10 to exercise tombstone reuse, then remove 14
+    // and attach scope 15 (entry_id between 13 and 16) via neighbor tombstone.
+    observe_scope(10, false, true);
+    notified.borrow_mut().clear();
+    let snap = snapshot_v2::take_mutable_snapshot(None, None);
+    snap.enter(|| shared_large.set(2));
+    snap.apply().check();
+    assert_eq!(
+        *notified.borrow(),
+        (0..41)
+            .filter(|&id| id != 10 && id != 15)
+            .collect::<Vec<_>>(),
+        "detached scope disappears from large bucket immediately",
+    );
+    observe_scope(10, true, false);
+    observer.clear(&OrderScope(14));
+    observe_scope(15, true, false);
 
     notified.borrow_mut().clear();
     let snap = snapshot_v2::take_mutable_snapshot(None, None);
     snap.enter(|| {
         shared_small.set(1);
-        shared_large.set(2);
+        shared_large.set(3);
     });
     snap.apply().check();
+    let expected_merged: Vec<usize> = (0..42).filter(|&id| id != 14).collect();
     assert_eq!(
         *notified.borrow(),
-        expected_all,
-        "multi-state apply merging Small and Large buckets preserves deduplicated ascending order",
+        expected_merged,
+        "multi-state apply preserves original order across revived and neighbor-filled tombstones",
     );
 
     for id in 4..36 {
@@ -227,35 +250,35 @@ fn snapshot_observer_large_bucket_preserves_ascending_order_and_leases() {
     }
     notified.borrow_mut().clear();
     let snap = snapshot_v2::take_mutable_snapshot(None, None);
-    snap.enter(|| shared_large.set(3));
+    snap.enter(|| shared_large.set(4));
     snap.apply().check();
     assert_eq!(
         *notified.borrow(),
-        vec![0, 1, 2, 3, 36, 37, 38, 39],
-        "shrinking below inline threshold retains exact sorted survivors",
+        vec![0, 1, 2, 3, 36, 37, 38, 39, 40],
+        "shrinking below tombstone threshold retains exact sorted survivors",
     );
 
     for id in 4..36 {
-        observe_scope(id, false);
+        observe_scope(id, true, false);
     }
     notified.borrow_mut().clear();
     let snap = snapshot_v2::take_mutable_snapshot(None, None);
-    snap.enter(|| shared_large.set(4));
+    snap.enter(|| shared_large.set(5));
     snap.apply().check();
-    let expected_readded: Vec<usize> = [0, 1, 2, 3, 36, 37, 38, 39]
+    let expected_readded: Vec<usize> = [0, 1, 2, 3, 36, 37, 38, 39, 40]
         .into_iter()
         .chain(4..36)
         .collect();
     assert_eq!(
         *notified.borrow(),
         expected_readded,
-        "regrowing past 32 scopes keeps new registrations after earlier survivors",
+        "regrowing past threshold keeps new registrations after earlier survivors",
     );
 
     observer.clear_all();
     assert!(
         !shared_large.as_state().has_subscribers() && !shared_small.as_state().has_subscribers(),
-        "clear_all drops every observation lease from both Large and Small buckets",
+        "clear_all drops every observation lease across buckets",
     );
     observer.stop();
 }
