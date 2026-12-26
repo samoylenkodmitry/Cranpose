@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use cranpose_shader_passes::{BandTime, DrawBands, DrawCosts, TimedDraw};
+use cranpose_shader_passes::{DrawBands, DrawCosts, TimedDraw};
 use web_time::{Duration, Instant};
 
 use crate::{pipeline_recorder::PipelineRecorder, render::TargetRect};
@@ -97,9 +97,9 @@ impl HeavyDraws {
         Some(Arc::clone(costs).bands(source, size))
     }
 
-    // Tells `bands` the time of the last one.
-    pub(crate) fn band_done(&self, bands: &mut dyn DrawBands, time: BandTime) {
-        if let Some(known) = bands.learn(time) {
+    // Keeps what a whole painting told.
+    pub(crate) fn painted(&self, bands: &mut dyn DrawBands) {
+        if let Some(known) = bands.end() {
             self.recorder.note_draw_costs(known);
         }
     }

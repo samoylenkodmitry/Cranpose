@@ -10,13 +10,13 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
 use cranpose_core::NodeId;
 use cranpose_render_common::raster_cache::LayerRasterCacheKey;
-use cranpose_shader_passes::{BandTime, DrawBands};
+use cranpose_shader_passes::DrawBands;
 use cranpose_ui_graphics::RuntimeShader;
 use web_time::Instant;
 
@@ -54,31 +54,40 @@ pub(crate) struct Running {
     pub(crate) target: Rc<OffscreenTarget>,
     pub(crate) draw: PaintingDraw,
     pub(crate) bands: Box<dyn DrawBands>,
-    // The band that the GPU has.
-    pub(crate) band: Option<Band>,
-    pub(crate) starts: bool,
+    // How many bands the GPU got.
+    pub(crate) given: usize,
+    // The end of the last frame that sized them.
+    pub(crate) turned: Instant,
+    done: Arc<AtomicUsize>,
 }
 
-pub(crate) struct Band {
-    pub(crate) submitted: Instant,
-    pub(crate) time: BandTime,
-    done: Arc<AtomicBool>,
-}
-
-impl Band {
-    pub(crate) fn submitted(queue: &wgpu::Queue) -> Self {
-        let done = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&done);
-        queue.on_submitted_work_done(move || flag.store(true, Ordering::Release));
+impl Running {
+    pub(crate) fn new(
+        target: Rc<OffscreenTarget>,
+        draw: PaintingDraw,
+        bands: Box<dyn DrawBands>,
+    ) -> Self {
         Self {
-            submitted: Instant::now(),
-            time: BandTime::default(),
-            done,
+            target,
+            draw,
+            bands,
+            given: 0,
+            turned: Instant::now(),
+            done: Arc::default(),
         }
     }
 
-    pub(crate) fn is_done(&self) -> bool {
-        self.done.load(Ordering::Acquire)
+    pub(crate) fn band_submitted(&mut self, queue: &wgpu::Queue) {
+        self.given += 1;
+        let done = Arc::clone(&self.done);
+        queue.on_submitted_work_done(move || {
+            done.fetch_add(1, Ordering::Release);
+        });
+    }
+
+    // How many bands the GPU is not done with, as far as the last poll found.
+    pub(crate) fn at_work(&self) -> usize {
+        self.given - self.done.load(Ordering::Acquire)
     }
 }
 

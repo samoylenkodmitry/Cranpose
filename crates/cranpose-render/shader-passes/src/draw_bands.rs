@@ -1,6 +1,6 @@
 //! The bands of a picture that the GPU paints between the frames of a page.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use crate::draw_costs::EstimatedDrawCosts;
 
@@ -11,6 +11,15 @@ const BANDS_A_SUBMIT: u64 = 50;
 const STRIP_ROWS: u32 = 16;
 // The fewest pixels of a band: two columns of a strip.
 const LEAST_PIXELS: u64 = 2 * STRIP_ROWS as u64;
+// The most bands of a picture, so that it ends on a page that keeps the GPU
+// at work.
+const MOST_BANDS: u64 = 1800;
+// How many bands the GPU has at once while the page rests. With the second one
+// it works until the next frame comes, and stays at the speed that it found.
+const BANDS_AT_REST: usize = 2;
+// For how long one of these bands keeps the GPU at most. A page that starts to
+// move waits for both.
+const BAND_AT_REST: Duration = Duration::from_millis(16);
 
 /// Whether the frame before a band drew the page or left it as it was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,75 +30,42 @@ pub enum PageMotion {
     Rests,
 }
 
-/// How long the GPU worked on a band, from its submit on.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct BandTime {
-    /// How many frames after its own found the band at work.
-    pub late: u32,
-    /// The time of the last of these frames, or zero.
-    pub at_work: Duration,
-    /// The time after which the GPU was found done with the band.
-    pub done: Duration,
+/// What the end of a frame finds of the bands before it.
+#[derive(Clone, Copy, Debug)]
+pub struct BandTurn {
+    /// What the frame did.
+    pub page: PageMotion,
+    /// How many bands the GPU is not done with.
+    pub at_work: usize,
+    /// The time since the turn before.
+    pub since: Duration,
 }
 
 /// The bands of one picture. Each is a submit of its own after a frame, short
-/// enough that the GPU is done with it when the next frame comes.
+/// enough that the page keeps its rate.
 pub trait DrawBands {
-    /// The next band as `(x, y, width, height)`, or `None` once the bands
-    /// cover the picture.
-    fn next(&mut self, page: PageMotion) -> Option<(u32, u32, u32, u32)>;
+    /// Takes up what the end of a frame found, which sizes the bands to come.
+    fn turn(&mut self, turn: BandTurn);
 
-    /// Sizes the bands to come by the time of the last one. Returns what
+    /// The next band that the GPU gets after this frame, as
+    /// `(x, y, width, height)`.
+    fn next(&mut self) -> Option<(u32, u32, u32, u32)>;
+
+    /// Whether the GPU painted the whole picture.
+    fn is_whole(&self) -> bool;
+
+    /// Keeps for the next picture what this one told. Returns what
     /// [`DrawCosts::learn`](crate::DrawCosts::learn) does.
-    fn learn(&mut self, time: BandTime) -> Option<Vec<u8>>;
+    fn end(&mut self) -> Option<Vec<u8>>;
 }
 
 // How many pixels one band draws.
 #[derive(Clone, Copy)]
-pub(crate) struct Share {
-    pixels: u64,
-    page: PageMotion,
-    // A band was late, so the share is near what the GPU can do.
+pub(crate) struct Shares {
+    at_rest: u64,
+    in_motion: u64,
+    // A band in motion was late, so the share is near what the GPU can do.
     settled: bool,
-}
-
-impl Share {
-    fn of(pixels: u64) -> Self {
-        Self {
-            pixels: pixels.max(LEAST_PIXELS),
-            page: PageMotion::Moves,
-            settled: false,
-        }
-    }
-
-    // A band of `pixels` was done when the next frame reached the GPU.
-    fn grow(&mut self, pixels: u64) {
-        let more = match (self.settled, self.page) {
-            // Each step past what the GPU can do makes a frame late.
-            (true, _) => self.pixels / 16,
-            (false, PageMotion::Moves) => self.pixels / 2,
-            (false, PageMotion::Rests) => self.pixels,
-        };
-        // The last band of a strip says nothing of a larger one.
-        let most = pixels.saturating_mul(2);
-        self.pixels = self.pixels.max((self.pixels + more).min(most));
-    }
-
-    // A band of `pixels` was at work for `late` frames after its own.
-    fn shrink(&mut self, pixels: u64, late: u32) {
-        self.settled = true;
-        self.pixels = (pixels * 3 / 4 / u64::from(late.max(1))).max(LEAST_PIXELS);
-    }
-
-    // The pixels of the next band. A page that starts to move needs the GPU
-    // itself.
-    fn next(&mut self, page: PageMotion) -> u64 {
-        if (self.page, page) == (PageMotion::Rests, PageMotion::Moves) {
-            self.pixels = (self.pixels / 2).max(LEAST_PIXELS);
-        }
-        self.page = page;
-        self.pixels
-    }
 }
 
 pub(crate) struct EstimatedBands {
@@ -98,33 +74,79 @@ pub(crate) struct EstimatedBands {
     size: (u32, u32),
     // Where the next band starts.
     at: (u32, u32),
-    share: Share,
-    // The pixels of the last band.
-    pixels: u64,
+    shares: Shares,
+    page: PageMotion,
+    // The pixels of the bands that the GPU has, the first one first, and for
+    // how long it worked on that one at least.
+    given: VecDeque<u64>,
+    waited: Duration,
+    // The pixels of the bands given after the last frame, and what the page
+    // did when the last one was given.
+    fresh: u64,
+    given_in: PageMotion,
     bands: u32,
-    time: Duration,
+    // For how long the GPU had bands, and for how much of it no more than
+    // bands.
+    whole: Duration,
+    at_work: Duration,
 }
 
 impl EstimatedBands {
-    // The bands of a picture whose whole draw goes into `submits`. `known` is
-    // the share after the last painting of the shader.
+    // The bands of a picture whose whole draw goes into `submits`. `known`
+    // holds the shares after the last painting of the shader.
     pub(crate) fn new(
         costs: Arc<EstimatedDrawCosts>,
         (source, size): (u64, (u32, u32)),
         submits: u32,
-        known: Option<Share>,
+        known: Option<Shares>,
     ) -> Self {
-        let pixels = u64::from(size.0) * u64::from(size.1);
-        let first = pixels / u64::from(submits) / BANDS_A_SUBMIT;
+        let first = pixels_of(size) / u64::from(submits) / BANDS_A_SUBMIT;
         Self {
             costs,
             source,
             size,
             at: (0, 0),
-            share: known.unwrap_or_else(|| Share::of(first)),
-            pixels: 0,
+            shares: known.unwrap_or(Shares {
+                at_rest: first,
+                in_motion: first,
+                settled: false,
+            }),
+            page: PageMotion::Moves,
+            given: VecDeque::with_capacity(BANDS_AT_REST),
+            waited: Duration::ZERO,
+            fresh: 0,
+            given_in: PageMotion::Moves,
             bands: 0,
-            time: Duration::ZERO,
+            whole: Duration::ZERO,
+            at_work: Duration::ZERO,
+        }
+    }
+
+    // Sizes the bands of a page at rest: `since` is the most that the GPU
+    // needed for the fresh ones where it is done with all.
+    fn size_at_rest(&mut self, since: Duration) {
+        let share = &mut self.shares.at_rest;
+        match self.given.front() {
+            Some(&first) if self.waited > BAND_AT_REST => {
+                *share = (*share).min(pixels_in_a_band(first, self.waited));
+            }
+            Some(_) => {}
+            None => *share = (*share).max(pixels_in_a_band(self.fresh, since)),
+        }
+    }
+
+    // Sizes the one band after each frame of a page in motion. The frame after
+    // it finds it done, or waited for it.
+    fn size_in_motion(&mut self) {
+        let share = &mut self.shares.in_motion;
+        if self.given.is_empty() {
+            // Each step past what the GPU can do makes a frame late.
+            let more = *share / if self.shares.settled { 16 } else { 2 };
+            // The last band of a strip says nothing of a larger one.
+            *share = (*share).max((*share + more).min(self.fresh * 2));
+        } else if self.given_in == PageMotion::Moves {
+            self.shares.settled = true;
+            *share = *share * 3 / 4;
         }
     }
 
@@ -152,32 +174,76 @@ impl EstimatedBands {
 }
 
 impl DrawBands for EstimatedBands {
-    fn next(&mut self, page: PageMotion) -> Option<(u32, u32, u32, u32)> {
-        if self.at.1 >= self.size.1 {
-            if self.costs.keep_share(self.source, self.share) {
-                log::info!(
-                    "[heavy draw] shader {:x} painted in {} bands of {:.0} ms in all",
-                    self.source,
-                    self.bands,
-                    self.time.as_secs_f64() * 1000.0,
-                );
+    fn turn(&mut self, turn: BandTurn) {
+        let done = self.given.len().saturating_sub(turn.at_work);
+        if !self.given.is_empty() {
+            self.whole += turn.since;
+        }
+        self.given.drain(..done);
+        let page_before = std::mem::replace(&mut self.page, turn.page);
+        if done > 0 || page_before != turn.page {
+            self.waited = Duration::ZERO;
+        } else {
+            self.waited += turn.since;
+        }
+        if page_before == turn.page {
+            match turn.page {
+                PageMotion::Rests => {
+                    if !self.given.is_empty() {
+                        self.at_work += turn.since;
+                    }
+                    self.size_at_rest(turn.since);
+                }
+                PageMotion::Moves => self.size_in_motion(),
             }
+        }
+        self.fresh = 0;
+    }
+
+    fn next(&mut self) -> Option<(u32, u32, u32, u32)> {
+        let (share, most) = match self.page {
+            PageMotion::Rests => (self.shares.at_rest, BANDS_AT_REST),
+            PageMotion::Moves => (self.shares.in_motion, 1),
+        };
+        if self.at.1 >= self.size.1 || self.given.len() >= most {
             return None;
         }
-        let pixels = self.share.next(page);
-        let band = self.cut(pixels);
-        self.pixels = u64::from(band.2) * u64::from(band.3);
+        let least = LEAST_PIXELS.max(pixels_of(self.size) / MOST_BANDS);
+        let band = self.cut(share.max(least));
+        let pixels = pixels_of((band.2, band.3));
+        self.given.push_back(pixels);
+        self.fresh += pixels;
+        self.given_in = self.page;
         self.bands += 1;
         Some(band)
     }
 
-    fn learn(&mut self, time: BandTime) -> Option<Vec<u8>> {
-        self.time += time.done;
-        if time.late == 0 {
-            self.share.grow(self.pixels);
-        } else {
-            self.share.shrink(self.pixels, time.late);
-        }
-        self.costs.learn_band(self.source, self.pixels, time)
+    fn is_whole(&self) -> bool {
+        self.at.1 >= self.size.1 && self.given.is_empty()
     }
+
+    fn end(&mut self) -> Option<Vec<u8>> {
+        if self.costs.keep_shares(self.source, self.shares) {
+            log::info!(
+                "[heavy draw] shader {:x} painted in {} bands in {:.0} ms",
+                self.source,
+                self.bands,
+                self.whole.as_secs_f64() * 1000.0,
+            );
+        }
+        self.costs
+            .learn_painting(self.source, self.size, self.at_work..=self.whole)
+    }
+}
+
+fn pixels_of((width, height): (u32, u32)) -> u64 {
+    u64::from(width) * u64::from(height)
+}
+
+// The pixels that a GPU paints in `BAND_AT_REST` which took `time` for
+// `pixels`. A shorter time tells of no more than its own pixels.
+fn pixels_in_a_band(pixels: u64, time: Duration) -> u64 {
+    let micros = |time: Duration| u64::try_from(time.as_micros()).unwrap_or(u64::MAX);
+    let most = micros(BAND_AT_REST);
+    pixels.saturating_mul(most) / micros(time).max(most)
 }

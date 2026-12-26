@@ -1,11 +1,16 @@
 //! In which bands the GPU paints a picture between the frames of a page.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 
-use cranpose_shader_passes::{BandTime, DrawBands, DrawCosts, EstimatedDrawCosts, PageMotion};
+use cranpose_shader_passes::{BandTurn, DrawBands, DrawCosts, EstimatedDrawCosts, PageMotion};
 
 const SHADER: u64 = 1;
 const SIZE: (u32, u32) = (2000, 1000);
+const PIXELS: f64 = 2_000_000.0;
+const REFRESH: Duration = Duration::from_micros(16_667);
+// The steps of the modelled GPU, and how many of them its clock looks back.
+const STEP: Duration = Duration::from_micros(100);
+const CLOCK_STEPS: u32 = 200;
 
 fn costs() -> Arc<EstimatedDrawCosts> {
     let costs = EstimatedDrawCosts::default();
@@ -17,97 +22,232 @@ fn bands(costs: &Arc<EstimatedDrawCosts>, size: (u32, u32)) -> Box<dyn DrawBands
     Arc::clone(costs).bands(SHADER, size)
 }
 
-// A band that `late` frames found at work, a refresh of 16 ms apart.
-fn time(late: u32) -> BandTime {
-    BandTime {
-        late,
-        at_work: Duration::from_millis(16) * late,
-        done: Duration::from_millis(16) * (late + 1),
+// A GPU whose clock follows its load, as that of a phone does. At its full
+// clock it paints the picture in `whole`.
+struct Gpu {
+    whole: Duration,
+    clock: f64,
+    busy: u32,
+    steps: u32,
+    // What is left of each submit, in milliseconds at the full clock.
+    submits: VecDeque<f64>,
+}
+
+impl Gpu {
+    fn new(whole: Duration) -> Self {
+        Self {
+            whole,
+            clock: 0.2,
+            busy: 0,
+            steps: 0,
+            submits: VecDeque::new(),
+        }
+    }
+
+    // A pass also loads the picture's tiles and stores them.
+    fn paint(&mut self, pixels: f64) {
+        let whole = self.whole.as_secs_f64() * 1000.0;
+        self.submits.push_back(1.0 + whole * pixels / PIXELS);
+    }
+
+    fn run(&mut self, time: Duration) {
+        for _ in 0..time.as_micros() / STEP.as_micros() {
+            let mut left = self.clock * STEP.as_secs_f64() * 1000.0;
+            self.busy += u32::from(!self.submits.is_empty());
+            while let Some(submit) = self.submits.front_mut() {
+                *submit -= left;
+                if *submit > 0.0 {
+                    break;
+                }
+                left = -*submit;
+                self.submits.pop_front();
+            }
+            self.steps += 1;
+            if self.steps == CLOCK_STEPS {
+                let load = f64::from(self.busy) / f64::from(CLOCK_STEPS);
+                if load > 0.85 {
+                    self.clock = (self.clock * 1.25).min(1.0);
+                } else if load < 0.6 {
+                    self.clock = (self.clock / 1.25).max(0.2);
+                }
+                (self.steps, self.busy) = (0, 0);
+            }
+        }
+    }
+
+    // For how long the GPU works on what it has.
+    fn ahead(&self) -> Duration {
+        Duration::from_secs_f64(self.submits.iter().sum::<f64>() / self.clock / 1000.0)
     }
 }
 
-// The pixels of each band to the end of the picture, where each is `late`.
-fn paint(bands: &mut dyn DrawBands, page: PageMotion, late: impl Fn(u64) -> u32) -> Vec<u64> {
-    let mut painted = Vec::new();
-    while let Some((_, _, width, height)) = bands.next(page) {
-        let pixels = u64::from(width) * u64::from(height);
-        painted.push(pixels);
-        bands.learn(time(late(pixels)));
-        assert!(painted.len() < 100_000, "the picture ends");
+// A page whose frames end one refresh apart while the GPU paints a picture.
+struct Screen {
+    gpu: Gpu,
+    time: Duration,
+    // How far the GPU was ahead at the end of each frame.
+    ahead: Vec<Duration>,
+}
+
+impl Screen {
+    fn new(whole: Duration) -> Self {
+        Self {
+            gpu: Gpu::new(whole),
+            time: Duration::ZERO,
+            ahead: Vec::new(),
+        }
     }
-    painted
+
+    // Ends one frame. Returns whether the picture is whole.
+    fn frame(&mut self, bands: &mut dyn DrawBands, page: PageMotion, since: Duration) -> bool {
+        self.gpu.run(since);
+        self.time += since;
+        bands.turn(BandTurn {
+            page,
+            at_work: self.gpu.submits.len(),
+            since,
+        });
+        while let Some((_, _, width, height)) = bands.next() {
+            self.gpu.paint(f64::from(width) * f64::from(height));
+        }
+        self.ahead.push(self.gpu.ahead());
+        bands.is_whole()
+    }
+
+    fn paint(&mut self, bands: &mut dyn DrawBands, page: PageMotion) {
+        while !self.frame(bands, page, REFRESH) {
+            assert!(self.ahead.len() < 10_000, "the picture ends");
+        }
+        bands.end();
+    }
 }
 
 #[test]
 fn the_bands_cover_each_pixel_once() {
+    let times = [0, 3, 12, 16, 40].map(Duration::from_millis);
     for size in [(1, 1), (333, 97), (17, 400), (640, 33), (2, 15)] {
-        let mut bands = bands(&costs(), size);
-        let mut covered = vec![0u8; size.0 as usize * size.1 as usize];
-        let mut turn = 0;
-        while let Some((x, y, width, height)) = bands.next(PageMotion::Moves) {
-            assert!(width > 0 && height > 0, "{size:?}: a band has pixels");
-            for row in y..y + height {
-                let start = (row * size.0 + x) as usize;
-                for pixel in &mut covered[start..start + width as usize] {
-                    *pixel += 1;
+        for pages in [
+            [PageMotion::Rests; 2],
+            [PageMotion::Moves; 2],
+            [PageMotion::Rests, PageMotion::Moves],
+        ] {
+            let mut bands = bands(&costs(), size);
+            let mut covered = vec![0u8; size.0 as usize * size.1 as usize];
+            let mut at_work = 0;
+            for turn in 0.. {
+                bands.turn(BandTurn {
+                    page: pages[turn / 3 % 2],
+                    at_work,
+                    since: times[turn % times.len()],
+                });
+                while let Some((x, y, width, height)) = bands.next() {
+                    assert!(width > 0 && height > 0, "{size:?}: a band has pixels");
+                    at_work += 1;
+                    for row in y..y + height {
+                        let start = (row * size.0 + x) as usize;
+                        for pixel in &mut covered[start..start + width as usize] {
+                            *pixel += 1;
+                        }
+                    }
                 }
+                if bands.is_whole() {
+                    break;
+                }
+                at_work = at_work.saturating_sub(turn % 3);
             }
-            turn += 1;
-            bands.learn(time(u32::from(turn % 5 == 0)));
+            assert!(covered.iter().all(|&times| times == 1), "{size:?}");
         }
-        assert!(covered.iter().all(|&times| times == 1), "{size:?}");
     }
 }
 
 #[test]
-fn the_bands_grow_to_what_the_gpu_does_in_a_frame() {
-    // A GPU that shades 100,000 pixels in a frame.
-    let late = |pixels: u64| u32::from(pixels > 100_000);
-    for page in [PageMotion::Moves, PageMotion::Rests] {
+fn a_page_at_rest_gets_its_picture_nearly_as_fast_as_from_one_draw() {
+    for ms in [20, 300, 3_000] {
+        let whole = Duration::from_millis(ms);
+        let mut one = Gpu::new(whole);
+        one.paint(PIXELS);
+        let mut draw = Duration::ZERO;
+        while !one.submits.is_empty() {
+            one.run(STEP);
+            draw += STEP;
+        }
         let costs = costs();
-        let first = paint(&mut *bands(&costs, SIZE), page, late);
-        assert!(first[0] < 2_000, "{page:?}: nothing is known at first");
-        let late_bands = first.iter().filter(|&&pixels| late(pixels) > 0);
-        assert!(late_bands.count() <= first.len() / 4, "{page:?}: {first:?}");
-        assert!(first.len() < 50, "{page:?}: {first:?}");
-        let second = paint(&mut *bands(&costs, SIZE), page, late);
-        assert!(second[0] > 40_000, "{page:?}: the next one starts there");
+        let mut screen = Screen::new(whole);
+        screen.paint(&mut *bands(&costs, SIZE), PageMotion::Rests);
+        // Nothing is known of the shader, so the bands grow from 2 ms at the
+        // device's usual pace. Each frame at most doubles them.
+        let first = REFRESH * 14;
+        let most = draw * 5 / 4 + first;
+        assert!(screen.time < most, "{:?} for {draw:?}", screen.time);
+        // A page that starts to move waits no longer than for this.
+        let ahead = screen.ahead.iter().max().expect("a frame");
+        assert!(*ahead < REFRESH * 5 / 2, "{ms} ms: {ahead:?}");
+        // The next painting of the shader knows its bands.
+        let mut again = Screen::new(whole);
+        again.paint(&mut *bands(&costs, SIZE), PageMotion::Rests);
+        assert!(again.time <= screen.time, "{ms} ms: {:?}", again.time);
     }
 }
 
 #[test]
-fn a_page_that_starts_to_move_halves_the_bands() {
-    let after_a_rest = |page| {
-        let costs = costs();
-        let mut bands = bands(&costs, SIZE);
-        for _ in 0..7 {
-            bands.next(PageMotion::Rests).expect("a large picture");
-            bands.learn(time(0));
-        }
-        let (_, _, width, height) = bands.next(page).expect("a large picture");
-        width * height
-    };
-    let rests = after_a_rest(PageMotion::Rests);
-    let moves = after_a_rest(PageMotion::Moves);
-    assert!(moves * 9 < rests * 5, "{rests} at rest, {moves} in motion");
+fn a_late_frame_of_a_page_at_rest_tells_nothing_wrong() {
+    let mut screen = Screen::new(Duration::from_secs(3));
+    let mut bands = bands(&costs(), SIZE);
+    for turn in 0..60 {
+        let since = if turn % 7 == 0 { REFRESH * 6 } else { REFRESH };
+        screen.frame(&mut *bands, PageMotion::Rests, since);
+    }
+    let ahead = screen.ahead.iter().max().expect("a frame");
+    assert!(*ahead < REFRESH * 5 / 2, "{ahead:?}");
 }
 
 #[test]
-fn a_band_tells_the_pace_of_a_whole_draw() {
-    let after = |at_work, done| {
-        let costs = costs();
-        let mut bands = bands(&costs, SIZE);
-        bands.next(PageMotion::Moves).expect("a large picture");
-        let told = bands.learn(BandTime {
-            late: 1,
-            at_work: Duration::from_micros(at_work),
-            done: Duration::from_micros(done),
+fn a_page_that_starts_to_move_waits_for_two_bands_at_most() {
+    let mut screen = Screen::new(Duration::from_secs(3));
+    let mut bands = bands(&costs(), SIZE);
+    for _ in 0..60 {
+        screen.frame(&mut *bands, PageMotion::Rests, REFRESH);
+    }
+    let after = screen.ahead.len();
+    for _ in 0..4 {
+        screen.frame(&mut *bands, PageMotion::Moves, REFRESH);
+    }
+    let late = screen.ahead[after..].iter();
+    let late = late.filter(|ahead| **ahead > REFRESH).count();
+    assert!(late <= 1, "{:?}", &screen.ahead[after - 1..]);
+}
+
+#[test]
+fn a_picture_ends_on_a_page_that_leaves_the_gpu_no_time() {
+    let mut bands = bands(&costs(), SIZE);
+    let mut turns = 0;
+    loop {
+        // Each band is done one frame late.
+        bands.turn(BandTurn {
+            page: PageMotion::Moves,
+            at_work: turns % 2,
+            since: REFRESH,
         });
-        (told.is_some(), costs.submits(SHADER, SIZE))
+        while bands.next().is_some() {}
+        if bands.is_whole() {
+            break;
+        }
+        turns += 1;
+    }
+    assert!(turns < 4_000, "{turns} frames");
+}
+
+#[test]
+fn a_painting_tells_the_pace_of_a_whole_draw() {
+    let after = |whole| {
+        let costs = costs();
+        let mut screen = Screen::new(whole);
+        let mut bands = bands(&costs, SIZE);
+        while !screen.frame(&mut *bands, PageMotion::Rests, REFRESH) {}
+        (bands.end().is_some(), costs.submits(SHADER, SIZE))
     };
-    assert_eq!(after(0, 16_000), (false, 28), "a late look proves nothing");
-    let (told, submits) = after(0, 200);
-    assert!(told && submits < 6, "a tenth of the time: {submits}");
-    let (told, submits) = after(20_000, 36_000);
-    assert!(told && submits > 200, "ten times as long: {submits}");
+    let (told, submits) = after(Duration::from_millis(20));
+    assert!(told && submits < 6, "fast: {submits}");
+    let (told, submits) = after(Duration::from_secs(9));
+    assert!((60..200).contains(&submits) && told, "slow: {submits}");
 }

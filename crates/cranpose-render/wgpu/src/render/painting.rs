@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
-use cranpose_shader_passes::PageMotion;
-use web_time::Duration;
+use cranpose_shader_passes::{BandTurn, PageMotion};
+use web_time::{Duration, Instant};
 
 use super::GpuRenderer;
 use crate::{
@@ -9,12 +9,12 @@ use crate::{
     frame_graph::color_attachment,
     frame_packet::PresentOutcome,
     layer_cache::Retained,
-    paintings::{Ask, Band, Job, Painted, Running},
+    paintings::{Ask, Job, Painted, Running},
     pending_pipelines::RetainedPixels,
     render::TargetRect,
 };
 
-// A host may end a frame twice. The second time finds the band just sent.
+// A host may end a frame twice. The second time finds the bands just sent.
 const SAME_FRAME: Duration = Duration::from_millis(1);
 
 #[expect(
@@ -22,7 +22,7 @@ const SAME_FRAME: Duration = Duration::from_millis(1);
     reason = "the steps of a painting in their file"
 )]
 impl GpuRenderer {
-    // Gives the GPU the next band of the painting, if there is one. It runs
+    // Gives the GPU the next bands of the painting, if there is one. It runs
     // after the present of the frame: some GPUs show a frame once they are
     // done with all that came before. `motion` tells what the frame did, or is
     // `None` for a cancelled one.
@@ -54,18 +54,13 @@ impl GpuRenderer {
         if self.device_errors.lost() {
             return;
         }
-        if self.band_works_on(running, motion) {
+        if let Some(page) = motion
+            && self.paint_bands(running, page)
+        {
+            self.finish_painting(*job);
+        } else {
             self.layer_cache.paintings.put_back(job);
-            return;
         }
-        if let Some(motion) = motion {
-            let Some(area) = running.bands.next(motion) else {
-                self.finish_painting(*job);
-                return;
-            };
-            self.paint_band(running, area);
-        }
-        self.layer_cache.paintings.put_back(job);
     }
 
     // Lets the next frame draw what waits for a painting, or ask for one.
@@ -109,47 +104,36 @@ impl GpuRenderer {
         let size = ask.rect.pixel_size();
         let draws = &self.effect_renderer.shader_cache.heavy_draws;
         let bands = draws.bands(ask.shader.source_hash(), size)?;
-        Some(Running {
-            target: Rc::new(self.acquire_retained_surface(size.0, size.1)),
-            draw,
-            bands,
-            band: None,
-            starts: true,
-        })
+        let target = Rc::new(self.acquire_retained_surface(size.0, size.1));
+        Some(Running::new(target, draw, bands))
     }
 
-    // Whether the GPU still works on the last band. The time of a band that
-    // is done sizes the next one.
-    fn band_works_on(&self, running: &mut Running, motion: Option<PageMotion>) -> bool {
-        let Some(band) = running.band.as_mut() else {
+    // Gives the GPU the bands that the page has room for. Returns whether the
+    // picture is whole.
+    fn paint_bands(&self, running: &mut Running, page: PageMotion) -> bool {
+        let since = running.turned.elapsed();
+        if running.given > 0 && since < SAME_FRAME {
             return false;
-        };
-        let elapsed = band.submitted.elapsed();
-        if elapsed < SAME_FRAME {
-            return true;
         }
         // The submit of a frame looks for what the GPU is done with. A band
         // done by then took nothing from the frame.
-        if motion != Some(PageMotion::Moves) {
+        if page == PageMotion::Rests {
             drop(self.device.poll(wgpu::PollType::Poll));
         }
-        if !band.is_done() {
-            band.time.late += 1;
-            drop(self.device.poll(wgpu::PollType::Poll));
-            if !band.is_done() {
-                band.time.at_work = elapsed;
-                return true;
-            }
+        running.turned = Instant::now();
+        running.bands.turn(BandTurn {
+            page,
+            at_work: running.at_work(),
+            since,
+        });
+        while let Some(area) = running.bands.next() {
+            self.paint_band(running, area);
         }
-        band.time.done = elapsed;
-        let draws = &self.effect_renderer.shader_cache.heavy_draws;
-        draws.band_done(&mut *running.bands, band.time);
-        running.band = None;
-        false
+        running.bands.is_whole()
     }
 
     fn paint_band(&self, running: &mut Running, area: TargetRect) {
-        let load = if std::mem::take(&mut running.starts) {
+        let load = if running.given == 0 {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
         } else {
             wgpu::LoadOp::Load
@@ -164,15 +148,17 @@ impl GpuRenderer {
         running.draw.draw_band(&mut pass, area);
         drop(pass);
         self.queue.submit([encoder.finish()]);
-        running.band = Some(Band::submitted(&self.queue));
+        running.band_submitted(&self.queue);
         let bands = &self.frame_stats.effect_bands;
         bands.set(bands.get() + 1);
     }
 
     fn finish_painting(&mut self, Job { ask, running }: Job) {
-        let Some(running) = running else {
+        let Some(mut running) = running else {
             return;
         };
+        let draws = &self.effect_renderer.shader_cache.heavy_draws;
+        draws.painted(&mut *running.bands);
         let retained = Retained::surface(running.target, RetainedPixels::Final);
         self.layer_cache.commit_insert(ask.key, retained, None);
         if ask.key.stable_id().is_none() {
