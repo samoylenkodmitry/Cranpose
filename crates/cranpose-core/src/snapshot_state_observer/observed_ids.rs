@@ -13,6 +13,27 @@ use crate::{
 
 pub(super) const MAX_OBSERVED_STATES: usize = 8;
 
+pub(super) struct ActiveObservationGuard<'a> {
+    targets: &'a ReadObservationTargets,
+    pub(super) prev_depth: usize,
+    clear_on_drop: bool,
+}
+
+impl ActiveObservationGuard<'_> {
+    pub(super) fn disarm(&mut self) {
+        self.clear_on_drop = false;
+    }
+}
+
+impl Drop for ActiveObservationGuard<'_> {
+    fn drop(&mut self) {
+        self.targets.depth.set(self.prev_depth);
+        if self.clear_on_drop {
+            self.targets.clear_slot(self.prev_depth);
+        }
+    }
+}
+
 pub(super) struct ReadObservationTargets {
     pub(super) pause_count: Cell<usize>,
     pub(super) depth: Cell<usize>,
@@ -32,13 +53,17 @@ impl Default for ReadObservationTargets {
 }
 
 impl ReadObservationTargets {
-    pub(super) fn begin(&self) -> usize {
+    pub(super) fn enter(&self) -> ActiveObservationGuard<'_> {
         let prev_depth = self.depth.get();
         if prev_depth > 0 {
             self.ensure_nested(prev_depth - 1);
         }
         self.depth.set(prev_depth + 1);
-        prev_depth
+        ActiveObservationGuard {
+            targets: self,
+            prev_depth,
+            clear_on_drop: true,
+        }
     }
 
     #[cold]

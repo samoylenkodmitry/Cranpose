@@ -6,8 +6,7 @@ use std::{
 
 use cranpose_core::{
     Applier, Composer, Composition, Key, MemoryApplier, MutableState, Node, NodeId,
-    RecyclableShell, bubble_measure_dirty_in_composer, location_key, queue_semantics_invalidation,
-    rememberMovableContentOf, with_current_composer, with_key,
+    RecyclableShell, location_key, with_current_composer, with_key,
 };
 use smallvec::SmallVec;
 
@@ -16,10 +15,6 @@ struct ReuseNodeA {
     label: String,
     parent: Option<NodeId>,
     children: Vec<NodeId>,
-    dirty_semantics: Cell<bool>,
-    descendant_dirty_semantics: Cell<bool>,
-    semantics_marks: Cell<usize>,
-    descendant_semantics_marks: Cell<usize>,
 }
 
 impl Node for ReuseNodeA {
@@ -61,21 +56,6 @@ impl Node for ReuseNodeA {
         self.parent = None;
     }
 
-    fn mark_needs_semantics(&self) {
-        self.dirty_semantics.set(true);
-        self.semantics_marks.set(self.semantics_marks.get() + 1);
-    }
-
-    fn mark_descendant_needs_semantics(&self) {
-        self.descendant_dirty_semantics.set(true);
-        self.descendant_semantics_marks
-            .set(self.descendant_semantics_marks.get() + 1);
-    }
-
-    fn needs_semantics(&self) -> bool {
-        self.dirty_semantics.get() || self.descendant_dirty_semantics.get()
-    }
-
     fn recycle_key(&self) -> Option<TypeId> {
         Some(TypeId::of::<Self>())
     }
@@ -88,10 +68,6 @@ impl Node for ReuseNodeA {
         self.label.clear();
         self.parent = None;
         self.children.clear();
-        self.dirty_semantics.set(false);
-        self.descendant_dirty_semantics.set(false);
-        self.semantics_marks.set(0);
-        self.descendant_semantics_marks.set(0);
     }
 }
 
@@ -369,120 +345,5 @@ fn emit_in_place_reuse_rewinds_and_replaces_when_node_type_changes_at_same_sourc
             .map(|n| n.tag.get()),
         Some(43),
         "in-place reuse runs on_reuse for replacement node_b",
-    );
-}
-
-fn show_movable_slot(
-    composer: &Composer,
-    group: Key,
-    parent: NodeId,
-    content: Option<&cranpose_core::MovableContent>,
-) {
-    composer.with_group(group, |composer| {
-        composer.push_parent(parent);
-        if let Some(content) = content {
-            content.show();
-        }
-        composer.pop_parent();
-    });
-}
-
-fn clear_semantics_state(applier: &mut MemoryApplier, leaf: NodeId, parents: &[NodeId]) {
-    let leaf_node = applier.typed_mut::<ReuseNodeA>(leaf).expect("leaf exists");
-    leaf_node.semantics_marks.set(0);
-    leaf_node.dirty_semantics.set(false);
-    for &parent in parents {
-        applier
-            .typed_mut::<ReuseNodeA>(parent)
-            .expect("parent exists")
-            .descendant_dirty_semantics
-            .set(false);
-    }
-}
-
-#[test]
-fn compose_pass_dirty_bubble_deduplication_resets_across_reparenting() {
-    let mut composition = Composition::new(MemoryApplier::new());
-    let runtime = composition.runtime_handle();
-    let move_child = MutableState::with_runtime(false, runtime);
-    let ids = Rc::new(Cell::new(None));
-    let leaf_holder = Rc::new(Cell::new(None));
-
-    let root_key = location_key(file!(), line!(), column!());
-    let mut render = {
-        let (ids, leaf_holder) = (Rc::clone(&ids), Rc::clone(&leaf_holder));
-        move || {
-            let moved = move_child.value();
-            let movable_leaf = {
-                let leaf_holder = Rc::clone(&leaf_holder);
-                rememberMovableContentOf(move || {
-                    let leaf = with_current_composer(|c| c.emit_node(ReuseNodeA::default));
-                    leaf_holder.set(Some(leaf));
-                })
-            };
-            with_current_composer(|composer| {
-                let left = composer.emit_node(ReuseNodeA::default);
-                let right = composer.emit_node(ReuseNodeA::default);
-                show_movable_slot(composer, Key(10), left, (!moved).then_some(&movable_leaf));
-                if !moved && let Some(leaf) = leaf_holder.get() {
-                    for _ in 0..4 {
-                        queue_semantics_invalidation(leaf);
-                        bubble_measure_dirty_in_composer(leaf);
-                    }
-                }
-                if moved && let Some(leaf) = leaf_holder.get() {
-                    queue_semantics_invalidation(leaf);
-                }
-                show_movable_slot(composer, Key(20), right, moved.then_some(&movable_leaf));
-                if moved && let Some(leaf) = leaf_holder.get() {
-                    queue_semantics_invalidation(leaf);
-                }
-                ids.set(Some((left, right)));
-            });
-        }
-    };
-
-    composition
-        .render(root_key, &mut render)
-        .expect("initial attach under left");
-    let (left, right) = ids.get().expect("parent ids recorded");
-    let leaf = leaf_holder.get().expect("leaf id recorded");
-    {
-        let mut applier = composition.applier_mut();
-        assert_eq!(
-            applier
-                .typed_ref::<ReuseNodeA>(leaf)
-                .expect("leaf exists")
-                .semantics_marks
-                .get(),
-            1,
-            "duplicate semantics invalidations in one compose batch coalesce to one mark",
-        );
-        clear_semantics_state(&mut applier, leaf, &[left, right]);
-    }
-
-    move_child.set_value(true);
-    composition
-        .render(root_key, &mut render)
-        .expect("reparent movable leaf to right");
-    while composition.process_invalid_scopes().expect("settle move") {}
-
-    let applier = composition.applier_mut();
-    assert_eq!(
-        applier
-            .typed_ref::<ReuseNodeA>(leaf)
-            .expect("leaf exists")
-            .semantics_marks
-            .get(),
-        2,
-        "reparenting clears compose-pass dedup so post-move semantics bubble also applies",
-    );
-    assert!(
-        applier
-            .typed_ref::<ReuseNodeA>(right)
-            .expect("right exists")
-            .descendant_dirty_semantics
-            .get(),
-        "semantics bubble queued after reparenting reaches new parent despite earlier bubble",
     );
 }

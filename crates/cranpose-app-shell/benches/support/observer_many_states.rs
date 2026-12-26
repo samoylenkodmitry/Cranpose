@@ -10,7 +10,7 @@ use cranpose_core::{
 const STATES: usize = 1_000;
 
 pub(crate) struct ObserverManyStates {
-    _runtime: Runtime,
+    runtime: Runtime,
     observer: SnapshotStateObserver,
     states: Vec<OwnedMutableState<usize>>,
     hits: Rc<Cell<usize>>,
@@ -37,7 +37,7 @@ impl ObserverManyStates {
             );
         }
         Self {
-            _runtime: runtime,
+            runtime,
             observer,
             states,
             hits,
@@ -56,6 +56,11 @@ impl ObserverManyStates {
             }
         });
         snapshot.apply().check();
+        // Drain queued state-invalidation UI tasks and advance the global
+        // snapshot as a frame pass does so neither UI tasks nor unused state
+        // records accumulate across frames.
+        self.runtime.handle().drain_ui();
+        snapshot_v2::advance_global_snapshot(snapshot_v2::allocate_record_id());
         assert_eq!(
             self.hits.get(),
             STATES,

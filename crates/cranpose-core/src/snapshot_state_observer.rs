@@ -245,25 +245,8 @@ impl SnapshotStateObserverInner {
             None => Some((scope, callback)),
         };
 
-        let prev_depth = self.read_targets.begin();
-        struct ActiveObservationGuard<'a> {
-            targets: &'a ReadObservationTargets,
-            prev_depth: usize,
-            clear_on_drop: bool,
-        }
-        impl Drop for ActiveObservationGuard<'_> {
-            fn drop(&mut self) {
-                self.targets.depth.set(self.prev_depth);
-                if self.clear_on_drop {
-                    self.targets.clear_slot(self.prev_depth);
-                }
-            }
-        }
-        let mut guard = ActiveObservationGuard {
-            targets: &self.read_targets,
-            prev_depth,
-            clear_on_drop: true,
-        };
+        let mut guard = self.read_targets.enter();
+        let prev_depth = guard.prev_depth;
 
         let result = self.passes.run(&self.read_dispatcher, block);
 
@@ -273,7 +256,7 @@ impl SnapshotStateObserverInner {
             self.finish_new_observation(prev_depth, scope_key, scope, cb);
         }
 
-        guard.clear_on_drop = false;
+        guard.disarm();
         drop(guard);
         self.passes.tell_writes();
         result
@@ -473,21 +456,35 @@ impl SnapshotStateObserverInner {
         }
     }
 
-    /// The `Rc` of a callback that captures nothing. Every closure of such a
-    /// type does the same thing, so one `Rc` serves all its scopes instead
-    /// of one each.
     fn capture_free_callback<F: Fn(&dyn Any) + 'static>(
         &self,
         callback: F,
     ) -> Rc<dyn ScopeChangedCallback> {
         let type_id = TypeId::of::<F>();
-        let mut shared = self.capture_free_callbacks.borrow_mut();
-        if let Some((_, callback)) = shared.iter().find(|(id, _)| *id == type_id) {
-            return Rc::clone(callback);
+        if let Some(cached) = self.find_capture_free_callback(type_id) {
+            return cached;
         }
         let callback: Rc<dyn ScopeChangedCallback> = Rc::new(callback);
-        shared.push((type_id, Rc::clone(&callback)));
+        self.store_capture_free_callback(type_id, Rc::clone(&callback));
         callback
+    }
+
+    #[inline(never)]
+    fn find_capture_free_callback(&self, type_id: TypeId) -> Option<Rc<dyn ScopeChangedCallback>> {
+        for (id, callback) in self.capture_free_callbacks.borrow().iter() {
+            if *id == type_id {
+                return Some(Rc::clone(callback));
+            }
+        }
+        None
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn store_capture_free_callback(&self, type_id: TypeId, callback: Rc<dyn ScopeChangedCallback>) {
+        self.capture_free_callbacks
+            .borrow_mut()
+            .push((type_id, callback));
     }
 
     #[inline(never)]
@@ -661,9 +658,9 @@ impl SnapshotStateObserverInner {
             let previous = std::mem::replace(&mut entry_mut.observed, collected.take_sized());
             (entry_id, previous)
         };
-        let detached = self.unregister_observed_ids(entry_id, &previous);
+        self.unregister_observed_ids(entry_id, &previous);
         self.register_observed_ids(entry_id, entry, &entry.entry.borrow().observed);
-        drop((previous, detached));
+        drop(previous);
     }
 
     fn register_observed_ids(
@@ -681,29 +678,28 @@ impl SnapshotStateObserverInner {
         }
     }
 
-    fn unregister_observed_ids(
-        &self,
-        entry_id: usize,
-        observed: &ObservedIds,
-    ) -> SmallVec<[ScopeEntryRef; MAX_OBSERVED_STATES]> {
-        let mut detached = SmallVec::<[ScopeEntryRef; MAX_OBSERVED_STATES]>::new();
-        let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
-        let mut emptied = SmallVec::<[ObjectId; MAX_OBSERVED_STATES]>::new();
-        for state_id in observed.ids() {
-            if let Some(scopes) = observed_to_scopes.get_mut(&state_id) {
-                if let Some(removed) = scopes.remove(entry_id) {
-                    detached.push(removed);
-                }
-                if scopes.is_empty() {
-                    emptied.push(state_id);
+    #[inline(never)]
+    fn unregister_observed_ids(&self, entry_id: usize, observed: &ObservedIds) {
+        let mut detached = SmallVec::<[ScopeEntryRef; 4]>::new();
+        {
+            let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
+            let mut emptied = SmallVec::<[ObjectId; MAX_OBSERVED_STATES]>::new();
+            for state_id in observed.ids() {
+                if let Some(scopes) = observed_to_scopes.get_mut(&state_id) {
+                    if let Some(removed) = scopes.remove(entry_id) {
+                        detached.push(removed);
+                    }
+                    if scopes.is_empty() {
+                        emptied.push(state_id);
+                    }
                 }
             }
+            for state_id in emptied {
+                observed_to_scopes.remove(&state_id);
+            }
+            shrink_map_if_sparse(&mut observed_to_scopes, Self::MIN_RETAINED_SCOPE_CAPACITY);
         }
-        for state_id in emptied {
-            observed_to_scopes.remove(&state_id);
-        }
-        shrink_map_if_sparse(&mut observed_to_scopes, Self::MIN_RETAINED_SCOPE_CAPACITY);
-        detached
+        drop(detached);
     }
 
     fn unregister_entry(&self, entry: &ScopeEntryRef) {
@@ -713,8 +709,8 @@ impl SnapshotStateObserverInner {
             let observed = std::mem::replace(&mut entry_mut.observed, ObservedIds::new());
             (entry_mut.id, observed)
         };
-        let detached = self.unregister_observed_ids(entry_id, &observed);
-        drop((observed, detached));
+        self.unregister_observed_ids(entry_id, &observed);
+        drop(observed);
     }
 }
 
