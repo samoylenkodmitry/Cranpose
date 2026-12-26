@@ -14,7 +14,7 @@ use crate::{
     retained_pass::{RetainedChunkRef, RetainedSpan},
     scene::{
         BackdropLayer, DrawOp, EffectLayer, ImageDraw, RRectShadowDraw, RunDraw, ShadowDraw,
-        TextDraw,
+        SolidFillDraw, TextDraw,
     },
 };
 
@@ -83,6 +83,11 @@ impl<'a> SceneView<'a> {
     #[inline]
     pub(crate) fn runs(self) -> &'a [RunDraw] {
         self.part(&self.bank.runs, |marks| marks.runs)
+    }
+
+    #[inline]
+    pub(crate) fn solid_fills(self) -> &'a [SolidFillDraw] {
+        self.part(&self.bank.solid_fills, |marks| marks.solid_fills)
     }
 
     #[inline]
@@ -168,13 +173,19 @@ impl<'a> SceneView<'a> {
             .filter_map(|draw| draw.shapes.as_ref())
             .map(|shapes| shapes.record_count() as usize)
             .sum();
-        run_records + shadow_records
+        run_records + self.solid_fills().len() + shadow_records
     }
 
     // The run a draw op of the layer names.
     #[inline]
     pub(crate) fn run(self, index: DrawIndex) -> &'a RunDraw {
         &self.bank.runs[index.index()]
+    }
+
+    // The compact solid fill a draw op of the layer names.
+    #[inline]
+    pub(crate) fn solid_fill(self, index: DrawIndex) -> &'a SolidFillDraw {
+        &self.bank.solid_fills[index.index()]
     }
 
     // The image a draw op of the layer names.

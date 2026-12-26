@@ -95,7 +95,7 @@ fn a_text_drawn_again_in_a_narrower_rect_reuses_its_quads() {
     if let RenderNode::Primitive(entry) = &mut narrow
         && let PrimitiveNode::Text(text) = &mut entry.node
     {
-        text.rect = text_rect(150.0);
+        text.set_rect(text_rect(150.0));
     }
     let (wide, collected) = draw(wide);
     assert_eq!(collected, 1, "the first frame writes the text's quads");
@@ -265,7 +265,7 @@ fn text_at_integer_origin_draws_same_bytes_after_cache_eviction() {
     if let RenderNode::Primitive(entry) = &mut at_offset_node
         && let PrimitiveNode::Text(text) = &mut entry.node
     {
-        text.rect = boundary_rect(BOUNDARY_ORIGIN_X);
+        text.set_rect(boundary_rect(BOUNDARY_ORIGIN_X));
     }
     let at_zero_graph = page(vec![at_zero_node]);
     let at_offset_graph = page(vec![at_offset_node]);

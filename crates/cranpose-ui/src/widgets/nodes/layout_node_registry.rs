@@ -25,28 +25,47 @@ pub(super) struct LayoutNodeRegistryDebugStats {
     pub(super) capacity: usize,
 }
 
-// A registered node's parent in one word: 0 is unregistered; 1 is a root with
-// no parent; `id + 2` is a parent id.
+// A registered node's parent in 4 bytes: 0 is unregistered; 1 is a root with
+// no parent; `2..=u32::MAX - 1` is `id + 2`; `u32::MAX` spills parent IDs
+// `>= u32::MAX - 2` into `overflow_parents`.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct RegisteredParent(usize);
+struct RegisteredParent(u32);
+
+const _: () = assert!(
+    size_of::<RegisteredParent>() == 4,
+    "RegisteredParent stays 4 B"
+);
 
 impl RegisteredParent {
     const UNREGISTERED: Self = Self(0);
     const ROOT: Self = Self(1);
+    const OVERFLOW: Self = Self(u32::MAX);
 
-    fn of(parent: Option<NodeId>) -> Self {
+    #[inline]
+    fn of(parent: Option<NodeId>) -> Option<Self> {
         match parent {
-            None => Self::ROOT,
-            Some(id) => Self(id.0.checked_add(2).expect("registered parent id overflow")),
+            None => Some(Self::ROOT),
+            Some(id) => u32::try_from(id.0)
+                .ok()
+                .and_then(|raw| raw.checked_add(2))
+                .filter(|&encoded| encoded != Self::OVERFLOW.0)
+                .map(Self),
         }
     }
 
+    #[inline]
     fn is_registered(self) -> bool {
         self != Self::UNREGISTERED
     }
 
-    fn parent(self) -> Option<NodeId> {
-        (self.0 >= 2).then(|| NodeId(self.0 - 2))
+    #[inline]
+    fn is_overflow(self) -> bool {
+        self == Self::OVERFLOW
+    }
+
+    #[inline]
+    fn inline_parent(self) -> Option<NodeId> {
+        (self.0 >= 2 && self != Self::OVERFLOW).then(|| NodeId((self.0 - 2) as usize))
     }
 }
 
@@ -61,29 +80,70 @@ impl Vacant for RegisteredParent {
 }
 
 // The parent of each registered node by node id: ids come from a counter,
-// so the pages hold the nodes of a screen side by side. A page of 256 parents
-// and a directory of 32 pages keep page allocations low on large screens while
-// holding a small screen in 1–2 KiB. The modifier locals sit apart, for the
-// few chains that hold any.
+// so the pages hold the nodes of a screen side by side. A page of 256 4-byte
+// parents (1 KiB) and a directory of 32 pages keep page allocations low on
+// large screens while halving retained registry memory. The modifier locals
+// and rare >32-bit parent ids sit apart.
 pub(crate) struct LayoutNodeRegistryState {
     parents: RefCell<IdPages<RegisteredParent, 256, 32>>,
+    overflow_parents: RefCell<Vec<(NodeId, NodeId)>>,
     locals: RefCell<HashMap<NodeId, ModifierLocalsHandle>>,
     has_locals: std::cell::Cell<bool>,
+    has_overflow_parents: std::cell::Cell<bool>,
 }
 
 impl LayoutNodeRegistryState {
     pub(crate) fn new() -> Self {
         Self {
             parents: RefCell::default(),
+            overflow_parents: RefCell::default(),
             locals: RefCell::default(),
             has_locals: std::cell::Cell::new(false),
+            has_overflow_parents: std::cell::Cell::new(false),
+        }
+    }
+
+    #[inline]
+    fn encode_parent(&self, id: NodeId, parent: Option<NodeId>) -> RegisteredParent {
+        if let Some(encoded) = RegisteredParent::of(parent) {
+            if self.has_overflow_parents.get() {
+                self.remove_overflow_parent(id);
+            }
+            return encoded;
+        }
+        if let Some(parent_id) = parent {
+            self.insert_overflow_parent(id, parent_id);
+        }
+        RegisteredParent::OVERFLOW
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn insert_overflow_parent(&self, id: NodeId, parent: NodeId) {
+        let mut overflow = self.overflow_parents.borrow_mut();
+        if let Some((_, stored)) = overflow.iter_mut().find(|(k, _)| *k == id) {
+            *stored = parent;
+        } else {
+            overflow.push((id, parent));
+        }
+        self.has_overflow_parents.set(true);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn remove_overflow_parent(&self, id: NodeId) {
+        let mut overflow = self.overflow_parents.borrow_mut();
+        if let Some(pos) = overflow.iter().position(|(k, _)| *k == id) {
+            overflow.swap_remove(pos);
+        }
+        if overflow.is_empty() {
+            self.has_overflow_parents.set(false);
         }
     }
 
     pub(crate) fn register(&self, id: NodeId, node: &LayoutNode) {
-        self.parents
-            .borrow_mut()
-            .insert_held(id.0, RegisteredParent::of(node.parent()));
+        let encoded = self.encode_parent(id, node.parent());
+        self.parents.borrow_mut().insert_held(id.0, encoded);
         let capabilities = node.modifier_child_capabilities();
         if self.has_locals.get() || capabilities.contains(NodeCapabilities::MODIFIER_LOCALS) {
             self.keep_locals(id, capabilities, node.modifier_locals_handle());
@@ -94,6 +154,9 @@ impl LayoutNodeRegistryState {
         self.parents
             .borrow_mut()
             .update(id.0, |slot| *slot = RegisteredParent::UNREGISTERED);
+        if self.has_overflow_parents.get() {
+            self.remove_overflow_parent(id);
+        }
         if self.has_locals.get() {
             let mut kept = self.locals.borrow_mut();
             kept.remove(&id);
@@ -135,12 +198,15 @@ impl LayoutNodeRegistryState {
         modifier_child_capabilities: NodeCapabilities,
         modifier_locals: Option<ModifierLocalsHandle>,
     ) {
-        let registered = match self.parents.borrow_mut().entry_mut(id.0) {
-            Some(slot) if slot.is_registered() => {
-                *slot = RegisteredParent::of(parent);
-                true
+        let registered = {
+            let mut parents = self.parents.borrow_mut();
+            match parents.entry_mut(id.0) {
+                Some(slot) if slot.is_registered() => {
+                    *slot = self.encode_parent(id, parent);
+                    true
+                }
+                _ => false,
             }
-            _ => false,
         };
         if registered {
             self.keep_locals(id, modifier_child_capabilities, modifier_locals);
@@ -178,7 +244,17 @@ impl LayoutNodeRegistryState {
                 .borrow()
                 .entry(node.0)
                 .copied()
-                .and_then(RegisteredParent::parent);
+                .and_then(|entry| {
+                    if entry.is_overflow() {
+                        self.overflow_parents
+                            .borrow()
+                            .iter()
+                            .find(|(k, _)| *k == node)
+                            .map(|&(_, parent)| parent)
+                    } else {
+                        entry.inline_parent()
+                    }
+                });
         }
         None
     }

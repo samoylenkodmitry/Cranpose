@@ -43,9 +43,9 @@ fn multilingual_tab_labels_fit_their_text_area() {
         let text = find_text(root, label).expect("visible tab label");
         let height = text.layout.height();
         assert!(
-            height <= text.rect.height + 0.01,
+            height <= text.rect().height + 0.01,
             "{label} needs {height} pixels but its area has {}",
-            text.rect.height,
+            text.rect().height,
         );
     }
 }

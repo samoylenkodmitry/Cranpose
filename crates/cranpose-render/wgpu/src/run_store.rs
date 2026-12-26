@@ -16,7 +16,7 @@ use crate::{
     geometry::SegmentTransform,
     idle_pool::IDLE_FRAMES,
     run_geometry::ShapeFill,
-    scene::RunDraw,
+    scene::{RunDraw, SolidFillDraw},
 };
 
 pub(crate) const BRUSH_CHUNK: usize = 256;
@@ -719,6 +719,67 @@ impl RunStore {
             run.tables().brushes().len().min(BRUSH_CHUNK),
             run.tables().stops().len().min(STOP_CHUNK),
         )
+    }
+
+    #[inline]
+    pub(crate) fn arena_accepts_solid(&self, chunk: usize) -> bool {
+        debug_assert_eq!(
+            chunk + 1,
+            self.arena.chunks.len(),
+            "only the open chunk accepts"
+        );
+        self.staging.is_empty() || self.staging.fits(self.mode, 0, 0)
+    }
+
+    #[inline(never)]
+    pub(crate) fn append_arena_solid(
+        &mut self,
+        chunk: usize,
+        solid: &SolidFillDraw,
+        (root_scale, turn, shift, skip): (f32, SegmentTransform, [f32; 2], u32),
+        key_for: &mut dyn FnMut(&RecordSegment) -> crate::render::ShapePipelineKey,
+        (pipelines, oldest): (
+            &mut crate::shape_pipelines::PipelineDemand,
+            &mut dyn FnMut() -> usize,
+        ),
+    ) -> Appended {
+        debug_assert_eq!(
+            chunk + 1,
+            self.arena.chunks.len(),
+            "only the open chunk appends"
+        );
+        let (mode, fill_tracking) = (self.mode, self.fill_tracking());
+        let (mut body, curve, segment) = solid.gpu_record();
+        let key = key_for(&segment);
+        let staging = &mut self.staging;
+        let (placement_index, folded_offset) =
+            staging.prepare_solid_placement(&solid.placement, (root_scale, turn, shift, skip));
+        let records_start = staging.bodies.len() as u32;
+        if let Some(offset) = folded_offset {
+            body.rect[0] += offset.x;
+            body.rect[1] += offset.y;
+        }
+        body.placement = placement_index;
+        staging.bodies.push(body);
+        staging.curves.push(curve);
+        if fill_tracking == FillTracking::On {
+            let class_segments = mode.storage.then(|| band_class_segments(0));
+            let offset = folded_offset.unwrap_or(solid.placement.offset);
+            let record = solid.shape_record();
+            staging
+                .fill
+                .add_record(&record, offset, root_scale, class_segments);
+        }
+        let drawn = DrawnSegment::of(
+            key,
+            0,
+            (records_start..staging.record_count(), 0..0),
+            &segment,
+            ArcTrig::Written,
+        );
+        let newest = staging.push_draw(&drawn, placement_index, fill_tracking, oldest);
+        pipelines.add(crate::shape_pipelines::DemandedPaint::of(key, &segment));
+        Appended { records: 1, newest }
     }
 
     fn fill_tracking(&self) -> FillTracking {

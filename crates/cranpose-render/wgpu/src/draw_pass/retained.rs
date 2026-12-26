@@ -18,6 +18,7 @@ use super::{
     SegmentBinding, SegmentRun, ShapeLane,
     batch::{RetainedGlyphsBatch, RetainedShapesBatch, RetainedSource},
     held_run::HeldRun,
+    item::ShapeItem,
     op_items::{Texts, merge_items},
     shape_reach::RunReach,
 };
@@ -28,7 +29,6 @@ use crate::{
         RetainedChunk, RetainedChunkKey, RetainedChunkRef, RetainedSpan, RetainedStep,
         upload_retained_glyphs,
     },
-    scene::RunDraw,
 };
 
 #[expect(clippy::multiple_inherent_impl, reason = "retained replay in its file")]
@@ -506,17 +506,18 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     fn span_run_item(
         &mut self,
         renderer: &mut GpuRenderer,
-        (draw, window, bounds): (&'s RunDraw, Option<FirstRun>, Rect),
+        (draw, window, bounds): (ShapeItem<'s>, Option<FirstRun>, Rect),
         run: &SegmentRun<'s, '_>,
         compiler: &mut SpanCompiler,
         scratch: &mut PassScratch,
     ) -> bool {
-        if renderer.run_is_stored(draw)
-            || (compiler.trig_fill
-                && draw.segment_records().any(|segment| {
-                    segment.lane == RecordLane::Shapes
-                        && segment.kinds & (1 << FRAGMENT_KIND_ARC) != 0
-                }))
+        if let Some(run_draw) = draw.as_run()
+            && (renderer.run_is_stored(run_draw)
+                || (compiler.trig_fill
+                    && run_draw.segment_records().any(|segment| {
+                        segment.lane == RecordLane::Shapes
+                            && segment.kinds & (1 << FRAGMENT_KIND_ARC) != 0
+                    })))
         {
             compiler.rejected = true;
             return false;
@@ -557,6 +558,57 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     }
 
     #[cold]
+    fn span_append_into_chunk(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        open: usize,
+        window: Range<u32>,
+        segment_clip: crate::render::SegmentClip,
+        reach: &mut RunReach<'_, 's, '_>,
+    ) -> crate::run_store::Appended {
+        let (draw, run) = (reach.draw, reach.run);
+        let placement = draw.placement();
+        let space = run.space();
+        let turn = space.viewport.transform;
+        let (turns, snap) = (run.turns, run.snap);
+        let (ablation, depth) = (renderer.ablation.shape, self.depth);
+        let depth_skip = self.depth_seq - self.chunk_base;
+        let mut key_for = |segment: &cranpose_ui_graphics::RecordSegment| {
+            ShapePipelineKey::of_run(
+                segment,
+                placement,
+                RunTier::Arena,
+                ablation,
+                turns,
+                (depth, segment_clip),
+                snap,
+            )
+        };
+        let shape_pipelines = &mut renderer.pipelines.shape_pipelines;
+        match draw {
+            ShapeItem::Run(run_draw) => renderer.run_store.append_arena(
+                open,
+                run_draw,
+                window,
+                (space.scale, turn, run.shift, depth_skip),
+                (key_for, |key| shape_pipelines.path_layout(key)),
+                (&mut self.pipelines, &mut || {
+                    self.unpainted.oldest_draw(reach)
+                }),
+            ),
+            ShapeItem::Solid(solid) => renderer.run_store.append_arena_solid(
+                open,
+                solid,
+                (space.scale, turn, run.shift, depth_skip),
+                &mut key_for,
+                (&mut self.pipelines, &mut || {
+                    self.unpainted.oldest_draw(reach)
+                }),
+            ),
+        }
+    }
+
+    #[cold]
     fn span_append_run(
         &mut self,
         renderer: &mut GpuRenderer,
@@ -570,10 +622,14 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         debug_assert!(run.slot.is_none(), "retained spans have no atlas slot");
         let total = draw.record_count().min(window.end);
         let mut from = window.start;
+        if from >= total {
+            return true;
+        }
+        let placement = draw.placement();
         let scissor = self
             .clip_scissor
-            .arena(&draw.placement, run.segment.scale, &run.viewport);
-        let clip = ArenaClip::unslotted(&draw.placement, scissor, run.binding.scissor);
+            .arena(placement, run.segment.scale, &run.viewport);
+        let clip = ArenaClip::unslotted(placement, scissor, run.binding.scissor);
         let (paint_clip, segment_clip) = (clip.paint, clip.tested);
         debug_assert!(
             self.chunk.is_none() || run.binding.scissor == self.chunk_scissor,
@@ -586,54 +642,20 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             self.span_cut_paint(renderer, run.binding, open, compiler, scratch);
         }
         self.chunk_clip = paint_clip;
-        let space = run.space();
-        let turn = space.viewport.transform;
-        let (turns, snap) = (run.turns, run.snap);
-        let (ablation, depth) = (renderer.ablation.shape, self.depth);
-        let placement = &draw.placement;
         let mut newest = 0;
         while from < total {
             if self
                 .chunk
-                .is_some_and(|open| !renderer.arena_accepts(open, draw))
+                .is_some_and(|open| !draw.arena_accepts(renderer, open))
             {
                 self.span_close_chunk(renderer, run.binding, compiler, scratch);
                 if stops(compiler) && from == 0 {
                     return false;
                 }
             }
-            let open = match self.chunk {
-                Some(open) => open,
-                // Plain tile fills fold into one placement during span
-                // compilation; avoid pre-reserving `runs.len()` placements
-                // up front.
-                None => self.open_chunk(renderer),
-            };
-            let depth_skip = self.depth_seq - self.chunk_base;
-            let shape_pipelines = &mut renderer.pipelines.shape_pipelines;
-            let taken = renderer.run_store.append_arena(
-                open,
-                draw,
-                from..total,
-                (space.scale, turn, run.shift, depth_skip),
-                (
-                    |segment: &_| {
-                        ShapePipelineKey::of_run(
-                            segment,
-                            placement,
-                            RunTier::Arena,
-                            ablation,
-                            turns,
-                            (depth, segment_clip),
-                            snap,
-                        )
-                    },
-                    |key| shape_pipelines.path_layout(key),
-                ),
-                (&mut self.pipelines, &mut || {
-                    self.unpainted.oldest_draw(reach)
-                }),
-            );
+            let open = self.chunk.unwrap_or_else(|| self.open_chunk(renderer));
+            let taken =
+                self.span_append_into_chunk(renderer, open, from..total, segment_clip, reach);
             if taken.records == 0 {
                 self.span_close_chunk(renderer, run.binding, compiler, scratch);
                 if stops(compiler) && from == 0 {

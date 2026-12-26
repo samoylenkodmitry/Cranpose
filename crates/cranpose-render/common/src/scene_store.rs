@@ -29,6 +29,7 @@ mod shape_chunks;
 mod shape_ref;
 mod side_record;
 mod slab;
+mod solid_fills;
 #[cfg(feature = "layer-tree")]
 mod spec;
 mod store;
@@ -72,5 +73,6 @@ pub use shape_chunks::ShapeRun;
 pub use shape_ref::{RecordedShapes, ShapeRef};
 use side_record::SideRecord;
 pub(crate) use slab::{ChunkedSlab, Slab};
+pub use solid_fills::SolidFill;
 pub use store::{SceneStore, SceneVersion};
 pub(crate) use translated_write::TranslatedWrite;

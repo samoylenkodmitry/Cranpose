@@ -25,7 +25,7 @@ use cranpose_core::SceneUpdate;
 use cranpose_ui_graphics::{Color, CornerRadii, Rect, ShapeRecorder};
 
 use super::{
-    Item, ItemKind, RecordedShapes, SceneStore, ShapeRef,
+    Item, ItemKind, RecordedShapes, SceneStore,
     slab::{ChunkedSlab, Slab},
 };
 
@@ -686,7 +686,7 @@ impl ShapeChunks {
     // The items of the sparse chunks move first. A packet keeps a chunk it
     // holds until it lets go.
     #[cold]
-    fn trim(&mut self, runs: &mut ChunkedSlab<ShapeRun>) {
+    pub(super) fn trim(&mut self, runs: &mut ChunkedSlab<ShapeRun>) {
         self.move_sparse_items(runs, 0);
         for id in self.empty.drain(..).chain(self.spare.drain(..)) {
             self.chunks.remove(id.index());
@@ -734,7 +734,7 @@ impl ShapeChunks {
     }
 
     // The heap the chunks hold: their lists and every chunk's recorder.
-    fn heap_bytes(&self) -> usize {
+    pub(super) fn heap_bytes(&self) -> usize {
         self.chunks.heap_bytes()
             + self.overflow.heap_bytes()
             + (self.empty.capacity() + self.spare.capacity()) * size_of::<ChunkId>()
@@ -850,7 +850,7 @@ impl SceneStore {
         Item::new(ItemKind::Shape, index)
     }
 
-    pub(crate) fn add_background_shapes(
+    pub(super) fn add_chunked_background(
         &mut self,
         print: u64,
         rect: Rect,
@@ -869,53 +869,29 @@ impl SceneStore {
         (Item::new(ItemKind::Shape, index), coverage)
     }
 
-    // Records the shapes of the shape item `item` anew through `record`,
-    // as `print` names them: the item keeps its handle, and its old shapes
-    // go at once.
-    pub(crate) fn redraw_shapes(
+    pub(super) fn redraw_chunked_background(
         &mut self,
-        record_id: cranpose_core::RecordId,
-        item: Item,
+        index: usize,
         print: u64,
-        mut record: impl FnMut(&mut ShapeRecorder),
+        rect: Rect,
+        radii: Option<CornerRadii>,
+        color: Color,
     ) {
-        self.prepare_own_redraw(record_id);
-        let index = item.index();
         let Some(old) = self.shape_runs.lend(index) else {
             return;
         };
         self.shape_chunks.release(&old);
-        let run = self
-            .shape_chunks
-            .record(&mut self.shape_runs, (index, print), &mut record);
+        let (run, _) = self.shape_chunks.record_background(
+            &mut self.shape_runs,
+            (index, print),
+            rect,
+            radii,
+            color,
+        );
         self.shape_runs.put(index, run);
     }
 
-    // A hash of what the shape item `item` draws: two items of one print
-    // draw alike.
-    #[inline]
-    pub(crate) fn shapes_print(&self, item: Item) -> u64 {
-        self.shape_runs[item.index()].print
-    }
-
-    #[cfg(feature = "window-damage")]
-    #[inline]
-    pub(crate) fn shapes_coverage(&self, item: Item) -> Option<Rect> {
-        self.shapes(item).coverage()
-    }
-
-    /// The shapes of a shape item.
-    #[inline]
-    pub fn shapes(&self, item: Item) -> ShapeRef<'_> {
-        ShapeRef {
-            run: &self.shape_runs[item.index()],
-            chunks: &self.shape_chunks,
-        }
-    }
-
-    // Removes the shape item at `index` of the shape runs and lets go of
-    // its shapes.
-    pub(super) fn remove_shapes(&mut self, index: usize) {
+    pub(super) fn remove_shape_run(&mut self, index: usize) {
         if let Some(run) = self.shape_runs.take(index) {
             self.shape_chunks.release(&run);
         }
@@ -932,24 +908,5 @@ impl SceneStore {
         if chunks.any_due(MOVE_AFTER_UPDATES) {
             chunks.move_sparse_items(&mut self.shape_runs, MOVE_AFTER_UPDATES);
         }
-    }
-
-    // The heap the shape items and their chunks hold.
-    pub(super) fn shapes_heap_bytes(&self) -> usize {
-        self.shape_runs.heap_bytes() + self.shape_chunks.heap_bytes()
-    }
-
-    // Gives back at rest the room of the shapes no item draws.
-    pub(super) fn trim_shapes(&mut self) {
-        self.shape_chunks.trim(&mut self.shape_runs);
-    }
-
-    pub(super) fn shape_item_count(&self) -> usize {
-        self.shape_runs.values().count()
-    }
-
-    pub(super) fn clear_shapes(&mut self) {
-        self.shape_runs.clear();
-        self.shape_chunks = ShapeChunks::default();
     }
 }

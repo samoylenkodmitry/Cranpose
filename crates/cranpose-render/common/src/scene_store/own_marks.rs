@@ -6,13 +6,32 @@
 
 use std::mem::{size_of, size_of_val};
 
-use cranpose_core::{RecordId, RecordRef, collections::map::HashMap};
+use cranpose_core::{
+    RecordId, RecordRef,
+    collections::{growth_slack::GrowthSlack, map::HashMap},
+};
 use cranpose_ui::{Point, Rect};
 
 use super::{
-    LayerRef, Reach, RecordEvent, RecordFlags, RecordKind, SceneStore, SpanPool, content_hash,
-    reach,
+    LayerRef, Reach, RecordEvent, RecordFlags, RecordKind, SceneStore, Span, SpanPool,
+    content_hash, reach,
 };
+
+// Sparse per-record damage metadata held only for records that have mutated
+// under a redrawn-reach reader or whose unclipped own reach differs from their
+// settled subtree reach.
+#[derive(Clone, Copy, Default)]
+pub(super) struct RecordMarks {
+    pub(super) own_marks: Span,
+    pub(super) own_reach: Option<Rect>,
+}
+
+impl RecordMarks {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.own_marks.len() == 0 && self.own_reach.is_none()
+    }
+}
 
 // One own draw of a record: a hash of what it draws, whether a child lies
 // beneath it, and where it draws in the record's space.
@@ -36,9 +55,8 @@ pub(crate) struct Marks {
     // Separate changed reaches collected for one redrawn record; reused across
     // records and updates so steady partial frames allocate nothing.
     changed_scratch: Vec<Reach>,
-    // Unclipped finite own-draw rects for records whose own draws differ from
-    // their settled subtree reach.
-    pub(super) own_reach_rects: HashMap<RecordId, Rect>,
+    // Sparse per-record own-draw marks and side own-reach rects.
+    pub(super) entries: HashMap<RecordId, RecordMarks>,
     // Cached `journal.wants_redrawn_reach(update)` for the hot baseline check.
     pub(super) tracks_redrawn_reach: bool,
 }
@@ -51,19 +69,79 @@ impl Marks {
         }
     }
 
+    #[inline]
+    pub(super) fn own_marks_span(&self, id: RecordId) -> Span {
+        self.entries
+            .get(&id)
+            .map_or(Span::default(), |entry| entry.own_marks)
+    }
+
+    #[inline]
+    pub(super) fn own_reach_rect(&self, id: RecordId) -> Option<Rect> {
+        self.entries.get(&id).and_then(|entry| entry.own_reach)
+    }
+
+    pub(super) fn set_own_reach_rect(&mut self, id: RecordId, rect: Rect) {
+        self.entries.entry(id).or_default().own_reach = Some(rect);
+    }
+
+    pub(super) fn clear_own_reach_rect(&mut self, id: RecordId) {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.own_reach = None;
+            if entry.is_empty() {
+                self.entries.remove(&id);
+            }
+        }
+    }
+
+    fn set_own_marks_span(&mut self, id: RecordId, span: Span) {
+        if span.len() == 0 {
+            if let Some(entry) = self.entries.get_mut(&id) {
+                entry.own_marks = Span::default();
+                if entry.is_empty() {
+                    self.entries.remove(&id);
+                }
+            }
+        } else {
+            self.entries.entry(id).or_default().own_marks = span;
+        }
+    }
+
+    fn take_own_marks_span(&mut self, id: RecordId) -> Span {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return Span::default();
+        };
+        let span = std::mem::take(&mut entry.own_marks);
+        if entry.is_empty() {
+            self.entries.remove(&id);
+        }
+        span
+    }
+
     pub(super) fn clear(&mut self) {
         self.pool.clear();
         self.redrawn.clear();
         self.changed_scratch.clear();
-        self.own_reach_rects.clear();
+        self.entries.clear();
         self.tracks_redrawn_reach = false;
+    }
+
+    pub(super) fn trim_growth_slack(&mut self) {
+        self.pool
+            .pack(self.entries.values_mut().map(|entry| &mut entry.own_marks));
+        self.pool.trim_growth_slack();
+        if self.entries.is_empty() {
+            self.entries.shrink_to_fit();
+        } else {
+            self.entries.trim_growth_slack();
+        }
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
         self.pool.heap_bytes()
             + size_of_val(self.scratch.as_slice())
             + size_of_val(self.changed_scratch.as_slice())
-            + self.own_reach_rects.capacity() * size_of::<(RecordId, Rect)>()
+            + self.entries.capacity() * (size_of::<(RecordId, RecordMarks)>() + 1)
     }
 }
 
@@ -89,18 +167,20 @@ fn sync_baseline(store: &mut SceneStore, id: RecordId) {
             record_baseline(store, id);
         }
     } else if flags.contains(RecordFlags::OWN_MARKS_HELD) {
-        drop_marks(store, index);
+        drop_marks(store, id);
     }
 }
 
 pub(super) fn release_record(store: &mut SceneStore, id: RecordId) {
     let index = id.index();
-    store
-        .marks
-        .pool
-        .free_span(std::mem::take(&mut store.warm[index].own_marks));
-    if store.tree[index].states.own_reach() == super::OwnReachState::SideRect {
-        store.marks.own_reach_rects.remove(&id);
+    let has_marks = store.tree[index]
+        .flags
+        .contains(RecordFlags::OWN_MARKS_HELD);
+    let has_side = store.tree[index].states.own_reach() == super::OwnReachState::SideRect;
+    if (has_marks || has_side)
+        && let Some(entry) = store.marks.entries.remove(&id)
+    {
+        store.marks.pool.free_span(entry.own_marks);
     }
 }
 
@@ -114,13 +194,11 @@ fn record_baseline(store: &mut SceneStore, id: RecordId) {
 
 #[cold]
 #[inline(never)]
-fn drop_marks(store: &mut SceneStore, index: usize) {
-    let flags = &mut store.tree[index].flags;
+fn drop_marks(store: &mut SceneStore, id: RecordId) {
+    let flags = &mut store.tree[id.index()].flags;
     *flags = flags.without(RecordFlags::OWN_MARKS_HELD);
-    store
-        .marks
-        .pool
-        .free_span(std::mem::take(&mut store.warm[index].own_marks));
+    let span = store.marks.take_own_marks_span(id);
+    store.marks.pool.free_span(span);
 }
 
 // Logs where the own draws of each record the update may have redrawn
@@ -213,14 +291,12 @@ pub(super) fn pend_inserted(store: &mut SceneStore, index: usize) {
 pub(super) fn lose(store: &mut SceneStore, index: usize) {
     let flags = store.tree[index].flags;
     store.tree[index].flags = flags.without(RecordFlags::REDRAW_STATE);
+    let id = RecordId::from_index(index).expect("a row is a record");
     if flags.contains(RecordFlags::OWN_MARKS_HELD) {
-        drop_marks(store, index);
+        drop_marks(store, id);
     }
     if !flags.contains(RecordFlags::INSERTED) {
-        store.log(
-            RecordEvent::Redrawn(Reach::Unknown),
-            RecordId::from_index(index).expect("a row is a record"),
-        );
+        store.log(RecordEvent::Redrawn(Reach::Unknown), id);
     }
 }
 
@@ -231,7 +307,6 @@ fn remark<R>(
     id: RecordId,
     read: impl FnOnce(&[OwnMark], &[OwnMark]) -> R,
 ) -> R {
-    let index = id.index();
     let mut marks = std::mem::take(&mut store.marks.scratch);
     marks.clear();
     let mut over_children = false;
@@ -272,12 +347,13 @@ fn remark<R>(
             _ => over_children = true,
         }
     }
-    let span = store.warm[index].own_marks;
+    let span = store.marks.own_marks_span(id);
     let existing = store.marks.pool.span(span);
     let unchanged = existing == marks.as_slice();
     let read = read(existing, &marks);
     if !unchanged {
-        store.warm[index].own_marks = store.marks.pool.write(span, &marks);
+        let written = store.marks.pool.write(span, &marks);
+        store.marks.set_own_marks_span(id, written);
     }
     store.marks.scratch = marks;
     read

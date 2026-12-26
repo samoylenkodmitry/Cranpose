@@ -226,7 +226,7 @@ pub(super) fn refresh(store: &mut SceneStore, id: RecordId) {
         }
     }
     if !own_valid && has_marks {
-        own = own_marks::reach(store.marks.pool.span(store.warm[index].own_marks));
+        own = own_marks::reach(store.marks.pool.span(store.marks.own_marks_span(id)));
     }
     settle(store, id, own, children);
 }
@@ -240,9 +240,7 @@ pub(super) fn stored_own_reach(store: &SceneStore, id: RecordId) -> Reach {
         OwnReachState::SameAsReach => Reach::Finite(store.geo[index].reach),
         OwnReachState::SideRect => store
             .marks
-            .own_reach_rects
-            .get(&id)
-            .copied()
+            .own_reach_rect(id)
             .map_or(Reach::Unknown, Reach::Finite),
         OwnReachState::Unknown => Reach::Unknown,
     }
@@ -292,7 +290,7 @@ fn store_own_reach(store: &mut SceneStore, id: RecordId, own: Reach, clipped_rea
             if matches!(clipped_reach, Reach::Finite(r) if same_rect_bits(r, rect)) {
                 OwnReachState::SameAsReach
             } else {
-                store.marks.own_reach_rects.insert(id, rect);
+                store.marks.set_own_reach_rect(id, rect);
                 store.tree[index]
                     .states
                     .set_own_reach(OwnReachState::SideRect);
@@ -301,7 +299,7 @@ fn store_own_reach(store: &mut SceneStore, id: RecordId, own: Reach, clipped_rea
         }
     };
     if had_side {
-        store.marks.own_reach_rects.remove(&id);
+        store.marks.clear_own_reach_rect(id);
     }
     store.tree[index].states.set_own_reach(state);
 }

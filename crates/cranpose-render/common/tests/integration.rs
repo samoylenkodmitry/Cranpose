@@ -6,6 +6,7 @@ mod app_supplied_font_raster;
 mod background_churn;
 mod background_redraws;
 mod color_glyphs;
+mod compact_scene_storage;
 mod dirty_update_order;
 mod draw_scope_text_raster;
 mod draw_with_content_updates;

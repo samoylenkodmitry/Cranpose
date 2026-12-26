@@ -16,7 +16,8 @@ use crate::{
     },
     rrect_shadow::{device_clip, device_shadow, rrect_shadow_bounds},
     scene::{
-        DrawOp, DrawOpKind, ImageDraw, Placement, RRectShadowDraw, RunDraw, ShadowDraw, TextDraw,
+        DrawOp, DrawOpKind, ImageDraw, Placement, RRectShadowDraw, RunDraw, ShadowDraw,
+        SolidFillDraw, TextDraw,
     },
     scenes::SceneView,
 };
@@ -108,82 +109,115 @@ pub(crate) fn hash_capture_ops<H: Hasher>(
     };
     for op in ops {
         if let Some((color, rect, clip)) = capture_solid_rect(scene, *op, capture, scale) {
-            4u8.hash(state);
-            for channel in color {
-                channel.to_bits().hash(state);
-            }
-            hash_device_tuple((rect.x, rect.y, rect.width, rect.height), window, state);
-            hash_optional_tuple(
-                clip.map(|rect| (rect.x, rect.y, rect.width, rect.height)),
-                window,
-                state,
-            );
+            hash_capture_solid_rect(color, rect, clip, window, state);
             continue;
         }
-        match op.kind() {
-            DrawOpKind::Run(index) => {
-                let run = scene.run(index);
-                if window.touches_logical(run.bounds, OP_MARGIN, scale) {
-                    0u8.hash(state);
-                    hash_run_item_with_clip(
-                        run,
-                        window.clipped_logical(run.placement.clip(), scale),
-                        window.x,
-                        window.y,
-                        scale,
-                        state,
-                    );
-                }
+        hash_capture_op(scene, *op, window, scale, state);
+    }
+}
+
+fn hash_capture_solid_rect<H: Hasher>(
+    color: [f32; 4],
+    rect: Rect,
+    clip: Option<Rect>,
+    window: CaptureWindow,
+    state: &mut H,
+) {
+    4u8.hash(state);
+    for channel in color {
+        channel.to_bits().hash(state);
+    }
+    hash_device_tuple((rect.x, rect.y, rect.width, rect.height), window, state);
+    hash_optional_tuple(
+        clip.map(|rect| (rect.x, rect.y, rect.width, rect.height)),
+        window,
+        state,
+    );
+}
+
+fn hash_capture_op<H: Hasher>(
+    scene: SceneView<'_>,
+    op: DrawOp,
+    window: CaptureWindow,
+    scale: f32,
+    state: &mut H,
+) {
+    match op.kind() {
+        DrawOpKind::Run(index) => {
+            let run = scene.run(index);
+            if window.touches_logical(run.bounds, OP_MARGIN, scale) {
+                0u8.hash(state);
+                hash_run_item_with_clip(
+                    run,
+                    window.clipped_logical(run.placement.clip(), scale),
+                    window.x,
+                    window.y,
+                    scale,
+                    state,
+                );
             }
-            DrawOpKind::Image(index) => {
-                let image = scene.image(index);
-                if window.touches_logical(image.rect, OP_MARGIN, scale) {
-                    1u8.hash(state);
-                    hash_image(image, window, scale, state);
-                }
+        }
+        DrawOpKind::SolidFill(index) => {
+            let fill = scene.solid_fill(index);
+            if window.touches_logical(fill.bounds(), OP_MARGIN, scale) {
+                0u8.hash(state);
+                hash_solid_fill_item_with_clip(
+                    fill,
+                    window.clipped_logical(fill.placement.clip(), scale),
+                    (window.x, window.y),
+                    scale,
+                    state,
+                );
             }
-            DrawOpKind::Text(index) => {
-                let text = scene.text(index);
-                if window.touches_logical(text.rect, OP_MARGIN, scale) {
-                    2u8.hash(state);
-                    hash_text(text, window, scale, state);
-                }
+        }
+        DrawOpKind::Image(index) => {
+            let image = scene.image(index);
+            if window.touches_logical(image.rect, OP_MARGIN, scale) {
+                1u8.hash(state);
+                hash_image(image, window, scale, state);
             }
-            DrawOpKind::RRectShadow(index) => {
-                let draw = scene.rrect_shadow(index);
-                if rrect_shadow_bounds(draw, scale)
-                    .is_some_and(|bounds| window.touches_logical(bounds, OP_MARGIN, scale))
-                {
-                    5u8.hash(state);
-                    hash_rrect_shadow(draw, window, scale, state);
-                }
+        }
+        DrawOpKind::Text(index) => {
+            let text = scene.text(index);
+            if window.touches_logical(text.rect, OP_MARGIN, scale) {
+                2u8.hash(state);
+                hash_text(text, window, scale, state);
             }
-            DrawOpKind::Shadow(index) => {
-                let shadow = scene.shadow_draw(index);
-                let margin = blur_reach(shadow.blur_radius, scale) * scale + OP_MARGIN;
-                if shadow_draw_bounds(shadow)
-                    .is_some_and(|bounds| window.touches_logical(bounds, margin, scale))
-                {
-                    3u8.hash(state);
-                    hash_shadow(shadow, window, scale, state);
-                }
+        }
+        DrawOpKind::RRectShadow(index) => {
+            let draw = scene.rrect_shadow(index);
+            if rrect_shadow_bounds(draw, scale)
+                .is_some_and(|bounds| window.touches_logical(bounds, OP_MARGIN, scale))
+            {
+                5u8.hash(state);
+                hash_rrect_shadow(draw, window, scale, state);
             }
-            DrawOpKind::RetainedChunk(index) => {
-                let chunk = scene.retained_chunk(index);
-                if window.touches_logical(chunk.bounds, OP_MARGIN, scale) {
-                    6u8.hash(state);
-                    chunk.key.hash(state);
-                    hash_device_tuple(
-                        (
-                            chunk.bounds.x * scale,
-                            chunk.bounds.y * scale,
-                            chunk.bounds.width * scale,
-                            chunk.bounds.height * scale,
-                        ),
-                        window,
-                        state,
-                    );
-                }
+        }
+        DrawOpKind::Shadow(index) => {
+            let shadow = scene.shadow_draw(index);
+            let margin = blur_reach(shadow.blur_radius, scale) * scale + OP_MARGIN;
+            if shadow_draw_bounds(shadow)
+                .is_some_and(|bounds| window.touches_logical(bounds, margin, scale))
+            {
+                3u8.hash(state);
+                hash_shadow(shadow, window, scale, state);
+            }
+        }
+        DrawOpKind::RetainedChunk(index) => {
+            let chunk = scene.retained_chunk(index);
+            if window.touches_logical(chunk.bounds, OP_MARGIN, scale) {
+                6u8.hash(state);
+                chunk.key.hash(state);
+                hash_device_tuple(
+                    (
+                        chunk.bounds.x * scale,
+                        chunk.bounds.y * scale,
+                        chunk.bounds.width * scale,
+                        chunk.bounds.height * scale,
+                    ),
+                    window,
+                    state,
+                );
             }
         }
     }
@@ -698,6 +732,54 @@ fn hash_placement_clips<H: Hasher>(
     }
 }
 
+fn hash_placement_paint<H: Hasher>(placement: &Placement, state: &mut H) {
+    hash_f32_for_cache(placement.alpha(), state);
+    match &placement.color_filter() {
+        Some(filter) => {
+            1u8.hash(state);
+            filter.render_hash().hash(state);
+        }
+        None => 0u8.hash(state),
+    }
+}
+
+fn hash_solid_fill_item_with_clip<H: Hasher>(
+    fill: &SolidFillDraw,
+    clip: Option<Rect>,
+    (origin_x, origin_y): (f32, f32),
+    root_scale: f32,
+    state: &mut H,
+) {
+    fill.fill.print().hash(state);
+    let placement = &fill.placement;
+    let snap = placement
+        .snap_anchor()
+        .map_or_default(|anchor| snap_delta_for_anchor(anchor, root_scale));
+    let offset = Point::new(placement.offset.x + snap.x, placement.offset.y + snap.y);
+    let canonicalize = placement.has_snap_anchor();
+    let exact_placement = !canonicalize;
+    canonicalize.hash(state);
+    exact_placement.hash(state);
+    if exact_placement {
+        for value in [offset.x, offset.y, origin_x, origin_y, root_scale] {
+            hash_f32_for_cache(value, state);
+        }
+    } else {
+        let [left, top, right, bottom] = crate::run_geometry::device_shape_edges(
+            [0.0, 0.0, fill.fill.width(), fill.fill.height()],
+            0.0,
+            offset,
+            root_scale,
+            canonicalize,
+        );
+        for value in [left - origin_x, top - origin_y, right - left, bottom - top] {
+            hash_f32_for_cache(value, state);
+        }
+    }
+    hash_placement_clips(placement, clip, (origin_x, origin_y), root_scale, state);
+    hash_placement_paint(placement, state);
+}
+
 pub(crate) fn hash_run_item_with_clip<H: Hasher>(
     run: &RunDraw,
     clip: Option<Rect>,
@@ -786,12 +868,5 @@ fn hash_run_item_with_mode<H: Hasher>(
         hash_f32_for_cache(dither.x - origin_x, state);
         hash_f32_for_cache(dither.y - origin_y, state);
     }
-    hash_f32_for_cache(placement.alpha(), state);
-    match &placement.color_filter() {
-        Some(filter) => {
-            1u8.hash(state);
-            filter.render_hash().hash(state);
-        }
-        None => 0u8.hash(state),
-    }
+    hash_placement_paint(placement, state);
 }

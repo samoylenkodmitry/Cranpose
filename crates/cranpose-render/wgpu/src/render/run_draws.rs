@@ -12,7 +12,7 @@ use crate::{
     mesh_fallback::{MeshBlend, MeshRecords, PassMeshes, RunMeshes},
     pending_pipelines::PendingPipeline,
     run_store::{Appended, ArcTrig, ArenaBinding, PathLayout, PlacementData, RunDrawCall},
-    scene::RunDraw,
+    scene::{RunDraw, SolidFillDraw},
     shape_pipelines::{DemandedPaint, PipelineDemand},
 };
 
@@ -112,6 +112,51 @@ impl GpuRenderer {
 
     pub(crate) fn arena_accepts(&self, chunk: usize, run: &RunDraw) -> bool {
         self.run_store.arena_accepts(chunk, run)
+    }
+
+    pub(crate) fn arena_accepts_solid(&self, chunk: usize) -> bool {
+        self.run_store.arena_accepts_solid(chunk)
+    }
+
+    pub(crate) fn append_arena_solid(
+        &mut self,
+        chunk: usize,
+        solid: &SolidFillDraw,
+        (at, depth_skip): (ArenaPlacement, u32),
+        clip: SegmentClip,
+        (pipelines, mut depth_keys, oldest): (
+            &mut PipelineDemand,
+            Option<&mut PipelineDemand>,
+            &mut dyn FnMut() -> usize,
+        ),
+    ) -> Appended {
+        let placement = &solid.placement;
+        let ablation = self.ablation.shape;
+        let (viewport, depth, turns, snap) = (at.space.viewport, at.depth, at.turns, at.snap);
+        let turn = viewport.transform;
+        self.run_store.append_arena_solid(
+            chunk,
+            solid,
+            (at.space.scale, turn, at.shift, depth_skip),
+            &mut |segment| {
+                let key = |depth| {
+                    ShapePipelineKey::of_run(
+                        segment,
+                        placement,
+                        RunTier::Arena,
+                        ablation,
+                        turns,
+                        (depth, clip),
+                        snap,
+                    )
+                };
+                if let Some(keys) = depth_keys.as_deref_mut() {
+                    keys.add(DemandedPaint::of(key(PassDepth::On), segment));
+                }
+                key(depth)
+            },
+            (pipelines, oldest),
+        )
     }
 
     // Appends `window` of `run`'s records to the open arena chunk under `turn`,

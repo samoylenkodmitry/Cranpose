@@ -154,7 +154,7 @@ pub(crate) fn picture(graph: &Scene) -> Vec<String> {
                     out.push(format!(
                         "text {} at {:?}",
                         text.render_text.text(),
-                        transform.bounds_for_rect(text.rect)
+                        transform.bounds_for_rect(text.rect())
                     ));
                 }
                 ItemRef::Draw(_) => {}

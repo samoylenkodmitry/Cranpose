@@ -295,6 +295,10 @@ pub(super) fn scene_bounds(layer: SceneView<'_>, scale: f32) -> Option<Rect> {
                 let run = layer.run(index);
                 clipped(run.bounds, run.placement.clip())
             }
+            DrawOpKind::SolidFill(index) => {
+                let fill = layer.solid_fill(index);
+                clipped(fill.bounds(), fill.placement.clip())
+            }
             DrawOpKind::Image(index) => {
                 let image = layer.image(index);
                 clipped(quad_bounds(image.quad), image.clip)

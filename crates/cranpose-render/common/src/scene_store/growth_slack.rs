@@ -44,10 +44,7 @@ pub(super) fn trim(store: &mut SceneStore) -> bool {
         .lists
         .shrink_to(max_items, store.owned_leaves.max_span_len());
     #[cfg(feature = "window-damage")]
-    store
-        .marks
-        .pool
-        .pack(store.warm.iter_mut().map(|row| &mut row.own_marks));
+    store.marks.trim_growth_slack();
     store.trim_shapes();
     store.owned_leaves.trim();
     let records = &store.node_records;
@@ -63,8 +60,6 @@ pub(super) fn trim(store: &mut SceneStore) -> bool {
     store.node_records.trim_growth_slack();
     store.facts.trim_growth_slack();
     store.items.trim_growth_slack();
-    #[cfg(feature = "window-damage")]
-    store.marks.pool.trim_growth_slack();
     store.props.trim_growth_slack();
     store.graphics_layers.trim_growth_slack();
     store.transforms.trim_growth_slack();
@@ -86,6 +81,7 @@ fn cut_free_tails(store: &mut SceneStore) {
     store.draws.cut_free_tail();
     store.texts.cut_free_tail();
     store.runs.cut_free_tail();
+    store.solid_fills.cut_free_tail();
     store.shape_runs.cut_free_tail();
 }
 

@@ -1,16 +1,13 @@
 use cranpose_ui_graphics::Rect;
 
-use super::{FirstRun, PassSegment, SegmentBinding, SegmentRun};
-use crate::{
-    render::{ShapeTurns, TargetRect, ViewportSnap, ViewportUniformParams},
-    scene::RunDraw,
-};
+use super::{FirstRun, PassSegment, SegmentBinding, SegmentRun, item::ShapeItem};
+use crate::render::{ShapeTurns, TargetRect, ViewportSnap, ViewportUniformParams};
 
 // A run of shapes held behind the glyphs and images it overlaps: the item
 // and how its segment places it, kept until the held draws are drawn and the
 // run joins the chunk after them.
 pub(super) struct HeldRun<'s> {
-    pub(super) draw: &'s RunDraw,
+    pub(super) draw: ShapeItem<'s>,
     pub(super) window: Option<FirstRun>,
     pub(super) bounds: Rect,
     segment: PassSegment<'s>,
@@ -24,7 +21,7 @@ pub(super) struct HeldRun<'s> {
 
 impl<'s> HeldRun<'s> {
     pub(super) fn new(
-        (draw, window, bounds): (&'s RunDraw, Option<FirstRun>, Rect),
+        (draw, window, bounds): (ShapeItem<'s>, Option<FirstRun>, Rect),
         run: &SegmentRun<'s, '_>,
     ) -> Self {
         Self {

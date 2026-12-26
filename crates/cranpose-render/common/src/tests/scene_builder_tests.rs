@@ -266,7 +266,7 @@ fn find_text_top(layer: LayerRef<'_>, label: &str) -> Option<f32> {
     fn search(layer: LayerRef<'_>, label: &str, transform: ProjectiveTransform) -> Option<f32> {
         layer.items().find_map(|item| match item {
             ItemRef::Text(text) if text.render_text.text() == label => {
-                let quad = transform.map_rect(text.rect);
+                let quad = transform.map_rect(text.rect());
                 let top = quad
                     .iter()
                     .map(|point| point[1])
@@ -1557,7 +1557,7 @@ fn collect_text_tops(layer: LayerRef<'_>) -> std::collections::BTreeMap<String, 
         for item in layer.items() {
             match item {
                 ItemRef::Text(text) => {
-                    let quad = transform.map_rect(text.rect);
+                    let quad = transform.map_rect(text.rect());
                     let top = quad
                         .iter()
                         .map(|point| point[1])
@@ -2465,19 +2465,20 @@ fn wrapped_paragraph_paints_the_height_it_measured() {
         })
         .expect("painted paragraph");
 
+        let painted_rect = painted.rect();
         assert!(
-            (painted.rect.height - measured_height).abs() < 0.5,
+            (painted_rect.height - measured_height).abs() < 0.5,
             "paragraph painted {:.2} tall into a box layout measured at {:.2} \
              (painted rect {:?})",
-            painted.rect.height,
+            painted_rect.height,
             measured_height,
-            painted.rect
+            painted_rect
         );
         assert!(
-            painted.rect.y + painted.rect.height <= following_top + 0.5,
+            painted_rect.y + painted_rect.height <= following_top + 0.5,
             "painted paragraph bottom {:.2} runs past the following sibling placed at \
              {:.2}",
-            painted.rect.y + painted.rect.height,
+            painted_rect.y + painted_rect.height,
             following_top
         );
     });
@@ -3878,7 +3879,7 @@ fn text_node_preserves_rtl_alignment_and_baseline_shift() {
     let text = text_in_box("rtl", style, options, 180.0);
 
     assert!(
-        text.rect.x + text.layout.line_left(0) > 0.0,
+        text.rect().x + text.layout.line_left(0) > 0.0,
         "RTL start alignment should shift the line within the available width"
     );
     assert_eq!(
@@ -3911,7 +3912,7 @@ fn text_node_alignment_obeys_physical_and_relative_edges() {
             };
             let line_width = text.layout.line_right(0) - text.layout.line_left(0);
             let expected = (180.0 - line_width) * fraction;
-            let left = text.rect.x + text.layout.line_left(0);
+            let left = text.rect().x + text.layout.line_left(0);
             assert!(
                 (left - expected).abs() < 0.001,
                 "{alignment:?}, {direction:?}: expected the line at x={expected}, got {left}"
@@ -3932,7 +3933,7 @@ fn a_text_that_fits_its_box_lays_out_as_wide_and_draws_uncut() {
     let text = text_in_box("short", TextStyle::default(), options, 320.0);
 
     assert_eq!(
-        text.rect.width,
+        text.rect().width,
         text.layout.width(),
         "a text in a node of a fixed width lays out as wide as the node"
     );
@@ -3998,19 +3999,21 @@ fn text_field_pan_shifts_glyphs_and_clips_to_field_bounds() {
         pan_offset > 0.0,
         "a caret at the end of a line longer than the field pans it"
     );
+    let panned_rect = panned.rect();
+    let unpanned_rect = unpanned.rect();
     assert_eq!(
-        panned.rect.x, -pan_offset,
+        panned_rect.x, -pan_offset,
         "text glyphs must shift left by the pan offset"
     );
     assert!(
-        panned.rect.width > field_width,
+        panned_rect.width > field_width,
         "panned single-line text must draw its whole line, not the field's width, got {}",
-        panned.rect.width
+        panned_rect.width
     );
     assert!(
-        unpanned.rect.width <= field_width,
+        unpanned_rect.width <= field_width,
         "text that does not pan draws within the field, got {}",
-        unpanned.rect.width
+        unpanned_rect.width
     );
     let clip = panned
         .clip()

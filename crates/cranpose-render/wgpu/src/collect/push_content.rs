@@ -71,7 +71,7 @@ fn push_text(out: &mut SceneBank, text: &TextPrimitiveNode, content: &ContentCon
         anchor: snap_anchor,
         ..
     } = *content;
-    let text_rect = text.rect.translate(layer_bounds.x, layer_bounds.y);
+    let text_rect = text.rect().translate(layer_bounds.x, layer_bounds.y);
     let text_clip = match text.clip() {
         None => visual_clip,
         Some(clip) => resolve_primitive_clip(
@@ -123,7 +123,9 @@ fn run_placement(content: &ContentContext<'_>) -> RunPlacement {
 
 // Places a shape item: its shapes draw as one run of the chunk they sit in.
 fn push_shapes(out: &mut SceneBank, shape: ShapeRef<'_>, content: &ContentContext<'_>) {
-    if let Some(run) = RunDraw::of_shapes(shape, || run_placement(content)) {
+    if let Some(fill) = shape.as_solid_fill() {
+        out.push_solid_fill(fill, run_placement(content));
+    } else if let Some(run) = RunDraw::of_shapes(shape, || run_placement(content)) {
         out.push_run(run);
     }
 }

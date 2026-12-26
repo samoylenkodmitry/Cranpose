@@ -283,23 +283,24 @@ fn content_draws_in_place(content: SceneView<'_>) -> bool {
     };
     content.backdrop_layers().is_empty()
         && content.effect_layers().is_empty()
+        && content
+            .solid_fills()
+            .iter()
+            .all(|f| !f.placement.rounding_cut())
         && content.runs().iter().all(run_draws_alike)
-        && content.shadow_draws().iter().all(|shadow| {
-            !shadow.requires_surface()
-                && shadow
-                    .texts
-                    .iter()
-                    .all(|text| whole(text.rect, text.clip()))
-        })
+        && content
+            .shadow_draws()
+            .iter()
+            .all(|s| !s.requires_surface() && s.texts.iter().all(|t| whole(t.rect, t.clip())))
         && content
             .rrect_shadows()
             .iter()
-            .all(|shadow| whole(shadow.shadow.covered(), shadow.clip))
+            .all(|s| whole(s.shadow.covered(), s.clip))
         && content.images().is_empty()
         && content
             .children()
             .iter()
-            .all(|child| child.in_place && child.clip.is_none())
+            .all(|c| c.in_place && c.clip.is_none())
 }
 
 // A record the walk visits, with what the walk reads of it more than once.

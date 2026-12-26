@@ -63,6 +63,14 @@ fn pass_fits_depth(segments: PassSegments<'_>) -> bool {
                     }
                     count
                 }
+                DrawOpKind::SolidFill(_) => {
+                    let window = FirstRun::drawn_range(
+                        (op_index == 0)
+                            .then(|| segment.first_run_window.clone())
+                            .flatten(),
+                    );
+                    usize::from(window.start < 1 && window.end > 0)
+                }
                 _ => 1,
             };
             ordinals = ordinals.saturating_add(step);
@@ -114,6 +122,14 @@ fn segment_has_occluders(segment: &PassSegment<'_>) -> bool {
                             shapes.occludes((records.start + ordinal - start) as usize)
                         })
                 })
+            }
+            DrawOpKind::SolidFill(index) => {
+                let window = FirstRun::drawn_range(
+                    (op_index == 0)
+                        .then(|| segment.first_run_window.clone())
+                        .flatten(),
+                );
+                window.start < 1 && window.end > 0 && segment.scene.solid_fill(index).occludes()
             }
             _ => false,
         })

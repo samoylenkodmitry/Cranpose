@@ -11,7 +11,7 @@ use crate::{
         text_draw_geometry_in_rect,
     },
     run_store::{RunDrawCall, run_has_shapes},
-    scene::{DrawOpKind, RunDraw, clip_holds},
+    scene::{DrawOpKind, clip_holds},
     scissor::{intersect_target_rects, target_rect_within},
     shape_pipelines::PipelineDemand,
 };
@@ -21,7 +21,7 @@ mod composite_items;
 pub(crate) use batch::RunCalls;
 use batch::{Batch, CompositeSlot};
 mod item;
-use item::Item;
+use item::{Item, ShapeItem};
 mod held_draws;
 use held_draws::{GlyphLane, HeldCmds, HeldDraws, ShapeLane};
 mod held_run;
@@ -30,9 +30,12 @@ mod tracked_pass;
 pub(crate) use tracked_pass::TrackedPass;
 mod op_items;
 pub(crate) use op_items::segment_draws_anything;
-use op_items::{OpItems, PassItems, Texts, merge_items, segment_viewport_rect, visible_run_bounds};
+use op_items::{
+    OpItems, PassItems, Texts, merge_items, segment_viewport_rect, visible_run_bounds,
+    visible_solid_fill_bounds,
+};
 mod op_bounds;
-use op_bounds::run_snapped_bounds;
+use op_bounds::placed_snapped_bounds;
 pub(crate) use op_bounds::{op_draw_bounds, op_is_visible_in_rect};
 mod pass_target;
 pub(crate) use pass_target::PassTarget;
@@ -297,7 +300,24 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                         let window = (op_index == 0)
                             .then(|| segment.first_run_window.clone())
                             .flatten();
-                        self.run_item(renderer, (draw, window, bounds), (run, scratch));
+                        self.run_item(
+                            renderer,
+                            (ShapeItem::Run(draw), window, bounds),
+                            (run, scratch),
+                        );
+                    }
+                }
+                DrawOpKind::SolidFill(index) => {
+                    let fill = scene.solid_fill(index);
+                    if let Some(bounds) = visible_solid_fill_bounds(fill, viewport_rect, scale) {
+                        let window = (op_index == 0)
+                            .then(|| segment.first_run_window.clone())
+                            .flatten();
+                        self.run_item(
+                            renderer,
+                            (ShapeItem::Solid(fill), window, bounds),
+                            (run, scratch),
+                        );
                     }
                 }
                 DrawOpKind::Text(index) => {
@@ -664,26 +684,27 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     // in one batch, scissoring to their slot.
     fn arena_clip(&mut self, reach: &mut RunReach<'_, 's, '_>) -> ArenaClip {
         let (draw, run) = (reach.draw, reach.run);
+        let placement = draw.placement();
         let clip = self
             .clip_scissor
-            .arena(&draw.placement, run.segment.scale, &run.viewport);
+            .arena(placement, run.segment.scale, &run.viewport);
         let Some(slot) = run.slot else {
-            let paint = ArenaClip::unslotted_paint(&draw.placement, clip);
+            let paint = ArenaClip::unslotted_paint(placement, clip);
             let hold = if paint.is_some_and(|scissor| self.clip_holds_run(draw, run, scissor)) {
                 ClipHold::Held
             } else {
                 ClipHold::Cut
             };
-            return ArenaClip::from_unslotted(&draw.placement, paint, hold, run.binding.scissor);
+            return ArenaClip::from_unslotted(placement, paint, hold, run.binding.scissor);
         };
-        let paint = clip.filter(|_| draw.placement.clip_rounded());
+        let paint = clip.filter(|_| placement.clip_rounded());
         let reach = reach.get().and_then(|reach| match clip {
             Some(clip) => intersect_target_rects(reach, clip),
             None => Some(reach),
         });
         ArenaClip {
             paint,
-            tested: crate::render::SegmentClip::of(&draw.placement, paint.is_some()),
+            tested: crate::render::SegmentClip::of(placement, paint.is_some()),
             chunk: reach
                 .is_some_and(|reach| !target_rect_within(reach, slot))
                 .then_some(slot),
@@ -698,18 +719,19 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     // would cut that chunk at the next card.
     fn clip_holds_run(
         &self,
-        draw: &RunDraw,
+        draw: ShapeItem<'_>,
         run: &SegmentRun<'s, '_>,
         scissor: TargetRect,
     ) -> bool {
         let scale = run.segment.scale;
+        let placement = draw.placement();
+        let bounds = draw.bounds();
         self.unpainted.follows_shadow()
             && Some(scissor) != self.chunk_clip
-            && draw
-                .placement
+            && placement
                 .clip()
-                .is_some_and(|clip| clip_holds(expand_rect(clip, 2.0 / scale), draw.bounds))
-            && unclipped_reach(draw, run_snapped_bounds(draw, scale), run)
+                .is_some_and(|clip| clip_holds(expand_rect(clip, 2.0 / scale), bounds))
+            && unclipped_reach(draw, placed_snapped_bounds(bounds, placement, scale), run)
                 .is_some_and(|reach| target_rect_within(reach, scissor))
     }
 
@@ -731,11 +753,11 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     fn run_item(
         &mut self,
         renderer: &mut GpuRenderer,
-        (draw, window, bounds): (&'s RunDraw, Option<FirstRun>, Rect),
+        (draw, window, bounds): (ShapeItem<'s>, Option<FirstRun>, Rect),
         (run, scratch): (&SegmentRun<'s, '_>, &mut PassScratch),
     ) {
         let mut reach = RunReach::new(draw, bounds, run);
-        let stored = renderer.run_is_stored(draw);
+        let stored_run = draw.as_run().filter(|r| renderer.run_is_stored(r));
         let lane = if self.held.is_empty() {
             ShapeLane::Chunk
         } else {
@@ -743,7 +765,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         };
         match lane {
             ShapeLane::Chunk => {}
-            ShapeLane::Behind(held) if !stored => {
+            ShapeLane::Behind(held) if stored_run.is_none() => {
                 self.held.hold_shapes(held);
                 self.held_runs
                     .push(HeldRun::new((draw, window, bounds), run));
@@ -761,10 +783,10 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 return;
             }
         }
-        if !stored {
+        let Some(stored_draw) = stored_run else {
             self.append_run(renderer, (draw, window), &mut reach, run);
             return;
-        }
+        };
         // The chunk stays open, its paint so far drawn first; `depth_seq`
         // moves past the stored run's places, which its later records skip.
         if let Some(open) = self.chunk {
@@ -774,14 +796,14 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let space = run.space().at_place(self.depth_seq.saturating_add(open));
         let batch = renderer.prepare_store_run(
             self.recorder,
-            draw,
+            stored_draw,
             (space, &mut self.clip_scissor),
             &window,
             (self.depth, self.depth_keys.as_mut()),
             (&mut self.arena_draws, &mut self.pipelines),
         );
         renderer.mesh_store_run(
-            draw,
+            stored_draw,
             space,
             batch.draws.clone(),
             &self.arena_draws,
@@ -802,12 +824,15 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     fn append_run(
         &mut self,
         renderer: &mut GpuRenderer,
-        (draw, window): (&RunDraw, std::ops::Range<u32>),
+        (draw, window): (ShapeItem<'_>, std::ops::Range<u32>),
         reach: &mut RunReach<'_, 's, '_>,
         run: &SegmentRun<'s, '_>,
     ) {
         let total = draw.record_count().min(window.end);
         let mut from = window.start;
+        if from >= total {
+            return;
+        }
         let clip = self.arena_clip(reach);
         if self.chunk.is_some() && clip.chunk != self.chunk_scissor {
             self.close_chunk(renderer, run.binding);
@@ -831,21 +856,33 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         while from < total {
             if self
                 .chunk
-                .is_some_and(|open| !renderer.arena_accepts(open, draw))
+                .is_some_and(|open| !draw.arena_accepts(renderer, open))
             {
                 self.close_chunk(renderer, run.binding);
             }
             let open = self.chunk.unwrap_or_else(|| self.open_chunk(renderer));
-            let taken = renderer.append_arena_run(
-                open,
-                draw,
-                from..total,
-                (at, self.depth_seq - self.chunk_base),
-                segment_clip,
-                (&mut self.pipelines, self.depth_keys.as_mut(), &mut || {
-                    self.unpainted.oldest_draw(reach)
-                }),
-            );
+            let depth_skip = self.depth_seq - self.chunk_base;
+            let taken = match draw {
+                ShapeItem::Run(run_draw) => renderer.append_arena_run(
+                    open,
+                    run_draw,
+                    from..total,
+                    (at, depth_skip),
+                    segment_clip,
+                    (&mut self.pipelines, self.depth_keys.as_mut(), &mut || {
+                        self.unpainted.oldest_draw(reach)
+                    }),
+                ),
+                ShapeItem::Solid(solid) => renderer.append_arena_solid(
+                    open,
+                    solid,
+                    (at, depth_skip),
+                    segment_clip,
+                    (&mut self.pipelines, self.depth_keys.as_mut(), &mut || {
+                        self.unpainted.oldest_draw(reach)
+                    }),
+                ),
+            };
             if taken.records == 0 {
                 self.close_chunk(renderer, run.binding);
                 continue;

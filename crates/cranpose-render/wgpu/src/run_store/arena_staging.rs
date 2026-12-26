@@ -327,27 +327,55 @@ impl ArenaStaging {
     }
 
     #[inline]
+    pub(super) fn prepare_folded_placement(
+        &mut self,
+        placement: &Placement,
+        (root_scale, turn, shift, skip): (f32, crate::geometry::SegmentTransform, [f32; 2], u32),
+    ) -> (u32, cranpose_ui_graphics::Point) {
+        if placement.is_plain_unclipped() {
+            let idx = self.plain_zero_placement(root_scale, skip);
+            return (idx, placement.offset);
+        }
+        let mut candidate =
+            PlacementData::of(placement, root_scale, turn, shift).with_depth_skip(skip);
+        let fold_offset = cranpose_ui_graphics::Point {
+            x: candidate.offset[0],
+            y: candidate.offset[1],
+        };
+        candidate.offset = [0.0, 0.0];
+        // Solid non-gradient records never sample `dither_origin`.
+        candidate.dither_origin = [0.0, 0.0];
+        let idx = self.dedup_folded_placement(candidate);
+        (idx, fold_offset)
+    }
+
+    #[inline]
+    pub(super) fn prepare_solid_placement(
+        &mut self,
+        placement: &Placement,
+        (root_scale, turn, shift, skip): (f32, crate::geometry::SegmentTransform, [f32; 2], u32),
+    ) -> (u32, Option<cranpose_ui_graphics::Point>) {
+        if turn.is_identity() && ((shift[0].to_bits() | shift[1].to_bits()) & 0x7fff_ffff) == 0 {
+            let (idx, offset) =
+                self.prepare_folded_placement(placement, (root_scale, turn, shift, skip));
+            return (idx, Some(offset));
+        }
+        let idx = self.placements.len() as u32;
+        let data = PlacementData::of(placement, root_scale, turn, shift);
+        self.placements.push(data.with_depth_skip(skip));
+        (idx, None)
+    }
+
+    #[inline]
     pub(super) fn prepare_placement(
         &mut self,
         run: &crate::scene::RunDraw,
         (root_scale, turn, shift, skip): (f32, crate::geometry::SegmentTransform, [f32; 2], u32),
     ) -> (u32, Option<cranpose_ui_graphics::Point>) {
         if super::retained::can_fold_plain_run(run, turn, shift) {
-            let p = &run.placement;
-            if p.is_plain_unclipped() {
-                let idx = self.plain_zero_placement(root_scale, skip);
-                return (idx, Some(p.offset));
-            }
-            let mut candidate = PlacementData::of(p, root_scale, turn, shift).with_depth_skip(skip);
-            let fold_offset = cranpose_ui_graphics::Point {
-                x: candidate.offset[0],
-                y: candidate.offset[1],
-            };
-            candidate.offset = [0.0, 0.0];
-            // Solid non-gradient records never sample `dither_origin`.
-            candidate.dither_origin = [0.0, 0.0];
-            let idx = self.dedup_folded_placement(candidate);
-            return (idx, Some(fold_offset));
+            let (idx, offset) =
+                self.prepare_folded_placement(&run.placement, (root_scale, turn, shift, skip));
+            return (idx, Some(offset));
         }
         let idx = self.placements.len() as u32;
         let placement = PlacementData::of(&run.placement, root_scale, turn, shift);

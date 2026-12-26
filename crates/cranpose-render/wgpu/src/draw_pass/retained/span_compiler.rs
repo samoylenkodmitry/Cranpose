@@ -13,7 +13,7 @@ use crate::{
         RetainedChunk, RetainedChunkKey, RetainedGlyphDraw, RetainedSpan, RetainedStep,
     },
     run_store::retained::StagedArenaSubchunk,
-    scene::{DrawOp, DrawOpKind, RunDraw},
+    scene::{DrawOp, DrawOpKind, RunDraw, SolidFillDraw},
 };
 
 pub(super) fn locate_span_in_segment(
@@ -113,6 +113,44 @@ fn first_run_ready(
     FirstOpReadiness::Ready
 }
 
+fn first_solid_ready(
+    renderer: &GpuRenderer,
+    fill: &SolidFillDraw,
+    run: &SegmentRun<'_, '_>,
+    depth: PassDepth,
+    clip_scissor: &mut clip_scissor::Last,
+) -> FirstOpReadiness {
+    if !renderer.retained_defers_pipelines() {
+        return FirstOpReadiness::Ready;
+    }
+    let placement = &fill.placement;
+    let paint_clip = clip_scissor.arena(placement, run.segment.scale, &run.viewport);
+    let segment_clip = SegmentClip::of(placement, paint_clip.is_some());
+    let (_, _, segment) = fill.gpu_record();
+    let shapes = &renderer.pipelines.shape_pipelines;
+    let key = ShapePipelineKey::of_run(
+        &segment,
+        placement,
+        RunTier::Arena,
+        renderer.ablation.shape,
+        run.turns,
+        (depth, segment_clip),
+        run.snap,
+    );
+    if !shapes.is_exact_ready(key) {
+        return FirstOpReadiness::WaitingPipelines;
+    }
+    if depth.is_on()
+        && segment.occluders
+        && key
+            .interior()
+            .is_some_and(|interior| !shapes.is_exact_ready(interior))
+    {
+        return FirstOpReadiness::WaitingPipelines;
+    }
+    FirstOpReadiness::Ready
+}
+
 // Cheap O(1) check on a span's first op before flushing the open frame arena,
 // so unready spans fall back to the plain arena without splitting batches.
 pub(super) fn first_op_ready(
@@ -126,6 +164,13 @@ pub(super) fn first_op_ready(
         DrawOpKind::Run(index) => first_run_ready(
             renderer,
             run.segment.scene.run(index),
+            run,
+            depth,
+            clip_scissor,
+        ),
+        DrawOpKind::SolidFill(index) => first_solid_ready(
+            renderer,
+            run.segment.scene.solid_fill(index),
             run,
             depth,
             clip_scissor,

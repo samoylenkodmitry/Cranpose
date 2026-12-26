@@ -169,11 +169,12 @@ fn render_graph_text(
     visual_clip: Option<Rect>,
 ) {
     let rect = layer_bounds.raster_rect();
+    let local_rect = text.rect();
     let text_rect = Rect {
-        x: rect.x + text.rect.x,
-        y: rect.y + text.rect.y,
-        width: text.rect.width,
-        height: text.rect.height,
+        x: rect.x + local_rect.x,
+        y: rect.y + local_rect.y,
+        width: local_rect.width,
+        height: local_rect.height,
     };
     let text_clip = resolve_primitive_clip(
         text.clip(),

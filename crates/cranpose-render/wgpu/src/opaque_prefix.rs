@@ -15,7 +15,7 @@ use crate::{
     frame::DeviceRect,
     geometry::{device_rect, snap_delta_for_anchor, unorm8_byte},
     render::hash_f32_for_cache,
-    scene::{DrawOp, DrawOpKind, RunDraw},
+    scene::{DrawOp, DrawOpKind, Placement, RunDraw},
     scenes::SceneView,
 };
 
@@ -36,7 +36,8 @@ pub(crate) struct PrefixContext<'a> {
 }
 
 struct Candidate<'a> {
-    run: &'a RunDraw,
+    placement: &'a Placement,
+    run: Option<&'a RunDraw>,
     record: ShapeRecord,
     brush: Option<&'a BrushRecord>,
     stops: &'a [GradientStopRecord],
@@ -126,30 +127,54 @@ fn shape_brush<'a>(
 }
 
 fn candidate(scene: SceneView<'_>, op: DrawOp) -> Option<Candidate<'_>> {
-    let DrawOpKind::Run(index) = op.kind() else {
-        return None;
-    };
-    let run = scene.run(index);
-    if run.placement.paints() || run.placement.clip_rounded() {
-        return None;
+    match op.kind() {
+        DrawOpKind::Run(index) => {
+            let run = scene.run(index);
+            if run.placement.paints() || run.placement.clip_rounded() {
+                return None;
+            }
+            let tables = run.tables();
+            let segment = tables.segments.get(run.segments.start as usize)?;
+            let record = tables.shapes.get(segment.start as usize)?;
+            if segment.lane != RecordLane::Shapes
+                || segment.blend != BlendMode::SrcOver
+                || !plain_rect(&record)
+            {
+                return None;
+            }
+            let (brush, stops, explicit) = shape_brush(tables, &record)?;
+            Some(Candidate {
+                placement: &run.placement,
+                run: Some(run),
+                record,
+                brush,
+                stops,
+                explicit,
+            })
+        }
+        DrawOpKind::SolidFill(index) => {
+            let fill = scene.solid_fill(index);
+            if fill.placement.paints()
+                || fill.placement.clip_rounded()
+                || fill.fill.radius().is_some()
+            {
+                return None;
+            }
+            let record = fill.shape_record();
+            if !plain_rect(&record) {
+                return None;
+            }
+            Some(Candidate {
+                placement: &fill.placement,
+                run: None,
+                record,
+                brush: None,
+                stops: &[],
+                explicit: &[],
+            })
+        }
+        _ => None,
     }
-    let tables = run.tables();
-    let segment = tables.segments.get(run.segments.start as usize)?;
-    let record = tables.shapes.get(segment.start as usize)?;
-    if segment.lane != RecordLane::Shapes
-        || segment.blend != BlendMode::SrcOver
-        || !plain_rect(&record)
-    {
-        return None;
-    }
-    let (brush, stops, explicit) = shape_brush(tables, &record)?;
-    Some(Candidate {
-        run,
-        record,
-        brush,
-        stops,
-        explicit,
-    })
 }
 
 fn is_opaque(candidate: &Candidate<'_>) -> bool {
@@ -282,10 +307,12 @@ fn prefix_hash(
         candidate.explicit,
         &mut hasher,
     );
-    let (records, extra_gradient) =
-        absorb_prefix_layers(candidate.run, snap, context.scale, raw_edges, &mut hasher);
+    let (records, extra_gradient) = match candidate.run {
+        Some(run) => absorb_prefix_layers(run, snap, context.scale, raw_edges, &mut hasher),
+        None => (1, false),
+    };
     records.hash(&mut hasher);
-    let placement = &candidate.run.placement;
+    let placement = candidate.placement;
     for value in [
         placement.offset.x,
         placement.offset.y,
@@ -332,7 +359,7 @@ fn prefix_hash(
 /// The candidate's device edges and snap, when its placement puts it on
 /// whole pixels and no clip cuts into it.
 fn placed_edges(candidate: &Candidate<'_>, scale: f32) -> Option<(Edges, Point)> {
-    let placement = &candidate.run.placement;
+    let placement = candidate.placement;
     let snap = placement
         .snap_anchor()
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
@@ -368,15 +395,9 @@ pub(crate) fn page_fill_color(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Op
         return None;
     }
     let (edges, snap) = placed_edges(&candidate, context.scale)?;
-    if candidate.run.record_count() > 1
-        && absorb_prefix_layers(
-            candidate.run,
-            snap,
-            context.scale,
-            &edges,
-            &mut capture_hasher(),
-        )
-        .1
+    if let Some(run) = candidate.run
+        && run.record_count() > 1
+        && absorb_prefix_layers(run, snap, context.scale, &edges, &mut capture_hasher()).1
     {
         return None;
     }
@@ -401,15 +422,18 @@ pub(crate) fn page_fill_color(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Op
 }
 
 fn is_single_solid_opaque(candidate: &Candidate<'_>) -> bool {
-    let run = candidate.run;
-    run.segments.end - run.segments.start == 1
-        && run
-            .tables()
-            .segments
-            .get(run.segments.start as usize)
-            .is_some_and(|segment| segment.count == 1)
-        && candidate.brush.is_none()
-        && is_opaque(candidate)
+    let single = match candidate.run {
+        Some(run) => {
+            run.segments.end - run.segments.start == 1
+                && run
+                    .tables()
+                    .segments
+                    .get(run.segments.start as usize)
+                    .is_some_and(|segment| segment.count == 1)
+        }
+        None => true,
+    };
+    single && candidate.brush.is_none() && is_opaque(candidate)
 }
 
 pub(crate) fn capture_solid_rect(
@@ -422,7 +446,7 @@ pub(crate) fn capture_solid_rect(
     if !is_single_solid_opaque(&candidate) {
         return None;
     }
-    let placement = &candidate.run.placement;
+    let placement = candidate.placement;
     let snap = placement
         .snap_anchor()
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
@@ -553,7 +577,7 @@ pub(crate) fn opaque_prefix(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Opti
     }
     // The prefix's admission gate follows its draw command from frame to
     // frame.
-    let command = candidate.run.command()?;
+    let command = candidate.run?.command()?;
     let scale = context.scale;
     let (raw_edges, snap) = placed_edges(&candidate, scale)?;
     let edges = clamp_to_page(raw_edges, context)?;
