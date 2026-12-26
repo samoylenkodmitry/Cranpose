@@ -75,23 +75,6 @@ export async function checkImeFocus({send, until, evaluate, report, url}) {
     await until(`document.querySelector('[data-cranpose-accessibility]').textContent.includes('Field 2 value: "second field"')`);
     assert.equal(await evaluate("window.imeField.value"), "first\nsecond");
     report.push("multiline edits preserve control identity and Tab transfers the input session");
-
-    // What a browser gives for the cells of a table: text, HTML and a picture of them.
-    const pasted = await evaluate(`(() => {
-        const copied = new DataTransfer();
-        copied.setData('text/plain', ' of 2 cells');
-        copied.setData('text/html', '<table><tr><td>of</td><td>2 cells</td></tr></table>');
-        copied.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'image.png', {type: 'image/png'}));
-        const paste = new ClipboardEvent('paste', {clipboardData: copied, bubbles: true, cancelable: true});
-        document.activeElement.dispatchEvent(paste);
-        return paste.defaultPrevented;
-    })()`);
-    assert.equal(pasted, true, "the application takes the paste");
-    await until(`document.querySelector('[data-cranpose-accessibility]').textContent.includes('Field 2 value: "second field of 2 cells"')`);
-    report.push("text that was copied with a picture of itself is pasted as text");
-    await evaluate("document.activeElement.select()");
-    await send("Input.insertText", {text: "second field"});
-    await until(`document.querySelector('[data-cranpose-accessibility]').textContent.includes('Field 2 value: "second field"')`);
     await send("Input.imeSetComposition", {text: "移", selectionStart: 1, selectionEnd: 1});
     await evaluate("window.imeField.focus()");
     await until(`!document.querySelector('[data-cranpose-composition]')`);
@@ -117,6 +100,24 @@ export async function checkImeFocus({send, until, evaluate, report, url}) {
     await until(`!!document.querySelector('[aria-label="Passphrase"]')`);
     assert.equal(await evaluate(`document.querySelector('[aria-label="Passphrase"]').value`),
         "robot-secret-value", "an unfocused native password editor must reflect its application value");
+    // Whether the application takes a paste of 'text' with a picture and 'html'.
+    const pastes = (text, html) => evaluate(`(() => {
+        const copied = new DataTransfer();
+        copied.setData('text/plain', ${JSON.stringify(text)});
+        if (${JSON.stringify(html)}) copied.setData('text/html', ${JSON.stringify(html)});
+        copied.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'photo.png', {type: 'image/png'}));
+        const paste = new ClipboardEvent('paste', {clipboardData: copied, bubbles: true, cancelable: true});
+        document.querySelector('[aria-label="Notes"]').dispatchEvent(paste);
+        return paste.defaultPrevented;
+    })()`);
+    await evaluate(`document.querySelector('[aria-label="Notes"]').focus()`);
+    assert.equal(await pastes("2 cells", "<td>2 cells</td>"), false,
+        "the browser pastes text that was copied with a picture of itself");
+    assert.equal(await pastes("photo.png", ""), true, "the application takes a copied file");
+    await until(`document.querySelector('[data-cranpose-accessibility]').textContent.includes('Pasted: photo.png')`);
+    assert.equal(await evaluate(`document.querySelector('[aria-label="Notes"]').value`), "initial",
+        "the name of a copied file stays out of the field");
+    report.push("a copied file reaches the application and copied text the focused field");
     await evaluate(`document.querySelector('[aria-label="Notes"]').focus()`);
     await send("Input.dispatchKeyEvent", {type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9});
     await send("Input.dispatchKeyEvent", {type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9});

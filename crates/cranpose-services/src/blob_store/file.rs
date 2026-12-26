@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File},
+    fs,
     io::{ErrorKind, Write},
     path::PathBuf,
     sync::OnceLock,
@@ -83,7 +83,7 @@ impl BlobStore for FileBlobStore {
         temp.as_file().sync_all()?;
         temp.persist(dir.join(key)).map_err(|err| err.error)?;
         #[cfg(unix)]
-        File::open(&dir)?.sync_all()?;
+        fs::File::open(&dir)?.sync_all()?;
         Ok(())
     }
 

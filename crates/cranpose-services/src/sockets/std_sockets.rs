@@ -232,7 +232,7 @@ fn is_in_progress(err: &io::Error) -> bool {
     }
     #[cfg(windows)]
     {
-        if matches!(err.raw_os_error(), Some(10035 | 10036 | 10037)) {
+        if matches!(err.raw_os_error(), Some(10035..=10037)) {
             return true;
         }
     }
