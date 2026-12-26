@@ -845,23 +845,10 @@ impl Composer {
         self.core.capture_direct_nodes(direct_nodes);
     }
 
-    pub(crate) fn close_current_group_body_for_scope(&self, scope: &RecomposeScope) {
-        self.close_group_body(&self.active_slots_host(), scope);
-    }
-
-    fn close_group_body(&self, host: &SlotsHost, scope: &RecomposeScope) {
-        #[expect(
-            clippy::redundant_closure_for_method_calls,
-            reason = "the method path is not general over the session lifetime"
-        )]
-        let result = host.with_write_session(|slots| slots.finish_group_body_changes());
-        self.close_finished_group(host, Some(scope), result);
-    }
-
     /// Handles what a group's body left, when it left anything, and pops
     /// the group's scope.
     #[inline]
-    fn close_finished_group(
+    pub(crate) fn close_finished_group(
         &self,
         host: &SlotsHost,
         scope: Option<&RecomposeScope>,

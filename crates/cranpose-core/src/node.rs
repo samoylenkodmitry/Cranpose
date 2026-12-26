@@ -333,11 +333,7 @@ pub fn bubble_measure_dirty_in_composer(node_id: NodeId) {
     with_current_composer(|composer| {
         composer.queue_command(Command::BubbleDirty {
             node_id,
-            bubble: DirtyBubble {
-                layout: false,
-                measure: true,
-                semantics: false,
-            },
+            bubble: DirtyBubble::MEASURE,
         });
     });
 }

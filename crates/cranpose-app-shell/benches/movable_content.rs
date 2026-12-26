@@ -26,9 +26,12 @@ mod graph_renderer;
 use graph_renderer::GraphRenderer;
 #[path = "support/ledger_alloc.rs"]
 mod ledger_alloc;
+#[path = "support/observer_many_states.rs"]
+mod observer_many_states;
 #[path = "support/recomposed_closures.rs"]
 mod recomposed_closures;
 use ledger_alloc::{LEDGER, LedgerRegion, PhaseCalls};
+use observer_many_states::ObserverManyStates;
 use recomposed_closures::{Captures, ClosuresRoot};
 
 const DEFAULT_WARMUP: usize = 32;
@@ -100,10 +103,11 @@ enum BenchCase {
     FrontEightParts,
     EqualClosures,
     ChangedClosures,
+    ObserverManyStates,
 }
 
 impl BenchCase {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::LazyMovableScroll,
         Self::LazyMovableHeavy,
         Self::LazyContextMenuScroll,
@@ -121,6 +125,7 @@ impl BenchCase {
         Self::FrontEightParts,
         Self::EqualClosures,
         Self::ChangedClosures,
+        Self::ObserverManyStates,
     ];
 
     fn name(self) -> &'static str {
@@ -142,6 +147,7 @@ impl BenchCase {
             Self::FrontEightParts => "front_eight_parts",
             Self::EqualClosures => "equal_closures",
             Self::ChangedClosures => "changed_closures",
+            Self::ObserverManyStates => "observer_many_states",
         }
     }
 
@@ -164,6 +170,7 @@ impl BenchCase {
             "front_eight_parts" => Some(Self::FrontEightParts),
             "equal_closures" => Some(Self::EqualClosures),
             "changed_closures" => Some(Self::ChangedClosures),
+            "observer_many_states" => Some(Self::ObserverManyStates),
             _ => None,
         }
     }
@@ -226,6 +233,7 @@ enum Driver {
         nested: Rc<Cell<Option<MutableState<usize>>>>,
         steps_left: Cell<usize>,
     },
+    ManyStates(ObserverManyStates),
 }
 
 impl Driver {
@@ -264,6 +272,7 @@ impl Driver {
                     step_once::<WARMUP>(shell, if left > NESTED_STEPS { step } else { nested });
                 }
             },
+            Self::ManyStates(bench) => bench.step(),
         }
     }
 }
@@ -798,7 +807,23 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::FrontEightParts
         | BenchCase::EqualClosures
         | BenchCase::ChangedClosures => start_stepped_shell(case, key, (width, height)),
+        BenchCase::ObserverManyStates => start_many_states_shell(key, (width, height)),
     }
+}
+
+fn start_many_states_shell(
+    key: Key,
+    (width, height): (u32, u32),
+) -> (AppShell<GraphRenderer>, Driver) {
+    cranpose_ui::set_idle_prefetch_passes(false);
+    let shell = AppShell::new_with_size(
+        GraphRenderer::default(),
+        key,
+        || {},
+        (width, height),
+        (width as f32, height as f32),
+    );
+    (shell, Driver::ManyStates(ObserverManyStates::new()))
 }
 
 // The shell of a case whose frames step a state of its root: the unordered

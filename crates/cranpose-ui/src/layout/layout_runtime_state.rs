@@ -240,6 +240,11 @@ impl LayoutRuntimeState {
     }
 
     #[inline]
+    pub(crate) const fn has_empty_measure_policy(&self) -> bool {
+        self.measure_policy.is_empty()
+    }
+
+    #[inline]
     pub(super) fn answered_sizes(&self) -> AnsweredSizes {
         self.measure_policy.answered_sizes()
     }

@@ -121,13 +121,7 @@ impl Composer {
 
         impl Drop for RecomposeGuard<'_> {
             fn drop(&mut self) {
-                self.composer.close_current_group_body_for_scope(self.scope);
-                #[expect(
-                    clippy::redundant_closure_for_method_calls,
-                    reason = "the method path is not general over the session lifetime"
-                )]
-                self.composer
-                    .with_slot_session_mut(|slots| slots.end_recompose());
+                self.composer.close_recomposed_group(self.scope);
                 log::trace!(
                     target: "cranpose::compose::recompose",
                     "scope_id={} label={:?} ended",
@@ -209,5 +203,15 @@ impl Composer {
             }
             scope.mark_recomposed();
         }
+    }
+
+    fn close_recomposed_group(&self, scope: &RecomposeScope) {
+        let host = self.active_slots_host();
+        let result = host.with_write_session(|slots| {
+            let result = slots.finish_group_body_changes();
+            slots.end_recompose();
+            result
+        });
+        self.close_finished_group(&host, Some(scope), result);
     }
 }

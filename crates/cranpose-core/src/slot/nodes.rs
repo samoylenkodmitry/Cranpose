@@ -1,8 +1,11 @@
 use super::{
-    CheckedU32Delta, DetachedGroup, GroupRecord, NodeRecord, NodeSlotUpdate, SlotTable,
-    checked_u32_delta, checked_usize_to_i64, checked_usize_to_u32, table::mutation::AncestorSpans,
+    CheckedU32Delta, DetachedGroup, FoundNodeRecord, GroupRecord, NodeRecord, NodeSlotUpdate,
+    SlotTable, checked_u32_delta, checked_usize_to_i64, checked_usize_to_u32,
+    table::mutation::AncestorSpans,
 };
-use crate::{AnchorId, NodeId};
+use crate::AnchorId;
+#[cfg(test)]
+use crate::NodeId;
 
 #[derive(Clone, Copy)]
 pub(super) struct NodeRecordWrite {
@@ -162,41 +165,67 @@ impl SlotTable {
         (NodeSlotUpdate::Inserted { id, generation }, deferred)
     }
 
-    pub(super) fn find_node_record_by_source_at(
+    pub(super) fn peek_node_for_emit_at(
         &self,
         group_index: usize,
-        from_index: usize,
-        source: crate::Key,
+        node_cursor: usize,
+        mixed_source: crate::Key,
+        child_groups_before: u32,
         skip_matches: usize,
-    ) -> Option<(usize, NodeId, u32)> {
+    ) -> Option<FoundNodeRecord> {
         let records = self.group_node_records_at(group_index);
-        if from_index >= records.len() {
+        let at_cursor = records.get(node_cursor)?;
+        let Some(target_id) = self.source_interner.lookup(mixed_source) else {
+            return self.peek_spilled_node_for_emit_at(
+                records,
+                node_cursor,
+                at_cursor,
+                mixed_source,
+                child_groups_before,
+                skip_matches,
+            );
+        };
+        if skip_matches == 0 && at_cursor.source_id() == target_id {
+            return Some(peek_record_at_cursor(
+                node_cursor,
+                at_cursor,
+                child_groups_before,
+            ));
+        }
+        find_matching_record(records, node_cursor, skip_matches, |record| {
+            record.source_id() == target_id
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn peek_spilled_node_for_emit_at(
+        &self,
+        records: &[NodeRecord],
+        node_cursor: usize,
+        at_cursor: &NodeRecord,
+        mixed_source: crate::Key,
+        child_groups_before: u32,
+        skip_matches: usize,
+    ) -> Option<FoundNodeRecord> {
+        if !self.source_interner.is_full() {
             return None;
         }
-        let mut remaining = skip_matches;
-        if let Some(target_id) = self.source_interner.lookup(source) {
-            for (index, record) in records.iter().enumerate().skip(from_index) {
-                if record.source_id() == target_id {
-                    if remaining == 0 {
-                        return Some((index, record.id(), record.generation));
-                    }
-                    remaining -= 1;
-                }
-            }
-            None
-        } else if self.source_interner.is_full() {
-            for (index, record) in records.iter().enumerate().skip(from_index) {
-                if self.group_side.node_source(record, &self.source_interner) == source {
-                    if remaining == 0 {
-                        return Some((index, record.id(), record.generation));
-                    }
-                    remaining -= 1;
-                }
-            }
-            None
-        } else {
-            None
+        if skip_matches == 0
+            && self
+                .group_side
+                .node_source(at_cursor, &self.source_interner)
+                == mixed_source
+        {
+            return Some(peek_record_at_cursor(
+                node_cursor,
+                at_cursor,
+                child_groups_before,
+            ));
         }
+        find_matching_record(records, node_cursor, skip_matches, |record| {
+            self.group_side.node_source(record, &self.source_interner) == mixed_source
+        })
     }
 
     pub(super) fn rotate_node_record_to_cursor_at(
@@ -297,4 +326,38 @@ impl SlotTable {
             group.node_start += start;
         }
     }
+}
+
+#[inline]
+fn peek_record_at_cursor(
+    node_cursor: usize,
+    at_cursor: &NodeRecord,
+    child_groups_before: u32,
+) -> FoundNodeRecord {
+    if at_cursor.lifecycle() == super::NodeLifecycle::Active
+        && !at_cursor.has_spilled_child_groups()
+        && u32::from(at_cursor.inline_child_groups_before()) == child_groups_before
+    {
+        FoundNodeRecord::in_place(node_cursor, at_cursor)
+    } else {
+        FoundNodeRecord::adopt(node_cursor, at_cursor)
+    }
+}
+
+#[inline(never)]
+fn find_matching_record(
+    records: &[NodeRecord],
+    from_index: usize,
+    mut remaining: usize,
+    mut matches: impl FnMut(&NodeRecord) -> bool,
+) -> Option<FoundNodeRecord> {
+    for (index, record) in records.iter().enumerate().skip(from_index) {
+        if matches(record) {
+            if remaining == 0 {
+                return Some(FoundNodeRecord::adopt(index, record));
+            }
+            remaining -= 1;
+        }
+    }
+    None
 }

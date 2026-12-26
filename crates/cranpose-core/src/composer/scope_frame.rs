@@ -92,12 +92,23 @@ impl Composer {
         state_id: Option<StateId>,
     ) -> Option<(RecomposeScope, ScopeRead)> {
         let scope = {
-            let mut stack = self.core.scope_stack.borrow_mut();
+            let stack = self.core.scope_stack.borrow();
             let index = stack
                 .iter()
                 .rposition(ScopeFrame::has_recompose_callback)
                 .or_else(|| stack.len().checked_sub(1))?;
-            self.frame_scope(&mut stack, index)
+            if let Some(scope) = stack[index].scope() {
+                if let Some(id) = state_id
+                    && scope.try_fast_note_read(id)
+                {
+                    return None;
+                }
+                scope.clone()
+            } else {
+                drop(stack);
+                let mut stack = self.core.scope_stack.borrow_mut();
+                self.frame_scope(&mut stack, index)
+            }
         };
         let read = state_id.map_or(ScopeRead::NotReading, |id| scope.note_read(id));
         (!matches!(read, ScopeRead::Watched)).then_some((scope, read))

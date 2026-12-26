@@ -142,8 +142,6 @@ where
     )
 }
 
-/// Emits a layout node in the calling composable's group, so a widget that
-/// is one layout composes in one group rather than its own and `Layout`'s.
 pub(crate) fn compose_layout<F, P>(
     modifier: Modifier,
     measure_policy: &P,
@@ -233,11 +231,25 @@ trait PolicyUpdate {
 }
 
 impl<P: MeasurePolicy + Clone + PartialEq> PolicyUpdate for P {
+    #[inline]
     fn held(&self) -> StoredMeasurePolicy {
         held_policy(self)
     }
 
+    #[inline]
     fn update(&self, node: &mut LayoutNode) {
+        if std::any::TypeId::of::<P>()
+            == std::any::TypeId::of::<crate::layout::policies::EmptyMeasurePolicy>()
+        {
+            if !node
+                .layout_runtime_state()
+                .borrow()
+                .has_empty_measure_policy()
+            {
+                node.set_stored_measure_policy(StoredMeasurePolicy::empty());
+            }
+            return;
+        }
         let held = {
             let runtime_state = node.layout_runtime_state().borrow();
             let current: &dyn std::any::Any = runtime_state.measure_policy();

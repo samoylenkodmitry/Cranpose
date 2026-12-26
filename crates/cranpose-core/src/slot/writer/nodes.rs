@@ -2,8 +2,9 @@ use std::{convert::Infallible, ops::ControlFlow};
 
 use super::super::{
     GroupRecord, NodeRecord, NodeSlotUpdate, RootNodeIds, SlotTable, SlotWriteSession,
+    checked_usize_to_u32,
 };
-use crate::NodeId;
+use crate::{NodeId, PackedNodeId};
 
 impl SlotTable {
     pub(in crate::slot) fn subtree_root_node_ids_at(&self, group_index: usize) -> RootNodeIds {
@@ -193,9 +194,49 @@ impl SlotTable {
 /// A node record of the open group that a node emitted again may adopt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FoundNodeRecord {
-    index: usize,
     pub(crate) id: NodeId,
+    index: u32,
     pub(crate) generation: u32,
+    slot_parent: PackedNodeId,
+    pub(crate) in_place: bool,
+}
+
+const _: () = assert!(
+    size_of::<FoundNodeRecord>() <= 24,
+    "FoundNodeRecord stays compact"
+);
+const _: () = assert!(
+    size_of::<Option<FoundNodeRecord>>() == size_of::<FoundNodeRecord>(),
+    "Option<FoundNodeRecord> uses the in_place niche"
+);
+
+impl FoundNodeRecord {
+    #[inline]
+    pub(in crate::slot) fn in_place(index: usize, record: &NodeRecord) -> Self {
+        Self {
+            id: record.id(),
+            index: checked_usize_to_u32(index, "found node record index"),
+            generation: record.generation,
+            slot_parent: record.parent_id,
+            in_place: true,
+        }
+    }
+
+    #[inline]
+    pub(in crate::slot) fn adopt(index: usize, record: &NodeRecord) -> Self {
+        Self {
+            id: record.id(),
+            index: checked_usize_to_u32(index, "found node record index"),
+            generation: record.generation,
+            slot_parent: PackedNodeId::NONE,
+            in_place: false,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn matches_attached_parent(self, parent_id: Option<NodeId>) -> bool {
+        self.in_place && self.slot_parent.matches(parent_id)
+    }
 }
 
 impl SlotWriteSession<'_> {
@@ -250,9 +291,7 @@ impl SlotWriteSession<'_> {
         result
     }
 
-    /// The `skip_matches`th node record at or after the node cursor that a
-    /// node emitted from `source` left.
-    pub(crate) fn peek_node_record_by_source(
+    pub(crate) fn peek_node_for_emit(
         &mut self,
         source: crate::Key,
         skip_matches: usize,
@@ -264,18 +303,27 @@ impl SlotWriteSession<'_> {
         let group_index = self
             .table
             .open_group_index(frame.group_anchor, frame.group_index)?;
+        let (node_cursor, ended_children) = (frame.node_cursor, frame.ended_children);
         let mixed = self.state.mix_branch_fold(source);
-        let (index, id, generation) = self.table.find_node_record_by_source_at(
+        let found = self.table.peek_node_for_emit_at(
             group_index,
-            frame.node_cursor,
+            node_cursor,
             mixed,
+            ended_children,
             skip_matches,
         )?;
-        Some(FoundNodeRecord {
-            index,
-            id,
-            generation,
-        })
+        if found.in_place
+            && let Some(frame) = self.state.group_stack.last_mut()
+        {
+            frame.advance_node_cursor();
+        }
+        Some(found)
+    }
+
+    pub(crate) fn rewind_node_cursor(&mut self) {
+        if let Some(frame) = self.state.group_stack.last_mut() {
+            frame.node_cursor = frame.node_cursor.saturating_sub(1);
+        }
     }
 
     /// Moves `found` to the node cursor and records its node there.
@@ -285,11 +333,12 @@ impl SlotWriteSession<'_> {
         parent_id: Option<NodeId>,
         source: crate::Key,
     ) -> NodeSlotUpdate {
+        let found_index = found.index as usize;
         if let Some((group_index, cursor)) = self.open_node_group()
-            && found.index > cursor
+            && found_index > cursor
         {
             self.table
-                .rotate_node_record_to_cursor_at(group_index, found.index, cursor);
+                .rotate_node_record_to_cursor_at(group_index, found_index, cursor);
         }
         self.record_node_with_parent(found.id, found.generation, parent_id, source)
     }
