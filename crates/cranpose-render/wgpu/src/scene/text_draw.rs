@@ -209,7 +209,7 @@ impl TextDraw {
             None => ([0; 4], Some(paint.color.srgb_8bit())),
         };
         let painted_layer = !std::ptr::eq(layer, &GraphicsLayer::DEFAULT)
-            && (layer.alpha != 1.0 || layer.color_filter.is_some());
+            && (layer.alpha.to_bits() != 1.0_f32.to_bits() || layer.color_filter.is_some());
         let extra = if !painted_layer
             && paint.spread == InkSpread::default()
             && exact_color.is_none()

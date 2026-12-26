@@ -103,8 +103,8 @@ fn pixel_region_meets_handles_empty_single_and_disjoint_damage() {
         width: 20.0,
         height: 20.0,
     })
-    .unwrap();
-    assert!(!region.meets(probe));
+    .expect("probe pixel box is non-empty");
+    assert!(!region.meets(probe), "empty region meets nothing");
 
     let single = DamageRects::from_slice(&[DeviceRect {
         x: 40.0,
@@ -113,15 +113,21 @@ fn pixel_region_meets_handles_empty_single_and_disjoint_damage() {
         height: 20.0,
     }]);
     region.fill_from_damage(&single);
-    assert!(region.meets(probe));
+    assert!(
+        region.meets(probe),
+        "overlapping box hits single-box region"
+    );
     let miss = PixelBox::covering_device(DeviceRect {
         x: 60.0,
         y: 40.0,
         width: 10.0,
         height: 10.0,
     })
-    .unwrap();
-    assert!(!region.meets(miss));
+    .expect("miss pixel box is non-empty");
+    assert!(
+        !region.meets(miss),
+        "touching boundary only does not count as overlap"
+    );
 
     // Union of (0..10, 0..10) and (80..90, 80..90) overlaps `probe` (50..70),
     // but neither constituent box does.
@@ -140,15 +146,21 @@ fn pixel_region_meets_handles_empty_single_and_disjoint_damage() {
         },
     ]);
     region.fill_from_damage(&disjoint);
-    assert!(!region.meets(probe));
+    assert!(
+        !region.meets(probe),
+        "union overlap alone must not report a hit when constituent boxes miss"
+    );
     let hits_second = PixelBox::covering_device(DeviceRect {
         x: 85.0,
         y: 85.0,
         width: 10.0,
         height: 10.0,
     })
-    .unwrap();
-    assert!(region.meets(hits_second));
+    .expect("second-box probe is non-empty");
+    assert!(
+        region.meets(hits_second),
+        "second constituent box reports overlap"
+    );
 }
 
 fn two_box_store() -> SceneStore {
@@ -209,7 +221,7 @@ fn same_box_shown(store: &SceneStore, layer: LayerRef<'_>, x: f32, width: f32) -
 #[test]
 fn target_state_grows_unsorted_rows_and_clears_rare_own() {
     let store = two_box_store();
-    let root = store.root_layer().unwrap();
+    let root = store.root_layer().expect("store has root layer");
     let children: Vec<_> = root.children().collect();
     let mut target = TargetState::default();
     let mut pool = DamageRectsPool::default();
@@ -236,7 +248,11 @@ fn target_state_grows_unsorted_rows_and_clears_rare_own() {
         same_box_shown(&store, children[1], 80.0, 20.0),
     ];
     target.end(&store, None, &shown, &mut damage, &mut pool);
-    assert_eq!(target.rare_own.len(), 1);
+    assert_eq!(
+        target.rare_own.len(),
+        1,
+        "distinct own box stored in rare_own"
+    );
 
     shown[0] = ShownRecord::same_area(
         store.record_ref(children[0].id()),
@@ -245,13 +261,20 @@ fn target_state_grows_unsorted_rows_and_clears_rare_own() {
     );
     target.begin(&store, TEST_SETTING, &mut pool);
     target.end(&store, None, &shown, &mut damage, &mut pool);
-    assert!(target.rare_own.is_empty());
+    assert!(
+        target.rare_own.is_empty(),
+        "switching to same_area removes stale rare_own entry"
+    );
 }
 
 #[test]
 fn cull_step_checks_marks_shown_box_and_stale_generation() {
     let store = two_box_store();
-    let children: Vec<_> = store.root_layer().unwrap().children().collect();
+    let children: Vec<_> = store
+        .root_layer()
+        .expect("store has root layer")
+        .children()
+        .collect();
     let mut target = TargetState::default();
     let mut pool = DamageRectsPool::default();
     let mut damage = Damage::Full;
@@ -271,8 +294,8 @@ fn cull_step_checks_marks_shown_box_and_stale_generation() {
     target.begin(&store, TEST_SETTING, &mut pool);
     {
         let cull = target.cull(&store, &partial);
-        assert!(cull.step(children[0]).is_none());
-        assert!(cull.step(children[1]).is_some());
+        assert!(cull.step(children[0]).is_none(), "unhit box is skipped");
+        assert!(cull.step(children[1]).is_some(), "hit box is walked");
     }
 
     let stale_ref = RecordRef {
@@ -291,6 +314,12 @@ fn cull_step_checks_marks_shown_box_and_stale_generation() {
         marks: &target.marks,
         stamp: target.stamp,
     };
-    assert!(cull.step(children[0]).is_some_and(|sub| sub.is_none()));
-    assert!(cull.step(children[1]).is_some_and(|sub| sub.is_some()));
+    assert!(
+        cull.step(children[0]).is_some_and(|sub| sub.is_none()),
+        "WalkAll mark returns Some(None)"
+    );
+    assert!(
+        cull.step(children[1]).is_some_and(|sub| sub.is_some()),
+        "stale generation falls back to Some(Some(self))"
+    );
 }

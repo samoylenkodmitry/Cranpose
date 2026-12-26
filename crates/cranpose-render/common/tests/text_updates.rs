@@ -123,12 +123,19 @@ fn a_text_restyled_or_changed_in_place_paints_as_a_fresh_scene_does() {
         assert_eq!(painted[0].0, value);
         assert_eq!(painted[0].1.color, tint, "{value}");
         let srgb = tint.srgb_8bit();
-        let expected_rgba = [
-            (srgb.0 * 255.0 + 0.5) as u8,
-            (srgb.1 * 255.0 + 0.5) as u8,
-            (srgb.2 * 255.0 + 0.5) as u8,
-            (srgb.3 * 255.0 + 0.5) as u8,
-        ];
+        let expected_rgba = {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "srgb_8bit yields finite channels in 0.0..=1.0"
+            )]
+            [
+                (srgb.0 * 255.0 + 0.5) as u8,
+                (srgb.1 * 255.0 + 0.5) as u8,
+                (srgb.2 * 255.0 + 0.5) as u8,
+                (srgb.3 * 255.0 + 0.5) as u8,
+            ]
+        };
         assert_eq!(
             painted[0].1.color_rgba8(),
             Some(expected_rgba),

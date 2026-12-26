@@ -34,8 +34,8 @@ impl PixelGrid {
     const DEVICE: Self = Self {
         scale: 1.0,
         margin: 0.0,
-        width: u16::MAX as f32,
-        height: u16::MAX as f32,
+        width: 65_535.0,
+        height: 65_535.0,
         width_u16: u16::MAX,
         height_u16: u16::MAX,
     };
@@ -188,18 +188,20 @@ impl PixelRegion {
 // rounding: `limit == f32::from(most)` is a non-negative integer <= 65,535.
 #[inline]
 fn floor_pixel(value: f32, limit: f32, most: u16) -> u16 {
-    if !(value > 0.0) {
-        0
-    } else if value >= limit {
-        most
+    if value > 0.0 {
+        if value >= limit {
+            most
+        } else {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "0.0 < value < limit <= 65,535, so truncation matches floor in u16"
+            )]
+            let trunc = value as u16;
+            trunc
+        }
     } else {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "0.0 < value < limit <= 65,535, so truncation matches floor in u16"
-        )]
-        let trunc = value as u16;
-        trunc
+        0
     }
 }
 
@@ -207,18 +209,20 @@ fn floor_pixel(value: f32, limit: f32, most: u16) -> u16 {
 // rounding: `limit == f32::from(most)` is a non-negative integer <= 65,535.
 #[inline]
 fn ceil_pixel(value: f32, limit: f32, most: u16) -> u16 {
-    if !(value > 0.0) {
-        0
-    } else if value >= limit {
-        most
+    if value > 0.0 {
+        if value >= limit {
+            most
+        } else {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "0.0 < value < limit <= 65,535, so trunc fits in 0..most"
+            )]
+            let trunc = value as u16;
+            trunc + u16::from(value > f32::from(trunc))
+        }
     } else {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "0.0 < value < limit <= 65,535, so trunc fits in 0..most"
-        )]
-        let trunc = value as u16;
-        trunc + u16::from(value > f32::from(trunc))
+        0
     }
 }
 

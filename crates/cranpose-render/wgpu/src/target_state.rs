@@ -83,10 +83,7 @@ pub(crate) struct Cull<'a> {
 impl<'a> Cull<'a> {
     // How a culled walk steps into `layer`: `None` to skip, `Some(Some(self))`
     // to cull beneath it, `Some(None)` to walk the whole subtree unculled.
-    pub(crate) fn step(&self, layer: LayerRef<'_>) -> Option<Option<&'a Cull<'a>>>
-    where
-        'a: '_,
-    {
+    pub(crate) fn step<'b>(&'b self, layer: LayerRef<'_>) -> Option<Option<&'b Self>> {
         match self.visit_layer(layer) {
             Visit::Skip => None,
             Visit::Walk => Some(Some(self)),

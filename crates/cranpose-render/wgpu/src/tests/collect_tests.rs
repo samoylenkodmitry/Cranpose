@@ -1039,8 +1039,11 @@ fn a_plain_texts_draw_carries_its_nodes_style() {
     let (root, style) = text_root(cranpose_ui::TextStyle::default());
     let collected = collect_layer(&root, &mut LayerMotion::default(), 1.0);
     let scene = collected.root();
-    assert_eq!(scene.texts().len(), 1);
-    assert!(scene.texts()[0].text_style.ptr_eq(&style));
+    assert_eq!(scene.texts().len(), 1, "text root collects one text draw");
+    assert!(
+        scene.texts()[0].text_style.ptr_eq(&style),
+        "text draw retains node text style"
+    );
 }
 
 #[test]
@@ -1084,7 +1087,7 @@ fn a_default_graphics_layer_child_still_clips_to_bounds_and_honors_alpha() {
     };
     let collected = collect_layer(&root, &mut LayerMotion::default(), 1.0);
     let scene = collected.root();
-    assert_eq!(scene.runs().len(), 2);
+    assert_eq!(scene.runs().len(), 2, "collects runs from both children");
     assert_eq!(
         scene.runs()[0].placement.clip(),
         Some(rect(10.0, 15.0, 40.0, 20.0)),
@@ -1099,8 +1102,12 @@ fn a_default_graphics_layer_child_still_clips_to_bounds_and_honors_alpha() {
         scene.runs()[1].placement.rounding().is_some(),
         "sibling kept under parent's rounded clip keeps rounding"
     );
-    assert_eq!(scene.texts().len(), 1);
-    assert_eq!(scene.texts()[0].clip(), Some(rect(10.0, 15.0, 40.0, 20.0)));
+    assert_eq!(scene.texts().len(), 1, "clipped child text is collected");
+    assert_eq!(
+        scene.texts()[0].clip(),
+        Some(rect(10.0, 15.0, 40.0, 20.0)),
+        "clipped child text honors clip_to_bounds"
+    );
     assert!(
         (scene.texts()[0].layer_paint().alpha() - 0.5).abs() < 1e-3,
         "ModulateAlpha parent paints descendant text even without GraphicsLayer on child"

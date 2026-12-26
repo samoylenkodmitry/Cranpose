@@ -14,7 +14,7 @@ use cranpose_ui_graphics::{Point, Rect};
 use super::{
     LayerMotion, WalkContext, WalkSettings, collect_child, collect_inline,
     owned_leaf::{LeafSnap, collect_owned_leaf},
-    push_content,
+    push_content::push_content,
     rigid_snap::ContentMotion,
 };
 use crate::{

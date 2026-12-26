@@ -3,7 +3,7 @@ use std::sync::Arc;
 use cranpose_core::{NodeId, SceneUpdate};
 use cranpose_render_common::{
     graph::{CachePolicy, ProjectiveTransform},
-    layer_composition::{layer_composite_params, paints_content},
+    layer_composition::{content_alpha, layer_composite_params, paints_content},
     layer_shadow::ShadowLight,
     layer_transform::layer_uniform_scale,
     primitive_emit::resolve_clip,
@@ -19,7 +19,7 @@ use smallvec::SmallVec;
 use crate::{
     frame::draws_nothing,
     pipeline::{layer_casts_shadow, push_isolated_layer_shadow, push_layer_shadow},
-    scene::{ClipRounding, ContentContext, SnapAnchor, clip_holds},
+    scene::{ClipRounding, ContentContext, LayerRoundedClip, SnapAnchor, clip_holds},
     scenes::{FrameScenes, LayerIndex, SceneBank, SceneWriter, ShadowMark},
     target_state::Cull,
 };
@@ -39,10 +39,8 @@ mod rounded_clip_corners;
 mod shown;
 mod space_children;
 mod walk_light;
-use backdrop_space::{push_backdrop_layer, resting_glass_effects};
+use backdrop_space::{push_backdrop_child, push_backdrop_layer, resting_glass_effects};
 pub(crate) use child_extras::{ChildExtras, ExtrasIndex};
-#[cfg(test)]
-use in_place::AFFINE_TOLERANCE;
 use in_place::can_draw_in_place;
 pub(crate) use in_place::{
     direct_translation, in_place_content_scale, similarity_scale, uniform_scale_translation,
@@ -52,9 +50,7 @@ use layer_motion::HeldRaster;
 pub(crate) use layer_motion::LayerMotion;
 use owned_leaf::{LeafSnap, collect_inline, collect_owned_leaf};
 use painted::{collect_painted, paint_key, surface_paint};
-use push_content::assign_shadow_anchor;
-#[cfg(test)]
-use push_content::push_content;
+use push_content::{assign_shadow_anchor, push_content};
 pub(crate) use push_content::{assign_snap_anchor_since, snap_mark};
 use raster_scale::RasterScale;
 use retained::try_collect_retained;
@@ -577,7 +573,7 @@ fn collect_content(
             }
         }
     };
-    if visual_clip.is_some_and(Rect::is_empty) {
+    if visual_clip.is_some_and(|clip| clip.is_empty()) {
         return context.settings.wants_pixel_sensitive && layer_has_pixel_sensitive_subtree(layer);
     }
     let translated = context.translated || layer.translated_content_context();
@@ -618,10 +614,21 @@ fn collect_content(
     collect_layer_entries(visit, content_offset, &child_context, motion, out)
 }
 
-fn collect_layer_entries(
+fn push_own_item<'s>(
+    visit: &Visit<'_>,
+    child_context: &WalkContext<'s>,
+    content: &mut Option<ContentContext<'s>>,
+    out: &mut SceneWriter<'_>,
+    item: ItemRef<'_>,
+) {
+    let content = content.get_or_insert_with(|| content_context_for(visit, child_context));
+    push_content(out.bank(), item, content);
+}
+
+fn collect_layer_entries<'s>(
     visit: &Visit<'_>,
     content_offset: Point,
-    child_context: &WalkContext<'_>,
+    child_context: &WalkContext<'s>,
     motion: &mut LayerMotion,
     out: &mut SceneWriter<'_>,
 ) -> bool {
@@ -630,12 +637,7 @@ fn collect_layer_entries(
         child_context.settings.wants_pixel_sensitive && layer.own_draw_facts().pixel_sensitive;
     let raw_items = layer.store().items(layer.id());
     let owned = layer.owned_leaves();
-    let mut content: Option<ContentContext<'_>> = None;
-    let push_own =
-        |out: &mut SceneWriter<'_>, item: ItemRef<'_>, content: &mut Option<ContentContext<'_>>| {
-            let content = content.get_or_insert_with(|| content_context_for(visit, child_context));
-            push_content::push_content(out.bank(), item, content);
-        };
+    let mut content: Option<ContentContext<'s>> = None;
     if owned.is_empty() {
         for &raw in raw_items {
             has_pixel_sensitive_subtree |= match layer.resolve_item(raw) {
@@ -644,7 +646,7 @@ fn collect_layer_entries(
                 }
                 ItemRef::Leaf(inline) => collect_inline(inline, content_offset, child_context, out),
                 item => {
-                    push_own(out, item, &mut content);
+                    push_own_item(visit, child_context, &mut content, out, item);
                     false
                 }
             };
@@ -677,7 +679,7 @@ fn collect_layer_entries(
             ItemRef::Layer(child_layer) => collect_child(child_layer, motion, child_context, out),
             ItemRef::Leaf(inline) => collect_inline(inline, content_offset, child_context, out),
             item => {
-                push_own(out, item, &mut content);
+                push_own_item(visit, child_context, &mut content, out, item);
                 false
             }
         };

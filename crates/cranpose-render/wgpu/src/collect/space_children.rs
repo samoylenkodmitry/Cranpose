@@ -12,7 +12,7 @@ use super::{
     LayerMotion, MeshChild, MeshChildren, SceneDraw, SeenDraw, Visit, WalkContext, WalkSettings,
     collect_child, collect_inline, collect_isolated_child, layer_has_pixel_sensitive_subtree,
     owned_leaf::{LeafSnap, collect_owned_leaf},
-    push_content,
+    push_content::push_content,
     rigid_snap::ContentMotion,
 };
 use crate::{scene::ContentContext, scenes::SceneWriter};

@@ -352,7 +352,7 @@ impl Placement {
         layer: &GraphicsLayer,
     ) -> Self {
         if std::ptr::eq(layer, &GraphicsLayer::DEFAULT)
-            || (layer.alpha == 1.0 && layer.color_filter.is_none())
+            || (layer.alpha.to_bits() == 1.0_f32.to_bits() && layer.color_filter.is_none())
         {
             return Self::at(offset, snap_anchor, clip);
         }
