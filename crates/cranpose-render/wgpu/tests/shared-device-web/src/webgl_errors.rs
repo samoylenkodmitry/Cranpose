@@ -60,14 +60,14 @@ pub(crate) async fn webgl_device(
 }
 
 // The errors that `device` reports while `work` runs.
-pub(crate) fn errors_while(device: &wgpu::Device, work: impl FnOnce()) -> Vec<wgpu::Error> {
+pub(crate) fn errors_while<T>(device: &wgpu::Device, work: impl FnOnce() -> T) -> Vec<wgpu::Error> {
     let errors = Arc::new(Mutex::new(Vec::new()));
     let reported = Arc::clone(&errors);
     device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
         let mut errors = reported.lock().unwrap_or_else(PoisonError::into_inner);
         errors.push(error);
     }));
-    work();
+    drop(work());
     let mut errors = errors.lock().unwrap_or_else(PoisonError::into_inner);
     std::mem::take(&mut *errors)
 }
@@ -133,12 +133,12 @@ fn create_picture_pipelines(device: &wgpu::Device) {
     );
 }
 
-fn create_wgsl_pipeline(device: &wgpu::Device, label: &str) {
+pub(crate) fn create_wgsl_pipeline(device: &wgpu::Device, label: &str) -> wgpu::RenderPipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(WGSL.into()),
     });
-    create_pipeline(device, &module, ("cover", "green"), None);
+    create_pipeline(device, &module, ("cover", "green"), None)
 }
 
 // Builds a pipeline whose fragment stage reads `bindings`, or lets the module
@@ -148,7 +148,7 @@ fn create_pipeline(
     module: &wgpu::ShaderModule,
     (vertex, fragment): (&str, &str),
     bindings: Option<&[wgpu::BindingType]>,
-) {
+) -> wgpu::RenderPipeline {
     let layout = bindings.map(|bindings| {
         let entries: Vec<_> = (0..)
             .zip(bindings)
@@ -169,7 +169,7 @@ fn create_pipeline(
             immediate_size: 0,
         })
     });
-    let _pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
         layout: layout.as_ref(),
         vertex: wgpu::VertexState {
@@ -189,5 +189,5 @@ fn create_pipeline(
         multisample: Default::default(),
         multiview_mask: None,
         cache: None,
-    });
+    })
 }

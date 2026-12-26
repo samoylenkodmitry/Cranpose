@@ -463,6 +463,17 @@ of `write_buffer` is not part of a page. WebGL fills a new buffer with zeros
 itself, so the fork clears neither the padding of a vertex buffer nor what no
 write reached.
 
+The first writes of a WebGL context take turns between direct ones and copies. A
+Mali-G76 (driver r18p0, Chrome on a Mate 20 X) drew the first bytes that
+`bufferSubData` wrote in a context as the next `bufferSubData` left them, when one of
+the two frames was heavy. A title that was drawn once stayed away. Neither a fence nor
+a flush was a cure. A copy over those bytes did no harm. So each second batch of writes
+goes into a buffer of its own, from which `copyBufferSubData` takes it; a batch is what
+comes between two submits that draw. After eight batches all writes are direct, because
+the driver had the fault in no later frame. The queue counts them, so the new device of a
+restored context starts anew. The native GL backend copies from a mapped staging buffer
+wherever the driver has `GL_EXT_buffer_storage`, as both Malis here do.
+
 ### Web surfaces can be copied and sampled; the WebGL canvas has no depth
 
 Upstream reports only `RENDER_ATTACHMENT` for a WebGPU canvas, which takes

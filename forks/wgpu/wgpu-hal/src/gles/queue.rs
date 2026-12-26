@@ -1682,6 +1682,33 @@ impl super::Queue {
     }
 }
 
+/// Writes `data` at `offset` of `buffer` from a buffer of its own, which lives
+/// until the GPU has read it.
+#[cfg(any(webgl, Emscripten))]
+unsafe fn write_by_copy(
+    gl: &glow::Context,
+    buffer: &super::Buffer,
+    offset: wgt::BufferAddress,
+    data: &[u8],
+) {
+    // A lost context makes no buffer, and a write would reach nothing there.
+    let Ok(source) = (unsafe { gl.create_buffer() }) else {
+        return;
+    };
+    // The first target of a buffer decides whether it holds indices, and WebGL
+    // copies into a buffer of indices only from another one.
+    unsafe { gl.bind_buffer(buffer.target, Some(source)) };
+    unsafe { gl.buffer_data_u8_slice(buffer.target, data, glow::STREAM_DRAW) };
+    unsafe { gl.bind_buffer(buffer.target, None) };
+    let (from, to) = (glow::COPY_READ_BUFFER, glow::COPY_WRITE_BUFFER);
+    unsafe { gl.bind_buffer(from, Some(source)) };
+    unsafe { gl.bind_buffer(to, buffer.raw) };
+    unsafe { gl.copy_buffer_sub_data(from, to, 0, offset as i32, data.len() as i32) };
+    unsafe { gl.bind_buffer(from, None) };
+    unsafe { gl.bind_buffer(to, None) };
+    unsafe { gl.delete_buffer(source) };
+}
+
 impl crate::Queue for super::Queue {
     type A = super::Api;
 
@@ -1804,6 +1831,10 @@ impl crate::Queue for super::Queue {
                 unsafe { gl.pop_debug_group() };
             }
         }
+        #[cfg(any(webgl, Emscripten))]
+        if state.take_drew() {
+            self.first_writes.lock().note_draws();
+        }
 
         signal_fence.maintain(gl);
         signal_fence.signal(gl, signal_value)?;
@@ -1848,6 +1879,10 @@ impl crate::Queue for super::Queue {
         // WebGL refuses an index buffer at any other target but the copies'.
         let target = glow::COPY_WRITE_BUFFER;
         let gl = &self.shared.context.lock();
+        if self.first_writes.lock().next_is_copy() {
+            unsafe { write_by_copy(gl, buffer, offset, data) };
+            return;
+        }
         // Only a buffer that maps for writing has no name, and it takes no copy.
         unsafe { gl.bind_buffer(target, buffer.raw) };
         unsafe { gl.buffer_sub_data_u8_slice(target, offset as i32, data) };
