@@ -125,6 +125,21 @@ impl LayoutNode {
         }
     }
 
+    pub(crate) fn can_fill_fresh_text_node(&self) -> bool {
+        self.id.get().is_none() && self.modifier_chain.can_init_fresh_text_node()
+    }
+
+    pub(crate) fn fill_fresh_text_node(
+        &mut self,
+        build: impl FnOnce(
+            cranpose_foundation::WeakNodeHandle<crate::text_modifier_node::TextModifierNode>,
+        ) -> crate::text_modifier_node::TextModifierNode,
+    ) {
+        let initialized = self.modifier_chain.init_fresh_text_node(build);
+        debug_assert!(initialized, "caller checked can_fill_fresh_text_node");
+        self.mark_modifier_slices_dirty();
+    }
+
     // The node after `modifier`'s elements in the node's chain, when the
     // chain holds them and that one node more, and a set of an equal
     // modifier would leave the chain as it is: `None` too for a chain that

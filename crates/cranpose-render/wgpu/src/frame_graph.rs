@@ -474,6 +474,9 @@ pub(crate) trait FrameCommandRecorder {
         bytes: &[u8],
     ) -> FrameCommandStats;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn copy_buffer(&mut self, source: &wgpu::Buffer, destination: &wgpu::Buffer, size: u64);
+
     fn begin_timed_render_pass(
         &mut self,
         descriptor: &wgpu::RenderPassDescriptor<'_>,
@@ -639,6 +642,11 @@ impl FrameCommandRecorder for PassContext<'_> {
             upload_writes: u32::from(!bytes.is_empty()),
             ..FrameCommandStats::default()
         }
+    }
+
+    fn copy_buffer(&mut self, source: &wgpu::Buffer, destination: &wgpu::Buffer, size: u64) {
+        self.encoder
+            .copy_buffer_to_buffer(source, 0, destination, 0, size);
     }
 
     fn begin_timed_render_pass(

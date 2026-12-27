@@ -2,6 +2,7 @@ const MAX_COVERS: usize = 16;
 pub(in crate::anv_fast_clear) const MAX_PRE_CLEAR_RECTS: usize = 8;
 const MAX_SUBTRACT_PIECES: usize = 8;
 const MAX_COALESCE_WASTE_PX: u64 = 4096;
+const MAX_INSPECTED_OPS: usize = 512;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Rect4 {
@@ -180,6 +181,7 @@ pub(super) struct RectCollector {
     target_size: (u32, u32),
     covers: BoundedList<Rect4, MAX_COVERS>,
     rects: BoundedList<PixelRect, MAX_PRE_CLEAR_RECTS>,
+    inspected: usize,
 }
 
 impl RectCollector {
@@ -188,7 +190,28 @@ impl RectCollector {
             target_size,
             covers: BoundedList::new(Rect4::ZERO),
             rects: BoundedList::new(PixelRect::ZERO),
+            inspected: 0,
         }
+    }
+
+    pub(super) fn reset_budget(&mut self) {
+        self.inspected = 0;
+    }
+
+    pub(super) fn budget_exhausted(&self) -> bool {
+        self.inspected > MAX_INSPECTED_OPS
+    }
+
+    pub(super) fn take_budget(&mut self, seg_clip: Rect4) -> bool {
+        if self.inspected >= MAX_INSPECTED_OPS {
+            if self.inspected == MAX_INSPECTED_OPS {
+                self.inspected = MAX_INSPECTED_OPS + 1;
+                self.record_blended(seg_clip);
+            }
+            return false;
+        }
+        self.inspected += 1;
+        true
     }
 
     pub(super) fn clear_covers(&mut self) {
@@ -344,6 +367,7 @@ fn record_blended(
         if let Some(aligned) = align_ccs_rect(raw, target_size) {
             if rects.is_empty() {
                 rects.push(aligned);
+                collapse_overdraw(rects, target_size);
             } else {
                 push_coalesced_rect(rects, aligned, target_size);
             }
@@ -414,15 +438,18 @@ fn collapse_overdraw(
     rects: &mut BoundedList<PixelRect, MAX_PRE_CLEAR_RECTS>,
     target_size: (u32, u32),
 ) {
-    if rects.len() <= 1 {
+    let slice = rects.as_slice();
+    if slice.is_empty() {
         return;
     }
-    let slice = rects.as_slice();
     let total_area: u64 = slice.iter().map(|rect| rect.area()).sum();
     let target_area = u64::from(target_size.0) * u64::from(target_size.1);
     if total_area.saturating_mul(4) >= target_area.saturating_mul(3) {
         rects.clear();
         rects.push(PixelRect([0, 0, target_size.0, target_size.1]));
+        return;
+    }
+    if slice.len() <= 1 {
         return;
     }
     let mut bounds = slice[0];

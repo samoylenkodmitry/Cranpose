@@ -622,7 +622,7 @@ impl TextModifierNode {
         Self::with_self_handle(text, style.into(), options, density, WeakNodeHandle::new())
     }
 
-    fn with_self_handle(
+    pub(crate) fn with_self_handle(
         text: AnnotatedString,
         style: SharedTextStyle,
         options: TextLayoutOptions,

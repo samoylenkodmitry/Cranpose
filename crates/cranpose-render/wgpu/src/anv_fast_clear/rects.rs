@@ -67,10 +67,14 @@ fn segment_clip(segment: &PassSegment<'_>, target_rect: Rect4) -> Option<Rect4> 
 }
 
 fn collect_segment(segment: &PassSegment<'_>, seg_clip: Rect4, collector: &mut RectCollector) {
+    collector.reset_budget();
     let mut oi = 0usize;
     let mut ci = 0usize;
     while oi < segment.ops.len() || ci < segment.composites.len() {
         if collector.covers_all(seg_clip) || collector.rects_cover_all(seg_clip) {
+            break;
+        }
+        if !collector.take_budget(seg_clip) {
             break;
         }
         let take_op = match (segment.ops.get(oi), segment.composites.get(ci)) {
@@ -440,6 +444,9 @@ fn inspect_shape_op(
                 if !inspect_shape_range(&ctx, tables, rec_seg.start, seg_start, active, collector) {
                     record_op_fallback(segment, op, seg_clip, &mut recorded_fallback, collector);
                 }
+                if collector.budget_exhausted() {
+                    break;
+                }
             }
         }
     }
@@ -455,6 +462,9 @@ fn inspect_shape_range(
 ) -> bool {
     let mut all_present = true;
     for ord in active {
+        if !collector.take_budget(ctx.seg_clip) {
+            return true;
+        }
         let rec_idx = seg_shape_start + (ord - seg_start);
         match tables.shapes.get(rec_idx as usize) {
             Some(record) => ctx.inspect_shape(Some(tables), &record, collector),

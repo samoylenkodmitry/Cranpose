@@ -450,7 +450,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
 
     #[cold]
     fn finish_compiled_span(
-        &self,
+        &mut self,
         renderer: &mut GpuRenderer,
         key: RetainedChunkKey,
         atlas_gen_after: u64,
@@ -460,7 +460,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let mut subchunks = Vec::with_capacity(compiler.staged_subchunks.len());
         for staged in compiler.staged_subchunks.drain(..) {
             let draws = self.arena_draws[staged.draws_range].to_vec();
-            subchunks.push(renderer.upload_staged_retained_subchunk(staged.arena, draws));
+            let sub = renderer.upload_staged_retained_subchunk(staged.arena, draws, self.recorder);
+            subchunks.push(sub);
         }
         let plain_slice = &scratch.glyph_instances.plain[compiler.mark.plain_glyphs..];
         let glyph_pixels =
@@ -475,8 +476,9 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 0.0
             };
         let glyph_buffer = (!compiler.glyph_draws.is_empty()).then(|| {
+            let (device, upload) = (&renderer.device, renderer.copy_free);
             let (buffer, bytes, stats) =
-                upload_retained_glyphs(&renderer.device, renderer.copy_free, plain_slice);
+                upload_retained_glyphs(device, upload, plain_slice, self.recorder);
             renderer.frame_stats.record_command_stats(stats);
             (buffer, bytes)
         });

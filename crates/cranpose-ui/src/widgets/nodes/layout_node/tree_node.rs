@@ -112,6 +112,13 @@ impl LayoutNode {
         {
             self.set_flag(super::FLAG_SLICES_STALE, true);
         }
+        if matches!(mode, MountInvalidations::Made)
+            && previous.is_none()
+            && self.modifier_chain.attach_made_single_text_node()
+        {
+            context.note_render_invalidation();
+            return ModifierInvalidations::new();
+        }
         self.modifier_chain
             .move_to_node_on_mount(previous, id, mode)
     }
