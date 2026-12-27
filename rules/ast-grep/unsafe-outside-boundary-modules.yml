@@ -157,6 +157,7 @@ ignores:
   - crates/cranpose/src/ios/scene.rs
   - crates/cranpose/src/ios/share_sheet.rs
   - crates/cranpose/src/ios/storage.rs
+  - crates/cranpose/src/ios/theme.rs
   - crates/cranpose/src/ios/touch_clock.rs
   - crates/cranpose/src/ios/uri_handler.rs
   - crates/cranpose/src/ios/writable_folder.rs
