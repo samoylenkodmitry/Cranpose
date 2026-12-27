@@ -7,11 +7,15 @@
 # that each may grow before the check fails: a small change moves the size by
 # some bytes, and a feature that comes into the page adds more than the slack.
 # The order of the functions changes with every function of the page. That alone
-# moves `gzip` by 0.4 to 1.4 KB between sets of starts.
+# moves `gzip` by 0.4 to 1.4 KB between sets of starts. A change of code that
+# the page does not hold can make the compiler inline other functions of the
+# page. Two changes of the scrollbar alone, which this page leaves out, moved
+# `gzip` by 2,127 and 1,621 bytes and `bytes` by 831 and 1,366. The slack is
+# half as much again as the larger one.
 # A growth inside the slack leaves the budget as it is. Only a commit that
 # earns a cut changes it, to the lower value.
-slack 0.1
-bytes 6452000
+slack 0.15
+bytes 6410968
 gzip 2159929
 #
 # The check fails when the page's wasm or script holds the text after `absent`.
