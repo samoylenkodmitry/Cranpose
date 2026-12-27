@@ -19,6 +19,8 @@ use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_ui::{Announcement, LiveRegionMode};
 use winit::{event::WindowEvent, event_loop::EventLoopProxy, window::Window};
 
+#[cfg(target_os = "linux")]
+use super::atspi::PlatformAdapter;
 use crate::{
     accessibility::{self, AccessibilityElement, Replaced},
     accessibility_publish_policy::AccessibilityPublishPolicy,
@@ -727,53 +729,6 @@ impl PlatformAdapter {
         if let Some(events) = self.0.update_if_active(update) {
             events.raise();
         }
-    }
-}
-
-#[cfg(target_os = "linux")]
-struct PlatformAdapter(accesskit_unix::Adapter);
-
-#[cfg(target_os = "linux")]
-impl PlatformAdapter {
-    fn new(
-        _window: &dyn Window,
-        activation: impl 'static + ActivationHandler + Send,
-        actions: impl 'static + ActionHandler + Send,
-        deactivation: impl 'static + DeactivationHandler + Send,
-    ) -> Self {
-        Self(accesskit_unix::Adapter::new(
-            activation,
-            actions,
-            deactivation,
-        ))
-    }
-
-    fn process_event(&mut self, window: &dyn Window, event: &WindowEvent) {
-        match event {
-            WindowEvent::Moved(_) | WindowEvent::SurfaceResized(_) => {
-                let Ok(outer_origin) = window.outer_position() else {
-                    return;
-                };
-                let surface_origin = window.surface_position();
-                let outer_position = (outer_origin.x as f64, outer_origin.y as f64);
-                let outer_size: (_, _) = window.outer_size().cast::<f64>().into();
-                let inner_position = (
-                    (outer_origin.x + surface_origin.x) as f64,
-                    (outer_origin.y + surface_origin.y) as f64,
-                );
-                let inner_size: (_, _) = window.surface_size().cast::<f64>().into();
-                self.0.set_root_window_bounds(
-                    Rect::from_origin_size(outer_position, outer_size),
-                    Rect::from_origin_size(inner_position, inner_size),
-                );
-            }
-            WindowEvent::Focused(focused) => self.0.update_window_focus_state(*focused),
-            _ => {}
-        }
-    }
-
-    fn update_if_active(&mut self, update: impl FnOnce() -> TreeUpdate) {
-        self.0.update_if_active(update);
     }
 }
 
