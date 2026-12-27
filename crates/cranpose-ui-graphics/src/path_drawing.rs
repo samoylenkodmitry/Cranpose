@@ -3,10 +3,9 @@
 // the linker keeps it in an app that draws no path.
 
 use crate::{
-    BlendMode, Brush, DrawScope, Rect, VectorPath,
+    BlendMode, Brush, DrawScope, VectorPath,
     path::{DrawStyle, Path},
-    path_recording::{record_path, record_vector_path},
-    vector_path_mask::PathSide,
+    path_recording::{record_path, record_path_mask},
 };
 
 #[expect(
@@ -46,14 +45,12 @@ impl dyn DrawScope + '_ {
     /// [`crate::VectorPath::parse`] and redraw it per frame. A gradient brush
     /// resolves against the scope's size, as other fills do.
     pub fn draw_vector_path(&mut self, path: &VectorPath, brush: Brush) {
-        let area = Rect::from_size(self.size());
-        record_vector_path(
+        let size = self.size();
+        record_path_mask(
             &mut self.recorder(),
             path,
-            &brush,
-            area,
-            BlendMode::SrcOver,
-            PathSide::Inside,
+            (&brush, BlendMode::SrcOver),
+            size,
         );
     }
 

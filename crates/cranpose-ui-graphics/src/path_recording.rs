@@ -7,16 +7,26 @@ use crate::{
     BlendMode, Brush, CommandRecorder, DashPathEffect, DrawPrimitive, ImageSampling, PathContour,
     PathFillRule, Point, Rect, Size, SliceSide, Stroke, StrokeCap, StrokeJoin, TileMode,
     VectorPath,
+    dash_walk::walk_dashes,
+    mask_tiles::MaskTiles,
     path::{DrawStyle, Path},
     path_fill::PathSlicer,
     polyline_slices::slice_polyline,
     stroke::LineGeometry,
     stroke_outline::ContourClosure,
     vector_path_mask::{
-        PathSide, VECTOR_PATH_SUPERSAMPLE, rasterize_vector_path, vector_path_mask_cache_get,
+        MaskRaster, PathSide, rasterize_vector_path, vector_path_mask_cache_get,
         vector_path_mask_cache_put, vector_path_mask_key,
     },
 };
+
+// A stroke's dash pattern, and the rect outside which a line of very many dashes
+// needs none.
+#[derive(Clone, Copy)]
+struct Dashes {
+    pattern: DashPathEffect,
+    near: Rect,
+}
 
 pub(crate) fn record_path(
     recording: &mut CommandRecorder<'_>,
@@ -32,7 +42,10 @@ pub(crate) fn record_path(
             return;
         }
         DrawStyle::Stroke(stroke) => (stroke, None),
-        DrawStyle::DashedStroke(stroke, dash) => (stroke, Some(dash)),
+        DrawStyle::DashedStroke(stroke, pattern) => {
+            let near = recording.near();
+            (stroke, Some(Dashes { pattern, near }))
+        }
     };
     if !stroke.is_visible() {
         return;
@@ -86,7 +99,7 @@ fn record_stroke_outline(
     recording: &mut CommandRecorder<'_>,
     size: Size,
     path: &Path,
-    (stroke, dash): (Stroke, Option<DashPathEffect>),
+    (stroke, dash): (Stroke, Option<Dashes>),
     brush: &Brush,
     blend_mode: BlendMode,
 ) {
@@ -140,7 +153,7 @@ fn record_stroke_outline(
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn for_each_contour_dash(
     contour: &PathContour,
-    dash: DashPathEffect,
+    Dashes { pattern, near }: Dashes,
     mut piece: impl FnMut(&[Point]),
 ) {
     let closing = contour
@@ -153,14 +166,14 @@ fn for_each_contour_dash(
         }
         None => std::borrow::Cow::Borrowed(&contour.points),
     };
-    dash.for_each_dash(&points, &mut piece);
+    walk_dashes(&pattern, &points, Some(near), &mut piece);
 }
 
 // Calls `line` with each line a stroke of `path` draws, dashed by `dash`.
 fn for_each_line(
     path: &Path,
     stroke: Stroke,
-    dash: Option<DashPathEffect>,
+    dash: Option<Dashes>,
     mut line: impl FnMut(LineGeometry),
 ) {
     for contour in path.contours() {
@@ -191,13 +204,11 @@ fn record_path_fill(
         slicer.slice(contours, PathFillRule::NonZero, sides)
     });
     if !sliced {
-        record_vector_path(
+        record_path_mask(
             recording,
             &crate::path::contours_vector_path(path, PathFillRule::NonZero),
-            brush,
-            Rect::from_size(size),
-            blend_mode,
-            PathSide::Inside,
+            (brush, blend_mode),
+            size,
         );
     }
 }
@@ -215,18 +226,28 @@ fn record_slices(
     })
 }
 
-/// Rasterizes the `side` of `path`'s edge into a cached image and
-/// records it, blended by `blend_mode`. A gradient `brush` resolves
-/// against `brush_rect`.
+// Records the fill of `path` as coverage masks. A gradient `brush` resolves
+// against the rect of a scope of `size`.
+pub(crate) fn record_path_mask(
+    recording: &mut CommandRecorder<'_>,
+    path: &VectorPath,
+    paint: (&Brush, BlendMode),
+    size: Size,
+) {
+    let tiles = MaskTiles::over(path.bounds(), recording);
+    record_vector_path(recording, (path, PathSide::Inside), paint, size, &tiles);
+}
+
+// Rasterizes the `side` of `path`'s edge into cached images over `tiles` and
+// records them, blended by `blend_mode`.
 // Out of line in a page: the slicer takes most paths.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(crate) fn record_vector_path(
     recording: &mut CommandRecorder<'_>,
-    path: &VectorPath,
-    brush: &Brush,
-    brush_rect: Rect,
-    blend_mode: BlendMode,
-    side: PathSide,
+    (path, side): (&VectorPath, PathSide),
+    (brush, blend_mode): (&Brush, BlendMode),
+    size: Size,
+    tiles: &MaskTiles,
 ) {
     if path.is_empty() || !brush.paints() {
         return;
@@ -248,19 +269,24 @@ pub(crate) fn record_vector_path(
         other => (other, 1.0),
     };
 
-    let rect = vector_mask_rect(bounds);
-    for_each_mask_tile(rect, |tile| {
+    let brush_rect = Rect::from_size(size);
+    let samples = tiles.samples();
+    tiles.for_each(|tile| {
         let origin = Point::new(tile.x, tile.y);
-        let mask_size = (
-            (tile.width * VECTOR_PATH_SUPERSAMPLE).ceil().max(1.0) as usize,
-            (tile.height * VECTOR_PATH_SUPERSAMPLE).ceil().max(1.0) as usize,
-        );
-        let key = vector_path_mask_key(path, origin, mask_size, mask_brush, brush_rect, side);
+        let pixels = |length: f32, samples: f32| (length * samples).ceil().max(1.0);
+        let width = pixels(tile.width, samples.width);
+        let height = pixels(tile.height, samples.height);
+        let raster = MaskRaster {
+            origin,
+            size: (width as usize, height as usize),
+            samples,
+            side,
+        };
+        let key = vector_path_mask_key(path, mask_brush, brush_rect, raster);
         let image = match vector_path_mask_cache_get(key) {
             Some(image) => image,
             None => {
-                let Some(image) =
-                    rasterize_vector_path(path, mask_brush, brush_rect, origin, mask_size, side)
+                let Some(image) = rasterize_vector_path(path, mask_brush, brush_rect, raster)
                 else {
                     return;
                 };
@@ -270,7 +296,10 @@ pub(crate) fn record_vector_path(
         };
 
         let image = DrawPrimitive::Image {
-            rect: tile,
+            rect: Rect::from_origin_size(
+                origin,
+                Size::new(width / samples.width, height / samples.height),
+            ),
             image,
             alpha: image_alpha,
             color_filter: None,
@@ -286,42 +315,4 @@ pub(crate) fn record_vector_path(
             }
         });
     });
-}
-
-// Calls `tile` with each part of `rect` one coverage mask holds: a mask is
-// an image of at most `MAX_MASK_PIXELS` a side, so a larger rect takes
-// several, side by side.
-fn for_each_mask_tile(rect: Rect, mut tile: impl FnMut(Rect)) {
-    const MAX_MASK_PIXELS: f32 = 4096.0;
-    const SIDE: f32 = MAX_MASK_PIXELS / VECTOR_PATH_SUPERSAMPLE;
-
-    let mut y = 0.0;
-    while y < rect.height {
-        let height = (rect.height - y).min(SIDE);
-        let mut x = 0.0;
-        while x < rect.width {
-            let width = (rect.width - x).min(SIDE);
-            tile(Rect {
-                x: rect.x + x,
-                y: rect.y + y,
-                width,
-                height,
-            });
-            x += SIDE;
-        }
-        y += SIDE;
-    }
-}
-
-/// The rect a path's coverage mask covers: its bounds out to whole pixels and
-/// one pixel more each way, so the anti-aliased edge fits.
-pub(crate) fn vector_mask_rect(bounds: Rect) -> Rect {
-    let x = bounds.x.floor() - 1.0;
-    let y = bounds.y.floor() - 1.0;
-    Rect {
-        x,
-        y,
-        width: (bounds.x + bounds.width).ceil() - x + 1.0,
-        height: (bounds.y + bounds.height).ceil() - y + 1.0,
-    }
 }

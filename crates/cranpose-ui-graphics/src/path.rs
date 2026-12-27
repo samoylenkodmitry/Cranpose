@@ -9,6 +9,7 @@
 
 use crate::{
     LineGeometry, PathFillRule, Point, Rect, Stroke, StrokeCap, StrokeJoin, VectorPath,
+    dash_walk::walk_dashes,
     vector_path::{flatten_cubic_into, quad_as_cubic},
 };
 
@@ -306,7 +307,7 @@ impl DashPathEffect {
         &self.intervals[..self.count]
     }
 
-    fn period(&self) -> Option<f32> {
+    pub(crate) fn period(&self) -> Option<f32> {
         let period: f32 = self
             .intervals()
             .iter()
@@ -316,57 +317,15 @@ impl DashPathEffect {
             .then_some(period)
     }
 
+    pub(crate) fn phase(&self) -> f32 {
+        self.phase
+    }
+
     /// Hands `dash` each dash of the polyline through `points` in turn, as
     /// a polyline of its own; the whole polyline when the pattern draws it
-    /// whole.
-    pub fn for_each_dash(&self, points: &[Point], mut dash: impl FnMut(&[Point])) {
-        let Some(period) = self.period() else {
-            dash(points);
-            return;
-        };
-        let interval = |index: usize| self.intervals[index].max(0.0);
-        let mut current: Vec<Point> = Vec::new();
-        // Where in the pattern the walk is, and which interval it is in.
-        let mut into = self.phase.rem_euclid(period);
-        let mut index = 0;
-        // A dash with no length starts the pattern as a dot, so it is not passed.
-        while into >= interval(index).max(f32::MIN_POSITIVE) {
-            into -= interval(index);
-            index = (index + 1) % self.count;
-        }
-        for pair in points.windows(2) {
-            let (start, end) = (pair[0], pair[1]);
-            let delta = end - start;
-            let length = delta.distance();
-            let at = |distance: f32| {
-                let t = if length > 0.0 { distance / length } else { 0.0 };
-                Point::new(start.x + delta.x * t, start.y + delta.y * t)
-            };
-            let mut walked = 0.0;
-            while walked < length {
-                let on = index.is_multiple_of(2);
-                let step = (interval(index) - into).min(length - walked);
-                if on {
-                    if current.is_empty() {
-                        current.push(at(walked));
-                    }
-                    current.push(at(walked + step));
-                }
-                walked += step;
-                into += step;
-                if into >= interval(index) {
-                    into = 0.0;
-                    if on && current.len() >= 2 {
-                        dash(&current);
-                    }
-                    current.clear();
-                    index = (index + 1) % self.count;
-                }
-            }
-        }
-        if current.len() >= 2 {
-            dash(&current);
-        }
+    /// whole, as one does that would cut it into more than 100,000 dashes.
+    pub fn for_each_dash(&self, points: &[Point], dash: impl FnMut(&[Point])) {
+        walk_dashes(self, points, None, dash);
     }
 }
 

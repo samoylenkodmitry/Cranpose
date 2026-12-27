@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use cranpose_ui_graphics::{
     Brush, Color, CommandRecording, DashPathEffect, DrawPrimitive, DrawScope, DrawScopeDefault,
-    DrawStyle, Path, Point, Rect, Size, Stroke, StrokeCap, StrokeJoin, TileMode, Trapezoid,
+    DrawStyle, DrawTransform, Path, Point, Rect, Size, Stroke, StrokeCap, StrokeJoin, TileMode,
+    Trapezoid,
 };
 
 const FRAME: f32 = 128.0;
@@ -502,4 +503,85 @@ fn assert_alike(name: &str, (alone, beside): (&Path, &Path), style: DrawStyle) {
         .collect();
     assert!(!expected.is_empty(), "{name}: the sweep slices the contour");
     assert_eq!(slices_of(alone, style), expected, "{name}");
+}
+
+#[test]
+fn a_far_line_keeps_its_dashes_near_the_scope() {
+    let moved_dashes = |steps: &[DrawTransform<'_>], from: Point, to: Point, intervals: &[f32]| {
+        let mut path = Path::new();
+        path.move_to(from);
+        path.line_to(to);
+        let dash = DashPathEffect::new(intervals, 3.0);
+        let style = DrawStyle::DashedStroke(Stroke::new(2.0), dash);
+        let mut recording = CommandRecording::default();
+        let mut scope = DrawScopeDefault::new(Size::new(FRAME, FRAME), &mut recording);
+        scope.with_transform(steps, &mut |scope| {
+            scope.draw_path(&path, Brush::solid(Color::WHITE), style);
+        });
+        scope.finish();
+        let drawn: Vec<_> = recording.primitives(recording.all_segments()).collect();
+        assert!(drawn.len() < 10_000, "{} dashes to {to:?}", drawn.len());
+        let mut lines: Vec<_> = drawn
+            .into_iter()
+            .filter_map(|primitive| match primitive {
+                DrawPrimitive::Line { start, end, .. } => Some((start, end)),
+                _ => None,
+            })
+            .collect();
+        lines.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        lines
+    };
+    let dashes = |from, to, intervals: &[f32]| moved_dashes(&[], from, to, intervals);
+    let apart = |one: &(Point, Point), other: &(Point, Point)| {
+        (one.0 - other.0).distance() + (one.1 - other.1).distance()
+    };
+    let start = Point::new(4.0, 50.0);
+    let pattern = [6.0, 4.0];
+    let close = dashes(start, Point::new(2000.0, 50.0), &pattern);
+    assert_eq!(close.len(), 200, "a line past the scope keeps every dash");
+    for x in [1.0e7, 1.0e9, 1.0e18, 1.0e38] {
+        let far = dashes(start, Point::new(x, 50.0), &pattern);
+        assert!(far.len() > 100, "{} dashes of a line to {x}", far.len());
+        for (far, close) in far.iter().zip(&close).take(100) {
+            let moved = apart(far, close);
+            assert!(moved < 0.01, "a dash of a line to {x} moved by {moved}");
+        }
+    }
+    // A line that comes from afar keeps the place of its dashes too.
+    let near = dashes(Point::new(-1000.0, 50.0), Point::new(200.0, 50.0), &pattern);
+    let far = dashes(Point::new(-2.0e6, 50.0), Point::new(200.0, 50.0), &pattern);
+    for (far, near) in far.iter().rev().zip(near.iter().rev()).take(100) {
+        let moved = apart(far, near);
+        assert!(moved < 0.5, "a dash of a line from afar moved by {moved}");
+    }
+    let across = dashes(Point::new(-1.0e9, 50.0), Point::new(1.0e9, 50.0), &pattern);
+    assert!(
+        across.len() > 100,
+        "{} dashes of a line across",
+        across.len()
+    );
+    // A pan shows the dashes that lie where the scope then is.
+    let close = dashes(start, Point::new(90_000.0, 50.0), &pattern);
+    let pan = DrawTransform::Translate {
+        dx: -15_000.0,
+        dy: 0.0,
+    };
+    let panned = moved_dashes(&[pan], start, Point::new(2.0e6, 50.0), &pattern);
+    let shown = |line: &&(Point, Point)| line.1.x > 15_000.0 && line.0.x < 15_096.0;
+    let (panned, close): (Vec<_>, Vec<_>) = (
+        panned.iter().filter(shown).collect(),
+        close.iter().filter(shown).collect(),
+    );
+    assert_eq!((panned.len(), close.len()), (10, 10), "a panned scope");
+    for (panned, close) in panned.iter().zip(close) {
+        let moved = apart(panned, close);
+        assert!(moved < 0.01, "a dash of a panned scope moved by {moved}");
+    }
+    // With dashes that no one can see the line is whole.
+    let end = Point::new(100.0, 50.0);
+    assert_eq!(
+        dashes(start, end, &[1.0e-5; 2]),
+        [(start, end)],
+        "dashes too short to see"
+    );
 }
