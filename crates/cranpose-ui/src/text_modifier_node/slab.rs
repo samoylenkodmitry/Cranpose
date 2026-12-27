@@ -63,13 +63,7 @@ mod native {
     #[cfg(not(target_pointer_width = "64"))]
     const CHUNK_LEN: usize = 32;
 
-    const CHUNK_MASK: usize = CHUNK_LEN - 1;
-    const _: () = assert!(CHUNK_LEN.is_power_of_two(), "CHUNK_LEN is a power of two");
-
-    #[inline]
-    const fn slot_idx(slot: u8) -> usize {
-        (slot as usize) & CHUNK_MASK
-    }
+    const _: () = assert!(CHUNK_LEN <= 256, "a slot number fits a `u8`");
 
     pub(crate) struct TextChunk {
         slots: Box<[RefCell<TextModifierNode>; CHUNK_LEN]>,
@@ -133,12 +127,12 @@ mod native {
 
         #[inline]
         fn slot_cell(&self, slot: u8) -> &RefCell<dyn ModifierNode> {
-            &self.slots[slot_idx(slot)]
+            &self.slots[usize::from(slot)]
         }
 
         #[inline]
         fn inc_slot_ref(&self, slot: u8) {
-            let cell = &self.refs[slot_idx(slot)];
+            let cell = &self.refs[usize::from(slot)];
             let next = cell
                 .get()
                 .checked_add(1)
@@ -148,7 +142,7 @@ mod native {
 
         #[inline]
         fn dec_slot_ref(&self, slot: u8) {
-            let cell = &self.refs[slot_idx(slot)];
+            let cell = &self.refs[usize::from(slot)];
             let prev = cell.get();
             debug_assert!(prev > 0, "slab slot refcount underflow");
             let next = prev.saturating_sub(1);
@@ -161,7 +155,7 @@ mod native {
 
         #[inline]
         fn borrow_slot(&self, slot: u8) -> Ref<'_, TextModifierNode> {
-            self.slots[slot_idx(slot)].borrow()
+            self.slots[usize::from(slot)].borrow()
         }
 
         #[inline]
@@ -173,7 +167,7 @@ mod native {
             options: TextLayoutOptions,
             density: Density,
         ) -> SlabNode {
-            let idx = slot_idx(slot);
+            let idx = usize::from(slot);
             self.live.set(self.live.get() + 1);
             self.refs[idx].set(1);
             self.slots[idx]
@@ -199,7 +193,7 @@ mod native {
                 if self.self_weak.strong_count() <= 1 {
                     return;
                 }
-                self.slots[slot_idx(slot)]
+                self.slots[usize::from(slot)]
                     .borrow_mut()
                     .reset_to_empty(&self.empty_text, &self.empty_style);
                 if let Ok(mut free) = self.free_slots.try_borrow_mut() {
@@ -207,7 +201,7 @@ mod native {
                 }
                 return;
             }
-            self.slots[slot_idx(slot)]
+            self.slots[usize::from(slot)]
                 .borrow_mut()
                 .reset_to_empty(&self.empty_text, &self.empty_style);
             if let Ok(mut free) = self.free_slots.try_borrow_mut() {
@@ -243,7 +237,7 @@ mod native {
         #[cold]
         #[inline(never)]
         fn promote_to_rc(&self, slot: u8) -> Rc<RefCell<dyn ModifierNode>> {
-            let idx = slot_idx(slot);
+            let idx = usize::from(slot);
             let shared_elsewhere = self.refs[idx].get() > 1;
             let replacement = if shared_elsewhere {
                 self.slots[idx].borrow().snapshot_clone()
