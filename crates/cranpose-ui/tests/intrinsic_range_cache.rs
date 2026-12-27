@@ -487,6 +487,75 @@ fn in_place_same_length_text_change_invalidates_ancestor_intrinsics() {
     }
 }
 
+#[test]
+fn bottom_up_invalidates_transitive_intrinsic_reader_when_measured_size_stays() {
+    let observed = Rc::new(Cell::new([0.0; 4]));
+    let observed_ref = Rc::clone(&observed);
+    let label_slot = Rc::new(Cell::new(None));
+    let ls = Rc::clone(&label_slot);
+
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let label =
+            rememberMutableStateOf(|| "alpha beta gamma delta epsilon zeta eta theta".to_string());
+        ls.set(Some(label));
+        Layout(
+            Modifier::empty(),
+            ProbePolicy {
+                cross: 95.5,
+                measure_child: MeasureChild::Measure,
+                observed: Rc::clone(&observed_ref),
+            },
+            move || {
+                Column(
+                    Modifier::empty(),
+                    ColumnSpec::default().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
+                    move || {
+                        Box(
+                            Modifier::empty().padding(4.0).fill_max_width(),
+                            BoxSpec::default(),
+                            || {
+                                Text(
+                                    "two words wrap nicely".to_string(),
+                                    Modifier::empty().padding(3.0).width(90.0),
+                                    contract_style(),
+                                );
+                            },
+                        );
+                        Column(
+                            Modifier::empty().padding(6.0),
+                            ColumnSpec::default()
+                                .vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
+                            move || {
+                                Text(label.get(), Modifier::empty().weight(1.0), contract_style());
+                                Text(
+                                    "MMMMMMMMMMMM".to_string(),
+                                    Modifier::empty().offset(2.0, 1.0),
+                                    contract_style(),
+                                );
+                            },
+                        );
+                    },
+                );
+            },
+        );
+    });
+    let label = label_slot.get().expect("label state");
+
+    layout_composition(&mut composition, VIEWPORT);
+    let wide_max_w = observed.get()[1];
+
+    // Inner Column keeps the same measured width (dominated by "MMMMMMMMMMMM")
+    // and weighted height, yet its max_intrinsic_width shrinks sharply.
+    label.set("a".to_string());
+    while composition.process_invalid_scopes().expect("recompose") {}
+    layout_composition(&mut composition, VIEWPORT);
+    let narrow_max_w = observed.get()[1];
+    assert!(
+        narrow_max_w < wide_max_w,
+        "transitive intrinsic reader stayed stale at {wide_max_w} instead of shrinking"
+    );
+}
+
 struct Rng(u64);
 
 impl Rng {
@@ -528,16 +597,16 @@ enum Spec {
     ColumnNode {
         pad: f32,
         spacing: f32,
-        children: Vec<(Spec, Option<f32>)>,
+        children: Vec<(Self, Option<f32>)>,
     },
     RowNode {
         pad: f32,
         spacing: f32,
         intrinsic: Option<IntrinsicSize>,
-        children: Vec<(Spec, Option<f32>)>,
+        children: Vec<(Self, Option<f32>)>,
     },
     CustomStep {
-        children: Vec<Spec>,
+        children: Vec<Self>,
     },
 }
 
@@ -598,27 +667,54 @@ fn random_spec(rng: &mut Rng, depth: usize, slots: usize) -> Spec {
     }
 }
 
-#[derive(Clone)]
-enum TextSource {
-    Live(MutableState<Vec<String>>),
-    Fixed(Rc<[String]>),
+#[derive(Clone, Copy, PartialEq)]
+struct FrameTweaks {
+    pad_delta: f32,
+    width_delta: f32,
+    weight_scale: f32,
 }
 
-impl TextSource {
-    fn at(&self, slot: usize) -> String {
+#[derive(Clone)]
+enum TreeSource {
+    Live {
+        texts: MutableState<Vec<String>>,
+        tweaks: MutableState<FrameTweaks>,
+    },
+    Fixed {
+        texts: Rc<[String]>,
+        tweaks: FrameTweaks,
+    },
+}
+
+impl TreeSource {
+    fn text(&self, slot: usize) -> String {
         match self {
-            Self::Live(state) => state.get()[slot].clone(),
-            Self::Fixed(items) => items[slot].clone(),
+            Self::Live { texts, .. } => texts.get()[slot].clone(),
+            Self::Fixed { texts, .. } => texts[slot].clone(),
+        }
+    }
+
+    fn tweaks(&self) -> FrameTweaks {
+        match self {
+            Self::Live { tweaks, .. } => tweaks.get(),
+            Self::Fixed { tweaks, .. } => *tweaks,
         }
     }
 }
 
-fn emit_text_spec(spec: &TextSpec, texts: &TextSource, mut modifier: Modifier) {
-    if spec.pad > 0.0 {
-        modifier = modifier.padding(spec.pad);
+fn emit_text_spec(spec: &TextSpec, source: &TreeSource, mut modifier: Modifier) {
+    let tweaks = source.tweaks();
+    let pad = spec.pad
+        + if spec.pad > 0.0 {
+            tweaks.pad_delta
+        } else {
+            0.0
+        };
+    if pad > 0.0 {
+        modifier = modifier.padding(pad);
     }
     if let Some(w) = spec.fixed_w {
-        modifier = modifier.width(w);
+        modifier = modifier.width((w + tweaks.width_delta).max(16.0));
     }
     if spec.offset {
         modifier = modifier.offset(2.0, 1.0);
@@ -626,12 +722,18 @@ fn emit_text_spec(spec: &TextSpec, texts: &TextSource, mut modifier: Modifier) {
     if let Some(ratio) = spec.aspect {
         modifier = modifier.then(Modifier::from_element(AspectRatioElement { ratio }));
     }
-    Text(texts.at(spec.slot), modifier, contract_style());
+    Text(source.text(spec.slot), modifier, contract_style());
 }
 
-fn emit_box_spec(spec: &BoxNodeSpec, texts: &TextSource, mut modifier: Modifier) {
-    if spec.pad > 0.0 {
-        modifier = modifier.padding(spec.pad);
+fn emit_box_spec(spec: &BoxNodeSpec, source: &TreeSource, mut modifier: Modifier) {
+    let pad = spec.pad
+        + if spec.pad > 0.0 {
+            source.tweaks().pad_delta
+        } else {
+            0.0
+        };
+    if pad > 0.0 {
+        modifier = modifier.padding(pad);
     }
     if spec.fill_w {
         modifier = modifier.fill_max_width();
@@ -640,35 +742,42 @@ fn emit_box_spec(spec: &BoxNodeSpec, texts: &TextSource, mut modifier: Modifier)
         modifier = modifier.height_intrinsic(kind);
     }
     let children = spec.children.clone();
-    let texts = texts.clone();
+    let source = source.clone();
     Box(modifier, BoxSpec::default(), move || {
         for child in &children {
-            emit_spec(child, &texts, Modifier::empty());
+            emit_spec(child, &source, Modifier::empty());
         }
     });
 }
 
-fn emit_flex_children(children: &[(Spec, Option<f32>)], texts: &TextSource) {
+fn emit_flex_children(children: &[(Spec, Option<f32>)], source: &TreeSource) {
+    let scale = source.tweaks().weight_scale;
     for (child, weight) in children {
         let modifier = match *weight {
-            Some(w) => Modifier::empty().weight(w),
+            Some(w) => Modifier::empty().weight(w * scale),
             None => Modifier::empty(),
         };
-        emit_spec(child, texts, modifier);
+        emit_spec(child, source, modifier);
     }
 }
 
-fn emit_spec(spec: &Spec, texts: &TextSource, extra: Modifier) {
+fn emit_spec(spec: &Spec, source: &TreeSource, extra: Modifier) {
     match spec {
-        Spec::Text(text) => emit_text_spec(text, texts, extra),
-        Spec::BoxNode(box_spec) => emit_box_spec(box_spec, texts, extra),
+        Spec::Text(text) => emit_text_spec(text, source, extra),
+        Spec::BoxNode(box_spec) => emit_box_spec(box_spec, source, extra),
         Spec::ColumnNode {
             pad,
             spacing,
             children,
         } => {
-            let m = if *pad > 0.0 {
-                extra.padding(*pad)
+            let eff_pad = *pad
+                + if *pad > 0.0 {
+                    source.tweaks().pad_delta
+                } else {
+                    0.0
+                };
+            let m = if eff_pad > 0.0 {
+                extra.padding(eff_pad)
             } else {
                 extra
             };
@@ -678,8 +787,8 @@ fn emit_spec(spec: &Spec, texts: &TextSource, extra: Modifier) {
                 ColumnSpec::default()
             };
             let children = children.clone();
-            let texts = texts.clone();
-            Column(m, spec, move || emit_flex_children(&children, &texts));
+            let source = source.clone();
+            Column(m, spec, move || emit_flex_children(&children, &source));
         }
         Spec::RowNode {
             pad,
@@ -687,8 +796,14 @@ fn emit_spec(spec: &Spec, texts: &TextSource, extra: Modifier) {
             intrinsic,
             children,
         } => {
-            let mut m = if *pad > 0.0 {
-                extra.padding(*pad)
+            let eff_pad = *pad
+                + if *pad > 0.0 {
+                    source.tweaks().pad_delta
+                } else {
+                    0.0
+                };
+            let mut m = if eff_pad > 0.0 {
+                extra.padding(eff_pad)
             } else {
                 extra
             };
@@ -701,15 +816,15 @@ fn emit_spec(spec: &Spec, texts: &TextSource, extra: Modifier) {
                 RowSpec::default()
             };
             let children = children.clone();
-            let texts = texts.clone();
-            Row(m, spec, move || emit_flex_children(&children, &texts));
+            let source = source.clone();
+            Row(m, spec, move || emit_flex_children(&children, &source));
         }
         Spec::CustomStep { children } => {
             let children = children.clone();
-            let texts = texts.clone();
+            let source = source.clone();
             Layout(extra, StepPolicy, move || {
                 for child in &children {
-                    emit_spec(child, &texts, Modifier::empty());
+                    emit_spec(child, &source, Modifier::empty());
                 }
             });
         }
@@ -730,6 +845,9 @@ fn random_trees_match_uncached_oracle_by_bits() {
         420.0,
         f32::INFINITY,
     ];
+    let pad_deltas = [0.0_f32, 0.0, 2.0, 5.0];
+    let width_deltas = [0.0_f32, 0.0, -12.0, 18.0];
+    let weight_scales = [1.0_f32, 1.0, 0.5, 2.5];
     for tree_idx in 0..24 {
         let slots = 3;
         let spec = random_spec(&mut rng, 2, slots);
@@ -739,18 +857,26 @@ fn random_trees_match_uncached_oracle_by_bits() {
         let observed = Rc::new(Cell::new([0.0; 4]));
         let observed_ref = Rc::clone(&observed);
         let texts_slot = Rc::new(Cell::new(None));
+        let tweaks_slot = Rc::new(Cell::new(None));
         let width_slot = Rc::new(Cell::new(None));
         let ts = Rc::clone(&texts_slot);
+        let tws = Rc::clone(&tweaks_slot);
         let ws = Rc::clone(&width_slot);
         let spec_live = spec.clone();
 
         let mut composition = cranpose_ui::run_test_composition(move || {
             let texts = rememberMutableStateOf(|| init_texts.clone());
+            let tweaks = rememberMutableStateOf(|| FrameTweaks {
+                pad_delta: 0.0,
+                width_delta: 0.0,
+                weight_scale: 1.0,
+            });
             let width = rememberMutableStateOf(|| 120.0_f32);
             ts.set(Some(texts));
+            tws.set(Some(tweaks));
             ws.set(Some(width));
             let s = spec_live.clone();
-            let live_texts = TextSource::Live(texts);
+            let live = TreeSource::Live { texts, tweaks };
             Layout(
                 Modifier::empty(),
                 ProbePolicy {
@@ -758,10 +884,11 @@ fn random_trees_match_uncached_oracle_by_bits() {
                     measure_child: MeasureChild::Measure,
                     observed: Rc::clone(&observed_ref),
                 },
-                move || emit_spec(&s, &live_texts, Modifier::empty()),
+                move || emit_spec(&s, &live, Modifier::empty()),
             );
         });
         let texts_state = texts_slot.get().expect("texts state");
+        let tweaks_state = tweaks_slot.get().expect("tweaks state");
         let width_state = width_slot.get().expect("width state");
 
         for frame in 0..6 {
@@ -772,13 +899,22 @@ fn random_trees_match_uncached_oracle_by_bits() {
                 next[slot] = TEXT_BANK[rng.range(TEXT_BANK.len())].to_string();
                 texts_state.set(next);
             }
+            if frame % 3 == 2 {
+                tweaks_state.set(FrameTweaks {
+                    pad_delta: pad_deltas[rng.range(pad_deltas.len())],
+                    width_delta: width_deltas[rng.range(width_deltas.len())],
+                    weight_scale: weight_scales[rng.range(weight_scales.len())],
+                });
+            }
             width_state.set(w);
             while composition.process_invalid_scopes().expect("recompose") {}
             layout_composition(&mut composition, VIEWPORT);
-            let snapshot_texts = TextSource::Fixed(Rc::from(texts_state.get()));
+            let snapshot = TreeSource::Fixed {
+                texts: Rc::from(texts_state.get()),
+                tweaks: tweaks_state.get(),
+            };
             let s = spec.clone();
-            let expected =
-                measure_fresh(w, move || emit_spec(&s, &snapshot_texts, Modifier::empty()));
+            let expected = measure_fresh(w, move || emit_spec(&s, &snapshot, Modifier::empty()));
             assert_eq!(
                 bits4(observed.get()),
                 bits4(expected),

@@ -435,7 +435,7 @@ impl NodeCache {
         }
         self.epoch.set(epoch);
         self.forget_intrinsics();
-        self.clear_flags(HAS_MEASUREMENT_BIT | INTRINSICS_READ_BIT);
+        self.clear_flags(HAS_MEASUREMENT_BIT);
     }
 
     // Whether this cache's epoch is behind `cache_floor` (global cache
@@ -447,21 +447,17 @@ impl NodeCache {
     }
 
     // Activates `epoch` and clears the current measurement in a single flag
-    // update before a fresh measure runs.
+    // update before a fresh measure runs. Cached intrinsic values are dropped
+    // when unclean, while `INTRINSICS_READ_BIT` stays set so a subsequent
+    // bottom-up pass still knows an ancestor read this node's intrinsics
+    // (including earlier in this very pass, before measuring the node).
     #[inline]
     pub(crate) fn prepare_measure(&self, epoch: u32, intrinsics: IntrinsicCache) {
         self.epoch.set(epoch);
-        match intrinsics {
-            IntrinsicCache::Drop => {
-                self.forget_intrinsics();
-                self.clear_flags(
-                    HAS_MEASUREMENT_BIT | INTRINSICS_READ_BIT | IGNORES_CHILD_SIZES_BIT,
-                );
-            }
-            IntrinsicCache::Keep => {
-                self.clear_flags(HAS_MEASUREMENT_BIT | IGNORES_CHILD_SIZES_BIT);
-            }
+        if intrinsics == IntrinsicCache::Drop {
+            self.forget_intrinsics();
         }
+        self.clear_flags(HAS_MEASUREMENT_BIT | IGNORES_CHILD_SIZES_BIT);
     }
 
     // Activates a cache that `is_plain_empty`: the epoch alone changes.
@@ -684,8 +680,11 @@ impl NodeCache {
     // them changed. A parent's earlier read still counts for `has_intrinsics`.
     #[inline]
     pub(crate) fn forget_intrinsics(&self) {
-        if self.flag(INTRINSICS_READ_BIT) {
-            self.with_cold(|cold| cold.intrinsics.clear());
+        if self.flag(INTRINSICS_READ_BIT)
+            && let Some(mut cold) = self.cold.take()
+        {
+            cold.intrinsics.clear();
+            self.cold.set(Some(cold));
         }
     }
 
@@ -942,7 +941,10 @@ impl NodeCache {
         if !self.flag(INTRINSICS_READ_BIT) {
             return None;
         }
-        self.with_cold(|cold| cold.intrinsic_range(kind))
+        let cold = self.cold.take()?;
+        let hit = cold.intrinsic_range(kind);
+        self.cold.set(Some(cold));
+        hit
     }
 
     pub(crate) fn store_intrinsic_range(&self, kind: IntrinsicKind, held: HeldIntrinsic) {
