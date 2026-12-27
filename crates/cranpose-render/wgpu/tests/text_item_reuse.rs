@@ -680,3 +680,133 @@ fn text_back_on_screen_after_sixty_frames_reuses_its_prepared_draw() {
         "a text back on screen after 60 frames must reuse its prepared draw: {stats:?}"
     );
 }
+
+const ROWS: usize = 240;
+const ROW_HEIGHT: f32 = 8.0;
+const ROWS_ON_SCREEN: usize = 28;
+
+// A page of short rows, each other than the rest, moved up by `scrolled`. A clip
+// cuts each row at the left, and a layer fades each third one.
+#[composable]
+fn LongPage(scrolled: MutableState<f32>, turn: f32) {
+    let offset = scrolled.get();
+    Box(
+        Modifier::empty()
+            .size_points(FRAME_WIDTH as f32, FRAME_HEIGHT as f32)
+            .background(PAGE)
+            .clip_to_bounds(),
+        BoxSpec::default(),
+        move || {
+            let page = Modifier::empty()
+                .absolute_offset(-6.0, -offset)
+                .size_points(FRAME_WIDTH as f32, ROWS as f32 * ROW_HEIGHT)
+                .graphics_layer(move || GraphicsLayer {
+                    rotation_z: turn,
+                    ..GraphicsLayer::default()
+                });
+            Box(page, BoxSpec::default(), move || {
+                for row in 0..ROWS {
+                    let place = Modifier::empty().absolute_offset(0.0, row as f32 * ROW_HEIGHT);
+                    let faded = place.clone().graphics_layer(|| GraphicsLayer {
+                        alpha: 0.5,
+                        compositing_strategy: CompositingStrategy::ModulateAlpha,
+                        ..GraphicsLayer::default()
+                    });
+                    Text(
+                        format!(
+                            "{row:04} pack my box with five dozen liquor jugs {}",
+                            row * 7919
+                        ),
+                        if row % 3 == 0 { faded } else { place },
+                        TextStyle::from_span_style(SpanStyle {
+                            color: Some(INK),
+                            font_size: TextUnit::Sp(6.0),
+                            ..Default::default()
+                        }),
+                    );
+                }
+            });
+        },
+    );
+}
+
+fn long_page_frames(offsets: &[f32], turn: f32) -> Vec<(CapturedFrame, RenderStatsSnapshot)> {
+    let Ok((_lock, renderer)) = support::headless_renderer_parts() else {
+        eprintln!("skipping the long page because headless WGPU init failed");
+        return Vec::new();
+    };
+    let initial = offsets[0];
+    let holder: Rc<RefCell<Option<MutableState<f32>>>> = Rc::new(RefCell::new(None));
+    let holder_for_app = Rc::clone(&holder);
+    let mut shell = AppShell::new(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        move || {
+            let scrolled = cranpose_core::rememberMutableStateOf(|| initial);
+            *holder_for_app.borrow_mut() = Some(scrolled);
+            LongPage(scrolled, turn);
+        },
+    );
+    shell.set_viewport(FRAME_WIDTH as f32, FRAME_HEIGHT as f32);
+    shell.set_buffer_size(FRAME_WIDTH, FRAME_HEIGHT);
+    let draw = |&offset: &f32| {
+        if let Some(scrolled) = *holder.borrow() {
+            scrolled.set(offset);
+        }
+        shell.update();
+        let frame = shell
+            .renderer()
+            .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+            .expect("a frame of the long page");
+        let stats = shell.renderer().last_frame_stats();
+        (frame, stats.expect("the stats of the frame"))
+    };
+    offsets.iter().map(draw).collect()
+}
+
+// Scrolls through some eight screens of texts, more than the renderer keeps, and
+// back by two. Each place is drawn twice: as the page arrives, and at rest.
+#[test]
+fn a_scrolled_page_builds_only_the_texts_that_come_on_screen() {
+    const ROWS_A_STEP: usize = 4;
+    let step = ROWS_A_STEP as f32 * ROW_HEIGHT;
+    let down = (0..52).map(|at| at as f32 * step + 3.0);
+    let back = (38..51).rev().map(|at| at as f32 * step + 3.0);
+    let offsets: Vec<f32> = down.chain(back).flat_map(|at| [at, at]).collect();
+    for turn in [0.0, 3.0] {
+        let frames = long_page_frames(&offsets, turn);
+        for (step, pair) in frames.as_chunks::<2>().0.iter().enumerate() {
+            let [(arrived, building), (at_rest, still)] = pair;
+            assert_eq!(
+                arrived.pixels, at_rest.pixels,
+                "step {step} at a turn of {turn}: the page at rest shows what it arrived with"
+            );
+            let most = if step == 0 {
+                ROWS_ON_SCREEN + 2
+            } else {
+                ROWS_A_STEP + 1
+            };
+            assert!(
+                building.text_glyph_runs_collected as usize <= most
+                    && still.text_glyph_runs_collected == 0,
+                "step {step} at a turn of {turn}: a text on screen before was built again: \
+                 {building:?}, then {still:?}"
+            );
+        }
+        if let (Some(last), Some((shown, _))) = (offsets.last(), frames.last()) {
+            let fresh = long_page_frames(&[*last], turn);
+            // The place of a turned text that moved can differ from a new one's
+            // in the last bit of a float, which tips a pixel by a step.
+            let steps = u8::from(turn != 0.0);
+            let tipped = (shown.pixels.iter().zip(&fresh[0].0.pixels))
+                .filter(|(shown, fresh)| shown != fresh)
+                .map(|(shown, fresh)| shown.abs_diff(*fresh));
+            assert!(
+                tipped.clone().count() <= 12 * usize::from(steps)
+                    && tipped.clone().all(|by| by <= steps),
+                "a page scrolled at a turn of {turn} shows what a new one does: {} differ",
+                tipped.count()
+            );
+        }
+    }
+}

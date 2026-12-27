@@ -11,6 +11,11 @@ use crate::{
     scene::TextDraw,
 };
 
+mod load;
+mod slab_span;
+use load::Load;
+use slab_span::{Order, SlabSpan, close_gaps};
+
 // Coordinates well inside f32's exact integer range so translating a cached
 // whole-pixel glyph rect by an integer origin delta matches `origin + glyph.x`
 // bit for bit.
@@ -18,9 +23,6 @@ pub(crate) const MAX_EXACT_ORIGIN: f32 = 8_388_608.0;
 
 const NO_ENTRY: u32 = u32::MAX;
 const NO_PAINT: u32 = u32::MAX;
-const MIN_ENTRY_TRIM: usize = 512;
-const MIN_PLAIN_TRIM: usize = 8192;
-const MIN_EXACT_TRIM: usize = 2048;
 // Bound per-item glyph quad caching so oversized full-screen sweeps (such as
 // 100k+ static text walls on Frame 0) do not bloat CPU RAM with quads that
 // overflow the cache or get evicted on partial-damage frames, while keeping
@@ -31,7 +33,7 @@ const MAX_TEXT_ITEM_CACHE_INSTANCES: usize = 196_608;
 // glyph runs' span, which frees their quads: the entries' storage follows
 // the busiest recent frames whatever the span, and texts that come back on
 // screen after 62 to 84 frames still find their entry.
-const TEXT_ITEM_IDLE_FRAMES: u64 = 90;
+const TEXT_ITEM_IDLE_FRAMES: usize = 90;
 // Sentinel or synthetic ids far above real node ranges skip the radix table so
 // `IdPages`'s directory vector stays small.
 pub(crate) const MAX_INDEXED_NODE_ID: usize = 1 << 22;
@@ -242,40 +244,6 @@ impl ExactKey {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct SlabSpan {
-    start: u32,
-    len: u32,
-    cap: u32,
-}
-
-impl SlabSpan {
-    fn range(self) -> std::ops::Range<usize> {
-        let start = self.start as usize;
-        start..start + self.len as usize
-    }
-
-    fn write_slice<T: Copy>(&mut self, slab: &mut Vec<T>, src: &[T]) -> bool {
-        let Ok(len) = u32::try_from(src.len()) else {
-            return false;
-        };
-        if len <= self.cap {
-            let start = self.start as usize;
-            slab[start..start + src.len()].copy_from_slice(src);
-            self.len = len;
-            return true;
-        }
-        let Ok(start) = u32::try_from(slab.len()) else {
-            return false;
-        };
-        slab.extend_from_slice(src);
-        self.start = start;
-        self.len = len;
-        self.cap = len;
-        true
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EntryState {
     // Slab holds valid glyphs; not yet read by a later frame.
@@ -288,6 +256,7 @@ enum EntryState {
 }
 
 struct TextItemEntry {
+    node: NodeId,
     content: ContentKey,
     // Reusable slot owned by this entry in `TextItemCache::paints`, kept
     // across transitions to `LayerPaint::NONE` so toggling alpha never leaks.
@@ -301,6 +270,43 @@ struct TextItemEntry {
     exact_turned: SlabSpan,
     last_frame: u64,
     state: EntryState,
+}
+
+impl TextItemEntry {
+    fn load(&self) -> Load {
+        Load {
+            entries: 1,
+            plain: self.run.len as usize,
+            exact_plain: self.exact_plain.len as usize,
+            exact_turned: self.exact_turned.len as usize,
+        }
+    }
+
+    // Takes `exact` for the text's last draw. Quads cut for the one before it
+    // serve no draw again.
+    fn set_exact(&mut self, exact: ExactDraw) {
+        if !matches!(exact, ExactDraw::ClippedPlain(_)) {
+            self.exact_plain.len = 0;
+        }
+        if !matches!(exact, ExactDraw::Turned { .. }) {
+            self.exact_turned.len = 0;
+        }
+        self.exact = Some(exact);
+    }
+
+    // Drops the quads that were cut or turned for the text's last place.
+    fn forget_place(&mut self) {
+        if self.exact_plain.len > 0 || self.exact_turned.len > 0 {
+            self.exact_plain.len = 0;
+            self.exact_turned.len = 0;
+            self.exact = None;
+        }
+    }
+
+    // How many frames before `frame` drew the text last.
+    fn age(&self, frame: u64) -> usize {
+        usize::try_from(frame.saturating_sub(self.last_frame)).unwrap_or(usize::MAX)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -363,6 +369,7 @@ pub(crate) struct TextItemCache {
     plain_peak: RecentPeak,
     exact_plain_peak: RecentPeak,
     exact_turned_peak: RecentPeak,
+    order: Order,
     // Set when the current frame exceeds `MAX_TEXT_ITEM_CACHE_ENTRIES` so a
     // single full-screen burst does not populate and thrash the cache.
     suppress_stores: bool,
@@ -403,34 +410,112 @@ impl TextItemCache {
         if self.entries.is_empty() {
             return;
         }
-        let entry_peak = usize::try_from(self.entry_peak.value()).unwrap_or(usize::MAX);
-        let plain_peak = usize::try_from(self.plain_peak.value()).unwrap_or(usize::MAX);
-        let exact_plain_peak = usize::try_from(self.exact_plain_peak.value()).unwrap_or(usize::MAX);
-        let exact_turned_peak =
-            usize::try_from(self.exact_turned_peak.value()).unwrap_or(usize::MAX);
-        if entry_peak == 0 {
-            self.clear_and_shrink((0, 0, 0, 0));
+        let peak = |list: &RecentPeak| usize::try_from(list.value()).unwrap_or(usize::MAX);
+        let peak = Load {
+            entries: peak(&self.entry_peak),
+            plain: peak(&self.plain_peak),
+            exact_plain: peak(&self.exact_plain_peak),
+            exact_turned: peak(&self.exact_turned_peak),
+        };
+        if peak.entries == 0 {
+            self.clear();
+            self.shrink(Load::default());
             return;
         }
-        let entry_trim = trim_len(entry_peak, MIN_ENTRY_TRIM);
-        let plain_trim = trim_len(plain_peak, MIN_PLAIN_TRIM);
-        let exact_plain_trim = trim_len(exact_plain_peak, MIN_EXACT_TRIM);
-        let exact_turned_trim = trim_len(exact_turned_peak, MIN_EXACT_TRIM);
-        if self.entries.len() > entry_trim
-            || self.paints.len() > entry_trim
-            || self.plain.len() > plain_trim
-            || self.exact_plain.len() > exact_plain_trim
-            || self.exact_turned.len() > exact_turned_trim
-        {
-            // A list fills up to its trim length again before the next
-            // clear, and one frame's stores past it: it keeps that room.
-            self.clear_and_shrink((
-                entry_trim.saturating_add(entry_peak),
-                plain_trim.saturating_add(plain_peak),
-                exact_plain_trim.saturating_add(exact_plain_peak),
-                exact_turned_trim.saturating_add(exact_turned_peak),
-            ));
+        let (held, limit) = (self.held(), peak.limit());
+        let texts_fit = self.paints.len() <= limit.entries && held.texts_fit(limit);
+        let places_fit = held.places_fit(limit);
+        if !texts_fit {
+            self.keep_latest_texts(limit.kept());
         }
+        if !places_fit {
+            self.keep_latest_places(limit.kept());
+        }
+        if !texts_fit || !places_fit {
+            self.shrink(limit);
+        }
+    }
+
+    fn held(&self) -> Load {
+        Load {
+            entries: self.entries.len(),
+            plain: self.plain.len(),
+            exact_plain: self.exact_plain.len(),
+            exact_turned: self.exact_turned.len(),
+        }
+    }
+
+    // How many of the latest frames `fits` has room for, by the texts that each
+    // one drew last.
+    fn latest_ages(&self, fits: impl Fn(Load) -> bool) -> usize {
+        let mut drawn = [Load::default(); TEXT_ITEM_IDLE_FRAMES + 1];
+        for entry in &self.entries {
+            if let Some(load) = drawn.get_mut(entry.age(self.frame)) {
+                load.add(entry.load());
+            }
+        }
+        let mut kept = Load::default();
+        let ages = drawn.into_iter().take_while(|&load| {
+            kept.add(load);
+            fits(kept)
+        });
+        ages.count()
+    }
+
+    // Keeps the texts that were drawn last, as many as `room` holds, and closes
+    // the gaps that the others leave.
+    #[inline(never)]
+    fn keep_latest_texts(&mut self, room: Load) {
+        let ages = self.latest_ages(|load| load.texts_fit(room));
+        for slot in (0..self.entries.len()).rev() {
+            if self.entries[slot].age(self.frame) < ages {
+                continue;
+            }
+            let dropped = self.entries.swap_remove(slot);
+            let mut freed = EntryIndex::vacant();
+            self.index
+                .update(dropped.node.0, |at| std::mem::swap(at, &mut freed));
+            if let Some(moved) = self.entries.get(slot)
+                && let Some(at) = self.index.entry_mut(moved.node.0)
+            {
+                *at = freed;
+            }
+        }
+        let (entries, order) = (&mut self.entries, &mut self.order);
+        close_gaps(&mut self.plain, entries, order, |entry| &mut entry.run);
+        self.close_paint_gaps();
+    }
+
+    // The same for the quads that were cut or turned for a text's last place.
+    // A text without them stays, and its next draw makes them from its run.
+    #[inline(never)]
+    fn keep_latest_places(&mut self, room: Load) {
+        let ages = self.latest_ages(|load| load.places_fit(room));
+        for entry in &mut self.entries {
+            if entry.age(self.frame) >= ages {
+                entry.forget_place();
+            }
+        }
+        let (entries, order) = (&mut self.entries, &mut self.order);
+        close_gaps(&mut self.exact_plain, entries, order, |entry| {
+            &mut entry.exact_plain
+        });
+        close_gaps(&mut self.exact_turned, entries, order, |entry| {
+            &mut entry.exact_turned
+        });
+    }
+
+    fn close_paint_gaps(&mut self) {
+        self.order.clear();
+        let slots = self.entries.iter().map(|entry| entry.paint_slot);
+        self.order
+            .extend(slots.zip(0..).filter(|(slot, _)| *slot != NO_PAINT));
+        self.order.sort_unstable();
+        for (to, &(slot, owner)) in (0..).zip(&self.order) {
+            self.paints.swap(to as usize, slot as usize);
+            self.entries[owner as usize].paint_slot = to;
+        }
+        self.paints.truncate(self.order.len());
     }
 
     #[inline]
@@ -443,6 +528,10 @@ impl TextItemCache {
     #[inline(never)]
     fn reset_for_atlas(&mut self, atlas_generation: u64) {
         self.atlas_generation = atlas_generation;
+        self.clear();
+    }
+
+    fn clear(&mut self) {
         self.index = IdPages::default();
         self.entries.clear();
         self.plain.clear();
@@ -451,24 +540,14 @@ impl TextItemCache {
         self.paints.clear();
     }
 
-    // Empties the cache; each list gives back what is over twice the room
-    // it keeps, the paints the room of the entries.
-    #[inline(never)]
-    fn clear_and_shrink(
-        &mut self,
-        (entry_room, plain_room, exact_plain_room, exact_turned_room): (usize, usize, usize, usize),
-    ) {
-        self.index = IdPages::default();
-        self.entries.clear();
-        self.plain.clear();
-        self.exact_plain.clear();
-        self.exact_turned.clear();
-        self.paints.clear();
-        shrink_past(&mut self.entries, entry_room);
-        shrink_past(&mut self.plain, plain_room);
-        shrink_past(&mut self.exact_plain, exact_plain_room);
-        shrink_past(&mut self.exact_turned, exact_turned_room);
-        shrink_past(&mut self.paints, entry_room);
+    // Gives back most of the memory of lists that grew far past `limit`. Each
+    // one fills up to it again, and past it by what one frame stores.
+    fn shrink(&mut self, limit: Load) {
+        shrink_past(&mut self.entries, limit.entries);
+        shrink_past(&mut self.plain, limit.plain);
+        shrink_past(&mut self.exact_plain, limit.exact_plain);
+        shrink_past(&mut self.exact_turned, limit.exact_turned);
+        shrink_past(&mut self.paints, limit.entries);
     }
 
     #[inline]
@@ -491,7 +570,7 @@ impl TextItemCache {
         }
         let entry = &mut self.entries[slot.0 as usize];
         if entry.state == EntryState::Volatile
-            || self.frame.saturating_sub(entry.last_frame) > TEXT_ITEM_IDLE_FRAMES
+            || entry.age(self.frame) > TEXT_ITEM_IDLE_FRAMES
             || !entry
                 .content
                 .matches(text_draw, root_scale, entry.paint_slot, &self.paints)
@@ -583,7 +662,7 @@ impl TextItemCache {
         ];
         out.extend(self.plain[range].iter().map(|glyph| glyph.moved(moved)));
         entry.exact_key = ExactKey::of(text_draw, logical, viewport);
-        entry.exact = Some(ExactDraw::WholePlain(draw, moved));
+        entry.set_exact(ExactDraw::WholePlain(draw, moved));
     }
 
     #[inline]
@@ -594,7 +673,7 @@ impl TextItemCache {
     ) {
         if let Some(entry) = self.entries.get_mut(slot as usize) {
             entry.exact_key = ExactKey::of(text_draw, logical, viewport);
-            entry.exact = Some(ExactDraw::Empty);
+            entry.set_exact(ExactDraw::Empty);
         }
     }
 
@@ -624,7 +703,7 @@ impl TextItemCache {
             .write_slice(&mut self.exact_plain, instances)
         {
             entry.exact_key = ExactKey::of(text_draw, logical, viewport);
-            entry.exact = Some(ExactDraw::ClippedPlain(draw));
+            entry.set_exact(ExactDraw::ClippedPlain(draw));
             if entry.exact_plain.len > old_len {
                 self.seen_exact_plain += u64::from(entry.exact_plain.len - old_len);
             }
@@ -648,7 +727,7 @@ impl TextItemCache {
             .write_slice(&mut self.exact_turned, instances)
         {
             entry.exact_key = ExactKey::of(text_draw, logical, viewport);
-            entry.exact = Some(ExactDraw::Turned { scissor });
+            entry.set_exact(ExactDraw::Turned { scissor });
             if entry.exact_turned.len > old_len {
                 self.seen_exact_turned += u64::from(entry.exact_turned.len - old_len);
             }
@@ -749,6 +828,7 @@ impl TextItemCache {
             self.plain.extend_from_slice(quads);
         }
         self.entries.push(TextItemEntry {
+            node: item.text_draw.node_id,
             content,
             paint_slot,
             base_origin: item.base_origin,
@@ -828,6 +908,8 @@ impl TextItemCache {
             entry.last_frame = self.frame;
             self.seen_entries += 1;
             self.seen_instances += u64::from(run_len);
+        } else {
+            self.seen_instances += u64::from(run_len.saturating_sub(entry.run.len));
         }
         if run_len <= entry.run.cap {
             let start = entry.run.start as usize;
@@ -886,16 +968,11 @@ impl TextItemCache {
     }
 }
 
-// The length past which a list's stale items clear the cache: twice what
-// the busiest recent frame drew from it, and `min` at least.
-fn trim_len(peak: usize, min: usize) -> usize {
-    peak.saturating_mul(2).max(min)
-}
-
-// Gives back the room of the emptied `list` past `room` once it keeps more
-// than twice that.
-fn shrink_past<T>(list: &mut Vec<T>, room: usize) {
-    if list.capacity() > room.saturating_mul(2) {
+// A push past the capacity doubles it, so a list that holds what is allowed has
+// room for twice `limit` at most, if not for a frame that stored far more.
+fn shrink_past<T>(list: &mut Vec<T>, limit: usize) {
+    let room = limit.saturating_mul(2);
+    if list.capacity() > room {
         list.shrink_to(room);
     }
 }

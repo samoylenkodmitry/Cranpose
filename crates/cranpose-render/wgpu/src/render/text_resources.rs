@@ -280,8 +280,8 @@ impl TextResources {
         upload: &mut FrameUploads<'_>,
     ) -> Option<GlyphRunBounds> {
         // An atlas that empties on the way empties the cache too. The quads
-        // before the text's stay then, drawn by no entry, until the cache is
-        // cleared again.
+        // before the text's stay then, drawn by no entry, until the cache
+        // closes its gaps.
         let mut quads = std::mem::take(self.item_cache.quads());
         let bounds = self.write_glyphs(text, origin, &mut quads, upload);
         *self.item_cache.quads() = quads;
