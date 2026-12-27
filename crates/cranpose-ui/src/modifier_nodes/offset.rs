@@ -146,6 +146,15 @@ impl PlainLayout for OffsetElement {
         });
         measure_pass_through(measurable, constraints, |_| (offset.x, offset.y))
     }
+
+    fn intrinsic_range(
+        &self,
+        measurable: &dyn Measurable,
+        kind: cranpose_foundation::PlainIntrinsic,
+        _density: f32,
+    ) -> cranpose_ui_layout::HeldIntrinsic {
+        measurable.intrinsic_range(kind)
+    }
 }
 
 /// Element that offsets its content by a fraction of its own measured size.
@@ -220,5 +229,14 @@ impl PlainLayout for FractionalOffsetElement {
         measure_pass_through(measurable, constraints, |size| {
             (self.x_fraction * size.width, self.y_fraction * size.height)
         })
+    }
+
+    fn intrinsic_range(
+        &self,
+        measurable: &dyn Measurable,
+        kind: cranpose_foundation::PlainIntrinsic,
+        _density: f32,
+    ) -> cranpose_ui_layout::HeldIntrinsic {
+        measurable.intrinsic_range(kind)
     }
 }

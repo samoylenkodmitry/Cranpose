@@ -152,6 +152,19 @@ pub trait Measurable {
     /// Returns the maximum height achievable for the given width.
     fn max_intrinsic_height(&self, width: f32) -> f32;
 
+    /// Returns the intrinsic size `kind` names together with the cross-axis
+    /// range over which that size holds. The default delegates to the four
+    /// plain intrinsic methods and holds for `kind.cross()` alone.
+    fn intrinsic_range(&self, kind: crate::IntrinsicKind) -> crate::HeldIntrinsic {
+        let size = match kind {
+            crate::IntrinsicKind::MinWidth(height) => self.min_intrinsic_width(height),
+            crate::IntrinsicKind::MaxWidth(height) => self.max_intrinsic_width(height),
+            crate::IntrinsicKind::MinHeight(width) => self.min_intrinsic_height(width),
+            crate::IntrinsicKind::MaxHeight(width) => self.max_intrinsic_height(width),
+        };
+        crate::HeldIntrinsic::exact(size, kind.cross())
+    }
+
     /// What the child's modifier gives its direct parent: nothing by default.
     fn parent_data(&self) -> ParentData {
         ParentData::default()
@@ -190,6 +203,10 @@ impl<M: Measurable + ?Sized> Measurable for &M {
 
     fn max_intrinsic_height(&self, width: f32) -> f32 {
         (**self).max_intrinsic_height(width)
+    }
+
+    fn intrinsic_range(&self, kind: crate::IntrinsicKind) -> crate::HeldIntrinsic {
+        (**self).intrinsic_range(kind)
     }
 
     fn flex_parent_data(&self) -> FlexParentData {
@@ -362,6 +379,23 @@ pub trait MeasurePolicy: Any {
 
     /// Computes the maximum intrinsic height of this policy.
     fn max_intrinsic_height(&self, measurables: Measurables<'_>, width: f32) -> f32;
+
+    /// Computes the intrinsic size `kind` names together with the cross-axis
+    /// range over which that size holds. The default delegates to the four
+    /// plain intrinsic methods and holds for `kind.cross()` alone.
+    fn intrinsic_range(
+        &self,
+        measurables: Measurables<'_>,
+        kind: crate::IntrinsicKind,
+    ) -> crate::HeldIntrinsic {
+        let size = match kind {
+            crate::IntrinsicKind::MinWidth(height) => self.min_intrinsic_width(measurables, height),
+            crate::IntrinsicKind::MaxWidth(height) => self.max_intrinsic_width(measurables, height),
+            crate::IntrinsicKind::MinHeight(width) => self.min_intrinsic_height(measurables, width),
+            crate::IntrinsicKind::MaxHeight(width) => self.max_intrinsic_height(measurables, width),
+        };
+        crate::HeldIntrinsic::exact(size, kind.cross())
+    }
 }
 
 /// The size and explicit alignment lines produced by a measure policy.

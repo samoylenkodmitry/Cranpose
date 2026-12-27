@@ -191,6 +191,24 @@ enum Climb {
     WalkDown,
 }
 
+// What `parent_take` asks the walk up to do next.
+enum ParentTake {
+    // The parent keeps its measurement and no ancestor read its intrinsics.
+    Stopped,
+    // The parent keeps its measurement, yet an ancestor read its intrinsics:
+    // climb from its parent to find any ancestor that read them directly.
+    IntrinsicsChanged(Option<NodeId>),
+    // The parent has to measure again, with its own parent.
+    Remeasure(Option<NodeId>),
+}
+
+// What `climb_intrinsics` finds above a kept node whose intrinsics were read.
+enum IntrinsicClimb {
+    Stopped,
+    Remeasure(NodeId, Option<NodeId>),
+    WalkDown,
+}
+
 impl LayoutBuilderState {
     // Measures `root` for a pass: from the dirty nodes up when it can,
     // otherwise down from the root.
@@ -437,31 +455,101 @@ impl LayoutBuilderState {
         let mut measured = self.measure_node(child, start.constraints, CacheQuery::Ask)?;
         let mut changed_itself = start.changed_itself;
         loop {
-            let (unaffected, grandparent) =
-                self.parent_take(child, parent, previous, &measured, changed_itself)?;
-            if unaffected {
-                return Ok(Climb::Stopped {
-                    measured_ancestor: child != start.dirty,
-                });
-            }
-            if parent == root {
+            let (target, target_parent) =
+                match self.parent_take(child, parent, previous, &measured, changed_itself)? {
+                    ParentTake::Stopped => {
+                        return Ok(Climb::Stopped {
+                            measured_ancestor: child != start.dirty,
+                        });
+                    }
+                    ParentTake::Remeasure(grandparent) => (parent, grandparent),
+                    ParentTake::IntrinsicsChanged(grandparent) => {
+                        match self.climb_intrinsics(parent, grandparent)? {
+                            IntrinsicClimb::Stopped => {
+                                return Ok(Climb::Stopped {
+                                    measured_ancestor: child != start.dirty,
+                                });
+                            }
+                            IntrinsicClimb::Remeasure(target, target_parent) => {
+                                (target, target_parent)
+                            }
+                            IntrinsicClimb::WalkDown => return Ok(Climb::WalkDown),
+                        }
+                    }
+                };
+            if target == root {
                 return Ok(Climb::Root(self.measure_node(
                     root,
                     root_constraints,
                     CacheQuery::Ask,
                 )?));
             }
-            let Some((grandparent, constraints)) = grandparent
-                .and_then(|grandparent| self.layout_parent_constraints(grandparent, parent))
+            let Some((above, constraints)) =
+                target_parent.and_then(|above| self.layout_parent_constraints(above, target))
             else {
                 return Ok(Climb::WalkDown);
             };
-            previous = self.read_for_parent(parent, grandparent);
-            measured = self.measure_node(parent, constraints, CacheQuery::Ask)?;
-            child = parent;
-            parent = grandparent;
+            previous = self.read_for_parent(target, above);
+            measured = self.measure_node(target, constraints, CacheQuery::Ask)?;
+            child = target;
+            parent = above;
             changed_itself = false;
         }
+    }
+
+    // Climbs past ancestors whose own measurement stayed, dropping their
+    // cached intrinsics until reaching one that directly read its child's
+    // intrinsics (or a subcompose node, which does not track per-child reads)
+    // and therefore has to measure again.
+    #[cold]
+    #[inline(never)]
+    fn climb_intrinsics(
+        &self,
+        mut node: NodeId,
+        mut above: Option<NodeId>,
+    ) -> Result<IntrinsicClimb, NodeError> {
+        let applier = self
+            .applier
+            .try_borrow()
+            .map_err(|_| NodeError::MissingContext {
+                id: node,
+                reason: "layout applier borrowed",
+            })?;
+        while let Some(ancestor_id) = above {
+            let Some(ancestor) = live_layout_node(&applier, ancestor_id) else {
+                return Ok(IntrinsicClimb::WalkDown);
+            };
+            if ancestor.is_virtual() {
+                above = ancestor.parent();
+                continue;
+            }
+            match &ancestor {
+                LiveLayoutNode::Layout(layout) => {
+                    let read_intrinsics = layout
+                        .layout_runtime_state()
+                        .borrow()
+                        .child_states()
+                        .iter()
+                        .find(|state| state.record().child_id() == node)
+                        .is_none_or(|state| state.record().read_intrinsics());
+                    if read_intrinsics {
+                        layout.cache().mark_needs_measure();
+                        return Ok(IntrinsicClimb::Remeasure(ancestor_id, ancestor.parent()));
+                    }
+                    if !layout.cache().has_intrinsics() {
+                        return Ok(IntrinsicClimb::Stopped);
+                    }
+                    layout.cache().forget_intrinsics();
+                    node = ancestor_id;
+                    above = ancestor.parent();
+                }
+                LiveLayoutNode::Subcompose(subcompose) => {
+                    subcompose.cache().mark_needs_measure();
+                    return Ok(IntrinsicClimb::Remeasure(ancestor_id, ancestor.parent()));
+                }
+            }
+        }
+        Ok(IntrinsicClimb::Stopped)
     }
 
     fn read_for_parent(&self, child: NodeId, parent: NodeId) -> Option<ForParent> {
@@ -515,7 +603,7 @@ impl LayoutBuilderState {
         previous: Option<ForParent>,
         measured: &MeasuredNode,
         changed_itself: bool,
-    ) -> Result<(bool, Option<NodeId>), NodeError> {
+    ) -> Result<ParentTake, NodeError> {
         let applier = self
             .applier
             .try_borrow()
@@ -546,23 +634,34 @@ impl LayoutBuilderState {
                     keeps_measurement(node.cache(), previous.filter(|_| placed), now)
                 }
             };
-            match kept_for {
-                KeptFor::Nothing => node.cache().mark_needs_measure(),
-                KeptFor::Own => forget_held_constraints(&applier, &node),
-                KeptFor::Held => {}
-            }
-            let unaffected = kept_for != KeptFor::Nothing;
+            let take = match kept_for {
+                KeptFor::Nothing => {
+                    node.cache().mark_needs_measure();
+                    ParentTake::Remeasure(node.parent())
+                }
+                KeptFor::Own | KeptFor::Held => {
+                    if kept_for == KeptFor::Own {
+                        forget_held_constraints(&applier, &node);
+                    }
+                    if node.cache().has_intrinsics() {
+                        node.cache().forget_intrinsics();
+                        ParentTake::IntrinsicsChanged(node.parent())
+                    } else {
+                        ParentTake::Stopped
+                    }
+                }
+            };
             let subcompose = matches!(node, LiveLayoutNode::Subcompose(_));
-            (unaffected, subcompose, node.parent())
+            (take, subcompose)
         });
         drop(applier);
-        let Some((unaffected, subcompose, grandparent)) = taken else {
-            return Ok((false, None));
+        let Some((take, subcompose)) = taken else {
+            return Ok(ParentTake::Remeasure(None));
         };
         if subcompose {
             self.mark_measured_without_policy(child);
         }
-        Ok((unaffected, grandparent))
+        Ok(take)
     }
 
     // What stays of `parent`'s measurement with `child` reading `now` and,

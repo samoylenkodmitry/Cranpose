@@ -2,11 +2,12 @@
 
 use std::cell::Cell;
 
-use cranpose_ui_layout::{AlignmentLines, Constraints, ConstraintsHold};
+use cranpose_ui_layout::{
+    AlignmentLines, Constraints, ConstraintsHold, HeldIntrinsic, IntrinsicKind,
+};
 
 use super::{
     cold_measurement::{ColdAsked, ColdMeasurement},
-    intrinsic_kind::IntrinsicKind,
     layout_dirt::{DescendantDirt, LayoutDirt},
     measurement_words::{Contents, HoldForms, Key, MeasurementWords},
 };
@@ -44,6 +45,9 @@ const REVISION_MASK: u32 = (1 << 15) - 1;
 const HAS_CHILDREN_BIT: u32 = 1 << 15;
 const CHILDREN_DIRTY_BIT: u32 = 1 << 16;
 const MODIFIER_DIRTY_BIT: u32 = 1 << 17;
+// Set while `cold.intrinsics` holds cached results for an `IntrinsicSize`
+// modifier link inside this node's chain.
+const HAS_INNER_INTRINSICS_BIT: u32 = 1 << 18;
 const DIRECT_SYNC_MASK: u32 = CHILDREN_DIRTY_BIT | MODIFIER_DIRTY_BIT;
 const INITIAL_SYNC_DIRTY_BITS: u32 = MODIFIER_DIRTY_BIT;
 const ALL_SYNC_DIRTY_BITS: u32 = CHILDREN_DIRTY_BIT | MODIFIER_DIRTY_BIT;
@@ -78,6 +82,13 @@ pub(crate) enum WatchedHold {
 pub(crate) enum HoldUse {
     None,
     Answers,
+}
+
+// Whether a measure keeps or drops cached intrinsic sizes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IntrinsicCache {
+    Keep,
+    Drop,
 }
 
 // Whether a measure needs its hold and whether a general chain should retry
@@ -240,6 +251,7 @@ impl NodeCache {
             0,
             u32::from(DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT) << FLAGS_SHIFT,
         );
+        self.forget_intrinsics();
     }
 
     #[inline]
@@ -426,20 +438,29 @@ impl NodeCache {
         }
         self.epoch.set(epoch);
         self.forget_intrinsics();
-        self.clear_flags(HAS_MEASUREMENT_BIT | INTRINSICS_READ_BIT);
+        self.clear_flags(HAS_MEASUREMENT_BIT);
+    }
+
+    // Whether this cache's epoch is behind `cache_floor` (global cache
+    // invalidation) or has never been measured.
+    #[inline]
+    pub(crate) fn is_epoch_stale(&self, cache_floor: u32) -> bool {
+        let epoch = self.epoch.get();
+        epoch == 0 || (cache_floor != 0 && epoch.wrapping_sub(cache_floor) >= (1u32 << 31))
     }
 
     // Activates `epoch` and clears the current measurement in a single flag
-    // update before a fresh measure runs.
+    // update before a fresh measure runs. Cached intrinsic values are dropped
+    // when unclean, while `INTRINSICS_READ_BIT` stays set so a subsequent
+    // bottom-up pass still knows an ancestor read this node's intrinsics
+    // (including earlier in this very pass, before measuring the node).
     #[inline]
-    pub(crate) fn prepare_measure(&self, epoch: u32) {
-        if self.epoch.get() != epoch {
-            self.epoch.set(epoch);
+    pub(crate) fn prepare_measure(&self, epoch: u32, intrinsics: IntrinsicCache) {
+        self.epoch.set(epoch);
+        if intrinsics == IntrinsicCache::Drop {
             self.forget_intrinsics();
-            self.clear_flags(HAS_MEASUREMENT_BIT | INTRINSICS_READ_BIT | IGNORES_CHILD_SIZES_BIT);
-        } else {
-            self.clear_flags(HAS_MEASUREMENT_BIT | IGNORES_CHILD_SIZES_BIT);
         }
+        self.clear_flags(HAS_MEASUREMENT_BIT | IGNORES_CHILD_SIZES_BIT);
     }
 
     // Activates a cache that `is_plain_empty`: the epoch alone changes.
@@ -662,8 +683,19 @@ impl NodeCache {
     // them changed. A parent's earlier read still counts for `has_intrinsics`.
     #[inline]
     pub(crate) fn forget_intrinsics(&self) {
-        if self.flag(INTRINSICS_READ_BIT) {
-            self.with_cold(|cold| cold.intrinsics.clear());
+        let mask = HAS_INNER_INTRINSICS_BIT | (u32::from(INTRINSICS_READ_BIT) << FLAGS_SHIFT);
+        if (self.revision_and_flags.get() & mask) != 0 {
+            self.clear_cached_intrinsics();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn clear_cached_intrinsics(&self) {
+        self.update_bits(HAS_INNER_INTRINSICS_BIT, 0);
+        if let Some(mut cold) = self.cold.take() {
+            cold.intrinsics.clear();
+            self.cold.set(Some(cold));
         }
     }
 
@@ -916,15 +948,51 @@ impl NodeCache {
     }
 
     #[inline]
-    pub(crate) fn get_intrinsic(&self, kind: &IntrinsicKind) -> Option<f32> {
+    pub(crate) fn intrinsic_range(&self, kind: IntrinsicKind) -> Option<HeldIntrinsic> {
         if !self.flag(INTRINSICS_READ_BIT) {
             return None;
         }
-        self.with_cold(|cold| cold.intrinsic(*kind))
+        let cold = self.cold.take()?;
+        let hit = cold.intrinsic_range(kind);
+        self.cold.set(Some(cold));
+        hit
     }
 
-    pub(crate) fn store_intrinsic(&self, kind: IntrinsicKind, value: f32) {
+    pub(crate) fn store_intrinsic_range(&self, kind: IntrinsicKind, held: HeldIntrinsic) {
         self.update_bits(0, u32::from(INTRINSICS_READ_BIT) << FLAGS_SHIFT);
-        self.with_cold(|cold| cold.store_intrinsic(kind, value));
+        self.with_cold(|cold| cold.store_intrinsic_range(kind, held));
+    }
+
+    #[inline]
+    pub(crate) fn inner_intrinsic_range(
+        &self,
+        next: usize,
+        kind: IntrinsicKind,
+    ) -> Option<HeldIntrinsic> {
+        if (self.revision_and_flags.get() & HAS_INNER_INTRINSICS_BIT) == 0 {
+            return None;
+        }
+        let slot = u8::try_from(next).ok().filter(|&s| s > 0 && s < 64)?;
+        let cold = self.cold.take()?;
+        let hit = cold.inner_intrinsic_range(slot, kind);
+        self.cold.set(Some(cold));
+        hit
+    }
+
+    pub(crate) fn store_inner_intrinsic_range(
+        &self,
+        next: usize,
+        kind: IntrinsicKind,
+        held: HeldIntrinsic,
+    ) {
+        if let Some(slot) = u8::try_from(next).ok().filter(|&s| s > 0 && s < 64) {
+            self.update_bits(0, HAS_INNER_INTRINSICS_BIT);
+            self.with_cold(|cold| cold.store_inner_intrinsic_range(slot, kind, held));
+        }
+    }
+
+    #[inline]
+    pub(crate) fn mark_intrinsics_read(&self) {
+        self.update_bits(0, u32::from(INTRINSICS_READ_BIT) << FLAGS_SHIFT);
     }
 }
