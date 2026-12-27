@@ -16,7 +16,7 @@ use cranpose_foundation::{
     PointerEventKind, PointerId,
     lazy::{LazyListLayoutInfo, LazyListState},
 };
-use cranpose_ui_graphics::{Brush, Color, CornerRadii, DrawScope, Point, Rect, Size};
+use cranpose_ui_graphics::{Brush, Color, CornerRadii, DrawScope, Point, Rect, Size, whole};
 use cranpose_ui_layout::Axis;
 
 use crate::{
@@ -183,9 +183,9 @@ fn scroll_to_visual_progress(adapter: &ScrollbarAdapter, visual_progress: f32) {
                 return;
             }
             let target_px = forward_progress * snap.metrics.max_offset;
-            let raw_index = (target_px / snap.pitch).floor().max(0.0) as usize;
-            let max_index = snap.total_items.saturating_sub(1);
-            let index = raw_index.min(max_index);
+            let index = usize::try_from(whole::to_i32(target_px / snap.pitch))
+                .unwrap_or(0)
+                .min(snap.total_items - 1);
             let remainder = (target_px - index as f32 * snap.pitch).max(0.0);
             state.scroll_to_item(index, remainder);
             if forward_progress >= 0.999 {
