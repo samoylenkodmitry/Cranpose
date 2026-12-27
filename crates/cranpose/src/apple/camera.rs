@@ -1,7 +1,11 @@
 #![expect(unsafe_code, reason = "Objective-C messages to Apple frameworks")]
 
 use std::{
-    sync::{Arc, Mutex, OnceLock, mpsc},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -16,6 +20,15 @@ use objc2::{
     rc::Retained,
     runtime::{AnyObject, Bool, ProtocolObject},
 };
+use objc2_av_foundation::{
+    AVAuthorizationStatus, AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceDiscoverySession,
+    AVCaptureDeviceInput, AVCaptureDevicePosition, AVCaptureDeviceType,
+    AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureFocusMode, AVCaptureOutput, AVCapturePhoto,
+    AVCapturePhotoCaptureDelegate, AVCapturePhotoOutput, AVCapturePhotoSettings, AVCaptureSession,
+    AVCaptureSessionPresetPhoto, AVCaptureVideoDataOutput,
+    AVCaptureVideoDataOutputSampleBufferDelegate, AVMediaType, AVMediaTypeVideo, AVVideoCodecKey,
+    AVVideoCodecTypeJPEG,
+};
 #[cfg(target_os = "ios")]
 use objc2_av_foundation::{
     AVCaptureAutoFocusRangeRestriction, AVCaptureDeviceTypeBuiltInDualWideCamera,
@@ -23,14 +36,6 @@ use objc2_av_foundation::{
     AVCaptureDeviceTypeBuiltInUltraWideCamera, AVCaptureFlashMode,
     AVCapturePrimaryConstituentDeviceRestrictedSwitchingBehaviorConditions,
     AVCapturePrimaryConstituentDeviceSwitchingBehavior, AVCaptureTorchMode,
-};
-use objc2_av_foundation::{
-    AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceDiscoverySession, AVCaptureDeviceInput,
-    AVCaptureDevicePosition, AVCaptureDeviceType, AVCaptureDeviceTypeBuiltInWideAngleCamera,
-    AVCaptureFocusMode, AVCaptureOutput, AVCapturePhoto, AVCapturePhotoCaptureDelegate,
-    AVCapturePhotoOutput, AVCapturePhotoSettings, AVCaptureSession, AVCaptureSessionPresetPhoto,
-    AVCaptureVideoDataOutput, AVCaptureVideoDataOutputSampleBufferDelegate, AVMediaType,
-    AVMediaTypeVideo, AVVideoCodecKey, AVVideoCodecTypeJPEG,
 };
 #[cfg(target_os = "macos")]
 use objc2_av_foundation::{
@@ -52,6 +57,7 @@ use crate::capabilities::Backend;
 const PIXEL_FORMAT_32BGRA: u32 = 0x4247_5241;
 
 static FRAME_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CAMERA_WANTED: AtomicBool = AtomicBool::new(false);
 
 fn buffer_pool() -> &'static Mutex<Vec<Vec<u8>>> {
     static POOL: OnceLock<Mutex<Vec<Vec<u8>>>> = OnceLock::new();
@@ -60,7 +66,7 @@ fn buffer_pool() -> &'static Mutex<Vec<Vec<u8>>> {
 
 struct SessionHolder {
     session: Retained<AVCaptureSession>,
-    photo_output: Retained<AVCapturePhotoOutput>,
+    photo_output: Option<Retained<AVCapturePhotoOutput>>,
     device: Retained<AVCaptureDevice>,
     _delegate: Retained<FrameDelegate>,
     _queue: DispatchRetained<DispatchQueue>,
@@ -89,16 +95,77 @@ struct AppleCamera;
 
 impl Camera for AppleCamera {
     fn start(&self) -> Result<(), CameraError> {
+        CAMERA_WANTED.store(true, Ordering::Release);
         if session_slot().lock().is_ok_and(|s| s.is_some()) {
             cranpose_services::publish_camera_state(CameraState::Running {
                 device: "camera".to_string(),
             });
             return Ok(());
         }
-        let device = start_session()?;
-        cranpose_services::publish_camera_state(CameraState::Running { device });
-        publish_lenses(self.lens());
-        Ok(())
+        let media_type = unsafe { AVMediaTypeVideo }
+            .ok_or_else(|| CameraError::Failed("AVMediaTypeVideo unavailable".into()))?;
+        match unsafe { AVCaptureDevice::authorizationStatusForMediaType(media_type) } {
+            AVAuthorizationStatus::Authorized => {
+                let device = start_session_authorized(media_type)?;
+                cranpose_services::publish_camera_state(CameraState::Running { device });
+                publish_lenses(self.lens());
+                Ok(())
+            }
+            AVAuthorizationStatus::Denied | AVAuthorizationStatus::Restricted => {
+                CAMERA_WANTED.store(false, Ordering::Release);
+                Err(CameraError::PermissionDenied)
+            }
+            _ => {
+                let handler = RcBlock::new(|granted: Bool| {
+                    if !granted.as_bool() {
+                        CAMERA_WANTED.store(false, Ordering::Release);
+                        cranpose_services::publish_camera_state(CameraState::Failed(
+                            CameraError::PermissionDenied,
+                        ));
+                        return;
+                    }
+                    if !CAMERA_WANTED.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let _ = std::thread::Builder::new()
+                        .name("cranpose-camera-start".to_string())
+                        .spawn(|| {
+                            if !CAMERA_WANTED.load(Ordering::Acquire) {
+                                return;
+                            }
+                            let Some(media_type) = (unsafe { AVMediaTypeVideo }) else {
+                                cranpose_services::publish_camera_state(CameraState::Failed(
+                                    CameraError::Failed("AVMediaTypeVideo unavailable".into()),
+                                ));
+                                return;
+                            };
+                            match start_session_authorized(media_type) {
+                                Ok(device) => {
+                                    if !CAMERA_WANTED.load(Ordering::Acquire) {
+                                        AppleCamera.stop();
+                                        return;
+                                    }
+                                    cranpose_services::publish_camera_state(CameraState::Running {
+                                        device,
+                                    });
+                                    publish_lenses(AppleCamera.lens());
+                                }
+                                Err(error) => {
+                                    cranpose_services::publish_camera_state(CameraState::Failed(
+                                        error,
+                                    ));
+                                }
+                            }
+                        });
+                });
+                unsafe {
+                    AVCaptureDevice::requestAccessForMediaType_completionHandler(
+                        media_type, &handler,
+                    )
+                };
+                Ok(())
+            }
+        }
     }
 
     fn request_still(&self) -> Result<(), CameraError> {
@@ -173,6 +240,7 @@ impl Camera for AppleCamera {
             return true;
         }
         self.stop();
+        CAMERA_WANTED.store(true, Ordering::Release);
         match start_session() {
             Ok(device) => {
                 cranpose_services::publish_camera_state(CameraState::Running { device });
@@ -212,6 +280,7 @@ impl Camera for AppleCamera {
     }
 
     fn stop(&self) {
+        CAMERA_WANTED.store(false, Ordering::Release);
         if let Ok(mut slot) = session_slot().lock()
             && let Some(holder) = slot.take()
         {
@@ -444,6 +513,7 @@ fn capture_photo() -> Option<CameraStill> {
     {
         let slot = session_slot().lock().ok()?;
         let holder = slot.as_ref()?;
+        let photo_output = holder.photo_output.as_ref()?;
         if let Ok(mut result) = photo_result_slot().lock() {
             *result = Some(sender);
         }
@@ -463,7 +533,7 @@ fn capture_photo() -> Option<CameraStill> {
                 FlashMode::Auto => AVCaptureFlashMode::Auto,
                 FlashMode::On => AVCaptureFlashMode::On,
             };
-            let supported = unsafe { holder.photo_output.supportedFlashModes() }
+            let supported = unsafe { photo_output.supportedFlashModes() }
                 .iter()
                 .any(|mode| mode.as_i64() == wanted.0 as i64);
             if supported {
@@ -471,8 +541,7 @@ fn capture_photo() -> Option<CameraStill> {
             }
         }
         unsafe {
-            holder
-                .photo_output
+            photo_output
                 .capturePhotoWithSettings_delegate(&settings, ProtocolObject::from_ref(&*delegate));
         }
     }
@@ -576,10 +645,18 @@ fn select_camera_device(media_type: &AVMediaType) -> Option<Retained<AVCaptureDe
 fn start_session() -> Result<String, CameraError> {
     let media_type = unsafe { AVMediaTypeVideo }
         .ok_or_else(|| CameraError::Failed("AVMediaTypeVideo unavailable".into()))?;
+    match unsafe { AVCaptureDevice::authorizationStatusForMediaType(media_type) } {
+        AVAuthorizationStatus::Authorized => start_session_authorized(media_type),
+        AVAuthorizationStatus::Denied | AVAuthorizationStatus::Restricted => {
+            Err(CameraError::PermissionDenied)
+        }
+        _ => Err(CameraError::Failed(
+            "camera authorization is still pending".into(),
+        )),
+    }
+}
 
-    let handler = RcBlock::new(|_granted: Bool| {});
-    unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(media_type, &handler) };
-
+fn start_session_authorized(media_type: &AVMediaType) -> Result<String, CameraError> {
     let device = select_camera_device(media_type).ok_or(CameraError::Unsupported)?;
     let name = unsafe { device.localizedName() }.to_string();
 
@@ -644,16 +721,18 @@ fn start_session() -> Result<String, CameraError> {
     }
     unsafe { session.addOutput(&output) };
 
-    let photo_output = unsafe { AVCapturePhotoOutput::new() };
-    if !unsafe { session.canAddOutput(&photo_output) } {
-        return Err(CameraError::Failed("cannot add photo output".into()));
-    }
-    unsafe { session.addOutput(&photo_output) };
-    #[cfg(target_os = "ios")]
-    #[expect(deprecated, reason = "the replacement needs iOS 16")]
-    unsafe {
-        photo_output.setHighResolutionCaptureEnabled(true);
-    }
+    let candidate_photo = unsafe { AVCapturePhotoOutput::new() };
+    let photo_output = if unsafe { session.canAddOutput(&candidate_photo) } {
+        unsafe { session.addOutput(&candidate_photo) };
+        #[cfg(target_os = "ios")]
+        #[expect(deprecated, reason = "the replacement needs iOS 16")]
+        unsafe {
+            candidate_photo.setHighResolutionCaptureEnabled(true);
+        }
+        Some(candidate_photo)
+    } else {
+        None
+    };
 
     unsafe { session.commitConfiguration() };
     unsafe { session.startRunning() };
