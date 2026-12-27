@@ -346,18 +346,22 @@ impl DirectMeasure {
             DirectLayoutKind::Padding => {
                 let padding = PaddingElement::from_words(words);
                 let (size, offset) = padding.place_size_prepared(*outer, self.size);
-                self.wrap(&padding, outer, size, (asked, density));
+                self.wrap(&padding, outer, size, (asked, density), || false);
                 self.move_content(offset);
             }
             DirectLayoutKind::Fill => {
                 let fill = FillElement::from_words(words);
                 let size = fill.place_size(*outer, *inner, self.size);
-                self.wrap(&fill, outer, size, (asked, density));
+                self.wrap(&fill, outer, size, (asked, density), || {
+                    fill.holds_alone(*outer)
+                });
             }
             DirectLayoutKind::Size => {
                 let element = SizeElement::from_words(words);
                 let size = element.place_size_prepared(*inner, self.size);
-                self.wrap(&element, outer, size, (asked, density));
+                self.wrap(&element, outer, size, (asked, density), || {
+                    element.holds_alone()
+                });
             }
             DirectLayoutKind::Offset => {
                 self.move_content(OffsetElement::from_words(words).placed_prepared());
@@ -382,13 +386,23 @@ impl DirectMeasure {
         outer: &Constraints,
         size: Size,
         (asked, density): (AskHold, f32),
+        holds_alone: impl FnOnce() -> bool,
     ) {
         if asked == AskHold::Compute {
             let wrapped = WrappedHold {
                 size: self.size,
                 hold: self.hold,
             };
-            self.hold = element.measure_hold(density, *outer, size, wrapped);
+            if self.hold.is_none() && !holds_alone() {
+                debug_assert!(
+                    element
+                        .measure_hold(density, *outer, size, wrapped)
+                        .is_none(),
+                    "direct chain link skipped a non-None measure_hold"
+                );
+            } else {
+                self.hold = element.measure_hold(density, *outer, size, wrapped);
+            }
         }
         self.size = size;
     }

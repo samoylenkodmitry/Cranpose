@@ -590,13 +590,13 @@ impl LayoutBuilderState {
             measurables: children,
         };
         let entry = coordinators.enter_direct(constraints, density, initial_held, &leaf);
-        let inner = policy.measure_into(scope, children, entry.inner, placements);
+        let mut hold = None;
         // Asked once: only the node of a text answers with no hold at first,
         // and a direct chain has none.
-        let hold = if entry.asks_policy_hold() == AskHold::Compute {
-            policy.measure_hold(children, entry.inner, inner.size)
+        let inner = if entry.asks_policy_hold() == AskHold::Compute {
+            policy.measure_into_with_hold(scope, children, entry.inner, placements, &mut hold)
         } else {
-            None
+            policy.measure_into(scope, children, entry.inner, placements)
         };
         let ignores_child_sizes =
             policy_ignores_child_sizes(runtime_state, policy, children, entry.inner);
@@ -637,11 +637,11 @@ impl LayoutBuilderState {
     ) -> ModifierChainMeasurement {
         let runtime_state = parent.runtime_state;
         let policy = runtime_state.measure_policy();
-        let measurement = policy.measure_into(scope, children, constraints, placements);
-        let hold = if hold_demand == HoldDemand::Skip {
-            None
+        let mut hold = None;
+        let measurement = if hold_demand == HoldDemand::Skip {
+            policy.measure_into(scope, children, constraints, placements)
         } else {
-            policy.measure_hold(children, constraints, measurement.size)
+            policy.measure_into_with_hold(scope, children, constraints, placements, &mut hold)
         };
         let ignores_child_sizes =
             policy_ignores_child_sizes(runtime_state, policy, children, constraints);
