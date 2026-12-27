@@ -272,3 +272,78 @@ fn a_node_that_takes_a_recycled_place_shows_nothing_of_the_node_before() {
         "no round took the place of a node of another kind"
     );
 }
+
+#[test]
+fn inline_and_spilled_child_lists_preserve_order_and_bottom_up_invalidation() {
+    let entries_state = Rc::new(Cell::new(None));
+    let entries_out = Rc::clone(&entries_state);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let entries =
+            cranpose_core::remember(|| cranpose_core::mutableStateOf(Vec::<(u32, f32)>::new()))
+                .with(|s| *s);
+        entries_out.set(Some(entries));
+        let items = entries.value();
+        Row(Modifier::empty(), RowSpec::default(), move || {
+            for &(id, width) in &items {
+                cranpose_core::key(id, || {
+                    Box(
+                        Modifier::empty()
+                            .size(Size::new(width, 20.0))
+                            .content_description(format!("child-{id}")),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                });
+            }
+        });
+    });
+
+    let entries = entries_state.get().expect("entries state");
+    let viewport = Size::new(600.0, 200.0);
+    // Crosses inline capacity (0 -> 1 -> 2 -> 3 -> 5), reorders, mutates in
+    // place, shrinks back into inline capacity (2 -> 1 -> 0), then refills
+    // across recycled child slots.
+    let phases: &[&[(u32, f32)]] = &[
+        &[],
+        &[(1, 30.0)],
+        &[(1, 30.0), (2, 40.0)],
+        &[(1, 30.0), (2, 40.0), (3, 50.0)],
+        &[(1, 30.0), (2, 40.0), (3, 50.0), (4, 25.0), (5, 35.0)],
+        &[(5, 35.0), (2, 75.0), (4, 25.0), (1, 15.0)],
+        &[(2, 75.0), (4, 60.0)],
+        &[(4, 90.0)],
+        &[],
+        &[(10, 22.0), (11, 33.0), (12, 44.0)],
+    ];
+
+    for (phase_idx, expected) in phases.iter().enumerate() {
+        entries.set_value(expected.to_vec());
+        while composition.process_invalid_scopes().expect("recompose") {}
+        let layout = layout_composition(&mut composition, viewport);
+        let row = layout.root();
+        let expected_total_width: f32 = expected.iter().map(|(_, width)| *width).sum();
+        assert_eq!(
+            row.children.len(),
+            expected.len(),
+            "phase {phase_idx}: child count"
+        );
+        assert_eq!(
+            row.rect.width, expected_total_width,
+            "phase {phase_idx}: row total width after bottom-up measure"
+        );
+        let mut cursor_x = 0.0_f32;
+        for &(id, width) in *expected {
+            let tag = format!("child-{id}");
+            let child = tagged(row, &tag);
+            assert_eq!(
+                child.rect.x, cursor_x,
+                "phase {phase_idx}: child {id} x offset"
+            );
+            assert_eq!(
+                child.rect.width, width,
+                "phase {phase_idx}: child {id} width"
+            );
+            cursor_x += width;
+        }
+    }
+}

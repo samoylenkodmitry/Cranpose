@@ -1,9 +1,9 @@
 use std::{cell::Cell, rc::Rc};
 
-use cranpose_core::{MutableState, rememberMutableStateOf};
+use cranpose_core::{MutableState, NodeId, rememberMutableStateOf};
 use cranpose_ui::{
-    Color, LayoutBox, LayoutTree, Modifier, SemanticsRole, Size, Text, TextStyle,
-    build_semantics_tree_from_applier, composable,
+    Color, Column, ColumnSpec, LayoutBox, LayoutNode, LayoutTree, Modifier, ModifierNodeSlices,
+    SemanticsRole, Size, Text, TextStyle, build_semantics_tree_from_applier, composable,
     text::{AnnotatedString, SpanStyle, TextAlign, TextDecoration, TextUnit},
 };
 
@@ -221,5 +221,182 @@ fn recent_text_styles_distinguish_more_than_sixteen_styles_sharing_size_color_we
     assert_eq!(
         first_text_box(&tree).rect.width.to_bits(),
         widths[0].to_bits()
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlabTextPhase {
+    Initial,
+    UpdatedInPlace,
+    PromotedWithPadding,
+    Cleared,
+    Refilled,
+}
+
+fn collect_semantic_texts(composition: &mut cranpose_ui::TestComposition) -> Vec<String> {
+    let root = composition.root().expect("root node");
+    let semantics = composition
+        .with_runtime_applier(|applier| build_semantics_tree_from_applier(applier, root))
+        .expect("semantics")
+        .expect("semantics tree");
+    let mut out = Vec::new();
+    let mut stack = vec![semantics.root()];
+    while let Some(node) = stack.pop() {
+        if let SemanticsRole::Text { value } = &node.role {
+            out.push(value.as_str().to_owned());
+        }
+        for child in node.children.iter().rev() {
+            stack.push(child);
+        }
+    }
+    out
+}
+
+fn compose_slab_text_column(
+    current: SlabTextPhase,
+    count: usize,
+    target: usize,
+    target_out: &Rc<Cell<Option<NodeId>>>,
+) {
+    let style = TextStyle {
+        span_style: SpanStyle {
+            font_size: TextUnit::Sp(14.0),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    if current == SlabTextPhase::Cleared {
+        return;
+    }
+    let key_base = if current == SlabTextPhase::Refilled {
+        10_000
+    } else {
+        0
+    };
+    for i in 0..count {
+        let (label, modifier) = match current {
+            SlabTextPhase::Refilled => (format!("Fresh {i}"), Modifier::empty()),
+            SlabTextPhase::UpdatedInPlace if i == target => {
+                ("Updated 255".to_owned(), Modifier::empty())
+            }
+            SlabTextPhase::PromotedWithPadding if i == target => {
+                ("Promoted 255".to_owned(), Modifier::empty().padding(12.0))
+            }
+            _ => (format!("Item {i}"), Modifier::empty()),
+        };
+        let id = cranpose_core::key(key_base + i, || Text(label, modifier, style.clone()));
+        if i == target {
+            target_out.set(Some(id));
+        }
+    }
+}
+
+fn assert_child_text(tree: &LayoutTree, index: usize, expected: &str, msg: &str) {
+    assert_eq!(
+        tree.root().children[index]
+            .node_data
+            .modifier_slices()
+            .text_content()
+            .as_deref(),
+        Some(expected),
+        "{msg}"
+    );
+}
+
+#[test]
+fn many_plain_texts_survive_chunk_boundaries_promotion_snapshots_and_recycling() {
+    const COUNT: usize = 300;
+    const TARGET: usize = 255;
+
+    let phase_state: Rc<Cell<Option<MutableState<SlabTextPhase>>>> = Rc::default();
+    let phase_out = Rc::clone(&phase_state);
+    let target_id: Rc<Cell<Option<NodeId>>> = Rc::default();
+    let target_out = Rc::clone(&target_id);
+
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let phase = rememberMutableStateOf(|| SlabTextPhase::Initial);
+        phase_out.set(Some(phase));
+        let current = phase.get();
+        let target_out = Rc::clone(&target_out);
+        Column(Modifier::empty(), ColumnSpec::default(), move || {
+            compose_slab_text_column(current, COUNT, TARGET, &target_out);
+        });
+    });
+
+    let phase = phase_state.get().expect("phase state");
+    let viewport = Size::new(600.0, 20_000.0);
+    let step = |composition: &mut cranpose_ui::TestComposition, next: SlabTextPhase| {
+        phase.set(next);
+        while composition.process_invalid_scopes().expect("recompose") {}
+        layout_composition(composition, viewport)
+    };
+
+    let initial_tree = layout_composition(&mut composition, viewport);
+    assert_eq!(initial_tree.root().children.len(), COUNT, "initial count");
+    assert_child_text(&initial_tree, 0, "Item 0", "chunk 0 first slot");
+    assert_child_text(&initial_tree, TARGET, "Item 255", "chunk 0 last slot");
+    assert_child_text(&initial_tree, 256, "Item 256", "chunk 1 first slot");
+    let initial_target_rect = initial_tree.root().children[TARGET].rect;
+    let initial_semantics = collect_semantic_texts(&mut composition);
+    assert_eq!(initial_semantics.len(), COUNT, "initial semantic count");
+    assert_eq!(
+        initial_semantics[256], "Item 256",
+        "semantic text across slab chunk boundary"
+    );
+
+    let updated_tree = step(&mut composition, SlabTextPhase::UpdatedInPlace);
+    let updated_rect = updated_tree.root().children[TARGET].rect;
+    let id = target_id.get().expect("target node id");
+    let held_snapshot: Rc<ModifierNodeSlices> = composition
+        .applier_mut()
+        .with_node::<LayoutNode, _>(id, LayoutNode::modifier_slices_snapshot)
+        .expect("target layout node");
+    assert_eq!(
+        held_snapshot.text_content().as_deref(),
+        Some("Updated 255"),
+        "snapshot reads in-place updated slab text"
+    );
+
+    let promoted_tree = step(&mut composition, SlabTextPhase::PromotedWithPadding);
+    assert_child_text(&promoted_tree, TARGET, "Promoted 255", "promoted text");
+    let promoted_rect = promoted_tree.root().children[TARGET].rect;
+    assert!(
+        promoted_rect.height >= updated_rect.height + 23.0
+            && promoted_rect.width >= initial_target_rect.width + 23.0,
+        "promoted text node applies padding ({promoted_rect:?} vs {updated_rect:?})"
+    );
+    assert_eq!(
+        held_snapshot.text_content().as_deref(),
+        Some("Updated 255"),
+        "held snapshot retains pre-promotion text after slab promotion"
+    );
+    assert_eq!(
+        collect_semantic_texts(&mut composition)[TARGET],
+        "Promoted 255",
+        "semantics reflect promoted text node"
+    );
+
+    let cleared_tree = step(&mut composition, SlabTextPhase::Cleared);
+    assert_eq!(cleared_tree.root().children.len(), 0, "cleared count");
+    assert_eq!(
+        held_snapshot.text_content().as_deref(),
+        Some("Updated 255"),
+        "held snapshot stays valid after all live texts are disposed"
+    );
+
+    let refilled_tree = step(&mut composition, SlabTextPhase::Refilled);
+    assert_eq!(refilled_tree.root().children.len(), COUNT, "refilled count");
+    assert_child_text(&refilled_tree, 0, "Fresh 0", "reused slot 0");
+    assert_child_text(&refilled_tree, TARGET, "Fresh 255", "reused target slot");
+    assert_eq!(
+        held_snapshot.text_content().as_deref(),
+        Some("Updated 255"),
+        "held snapshot stays isolated from reused slab slots"
+    );
+    drop(held_snapshot);
+    assert_eq!(
+        collect_semantic_texts(&mut composition)[TARGET],
+        "Fresh 255",
+        "final semantics after snapshot drop"
     );
 }
