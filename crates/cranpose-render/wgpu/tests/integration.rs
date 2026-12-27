@@ -79,6 +79,7 @@ mod heavy_draws;
 mod held_compiler_threads;
 mod held_images;
 mod held_shapes;
+mod hidden_events;
 #[cfg(all(target_os = "linux", feature = "backend-gles"))]
 mod host_gl_context;
 mod in_place_layers;

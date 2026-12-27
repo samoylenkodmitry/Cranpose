@@ -73,6 +73,13 @@ impl Edges {
             height: self.bottom - self.top,
         }
     }
+
+    fn fill(self, area: DeviceRect) -> bool {
+        self.left <= area.x
+            && self.top <= area.y
+            && self.right >= area.x + area.width
+            && self.bottom >= area.y + area.height
+    }
 }
 
 fn whole(value: f32) -> Option<f32> {
@@ -402,10 +409,12 @@ pub(crate) fn page_fill_color(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Op
         return None;
     }
     let [page_x, page_y] = context.page_offset;
-    let covers = edges.left <= page_x
-        && edges.top <= page_y
-        && edges.right >= page_x + context.page_size.0 as f32
-        && edges.bottom >= page_y + context.page_size.1 as f32;
+    let covers = edges.fill(DeviceRect {
+        x: page_x,
+        y: page_y,
+        width: context.page_size.0 as f32,
+        height: context.page_size.1 as f32,
+    });
     let raw = candidate.record.color;
     let snapped = raw.map(crate::geometry::snap_unorm8);
     let [r, g, b, a] = snapped.map(f64::from);
@@ -492,14 +501,17 @@ pub(crate) fn solid_surface_fill(
         return None;
     }
     let (edges, _) = placed_edges(&candidate, scale)?;
-    let covers = edges.left <= surface_rect.x
-        && edges.top <= surface_rect.y
-        && edges.right >= surface_rect.x + surface_rect.width
-        && edges.bottom >= surface_rect.y + surface_rect.height;
-    covers.then(|| candidate.record.color.map(unorm8_byte))
+    edges
+        .fill(surface_rect)
+        .then(|| candidate.record.color.map(unorm8_byte))
 }
 
+#[inline]
 fn opaque_solid_rect(scene: SceneView<'_>, op: DrawOp, scale: f32) -> Option<Edges> {
+    // Most draws of a page are texts, which need no call to tell.
+    if !matches!(op.kind(), DrawOpKind::Run(_) | DrawOpKind::SolidFill(_)) {
+        return None;
+    }
     let candidate = candidate(scene, op)?;
     if candidate.brush.is_some() || !is_opaque(&candidate) {
         return None;
@@ -519,49 +531,36 @@ pub(crate) fn opaque_solid_rects(
         if op.z_index() > min_z
             && let Some(edges) = opaque_solid_rect(scene, *op, scale)
         {
-            let rect = edges.rect();
-            rects.push((
-                op.z_index(),
-                DeviceRect {
-                    x: rect.x,
-                    y: rect.y,
-                    width: rect.width,
-                    height: rect.height,
-                },
-            ));
+            rects.push((op.z_index(), DeviceRect::from_rect(edges.rect())));
         }
     }
 }
 
-// Highest draw op z whose first solid opaque rectangle fills `cover` cleanly.
-pub(crate) fn opaque_cover_z(scene: SceneView<'_>, cover: Rect, scale: f32) -> usize {
-    if scene
-        .children()
-        .iter()
-        .any(|child| !scene.mesh(child).is_empty())
-    {
-        return 0;
-    }
+// Walks the draws from the last one down to the first whose whole-pixel
+// opaque solid rectangle fills `cover` cleanly. Returns the z of that draw, 0
+// without one, and pushes onto `above` the rectangles met before it.
+pub(crate) fn opaque_rects_down_to_cover(
+    scene: SceneView<'_>,
+    cover: Option<DeviceRect>,
+    scale: f32,
+    above: &mut Vec<(usize, DeviceRect)>,
+) -> usize {
     let effects = scene.effect_layers();
-    scene
-        .draw_ops()
-        .iter()
-        .rev()
-        .find_map(|op| {
-            let edges = opaque_solid_rect(scene, *op, scale)?;
-            let covers = edges.left <= cover.x
-                && edges.top <= cover.y
-                && edges.right >= cover.x + cover.width
-                && edges.bottom >= cover.y + cover.height;
-            if !covers {
-                return None;
-            }
-            let split = effects
+    for op in scene.draw_ops().iter().rev() {
+        let Some(edges) = opaque_solid_rect(scene, *op, scale) else {
+            continue;
+        };
+        let z = op.z_index();
+        if cover.is_some_and(|cover| edges.fill(cover))
+            && !effects
                 .iter()
-                .any(|effect| effect.z_start < op.z_index() && effect.z_end > op.z_index());
-            (!split).then_some(op.z_index())
-        })
-        .unwrap_or(0)
+                .any(|effect| effect.z_start < z && effect.z_end > z)
+        {
+            return z;
+        }
+        above.push((z, DeviceRect::from_rect(edges.rect())));
+    }
+    0
 }
 
 pub(crate) fn opaque_prefix(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Option<OpaquePrefix> {

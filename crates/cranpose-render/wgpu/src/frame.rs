@@ -30,7 +30,7 @@ use crate::{
     },
     geometry::{SegmentTransform, snap_delta_for_anchor},
     offscreen::OffscreenTarget,
-    opaque_prefix::{OpaquePrefix, PageFill, PrefixContext, opaque_cover_z, page_fill_color},
+    opaque_prefix::{OpaquePrefix, PageFill, PrefixContext, page_fill_color},
     pending_pipelines::RetainedPixels,
     render::{GpuRenderer, admission_gate::AdmissionGate},
     scene::{DrawOp, EffectLayer, draw_op_z},
@@ -81,7 +81,7 @@ impl DeviceRect {
         }
     }
 
-    fn from_rect(rect: Rect) -> Self {
+    pub(crate) fn from_rect(rect: Rect) -> Self {
         Self::from_tuple((rect.x, rect.y, rect.width, rect.height))
     }
 
@@ -1969,10 +1969,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let (layer, scale) = (pass.layer, pass.scale);
         let window = pass.window();
         let capture_bounds = pass.capture_bounds();
-        let cover_z =
-            capture_bounds.map_or(0, |cover| opaque_cover_z(layer, to_rect(cover), scale));
+        let cover_z = self.visible_events_into(pass, capture_bounds, events);
         (pass.start_z, pass.drawn_z) = (cover_z, cover_z);
-        self.visible_events_into(pass, cover_z, capture_bounds, events);
         self.resolve_foreground_batches(pass, events)?;
         if !self.renderer.ablation.stages {
             stages.reserve(layer.backdrop_layers().len());
