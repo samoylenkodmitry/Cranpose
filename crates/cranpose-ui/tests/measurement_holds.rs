@@ -12,7 +12,8 @@ use std::{cell::Cell, rc::Rc};
 
 use cranpose_core::rememberMutableStateOf;
 use cranpose_ui::{
-    AlignmentLines, Box, BoxSpec, Constraints, LayoutTree, Modifier, Row, RowSpec, Size, Text,
+    AlignmentLines, Box, BoxSpec, Constraints, Density, LayoutTree, Modifier, Row, RowSpec, Size,
+    Text, density::ProvideDensity,
 };
 use cranpose_ui_layout::{ConstraintsHold, Measurables, MeasurePolicy, MeasureScope};
 
@@ -420,4 +421,54 @@ fn a_changed_child_of_the_same_size_takes_the_new_room_of_its_kept_parents() {
         }
     }
     assert!(stale.is_empty(), "stale widths: {stale:?}");
+}
+
+// Room as wide as a padded glyph leaves the glyph less than its own width
+// where the sum of the two rounded down: the kept measurement and a fresh one
+// then differ in the last bit.
+#[test]
+fn a_padded_layout_in_room_of_its_own_size_lays_out_as_a_fresh_one() {
+    const DENSITY: f32 = 2.625;
+    let glyph = || Glyph {
+        baselines: Baselines::None,
+        holds: true,
+        runs: Rc::new(Cell::new(0)),
+    };
+    let screen = |padding: f32, glyph: Glyph| {
+        ProvideDensity(Density::new(DENSITY, 1.0), move || {
+            Box(
+                Modifier::empty()
+                    .padding(padding)
+                    .content_description("padded"),
+                BoxSpec::default(),
+                move || {
+                    cranpose_ui::Layout(
+                        Modifier::empty().content_description("glyph"),
+                        glyph.clone(),
+                        || {},
+                    );
+                },
+            );
+        });
+    };
+    let mut differences = Vec::new();
+    for pixels in 1..=64_u8 {
+        let padding = f32::from(pixels) / DENSITY;
+        let kept_glyph = glyph();
+        let mut kept = cranpose_ui::run_test_composition(move || {
+            screen(padding, kept_glyph.clone());
+        });
+        let own = rect(
+            &layout_composition(&mut kept, Size::new(400.0, 400.0)),
+            "padded",
+        );
+        let room = Size::new(own.2, own.3);
+        let mut fresh = cranpose_ui::run_test_composition(move || screen(padding, glyph()));
+        let kept = rect(&layout_composition(&mut kept, room), "glyph");
+        let fresh = rect(&layout_composition(&mut fresh, room), "glyph");
+        if kept != fresh {
+            differences.push(format!("{pixels} px: {kept:?}, fresh {fresh:?}"));
+        }
+    }
+    assert!(differences.is_empty(), "{differences:?}");
 }

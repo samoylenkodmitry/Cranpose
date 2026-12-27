@@ -29,7 +29,7 @@ type Words = [u32; PLAIN_WORDS_MAX];
 
 // Whether a link or policy is asked for its measurement hold.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum AskHold {
+pub(crate) enum AskHold {
     Skip,
     Compute,
 }

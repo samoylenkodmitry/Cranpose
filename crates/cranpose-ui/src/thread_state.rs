@@ -58,6 +58,8 @@ pub(crate) struct ThreadCells {
     pub(crate) cached_layout_env_static_epoch: Cell<u64>,
     pub(crate) cached_layout_env_host_epoch: Cell<u64>,
     pub(crate) cached_layout_env: Cell<crate::widgets::layout::LayoutEnvironment>,
+    pub(crate) direct_flex_measure:
+        Cell<Option<crate::layout::modifier_chain_measure::DirectFlexMeasureFn>>,
 }
 
 const _: () = assert!(!std::mem::needs_drop::<ThreadCells>());
@@ -88,6 +90,7 @@ impl ThreadCells {
             cached_layout_env_static_epoch: Cell::new(0),
             cached_layout_env_host_epoch: Cell::new(0),
             cached_layout_env: Cell::new(crate::widgets::layout::LayoutEnvironment::DEFAULT),
+            direct_flex_measure: Cell::new(None),
         }
     }
 }

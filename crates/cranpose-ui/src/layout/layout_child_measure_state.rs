@@ -19,8 +19,9 @@ mod parent_data;
 mod placements;
 
 pub(super) use bind::sync_layout_children_into;
+pub(in crate::layout) use layout_children::ChildPass;
+pub(super) use layout_children::LayoutChildren;
 use layout_children::ListAddress;
-pub(super) use layout_children::{ChildPass, LayoutChildren};
 pub(super) use parent_data::DeferredParentDataDrop;
 use parent_data::{
     flex_parent_data_entry, insert_parent_data_entry, remove_parent_data_entry,
@@ -38,7 +39,7 @@ pub(super) struct LayoutChildBinding<'a> {
 
 // Where the last measure of its parent left a child.
 #[derive(Clone, Copy)]
-pub(super) enum InParent {
+pub(in crate::layout) enum InParent {
     // The measure did not reach the child.
     Nowhere,
     Placed,
@@ -57,14 +58,14 @@ enum ChildMiss {
 // prior measure because an `IntrinsicSize` link hit its inner cache instead of
 // walking children again.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ReadIntrinsicsCarry {
+pub(in crate::layout) enum ReadIntrinsicsCarry {
     Fresh,
     KeepPrevious,
 }
 
 impl ReadIntrinsicsCarry {
     #[inline]
-    pub(super) const fn flag_mask(self) -> u32 {
+    pub(in crate::layout) const fn flag_mask(self) -> u32 {
         match self {
             Self::Fresh => FLAG_READ_INTRINSICS_THIS_PASS,
             Self::KeepPrevious => FLAG_READ_INTRINSICS_THIS_PASS | FLAG_READ_INTRINSICS,
@@ -209,12 +210,12 @@ impl LayoutChildMeasureState {
     }
 
     #[inline]
-    pub(super) fn measured_this_pass(&self) -> bool {
+    pub(in crate::layout) fn measured_this_pass(&self) -> bool {
         self.flag(FLAG_MEASURED_THIS_PASS)
     }
 
     #[inline]
-    pub(super) fn set_measured_this_pass(&self, value: bool) {
+    pub(in crate::layout) fn set_measured_this_pass(&self, value: bool) {
         self.set_flag(FLAG_MEASURED_THIS_PASS, value);
     }
 
@@ -256,7 +257,7 @@ impl LayoutChildMeasureState {
     // Ends the measure of the parent for the child, which stands at
     // `in_parent` from here on.
     #[inline]
-    pub(super) fn settle(&self, in_parent: InParent, read_mask: u32) {
+    pub(in crate::layout) fn settle(&self, in_parent: InParent, read_mask: u32) {
         let current = self.revision_and_flags.get();
         let read_intrinsics = if (current & read_mask) != 0 {
             FLAG_READ_INTRINSICS
@@ -280,7 +281,7 @@ impl LayoutChildMeasureState {
     }
 
     // The child the record is of.
-    pub(super) fn child_id(&self) -> NodeId {
+    pub(in crate::layout) fn child_id(&self) -> NodeId {
         self.node_id.get().unwrap_or_default()
     }
 
@@ -494,7 +495,7 @@ impl LayoutParts {
 
     // Places the child where its parent's placement says.
     #[inline]
-    pub(super) fn place_at(
+    pub(in crate::layout) fn place_at(
         &self,
         parent_id: NodeId,
         child_id: NodeId,
@@ -512,7 +513,7 @@ impl LayoutParts {
     // Counts the child unplaced in this pass: its parent's last measure
     // neither measured nor placed it, so the scene drops what it drew.
     #[inline]
-    fn unplace(&self, context: &AppContext) {
+    pub(in crate::layout) fn unplace(&self, context: &AppContext) {
         if self.layout_state().is_placed() {
             self.unplace_placed(context);
         }
@@ -559,7 +560,7 @@ impl LayoutParts {
     }
 
     #[inline]
-    pub(super) fn measure_cached(
+    pub(in crate::layout) fn measure_cached(
         self: &Rc<Self>,
         pass: &Rc<LayoutBuilderState>,
         pass_kind: ChildPass,

@@ -250,6 +250,11 @@ impl LayoutRuntimeState {
     }
 
     #[inline]
+    pub(super) fn flex_measure_policy(&self) -> Option<&super::policies::FlexMeasurePolicy> {
+        self.measure_policy.as_flex()
+    }
+
+    #[inline]
     pub(super) fn answered_sizes(&self) -> AnsweredSizes {
         self.measure_policy.answered_sizes()
     }
