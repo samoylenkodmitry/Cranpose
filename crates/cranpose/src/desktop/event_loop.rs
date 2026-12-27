@@ -186,8 +186,8 @@ use native_window_size::{DeclaredSize, sync_native_window_state_size, update_nat
 use native_window_wakes::native_window_wakes;
 use primary_pointer_poll::{PrimaryPointerGesturePollAction, primary_pointer_gesture_poll_action};
 use primary_surface::{
-    PrimarySurface, apply_primary_surface_resize, headless_requested_viewport,
-    primary_viewport_for_surface_size, surface_logical_viewport_size,
+    PrimarySurface, ResizeReason, headless_requested_viewport, primary_viewport_for_surface_size,
+    surface_logical_viewport_size,
 };
 use release_elsewhere::ReleaseElsewhere;
 #[cfg(feature = "robot")]
@@ -4615,29 +4615,24 @@ impl ApplicationHandler for App {
         }
         match event {
             WindowEvent::CloseRequested => self.begin_exit(event_loop),
-            WindowEvent::SurfaceResized(new_size) => {
-                apply_primary_surface_resize(
-                    app,
-                    &mut primary,
-                    new_size.width,
-                    new_size.height,
-                    &mut self.primary_surface_dirty,
-                    &mut self.primary_redraw_pending,
-                );
-            }
+            WindowEvent::SurfaceResized(s) => primary.apply_resize(
+                app,
+                s,
+                ResizeReason::SurfaceResized,
+                &mut self.primary_surface_dirty,
+                &mut self.primary_redraw_pending,
+            ),
             WindowEvent::ScaleFactorChanged {
                 scale_factor,
                 mut surface_size_writer,
             } => {
                 update_app_scale_factor(app, platform, scale_factor);
-
-                let new_size = window.surface_size();
-                let _ = surface_size_writer.request_surface_size(new_size);
-                apply_primary_surface_resize(
+                let s = window.surface_size();
+                let _ = surface_size_writer.request_surface_size(s);
+                primary.apply_resize(
                     app,
-                    &mut primary,
-                    new_size.width,
-                    new_size.height,
+                    s,
+                    ResizeReason::ScaleFactorChanged,
                     &mut self.primary_surface_dirty,
                     &mut self.primary_redraw_pending,
                 );

@@ -159,6 +159,28 @@ class ScanoutTest(unittest.TestCase):
         found = self.connectors({'card0-HDMI-A-1': ('connected', 'disabled')})
         self.assertFalse(linux.scans_out(found))
 
+    def test_wake_display_settles_only_when_waking_a_sleeping_output(self):
+        slept = []
+        with patch.object(linux.shutil, 'which', return_value='/usr/bin/xset'), \
+                patch.object(linux.subprocess, 'run') as run_cmd, \
+                patch.object(linux.time, 'sleep', side_effect=slept.append):
+            with patch.object(linux, 'outputs', return_value={
+                    'card0-DP-1': {'status': 'connected', 'enabled': 'enabled', 'dpms': 'Off'}}):
+                linux.wake_display(':0', '/tmp/xauth')
+            self.assertEqual(slept, [linux.DPMS_WAKE_SETTLE_S])
+            self.assertEqual(run_cmd.call_count, 2)
+
+            slept.clear()
+            with patch.object(linux, 'outputs', return_value={
+                    'card0-DP-1': {'status': 'connected', 'enabled': 'enabled', 'dpms': 'On'}}):
+                linux.wake_display(':0', '/tmp/xauth')
+            self.assertEqual(slept, [])
+
+            with patch.object(linux, 'outputs', return_value={
+                    'card0-DP-1': {'status': 'disconnected', 'enabled': 'disabled', 'dpms': 'Off'}}):
+                linux.wake_display(':0', '/tmp/xauth')
+            self.assertEqual(slept, [])
+
 
 class SummaryTest(unittest.TestCase):
     def test_a_start_counts_its_legs_whose_presents_outnumbered_their_updates(self):

@@ -315,14 +315,30 @@ def x_resources(display, xauthority):
                           env={**os.environ, 'DISPLAY': display, 'XAUTHORITY': xauthority}).stdout
 
 
+# How long a display needs after `xset dpms force on` for DisplayPort link
+# training and DRM/X11 vblank pacing to settle; launching a leg earlier can
+# stall its acquire/present by ~100 ms mid-start.
+DPMS_WAKE_SETTLE_S = 2.0
+
+
+def sleeping_output(found):
+    """Whether any connected, enabled output in `found` is powered down by DPMS."""
+    return any(state['status'] == 'connected' and state['enabled'] == 'enabled' and state.get('dpms', 'On') != 'On'
+               for state in found.values())
+
+
 def wake_display(display, xauthority):
     """Turns the monitor on and starts the X server's idle time again, as a
-    key press would, so power management keeps it on through the next leg."""
+    key press would, so power management keeps it on through the next leg.
+    When an output was powered down by DPMS, waits for it to settle."""
     if not shutil.which('xset'):
         return
+    waking = sleeping_output(outputs())
     environment = {**os.environ, 'DISPLAY': display, 'XAUTHORITY': xauthority}
     for command in (['xset', 'dpms', 'force', 'on'], ['xset', 's', 'reset']):
         subprocess.run(command, env=environment, capture_output=True, check=False)
+    if waking:
+        time.sleep(DPMS_WAKE_SETTLE_S)
 
 
 def xrandr_query(display, xauthority):
