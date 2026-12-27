@@ -172,15 +172,23 @@ fn empty_modifier_text_measures_updates_and_accepts_added_modifiers() {
         let tree = crate::layout::build_layout_tree_from_applier(&applier, root)
             .expect("layout tree")
             .expect("root layout");
-        assert_eq!(tree.root().children.len(), 2);
+        assert_eq!(
+            tree.root().children.len(),
+            2,
+            "column must hold both text children"
+        );
         (tree.root().children[0].rect, tree.root().children[1].rect)
     };
 
     let (first_initial, second_initial) = measure_children(&composition);
-    assert!(first_initial.width > 0.0 && first_initial.height > 0.0);
+    assert!(
+        first_initial.width > 0.0 && first_initial.height > 0.0,
+        "initial text must measure to a non-empty size"
+    );
     assert_eq!(
         (first_initial.width, first_initial.height),
-        (second_initial.width, second_initial.height)
+        (second_initial.width, second_initial.height),
+        "identical initial texts must measure identically"
     );
 
     label.set_value(String::from("T0001 wider text"));
@@ -188,10 +196,14 @@ fn empty_modifier_text_measures_updates_and_accepts_added_modifiers() {
         .reconcile(key, &mut content)
         .expect("text update reconcile");
     let (first_wide, second_after_update) = measure_children(&composition);
-    assert!(first_wide.width > first_initial.width);
+    assert!(
+        first_wide.width > first_initial.width,
+        "updated text must widen in place"
+    );
     assert_eq!(
         (second_after_update.width, second_after_update.height),
-        (second_initial.width, second_initial.height)
+        (second_initial.width, second_initial.height),
+        "unchanged sibling text must keep its size"
     );
 
     padded.set_value(true);
@@ -199,6 +211,12 @@ fn empty_modifier_text_measures_updates_and_accepts_added_modifiers() {
         .reconcile(key, &mut content)
         .expect("modifier transition reconcile");
     let (first_padded, _) = measure_children(&composition);
-    assert!((first_padded.width - (first_wide.width + 8.0)).abs() < 0.5);
-    assert!((first_padded.height - (first_wide.height + 8.0)).abs() < 0.5);
+    assert!(
+        (first_padded.width - (first_wide.width + 8.0)).abs() < 0.5,
+        "adding 4dp padding must add 8dp width"
+    );
+    assert!(
+        (first_padded.height - (first_wide.height + 8.0)).abs() < 0.5,
+        "adding 4dp padding must add 8dp height"
+    );
 }

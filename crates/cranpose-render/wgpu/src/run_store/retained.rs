@@ -111,7 +111,7 @@ pub(crate) fn upload_staged_subchunk<C: FrameCommandRecorder>(
         sides: &staged.sides,
     };
     let (subchunk, stats) = upload_retained_subchunk(
-        RetainedUploadTarget {
+        &RetainedUploadTarget {
             device,
             layout: &store.layout,
             mode: store.mode,

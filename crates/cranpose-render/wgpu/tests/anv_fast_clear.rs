@@ -376,7 +376,8 @@ fn verify_large_blended_over_clear(
             renderer
                 .render(sink_texture, sink_view, WIDTH, HEIGHT)
                 .expect("large-blended prime render succeeds"),
-            PresentOutcome::Presented
+            PresentOutcome::Presented,
+            "large-blended round {round}: prime render must present"
         );
         renderer.scene_mut().describe(&large_blended);
         let frame = renderer
@@ -384,7 +385,8 @@ fn verify_large_blended_over_clear(
             .expect("large-blended capture succeeds");
         assert_eq!(
             renderer.last_frame_stats().expect("stats").composite_passes,
-            0
+            0,
+            "large-blended round {round}: ANV pre-clear must not increment composite_passes"
         );
         check_region(
             &frame.pixels,
@@ -449,7 +451,8 @@ fn verify_many_ops_after_cover(
             renderer
                 .render(sink_texture, sink_view, WIDTH, HEIGHT)
                 .expect("many-ops prime render succeeds"),
-            PresentOutcome::Presented
+            PresentOutcome::Presented,
+            "many-ops round {round}: prime render must present"
         );
         renderer.scene_mut().describe(&many_after_cover);
         let frame = renderer
@@ -457,7 +460,8 @@ fn verify_many_ops_after_cover(
             .expect("many-ops capture succeeds");
         assert_eq!(
             renderer.last_frame_stats().expect("stats").composite_passes,
-            0
+            0,
+            "many-ops round {round}: ANV pre-clear must not increment composite_passes"
         );
         check_region(
             &frame.pixels,

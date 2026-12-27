@@ -426,13 +426,13 @@ pub(crate) struct RetainedUploadTarget<'a> {
 // Packs staged shape tables into one vertex buffer and one table buffer on the
 // GPU, compatible with both storage and WebGL 2 uniform buffer modes.
 pub(crate) fn upload_retained_subchunk<C: FrameCommandRecorder>(
-    target: RetainedUploadTarget<'_>,
+    target: &RetainedUploadTarget<'_>,
     cache: &mut RetainedPassCache,
     tables: StagedSubchunkTables<'_>,
     draws: Vec<RunDrawCall>,
     recorder: &mut C,
 ) -> (RetainedArenaSubchunk, FrameCommandStats) {
-    let RetainedUploadTarget {
+    let &RetainedUploadTarget {
         device,
         layout,
         mode,
