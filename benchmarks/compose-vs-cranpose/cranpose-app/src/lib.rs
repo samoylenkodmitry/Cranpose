@@ -346,7 +346,7 @@ fn ScenarioScreen(launch: Launch) {
         }
         Scenario::Charts => screens::charts::ChartsScreen(launch.charts),
         Scenario::Counters => {
-            screens::counters::CountersScreen(launch.tile_columns, launch.tile_rows);
+            screens::gauntlet::GauntletScreen(screens::gauntlet::GauntletLoad::new(10));
         }
         Scenario::Article => screens::article::ArticleScreen(launch.article),
         Scenario::Flings => screens::flings::FlingsScreen(launch.flings),
