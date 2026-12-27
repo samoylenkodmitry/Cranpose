@@ -1,6 +1,6 @@
-// The list of a parent's children, whose records name the list.
+// The list of a parent's children, stored inline inside `LayoutRuntimeState`.
 
-use std::{num::NonZeroUsize, ptr::NonNull, rc::Rc};
+use std::rc::Rc;
 
 use cranpose_core::NodeId;
 use smallvec::SmallVec;
@@ -20,19 +20,15 @@ pub(in crate::layout) enum ChildPass {
     Intrinsics,
 }
 
-// Where a list of children stands, to tell it from another list. Nothing
-// reads through the address.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct ListAddress(NonZeroUsize);
-
 // The children of a node as its last pass bound them, in their order. Up to
-// two children fit inline in the 24-byte `SmallVec` header.
+// two children fit inline in the 24-byte `SmallVec` header inside
+// `LayoutRuntimeState` with no heap allocation; 3+ spill to the `SmallVec`'s
+// own buffer.
 //
-// A record names a list only while the list holds the child: the list takes a
-// child in before the record names it, and releases the record before it lets
-// the child go. So no record names a list that is gone, whose address may
-// come back with another one. Each change goes through the methods here, and
-// the list stands in its own box and never moves.
+// Each child's `LayoutChildMeasureState` names its parent by `NodeId` (rather
+// than a heap address), and `LayoutNode::drop` / `release_for_recycle` clear
+// bound child records before the parent's `NodeId` can be reused.
+#[derive(Default)]
 pub(in crate::layout) struct LayoutChildren {
     list: SmallVec<[Rc<LayoutParts>; 2]>,
 }
@@ -43,34 +39,40 @@ const _: () = assert!(
 );
 
 impl LayoutChildren {
-    pub(in crate::layout) fn with_capacity(count: usize) -> Box<Self> {
-        Box::new(Self {
-            list: SmallVec::with_capacity(count),
-        })
-    }
-
-    #[inline]
-    fn address(&self) -> ListAddress {
-        ListAddress(NonNull::from(self).addr())
-    }
-
     #[inline]
     pub(super) fn as_slice(&self) -> &[Rc<LayoutParts>] {
         &self.list
     }
 
-    // Whether the child at `position` is still bound to `child_id` with
-    // up-to-date parent data.
     #[inline]
-    pub(super) fn is_still_bound(&self, (position, child_id): (usize, NodeId)) -> bool {
+    pub(super) fn reserve_for(&mut self, count: usize) {
+        if count > self.list.capacity() {
+            if self.list.is_empty() {
+                self.list.reserve_exact(count);
+            } else {
+                self.list.reserve(count - self.list.len());
+            }
+        }
+    }
+
+    // Whether the child at `position` is still bound to `child_id` under
+    // `parent_id` with up-to-date parent data.
+    #[inline]
+    pub(super) fn is_still_bound(
+        &self,
+        parent_id: NodeId,
+        (position, child_id): (usize, NodeId),
+    ) -> bool {
         self.list
             .get(position)
-            .is_some_and(|child| child.is_still_bound((child_id, self.address())))
+            .is_some_and(|child| child.is_still_bound((child_id, parent_id)))
     }
 
     // Binds the child `child_id`, as `binding` reads it, at `position`.
+    #[inline]
     pub(in crate::layout) fn bind(
         &mut self,
+        parent_id: NodeId,
         (position, child_id): (usize, NodeId),
         binding: LayoutChildBinding<'_>,
         dropped_data: &mut DeferredParentDataDrop,
@@ -81,7 +83,7 @@ impl LayoutChildren {
         } else if !Rc::ptr_eq(&self.list[position], parts) {
             self.move_or_insert(position, parts);
         }
-        parts.bind_child((child_id, self.address()), binding, dropped_data);
+        parts.bind_child((child_id, parent_id), binding, dropped_data);
     }
 
     // Puts `parts`, a child's, at `position`: from further on, where the
@@ -104,43 +106,51 @@ impl LayoutChildren {
     // Lets go of the children from `len` on. Inlined: a bind nearly always
     // keeps every child.
     #[inline]
-    pub(super) fn truncate(&mut self, len: usize, dropped_data: &mut DeferredParentDataDrop) {
+    pub(super) fn truncate(
+        &mut self,
+        parent_id: NodeId,
+        len: usize,
+        dropped_data: &mut DeferredParentDataDrop,
+    ) {
         if len < self.list.len() {
-            self.release_from(len, |old| dropped_data.defer(old));
+            self.release_from(parent_id, len, |old| dropped_data.defer(old));
         }
     }
 
     // Lets go of every child. The list keeps its room for up to `kept_room`
     // children.
-    pub(super) fn release_all(&mut self, kept_room: usize) {
-        self.release_from(0, drop);
+    pub(super) fn release_all(&mut self, parent_id: Option<NodeId>, kept_room: usize) {
+        if let Some(parent_id) = parent_id {
+            if !self.list.is_empty() {
+                self.release_from(parent_id, 0, drop);
+            }
+        } else {
+            self.list.clear();
+        }
         if self.list.capacity() > kept_room {
             self.list = SmallVec::new();
         }
     }
 
     // Lets go of the children from `len` on: each record that still names
-    // this list starts over. A record leaves with its child, so a panic in
+    // `parent_id` starts over. A record leaves with its child, so a panic in
     // between leaves the rest to the next release.
     #[inline(never)]
-    fn release_from(&mut self, len: usize, mut dropped: impl FnMut(SharedParentData)) {
-        let address = self.address();
+    fn release_from(
+        &mut self,
+        parent_id: NodeId,
+        len: usize,
+        mut dropped: impl FnMut(SharedParentData),
+    ) {
         while self.list.len() > len {
             let Some(child) = self.list.last() else {
                 break;
             };
-            let old = child.record().release_from(address);
+            let old = child.record().release_from(parent_id);
             self.list.pop();
             if let Some(old) = old {
                 dropped(old);
             }
         }
-    }
-}
-
-// The records must not outlive the address that they name.
-impl Drop for LayoutChildren {
-    fn drop(&mut self) {
-        self.release_from(0, drop);
     }
 }

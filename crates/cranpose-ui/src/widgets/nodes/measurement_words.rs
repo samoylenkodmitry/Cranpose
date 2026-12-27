@@ -1,5 +1,7 @@
 //! A measurement in the words that a node's cache keeps in place.
 
+use std::cell::Cell;
+
 use cranpose_ui_layout::{AlignmentLines, AxisHold, BoundRange, Constraints, ConstraintsHold};
 
 use crate::{
@@ -229,7 +231,7 @@ impl AxisForm {
     }
 }
 
-const VALUES: usize = 3;
+const VALUES: usize = 2;
 
 // The values that the forms of a hold name, in the order in which they name
 // them, in front of the baselines.
@@ -406,8 +408,8 @@ pub(super) struct MeasurementWords {
 }
 
 const _: () = assert!(
-    size_of::<MeasurementWords>() == 24,
-    "MeasurementWords stays 24 B"
+    size_of::<MeasurementWords>() == 20,
+    "MeasurementWords stays 20 B"
 );
 
 impl Default for MeasurementWords {
@@ -554,41 +556,13 @@ impl MeasurementWords {
     }
 
     #[inline]
-    pub(super) fn alignment_lines(self) -> AlignmentLines {
-        let last = Some(self.values[VALUES - 1]);
-        match self.baselines() {
-            0 => AlignmentLines::default(),
-            1 => AlignmentLines::new(last, last),
-            _ => AlignmentLines::new(Some(self.values[VALUES - 2]), last),
-        }
-    }
-
-    #[inline]
-    pub(super) fn key(self) -> Key {
+    fn key(self) -> Key {
         let [width, height] = self.lengths;
         Key {
             width,
             height,
             fixed: self.fixed,
         }
-    }
-
-    // The measurement under `key`, which it holds for. A form names a bound
-    // of the key only where the hold has that value alone, so it reads the
-    // same under either.
-    #[inline]
-    pub(super) fn moved_to(self, key: Key) -> Self {
-        Self {
-            lengths: [key.width, key.height],
-            fixed: key.fixed,
-            ..self
-        }
-    }
-
-    // The measurement for its key alone.
-    pub(super) fn without_hold(mut self) -> Self {
-        self.contents.0 &= !Contents::ANY_HOLD.0;
-        self
     }
 
     #[inline]
@@ -616,29 +590,6 @@ impl MeasurementWords {
         }
     }
 
-    // How the words tell whether the measurement holds for a query.
-    #[inline]
-    pub(super) fn hold_forms(self) -> HoldForms {
-        if !self.contents.has(Contents::HOLD) {
-            HoldForms::None
-        } else if AxisForm::are_sized(self.width, self.height) {
-            HoldForms::Sized
-        } else {
-            HoldForms::WithValues
-        }
-    }
-
-    // Whether the measurement of `size`, whose hold is `Sized`, holds for
-    // `query`.
-    #[inline]
-    pub(super) fn sized_hold_contains(self, query: Constraints, size: Size) -> bool {
-        let (key, (width, height)) = (self.key(), axes(query));
-        self.width.sized_contains(width, key.width(), size.width)
-            && self
-                .height
-                .sized_contains(height, key.height(), size.height)
-    }
-
     // The same for a hold of any forms.
     #[inline]
     pub(super) fn hold_contains(self, query: Constraints, size: Size) -> bool {
@@ -646,5 +597,166 @@ impl MeasurementWords {
         let mut values = self.values();
         values.next_axis_contains(self.width, width, key.width(), size.width)
             && values.next_axis_contains(self.height, height, key.height(), size.height)
+    }
+}
+
+// Cell-backed view of `MeasurementWords` split by field so hot cache queries
+// read only `contents` and `key` without copying `values`.
+pub(super) struct MeasurementWordsCells {
+    lengths: Cell<[f32; 2]>,
+    values: Cell<[f32; VALUES]>,
+    fixed: Cell<Fixed>,
+    width: Cell<AxisForm>,
+    height: Cell<AxisForm>,
+    contents: Cell<Contents>,
+}
+
+const _: () = assert!(
+    size_of::<MeasurementWordsCells>() == 20,
+    "MeasurementWordsCells stays 20 B"
+);
+
+impl Default for MeasurementWordsCells {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            lengths: Cell::new([0.0; 2]),
+            values: Cell::new([0.0; VALUES]),
+            fixed: Cell::new(Fixed::default()),
+            width: Cell::new(AxisForm::SIZED),
+            height: Cell::new(AxisForm::SIZED),
+            contents: Cell::new(Contents::default()),
+        }
+    }
+}
+
+impl MeasurementWordsCells {
+    #[inline]
+    pub(super) fn get(&self) -> MeasurementWords {
+        MeasurementWords {
+            lengths: self.lengths.get(),
+            values: self.values.get(),
+            fixed: self.fixed.get(),
+            width: self.width.get(),
+            height: self.height.get(),
+            contents: self.contents.get(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn set(&self, words: MeasurementWords) {
+        self.lengths.set(words.lengths);
+        self.values.set(words.values);
+        self.fixed.set(words.fixed);
+        self.width.set(words.width);
+        self.height.set(words.height);
+        self.contents.set(words.contents);
+    }
+
+    #[inline]
+    pub(super) fn clear(&self) {
+        self.lengths.set([0.0; 2]);
+        self.fixed.set(Fixed::default());
+        self.contents.set(Contents::default());
+    }
+
+    #[inline]
+    pub(super) fn contents(&self) -> Contents {
+        self.contents.get()
+    }
+
+    #[inline]
+    pub(super) fn key(&self) -> Key {
+        let [width, height] = self.lengths.get();
+        Key {
+            width,
+            height,
+            fixed: self.fixed.get(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn move_key(&self, key: Key) {
+        self.lengths.set([key.width, key.height]);
+        self.fixed.set(key.fixed);
+    }
+
+    #[inline]
+    pub(super) fn clear_hold(&self) {
+        let mut contents = self.contents.get();
+        contents.0 &= !Contents::ANY_HOLD.0;
+        self.contents.set(contents);
+    }
+
+    #[inline]
+    pub(super) fn alignment_lines(&self) -> AlignmentLines {
+        let contents = self.contents.get();
+        if !contents.has(Contents::ONE_BASELINE) && !contents.has(Contents::TWO_BASELINES) {
+            return AlignmentLines::default();
+        }
+        let values = self.values.get();
+        let last = Some(values[VALUES - 1]);
+        if contents.has(Contents::TWO_BASELINES) {
+            AlignmentLines::new(Some(values[VALUES - 2]), last)
+        } else {
+            AlignmentLines::new(last, last)
+        }
+    }
+
+    #[inline]
+    pub(super) fn hold_forms(&self) -> HoldForms {
+        if !self.contents.get().has(Contents::HOLD) {
+            HoldForms::None
+        } else if AxisForm::are_sized(self.width.get(), self.height.get()) {
+            HoldForms::Sized
+        } else {
+            HoldForms::WithValues
+        }
+    }
+
+    #[inline]
+    pub(super) fn sized_hold_contains(&self, query: Constraints, size: Size) -> bool {
+        let (key, (width, height)) = (self.key(), axes(query));
+        self.width
+            .get()
+            .sized_contains(width, key.width(), size.width)
+            && self
+                .height
+                .get()
+                .sized_contains(height, key.height(), size.height)
+    }
+
+    #[inline]
+    pub(super) fn store_without_hold(
+        &self,
+        constraints: Constraints,
+        measured: &MeasuredNode,
+    ) -> bool {
+        let Some(key) = Key::of(constraints) else {
+            return false;
+        };
+        let Point { x, y } = measured.offset;
+        if x.to_bits() != 0 || y.to_bits() != 0 || measured.own_size != OwnSize::AsSeen {
+            return false;
+        }
+        let mut contents = Contents::default();
+        let lines = measured.alignment_lines;
+        match (lines.first_baseline(), lines.last_baseline()) {
+            (None, None) => {}
+            (Some(first), Some(last)) => {
+                if first.to_bits() == last.to_bits() {
+                    self.values.set([0.0, last]);
+                    contents.insert(Contents::ONE_BASELINE);
+                } else {
+                    self.values.set([first, last]);
+                    contents.insert(Contents::TWO_BASELINES);
+                }
+            }
+            _ => return false,
+        }
+        self.lengths.set([key.width, key.height]);
+        self.fixed.set(key.fixed);
+        self.contents.set(contents);
+        true
     }
 }

@@ -61,6 +61,7 @@ impl LayoutBuilderState {
             sync_layout_children_into(
                 applier,
                 node,
+                node.node_id().unwrap_or_default(),
                 parts,
                 &mut runtime_state,
                 dropped_parent_data,

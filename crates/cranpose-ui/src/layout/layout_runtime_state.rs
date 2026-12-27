@@ -145,8 +145,8 @@ pub(super) enum NextLayoutChild {
 }
 
 pub(crate) struct LayoutRuntimeState {
-    // `None` until the node first binds a child: most nodes are leaves.
-    pub(super) children: Option<Box<LayoutChildren>>,
+    // Up to two children fit inline; 3+ spill to the `SmallVec`'s own buffer.
+    pub(super) children: LayoutChildren,
     pub(super) coordinator_chain: CoordinatorChain,
     pub(super) measure_policy: StoredMeasurePolicy,
 }
@@ -154,7 +154,7 @@ pub(crate) struct LayoutRuntimeState {
 impl LayoutRuntimeState {
     pub(crate) fn new(measure_policy: StoredMeasurePolicy) -> Self {
         Self {
-            children: None,
+            children: LayoutChildren::default(),
             coordinator_chain: CoordinatorChain::default(),
             measure_policy,
         }
@@ -163,8 +163,8 @@ impl LayoutRuntimeState {
     // Lets go of what the node held, as it leaves the tree for the recycle
     // pool: its children, its coordinators and its measure policy. The
     // children's list keeps its room for the node that comes in.
-    pub(crate) fn release_for_recycle(&mut self) {
-        self.release_children();
+    pub(crate) fn release_for_recycle(&mut self, parent_id: Option<cranpose_core::NodeId>) {
+        self.release_children(parent_id);
         self.coordinator_chain.clear_rare_inner_size();
         self.coordinator_chain = CoordinatorChain::default();
         self.measure_policy = StoredMeasurePolicy::empty();

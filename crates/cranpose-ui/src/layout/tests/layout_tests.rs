@@ -2079,7 +2079,8 @@ fn parent_data_uses_resolved_layout_properties() {
     let node_id = applier.create(Box::new(layout_node));
     let context = crate::render_state::require_current_app_context("a layout test");
     let builder = LayoutBuilder::new_with_epoch(ApplierHandle::new(applier), 1, &context);
-    let mut children = LayoutChildren::with_capacity(1);
+    let mut children = LayoutChildren::default();
+    let parent_id = NodeId(999);
     let state = builder
         .state
         .applier
@@ -2088,6 +2089,7 @@ fn parent_data_uses_resolved_layout_properties() {
             let parts = Rc::clone(node.layout_parts());
             let mut dropped_parent_data = DeferredParentDataDrop::default();
             children.bind(
+                parent_id,
                 (0, node_id),
                 LayoutChildBinding {
                     parts: &parts,

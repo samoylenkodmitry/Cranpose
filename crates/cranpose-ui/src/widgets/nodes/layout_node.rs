@@ -925,9 +925,15 @@ impl LayoutNode {
 
 impl Drop for LayoutNode {
     fn drop(&mut self) {
-        self.parts.cache().advance_revision();
+        let cache = self.parts.cache();
+        let had_children = cache.has_children() || cache.children_dirty();
+        cache.advance_revision();
         self.parts.mark_all_sync_dirty();
-        if let (Some(id), Some(owner_context_id)) = (self.id.get(), self.owner_context_id.get()) {
+        let id = self.id.get();
+        if had_children {
+            self.parts.release_children_for(id.unwrap_or_default());
+        }
+        if let (Some(id), Some(owner_context_id)) = (id, self.owner_context_id.get()) {
             unregister_layout_node(owner_context_id, id);
         }
     }

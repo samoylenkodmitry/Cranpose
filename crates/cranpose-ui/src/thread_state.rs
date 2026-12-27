@@ -116,6 +116,9 @@ pub(crate) struct UiThreadState {
     pub(crate) empty_slices: OnceCell<Rc<ModifierNodeSlices>>,
     pub(crate) spare_modifier_slices: Cell<Option<Rc<ModifierNodeSlices>>>,
     pub(crate) recent_policies: RecentPolicies,
+    // Sparse cold measurement payloads (`ColdMeasurement`) keyed by `NodeCache` address.
+    pub(crate) cold_measurements:
+        RefCell<FixedHashMap<usize, Box<crate::widgets::nodes::ColdMeasurement>>>,
     // The parts every layout node shell of the thread shares.
     pub(crate) shell_parts: OnceCell<Rc<crate::widgets::nodes::LayoutParts>>,
     // Interned non-default layout-node densities (`0` is `Density::default()`,
@@ -159,6 +162,7 @@ impl UiThreadState {
             empty_slices: OnceCell::new(),
             spare_modifier_slices: Cell::new(None),
             recent_policies: RecentPolicies::new(),
+            cold_measurements: RefCell::new(fixed_hash_map()),
             shell_parts: OnceCell::new(),
             node_densities_fast: [Cell::new(None), Cell::new(None)],
             node_densities_extra: RefCell::new(Vec::new()),
