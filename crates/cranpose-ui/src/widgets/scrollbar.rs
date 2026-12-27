@@ -192,13 +192,20 @@ fn scroll_to_visual_progress(adapter: &ScrollbarAdapter, visual_progress: f32) {
     }
 }
 
-fn drag_adapter_by(adapter: &ScrollbarAdapter, delta: f32, track: f32, bounds: ThumbBounds) {
+// Moves the thumb by `delta` and returns the part of it past an end of the
+// track. The next move of the drag takes that part back first, so the pointer
+// finds the thumb where it held it.
+fn drag_adapter_by(adapter: &ScrollbarAdapter, delta: f32, track: f32, bounds: ThumbBounds) -> f32 {
     let Some((geometry, metrics, reverse_layout)) = adapter_thumb(adapter, bounds, false) else {
-        return;
+        return 0.0;
     };
-    let scroll = content_delta_for_thumb_drag(delta, track, geometry, metrics.max_offset);
+    let travel = (track * (1.0 - geometry.length)).max(0.0);
+    let start = geometry.offset * track;
+    let target = (start + delta).clamp(0.0, travel);
+    let past_end = start + delta - target;
+    let scroll = content_delta_for_thumb_drag(target - start, track, geometry, metrics.max_offset);
     if scroll == 0.0 {
-        return;
+        return past_end;
     }
     match adapter {
         ScrollbarAdapter::Scroll(state) => {
@@ -206,17 +213,14 @@ fn drag_adapter_by(adapter: &ScrollbarAdapter, delta: f32, track: f32, bounds: T
         }
         ScrollbarAdapter::LazyList(state) => {
             if scroll.abs() > LAZY_DIRECT_DRAG_LIMIT {
-                let travel = track * (1.0 - geometry.length);
-                if travel > 0.0 {
-                    let next_offset = (geometry.offset * track + delta).clamp(0.0, travel);
-                    scroll_to_visual_progress(adapter, next_offset / travel);
-                }
+                scroll_to_visual_progress(adapter, target / travel);
             } else {
                 let lazy_delta = if reverse_layout { scroll } else { -scroll };
                 state.dispatch_scroll_delta(lazy_delta);
             }
         }
     }
+    past_end
 }
 
 fn along(size: Size, axis: Axis) -> f32 {
@@ -393,6 +397,7 @@ pub fn Scrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
                         .await_pointer_event_scope(|await_scope| async move {
                             let mut active_pointer: Option<PointerId> = None;
                             let mut last_pos = 0.0_f32;
+                            let mut past_end = 0.0_f32;
                             loop {
                                 let event = await_scope.await_pointer_event().await;
                                 // Read at each event, as a drag outlives a new length of the track.
@@ -406,8 +411,7 @@ pub fn Scrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
                                         else {
                                             continue;
                                         };
-                                        let pos =
-                                            axis_coord(event.position, axis).clamp(0.0, track);
+                                        let pos = axis_coord(event.position, axis);
                                         let thumb_start = geometry.offset * track;
                                         let thumb_extent = geometry.length * track;
                                         let travel = track - thumb_extent;
@@ -420,18 +424,23 @@ pub fn Scrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
                                         }
                                         active_pointer = Some(event.id);
                                         last_pos = pos;
+                                        past_end = 0.0;
                                         dragging.set(true);
                                         event.consume();
                                     }
                                     PointerEventKind::Move if active_pointer == Some(event.id) => {
-                                        let pos =
-                                            axis_coord(event.position, axis).clamp(0.0, track);
+                                        let pos = axis_coord(event.position, axis);
                                         let delta = pos - last_pos;
                                         last_pos = pos;
                                         if delta != 0.0 {
                                             let current = current_adapter.value();
                                             let bounds = current_spec.value().thumb_bounds(track);
-                                            drag_adapter_by(&current, delta, track, bounds);
+                                            past_end = drag_adapter_by(
+                                                &current,
+                                                past_end + delta,
+                                                track,
+                                                bounds,
+                                            );
                                         }
                                         event.consume();
                                     }
