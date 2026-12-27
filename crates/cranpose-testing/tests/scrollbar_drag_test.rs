@@ -109,6 +109,41 @@ fn a_horizontal_drag_goes_on_when_the_window_gets_narrower() {
     assert_a_drag_outlives_a_new_length(Axis::Horizontal);
 }
 
+// The thumb is 24 points long on a track of 200, so it travels 176. The
+// pointer holds it 5 points from its start.
+fn assert_the_thumb_stays_under_the_pointer(axis: Axis) {
+    let (mut robot, scroll) = scrolled_content(axis);
+    let end = CONTENT - 200.0;
+    let expect_at = |robot: &mut Robot, to: f32, content: f32| {
+        move_along(robot, axis, to);
+        let value = scroll.value();
+        assert!(
+            (value - content).abs() < 1.0,
+            "{axis:?}: the pointer at {to} holds the content at {value}, not at {content}"
+        );
+    };
+    expect_at(&mut robot, 5.0, 0.0);
+    robot.mouse_down();
+    expect_at(&mut robot, 93.0, end / 2.0);
+    expect_at(&mut robot, 230.0, end);
+    expect_at(&mut robot, 185.0, end);
+    expect_at(&mut robot, 93.0, end / 2.0);
+    expect_at(&mut robot, -40.0, 0.0);
+    expect_at(&mut robot, 2.0, 0.0);
+    expect_at(&mut robot, 93.0, end / 2.0);
+    robot.mouse_up();
+}
+
+#[test]
+fn a_vertical_thumb_comes_back_under_the_pointer_from_past_both_ends() {
+    assert_the_thumb_stays_under_the_pointer(Axis::Vertical);
+}
+
+#[test]
+fn a_horizontal_thumb_comes_back_under_the_pointer_from_past_both_ends() {
+    assert_the_thumb_stays_under_the_pointer(Axis::Horizontal);
+}
+
 #[test]
 fn a_press_on_a_shorter_track_jumps_by_its_new_length() {
     let (mut robot, scroll) = scrolled_content(Axis::Vertical);
