@@ -501,7 +501,8 @@ impl ShapePipelineKey {
     }
 
     // The key of the pipeline that draws this one's records: the program of
-    // rounded clips draws flat solid fills under a rect clip too.
+    // rounded clips draws flat solid fills under a rect clip too, and on wasm
+    // the dithered rounded path-slice program draws undithered ones too.
     pub(crate) fn drawn_with(self) -> Self {
         PackedShapeKey::unpack(PackedShapeKey::from(self).bits()).unwrap_or(self)
     }

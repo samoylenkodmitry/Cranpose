@@ -356,3 +356,47 @@ fn every_shape_program_lowers_to_webgl_with_its_decided_branches_removed() {
         }
     }
 }
+
+#[test]
+fn undithered_rounded_path_slices_widen_only_on_wasm() {
+    use cranpose_ui_graphics::FRAGMENT_KIND_TRAPEZOID;
+
+    let path_segment = |vertex_gradient: bool| RecordSegment {
+        kinds: 1 << FRAGMENT_KIND_TRAPEZOID,
+        ..fill_segment(false, vertex_gradient, false)
+    };
+    let slice_key =
+        |clip: SegmentClip, vertex_gradient: bool, turns: ShapeTurns| ShapePipelineKey {
+            blend_mode: BlendMode::SrcOver,
+            tier: RunTier::Arena,
+            variant: ShapeVariant::of_segment(
+                &path_segment(vertex_gradient),
+                clip,
+                ShapeAblation::default(),
+                false,
+                (turns == ShapeTurns::None, true),
+            ),
+            turns,
+            depth: ShapeDepth::Off,
+        };
+
+    let undithered_rounded = slice_key(SegmentClip::Rounded, false, ShapeTurns::None);
+    let dithered_rounded = slice_key(SegmentClip::Rounded, true, ShapeTurns::None);
+    assert_ne!(undithered_rounded, dithered_rounded);
+    let expected = if cfg!(target_arch = "wasm32") {
+        dithered_rounded
+    } else {
+        undithered_rounded
+    };
+    assert_eq!(undithered_rounded.drawn_with(), expected);
+    assert_eq!(dithered_rounded.drawn_with(), dithered_rounded);
+
+    // Non-rounded clips and turned slices keep their own undithered pipelines everywhere.
+    for other in [
+        slice_key(SegmentClip::Untested, false, ShapeTurns::None),
+        slice_key(SegmentClip::Tested, false, ShapeTurns::None),
+        slice_key(SegmentClip::Rounded, false, ShapeTurns::All),
+    ] {
+        assert_eq!(other.drawn_with(), other, "{other:?}");
+    }
+}

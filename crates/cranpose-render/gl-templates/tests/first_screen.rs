@@ -23,6 +23,24 @@ fn fields(mut file: &str, count: usize) -> Option<Vec<&str>> {
 }
 
 #[test]
+fn constant_free_built_in_stages_emit_exact_first_screen_glsl() {
+    let stages = "\
+412x915|app|GLYPH_ATLAS|glyph_atlas_aligned_vs_main|glyph_atlas_aligned_fs_main|
+412x915|app|GLYPH_ATLAS|glyph_atlas_turned_vs_main|glyph_atlas_fs_main|
+412x915|app|RRECT_SHADOW|rrect_shadow_vs_main|rrect_shadow_fs_main|
+412x915|app|IMAGE|image_rounded_vs_main|image_rounded_fs_main|";
+    let file = first_screen_glsl(&MODULES, SOURCES_KEY, stages).unwrap();
+    let head = fields(&file, 5).unwrap();
+    assert_eq!(head[1], "app");
+    assert_eq!(head[2], "4");
+    assert_eq!(
+        head[3],
+        "GLYPH_ATLAS|glyph_atlas_aligned_vs_main|glyph_atlas_aligned_fs_main|"
+    );
+    assert_eq!(head[4], "412x915");
+}
+
+#[test]
 fn a_stage_of_a_module_the_framework_lacks_fails_the_file() {
     let error = first_screen_glsl(&MODULES, SOURCES_KEY, "1x1|app|RETIRED|vs|fs|").unwrap_err();
     assert!(error.contains("RETIRED"), "{error}");
