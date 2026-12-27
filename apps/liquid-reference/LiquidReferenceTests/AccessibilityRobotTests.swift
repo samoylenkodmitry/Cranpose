@@ -9,13 +9,17 @@ final class AccessibilityRobotTests: RobotTestCase {
         device.appearance = .dark
         let app = launch()
         defer { capture(app, "system-appearance") }
-        XCTAssertTrue(named("Dark theme", in: app).waitForExistence(timeout: 5))
+        func showsTheme(_ value: String) -> Bool {
+            let heading = NSPredicate(format: "label == %@ AND value == %@", "Accessibility robot", value)
+            return app.descendants(matching: .any).matching(heading).firstMatch.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(showsTheme("Dark theme"))
         app.buttons["Increase"].tap()
         XCTAssertTrue(named("Action count: 1", in: app).waitForExistence(timeout: 5))
         device.appearance = .light
-        XCTAssertTrue(named("Light theme", in: app).waitForExistence(timeout: 5))
+        XCTAssertTrue(showsTheme("Light theme"))
         device.appearance = .dark
-        XCTAssertTrue(named("Dark theme", in: app).waitForExistence(timeout: 5))
+        XCTAssertTrue(showsTheme("Dark theme"))
         XCTAssertTrue(named("Action count: 1", in: app).exists)
     }
 
