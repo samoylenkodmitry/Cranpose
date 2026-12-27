@@ -8,24 +8,223 @@
 //!
 //! The thumb geometry is [`crate::scrollbar`], shared with the curved indicator
 //! a round watch draws, so both answer "how long is the thumb and where does it
-//! sit" the same way. The drag is [`Modifier::draggable`], so pulling a thumb
-//! obeys the same touch slop and axis locking as scrolling the content itself.
+//! sit" the same way. Pressing on the track jumps to that position, and dragging
+//! tracks the pointer directly for both [`ScrollState`] and [`LazyListState`].
 
-use cranpose_core::NodeId;
+use cranpose_core::{NodeId, rememberMutableStateOf, rememberUpdatedState};
+use cranpose_foundation::{
+    PointerEventKind, PointerId,
+    lazy::{LazyListLayoutInfo, LazyListState},
+};
 use cranpose_ui_graphics::{Brush, Color, CornerRadii, DrawScope, Point, Rect, Size};
 use cranpose_ui_layout::Axis;
 
 use crate::{
     composable,
-    draggable::rememberDraggableState,
     modifier::Modifier,
-    scroll::ScrollState,
-    scrollbar::{ThumbBounds, content_delta_for_thumb_drag},
+    scroll::{ScrollMetrics, ScrollState},
+    scrollbar::{ThumbBounds, ThumbGeometry, content_delta_for_thumb_drag, thumb_geometry},
     widgets::{
         BoxWithConstraints, Canvas,
         scopes::{BoxWithConstraintsScope, BoxWithConstraintsScopeImpl},
     },
 };
+
+/// Scroll container tracked and driven by a [`Scrollbar`].
+#[derive(Clone, PartialEq)]
+pub enum ScrollbarAdapter {
+    /// A continuous scroll container backed by [`ScrollState`].
+    Scroll(ScrollState),
+    /// A virtualized list backed by [`LazyListState`], including `reverse_layout`.
+    LazyList(LazyListState),
+}
+
+impl From<ScrollState> for ScrollbarAdapter {
+    fn from(state: ScrollState) -> Self {
+        Self::Scroll(state)
+    }
+}
+
+impl From<LazyListState> for ScrollbarAdapter {
+    fn from(state: LazyListState) -> Self {
+        Self::LazyList(state)
+    }
+}
+
+const LAZY_DIRECT_DRAG_LIMIT: f32 = 1500.0;
+
+struct LazyScrollSnapshot {
+    metrics: ScrollMetrics,
+    reverse_layout: bool,
+    total_items: usize,
+    pitch: f32,
+}
+
+fn lazy_scroll_snapshot(info: &LazyListLayoutInfo) -> LazyScrollSnapshot {
+    let viewport = if info.viewport_size.is_finite() {
+        info.viewport_size.max(0.0)
+    } else {
+        0.0
+    };
+    if info.total_items_count == 0
+        || info.visible_items_info.is_empty()
+        || info.is_infinite_viewport
+        || viewport <= 0.0
+    {
+        return LazyScrollSnapshot {
+            metrics: ScrollMetrics {
+                offset: 0.0,
+                max_offset: 0.0,
+                viewport_extent: viewport,
+            },
+            reverse_layout: info.reverse_layout,
+            total_items: info.total_items_count,
+            pitch: 1.0,
+        };
+    }
+
+    let first = &info.visible_items_info[0];
+    let last = &info.visible_items_info[info.visible_items_info.len() - 1];
+    let visible_sum: f32 = info
+        .visible_items_info
+        .iter()
+        .map(|item| item.size.max(0.0))
+        .sum();
+    let avg_size = if visible_sum > 0.0 {
+        visible_sum / info.visible_items_info.len() as f32
+    } else {
+        1.0
+    };
+    let spacing = info.main_axis_item_spacing.max(0.0);
+    let pitch = (avg_size + spacing).max(1.0);
+    let before_items = first.index as f32 * pitch;
+    let remaining_items = info
+        .total_items_count
+        .saturating_sub(last.index.saturating_add(1)) as f32
+        * pitch;
+    let content_start = first.offset - before_items - info.before_content_padding;
+    let content_end = last.offset + last.size + remaining_items + info.after_content_padding;
+    let content = (content_end - content_start).max(0.0);
+    let max_offset = (content - viewport).max(0.0);
+    let offset = (info.viewport_start_offset - content_start).clamp(0.0, max_offset);
+
+    LazyScrollSnapshot {
+        metrics: ScrollMetrics {
+            offset,
+            max_offset,
+            viewport_extent: viewport,
+        },
+        reverse_layout: info.reverse_layout,
+        total_items: info.total_items_count,
+        pitch,
+    }
+}
+
+fn adapter_thumb(
+    adapter: &ScrollbarAdapter,
+    bounds: ThumbBounds,
+    reactive: bool,
+) -> Option<(ThumbGeometry, ScrollMetrics, bool)> {
+    match adapter {
+        ScrollbarAdapter::Scroll(state) => {
+            let metrics = state.metrics();
+            let geometry = metrics.thumb(bounds)?;
+            Some((geometry, metrics, false))
+        }
+        ScrollbarAdapter::LazyList(state) => {
+            let snap = if reactive {
+                state.with_layout_info(lazy_scroll_snapshot)?
+            } else {
+                state.with_layout_info_non_reactive(lazy_scroll_snapshot)?
+            };
+            let visual_offset = if snap.reverse_layout {
+                snap.metrics.max_offset - snap.metrics.offset
+            } else {
+                snap.metrics.offset
+            };
+            let geometry = thumb_geometry(
+                snap.metrics.content_extent(),
+                snap.metrics.viewport_extent,
+                visual_offset,
+                bounds,
+            )?;
+            Some((geometry, snap.metrics, snap.reverse_layout))
+        }
+    }
+}
+
+fn scroll_to_visual_progress(adapter: &ScrollbarAdapter, visual_progress: f32) {
+    let visual_progress = if visual_progress.is_finite() {
+        visual_progress.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    match adapter {
+        ScrollbarAdapter::Scroll(state) => {
+            let metrics = state.metrics();
+            if metrics.max_offset > 0.0 {
+                state.scroll_to(visual_progress * metrics.max_offset);
+            }
+        }
+        ScrollbarAdapter::LazyList(state) => {
+            let Some(snap) = state.with_layout_info_non_reactive(lazy_scroll_snapshot) else {
+                return;
+            };
+            if snap.total_items == 0 || snap.metrics.max_offset <= 0.0 {
+                return;
+            }
+            let forward_progress = if snap.reverse_layout {
+                1.0 - visual_progress
+            } else {
+                visual_progress
+            };
+            if forward_progress <= 0.001 {
+                state.scroll_to_item(0, 0.0);
+                return;
+            }
+            let target_px = forward_progress * snap.metrics.max_offset;
+            let raw_index = (target_px / snap.pitch).floor().max(0.0) as usize;
+            let max_index = snap.total_items.saturating_sub(1);
+            let index = raw_index.min(max_index);
+            let remainder = (target_px - index as f32 * snap.pitch).max(0.0);
+            state.scroll_to_item(index, remainder);
+            if forward_progress >= 0.999 {
+                state.dispatch_scroll_delta(-snap.metrics.viewport_extent.max(1.0));
+            }
+        }
+    }
+}
+
+fn drag_adapter_by(adapter: &ScrollbarAdapter, delta: f32, track: f32, bounds: ThumbBounds) {
+    let Some((geometry, metrics, reverse_layout)) = adapter_thumb(adapter, bounds, false) else {
+        return;
+    };
+    let scroll = content_delta_for_thumb_drag(delta, track, geometry, metrics.max_offset);
+    if scroll == 0.0 {
+        return;
+    }
+    match adapter {
+        ScrollbarAdapter::Scroll(state) => {
+            state.dispatch_raw_delta(scroll);
+        }
+        ScrollbarAdapter::LazyList(state) => {
+            if scroll.abs() > LAZY_DIRECT_DRAG_LIMIT {
+                let travel = track * (1.0 - geometry.length);
+                if travel > 0.0 {
+                    let next_offset = (geometry.offset * track + delta).clamp(0.0, travel);
+                    scroll_to_visual_progress(adapter, next_offset / travel);
+                }
+            } else {
+                let lazy_delta = if reverse_layout { scroll } else { -scroll };
+                state.dispatch_scroll_delta(lazy_delta);
+            }
+        }
+    }
+}
+
+fn axis_coord(point: Point, axis: Axis) -> f32 {
+    if axis.is_vertical() { point.y } else { point.x }
+}
 
 /// How wide a bar is across its short axis.
 pub const DEFAULT_SCROLLBAR_THICKNESS: f32 = 8.0;
@@ -143,29 +342,42 @@ impl Default for ScrollbarSpec {
     }
 }
 
-/// A vertical scrollbar for `state`, drawn down the space the modifier gives it.
+/// A vertical scrollbar for `state` ([`ScrollState`] or [`LazyListState`]),
+/// drawn down the space the modifier gives it.
 ///
 /// Place it beside or over the scrolling content — a `Box` with the bar aligned
 /// to the end edge is the ordinary arrangement.
 #[composable]
-pub fn VerticalScrollbar(modifier: Modifier, state: ScrollState) -> NodeId {
+pub fn VerticalScrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
+    modifier: Modifier,
+    state: S,
+) -> NodeId {
     Scrollbar(modifier, state, Axis::Vertical, ScrollbarSpec::default())
 }
 
-/// A horizontal scrollbar for `state`.
+/// A horizontal scrollbar for `state` ([`ScrollState`] or [`LazyListState`]).
 #[composable]
-pub fn HorizontalScrollbar(modifier: Modifier, state: ScrollState) -> NodeId {
+pub fn HorizontalScrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
+    modifier: Modifier,
+    state: S,
+) -> NodeId {
     Scrollbar(modifier, state, Axis::Horizontal, ScrollbarSpec::default())
 }
 
-/// A scrollbar along `axis`, drawn and bounded by `spec`.
+/// A scrollbar along `axis`, drawn and bounded by `spec`, for either a
+/// [`ScrollState`] or a [`LazyListState`].
 #[composable]
-pub fn Scrollbar(
+pub fn Scrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
     modifier: Modifier,
-    state: ScrollState,
+    state: S,
     axis: Axis,
     spec: ScrollbarSpec,
 ) -> NodeId {
+    let adapter = state.into();
+    let dragging = rememberMutableStateOf(|| false);
+    let current_adapter = rememberUpdatedState(adapter.clone());
+    let current_spec = rememberUpdatedState(spec);
+
     BoxWithConstraints(modifier, move |constraints: BoxWithConstraintsScopeImpl| {
         let constraints = constraints.constraints();
         let track = if axis.is_vertical() {
@@ -178,24 +390,70 @@ pub fn Scrollbar(
         } else {
             0.0
         };
-        let bounds = spec.thumb_bounds(track);
 
-        let dragged = rememberDraggableState(move |delta| {
-            let metrics = state.metrics();
-            let Some(geometry) = metrics.thumb(bounds) else {
-                return;
-            };
-            let scroll = content_delta_for_thumb_drag(delta, track, geometry, metrics.max_offset);
-            if scroll != 0.0 {
-                state.dispatch_raw_delta(scroll);
-            }
-        });
-
-        let drawn = dragged.clone();
+        let draw_adapter = adapter.clone();
         Canvas(
-            Modifier::empty().fill_max_size().draggable(axis, dragged),
+            Modifier::empty().fill_max_size().pointer_input(
+                (axis, track.to_bits()),
+                move |pointer_scope| async move {
+                    pointer_scope
+                        .await_pointer_event_scope(|await_scope| async move {
+                            let mut active_pointer: Option<PointerId> = None;
+                            let mut last_pos = 0.0_f32;
+                            loop {
+                                let event = await_scope.await_pointer_event().await;
+                                match event.kind {
+                                    PointerEventKind::Down if active_pointer.is_none() => {
+                                        let current = current_adapter.value();
+                                        let bounds = current_spec.value().thumb_bounds(track);
+                                        let Some((geometry, _, _)) =
+                                            adapter_thumb(&current, bounds, false)
+                                        else {
+                                            continue;
+                                        };
+                                        let pos = axis_coord(event.position, axis);
+                                        let thumb_start = geometry.offset * track;
+                                        let thumb_extent = geometry.length * track;
+                                        let travel = track - thumb_extent;
+                                        if (pos < thumb_start || pos > thumb_start + thumb_extent)
+                                            && travel > 0.0
+                                        {
+                                            let target = ((pos - thumb_extent * 0.5) / travel)
+                                                .clamp(0.0, 1.0);
+                                            scroll_to_visual_progress(&current, target);
+                                        }
+                                        active_pointer = Some(event.id);
+                                        last_pos = pos;
+                                        dragging.set(true);
+                                        event.consume();
+                                    }
+                                    PointerEventKind::Move if active_pointer == Some(event.id) => {
+                                        let pos = axis_coord(event.position, axis);
+                                        let delta = pos - last_pos;
+                                        last_pos = pos;
+                                        if delta != 0.0 {
+                                            let current = current_adapter.value();
+                                            let bounds = current_spec.value().thumb_bounds(track);
+                                            drag_adapter_by(&current, delta, track, bounds);
+                                        }
+                                        event.consume();
+                                    }
+                                    PointerEventKind::Up | PointerEventKind::Cancel
+                                        if active_pointer == Some(event.id) =>
+                                    {
+                                        active_pointer = None;
+                                        dragging.set(false);
+                                        event.consume();
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        })
+                        .await;
+                },
+            ),
             move |scope: &mut dyn DrawScope| {
-                draw_scrollbar(scope, state, axis, spec, drawn.is_dragging());
+                draw_scrollbar(scope, draw_adapter.clone(), axis, spec, dragging.value());
             },
         );
     })
@@ -205,9 +463,9 @@ pub fn Scrollbar(
 ///
 /// Split out from the composable so the picture can be asserted against a bare
 /// draw scope, and so an application still drawing its own chrome can use it.
-pub fn draw_scrollbar(
+pub fn draw_scrollbar<S: Into<ScrollbarAdapter>>(
     scope: &mut dyn DrawScope,
-    state: ScrollState,
+    state: S,
     axis: Axis,
     spec: ScrollbarSpec,
     dragging: bool,
@@ -227,8 +485,8 @@ pub fn draw_scrollbar(
         return;
     }
 
-    let metrics = state.metrics();
-    let geometry = metrics.thumb(spec.thumb_bounds(track));
+    let adapter = state.into();
+    let geometry = adapter_thumb(&adapter, spec.thumb_bounds(track), true).map(|(g, _, _)| g);
     if geometry.is_none() && spec.hide_when_content_fits {
         return;
     }

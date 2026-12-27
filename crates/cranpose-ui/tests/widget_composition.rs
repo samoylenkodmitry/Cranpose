@@ -328,6 +328,21 @@ fn a_horizontal_scrollbar_composes_against_a_scroll_state() {
 }
 
 #[test]
+fn scrollbars_compose_against_a_lazy_list_state() {
+    composed(|| {
+        let state = rememberLazyListState();
+        cranpose_ui::VerticalScrollbar(
+            Modifier::empty().size(cranpose_ui_graphics::Size::new(8.0, 200.0)),
+            state,
+        );
+        cranpose_ui::HorizontalScrollbar(
+            Modifier::empty().size(cranpose_ui_graphics::Size::new(200.0, 8.0)),
+            state,
+        );
+    });
+}
+
+#[test]
 fn an_icon_composes_from_a_path_size_and_colour() {
     composed(|| {
         cranpose_ui::widgets::icon::Icon(
