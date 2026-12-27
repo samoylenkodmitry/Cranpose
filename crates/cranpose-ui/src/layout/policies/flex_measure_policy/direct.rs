@@ -11,7 +11,7 @@ use crate::{
         core::Placeable,
         direct_chain::AskHold,
         layout_child_measurable::ChildMeasurableList,
-        layout_child_measure_state::{ChildPass, InParent},
+        layout_child_measure_state::{ChildPass, ChildStates, InParent},
         modifier_chain_measure::Outcome,
     },
     modifier::{Point, Size},
@@ -21,7 +21,7 @@ use crate::{
 pub(crate) struct DirectFlexParent<'a> {
     pub(in crate::layout) parent_id: NodeId,
     pub(in crate::layout) parent_parts: &'a LayoutParts,
-    pub(in crate::layout) children: &'a [Rc<LayoutParts>],
+    pub(in crate::layout) children: ChildStates<'a>,
     pub(in crate::layout) pass: &'a Rc<LayoutBuilderState>,
     pub(in crate::layout) start_revision: u32,
     pub(in crate::layout) read_mask: u32,
@@ -35,13 +35,12 @@ pub(crate) struct DirectFlexMeasurement {
 
 impl DirectFlexParent<'_> {
     #[inline]
-    fn flex_parent_data(&self, index: usize) -> FlexParentData {
-        ChildMeasurableList::flex_parent_data_of(self.pass, &self.children[index])
+    fn flex_parent_data_of(&self, child: &LayoutParts) -> FlexParentData {
+        ChildMeasurableList::flex_parent_data_of(self.pass, child)
     }
 
     #[inline]
-    fn measure_child(&self, index: usize, constraints: Constraints) -> Placeable {
-        let parts = &self.children[index];
+    fn measure_child_parts(&self, parts: &Rc<LayoutParts>, constraints: Constraints) -> Placeable {
         let Some(size) = parts.measure_cached(self.pass, ChildPass::Measure, constraints) else {
             return ChildMeasurableList::unmeasured_child(self.pass, parts, ChildPass::Measure);
         };
@@ -52,8 +51,7 @@ impl DirectFlexParent<'_> {
     }
 
     #[inline]
-    fn measured_hold(&self, index: usize) -> Option<(Size, ConstraintsHold)> {
-        let parts = &self.children[index];
+    fn measured_hold_of(&self, parts: &LayoutParts) -> Option<(Size, ConstraintsHold)> {
         if !parts.record().measured_this_pass() {
             return None;
         }
@@ -66,8 +64,7 @@ impl DirectFlexParent<'_> {
     }
 
     #[inline]
-    fn place_child(&self, index: usize, x: f32, y: f32) {
-        let child = &self.children[index];
+    fn place_child_parts(&self, child: &LayoutParts, x: f32, y: f32) {
         let record = child.record();
         let offset = if record.measured_this_pass() {
             child.cache().held_offset()
@@ -94,6 +91,42 @@ impl DirectFlexParent<'_> {
             .layout_state()
             .set_places_children_with_z_index(false);
     }
+}
+
+trait DirectFlexChildren<'a>: Copy {
+    fn len(&self) -> usize;
+    fn child(&self, index: usize) -> &'a Rc<LayoutParts>;
+}
+
+impl<'a> DirectFlexChildren<'a> for &'a [Rc<LayoutParts>] {
+    #[inline]
+    fn len(&self) -> usize {
+        <[Rc<LayoutParts>]>::len(self)
+    }
+
+    #[inline]
+    fn child(&self, index: usize) -> &'a Rc<LayoutParts> {
+        &self[index]
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> DirectFlexChildren<'a> for [&'a Rc<LayoutParts>; 2] {
+    #[inline]
+    fn len(&self) -> usize {
+        2
+    }
+
+    #[inline]
+    fn child(&self, index: usize) -> &'a Rc<LayoutParts> {
+        self[index]
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DirectFlexCursor<'a, C> {
+    direct: &'a DirectFlexParent<'a>,
+    children: C,
 }
 
 pub(super) trait FlexSource: Copy {
@@ -131,7 +164,7 @@ impl FlexSource for Measurables<'_> {
     }
 }
 
-impl FlexSource for &DirectFlexParent<'_> {
+impl<'a, C: DirectFlexChildren<'a>> FlexSource for DirectFlexCursor<'a, C> {
     #[inline]
     fn len(self) -> usize {
         self.children.len()
@@ -139,17 +172,18 @@ impl FlexSource for &DirectFlexParent<'_> {
 
     #[inline]
     fn flex_parent_data(self, index: usize) -> FlexParentData {
-        DirectFlexParent::flex_parent_data(self, index)
+        self.direct.flex_parent_data_of(self.children.child(index))
     }
 
     #[inline]
     fn measure(self, index: usize, constraints: Constraints) -> Placeable {
-        self.measure_child(index, constraints)
+        self.direct
+            .measure_child_parts(self.children.child(index), constraints)
     }
 
     #[inline]
     fn measured_hold(self, index: usize) -> Option<(Size, ConstraintsHold)> {
-        DirectFlexParent::measured_hold(self, index)
+        self.direct.measured_hold_of(self.children.child(index))
     }
 }
 
@@ -186,7 +220,7 @@ impl PlacementSink for Vec<Placement> {
     fn finish(&self) {}
 }
 
-impl PlacementSink for &DirectFlexParent<'_> {
+impl<'a, C: DirectFlexChildren<'a>> PlacementSink for DirectFlexCursor<'a, C> {
     #[inline]
     fn clear(&mut self) {}
 
@@ -195,17 +229,18 @@ impl PlacementSink for &DirectFlexParent<'_> {
 
     #[inline]
     fn place(&mut self, index: usize, _node_id: NodeId, x: f32, y: f32) {
-        self.place_child(index, x, y);
+        self.direct
+            .place_child_parts(self.children.child(index), x, y);
     }
 
     #[inline]
     fn is_discarded(&self) -> bool {
-        DirectFlexParent::is_discarded(self)
+        self.direct.is_discarded()
     }
 
     #[inline]
     fn finish(&self) {
-        self.finish_z_index();
+        self.direct.finish_z_index();
     }
 }
 
@@ -216,14 +251,26 @@ impl PlacementSink for &DirectFlexParent<'_> {
 impl FlexMeasurePolicy {
     pub(in crate::layout) fn measure_and_settle(
         &self,
-        mut direct: &DirectFlexParent<'_>,
+        direct: &DirectFlexParent<'_>,
         constraints: Constraints,
         ask_hold: AskHold,
     ) -> DirectFlexMeasurement {
         let mut hold = None;
         let hold_slot = (ask_hold == AskHold::Compute).then_some(&mut hold);
-        let (measurement, outcome) =
-            self.measure_flex_core(direct, constraints, &mut direct, hold_slot);
+        let (measurement, outcome) = match direct.children {
+            ChildStates::Slice(children) => {
+                let mut cursor = DirectFlexCursor { direct, children };
+                self.measure_flex_core(cursor, constraints, &mut cursor, hold_slot)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ChildStates::Two(first, second) => {
+                let mut cursor = DirectFlexCursor {
+                    direct,
+                    children: [first, second],
+                };
+                self.measure_flex_core(cursor, constraints, &mut cursor, hold_slot)
+            }
+        };
         DirectFlexMeasurement {
             size: measurement.size,
             hold,

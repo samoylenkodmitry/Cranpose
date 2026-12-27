@@ -2103,7 +2103,11 @@ fn parent_data_uses_resolved_layout_properties() {
         })
         .expect("node available");
     let child_states = [state];
-    let list = ChildMeasurableList::new(&child_states, &builder.state, ChildPass::Measure);
+    let list = ChildMeasurableList::new(
+        layout_child_measure_state::ChildStates::Slice(&child_states),
+        &builder.state,
+        ChildPass::Measure,
+    );
     let measurable = Measurables::new(&list).at(0);
     let flex_data = measurable.flex_parent_data();
     assert_eq!(flex_data.weight, 1.0);

@@ -80,7 +80,7 @@ impl LayoutBuilderState {
         let parts = Rc::clone(node.layout_parts());
         let mut dropped_parent_data = DeferredParentDataDrop::default();
         if !parts.cache().is_direct_ready() {
-            self.sync_dirty_node(&applier, node, &mut dropped_parent_data);
+            self.sync_dirty_node(&applier, node_id, node, &mut dropped_parent_data);
         }
         drop(applier);
         dropped_parent_data.finish();

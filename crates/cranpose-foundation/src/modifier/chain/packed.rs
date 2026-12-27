@@ -168,23 +168,12 @@ impl ChainEntries {
         }
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[inline]
     pub(super) fn node_cell(&self, index: usize) -> Option<&RefCell<dyn ModifierNode>> {
-        match self {
-            Self::OneNode { node, .. } if index == 0 => Some(node),
-            Self::OneSlab { slab, .. } if index == 0 => Some(slab.cell()),
-            Self::Many { items, .. } => items
-                .get(index)
-                .and_then(ModifierNodeEntry::node)
-                .map(Rc::as_ref),
-            Self::Delegated { inner, .. } => inner
-                .entries
-                .get(index)
-                .and_then(ModifierNodeEntry::node)
-                .map(Rc::as_ref),
-            _ => None,
+        if let Self::OneSlab { slab, .. } = self {
+            return (index == 0).then(|| slab.cell());
         }
+        self.node_rc(index).map(Rc::as_ref)
     }
 
     #[inline]
@@ -408,6 +397,7 @@ impl ChainEntries {
         }
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn take_single(&mut self) -> (ChainHeader, ModifierNodeEntry) {
         let placeholder = Self::Empty(self.header().clone_meta());
         match std::mem::replace(self, placeholder) {
@@ -427,19 +417,7 @@ impl ChainEntries {
                     },
                 )
             }
-            Self::OneSlab { header, held, slab } => {
-                let caps = header.capabilities();
-                let node = slab.promote_to_rc();
-                (
-                    header,
-                    ModifierNodeEntry::Node {
-                        element: EntryElement::InNode(held),
-                        node,
-                        capabilities: caps,
-                        aggregate: caps,
-                    },
-                )
-            }
+            Self::OneSlab { header, held, slab } => promote_single_slab(header, held, &slab),
             Self::OnePlain { header, fns, words } => (
                 header,
                 ModifierNodeEntry::Plain {
@@ -785,6 +763,26 @@ impl ChainEntries {
             _ => None,
         }
     }
+}
+
+#[cold]
+#[inline(never)]
+fn promote_single_slab(
+    header: ChainHeader,
+    held: NodeHeld,
+    slab: &SlabNode,
+) -> (ChainHeader, ModifierNodeEntry) {
+    let caps = header.capabilities();
+    let node = slab.promote_to_rc();
+    (
+        header,
+        ModifierNodeEntry::Node {
+            element: EntryElement::InNode(held),
+            node,
+            capabilities: caps,
+            aggregate: caps,
+        },
+    )
 }
 
 fn detach_vec(items: Vec<ModifierNodeEntry>) {

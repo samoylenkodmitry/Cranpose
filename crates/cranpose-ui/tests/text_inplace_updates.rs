@@ -400,3 +400,192 @@ fn many_plain_texts_survive_chunk_boundaries_promotion_snapshots_and_recycling()
         "final semantics after snapshot drop"
     );
 }
+
+#[test]
+fn recycling_more_than_eight_partial_text_slab_chunks_reuses_slots_cleanly() {
+    // 10 full 256-slot chunks (2,560 texts): remove odd indices to create 10
+    // partial chunks simultaneously (exceeding any fixed partial-list cap),
+    // then refill and verify every slot's layout and semantics.
+    const TOTAL: usize = 2_560;
+
+    let phase_state: Rc<Cell<Option<MutableState<u8>>>> = Rc::default();
+    let phase_out = Rc::clone(&phase_state);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let phase = rememberMutableStateOf(|| 0_u8);
+        phase_out.set(Some(phase));
+        let current = phase.get();
+        let style = TextStyle {
+            span_style: SpanStyle {
+                font_size: TextUnit::Sp(12.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        Column(Modifier::empty(), ColumnSpec::default(), move || {
+            match current {
+                0 => {
+                    for i in 0..TOTAL {
+                        cranpose_core::key(i, || {
+                            Text(format!("Slot {i}"), Modifier::empty(), style.clone());
+                        });
+                    }
+                }
+                1 => {
+                    // Keep only even indices so every one of the 10 chunks stays
+                    // alive as a partial chunk with 128 free slots.
+                    for i in (0..TOTAL).step_by(2) {
+                        cranpose_core::key(i, || {
+                            Text(format!("Slot {i}"), Modifier::empty(), style.clone());
+                        });
+                    }
+                }
+                _ => {
+                    // Keep even indices and allocate fresh keyed odd texts that
+                    // reuse the freed slots across all 10 partial chunks.
+                    for i in 0..TOTAL {
+                        let key = if i % 2 == 0 { i } else { 100_000 + i };
+                        let label = if i % 2 == 0 {
+                            format!("Slot {i}")
+                        } else {
+                            format!("Reused {i}")
+                        };
+                        cranpose_core::key(key, || {
+                            Text(label, Modifier::empty(), style.clone());
+                        });
+                    }
+                }
+            }
+        });
+    });
+
+    let phase = phase_state.get().expect("phase state");
+    let viewport = Size::new(600.0, 200_000.0);
+    let tree0 = layout_composition(&mut composition, viewport);
+    assert_eq!(tree0.root().children.len(), TOTAL, "phase 0 count");
+
+    phase.set(1);
+    while composition
+        .process_invalid_scopes()
+        .expect("recompose phase 1")
+    {}
+    let tree1 = layout_composition(&mut composition, viewport);
+    assert_eq!(tree1.root().children.len(), TOTAL / 2, "phase 1 half count");
+    assert_child_text(&tree1, 0, "Slot 0", "phase 1 kept even slot");
+    assert_child_text(&tree1, 128, "Slot 256", "phase 1 chunk 1 kept slot");
+
+    phase.set(2);
+    while composition
+        .process_invalid_scopes()
+        .expect("recompose phase 2")
+    {}
+    let tree2 = layout_composition(&mut composition, viewport);
+    assert_eq!(tree2.root().children.len(), TOTAL, "phase 2 refilled count");
+    assert_child_text(&tree2, 1, "Reused 1", "phase 2 reused chunk 0 slot");
+    assert_child_text(
+        &tree2,
+        TOTAL - 1,
+        "Reused 2559",
+        "phase 2 reused chunk 9 slot",
+    );
+    let semantics = collect_semantic_texts(&mut composition);
+    assert_eq!(semantics.len(), TOTAL, "phase 2 semantic count");
+    assert_eq!(
+        semantics[2_305], "Reused 2305",
+        "phase 2 chunk 9 semantic text"
+    );
+}
+
+#[test]
+fn wrapped_multiline_texts_resize_across_widths_and_reuse_cold_measurement_slots() {
+    const COUNT: usize = 64;
+
+    let round_state: Rc<Cell<Option<MutableState<u8>>>> = Rc::default();
+    let round_out = Rc::clone(&round_state);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let round = rememberMutableStateOf(|| 0_u8);
+        round_out.set(Some(round));
+        let current = round.get();
+        let style = TextStyle::default();
+        // `width(IntrinsicSize::Max)` populates `ColdMeasurement::intrinsics`
+        // (exercising the `ColdMeasurements` slab alloc/read/free/reuse path),
+        // while the column of wrapped multi-line texts exercises inline 3-value
+        // `ConstraintsHold` reuse across alternating widths.
+        Column(
+            Modifier::empty().fill_max_width(),
+            ColumnSpec::default(),
+            move || {
+                if current == 1 {
+                    return;
+                }
+                let key_offset = if current == 2 { 1_000 } else { 0 };
+                for i in 0..COUNT {
+                    cranpose_core::key(key_offset + i, || {
+                        let modifier = if i < 8 {
+                            Modifier::empty()
+                                .width_intrinsic(cranpose_ui_layout::IntrinsicSize::Min)
+                        } else {
+                            Modifier::empty()
+                        };
+                        Text(
+                            format!("Text {i} takes two lines or three at this width"),
+                            modifier,
+                            style.clone(),
+                        );
+                    });
+                }
+            },
+        );
+    });
+
+    let round = round_state.get().expect("round state");
+    let narrow = layout_composition(&mut composition, Size::new(200.0, 20_000.0));
+    let wide = layout_composition(&mut composition, Size::new(260.0, 20_000.0));
+    assert_eq!(narrow.root().children.len(), COUNT, "narrow count");
+    assert_eq!(wide.root().children.len(), COUNT, "wide count");
+    let narrow_h = narrow.root().children[16].rect.height;
+    let wide_h = wide.root().children[16].rect.height;
+    assert!(
+        narrow_h >= wide_h && narrow_h > 0.0,
+        "wrapped text stays at least as tall at narrow width ({narrow_h} vs {wide_h})"
+    );
+
+    // Repeat alternating widths to verify cached wrapped measurements remain exact.
+    let narrow_again = layout_composition(&mut composition, Size::new(200.0, 20_000.0));
+    let wide_again = layout_composition(&mut composition, Size::new(260.0, 20_000.0));
+    assert_eq!(
+        narrow_again.root().children[16].rect.height.to_bits(),
+        narrow_h.to_bits(),
+        "repeated narrow width matches initial wrapped height"
+    );
+    assert_eq!(
+        wide_again.root().children[16].rect.height.to_bits(),
+        wide_h.to_bits(),
+        "repeated wide width matches initial wrapped height"
+    );
+
+    // Clear (freeing cold measurement slab slots) and refill with new keys.
+    round.set(1);
+    while composition
+        .process_invalid_scopes()
+        .expect("recompose clear")
+    {}
+    let cleared = layout_composition(&mut composition, Size::new(200.0, 20_000.0));
+    assert_eq!(cleared.root().children.len(), 0, "cleared count");
+
+    round.set(2);
+    while composition
+        .process_invalid_scopes()
+        .expect("recompose refill")
+    {}
+    let refilled_narrow = layout_composition(&mut composition, Size::new(200.0, 20_000.0));
+    assert_eq!(
+        refilled_narrow.root().children.len(),
+        COUNT,
+        "refilled count"
+    );
+    assert_eq!(
+        refilled_narrow.root().children[16].rect.height.to_bits(),
+        narrow_h.to_bits(),
+        "refilled wrapped text matches narrow height after cold slab reuse"
+    );
+}

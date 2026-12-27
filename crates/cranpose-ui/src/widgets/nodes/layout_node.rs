@@ -930,8 +930,8 @@ impl Drop for LayoutNode {
         cache.advance_revision();
         self.parts.mark_all_sync_dirty();
         let id = self.id.get();
-        if had_children {
-            self.parts.release_children_for(id.unwrap_or_default());
+        if had_children && let Some(id) = id {
+            self.parts.release_children_for(id);
         }
         if let (Some(id), Some(owner_context_id)) = (id, self.owner_context_id.get()) {
             unregister_layout_node(owner_context_id, id);

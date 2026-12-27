@@ -18,7 +18,7 @@ use super::{
     frame_layout_arena::VecPools,
     layout_child_measurable::ChildMeasurableList,
     layout_child_measure_state::{
-        ChildPass, ChildPlacements, DeferredParentDataDrop, ReadIntrinsicsCarry,
+        ChildPass, ChildPlacements, ChildStates, DeferredParentDataDrop, ReadIntrinsicsCarry,
     },
     live_layout_node::live_layout_node,
     policies::{DirectFlexMeasurement, DirectFlexParent, FlexMeasurePolicy},
@@ -77,6 +77,7 @@ struct MeasuredParent<'a> {
     node_id: NodeId,
     parts: &'a Rc<LayoutParts>,
     runtime_state: &'a LayoutRuntimeState,
+    child_states: ChildStates<'a>,
     // The revision of the node's cache as the measure started. `None` for a
     // node with no children.
     start_revision: Option<u32>,
@@ -156,7 +157,7 @@ fn direct_flex_measure(
 
 // Clears per-pass flags on children if a child measure panics and unwinds
 // before `settle_children` or `discard_layout_measure` runs.
-struct PassCleanup<'a>(&'a [Rc<LayoutParts>]);
+struct PassCleanup<'a>(ChildStates<'a>);
 
 #[inline]
 fn policy_ignores_child_sizes(
@@ -173,7 +174,7 @@ fn policy_ignores_child_sizes(
 impl PassCleanup<'_> {
     #[inline]
     fn disarm(mut self) {
-        self.0 = &[];
+        self.0 = ChildStates::EMPTY;
     }
 }
 
@@ -188,10 +189,10 @@ impl Drop for PassCleanup<'_> {
 
 #[cold]
 #[inline(never)]
-fn clear_child_pass_flags(children: &[Rc<LayoutParts>]) {
-    for child in children {
+fn clear_child_pass_flags(children: ChildStates<'_>) {
+    children.for_each(|child| {
         child.record().clear_pass_flags();
-    }
+    });
 }
 
 #[expect(
@@ -215,6 +216,7 @@ impl LayoutBuilderState {
             };
             match self.visit_layout_node(
                 &applier,
+                node_id,
                 node,
                 constraints,
                 query,
@@ -289,7 +291,7 @@ impl LayoutBuilderState {
         constraints: Constraints,
     ) -> Result<Option<MeasuredNode>, NodeError> {
         let runtime_state = parts.runtime_state().borrow();
-        let has_children = !runtime_state.child_states().is_empty();
+        let has_children = runtime_state.has_children();
         let layout_state = parts.layout_state();
         let prev_geometry = (layout_state.size(), layout_state.content_offset());
         let runtime_state = if !has_children
@@ -312,7 +314,12 @@ impl LayoutBuilderState {
             runtime_state
         };
         let chain = runtime_state.coordinator_chain.cached_inputs();
-        let cleanup = PassCleanup(runtime_state.child_states());
+        let child_states = if has_children {
+            runtime_state.child_states()
+        } else {
+            ChildStates::EMPTY
+        };
+        let cleanup = PassCleanup(child_states);
         let direct_flex = has_children
             .then(|| direct_flex_measure(&runtime_state, &chain))
             .flatten();
@@ -331,6 +338,7 @@ impl LayoutBuilderState {
                 node_id,
                 parts,
                 runtime_state: &runtime_state,
+                child_states,
                 start_revision,
                 direct_flex,
             },
@@ -342,6 +350,7 @@ impl LayoutBuilderState {
         if measurement.outcome == Outcome::Discarded {
             self.discard_layout_measure(
                 (node_id, parts, &runtime_state),
+                child_states,
                 prev_geometry,
                 measurement.inner_size,
             );
@@ -455,6 +464,7 @@ impl LayoutBuilderState {
     fn discard_layout_measure(
         &self,
         (node_id, parts, runtime_state): (NodeId, &LayoutParts, &LayoutRuntimeState),
+        child_states: ChildStates<'_>,
         prev_geometry: (Size, Point),
         inner_size: Option<Size>,
     ) {
@@ -463,9 +473,9 @@ impl LayoutBuilderState {
             prev_geometry,
             inner_size,
         );
-        for child in runtime_state.child_states() {
+        child_states.for_each(|child| {
             child.record().clear_pass_flags();
-        }
+        });
         if runtime_state.take_moved_coordinators() {
             parts
                 .layout_state()
@@ -484,11 +494,11 @@ impl LayoutBuilderState {
         let MeasuredParent {
             node_id,
             runtime_state,
+            child_states,
             ..
         } = parent;
         let _reading = self.context.measure_reads.reading(node_id);
         let scope = crate::density::DensityMeasureScope::new(chain.density);
-        let child_states = runtime_state.child_states();
         let child_list = ChildMeasurableList::new(child_states, self, ChildPass::Measure);
         let children = child_list.measurables(&chain);
         let hold_demand = parent.parts.cache().hold_demand(constraints);
@@ -557,11 +567,8 @@ impl LayoutBuilderState {
         // The window root node is a layout modifier that no direct chain
         // holds, so a window root measures here.
         if chain.window_root {
-            let child_list = ChildMeasurableList::new(
-                parent.runtime_state.child_states(),
-                self,
-                ChildPass::Measure,
-            );
+            let child_list =
+                ChildMeasurableList::new(parent.child_states, self, ChildPass::Measure);
             place_popup_layer(&child_list, &measurement, placements);
             measurement.seen_size = Size::default();
             measurement.own_size = OwnSize::InLayoutState;
@@ -598,7 +605,8 @@ impl LayoutBuilderState {
         if self.child_error.is_set() || parent.parts.cache().revision() != start_revision {
             return Outcome::Discarded;
         }
-        parent.runtime_state.settle_children(
+        LayoutRuntimeState::settle_children(
+            parent.child_states,
             (parent.node_id, parent.parts),
             self,
             placements,
@@ -622,7 +630,7 @@ impl LayoutBuilderState {
         let direct = DirectFlexParent {
             parent_id: parent.node_id,
             parent_parts: parent.parts,
-            children: parent.runtime_state.child_states(),
+            children: parent.child_states,
             pass: self,
             start_revision,
             read_mask: carry.flag_mask(),

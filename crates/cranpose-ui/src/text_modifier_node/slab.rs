@@ -71,26 +71,15 @@ mod native {
         (slot as usize) & CHUNK_MASK
     }
 
-    #[cold]
-    #[inline(never)]
-    fn make_empty_slot_from_tls() -> TextModifierNode {
-        crate::thread_state::try_with(|state| state.text_node_slab.borrow_mut().make_empty_slot())
-            .unwrap_or_else(|| {
-                TextModifierNode::empty_slot(
-                    &Arc::new(RenderString::default()),
-                    &SharedTextStyle::default(),
-                )
-            })
-    }
-
-    const MAX_PARTIAL_CHUNKS: usize = 8;
-
     pub(crate) struct TextChunk {
         slots: Box<[RefCell<TextModifierNode>; CHUNK_LEN]>,
         refs: [Cell<u16>; CHUNK_LEN],
         live: Cell<u16>,
         cursor: Cell<u16>,
+        in_partial: Cell<bool>,
         free_slots: RefCell<Vec<u8>>,
+        empty_text: Arc<RenderString>,
+        empty_style: SharedTextStyle,
         self_weak: Weak<Self>,
     }
 
@@ -113,24 +102,27 @@ mod native {
                 refs: std::array::from_fn(|_| Cell::new(0)),
                 live: Cell::new(0),
                 cursor: Cell::new(0),
+                in_partial: Cell::new(false),
                 free_slots: RefCell::new(Vec::new()),
+                empty_text: Arc::clone(empty_text),
+                empty_style: empty_style.clone(),
                 self_weak: Weak::clone(weak),
             })
         }
 
         #[inline]
-        pub(crate) fn borrow_from_slab(slab: &SlabNode) -> Option<&Self> {
+        fn borrow_from_slab(slab: &SlabNode) -> Option<&Self> {
             let any: &dyn Any = &**slab.chunk();
             any.downcast_ref::<Self>()
         }
 
         #[inline]
-        pub(crate) fn upgrade_rc(&self) -> Option<Rc<Self>> {
+        fn upgrade_rc(&self) -> Option<Rc<Self>> {
             self.self_weak.upgrade()
         }
 
         #[inline]
-        pub(crate) fn from_slab_node(slab: &SlabNode) -> Option<Rc<Self>> {
+        fn from_slab_node(slab: &SlabNode) -> Option<Rc<Self>> {
             Self::borrow_from_slab(slab)?.upgrade_rc()
         }
 
@@ -140,20 +132,22 @@ mod native {
         }
 
         #[inline]
-        pub(crate) fn slot_cell(&self, slot: u8) -> &RefCell<dyn ModifierNode> {
+        fn slot_cell(&self, slot: u8) -> &RefCell<dyn ModifierNode> {
             &self.slots[slot_idx(slot)]
         }
 
         #[inline]
-        pub(crate) fn inc_slot_ref(&self, slot: u8) {
+        fn inc_slot_ref(&self, slot: u8) {
             let cell = &self.refs[slot_idx(slot)];
-            let prev = cell.get();
-            debug_assert!(prev < u16::MAX, "slab slot refcount overflow");
-            cell.set(prev.saturating_add(1));
+            let next = cell
+                .get()
+                .checked_add(1)
+                .expect("slab slot refcount overflow");
+            cell.set(next);
         }
 
         #[inline]
-        pub(crate) fn dec_slot_ref(&self, slot: u8) {
+        fn dec_slot_ref(&self, slot: u8) {
             let cell = &self.refs[slot_idx(slot)];
             let prev = cell.get();
             debug_assert!(prev > 0, "slab slot refcount underflow");
@@ -193,39 +187,37 @@ mod native {
             self.free_slots.borrow_mut().pop()
         }
 
-        #[cold]
-        #[inline(never)]
-        fn reset_slot(&self, slot: u8) {
-            let empty = make_empty_slot_from_tls();
-            let old = std::mem::replace(&mut *self.slots[slot_idx(slot)].borrow_mut(), empty);
-            drop(old);
-        }
-
-        #[cold]
         #[inline(never)]
         fn release_slot(&self, slot: u8) {
-            self.reset_slot(slot);
             let remaining = self.live.get().saturating_sub(1);
             self.live.set(remaining);
             if remaining == 0 {
                 self.cursor.set(0);
+                // When the dropping handle holds the sole remaining `Rc<TextChunk>`,
+                // the chunk drops immediately after this returns, so resetting the
+                // final slot would only churn sentinel refcounts before destruction.
+                if self.self_weak.strong_count() <= 1 {
+                    return;
+                }
+                self.slots[slot_idx(slot)]
+                    .borrow_mut()
+                    .reset_to_empty(&self.empty_text, &self.empty_style);
                 if let Ok(mut free) = self.free_slots.try_borrow_mut() {
                     free.clear();
                 }
                 return;
             }
-            let became_partial = if let Ok(mut free) = self.free_slots.try_borrow_mut() {
-                let was_empty = free.is_empty();
+            self.slots[slot_idx(slot)]
+                .borrow_mut()
+                .reset_to_empty(&self.empty_text, &self.empty_style);
+            if let Ok(mut free) = self.free_slots.try_borrow_mut() {
                 free.push(slot);
-                was_empty
-            } else {
-                false
-            };
-            if became_partial {
+            }
+            if !self.in_partial.get() {
                 let weak = Weak::clone(&self.self_weak);
                 let _: Option<()> = crate::thread_state::try_with(|state| {
                     if let Ok(mut slab) = state.text_node_slab.try_borrow_mut() {
-                        slab.note_partial(weak);
+                        slab.note_partial(self, weak);
                     }
                 });
             }
@@ -256,7 +248,7 @@ mod native {
             let replacement = if shared_elsewhere {
                 self.slots[idx].borrow().snapshot_clone()
             } else {
-                make_empty_slot_from_tls()
+                TextModifierNode::empty_slot(&self.empty_text, &self.empty_style)
             };
             let mut live_node = std::mem::replace(&mut *self.slots[idx].borrow_mut(), replacement);
             let rc: Rc<RefCell<TextModifierNode>> = Rc::new_cyclic(|weak| {
@@ -295,19 +287,14 @@ mod native {
             (text, style)
         }
 
-        fn make_empty_slot(&mut self) -> TextModifierNode {
-            let (text, style) = self.empty_sentinels();
-            TextModifierNode::empty_slot(text, style)
-        }
-
-        fn note_partial(&mut self, chunk: Weak<TextChunk>) {
+        fn note_partial(&mut self, chunk: &TextChunk, weak: Weak<TextChunk>) {
             if let Some(active) = &self.active
-                && Weak::as_ptr(&chunk) == Rc::as_ptr(active)
+                && std::ptr::eq(chunk, Rc::as_ptr(active))
             {
                 return;
             }
-            if self.partial.len() < MAX_PARTIAL_CHUNKS {
-                self.partial.push(chunk);
+            if !chunk.in_partial.replace(true) {
+                self.partial.push(weak);
             }
         }
 
@@ -315,9 +302,11 @@ mod native {
         fn reserve_slot(&mut self) -> (Rc<TextChunk>, u8) {
             if let Some(active) = &self.active {
                 let idx = active.cursor.get();
-                if usize::from(idx) < CHUNK_LEN {
+                if usize::from(idx) < CHUNK_LEN
+                    && let Ok(slot) = u8::try_from(idx)
+                {
                     active.cursor.set(idx + 1);
-                    return (Rc::clone(active), idx as u8);
+                    return (Rc::clone(active), slot);
                 }
             }
             self.reserve_slot_slow()
@@ -335,16 +324,18 @@ mod native {
                 let Some(chunk) = weak.upgrade() else {
                     continue;
                 };
+                chunk.in_partial.set(false);
                 let idx = chunk.cursor.get();
-                if usize::from(idx) < CHUNK_LEN {
+                if usize::from(idx) < CHUNK_LEN
+                    && let Ok(slot) = u8::try_from(idx)
+                {
                     chunk.cursor.set(idx + 1);
                     self.active = Some(Rc::clone(&chunk));
-                    return (chunk, idx as u8);
+                    return (chunk, slot);
                 }
                 if let Some(slot) = chunk.pop_free_slot() {
-                    if !chunk.free_slots.borrow().is_empty()
-                        && self.partial.len() < MAX_PARTIAL_CHUNKS
-                    {
+                    if !chunk.free_slots.borrow().is_empty() {
+                        chunk.in_partial.set(true);
                         self.partial.push(weak);
                     }
                     return (chunk, slot);
@@ -389,6 +380,18 @@ mod native {
         }
 
         #[inline]
+        pub(crate) fn matches_slab(&self, slab: &SlabNode) -> bool {
+            self.slot == slab.slot()
+                && TextChunk::borrow_from_slab(slab)
+                    .is_some_and(|chunk| std::ptr::eq(Rc::as_ptr(&self.chunk), chunk))
+        }
+
+        #[inline]
+        pub(crate) fn slot_cell(&self) -> &RefCell<dyn ModifierNode> {
+            self.chunk.slot_cell(self.slot)
+        }
+
+        #[inline]
         pub(crate) fn borrow_node(&self) -> Ref<'_, TextModifierNode> {
             self.chunk.borrow_slot(self.slot)
         }
@@ -427,7 +430,6 @@ mod wasm_stub {
     use std::{
         cell::{Ref, RefCell},
         fmt,
-        rc::Rc,
     };
 
     use cranpose_foundation::{ModifierNode, SlabNode};
@@ -440,33 +442,8 @@ mod wasm_stub {
 
     impl TextChunk {
         #[inline]
-        pub(crate) fn borrow_from_slab(_slab: &SlabNode) -> Option<&Self> {
-            None
-        }
-
-        #[inline]
-        pub(crate) fn upgrade_rc(&self) -> Option<Rc<Self>> {
-            match self.0 {}
-        }
-
-        #[inline]
         pub(crate) fn borrow_slot_from_slab(_slab: &SlabNode) -> Option<Ref<'_, TextModifierNode>> {
             None
-        }
-
-        #[inline]
-        pub(crate) fn slot_cell(&self, _slot: u8) -> &RefCell<dyn ModifierNode> {
-            match self.0 {}
-        }
-
-        #[inline]
-        pub(crate) fn inc_slot_ref(&self, _slot: u8) {
-            match self.0 {}
-        }
-
-        #[inline]
-        pub(crate) fn dec_slot_ref(&self, _slot: u8) {
-            match self.0 {}
         }
     }
 
@@ -476,6 +453,16 @@ mod wasm_stub {
         #[inline]
         pub(crate) fn from_slab_node(_slab: &SlabNode) -> Option<Self> {
             None
+        }
+
+        #[inline]
+        pub(crate) fn matches_slab(&self, _slab: &SlabNode) -> bool {
+            match self.0 {}
+        }
+
+        #[inline]
+        pub(crate) fn slot_cell(&self) -> &RefCell<dyn ModifierNode> {
+            match self.0 {}
         }
 
         #[inline]

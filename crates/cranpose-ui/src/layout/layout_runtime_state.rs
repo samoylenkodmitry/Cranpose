@@ -145,7 +145,7 @@ pub(super) enum NextLayoutChild {
 }
 
 pub(crate) struct LayoutRuntimeState {
-    // Up to two children fit inline; 3+ spill to the `SmallVec`'s own buffer.
+    // Up to two children fit inline; 3+ spill to a boxed `Vec`.
     pub(super) children: LayoutChildren,
     pub(super) coordinator_chain: CoordinatorChain,
     pub(super) measure_policy: StoredMeasurePolicy,
@@ -165,8 +165,7 @@ impl LayoutRuntimeState {
     // children's list keeps its room for the node that comes in.
     pub(crate) fn release_for_recycle(&mut self, parent_id: Option<cranpose_core::NodeId>) {
         self.release_children(parent_id);
-        self.coordinator_chain.clear_rare_inner_size();
-        self.coordinator_chain = CoordinatorChain::default();
+        self.coordinator_chain.reset();
         self.measure_policy = StoredMeasurePolicy::empty();
     }
 

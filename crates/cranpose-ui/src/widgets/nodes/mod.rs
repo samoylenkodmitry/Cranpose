@@ -11,7 +11,8 @@ mod node_cache;
 mod node_children;
 pub(crate) mod node_pool_limit;
 
-pub(crate) use cold_measurement::ColdMeasurement;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use cold_measurement::ColdMeasurements;
 pub use cranpose_ui_layout::IntrinsicKind;
 pub(crate) use layout_cells::LayoutCells;
 pub(crate) use layout_dirt::LayoutDirt;

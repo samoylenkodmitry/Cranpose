@@ -306,7 +306,9 @@ fn inline_and_spilled_child_lists_preserve_order_and_bottom_up_invalidation() {
     let phases: &[&[(u32, f32)]] = &[
         &[],
         &[(1, 30.0)],
+        &[(9, 55.0)],
         &[(1, 30.0), (2, 40.0)],
+        &[(2, 40.0), (1, 30.0)],
         &[(1, 30.0), (2, 40.0), (3, 50.0)],
         &[(1, 30.0), (2, 40.0), (3, 50.0), (4, 25.0), (5, 35.0)],
         &[(5, 35.0), (2, 75.0), (4, 25.0), (1, 15.0)],
@@ -346,4 +348,66 @@ fn inline_and_spilled_child_lists_preserve_order_and_bottom_up_invalidation() {
             cursor_x += width;
         }
     }
+}
+
+#[test]
+fn dropping_unmounted_layout_node_does_not_corrupt_node_id_zero_children() {
+    let width_state = Rc::new(Cell::new(None));
+    let width_out = Rc::clone(&width_state);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let width =
+            cranpose_core::remember(|| cranpose_core::mutableStateOf(30.0_f32)).with(|s| *s);
+        width_out.set(Some(width));
+        Row(Modifier::empty(), RowSpec::default(), move || {
+            Box(
+                Modifier::empty()
+                    .size(Size::new(width.value(), 20.0))
+                    .content_description("first"),
+                BoxSpec::default(),
+                || {},
+            );
+            Box(
+                Modifier::empty()
+                    .size(Size::new(40.0, 20.0))
+                    .content_description("second"),
+                BoxSpec::default(),
+                || {},
+            );
+        });
+    });
+
+    let width = width_state.get().expect("width state");
+    let viewport = Size::new(400.0, 100.0);
+    let first_layout = layout_composition(&mut composition, viewport);
+    assert_eq!(
+        first_layout.root().rect.width,
+        70.0,
+        "initial root width sums both children"
+    );
+
+    // Construct and drop an unmounted `LayoutNode` (`id == None`) with a child
+    // attached directly so `had_children` is true and its `Drop` runs without
+    // ever receiving a `NodeId`.
+    let mut unmounted = LayoutNode::new(
+        Modifier::empty(),
+        Rc::new(cranpose_ui::layout::policies::EmptyMeasurePolicy),
+    );
+    cranpose_core::Node::insert_child(&mut unmounted, NodeId::default());
+    drop(unmounted);
+
+    // Updating the first child must still invalidate the live root via its
+    // bound parent record rather than having been released by the unmounted drop.
+    width.set_value(85.0);
+    while composition.process_invalid_scopes().expect("recompose") {}
+    let second_layout = layout_composition(&mut composition, viewport);
+    assert_eq!(
+        second_layout.root().rect.width,
+        125.0,
+        "root width updates after unmounted LayoutNode drop"
+    );
+    assert_eq!(
+        tagged(second_layout.root(), "second").rect.x,
+        85.0,
+        "second child shifts after first child grows"
+    );
 }

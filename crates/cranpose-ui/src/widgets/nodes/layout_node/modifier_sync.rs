@@ -125,12 +125,10 @@ impl LayoutNode {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn can_fill_fresh_text_node(&self) -> bool {
         self.id.get().is_none() && self.modifier_chain.can_init_fresh_text_node()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn fill_fresh_text_node(
         &mut self,
         text: crate::text::AnnotatedString,

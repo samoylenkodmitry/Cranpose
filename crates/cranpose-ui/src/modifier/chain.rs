@@ -545,7 +545,6 @@ impl ModifierChainHandle {
         self.with_rare(false, |rare| !rare.pending_invalidations.is_empty())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn can_init_fresh_text_node(&self) -> bool {
         !cfg!(feature = "inspection")
             && self.chain.is_empty()
@@ -554,7 +553,6 @@ impl ModifierChainHandle {
             && !modifier_debug_enabled()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn init_fresh_text_node(
         &mut self,
         text: crate::text::AnnotatedString,
@@ -566,11 +564,22 @@ impl ModifierChainHandle {
             return false;
         }
         let caps = NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS;
-        let slab = crate::text_modifier_node::alloc_slab_text_node(text, style, options, density);
-        if !self
+        #[cfg(not(target_arch = "wasm32"))]
+        let initialized = {
+            let slab =
+                crate::text_modifier_node::alloc_slab_text_node(text, style, options, density);
+            self.chain
+                .init_single_slab_node::<TextModifierElement>(caps, slab)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let initialized = self
             .chain
-            .init_single_slab_node::<TextModifierElement>(caps, slab)
-        {
+            .init_single_node_with::<TextModifierElement>(caps, |weak| {
+                crate::text_modifier_node::TextModifierNode::with_self_handle(
+                    text, style, options, density, weak,
+                )
+            });
+        if !initialized {
             return false;
         }
         self.bump_revision();

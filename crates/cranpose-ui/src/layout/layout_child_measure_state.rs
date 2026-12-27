@@ -19,7 +19,7 @@ mod parent_data;
 mod placements;
 
 pub(super) use bind::sync_layout_children_into;
-pub(in crate::layout) use layout_children::{ChildPass, LayoutChildren};
+pub(in crate::layout) use layout_children::{ChildPass, ChildStates, LayoutChildren};
 pub(super) use parent_data::DeferredParentDataDrop;
 use parent_data::{
     flex_parent_data_entry, insert_parent_data_entry, remove_parent_data_entry,
@@ -667,8 +667,13 @@ impl LayoutParts {
 )]
 impl LayoutRuntimeState {
     #[inline]
-    pub(super) fn child_states(&self) -> &[Rc<LayoutParts>] {
-        self.children.as_slice()
+    pub(super) fn has_children(&self) -> bool {
+        !self.children.is_empty()
+    }
+
+    #[inline]
+    pub(super) fn child_states(&self) -> ChildStates<'_> {
+        self.children.as_states()
     }
 
     // Lets go of every child, as the node leaves the tree: the list keeps
@@ -681,7 +686,7 @@ impl LayoutRuntimeState {
     // each child's record. A child that the measure did not place leaves the
     // screen.
     pub(super) fn settle_children(
-        &self,
+        child_states: ChildStates<'_>,
         (parent_id, parent_parts): (NodeId, &LayoutParts),
         pass: &LayoutBuilderState,
         mut placements: ChildPlacements<'_>,
@@ -690,31 +695,40 @@ impl LayoutRuntimeState {
         let context = &pass.context;
         let read_mask = carry.flag_mask();
         let mut z_index_bits = 0;
-        for child in self.child_states() {
-            let record = child.record();
-            let offset = if record.measured_this_pass() {
-                child.cache().held_offset()
-            } else {
-                child.unplace(context);
-                None
+        macro_rules! settle_loop {
+            ($iter:expr) => {
+                for child in $iter {
+                    let record = child.record();
+                    let offset = if record.measured_this_pass() {
+                        child.cache().held_offset()
+                    } else {
+                        child.unplace(context);
+                        None
+                    };
+                    let Some(offset) = offset else {
+                        record.settle(InParent::Nowhere, read_mask);
+                        continue;
+                    };
+                    let child_id = record.child_id();
+                    let Some(placement) = placements.of(child_id) else {
+                        child.unplace(context);
+                        record.settle(InParent::AtOrigin, read_mask);
+                        continue;
+                    };
+                    let position = Point {
+                        x: placement.x + offset.x,
+                        y: placement.y + offset.y,
+                    };
+                    child.place_at(parent_id, child_id, position, placement.z_index, context);
+                    z_index_bits |= placement.z_index.to_bits();
+                    record.settle(InParent::Placed, read_mask);
+                }
             };
-            let Some(offset) = offset else {
-                record.settle(InParent::Nowhere, read_mask);
-                continue;
-            };
-            let child_id = record.child_id();
-            let Some(placement) = placements.of(child_id) else {
-                child.unplace(context);
-                record.settle(InParent::AtOrigin, read_mask);
-                continue;
-            };
-            let position = Point {
-                x: placement.x + offset.x,
-                y: placement.y + offset.y,
-            };
-            child.place_at(parent_id, child_id, position, placement.z_index, context);
-            z_index_bits |= placement.z_index.to_bits();
-            record.settle(InParent::Placed, read_mask);
+        }
+        match child_states {
+            ChildStates::Slice(slice) => settle_loop!(slice),
+            #[cfg(not(target_arch = "wasm32"))]
+            ChildStates::Two(first, second) => settle_loop!([first, second]),
         }
         // Without the sign: a child at -0.0 stands at 0.0.
         parent_parts

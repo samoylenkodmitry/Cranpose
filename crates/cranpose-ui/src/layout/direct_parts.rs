@@ -45,6 +45,7 @@ impl LayoutBuilderState {
     pub(super) fn sync_dirty_node(
         &self,
         applier: &MemoryApplier,
+        node_id: NodeId,
         node: &LayoutNode,
         dropped_parent_data: &mut DeferredParentDataDrop,
     ) {
@@ -58,10 +59,11 @@ impl LayoutBuilderState {
             }
         }
         if cache.children_dirty() {
+            let parent_id = node.node_id().unwrap_or(node_id);
             sync_layout_children_into(
                 applier,
                 node,
-                node.node_id().unwrap_or_default(),
+                parent_id,
                 parts,
                 &mut runtime_state,
                 dropped_parent_data,
@@ -134,6 +136,7 @@ impl LayoutBuilderState {
     pub(super) fn visit_layout_node(
         &self,
         applier: &MemoryApplier,
+        node_id: NodeId,
         node: &LayoutNode,
         constraints: Constraints,
         query: CacheQuery,
@@ -150,7 +153,7 @@ impl LayoutBuilderState {
             PartsVisit::Keep(kept) => LayoutNodeVisit::Keep(kept),
             PartsVisit::Measure => {
                 if !parts.cache().is_direct_ready() {
-                    self.sync_dirty_node(applier, node, dropped_parent_data);
+                    self.sync_dirty_node(applier, node_id, node, dropped_parent_data);
                 }
                 LayoutNodeVisit::Measure(Rc::clone(parts))
             }

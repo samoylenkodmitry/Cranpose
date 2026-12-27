@@ -421,6 +421,14 @@ pub(super) struct CoordinatorChain {
 }
 
 impl CoordinatorChain {
+    #[inline]
+    pub(super) fn reset(&mut self) {
+        self.state.reset();
+        if !self.nodes.is_empty() {
+            self.nodes.clear();
+        }
+    }
+
     pub(super) fn sync(&mut self, node: &LayoutNode) {
         let density_id = node.density_id();
         let density = crate::density::density_by_id(density_id);
@@ -913,10 +921,6 @@ impl CoordinatorChain {
                 .map_or_default(|outermost| outermost.measured_size.get()),
             _ => self.state.inner_size(outer, content_offset),
         }
-    }
-
-    pub(super) fn clear_rare_inner_size(&self) {
-        self.state.clear_rare_inner_size();
     }
 
     pub(super) fn take_moved(&self) -> bool {

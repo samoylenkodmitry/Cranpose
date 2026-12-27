@@ -617,6 +617,25 @@ impl TextModifierNode {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[inline]
+    pub(super) fn reset_to_empty(
+        &mut self,
+        empty_text: &Arc<RenderString>,
+        empty_style: &SharedTextStyle,
+    ) {
+        if !Arc::ptr_eq(&self.text, empty_text) {
+            self.text = Arc::clone(empty_text);
+        }
+        self.style = empty_style.clone();
+        self.cache.set(TextLayoutCache::default());
+        self.self_handle = WeakNodeHandle::new();
+        self.state = NodeState::new();
+        self.density_and_flags.set(0);
+        self.max_lines = MAX_LINES_UNBOUNDED;
+        self.min_lines_and_wrap = SOFT_WRAP_BIT;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
     pub(super) fn empty_slot(text: &Arc<RenderString>, style: &SharedTextStyle) -> Self {
         Self {
             text: Arc::clone(text),

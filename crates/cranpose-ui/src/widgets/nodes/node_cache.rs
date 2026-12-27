@@ -1,12 +1,16 @@
 //! The measurement cache of a layout node and its dirty flags.
 
 use std::cell::Cell;
+#[cfg(not(target_arch = "wasm32"))]
+use std::num::NonZeroU32;
 
 use cranpose_ui_layout::{AlignmentLines, Constraints, ConstraintsHold};
 
+#[cfg(target_arch = "wasm32")]
+use super::cold_measurement::ColdMeasurement;
 use super::{
     layout_dirt::{DescendantDirt, LayoutDirt},
-    measurement_words::{Contents, HoldForms, Key, MeasurementWords, MeasurementWordsCells},
+    measurement_words::{Contents, HoldForms, Key, MeasurementWords},
 };
 use crate::{
     layout::{MeasuredNode, OwnSize},
@@ -35,9 +39,7 @@ const MEASURE_UNCLEAN_MASK_SHIFTED: u32 =
     ((DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | DIRT_DESC_LAYOUT_BIT | EMPTY_BIT) as u32) << FLAGS_SHIFT;
 const PLAIN_EMPTY_MASK_SHIFTED: u32 = ((EMPTY_BIT | INTRINSICS_READ_BIT) as u32) << FLAGS_SHIFT;
 const EMPTY_BIT_SHIFTED: u32 = (EMPTY_BIT as u32) << FLAGS_SHIFT;
-const REVISION_MASK: u32 = (1 << 14) - 1;
-// Set while this cache has an entry in `UiThreadState::cold_measurements`.
-pub(super) const HAS_COLD_BIT: u32 = 1 << 14;
+const REVISION_MASK: u32 = (1 << 15) - 1;
 // Mirrored on `LayoutParts` so unchanged layout nodes bypass `MemoryApplier`
 // lookups, coordinator sync and child rebinding on steady frames, and kept
 // leaves check emptiness without borrowing `runtime_state`.
@@ -129,11 +131,16 @@ pub(crate) struct MeasuredHold {
 }
 
 pub(crate) struct NodeCache {
-    pub(super) words: MeasurementWordsCells,
-    // Bits 0..14: `revision` (counts clears and drops so a parent's record
-    // detects recycled parts); bit 14: whether this cache has a sparse
-    // `ColdMeasurement` entry in `UiThreadState::cold_measurements`;
-    // bit 15: whether the node has bound children;
+    pub(super) words: Cell<MeasurementWords>,
+    // `None` when empty, `Some(id)` = O(1) slot `id - 1` into
+    // `UiThreadState::cold_measurements`. On 32-bit `wasm32`, a boxed
+    // `ColdMeasurement` is already 4 B inline and avoids linking slab code.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) cold_slot: Cell<Option<NonZeroU32>>,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) cold: Cell<Option<Box<ColdMeasurement>>>,
+    // Bits 0..15: `revision` (counts clears and drops so a parent's record
+    // detects recycled parts); bit 15: whether the node has bound children;
     // bits 16..18: mirrored children/modifier sync-dirty flags;
     // bits 19..22: the hold's flags; bits 22..24:
     // whether the node has an offset and whether its baselines were read;
@@ -142,18 +149,26 @@ pub(crate) struct NodeCache {
     epoch: Cell<u32>,
 }
 
-const _: () = assert!(size_of::<NodeCache>() <= 28, "NodeCache stays at most 28 B");
+const _: () = assert!(size_of::<NodeCache>() <= 36, "NodeCache stays at most 36 B");
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for NodeCache {
+    #[inline]
     fn drop(&mut self) {
-        self.clear_cold();
+        if self.cold_slot.get().is_some() {
+            self.clear_cold();
+        }
     }
 }
 
 impl Default for NodeCache {
     fn default() -> Self {
         Self {
-            words: MeasurementWordsCells::default(),
+            words: Cell::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            cold_slot: Cell::new(None),
+            #[cfg(target_arch = "wasm32")]
+            cold: Cell::default(),
             revision_and_flags: Cell::new(
                 INITIAL_SYNC_DIRTY_BITS
                     | (u32::from(DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | EMPTY_BIT) << FLAGS_SHIFT),
@@ -352,7 +367,7 @@ impl NodeCache {
     pub(crate) fn start_over(&self) {
         self.epoch.set(0);
         self.clear_cold();
-        self.words.clear();
+        self.words.set(MeasurementWords::default());
         let revision = self.revision_and_flags.get() & REVISION_MASK;
         let flags = DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | EMPTY_BIT;
         self.revision_and_flags
@@ -479,13 +494,14 @@ impl NodeCache {
         if self.flag(EMPTY_BIT) {
             return None;
         }
-        if self.words.contents().has(Contents::COLD_SEEN) {
+        let words = self.words.get();
+        if words.contents().has(Contents::COLD_SEEN) {
             return Some(self.cold_seen());
         }
         Some(MeasuredNode {
             size,
             offset: Point::default(),
-            alignment_lines: self.words.alignment_lines(),
+            alignment_lines: words.alignment_lines(),
             own_size: OwnSize::AsSeen,
         })
     }
@@ -494,7 +510,7 @@ impl NodeCache {
     // node's own.
     #[inline]
     pub(crate) fn seen_size(&self, size: Size) -> Size {
-        if self.words.contents().has(Contents::COLD_SEEN) {
+        if self.words.get().contents().has(Contents::COLD_SEEN) {
             return self.cold_seen().size;
         }
         size
@@ -541,10 +557,11 @@ impl NodeCache {
 
     #[inline]
     fn same_last_constraints(&self, constraints: Constraints) -> bool {
-        if self.words.contents().has(Contents::COLD_KEY) {
+        let words = self.words.get();
+        if words.contents().has(Contents::COLD_KEY) {
             return self.last_constraints() == constraints;
         }
-        self.words.key().is_of(constraints)
+        words.key().is_of(constraints)
     }
 
     // What became of the hold since the last `watch_hold`.
@@ -599,23 +616,14 @@ impl NodeCache {
     // The other constraints for which the last measurement holds, whatever
     // became of it.
     fn hold(&self, size: Size) -> Option<ConstraintsHold> {
-        let contents = self.words.contents();
-        if !contents.has(Contents::ANY_HOLD) {
+        let words = self.words.get();
+        if !words.contents().has(Contents::ANY_HOLD) {
             return None;
         }
-        if contents.has(Contents::COLD_HOLD) {
+        if words.contents().has(Contents::COLD_HOLD) {
             return self.cold_asked()?.hold;
         }
-        self.words.get().hold(self.seen_size(size))
-    }
-
-    // Writes `measured`, made under `constraints`, with no hold, over the
-    // measurement before.
-    #[inline]
-    fn write_without_hold(&self, constraints: Constraints, measured: &MeasuredNode) {
-        if !self.words.store_without_hold(constraints, measured) {
-            self.write_cold(constraints, measured, None);
-        }
+        words.hold(self.seen_size(size))
     }
 
     // Writes `measured`, made under `constraints`, over the measurement
@@ -725,15 +733,16 @@ impl NodeCache {
         if !self.flag(HAS_MEASUREMENT_BIT) {
             return Answer::Missed;
         }
-        if self.words.contents().has(Contents::COLD) {
+        let words = self.words.get();
+        if words.contents().has(Contents::COLD) {
             return self.ask_cold(constraints, size);
         }
-        if self.words.key().is_of(constraints) {
+        if words.key().is_of(constraints) {
             return Answer::Same;
         }
-        let holds = match self.words.hold_forms() {
+        let holds = match words.hold_forms() {
             HoldForms::None => false,
-            HoldForms::Sized => self.words.sized_hold_contains(constraints, size),
+            HoldForms::Sized => words.sized_hold_contains(constraints, size),
             HoldForms::WithValues => self.hold_contains(constraints, size),
         };
         if holds { Answer::Held } else { Answer::Missed }
@@ -764,9 +773,10 @@ impl NodeCache {
     #[inline(never)]
     fn move_key(&self, constraints: Constraints, size: Size) {
         self.update_bits(0, CONSTRAINTS_MOVE_BIT);
+        let words = self.words.get();
         match Key::of(constraints) {
-            Some(key) if !self.words.contents().has(Contents::COLD_ASKED) => {
-                self.words.move_key(key);
+            Some(key) if !words.contents().has(Contents::COLD_ASKED) => {
+                self.words.set(words.moved_to(key));
             }
             _ => self.write_key(constraints, size),
         }
@@ -791,12 +801,13 @@ impl NodeCache {
     // The constraints last stored in the cache, even after retirement or clear.
     #[inline]
     pub(crate) fn last_constraints(&self) -> Constraints {
-        if self.words.contents().has(Contents::COLD_KEY)
+        let words = self.words.get();
+        if words.contents().has(Contents::COLD_KEY)
             && let Some(asked) = self.cold_asked()
         {
             return asked.constraints;
         }
-        self.words.key().constraints()
+        words.key().constraints()
     }
 
     // Whether a parent read intrinsic sizes from this cache.
@@ -830,7 +841,7 @@ impl NodeCache {
             }
             return;
         }
-        self.write_without_hold(constraints, &measured);
+        self.write(constraints, &measured, None);
         self.apply_stored_bits(&measured, false, 0, 0);
     }
 
@@ -843,7 +854,7 @@ impl NodeCache {
                 self.move_key(constraints, size);
             }
         } else if self.flag(EMPTY_BIT) {
-            self.write_without_hold(constraints, &MeasuredNode::default());
+            self.write(constraints, &MeasuredNode::default(), None);
         }
     }
 
@@ -892,10 +903,11 @@ impl NodeCache {
     // child of the node changed, and under the other ones it held for the
     // child may measure differently. Whether it held for others.
     pub(crate) fn forget_held_constraints(&self) -> bool {
-        if !self.flag(HAS_MEASUREMENT_BIT) || !self.words.contents().has(Contents::ANY_HOLD) {
+        let words = self.words.get();
+        if !self.flag(HAS_MEASUREMENT_BIT) || !words.contents().has(Contents::ANY_HOLD) {
             return false;
         }
-        self.words.clear_hold();
+        self.words.set(words.without_hold());
         self.update_bits(HOLDS_ALONE_BIT | HOLD_STAYS_BIT, 0);
         true
     }

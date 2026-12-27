@@ -1,11 +1,14 @@
 //! What few measurements have: the parts for which a node's cache keeps no
 //! room in place.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::{cell::Cell, num::NonZeroU32};
+
 use cranpose_ui_layout::{BoundRange, Constraints, ConstraintsHold, HeldIntrinsic, IntrinsicKind};
 
 use super::{
     measurement_words::{Contents, MeasurementWords},
-    node_cache::{HAS_COLD_BIT, HAS_INNER_INTRINSICS_BIT, INTRINSICS_READ_BIT_SHIFTED, NodeCache},
+    node_cache::{HAS_INNER_INTRINSICS_BIT, INTRINSICS_READ_BIT_SHIFTED, NodeCache},
 };
 use crate::layout::MeasuredNode;
 
@@ -44,73 +47,80 @@ pub(super) struct ColdAsked {
     pub(super) hold: Option<ConstraintsHold>,
 }
 
-enum ColdOp {
-    TakeExisting,
-    Put(Box<ColdMeasurement>),
-    Remove,
-    ClearIntrinsics,
-    ReadSeen,
-    ReadAsked,
-    ReadIntrinsic { tag: u8, cross: f32 },
+// Indexed slab with a free list for sparse `ColdMeasurement` payloads, keeping
+// `NodeCache` to a 4-byte `Option<NonZeroU32>` slot index with O(1) lookup,
+// update and removal.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct ColdMeasurements {
+    entries: Vec<Option<ColdMeasurement>>,
+    free: Vec<u32>,
 }
 
-enum ColdReply {
-    None,
-    Entry(Box<ColdMeasurement>),
-    Seen(MeasuredNode),
-    Asked(Option<ColdAsked>),
-    Intrinsic(Option<HeldIntrinsic>),
-}
-
-#[cold]
-#[inline(never)]
-fn run_cold_op(key: usize, op: ColdOp) -> ColdReply {
-    crate::thread_state::try_with(|state| {
-        let Ok(mut entries) = state.cold_measurements.try_borrow_mut() else {
-            return ColdReply::None;
-        };
-        let found = entries.binary_search_by_key(&key, |&(k, _)| k);
-        match op {
-            ColdOp::TakeExisting => ColdReply::Entry(match found {
-                Ok(index) => entries.remove(index).1,
-                Err(_) => Box::default(),
-            }),
-            ColdOp::Put(cold) => {
-                match found {
-                    Ok(index) => entries[index].1 = cold,
-                    Err(index) => entries.insert(index, (key, cold)),
-                }
-                ColdReply::None
-            }
-            ColdOp::Remove => {
-                if let Ok(index) = found {
-                    entries.remove(index);
-                }
-                ColdReply::None
-            }
-            ColdOp::ClearIntrinsics => {
-                if let Ok(index) = found {
-                    entries[index].1.intrinsics.clear();
-                }
-                ColdReply::None
-            }
-            ColdOp::ReadSeen => ColdReply::Seen(match found {
-                Ok(index) => entries[index].1.seen,
-                Err(_) => MeasuredNode::default(),
-            }),
-            ColdOp::ReadAsked => ColdReply::Asked(
-                found
-                    .ok()
-                    .and_then(|index| entries[index].1.asked.as_deref().copied()),
-            ),
-            ColdOp::ReadIntrinsic { tag, cross } => ColdReply::Intrinsic(
-                found
-                    .ok()
-                    .and_then(|index| entries[index].1.find_range(tag, cross)),
-            ),
+#[cfg(not(target_arch = "wasm32"))]
+impl ColdMeasurements {
+    pub(crate) const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            free: Vec::new(),
         }
-    })
-    .unwrap_or(ColdReply::None)
+    }
+
+    #[inline]
+    fn get(&self, slot: NonZeroU32) -> Option<&ColdMeasurement> {
+        let idx = usize::try_from(slot.get() - 1).ok()?;
+        self.entries.get(idx).and_then(Option::as_ref)
+    }
+
+    #[inline]
+    fn get_mut(&mut self, slot: NonZeroU32) -> Option<&mut ColdMeasurement> {
+        let idx = usize::try_from(slot.get() - 1).ok()?;
+        self.entries.get_mut(idx).and_then(Option::as_mut)
+    }
+
+    fn entry_or_alloc_mut(&mut self, slot: &Cell<Option<NonZeroU32>>) -> &mut ColdMeasurement {
+        let idx = match slot.get() {
+            Some(raw) => usize::try_from(raw.get() - 1).expect("slab slot fits usize"),
+            None => self.alloc_slot(slot),
+        };
+        self.entries[idx].get_or_insert_with(ColdMeasurement::default)
+    }
+
+    fn alloc_slot(&mut self, slot: &Cell<Option<NonZeroU32>>) -> usize {
+        if let Some(free_idx) = self.free.pop() {
+            let idx = usize::try_from(free_idx).expect("slab slot fits usize");
+            self.entries[idx] = Some(ColdMeasurement::default());
+            let raw = NonZeroU32::new(free_idx + 1).expect("slab slot index is non-zero");
+            slot.set(Some(raw));
+            return idx;
+        }
+        let idx = self.entries.len();
+        let raw_id = u32::try_from(idx + 1).expect("cold measurement slab overflow");
+        let raw = NonZeroU32::new(raw_id).expect("slab slot index is non-zero");
+        self.entries.push(Some(ColdMeasurement::default()));
+        slot.set(Some(raw));
+        idx
+    }
+
+    fn remove(&mut self, slot: &Cell<Option<NonZeroU32>>) {
+        let Some(raw) = slot.take() else {
+            return;
+        };
+        let idx = raw.get() - 1;
+        if let Ok(index) = usize::try_from(idx)
+            && let Some(entry) = self.entries.get_mut(index)
+            && entry.take().is_some()
+        {
+            self.free.push(idx);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+enum ColdMode {
+    Existing,
+    GetOrAlloc,
+    Remove,
 }
 
 impl ColdMeasurement {
@@ -147,63 +157,120 @@ impl ColdMeasurement {
 
 #[expect(
     clippy::multiple_inherent_impl,
-    reason = "sparse ColdMeasurement storage and intrinsic cache helpers live beside ColdMeasurement"
+    reason = "cold measurement storage and intrinsic cache helpers live beside ColdMeasurement"
 )]
 impl NodeCache {
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
-    pub(super) fn cold_key(&self) -> usize {
-        std::ptr::from_ref(self) as usize
+    fn access_cold(&self, mode: ColdMode, mut f: impl FnMut(&mut ColdMeasurement)) {
+        self.access_cold_dyn(mode, &mut f);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cold]
+    #[inline(never)]
+    fn access_cold_dyn(&self, mode: ColdMode, f: &mut dyn FnMut(&mut ColdMeasurement)) {
+        if !matches!(mode, ColdMode::GetOrAlloc) && self.cold_slot.get().is_none() {
+            return;
+        }
+        let _: Option<()> = crate::thread_state::try_with(|state| {
+            if let Ok(mut entries) = state.cold_measurements.try_borrow_mut() {
+                match mode {
+                    ColdMode::Existing => {
+                        if let Some(slot) = self.cold_slot.get()
+                            && let Some(cold) = entries.get_mut(slot)
+                        {
+                            f(cold);
+                        }
+                    }
+                    ColdMode::GetOrAlloc => {
+                        f(entries.entry_or_alloc_mut(&self.cold_slot));
+                    }
+                    ColdMode::Remove => {
+                        entries.remove(&self.cold_slot);
+                    }
+                }
+            }
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
-    pub(super) fn has_cold(&self) -> bool {
-        (self.revision_and_flags.get() & HAS_COLD_BIT) != 0
+    fn read_cold<R>(&self, visit: impl FnOnce(&ColdMeasurement) -> R) -> Option<R> {
+        let slot = self.cold_slot.get()?;
+        crate::thread_state::try_with(|state| {
+            state
+                .cold_measurements
+                .try_borrow()
+                .ok()
+                .and_then(|entries| entries.get(slot).map(visit))
+        })
+        .flatten()
     }
 
-    fn take_cold(&self) -> Box<ColdMeasurement> {
-        if !self.has_cold() {
-            return Box::default();
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    fn read_cold<R>(&self, visit: impl FnOnce(&ColdMeasurement) -> R) -> Option<R> {
+        let cold = self.cold.take()?;
+        let result = visit(&cold);
+        self.cold.set(Some(cold));
+        Some(result)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    fn mutate_existing_cold(&self, f: impl FnMut(&mut ColdMeasurement)) {
+        self.access_cold(ColdMode::Existing, f);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    fn mutate_existing_cold(&self, mut f: impl FnMut(&mut ColdMeasurement)) {
+        if let Some(mut cold) = self.cold.take() {
+            f(&mut cold);
+            self.cold.set(Some(cold));
         }
-        match run_cold_op(self.cold_key(), ColdOp::TakeExisting) {
-            ColdReply::Entry(cold) => cold,
-            _ => Box::default(),
-        }
     }
 
-    fn finish_cold(&self, cold: Box<ColdMeasurement>) {
-        let _ = run_cold_op(self.cold_key(), ColdOp::Put(cold));
-        self.update_bits(0, HAS_COLD_BIT);
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    fn mutate_or_alloc_cold(&self, f: impl FnMut(&mut ColdMeasurement)) {
+        self.access_cold(ColdMode::GetOrAlloc, f);
     }
 
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    fn mutate_or_alloc_cold(&self, mut f: impl FnMut(&mut ColdMeasurement)) {
+        let mut cold = self.cold.take().unwrap_or_default();
+        f(&mut cold);
+        self.cold.set(Some(cold));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
     pub(crate) fn clear_cold(&self) {
-        if self.has_cold() {
-            let _ = run_cold_op(self.cold_key(), ColdOp::Remove);
-            self.update_bits(HAS_COLD_BIT, 0);
+        if self.cold_slot.get().is_some() {
+            self.access_cold(ColdMode::Remove, |_| {});
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub(crate) fn clear_cold(&self) {
+        self.cold.set(None);
     }
 
     #[cold]
     #[inline(never)]
     pub(super) fn cold_seen(&self) -> MeasuredNode {
-        if !self.has_cold() {
-            return MeasuredNode::default();
-        }
-        match run_cold_op(self.cold_key(), ColdOp::ReadSeen) {
-            ColdReply::Seen(seen) => seen,
-            _ => MeasuredNode::default(),
-        }
+        self.read_cold(|cold| cold.seen).unwrap_or_default()
     }
 
     #[cold]
     #[inline(never)]
     pub(super) fn cold_asked(&self) -> Option<ColdAsked> {
-        if !self.has_cold() {
-            return None;
-        }
-        match run_cold_op(self.cold_key(), ColdOp::ReadAsked) {
-            ColdReply::Asked(asked) => asked,
-            _ => None,
-        }
+        self.read_cold(|cold| cold.asked.as_deref().copied())
+            .flatten()
     }
 
     #[cold]
@@ -216,47 +283,39 @@ impl NodeCache {
     ) {
         let words = MeasurementWords::without_cold(constraints, measured, hold.as_ref());
         self.words.set(words);
-        let mut cold = self.take_cold();
-        if words.contents().has(Contents::COLD_SEEN) {
-            cold.seen = *measured;
-        }
-        if words.contents().has(Contents::COLD_ASKED) {
-            let asked = ColdAsked { constraints, hold };
-            match &mut cold.asked {
-                Some(room) => **room = asked,
-                None => cold.asked = Some(Box::new(asked)),
+        self.mutate_or_alloc_cold(|cold| {
+            if words.contents().has(Contents::COLD_SEEN) {
+                cold.seen = *measured;
             }
-        }
-        self.finish_cold(cold);
+            if words.contents().has(Contents::COLD_ASKED) {
+                let asked = ColdAsked { constraints, hold };
+                match &mut cold.asked {
+                    Some(room) => **room = asked,
+                    None => cold.asked = Some(Box::new(asked)),
+                }
+            }
+        });
     }
 
     #[cold]
     #[inline(never)]
     pub(super) fn clear_cached_intrinsics(&self) {
         self.update_bits(HAS_INNER_INTRINSICS_BIT, 0);
-        if self.has_cold() {
-            let _ = run_cold_op(self.cold_key(), ColdOp::ClearIntrinsics);
-        }
+        self.mutate_existing_cold(|cold| {
+            cold.intrinsics.clear();
+        });
     }
 
+    #[inline]
     fn read_intrinsic(&self, slot: u8, kind: IntrinsicKind) -> Option<HeldIntrinsic> {
-        match run_cold_op(
-            self.cold_key(),
-            ColdOp::ReadIntrinsic {
-                tag: entry_key(slot, kind),
-                cross: kind.cross(),
-            },
-        ) {
-            ColdReply::Intrinsic(held) => held,
-            _ => None,
-        }
+        let tag = entry_key(slot, kind);
+        let cross = kind.cross();
+        self.read_cold(|cold| cold.find_range(tag, cross)).flatten()
     }
 
     #[inline]
     pub(crate) fn intrinsic_range(&self, kind: IntrinsicKind) -> Option<HeldIntrinsic> {
-        if (self.revision_and_flags.get() & (INTRINSICS_READ_BIT_SHIFTED | HAS_COLD_BIT))
-            != (INTRINSICS_READ_BIT_SHIFTED | HAS_COLD_BIT)
-        {
+        if (self.revision_and_flags.get() & INTRINSICS_READ_BIT_SHIFTED) == 0 {
             return None;
         }
         self.read_intrinsic(0, kind)
@@ -266,9 +325,11 @@ impl NodeCache {
     #[inline(never)]
     pub(crate) fn store_intrinsic_range(&self, kind: IntrinsicKind, held: HeldIntrinsic) {
         self.update_bits(0, INTRINSICS_READ_BIT_SHIFTED);
-        let mut cold = self.take_cold();
-        cold.store_range(entry_key(0, kind), kind.cross(), held);
-        self.finish_cold(cold);
+        let tag = entry_key(0, kind);
+        let cross = kind.cross();
+        self.mutate_or_alloc_cold(|cold| {
+            cold.store_range(tag, cross, held);
+        });
     }
 
     #[inline]
@@ -277,9 +338,7 @@ impl NodeCache {
         next: usize,
         kind: IntrinsicKind,
     ) -> Option<HeldIntrinsic> {
-        if (self.revision_and_flags.get() & (HAS_INNER_INTRINSICS_BIT | HAS_COLD_BIT))
-            != (HAS_INNER_INTRINSICS_BIT | HAS_COLD_BIT)
-        {
+        if (self.revision_and_flags.get() & HAS_INNER_INTRINSICS_BIT) == 0 {
             return None;
         }
         let slot = u8::try_from(next).ok().filter(|&s| s > 0 && s < 64)?;
@@ -296,9 +355,11 @@ impl NodeCache {
     ) {
         if let Some(slot) = u8::try_from(next).ok().filter(|&s| s > 0 && s < 64) {
             self.update_bits(0, HAS_INNER_INTRINSICS_BIT);
-            let mut cold = self.take_cold();
-            cold.store_range(entry_key(slot, kind), kind.cross(), held);
-            self.finish_cold(cold);
+            let tag = entry_key(slot, kind);
+            let cross = kind.cross();
+            self.mutate_or_alloc_cold(|cold| {
+                cold.store_range(tag, cross, held);
+            });
         }
     }
 }

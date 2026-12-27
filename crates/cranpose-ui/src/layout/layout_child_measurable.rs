@@ -15,7 +15,7 @@ use super::{
     alignment_line_reads::lines_of_node,
     core::Placeable,
     layout_child_measure_state::{
-        ChildPass, FLAG_HAS_FLEX_DATA, FLAG_HAS_PARENT_DATA, FLAG_PARENT_DATA_DIRTY,
+        ChildPass, ChildStates, FLAG_HAS_FLEX_DATA, FLAG_HAS_PARENT_DATA, FLAG_PARENT_DATA_DIRTY,
         FLAG_UNIT_WEIGHT, UNIT_WEIGHT,
     },
 };
@@ -28,14 +28,14 @@ use crate::{
 // the node: a list on the stack of the node's measure, over the child parts
 // the node's runtime state holds.
 pub(in crate::layout) struct ChildMeasurableList<'a> {
-    children: &'a [Rc<LayoutParts>],
+    children: ChildStates<'a>,
     pass: &'a Rc<LayoutBuilderState>,
     pass_kind: ChildPass,
 }
 
 impl<'a> ChildMeasurableList<'a> {
     pub(super) fn new(
-        children: &'a [Rc<LayoutParts>],
+        children: ChildStates<'a>,
         pass: &'a Rc<LayoutBuilderState>,
         pass_kind: ChildPass,
     ) -> Self {

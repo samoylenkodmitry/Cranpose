@@ -22,7 +22,7 @@ use crate::{
         FillElement, FractionalOffsetElement, IntrinsicSizeElement, OffsetElement, PaddingElement,
         SizeElement,
     },
-    text_modifier_node::TextChunk,
+    text_modifier_node::TextSlabHandle,
 };
 
 pub(super) struct CoordinatorNode {
@@ -492,11 +492,7 @@ pub(super) enum CoordinatorNodes {
         index: u16,
         node: Rc<RefCell<dyn cranpose_foundation::ModifierNode>>,
     },
-    OneTextSlab {
-        index: u16,
-        slot: u8,
-        chunk: Rc<TextChunk>,
-    },
+    OneTextSlab(TextSlabHandle),
     OneDirect {
         index: u16,
         kind: DirectLayoutKind,
@@ -521,15 +517,6 @@ const _: () = assert!(
     size_of::<CoordinatorNodes>() <= 24,
     "CoordinatorNodes stays at most 24 B"
 );
-
-impl Drop for CoordinatorNodes {
-    #[inline]
-    fn drop(&mut self) {
-        if let Self::OneTextSlab { slot, chunk, .. } = self {
-            chunk.dec_slot_ref(*slot);
-        }
-    }
-}
 
 impl CoordinatorNodes {
     #[inline]
@@ -601,7 +588,7 @@ impl CoordinatorNodes {
         matches!(
             self,
             Self::OneNode { .. }
-                | Self::OneTextSlab { .. }
+                | Self::OneTextSlab(_)
                 | Self::OneDirect { .. }
                 | Self::OnePlainSmall { .. }
                 | Self::OnePlainLarge { .. }
@@ -615,7 +602,7 @@ impl CoordinatorNodes {
     ) -> Option<&RefCell<dyn cranpose_foundation::ModifierNode>> {
         match self {
             Self::OneNode { node, .. } => Some(node),
-            Self::OneTextSlab { slot, chunk, .. } => Some(chunk.slot_cell(*slot)),
+            Self::OneTextSlab(handle) => Some(handle.slot_cell()),
             Self::Many(nodes) => {
                 let (last, leading) = nodes.split_last()?;
                 let Source::Node { node, .. } = &last.source else {
@@ -646,7 +633,7 @@ impl CoordinatorNodes {
     pub(super) fn as_one_link(&self) -> Option<LinkSource<'_>> {
         match self {
             Self::OneNode { node, .. } => Some(LinkSource::Node(node)),
-            Self::OneTextSlab { slot, chunk, .. } => Some(LinkSource::Node(chunk.slot_cell(*slot))),
+            Self::OneTextSlab(handle) => Some(LinkSource::Node(handle.slot_cell())),
             Self::OneDirect { kind, words, .. } => Some(LinkSource::Direct { kind: *kind, words }),
             Self::OnePlainSmall { layout, words, .. } => {
                 Some(LinkSource::PlainSmall { layout, words })
@@ -718,7 +705,7 @@ impl CoordinatorNodes {
             Self::Empty | Self::TwoDirect(_) | Self::OnePassThrough(_) => true,
             Self::OneDirect { kind, words, .. } => kind.is_direct(words),
             Self::OneNode { .. }
-            | Self::OneTextSlab { .. }
+            | Self::OneTextSlab(_)
             | Self::OnePlainSmall { .. }
             | Self::OnePlainLarge { .. } => false,
             Self::Many(nodes) => nodes.iter().all(|node| match &node.source {

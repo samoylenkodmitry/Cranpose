@@ -2,8 +2,6 @@
 // when the chain starts empty (initial layout), bypassing `SmallVec`,
 // `PackedOp::encode_plain`, and indirect `PlainLayoutFns::prepare` dispatch.
 
-use std::rc::Rc;
-
 use cranpose_foundation::{PLAIN_WORDS_MAX, PlainElement, PlainLayout, PrepareAt, SlabNode};
 use smallvec::SmallVec;
 
@@ -13,7 +11,7 @@ use crate::{
         Point,
         packed::{Packed, PackedOp},
     },
-    text_modifier_node::TextChunk,
+    text_modifier_node::TextSlabHandle,
 };
 
 #[inline]
@@ -139,37 +137,17 @@ pub(in crate::layout) fn collect_packed_layouts(
     });
 }
 
-// Syncs `nodes` to a chain's sole slab-backed modifier node, returning
-// `true` when that node implements layout.
+// Syncs `nodes` to a chain's sole slab-backed text modifier node, returning
+// `true` when synced.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(in crate::layout) fn sync_single_slab(nodes: &mut CoordinatorNodes, slab: &SlabNode) -> bool {
-    let slot = slab.slot();
-    if let Some(text_chunk) = TextChunk::borrow_from_slab(slab) {
-        let already_same = matches!(
-            nodes,
-            CoordinatorNodes::OneTextSlab {
-                index: 0,
-                slot: prev_slot,
-                chunk: prev_chunk,
-            } if *prev_slot == slot && std::ptr::eq(Rc::as_ptr(prev_chunk), text_chunk)
-        );
-        if !already_same && let Some(chunk) = text_chunk.upgrade_rc() {
-            chunk.inc_slot_ref(slot);
-            *nodes = CoordinatorNodes::OneTextSlab {
-                index: 0,
-                slot,
-                chunk,
-            };
-        }
+    if matches!(nodes, CoordinatorNodes::OneTextSlab(prev) if prev.matches_slab(slab)) {
         return true;
     }
-    if slab.cell().borrow().as_layout_node().is_some() {
-        *nodes = CoordinatorNodes::OneNode {
-            index: 0,
-            node: slab.chunk().promote_to_rc(slot),
-        };
-        return true;
-    }
-    nodes.clear();
-    false
+    let Some(handle) = TextSlabHandle::from_slab_node(slab) else {
+        nodes.clear();
+        return false;
+    };
+    *nodes = CoordinatorNodes::OneTextSlab(handle);
+    true
 }
