@@ -89,6 +89,18 @@ enum Held<'a> {
 }
 
 impl<'a> HeldElement<'a> {
+    pub(super) fn of_node(
+        held: NodeHeld,
+        node: &'a RefCell<dyn ModifierNode>,
+        capabilities: NodeCapabilities,
+    ) -> Self {
+        Self(Held::Node {
+            held,
+            node,
+            capabilities,
+        })
+    }
+
     pub(super) fn of_words(fns: &'static PlainFns, words: &'a [u32]) -> Self {
         Self(Held::Plain { fns, words })
     }

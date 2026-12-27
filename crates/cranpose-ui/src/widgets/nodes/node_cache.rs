@@ -5,7 +5,6 @@ use std::cell::Cell;
 use cranpose_ui_layout::{AlignmentLines, Constraints, ConstraintsHold};
 
 use super::{
-    cold_measurement::ColdMeasurement,
     layout_dirt::{DescendantDirt, LayoutDirt},
     measurement_words::{Contents, HoldForms, Key, MeasurementWords, MeasurementWordsCells},
 };
@@ -147,9 +146,7 @@ const _: () = assert!(size_of::<NodeCache>() <= 28, "NodeCache stays at most 28 
 
 impl Drop for NodeCache {
     fn drop(&mut self) {
-        if self.has_cold() {
-            ColdMeasurement::remove_entry(self.cold_key());
-        }
+        self.clear_cold();
     }
 }
 

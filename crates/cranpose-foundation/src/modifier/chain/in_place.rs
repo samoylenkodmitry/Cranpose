@@ -1,12 +1,60 @@
-use std::cell::RefCell;
+use std::{any::TypeId, cell::RefCell};
 
 use super::{
     AnyModifierElement, DynModifierElement, ElementMaker, EntryElement, ModifierNode,
     ModifierNodeChain, ModifierNodeContext, ModifierNodeElement, ModifierNodeEntry,
-    NodeCapabilities, NodeHeld, NodeMaker, TypedModifierElement, WeakNodeHandle, modifier_element,
-    new_entry, new_node_entry, packed::ChainEntries,
+    NodeCapabilities, NodeHeld, NodeMaker, SlabNode, TypedModifierElement, WeakNodeHandle,
+    modifier_element, new_entry, new_node_entry, packed::ChainEntries,
 };
 use crate::DelegatableNode;
+
+pub(super) struct EntryMatchQuery<'a> {
+    pub(super) element_type: TypeId,
+    pub(super) node_type: TypeId,
+    pub(super) key: Option<u64>,
+    pub(super) hash_code: u64,
+    pub(super) element: &'a DynModifierElement,
+}
+
+// The first old entry no element took yet that `query` may take over: one
+// of its types and key, or, for an unkeyed element, an equal unkeyed one of
+// its types, else any unkeyed one of its types. A chain holds a few entries,
+// so a scan takes less than an index would.
+pub(super) fn find_match(
+    entries: &[ModifierNodeEntry],
+    used: &[bool],
+    query: &EntryMatchQuery<'_>,
+) -> Option<usize> {
+    let candidates = || {
+        entries
+            .iter()
+            .zip(used)
+            .enumerate()
+            .filter(|(_, (entry, used))| {
+                let held = entry.held();
+                !**used
+                    && held.element_type() == query.element_type
+                    && held.node_type() == query.node_type
+            })
+            .map(|(index, (entry, _))| (index, entry))
+    };
+    match query.key {
+        Some(key) => candidates()
+            .find(|(_, entry)| entry.key() == Some(key))
+            .map(|(index, _)| index),
+        None => {
+            let mut unkeyed = candidates().filter(|(_, entry)| entry.key().is_none());
+            let first = unkeyed.next()?;
+            std::iter::once(first)
+                .chain(unkeyed)
+                .find(|(_, entry)| {
+                    let held = entry.held();
+                    held.hash_code() == query.hash_code && held.equals(&**query.element)
+                })
+                .map_or(Some(first.0), |(index, _)| Some(index))
+        }
+    }
+}
 
 // Buffers the reconciliation of a chain reuses, held per thread rather than
 // per chain: a chain kept its own after its first reconciliation, a few
@@ -358,16 +406,39 @@ pub(super) fn init_single_node_with<E: ModifierNodeElement>(
     true
 }
 
+pub(super) fn init_single_slab_node<E: ModifierNodeElement>(
+    chain: &mut ModifierNodeChain,
+    capabilities: NodeCapabilities,
+    slab: SlabNode,
+) -> bool {
+    if !chain.entries.is_empty() || chain.entries.header().attached() {
+        return false;
+    }
+    let Some(held) = NodeHeld::of::<E>() else {
+        return false;
+    };
+    slab.cell()
+        .borrow()
+        .node_state()
+        .set_capabilities(capabilities);
+    let mut header = chain.entries.header().clone_meta();
+    header.set_capabilities(capabilities);
+    chain.entries = ChainEntries::OneSlab { header, held, slab };
+    true
+}
+
 pub(super) fn attach_unattached_single_leaf<N: ModifierNode + 'static>(
     chain: &mut ModifierNodeChain,
 ) -> bool {
-    let ChainEntries::OneNode { header, node, .. } = &mut chain.entries else {
-        return false;
+    let (header, cell): (&mut _, &RefCell<dyn ModifierNode>) = match &mut chain.entries {
+        ChainEntries::OneNode { header, node, .. } => (header, node),
+        ChainEntries::OneSlab { header, slab, .. } => (header, slab.cell()),
+        _ => return false,
     };
     if header.attached() {
         return false;
     }
-    let borrowed = node.borrow();
+    let borrowed = cell.borrow();
     if !borrowed.as_any().is::<N>() {
         return false;
     }

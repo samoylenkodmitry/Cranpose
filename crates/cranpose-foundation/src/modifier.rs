@@ -24,6 +24,7 @@ mod semantics_configuration;
 mod semantics_node;
 mod semantics_scroll_to_index;
 mod semantics_sources;
+mod slab;
 
 pub use any_element::*;
 pub use canvas_semantics_node::CanvasSemanticsNode;
@@ -37,6 +38,7 @@ pub use semantics_configuration::{SemanticsConfiguration, SemanticsSpec};
 pub use semantics_node::{SemanticsNode, SemanticsReach};
 pub use semantics_scroll_to_index::SemanticsScrollToIndex;
 pub use semantics_sources::SemanticsSources;
+pub use slab::{SingleNodeRef, SlabChunk, SlabNode, SoleChainNode};
 
 /// Identifies which part of the rendering pipeline should be invalidated
 /// after a modifier node changes state.

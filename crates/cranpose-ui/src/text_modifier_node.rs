@@ -1,13 +1,9 @@
-use std::{
-    cell::{Cell, Ref},
-    rc::Rc,
-    sync::Arc,
-};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use cranpose_foundation::{
     Constraints, DelegatableNode, DrawModifierNode, LayoutModifierNode, Measurable, ModifierNode,
-    ModifierNodeContext, NodeCapabilities, NodeHandle, NodeState, SemanticsConfiguration,
-    SemanticsNode, Size, WeakNodeHandle,
+    ModifierNodeContext, NodeCapabilities, NodeState, SemanticsConfiguration, SemanticsNode, Size,
+    WeakNodeHandle,
 };
 use cranpose_ui_graphics::float::is_finite_positive;
 
@@ -67,6 +63,8 @@ mod element;
 mod intrinsics;
 #[path = "text_modifier_node/packed_state.rs"]
 mod packed_state;
+#[path = "text_modifier_node/slab.rs"]
+mod slab;
 #[path = "text_modifier_node/update.rs"]
 mod update;
 use cache::{LayoutStamp, MeasuredEntry, TextBounds, TextLayoutCache};
@@ -79,59 +77,9 @@ use packed_state::{
     RareTextOptions, SOFT_WRAP_BIT, decode_admission, encode_density_id, encode_source_bits,
     pack_text_state,
 };
-
-#[derive(Clone)]
-pub(crate) struct TextPreparedLayoutHandle {
-    node: NodeHandle<TextModifierNode>,
-}
-
-const _: () = assert!(
-    size_of::<TextPreparedLayoutHandle>() <= 8,
-    "TextPreparedLayoutHandle stays a thin 8 B handle"
-);
-
-impl std::fmt::Debug for TextPreparedLayoutHandle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TextPreparedLayoutHandle")
-            .field("node", &*self.borrow_node())
-            .finish()
-    }
-}
-
-impl TextPreparedLayoutHandle {
-    pub(crate) fn from_handle(node: NodeHandle<TextModifierNode>) -> Self {
-        Self { node }
-    }
-
-    #[inline]
-    fn borrow_node(&self) -> Ref<'_, TextModifierNode> {
-        self.node.borrow()
-    }
-
-    pub(crate) fn text_str(&self) -> Ref<'_, str> {
-        Ref::map(self.borrow_node(), |node| node.text.text())
-    }
-
-    pub(crate) fn annotated_text(&self) -> AnnotatedString {
-        self.borrow_node().annotated_text()
-    }
-
-    pub(crate) fn style(&self) -> Ref<'_, TextStyle> {
-        Ref::map(self.borrow_node(), |node| &*node.style)
-    }
-
-    pub(crate) fn options(&self) -> TextLayoutOptions {
-        self.borrow_node().options()
-    }
-
-    pub(crate) fn measured_layout(&self) -> Option<Rc<PreparedTextLayout>> {
-        self.borrow_node().measured_layout()
-    }
-
-    pub(crate) fn drawn_text(&self, rect: cranpose_ui_graphics::Rect) -> Option<crate::DrawnText> {
-        self.borrow_node().drawn_text(rect)
-    }
-}
+pub(crate) use slab::{TextChunk, TextPreparedLayoutHandle, TextSlabHandle};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use slab::{TextNodeSlab, alloc_slab_text_node};
 
 impl TextModifierNode {
     #[inline]
@@ -577,7 +525,7 @@ impl TextModifierNode {
 
     // The layout the node measured, whose size it takes; `None` before it
     // measures.
-    fn measured_layout(&self) -> Option<Rc<PreparedTextLayout>> {
+    pub(crate) fn measured_layout(&self) -> Option<Rc<PreparedTextLayout>> {
         let now = LayoutStamp::now();
         self.with_cache_mut(|cache| self.take_or_promote_measured(cache, now))
             .or_else(|| self.measured_anew(now))
@@ -642,6 +590,63 @@ impl TextModifierNode {
             max_lines: packed.max_lines,
             min_lines_and_wrap: packed.min_lines_and_wrap,
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn init_in_empty_slot(
+        &mut self,
+        text: AnnotatedString,
+        style: SharedTextStyle,
+        options: TextLayoutOptions,
+        density: Density,
+    ) {
+        register_one_leaf_measure(measure_text_node_leaf);
+        let packed = pack_text_state(text, options.normalized(), density);
+        let initial_flags = encode_source_bits(CacheAdmission::First, packed.overflow_kind);
+        self.text = packed.content;
+        self.style = style;
+        if let Some(rare) = packed.rare {
+            self.cache.set(TextLayoutCache::from_rare(Some(rare)));
+        }
+        self.density_and_flags
+            .set(u16::from_le_bytes([initial_flags, packed.density_id]));
+        self.max_lines = packed.max_lines;
+        self.min_lines_and_wrap = packed.min_lines_and_wrap;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn empty_slot(text: &Arc<RenderString>, style: &SharedTextStyle) -> Self {
+        Self {
+            text: Arc::clone(text),
+            style: style.clone(),
+            cache: Cell::new(TextLayoutCache::default()),
+            self_handle: WeakNodeHandle::new(),
+            state: NodeState::new(),
+            density_and_flags: Cell::new(0),
+            max_lines: MAX_LINES_UNBOUNDED,
+            min_lines_and_wrap: SOFT_WRAP_BIT,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn set_self_handle(&mut self, handle: WeakNodeHandle<Self>) {
+        self.self_handle = handle;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn snapshot_clone(&self) -> Self {
+        Self::with_self_handle(
+            self.annotated_text(),
+            self.style.clone(),
+            self.options(),
+            self.density(),
+            WeakNodeHandle::new(),
+        )
     }
 
     #[inline]

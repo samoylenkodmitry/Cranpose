@@ -44,79 +44,76 @@ pub(super) struct ColdAsked {
     pub(super) hold: Option<ConstraintsHold>,
 }
 
-#[derive(Clone, Copy)]
-enum ColdSlot {
-    New,
-    Existing,
+enum ColdOp {
+    TakeExisting,
+    Put(Box<ColdMeasurement>),
+    Remove,
+    ClearIntrinsics,
+    ReadSeen,
+    ReadAsked,
+    ReadIntrinsic { tag: u8, cross: f32 },
+}
+
+enum ColdReply {
+    None,
+    Entry(Box<ColdMeasurement>),
+    Seen(MeasuredNode),
+    Asked(Option<ColdAsked>),
+    Intrinsic(Option<HeldIntrinsic>),
+}
+
+#[cold]
+#[inline(never)]
+fn run_cold_op(key: usize, op: ColdOp) -> ColdReply {
+    crate::thread_state::try_with(|state| {
+        let Ok(mut entries) = state.cold_measurements.try_borrow_mut() else {
+            return ColdReply::None;
+        };
+        let found = entries.binary_search_by_key(&key, |&(k, _)| k);
+        match op {
+            ColdOp::TakeExisting => ColdReply::Entry(match found {
+                Ok(index) => entries.remove(index).1,
+                Err(_) => Box::default(),
+            }),
+            ColdOp::Put(cold) => {
+                match found {
+                    Ok(index) => entries[index].1 = cold,
+                    Err(index) => entries.insert(index, (key, cold)),
+                }
+                ColdReply::None
+            }
+            ColdOp::Remove => {
+                if let Ok(index) = found {
+                    entries.remove(index);
+                }
+                ColdReply::None
+            }
+            ColdOp::ClearIntrinsics => {
+                if let Ok(index) = found {
+                    entries[index].1.intrinsics.clear();
+                }
+                ColdReply::None
+            }
+            ColdOp::ReadSeen => ColdReply::Seen(match found {
+                Ok(index) => entries[index].1.seen,
+                Err(_) => MeasuredNode::default(),
+            }),
+            ColdOp::ReadAsked => ColdReply::Asked(
+                found
+                    .ok()
+                    .and_then(|index| entries[index].1.asked.as_deref().copied()),
+            ),
+            ColdOp::ReadIntrinsic { tag, cross } => ColdReply::Intrinsic(
+                found
+                    .ok()
+                    .and_then(|index| entries[index].1.find_range(tag, cross)),
+            ),
+        }
+    })
+    .unwrap_or(ColdReply::None)
 }
 
 impl ColdMeasurement {
-    fn with_entry<R>(key: usize, slot: ColdSlot, visit: impl FnOnce(&mut Self) -> R) -> R {
-        let mut cold = match slot {
-            ColdSlot::Existing => {
-                crate::thread_state::with(|state| state.cold_measurements.borrow_mut().remove(&key))
-                    .unwrap_or_default()
-            }
-            ColdSlot::New => Box::default(),
-        };
-        let result = visit(&mut cold);
-        crate::thread_state::with(|state| {
-            state.cold_measurements.borrow_mut().insert(key, cold);
-        });
-        result
-    }
-
-    pub(super) fn read_entry<R>(key: usize, visit: impl FnOnce(&Self) -> R) -> Option<R> {
-        crate::thread_state::with(|state| {
-            state
-                .cold_measurements
-                .borrow()
-                .get(&key)
-                .map(|cold| visit(cold))
-        })
-    }
-
-    pub(super) fn remove_entry(key: usize) {
-        let _: Option<()> = crate::thread_state::try_with(|state| {
-            if let Ok(mut map) = state.cold_measurements.try_borrow_mut() {
-                map.remove(&key);
-            }
-        });
-    }
-
-    pub(super) fn clear_intrinsics_entry(key: usize) {
-        crate::thread_state::with(|state| {
-            if let Some(cold) = state.cold_measurements.borrow_mut().get_mut(&key) {
-                cold.intrinsics.clear();
-            }
-        });
-    }
-
-    pub(super) fn intrinsic_range(&self, kind: IntrinsicKind) -> Option<HeldIntrinsic> {
-        self.find_range(entry_key(0, kind), kind.cross())
-    }
-
-    pub(super) fn inner_intrinsic_range(
-        &self,
-        slot: u8,
-        kind: IntrinsicKind,
-    ) -> Option<HeldIntrinsic> {
-        self.find_range(entry_key(slot, kind), kind.cross())
-    }
-
-    pub(super) fn store_intrinsic_range(&mut self, kind: IntrinsicKind, held: HeldIntrinsic) {
-        self.store_range(entry_key(0, kind), kind.cross(), held);
-    }
-
-    pub(super) fn store_inner_intrinsic_range(
-        &mut self,
-        slot: u8,
-        kind: IntrinsicKind,
-        held: HeldIntrinsic,
-    ) {
-        self.store_range(entry_key(slot, kind), kind.cross(), held);
-    }
-
     fn find_range(&self, key: u8, cross: f32) -> Option<HeldIntrinsic> {
         self.intrinsics
             .iter()
@@ -163,26 +160,24 @@ impl NodeCache {
         (self.revision_and_flags.get() & HAS_COLD_BIT) != 0
     }
 
-    fn with_cold<R>(&self, visit: impl FnOnce(&mut ColdMeasurement) -> R) -> R {
-        let slot = if self.has_cold() {
-            ColdSlot::Existing
-        } else {
-            ColdSlot::New
-        };
-        let result = ColdMeasurement::with_entry(self.cold_key(), slot, visit);
-        self.update_bits(0, HAS_COLD_BIT);
-        result
+    fn take_cold(&self) -> Box<ColdMeasurement> {
+        if !self.has_cold() {
+            return Box::default();
+        }
+        match run_cold_op(self.cold_key(), ColdOp::TakeExisting) {
+            ColdReply::Entry(cold) => cold,
+            _ => Box::default(),
+        }
     }
 
-    fn read_cold<R>(&self, visit: impl FnOnce(&ColdMeasurement) -> R) -> Option<R> {
-        self.has_cold()
-            .then(|| ColdMeasurement::read_entry(self.cold_key(), visit))
-            .flatten()
+    fn finish_cold(&self, cold: Box<ColdMeasurement>) {
+        let _ = run_cold_op(self.cold_key(), ColdOp::Put(cold));
+        self.update_bits(0, HAS_COLD_BIT);
     }
 
     pub(crate) fn clear_cold(&self) {
         if self.has_cold() {
-            ColdMeasurement::remove_entry(self.cold_key());
+            let _ = run_cold_op(self.cold_key(), ColdOp::Remove);
             self.update_bits(HAS_COLD_BIT, 0);
         }
     }
@@ -190,14 +185,25 @@ impl NodeCache {
     #[cold]
     #[inline(never)]
     pub(super) fn cold_seen(&self) -> MeasuredNode {
-        self.read_cold(|cold| cold.seen).unwrap_or_default()
+        if !self.has_cold() {
+            return MeasuredNode::default();
+        }
+        match run_cold_op(self.cold_key(), ColdOp::ReadSeen) {
+            ColdReply::Seen(seen) => seen,
+            _ => MeasuredNode::default(),
+        }
     }
 
     #[cold]
     #[inline(never)]
     pub(super) fn cold_asked(&self) -> Option<ColdAsked> {
-        self.read_cold(|cold| cold.asked.as_deref().copied())
-            .flatten()
+        if !self.has_cold() {
+            return None;
+        }
+        match run_cold_op(self.cold_key(), ColdOp::ReadAsked) {
+            ColdReply::Asked(asked) => asked,
+            _ => None,
+        }
     }
 
     #[cold]
@@ -210,18 +216,18 @@ impl NodeCache {
     ) {
         let words = MeasurementWords::without_cold(constraints, measured, hold.as_ref());
         self.words.set(words);
-        self.with_cold(|cold| {
-            if words.contents().has(Contents::COLD_SEEN) {
-                cold.seen = *measured;
+        let mut cold = self.take_cold();
+        if words.contents().has(Contents::COLD_SEEN) {
+            cold.seen = *measured;
+        }
+        if words.contents().has(Contents::COLD_ASKED) {
+            let asked = ColdAsked { constraints, hold };
+            match &mut cold.asked {
+                Some(room) => **room = asked,
+                None => cold.asked = Some(Box::new(asked)),
             }
-            if words.contents().has(Contents::COLD_ASKED) {
-                let asked = ColdAsked { constraints, hold };
-                match &mut cold.asked {
-                    Some(room) => **room = asked,
-                    None => cold.asked = Some(Box::new(asked)),
-                }
-            }
-        });
+        }
+        self.finish_cold(cold);
     }
 
     #[cold]
@@ -229,7 +235,20 @@ impl NodeCache {
     pub(super) fn clear_cached_intrinsics(&self) {
         self.update_bits(HAS_INNER_INTRINSICS_BIT, 0);
         if self.has_cold() {
-            ColdMeasurement::clear_intrinsics_entry(self.cold_key());
+            let _ = run_cold_op(self.cold_key(), ColdOp::ClearIntrinsics);
+        }
+    }
+
+    fn read_intrinsic(&self, slot: u8, kind: IntrinsicKind) -> Option<HeldIntrinsic> {
+        match run_cold_op(
+            self.cold_key(),
+            ColdOp::ReadIntrinsic {
+                tag: entry_key(slot, kind),
+                cross: kind.cross(),
+            },
+        ) {
+            ColdReply::Intrinsic(held) => held,
+            _ => None,
         }
     }
 
@@ -240,12 +259,16 @@ impl NodeCache {
         {
             return None;
         }
-        self.read_cold(|cold| cold.intrinsic_range(kind)).flatten()
+        self.read_intrinsic(0, kind)
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn store_intrinsic_range(&self, kind: IntrinsicKind, held: HeldIntrinsic) {
         self.update_bits(0, INTRINSICS_READ_BIT_SHIFTED);
-        self.with_cold(|cold| cold.store_intrinsic_range(kind, held));
+        let mut cold = self.take_cold();
+        cold.store_range(entry_key(0, kind), kind.cross(), held);
+        self.finish_cold(cold);
     }
 
     #[inline]
@@ -260,10 +283,11 @@ impl NodeCache {
             return None;
         }
         let slot = u8::try_from(next).ok().filter(|&s| s > 0 && s < 64)?;
-        self.read_cold(|cold| cold.inner_intrinsic_range(slot, kind))
-            .flatten()
+        self.read_intrinsic(slot, kind)
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn store_inner_intrinsic_range(
         &self,
         next: usize,
@@ -272,7 +296,9 @@ impl NodeCache {
     ) {
         if let Some(slot) = u8::try_from(next).ok().filter(|&s| s > 0 && s < 64) {
             self.update_bits(0, HAS_INNER_INTRINSICS_BIT);
-            self.with_cold(|cold| cold.store_inner_intrinsic_range(slot, kind, held));
+            let mut cold = self.take_cold();
+            cold.store_range(entry_key(slot, kind), kind.cross(), held);
+            self.finish_cold(cold);
         }
     }
 }

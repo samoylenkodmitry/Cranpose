@@ -125,17 +125,22 @@ impl LayoutNode {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn can_fill_fresh_text_node(&self) -> bool {
         self.id.get().is_none() && self.modifier_chain.can_init_fresh_text_node()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn fill_fresh_text_node(
         &mut self,
-        build: impl FnOnce(
-            cranpose_foundation::WeakNodeHandle<crate::text_modifier_node::TextModifierNode>,
-        ) -> crate::text_modifier_node::TextModifierNode,
+        text: crate::text::AnnotatedString,
+        style: crate::text::SharedTextStyle,
+        options: crate::text::TextLayoutOptions,
+        density: crate::density::Density,
     ) {
-        let initialized = self.modifier_chain.init_fresh_text_node(build);
+        let initialized = self
+            .modifier_chain
+            .init_fresh_text_node(text, style, options, density);
         debug_assert!(initialized, "caller checked can_fill_fresh_text_node");
         self.mark_modifier_slices_dirty();
     }

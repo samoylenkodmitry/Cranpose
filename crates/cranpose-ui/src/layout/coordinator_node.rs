@@ -8,14 +8,13 @@ use std::{
 
 use cranpose_foundation::{PLAIN_WORDS_MAX, PlainElement, PlainLayoutFns, PrepareAt};
 use cranpose_ui_layout::Constraints;
-use smallvec::SmallVec;
 
 #[path = "direct_pair.rs"]
 mod direct_pair;
 #[path = "packed_walk.rs"]
 mod packed_walk;
 pub(super) use direct_pair::DirectPair;
-pub(super) use packed_walk::try_build_packed_nodes;
+pub(super) use packed_walk::{collect_packed_layouts, sync_single_slab, try_build_packed_nodes};
 
 use crate::{
     modifier::{Point, Size},
@@ -23,6 +22,7 @@ use crate::{
         FillElement, FractionalOffsetElement, IntrinsicSizeElement, OffsetElement, PaddingElement,
         SizeElement,
     },
+    text_modifier_node::TextChunk,
 };
 
 pub(super) struct CoordinatorNode {
@@ -389,7 +389,7 @@ impl CoordinatorNode {
 
 #[derive(Clone, Copy)]
 pub(super) enum LinkSource<'a> {
-    Node(&'a Rc<RefCell<dyn cranpose_foundation::ModifierNode>>),
+    Node(&'a RefCell<dyn cranpose_foundation::ModifierNode>),
     Direct {
         kind: DirectLayoutKind,
         words: &'a [u32; PLAIN_WORDS_MAX],
@@ -492,6 +492,11 @@ pub(super) enum CoordinatorNodes {
         index: u16,
         node: Rc<RefCell<dyn cranpose_foundation::ModifierNode>>,
     },
+    OneTextSlab {
+        index: u16,
+        slot: u8,
+        chunk: Rc<TextChunk>,
+    },
     OneDirect {
         index: u16,
         kind: DirectLayoutKind,
@@ -516,6 +521,15 @@ const _: () = assert!(
     size_of::<CoordinatorNodes>() <= 24,
     "CoordinatorNodes stays at most 24 B"
 );
+
+impl Drop for CoordinatorNodes {
+    #[inline]
+    fn drop(&mut self) {
+        if let Self::OneTextSlab { slot, chunk, .. } = self {
+            chunk.dec_slot_ref(*slot);
+        }
+    }
+}
 
 impl CoordinatorNodes {
     #[inline]
@@ -547,33 +561,39 @@ impl CoordinatorNodes {
 
     #[inline]
     fn take_one(&mut self) -> Option<Source> {
-        if !self.is_one() {
-            return None;
-        }
-        match std::mem::take(self) {
-            Self::OneNode { index, node } => Some(Source::Node { index, node }),
-            Self::OneDirect { index, kind, words } => Some(Source::Direct { index, kind, words }),
+        let source = match self {
+            Self::OneNode { index, node } => Source::Node {
+                index: *index,
+                node: Rc::clone(node),
+            },
+            Self::OneDirect { index, kind, words } => Source::Direct {
+                index: *index,
+                kind: *kind,
+                words: *words,
+            },
             Self::OnePlainSmall {
                 index,
                 layout,
                 words,
-            } => Some(Source::PlainSmall {
-                index,
+            } => Source::PlainSmall {
+                index: *index,
                 layout,
-                words,
-            }),
+                words: *words,
+            },
             Self::OnePlainLarge {
                 index,
                 layout,
                 words,
-            } => Some(Source::PlainLarge {
-                index,
+            } => Source::PlainLarge {
+                index: *index,
                 layout,
-                words,
-            }),
-            Self::OnePassThrough(index) => Some(Source::PassThrough(index)),
-            _ => None,
-        }
+                words: std::mem::take(words),
+            },
+            Self::OnePassThrough(index) => Source::PassThrough(*index),
+            _ => return None,
+        };
+        *self = Self::Empty;
+        Some(source)
     }
 
     #[inline]
@@ -581,6 +601,7 @@ impl CoordinatorNodes {
         matches!(
             self,
             Self::OneNode { .. }
+                | Self::OneTextSlab { .. }
                 | Self::OneDirect { .. }
                 | Self::OnePlainSmall { .. }
                 | Self::OnePlainLarge { .. }
@@ -591,9 +612,10 @@ impl CoordinatorNodes {
     #[inline]
     pub(super) fn single_leaf_layout_node(
         &self,
-    ) -> Option<&Rc<RefCell<dyn cranpose_foundation::ModifierNode>>> {
+    ) -> Option<&RefCell<dyn cranpose_foundation::ModifierNode>> {
         match self {
             Self::OneNode { node, .. } => Some(node),
+            Self::OneTextSlab { slot, chunk, .. } => Some(chunk.slot_cell(*slot)),
             Self::Many(nodes) => {
                 let (last, leading) = nodes.split_last()?;
                 let Source::Node { node, .. } = &last.source else {
@@ -602,7 +624,7 @@ impl CoordinatorNodes {
                 leading
                     .iter()
                     .all(|entry| matches!(entry.source, Source::PassThrough(_)))
-                    .then_some(node)
+                    .then_some(&**node)
             }
             _ => None,
         }
@@ -624,6 +646,7 @@ impl CoordinatorNodes {
     pub(super) fn as_one_link(&self) -> Option<LinkSource<'_>> {
         match self {
             Self::OneNode { node, .. } => Some(LinkSource::Node(node)),
+            Self::OneTextSlab { slot, chunk, .. } => Some(LinkSource::Node(chunk.slot_cell(*slot))),
             Self::OneDirect { kind, words, .. } => Some(LinkSource::Direct { kind: *kind, words }),
             Self::OnePlainSmall { layout, words, .. } => {
                 Some(LinkSource::PlainSmall { layout, words })
@@ -694,7 +717,10 @@ impl CoordinatorNodes {
         match self {
             Self::Empty | Self::TwoDirect(_) | Self::OnePassThrough(_) => true,
             Self::OneDirect { kind, words, .. } => kind.is_direct(words),
-            Self::OneNode { .. } | Self::OnePlainSmall { .. } | Self::OnePlainLarge { .. } => false,
+            Self::OneNode { .. }
+            | Self::OneTextSlab { .. }
+            | Self::OnePlainSmall { .. }
+            | Self::OnePlainLarge { .. } => false,
             Self::Many(nodes) => nodes.iter().all(|node| match &node.source {
                 Source::Direct { kind, words, .. } => kind.is_direct(words),
                 _ => node.direct_kind() != DirectLayoutKind::Unsupported,
@@ -773,7 +799,7 @@ impl CoordinatorNodes {
     // old coordinator that stands for it, or a new one. A list is sorted in
     // place: the coordinators before `position` are the new ones.
     fn take_matching_one(
-        mut self,
+        &mut self,
         index: usize,
         found: &Found<'_>,
         at: PrepareAt,
@@ -786,7 +812,7 @@ impl CoordinatorNodes {
                 .materialize_nodes()
                 .into_iter()
                 .find_map(|mut node| node.takes(index, found, at).then_some(node.source)),
-            Self::Many(nodes) => nodes
+            Self::Many(nodes) => std::mem::take(nodes)
                 .into_vec()
                 .into_iter()
                 .find_map(|mut node| node.takes(index, found, at).then_some(node.source)),
@@ -794,7 +820,7 @@ impl CoordinatorNodes {
         }
     }
 
-    fn into_rebuild_vec(mut self, capacity: usize) -> Vec<CoordinatorNode> {
+    fn take_rebuild_vec(&mut self, capacity: usize) -> Vec<CoordinatorNode> {
         if let Some(source) = self.take_one() {
             let mut list = Vec::with_capacity(capacity);
             list.push(CoordinatorNode::new(source));
@@ -807,7 +833,7 @@ impl CoordinatorNodes {
                 list
             }
             Self::Many(nodes) => {
-                let mut list = nodes.into_vec();
+                let mut list = std::mem::take(nodes).into_vec();
                 list.reserve_exact(capacity.saturating_sub(list.len()));
                 list
             }
@@ -817,7 +843,7 @@ impl CoordinatorNodes {
 
     #[inline(never)]
     pub(super) fn rebuild(&mut self, layouts: &[(usize, Found<'_>)], at: PrepareAt) {
-        let previous = std::mem::take(self);
+        let mut previous = std::mem::take(self);
         if layouts.is_empty() {
             *self = Self::Empty;
             return;
@@ -836,7 +862,7 @@ impl CoordinatorNodes {
             *self = Self::TwoDirect(pair);
             return;
         }
-        let mut list = previous.into_rebuild_vec(layouts.len());
+        let mut list = previous.take_rebuild_vec(layouts.len());
         for (position, (index, found)) in layouts.iter().enumerate() {
             match list[position..]
                 .iter_mut()
@@ -955,36 +981,4 @@ fn read_changed_slice(
             coordinator.read_plain(chain, at);
         }
     }
-}
-
-pub(super) fn collect_packed_layouts(
-    packed: crate::modifier::packed::Packed,
-    at: PrepareAt,
-    layouts: &mut SmallVec<[(usize, Found<'_>); 8]>,
-    offset_total: &mut Point,
-) {
-    packed.for_each_layout_op(|index, op| {
-        let kind = match &op {
-            crate::modifier::packed::PackedOp::Padding(_) => DirectLayoutKind::Padding,
-            crate::modifier::packed::PackedOp::Fill(_) => DirectLayoutKind::Fill,
-            crate::modifier::packed::PackedOp::Size(_) => DirectLayoutKind::Size,
-            crate::modifier::packed::PackedOp::Offset(offset) => {
-                let delta = offset.placed(at);
-                offset_total.x += delta.x;
-                offset_total.y += delta.y;
-                DirectLayoutKind::Offset
-            }
-            crate::modifier::packed::PackedOp::FractionalOffset(_) => {
-                DirectLayoutKind::FractionalOffset
-            }
-            crate::modifier::packed::PackedOp::Intrinsic(_) => DirectLayoutKind::IntrinsicSize,
-            _ => return,
-        };
-        let (fns, words) = op.encode_plain();
-        let found = match fns.layout() {
-            Some(layout) => Found::Plain(layout, kind, words),
-            None => Found::PassThrough,
-        };
-        layouts.push((index, found));
-    });
 }

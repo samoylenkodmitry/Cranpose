@@ -27,7 +27,7 @@ use crate::{
         WindowRectReporterNode, clickable::ClickLook,
     },
     text_field_modifier_node::TextFieldModifierNode,
-    text_modifier_node::TextModifierNode,
+    text_modifier_node::{TextModifierNode, TextSlabHandle},
     widgets::nodes::LayoutParts,
 };
 
@@ -274,13 +274,21 @@ pub(super) fn try_collect_single_text_slice(
     {
         return false;
     }
-    let Some((node, ordinal)) = chain.sole_node_with_plain_layout(
+    if let Some(slab) = chain
+        .single_slab_node()
+        .and_then(TextSlabHandle::from_slab_node)
+    {
+        slices.primary.set_single_slab_text(slab);
+        return true;
+    }
+    let Some(sole) = chain.sole_node_with_plain_layout(
         TypeId::of::<TextModifierNode>(),
         TypeId::of::<PaddingElement>(),
     ) else {
         return false;
     };
-    node.with_node(|node| {
+    let ordinal = sole.ordinal();
+    sole.with_node(|node| {
         let Some(text_node) = node.as_any().downcast_ref::<TextModifierNode>() else {
             return false;
         };

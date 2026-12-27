@@ -545,6 +545,7 @@ impl ModifierChainHandle {
         self.with_rare(false, |rare| !rare.pending_invalidations.is_empty())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn can_init_fresh_text_node(&self) -> bool {
         !cfg!(feature = "inspection")
             && self.chain.is_empty()
@@ -553,19 +554,22 @@ impl ModifierChainHandle {
             && !modifier_debug_enabled()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn init_fresh_text_node(
         &mut self,
-        build: impl FnOnce(
-            cranpose_foundation::WeakNodeHandle<crate::text_modifier_node::TextModifierNode>,
-        ) -> crate::text_modifier_node::TextModifierNode,
+        text: crate::text::AnnotatedString,
+        style: crate::text::SharedTextStyle,
+        options: crate::text::TextLayoutOptions,
+        density: crate::density::Density,
     ) -> bool {
         if !self.can_init_fresh_text_node() {
             return false;
         }
         let caps = NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS;
+        let slab = crate::text_modifier_node::alloc_slab_text_node(text, style, options, density);
         if !self
             .chain
-            .init_single_node_with::<TextModifierElement>(caps, build)
+            .init_single_slab_node::<TextModifierElement>(caps, slab)
         {
             return false;
         }
