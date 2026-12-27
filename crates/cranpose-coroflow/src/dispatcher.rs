@@ -1,5 +1,22 @@
-use coroflow::{ConfinedDispatcher, Dispatch, Dispatchers, Runnable, SystemClock};
-use cranpose_core::current_runtime_handle;
+use coroflow::{ConfinedDispatcher, Dispatch, Dispatchers, Runnable, SystemClock, TestScheduler};
+use cranpose_core::{CompositionLocalProvider, current_runtime_handle, try_with_composer};
+
+use crate::locals::local_test_dispatcher;
+
+/// Runs new coroutine scopes in `content` on a [`TestScheduler`].
+///
+/// Wrap the test composition before it creates its view models and collectors.
+/// The scheduler drives coroutine work and timers. The UI runtime still drives
+/// layout and draw frames. Existing scopes keep their original dispatcher.
+/// The nearest provider supplies the dispatcher. The global main dispatcher stays unchanged.
+#[track_caller]
+pub fn ProvideTestScheduler(scheduler: &TestScheduler, content: impl FnOnce()) {
+    let dispatcher = scheduler.main_dispatcher();
+    CompositionLocalProvider(
+        [local_test_dispatcher().provides(Some(dispatcher))],
+        content,
+    );
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 struct UiExecutor {
@@ -37,10 +54,18 @@ impl Dispatch for UiExecutor {
 /// page, steps go to the page's runtime. Returns `None` when this thread has
 /// no runtime.
 ///
-/// It also becomes coroflow's [`Dispatchers::main`], so background code can
+/// Inside [`ProvideTestScheduler`] this returns the scoped test dispatcher.
+/// Otherwise it also becomes coroflow's [`Dispatchers::main`], so background code can
 /// switch to it with `with_context`, and coroflow code running in Cranpose's
 /// own `LaunchedEffect` or UI tasks launches onto it.
 pub fn main_dispatcher() -> Option<ConfinedDispatcher> {
+    if let Some(dispatcher) = try_with_composer(|composer| {
+        composer.read_static_composition_local(&local_test_dispatcher())
+    })
+    .flatten()
+    {
+        return Some(dispatcher);
+    }
     let runtime = current_runtime_handle()?;
     #[cfg(not(target_arch = "wasm32"))]
     let executor = UiExecutor {

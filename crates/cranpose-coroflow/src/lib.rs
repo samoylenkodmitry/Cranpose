@@ -6,11 +6,12 @@ mod dispatcher;
 mod hooks;
 mod lifecycle;
 mod lifecycle_effects;
+mod locals;
 mod saved_state;
 mod snapshot_flow;
 mod view_model;
 
-pub use dispatcher::main_dispatcher;
+pub use dispatcher::{ProvideTestScheduler, main_dispatcher};
 pub use hooks::{
     CollectFlow, FlowCollect, Handle, StateFlowCollect, collects_in, rememberCoroutineScope,
     rememberHandle,
