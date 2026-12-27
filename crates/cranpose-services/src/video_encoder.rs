@@ -1,14 +1,16 @@
-//! Hardware video encoding for real-time video calls and streaming.
+//! Low-latency video encoding for real-time video calls and streaming.
 //!
 //! An app makes a [`VideoEncoder`] for a codec, picture size, frame rate and target bit rate,
 //! feeds raw NV12 or RGBA8 frames via [`VideoEncoder::encode`], and receives Annex-B access units
 //! ready for packetization or recording. Every keyframe carries its parameter sets (`SPS`/`PPS`)
-//! inline so receivers joining late or recovering from packet loss can decode immediately.
+//! inline so receivers joining late or recovering from packet loss can decode immediately. The
+//! `SPS` names the colors of the pictures: full range and the BT.601 matrix.
 //!
-//! macOS and iOS encode through VideoToolbox (`VTCompressionSession`), Android encodes through
-//! `AMediaCodec`, Linux loads `libavcodec` dynamically (`h264_vaapi`, `h264_nvenc`, `libx264`, or
-//! `libopenh264`), and Windows encodes through Media Foundation. Other platforms (such as CranOS,
-//! watchOS, and the web) report [`EncoderError::Unavailable`].
+//! macOS and iOS encode through VideoToolbox (`VTCompressionSession`) and Android through
+//! `AMediaCodec`, both on the device's video hardware where it has any. Linux loads `libavcodec`
+//! at run time and takes the first of `libx264`, `libopenh264` and `h264_nvenc`. Windows takes a
+//! synchronous encoder of Media Foundation, which runs on the CPU. Other platforms (such as
+//! CranOS, watchOS, and the web) report [`EncoderError::Unavailable`].
 
 mod config;
 mod encoder;

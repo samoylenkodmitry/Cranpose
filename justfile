@@ -1631,6 +1631,9 @@ test-windows-lib filter:
 test-windows-delays:
     python scripts/ci/with_github_curl_auth.py -- cargo test --locked --profile ci -p cranpose-core --test integration short_delays
 
+test-windows-video:
+    python scripts/ci/with_github_curl_auth.py -- cargo test --locked --profile ci -p cranpose-services --test integration video_encoder -- --nocapture
+
 # `--no-daemon` keeps a shared Gradle daemon on the self-hosted boxes from
 # serving a foreign project's build.
 

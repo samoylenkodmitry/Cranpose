@@ -26,8 +26,4 @@ impl Backend {
     pub(super) fn set_bitrate(&mut self, _bitrate_bps: u32) -> Result<(), EncoderError> {
         match self.0 {}
     }
-
-    pub(super) fn request_keyframe(&mut self) {
-        match self.0 {}
-    }
 }

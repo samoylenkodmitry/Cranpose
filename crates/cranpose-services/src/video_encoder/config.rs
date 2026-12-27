@@ -10,6 +10,9 @@ use crate::VideoCodec;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EncoderInputFormat {
     /// Bi-planar 8-bit 4:2:0 YCbCr (full-resolution luma plane followed by interleaved `U,V` plane).
+    ///
+    /// The samples use the full range 0 to 255 and the BT.601 matrix, as in
+    /// [`FrameFormat::Nv12`](crate::FrameFormat::Nv12) of a camera frame. The stream names both.
     Nv12,
     /// Tightly packed 8-bit red-green-blue-alpha pixels (`width * height * 4` bytes).
     Rgba8,
@@ -103,6 +106,23 @@ pub struct EncodedUnit {
     pub is_keyframe: bool,
 }
 
+#[cfg(any(
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "linux",
+))]
+impl EncodedUnit {
+    // Each backend passes its units through here, so that each keyframe names its colours.
+    pub(super) fn with_named_colors(mut self) -> Self {
+        if self.is_keyframe {
+            crate::video_decoder::name_h264_colors(&mut self.data);
+        }
+        self
+    }
+}
+
 /// Why a [`VideoEncoder`](super::VideoEncoder) operation failed.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum EncoderError {
@@ -123,6 +143,7 @@ pub enum EncoderError {
     Failed(String),
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(super) const ANNEX_B_START_CODE: [u8; 4] = [0x00, 0x00, 0x00, 0x01];
 
 #[cfg(any(
@@ -255,10 +276,7 @@ fn rgba8_to_nv12(rgba: &[u8], width: usize, height: usize, out: &mut Vec<u8>) {
     }
 }
 
-#[cfg_attr(
-    not(any(target_os = "macos", target_os = "ios")),
-    expect(dead_code, reason = "used by VideoToolbox AVCC to Annex-B conversion")
-)]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(super) fn avcc_to_annex_b(avcc: &[u8], nal_length_size: usize, out: &mut Vec<u8>) {
     let mut pos = 0usize;
     let len_bytes = nal_length_size.clamp(1, 4);
@@ -277,13 +295,7 @@ pub(super) fn avcc_to_annex_b(avcc: &[u8], nal_length_size: usize, out: &mut Vec
     }
 }
 
-#[cfg_attr(
-    not(any(target_os = "android", target_os = "windows")),
-    expect(
-        dead_code,
-        reason = "used by Android and Windows Annex-B video encoder backends"
-    )
-)]
+#[cfg(any(target_os = "android", target_os = "windows"))]
 pub(super) fn has_h264_sps(annex_b: &[u8]) -> bool {
     let mut i = 0usize;
     while i + 4 < annex_b.len() {
