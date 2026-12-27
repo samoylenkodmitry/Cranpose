@@ -11,7 +11,7 @@
 use std::{
     ffi::{c_int, c_void},
     ptr,
-    sync::Arc,
+    sync::{Arc, Once},
 };
 
 use parking_lot::Mutex;
@@ -24,6 +24,7 @@ use super::{
     },
     pending_units::{PendingUnit, PendingUnits},
     vaapi_capabilities::{av_decoder_names, probe_vaapi_codec},
+    vaapi_exit::{close_driver_at_exit, enter_driver},
     vaapi_loader::{
         AV_CODEC_FLAG_LOW_DELAY, AV_PIX_FMT_NONE, AVERROR_EOF, AvApi, AvBufferRef, AvFrameHead,
         AvHwDeviceContext, AvPacketHead, VA_EXPORT_SURFACE_READ_ONLY,
@@ -58,6 +59,7 @@ struct LinuxSession {
 
 impl Drop for LinuxSession {
     fn drop(&mut self) {
+        let _driver = enter_driver();
         // SAFETY: releases all owned FFmpeg objects allocated in `LinuxSession::new`.
         unsafe {
             (self.av.av_frame_free)(&mut self.frame);
@@ -76,6 +78,7 @@ impl LinuxSession {
         order: DecodeOrder,
         shared: Arc<WorkerShared>,
     ) -> Result<Self, DecoderError> {
+        let _driver = enter_driver();
         let av = av_api().ok_or(DecoderError::Unavailable)?;
         let decoder = find_decoder(av, codec).ok_or(DecoderError::NoDecoder(codec))?;
         // SAFETY: allocates codec context, packet, and reusable receive frame.
@@ -135,6 +138,7 @@ impl LinuxSession {
     fn run_loop(&mut self) {
         let shared = Arc::clone(&self.shared);
         while let Some(command) = shared.next_command_with(None, || {}) {
+            let _driver = enter_driver();
             match command {
                 Command::Unit(unit) => {
                     if let Err(error) = self.decode_unit(unit) {
@@ -319,6 +323,8 @@ impl LinuxSession {
                 desc.num_layers, desc.num_objects
             )));
         }
+        static FIRST_PICTURE: Once = Once::new();
+        FIRST_PICTURE.call_once(close_driver_at_exit);
         let format = if desc.fourcc == VA_FOURCC_P010 {
             LinuxPixelFormat::P010
         } else {
