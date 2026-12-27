@@ -1,5 +1,7 @@
 //! Color metadata and display orientation of a decoded video picture.
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 /// Color primaries and YCbCr matrix standard of a video picture.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ColorPrimaries {
@@ -171,5 +173,38 @@ impl VideoRotation {
     /// Whether displaying this rotation swaps width and height.
     pub const fn swaps_axes(self) -> bool {
         matches!(self, Self::Degrees90 | Self::Degrees270)
+    }
+}
+
+pub(crate) struct AtomicVideoRotation(AtomicU8);
+
+impl AtomicVideoRotation {
+    pub(crate) const fn new(rotation: VideoRotation) -> Self {
+        let raw = match rotation {
+            VideoRotation::Degrees0 => 0,
+            VideoRotation::Degrees90 => 1,
+            VideoRotation::Degrees180 => 2,
+            VideoRotation::Degrees270 => 3,
+        };
+        Self(AtomicU8::new(raw))
+    }
+
+    pub(crate) fn load(&self) -> VideoRotation {
+        match self.0.load(Ordering::Acquire) {
+            1 => VideoRotation::Degrees90,
+            2 => VideoRotation::Degrees180,
+            3 => VideoRotation::Degrees270,
+            _ => VideoRotation::Degrees0,
+        }
+    }
+
+    pub(crate) fn store(&self, rotation: VideoRotation) {
+        let raw = match rotation {
+            VideoRotation::Degrees0 => 0,
+            VideoRotation::Degrees90 => 1,
+            VideoRotation::Degrees180 => 2,
+            VideoRotation::Degrees270 => 3,
+        };
+        self.0.store(raw, Ordering::Release);
     }
 }

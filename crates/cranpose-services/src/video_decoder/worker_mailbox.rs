@@ -76,7 +76,6 @@ pub(super) struct WorkerShared {
     pub(super) live: Arc<AtomicUsize>,
     pub(super) depth: usize,
     pub(super) order: DecodeOrder,
-    pub(super) rotation: VideoRotation,
     pub(super) config_color: Option<VideoColorInfo>,
     pub(super) stream_meta: Mutex<StreamMetadata>,
     pub(super) stop: AtomicBool,
@@ -96,15 +95,24 @@ impl WorkerShared {
             }),
             wake_worker: Condvar::new(),
             wake_feeder: Condvar::new(),
-            queue: Arc::new(FrameQueue::new(depth, 0)),
+            queue: Arc::new(FrameQueue::new(depth, 0).with_rotation(rotation)),
             live: Arc::new(AtomicUsize::new(0)),
             depth,
             order,
-            rotation,
             config_color,
             stream_meta: Mutex::new(StreamMetadata::default()),
             stop: AtomicBool::new(false),
         })
+    }
+
+    pub(super) fn rotation(&self) -> VideoRotation {
+        self.queue.rotation()
+    }
+
+    pub(super) fn deliver_decoded(&self, frame: VideoFrame) {
+        let decode_time = frame.info().decode_time;
+        self.enqueue_frame(frame);
+        self.queue.stats.decoded(decode_time);
     }
 
     pub(super) fn next_command_with(

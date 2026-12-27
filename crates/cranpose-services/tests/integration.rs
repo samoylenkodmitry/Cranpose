@@ -39,6 +39,7 @@ mod theme_integration;
 mod undeclared_services;
 mod uri_handler_integration;
 mod video_decoder_integration;
+mod video_encoder_integration;
 mod video_toolbox_integration;
 mod windowless_command;
 

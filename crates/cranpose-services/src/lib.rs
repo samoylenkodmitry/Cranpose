@@ -85,6 +85,7 @@ mod thread_state;
 /// Opening a URI, such as a web link, in the application the platform picks for it.
 pub mod uri_handler;
 pub mod video_decoder;
+pub mod video_encoder;
 pub mod wearable;
 pub mod wearable_framed;
 #[cfg(all(target_arch = "wasm32", feature = "web-services"))]
@@ -460,6 +461,10 @@ pub use video_decoder::{
 #[cfg(target_os = "linux")]
 pub use video_decoder::{
     DmaBufFrame, DmaBufPlane, LinuxFrameMemory, LinuxPixelFormat, SoftwareBiPlanarPlanes,
+};
+pub use video_encoder::{
+    EncodeFrame, EncodedUnit, EncoderConfig, EncoderError, EncoderInputFormat, KeyframeRequest,
+    VideoEncoder,
 };
 pub use wearable::{
     WearableError, WearableEvent, WearableLink, WearablePeer, WearableReceiver, WearableStream,

@@ -61,6 +61,10 @@ ignores:
   - crates/cranpose-services/src/video_decoder/video_toolbox.rs
   - crates/cranpose-services/src/video_decoder/video_toolbox_capabilities.rs
   - crates/cranpose-services/src/video_decoder/web_frame.rs
+  - crates/cranpose-services/src/video_encoder/linux_encoder.rs
+  - crates/cranpose-services/src/video_encoder/media_codec.rs
+  - crates/cranpose-services/src/video_encoder/media_foundation.rs
+  - crates/cranpose-services/src/video_encoder/video_toolbox.rs
   - crates/cranpose-xr/src/android_main.rs
   - crates/cranpose-xr/src/openxr/clock/performance_counter.rs
   - crates/cranpose-xr/src/openxr/clock/timespec.rs

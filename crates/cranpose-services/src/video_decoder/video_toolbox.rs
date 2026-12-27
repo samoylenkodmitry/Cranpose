@@ -30,7 +30,7 @@ use parking_lot::{Condvar, Mutex};
 
 use super::{
     AccessUnit, DecodeOrder, DecoderConfig, DecoderError, DecoderOutput, VideoCodec,
-    VideoColorInfo, VideoFrame, VideoRotation,
+    VideoColorInfo, VideoFrame,
     admission::Admission,
     annex_b::AccessUnitNals,
     decompression_session::{Format, Session, TIMESCALE},
@@ -59,7 +59,6 @@ struct Shared {
     // The most pictures that wait for the app or are in its hands
     depth: usize,
     order: DecodeOrder,
-    rotation: VideoRotation,
     config_color: Option<VideoColorInfo>,
     stream_meta: Mutex<StreamMetadata>,
     // Set during `flush` so in-flight callbacks discard stale pictures
@@ -117,12 +116,11 @@ impl Backend {
             shared: Arc::new(Shared {
                 pending: Mutex::new(PendingUnits::new()),
                 room: Condvar::new(),
-                queue: Arc::new(FrameQueue::new(depth, 0)),
+                queue: Arc::new(FrameQueue::new(depth, 0).with_rotation(rotation)),
                 reorder: Mutex::new(ReorderBuffer::new(initial_reorder)),
                 live: LivePictures::default(),
                 depth,
                 order,
-                rotation,
                 config_color: color,
                 stream_meta: Mutex::new(StreamMetadata::default()),
                 discard_output: AtomicBool::new(false),
@@ -350,7 +348,7 @@ impl Shared {
             image.crop(),
             color,
             image.chroma_location(stream_meta),
-            self.rotation,
+            self.queue.rotation(),
             image,
         );
         self.push_reordered(frame);

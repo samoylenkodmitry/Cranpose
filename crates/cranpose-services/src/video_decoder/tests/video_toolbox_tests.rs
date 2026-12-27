@@ -21,7 +21,6 @@ fn shared(waiting: u64) -> Shared {
         live: LivePictures::default(),
         depth: 2,
         order: DecodeOrder::LowLatency,
-        rotation: VideoRotation::Degrees0,
         config_color: None,
         stream_meta: Mutex::new(StreamMetadata::default()),
         discard_output: AtomicBool::new(false),

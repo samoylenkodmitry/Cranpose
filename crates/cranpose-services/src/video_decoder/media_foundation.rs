@@ -372,11 +372,10 @@ impl MftSession {
             crop,
             color,
             chroma_location,
-            self.shared.rotation,
+            self.shared.rotation(),
             image,
         );
-        self.shared.enqueue_frame(frame);
-        self.shared.queue.stats.decoded(info.decode_time);
+        self.shared.deliver_decoded(frame);
         Ok(())
     }
 
