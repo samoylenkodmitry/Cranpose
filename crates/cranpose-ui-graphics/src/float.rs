@@ -12,14 +12,14 @@ use crate::Point;
 /// `value.max(floor)` for a `floor` that is not NaN: a NaN `value` gives
 /// `floor`, as `f32::max` does.
 #[inline(always)]
-pub(crate) fn at_least(value: f32, floor: f32) -> f32 {
+pub fn at_least(value: f32, floor: f32) -> f32 {
     if value > floor { value } else { floor }
 }
 
 /// `value.min(ceiling)` for a `ceiling` that is not NaN: a NaN `value`
 /// gives `ceiling`, as `f32::min` does.
 #[inline(always)]
-pub(crate) fn at_most(value: f32, ceiling: f32) -> f32 {
+pub fn at_most(value: f32, ceiling: f32) -> f32 {
     if value < ceiling { value } else { ceiling }
 }
 
