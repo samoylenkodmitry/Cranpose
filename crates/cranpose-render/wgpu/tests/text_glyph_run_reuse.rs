@@ -55,6 +55,20 @@ fn many_texts_frame(count: usize) -> LayerNode {
     )
 }
 
+fn frames_of(
+    renderer: &mut support::LockedRenderer,
+    graph: &LayerNode,
+    count: usize,
+) -> Vec<Vec<u8>> {
+    renderer.scene_mut().describe(graph);
+    (0..count)
+        .map(|_| {
+            let frame = renderer.capture_frame_with_scale(WIDTH, HEIGHT, 1.0);
+            frame.expect("each quad reaches the GPU").pixels
+        })
+        .collect()
+}
+
 fn runs_collected(renderer: &mut support::LockedRenderer, graph: &LayerNode) -> u32 {
     renderer.scene_mut().describe(graph);
     renderer
@@ -107,6 +121,45 @@ fn a_text_drawn_again_in_a_narrower_rect_reuses_its_quads() {
     assert!(wide == narrow, "the text paints the same pixels");
     let (_, collected) = draw(text_node(7, "Ticker 123.46", text_rect(150.0), 16.0));
     assert_eq!(collected, 1, "a changed text writes its quads again");
+}
+
+// Long texts keep their quads on the GPU from the second frame on, one after the
+// other in one buffer. An odd number of quads is no whole number of the steps in
+// which that buffer maps.
+#[test]
+fn long_texts_of_odd_lengths_show_the_same_in_each_frame() {
+    let text = |node: usize, glyphs: usize| {
+        let letters = "Theyalldrawagain".chars().cycle().take(glyphs);
+        let lines: Vec<String> = letters
+            .collect::<Vec<char>>()
+            .chunks(43)
+            .map(|line| line.iter().collect())
+            .collect();
+        let rect = Rect {
+            x: 2.0 + 73.0 * node as f32,
+            y: 1.0,
+            width: 70.0,
+            height: 38.0,
+        };
+        text_node(node, &lines.join("\n"), rect, 3.0)
+    };
+    let texts = vec![text(0, 301), text(1, 303), text(2, 305)];
+    let frames = frames_of(
+        &mut support::headless_renderer().expect("GPU required"),
+        &page(texts),
+        4,
+    );
+    let first = &frames[0];
+    for text in 0..3 {
+        let place = |at: usize| at / 4 % WIDTH as usize / 73 == text;
+        assert!(
+            (0..first.len()).any(|at| place(at) && at % 4 == 0 && first[at] > 60),
+            "the text {text} shows"
+        );
+    }
+    for (number, frame) in frames.iter().enumerate() {
+        assert!(frame == first, "frame {number} shows the texts again");
+    }
 }
 
 // A text that moves by whole pixels under a clip that stands still: whole at

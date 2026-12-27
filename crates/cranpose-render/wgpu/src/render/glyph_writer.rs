@@ -8,7 +8,7 @@ use cranpose_ui_graphics::Color;
 use super::{
     GlyphInstance, GlyphRunBounds,
     glyph_atlas::TextGlyphAtlas,
-    glyph_instance::AtlasTexels,
+    glyph_instance::{AtlasTexels, GlyphColor},
     glyph_table::{GlyphPlace, GlyphStyle, GlyphStyleKey},
 };
 use crate::gpu_stats::FrameStats;
@@ -32,7 +32,7 @@ pub(super) struct GlyphWriter<'a> {
 pub(super) struct WrittenStyle {
     number: GlyphStyle,
     key: GlyphStyleKey,
-    color: [f32; 4],
+    color: GlyphColor,
 }
 
 impl GlyphWriter<'_> {
@@ -67,18 +67,17 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
             masks,
             luminance: self.atlas.luminance(color),
         };
-        let Color(red, green, blue, alpha) = color;
         WrittenStyle {
             number: self.atlas.style(key),
             key,
-            color: [red, green, blue, alpha].map(|channel| channel.clamp(0.0, 1.0)),
+            color: GlyphColor::of(color),
         }
     }
 
     // Out of line: a text places its glyphs in several loops.
     #[inline(never)]
     fn draw(&mut self, style: &WrittenStyle, typeface: &Typeface, glyph: GlyphId, at: (i32, i32)) {
-        if style.color[3] <= 0.0 {
+        if style.color.is_transparent() {
             return;
         }
         let place = match self.atlas.recent_place(style.number, glyph) {

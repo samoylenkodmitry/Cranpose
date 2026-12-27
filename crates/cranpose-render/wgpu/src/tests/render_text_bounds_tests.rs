@@ -7,7 +7,7 @@ use crate::{
     geometry::SegmentTransform,
     render::{
         glyph_draws::glyph_clip_edges,
-        glyph_instance::{AtlasTexels, GlyphQuad},
+        glyph_instance::{AtlasTexels, GlyphColor, GlyphQuad},
     },
     scene::{DrawnText, TextDrawInit},
 };
@@ -97,7 +97,7 @@ fn glyph(place: [f32; 2]) -> GlyphInstance {
         place,
         texels: AtlasTexels::of_atlas(1024).moved(256, 128),
         size: [20, 40],
-        color: [1.0; 4],
+        color: GlyphColor::of(Color::WHITE),
     }
 }
 

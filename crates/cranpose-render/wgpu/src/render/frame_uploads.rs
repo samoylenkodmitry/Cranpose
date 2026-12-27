@@ -517,7 +517,7 @@ impl GpuRenderer {
                 if let Err(failure) = self.device_errors.verify_since(target.error_state) {
                     return Err(self.resolve_submit_failure(failure).message().to_owned());
                 }
-                if execution.submission.is_none() {
+                if execution.submission.is_none() || execution.stats.refused_writes > 0 {
                     return Err(self
                         .resolve_submit_failure(
                             crate::device_error_sentry::SubmitDeviceFailure::Error,

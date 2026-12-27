@@ -542,6 +542,43 @@ fn toggling_alpha_reuses_one_paint_slot_and_matches_fresh_frame() {
     );
 }
 
+// Where a letter covers a whole pixel, the alpha of its layer mixes the ink and
+// the page, all of 8 bits a channel, to within a step.
+#[test]
+fn a_faded_text_shows_the_mix_of_its_ink_and_the_page() {
+    let state = |alpha: f32| ProbeState {
+        clip_width: 300.0,
+        clip_height: 180.0,
+        font_size: 96.0,
+        alpha,
+        ..ProbeState::base()
+    };
+    let alphas: Vec<f32> = (1..=40).map(|step| step as f32 / 40.0).collect();
+    let states: Vec<ProbeState> = alphas.iter().map(|&alpha| state(alpha)).collect();
+    let Some(frames) = render_sequence(&states, 1.0) else {
+        return;
+    };
+    let (ink, page) = (INK.srgb_8bit(), PAGE.srgb_8bit());
+    for (alpha, frame) in alphas.into_iter().zip(frames) {
+        let mix = |ink: f32, page: f32| (page + (ink - page) * alpha) * 255.0;
+        let wanted = [mix(ink.0, page.0), mix(ink.1, page.1), mix(ink.2, page.2)];
+        let brightest = frame
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .max_by_key(|pixel| pixel[0]);
+        let shown = brightest.expect("a frame has pixels");
+        assert!(
+            wanted
+                .iter()
+                .zip(shown)
+                .all(|(wanted, &shown)| (wanted - f32::from(shown)).abs() <= 1.0),
+            "at an alpha of {alpha} the ink shows as {shown:?} in place of {wanted:?}"
+        );
+    }
+}
+
 #[test]
 fn clipped_and_transformed_text_reuses_exact_draw_across_equal_frames() {
     let clipped = ProbeState {

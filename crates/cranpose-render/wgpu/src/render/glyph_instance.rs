@@ -1,5 +1,5 @@
 use bytemuck::{Pod, Zeroable};
-use cranpose_ui_graphics::{Rect, whole};
+use cranpose_ui_graphics::{Color, Rect, whole};
 
 use crate::geometry::SegmentTransform;
 
@@ -40,6 +40,31 @@ impl AtlasTexels {
     }
 }
 
+// An ink of 8 bits a channel, as a shape's colour has them. The product with the
+// alpha of a layer rounds here too.
+#[repr(transparent)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct GlyphColor([u8; 4]);
+
+impl GlyphColor {
+    pub(super) fn of(Color(red, green, blue, alpha): Color) -> Self {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the cast holds what lies outside 0 to 255 to its ends"
+        )]
+        Self([red, green, blue, alpha].map(|channel| (channel * 255.0 + 0.5) as u8))
+    }
+
+    pub(super) fn is_transparent(self) -> bool {
+        self.0[3] == 0
+    }
+
+    fn channels(self) -> [f32; 4] {
+        self.0.map(|level| f32::from(level) / 255.0)
+    }
+}
+
 // One upright glyph as the glyph pipeline draws it: an instance whose four
 // corners the vertex stage makes, one pixel for each texel.
 #[repr(C)]
@@ -50,7 +75,7 @@ pub(crate) struct GlyphInstance {
     pub(super) texels: AtlasTexels,
     // The width and height of the quad, in pixels and in texels.
     pub(super) size: [u16; 2],
-    pub(super) color: [f32; 4],
+    pub(super) color: GlyphColor,
 }
 
 impl GlyphInstance {
@@ -98,7 +123,7 @@ impl GlyphInstance {
             rect: self.rect(),
             uv: uv.map(|at| at * texel),
             uv_bounds: centers.map(|at| at * texel),
-            color: self.color,
+            color: self.color.channels(),
         }
     }
 
@@ -106,7 +131,7 @@ impl GlyphInstance {
     // vertex stage takes apart: a Mali loads each attribute in a cycle of its own.
     const ATTRIBS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
         0 => Uint32x4,
-        1 => Float32x4
+        1 => Unorm8x4
     ];
 
     pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {

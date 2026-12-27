@@ -45,6 +45,8 @@ pub(crate) struct FrameCommandStats {
     pub(crate) retained_texture_bytes: u64,
     pub(crate) upload_bytes: u64,
     pub(crate) upload_writes: u32,
+    // Writes to mapped memory that did not take place.
+    pub(crate) refused_writes: u32,
     pub(crate) copy_count: u32,
     pub(crate) copy_pixels: u64,
     pub(crate) transient_acquires: u32,
@@ -61,6 +63,7 @@ impl std::ops::AddAssign for FrameCommandStats {
         self.retained_texture_bytes += other.retained_texture_bytes;
         self.upload_bytes += other.upload_bytes;
         self.upload_writes += other.upload_writes;
+        self.refused_writes += other.refused_writes;
         self.copy_count += other.copy_count;
         self.copy_pixels += other.copy_pixels;
         self.transient_acquires += other.transient_acquires;
@@ -374,6 +377,7 @@ impl WgpuFrameGraphExecutor {
                 copy_pixels: tally.copies.pixels,
                 upload_bytes: uploads.upload_bytes,
                 upload_writes: upload_writes + uploads.upload_writes,
+                refused_writes: uploads.refused_writes,
                 transient_acquires,
                 transient_news,
             },
@@ -786,6 +790,7 @@ impl WgpuFrameEncoder<'_> {
                 copy_pixels: copies.pixels,
                 upload_bytes: uploads.upload_bytes,
                 upload_writes: upload_writes + uploads.upload_writes,
+                refused_writes: uploads.refused_writes,
                 transient_acquires,
                 transient_news,
             },
@@ -1283,8 +1288,9 @@ impl UploadRing {
         );
         let (slot, offset) = self.place(device, binding, bytes.len() as u64);
         if self.chunks.is_some() {
-            self.written.upload_bytes +=
-                write_mapped(&self.generations[slot].buffer, offset, bytes).upload_bytes;
+            let written = write_mapped(&self.generations[slot].buffer, offset, bytes);
+            self.written.upload_bytes += written.upload_bytes;
+            self.written.refused_writes += written.refused_writes;
         } else {
             self.staging
                 .resize(self.generations[slot].staged_at + offset as usize, 0);
@@ -1462,14 +1468,20 @@ pub(crate) fn write_mapped_parts<'a>(
     if len == 0 {
         return FrameCommandStats::default();
     }
-    let span = align_u64_to(len as u64, wgpu::COPY_BUFFER_ALIGNMENT);
+    // A mapped range starts at a multiple of eight bytes, a glyph of 20 bytes at
+    // one of four.
+    let lead = offset % wgpu::MAP_ALIGNMENT;
+    let mapped = offset - lead..offset + align_u64_to(len as u64, wgpu::COPY_BUFFER_ALIGNMENT);
     // A device lost while a frame records leaves its new buffers invalid and
-    // unmapped. The loss replaces the device before the next frame.
-    let Ok(mut view) = buffer.slice(offset..offset + span).get_mapped_range_mut() else {
-        log::debug!("[gpu-device] a buffer of a lost device has no mapped range");
-        return FrameCommandStats::default();
+    // unmapped. The frame fails by the count, whatever the reason is.
+    let Ok(mut view) = buffer.slice(mapped).get_mapped_range_mut() else {
+        log::debug!("[gpu-device] a write of {len} bytes at {offset} was refused");
+        return FrameCommandStats {
+            refused_writes: 1,
+            ..FrameCommandStats::default()
+        };
     };
-    let mut written = 0;
+    let mut written = lead as usize;
     for part in parts {
         view.slice(written..written + part.len())
             .copy_from_slice(part);
