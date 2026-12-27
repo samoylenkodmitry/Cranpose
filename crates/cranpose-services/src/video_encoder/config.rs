@@ -198,11 +198,11 @@ pub(super) fn frame_as_nv12<'a>(
     target_os = "windows",
     target_os = "linux",
 ))]
-fn clamp_u8(value: i32) -> u8 {
-    u8::try_from(value.clamp(0, 255)).unwrap_or(0)
-}
-
 fn rgba8_to_nv12(rgba: &[u8], width: usize, height: usize, out: &mut Vec<u8>) {
+    fn clamp_u8(value: i32) -> u8 {
+        u8::try_from(value.clamp(0, 255)).unwrap_or(0)
+    }
+
     let y_len = width * height;
     let uv_len = y_len / 2;
     out.resize(y_len + uv_len, 128);
