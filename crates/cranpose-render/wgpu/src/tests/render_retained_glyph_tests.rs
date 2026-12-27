@@ -16,8 +16,11 @@ use crate::{
     geometry::SegmentTransform,
     offscreen::COMPOSITION_BYTES_PER_PIXEL,
     render::{
-        glyph_atlas::GlyphAtlasEntry, glyph_instance::AtlasTexels, glyph_table::GlyphStyleKey,
-        text_glyph_cache::TextGlyphRunCacheKey, text_resources::TextResources,
+        glyph_atlas::GlyphAtlasEntry,
+        glyph_instance::{AtlasTexels, GlyphColor},
+        glyph_table::GlyphStyleKey,
+        text_glyph_cache::TextGlyphRunCacheKey,
+        text_resources::TextResources,
     },
     scene::DrawnText,
     scenes::{SceneBank, SceneView, test_layers::WrittenLayer},
@@ -65,7 +68,7 @@ fn quad_at(x: f32, side: u32) -> GlyphInstance {
         place: [x, 0.0],
         texels: AtlasTexels::of_atlas(side).moved(WHITE.x, WHITE.y),
         size: [WHITE.width, WHITE.height],
-        color: [1.0; 4],
+        color: GlyphColor::of(Color::WHITE),
     }
 }
 
@@ -153,7 +156,11 @@ fn draw_queued(renderer: &mut GpuRenderer, commands: &mut [GlyphDrawCmd]) -> wgp
             },
         )
     });
-    execution.expect("draw queued glyphs");
+    let execution = execution.expect("draw queued glyphs");
+    assert_eq!(
+        execution.stats.refused_writes, 0,
+        "each quad reaches its mapped memory"
+    );
     target
 }
 
