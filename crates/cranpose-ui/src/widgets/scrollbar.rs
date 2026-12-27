@@ -24,10 +24,7 @@ use crate::{
     modifier::Modifier,
     scroll::{ScrollMetrics, ScrollState},
     scrollbar::{ThumbBounds, ThumbGeometry, content_delta_for_thumb_drag, thumb_geometry},
-    widgets::{
-        BoxWithConstraints, Canvas,
-        scopes::{BoxWithConstraintsScope, BoxWithConstraintsScopeImpl},
-    },
+    widgets::{Box, BoxSpec, Canvas},
 };
 
 /// Scroll container tracked and driven by a [`Scrollbar`].
@@ -222,6 +219,14 @@ fn drag_adapter_by(adapter: &ScrollbarAdapter, delta: f32, track: f32, bounds: T
     }
 }
 
+fn along(size: Size, axis: Axis) -> f32 {
+    if axis.is_vertical() {
+        size.height
+    } else {
+        size.width
+    }
+}
+
 fn axis_coord(point: Point, axis: Axis) -> f32 {
     if axis.is_vertical() { point.y } else { point.x }
 }
@@ -378,23 +383,11 @@ pub fn Scrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
     let current_adapter = rememberUpdatedState(adapter.clone());
     let current_spec = rememberUpdatedState(spec);
 
-    BoxWithConstraints(modifier, move |constraints: BoxWithConstraintsScopeImpl| {
-        let constraints = constraints.constraints();
-        let track = if axis.is_vertical() {
-            constraints.max_height
-        } else {
-            constraints.max_width
-        };
-        let track = if track.is_finite() {
-            track.max(0.0)
-        } else {
-            0.0
-        };
-
+    Box(modifier, BoxSpec::default(), move || {
         let draw_adapter = adapter.clone();
         Canvas(
             Modifier::empty().fill_max_size().pointer_input(
-                (axis, track.to_bits()),
+                axis,
                 move |pointer_scope| async move {
                     pointer_scope
                         .await_pointer_event_scope(|await_scope| async move {
@@ -402,6 +395,8 @@ pub fn Scrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
                             let mut last_pos = 0.0_f32;
                             loop {
                                 let event = await_scope.await_pointer_event().await;
+                                // Read at each event, as a drag outlives a new length of the track.
+                                let track = along(await_scope.size(), axis);
                                 match event.kind {
                                     PointerEventKind::Down if active_pointer.is_none() => {
                                         let current = current_adapter.value();
@@ -471,11 +466,7 @@ pub fn draw_scrollbar<S: Into<ScrollbarAdapter>>(
     dragging: bool,
 ) {
     let size = scope.size();
-    let track = if axis.is_vertical() {
-        size.height
-    } else {
-        size.width
-    };
+    let track = along(size, axis);
     let thickness = if axis.is_vertical() {
         size.width
     } else {
