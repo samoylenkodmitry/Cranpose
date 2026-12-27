@@ -187,11 +187,11 @@ impl App {
     pub(super) fn init_primary_accessibility(
         &mut self,
         _window: &dyn Window,
-        _app: &mut AppShell<WgpuRenderer>,
+        app: &mut AppShell<WgpuRenderer>,
         probe: OptionsProbe,
     ) -> Option<DesktopAccessibilityBridge> {
         if self.robot.drives() {
-            _app.set_semantics_enabled(true);
+            app.set_semantics_enabled(true);
         }
         #[cfg(target_os = "linux")]
         {
@@ -202,7 +202,7 @@ impl App {
         {
             let mut accessibility =
                 DesktopAccessibilityBridge::new(_window, self.event_proxy.clone(), probe);
-            accessibility.sync(_app);
+            accessibility.sync(app);
             Some(accessibility)
         }
     }

@@ -9,21 +9,19 @@ where
     R::Error: std::fmt::Debug,
 {
     pub(crate) fn update_modal_focus(&mut self) {
-        // Counted while semantics are on, the only time the walk runs every
-        // frame; otherwise it runs only for an open popup.
+        // The search for the top modal visits every placed node, so it runs
+        // only while a modal is counted. A menu without one searches nothing.
         let context = &self.app.app_context;
-        let modal_may_be_live = context.modal_node_may_be_live(
-            &self.app.composition.applier_handle(),
-            self.app.semantics_enabled,
-        );
-        if !self.app.semantics_enabled
-            && self
+        let count_modals = self.app.semantics_enabled
+            || context.dismissable_popup_open()
+            || cranpose_ui::modal::has_open_modal()
+            || self
                 .surfaces
                 .iter()
-                .all(|surface| surface.modal_focus.is_empty())
-            && !context.dismissable_popup_open()
-            && !cranpose_ui::modal::has_open_modal()
-        {
+                .any(|surface| !surface.modal_focus.is_empty());
+        let modal_may_be_live =
+            context.modal_node_may_be_live(&self.app.composition.applier_handle(), count_modals);
+        if !count_modals {
             return;
         }
         self.refocus_modal_surfaces(modal_may_be_live);

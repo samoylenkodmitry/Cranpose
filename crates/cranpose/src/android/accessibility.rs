@@ -60,10 +60,6 @@ fn accessibility_sync_override() -> Option<bool> {
 }
 
 pub(super) fn bridge_enabled() -> bool {
-    accessibility_bridge_enabled()
-}
-
-fn accessibility_bridge_enabled() -> bool {
     accessibility_sync_override()
         .unwrap_or_else(|| PLATFORM_ACCESSIBILITY_ENABLED.load(Ordering::Relaxed))
 }
@@ -142,7 +138,7 @@ pub(crate) fn sync(
     if host_lost_tree {
         wire.forget();
     }
-    let enabled = accessibility_bridge_enabled();
+    let enabled = bridge_enabled();
     shell.set_semantics_enabled(enabled);
     if policy.update_enabled(enabled) || host_lost_tree {
         watch.forget();
