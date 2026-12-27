@@ -105,6 +105,7 @@ mod metal_kept_surface;
 #[cfg(target_os = "macos")]
 mod metal_present;
 mod mirrored_layers;
+mod neighbour_placements;
 mod nested_composite_order;
 mod nested_level_labels;
 mod nested_rotated_relayout;

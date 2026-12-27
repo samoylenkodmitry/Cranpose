@@ -12,7 +12,7 @@ pub(crate) use draws::{
     RRectShadowDraw, RunDraw, ShadowDraw, ShadowOwner, SolidFillDraw, draw_op_z,
 };
 pub(crate) use placement::{
-    ClipRounding, PLACEMENT_CANONICALIZE, PLACEMENT_CLIPPED, PLACEMENT_FILTERED, PLACEMENT_PAINTED,
-    PLACEMENT_TURNED, Placement, SnapAnchor, clip_holds,
+    ClipRounding, FoldKey, PLACEMENT_CANONICALIZE, PLACEMENT_CLIPPED, PLACEMENT_FILTERED,
+    PLACEMENT_PAINTED, PLACEMENT_TURNED, Placement, SnapAnchor, clip_holds,
 };
 pub(crate) use text_draw::{DrawnText, TextDraw, TextDrawInit};

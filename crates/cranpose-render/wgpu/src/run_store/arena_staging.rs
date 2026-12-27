@@ -18,7 +18,7 @@ use crate::{
     ablation::Ablation,
     idle_pool::{RecentPeak, note_vec_len, shrink_vec_to_peak},
     run_geometry::ShapeFill,
-    scene::Placement,
+    scene::{FoldKey, Placement},
     shape_pipelines::{DemandedPaint, PipelineDemand},
 };
 
@@ -53,6 +53,8 @@ pub(crate) struct ArenaStaging {
     pub(super) stops: Vec<GradientStopRecord>,
     pub(super) placements: Vec<PlacementData>,
     pub(super) plain_placement: Option<(u32, u32, u32)>,
+    // The last fold with a key, by the key, the scale and the skip, and its entry.
+    last_fold: Option<((FoldKey, u32, u32), u32)>,
     pub(super) brush_map: Vec<u32>,
     painted: Vec<GradientStopRecord>,
     pub(super) draws: Vec<RunDrawCall>,
@@ -113,6 +115,7 @@ impl ArenaStaging {
         self.stops.clear();
         self.placements.clear();
         self.plain_placement = None;
+        self.last_fold = None;
         self.draws.clear();
         self.order.clear();
         self.sides.clear();
@@ -343,7 +346,20 @@ impl ArenaStaging {
             let idx = self.plain_zero_placement(root_scale, skip);
             return (idx, placement.offset);
         }
-        let idx = self.folded_placement(placement, root_scale, skip);
+        // Neighbours share their clip and rounding most of the time.
+        let key = placement
+            .fold_key()
+            .map(|key| (key, root_scale.to_bits(), skip));
+        let idx = match self.last_fold {
+            Some((last, idx)) if key == Some(last) => idx,
+            _ => {
+                let idx = self.folded_placement(placement, root_scale, skip);
+                if let Some(key) = key {
+                    self.last_fold = Some((key, idx));
+                }
+                idx
+            }
+        };
         (idx, snapped_offset(placement, root_scale))
     }
 

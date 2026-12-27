@@ -86,6 +86,15 @@ pub(crate) struct Placement {
 
 const _: () = assert!(size_of::<Placement>() <= 64, "Placement stays at most 64 B");
 
+// The bits of all that a fold reads of a placement without effects. Placements
+// of one key fold to one entry of the table.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FoldKey {
+    clip: [u32; 4],
+    rounding: [u32; 5],
+    flags: u8,
+}
+
 impl Placement {
     #[inline]
     fn canonical_effects(
@@ -125,6 +134,32 @@ impl Placement {
         {
             self.effects = None;
         }
+    }
+
+    // The key of the placement's fold, or `None` under effects, which a fold
+    // reads as well.
+    #[inline]
+    pub(crate) fn fold_key(&self) -> Option<FoldKey> {
+        let Self {
+            clip_rect,
+            rounding_rect,
+            rounding_radius,
+            flags,
+            effects: None,
+            // The records carry the place.
+            offset: _,
+            snap_origin: _,
+        } = self
+        else {
+            return None;
+        };
+        let bits = |rect: &Rect| [rect.x, rect.y, rect.width, rect.height].map(f32::to_bits);
+        let [x, y, width, height] = bits(rounding_rect);
+        Some(FoldKey {
+            clip: bits(clip_rect),
+            rounding: [x, y, width, height, rounding_radius.to_bits()],
+            flags: *flags,
+        })
     }
 
     #[inline]
