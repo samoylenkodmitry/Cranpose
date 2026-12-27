@@ -1,7 +1,7 @@
 use std::{
     cell::RefCell,
     rc::Rc,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use cranpose::{AppLauncher, embedded_view::EmbeddedView, prelude::*};
@@ -47,14 +47,17 @@ struct App {
     field: FocusRequester,
     pastes: Arc<Mutex<Vec<ClipboardData>>>,
     _observer: ClipboardObserver,
-    _clipboard: MutexGuard<'static, ()>,
 }
 
 impl App {
-    // An app with a text field and a paste observer, after `copied` was
-    // copied elsewhere.
-    fn after_copying(copied: ClipboardData) -> Self {
-        let clipboard = CLIPBOARD.lock().unwrap_or_else(PoisonError::into_inner);
+    // Checks an app with a text field and a paste observer, after `copied`
+    // was copied elsewhere.
+    fn after_copying(copied: ClipboardData, check: impl FnOnce(&mut Self)) {
+        let _clipboard = CLIPBOARD.lock().unwrap_or_else(PoisonError::into_inner);
+        check(&mut Self::new(copied));
+    }
+
+    fn new(copied: ClipboardData) -> Self {
         let field = FocusRequester::new();
         let requester = field.clone();
         let mut view = AppLauncher::new()
@@ -85,7 +88,6 @@ impl App {
             _observer: observe_clipboard_pastes(move |data| {
                 sink.lock().expect("pastes").push(data);
             }),
-            _clipboard: clipboard,
         }
     }
 
@@ -136,38 +138,43 @@ fn a_pasted_picture_reaches_the_app_and_no_text_field() {
         items: vec![photo()],
         ..text("photo.png")
     };
-    let mut app = App::after_copying(copied.clone());
-    app.focus_field();
-    assert!(app.press(Key::V, "v"));
-    assert_eq!(app.pastes(), [copied]);
-    assert_eq!(app.field_text().as_deref(), Some(""));
+    App::after_copying(copied.clone(), |app| {
+        app.focus_field();
+        assert!(app.press(Key::V, "v"));
+        assert_eq!(app.pastes(), [copied]);
+        assert_eq!(app.field_text().as_deref(), Some(""));
+    });
 }
 
 #[test]
 fn pasted_text_goes_to_the_focused_field_alone() {
-    let mut app = App::after_copying(text("hello"));
-    app.focus_field();
-    assert!(app.press(Key::V, "v"));
-    assert_eq!(app.field_text().as_deref(), Some("hello"));
-    assert!(app.pastes().is_empty());
+    App::after_copying(text("hello"), |app| {
+        app.focus_field();
+        assert!(app.press(Key::V, "v"));
+        assert_eq!(app.field_text().as_deref(), Some("hello"));
+        assert!(app.pastes().is_empty());
+    });
 }
 
 #[test]
 fn text_that_no_field_takes_reaches_the_app() {
-    let mut app = App::after_copying(text("https://example.com"));
-    assert!(app.press(Key::V, "v"));
-    assert_eq!(app.pastes(), [text("https://example.com")]);
+    App::after_copying(text("https://example.com"), |app| {
+        assert!(app.press(Key::V, "v"));
+        assert_eq!(app.pastes(), [text("https://example.com")]);
+    });
 }
 
 #[test]
 fn rich_text_with_a_picture_of_itself_goes_to_the_field() {
-    let mut app = App::after_copying(ClipboardData {
+    let copied = ClipboardData {
         items: vec![photo()],
         html: Some("<b>bold</b>".to_owned()),
         ..text("bold")
+    };
+    App::after_copying(copied, |app| {
+        app.focus_field();
+        assert!(app.press(Key::V, "v"));
+        assert_eq!(app.field_text().as_deref(), Some("bold"));
+        assert!(app.pastes().is_empty());
     });
-    app.focus_field();
-    assert!(app.press(Key::V, "v"));
-    assert_eq!(app.field_text().as_deref(), Some("bold"));
-    assert!(app.pastes().is_empty());
 }
