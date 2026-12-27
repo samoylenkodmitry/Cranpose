@@ -101,6 +101,21 @@ pub trait PlainLayout: PlainElement {
     fn intrinsic(&self, measurable: &dyn Measurable, kind: PlainIntrinsic, _density: f32) -> f32 {
         kind.of(measurable)
     }
+
+    /// The intrinsic size `kind` names together with the cross-axis range over
+    /// which that size holds. The default delegates to [`Self::intrinsic`] and
+    /// holds for `kind.cross()` alone.
+    fn intrinsic_range(
+        &self,
+        measurable: &dyn Measurable,
+        kind: PlainIntrinsic,
+        density: f32,
+    ) -> cranpose_ui_layout::HeldIntrinsic {
+        cranpose_ui_layout::HeldIntrinsic::exact(
+            self.intrinsic(measurable, kind, density),
+            kind.cross(),
+        )
+    }
 }
 
 /// What a coordinator prepares a plain layout element for.
@@ -113,55 +128,7 @@ pub struct PrepareAt {
 }
 
 /// Which intrinsic size a measure asks for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PlainIntrinsic {
-    /// The minimum width at a height.
-    MinWidth(f32),
-    /// The maximum width at a height.
-    MaxWidth(f32),
-    /// The minimum height at a width.
-    MinHeight(f32),
-    /// The maximum height at a width.
-    MaxHeight(f32),
-}
-
-impl PlainIntrinsic {
-    /// This intrinsic size of `measurable`.
-    pub fn of(self, measurable: &dyn Measurable) -> f32 {
-        match self {
-            Self::MinWidth(height) => measurable.min_intrinsic_width(height),
-            Self::MaxWidth(height) => measurable.max_intrinsic_width(height),
-            Self::MinHeight(width) => measurable.min_intrinsic_height(width),
-            Self::MaxHeight(width) => measurable.max_intrinsic_height(width),
-        }
-    }
-
-    /// The extent across the axis asked for: the height of a width, the
-    /// width of a height.
-    pub fn cross(self) -> f32 {
-        match self {
-            Self::MinWidth(cross)
-            | Self::MaxWidth(cross)
-            | Self::MinHeight(cross)
-            | Self::MaxHeight(cross) => cross,
-        }
-    }
-
-    /// The same size asked for at the extent `cross` across its axis.
-    pub fn at(self, cross: f32) -> Self {
-        match self {
-            Self::MinWidth(_) => Self::MinWidth(cross),
-            Self::MaxWidth(_) => Self::MaxWidth(cross),
-            Self::MinHeight(_) => Self::MinHeight(cross),
-            Self::MaxHeight(_) => Self::MaxHeight(cross),
-        }
-    }
-
-    /// Whether a width is asked for, not a height.
-    pub fn is_width(self) -> bool {
-        matches!(self, Self::MinWidth(_) | Self::MaxWidth(_))
-    }
-}
+pub use cranpose_ui_layout::IntrinsicKind as PlainIntrinsic;
 
 // Writes an element's words as a coordinator keeps them.
 type PrepareFn = fn(&[u32], PrepareAt, &mut [u32]);
@@ -181,6 +148,8 @@ pub struct PlainLayoutFns {
     measure: MeasureFn,
     measure_hold: fn(&[u32], f32, Constraints, Size, WrappedHold) -> Option<ConstraintsHold>,
     intrinsic: fn(&[u32], &dyn Measurable, PlainIntrinsic, f32) -> f32,
+    intrinsic_range:
+        fn(&[u32], &dyn Measurable, PlainIntrinsic, f32) -> cranpose_ui_layout::HeldIntrinsic,
 }
 
 impl fmt::Debug for PlainLayoutFns {
@@ -210,6 +179,9 @@ impl PlainLayoutFns {
             },
             intrinsic: |words, measurable, kind, density| {
                 E::from_words(words).intrinsic(measurable, kind, density)
+            },
+            intrinsic_range: |words, measurable, kind, density| {
+                E::from_words(words).intrinsic_range(measurable, kind, density)
             },
         }
     }
@@ -262,6 +234,18 @@ impl PlainLayoutFns {
         density: f32,
     ) -> f32 {
         (self.intrinsic)(words, measurable, kind, density)
+    }
+
+    /// The intrinsic size and valid cross-axis range `kind` names of the
+    /// element `words` hold.
+    pub fn intrinsic_range(
+        &self,
+        words: &[u32],
+        measurable: &dyn Measurable,
+        kind: PlainIntrinsic,
+        density: f32,
+    ) -> cranpose_ui_layout::HeldIntrinsic {
+        (self.intrinsic_range)(words, measurable, kind, density)
     }
 }
 

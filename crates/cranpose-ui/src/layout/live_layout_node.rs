@@ -160,7 +160,10 @@ impl LiveLayoutNode<'_> {
     // Notes that the parent's measure placed the node at its retained position.
     #[inline]
     pub(super) fn keep_in_parent(&self) {
-        self.parts().record().settle(InParent::Placed);
+        self.parts().record().settle(
+            InParent::Placed,
+            super::layout_child_measure_state::ReadIntrinsicsCarry::Fresh.flag_mask(),
+        );
     }
 
     #[inline]

@@ -27,6 +27,7 @@ mod include_wgsl;
 mod inline_text_content;
 mod inline_widgets;
 mod inspector_and_insets;
+mod intrinsic_range_cache;
 mod kept_modifiers;
 mod layout_keep_and_subcompose_identity;
 mod layout_policy_fast_paths;

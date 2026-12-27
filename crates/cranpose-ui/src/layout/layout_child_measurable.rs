@@ -6,7 +6,8 @@
 use std::rc::Rc;
 
 use cranpose_ui_layout::{
-    Constraints, ConstraintsHold, FlexParentData, MeasurableList, Measurables, ParentData,
+    Constraints, ConstraintsHold, FlexParentData, HeldIntrinsic, MeasurableList, Measurables,
+    ParentData,
 };
 
 use super::{
@@ -121,39 +122,80 @@ impl<'a> ChildMeasurableList<'a> {
         self.pass.context.measure_reads.seen()
     }
 
-    fn intrinsic(
-        &self,
-        parts: &Rc<LayoutParts>,
-        kind: IntrinsicKind,
-        constraints: Constraints,
-        extent: fn(Size) -> f32,
-    ) -> f32 {
+    fn intrinsic_with_range(&self, parts: &Rc<LayoutParts>, kind: IntrinsicKind) -> HeldIntrinsic {
         let record = parts.record();
         if self.pass_kind == ChildPass::Measure {
             record.set_read_intrinsics_this_pass();
         }
         let cache = parts.cache();
-        if cache.is_clean_for_pass(self.pass.cache_floor) {
-            if let Some(value) = cache.get_intrinsic(&kind) {
-                return value;
+        let clean = cache.is_clean_for_pass(self.pass.cache_floor);
+        if clean {
+            if let Some(hit) = cache.intrinsic_range(kind) {
+                return hit;
             }
         } else {
             parts.activate_if_stale(self.pass);
         }
         let seen = self.reads_seen();
-        let value = match parts.layout_intrinsic(self.pass, kind) {
-            Some(value) => value,
-            None => parts
-                .measure_cached(self.pass, ChildPass::Intrinsics, constraints)
-                .map_or(0.0, extent),
+        let held = match parts.layout_intrinsic_range(self.pass, kind) {
+            Some(held) => held,
+            None => {
+                let (constraints, extent): (Constraints, fn(Size) -> f32) = match kind {
+                    IntrinsicKind::MinWidth(height) => (
+                        Constraints {
+                            min_width: 0.0,
+                            max_width: f32::INFINITY,
+                            min_height: height,
+                            max_height: height,
+                        },
+                        |size| size.width,
+                    ),
+                    IntrinsicKind::MaxWidth(height) => (
+                        Constraints {
+                            min_width: 0.0,
+                            max_width: f32::INFINITY,
+                            min_height: 0.0,
+                            max_height: height,
+                        },
+                        |size| size.width,
+                    ),
+                    IntrinsicKind::MinHeight(width) => (
+                        Constraints {
+                            min_width: width,
+                            max_width: width,
+                            min_height: 0.0,
+                            max_height: f32::INFINITY,
+                        },
+                        |size| size.height,
+                    ),
+                    IntrinsicKind::MaxHeight(width) => (
+                        Constraints {
+                            min_width: 0.0,
+                            max_width: width,
+                            min_height: 0.0,
+                            max_height: f32::INFINITY,
+                        },
+                        |size| size.height,
+                    ),
+                };
+                let size = parts
+                    .measure_cached(self.pass, ChildPass::Intrinsics, constraints)
+                    .map_or(0.0, extent);
+                HeldIntrinsic::exact(size, kind.cross())
+            }
         };
         // A value that read a state holds only while the state does: the
         // measure that asked for it keeps the read and asks again, as
-        // Compose, which keeps no intrinsic sizes, does.
+        // Compose, which keeps no intrinsic sizes, does. An unclean node never
+        // adds to a cached list, only records that a parent read its intrinsics.
         if self.reads_seen() == seen {
-            cache.store_intrinsic(kind, value);
+            if clean {
+                cache.store_intrinsic_range(kind, held);
+            } else {
+                cache.mark_intrinsics_read();
+            }
         }
-        value
+        held
     }
 }
 
@@ -186,59 +228,27 @@ impl MeasurableList for ChildMeasurableList<'_> {
     }
 
     fn min_intrinsic_width(&self, index: usize, height: f32) -> f32 {
-        self.intrinsic(
-            &self.children[index],
-            IntrinsicKind::MinWidth(height),
-            Constraints {
-                min_width: 0.0,
-                max_width: f32::INFINITY,
-                min_height: height,
-                max_height: height,
-            },
-            |size| size.width,
-        )
+        self.intrinsic_with_range(&self.children[index], IntrinsicKind::MinWidth(height))
+            .size
     }
 
     fn max_intrinsic_width(&self, index: usize, height: f32) -> f32 {
-        self.intrinsic(
-            &self.children[index],
-            IntrinsicKind::MaxWidth(height),
-            Constraints {
-                min_width: 0.0,
-                max_width: f32::INFINITY,
-                min_height: 0.0,
-                max_height: height,
-            },
-            |size| size.width,
-        )
+        self.intrinsic_with_range(&self.children[index], IntrinsicKind::MaxWidth(height))
+            .size
     }
 
     fn min_intrinsic_height(&self, index: usize, width: f32) -> f32 {
-        self.intrinsic(
-            &self.children[index],
-            IntrinsicKind::MinHeight(width),
-            Constraints {
-                min_width: width,
-                max_width: width,
-                min_height: 0.0,
-                max_height: f32::INFINITY,
-            },
-            |size| size.height,
-        )
+        self.intrinsic_with_range(&self.children[index], IntrinsicKind::MinHeight(width))
+            .size
     }
 
     fn max_intrinsic_height(&self, index: usize, width: f32) -> f32 {
-        self.intrinsic(
-            &self.children[index],
-            IntrinsicKind::MaxHeight(width),
-            Constraints {
-                min_width: 0.0,
-                max_width: width,
-                min_height: 0.0,
-                max_height: f32::INFINITY,
-            },
-            |size| size.height,
-        )
+        self.intrinsic_with_range(&self.children[index], IntrinsicKind::MaxHeight(width))
+            .size
+    }
+
+    fn intrinsic_range(&self, index: usize, kind: IntrinsicKind) -> HeldIntrinsic {
+        self.intrinsic_with_range(&self.children[index], kind)
     }
 
     fn flex_parent_data(&self, index: usize) -> FlexParentData {

@@ -17,7 +17,9 @@ use super::{
     direct_chain::{AskHold, DirectIntrinsicLeaf, DirectMeasure, HeldLinks},
     frame_layout_arena::VecPools,
     layout_child_measurable::ChildMeasurableList,
-    layout_child_measure_state::{ChildPass, ChildPlacements, DeferredParentDataDrop},
+    layout_child_measure_state::{
+        ChildPass, ChildPlacements, DeferredParentDataDrop, ReadIntrinsicsCarry,
+    },
     live_layout_node::live_layout_node,
 };
 use crate::{
@@ -540,7 +542,7 @@ impl LayoutBuilderState {
             measurement.center(centered);
         }
         let placements = ChildPlacements::new(placements);
-        measurement.outcome = self.settle_children(parent, placements);
+        measurement.outcome = self.settle_children(parent, placements, ReadIntrinsicsCarry::Fresh);
         measurement
     }
 
@@ -551,6 +553,7 @@ impl LayoutBuilderState {
         &self,
         parent: MeasuredParent<'_>,
         placements: ChildPlacements<'_>,
+        carry: ReadIntrinsicsCarry,
     ) -> Outcome {
         let Some(start_revision) = parent.start_revision else {
             parent
@@ -562,9 +565,12 @@ impl LayoutBuilderState {
         if self.child_error.is_set() || parent.parts.cache().revision() != start_revision {
             return Outcome::Discarded;
         }
-        parent
-            .runtime_state
-            .settle_children((parent.node_id, parent.parts), self, placements);
+        parent.runtime_state.settle_children(
+            (parent.node_id, parent.parts),
+            self,
+            placements,
+            carry,
+        );
         Outcome::Stands
     }
 
@@ -588,6 +594,8 @@ impl LayoutBuilderState {
         let leaf = DirectIntrinsicLeaf::Policy {
             policy,
             measurables: children,
+            cache: parent.parts.cache(),
+            pass: self,
         };
         let entry = coordinators.enter_direct(constraints, density, initial_held, &leaf);
         let mut hold = None;
@@ -600,7 +608,11 @@ impl LayoutBuilderState {
         };
         let ignores_child_sizes =
             policy_ignores_child_sizes(runtime_state, policy, children, entry.inner);
-        let outcome = self.settle_children(parent, ChildPlacements::new(placements));
+        let outcome = self.settle_children(
+            parent,
+            ChildPlacements::new(placements),
+            entry.read_intrinsics_carry(),
+        );
         let mut measure = DirectMeasure::of_policy(inner.size, inner.alignment_lines, hold);
         if runtime_state.answered_sizes() == AnsweredSizes::MayBreakThem {
             measure.center_on(entry.inner, density);
@@ -645,7 +657,11 @@ impl LayoutBuilderState {
         };
         let ignores_child_sizes =
             policy_ignores_child_sizes(runtime_state, policy, children, constraints);
-        let outcome = self.settle_children(parent, ChildPlacements::new(placements));
+        let outcome = self.settle_children(
+            parent,
+            ChildPlacements::new(placements),
+            ReadIntrinsicsCarry::Fresh,
+        );
         ModifierChainMeasurement {
             size: measurement.size,
             seen_size: measurement.size,

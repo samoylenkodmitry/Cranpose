@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use cranpose_core::{NodeError, NodeId};
-use cranpose_ui_layout::{Measurables, MeasurePolicy};
+use cranpose_ui_layout::{HeldIntrinsic, Measurables};
 
 use super::{
     LayoutBuilderState, LayoutRuntimeState, ModifierChainInputs,
@@ -14,34 +14,22 @@ use super::{
 };
 use crate::widgets::nodes::{IntrinsicKind, LayoutNode, LayoutParts};
 
-// The intrinsic size `kind` names, of a measure policy over `measurables`.
-pub(super) fn policy_intrinsic(
-    policy: &dyn MeasurePolicy,
-    measurables: Measurables<'_>,
-    kind: IntrinsicKind,
-) -> f32 {
-    match kind {
-        IntrinsicKind::MinWidth(height) => policy.min_intrinsic_width(measurables, height),
-        IntrinsicKind::MaxWidth(height) => policy.max_intrinsic_width(measurables, height),
-        IntrinsicKind::MinHeight(width) => policy.min_intrinsic_height(measurables, width),
-        IntrinsicKind::MaxHeight(width) => policy.max_intrinsic_height(measurables, width),
-    }
-}
-
 #[inline]
-fn runtime_state_intrinsic(
+fn runtime_state_intrinsic_range(
     runtime_state: &LayoutRuntimeState,
     chain: &ModifierChainInputs,
     children: Measurables<'_>,
     kind: IntrinsicKind,
-) -> f32 {
+) -> HeldIntrinsic {
     let policy = runtime_state.measure_policy();
     if !chain.uses_chain {
-        policy_intrinsic(policy, children, kind)
+        policy.intrinsic_range(children, kind)
     } else {
         let scope = crate::density::DensityMeasureScope::new(chain.density);
         let frame = CoordinatorFrame::new_local(policy, &scope, children);
-        runtime_state.coordinator_chain.intrinsic(&frame, kind)
+        runtime_state
+            .coordinator_chain
+            .intrinsic_range(&frame, kind)
     }
 }
 
@@ -50,14 +38,15 @@ fn runtime_state_intrinsic(
     reason = "intrinsic queries live in their own module"
 )]
 impl LayoutBuilderState {
-    // The intrinsic size `kind` names of a synced layout node directly from
-    // its `LayoutParts`, without borrowing `MemoryApplier`, acquiring placement
-    // pools, or opening an alignment-line chain.
-    pub(super) fn layout_parts_intrinsic(
+    // The intrinsic size and valid cross-axis range `kind` names of a synced
+    // layout node directly from its `LayoutParts`, without borrowing
+    // `MemoryApplier`, acquiring placement pools, or opening an alignment-line
+    // chain.
+    pub(super) fn layout_parts_intrinsic_range(
         self: &Rc<Self>,
         parts: &LayoutParts,
         kind: IntrinsicKind,
-    ) -> Result<f32, NodeError> {
+    ) -> Result<HeldIntrinsic, NodeError> {
         let runtime_state = parts.runtime_state().borrow();
         let chain = runtime_state.coordinator_chain.cached_inputs();
         let child_states = runtime_state.child_states();
@@ -65,23 +54,23 @@ impl LayoutBuilderState {
         let _child_errors = has_children.then(|| self.child_error.enter());
         let child_list = ChildMeasurableList::new(child_states, self, ChildPass::Intrinsics);
         let children = child_list.measurables(&chain);
-        let value = runtime_state_intrinsic(&runtime_state, &chain, children, kind);
+        let held = runtime_state_intrinsic_range(&runtime_state, &chain, children, kind);
         drop(runtime_state);
         if has_children && let Some(err) = self.child_error.take() {
             return Err(err);
         }
-        Ok(value)
+        Ok(held)
     }
 
-    // The intrinsic size `kind` names of a layout node, through its modifier
-    // chain and measure policy, as Compose computes it: no measure, no
-    // placement, and the node's measurement cache stays as it was. `None`
-    // when the node is not a layout node.
-    pub(super) fn layout_node_intrinsic(
+    // The intrinsic size and valid cross-axis range `kind` names of a layout
+    // node, through its modifier chain and measure policy, as Compose computes
+    // it: no measure, no placement, and the node's measurement cache stays as
+    // it was. `None` when the node is not a layout node.
+    pub(super) fn layout_node_intrinsic_range(
         self: &Rc<Self>,
         node_id: NodeId,
         kind: IntrinsicKind,
-    ) -> Result<Option<f32>, NodeError> {
+    ) -> Result<Option<HeldIntrinsic>, NodeError> {
         let Ok(applier) = self.applier.try_borrow() else {
             return Ok(None);
         };
@@ -95,6 +84,6 @@ impl LayoutBuilderState {
         }
         drop(applier);
         dropped_parent_data.finish();
-        self.layout_parts_intrinsic(&parts, kind).map(Some)
+        self.layout_parts_intrinsic_range(&parts, kind).map(Some)
     }
 }

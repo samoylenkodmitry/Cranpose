@@ -106,17 +106,26 @@ impl LayoutBuilderState {
         query: CacheQuery,
     ) -> Option<MeasuredNode> {
         let cache = parts.cache();
+        let stale_epoch = cache.is_epoch_stale(self.cache_floor);
         if query.reuses() && !cache.has_any_dirt() {
-            cache.activate(self.cache_epoch);
-            if parts.reuse_measurement(constraints)
+            if stale_epoch {
+                cache.activate(self.cache_epoch);
+            } else if parts.reuse_measurement(constraints)
                 && let Some(cached) = parts.held_measurement()
             {
                 return Some(cached);
+            } else {
+                cache.set_epoch(self.cache_epoch);
             }
             cache.clear_measurement();
             return None;
         }
-        cache.prepare_measure(self.cache_epoch);
+        let intrinsics = if !stale_epoch && !cache.has_any_dirt() {
+            crate::widgets::nodes::IntrinsicCache::Keep
+        } else {
+            crate::widgets::nodes::IntrinsicCache::Drop
+        };
+        cache.prepare_measure(self.cache_epoch, intrinsics);
         None
     }
 

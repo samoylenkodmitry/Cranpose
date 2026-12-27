@@ -4,15 +4,17 @@
 
 use cranpose_foundation::{PLAIN_WORDS_MAX, PlainElement, PlainLayout};
 use cranpose_ui_layout::{
-    AlignmentLines, Constraints, ConstraintsHold, Measurables, MeasurePolicy, WrappedHold,
+    AlignmentLines, Constraints, ConstraintsHold, HeldIntrinsic, Measurables, MeasurePolicy,
+    WrappedHold,
 };
 use smallvec::SmallVec;
 
 use super::{
+    LayoutBuilderState,
     apparent_size::Centered,
     coordinator_chain::CoordinatorChain,
     coordinator_node::{CoordinatorNodes, DirectLayoutKind, Source},
-    policy_intrinsic,
+    layout_child_measure_state::ReadIntrinsicsCarry,
 };
 use crate::{
     modifier::{Point, Size},
@@ -20,7 +22,7 @@ use crate::{
         FillElement, FractionalOffsetElement, IntrinsicSizeElement, OffsetElement, PaddingElement,
         SizeElement,
     },
-    widgets::nodes::IntrinsicKind,
+    widgets::nodes::{IntrinsicKind, NodeCache},
 };
 
 type Words = [u32; PLAIN_WORDS_MAX];
@@ -87,19 +89,22 @@ pub(super) enum DirectIntrinsicLeaf<'a> {
     Policy {
         policy: &'a dyn MeasurePolicy,
         measurables: Measurables<'a>,
+        cache: &'a NodeCache,
+        pass: &'a LayoutBuilderState,
     },
     Zero,
 }
 
 impl DirectIntrinsicLeaf<'_> {
     #[inline]
-    pub(super) fn intrinsic(self, kind: IntrinsicKind) -> f32 {
+    pub(super) fn intrinsic_range(self, kind: IntrinsicKind) -> HeldIntrinsic {
         match self {
             Self::Policy {
                 policy,
                 measurables,
-            } => policy_intrinsic(policy, measurables, kind),
-            Self::Zero => 0.0,
+                ..
+            } => policy.intrinsic_range(measurables, kind),
+            Self::Zero => HeldIntrinsic::any(0.0),
         }
     }
 }
@@ -110,9 +115,27 @@ fn enter_intrinsic_link(
     words: &Words,
     outer: Constraints,
     (chain, next_index, leaf): (&CoordinatorChain, usize, &DirectIntrinsicLeaf<'_>),
+    carry: &mut ReadIntrinsicsCarry,
 ) -> Constraints {
-    IntrinsicSizeElement::from_words(words).inner_constraints(outer, &mut |kind| {
-        chain.intrinsic_from_index(next_index, leaf, kind)
+    IntrinsicSizeElement::from_words(words).inner_constraints(outer, &mut |kind| match *leaf {
+        DirectIntrinsicLeaf::Policy { cache, pass, .. } => {
+            let clean = !cache.has_any_dirt();
+            if clean && let Some(hit) = cache.inner_intrinsic_range(next_index, kind) {
+                *carry = ReadIntrinsicsCarry::KeepPrevious;
+                return hit.size;
+            }
+            let seen = pass.context.measure_reads.seen();
+            let held = chain.intrinsic_range_from_index(next_index, leaf, kind);
+            if clean && !pass.child_error.is_set() && pass.context.measure_reads.seen() == seen {
+                cache.store_inner_intrinsic_range(next_index, kind, held);
+            }
+            held.size
+        }
+        DirectIntrinsicLeaf::Zero => {
+            chain
+                .intrinsic_range_from_index(next_index, leaf, kind)
+                .size
+        }
     })
 }
 
@@ -125,6 +148,7 @@ pub(super) struct DirectEntry {
     pub(super) inner: Constraints,
     density: f32,
     held: HeldLinks,
+    read_intrinsics_carry: ReadIntrinsicsCarry,
 }
 
 impl DirectEntry {
@@ -141,6 +165,7 @@ impl DirectEntry {
             inner: constraints,
             density,
             held,
+            read_intrinsics_carry: ReadIntrinsicsCarry::Fresh,
         };
         match chain.nodes() {
             CoordinatorNodes::OneDirect { kind, words, .. } => {
@@ -204,7 +229,12 @@ impl DirectEntry {
                 }
             }
             DirectLayoutKind::IntrinsicSize => {
-                self.inner = enter_intrinsic_link(words, outer, (chain, index + 1, leaf));
+                self.inner = enter_intrinsic_link(
+                    words,
+                    outer,
+                    (chain, index + 1, leaf),
+                    &mut self.read_intrinsics_carry,
+                );
                 HoldStop::NoHold
             }
             DirectLayoutKind::Offset
@@ -229,6 +259,11 @@ impl DirectEntry {
     #[inline]
     pub(super) fn is_alone(&self) -> bool {
         self.held.is_alone()
+    }
+
+    #[inline]
+    pub(super) fn read_intrinsics_carry(&self) -> ReadIntrinsicsCarry {
+        self.read_intrinsics_carry
     }
 }
 

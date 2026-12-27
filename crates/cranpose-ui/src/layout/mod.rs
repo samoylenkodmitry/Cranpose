@@ -52,7 +52,6 @@ use cranpose_foundation::{
 use cranpose_ui_layout::Constraints;
 use direct_parts::LayoutNodeVisit;
 pub(crate) use frame_layout_arena::FrameLayoutArena;
-use intrinsic_pass::policy_intrinsic;
 pub(crate) use layout_child_measure_state::LayoutChildMeasureState;
 use layout_node_data::role_from_modifier_slices;
 pub(crate) use layout_runtime_state::LayoutRuntimeState;
