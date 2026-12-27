@@ -855,12 +855,12 @@ where
                         return true;
                     }
                 }
-                Key::V => {
+                Key::V
                     if cranpose_ui::clipboard_session::clipboard_paste(|text| {
                         self.on_paste_inner(text)
-                    }) {
-                        return true;
-                    }
+                    }) =>
+                {
+                    return true;
                 }
                 _ => {}
             }
