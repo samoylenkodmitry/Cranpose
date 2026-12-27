@@ -172,12 +172,13 @@ fn assert_bars(player: &Player, what: &str) {
     assert_points(player, what, &BARS, 12);
 }
 
-// The clock's box is in the top left corner: dark orange, which a swapped channel or a flipped
-// picture would not show there.
+// The clock's box is in the top left corner: dark reddish-orange, which a swapped channel or a
+// flipped picture would not show there. With exact ITU-T Left chroma siting, frame 31's dark box
+// pixel sits near `[62, 2, 3]` (low green and blue near zero, strong dark red).
 fn assert_clock(player: &Player, what: &str) {
     let [red, green, blue] = player.color(20, 14);
     assert!(
-        red > green && green > blue && red < 160,
+        red > 40 && red < 160 && red > green.saturating_add(30) && red > blue.saturating_add(30),
         "{what}: the top left corner is {:?}",
         [red, green, blue]
     );
