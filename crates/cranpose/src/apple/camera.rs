@@ -3,7 +3,7 @@
 use std::{
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::Duration,
@@ -56,8 +56,12 @@ use crate::capabilities::Backend;
 
 const PIXEL_FORMAT_32BGRA: u32 = 0x4247_5241;
 
-static FRAME_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FRAME_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+// Whether the app wants the camera to run, which it may take back while the
+// user still answers the system's question.
 static CAMERA_WANTED: AtomicBool = AtomicBool::new(false);
+// Whether the user's answer, or the start that follows a yes, is still to come.
+static ANSWER_AWAITED: AtomicBool = AtomicBool::new(false);
 
 fn buffer_pool() -> &'static Mutex<Vec<Vec<u8>>> {
     static POOL: OnceLock<Mutex<Vec<Vec<u8>>>> = OnceLock::new();
@@ -102,67 +106,18 @@ impl Camera for AppleCamera {
             });
             return Ok(());
         }
-        let media_type = unsafe { AVMediaTypeVideo }
-            .ok_or_else(|| CameraError::Failed("AVMediaTypeVideo unavailable".into()))?;
+        if ANSWER_AWAITED.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let media_type = video_media_type()?;
         match unsafe { AVCaptureDevice::authorizationStatusForMediaType(media_type) } {
-            AVAuthorizationStatus::Authorized => {
-                let device = start_session_authorized(media_type)?;
-                cranpose_services::publish_camera_state(CameraState::Running { device });
-                publish_lenses(self.lens());
-                Ok(())
-            }
+            AVAuthorizationStatus::Authorized => self.open(media_type),
             AVAuthorizationStatus::Denied | AVAuthorizationStatus::Restricted => {
                 CAMERA_WANTED.store(false, Ordering::Release);
                 Err(CameraError::PermissionDenied)
             }
             _ => {
-                let handler = RcBlock::new(|granted: Bool| {
-                    if !granted.as_bool() {
-                        CAMERA_WANTED.store(false, Ordering::Release);
-                        cranpose_services::publish_camera_state(CameraState::Failed(
-                            CameraError::PermissionDenied,
-                        ));
-                        return;
-                    }
-                    if !CAMERA_WANTED.load(Ordering::Acquire) {
-                        return;
-                    }
-                    let _ = std::thread::Builder::new()
-                        .name("cranpose-camera-start".to_string())
-                        .spawn(|| {
-                            if !CAMERA_WANTED.load(Ordering::Acquire) {
-                                return;
-                            }
-                            let Some(media_type) = (unsafe { AVMediaTypeVideo }) else {
-                                cranpose_services::publish_camera_state(CameraState::Failed(
-                                    CameraError::Failed("AVMediaTypeVideo unavailable".into()),
-                                ));
-                                return;
-                            };
-                            match start_session_authorized(media_type) {
-                                Ok(device) => {
-                                    if !CAMERA_WANTED.load(Ordering::Acquire) {
-                                        AppleCamera.stop();
-                                        return;
-                                    }
-                                    cranpose_services::publish_camera_state(CameraState::Running {
-                                        device,
-                                    });
-                                    publish_lenses(AppleCamera.lens());
-                                }
-                                Err(error) => {
-                                    cranpose_services::publish_camera_state(CameraState::Failed(
-                                        error,
-                                    ));
-                                }
-                            }
-                        });
-                });
-                unsafe {
-                    AVCaptureDevice::requestAccessForMediaType_completionHandler(
-                        media_type, &handler,
-                    )
-                };
+                ask_for_camera(media_type);
                 Ok(())
             }
         }
@@ -240,15 +195,10 @@ impl Camera for AppleCamera {
             return true;
         }
         self.stop();
-        CAMERA_WANTED.store(true, Ordering::Release);
-        match start_session() {
-            Ok(device) => {
-                cranpose_services::publish_camera_state(CameraState::Running { device });
-                publish_lenses(Some(id.to_string()));
-                true
-            }
+        match self.start() {
+            Ok(()) => true,
             Err(error) => {
-                cranpose_services::publish_camera_state(CameraState::Failed(error));
+                publish_failure(error);
                 false
             }
         }
@@ -286,7 +236,69 @@ impl Camera for AppleCamera {
         {
             unsafe { holder.session.stopRunning() };
         }
-        FRAME_SEQUENCE.store(0, std::sync::atomic::Ordering::Release);
+        FRAME_SEQUENCE.store(0, Ordering::Release);
+    }
+}
+
+impl AppleCamera {
+    // Opens the camera that the user allowed and tells the app, unless the app
+    // stopped it meanwhile.
+    fn open(&self, media_type: &AVMediaType) -> Result<(), CameraError> {
+        let device = start_session(media_type)?;
+        if CAMERA_WANTED.load(Ordering::Acquire) {
+            cranpose_services::publish_camera_state(CameraState::Running { device });
+            publish_lenses(self.lens());
+        } else {
+            self.stop();
+        }
+        Ok(())
+    }
+}
+
+fn video_media_type() -> Result<&'static AVMediaType, CameraError> {
+    unsafe { AVMediaTypeVideo }
+        .ok_or_else(|| CameraError::Failed("AVMediaTypeVideo unavailable".into()))
+}
+
+fn publish_failure(error: CameraError) {
+    cranpose_services::publish_camera_state(CameraState::Failed(error));
+}
+
+// Asks the user for the camera and opens it after a yes. The answer comes on a
+// queue of the system. A session blocks while it starts, so it starts on a
+// thread of its own.
+fn ask_for_camera(media_type: &AVMediaType) {
+    ANSWER_AWAITED.store(true, Ordering::Release);
+    let answer = RcBlock::new(|granted: Bool| {
+        let opening = if granted.as_bool() {
+            std::thread::Builder::new()
+                .name("cranpose-camera-start".to_string())
+                .spawn(open_after_the_answer)
+                .map(drop)
+                .map_err(|error| CameraError::Failed(error.to_string()))
+        } else {
+            CAMERA_WANTED.store(false, Ordering::Release);
+            Err(CameraError::PermissionDenied)
+        };
+        if let Err(error) = opening {
+            ANSWER_AWAITED.store(false, Ordering::Release);
+            publish_failure(error);
+        }
+    });
+    unsafe {
+        AVCaptureDevice::requestAccessForMediaType_completionHandler(media_type, &answer);
+    }
+}
+
+fn open_after_the_answer() {
+    let opened = if CAMERA_WANTED.load(Ordering::Acquire) {
+        video_media_type().and_then(|media_type| AppleCamera.open(media_type))
+    } else {
+        Ok(())
+    };
+    ANSWER_AWAITED.store(false, Ordering::Release);
+    if let Err(error) = opened {
+        publish_failure(error);
     }
 }
 
@@ -603,7 +615,7 @@ fn frame_from_sample(sample: &CMSampleBuffer) -> Option<CameraFrame> {
         height as u32,
         FrameFormat::Rgba8,
         rotation,
-        FRAME_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::AcqRel),
+        FRAME_SEQUENCE.fetch_add(1, Ordering::AcqRel),
         rgba,
     )
 }
@@ -642,21 +654,7 @@ fn select_camera_device(media_type: &AVMediaType) -> Option<Retained<AVCaptureDe
     unsafe { AVCaptureDevice::defaultDeviceWithMediaType(media_type) }
 }
 
-fn start_session() -> Result<String, CameraError> {
-    let media_type = unsafe { AVMediaTypeVideo }
-        .ok_or_else(|| CameraError::Failed("AVMediaTypeVideo unavailable".into()))?;
-    match unsafe { AVCaptureDevice::authorizationStatusForMediaType(media_type) } {
-        AVAuthorizationStatus::Authorized => start_session_authorized(media_type),
-        AVAuthorizationStatus::Denied | AVAuthorizationStatus::Restricted => {
-            Err(CameraError::PermissionDenied)
-        }
-        _ => Err(CameraError::Failed(
-            "camera authorization is still pending".into(),
-        )),
-    }
-}
-
-fn start_session_authorized(media_type: &AVMediaType) -> Result<String, CameraError> {
+fn start_session(media_type: &AVMediaType) -> Result<String, CameraError> {
     let device = select_camera_device(media_type).ok_or(CameraError::Unsupported)?;
     let name = unsafe { device.localizedName() }.to_string();
 
@@ -721,6 +719,7 @@ fn start_session_authorized(media_type: &AVMediaType) -> Result<String, CameraEr
     }
     unsafe { session.addOutput(&output) };
 
+    // A camera without this output still shows its frames and takes no still.
     let candidate_photo = unsafe { AVCapturePhotoOutput::new() };
     let photo_output = if unsafe { session.canAddOutput(&candidate_photo) } {
         unsafe { session.addOutput(&candidate_photo) };
