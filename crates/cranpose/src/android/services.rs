@@ -714,7 +714,21 @@ impl NetworkMonitor for AndroidNetworkMonitor {
 }
 
 pub(crate) struct AndroidClipboard {
-    pub(crate) app: android_activity::AndroidApp,
+    app: android_activity::AndroidApp,
+}
+
+impl AndroidClipboard {
+    // Copies and pastes of the app of `context` go through the activity's
+    // clipboard from now on.
+    pub(super) fn install(
+        app: android_activity::AndroidApp,
+        context: &Rc<cranpose_ui::AppContext>,
+    ) {
+        context.enter(|| {
+            cranpose_ui::clipboard_session::set_platform_clipboard(Rc::new(Self { app }));
+        });
+        crate::paste_observers::connect(context);
+    }
 }
 
 impl cranpose_ui::clipboard_session::PlatformClipboard for AndroidClipboard {

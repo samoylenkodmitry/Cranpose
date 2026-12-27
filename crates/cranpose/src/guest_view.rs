@@ -89,6 +89,7 @@ impl GuestView {
             density,
         );
         shell.use_system_clipboard();
+        crate::paste_observers::connect(shell.app_context());
         Ok(Self {
             shell,
             gpu: gpu.clone(),

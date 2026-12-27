@@ -1045,12 +1045,7 @@ pub fn run(
             soft_keyboard_installed = true;
             log::info!("Android soft keyboard focus hook installed");
 
-            let clipboard_app = app.clone();
-            shell.app_context().enter(move || {
-                cranpose_ui::clipboard_session::set_platform_clipboard(Rc::new(
-                    super::services::AndroidClipboard { app: clipboard_app },
-                ));
-            });
+            super::services::AndroidClipboard::install(app.clone(), shell.app_context());
 
             if !shell.notify_app_resumed() {
                 ime_session.ensure_hidden();
