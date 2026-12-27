@@ -23,6 +23,10 @@
 # inlining that an unrelated change shifts moves them. Lower a budget in the
 # commit that earns the cut.
 #
+# The spreads of grid and grid-layer hold one shape chunk of five blocks. Their
+# store makes one a few times in its first thousands of frames: v0.34.0 does
+# so within 60 frames of a warm-up of 280, 340 or 500 frames.
+#
 # Measured on samarch (x86-64 Linux, glibc 2.44, valgrind 3.25.1), main
 # 2fc547b0d, three runs.
 # The rows of wall-t20, patchwork-t17, gauntlet-t16, gauntlet-t12, feed,
@@ -540,18 +544,18 @@ shadows-64-present live                        44.40      59.55
 shadows-64-present copied                    2089968        103
 shadows-64-present realloc_bytes              233312          0
 shadows-64-present peak_malloc               6497.00     115.00
-grid             malloc                       4.02       0.00
+grid             malloc                       4.02       0.09
 grid             realloc                      0.00       0.00
-grid             live                         0.00       0.00
+grid             live                         0.00       0.09
 grid             copied                       3716          0
 grid             realloc_bytes                   0          0
-grid             peak_malloc                  5.00       0.00
-grid-layer       malloc                       4.02       0.00
+grid             peak_malloc                  5.00       4.00
+grid-layer       malloc                       4.02       0.09
 grid-layer       realloc                      0.00       0.00
-grid-layer       live                         0.00       0.00
+grid-layer       live                         0.00       0.09
 grid-layer       copied                       3716          0
 grid-layer       realloc_bytes                   0          0
-grid-layer       peak_malloc                  5.00       0.00
+grid-layer       peak_malloc                  5.00       4.00
 grid-wide        malloc                       4.02       0.00
 grid-wide        realloc                      0.00       0.00
 grid-wide        live                         0.00       0.00

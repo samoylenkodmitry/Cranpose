@@ -19,6 +19,7 @@ mod encoder;
 mod encoder_command;
 mod memory_init;
 mod pass;
+mod pass_lists;
 mod query;
 mod ray_tracing;
 mod ray_tracing_pass;
@@ -86,6 +87,7 @@ pub(crate) use self::{
 };
 
 pub(crate) use allocator::CommandAllocator;
+pub(crate) use pass_lists::PassLists;
 
 /// cbindgen:ignore
 pub use self::{
