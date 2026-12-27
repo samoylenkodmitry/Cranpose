@@ -149,6 +149,55 @@ fn vertex_shading_requires_an_aligned_placement_and_viewport_without_turns() {
     }
 }
 
+#[test]
+fn a_solid_fill_draws_with_the_pipeline_of_a_run_that_holds_it() {
+    use cranpose_ui_graphics::{Color, CornerRadii, Point, Rect, ShapeRecorder};
+
+    use crate::scene::{Placement, SnapAnchor};
+
+    let fills = [
+        (8.0, None, 1.0),
+        (90.0, Some(12.0), 1.0),
+        (90.0, Some(12.0), 0.5),
+    ];
+    let clips = [
+        SegmentClip::Untested,
+        SegmentClip::Tested,
+        SegmentClip::Rounded,
+    ];
+    for (side, radius, alpha) in fills {
+        let (_, _, segment) = ShapeRecorder::solid_background_record(
+            Rect::from_size(cranpose_ui_graphics::Size::new(side, side)),
+            radius.map(CornerRadii::uniform),
+            Color(0.2, 0.4, 0.6, alpha),
+        );
+        for anchor in [None, Some(SnapAnchor::rigid(Point::default()))] {
+            let placement = Placement::at(Point::new(3.0, 4.0), anchor, None);
+            for clip in clips {
+                for turns in [ShapeTurns::None, ShapeTurns::All, ShapeTurns::Mixed] {
+                    for depth in [PassDepth::Off, PassDepth::On] {
+                        for (material, fill) in [(false, false), (true, false), (false, true)] {
+                            let ablation = ShapeAblation { material, fill };
+                            assert_eq!(
+                                ShapePipelineKey::of_solid_fill(ablation, turns, (depth, clip)),
+                                ShapePipelineKey::of_run(
+                                    &segment,
+                                    &placement,
+                                    RunTier::Arena,
+                                    ablation,
+                                    turns,
+                                    (depth, clip),
+                                    ViewportSnap::Whole,
+                                )
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The GL backend lowers each program with its constants applied and the
 /// branches they decide removed. Every program a segment can select must
 /// still lower to WebGL's GLSL ES 300 that way.

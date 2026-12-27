@@ -126,22 +126,14 @@ fn first_solid_ready(
     let placement = &fill.placement;
     let paint_clip = clip_scissor.arena(placement, run.segment.scale, &run.viewport);
     let segment_clip = SegmentClip::of(placement, paint_clip.is_some());
-    let (_, _, segment) = fill.gpu_record();
     let shapes = &renderer.pipelines.shape_pipelines;
-    let key = ShapePipelineKey::of_run(
-        &segment,
-        placement,
-        RunTier::Arena,
-        renderer.ablation.shape,
-        run.turns,
-        (depth, segment_clip),
-        run.snap,
-    );
+    let key =
+        ShapePipelineKey::of_solid_fill(renderer.ablation.shape, run.turns, (depth, segment_clip));
     if !shapes.is_exact_ready(key) {
         return FirstOpReadiness::WaitingPipelines;
     }
     if depth.is_on()
-        && segment.occluders
+        && fill.occludes()
         && key
             .interior()
             .is_some_and(|interior| !shapes.is_exact_ready(interior))

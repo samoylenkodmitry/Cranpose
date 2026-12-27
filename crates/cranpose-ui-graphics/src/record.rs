@@ -1148,12 +1148,7 @@ impl ShapeRecorder {
                 arc_geometry,
             },
             ShapeRecordCurve {
-                radii: [
-                    radii.top_left,
-                    radii.top_right,
-                    radii.bottom_right,
-                    radii.bottom_left,
-                ],
+                radii: radii_row(radii),
                 arc_normalized,
             },
             source,
@@ -1529,6 +1524,15 @@ fn union_rect(a: Rect, b: Rect) -> Rect {
 
 pub(crate) fn rect_row(rect: Rect) -> [f32; 4] {
     [rect.x, rect.y, rect.width, rect.height]
+}
+
+fn radii_row(radii: CornerRadii) -> [f32; 4] {
+    [
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    ]
 }
 
 pub(crate) fn row_rect(row: [f32; 4]) -> Rect {
