@@ -27,7 +27,7 @@ use crate::{
 // The children a node's measure policy measures, with the pass that measures
 // the node: a list on the stack of the node's measure, over the child parts
 // the node's runtime state holds.
-pub(super) struct ChildMeasurableList<'a> {
+pub(in crate::layout) struct ChildMeasurableList<'a> {
     children: &'a [Rc<LayoutParts>],
     pass: &'a Rc<LayoutBuilderState>,
     pass_kind: ChildPass,
@@ -75,43 +75,68 @@ impl<'a> ChildMeasurableList<'a> {
 
     #[cold]
     #[inline(never)]
-    fn synced_record<'b>(&self, child: &'b LayoutParts) -> &'b super::LayoutChildMeasureState {
+    pub(super) fn synced_record<'b>(
+        pass: &Rc<LayoutBuilderState>,
+        child: &'b LayoutParts,
+    ) -> &'b super::LayoutChildMeasureState {
         let record = child.record();
         if record.parent_data_dirty() {
-            self.pass.refresh_child_parent_data(child);
+            pass.refresh_child_parent_data(child);
         }
         record
+    }
+
+    #[inline]
+    pub(in crate::layout) fn flex_parent_data_of(
+        pass: &Rc<LayoutBuilderState>,
+        child: &LayoutParts,
+    ) -> FlexParentData {
+        let bits = child.record().flags_word();
+        if (bits & (FLAG_HAS_FLEX_DATA | FLAG_PARENT_DATA_DIRTY)) == 0 {
+            return FlexParentData::default();
+        }
+        if (bits & (FLAG_PARENT_DATA_DIRTY | FLAG_UNIT_WEIGHT)) == FLAG_UNIT_WEIGHT {
+            return UNIT_WEIGHT;
+        }
+        Self::flex_parent_data_slow_of(pass, child)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn flex_parent_data_slow_of(
+        pass: &Rc<LayoutBuilderState>,
+        child: &LayoutParts,
+    ) -> FlexParentData {
+        Self::synced_record(pass, child).flex_parent_data()
     }
 
     #[cold]
     #[inline(never)]
     fn popup_layer_slow(&self, last: &LayoutParts) -> Option<usize> {
-        self.synced_record(last)
+        Self::synced_record(self.pass, last)
             .is_window_popup_layer()
             .then_some(self.children.len() - 1)
     }
 
     #[cold]
     #[inline(never)]
-    fn flex_parent_data_slow(&self, child: &LayoutParts) -> FlexParentData {
-        self.synced_record(child).flex_parent_data()
-    }
-
-    #[cold]
-    #[inline(never)]
     fn parent_data_slow(&self, child: &LayoutParts) -> ParentData {
-        self.synced_record(child).parent_data()
+        Self::synced_record(self.pass, child).parent_data()
     }
 
     // A child whose measure failed takes no room.
     #[cold]
     #[inline(never)]
-    fn unmeasured(&self, parts: &LayoutParts) -> Placeable {
+    pub(in crate::layout) fn unmeasured_child(
+        pass: &Rc<LayoutBuilderState>,
+        parts: &LayoutParts,
+        pass_kind: ChildPass,
+    ) -> Placeable {
         let record = parts.record();
         if let Some(layout_state) = parts.layout_node_state() {
-            layout_state.set_size(Some(record.child_id()), Size::default(), &self.pass.context);
+            layout_state.set_size(Some(record.child_id()), Size::default(), &pass.context);
         }
-        if self.pass_kind == ChildPass::Measure {
+        if pass_kind == ChildPass::Measure {
             record.set_measured_this_pass(false);
         }
         Placeable::value(0.0, 0.0, record.child_id())
@@ -209,7 +234,7 @@ impl MeasurableList for ChildMeasurableList<'_> {
     fn measure(&self, index: usize, constraints: Constraints) -> Placeable {
         let parts = &self.children[index];
         let Some(size) = parts.measure_cached(self.pass, self.pass_kind, constraints) else {
-            return self.unmeasured(parts);
+            return Self::unmeasured_child(self.pass, parts, self.pass_kind);
         };
         let record = parts.record();
         if self.pass_kind == ChildPass::Measure {
@@ -252,15 +277,7 @@ impl MeasurableList for ChildMeasurableList<'_> {
     }
 
     fn flex_parent_data(&self, index: usize) -> FlexParentData {
-        let child = &self.children[index];
-        let bits = child.record().flags_word();
-        if (bits & (FLAG_HAS_FLEX_DATA | FLAG_PARENT_DATA_DIRTY)) == 0 {
-            return FlexParentData::default();
-        }
-        if (bits & (FLAG_PARENT_DATA_DIRTY | FLAG_UNIT_WEIGHT)) == FLAG_UNIT_WEIGHT {
-            return UNIT_WEIGHT;
-        }
-        self.flex_parent_data_slow(child)
+        Self::flex_parent_data_of(self.pass, &self.children[index])
     }
 
     fn parent_data(&self, index: usize) -> ParentData {

@@ -205,15 +205,27 @@ impl BoundRange {
     /// The range of a bound that reaches content `inset` less, floored at
     /// zero, as padding hands its content: the range content held, in the
     /// bound around it.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn outset(self, inset: f32) -> Self {
-        Self {
-            low: if self.low <= 0.0 {
-                f32::NEG_INFINITY
+        let low = if self.low <= 0.0 {
+            f32::NEG_INFINITY
+        } else {
+            let shifted = self.low + inset;
+            if shifted.is_finite() && (shifted - inset) < self.low {
+                shifted.next_up()
             } else {
-                self.low + inset
-            },
-            high: self.high + inset,
-        }
+                shifted
+            }
+        };
+        let high = {
+            let shifted = self.high + inset;
+            if shifted.is_finite() && (shifted - inset) > self.high {
+                shifted.next_down()
+            } else {
+                shifted
+            }
+        };
+        Self { low, high }
     }
 }
 

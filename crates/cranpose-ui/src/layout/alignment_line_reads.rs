@@ -123,7 +123,7 @@ fn read_in_pass(
 
 // The baselines of the node `node_id`, which its parent measured.
 #[cold]
-pub(super) fn lines_of_node(node_id: NodeId) -> AlignmentLines {
+pub(in crate::layout) fn lines_of_node(node_id: NodeId) -> AlignmentLines {
     read_in_pass(|_, applier| {
         live_layout_node(applier, node_id).map_or_default(|node| lines_of(applier, &node))
     })

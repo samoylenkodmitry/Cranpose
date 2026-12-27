@@ -55,6 +55,14 @@ impl StoredMeasurePolicy {
     }
 
     #[inline]
+    pub(crate) fn as_flex(&self) -> Option<&FlexMeasurePolicy> {
+        match self.0.as_deref() {
+            Some(PolicySlot::Flex(policy)) => Some(policy),
+            _ => None,
+        }
+    }
+
+    #[inline]
     pub(crate) fn as_dyn(&self) -> &dyn MeasurePolicy {
         match &self.0 {
             None => &EMPTY_MEASURE_POLICY,

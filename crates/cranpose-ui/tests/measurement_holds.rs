@@ -12,7 +12,8 @@ use std::{cell::Cell, rc::Rc};
 
 use cranpose_core::rememberMutableStateOf;
 use cranpose_ui::{
-    AlignmentLines, Box, BoxSpec, Constraints, LayoutTree, Modifier, Row, RowSpec, Size, Text,
+    AlignmentLines, Box, BoxSpec, Constraints, Density, LayoutTree, LinearArrangement, Modifier,
+    Row, RowSpec, Size, Text, density::ProvideDensity,
 };
 use cranpose_ui_layout::{ConstraintsHold, Measurables, MeasurePolicy, MeasureScope};
 
@@ -420,4 +421,74 @@ fn a_changed_child_of_the_same_size_takes_the_new_room_of_its_kept_parents() {
         }
     }
     assert!(stale.is_empty(), "stale widths: {stale:?}");
+}
+
+#[test]
+fn fractional_density_wrap_content_row_matches_fresh_layout_across_widths() {
+    // At density 2.625, padded/spaced wrap-content rows hit f32 rounding on
+    // `BoundRange::outset` (`(high + inset) - inset` can exceed `high` by 1 ULP).
+    // A cached composition stepped through widths near a text wrap boundary must
+    // match a fresh uncached composition bit-for-bit on every frame.
+    let density = Density::new(2.625, 1.0);
+    let widths = [
+        420.0_f32, 260.0, 200.0, 165.0, 140.0, 130.0, 129.5, 129.0, 128.5, 128.0, 127.5, 127.0,
+        126.5, 126.0, 120.0, 96.0, 126.0, 127.0, 128.0, 129.0, 165.0, 420.0,
+    ];
+    let screen = move |width: f32| {
+        ProvideDensity(density, move || {
+            Box(
+                Modifier::empty().width(width).content_description("host"),
+                BoxSpec::default(),
+                move || {
+                    Row(
+                        Modifier::empty()
+                            .padding_each(7.0, 3.0, 5.0, 3.0)
+                            .content_description("row"),
+                        RowSpec::new().horizontal_arrangement(LinearArrangement::spaced_by(5.0)),
+                        move || {
+                            Box(
+                                Modifier::empty()
+                                    .size_points(31.0, 14.0)
+                                    .content_description("badge"),
+                                BoxSpec::default(),
+                                || {},
+                            );
+                            Text(
+                                "alpha beta gamma",
+                                Modifier::empty().content_description("label"),
+                                contract_style(),
+                            );
+                        },
+                    );
+                },
+            );
+        });
+    };
+
+    let width_slot = Rc::new(Cell::new(None));
+    let slot = Rc::clone(&width_slot);
+    let mut cached = cranpose_ui::run_test_composition(move || {
+        let width = rememberMutableStateOf(|| widths[0]);
+        slot.set(Some(width));
+        screen(width.get());
+    });
+    let width_state = width_slot.get().expect("width state initialized");
+
+    for width in widths {
+        width_state.set(width);
+        while cached
+            .process_invalid_scopes()
+            .expect("cached recompose succeeds")
+        {}
+        let cached_layout = layout_composition(&mut cached, Size::new(500.0, 300.0));
+        let mut fresh = cranpose_ui::run_test_composition(move || screen(width));
+        let fresh_layout = layout_composition(&mut fresh, Size::new(500.0, 300.0));
+        for tag in ["row", "badge", "label"] {
+            assert_eq!(
+                rect(&cached_layout, tag),
+                rect(&fresh_layout, tag),
+                "fractional-density wrap-content row diverged for {tag} at width {width}",
+            );
+        }
+    }
 }

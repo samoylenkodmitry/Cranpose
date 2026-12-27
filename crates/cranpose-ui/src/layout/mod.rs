@@ -794,6 +794,16 @@ impl LayoutBuilderState {
         }
     }
 
+    #[inline]
+    pub(in crate::layout) fn context(&self) -> &AppContext {
+        &self.context
+    }
+
+    #[inline]
+    pub(in crate::layout) fn has_child_error(&self) -> bool {
+        self.child_error.is_set()
+    }
+
     fn with_applier_result<R>(
         &self,
         f: impl FnOnce(&mut MemoryApplier) -> Result<R, NodeError>,
