@@ -573,17 +573,6 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let (turns, snap) = (run.turns, run.snap);
         let (ablation, depth) = (renderer.ablation.shape, self.depth);
         let depth_skip = self.depth_seq - self.chunk_base;
-        let mut key_for = |segment: &cranpose_ui_graphics::RecordSegment| {
-            ShapePipelineKey::of_run(
-                segment,
-                placement,
-                RunTier::Arena,
-                ablation,
-                turns,
-                (depth, segment_clip),
-                snap,
-            )
-        };
         let shape_pipelines = &mut renderer.pipelines.shape_pipelines;
         match draw {
             ShapeItem::Run(run_draw) => renderer.run_store.append_arena(
@@ -591,7 +580,20 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 run_draw,
                 window,
                 (space.scale, turn, run.shift, depth_skip),
-                (key_for, |key| shape_pipelines.path_layout(key)),
+                (
+                    |segment: &_| {
+                        ShapePipelineKey::of_run(
+                            segment,
+                            placement,
+                            RunTier::Arena,
+                            ablation,
+                            turns,
+                            (depth, segment_clip),
+                            snap,
+                        )
+                    },
+                    |key| shape_pipelines.path_layout(key),
+                ),
                 (&mut self.pipelines, &mut || {
                     self.unpainted.oldest_draw(reach)
                 }),
@@ -600,7 +602,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 open,
                 solid,
                 (space.scale, turn, run.shift, depth_skip),
-                &mut key_for,
+                ShapePipelineKey::of_solid_fill(ablation, turns, (depth, segment_clip)),
                 (&mut self.pipelines, &mut || {
                     self.unpainted.oldest_draw(reach)
                 }),

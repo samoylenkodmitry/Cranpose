@@ -124,37 +124,29 @@ impl GpuRenderer {
         solid: &SolidFillDraw,
         (at, depth_skip): (ArenaPlacement, u32),
         clip: SegmentClip,
-        (pipelines, mut depth_keys, oldest): (
+        (pipelines, depth_keys, oldest): (
             &mut PipelineDemand,
             Option<&mut PipelineDemand>,
             &mut dyn FnMut() -> usize,
         ),
     ) -> Appended {
-        let placement = &solid.placement;
-        let ablation = self.ablation.shape;
-        let (viewport, depth, turns, snap) = (at.space.viewport, at.depth, at.turns, at.snap);
-        let turn = viewport.transform;
+        let (ablation, turns) = (self.ablation.shape, at.turns);
+        if let Some(keys) = depth_keys {
+            keys.add(DemandedPaint {
+                key: ShapePipelineKey::of_solid_fill(ablation, turns, (PassDepth::On, clip)),
+                occluders: solid.occludes(),
+            });
+        }
         self.run_store.append_arena_solid(
             chunk,
             solid,
-            (at.space.scale, turn, at.shift, depth_skip),
-            &mut |segment| {
-                let key = |depth| {
-                    ShapePipelineKey::of_run(
-                        segment,
-                        placement,
-                        RunTier::Arena,
-                        ablation,
-                        turns,
-                        (depth, clip),
-                        snap,
-                    )
-                };
-                if let Some(keys) = depth_keys.as_deref_mut() {
-                    keys.add(DemandedPaint::of(key(PassDepth::On), segment));
-                }
-                key(depth)
-            },
+            (
+                at.space.scale,
+                at.space.viewport.transform,
+                at.shift,
+                depth_skip,
+            ),
+            ShapePipelineKey::of_solid_fill(ablation, turns, (at.depth, clip)),
             (pipelines, oldest),
         )
     }

@@ -6,6 +6,7 @@ use cranpose_ui_graphics::{
 use super::{
     ArenaUpload, BRUSH_CHUNK, DrawnSegment, FoldedPlacement, PLACEMENT_CHUNK, PathLayout,
     PlacementData, RunBufferMode, RunDrawCall, STOP_CHUNK,
+    draw_call::Paints,
     occlusion_cut::OcclusionCut,
     painted_stops,
     path_row::PathRow,
@@ -18,6 +19,7 @@ use crate::{
     idle_pool::{RecentPeak, note_vec_len, shrink_vec_to_peak},
     run_geometry::ShapeFill,
     scene::Placement,
+    shape_pipelines::{DemandedPaint, PipelineDemand},
 };
 
 // How many draws back a segment looks for one that it may join.
@@ -218,7 +220,7 @@ impl ArenaStaging {
         &mut self,
         segment: &DrawnSegment,
         oldest: &mut dyn FnMut() -> usize,
-    ) -> Option<usize> {
+    ) -> Option<(usize, Paints)> {
         if self.ungrouped {
             return None;
         }
@@ -242,19 +244,19 @@ impl ArenaStaging {
             return None;
         }
         self.order.join(found, segment.records.clone());
-        self.draws[found].take(segment);
-        Some(found)
+        Some((found, self.draws[found].take(segment)))
     }
 
-    // The index of the draw that takes the records of `segment`.
+    // The index of the draw that takes the records of `segment`, and whether
+    // it paints with a pipeline that it did not need before.
     #[inline]
     fn draw_of(
         &mut self,
         segment: &DrawnSegment,
         fill_tracking: FillTracking,
         oldest: &mut dyn FnMut() -> usize,
-    ) -> usize {
-        let joined = if self
+    ) -> (usize, Paints) {
+        let older = if self
             .draws
             .last()
             .is_some_and(|last| last.follows_kind_of(segment))
@@ -264,41 +266,42 @@ impl ArenaStaging {
             None
         };
         let last = self.draws.len().wrapping_sub(1);
-        let draw = match joined {
-            Some(draw) => draw,
-            None if self
-                .draws
-                .last_mut()
-                .is_some_and(|last| last.absorb(segment)) =>
-            {
-                last
-            }
-            None => {
-                let draw = RunDrawCall::new(segment, self.draws.last());
-                self.draws.push(draw);
-                return self.draws.len() - 1;
-            }
+        let taken = older.or_else(|| {
+            let paints = self.draws.last_mut()?.absorb(segment)?;
+            Some((last, paints))
+        });
+        let Some((draw, paints)) = taken else {
+            let draw = RunDrawCall::new(segment, self.draws.last());
+            self.draws.push(draw);
+            return (self.draws.len() - 1, Paints::Anew);
         };
         if fill_tracking == FillTracking::On {
             let band_class = self.draws[draw].band_class;
             self.record_joined_vertices(band_class, segment);
         }
-        draw
+        (draw, paints)
     }
 
     // Adds the records just laid under `placement` to a draw, draws their
     // strokes as frames, then cuts what their fills hide of those laid before
     // them. `oldest` gives the oldest draw since the chunk's last cut that
-    // they may join. Returns the draw's index.
+    // they may join, and `pipelines` takes what the draw needs beyond what it
+    // needed before. Returns the draw's index.
     #[inline]
     pub(super) fn push_draw(
         &mut self,
         segment: &DrawnSegment,
         placement: u32,
         fill_tracking: FillTracking,
-        oldest: &mut dyn FnMut() -> usize,
+        (pipelines, oldest): (&mut PipelineDemand, &mut dyn FnMut() -> usize),
     ) -> usize {
-        let draw = self.draw_of(segment, fill_tracking, oldest);
+        let (draw, paints) = self.draw_of(segment, fill_tracking, oldest);
+        if paints == Paints::Anew {
+            pipelines.add(DemandedPaint {
+                key: segment.key,
+                occluders: segment.occluders,
+            });
+        }
         let placement_data = &self.placements[placement as usize];
         if frames_strokes(segment, placement_data) && !self.cut.left_out {
             frame_strokes(
