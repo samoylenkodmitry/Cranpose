@@ -63,7 +63,7 @@ fn the_window_leaves_the_thread_only_under_the_leave_share() {
 }
 
 #[test]
-fn heavy_launch_takes_the_thread_after_the_launch_dwell_and_keeps_switch_dwell() {
+fn heavy_launch_takes_the_thread_after_the_heavy_streak_and_keeps_switch_dwell() {
     let Some(mut choice) = measured() else {
         return;
     };
@@ -74,7 +74,7 @@ fn heavy_launch_takes_the_thread_after_the_launch_dwell_and_keeps_switch_dwell()
         None,
         "frame 0 sets the launch clock and does not switch"
     );
-    for frame in 1..=7 {
+    for frame in 1..=3 {
         assert_eq!(
             choice.note(
                 (heavy, start + ms(frame as f64 * 20.0)),
@@ -82,13 +82,13 @@ fn heavy_launch_takes_the_thread_after_the_launch_dwell_and_keeps_switch_dwell()
                 PresentMode::Inline,
             ),
             None,
-            "launch decides nothing before the launch dwell and frame floor (frame {frame})"
+            "fewer than four consecutive back-to-back over-budget frames do not switch (frame {frame})"
         );
     }
     assert_eq!(
-        choice.note((heavy, start + ms(220.0)), INTERVAL, PresentMode::Inline),
+        choice.note((heavy, start + ms(80.0)), INTERVAL, PresentMode::Inline),
         Some(PresentMode::Thread),
-        "sustained heavy frames at launch take the thread once the launch dwell elapses"
+        "four consecutive back-to-back over-budget frames at launch take the thread promptly"
     );
     choice.restart(start + SETTLED);
     assert_eq!(
@@ -108,6 +108,74 @@ fn heavy_launch_takes_the_thread_after_the_launch_dwell_and_keeps_switch_dwell()
         ),
         Some(PresentMode::Thread),
         "a restart allows a move once the two-second dwell elapses"
+    );
+}
+
+#[test]
+fn three_heavy_startup_frames_followed_by_light_frames_stay_inline() {
+    let Some(mut choice) = measured() else {
+        return;
+    };
+    let start = Instant::now();
+    let display = ms(5.0);
+    assert_eq!(
+        choice.note((ms(400.0), start), display, PresentMode::Inline),
+        None,
+        "frame 0 sets the launch clock"
+    );
+    for frame in 1..=3 {
+        assert_eq!(
+            choice.note(
+                (ms(12.0), start + ms(frame as f64 * 12.0)),
+                display,
+                PresentMode::Inline,
+            ),
+            None,
+            "a short three-frame startup burst does not switch (frame {frame})"
+        );
+    }
+    for frame in 4..=50 {
+        let now = start + ms(36.0 + (frame - 3) as f64 * 5.0);
+        assert_eq!(
+            choice.note((ms(2.0), now), display, PresentMode::Inline),
+            None,
+            "light steady frames after a three-frame startup burst stay inline (frame {frame})"
+        );
+    }
+}
+
+#[test]
+fn light_frame_then_four_back_to_back_heavy_frames_take_the_thread() {
+    let Some(mut choice) = measured() else {
+        return;
+    };
+    let start = Instant::now();
+    let display = ms(5.0);
+    assert_eq!(
+        choice.note((ms(20.0), start), display, PresentMode::Inline),
+        None,
+        "frame 0 sets the launch clock"
+    );
+    assert_eq!(
+        choice.note((ms(1.0), start + ms(5.0)), display, PresentMode::Inline),
+        None,
+        "light frame 1 stays inline"
+    );
+    for frame in 1..=3 {
+        assert_eq!(
+            choice.note(
+                (ms(5.2), start + ms(5.0 + frame as f64 * 6.0)),
+                display,
+                PresentMode::Inline,
+            ),
+            None,
+            "fewer than four consecutive heavy frames stay inline (frame {frame})"
+        );
+    }
+    assert_eq!(
+        choice.note((ms(5.2), start + ms(29.0)), display, PresentMode::Inline,),
+        Some(PresentMode::Thread),
+        "four consecutive back-to-back over-budget frames take the thread even after an early light frame"
     );
 }
 
