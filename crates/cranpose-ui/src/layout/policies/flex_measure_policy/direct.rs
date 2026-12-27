@@ -18,7 +18,7 @@ use crate::{
     widgets::nodes::LayoutParts,
 };
 
-pub(in crate::layout) struct DirectFlexParent<'a> {
+pub(crate) struct DirectFlexParent<'a> {
     pub(in crate::layout) parent_id: NodeId,
     pub(in crate::layout) parent_parts: &'a LayoutParts,
     pub(in crate::layout) children: &'a [Rc<LayoutParts>],
@@ -27,7 +27,7 @@ pub(in crate::layout) struct DirectFlexParent<'a> {
     pub(in crate::layout) read_mask: u32,
 }
 
-pub(in crate::layout) struct DirectFlexMeasurement {
+pub(crate) struct DirectFlexMeasurement {
     pub(in crate::layout) size: Size,
     pub(in crate::layout) hold: Option<ConstraintsHold>,
     pub(in crate::layout) outcome: Outcome,
