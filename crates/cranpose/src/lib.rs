@@ -856,6 +856,13 @@ mod watchos_heart_rate;
     feature = "renderer-wgpu",
     target_os = "linux"
 ))]
+mod dbus;
+
+#[cfg(all(
+    feature = "desktop-shell",
+    feature = "renderer-wgpu",
+    target_os = "linux"
+))]
 mod linux_network;
 
 #[cfg(all(feature = "desktop-shell", feature = "renderer-wgpu"))]

@@ -5,6 +5,8 @@
 pub(crate) mod accessibility;
 pub(crate) mod accessibility_options;
 pub(crate) mod apple_pool;
+#[cfg(target_os = "linux")]
+mod atspi;
 pub(crate) mod bundled_assets;
 #[cfg(feature = "screen-capture-desktop")]
 pub(crate) mod capture_files;
