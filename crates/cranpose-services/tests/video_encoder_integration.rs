@@ -10,9 +10,9 @@ fn gradient_rgba(width: u32, height: u32, phase: u8) -> Vec<u8> {
     for y in 0..height as usize {
         for x in 0..width as usize {
             let idx = (y * width as usize + x) * 4;
-            out[idx] = ((x + usize::from(phase)) % 256) as u8;
-            out[idx + 1] = ((y + usize::from(phase)) % 256) as u8;
-            out[idx + 2] = (((x + y) / 2) % 256) as u8;
+            out[idx] = u8::try_from((x + usize::from(phase)) % 256).unwrap_or(0);
+            out[idx + 1] = u8::try_from((y + usize::from(phase)) % 256).unwrap_or(0);
+            out[idx + 2] = u8::try_from(((x + y) / 2) % 256).unwrap_or(0);
             out[idx + 3] = 255;
         }
     }
@@ -46,8 +46,8 @@ fn video_encoder_round_trips_h264_and_dynamic_decoder_rotation() {
     };
 
     let mut all_units = Vec::new();
-    for i in 0..6u64 {
-        let rgba = gradient_rgba(width, height, (i * 17) as u8);
+    for i in 0..6u8 {
+        let rgba = gradient_rgba(width, height, i.wrapping_mul(17));
         if i == 4 {
             encoder
                 .set_bitrate(900_000)
@@ -60,7 +60,7 @@ fn video_encoder_round_trips_h264_and_dynamic_decoder_rotation() {
                 height,
                 format: EncoderInputFormat::Rgba8,
                 data: &rgba,
-                timestamp: Duration::from_micros(i * 33_333),
+                timestamp: Duration::from_micros(u64::from(i) * 33_333),
                 keyframe: KeyframeRequest::Auto,
             })
             .expect("encode succeeds");
@@ -90,13 +90,18 @@ fn video_encoder_round_trips_h264_and_dynamic_decoder_rotation() {
     decoder.set_rotation(VideoRotation::Degrees90);
     for (idx, unit) in all_units.iter().enumerate() {
         let pts = Duration::from_micros((idx as u64 + 1) * 33_333);
-        let _ = decoder.submit(AccessUnit {
+        if let Err(err) = decoder.submit(AccessUnit {
             data: &unit.data,
             timestamp: pts,
             metadata: idx as u64,
-        });
+        }) {
+            assert!(
+                matches!(err, cranpose_services::DecoderError::NeedsKeyframe),
+                "unexpected decoder submit error: {err}"
+            );
+        }
     }
-    let _ = decoder.drain();
+    let _drain_ok = decoder.drain().is_ok();
 
     let decoded = frames
         .latest_frame()

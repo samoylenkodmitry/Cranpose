@@ -198,6 +198,10 @@ pub(super) fn frame_as_nv12<'a>(
     target_os = "windows",
     target_os = "linux",
 ))]
+fn clamp_u8(value: i32) -> u8 {
+    u8::try_from(value.clamp(0, 255)).unwrap_or(0)
+}
+
 fn rgba8_to_nv12(rgba: &[u8], width: usize, height: usize, out: &mut Vec<u8>) {
     let y_len = width * height;
     let uv_len = y_len / 2;
@@ -212,7 +216,7 @@ fn rgba8_to_nv12(rgba: &[u8], width: usize, height: usize, out: &mut Vec<u8>) {
             let g = i32::from(px[1]);
             let b = i32::from(px[2]);
             let luma = (77 * r + 150 * g + 29 * b + 128) >> 8;
-            *dst = luma.clamp(0, 255) as u8;
+            *dst = clamp_u8(luma);
         }
     }
 
@@ -245,8 +249,8 @@ fn rgba8_to_nv12(rgba: &[u8], width: usize, height: usize, out: &mut Vec<u8>) {
                 >> 2;
             let u = ((-43 * r - 84 * g + 127 * b + 128) >> 8) + 128;
             let v = ((127 * r - 106 * g - 21 * b + 128) >> 8) + 128;
-            uv_row[cx * 2] = u.clamp(0, 255) as u8;
-            uv_row[cx * 2 + 1] = v.clamp(0, 255) as u8;
+            uv_row[cx * 2] = clamp_u8(u);
+            uv_row[cx * 2 + 1] = clamp_u8(v);
         }
     }
 }

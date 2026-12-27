@@ -390,7 +390,8 @@ impl Backend {
         let bps = bitrate_bps.max(32_000);
         self.config.bitrate_bps = bps;
         // SAFETY: updates the `b` (bitrate) AVOption on the live AVCodecContext.
-        let _ = unsafe { (self.av.av_opt_set_int)(self.ctx, c"b".as_ptr(), i64::from(bps), 0) };
+        let _rc: c_int =
+            unsafe { (self.av.av_opt_set_int)(self.ctx, c"b".as_ptr(), i64::from(bps), 0) };
         Ok(())
     }
 
@@ -406,6 +407,72 @@ impl Drop for Backend {
             (self.av.av_packet_free)(&mut self.pkt);
             (self.av.av_frame_free)(&mut self.frame);
             (self.av.avcodec_free_context)(&mut self.ctx);
+        }
+    }
+}
+
+fn configure_lavc_options(
+    av: &'static AvApi,
+    ctx: *mut c_void,
+    config: EncoderConfig,
+    name: &CStr,
+) {
+    // SAFETY: applies standard AVOption keys on a valid allocated AVCodecContext.
+    unsafe {
+        let _rc0: c_int = (av.av_opt_set_image_size)(
+            ctx,
+            c"video_size".as_ptr(),
+            i32::try_from(config.width).unwrap_or(640),
+            i32::try_from(config.height).unwrap_or(480),
+            0,
+        );
+        let _rc1: c_int =
+            (av.av_opt_set_pixel_fmt)(ctx, c"pixel_format".as_ptr(), av.pix_fmt_yuv420p, 0);
+        let _rc2: c_int = (av.av_opt_set_int)(ctx, c"b".as_ptr(), i64::from(config.bitrate_bps), 0);
+        let _rc3: c_int = (av.av_opt_set_int)(
+            ctx,
+            c"g".as_ptr(),
+            i64::from(config.keyframe_interval.max(1)),
+            0,
+        );
+        let _rc4: c_int = (av.av_opt_set_int)(ctx, c"bf".as_ptr(), 0, 0);
+        let _rc5: c_int = (av.av_opt_set_q)(
+            ctx,
+            c"time_base".as_ptr(),
+            AvRational {
+                num: 1,
+                den: 1_000_000,
+            },
+            0,
+        );
+        let _rc6: c_int = (av.av_opt_set_q)(
+            ctx,
+            c"framerate".as_ptr(),
+            AvRational {
+                num: i32::try_from(config.fps).unwrap_or(30),
+                den: 1,
+            },
+            0,
+        );
+        let codec_opts: &[(&CStr, &CStr)] = if name == c"libx264" {
+            &[
+                (c"preset", c"ultrafast"),
+                (c"tune", c"zerolatency"),
+                (c"profile", c"baseline"),
+                (c"x264-params", c"repeat-headers=1:annexb=1:bframes=0"),
+            ]
+        } else if name == c"h264_nvenc" {
+            &[
+                (c"preset", c"p1"),
+                (c"tune", c"ull"),
+                (c"profile", c"baseline"),
+            ]
+        } else {
+            &[]
+        };
+        for &(key, val) in codec_opts {
+            let _rc: c_int =
+                (av.av_opt_set)(ctx, key.as_ptr(), val.as_ptr(), AV_OPT_SEARCH_CHILDREN);
         }
     }
 }
@@ -426,88 +493,7 @@ fn open_lavc(
         if ctx.is_null() {
             continue;
         }
-        // SAFETY: applies standard AVOption keys on valid AVCodecContext.
-        unsafe {
-            let _ = (av.av_opt_set_image_size)(
-                ctx,
-                c"video_size".as_ptr(),
-                i32::try_from(config.width).unwrap_or(640),
-                i32::try_from(config.height).unwrap_or(480),
-                0,
-            );
-            let _ = (av.av_opt_set_pixel_fmt)(ctx, c"pixel_format".as_ptr(), av.pix_fmt_yuv420p, 0);
-            let _ = (av.av_opt_set_int)(ctx, c"b".as_ptr(), i64::from(config.bitrate_bps), 0);
-            let _ = (av.av_opt_set_int)(
-                ctx,
-                c"g".as_ptr(),
-                i64::from(config.keyframe_interval.max(1)),
-                0,
-            );
-            let _ = (av.av_opt_set_int)(ctx, c"bf".as_ptr(), 0, 0);
-            let _ = (av.av_opt_set_q)(
-                ctx,
-                c"time_base".as_ptr(),
-                AvRational {
-                    num: 1,
-                    den: 1_000_000,
-                },
-                0,
-            );
-            let _ = (av.av_opt_set_q)(
-                ctx,
-                c"framerate".as_ptr(),
-                AvRational {
-                    num: i32::try_from(config.fps).unwrap_or(30),
-                    den: 1,
-                },
-                0,
-            );
-            if name == c"libx264" {
-                let _ = (av.av_opt_set)(
-                    ctx,
-                    c"preset".as_ptr(),
-                    c"ultrafast".as_ptr(),
-                    AV_OPT_SEARCH_CHILDREN,
-                );
-                let _ = (av.av_opt_set)(
-                    ctx,
-                    c"tune".as_ptr(),
-                    c"zerolatency".as_ptr(),
-                    AV_OPT_SEARCH_CHILDREN,
-                );
-                let _ = (av.av_opt_set)(
-                    ctx,
-                    c"profile".as_ptr(),
-                    c"baseline".as_ptr(),
-                    AV_OPT_SEARCH_CHILDREN,
-                );
-                let _ = (av.av_opt_set)(
-                    ctx,
-                    c"x264-params".as_ptr(),
-                    c"repeat-headers=1:annexb=1:bframes=0".as_ptr(),
-                    AV_OPT_SEARCH_CHILDREN,
-                );
-            } else if name == c"h264_nvenc" {
-                let _ = (av.av_opt_set)(
-                    ctx,
-                    c"preset".as_ptr(),
-                    c"p1".as_ptr(),
-                    AV_OPT_SEARCH_CHILDREN,
-                );
-                let _ = (av.av_opt_set)(
-                    ctx,
-                    c"tune".as_ptr(),
-                    c"ull".as_ptr(),
-                    AV_OPT_SEARCH_CHILDREN,
-                );
-                let _ = (av.av_opt_set)(
-                    ctx,
-                    c"profile".as_ptr(),
-                    c"baseline".as_ptr(),
-                    AV_OPT_SEARCH_CHILDREN,
-                );
-            }
-        }
+        configure_lavc_options(av, ctx, config, name);
         // SAFETY: opens the configured encoder context.
         let opened = unsafe { (av.avcodec_open2)(ctx, codec, ptr::null_mut()) };
         if opened < 0 {
