@@ -1,12 +1,18 @@
-use cranpose_core::NodeId;
+use cranpose_core::{NodeId, collections::map::HashSet};
 use cranpose_ui_graphics::{
-    BlendMode, Brush, Color, ColorFilter, DrawScope, DrawScopeDefault, Point, Rect, Size, Stroke,
+    BlendMode, Brush, Color, ColorFilter, CornerRadii, DrawScope, DrawScopeDefault, Point, Rect,
+    Size, Stroke,
 };
 
 use super::*;
-use crate::scene::{
-    PLACEMENT_CANONICALIZE, PLACEMENT_CLIPPED, PLACEMENT_FILTERED, PLACEMENT_PAINTED,
-    PLACEMENT_TURNED, Placement,
+use crate::{
+    ablation::ShapeAblation,
+    render::{PassDepth, RunTier, SegmentClip, ShapePipelineKey, ShapeTurns, ViewportSnap},
+    scene::{
+        PLACEMENT_CANONICALIZE, PLACEMENT_CLIPPED, PLACEMENT_FILTERED, PLACEMENT_PAINTED,
+        PLACEMENT_TURNED, Placement,
+    },
+    shape_pipelines::DemandedPaint,
 };
 
 /// A shape segment of one record: its kinds' bits, blend and interior flags.
@@ -69,7 +75,7 @@ fn arena_draws(runs: &[(RunDraw, crate::render::ShapePipelineKey)]) -> Vec<RunDr
     let (_lock, device, _queue) = crate::frame_graph::upload_test_device();
     let mut store = storage_store(&device, UploadMode::Copied);
     let chunk = store.open_arena(0);
-    let mut wanted = crate::shape_pipelines::PipelineDemand::default();
+    let mut wanted = PipelineDemand::default();
     for (run, key) in runs {
         let records = run.record_count();
         let taken = store.append_arena(
@@ -483,7 +489,7 @@ fn arena_wants(
     window: std::ops::Range<u32>,
 ) -> (u32, Vec<crate::render::ShapePipelineKey>) {
     let chunk = store.open_arena(0);
-    let mut wanted = crate::shape_pipelines::PipelineDemand::default();
+    let mut wanted = PipelineDemand::default();
     let taken = store.append_arena(
         chunk,
         run,
@@ -735,4 +741,109 @@ fn stored_runs_changed_while_earlier_frames_are_in_flight_keep_each_frames_table
             }
         }
     }
+}
+
+// Something small to paint: plain or rounded, solid or a gradient, filled or
+// stroked, over the page or into it with a blend mode of its own.
+fn painted(kind: u32, spot: u32) -> RunDraw {
+    let side = [3.0, 90.0][spot as usize % 2];
+    let rect = Rect {
+        x: 2.0,
+        y: 2.0,
+        width: side,
+        height: side,
+    };
+    let alpha = if spot.is_multiple_of(3) { 0.5 } else { 1.0 };
+    let colour = Color(0.2, 0.4, 0.6, alpha);
+    let gradient = Brush::linear_gradient(vec![colour, Color(0.0, 0.0, 1.0, 1.0)]);
+    let blend = [BlendMode::DstOut, BlendMode::Src][spot as usize % 2];
+    let centre = Point::new(100.0, 100.0);
+    drawn_run(|scope| match kind {
+        SOLID => scope.draw_rect_at(rect, Brush::solid(colour)),
+        1 => scope.draw_rect_at(rect, gradient),
+        2 => scope.draw_round_rect_at(rect, gradient, CornerRadii::uniform(9.0)),
+        3 => scope.draw_circle_stroked(Brush::solid(colour), centre, side, Stroke::new(2.0)),
+        4 => scope.draw_rect_at_blend(rect, Brush::solid(colour), blend),
+        5 => scope.draw_circle_blend(gradient, centre, side, blend),
+        _ => {
+            scope.draw_rect_at(rect, Brush::solid(colour));
+            scope.draw_rect_at(rect, gradient);
+            scope.draw_rect_at_blend(rect, Brush::solid(colour), blend);
+        }
+    })
+}
+
+// The kind of `painted` that records one solid fill.
+const SOLID: u32 = 0;
+
+#[test]
+fn a_pass_asks_for_the_pipelines_of_all_that_its_draws_take() {
+    let (_lock, device, _queue) = crate::frame_graph::upload_test_device();
+    let mut store = storage_store(&device, UploadMode::Copied);
+    let mut random = 1_u32;
+    let mut next = |below: u32| {
+        random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (random >> 16) % below
+    };
+    let clips = [
+        SegmentClip::Untested,
+        SegmentClip::Tested,
+        SegmentClip::Rounded,
+    ];
+    let mut most = 0;
+    for page in 0..200 {
+        let depth = [PassDepth::Off, PassDepth::On][page % 2];
+        let kinds = 1 + next(7);
+        let chunk = store.open_arena(0);
+        let (mut asked, mut all) = (PipelineDemand::default(), PipelineDemand::default());
+        let mut draws = Vec::new();
+        for _ in 0..40 {
+            let (kind, clip) = (next(kinds), clips[next(3) as usize]);
+            let (run, oldest) = (painted(kind, next(12)), [0, usize::MAX][next(2) as usize]);
+            let (ablation, turns) = (ShapeAblation::default(), ShapeTurns::None);
+            let key_of = |segment: &RecordSegment| {
+                if kind == SOLID {
+                    return ShapePipelineKey::of_solid_fill(ablation, turns, (depth, clip));
+                }
+                ShapePipelineKey::of_run(
+                    segment,
+                    &run.placement,
+                    RunTier::Arena,
+                    ablation,
+                    turns,
+                    (depth, clip),
+                    ViewportSnap::Whole,
+                )
+            };
+            for segment in run.segment_records() {
+                all.add(DemandedPaint::of(key_of(segment), segment));
+            }
+            store.append_arena(
+                chunk,
+                &run,
+                0..run.record_count(),
+                (1.0, SegmentTransform::IDENTITY, [0.0; 2], 0),
+                (key_of, |_| PathLayout::Sides),
+                (&mut asked, &mut || oldest),
+            );
+            if next(9) == 0 {
+                store.cut_arena(&device, chunk, &mut draws);
+            }
+        }
+        store.cut_arena(&device, chunk, &mut draws);
+        store.discard_open_arena(chunk);
+        let pipelines = |demand: &PipelineDemand| demand.keys().collect::<HashSet<_>>();
+        let (asked, all) = (pipelines(&asked), pipelines(&all));
+        assert_eq!(asked, all, "page {page}");
+        let mut painting = PipelineDemand::default();
+        for draw in &draws {
+            painting.add(draw.pipelines());
+        }
+        assert!(
+            pipelines(&painting).is_subset(&asked),
+            "page {page} draws with a pipeline that it did not ask for"
+        );
+        most = most.max(all.len());
+    }
+    assert!(most > 12, "{most} pipelines at most");
 }
