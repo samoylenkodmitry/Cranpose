@@ -89,6 +89,8 @@ mod unavailable;
 #[cfg(target_os = "linux")]
 mod vaapi_capabilities;
 #[cfg(target_os = "linux")]
+mod vaapi_exit;
+#[cfg(target_os = "linux")]
 mod vaapi_loader;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod video_toolbox;

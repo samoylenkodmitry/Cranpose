@@ -56,6 +56,7 @@ ignores:
   - crates/cranpose-services/src/video_decoder/media_foundation_transform.rs
   - crates/cranpose-services/src/video_decoder/pixel_buffer.rs
   - crates/cranpose-services/src/video_decoder/vaapi_capabilities.rs
+  - crates/cranpose-services/src/video_decoder/vaapi_exit.rs
   - crates/cranpose-services/src/video_decoder/vaapi_loader.rs
   - crates/cranpose-services/src/video_decoder/video_toolbox.rs
   - crates/cranpose-services/src/video_decoder/video_toolbox_capabilities.rs

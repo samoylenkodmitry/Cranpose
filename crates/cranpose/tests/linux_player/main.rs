@@ -7,6 +7,9 @@ fn linux_player_e2e() {}
 
 #[cfg(target_os = "linux")]
 fn linux_player_e2e() {
+    if exit_with_player::is_child() {
+        return;
+    }
     linux::run_all();
 }
 
@@ -15,6 +18,9 @@ main_thread_test!(linux_player_e2e);
 #[cfg(target_os = "linux")]
 #[path = "../support/player_e2e.rs"]
 mod support;
+
+#[cfg(target_os = "linux")]
+mod exit_with_player;
 
 #[cfg(target_os = "linux")]
 #[expect(
@@ -47,6 +53,7 @@ mod linux {
             local_mp4_renders_to_vulkan_content_frame_with_seek_and_subtitles(&ffmpeg);
             http_hls_with_custom_headers_and_in_memory_bytes(&ffmpeg);
             hdr_hevc_pq_and_hlg_render_to_vulkan(&ffmpeg);
+            super::exit_with_player::every_exit_is_clean(&ffmpeg);
         }
     }
 
