@@ -259,8 +259,29 @@ impl LayoutBuilderState {
         constraints: Constraints,
     ) -> Result<Option<MeasuredNode>, NodeError> {
         let runtime_state = parts.runtime_state().borrow();
-        let chain = runtime_state.coordinator_chain.cached_inputs();
         let has_children = !runtime_state.child_states().is_empty();
+        let layout_state = parts.layout_state();
+        let prev_geometry = (layout_state.size(), layout_state.content_offset());
+        let runtime_state = if !has_children
+            && !runtime_state.coordinator_chain.is_window_root()
+            && runtime_state
+                .coordinator_chain
+                .single_leaf_layout_node()
+                .is_some()
+        {
+            match self.try_measure_single_leaf(
+                (node_id, parts),
+                runtime_state,
+                prev_geometry,
+                constraints,
+            ) {
+                Ok(measured) => return Ok(Some(measured)),
+                Err(runtime_state) => runtime_state,
+            }
+        } else {
+            runtime_state
+        };
+        let chain = runtime_state.coordinator_chain.cached_inputs();
         let cleanup = PassCleanup(runtime_state.child_states());
         let mut pools = has_children.then(|| VecPools::acquire(&self.frame_arena));
         let _child_errors = has_children.then(|| self.child_error.enter());
@@ -271,8 +292,6 @@ impl LayoutBuilderState {
             Some(pools) => &mut pools.placements,
             None => &mut empty_placements,
         };
-        let layout_state = parts.layout_state();
-        let prev_geometry = (layout_state.size(), layout_state.content_offset());
         let measurement = self.measure_through_modifier_chain(
             MeasuredParent {
                 node_id,
@@ -313,6 +332,65 @@ impl LayoutBuilderState {
             constraints,
             &measurement,
         )))
+    }
+
+    fn try_measure_single_leaf<'a>(
+        &self,
+        (node_id, parts): (NodeId, &LayoutParts),
+        runtime_state: std::cell::Ref<'a, LayoutRuntimeState>,
+        prev_geometry: (Size, Point),
+        constraints: Constraints,
+    ) -> Result<MeasuredNode, std::cell::Ref<'a, LayoutRuntimeState>> {
+        let Some(measure_leaf) = ONE_LEAF_MEASURE.get().copied() else {
+            return Err(runtime_state);
+        };
+        let Some(leaf_node) = runtime_state.coordinator_chain.single_leaf_layout_node() else {
+            return Err(runtime_state);
+        };
+        let Ok(borrowed) = leaf_node.try_borrow() else {
+            return Err(runtime_state);
+        };
+        let hold_request = match parts.cache().hold_demand(constraints) {
+            HoldDemand::Skip => LeafHoldRequest::Skip,
+            HoldDemand::Once => LeafHoldRequest::IfUnchanged,
+            HoldDemand::Retry => LeafHoldRequest::Compute,
+        };
+        let leaf = {
+            let _reading = self.context.measure_reads.reading(node_id);
+            measure_leaf(&*borrowed, constraints, hold_request)
+        };
+        drop(borrowed);
+        let Some(leaf) = leaf else {
+            return Err(runtime_state);
+        };
+        let moved_coordinators = runtime_state
+            .coordinator_chain
+            .note_single_leaf_geometry(prev_geometry, leaf.size);
+        drop(runtime_state);
+        let layout_state = parts.layout_state();
+        layout_state.set_places_children_with_z_index(false);
+        if moved_coordinators && prev_geometry.0 == leaf.size {
+            layout_state.note_geometry_change(node_id, &self.context);
+        }
+        layout_state.set_size(Some(node_id), leaf.size, &self.context);
+        layout_state.set_content_offset(Some(node_id), Point::default());
+        let mut measured = MeasuredNode {
+            size: leaf.size,
+            offset: Point::default(),
+            alignment_lines: leaf.alignment_lines,
+            own_size: OwnSize::AsSeen,
+        };
+        self.complete_lines(node_id, parts, &mut measured);
+        parts.cache().store_held_measurement(
+            constraints,
+            &measured,
+            MeasuredHold {
+                hold: leaf.hold,
+                alone: false,
+            },
+            false,
+        );
+        Ok(measured)
     }
 
     #[inline]
@@ -422,8 +500,7 @@ impl LayoutBuilderState {
     }
 
     // Out of line so `Direct` and `Bypass` nodes in `measure_changed_layout_parts`
-    // keep their exact register layout while non-direct chains can fast-path
-    // single `TextModifierNode` leaves before building a `CoordinatorFrame`.
+    // keep their exact register layout while general chains stay out of the hot frame.
     #[inline(never)]
     fn measure_through_non_direct_chain(
         self: &Rc<Self>,
@@ -434,40 +511,6 @@ impl LayoutBuilderState {
         (chain, constraints, hold_demand): (ModifierChainInputs, Constraints, HoldDemand),
         placements: &mut Vec<Placement>,
     ) -> ModifierChainMeasurement {
-        let leaf = if !chain.window_root
-            && parent.runtime_state.child_states().is_empty()
-            && let Some(measure_leaf) = ONE_LEAF_MEASURE.get().copied()
-            && let Some(node) = parent.runtime_state.coordinator_chain.one_layout_node()
-            && let Ok(borrowed) = node.try_borrow()
-        {
-            let hold_request = match hold_demand {
-                HoldDemand::Skip => LeafHoldRequest::Skip,
-                HoldDemand::Once => LeafHoldRequest::IfUnchanged,
-                HoldDemand::Retry => LeafHoldRequest::Compute,
-            };
-            measure_leaf(&*borrowed, constraints, hold_request)
-        } else {
-            None
-        };
-        if let Some(leaf) = leaf {
-            let outcome = self.settle_children(parent, ChildPlacements::new(placements));
-            return ModifierChainMeasurement {
-                size: leaf.size,
-                seen_size: leaf.size,
-                inner_size: None,
-                alignment_lines: leaf.alignment_lines,
-                content_offset: Point::default(),
-                offset: Point::default(),
-                own_size: OwnSize::AsSeen,
-                hold: MeasuredHold {
-                    hold: leaf.hold,
-                    alone: false,
-                },
-                ignores_child_sizes: false,
-                invalidations: 0,
-                outcome,
-            };
-        }
         let mut measurement = measure_through_general_chain(
             (self, parent),
             children,
@@ -746,7 +789,7 @@ fn measure_through_general_chain(
     let local_leaf = !chain.window_root
         && children.is_empty()
         && parent.runtime_state.has_empty_measure_policy()
-        && coordinators.is_one_node();
+        && coordinators.single_leaf_layout_node().is_some();
     let mut frame = if local_leaf {
         CoordinatorFrame::new_local(policy, scope, children)
     } else {

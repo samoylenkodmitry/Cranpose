@@ -171,6 +171,7 @@ mod shape_pipeline_readiness;
 mod shape_variant_parity;
 mod shared_device_shaders;
 mod shared_path_draws;
+mod single_leaf_chip_pixels;
 #[cfg(target_os = "linux")]
 mod spirv_stage_file;
 mod stand_ins_swap;

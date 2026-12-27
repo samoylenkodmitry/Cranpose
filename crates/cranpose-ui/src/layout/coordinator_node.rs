@@ -589,8 +589,23 @@ impl CoordinatorNodes {
     }
 
     #[inline]
-    pub(super) fn is_one_node(&self) -> bool {
-        matches!(self, Self::OneNode { .. })
+    pub(super) fn single_leaf_layout_node(
+        &self,
+    ) -> Option<&Rc<RefCell<dyn cranpose_foundation::ModifierNode>>> {
+        match self {
+            Self::OneNode { node, .. } => Some(node),
+            Self::Many(nodes) => {
+                let (last, leading) = nodes.split_last()?;
+                let Source::Node { node, .. } = &last.source else {
+                    return None;
+                };
+                leading
+                    .iter()
+                    .all(|entry| matches!(entry.source, Source::PassThrough(_)))
+                    .then_some(node)
+            }
+            _ => None,
+        }
     }
 
     // The place of the outermost link that fixes the size in a chain of
