@@ -2075,7 +2075,7 @@ ci: fmt-check typos workflow-lint versions lock-files twin-matrix-check check-fo
 # Needs a Linux box with the X11 stack, an Android SDK and (on macOS) Xcode.
 
 # Every gate, including the platform builds and the robot suite.
-ci-full: ci clippy-ios clippy-android web-backends web-size-budget web-one-text-page wasm-feature-floor android watchos robot vulkan-sync test-emscripten check-cranos
+ci-full: ci clippy-ios clippy-android clippy-windows web-backends web-size-budget web-one-text-page wasm-feature-floor android watchos robot vulkan-sync test-emscripten check-cranos
 
 liquid-reference-traces output bundle="io.cranpose.liquid-reference" device="booted":
     python3 apps/liquid-reference/collect-traces.py '{{output}}' --bundle '{{bundle}}' --device '{{device}}'
