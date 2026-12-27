@@ -58,6 +58,7 @@ mod scroll_reveal;
 mod semantics_hint;
 mod semantics_recorder_tree;
 mod shadow_api_integration;
+mod single_leaf_chain_parity;
 mod static_density_integration;
 #[cfg(feature = "whole-advances")]
 mod static_text_advances;

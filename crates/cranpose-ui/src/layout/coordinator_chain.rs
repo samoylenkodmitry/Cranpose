@@ -17,7 +17,7 @@ use super::{
     apparent_size::Centered,
     chain_state::{
         CHAIN_ALL_DIRECT_BIT, CHAIN_HAS_OFFSET_BIT, CHAIN_MOVED_BIT, CHAIN_PLACED_BIT,
-        CHAIN_USES_CHAIN_BIT, ChainState, REVISION_OVERFLOW,
+        CHAIN_USES_CHAIN_BIT, CHAIN_WINDOW_ROOT_BIT, ChainState, REVISION_OVERFLOW,
     },
     coordinator_node::{
         CoordinatorNodes, Found, LinkNodes, LinkSource, collect_packed_layouts,
@@ -484,7 +484,7 @@ impl CoordinatorChain {
         };
         ModifierChainInputs {
             density,
-            window_root: (flags & super::chain_state::CHAIN_WINDOW_ROOT_BIT) != 0,
+            window_root: (flags & CHAIN_WINDOW_ROOT_BIT) != 0,
             offset,
             uses_chain: (flags & CHAIN_USES_CHAIN_BIT) != 0,
         }
@@ -755,23 +755,26 @@ impl CoordinatorChain {
     }
 
     #[inline]
-    pub(super) fn is_one_node(&self) -> bool {
-        self.nodes.is_one_node()
+    pub(super) fn is_window_root(&self) -> bool {
+        self.state.flag(CHAIN_WINDOW_ROOT_BIT)
+    }
+
+    // The single layout modifier node of a chain whose layout parts are
+    // pass-through up to that leaf node.
+    #[inline]
+    pub(super) fn single_leaf_layout_node(
+        &self,
+    ) -> Option<&Rc<RefCell<dyn cranpose_foundation::ModifierNode>>> {
+        let flags = self.state.flags.get();
+        if (flags & (CHAIN_USES_CHAIN_BIT | CHAIN_ALL_DIRECT_BIT)) != CHAIN_USES_CHAIN_BIT {
+            return None;
+        }
+        self.nodes.single_leaf_layout_node()
     }
 
     #[inline]
     pub(super) fn nodes(&self) -> &CoordinatorNodes {
         &self.nodes
-    }
-
-    #[inline]
-    pub(super) fn one_layout_node(
-        &self,
-    ) -> Option<&Rc<RefCell<dyn cranpose_foundation::ModifierNode>>> {
-        match &self.nodes {
-            CoordinatorNodes::OneNode { node, .. } => Some(node),
-            _ => None,
-        }
     }
     // The constraints that a direct chain gives its measure policy. `held`
     // tells which holds `exit_direct` is to make.
@@ -859,6 +862,25 @@ impl CoordinatorChain {
     pub(super) fn intrinsic(&self, frame: &CoordinatorFrame<'_>, kind: IntrinsicKind) -> f32 {
         self.nodes
             .with_link(|nodes| CoordinatorLink::new(&self.state, nodes, frame).intrinsic_from(kind))
+    }
+
+    // Notes the measured size of a chain accepted by `single_leaf_layout_node`,
+    // updating coordinator geometry and returning whether any coordinator moved.
+    #[inline]
+    pub(super) fn note_single_leaf_geometry(&self, prev: (Size, Point), size: Size) -> bool {
+        if let CoordinatorNodes::Many(nodes) = &self.nodes {
+            if let Some((first, rest)) = nodes.split_first() {
+                self.state
+                    .place(&first.accumulated_offset, Point::default());
+                for node in rest {
+                    self.state.place(&node.measured_size, size);
+                    self.state.place(&node.accumulated_offset, Point::default());
+                }
+            }
+        } else {
+            self.note_measured_geometry(prev, (size, Point::default()), None);
+        }
+        self.take_moved()
     }
 
     // Notes the outer size, content offset and measured leaf size of a pass,
