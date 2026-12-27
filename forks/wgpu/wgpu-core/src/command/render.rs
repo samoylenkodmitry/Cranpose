@@ -1,5 +1,5 @@
 use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec::Vec};
-use core::{convert::Infallible, fmt, num::NonZeroU32, ops::Range, str};
+use core::{convert::Infallible, fmt, mem, num::NonZeroU32, ops::Range, str};
 use smallvec::SmallVec;
 
 use arrayvec::ArrayVec;
@@ -18,7 +18,9 @@ use crate::{
         draw::validate_mesh_draw_multiview,
         memory_init::{fixup_discarded_surfaces, SurfacesInDiscardState, TextureSurfaceDiscard},
         pass::{self, flush_bindings_helper, ImmediateState},
-        pass_base, pass_try,
+        pass_base,
+        pass_lists::PassList,
+        pass_try,
         query::{
             end_occlusion_query, end_pipeline_statistics_query, record_pass_timestamp_writes,
             validate_and_begin_occlusion_query, validate_and_begin_pipeline_statistics_query,
@@ -340,9 +342,17 @@ impl RenderPass {
 
         let device = parent.device().clone();
         let anv_clear_ticket = device.raw().claim_anv_pass_clear_ticket();
+        let PassList {
+            commands,
+            dynamic_offsets,
+        } = device.pass_lists.take();
 
         Self {
-            base: BasePass::new(label),
+            base: BasePass {
+                commands,
+                dynamic_offsets,
+                ..BasePass::new(label)
+            },
             device,
             parent: Some(parent),
             color_attachments,
@@ -2512,6 +2522,7 @@ pub(super) fn encode_render_pass(
             active_pipeline_statistics_query: None,
         };
 
+        let command_count = base.commands.len();
         for command in base.commands.drain(..) {
             match command {
                 ArcRenderCommand::SetBindGroup {
@@ -2792,6 +2803,14 @@ pub(super) fn encode_render_pass(
                 }
             }
         }
+
+        device.pass_lists.give_back(
+            PassList {
+                commands: mem::take(&mut base.commands),
+                dynamic_offsets: mem::take(&mut base.dynamic_offsets),
+            },
+            command_count,
+        );
 
         if *state.pass.base.debug_scope_depth > 0 {
             Err(

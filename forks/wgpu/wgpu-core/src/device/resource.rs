@@ -247,6 +247,8 @@ pub struct Device {
 
     pub(crate) command_allocator: command::CommandAllocator,
 
+    pub(crate) pass_lists: command::PassLists,
+
     /// Holding this lock for writing also serializes the operations on the
     /// device's [`hal::Queue`] that must be externally synchronized:
     /// submission, presentation, waiting for idle, and surface configuration.
@@ -351,6 +353,7 @@ const _: () = {
             empty_bgl,
             label,
             command_allocator,
+            pass_lists,
             command_indices,
             last_successful_submission_index,
             fence,
@@ -387,6 +390,7 @@ const _: () = {
         _check_bound(empty_bgl);
         _check_bound(label);
         _check_bound(command_allocator);
+        _check_bound(pass_lists);
         _check_bound(command_indices);
         _check_bound(last_successful_submission_index);
         _check_bound(fence);
@@ -757,6 +761,7 @@ impl Device {
                 ),
                 label: desc.label.to_string(),
                 command_allocator,
+                pass_lists: command::PassLists::new(),
                 command_indices: RwLock::new(
                     rank::DEVICE_COMMAND_INDICES,
                     CommandIndices {

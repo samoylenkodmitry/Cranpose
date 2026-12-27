@@ -4,6 +4,7 @@
 use std::num::NonZeroU32;
 
 use cranpose_core::{RecordId, collections::growth_slack::GrowthSlack};
+use smallvec::SmallVec;
 
 /// One item of a record: a child record or one of the record's draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -385,8 +386,8 @@ impl<T: Copy> SpanPool<T> {
 #[derive(Clone, Default)]
 pub(crate) struct ItemLists {
     lists: Vec<Vec<Item>>,
-    leaves: Vec<Vec<super::OwnedLeaf>>,
-    children: Vec<Vec<cranpose_core::NodeId>>,
+    leaves: SmallVec<[Vec<super::OwnedLeaf>; 2]>,
+    children: SmallVec<[Vec<cranpose_core::NodeId>; 2]>,
 }
 
 impl ItemLists {
@@ -438,23 +439,24 @@ impl ItemLists {
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
+        fn rooms<T>(lists: &[Vec<T>]) -> usize {
+            lists
+                .iter()
+                .map(|list| list.capacity() * size_of::<T>())
+                .sum()
+        }
+        fn spilled<T>(lists: &SmallVec<[Vec<T>; 2]>) -> usize {
+            if lists.spilled() {
+                lists.capacity() * size_of::<Vec<T>>()
+            } else {
+                0
+            }
+        }
         self.lists.capacity() * size_of::<Vec<Item>>()
-            + self
-                .lists
-                .iter()
-                .map(|list| list.capacity() * size_of::<Item>())
-                .sum::<usize>()
-            + self.leaves.capacity() * size_of::<Vec<super::OwnedLeaf>>()
-            + self
-                .leaves
-                .iter()
-                .map(|list| list.capacity() * size_of::<super::OwnedLeaf>())
-                .sum::<usize>()
-            + self.children.capacity() * size_of::<Vec<cranpose_core::NodeId>>()
-            + self
-                .children
-                .iter()
-                .map(|list| list.capacity() * size_of::<cranpose_core::NodeId>())
-                .sum::<usize>()
+            + spilled(&self.leaves)
+            + spilled(&self.children)
+            + rooms(&self.lists)
+            + rooms(&self.leaves)
+            + rooms(&self.children)
     }
 }
