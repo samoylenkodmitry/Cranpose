@@ -84,6 +84,14 @@ async function visit(query = "") {
     throw new Error(`the page starts or shows an error; it asked for ${asked.map(({ path }) => path)}`);
 }
 
+// Waits until the browser has closed the connection of a held answer. Chrome may
+// keep it for five seconds after the page gave the request up.
+async function ends(ask, what) {
+    for (const start = Date.now(); !ask.left; await pause(10)) {
+        assert.ok(Date.now() - start < 10_000, what);
+    }
+}
+
 // Leaves the browser with the page and without those of its files that match
 // `lost`, as when it needed the room.
 async function keepAllBut(lost, query) {
@@ -146,7 +154,7 @@ try {
     site = { held: path => path === gpu + MODULE };
     assert.equal((await visit()).backend, "cpu");
     assert.deepEqual(modules(), [gpu + MODULE, cpu + MODULE]);
-    assert.ok(asked.find(({ path }) => path === gpu + MODULE).left, "the request for the first module ends");
+    await ends(asked.find(({ path }) => path === gpu + MODULE), "the request for the first module ends");
     await cdp.send("Page.removeScriptToEvaluateOnNewDocument", without);
     console.log("ok   (page-releases) a browser without a GPU ends its request for the first module");
 
