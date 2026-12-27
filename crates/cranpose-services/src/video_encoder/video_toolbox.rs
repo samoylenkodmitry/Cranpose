@@ -50,7 +50,6 @@ pub(super) struct Backend {
     sink: Box<OutputSink>,
     config: EncoderConfig,
     nv12_scratch: Vec<u8>,
-    force_next_keyframe: bool,
 }
 
 // SAFETY: VTCompressionSession is thread-safe for serialized single-owner encoding, and `sink` is
@@ -89,7 +88,7 @@ impl Backend {
                 EncoderError::Configure(format!("VTCompressionSessionCreate failed: {status}"))
             })?;
 
-        configure_session(&session, config)?;
+        configure_session(&session, config);
         // SAFETY: prepares the valid VideoToolbox session before the first frame.
         let prep = unsafe { session.prepare_to_encode_frames() };
         if prep != 0 {
@@ -101,7 +100,6 @@ impl Backend {
             sink,
             config,
             nv12_scratch: Vec::new(),
-            force_next_keyframe: true,
         })
     }
 
@@ -134,10 +132,8 @@ impl Backend {
             epoch: 0,
         };
 
-        let want_keyframe =
-            self.force_next_keyframe || matches!(frame.keyframe, KeyframeRequest::Force);
-        self.force_next_keyframe = false;
-        let frame_props = want_keyframe.then(force_keyframe_dictionary);
+        let frame_props =
+            matches!(frame.keyframe, KeyframeRequest::Force).then(force_keyframe_dictionary);
         let image_buf: &CVImageBuffer = pixel_buffer.as_ref();
         // SAFETY: `session`, `image_buf`, and optional `frame_props` are valid CoreFoundation/CoreVideo objects.
         let status = unsafe {
@@ -172,7 +168,6 @@ impl Backend {
             return Err(EncoderError::Failed("encoder session closed".into()));
         };
         let bps = bitrate_bps.max(32_000);
-        self.config.bitrate_bps = bps;
         // SAFETY: `kVTCompressionPropertyKey_AverageBitRate` is a documented VideoToolbox CFString key.
         let key = unsafe { kVTCompressionPropertyKey_AverageBitRate };
         let val = CFNumber::new_i32(i32::try_from(bps).unwrap_or(i32::MAX));
@@ -183,11 +178,8 @@ impl Backend {
                 "set AverageBitRate failed: {status}"
             )));
         }
+        self.config.bitrate_bps = bps;
         Ok(())
-    }
-
-    pub(super) fn request_keyframe(&mut self) {
-        self.force_next_keyframe = true;
     }
 }
 
@@ -196,50 +188,49 @@ impl Drop for Backend {
         if let Some(session) = self.session.take() {
             // SAFETY: invalidates the session before dropping `sink` so no callback runs afterward.
             unsafe {
-                let _ = session.complete_frames(kCMTimeInvalid);
+                let _: i32 = session.complete_frames(kCMTimeInvalid);
                 session.invalidate();
             }
         }
     }
 }
 
-fn configure_session(
-    session: &VTCompressionSession,
-    config: EncoderConfig,
-) -> Result<(), EncoderError> {
-    let set_prop = |key: &CFString, value: &CFType| -> i32 {
+fn configure_session(session: &VTCompressionSession, config: EncoderConfig) {
+    let set_prop = |key: &CFString, value: &CFType| {
         // SAFETY: `session`, `key`, and `value` are valid CoreFoundation references.
-        unsafe { VTSessionSetProperty(session, key, Some(value)) }
+        let status = unsafe { VTSessionSetProperty(session, key, Some(value)) };
+        if status != 0 {
+            log::debug!("video encoder: property {key} status={status}");
+        }
     };
     // SAFETY: documented VideoToolbox constant property keys.
     unsafe {
-        let _ = set_prop(
+        set_prop(
             kVTCompressionPropertyKey_RealTime,
             CFBoolean::new(true).as_ref(),
         );
-        let _ = set_prop(
+        set_prop(
             kVTCompressionPropertyKey_AllowFrameReordering,
             CFBoolean::new(false).as_ref(),
         );
-        let _ = set_prop(
+        set_prop(
             kVTCompressionPropertyKey_ProfileLevel,
             kVTProfileLevel_H264_Baseline_AutoLevel.as_ref(),
         );
         let bitrate = CFNumber::new_i32(i32::try_from(config.bitrate_bps).unwrap_or(i32::MAX));
-        let _ = set_prop(kVTCompressionPropertyKey_AverageBitRate, bitrate.as_ref());
+        set_prop(kVTCompressionPropertyKey_AverageBitRate, bitrate.as_ref());
         let fps = CFNumber::new_i32(i32::try_from(config.fps).unwrap_or(30));
-        let _ = set_prop(kVTCompressionPropertyKey_ExpectedFrameRate, fps.as_ref());
+        set_prop(kVTCompressionPropertyKey_ExpectedFrameRate, fps.as_ref());
         let kf = CFNumber::new_i32(i32::try_from(config.keyframe_interval.max(1)).unwrap_or(60));
-        let _ = set_prop(kVTCompressionPropertyKey_MaxKeyFrameInterval, kf.as_ref());
+        set_prop(kVTCompressionPropertyKey_MaxKeyFrameInterval, kf.as_ref());
         let kf_secs =
             (f64::from(config.keyframe_interval.max(1)) / f64::from(config.fps.max(1))).max(1.0);
         let kf_dur = CFNumber::new_f64(kf_secs);
-        let _ = set_prop(
+        set_prop(
             kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
             kf_dur.as_ref(),
         );
     }
-    Ok(())
 }
 
 fn force_keyframe_dictionary() -> CFRetained<CFDictionary> {
@@ -466,9 +457,10 @@ unsafe extern "C-unwind" fn on_encoded_sample(
 
     // SAFETY: `sample` is valid for the callback duration.
     let timestamp = unsafe { sample_timestamp(sample) };
-    sink.units.lock().push(EncodedUnit {
+    let unit = EncodedUnit {
         data: annex_b,
         timestamp,
         is_keyframe,
-    });
+    };
+    sink.units.lock().push(unit.with_named_colors());
 }

@@ -5,7 +5,9 @@
 )]
 
 use std::{
-    ffi::{CStr, c_char, c_int, c_void},
+    collections::VecDeque,
+    ffi::{CStr, c_char, c_int, c_uint, c_void},
+    mem::offset_of,
     ptr, slice,
     sync::OnceLock,
     time::Duration,
@@ -23,6 +25,7 @@ const AV_OPT_SEARCH_CHILDREN: c_int = 1;
 const AV_PICTURE_TYPE_NONE: c_int = 0;
 const AV_PICTURE_TYPE_I: c_int = 1;
 const AV_PKT_FLAG_KEY: c_int = 0x0001;
+const AVERROR_EAGAIN: c_int = -libc::EAGAIN;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -51,7 +54,6 @@ struct AvFrameHead {
     height: c_int,
     nb_samples: c_int,
     format: c_int,
-    pict_type: c_int,
 }
 
 struct AvApi {
@@ -77,6 +79,7 @@ struct AvApi {
     av_packet_free: unsafe extern "C" fn(*mut *mut c_void),
     av_packet_unref: unsafe extern "C" fn(*mut c_void),
     pix_fmt_yuv420p: c_int,
+    frame_pict_type_offset: usize,
     frame_pts_offset: usize,
 }
 
@@ -142,6 +145,7 @@ fn load_av_api() -> Option<AvApi> {
 }
 
 struct UtilSyms {
+    avutil_version: unsafe extern "C" fn() -> c_uint,
     av_frame_alloc: unsafe extern "C" fn() -> *mut c_void,
     av_frame_free: unsafe extern "C" fn(*mut *mut c_void),
     av_frame_get_buffer: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
@@ -171,6 +175,7 @@ unsafe fn load_util_syms(util_lib: *mut c_void) -> Option<UtilSyms> {
     // SAFETY: symbols match documented FFmpeg libavutil C signatures.
     unsafe {
         Some(UtilSyms {
+            avutil_version: load_sym(util_lib, c"avutil_version")?,
             av_frame_alloc: load_sym(util_lib, c"av_frame_alloc")?,
             av_frame_free: load_sym(util_lib, c"av_frame_free")?,
             av_frame_get_buffer: load_sym(util_lib, c"av_frame_get_buffer")?,
@@ -243,8 +248,19 @@ fn load_symbols(codec_lib: *mut c_void, util_lib: *mut c_void) -> Option<AvApi> 
             av_packet_free: c.av_packet_free,
             av_packet_unref: c.av_packet_unref,
             pix_fmt_yuv420p,
+            frame_pict_type_offset: pict_type_offset((u.avutil_version)()),
             frame_pts_offset: frame_pts_offset?,
         })
+    }
+}
+
+// `AVFrame::key_frame` stands between `format` and `pict_type` up to FFmpeg 7 (libavutil 59).
+fn pict_type_offset(avutil_version: c_uint) -> usize {
+    let after_format = offset_of!(AvFrameHead, format) + size_of::<c_int>();
+    if avutil_version >> 16 < 60 {
+        after_format + size_of::<c_int>()
+    } else {
+        after_format
     }
 }
 
@@ -252,30 +268,27 @@ const CANDIDATE_ENCODERS: [&CStr; 3] = [c"libx264", c"libopenh264", c"h264_nvenc
 
 pub(super) struct Backend {
     av: &'static AvApi,
-    ctx: *mut c_void,
-    frame: *mut c_void,
-    pkt: *mut c_void,
+    lavc: Lavc,
     config: EncoderConfig,
     nv12_scratch: Vec<u8>,
-    force_next_keyframe: bool,
+    // The encoder counts time in frames, so that its rate control divides the bit rate among
+    // them. The timestamps of the frames it still holds wait here, the oldest first.
+    next_frame: i64,
+    pending: VecDeque<(i64, Duration)>,
 }
-
-// SAFETY: `ctx`, `frame`, and `pkt` are exclusively owned by `Backend` and used via `&mut self`.
-unsafe impl Send for Backend {}
 
 impl Backend {
     pub(super) fn new(config: EncoderConfig) -> Result<Self, EncoderError> {
         validate_config(&config)?;
         let av = av_api().ok_or(EncoderError::Unavailable)?;
-        let (ctx, frame, pkt) = open_lavc(av, config)?;
+        let lavc = Lavc::open(av, config)?;
         Ok(Self {
             av,
-            ctx,
-            frame,
-            pkt,
+            lavc,
             config,
             nv12_scratch: Vec::new(),
-            force_next_keyframe: true,
+            next_frame: 0,
+            pending: VecDeque::new(),
         })
     }
 
@@ -300,12 +313,12 @@ impl Backend {
         let width = self.config.width as usize;
         let height = self.config.height as usize;
 
-        // SAFETY: `self.frame` is a valid allocated AVFrame owned by `Backend`.
-        if unsafe { (self.av.av_frame_make_writable)(self.frame) } < 0 {
+        // SAFETY: `frame` is a valid allocated AVFrame owned by `Backend`.
+        if unsafe { (self.av.av_frame_make_writable)(self.lavc.frame) } < 0 {
             return Err(EncoderError::Failed("av_frame_make_writable failed".into()));
         }
         // SAFETY: `AvFrameHead` matches FFmpeg's ABI-stable AVFrame prefix.
-        let head = unsafe { &mut *self.frame.cast::<AvFrameHead>() };
+        let head = unsafe { &mut *self.lavc.frame.cast::<AvFrameHead>() };
         let y_len = width * height;
         let half_w = width / 2;
         let half_h = height / 2;
@@ -333,76 +346,197 @@ impl Backend {
             }
         }
 
-        let want_key = self.force_next_keyframe || matches!(frame.keyframe, KeyframeRequest::Force);
-        self.force_next_keyframe = false;
-        head.pict_type = if want_key {
-            AV_PICTURE_TYPE_I
-        } else {
-            AV_PICTURE_TYPE_NONE
+        let pict_type = match frame.keyframe {
+            KeyframeRequest::Force => AV_PICTURE_TYPE_I,
+            KeyframeRequest::Auto => AV_PICTURE_TYPE_NONE,
         };
-        let pts_us = i64::try_from(frame.timestamp.as_micros()).unwrap_or(i64::MAX);
-        // SAFETY: `frame_pts_offset` was probed directly on an AVFrame from the same libavutil.
+        // SAFETY: both offsets were taken from the AVFrame of the same libavutil.
         unsafe {
+            let bytes = self.lavc.frame.cast::<u8>();
             ptr::write(
-                self.frame
-                    .cast::<u8>()
-                    .add(self.av.frame_pts_offset)
-                    .cast::<i64>(),
-                pts_us,
+                bytes.add(self.av.frame_pict_type_offset).cast::<c_int>(),
+                pict_type,
+            );
+            ptr::write(
+                bytes.add(self.av.frame_pts_offset).cast::<i64>(),
+                self.next_frame,
             );
         }
 
-        // SAFETY: `self.ctx` and `self.frame` are valid FFmpeg objects.
-        let sent = unsafe { (self.av.avcodec_send_frame)(self.ctx, self.frame) };
+        // SAFETY: both are valid FFmpeg objects.
+        let sent = unsafe { (self.av.avcodec_send_frame)(self.lavc.ctx, self.lavc.frame) };
         if sent < 0 {
             return Err(EncoderError::Failed(format!(
                 "avcodec_send_frame failed: {sent}"
             )));
         }
+        self.pending.push_back((self.next_frame, frame.timestamp));
+        self.next_frame += 1;
+        self.receive_units()
+    }
 
+    fn receive_units(&mut self) -> Result<Vec<EncodedUnit>, EncoderError> {
         let mut units = Vec::new();
         loop {
-            // SAFETY: `self.ctx` and `self.pkt` are valid FFmpeg objects.
-            let rc = unsafe { (self.av.avcodec_receive_packet)(self.ctx, self.pkt) };
+            // SAFETY: both are valid FFmpeg objects.
+            let rc = unsafe { (self.av.avcodec_receive_packet)(self.lavc.ctx, self.lavc.pkt) };
+            if rc == AVERROR_EAGAIN {
+                return Ok(units);
+            }
             if rc < 0 {
-                break;
+                return Err(EncoderError::Failed(format!(
+                    "avcodec_receive_packet failed: {rc}"
+                )));
             }
             // SAFETY: `AvPacketHead` matches FFmpeg's ABI-stable AVPacket prefix.
-            let pkt_head = unsafe { &*self.pkt.cast::<AvPacketHead>() };
+            let pkt_head = unsafe { &*self.lavc.pkt.cast::<AvPacketHead>() };
             if !pkt_head.data.is_null() && pkt_head.size > 0 {
                 let len = usize::try_from(pkt_head.size).unwrap_or(0);
                 // SAFETY: `pkt_head.data` holds `len` bytes until `av_packet_unref`.
                 let bytes = unsafe { slice::from_raw_parts(pkt_head.data, len) }.to_vec();
-                let out_pts = u64::try_from(pkt_head.pts.max(0)).unwrap_or(0);
-                units.push(EncodedUnit {
+                let unit = EncodedUnit {
                     data: bytes,
-                    timestamp: Duration::from_micros(out_pts),
+                    timestamp: take_timestamp(&mut self.pending, pkt_head.pts),
                     is_keyframe: (pkt_head.flags & AV_PKT_FLAG_KEY) != 0,
-                });
+                };
+                units.push(unit.with_named_colors());
             }
             // SAFETY: releases packet buffer reference before the next receive call.
-            unsafe { (self.av.av_packet_unref)(self.pkt) };
+            unsafe { (self.av.av_packet_unref)(self.lavc.pkt) };
         }
-        Ok(units)
     }
 
     pub(super) fn set_bitrate(&mut self, bitrate_bps: u32) -> Result<(), EncoderError> {
         let bps = bitrate_bps.max(32_000);
-        self.config.bitrate_bps = bps;
-        // SAFETY: updates the `b` (bitrate) AVOption on the live AVCodecContext.
-        let _rc: c_int =
-            unsafe { (self.av.av_opt_set_int)(self.ctx, c"b".as_ptr(), i64::from(bps), 0) };
+        if bps == self.config.bitrate_bps {
+            return Ok(());
+        }
+        let config = EncoderConfig {
+            bitrate_bps: bps,
+            ..self.config
+        };
+        if self.lavc.takes_new_bitrate {
+            set_rate(self.av, self.lavc.ctx, bps)?;
+        } else {
+            self.lavc = Lavc::open(self.av, config)?;
+            self.pending.clear();
+        }
+        self.config = config;
         Ok(())
-    }
-
-    pub(super) fn request_keyframe(&mut self) {
-        self.force_next_keyframe = true;
     }
 }
 
-impl Drop for Backend {
+// Removes the frames up to number `frame` from `pending` and returns the timestamp of the last.
+fn take_timestamp(pending: &mut VecDeque<(i64, Duration)>, frame: i64) -> Duration {
+    let mut timestamp = Duration::ZERO;
+    while let Some(&(number, stamp)) = pending.front()
+        && number <= frame
+    {
+        timestamp = stamp;
+        pending.pop_front();
+    }
+    timestamp
+}
+
+fn option_result(key: &CStr, rc: c_int) -> Result<(), EncoderError> {
+    if rc < 0 {
+        return Err(EncoderError::Configure(format!(
+            "libavcodec refused the option {}: {rc}",
+            key.to_string_lossy()
+        )));
+    }
+    Ok(())
+}
+
+// libx264 changes its rate on a live stream only when it has a rate buffer. One second of the bit
+// rate holds a keyframe.
+fn set_rate(av: &'static AvApi, ctx: *mut c_void, bitrate_bps: u32) -> Result<(), EncoderError> {
+    for key in [c"b", c"maxrate", c"bufsize"] {
+        // SAFETY: sets an AVOption of `AVCodecContext` on a valid context.
+        let rc = unsafe { (av.av_opt_set_int)(ctx, key.as_ptr(), i64::from(bitrate_bps), 0) };
+        option_result(key, rc)?;
+    }
+    Ok(())
+}
+
+fn configure_lavc_options(
+    av: &'static AvApi,
+    ctx: *mut c_void,
+    config: EncoderConfig,
+    name: &CStr,
+) -> Result<(), EncoderError> {
+    let frame_time = AvRational {
+        num: 1,
+        den: i32::try_from(config.fps).unwrap_or(30),
+    };
+    // SAFETY: sets AVOption keys of `AVCodecContext` on a valid allocated context.
+    unsafe {
+        let width = i32::try_from(config.width).unwrap_or(640);
+        let height = i32::try_from(config.height).unwrap_or(480);
+        let size = c"video_size";
+        let rc = (av.av_opt_set_image_size)(ctx, size.as_ptr(), width, height, 0);
+        option_result(size, rc)?;
+        let format = c"pixel_format";
+        let rc = (av.av_opt_set_pixel_fmt)(ctx, format.as_ptr(), av.pix_fmt_yuv420p, 0);
+        option_result(format, rc)?;
+        let time_base = c"time_base";
+        let rc = (av.av_opt_set_q)(ctx, time_base.as_ptr(), frame_time, 0);
+        option_result(time_base, rc)?;
+    }
+    for (key, value) in [
+        (c"g", i64::from(config.keyframe_interval.max(1))),
+        (c"bf", 0),
+    ] {
+        // SAFETY: as above.
+        let rc = unsafe { (av.av_opt_set_int)(ctx, key.as_ptr(), value, 0) };
+        option_result(key, rc)?;
+    }
+    set_rate(av, ctx, config.bitrate_bps)?;
+    let codec_opts: &[(&CStr, &CStr)] = if name == c"libx264" {
+        &[
+            (c"preset", c"ultrafast"),
+            (c"tune", c"zerolatency"),
+            (c"profile", c"baseline"),
+            (c"x264-params", c"repeat-headers=1:annexb=1:bframes=0"),
+        ]
+    } else if name == c"h264_nvenc" {
+        &[
+            (c"preset", c"p1"),
+            (c"tune", c"ull"),
+            (c"profile", c"baseline"),
+        ]
+    } else {
+        // OpenH264 holds its bit rate only when it may leave out a frame.
+        &[(c"allow_skip_frames", c"1")]
+    };
+    for &(key, value) in codec_opts {
+        // SAFETY: as above, with the encoder's own options.
+        let rc =
+            unsafe { (av.av_opt_set)(ctx, key.as_ptr(), value.as_ptr(), AV_OPT_SEARCH_CHILDREN) };
+        // Presets differ between releases of an encoder, which opens without them too.
+        if let Err(error) = option_result(key, rc) {
+            log::debug!("video encoder: {error}");
+        }
+    }
+    Ok(())
+}
+
+// An open encoder with the frame it reads and the packet it fills. A null pointer is one that
+// FFmpeg did not give.
+struct Lavc {
+    av: &'static AvApi,
+    ctx: *mut c_void,
+    frame: *mut c_void,
+    pkt: *mut c_void,
+    takes_new_bitrate: bool,
+}
+
+// SAFETY: the three FFmpeg objects are owned by `Lavc` and used through `&mut Backend`.
+unsafe impl Send for Lavc {}
+
+impl Drop for Lavc {
     fn drop(&mut self) {
-        // SAFETY: releases all owned FFmpeg objects in teardown order.
+        // SAFETY: releases the FFmpeg objects in teardown order. Each call accepts null.
         unsafe {
             (self.av.av_packet_free)(&mut self.pkt);
             (self.av.av_frame_free)(&mut self.frame);
@@ -411,135 +545,67 @@ impl Drop for Backend {
     }
 }
 
-fn configure_lavc_options(
-    av: &'static AvApi,
-    ctx: *mut c_void,
-    config: EncoderConfig,
-    name: &CStr,
-) {
-    // SAFETY: applies standard AVOption keys on a valid allocated AVCodecContext.
-    unsafe {
-        let _rc0: c_int = (av.av_opt_set_image_size)(
-            ctx,
-            c"video_size".as_ptr(),
-            i32::try_from(config.width).unwrap_or(640),
-            i32::try_from(config.height).unwrap_or(480),
-            0,
-        );
-        let _rc1: c_int =
-            (av.av_opt_set_pixel_fmt)(ctx, c"pixel_format".as_ptr(), av.pix_fmt_yuv420p, 0);
-        let _rc2: c_int = (av.av_opt_set_int)(ctx, c"b".as_ptr(), i64::from(config.bitrate_bps), 0);
-        let _rc3: c_int = (av.av_opt_set_int)(
-            ctx,
-            c"g".as_ptr(),
-            i64::from(config.keyframe_interval.max(1)),
-            0,
-        );
-        let _rc4: c_int = (av.av_opt_set_int)(ctx, c"bf".as_ptr(), 0, 0);
-        let _rc5: c_int = (av.av_opt_set_q)(
-            ctx,
-            c"time_base".as_ptr(),
-            AvRational {
-                num: 1,
-                den: 1_000_000,
-            },
-            0,
-        );
-        let _rc6: c_int = (av.av_opt_set_q)(
-            ctx,
-            c"framerate".as_ptr(),
-            AvRational {
-                num: i32::try_from(config.fps).unwrap_or(30),
-                den: 1,
-            },
-            0,
-        );
-        let codec_opts: &[(&CStr, &CStr)] = if name == c"libx264" {
-            &[
-                (c"preset", c"ultrafast"),
-                (c"tune", c"zerolatency"),
-                (c"profile", c"baseline"),
-                (c"x264-params", c"repeat-headers=1:annexb=1:bframes=0"),
-            ]
-        } else if name == c"h264_nvenc" {
-            &[
-                (c"preset", c"p1"),
-                (c"tune", c"ull"),
-                (c"profile", c"baseline"),
-            ]
-        } else {
-            &[]
-        };
-        for &(key, val) in codec_opts {
-            let _rc: c_int =
-                (av.av_opt_set)(ctx, key.as_ptr(), val.as_ptr(), AV_OPT_SEARCH_CHILDREN);
-        }
-    }
-}
-
-fn open_lavc(
-    av: &'static AvApi,
-    config: EncoderConfig,
-) -> Result<(*mut c_void, *mut c_void, *mut c_void), EncoderError> {
-    let mut last_err = "no H.264 encoder in libavcodec".to_string();
-    for name in CANDIDATE_ENCODERS {
-        // SAFETY: probes encoder by static NUL-terminated name.
-        let codec = unsafe { (av.avcodec_find_encoder_by_name)(name.as_ptr()) };
-        if codec.is_null() {
-            continue;
-        }
-        // SAFETY: allocates context for found codec.
-        let mut ctx = unsafe { (av.avcodec_alloc_context3)(codec) };
-        if ctx.is_null() {
-            continue;
-        }
-        configure_lavc_options(av, ctx, config, name);
-        // SAFETY: opens the configured encoder context.
-        let opened = unsafe { (av.avcodec_open2)(ctx, codec, ptr::null_mut()) };
-        if opened < 0 {
-            last_err = format!("{} open failed: {opened}", name.to_string_lossy());
-            // SAFETY: frees failed context.
-            unsafe { (av.avcodec_free_context)(&mut ctx) };
-            continue;
-        }
-        // SAFETY: allocates reusable input frame and output packet.
-        let mut frame = unsafe { (av.av_frame_alloc)() };
-        let mut pkt = unsafe { (av.av_packet_alloc)() };
-        if frame.is_null() || pkt.is_null() {
-            // SAFETY: frees partially allocated FFmpeg resources.
-            unsafe {
-                if !pkt.is_null() {
-                    (av.av_packet_free)(&mut pkt);
-                }
-                if !frame.is_null() {
-                    (av.av_frame_free)(&mut frame);
-                }
-                (av.avcodec_free_context)(&mut ctx);
+impl Lavc {
+    fn open(av: &'static AvApi, config: EncoderConfig) -> Result<Self, EncoderError> {
+        let mut last_err = EncoderError::Unavailable;
+        for name in CANDIDATE_ENCODERS {
+            // SAFETY: probes encoder by static NUL-terminated name.
+            let codec = unsafe { (av.avcodec_find_encoder_by_name)(name.as_ptr()) };
+            if codec.is_null() {
+                continue;
             }
+            match Self::open_encoder(av, codec, config, name) {
+                Ok(lavc) => return Ok(lavc),
+                Err(err) => last_err = err,
+            }
+        }
+        Err(last_err)
+    }
+
+    fn open_encoder(
+        av: &'static AvApi,
+        codec: *const c_void,
+        config: EncoderConfig,
+        name: &CStr,
+    ) -> Result<Self, EncoderError> {
+        // SAFETY: allocates the context of a found encoder, an input frame and an output packet.
+        let lavc = unsafe {
+            Self {
+                av,
+                ctx: (av.avcodec_alloc_context3)(codec),
+                frame: (av.av_frame_alloc)(),
+                pkt: (av.av_packet_alloc)(),
+                // OpenH264 reads its rate when it opens.
+                takes_new_bitrate: name != c"libopenh264",
+            }
+        };
+        if lavc.ctx.is_null() || lavc.frame.is_null() || lavc.pkt.is_null() {
             return Err(EncoderError::Failed(
-                "failed to allocate AVFrame/AVPacket".into(),
+                "failed to allocate AVCodecContext, AVFrame or AVPacket".into(),
             ));
         }
+        configure_lavc_options(av, lavc.ctx, config, name)?;
+        // SAFETY: opens the configured encoder context.
+        let opened = unsafe { (av.avcodec_open2)(lavc.ctx, codec, ptr::null_mut()) };
+        if opened < 0 {
+            return Err(EncoderError::Configure(format!(
+                "{} open failed: {opened}",
+                name.to_string_lossy()
+            )));
+        }
         // SAFETY: configures frame geometry before allocating buffers.
-        let alloc_res = unsafe {
-            let head = &mut *frame.cast::<AvFrameHead>();
+        let allocated = unsafe {
+            let head = &mut *lavc.frame.cast::<AvFrameHead>();
             head.width = i32::try_from(config.width).unwrap_or(640);
             head.height = i32::try_from(config.height).unwrap_or(480);
             head.format = av.pix_fmt_yuv420p;
-            (av.av_frame_get_buffer)(frame, 32)
+            (av.av_frame_get_buffer)(lavc.frame, 32)
         };
-        if alloc_res < 0 {
-            // SAFETY: frees resources on buffer allocation failure.
-            unsafe {
-                (av.av_packet_free)(&mut pkt);
-                (av.av_frame_free)(&mut frame);
-                (av.avcodec_free_context)(&mut ctx);
-            }
+        if allocated < 0 {
             return Err(EncoderError::Failed(format!(
-                "av_frame_get_buffer failed: {alloc_res}"
+                "av_frame_get_buffer failed: {allocated}"
             )));
         }
-        return Ok((ctx, frame, pkt));
+        Ok(lavc)
     }
-    Err(EncoderError::Configure(last_err))
 }

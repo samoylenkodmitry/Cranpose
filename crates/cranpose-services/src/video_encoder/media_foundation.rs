@@ -15,16 +15,16 @@ use windows::{
             MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
             MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_VERSION, MFCreateMediaType,
             MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFShutdown, MFStartup,
-            MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE,
-            MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_FLUSH,
-            MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
-            MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
-            MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-            MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
-            MFVideoInterlace_Progressive, eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_Base,
+            MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
+            MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+            MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+            MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
+            MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnumEx,
+            MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
+            eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_Base,
         },
         System::{
-            Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+            Com::{CO_MTA_USAGE_COOKIE, CoDecrementMTAUsage, CoIncrementMTAUsage, CoTaskMemFree},
             Variant::VARIANT,
         },
     },
@@ -37,54 +37,59 @@ use super::{
 };
 use crate::VideoCodec;
 
+// Media Foundation in the process's multithreaded apartment. Both stay up until the last encoder
+// is gone, on whichever thread that is.
+struct Platform {
+    apartment: CO_MTA_USAGE_COOKIE,
+}
+
+// SAFETY: the cookie counts for the process and not for a thread.
+unsafe impl Send for Platform {}
+
+impl Platform {
+    fn start() -> Result<Self, EncoderError> {
+        // SAFETY: keeps the multithreaded apartment alive until `Drop` gives the cookie back.
+        let apartment = unsafe { CoIncrementMTAUsage() }
+            .map_err(|err| EncoderError::Configure(format!("CoIncrementMTAUsage: {err}")))?;
+        // SAFETY: pairs with `MFShutdown` in `Drop`.
+        if let Err(err) = unsafe { MFStartup(MF_VERSION, 0) } {
+            // SAFETY: gives back the cookie from above.
+            let _: windows::core::Result<()> = unsafe { CoDecrementMTAUsage(apartment) };
+            return Err(EncoderError::Configure(format!("MFStartup: {err}")));
+        }
+        Ok(Self { apartment })
+    }
+}
+
+impl Drop for Platform {
+    fn drop(&mut self) {
+        // SAFETY: pairs with `start`, whose cookie nobody else holds.
+        unsafe {
+            let _: windows::core::Result<()> = MFShutdown();
+            let _: windows::core::Result<()> = CoDecrementMTAUsage(self.apartment);
+        }
+    }
+}
+
 pub(super) struct Backend {
     transform: IMFTransform,
     mft_provides_output: bool,
     output_buf_size: u32,
     config: EncoderConfig,
     nv12_scratch: Vec<u8>,
-    force_next_keyframe: bool,
-    com_initialized: bool,
+    // The last field: the library that holds `transform` may leave with it.
+    _platform: Platform,
 }
 
-// SAFETY: `Backend` initializes MTA COM and exclusively owns its synchronous MFT via `&mut self`.
+// SAFETY: `Backend` exclusively owns its synchronous MFT of the multithreaded apartment.
 unsafe impl Send for Backend {}
 
 impl Backend {
     pub(super) fn new(config: EncoderConfig) -> Result<Self, EncoderError> {
         validate_config(&config)?;
-        // SAFETY: initializes COM on the calling thread for Media Foundation activation.
-        let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let com_initialized = com_hr.is_ok();
-        // SAFETY: pairs with `MFShutdown` in `Drop`.
-        unsafe { MFStartup(MF_VERSION, 0) }
-            .map_err(|err| EncoderError::Configure(format!("MFStartup: {err}")))?;
-
-        let Some(transform) = activate_encoder_mft() else {
-            // SAFETY: balances `MFStartup` and `CoInitializeEx` on early failure.
-            unsafe {
-                let _ = MFShutdown();
-                if com_initialized {
-                    CoUninitialize();
-                }
-            }
-            return Err(EncoderError::Unavailable);
-        };
-
-        let setup = configure_mft(&transform, config);
-        let (mft_provides_output, output_buf_size) = match setup {
-            Ok(info) => info,
-            Err(err) => {
-                // SAFETY: balances `MFStartup` and `CoInitializeEx` on setup error.
-                unsafe {
-                    let _ = MFShutdown();
-                    if com_initialized {
-                        CoUninitialize();
-                    }
-                }
-                return Err(err);
-            }
-        };
+        let platform = Platform::start()?;
+        let transform = activate_encoder_mft().ok_or(EncoderError::Unavailable)?;
+        let (mft_provides_output, output_buf_size) = configure_mft(&transform, config)?;
 
         Ok(Self {
             transform,
@@ -92,8 +97,7 @@ impl Backend {
             output_buf_size,
             config,
             nv12_scratch: Vec::new(),
-            force_next_keyframe: true,
-            com_initialized,
+            _platform: platform,
         })
     }
 
@@ -101,35 +105,21 @@ impl Backend {
         if codec != VideoCodec::H264 {
             return false;
         }
-        // SAFETY: probes available synchronous H.264 encoder MFTs.
-        let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-        let mf_ok = unsafe { MFStartup(MF_VERSION, 0) }.is_ok();
-        let found = mf_ok && activate_encoder_mft().is_some();
-        // SAFETY: balances probe initialization.
-        unsafe {
-            if mf_ok {
-                let _ = MFShutdown();
-            }
-            if com_ok {
-                CoUninitialize();
-            }
-        }
-        found
+        Platform::start().is_ok_and(|_platform| activate_encoder_mft().is_some())
     }
 
     pub(super) fn encode(
         &mut self,
         frame: EncodeFrame<'_>,
     ) -> Result<Vec<EncodedUnit>, EncoderError> {
-        if self.force_next_keyframe || matches!(frame.keyframe, KeyframeRequest::Force) {
-            self.force_next_keyframe = false;
-            if let Ok(codec_api) = self.transform.cast::<ICodecAPI>() {
-                let force = VARIANT::from(1u32);
-                // SAFETY: requests an immediate IDR from the MFT via ICodecAPI.
-                let _ = unsafe { codec_api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &force) };
-            }
-        }
         let nv12 = frame_as_nv12(&self.config, &frame, &mut self.nv12_scratch)?;
+        if matches!(frame.keyframe, KeyframeRequest::Force)
+            && let Ok(codec_api) = self.transform.cast::<ICodecAPI>()
+        {
+            let force = VARIANT::from(1u32);
+            // SAFETY: requests an immediate IDR from the MFT via ICodecAPI.
+            let _ = unsafe { codec_api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &force) };
+        }
 
         let pts_100ns = i64::try_from(frame.timestamp.as_nanos() / 100).unwrap_or(i64::MAX);
         let dur_100ns = 10_000_000i64 / i64::from(self.config.fps.max(1));
@@ -180,65 +170,45 @@ impl Backend {
 
     pub(super) fn set_bitrate(&mut self, bitrate_bps: u32) -> Result<(), EncoderError> {
         let bps = bitrate_bps.max(32_000);
+        let rate = VARIANT::from(bps);
+        self.transform
+            .cast::<ICodecAPI>()
+            // SAFETY: updates the average bit rate of the valid MFT.
+            .and_then(|codec| unsafe { codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &rate) })
+            .map_err(|err| EncoderError::Failed(format!("new bit rate: {err}")))?;
         self.config.bitrate_bps = bps;
-        if let Ok(codec_api) = self.transform.cast::<ICodecAPI>() {
-            let rate = VARIANT::from(bps);
-            // SAFETY: updates average bitrate via ICodecAPI.
-            let _ = unsafe { codec_api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &rate) };
-        }
         Ok(())
-    }
-
-    pub(super) fn request_keyframe(&mut self) {
-        self.force_next_keyframe = true;
     }
 }
 
 impl Drop for Backend {
     fn drop(&mut self) {
-        // SAFETY: flushes MFT and balances Media Foundation / COM lifetime.
+        // SAFETY: ends the stream of the valid MFT.
         unsafe {
             let _ = self
                 .transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
             let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-            let _ = MFShutdown();
-            if self.com_initialized {
-                CoUninitialize();
-            }
         }
     }
 }
 
+// Takes a synchronous encoder: the ones of the graphics cards answer through events, which this
+// module does not read.
 fn activate_encoder_mft() -> Option<IMFTransform> {
-    let out_info = MFT_REGISTER_TYPE_INFO {
+    let output_type = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
         guidSubtype: MFVideoFormat_H264,
     };
-    for flags in [
-        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-        MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-    ] {
-        if let Some(mft) = enumerate_first_encoder(flags, &out_info) {
-            return Some(mft);
-        }
-    }
-    None
-}
-
-fn enumerate_first_encoder(
-    flags: MFT_ENUM_FLAG,
-    output_type: &MFT_REGISTER_TYPE_INFO,
-) -> Option<IMFTransform> {
     let mut activates: *mut Option<IMFActivate> = ptr::null_mut();
     let mut count = 0u32;
     // SAFETY: `MFTEnumEx` allocates a COM task-memory array freed via `CoTaskMemFree` below.
     let hr = unsafe {
         MFTEnumEx(
             MFT_CATEGORY_VIDEO_ENCODER,
-            flags,
+            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
             None,
-            Some(output_type),
+            Some(&output_type),
             &mut activates,
             &mut count,
         )
@@ -246,16 +216,15 @@ fn enumerate_first_encoder(
     if hr.is_err() || activates.is_null() {
         return None;
     }
-    let mut found = None;
     // SAFETY: `activates` holds `count` elements allocated by `MFTEnumEx`.
     let entries = unsafe { slice::from_raw_parts_mut(activates, count as usize) };
-    for entry in entries.iter_mut() {
-        if let Some(act) = entry.take()
+    let mut found = None;
+    for entry in entries {
+        if let Some(activate) = entry.take()
             && found.is_none()
-            // SAFETY: instantiates the enumerated encoder MFT.
-            && let Ok(mft) = unsafe { act.ActivateObject::<IMFTransform>() }
         {
-            found = Some(mft);
+            // SAFETY: instantiates the enumerated encoder MFT.
+            found = unsafe { activate.ActivateObject::<IMFTransform>() }.ok();
         }
     }
     // SAFETY: releases the array allocated by `MFTEnumEx`.
@@ -322,13 +291,12 @@ fn configure_mft(
     let packed_size = (u64::from(config.width) << 32) | u64::from(config.height);
     let packed_fps = (u64::from(config.fps.max(1)) << 32) | 1u64;
     let interlace = u32::try_from(MFVideoInterlace_Progressive.0).unwrap_or(2);
-    set_mft_output_type(transform, config, packed_size, packed_fps, interlace)?;
-    set_mft_input_type(transform, packed_size, packed_fps, interlace)?;
-
     if let Ok(codec_api) = transform.cast::<ICodecAPI>() {
         let low_latency = VARIANT::from(true);
         let cbr = VARIANT::from(u32::try_from(eAVEncCommonRateControlMode_CBR.0).unwrap_or(0));
         let rate = VARIANT::from(config.bitrate_bps);
+        // The encoder reads these when it gets its types. Without low latency it holds back four
+        // frames.
         // SAFETY: sets optional low-latency and rate-control properties on the encoder MFT.
         unsafe {
             let _ = codec_api.SetValue(&CODECAPI_AVLowLatencyMode, &low_latency);
@@ -336,6 +304,8 @@ fn configure_mft(
             let _ = codec_api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &rate);
         }
     }
+    set_mft_output_type(transform, config, packed_size, packed_fps, interlace)?;
+    set_mft_input_type(transform, packed_size, packed_fps, interlace)?;
 
     // SAFETY: queries stream 0 output buffer requirements and begins streaming.
     let info = unsafe { transform.GetOutputStreamInfo(0) }
@@ -422,10 +392,11 @@ fn extract_encoded_sample(sample: &IMFSample) -> Result<Option<EncodedUnit>, Enc
         let pts_100ns = sample.GetSampleTime().unwrap_or(0).max(0);
         let pts_us = u64::try_from(pts_100ns / 10).unwrap_or(0);
         let is_keyframe = has_h264_sps(&bytes);
-        Ok(Some(EncodedUnit {
+        let unit = EncodedUnit {
             data: bytes,
             timestamp: Duration::from_micros(pts_us),
             is_keyframe,
-        }))
+        };
+        Ok(Some(unit.with_named_colors()))
     }
 }
