@@ -474,6 +474,27 @@ impl PlainLayout for SizeElement {
             |cross| kind.at(cross).of(measurable),
         )
     }
+
+    fn intrinsic_range(
+        &self,
+        measurable: &dyn Measurable,
+        kind: PlainIntrinsic,
+        density: f32,
+    ) -> cranpose_ui_layout::HeldIntrinsic {
+        let target = self.target_constraints(density);
+        let (target_min, target_max) = if kind.is_width() {
+            (target.min_width, target.max_width)
+        } else {
+            (target.min_height, target.max_height)
+        };
+        if target_min.to_bits() == target_max.to_bits() && target_max.is_finite() {
+            return cranpose_ui_layout::HeldIntrinsic::any(target_max);
+        }
+        cranpose_ui_layout::HeldIntrinsic::exact(
+            self.intrinsic(measurable, kind, density),
+            kind.cross(),
+        )
+    }
 }
 
 // One axis of what a size modifier that enforces incoming constraints

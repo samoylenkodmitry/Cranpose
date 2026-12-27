@@ -313,4 +313,26 @@ impl MeasurePolicy for BoxMeasurePolicy {
             .map(|m| m.max_intrinsic_height(width))
             .fold(0.0, f32::max)
     }
+
+    fn intrinsic_range(
+        &self,
+        measurables: Measurables<'_>,
+        kind: cranpose_ui_layout::IntrinsicKind,
+    ) -> cranpose_ui_layout::HeldIntrinsic {
+        use cranpose_ui_layout::{BoundRange, HeldIntrinsic};
+        if measurables.is_empty() {
+            return HeldIntrinsic::any(0.0);
+        }
+        let mut best = 0.0_f32;
+        let mut range = Some(BoundRange::ANY);
+        for child in measurables {
+            let held = child.intrinsic_range(kind);
+            best = best.max(held.size);
+            range = range.and_then(|current| current.intersect(held.range));
+        }
+        let range = range
+            .filter(|r| r.contains(kind.cross()))
+            .unwrap_or_else(|| BoundRange::exactly(kind.cross()));
+        HeldIntrinsic { size: best, range }
+    }
 }

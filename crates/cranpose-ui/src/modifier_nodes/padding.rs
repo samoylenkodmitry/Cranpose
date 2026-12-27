@@ -195,13 +195,29 @@ impl PlainLayout for PaddingElement {
     }
 
     fn intrinsic(&self, measurable: &dyn Measurable, kind: PlainIntrinsic, density: f32) -> f32 {
+        self.intrinsic_range(measurable, kind, density).size
+    }
+
+    fn intrinsic_range(
+        &self,
+        measurable: &dyn Measurable,
+        kind: PlainIntrinsic,
+        density: f32,
+    ) -> cranpose_ui_layout::HeldIntrinsic {
         let padding = self.device(density);
         let (along, across) = if kind.is_width() {
             (padding.horizontal_sum(), padding.vertical_sum())
         } else {
             (padding.vertical_sum(), padding.horizontal_sum())
         };
-        kind.at((kind.cross() - across).max(0.0)).of(measurable) + along
+        let inner = measurable.intrinsic_range(kind.at((kind.cross() - across).max(0.0)));
+        let size = inner.size + along;
+        let range = inner.range.outset(across);
+        if range.contains(kind.cross()) {
+            cranpose_ui_layout::HeldIntrinsic { size, range }
+        } else {
+            cranpose_ui_layout::HeldIntrinsic::exact(size, kind.cross())
+        }
     }
 }
 

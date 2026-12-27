@@ -888,56 +888,78 @@ impl MeasurePolicy for FlexMeasurePolicy {
     }
 
     fn min_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
-        match self.axis {
-            Axis::Horizontal => {
-                self.intrinsic_main_size(measurables, height, ChildIntrinsic::MinWidth)
-            }
-            Axis::Vertical => self.intrinsic_cross_size(
-                measurables,
-                height,
-                ChildIntrinsic::MaxHeight,
-                ChildIntrinsic::MinWidth,
-            ),
-        }
+        self.intrinsic_range(
+            measurables,
+            cranpose_ui_layout::IntrinsicKind::MinWidth(height),
+        )
+        .size
     }
 
     fn max_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
-        match self.axis {
-            Axis::Horizontal => {
-                self.intrinsic_main_size(measurables, height, ChildIntrinsic::MaxWidth)
-            }
-            Axis::Vertical => self.intrinsic_cross_size(
-                measurables,
-                height,
-                ChildIntrinsic::MaxHeight,
-                ChildIntrinsic::MaxWidth,
-            ),
-        }
+        self.intrinsic_range(
+            measurables,
+            cranpose_ui_layout::IntrinsicKind::MaxWidth(height),
+        )
+        .size
     }
 
     fn min_intrinsic_height(&self, measurables: Measurables<'_>, width: f32) -> f32 {
-        match self.axis {
-            Axis::Horizontal => self.intrinsic_cross_size(
+        self.intrinsic_range(
+            measurables,
+            cranpose_ui_layout::IntrinsicKind::MinHeight(width),
+        )
+        .size
+    }
+
+    fn max_intrinsic_height(&self, measurables: Measurables<'_>, width: f32) -> f32 {
+        self.intrinsic_range(
+            measurables,
+            cranpose_ui_layout::IntrinsicKind::MaxHeight(width),
+        )
+        .size
+    }
+
+    fn intrinsic_range(
+        &self,
+        measurables: Measurables<'_>,
+        kind: cranpose_ui_layout::IntrinsicKind,
+    ) -> cranpose_ui_layout::HeldIntrinsic {
+        use cranpose_ui_layout::IntrinsicKind;
+        match (self.axis, kind) {
+            (Axis::Horizontal, IntrinsicKind::MinWidth(height)) => {
+                self.intrinsic_main_size(measurables, height, ChildIntrinsic::MinWidth)
+            }
+            (Axis::Horizontal, IntrinsicKind::MaxWidth(height)) => {
+                self.intrinsic_main_size(measurables, height, ChildIntrinsic::MaxWidth)
+            }
+            (Axis::Horizontal, IntrinsicKind::MinHeight(width)) => self.intrinsic_cross_size(
                 measurables,
                 width,
                 ChildIntrinsic::MaxWidth,
                 ChildIntrinsic::MinHeight,
             ),
-            Axis::Vertical => {
-                self.intrinsic_main_size(measurables, width, ChildIntrinsic::MinHeight)
-            }
-        }
-    }
-
-    fn max_intrinsic_height(&self, measurables: Measurables<'_>, width: f32) -> f32 {
-        match self.axis {
-            Axis::Horizontal => self.intrinsic_cross_size(
+            (Axis::Horizontal, IntrinsicKind::MaxHeight(width)) => self.intrinsic_cross_size(
                 measurables,
                 width,
                 ChildIntrinsic::MaxWidth,
                 ChildIntrinsic::MaxHeight,
             ),
-            Axis::Vertical => {
+            (Axis::Vertical, IntrinsicKind::MinWidth(height)) => self.intrinsic_cross_size(
+                measurables,
+                height,
+                ChildIntrinsic::MaxHeight,
+                ChildIntrinsic::MinWidth,
+            ),
+            (Axis::Vertical, IntrinsicKind::MaxWidth(height)) => self.intrinsic_cross_size(
+                measurables,
+                height,
+                ChildIntrinsic::MaxHeight,
+                ChildIntrinsic::MaxWidth,
+            ),
+            (Axis::Vertical, IntrinsicKind::MinHeight(width)) => {
+                self.intrinsic_main_size(measurables, width, ChildIntrinsic::MinHeight)
+            }
+            (Axis::Vertical, IntrinsicKind::MaxHeight(width)) => {
                 self.intrinsic_main_size(measurables, width, ChildIntrinsic::MaxHeight)
             }
         }

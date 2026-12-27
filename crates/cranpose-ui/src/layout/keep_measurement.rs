@@ -179,6 +179,7 @@ impl LayoutBuilderState {
         } else {
             return Ok(None);
         }
+        cache.forget_intrinsics();
         cache.clear_layout_dirt();
         Ok(Some(measured))
     }

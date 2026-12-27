@@ -135,8 +135,7 @@ impl PlainLayout for IntrinsicSizeElement {
         measurable: &dyn Measurable,
         constraints: Constraints,
     ) -> cranpose_ui_layout::LayoutModifierMeasureResult {
-        let content =
-            self.inner_constraints(constraints, &mut |kind| query_measurable(measurable, kind));
+        let content = self.inner_constraints(constraints, &mut |kind| kind.of(measurable));
         let placeable = measurable.measure(content);
         cranpose_ui_layout::LayoutModifierMeasureResult::with_size(Size {
             width: placeable.width(),
@@ -152,14 +151,5 @@ impl PlainLayout for IntrinsicSizeElement {
         } else {
             kind.of(measurable)
         }
-    }
-}
-
-fn query_measurable(measurable: &dyn Measurable, kind: IntrinsicKind) -> f32 {
-    match kind {
-        IntrinsicKind::MinWidth(height) => measurable.min_intrinsic_width(height),
-        IntrinsicKind::MaxWidth(height) => measurable.max_intrinsic_width(height),
-        IntrinsicKind::MinHeight(width) => measurable.min_intrinsic_height(width),
-        IntrinsicKind::MaxHeight(width) => measurable.max_intrinsic_height(width),
     }
 }
