@@ -58,8 +58,8 @@ impl ShapeRecorder {
     ) -> (ShapeRecordBody, ShapeRecordCurve, RecordSegment) {
         let (body, curve) = Self::solid_background_shape(rect, radii, color);
         let area = rect.width * rect.height;
-        let rounded = curve.radii.iter().any(|&radius| radius > 0.0);
-        let interiors = rounded
+        let interiors = radii.is_some()
+            && curve.radii.iter().any(|&radius| radius > 0.0)
             && area > 0.0
             && band_interior_area(rect.width, rect.height, curve.radii) * 2.0 >= area;
         let segment = RecordSegment {
