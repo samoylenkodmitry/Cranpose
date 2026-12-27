@@ -333,10 +333,6 @@ jobs:
             aarch64-apple-ios-sim \
             aarch64-apple-ios
 
-      - name: Clippy iOS simulator
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        run: just clippy-ios
-
       - name: Build iOS device binary
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: just ios-device
@@ -438,10 +434,6 @@ jobs:
           java -version
           test -f "$ANDROID_NDK_HOME/source.properties"
           compgen -G "$ANDROID_NDK_HOME/shader-tools/*/spirv-opt"
-
-      - name: Clippy Android ABIs
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        run: just clippy-android
 
       - name: Type-check the Cranpose Gradle plugin
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}

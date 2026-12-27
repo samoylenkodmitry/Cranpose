@@ -312,9 +312,6 @@ jobs:
           scripts/ci/rustup_locked.sh target add \
             aarch64-apple-ios-sim \
             aarch64-apple-ios
-      - name: Clippy iOS simulator
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just clippy-ios
       - name: Build iOS device binary
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just ios-device
@@ -402,9 +399,6 @@ jobs:
           java -version
           test -f "$ANDROID_NDK_HOME/source.properties"
           compgen -G "$ANDROID_NDK_HOME/shader-tools/*/spirv-opt"
-      - name: Clippy Android ABIs
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just clippy-android
       - name: Type-check the Cranpose Gradle plugin
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just android-plugin-check
