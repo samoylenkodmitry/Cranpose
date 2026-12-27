@@ -115,14 +115,6 @@ impl ColdMeasurements {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Copy)]
-enum ColdMode {
-    Existing,
-    GetOrAlloc,
-    Remove,
-}
-
 impl ColdMeasurement {
     fn find_range(&self, key: u8, cross: f32) -> Option<HeldIntrinsic> {
         self.intrinsics
@@ -162,40 +154,6 @@ impl ColdMeasurement {
 impl NodeCache {
     #[cfg(not(target_arch = "wasm32"))]
     #[inline]
-    fn access_cold(&self, mode: ColdMode, mut f: impl FnMut(&mut ColdMeasurement)) {
-        self.access_cold_dyn(mode, &mut f);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[cold]
-    #[inline(never)]
-    fn access_cold_dyn(&self, mode: ColdMode, f: &mut dyn FnMut(&mut ColdMeasurement)) {
-        if !matches!(mode, ColdMode::GetOrAlloc) && self.cold_slot.get().is_none() {
-            return;
-        }
-        let _: Option<()> = crate::thread_state::try_with(|state| {
-            if let Ok(mut entries) = state.cold_measurements.try_borrow_mut() {
-                match mode {
-                    ColdMode::Existing => {
-                        if let Some(slot) = self.cold_slot.get()
-                            && let Some(cold) = entries.get_mut(slot)
-                        {
-                            f(cold);
-                        }
-                    }
-                    ColdMode::GetOrAlloc => {
-                        f(entries.entry_or_alloc_mut(&self.cold_slot));
-                    }
-                    ColdMode::Remove => {
-                        entries.remove(&self.cold_slot);
-                    }
-                }
-            }
-        });
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[inline]
     fn read_cold<R>(&self, visit: impl FnOnce(&ColdMeasurement) -> R) -> Option<R> {
         let slot = self.cold_slot.get()?;
         crate::thread_state::try_with(|state| {
@@ -219,13 +177,22 @@ impl NodeCache {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[inline]
-    fn mutate_existing_cold(&self, f: impl FnMut(&mut ColdMeasurement)) {
-        self.access_cold(ColdMode::Existing, f);
+    fn mutate_existing_cold(&self, f: impl FnOnce(&mut ColdMeasurement)) {
+        let Some(slot) = self.cold_slot.get() else {
+            return;
+        };
+        let _: Option<()> = crate::thread_state::try_with(|state| {
+            if let Ok(mut entries) = state.cold_measurements.try_borrow_mut()
+                && let Some(cold) = entries.get_mut(slot)
+            {
+                f(cold);
+            }
+        });
     }
 
     #[cfg(target_arch = "wasm32")]
     #[inline]
-    fn mutate_existing_cold(&self, mut f: impl FnMut(&mut ColdMeasurement)) {
+    fn mutate_existing_cold(&self, f: impl FnOnce(&mut ColdMeasurement)) {
         if let Some(mut cold) = self.cold.take() {
             f(&mut cold);
             self.cold.set(Some(cold));
@@ -234,23 +201,38 @@ impl NodeCache {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[inline]
-    fn mutate_or_alloc_cold(&self, f: impl FnMut(&mut ColdMeasurement)) {
-        self.access_cold(ColdMode::GetOrAlloc, f);
+    fn mutate_or_alloc_cold(&self, f: impl FnOnce(&mut ColdMeasurement)) {
+        let _: Option<()> = crate::thread_state::try_with(|state| {
+            if let Ok(mut entries) = state.cold_measurements.try_borrow_mut() {
+                f(entries.entry_or_alloc_mut(&self.cold_slot));
+            }
+        });
     }
 
     #[cfg(target_arch = "wasm32")]
     #[inline]
-    fn mutate_or_alloc_cold(&self, mut f: impl FnMut(&mut ColdMeasurement)) {
+    fn mutate_or_alloc_cold(&self, f: impl FnOnce(&mut ColdMeasurement)) {
         let mut cold = self.cold.take().unwrap_or_default();
         f(&mut cold);
         self.cold.set(Some(cold));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cold]
+    #[inline(never)]
+    fn remove_cold_slot(&self) {
+        let _: Option<()> = crate::thread_state::try_with(|state| {
+            if let Ok(mut entries) = state.cold_measurements.try_borrow_mut() {
+                entries.remove(&self.cold_slot);
+            }
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     pub(crate) fn clear_cold(&self) {
         if self.cold_slot.get().is_some() {
-            self.access_cold(ColdMode::Remove, |_| {});
+            self.remove_cold_slot();
         }
     }
 
