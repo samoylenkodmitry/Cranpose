@@ -183,9 +183,8 @@ fn scroll_to_visual_progress(adapter: &ScrollbarAdapter, visual_progress: f32) {
                 return;
             }
             let target_px = forward_progress * snap.metrics.max_offset;
-            let raw_index = (target_px / snap.pitch).floor().max(0.0) as usize;
             let max_index = snap.total_items.saturating_sub(1);
-            let index = raw_index.min(max_index);
+            let index = item_index_for_offset(target_px, snap.pitch, max_index);
             let remainder = (target_px - index as f32 * snap.pitch).max(0.0);
             state.scroll_to_item(index, remainder);
             if forward_progress >= 0.999 {
@@ -193,6 +192,20 @@ fn scroll_to_visual_progress(adapter: &ScrollbarAdapter, visual_progress: f32) {
             }
         }
     }
+}
+
+fn item_index_for_offset(target_px: f32, pitch: f32, max_index: usize) -> usize {
+    let mut lo = 0usize;
+    let mut hi = max_index;
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if mid as f32 * pitch <= target_px {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
 }
 
 fn drag_adapter_by(adapter: &ScrollbarAdapter, delta: f32, track: f32, bounds: ThumbBounds) {
