@@ -101,7 +101,12 @@ impl VideoFrame {
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "windows"
+    ))]
     pub(super) const fn with_chroma_location(mut self, chroma_location: ChromaLocation) -> Self {
         self.chroma_location = chroma_location;
         self

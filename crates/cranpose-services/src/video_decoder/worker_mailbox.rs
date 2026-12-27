@@ -168,6 +168,13 @@ impl WorkerShared {
         }
     }
 
+    pub(super) fn resolve_chroma_location(&self) -> super::ChromaLocation {
+        self.stream_meta
+            .lock()
+            .chroma_location
+            .unwrap_or(super::ChromaLocation::Left)
+    }
+
     pub(super) fn enqueue_unit(
         &self,
         unit: AccessUnit<'_>,
