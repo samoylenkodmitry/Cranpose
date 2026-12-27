@@ -12,8 +12,8 @@ use std::{cell::Cell, rc::Rc};
 
 use cranpose_core::rememberMutableStateOf;
 use cranpose_ui::{
-    AlignmentLines, Box, BoxSpec, Constraints, Density, LayoutTree, LinearArrangement, Modifier,
-    Row, RowSpec, Size, Text, density::ProvideDensity,
+    AlignmentLines, Box, BoxSpec, Constraints, Density, LayoutTree, Modifier, Row, RowSpec, Size,
+    Text, density::ProvideDensity,
 };
 use cranpose_ui_layout::{ConstraintsHold, Measurables, MeasurePolicy, MeasureScope};
 
@@ -423,72 +423,52 @@ fn a_changed_child_of_the_same_size_takes_the_new_room_of_its_kept_parents() {
     assert!(stale.is_empty(), "stale widths: {stale:?}");
 }
 
+// Room as wide as a padded glyph leaves the glyph less than its own width
+// where the sum of the two rounded down: the kept measurement and a fresh one
+// then differ in the last bit.
 #[test]
-fn fractional_density_wrap_content_row_matches_fresh_layout_across_widths() {
-    // At density 2.625, padded/spaced wrap-content rows hit f32 rounding on
-    // `BoundRange::outset` (`(high + inset) - inset` can exceed `high` by 1 ULP).
-    // A cached composition stepped through widths near a text wrap boundary must
-    // match a fresh uncached composition bit-for-bit on every frame.
-    let density = Density::new(2.625, 1.0);
-    let widths = [
-        420.0_f32, 260.0, 200.0, 165.0, 140.0, 130.0, 129.5, 129.0, 128.5, 128.0, 127.5, 127.0,
-        126.5, 126.0, 120.0, 96.0, 126.0, 127.0, 128.0, 129.0, 165.0, 420.0,
-    ];
-    let screen = move |width: f32| {
-        ProvideDensity(density, move || {
+fn a_padded_layout_in_room_of_its_own_size_lays_out_as_a_fresh_one() {
+    const DENSITY: f32 = 2.625;
+    let glyph = || Glyph {
+        baselines: Baselines::None,
+        holds: true,
+        runs: Rc::new(Cell::new(0)),
+    };
+    let screen = |padding: f32, glyph: Glyph| {
+        ProvideDensity(Density::new(DENSITY, 1.0), move || {
             Box(
-                Modifier::empty().width(width).content_description("host"),
+                Modifier::empty()
+                    .padding(padding)
+                    .content_description("padded"),
                 BoxSpec::default(),
                 move || {
-                    Row(
-                        Modifier::empty()
-                            .padding_each(7.0, 3.0, 5.0, 3.0)
-                            .content_description("row"),
-                        RowSpec::new().horizontal_arrangement(LinearArrangement::spaced_by(5.0)),
-                        move || {
-                            Box(
-                                Modifier::empty()
-                                    .size_points(31.0, 14.0)
-                                    .content_description("badge"),
-                                BoxSpec::default(),
-                                || {},
-                            );
-                            Text(
-                                "alpha beta gamma",
-                                Modifier::empty().content_description("label"),
-                                contract_style(),
-                            );
-                        },
+                    cranpose_ui::Layout(
+                        Modifier::empty().content_description("glyph"),
+                        glyph.clone(),
+                        || {},
                     );
                 },
             );
         });
     };
-
-    let width_slot = Rc::new(Cell::new(None));
-    let slot = Rc::clone(&width_slot);
-    let mut cached = cranpose_ui::run_test_composition(move || {
-        let width = rememberMutableStateOf(|| widths[0]);
-        slot.set(Some(width));
-        screen(width.get());
-    });
-    let width_state = width_slot.get().expect("width state initialized");
-
-    for width in widths {
-        width_state.set(width);
-        while cached
-            .process_invalid_scopes()
-            .expect("cached recompose succeeds")
-        {}
-        let cached_layout = layout_composition(&mut cached, Size::new(500.0, 300.0));
-        let mut fresh = cranpose_ui::run_test_composition(move || screen(width));
-        let fresh_layout = layout_composition(&mut fresh, Size::new(500.0, 300.0));
-        for tag in ["row", "badge", "label"] {
-            assert_eq!(
-                rect(&cached_layout, tag),
-                rect(&fresh_layout, tag),
-                "fractional-density wrap-content row diverged for {tag} at width {width}",
-            );
+    let mut differences = Vec::new();
+    for pixels in 1..=64_u8 {
+        let padding = f32::from(pixels) / DENSITY;
+        let kept_glyph = glyph();
+        let mut kept = cranpose_ui::run_test_composition(move || {
+            screen(padding, kept_glyph.clone());
+        });
+        let own = rect(
+            &layout_composition(&mut kept, Size::new(400.0, 400.0)),
+            "padded",
+        );
+        let room = Size::new(own.2, own.3);
+        let mut fresh = cranpose_ui::run_test_composition(move || screen(padding, glyph()));
+        let kept = rect(&layout_composition(&mut kept, room), "glyph");
+        let fresh = rect(&layout_composition(&mut fresh, room), "glyph");
+        if kept != fresh {
+            differences.push(format!("{pixels} px: {kept:?}, fresh {fresh:?}"));
         }
     }
+    assert!(differences.is_empty(), "{differences:?}");
 }
