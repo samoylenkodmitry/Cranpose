@@ -6,14 +6,12 @@ use std::{
 };
 
 use coroflow::MainScope;
-use cranpose_core::{
-    CompositionLocal, CompositionLocalProvider, collections::map::HashMap, compositionLocalOf,
-    remember,
-};
+use cranpose_core::{CompositionLocalProvider, collections::map::HashMap, remember};
 
 use crate::{
     dispatcher::require_main_dispatcher,
     hooks::{Handle, remember_shared},
+    locals::local_view_model_store,
 };
 
 type Models<K, VM> = HashMap<K, Rc<VM>>;
@@ -95,22 +93,6 @@ impl ViewModelStore {
 
 fn slot<K: 'static, VM: 'static>() -> (TypeId, TypeId) {
     (TypeId::of::<VM>(), TypeId::of::<K>())
-}
-
-fn local_view_model_store() -> CompositionLocal<Option<ViewModelStore>> {
-    thread_local! {
-        static LOCAL: RefCell<Option<CompositionLocal<Option<ViewModelStore>>>> =
-            const { RefCell::new(None) };
-    }
-    cranpose_core::with_or_fresh(
-        &LOCAL,
-        || RefCell::new(None),
-        |cell| {
-            cell.borrow_mut()
-                .get_or_insert_with(|| compositionLocalOf(|| None))
-                .clone()
-        },
-    )
 }
 
 /// Gives `content` its own [`ViewModelStore`], whose view models live as long
