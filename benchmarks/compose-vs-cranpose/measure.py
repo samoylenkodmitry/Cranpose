@@ -36,7 +36,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent.parent / 'scripts')]
 from android_robot_device import device_lock  # noqa: E402  (the shared per-device lock)
 from kept_build import kept_build  # noqa: E402
-from timelines import STARTS  # noqa: E402,F401  (STARTS: the harnesses' starts)
+from timelines import STARTS, per_second  # noqa: E402,F401  (STARTS: the harnesses' starts)
 import versions  # noqa: E402
 APPS = {
     'cranpose': {
@@ -552,8 +552,8 @@ def first_poll_full(output):
     return held >= LATENCY_HISTORY - 1
 
 
-def frame_stats(frames, t0, t1, vsync_ms, content_after=None):
-    """The frames presented from `t0`, the launch, to `t1`, the run's end, in
+def frame_stats(frames, launched, run_s, vsync_ms, content_after=None):
+    """The frames presented in the `run_s` seconds from `launched`, in
     seconds on SurfaceFlinger's clock. When `content_after` is given (for a
     browser page whose shell paints blank frames before the app draws),
     `first_frame_s` is the first present at or after `content_after`, none
@@ -561,7 +561,7 @@ def frame_stats(frames, t0, t1, vsync_ms, content_after=None):
     `first_present_s` keeps the raw first present and `fps_by_second` still
     counts every present from launch. A run of fewer than two frames, an app
     that took most of it to start, has no intervals to report."""
-    times = sorted(time for time in frames if t0 * 1e9 <= time <= t1 * 1e9)
+    times = sorted(time for time in frames if launched * 1e9 <= time <= (launched + run_s) * 1e9)
     intervals = [(later - earlier) / 1e6 for earlier, later in zip(times, times[1:])]
     desired_to_present = []
     desired_to_ready = []
@@ -571,38 +571,32 @@ def frame_stats(frames, t0, t1, vsync_ms, content_after=None):
             desired_to_present.append((actual - desired) / 1e6)
             if 0 < ready < PENDING:
                 desired_to_ready.append((ready - desired) / 1e6)
-    # Whole seconds only: the run ends a little past its length, and a part
-    # of a second would read as a drop.
-    per_second = [0] * int(t1 - t0)
-    for time in times:
-        second = int(time / 1e9 - t0)
-        if second < len(per_second):
-            per_second[second] += 1
-    first_present_s = times[0] / 1e9 - t0 if times else None
+    by_second = per_second([time / 1e9 for time in times], launched, run_s)
+    first_present_s = times[0] / 1e9 - launched if times else None
     if content_after is None:
         first_index = 0 if times else None
     else:
         index = bisect.bisect_left(times, content_after * 1e9)
         first_index = index if index < len(times) else None
-    first_frame_s = times[first_index] / 1e9 - t0 if first_index is not None else None
+    first_frame_s = times[first_index] / 1e9 - launched if first_index is not None else None
     first_second = int(first_frame_s) if first_frame_s is not None else None
     return {
         # When each frame was presented, in milliseconds since the launch:
         # every frame of the run, its start included.
-        'frame_ms': [round(time / 1e6 - t0 * 1e3, 1) for time in times],
-        # Frames presented in each whole second from the launch.
-        'fps_by_second': per_second,
+        'frame_ms': [round(time / 1e6 - launched * 1e3, 1) for time in times],
+        # Frames presented in each second from the launch.
+        'fps_by_second': by_second,
         'first_frame_s': first_frame_s,
         # First compositor present of the layer, before content for browser
         # shells that paint blank frames ahead of the app's first draw.
         'first_present_s': first_present_s,
         # Whole seconds after the first frame without a single present: a
         # stall, or content that stopped changing.
-        'stalled_seconds': sum(count == 0 for count in per_second[first_second:]) if first_second is not None else None,
+        'stalled_seconds': sum(count == 0 for count in by_second[first_second:]) if first_second is not None else None,
         'frames': len(times),
         # Frames over the whole run, from the start command: the launch and
         # the first seconds count.
-        'fps': len(times) / (t1 - t0),
+        'fps': len(times) / run_s,
         'interval_p50_ms': percentile(intervals, 0.50),
         'interval_p90_ms': percentile(intervals, 0.90),
         'interval_p99_ms': percentile(intervals, 0.99),
@@ -1192,7 +1186,7 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     frames, vsync_ms, poll_gaps = presents(output)
     offset, offset_spread = clock_offset(output)
     content_after = target.first_frame_at(device) if isinstance(target, PageTarget) else None
-    stats = frame_stats(frames, launched - offset, launched + run_s - offset, vsync_ms,
+    stats = frame_stats(frames, launched - offset, run_s, vsync_ms,
                         content_after=content_after)
     frame_times = [actual / 1e9 + offset for actual in frames]
     freqs = clock_samples(lines)
