@@ -18,7 +18,7 @@ use windows::Win32::{
 
 use crate::{
     GpuContext, VideoFrame,
-    video_convert::{BiPlanarConverter, BiPlanarFrameMeta, YuvBitDepth},
+    video_convert::{BiPlanarConverter, BiPlanarFrameMeta, ChromaSampling, YuvBitDepth},
 };
 
 const MAX_CACHED_TEXTURES: usize = 24;
@@ -97,7 +97,7 @@ impl D3d12Converter {
             buffer_size: size,
             crop: frame.crop(),
             color: frame.color(),
-            chroma_location: frame.chroma_location(),
+            chroma: ChromaSampling::Quarter(frame.chroma_location()),
             rotation: frame.rotation(),
             bit_depth,
         };

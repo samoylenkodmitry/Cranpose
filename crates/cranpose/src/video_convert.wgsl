@@ -7,6 +7,8 @@
 override TRANSFER: u32 = 0u;
 // 0 = BT.601 / BT.709 (sRGB gamut), 1 = BT.2020 -> BT.709 linear gamut conversion
 override GAMUT_2020: u32 = 0u;
+// 1 = the chroma plane has a sample for each luma sample (4:4:4)
+override FULL_CHROMA: u32 = 0u;
 
 struct Conversion {
     // x: y_offset, y: y_scale, z: c_offset, w: c_scale
@@ -19,7 +21,7 @@ struct Conversion {
     dv_inv_target: vec4<f32>,
     // xy: min safe chroma UV inside crop, zw: max safe chroma UV inside crop
     inside: vec4<f32>,
-    // xy: chroma siting UV offset applied to subsampled axes (e.g. +0.5/luma_w for Left siting)
+    // xy: from the UV of a pixel to the chroma UV that holds its color
     chroma_shift: vec4<f32>,
 }
 
@@ -130,7 +132,6 @@ fn convert(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         + t.x * conversion.origin_du.zw
         + t.y * conversion.dv_inv_target.xy;
     let luma_dims = vec2<i32>(textureDimensions(luma));
-    let chroma_dims = vec2<i32>(textureDimensions(chroma));
     let luma_px = clamp(
         vec2<i32>(floor(uv * vec2<f32>(luma_dims))),
         vec2<i32>(0),
@@ -138,21 +139,17 @@ fn convert(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     );
     let y = (textureLoad(luma, luma_px, 0).r - conversion.range.x) * conversion.range.y;
     var c: vec2<f32>;
-    if (chroma_dims.x == luma_dims.x && chroma_dims.y == luma_dims.y) {
-        c = (textureLoad(chroma, luma_px, 0).rg - conversion.range.z) * conversion.range.w;
+    if (FULL_CHROMA != 0u) {
+        c = textureLoad(chroma, luma_px, 0).rg;
     } else {
-        let subsampled = vec2<f32>(
-            select(0.0, 1.0, chroma_dims.x < luma_dims.x),
-            select(0.0, 1.0, chroma_dims.y < luma_dims.y),
-        );
         let chroma_uv = clamp(
-            uv + conversion.chroma_shift.xy * subsampled,
+            uv + conversion.chroma_shift.xy,
             conversion.inside.xy,
             conversion.inside.zw,
         );
-        c = (textureSampleLevel(chroma, filtering, chroma_uv, 0.0).rg - conversion.range.z)
-            * conversion.range.w;
+        c = textureSampleLevel(chroma, filtering, chroma_uv, 0.0).rg;
     }
+    c = (c - conversion.range.z) * conversion.range.w;
     var rgb = clamp(
         vec3<f32>(
             y + conversion.weights.x * c.y,

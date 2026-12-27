@@ -28,7 +28,7 @@ use objc2_metal::{
 
 use crate::{
     GpuContext, VideoFrame,
-    video_convert::{BiPlanarConverter, BiPlanarFrameMeta, YuvBitDepth},
+    video_convert::{BiPlanarConverter, BiPlanarFrameMeta, ChromaSampling, YuvBitDepth},
 };
 
 // A plane of the picture: its index in the IOSurface and how Metal and wgpu name its format.
@@ -121,12 +121,20 @@ impl Nv12Converter {
         } else {
             (&PLANES_8BIT, YuvBitDepth::Bit8)
         };
+        let [luma_width, chroma_width] = planes_desc
+            .each_ref()
+            .map(|plane| CVPixelBufferGetWidthOfPlane(buffer, plane.index));
+        let chroma = if chroma_width == luma_width {
+            ChromaSampling::Full
+        } else {
+            ChromaSampling::Quarter(frame.chroma_location())
+        };
         let surface = CVPixelBufferGetIOSurface(Some(buffer))?;
         let meta = BiPlanarFrameMeta {
             buffer_size: frame.size(),
             crop: frame.crop(),
             color: frame.color(),
-            chroma_location: frame.chroma_location(),
+            chroma,
             rotation: frame.rotation(),
             bit_depth,
         };

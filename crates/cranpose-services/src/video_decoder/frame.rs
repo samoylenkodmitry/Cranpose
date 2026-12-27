@@ -87,6 +87,7 @@ impl VideoFrame {
         size: (u32, u32),
         crop: CropRect,
         color: VideoColorInfo,
+        chroma_location: ChromaLocation,
         rotation: VideoRotation,
         image: Image,
     ) -> Self {
@@ -95,21 +96,10 @@ impl VideoFrame {
             size,
             crop,
             color,
-            chroma_location: ChromaLocation::Left,
+            chroma_location,
             rotation,
             image,
         }
-    }
-
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "linux",
-        target_os = "windows"
-    ))]
-    pub(super) const fn with_chroma_location(mut self, chroma_location: ChromaLocation) -> Self {
-        self.chroma_location = chroma_location;
-        self
     }
 
     /// The timestamp, the metadata and the decode time of the picture.
@@ -259,7 +249,15 @@ impl VideoFrame {
             width: size.0,
             height: size.1,
         });
-        Self::new(info, size, crop, color, rotation, image)
+        Self::new(
+            info,
+            size,
+            crop,
+            color,
+            ChromaLocation::default(),
+            rotation,
+            image,
+        )
     }
 
     /// The browser video source (`VideoFrame` or `HTMLVideoElement`) for zero-copy WebGPU/WebGL2
