@@ -614,8 +614,6 @@ impl SharedShader {
         #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
         if let Some(built_in) = self.code.built_in
             && self.backend == wgpu::Backend::Gl
-            // Constant-free WebGL shaders keep sharing one template module until measured.
-            && !all_constants.is_empty()
         {
             if let Some(list) = crate::first_screen_glsl::listing() {
                 list(built_in.name, (vertex, fragment), all_constants);

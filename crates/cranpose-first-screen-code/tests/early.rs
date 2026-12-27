@@ -82,6 +82,7 @@ fn a_page_with_files_of_its_first_screen_asks_for_them_too() {
     assert!(!module_alone.contains("requestAdapter"), "{module_alone}");
     let both = request_early(&document, MODULE, PROGRAMS).expect("both files");
     assert!(both.contains(&format!("ask(\"{LINKS}\")")), "{both}");
+    assert!(both.contains("cachedNoWebGpu"), "{both}");
     assert_eq!(both.matches("requestAdapter").count(), 1);
     assert_eq!(
         request_early(&both, MODULE, PROGRAMS).expect("a second run"),
