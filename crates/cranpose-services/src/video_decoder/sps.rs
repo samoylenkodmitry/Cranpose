@@ -4,7 +4,7 @@
 //! from Annex-B SPS NAL units without heap allocation so every decoder backend shares one
 //! source of truth for stream metadata.
 
-use super::{ColorPrimaries, ColorRange, ColorTransfer, VideoCodec};
+use super::{ChromaLocation, ColorPrimaries, ColorRange, ColorTransfer, VideoCodec};
 
 // Metadata parsed from the active sequence parameter set of an elementary stream.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -12,6 +12,7 @@ pub(super) struct StreamMetadata {
     pub(super) primaries: Option<ColorPrimaries>,
     pub(super) range: Option<ColorRange>,
     pub(super) transfer: Option<ColorTransfer>,
+    pub(super) chroma_location: Option<ChromaLocation>,
     pub(super) max_reorder_frames: Option<usize>,
 }
 
@@ -214,9 +215,7 @@ fn skip_h264_poc(reader: &mut BitReader<'_>) -> Option<()> {
 fn parse_h264_vui(reader: &mut BitReader<'_>, meta: &mut StreamMetadata) -> Option<()> {
     skip_vui_aspect_and_overscan(reader)?;
     parse_vui_video_signal_type(reader, meta)?;
-    if reader.read_flag()? {
-        reader.skip_exp_golombs(2)?;
-    }
+    parse_vui_chroma_location(reader, meta)?;
     if reader.read_flag()? {
         reader.skip_bits(65)?;
     }
@@ -344,6 +343,7 @@ fn parse_hevc_sps_tail(
     if reader.read_flag()? {
         skip_vui_aspect_and_overscan(reader)?;
         parse_vui_video_signal_type(reader, meta)?;
+        let _ = parse_vui_chroma_location(reader, meta);
     }
     Some(())
 }
@@ -460,6 +460,16 @@ fn parse_vui_video_signal_type(
             .or_else(|| ColorPrimaries::from_matrix_h273(matrix));
         meta.transfer = ColorTransfer::from_h273(transfer);
     }
+    Some(())
+}
+
+fn parse_vui_chroma_location(reader: &mut BitReader<'_>, meta: &mut StreamMetadata) -> Option<()> {
+    if !reader.read_flag()? {
+        return Some(());
+    }
+    let top = reader.read_exp_golomb()?;
+    let _bottom = reader.read_exp_golomb()?;
+    meta.chroma_location = ChromaLocation::from_vui_type(top);
     Some(())
 }
 

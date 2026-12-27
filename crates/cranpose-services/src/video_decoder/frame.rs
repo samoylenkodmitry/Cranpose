@@ -25,12 +25,12 @@ use super::pixel_buffer::Image;
     all(feature = "video-web", target_arch = "wasm32", target_os = "unknown")
 )))]
 use super::unavailable::Image;
+use super::{ChromaLocation, VideoColorInfo, VideoRotation};
 #[cfg(all(feature = "video-web", target_arch = "wasm32", target_os = "unknown"))]
 use super::{
     DecoderError,
     web_frame::{Image, WebVideoSource},
 };
-use super::{VideoColorInfo, VideoRotation};
 
 /// What the decoder reports about one decoded picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +68,7 @@ pub struct VideoFrame {
     size: (u32, u32),
     crop: CropRect,
     color: VideoColorInfo,
+    chroma_location: ChromaLocation,
     rotation: VideoRotation,
     image: Image,
 }
@@ -94,9 +95,21 @@ impl VideoFrame {
             size,
             crop,
             color,
+            chroma_location: ChromaLocation::Left,
             rotation,
             image,
         }
+    }
+
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "windows"
+    ))]
+    pub(super) const fn with_chroma_location(mut self, chroma_location: ChromaLocation) -> Self {
+        self.chroma_location = chroma_location;
+        self
     }
 
     /// The timestamp, the metadata and the decode time of the picture.
@@ -117,6 +130,11 @@ impl VideoFrame {
     /// The primaries, range, and transfer function of the picture.
     pub fn color(&self) -> VideoColorInfo {
         self.color
+    }
+
+    /// The sample position of subsampled chroma planes relative to the luma grid.
+    pub fn chroma_location(&self) -> ChromaLocation {
+        self.chroma_location
     }
 
     /// The clockwise rotation to apply when displaying the picture.

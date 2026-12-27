@@ -63,6 +63,7 @@ impl LinuxVideoConverter {
         let size = frame.size();
         let crop = frame.crop();
         let color = frame.color();
+        let chroma_location = frame.chroma_location();
         let rotation = frame.rotation();
         match frame.linux_frame() {
             LinuxFrameMemory::DmaBuf(dmabuf) => {
@@ -71,6 +72,7 @@ impl LinuxVideoConverter {
                     buffer_size: size,
                     crop,
                     color,
+                    chroma_location,
                     rotation,
                     bit_depth,
                 };
@@ -82,6 +84,7 @@ impl LinuxVideoConverter {
                     buffer_size: size,
                     crop,
                     color,
+                    chroma_location,
                     rotation,
                     bit_depth,
                 };

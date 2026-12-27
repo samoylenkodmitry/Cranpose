@@ -24,6 +24,10 @@ use objc2_core_video::{
     kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
     kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
     kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+    kCVPixelFormatType_444YpCbCr8BiPlanarFullRange,
+    kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange,
+    kCVPixelFormatType_444YpCbCr10BiPlanarFullRange,
+    kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange,
 };
 #[cfg(target_os = "macos")]
 use objc2_video_toolbox::kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder;
@@ -34,16 +38,19 @@ use objc2_video_toolbox::{
 
 use super::{DecodeOrder, DecoderError, VideoCodec, annex_b::LENGTH_SIZE};
 
-// The pictures that the decoder outputs are NV12 (8-bit) or P010 (10-bit) in an IOSurface that
-// Metal samples, in the range of the stream. Bi-planar YCbCr is what the hardware decoder writes:
-// a request for BGRA makes VideoToolbox convert each picture, which took 2.0 to 2.7 ms for a
-// picture of 2560 by 1440 pixels against 1.0 to 1.2 ms without the conversion. The renderer
-// converts a picture to RGB in one pass.
-const OUTPUT_FORMATS: [u32; 4] = [
+// The pictures that the decoder outputs are bi-planar YCbCr in an IOSurface that Metal samples,
+// in the native subsampling, bit depth, and range of the stream (NV12/P010 for 4:2:0, or
+// 444v/444f/x444/xf44 for 4:4:4). Keeping 4:2:0 formats first ensures VideoToolbox outputs native
+// 4:2:0 without upsampling on standard streams while unlocking zero-copy hardware 4:4:4 decoding.
+const OUTPUT_FORMATS: [u32; 8] = [
     kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
     kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
     kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
     kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
+    kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange,
+    kCVPixelFormatType_444YpCbCr8BiPlanarFullRange,
+    kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange,
+    kCVPixelFormatType_444YpCbCr10BiPlanarFullRange,
 ];
 
 // The timescale of the presentation times that the decoder takes and returns: microseconds.

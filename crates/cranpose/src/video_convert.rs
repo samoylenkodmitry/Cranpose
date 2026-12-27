@@ -5,14 +5,15 @@
 //! [`BiPlanarConverter`], which runs one render pass into Cranpose's [`ExternalFrames`] ring.
 
 use cranpose_services::{
-    ColorPrimaries, ColorRange, ColorTransfer, CropRect, VideoColorInfo, VideoRotation,
+    ChromaLocation, ColorPrimaries, ColorRange, ColorTransfer, CropRect, VideoColorInfo,
+    VideoRotation,
 };
 use cranpose_ui::ImageBitmap;
 
 use crate::{ExternalFrames, FrameWriter, GpuContext, video_transform::VideoSampleTransform};
 
-// Five vec4<f32> uniforms (80 bytes).
-const UNIFORM_SIZE: usize = 80;
+// Six vec4<f32> uniforms (96 bytes).
+const UNIFORM_SIZE: usize = 96;
 
 // Sample bit depth of a bi-planar YUV buffer (8-bit NV12 or 10-bit P010 in upper 10 bits of u16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +59,7 @@ pub(crate) struct BiPlanarFrameMeta {
     pub(crate) buffer_size: (u32, u32),
     pub(crate) crop: CropRect,
     pub(crate) color: VideoColorInfo,
+    pub(crate) chroma_location: ChromaLocation,
     pub(crate) rotation: VideoRotation,
     pub(crate) bit_depth: YuvBitDepth,
 }
@@ -154,7 +156,13 @@ impl BiPlanarConverter {
         }
         let transform = VideoSampleTransform::new(meta.crop, meta.buffer_size, meta.rotation);
         let target = self.writer.begin()?;
-        let uniform = ConversionUniform::new(meta.color, meta.bit_depth, transform);
+        let uniform = ConversionUniform::new(
+            meta.color,
+            meta.chroma_location,
+            meta.buffer_size,
+            meta.bit_depth,
+            transform,
+        );
         self.ensure_pipeline(PipelineKey::of(meta.color));
         let device = &self.gpu.device;
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -257,10 +265,17 @@ struct ConversionUniform {
     origin_du: [f32; 4],
     dv_inv_target: [f32; 4],
     inside: [f32; 4],
+    chroma_shift: [f32; 4],
 }
 
 impl ConversionUniform {
-    fn new(color: VideoColorInfo, bit_depth: YuvBitDepth, transform: VideoSampleTransform) -> Self {
+    fn new(
+        color: VideoColorInfo,
+        chroma_location: ChromaLocation,
+        buffer_size: (u32, u32),
+        bit_depth: YuvBitDepth,
+        transform: VideoSampleTransform,
+    ) -> Self {
         let (kr, kb) = match color.primaries {
             ColorPrimaries::Bt601 => (0.299, 0.114),
             ColorPrimaries::Bt709 => (0.2126, 0.0722),
@@ -286,12 +301,20 @@ impl ConversionUniform {
                 65535.0 / 57344.0,
             ],
         };
+        let inv_bw = 1.0 / buffer_size.0.max(1) as f32;
+        let inv_bh = 1.0 / buffer_size.1.max(1) as f32;
+        let chroma_shift = match chroma_location {
+            ChromaLocation::Left => [0.5 * inv_bw, 0.0, 0.0, 0.0],
+            ChromaLocation::Center => [0.0, 0.0, 0.0, 0.0],
+            ChromaLocation::TopLeft => [0.5 * inv_bw, 0.5 * inv_bh, 0.0, 0.0],
+        };
         Self {
             range,
             weights: [red, -kb * blue / kg, -kr * red / kg, blue],
             origin_du: transform.origin_du,
             dv_inv_target: transform.dv_inv_target,
             inside: transform.inside,
+            chroma_shift,
         }
     }
 
@@ -304,10 +327,15 @@ impl ConversionUniform {
             .chain(self.weights)
             .chain(self.origin_du)
             .chain(self.dv_inv_target)
-            .chain(self.inside);
+            .chain(self.inside)
+            .chain(self.chroma_shift);
         for (word, value) in words.iter_mut().zip(values) {
             *word = value.to_ne_bytes();
         }
         bytes
     }
 }
+
+#[cfg(test)]
+#[path = "tests/video_convert_tests.rs"]
+mod tests;
