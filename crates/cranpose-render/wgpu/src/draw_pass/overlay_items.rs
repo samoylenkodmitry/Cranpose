@@ -262,7 +262,9 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 match self.held.place_glyphs(&scratch.glyph_cmds[held.clone()]) {
                     GlyphLane::Front => {}
                     GlyphLane::Behind => {
-                        self.held.hold_behind(&scratch.glyph_cmds[held]);
+                        let behind = &scratch.glyph_cmds[held];
+                        self.held
+                            .hold_behind(behind.iter().map(GlyphDrawCmd::bounds));
                         let glyphs = &mut scratch.glyph_instances;
                         glyphs.hold_behind(&mut scratch.glyph_cmds, at);
                         return Ok(());

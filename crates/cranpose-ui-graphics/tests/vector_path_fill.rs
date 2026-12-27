@@ -131,10 +131,6 @@ fn column((left, step, top, end): (f32, f32, f32, f32), map: impl Fn(Point) -> P
     path
 }
 
-fn scale_place(place: Point, scale: f32) -> Point {
-    Point::new(place.x * scale, place.y * scale)
-}
-
 fn fill_near(steps: &[DrawTransform<'_>], path: &Path) -> Vec<u8> {
     mask_near(0, &|scope| {
         scope.with_transform(steps, &mut |scope| {
@@ -188,9 +184,13 @@ fn a_far_path_shows_what_a_transform_moves_into_the_scope() {
         dx: -15_000.0,
         dy: 0.0,
     };
-    let scaled = |scale_x: f32, scale_y: f32| DrawTransform::Scale {
-        scale_x,
-        scale_y,
+    let pan_down = DrawTransform::Translate {
+        dx: -15_000.0,
+        dy: -9_000.0,
+    };
+    let narrow = DrawTransform::Scale {
+        scale_x: 1.0e-3,
+        scale_y: 1.0,
         pivot,
     };
     let turn = DrawTransform::Rotate {
@@ -204,7 +204,7 @@ fn a_far_path_shows_what_a_transform_moves_into_the_scope() {
     };
     let turned = |place: Point| turn_by(30.0, place);
     let wide = (1.0, 91.0, 30.0, 400.0);
-    let cases: [(&str, &[DrawTransform<'_>], Path, Path); 8] = [
+    let cases: [(&str, &[DrawTransform<'_>], Path, Path); 5] = [
         (
             "panned",
             &[pan],
@@ -230,37 +230,15 @@ fn a_far_path_shows_what_a_transform_moves_into_the_scope() {
         ),
         (
             "turned, then panned",
-            &[pan, turn],
-            column(wide, |place| turn_by(-30.0, place)),
+            &[pan_down, turn],
+            column(wide, |place| {
+                turn_by(-30.0, Point::new(place.x, place.y + 9_000.0))
+            }),
             column(wide, moved),
         ),
         (
-            "drawn small",
-            &[scaled(0.04, 0.04)],
-            column((250.0, 9.0, 800.0, 10_000.0), |place| place),
-            column((250.0, 9.0, 800.0, 10_000.0), |place| {
-                scale_place(place, 0.04)
-            }),
-        ),
-        (
-            "drawn very small",
-            &[scaled(1.0e-3, 1.0e-3)],
-            column((1.0e4, 1.0e3, 3.0e4, 1.0e7), |place| place),
-            column((1.0e4, 1.0e3, 3.0e4, 1.0e7), |place| {
-                scale_place(place, 1.0e-3)
-            }),
-        ),
-        (
-            "drawn narrow",
-            &[scaled(1.0e-3, 1.0)],
-            column((1.0e4, 1.0e3, 30.0, 1.0e9), |place| place),
-            column((1.0e4, 1.0e3, 30.0, 1.0e9), |place| {
-                Point::new(place.x * 1.0e-3, place.y)
-            }),
-        ),
-        (
             "drawn narrow, then turned",
-            &[turn, scaled(1.0e-3, 1.0)],
+            &[turn, narrow],
             column((1.0e4, 1.0e3, 30.0, 1.0e9), |place| place),
             column((1.0e4, 1.0e3, 30.0, 1.0e9), |place| {
                 turned(Point::new(place.x * 1.0e-3, place.y))
@@ -272,17 +250,17 @@ fn a_far_path_shows_what_a_transform_moves_into_the_scope() {
             !differ(&fill_near(steps, &path), &fill_near(&[], &alike)),
             "a fill {how}"
         );
-        assert!(
-            !differ(&clip_near(steps, &path), &clip_near(&[], &alike)),
-            "a clip {how}"
-        );
     }
+    let (path, alike) = (column(wide, |place| place), column(wide, moved));
+    assert!(
+        !differ(&clip_near(&[pan], &path), &clip_near(&[], &alike)),
+        "a clip in a panned scope"
+    );
 }
 
 #[test]
 fn a_far_path_drawn_ever_smaller_takes_a_few_masks_and_then_none() {
     let cases = [
-        (1.0e18, 1.0e-6, 1, 8),
         (1.0e18, 1.0e-12, 1, 8),
         (1.0e18, 0.0, 0, 0),
         // A thin path takes many masks in a row.

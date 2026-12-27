@@ -12,14 +12,14 @@ use crate::Point;
 /// `value.max(floor)` for a `floor` that is not NaN: a NaN `value` gives
 /// `floor`, as `f32::max` does.
 #[inline(always)]
-pub(crate) fn at_least(value: f32, floor: f32) -> f32 {
+pub fn at_least(value: f32, floor: f32) -> f32 {
     if value > floor { value } else { floor }
 }
 
 /// `value.min(ceiling)` for a `ceiling` that is not NaN: a NaN `value`
 /// gives `ceiling`, as `f32::min` does.
 #[inline(always)]
-pub(crate) fn at_most(value: f32, ceiling: f32) -> f32 {
+pub fn at_most(value: f32, ceiling: f32) -> f32 {
     if value < ceiling { value } else { ceiling }
 }
 
@@ -39,7 +39,7 @@ pub(crate) fn within(value: f32, low: f32, high: f32) -> f32 {
 /// Whether every value is finite, in one compare: a NaN or an infinity
 /// times zero is NaN, and a sum holding a NaN is never zero.
 #[inline(always)]
-pub(crate) fn all_finite<const N: usize>(values: [f32; N]) -> bool {
+pub fn all_finite<const N: usize>(values: [f32; N]) -> bool {
     values.iter().fold(0.0, |sum, value| sum + value * 0.0) == 0.0
 }
 

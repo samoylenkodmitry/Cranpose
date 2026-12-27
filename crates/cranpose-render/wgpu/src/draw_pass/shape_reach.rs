@@ -1,10 +1,13 @@
-use cranpose_ui_graphics::{Rect, whole};
+use cranpose_ui_graphics::{
+    Rect,
+    float::{all_finite, at_least, at_most},
+    whole,
+};
 
 use super::{SegmentRun, item::ShapeItem};
 use crate::{
-    geometry::{DEVICE_SNAP_SUBPIXEL_STEPS, canonicalize_device_coordinate, snap_delta_for_anchor},
+    geometry::{canonicalize_device_coordinate, snap_delta_for_anchor},
     render::{TargetRect, scissor_rect_for_rect},
-    scissor::target_rect_between,
 };
 
 // The coverage under which the shape stage discards a fragment
@@ -82,10 +85,10 @@ pub(super) fn unclipped_reach(
 // rounding could give it the least coverage. A line's, a path slice's and
 // an arc's slanted edges reach further along an axis (a butt end's corner
 // 0.71 pixel), so a run that holds one, like a turned segment's run, takes
-// a pixel more on each side. A run whose edges do not stay finite reaches
-// the whole target. `clipping` says whether the run's clip cuts the reach:
-// native builds inline each call site into its own copy; wasm32 shares one
-// out-of-line body to keep the web module under its size limit.
+// a pixel more on each side. An edge that does not stay finite reaches the
+// target's own. `clipping` says whether the run's clip cuts the reach: native
+// builds inline each call site into its own copy; wasm32 shares one out-of-line
+// body to keep the web module under its size limit.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Clipping {
     Clipped,
@@ -101,16 +104,9 @@ fn shape_reach(
     clipping: Clipping,
 ) -> Option<TargetRect> {
     let scale = run.segment.scale;
-    let viewport = run.viewport;
+    let viewport = &run.viewport;
     if !viewport.transform.is_identity() || !draw.holds_only_rects() {
-        let pixel = 1.0 / scale;
-        let wide = Rect {
-            x: bounds.x - pixel,
-            y: bounds.y - pixel,
-            width: bounds.width + 2.0 * pixel,
-            height: bounds.height + 2.0 * pixel,
-        };
-        return scissor_rect_for_rect(wide, scale, viewport);
+        return wide_reach(bounds, scale, run);
     }
     let placement = draw.placement();
     let snapped = placement.has_snap_anchor();
@@ -118,96 +114,104 @@ fn shape_reach(
         .snap_anchor()
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
     let shapes = draw.bounds();
-    let logical = [
-        shapes.x + delta.x,
-        shapes.y + delta.y,
-        shapes.x + shapes.width + delta.x,
-        shapes.y + shapes.height + delta.y,
-    ];
-    let offset = viewport.offset;
-    // The shape stage works a rect's centre and half size out of both its
-    // edges, so the larger one bounds the rounding of each.
-    let moved = [
-        placement.offset.x.abs() + delta.x.abs(),
-        placement.offset.y.abs() + delta.y.abs(),
-    ];
-    let axis_error = |axis: usize| {
-        let largest = logical[axis].abs().max(logical[axis + 2].abs()) + moved[axis];
-        ROUNDING_ULPS * ulp(largest * scale + 2.0 * offset[axis].abs())
+    let clip = placement.clip().filter(|_| clipping == Clipping::Clipped);
+    let [across, down] = viewport.offset;
+    let (x, width) = AxisReach {
+        edges: [shapes.x + delta.x, shapes.x + shapes.width + delta.x],
+        moved: placement.offset.x.abs() + delta.x.abs(),
+        clip: clip.map(|clip| [clip.x, clip.x + clip.width]),
+        snapped,
+        scale,
+        offset: across,
+    }
+    .pixels(viewport.width)?;
+    let (y, height) = AxisReach {
+        edges: [shapes.y + delta.y, shapes.y + shapes.height + delta.y],
+        moved: placement.offset.y.abs() + delta.y.abs(),
+        clip: clip.map(|clip| [clip.y, clip.y + clip.height]),
+        snapped,
+        scale,
+        offset: down,
+    }
+    .pixels(viewport.height)?;
+    Some((x, y, width, height))
+}
+
+// Out of line: few runs hold a line or an arc or lie in a turned segment.
+#[inline(never)]
+fn wide_reach(bounds: Rect, scale: f32, run: &SegmentRun<'_, '_>) -> Option<TargetRect> {
+    let pixel = 1.0 / scale;
+    let wide = Rect {
+        x: bounds.x - pixel,
+        y: bounds.y - pixel,
+        width: bounds.width + 2.0 * pixel,
+        height: bounds.height + 2.0 * pixel,
     };
-    let errors = [axis_error(0), axis_error(1)];
-    let mut edges = [0.0; 4];
-    for (side, value) in logical.into_iter().enumerate() {
-        let axis = side % 2;
-        let error = errors[axis];
-        let edge = if side < 2 { Edge::Low } else { Edge::High };
-        let device = value * scale;
-        let device = if snapped {
-            on_grid(device, error, edge)
+    // One shape that is not finite leaves edges that say nothing of the others.
+    if !all_finite([wide.x, wide.y, wide.x + wide.width, wide.y + wide.height]) {
+        return Some((0, 0, run.viewport.width, run.viewport.height));
+    }
+    scissor_rect_for_rect(wide, scale, run.viewport)
+}
+
+// What the reach of a run's rects works out along one axis.
+struct AxisReach {
+    // The low and the high edge of the shapes, in logical units.
+    edges: [f32; 2],
+    // How far the shape stage moves a coordinate of a record to its place.
+    moved: f32,
+    // The low and the high edge of the clip that cuts the reach.
+    clip: Option<[f32; 2]>,
+    snapped: bool,
+    scale: f32,
+    // Where the target's origin sits in the scene's device space.
+    offset: f32,
+}
+
+impl AxisReach {
+    // The first of the target's `size` pixels that the run reaches and how
+    // many; `None` for none.
+    #[inline]
+    fn pixels(self, size: u32) -> Option<(u32, u32)> {
+        let Self {
+            edges: [low, high],
+            moved,
+            clip,
+            snapped,
+            scale,
+            offset,
+        } = self;
+        // The shape stage works a rect's centre and half size out of both its
+        // edges, so the larger one bounds the rounding of each.
+        let largest = at_least(low.abs(), high.abs()) + moved;
+        let error = ROUNDING_ULPS * ulp(largest * scale + 2.0 * offset.abs());
+        // Near a tie of the snap, `error` further out rounds to the neighbour
+        // outward.
+        let (low, high) = (low * scale, high * scale);
+        let (low, high) = if snapped {
+            (
+                canonicalize_device_coordinate(low - error),
+                canonicalize_device_coordinate(high + error),
+            )
         } else {
-            device
+            (low, high)
         };
-        let target = device - offset[axis];
-        edges[side] = match edge {
-            Edge::Low => whole::ceil(target - 1.0 + LEAST_COVERAGE - error),
-            Edge::High => whole::floor(target + error - LEAST_COVERAGE) + 1.0,
-        };
-    }
-    if !edges.iter().all(|edge| edge.is_finite()) {
-        return Some((0, 0, viewport.width, viewport.height));
-    }
-    if clipping == Clipping::Clipped
-        && let Some(clip) = placement.clip()
-    {
-        let cut = [
-            clip.x * scale,
-            clip.y * scale,
-            (clip.x + clip.width) * scale,
-            (clip.y + clip.height) * scale,
-        ];
-        let axis_slack = |axis: usize| {
-            let largest = cut[axis].abs().max(cut[axis + 2].abs()) + offset[axis].abs();
-            CLIP_SLACK + ROUNDING_ULPS * ulp(largest)
-        };
-        let slack = [axis_slack(0), axis_slack(1)];
-        // `max` and `min` pass over a NaN, so a clip edge the arithmetic
-        // loses cuts nothing.
-        let cut = [
-            whole::floor(cut[0] - offset[0] - slack[0]),
-            whole::floor(cut[1] - offset[1] - slack[1]),
-            whole::ceil(cut[2] - offset[0] + slack[0]),
-            whole::ceil(cut[3] - offset[1] + slack[1]),
-        ];
-        edges = [
-            edges[0].max(cut[0]),
-            edges[1].max(cut[1]),
-            edges[2].min(cut[2]),
-            edges[3].min(cut[3]),
-        ];
-    }
-    target_rect_between(edges, (viewport.width, viewport.height))
-}
-
-// Which edge of a rect a coordinate is: outward is down for the low edge
-// and up for the high one.
-#[derive(Clone, Copy)]
-enum Edge {
-    Low,
-    High,
-}
-
-// `value` on the 1/16 pixel grid as a snapped placement's shape stage
-// rounds it; within `error` of a tie, the neighbour outward past `edge`.
-fn on_grid(value: f32, error: f32, edge: Edge) -> f32 {
-    let steps = DEVICE_SNAP_SUBPIXEL_STEPS;
-    let scaled = value * steps;
-    let floor = whole::floor(scaled);
-    if (scaled - floor - 0.5).abs() > error * steps {
-        return canonicalize_device_coordinate(value);
-    }
-    match edge {
-        Edge::Low => floor / steps,
-        Edge::High => whole::ceil(scaled) / steps,
+        let mut first = low - offset + LEAST_COVERAGE - error;
+        let mut last = high - offset - LEAST_COVERAGE + error;
+        if let Some([low, high]) = clip {
+            let (low, high) = (low * scale, high * scale);
+            let largest = at_least(low.abs(), high.abs()) + offset.abs();
+            let slack = CLIP_SLACK + ROUNDING_ULPS * ulp(largest);
+            // In this order a clip edge that is lost cuts nothing.
+            first = at_least(low - offset - slack, first);
+            last = at_most(high - offset + slack, last);
+        }
+        // The pixels that hold `first` and `last`. A coordinate that is lost
+        // counts as the target's own edge.
+        let first = whole::to_i32(first).max(0).unsigned_abs();
+        let end = whole::to_i32(at_most(last + 1.0, whole::WHOLE_FROM));
+        let end = end.max(0).unsigned_abs().min(size);
+        (first < end).then(|| (first, end - first))
     }
 }
 

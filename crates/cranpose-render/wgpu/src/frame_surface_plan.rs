@@ -359,7 +359,7 @@ pub(super) fn scene_bounds(layer: SceneView<'_>, scale: f32) -> Option<Rect> {
 pub(super) fn surface_pixels(rect: Rect, scale: f32) -> u64 {
     let width = whole::ceil(rect.width * scale).max(0.0) as u64;
     let height = whole::ceil(rect.height * scale).max(0.0) as u64;
-    width * height
+    width.saturating_mul(height)
 }
 
 /// Keeps a child's surface inside the pixel budget by falling back to the
