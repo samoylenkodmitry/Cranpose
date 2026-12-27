@@ -1,6 +1,6 @@
 use cranpose_ui_graphics::{
     Rect,
-    float::{at_least, at_most},
+    float::{all_finite, at_least, at_most},
     whole,
 };
 
@@ -147,6 +147,10 @@ fn wide_reach(bounds: Rect, scale: f32, run: &SegmentRun<'_, '_>) -> Option<Targ
         width: bounds.width + 2.0 * pixel,
         height: bounds.height + 2.0 * pixel,
     };
+    // One shape that is not finite leaves edges that say nothing of the others.
+    if !all_finite([wide.x, wide.y, wide.x + wide.width, wide.y + wide.height]) {
+        return Some((0, 0, run.viewport.width, run.viewport.height));
+    }
     scissor_rect_for_rect(wide, scale, run.viewport)
 }
 

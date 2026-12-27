@@ -187,15 +187,10 @@ impl Lcg {
 
     // One to three shapes, filled or stroked, and in a few runs a slanted line,
     // whose reach past its box is the widest; `beside` stands among them.
-    fn run(&mut self, beside: Option<Rect>) -> Option<RunDraw> {
+    fn run(&mut self, beside: Option<DrawPrimitive>) -> Option<RunDraw> {
         let mut recorder = ShapeRecorder::default();
-        if let Some(rect) = beside {
-            let brush = Brush::solid(Color::WHITE);
-            recorder.push_primitive(DrawPrimitive::Rect {
-                rect,
-                brush,
-                stroke: None,
-            });
+        if let Some(shape) = beside {
+            recorder.push_primitive(shape);
         }
         let [across, down] = [(); 2].map(|()| self.spread());
         let offset = Point::new(self.place(across), self.place(down));
@@ -207,13 +202,7 @@ impl Lcg {
                 ..Stroke::default()
             });
             recorder.push_primitive(match self.next(8) {
-                0 => DrawPrimitive::Line {
-                    rect,
-                    brush,
-                    start: Point::new(rect.x, rect.y),
-                    end: Point::new(rect.x + rect.width, rect.y + rect.height),
-                    stroke: stroke.unwrap_or_default(),
-                },
+                0 => slanted(rect, stroke.unwrap_or_default()),
                 1..=3 => DrawPrimitive::RoundRect {
                     rect,
                     brush,
@@ -231,6 +220,17 @@ impl Lcg {
         let anchor = (!self.one_in(3)).then(|| SnapAnchor::rigid(anchor));
         let clip = self.one_in(2).then(|| self.scene_rect());
         RunDraw::whole(Arc::new(recorder), Placement::at(offset, anchor, clip))
+    }
+}
+
+// The line from the top left corner of `rect` to the bottom right one.
+fn slanted(rect: Rect, stroke: Stroke) -> DrawPrimitive {
+    DrawPrimitive::Line {
+        rect,
+        brush: Brush::solid(Color::WHITE),
+        start: Point::new(rect.x, rect.y),
+        end: Point::new(rect.x + rect.width, rect.y + rect.height),
+        stroke,
     }
 }
 
@@ -339,6 +339,7 @@ fn viewport_at(offset: [f32; 2], transform: SegmentTransform) -> ViewportUniform
 struct View {
     scale: f32,
     offset: [f32; 2],
+    transform: SegmentTransform,
 }
 
 impl View {
@@ -352,6 +353,7 @@ impl View {
             } else {
                 offset
             },
+            transform: SegmentTransform::IDENTITY,
         }
     }
 
@@ -359,13 +361,13 @@ impl View {
     fn reaches(self, draw: &RunDraw) -> [Option<TargetRect>; 2] {
         let written = WrittenLayer::of(|_| {});
         let segment = PassSegment::plain(written.view(), self.offset, self.scale);
-        let bound = viewport_at(self.offset, SegmentTransform::IDENTITY);
+        let bound = viewport_at(self.offset, self.transform);
         let binding = SegmentBinding {
             uniform_slot: 0,
             bound,
             scissor: None,
         };
-        let turns = ShapeTurns::None;
+        let turns = ShapeTurns::of(self.transform, false);
         let run = SegmentRun::new(&segment, bound, binding, ([0.0; 2], None), turns);
         let whole = placed_snapped_bounds(draw.bounds, &draw.placement, self.scale);
         let item = ShapeItem::Run(draw);
@@ -377,7 +379,7 @@ impl View {
     }
 
     // The outermost pixels, left, top, right and bottom, that the shape stage
-    // colours for the rects of `draw` cut by `clip`, where a pixel's centre lies
+    // of an upright view colours for the rects of `draw` cut by `clip`, where a pixel's centre lies
     // less than half a pixel past an edge, past the least coverage kept. The
     // edges are worked out in `f64`. `moved` of what the sums of the shape stage
     // lose at most puts them outward; that loss in pixels comes along.
@@ -391,7 +393,7 @@ impl View {
             .snap_anchor()
             .map_or_default(|anchor| snap_delta_for_anchor(anchor, self.scale));
         let (shapes, scale) = (draw.bounds, f64::from(self.scale));
-        let target = viewport_at(self.offset, SegmentTransform::IDENTITY);
+        let target = viewport_at(self.offset, self.transform);
         let mut lost: f64 = 0.0;
         let mut axis = |numbers: [f32; 5], clip: Option<[f32; 2]>, size: u32| {
             let [start, length, delta, place, offset] = numbers.map(f64::from);
@@ -501,9 +503,15 @@ fn a_reach_holds_the_pixels_that_the_rects_of_a_run_colour() {
 #[test]
 fn a_reach_holds_what_stands_beside_a_shape_that_is_not_finite() {
     let mut random = Lcg(17);
-    let mut asked = 0;
+    let (mut upright, mut turned) = (0, 0);
     for _ in 0..40_000 {
-        let view = View::random(&mut random);
+        let mut view = View::random(&mut random);
+        if random.one_in(4) {
+            let (sin, cos) = random.place(3.0).sin_cos();
+            let place = [random.place(400.0), 900.0];
+            view.transform = SegmentTransform::affine([cos, -sin, sin, cos], place)
+                .expect("a turn is invertible");
+        }
         let mut lost = [(); 4].map(|()| random.place(400.0));
         for _ in 0..=random.next(2) {
             lost[random.next(4) as usize] =
@@ -516,24 +524,51 @@ fn a_reach_holds_what_stands_beside_a_shape_that_is_not_finite() {
             width,
             height,
         };
+        let shape = if random.one_in(2) {
+            slanted(lost, Stroke::default())
+        } else {
+            DrawPrimitive::Rect {
+                rect: lost,
+                brush: Brush::solid(Color::WHITE),
+                stroke: None,
+            }
+        };
         let state = random.0;
-        let alone = random.run(None).filter(RunDraw::holds_only_rects);
+        let finite = |run: &RunDraw| run.holds_only_rects() && run.bounds.width.is_finite();
+        let alone = random.run(None).filter(finite);
         random.0 = state;
-        let (Some(alone), Some(beside)) = (alone, random.run(Some(lost))) else {
+        let (Some(alone), Some(beside)) = (alone, random.run(Some(shape))) else {
             continue;
         };
-        let clips = [beside.placement.clip(), None];
-        for (reach, clip) in view.reaches(&beside).into_iter().zip(clips) {
-            if let (Some(pixels), _) = view.coloured(&alone, clip, 0.0) {
-                let past = past(reach, pixels);
-                assert!(
-                    past.iter().all(|past| *past >= 0.0),
-                    "{reach:?} is {past:?} past {pixels:?} of {:?} beside {lost:?}, {view:?}",
-                    alone.bounds
-                );
-                asked += 1;
+        let clips = [alone.placement.clip(), None];
+        let reaches = view.reaches(&beside).into_iter().zip(view.reaches(&alone));
+        for ((reach, reach_alone), clip) in reaches.zip(clips) {
+            // A turned view's reach takes a pixel more than it needs on each side.
+            let (coloured, rounding) = view.coloured(&alone, clip, 0.0);
+            let (pixels, least) = if view.transform.is_identity() {
+                (coloured, 0.0)
+            } else {
+                (reach_alone.map(outermost), -1.0)
+            };
+            // Far bounds round to other units beside other shapes.
+            let Some(pixels) = pixels.filter(|_| rounding < 0.01) else {
+                continue;
+            };
+            let past = past(reach, pixels);
+            assert!(
+                past.iter().all(|past| *past >= least),
+                "{reach:?} is {past:?} past {pixels:?} of {:?} beside {lost:?}, {view:?}",
+                alone.bounds
+            );
+            if view.transform.is_identity() {
+                upright += 1;
+            } else {
+                turned += 1;
             }
         }
     }
-    assert!(asked > 10_000, "{asked} runs colour a pixel");
+    assert!(
+        upright > 10_000 && turned > 3_000,
+        "each kind of view was asked: {upright} upright, {turned} turned"
+    );
 }
