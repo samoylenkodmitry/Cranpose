@@ -75,6 +75,9 @@ pub fn draw_solid_text(
         let Some(paint) = SolidPaint::of(&request.style.span_style, &request, hinting) else {
             return false;
         };
+        if paint.color.3 <= 0.0 {
+            return true;
+        }
         place_single_paint_glyphs(request.layout, &paint, request.scale, SolidText(to));
         return true;
     }

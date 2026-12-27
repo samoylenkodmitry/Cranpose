@@ -84,7 +84,7 @@ pub(super) struct GlyphTable {
     // The styles looked up since the last clear, the oldest first.
     styles: Vec<(GlyphStyleKey, GlyphStyle)>,
     // No slots until a text draws.
-    slots: Vec<Slot>,
+    slots: Option<Box<[Slot; SLOTS]>>,
     last_style: u32,
     mru_luminance: Option<([u32; 3], TextLuminance)>,
 }
@@ -94,7 +94,8 @@ impl GlyphTable {
     // so the letters of the next style take the slots after them.
     #[inline]
     fn slot_of(style: GlyphStyle, glyph: GlyphId) -> usize {
-        (style.0.wrapping_mul(97).wrapping_add(glyph.0)) as usize % SLOTS
+        const { assert!(SLOTS.is_power_of_two(), "SLOTS must be a power of two") };
+        (style.0.wrapping_mul(97).wrapping_add(glyph.0)) as usize & (SLOTS - 1)
     }
 
     // The number of the style `key`, the same until [`Self::clear`] while
@@ -128,13 +129,19 @@ impl GlyphTable {
     #[cold]
     #[inline(never)]
     fn add_style(&mut self, key: GlyphStyleKey) -> GlyphStyle {
-        if self.slots.is_empty() {
+        if self.slots.is_none() {
             let empty = Slot {
                 style: GlyphStyle(0),
                 glyph: GlyphId(0),
                 place: GlyphPlace::default(),
             };
-            self.slots.resize(SLOTS, empty);
+            self.slots = Some(
+                vec![empty; SLOTS]
+                    .into_boxed_slice()
+                    .try_into()
+                    .ok()
+                    .expect("glyph table has SLOTS entries"),
+            );
         }
         if self.styles.len() == STYLES {
             self.styles.remove(0);
@@ -147,13 +154,14 @@ impl GlyphTable {
 
     #[inline]
     pub(super) fn place(&self, style: GlyphStyle, glyph: GlyphId) -> Option<GlyphPlace> {
-        let slot = self.slots.get(Self::slot_of(style, glyph))?;
+        let slots = self.slots.as_deref()?;
+        let slot = &slots[Self::slot_of(style, glyph)];
         (slot.style == style && slot.glyph == glyph).then_some(slot.place)
     }
 
     pub(super) fn put(&mut self, style: GlyphStyle, glyph: GlyphId, place: GlyphPlace) {
-        if let Some(slot) = self.slots.get_mut(Self::slot_of(style, glyph)) {
-            *slot = Slot {
+        if let Some(slots) = self.slots.as_deref_mut() {
+            slots[Self::slot_of(style, glyph)] = Slot {
                 style,
                 glyph,
                 place,

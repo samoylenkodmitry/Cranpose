@@ -1,10 +1,12 @@
 use std::cell::RefCell;
 
 use super::{
-    AnyModifierElement, DynModifierElement, ElementMaker, EntryElement, ModifierNodeChain,
-    ModifierNodeContext, ModifierNodeElement, ModifierNodeEntry, NodeCapabilities, NodeHeld,
-    NodeMaker, TypedModifierElement, modifier_element, new_entry, new_node_entry,
+    AnyModifierElement, DynModifierElement, ElementMaker, EntryElement, ModifierNode,
+    ModifierNodeChain, ModifierNodeContext, ModifierNodeElement, ModifierNodeEntry,
+    NodeCapabilities, NodeHeld, NodeMaker, TypedModifierElement, WeakNodeHandle, modifier_element,
+    new_entry, new_node_entry, packed::ChainEntries,
 };
+use crate::DelegatableNode;
 
 // Buffers the reconciliation of a chain reuses, held per thread rather than
 // per chain: a chain kept its own after its first reconciliation, a few
@@ -326,4 +328,51 @@ pub(super) fn request_auto_invalidations(
     capabilities: NodeCapabilities,
 ) {
     context.invalidate_capabilities(capabilities);
+}
+
+pub(super) fn init_single_node_with<E: ModifierNodeElement>(
+    chain: &mut ModifierNodeChain,
+    capabilities: NodeCapabilities,
+    build: impl FnOnce(WeakNodeHandle<E::Node>) -> E::Node,
+) -> bool {
+    if !chain.entries.is_empty() || chain.entries.header().attached() {
+        return false;
+    }
+    let Some(held) = NodeHeld::of::<E>() else {
+        return false;
+    };
+    let node: std::rc::Rc<RefCell<E::Node>> = std::rc::Rc::new_cyclic(|weak| {
+        let handle = WeakNodeHandle::from_weak(std::rc::Weak::clone(weak));
+        let built = build(handle);
+        built.node_state().set_capabilities(capabilities);
+        RefCell::new(built)
+    });
+    let node: std::rc::Rc<RefCell<dyn ModifierNode>> = node;
+    let mut header = chain.entries.header().clone_meta();
+    header.set_capabilities(capabilities);
+    chain.entries = ChainEntries::OneNode {
+        header,
+        element: EntryElement::InNode(held),
+        node,
+    };
+    true
+}
+
+pub(super) fn attach_unattached_single_leaf<N: ModifierNode + 'static>(
+    chain: &mut ModifierNodeChain,
+) -> bool {
+    let ChainEntries::OneNode { header, node, .. } = &mut chain.entries else {
+        return false;
+    };
+    if header.attached() {
+        return false;
+    }
+    let borrowed = node.borrow();
+    if !borrowed.as_any().is::<N>() {
+        return false;
+    }
+    borrowed.node_state().set_attached(true);
+    drop(borrowed);
+    header.set_attached(true);
+    true
 }

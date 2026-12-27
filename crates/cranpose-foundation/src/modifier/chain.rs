@@ -8,7 +8,8 @@ use super::{
     AnyModifierElement, DynModifierElement, ElementMaker, InvalidationKind, MAX_DELEGATE_DEPTH,
     ModifierChainIter, ModifierChainNodeRef, ModifierNode, ModifierNodeContext,
     ModifierNodeElement, NodeCapabilities, NodeHeld, NodeMaker, NodePath, SemanticsSources,
-    any_element::TypedModifierElement, chain_node_ref::ChainPosition, modifier_element,
+    WeakNodeHandle, any_element::TypedModifierElement, chain_node_ref::ChainPosition,
+    modifier_element,
 };
 mod entry;
 mod entry_element;
@@ -319,6 +320,24 @@ impl ModifierNodeChain {
     pub fn mark_attached_without_nodes(&mut self) {
         debug_assert!(!self.has_node_entries(), "chain has node entries to attach");
         self.entries.header_mut().set_attached(true);
+    }
+
+    /// Initializes an empty detached chain with one non-delegating node whose
+    /// element values live on the node (`FROM_NODE`), avoiding element boxing
+    /// and a redundant post-creation `update` call.
+    pub fn init_single_node_with<E: ModifierNodeElement>(
+        &mut self,
+        capabilities: NodeCapabilities,
+        build: impl FnOnce(WeakNodeHandle<E::Node>) -> E::Node,
+    ) -> bool {
+        in_place::init_single_node_with::<E>(self, capabilities, build)
+    }
+
+    /// Marks a sole unattached leaf node of type `N` as attached without
+    /// traversing delegates or constructing a context, for callers that handle
+    /// the node's attach invalidations directly.
+    pub fn attach_unattached_single_leaf<N: ModifierNode + 'static>(&mut self) -> bool {
+        in_place::attach_unattached_single_leaf::<N>(self)
     }
 
     /// Attaches all nodes in the chain.

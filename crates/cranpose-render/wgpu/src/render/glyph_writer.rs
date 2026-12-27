@@ -74,8 +74,11 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
         }
     }
 
-    // Out of line: a text places its glyphs in several loops.
-    #[inline(never)]
+    // Out of line on wasm to stay inside the page bundle budget; inline into
+    // `place_single_paint_glyphs` on native (spanned text stays out of line
+    // through `ColdSolidText`).
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn draw(&mut self, style: &WrittenStyle, typeface: &Typeface, glyph: GlyphId, at: (i32, i32)) {
         if style.color.is_transparent() {
             return;

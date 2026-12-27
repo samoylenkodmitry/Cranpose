@@ -540,13 +540,28 @@ impl TextResources {
     ) -> bool {
         let origin = [raster_rect.x, raster_rect.y];
         let covered = bounds.at(origin);
+        // `PreparedScissor::Unclipped` guarantees identity transform and at
+        // least 1 px margin from `reach` to both the viewport and any clip.
+        // Rounding `reach` conservatively to whole target pixels (staying
+        // strictly inside `canonicalize_device_coordinate`'s 1/32 snap) keeps
+        // texts whose `glyph_part` height is fractional on this fast path.
+        const CANONICAL_MARGIN: f32 = 1.0 / 16.0;
+        let [ox, oy] = viewport.offset;
         let fits = written == 0
             || (bounds.min[0] < bounds.max[0]
                 && bounds.min[1] < bounds.max[1]
-                && covered[0] >= reach.x
-                && covered[1] >= reach.y
-                && covered[2] <= reach.x + reach.width
-                && covered[3] <= reach.y + reach.height);
+                && covered[0] - ox
+                    >= cranpose_ui_graphics::whole::floor(reach.x + CANONICAL_MARGIN - ox)
+                && covered[1] - oy
+                    >= cranpose_ui_graphics::whole::floor(reach.y + CANONICAL_MARGIN - oy)
+                && covered[2] - ox
+                    <= cranpose_ui_graphics::whole::ceil(
+                        reach.x + reach.width - CANONICAL_MARGIN - ox,
+                    )
+                && covered[3] - oy
+                    <= cranpose_ui_graphics::whole::ceil(
+                        reach.y + reach.height - CANONICAL_MARGIN - oy,
+                    ));
         if !fits {
             return false;
         }

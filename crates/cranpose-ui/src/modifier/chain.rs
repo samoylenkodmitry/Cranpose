@@ -545,6 +545,46 @@ impl ModifierChainHandle {
         self.with_rare(false, |rare| !rare.pending_invalidations.is_empty())
     }
 
+    pub(crate) fn can_init_fresh_text_node(&self) -> bool {
+        !cfg!(feature = "inspection")
+            && self.chain.is_empty()
+            && !self.chain.is_attached()
+            && self.rare.is_none()
+            && !modifier_debug_enabled()
+    }
+
+    pub(crate) fn init_fresh_text_node(
+        &mut self,
+        build: impl FnOnce(
+            cranpose_foundation::WeakNodeHandle<crate::text_modifier_node::TextModifierNode>,
+        ) -> crate::text_modifier_node::TextModifierNode,
+    ) -> bool {
+        if !self.can_init_fresh_text_node() {
+            return false;
+        }
+        let caps = NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS;
+        if !self
+            .chain
+            .init_single_node_with::<TextModifierElement>(caps, build)
+        {
+            return false;
+        }
+        self.bump_revision();
+        true
+    }
+
+    pub(crate) fn attach_made_single_text_node(&mut self) -> bool {
+        if self.rare.is_some()
+            || !self
+                .chain
+                .attach_unattached_single_leaf::<crate::text_modifier_node::TextModifierNode>()
+        {
+            return false;
+        }
+        self.bump_revision();
+        true
+    }
+
     pub(crate) fn move_to_node_on_mount(
         &mut self,
         previous: Option<NodeId>,
