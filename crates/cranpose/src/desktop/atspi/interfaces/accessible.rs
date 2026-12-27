@@ -1,29 +1,33 @@
 use super::{ACCESSIBLE_NAME, ServedNode, child_index, names, one, state_words};
 use crate::{
-    dbus::{Answer, Decoder, Dict, Interface, Refusal, Variant, method, property},
+    dbus::{Answer, Decoder, Dict, Interface, Member, Refusal, Variant, method, property},
     desktop::atspi::object_id::{ObjectId, Reference},
 };
 
+// The app itself has all of these but the last two.
+static MEMBERS: [Member; 16] = [
+    property("Name", "s"),
+    property("Description", "s"),
+    property("Parent", "(so)"),
+    property("ChildCount", "i"),
+    property("Locale", "s"),
+    property("AccessibleId", "s"),
+    method("GetChildAtIndex", "i", "(so)"),
+    method("GetChildren", "", "a(so)"),
+    method("GetIndexInParent", "", "i"),
+    method("GetRelationSet", "", "a(ua(so))"),
+    method("GetRole", "", "u"),
+    method("GetState", "", "au"),
+    method("GetApplication", "", "(so)"),
+    method("GetInterfaces", "", "as"),
+    method("GetLocalizedRoleName", "", "s"),
+    method("GetAttributes", "", "a{ss}"),
+];
+pub(in crate::desktop::atspi) static MEMBERS_OF_ROOT: &[Member] = MEMBERS.split_at(14).0;
+
 pub(super) static ACCESSIBLE: Interface<ServedNode> = Interface {
     name: ACCESSIBLE_NAME,
-    members: &[
-        property("Name", "s"),
-        property("Description", "s"),
-        property("Parent", "(so)"),
-        property("ChildCount", "i"),
-        property("Locale", "s"),
-        property("AccessibleId", "s"),
-        method("GetChildAtIndex", "i", "(so)"),
-        method("GetChildren", "", "a(so)"),
-        method("GetIndexInParent", "", "i"),
-        method("GetRelationSet", "", "a(ua(so))"),
-        method("GetRole", "", "u"),
-        method("GetLocalizedRoleName", "", "s"),
-        method("GetState", "", "au"),
-        method("GetAttributes", "", "a{ss}"),
-        method("GetApplication", "", "(so)"),
-        method("GetInterfaces", "", "as"),
-    ],
+    members: &MEMBERS,
     call,
     get: |served, property| {
         let node = &served.node;

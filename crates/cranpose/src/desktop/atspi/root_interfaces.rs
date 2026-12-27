@@ -1,7 +1,7 @@
 use accesskit_atspi_common::{CacheNode, Error, NodeIdOrRoot};
 
 use super::{
-    interfaces::{ACCESSIBLE_NAME, child_index, names, one, refusal, state_words},
+    interfaces::{ACCESSIBLE_NAME, MEMBERS_OF_ROOT, child_index, names, one, refusal, state_words},
     object_id::{ObjectId, Reference, no_object},
     objects::Objects,
 };
@@ -47,22 +47,7 @@ pub(super) static APPLICATION: Interface<Objects> = Interface {
 
 pub(super) static ROOT_ACCESSIBLE: Interface<Objects> = Interface {
     name: ACCESSIBLE_NAME,
-    members: &[
-        property("Name", "s"),
-        property("Description", "s"),
-        property("Parent", "(so)"),
-        property("ChildCount", "i"),
-        property("Locale", "s"),
-        property("AccessibleId", "s"),
-        method("GetChildAtIndex", "i", "(so)"),
-        method("GetChildren", "", "a(so)"),
-        method("GetIndexInParent", "", "i"),
-        method("GetRelationSet", "", "a(ua(so))"),
-        method("GetRole", "", "u"),
-        method("GetState", "", "au"),
-        method("GetApplication", "", "(so)"),
-        method("GetInterfaces", "", "as"),
-    ],
+    members: MEMBERS_OF_ROOT,
     call: root_accessible,
     get: |app, property| {
         let root = &app.root;

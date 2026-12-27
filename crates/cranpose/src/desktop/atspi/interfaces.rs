@@ -12,6 +12,8 @@ mod documents;
 mod places;
 mod text;
 
+pub(super) use accessible::MEMBERS_OF_ROOT;
+
 pub(super) const ACCESSIBLE_NAME: &str = "org.a11y.atspi.Accessible";
 
 pub(super) struct ServedNode {
