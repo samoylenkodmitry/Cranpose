@@ -11,6 +11,7 @@
 use std::cell::{Cell, RefCell};
 
 use cranpose_core::{ApplierHandle, MemoryApplier, Node, NodeId};
+use cranpose_foundation::NodeCapabilities;
 use smallvec::SmallVec;
 
 use crate::{
@@ -48,7 +49,7 @@ impl ModalNodes {
             self.set_counting(true);
             let mut tree = BorrowedTree::of(applier);
             let mut ids = Vec::new();
-            tree.for_each_node_mut(|node| ids.extend(layout_node_id(node)));
+            tree.for_each_node_mut(|node| ids.extend(modal_candidate_id(node)));
             for id in ids {
                 self.mark(id, modal_at(&mut tree, id));
             }
@@ -113,13 +114,21 @@ fn modal_at(tree: &mut BorrowedTree<'_>, id: NodeId) -> bool {
     tree.reach_of(id).is_some_and(|reach| reach.is_modal)
 }
 
-/// The id of a layout node, or `None` for any other node.
-fn layout_node_id(node: &mut dyn Node) -> Option<NodeId> {
+// The id of a layout node that could declare `is_modal`, or `None` for nodes
+// whose known semantics reach is not modal (including nodes without semantics).
+fn modal_candidate_id(node: &mut dyn Node) -> Option<NodeId> {
     let node = node.as_any_mut();
     if let Some(layout) = node.downcast_ref::<LayoutNode>() {
-        return layout.node_id();
+        let may_be_modal = layout
+            .known_semantics_reach()
+            .is_none_or(|reach| reach.is_modal);
+        return may_be_modal.then(|| layout.node_id())?;
     }
-    node.downcast_ref::<SubcomposeLayoutNode>()?.id()
+    let subcompose = node.downcast_ref::<SubcomposeLayoutNode>()?;
+    subcompose
+        .modifier_capabilities()
+        .contains(NodeCapabilities::SEMANTICS)
+        .then(|| subcompose.id())?
 }
 
 impl Drop for ModalNodes {

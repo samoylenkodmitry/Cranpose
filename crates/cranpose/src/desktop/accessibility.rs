@@ -84,6 +84,7 @@ pub(crate) struct DesktopAccessibilityBridge {
     adapter: PlatformAdapter,
     actions: Arc<Mutex<Vec<ActionRequest>>>,
     reader_connected: Arc<AtomicBool>,
+    reader_semantics: bool,
     tree_owed: Arc<AtomicBool>,
     policy: AccessibilityPublishPolicy,
     pending_custom_actions: Vec<(NodeId, usize)>,
@@ -148,6 +149,7 @@ impl DesktopAccessibilityBridge {
             adapter,
             actions,
             reader_connected,
+            reader_semantics: false,
             tree_owed,
             policy: AccessibilityPublishPolicy::new(),
             pending_custom_actions: Vec::new(),
@@ -189,6 +191,10 @@ impl DesktopAccessibilityBridge {
     /// the reader acts. With no reader connected nothing is built.
     pub(crate) fn sync(&mut self, shell: &mut AppShell<WgpuRenderer>) {
         let reader_connected = self.reader_connected.load(Ordering::Relaxed);
+        if reader_connected != self.reader_semantics {
+            self.reader_semantics = reader_connected;
+            shell.set_semantics_enabled(reader_connected);
+        }
         let reader_on = cranpose_services::AccessibilityState {
             screen_reader_on: reader_connected,
         };

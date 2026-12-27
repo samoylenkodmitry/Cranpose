@@ -110,6 +110,12 @@ pub(crate) fn current_modal_depth() -> usize {
     crate::render_state::with_modal_state(|state| state.entries.borrow().len())
 }
 
+/// Whether any modal surface is currently registered without subscribing
+/// composition to modal depth changes.
+pub fn has_open_modal() -> bool {
+    current_modal_depth() > 0
+}
+
 /// CompositionLocal carrying the modal depth at which content is being
 /// composed: zero outside any dialog, or the depth of the innermost dialog
 /// that encloses the current composition.
