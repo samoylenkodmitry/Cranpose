@@ -344,6 +344,7 @@ impl Shared {
         let frame_info = PendingUnit::into_frame_info(unit, pts_us);
         let stream_meta = *self.stream_meta.lock();
         let color = image.color(stream_meta, self.config_color);
+        let chroma_location = image.chroma_location(stream_meta);
         let frame = VideoFrame::new(
             frame_info,
             image.size(),
@@ -351,7 +352,8 @@ impl Shared {
             color,
             self.rotation,
             image,
-        );
+        )
+        .with_chroma_location(chroma_location);
         self.push_reordered(frame);
     }
 

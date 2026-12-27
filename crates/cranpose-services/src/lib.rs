@@ -394,10 +394,10 @@ pub use video_decoder::WebVideoSource;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use video_decoder::video_frame_from_pixel_buffer_ptr;
 pub use video_decoder::{
-    AccessUnit, ColorPrimaries, ColorRange, ColorTransfer, CropRect, DecodeOrder, DecodedFrames,
-    DecoderCapabilities, DecoderCapabilitySource, DecoderConfig, DecoderError, DecoderOutput,
-    DecoderStats, FrameInfo, FrameProducer, VideoCodec, VideoColorInfo, VideoDecoder, VideoFrame,
-    VideoRotation, set_platform_decoder_capabilities, split_access_units,
+    AccessUnit, ChromaLocation, ColorPrimaries, ColorRange, ColorTransfer, CropRect, DecodeOrder,
+    DecodedFrames, DecoderCapabilities, DecoderCapabilitySource, DecoderConfig, DecoderError,
+    DecoderOutput, DecoderStats, FrameInfo, FrameProducer, VideoCodec, VideoColorInfo,
+    VideoDecoder, VideoFrame, VideoRotation, set_platform_decoder_capabilities, split_access_units,
 };
 #[cfg(target_os = "windows")]
 pub use video_decoder::{

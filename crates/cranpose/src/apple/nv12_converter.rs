@@ -18,6 +18,8 @@ use objc2_core_video::{
     CVPixelBufferGetPixelFormatType, CVPixelBufferGetPlaneCount, CVPixelBufferGetWidthOfPlane,
     kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
     kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+    kCVPixelFormatType_444YpCbCr10BiPlanarFullRange,
+    kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange,
 };
 use objc2_io_surface::IOSurfaceRef;
 use objc2_metal::{
@@ -106,9 +108,13 @@ impl Nv12Converter {
         let format = CVPixelBufferGetPixelFormatType(buffer);
         let (planes_desc, bit_depth) = if format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
             || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+            || format == kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange
+            || format == kCVPixelFormatType_444YpCbCr10BiPlanarFullRange
         {
             if !self.supports_16bit_norm {
-                log::warn!("player surface: 10-bit P010 picture needs TEXTURE_FORMAT_16BIT_NORM");
+                log::warn!(
+                    "player surface: 10-bit bi-planar picture needs TEXTURE_FORMAT_16BIT_NORM"
+                );
                 return None;
             }
             (&PLANES_10BIT, YuvBitDepth::Bit10)
@@ -120,6 +126,7 @@ impl Nv12Converter {
             buffer_size: frame.size(),
             crop: frame.crop(),
             color: frame.color(),
+            chroma_location: frame.chroma_location(),
             rotation: frame.rotation(),
             bit_depth,
         };

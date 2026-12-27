@@ -97,6 +97,7 @@ impl D3d12Converter {
             buffer_size: size,
             crop: frame.crop(),
             color: frame.color(),
+            chroma_location: frame.chroma_location(),
             rotation: frame.rotation(),
             bit_depth,
         };

@@ -107,7 +107,9 @@ pub use capabilities::{
     DecoderCapabilities, DecoderCapabilitySource, set_platform_decoder_capabilities,
 };
 pub use codec::VideoCodec;
-pub use color::{ColorPrimaries, ColorRange, ColorTransfer, VideoColorInfo, VideoRotation};
+pub use color::{
+    ChromaLocation, ColorPrimaries, ColorRange, ColorTransfer, VideoColorInfo, VideoRotation,
+};
 pub use config::{AccessUnit, DecodeOrder, DecoderConfig, DecoderOutput};
 #[cfg(target_os = "windows")]
 pub use d3d11_frame::{
