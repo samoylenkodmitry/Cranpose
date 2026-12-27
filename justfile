@@ -411,8 +411,10 @@ clippy-robot:
 # The third line lints the Android media backend, which no in-repo app
 # enables: it gathered lint errors unseen until an app turned `media` on. It
 # also lints the video import, which the demo's platform crate leaves out.
+#
+# One ABI of each pointer width: no Android source asks for x86.
 clippy-android:
-    cargo ndk --platform 24 -t arm64-v8a -t armeabi-v7a -t x86 -t x86_64 clippy -p desktop-app-platform --lib --no-default-features --features android,renderer-wgpu -- -D warnings -A clippy::missing_const_for_thread_local
+    cargo ndk --platform 24 -t arm64-v8a -t armeabi-v7a clippy -p desktop-app-platform --lib --no-default-features --features android,renderer-wgpu -- -D warnings -A clippy::missing_const_for_thread_local
     cargo clippy --target aarch64-linux-android -p cranpose --no-default-features --features android -- -D warnings -A clippy::missing_const_for_thread_local
     cargo ndk --platform 24 -t arm64-v8a clippy -p cranpose --no-default-features --features android,renderer-wgpu,media,video -- -D warnings -A clippy::missing_const_for_thread_local
 

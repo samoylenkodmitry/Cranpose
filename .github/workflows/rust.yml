@@ -559,8 +559,6 @@ jobs:
             aarch64-apple-ios-sim \
             aarch64-linux-android \
             armv7-linux-androideabi \
-            i686-linux-android \
-            x86_64-linux-android \
             x86_64-pc-windows-msvc
           command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
           command -v cargo-xwin >/dev/null || cargo install cargo-xwin --locked
