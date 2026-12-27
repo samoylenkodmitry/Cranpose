@@ -10,6 +10,7 @@ use cranpose_core::collections::growth_slack::GrowthSlack;
 const SLAB_CHUNK_SHIFT: usize = 10;
 const SLAB_CHUNK_LEN: usize = 1 << SLAB_CHUNK_SHIFT;
 const SLAB_CHUNK_MASK: usize = SLAB_CHUNK_LEN - 1;
+// The room the first chunk starts with, and grows from.
 const FIRST_CHUNK_ROOM: usize = 16;
 
 #[inline]
@@ -100,37 +101,17 @@ impl<T> SlabSlots<T> for FlatSlots<T> {
     }
 }
 
-// The entries past the first chunk lie in `later`, which stays empty until the
-// first chunk is full.
 #[derive(Clone)]
 pub(crate) struct ChunkedSlots<T> {
-    first: Vec<Option<T>>,
-    later: Vec<Vec<Option<T>>>,
+    chunks: Vec<Vec<Option<T>>>,
+    len: usize,
 }
 
 impl<T> Default for ChunkedSlots<T> {
     fn default() -> Self {
         Self {
-            first: Vec::new(),
-            later: Vec::new(),
-        }
-    }
-}
-
-impl<T> ChunkedSlots<T> {
-    #[inline]
-    fn chunk(&self, chunk: usize) -> Option<&Vec<Option<T>>> {
-        match chunk.checked_sub(1) {
-            None => Some(&self.first),
-            Some(later) => self.later.get(later),
-        }
-    }
-
-    #[inline]
-    fn chunk_mut(&mut self, chunk: usize) -> Option<&mut Vec<Option<T>>> {
-        match chunk.checked_sub(1) {
-            None => Some(&mut self.first),
-            Some(later) => self.later.get_mut(later),
+            chunks: Vec::new(),
+            len: 0,
         }
     }
 }
@@ -138,81 +119,100 @@ impl<T> ChunkedSlots<T> {
 impl<T> SlabSlots<T> for ChunkedSlots<T> {
     #[inline]
     fn len(&self) -> usize {
-        match self.later.last() {
-            None => self.first.len(),
-            Some(last) => self.later.len() * SLAB_CHUNK_LEN + last.len(),
-        }
+        self.len
     }
 
     fn push(&mut self, value: Option<T>) -> usize {
-        let index = self.len();
-        let (chunk, offset) = chunk_pos(index);
-        if index == 0 {
-            self.first.reserve_exact(FIRST_CHUNK_ROOM);
-        } else if offset == 0 {
-            self.later.push(Vec::with_capacity(SLAB_CHUNK_LEN));
+        let index = self.len;
+        if self
+            .chunks
+            .last()
+            .is_none_or(|chunk| chunk.len() == SLAB_CHUNK_LEN)
+        {
+            let room = if self.chunks.is_empty() {
+                FIRST_CHUNK_ROOM
+            } else {
+                SLAB_CHUNK_LEN
+            };
+            self.chunks.push(Vec::with_capacity(room));
         }
-        self.chunk_mut(chunk)
+        self.chunks
+            .last_mut()
             .expect("a chunk was just ensured")
             .push(value);
+        self.len += 1;
         index
     }
 
     #[inline]
     fn entry(&self, index: usize) -> Option<&T> {
         let (chunk, offset) = chunk_pos(index);
-        self.chunk(chunk)?.get(offset)?.as_ref()
+        self.chunks.get(chunk)?.get(offset)?.as_ref()
     }
 
     #[inline]
     fn entry_mut(&mut self, index: usize) -> Option<&mut Option<T>> {
         let (chunk, offset) = chunk_pos(index);
-        self.chunk_mut(chunk)?.get_mut(offset)
+        self.chunks.get_mut(chunk)?.get_mut(offset)
     }
 
     #[inline]
     fn slot_ref(&self, index: usize) -> Option<&T> {
         let (chunk, offset) = chunk_pos(index);
-        self.chunk(chunk).expect("an entry lies in a chunk")[offset].as_ref()
+        self.chunks[chunk][offset].as_ref()
     }
 
     #[inline]
     fn slot_mut(&mut self, index: usize) -> &mut Option<T> {
         let (chunk, offset) = chunk_pos(index);
-        &mut self.chunk_mut(chunk).expect("an entry lies in a chunk")[offset]
+        &mut self.chunks[chunk][offset]
     }
 
     fn clear(&mut self) {
-        self.first = Vec::new();
-        self.later.clear();
+        self.chunks.clear();
+        self.len = 0;
     }
 
     fn heap_bytes(&self) -> usize {
-        let entries = self.first.capacity() + self.later.iter().map(Vec::capacity).sum::<usize>();
-        self.later.capacity() * size_of::<Vec<Option<T>>>() + entries * size_of::<Option<T>>()
+        let chunk_bytes: usize = self
+            .chunks
+            .iter()
+            .map(|chunk| chunk.capacity() * size_of::<Option<T>>())
+            .sum();
+        self.chunks.capacity() * size_of::<Vec<Option<T>>>() + chunk_bytes
     }
 
     fn trim_growth_slack(&mut self) {
-        self.later.trim_growth_slack();
-        self.later
-            .last_mut()
-            .unwrap_or(&mut self.first)
-            .trim_growth_slack();
+        self.chunks.trim_growth_slack();
+        if let Some(last) = self.chunks.last_mut() {
+            last.trim_growth_slack();
+        }
     }
 
     fn cut_free_tail(&mut self) -> bool {
         let mut cut = false;
-        loop {
-            let last = self.later.last_mut().unwrap_or(&mut self.first);
-            let keep = last.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
-            if keep < last.len() {
-                std::mem::forget(last.drain(keep..));
-                cut = true;
-            }
-            if keep > 0 || self.later.pop().is_none() {
-                return cut;
+        while let Some(last) = self.chunks.last_mut() {
+            match last.iter().rposition(Option::is_some) {
+                Some(pos) => {
+                    let keep = pos + 1;
+                    if keep < last.len() {
+                        let removed = last.len() - keep;
+                        std::mem::forget(last.drain(keep..));
+                        self.len -= removed;
+                        cut = true;
+                    }
+                    break;
+                }
+                None => {
+                    let removed = last.len();
+                    std::mem::forget(last.drain(..));
+                    self.chunks.pop();
+                    self.len -= removed;
+                    cut = true;
+                }
             }
         }
+        cut
     }
 }
 
@@ -336,8 +336,9 @@ impl<T> Slab<T, FlatSlots<T>> {
 
 impl<T> Slab<T, ChunkedSlots<T>> {
     pub(crate) fn values(&self) -> impl Iterator<Item = &T> {
-        std::iter::once(&self.slots.first)
-            .chain(&self.slots.later)
+        self.slots
+            .chunks
+            .iter()
             .flat_map(|chunk| chunk.iter().flatten())
     }
 }
