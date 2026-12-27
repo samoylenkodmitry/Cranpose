@@ -409,6 +409,8 @@ pub(super) fn emit_exact_text_hit(
             if !instances.is_empty() {
                 let start = glyph_instances.plain.len();
                 let moved = instances.iter().map(|glyph| glyph.moved(moved));
+                // A node that draws again in this frame with other content overwrites
+                // its run in the cache, so the list holds copies.
                 glyph_instances.plain.extend(moved);
                 let end = glyph_instances.plain.len();
                 push_shared_glyph_cmd(
