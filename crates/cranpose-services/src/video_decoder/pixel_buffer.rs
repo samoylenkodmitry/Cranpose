@@ -60,10 +60,15 @@ pub unsafe fn video_frame_from_pixel_buffer_ptr(
     let crop = image.crop();
     let color = image.color(StreamMetadata::default(), None);
     let chroma_location = image.chroma_location(StreamMetadata::default());
-    Some(
-        VideoFrame::new(info, size, crop, color, rotation, image)
-            .with_chroma_location(chroma_location),
-    )
+    Some(VideoFrame::new(
+        info,
+        size,
+        crop,
+        color,
+        chroma_location,
+        rotation,
+        image,
+    ))
 }
 
 // The pictures of a decoder that the decoder or the app holds. The count keeps the app from
@@ -188,7 +193,7 @@ impl Image {
     pub(super) fn chroma_location(&self, stream: StreamMetadata) -> ChromaLocation {
         attachment_chroma_location(&self.buffer)
             .or(stream.chroma_location)
-            .unwrap_or(ChromaLocation::Left)
+            .unwrap_or_default()
     }
 }
 

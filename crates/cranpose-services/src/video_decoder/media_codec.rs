@@ -781,8 +781,16 @@ impl Output {
                     let size = image.size();
                     let crop = image.crop();
                     let color = self.shared.resolve_color(crop.height.max(size.1));
-                    let frame =
-                        VideoFrame::new(info, size, crop, color, self.shared.rotation, image);
+                    let stream = *self.shared.stream_meta.lock();
+                    let frame = VideoFrame::new(
+                        info,
+                        size,
+                        crop,
+                        color,
+                        stream.chroma_location.unwrap_or_default(),
+                        self.shared.rotation,
+                        image,
+                    );
                     let mut frames = self.shared.queue.frames.lock();
                     if frames.len() >= self.shared.depth {
                         frames.pop_front();

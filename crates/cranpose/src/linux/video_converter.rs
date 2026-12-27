@@ -14,7 +14,7 @@ use cranpose_ui::ImageBitmap;
 
 use crate::{
     GpuContext, VideoFrame,
-    video_convert::{BiPlanarConverter, BiPlanarFrameMeta, YuvBitDepth},
+    video_convert::{BiPlanarConverter, BiPlanarFrameMeta, ChromaSampling, YuvBitDepth},
 };
 
 struct CachedSoftwarePlanes {
@@ -63,7 +63,7 @@ impl LinuxVideoConverter {
         let size = frame.size();
         let crop = frame.crop();
         let color = frame.color();
-        let chroma_location = frame.chroma_location();
+        let chroma = ChromaSampling::Quarter(frame.chroma_location());
         let rotation = frame.rotation();
         match frame.linux_frame() {
             LinuxFrameMemory::DmaBuf(dmabuf) => {
@@ -72,7 +72,7 @@ impl LinuxVideoConverter {
                     buffer_size: size,
                     crop,
                     color,
-                    chroma_location,
+                    chroma,
                     rotation,
                     bit_depth,
                 };
@@ -84,7 +84,7 @@ impl LinuxVideoConverter {
                     buffer_size: size,
                     crop,
                     color,
-                    chroma_location,
+                    chroma,
                     rotation,
                     bit_depth,
                 };

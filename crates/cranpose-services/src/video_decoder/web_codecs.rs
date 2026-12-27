@@ -304,11 +304,13 @@ fn handle_output(shared: &Shared, frame: web_sys::VideoFrame) {
     };
     let info = PendingUnit::into_frame_info(unit, pts_us);
     let image = Image::from_video_frame(frame, Some(&shared.live));
+    let stream = *shared.stream_meta.lock();
     let video_frame = VideoFrame::new(
         info,
         (coded_w, coded_h),
         crop,
         color,
+        stream.chroma_location.unwrap_or_default(),
         shared.rotation,
         image,
     );

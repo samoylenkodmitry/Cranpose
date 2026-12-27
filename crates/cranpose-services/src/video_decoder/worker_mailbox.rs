@@ -13,8 +13,9 @@ use std::{
 use parking_lot::{Condvar, Mutex};
 
 use super::{
-    AccessUnit, ColorPrimaries, ColorRange, ColorTransfer, DecodeOrder, DecoderConfig,
-    DecoderError, DecoderOutput, VideoCodec, VideoColorInfo, VideoFrame, VideoRotation,
+    AccessUnit, ChromaLocation, ColorPrimaries, ColorRange, ColorTransfer, DecodeOrder,
+    DecoderConfig, DecoderError, DecoderOutput, VideoCodec, VideoColorInfo, VideoFrame,
+    VideoRotation,
     admission::Admission,
     annex_b::AccessUnitNals,
     frame_queue::{FrameQueue, Frames},
@@ -168,11 +169,9 @@ impl WorkerShared {
         }
     }
 
-    pub(super) fn resolve_chroma_location(&self) -> super::ChromaLocation {
-        self.stream_meta
-            .lock()
-            .chroma_location
-            .unwrap_or(super::ChromaLocation::Left)
+    pub(super) fn resolve_chroma_location(&self) -> ChromaLocation {
+        let stream = *self.stream_meta.lock();
+        stream.chroma_location.unwrap_or_default()
     }
 
     pub(super) fn enqueue_unit(

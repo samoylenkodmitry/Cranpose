@@ -22,18 +22,34 @@ pub(crate) enum YuvBitDepth {
     Bit10,
 }
 
-// Pipeline specialization key: SDR BT.601/709 compiles out all HDR and gamut math.
+// Which chroma samples a picture has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChromaSampling {
+    // One for four luma samples (4:2:0), at a place among them.
+    Quarter(ChromaLocation),
+    // One for each luma sample (4:4:4).
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "ios")),
+        expect(dead_code, reason = "VideoToolbox alone outputs 4:4:4 pictures")
+    )]
+    Full,
+}
+
+// Pipeline specialization key: SDR BT.601/709 compiles out all HDR and gamut math, and 4:4:4 the
+// filtering of the chroma plane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PipelineKey {
     transfer: ColorTransfer,
     gamut_2020: bool,
+    full_chroma: bool,
 }
 
 impl PipelineKey {
-    const fn of(color: VideoColorInfo) -> Self {
+    const fn of(color: VideoColorInfo, chroma: ChromaSampling) -> Self {
         Self {
             transfer: color.transfer,
             gamut_2020: matches!(color.primaries, ColorPrimaries::Bt2020),
+            full_chroma: matches!(chroma, ChromaSampling::Full),
         }
     }
 }
@@ -49,7 +65,7 @@ pub(crate) struct BiPlanarConverter {
     pipeline_layout: wgpu::PipelineLayout,
     sampler: wgpu::Sampler,
     uniforms: wgpu::Buffer,
-    // Cached specialized pipeline for the active transfer/gamut pair.
+    // The pipeline of the last picture's key.
     pipeline: Option<(PipelineKey, wgpu::RenderPipeline)>,
 }
 
@@ -59,7 +75,7 @@ pub(crate) struct BiPlanarFrameMeta {
     pub(crate) buffer_size: (u32, u32),
     pub(crate) crop: CropRect,
     pub(crate) color: VideoColorInfo,
-    pub(crate) chroma_location: ChromaLocation,
+    pub(crate) chroma: ChromaSampling,
     pub(crate) rotation: VideoRotation,
     pub(crate) bit_depth: YuvBitDepth,
 }
@@ -158,12 +174,12 @@ impl BiPlanarConverter {
         let target = self.writer.begin()?;
         let uniform = ConversionUniform::new(
             meta.color,
-            meta.chroma_location,
+            meta.chroma,
             meta.buffer_size,
             meta.bit_depth,
             transform,
         );
-        self.ensure_pipeline(PipelineKey::of(meta.color));
+        self.ensure_pipeline(PipelineKey::of(meta.color, meta.chroma));
         let device = &self.gpu.device;
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("video yuv to rgb"),
@@ -226,7 +242,12 @@ impl BiPlanarConverter {
                 ColorTransfer::Hlg => 2.0,
             };
             let gamut_id = if key.gamut_2020 { 1.0 } else { 0.0 };
-            let constants = [("TRANSFER", transfer_id), ("GAMUT_2020", gamut_id)];
+            let full_chroma = if key.full_chroma { 1.0 } else { 0.0 };
+            let constants = [
+                ("TRANSFER", transfer_id),
+                ("GAMUT_2020", gamut_id),
+                ("FULL_CHROMA", full_chroma),
+            ];
             let pipeline =
                 self.gpu
                     .device
@@ -271,7 +292,7 @@ struct ConversionUniform {
 impl ConversionUniform {
     fn new(
         color: VideoColorInfo,
-        chroma_location: ChromaLocation,
+        chroma: ChromaSampling,
         buffer_size: (u32, u32),
         bit_depth: YuvBitDepth,
         transform: VideoSampleTransform,
@@ -303,10 +324,13 @@ impl ConversionUniform {
         };
         let inv_bw = 1.0 / buffer_size.0.max(1) as f32;
         let inv_bh = 1.0 / buffer_size.1.max(1) as f32;
-        let chroma_shift = match chroma_location {
-            ChromaLocation::Left => [0.5 * inv_bw, 0.0, 0.0, 0.0],
-            ChromaLocation::Center => [0.0, 0.0, 0.0, 0.0],
-            ChromaLocation::TopLeft => [0.5 * inv_bw, 0.5 * inv_bh, 0.0, 0.0],
+        // The sampler takes a chroma sample to lie amid its four luma samples.
+        let chroma_shift = match chroma {
+            ChromaSampling::Quarter(ChromaLocation::Left) => [0.5 * inv_bw, 0.0, 0.0, 0.0],
+            ChromaSampling::Quarter(ChromaLocation::TopLeft) => {
+                [0.5 * inv_bw, 0.5 * inv_bh, 0.0, 0.0]
+            }
+            ChromaSampling::Quarter(ChromaLocation::Center) | ChromaSampling::Full => [0.0; 4],
         };
         Self {
             range,
@@ -335,7 +359,3 @@ impl ConversionUniform {
         bytes
     }
 }
-
-#[cfg(test)]
-#[path = "tests/video_convert_tests.rs"]
-mod tests;

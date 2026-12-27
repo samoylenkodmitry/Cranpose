@@ -21,6 +21,10 @@ const TONES_601_LIMITED: &[u8] = include_bytes!("assets/test_tones_601_limited.h
 const TONES_709_FULL: &[u8] = include_bytes!("assets/test_tones_709_full.h264");
 const TONES_2020_PQ: &[u8] = include_bytes!("assets/test_tones_2020_pq.h265");
 const TONES_2020_HLG: &[u8] = include_bytes!("assets/test_tones_2020_hlg.h265");
+// Two colors of one brightness, which meet between the columns 319 and 320. The two streams hold
+// the same samples and differ in the place that they name for the chroma ones.
+const CHROMA_LEFT: &[u8] = include_bytes!("assets/test_chroma_edge_left.h264");
+const CHROMA_CENTER: &[u8] = include_bytes!("assets/test_chroma_edge_center.h264");
 const BFRAMES_H264: &[u8] = include_bytes!("assets/test_bframes.h264");
 const BFRAMES_H264_PTS: [u64; 12] = [0, 4, 2, 1, 3, 8, 6, 5, 7, 11, 9, 10];
 // The middle of each band, with its color
@@ -215,6 +219,61 @@ fn a_surface_follows_the_range_and_the_matrix_of_the_stream() {
         // The bands are flat, so only the conversion can move them
         assert_points(&player, what, &TONES, 4);
     }
+}
+
+#[test]
+fn a_surface_puts_the_chroma_samples_where_the_stream_says() {
+    const BLUE: [u8; 3] = [86, 137, 215];
+    const ORANGE: [u8; 3] = [197, 107, 74];
+    for (clip, what, before_edge, after_edge) in [
+        // A sample lies on each even column, so column 319 lies amid two samples
+        (CHROMA_LEFT, "left samples", [142, 122, 145], BLUE),
+        // A sample lies between the two columns that share it
+        (
+            CHROMA_CENTER,
+            "center samples",
+            [170, 115, 109],
+            [114, 129, 180],
+        ),
+    ] {
+        let mut player = Player::new(VideoCodec::H264, clip, ContentScale::FillBounds);
+        player.show_next();
+        assert_points(
+            &player,
+            what,
+            &[
+                ((318, 180), ORANGE),
+                ((319, 180), before_edge),
+                ((320, 180), after_edge),
+                ((321, 180), BLUE),
+            ],
+            4,
+        );
+    }
+}
+
+// VideoToolbox alone decodes 4:4:4.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_surface_keeps_the_color_of_each_column_of_a_444_stream() {
+    const STRIPES: &[u8] = include_bytes!("assets/test_stripes_444.h265");
+    let mut player = Player::new(VideoCodec::Hevc, STRIPES, ContentScale::FillBounds);
+    player.show_next();
+    // Even columns are blue and odd ones orange. A decoder or a surface that takes one color for
+    // two columns shows gray.
+    let blue = [86, 137, 215];
+    let orange = [197, 107, 74];
+    assert_points(
+        &player,
+        "a 4:4:4 stream",
+        &[
+            ((0, 180), blue),
+            ((100, 180), blue),
+            ((101, 180), orange),
+            ((639, 180), orange),
+        ],
+        6,
+    );
 }
 
 #[test]
