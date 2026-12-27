@@ -53,6 +53,25 @@ enum ChildMiss {
     Dirty,
 }
 
+// Whether `settle_children` carries forward `FLAG_READ_INTRINSICS` from the
+// prior measure because an `IntrinsicSize` link hit its inner cache instead of
+// walking children again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadIntrinsicsCarry {
+    Fresh,
+    KeepPrevious,
+}
+
+impl ReadIntrinsicsCarry {
+    #[inline]
+    pub(super) const fn flag_mask(self) -> u32 {
+        match self {
+            Self::Fresh => FLAG_READ_INTRINSICS_THIS_PASS,
+            Self::KeepPrevious => FLAG_READ_INTRINSICS_THIS_PASS | FLAG_READ_INTRINSICS,
+        }
+    }
+}
+
 // Bit flags packed into the upper bits of `LayoutChildMeasureState::revision_and_flags`.
 const REVISION_MASK: u32 = (1 << 16) - 1;
 // Above the 15-bit revision of a layout node's cache: the record of a child
@@ -237,9 +256,9 @@ impl LayoutChildMeasureState {
     // Ends the measure of the parent for the child, which stands at
     // `in_parent` from here on.
     #[inline]
-    pub(super) fn settle(&self, in_parent: InParent) {
+    pub(super) fn settle(&self, in_parent: InParent, read_mask: u32) {
         let current = self.revision_and_flags.get();
-        let read_intrinsics = if (current & FLAG_READ_INTRINSICS_THIS_PASS) != 0 {
+        let read_intrinsics = if (current & read_mask) != 0 {
             FLAG_READ_INTRINSICS
         } else {
             0
@@ -678,8 +697,10 @@ impl LayoutRuntimeState {
         (parent_id, parent_parts): (NodeId, &LayoutParts),
         pass: &LayoutBuilderState,
         mut placements: ChildPlacements<'_>,
+        carry: ReadIntrinsicsCarry,
     ) {
         let context = &pass.context;
+        let read_mask = carry.flag_mask();
         let mut z_index_bits = 0;
         for child in self.child_states() {
             let record = child.record();
@@ -690,13 +711,13 @@ impl LayoutRuntimeState {
                 None
             };
             let Some(offset) = offset else {
-                record.settle(InParent::Nowhere);
+                record.settle(InParent::Nowhere, read_mask);
                 continue;
             };
             let child_id = record.child_id();
             let Some(placement) = placements.of(child_id) else {
                 child.unplace(context);
-                record.settle(InParent::AtOrigin);
+                record.settle(InParent::AtOrigin, read_mask);
                 continue;
             };
             let position = Point {
@@ -705,7 +726,7 @@ impl LayoutRuntimeState {
             };
             child.place_at(parent_id, child_id, position, placement.z_index, context);
             z_index_bits |= placement.z_index.to_bits();
-            record.settle(InParent::Placed);
+            record.settle(InParent::Placed, read_mask);
         }
         // Without the sign: a child at -0.0 stands at 0.0.
         parent_parts

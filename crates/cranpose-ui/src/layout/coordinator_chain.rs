@@ -770,12 +770,12 @@ impl CoordinatorChain {
         }
     }
 
-    pub(super) fn intrinsic_from_index(
+    pub(super) fn intrinsic_range_from_index(
         &self,
         start_index: usize,
         leaf: &DirectIntrinsicLeaf<'_>,
         kind: IntrinsicKind,
-    ) -> f32 {
+    ) -> HeldIntrinsic {
         let len = match &self.nodes {
             CoordinatorNodes::Empty => 0,
             CoordinatorNodes::TwoDirect(_) => 2,
@@ -783,19 +783,19 @@ impl CoordinatorChain {
             _ => 1,
         };
         if start_index >= len {
-            return leaf.intrinsic(kind);
+            return leaf.intrinsic_range(kind);
         }
-        self.intrinsic_from_index_nested(start_index, leaf, kind)
+        self.intrinsic_range_from_index_nested(start_index, leaf, kind)
     }
 
     #[cold]
     #[inline(never)]
-    fn intrinsic_from_index_nested(
+    fn intrinsic_range_from_index_nested(
         &self,
         start_index: usize,
         leaf: &DirectIntrinsicLeaf<'_>,
         kind: IntrinsicKind,
-    ) -> f32 {
+    ) -> HeldIntrinsic {
         static EMPTY_POLICY: super::policies::EmptyMeasurePolicy =
             super::policies::EmptyMeasurePolicy;
         let density = crate::density::density_by_id(self.state.density_id);
@@ -804,6 +804,7 @@ impl CoordinatorChain {
             DirectIntrinsicLeaf::Policy {
                 policy,
                 measurables,
+                ..
             } => CoordinatorFrame::new_local(policy, &scope, measurables),
             DirectIntrinsicLeaf::Zero => {
                 CoordinatorFrame::new_local(&EMPTY_POLICY, &scope, Measurables::empty())
@@ -812,7 +813,7 @@ impl CoordinatorChain {
         self.nodes.with_link(|nodes| {
             let mut link = CoordinatorLink::new(&self.state, nodes, &frame);
             link.index = start_index;
-            link.intrinsic_range_from(kind).size
+            link.intrinsic_range_from(kind)
         })
     }
 

@@ -130,7 +130,7 @@ impl<'a> ChildMeasurableList<'a> {
         let cache = parts.cache();
         let clean = cache.is_clean_for_pass(self.pass.cache_floor);
         if clean {
-            if let Some(hit) = cache.get_intrinsic_range(kind) {
+            if let Some(hit) = cache.intrinsic_range(kind) {
                 return hit;
             }
         } else {

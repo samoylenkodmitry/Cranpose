@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use cranpose_core::{NodeError, NodeId};
-use cranpose_ui_layout::{HeldIntrinsic, Measurables, MeasurePolicy};
+use cranpose_ui_layout::{HeldIntrinsic, Measurables};
 
 use super::{
     LayoutBuilderState, LayoutRuntimeState, ModifierChainInputs,
@@ -13,15 +13,6 @@ use super::{
     layout_child_measure_state::{ChildPass, DeferredParentDataDrop},
 };
 use crate::widgets::nodes::{IntrinsicKind, LayoutNode, LayoutParts};
-
-// The intrinsic size `kind` names, of a measure policy over `measurables`.
-pub(super) fn policy_intrinsic(
-    policy: &dyn MeasurePolicy,
-    measurables: Measurables<'_>,
-    kind: IntrinsicKind,
-) -> f32 {
-    policy.intrinsic_range(measurables, kind).size
-}
 
 #[inline]
 fn runtime_state_intrinsic_range(

@@ -501,6 +501,8 @@ impl LayoutBuilderState {
     // cached intrinsics until reaching one that directly read its child's
     // intrinsics (or a subcompose node, which does not track per-child reads)
     // and therefore has to measure again.
+    #[cold]
+    #[inline(never)]
     fn climb_intrinsics(
         &self,
         mut node: NodeId,

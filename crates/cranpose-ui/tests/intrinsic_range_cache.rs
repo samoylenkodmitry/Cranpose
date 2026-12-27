@@ -556,6 +556,56 @@ fn bottom_up_invalidates_transitive_intrinsic_reader_when_measured_size_stays() 
     );
 }
 
+#[test]
+fn inner_intrinsic_cache_hit_preserves_child_invalidation() {
+    let label_slot = Rc::new(Cell::new(None));
+    let width_slot = Rc::new(Cell::new(None));
+    let ls = Rc::clone(&label_slot);
+    let ws = Rc::clone(&width_slot);
+
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let label = rememberMutableStateOf(|| "short".to_string());
+        let width = rememberMutableStateOf(|| 240.0_f32);
+        ls.set(Some(label));
+        ws.set(Some(width));
+        Box(
+            Modifier::empty().width(width.get()),
+            BoxSpec::default(),
+            move || {
+                emit_weighted_pair(label.get());
+            },
+        );
+    });
+    let label = label_slot.get().expect("label state");
+    let width = width_slot.get().expect("width state");
+
+    // Frame 0 (unclean), Frame 1 (clean miss -> stores inner intrinsic range),
+    // Frame 2 (clean hit inside range -> skips inner walk, must carry forward
+    // FLAG_READ_INTRINSICS on the Row's children).
+    let t0 = layout_composition(&mut composition, VIEWPORT);
+    let h0 = t0.root().rect.height;
+
+    width.set(220.0);
+    while composition.process_invalid_scopes().expect("recompose") {}
+    let t1 = layout_composition(&mut composition, VIEWPORT);
+    assert_eq!(t1.root().rect.height.to_bits(), h0.to_bits());
+
+    width.set(200.0);
+    while composition.process_invalid_scopes().expect("recompose") {}
+    let t2 = layout_composition(&mut composition, VIEWPORT);
+    assert_eq!(t2.root().rect.height.to_bits(), h0.to_bits());
+
+    // Frame 3: child text grows to wrap across multiple lines at the same Row
+    // width. Bottom-up pass must still re-measure Row and grow its height.
+    label.set("alpha beta gamma delta epsilon zeta eta theta iota kappa".to_string());
+    while composition.process_invalid_scopes().expect("recompose") {}
+    let t3 = layout_composition(&mut composition, VIEWPORT);
+    assert!(
+        t3.root().rect.height > h0,
+        "Row height stayed at {h0} after inner-link cache hit and child text growth"
+    );
+}
+
 struct Rng(u64);
 
 impl Rng {

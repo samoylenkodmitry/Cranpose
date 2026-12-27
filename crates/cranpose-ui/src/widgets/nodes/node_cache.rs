@@ -45,6 +45,9 @@ const REVISION_MASK: u32 = (1 << 15) - 1;
 const HAS_CHILDREN_BIT: u32 = 1 << 15;
 const CHILDREN_DIRTY_BIT: u32 = 1 << 16;
 const MODIFIER_DIRTY_BIT: u32 = 1 << 17;
+// Set while `cold.intrinsics` holds cached results for an `IntrinsicSize`
+// modifier link inside this node's chain.
+const HAS_INNER_INTRINSICS_BIT: u32 = 1 << 18;
 const DIRECT_SYNC_MASK: u32 = CHILDREN_DIRTY_BIT | MODIFIER_DIRTY_BIT;
 const INITIAL_SYNC_DIRTY_BITS: u32 = MODIFIER_DIRTY_BIT;
 const ALL_SYNC_DIRTY_BITS: u32 = CHILDREN_DIRTY_BIT | MODIFIER_DIRTY_BIT;
@@ -680,9 +683,17 @@ impl NodeCache {
     // them changed. A parent's earlier read still counts for `has_intrinsics`.
     #[inline]
     pub(crate) fn forget_intrinsics(&self) {
-        if self.flag(INTRINSICS_READ_BIT)
-            && let Some(mut cold) = self.cold.take()
-        {
+        let mask = HAS_INNER_INTRINSICS_BIT | (u32::from(INTRINSICS_READ_BIT) << FLAGS_SHIFT);
+        if (self.revision_and_flags.get() & mask) != 0 {
+            self.clear_cached_intrinsics();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn clear_cached_intrinsics(&self) {
+        self.update_bits(HAS_INNER_INTRINSICS_BIT, 0);
+        if let Some(mut cold) = self.cold.take() {
             cold.intrinsics.clear();
             self.cold.set(Some(cold));
         }
@@ -937,7 +948,7 @@ impl NodeCache {
     }
 
     #[inline]
-    pub(crate) fn get_intrinsic_range(&self, kind: IntrinsicKind) -> Option<HeldIntrinsic> {
+    pub(crate) fn intrinsic_range(&self, kind: IntrinsicKind) -> Option<HeldIntrinsic> {
         if !self.flag(INTRINSICS_READ_BIT) {
             return None;
         }
@@ -950,6 +961,34 @@ impl NodeCache {
     pub(crate) fn store_intrinsic_range(&self, kind: IntrinsicKind, held: HeldIntrinsic) {
         self.update_bits(0, u32::from(INTRINSICS_READ_BIT) << FLAGS_SHIFT);
         self.with_cold(|cold| cold.store_intrinsic_range(kind, held));
+    }
+
+    #[inline]
+    pub(crate) fn inner_intrinsic_range(
+        &self,
+        next: usize,
+        kind: IntrinsicKind,
+    ) -> Option<HeldIntrinsic> {
+        if (self.revision_and_flags.get() & HAS_INNER_INTRINSICS_BIT) == 0 {
+            return None;
+        }
+        let slot = u8::try_from(next).ok().filter(|&s| s > 0 && s < 64)?;
+        let cold = self.cold.take()?;
+        let hit = cold.inner_intrinsic_range(slot, kind);
+        self.cold.set(Some(cold));
+        hit
+    }
+
+    pub(crate) fn store_inner_intrinsic_range(
+        &self,
+        next: usize,
+        kind: IntrinsicKind,
+        held: HeldIntrinsic,
+    ) {
+        if let Some(slot) = u8::try_from(next).ok().filter(|&s| s > 0 && s < 64) {
+            self.update_bits(0, HAS_INNER_INTRINSICS_BIT);
+            self.with_cold(|cold| cold.store_inner_intrinsic_range(slot, kind, held));
+        }
     }
 
     #[inline]
