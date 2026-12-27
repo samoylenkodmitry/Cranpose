@@ -541,7 +541,10 @@ impl FlexMeasurePolicy {
         constraints: Constraints,
         children: &mut [FlexMeasuredChild],
         main_scratch: Option<(&mut Vec<f32>, &mut Vec<f32>)>,
-        placements: &mut Vec<Placement>,
+        (placements, hold): (
+            &mut Vec<Placement>,
+            Option<&mut Option<cranpose_ui_layout::ConstraintsHold>>,
+        ),
     ) -> cranpose_ui_layout::Measurement {
         let bounds = self.get_axis_constraints(constraints);
         let spacing = self.spacing();
@@ -597,7 +600,68 @@ impl FlexMeasurePolicy {
                 }
             }
         }
+        if let Some(out_hold) = hold {
+            let total_main = summary.fixed_main + weighted_main + total_spacing;
+            let actual = crate::modifier::Size {
+                width: container.0,
+                height: container.1,
+            };
+            let natural = crate::modifier::Size {
+                width: total_main,
+                height: summary.max_cross_size,
+            };
+            *out_hold = if summary.weighted_count == 0 && actual == natural {
+                self.measure_hold(measurables, constraints, size)
+            } else {
+                debug_assert!(
+                    self.measure_hold(measurables, constraints, size).is_none(),
+                    "FlexMeasurePolicy skipped a non-None measure_hold"
+                );
+                None
+            };
+        }
         size.into()
+    }
+
+    fn measure_flex_into(
+        &self,
+        measurables: Measurables<'_>,
+        constraints: Constraints,
+        placements: &mut Vec<Placement>,
+        hold: Option<&mut Option<cranpose_ui_layout::ConstraintsHold>>,
+    ) -> cranpose_ui_layout::Measurement {
+        placements.clear();
+        let num_children = measurables.len();
+        if num_children == 0 {
+            let (width, height) = constraints.constrain(0.0, 0.0);
+            let size = crate::modifier::Size { width, height };
+            if let Some(out_hold) = hold {
+                *out_hold = empty_layout_hold(constraints, size);
+            }
+            return size.into();
+        }
+        if num_children <= SMALL_FLEX_CHILDREN {
+            let mut stack = [FlexMeasuredChild::ZERO; SMALL_FLEX_CHILDREN];
+            return self.measure_children_into(
+                measurables,
+                constraints,
+                &mut stack[..num_children],
+                None,
+                (placements, hold),
+            );
+        }
+
+        let mut lists = SpareFlexLists::take();
+        lists.children.resize(num_children, FlexMeasuredChild::ZERO);
+        let result = self.measure_children_into(
+            measurables,
+            constraints,
+            &mut lists.children,
+            Some((&mut lists.main_sizes, &mut lists.main_positions)),
+            (placements, hold),
+        );
+        SpareFlexLists::give(lists);
+        result
     }
 
     fn resolve_container(
@@ -809,34 +873,18 @@ impl MeasurePolicy for FlexMeasurePolicy {
         constraints: Constraints,
         placements: &mut Vec<Placement>,
     ) -> cranpose_ui_layout::Measurement {
-        placements.clear();
-        let num_children = measurables.len();
-        if num_children == 0 {
-            let (width, height) = constraints.constrain(0.0, 0.0);
-            return crate::modifier::Size { width, height }.into();
-        }
-        if num_children <= SMALL_FLEX_CHILDREN {
-            let mut stack = [FlexMeasuredChild::ZERO; SMALL_FLEX_CHILDREN];
-            return self.measure_children_into(
-                measurables,
-                constraints,
-                &mut stack[..num_children],
-                None,
-                placements,
-            );
-        }
+        self.measure_flex_into(measurables, constraints, placements, None)
+    }
 
-        let mut lists = SpareFlexLists::take();
-        lists.children.resize(num_children, FlexMeasuredChild::ZERO);
-        let result = self.measure_children_into(
-            measurables,
-            constraints,
-            &mut lists.children,
-            Some((&mut lists.main_sizes, &mut lists.main_positions)),
-            placements,
-        );
-        SpareFlexLists::give(lists);
-        result
+    fn measure_into_with_hold(
+        &self,
+        _scope: &dyn MeasureScope,
+        measurables: Measurables<'_>,
+        constraints: Constraints,
+        placements: &mut Vec<Placement>,
+        hold: &mut Option<cranpose_ui_layout::ConstraintsHold>,
+    ) -> cranpose_ui_layout::Measurement {
+        self.measure_flex_into(measurables, constraints, placements, Some(hold))
     }
 
     fn min_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {

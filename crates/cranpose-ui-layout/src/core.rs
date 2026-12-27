@@ -314,6 +314,23 @@ pub trait MeasurePolicy: Any {
         None
     }
 
+    /// Runs [`Self::measure_into`] and writes [`Self::measure_hold`] into `hold`.
+    ///
+    /// Built-in policies override this to skip [`Self::measure_hold`] when
+    /// measurement already proves the layout cannot hold for other constraints.
+    fn measure_into_with_hold(
+        &self,
+        scope: &dyn MeasureScope,
+        measurables: Measurables<'_>,
+        constraints: Constraints,
+        placements: &mut Vec<Placement>,
+        hold: &mut Option<crate::ConstraintsHold>,
+    ) -> Measurement {
+        let measurement = self.measure_into(scope, measurables, constraints, placements);
+        *hold = self.measure_hold(measurables, constraints, measurement.size);
+        measurement
+    }
+
     /// Whether this policy may lay its children out otherwise when a child's
     /// parent data goes from `before` to `after`. The default reads all of
     /// it; a policy that reads part of it answers for that part, so a change
