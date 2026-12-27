@@ -40,6 +40,28 @@ fn dates_and_weekdays_follow_the_gregorian_calendar() {
     assert_eq!(CalendarDate::new(2026, 13, 1), None);
 }
 
+#[test]
+fn picked_dates_convert_to_unix_days_across_leap_centuries_and_the_epoch() {
+    for (day, expected) in [
+        (date(1900, 3, 1), -25_508),
+        (date(1969, 12, 31), -1),
+        (date(1970, 1, 1), 0),
+        (date(2000, 2, 29), 11_016),
+        (date(2026, 10, 14), 20_740),
+    ] {
+        assert_eq!(day.unix_days(), expected);
+    }
+    for day in [
+        date(i32::MIN, 1, 1),
+        date(-400, 2, 29),
+        date(0, 2, 29),
+        date(i32::MAX, 12, 31),
+    ] {
+        assert_eq!(CalendarDate::from_unix_days(day.unix_days()), day);
+        assert!((1..=7).contains(&day.weekday()));
+    }
+}
+
 const TODAY: CalendarDate = CalendarDate {
     year: 2026,
     month: 10,

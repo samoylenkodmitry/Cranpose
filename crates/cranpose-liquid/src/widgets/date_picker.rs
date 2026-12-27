@@ -38,6 +38,11 @@ pub struct CalendarDate {
     pub day: u8,
 }
 
+// The Gregorian leap cycle repeats every 400 years. Counting from March
+// places the leap day at the end of each year.
+const DAYS_PER_ERA: i64 = 146_097;
+const UNIX_EPOCH_OFFSET: i64 = 719_468;
+
 impl CalendarDate {
     /// The date, or `None` when the month has no such day.
     pub fn new(year: i32, month: u8, day: u8) -> Option<Self> {
@@ -51,9 +56,9 @@ impl CalendarDate {
     /// clock in its time zone and passes it here.
     pub fn from_unix_days(days: i64) -> Self {
         // Howard Hinnant's civil_from_days.
-        let shifted = days + 719_468;
-        let era = shifted.div_euclid(146_097);
-        let day_of_era = shifted.rem_euclid(146_097);
+        let shifted = days + UNIX_EPOCH_OFFSET;
+        let era = shifted.div_euclid(DAYS_PER_ERA);
+        let day_of_era = shifted.rem_euclid(DAYS_PER_ERA);
         let year_of_era =
             (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
         let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
@@ -68,25 +73,23 @@ impl CalendarDate {
         Self { year, month, day }
     }
 
+    /// The signed number of days since 1970-01-01 for this Gregorian date.
+    /// This is the inverse of [`Self::from_unix_days`] for a valid date.
+    pub fn unix_days(self) -> i64 {
+        // Howard Hinnant's days_from_civil.
+        let year = i64::from(self.year) - i64::from(self.month <= 2);
+        let era = year.div_euclid(400);
+        let year_of_era = year.rem_euclid(400);
+        let month_index = (i64::from(self.month) - 3).rem_euclid(12);
+        let day_of_year = (153 * month_index + 2) / 5 + i64::from(self.day) - 1;
+        let day_of_era = 365 * year_of_era + year_of_era / 4 - year_of_era / 100 + day_of_year;
+        era * DAYS_PER_ERA + day_of_era - UNIX_EPOCH_OFFSET
+    }
+
     /// The day of the week, 1 for Monday through 7 for Sunday.
     pub fn weekday(self) -> u8 {
-        // Sakamoto's method, 0 for Sunday.
-        const OFFSETS: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-        let year = if self.month < 3 {
-            self.year - 1
-        } else {
-            self.year
-        };
-        let sunday_first = (year + year.div_euclid(4) - year.div_euclid(100)
-            + year.div_euclid(400)
-            + OFFSETS[usize::from(self.month - 1)]
-            + i32::from(self.day))
-        .rem_euclid(7);
-        if sunday_first == 0 {
-            7
-        } else {
-            sunday_first as u8
-        }
+        // The Unix epoch was a Thursday.
+        (self.unix_days() + 3).rem_euclid(7) as u8 + 1
     }
 }
 
