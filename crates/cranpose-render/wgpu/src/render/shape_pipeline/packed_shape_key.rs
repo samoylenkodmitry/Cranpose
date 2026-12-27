@@ -7,11 +7,10 @@ use crate::ablation::ShapeAblation;
 // table of pipelines hashes and compares and a later launch reads back, to
 // build the pipeline ahead of its first frame. The program of rounded clips
 // draws flat solid fills under a rect clip too, with the same pixels for
-// less: it takes a fill's inside whole. The dithered rounded path-slice
-// program draws undithered rounded path slices too, with identical pixels
-// (Mali-G76: 24 work regs at 100% occupancy, 1.00 V shortest path, matching
-// the undithered variant while dropping a 58 ms cold WebGL link). Both pairs
-// then share a word.
+// less: it takes a fill's inside whole. On wasm, the dithered rounded
+// path-slice program draws undithered rounded path slices too, with identical
+// pixels, dropping a cold WebGL link; native keeps them apart so Mali-G31 and
+// Mali-G76 do not pay extra fragment cycles when no WebGL link is saved.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct PackedShapeKey(u64);
 
@@ -115,12 +114,13 @@ impl From<ShapePipelineKey> for PackedShapeKey {
             },
             2,
         );
-        // Every draw looks its pipeline up, so both widenings happen in the word:
-        // flat fills under a rect clip widen to rounded clips, and undithered
-        // rounded path slices join the dithered rounded path-slice program.
+        // Every draw looks its pipeline up, so widening happens in the word:
+        // flat fills under a rect clip widen to rounded clips everywhere, and
+        // on wasm undithered rounded path slices join the dithered rounded
+        // path-slice program.
         let flat_fields = bits.bits & FLAT_FILL_FIELDS;
         let widens = flat_fields == CLIPPED_FLAT_FILL;
-        let dithers = flat_fields == UNDITHERED_ROUNDED_SLICE;
+        let dithers = cfg!(target_arch = "wasm32") && flat_fields == UNDITHERED_ROUNDED_SLICE;
         Self(bits.bits + (u64::from(widens) << CLIP_AT) + (u64::from(dithers) << DITHER_AT))
     }
 }

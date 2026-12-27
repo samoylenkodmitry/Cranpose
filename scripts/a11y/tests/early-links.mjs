@@ -2,8 +2,9 @@
 // Opens a page whose document asks early for its module and for the files of its
 // first screen (scripts/web/request_early.sh), in browsers with a WebGPU
 // adapter, without one and without WebGPU. Checks that the app starts, that the
-// document asks for the WebGL programs only where the page draws on WebGL and for
-// the WebGPU pipelines only in a first start that may draw with them, and that
+// document asks for the WebGL programs only where the page draws on WebGL
+// (including a next start whose cached probe recorded no WebGPU adapter) and
+// for the WebGPU pipelines only in a first start that may draw with them, and that
 // the module takes the document's answer about the adapter. An app on
 // WebGPU asks for its own adapter after that answer. After no answer, a wrong
 // one or a late one to the document's request for the programs the page starts
@@ -64,7 +65,7 @@ const DESKTOP = ["Linux", "6.17.0"];
 const WEBGL = "gl";
 const CASES = [
     ["Android without an adapter", { on: ANDROID, gpu: "none" }, ["document"], ["document"], [], WEBGL],
-    ["its next start", { on: ANDROID, gpu: "none", later: true }, [], ["module"], [], WEBGL],
+    ["its next start", { on: ANDROID, gpu: "none", later: true }, [], ["document"], [], WEBGL],
     ["no answer to the document", { on: ANDROID, gpu: "none", answer: NO_ANSWER }, ["document"], ["document", "document"], [], WEBGL],
     ["a wrong answer to the document", { on: ANDROID, gpu: "none", answer: WRONG_ANSWER }, ["document"], ["document", "document"], [], WEBGL],
     ["a late answer to the document", { on: ANDROID, gpu: "none", answer: LATE_ANSWER }, ["document"], ["document"], [], WEBGL],
