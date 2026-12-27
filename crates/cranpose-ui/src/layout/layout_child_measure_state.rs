@@ -512,22 +512,22 @@ impl LayoutParts {
     // The intrinsic size of a child that is a layout node, from its
     // modifier chain and measure policy, without measuring it. `None` for
     // another node type, which measures for it.
-    pub(super) fn layout_intrinsic(
+    pub(super) fn layout_intrinsic_range(
         &self,
         pass: &Rc<LayoutBuilderState>,
         kind: IntrinsicKind,
-    ) -> Option<f32> {
+    ) -> Option<cranpose_ui_layout::HeldIntrinsic> {
         let record = self.record();
         let result = if record.is_layout_node() && self.cache().is_direct_ready() {
-            pass.layout_parts_intrinsic(self, kind).map(Some)
+            pass.layout_parts_intrinsic_range(self, kind).map(Some)
         } else {
-            pass.layout_node_intrinsic(record.child_id(), kind)
+            pass.layout_node_intrinsic_range(record.child_id(), kind)
         };
         match result {
             Ok(value) => value,
             Err(err) => {
                 pass.child_error.record(err);
-                Some(0.0)
+                Some(cranpose_ui_layout::HeldIntrinsic::exact(0.0, kind.cross()))
             }
         }
     }
@@ -578,7 +578,10 @@ impl LayoutParts {
         {
             match miss {
                 ChildMiss::Clean => {
-                    cache.prepare_measure(pass.cache_epoch);
+                    cache.prepare_measure(
+                        pass.cache_epoch,
+                        crate::widgets::nodes::IntrinsicCache::Keep,
+                    );
                     pass.measure_changed_layout_parts(child_id, self, constraints)
                 }
                 ChildMiss::Dirty if cache.is_plain_empty() => {
@@ -586,7 +589,10 @@ impl LayoutParts {
                     pass.measure_changed_layout_parts(child_id, self, constraints)
                 }
                 ChildMiss::Dirty if cache.is_stale_for_pass(pass.cache_floor) => {
-                    cache.prepare_measure(pass.cache_epoch);
+                    cache.prepare_measure(
+                        pass.cache_epoch,
+                        crate::widgets::nodes::IntrinsicCache::Drop,
+                    );
                     pass.measure_changed_layout_parts(child_id, self, constraints)
                 }
                 ChildMiss::Dirty => {

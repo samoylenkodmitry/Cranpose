@@ -63,6 +63,8 @@ impl std::fmt::Debug for TextModifierNode {
 mod cache;
 #[path = "text_modifier_node/element.rs"]
 mod element;
+#[path = "text_modifier_node/intrinsics.rs"]
+mod intrinsics;
 #[path = "text_modifier_node/packed_state.rs"]
 mod packed_state;
 #[path = "text_modifier_node/update.rs"]
@@ -901,6 +903,15 @@ impl LayoutModifierNode for TextModifierNode {
 
     fn max_intrinsic_height(&self, _measurable: &dyn Measurable, width: f32, _density: f32) -> f32 {
         self.intrinsic_height(width)
+    }
+
+    fn intrinsic_range(
+        &self,
+        _measurable: &dyn Measurable,
+        kind: cranpose_ui_layout::IntrinsicKind,
+        _density: f32,
+    ) -> cranpose_ui_layout::HeldIntrinsic {
+        self.intrinsic_size_range(kind)
     }
 }
 

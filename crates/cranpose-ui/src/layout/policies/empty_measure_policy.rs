@@ -84,4 +84,12 @@ impl MeasurePolicy for EmptyMeasurePolicy {
     fn max_intrinsic_height(&self, _measurables: Measurables<'_>, _width: f32) -> f32 {
         0.0
     }
+
+    fn intrinsic_range(
+        &self,
+        _measurables: Measurables<'_>,
+        _kind: cranpose_ui_layout::IntrinsicKind,
+    ) -> cranpose_ui_layout::HeldIntrinsic {
+        cranpose_ui_layout::HeldIntrinsic::any(0.0)
+    }
 }

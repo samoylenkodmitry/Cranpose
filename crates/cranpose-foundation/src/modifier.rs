@@ -382,6 +382,32 @@ pub trait LayoutModifierNode: ModifierNode {
     fn max_intrinsic_height(&self, measurable: &dyn Measurable, width: f32, _density: f32) -> f32 {
         measurable.max_intrinsic_height(width)
     }
+
+    /// Returns the intrinsic size `kind` names together with the cross-axis
+    /// range over which that size holds. The default delegates to the four
+    /// plain intrinsic methods and holds for `kind.cross()` alone.
+    fn intrinsic_range(
+        &self,
+        measurable: &dyn Measurable,
+        kind: cranpose_ui_layout::IntrinsicKind,
+        density: f32,
+    ) -> cranpose_ui_layout::HeldIntrinsic {
+        let size = match kind {
+            cranpose_ui_layout::IntrinsicKind::MinWidth(height) => {
+                self.min_intrinsic_width(measurable, height, density)
+            }
+            cranpose_ui_layout::IntrinsicKind::MaxWidth(height) => {
+                self.max_intrinsic_width(measurable, height, density)
+            }
+            cranpose_ui_layout::IntrinsicKind::MinHeight(width) => {
+                self.min_intrinsic_height(measurable, width, density)
+            }
+            cranpose_ui_layout::IntrinsicKind::MaxHeight(width) => {
+                self.max_intrinsic_height(measurable, width, density)
+            }
+        };
+        cranpose_ui_layout::HeldIntrinsic::exact(size, kind.cross())
+    }
 }
 
 /// Marker trait for draw-specific modifier nodes.

@@ -7,8 +7,8 @@ use std::{
 };
 
 use cranpose_core::NodeId;
-use cranpose_foundation::{NodeCapabilities, PlainIntrinsic, PrepareAt};
-use cranpose_ui_layout::{AlignmentLines, Constraints, Measurables, MeasurePolicy};
+use cranpose_foundation::{NodeCapabilities, PrepareAt};
+use cranpose_ui_layout::{AlignmentLines, Constraints, HeldIntrinsic, Measurables, MeasurePolicy};
 use smallvec::SmallVec;
 
 use super::{
@@ -25,47 +25,12 @@ use super::{
     },
     core::{Measurable, Placeable},
     direct_chain::{DirectEntry, DirectIntrinsicLeaf, DirectMeasure, HeldLinks},
-    policy_intrinsic,
 };
 use crate::{
     modifier::{Point, Rect as GeometryRect, Size},
     modifier_nodes::OffsetElement,
     widgets::nodes::{IntrinsicKind, LayoutNode, MeasuredHold},
 };
-
-/// The intrinsic size `kind` names, of a measurable.
-fn measurable_intrinsic(measurable: &dyn Measurable, kind: IntrinsicKind) -> f32 {
-    match kind {
-        IntrinsicKind::MinWidth(height) => measurable.min_intrinsic_width(height),
-        IntrinsicKind::MaxWidth(height) => measurable.max_intrinsic_width(height),
-        IntrinsicKind::MinHeight(width) => measurable.min_intrinsic_height(width),
-        IntrinsicKind::MaxHeight(width) => measurable.max_intrinsic_height(width),
-    }
-}
-
-/// The intrinsic size `kind` names, of a layout modifier around `wrapped`.
-fn layout_modifier_intrinsic(
-    node: &dyn cranpose_foundation::LayoutModifierNode,
-    wrapped: &dyn Measurable,
-    kind: IntrinsicKind,
-    density: f32,
-) -> f32 {
-    match kind {
-        IntrinsicKind::MinWidth(height) => node.min_intrinsic_width(wrapped, height, density),
-        IntrinsicKind::MaxWidth(height) => node.max_intrinsic_width(wrapped, height, density),
-        IntrinsicKind::MinHeight(width) => node.min_intrinsic_height(wrapped, width, density),
-        IntrinsicKind::MaxHeight(width) => node.max_intrinsic_height(wrapped, width, density),
-    }
-}
-
-fn plain_intrinsic(kind: IntrinsicKind) -> PlainIntrinsic {
-    match kind {
-        IntrinsicKind::MinWidth(height) => PlainIntrinsic::MinWidth(height),
-        IntrinsicKind::MaxWidth(height) => PlainIntrinsic::MaxWidth(height),
-        IntrinsicKind::MinHeight(width) => PlainIntrinsic::MinHeight(width),
-        IntrinsicKind::MaxHeight(width) => PlainIntrinsic::MaxHeight(width),
-    }
-}
 
 pub(super) trait SubcomposeCoordinatorLeaf {
     fn measure_leaf(&self, constraints: Constraints) -> Size;
@@ -371,7 +336,7 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
         }
     }
 
-    fn intrinsic_from(&self, kind: IntrinsicKind) -> f32 {
+    fn intrinsic_range_from(&self, kind: IntrinsicKind) -> HeldIntrinsic {
         let Some(super::coordinator_node::LinkNodeRef { source, .. }) = self.nodes.get(self.index)
         else {
             return match &self.frame.leaf {
@@ -379,23 +344,21 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
                     measure_policy,
                     measurables,
                     ..
-                } => policy_intrinsic(*measure_policy, *measurables, kind),
-                CoordinatorLeaf::Subcompose(_) => 0.0,
+                } => measure_policy.intrinsic_range(*measurables, kind),
+                CoordinatorLeaf::Subcompose(_) => HeldIntrinsic::exact(0.0, kind.cross()),
             };
         };
         let wrapped = self.wrapped();
         let density = self.frame.density;
         match source {
             LinkSource::Node(held) => held.borrow().as_layout_node().map_or_else(
-                || measurable_intrinsic(&wrapped, kind),
-                |layout_node| layout_modifier_intrinsic(layout_node, &wrapped, kind, density),
+                || wrapped.intrinsic_range(kind),
+                |layout_node| layout_node.intrinsic_range(&wrapped, kind, density),
             ),
-            LinkSource::PassThrough => measurable_intrinsic(&wrapped, kind),
+            LinkSource::PassThrough => wrapped.intrinsic_range(kind),
             _ => source.plain_layout_and_words().map_or_else(
-                || measurable_intrinsic(&wrapped, kind),
-                |(layout, words)| {
-                    layout.intrinsic(&words, &wrapped, plain_intrinsic(kind), density)
-                },
+                || wrapped.intrinsic_range(kind),
+                |(layout, words)| layout.intrinsic_range(&words, &wrapped, kind, density),
             ),
         }
     }
@@ -419,19 +382,27 @@ impl Measurable for CoordinatorLink<'_, '_, '_> {
     }
 
     fn min_intrinsic_width(&self, height: f32) -> f32 {
-        self.intrinsic_from(IntrinsicKind::MinWidth(height))
+        self.intrinsic_range_from(IntrinsicKind::MinWidth(height))
+            .size
     }
 
     fn max_intrinsic_width(&self, height: f32) -> f32 {
-        self.intrinsic_from(IntrinsicKind::MaxWidth(height))
+        self.intrinsic_range_from(IntrinsicKind::MaxWidth(height))
+            .size
     }
 
     fn min_intrinsic_height(&self, width: f32) -> f32 {
-        self.intrinsic_from(IntrinsicKind::MinHeight(width))
+        self.intrinsic_range_from(IntrinsicKind::MinHeight(width))
+            .size
     }
 
     fn max_intrinsic_height(&self, width: f32) -> f32 {
-        self.intrinsic_from(IntrinsicKind::MaxHeight(width))
+        self.intrinsic_range_from(IntrinsicKind::MaxHeight(width))
+            .size
+    }
+
+    fn intrinsic_range(&self, kind: IntrinsicKind) -> HeldIntrinsic {
+        self.intrinsic_range_from(kind)
     }
 }
 
@@ -841,7 +812,7 @@ impl CoordinatorChain {
         self.nodes.with_link(|nodes| {
             let mut link = CoordinatorLink::new(&self.state, nodes, &frame);
             link.index = start_index;
-            link.intrinsic_from(kind)
+            link.intrinsic_range_from(kind).size
         })
     }
 
@@ -857,11 +828,16 @@ impl CoordinatorChain {
         })
     }
 
-    // The intrinsic size `kind` names, of the chain around the leaf of
-    // `frame`.
-    pub(super) fn intrinsic(&self, frame: &CoordinatorFrame<'_>, kind: IntrinsicKind) -> f32 {
-        self.nodes
-            .with_link(|nodes| CoordinatorLink::new(&self.state, nodes, frame).intrinsic_from(kind))
+    // The intrinsic size and valid cross-axis range `kind` names, of the chain
+    // around the leaf of `frame`.
+    pub(super) fn intrinsic_range(
+        &self,
+        frame: &CoordinatorFrame<'_>,
+        kind: IntrinsicKind,
+    ) -> HeldIntrinsic {
+        self.nodes.with_link(|nodes| {
+            CoordinatorLink::new(&self.state, nodes, frame).intrinsic_range_from(kind)
+        })
     }
 
     // Notes the measured size of a chain accepted by `single_leaf_layout_node`,
