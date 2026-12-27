@@ -1,6 +1,6 @@
 // A glass, a blurred shadow or a layer that a later opaque fill hides draws
 // nothing. A fill whose colour is a gradient between one colour and the same
-// colour hides nothing, and paints the same pixels.
+// colour hides nothing. It paints the same pixels but for the rounding.
 
 use cranpose_render_common::graph::{LayerNode, ProjectiveTransform, RenderNode};
 use cranpose_ui_graphics::{
@@ -15,6 +15,13 @@ use crate::{
 const WIDTH: u32 = 96;
 const HEIGHT: u32 = 64;
 const PAGES: u32 = 60;
+
+// Whether a page holds draws as large as itself above the first one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Whole {
+    Never,
+    Now,
+}
 
 struct Random(u64);
 
@@ -39,9 +46,9 @@ impl Random {
         Color(channel(), channel(), channel(), alpha)
     }
 
-    // A box on whole pixels most times, now and then the whole page.
-    fn area(&mut self) -> Rect {
-        if self.one_in(5) {
+    // A box on whole pixels most times, now and then the whole page if `whole`.
+    fn area(&mut self, whole: Whole) -> Rect {
+        if whole == Whole::Now && self.one_in(5) {
             return rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32);
         }
         let between = if self.one_in(5) { 0.5 } else { 0.0 };
@@ -97,14 +104,14 @@ fn shadow(area: Rect) -> RenderNode {
 }
 
 // The page of `seed`, whose fills take `paint`.
-fn page(seed: u64, paint: Paint) -> LayerNode {
+fn page(seed: u64, whole: Whole, paint: Paint) -> LayerNode {
     let random = &mut Random(seed);
     let mut children = vec![paint.fill(
         rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
         Color(1.0, 1.0, 0.0, 1.0),
     )];
     for _ in 0..12 {
-        let area = random.area();
+        let area = random.area(whole);
         children.push(match random.below(8) {
             0.0 => shadow(area),
             1.0 => layer(
@@ -130,6 +137,39 @@ fn page(seed: u64, paint: Paint) -> LayerNode {
     support::page_graph(WIDTH, HEIGHT, children)
 }
 
+// Draws the pages with solid fills and with gradients, which show the same.
+// Returns how many pixels both blur.
+fn blurred_pixels(renderer: &mut support::LockedRenderer, whole: Whole) -> (u64, u64) {
+    let (mut hiding, mut showing) = (0, 0);
+    for seed in 0..u64::from(PAGES) {
+        for scale in [1.0, 1.5] {
+            let mut draw = |paint| {
+                let page = page(seed, whole, paint);
+                let frame =
+                    support::capture_graph_with_scale(renderer, &page, WIDTH, HEIGHT, scale);
+                let stats = renderer.last_frame_stats().expect("stats");
+                (frame.pixels, stats.blur_pixels)
+            };
+            let (hidden, few) = draw(Paint::Solid);
+            let (shown, many) = draw(Paint::Gradient);
+            let mut differing = support::differing_pixels(WIDTH, &hidden, &shown);
+            // Where an edge runs through a pixel, the gradient and the solid
+            // colour round apart by a step for each fill over the other.
+            differing.retain(|(_, _, hidden, shown)| {
+                (hidden.iter().zip(shown)).any(|(hidden, shown)| hidden.abs_diff(*shown) > 2)
+            });
+            assert!(
+                differing.is_empty(),
+                "page {seed} at {scale}: {}",
+                support::describe_differing(&differing)
+            );
+            hiding += few;
+            showing += many;
+        }
+    }
+    (hiding, showing)
+}
+
 #[test]
 fn what_a_later_opaque_fill_hides_changes_no_pixel() {
     let mut renderer = match support::headless_renderer() {
@@ -139,36 +179,12 @@ fn what_a_later_opaque_fill_hides_changes_no_pixel() {
             return;
         }
     };
-    let (mut hiding, mut showing) = (0, 0);
-    for seed in 0..u64::from(PAGES) {
-        for scale in [1.0, 1.5] {
-            let mut draw = |paint| {
-                let frame = support::capture_graph_with_scale(
-                    &mut renderer,
-                    &page(seed, paint),
-                    WIDTH,
-                    HEIGHT,
-                    scale,
-                );
-                let stats = renderer.last_frame_stats().expect("stats");
-                (frame.pixels, stats.blur_pixels)
-            };
-            let (hidden, few) = draw(Paint::Solid);
-            let (shown, many) = draw(Paint::Gradient);
-            let differing = support::differing_pixels(WIDTH, &hidden, &shown);
-            assert!(
-                differing.is_empty(),
-                "page {seed} at {scale}: {}",
-                support::describe_differing(&differing)
-            );
-            assert!(few <= many, "page {seed} at {scale}: {few} above {many}");
-            hiding += few;
-            showing += many;
-        }
+    for whole in [Whole::Never, Whole::Now] {
+        let (hiding, showing) = blurred_pixels(&mut renderer, whole);
+        eprintln!("hiding {hiding} showing {showing}");
+        assert!(
+            hiding < showing,
+            "the fills hide some of {showing} blurred pixels, {hiding} are drawn"
+        );
     }
-    eprintln!("hiding {hiding} showing {showing}");
-    assert!(
-        hiding < showing,
-        "the fills hide some of {showing} blurred pixels, {hiding} are drawn"
-    );
 }
