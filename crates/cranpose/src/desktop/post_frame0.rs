@@ -190,6 +190,9 @@ impl App {
         _app: &mut AppShell<WgpuRenderer>,
         probe: OptionsProbe,
     ) -> Option<DesktopAccessibilityBridge> {
+        if self.robot.drives() {
+            _app.set_semantics_enabled(true);
+        }
         #[cfg(target_os = "linux")]
         {
             self.options_probe = Some(probe);

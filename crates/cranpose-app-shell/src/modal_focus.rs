@@ -22,6 +22,7 @@ where
                 .iter()
                 .all(|surface| surface.modal_focus.is_empty())
             && !context.dismissable_popup_open()
+            && !cranpose_ui::modal::has_open_modal()
         {
             return;
         }
