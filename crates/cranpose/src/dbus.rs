@@ -4,14 +4,14 @@
 
 mod address;
 mod connection;
-mod decode;
+pub(crate) mod decode;
 mod encode;
 mod message;
 mod object;
 
 pub(crate) use address::BusAddress;
 pub(crate) use connection::{BusError, Connection, Destination, Sender};
-pub(crate) use decode::{Decoder, Received};
+pub(crate) use decode::Decoder;
 pub(crate) use encode::{Dict, Encode, ObjectPath, Variant};
 pub(crate) use message::{Body, Kind, Message};
 pub(crate) use object::{

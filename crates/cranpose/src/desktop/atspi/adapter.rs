@@ -31,7 +31,7 @@ impl PlatformAdapter {
                 deactivation: Box::new(deactivation),
             }),
         });
-        Bridge::of_app().open(Arc::clone(&served));
+        Bridge::of_app().open(&served);
         Self(served)
     }
 
@@ -88,23 +88,23 @@ impl Served {
         lock(&self.tree)
     }
 
-    fn activate(&self, news: News) {
-        {
+    // Brings the window to what the app's bus is now. It looks at the bus with
+    // its own tree locked, so of two calls at once the later one sees the
+    // newer bus.
+    fn follow(&self, bridge: &Bridge) {
+        let before = {
             let mut tree = self.tree();
-            if !matches!(tree.phase, Phase::Unwanted) {
-                return;
-            }
-            tree.phase = Phase::Wanted(news);
-        }
-        if let Some(update) = lock(&self.reader).activation.request_initial_tree() {
-            self.tree().update(self.id, || update);
-        }
-    }
-
-    fn deactivate(&self) {
-        let phase = std::mem::replace(&mut self.tree().phase, Phase::Unwanted);
-        if !matches!(phase, Phase::Unwanted) {
+            let phase = match (&tree.phase, bridge.news()) {
+                (Phase::Unwanted, Some(news)) => Phase::Wanted(news),
+                (Phase::Wanted(_) | Phase::Shown(_), None) => Phase::Unwanted,
+                _ => return,
+            };
+            std::mem::replace(&mut tree.phase, phase)
+        };
+        if !matches!(before, Phase::Unwanted) {
             lock(&self.reader).deactivation.deactivate_accessibility();
+        } else if let Some(update) = lock(&self.reader).activation.request_initial_tree() {
+            self.tree().update(self.id, || update);
         }
     }
 }
@@ -196,12 +196,13 @@ impl Bridge {
         })
     }
 
-    fn open(&self, window: Arc<Served>) {
-        let mut windows = lock(&self.windows);
-        if let Some(bus) = &windows.bus {
-            window.activate(bus.news());
-        }
-        windows.open.push(window);
+    fn open(&self, window: &Arc<Served>) {
+        lock(&self.windows).open.push(Arc::clone(window));
+        window.follow(self);
+    }
+
+    fn news(&self) -> Option<News> {
+        lock(&self.windows).bus.as_ref().map(AccessibilityBus::news)
     }
 
     fn close(&self, id: usize) {
@@ -236,13 +237,13 @@ impl Bridge {
                     .map_err(|error| log::warn!("accessibility: no bus to join: {error}"))
                     .ok()
             });
-        let mut windows = lock(&self.windows);
-        windows.bus = bus;
-        for window in &windows.open {
-            match &windows.bus {
-                Some(bus) => window.activate(bus.news()),
-                None => window.deactivate(),
-            }
+        let open = {
+            let mut windows = lock(&self.windows);
+            windows.bus = bus;
+            windows.open.clone()
+        };
+        for window in open {
+            window.follow(self);
         }
     }
 }

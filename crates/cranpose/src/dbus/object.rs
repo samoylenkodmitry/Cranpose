@@ -19,6 +19,7 @@ pub(crate) enum Access {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Change {
     Told,
+    #[cfg(any(feature = "media-backend", test))]
     Silent,
 }
 
@@ -326,6 +327,7 @@ impl Change {
         match self {
             // What D-Bus takes for granted.
             Self::Told => "",
+            #[cfg(any(feature = "media-backend", test))]
             Self::Silent => {
                 "      <annotation name=\"org.freedesktop.DBus.Property.EmitsChangedSignal\" \
                  value=\"false\"/>\n"

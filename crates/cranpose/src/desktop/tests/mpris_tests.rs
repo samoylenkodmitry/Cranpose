@@ -4,7 +4,7 @@ use cranpose_services::{
 };
 
 use super::*;
-use crate::dbus::{Destination, Received};
+use crate::dbus::{Destination, decode::Received};
 
 #[test]
 fn an_app_name_becomes_one_bus_name_element() {

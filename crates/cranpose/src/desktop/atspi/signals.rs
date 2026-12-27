@@ -1,6 +1,5 @@
 use accesskit_atspi_common::{
-    CacheEvent, DocumentEvent, Event, NodeIdOrRoot, ObjectEvent, PlatformNode, Property,
-    WindowEvent,
+    CacheEvent, Event, NodeIdOrRoot, ObjectEvent, PlatformNode, Property, WindowEvent,
 };
 
 use super::{
@@ -63,7 +62,7 @@ fn cache_signal(name: &str, about: impl Encode) -> Message {
 }
 
 // The signal of `event` in the window `window`, or `None` for an object to
-// cache, whose signal `added` makes.
+// cache, whose signal `added` makes, and for a document, which no window has.
 pub(super) fn of_event(bus_name: &str, window: usize, event: Event) -> Option<Message> {
     let object = |id| ObjectId::in_window(window, id);
     let node = |id| object(NodeIdOrRoot::Node(id));
@@ -85,17 +84,10 @@ pub(super) fn of_event(bus_name: &str, window: usize, event: Event) -> Option<Me
             let interface = "org.a11y.atspi.Event.Window";
             Details::of(Variant::new(name)).signal(node(target), interface, signal)
         }
-        Event::Document {
-            target,
-            event: DocumentEvent::LoadComplete,
-        } => {
-            let interface = "org.a11y.atspi.Event.Document";
-            Details::none().signal(node(target), interface, "LoadComplete")
-        }
         Event::Cache(CacheEvent::Removed(gone)) => {
             cache_signal("RemoveAccessible", node(gone).at(bus_name))
         }
-        Event::Cache(CacheEvent::Added(_)) => return None,
+        Event::Cache(CacheEvent::Added(_)) | Event::Document { .. } => return None,
     })
 }
 

@@ -12,7 +12,7 @@ use super::{
     capture_files::{shot_path, write_rgba_png},
     threaded_capture::{self, Region},
 };
-use crate::dbus::{BusAddress, BusError, Connection, Destination, Dict, Received, Variant};
+use crate::dbus::{BusAddress, BusError, Connection, Destination, Dict, Variant, decode::Received};
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const REQUEST: &str = "org.freedesktop.portal.Request";

@@ -8,7 +8,7 @@ use std::{
     thread::JoinHandle,
 };
 
-use super::*;
+use super::{decode::Received, *};
 
 const NAME: &str = "io.cranpose.Test";
 const PATH: &str = "/io/cranpose/Test";

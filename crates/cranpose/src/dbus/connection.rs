@@ -25,13 +25,6 @@ const BUS: Destination<'_> = Destination {
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const CHANGED: &str = "PropertiesChanged";
 
-// `RequestName` with these takes the name from an owner that allows it and
-// does not wait in a queue for one that does not.
-const REPLACE_EXISTING: u32 = 2;
-const DO_NOT_QUEUE: u32 = 4;
-const PRIMARY_OWNER: u32 = 1;
-const ALREADY_OWNER: u32 = 4;
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum BusError {
     #[error("the bus connection failed: {0}")]
@@ -118,7 +111,14 @@ impl Connection {
 
     // Asks for the well-known name `name`. False says that another client
     // owns it.
+    #[cfg(any(feature = "media-backend", test))]
     pub(crate) fn request_name(&mut self, name: &str) -> Result<bool, BusError> {
+        // These take the name from an owner that allows it and do not wait in
+        // a queue for one that does not.
+        const REPLACE_EXISTING: u32 = 2;
+        const DO_NOT_QUEUE: u32 = 4;
+        const PRIMARY_OWNER: u32 = 1;
+        const ALREADY_OWNER: u32 = 4;
         let flags = REPLACE_EXISTING | DO_NOT_QUEUE;
         let (answer,): (u32,) = self.call(BUS, "RequestName", &(name, flags))?.read()?;
         Ok(matches!(answer, PRIMARY_OWNER | ALREADY_OWNER))

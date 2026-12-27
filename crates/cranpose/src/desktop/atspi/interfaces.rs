@@ -8,7 +8,6 @@ use crate::dbus::{Answer, Body, Decoder, Encode, Interface, Refusal, Variant};
 
 mod accessible;
 mod controls;
-mod documents;
 mod places;
 mod text;
 
@@ -87,13 +86,13 @@ pub(super) fn state_words(states: StateSet) -> Vec<u32> {
     vec![u32::from_le_bytes(low), u32::from_le_bytes([a, b, c, d])]
 }
 
-static ALL: [(Kind, &Interface<ServedNode>); 10] = [
+// A window has no document and no link with an address, so nothing serves the
+// interfaces of these.
+static ALL: [(Kind, &Interface<ServedNode>); 8] = [
     (Kind::Accessible, &accessible::ACCESSIBLE),
     (Kind::Action, &controls::ACTION),
     (Kind::Component, &places::COMPONENT),
-    (Kind::Document, &documents::DOCUMENT),
     (Kind::EditableText, &text::EDITABLE_TEXT),
-    (Kind::Hyperlink, &documents::HYPERLINK),
     (Kind::Image, &places::IMAGE),
     (Kind::Selection, &controls::SELECTION),
     (Kind::Text, &text::TEXT),
