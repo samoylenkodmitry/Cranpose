@@ -9,7 +9,7 @@ use cranpose_ui::{
     Brush, Color, TextStyle,
     text::{RangeStyle, SharedTextStyle, SpanStyle, TextDecoration, TextDrawStyle, TextMotion},
 };
-use cranpose_ui_graphics::FxHasher;
+use cranpose_ui_graphics::{FxHasher, float::is_finite_positive};
 
 use crate::glyph_reach::InkSpread;
 
@@ -65,7 +65,7 @@ impl TextPaint {
             && span_style.brush.is_none()
             && !matches!(
                 span_style.draw_style,
-                Some(TextDrawStyle::Stroke { width }) if width.is_finite() && width > 0.0
+                Some(TextDrawStyle::Stroke { width }) if is_finite_positive(width)
             )
             && !span_paint.foreground;
         let color = resolve_text_color_without_gradient_fallback(style, Color::WHITE);

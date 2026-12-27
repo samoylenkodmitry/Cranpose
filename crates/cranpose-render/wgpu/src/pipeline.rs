@@ -19,7 +19,7 @@ use cranpose_ui::text::{
 use cranpose_ui::{TextOverflow, measure_text, prepare_text_layout};
 use cranpose_ui_graphics::{
     BlendMode, Color, DrawPrimitive, GraphicsLayer, Point, Rect, RenderEffect, RuntimeShader,
-    TileMode,
+    TileMode, float::is_finite_positive,
 };
 
 use crate::{
@@ -111,7 +111,7 @@ struct GpuTextMaterialBatch {
 }
 
 fn stroke_effect_padding_local(stroke_width_local: f32) -> f32 {
-    if !stroke_width_local.is_finite() || stroke_width_local <= 0.0 {
+    if !is_finite_positive(stroke_width_local) {
         return 0.0;
     }
     stroke_width_local * 0.5 + GPU_TEXT_STROKE_EFFECT_EDGE_PAD
@@ -143,7 +143,7 @@ fn gpu_text_material_for_style(
     (fallback_color, layer_paint): (Color, &LayerPaint),
 ) -> GpuTextMaterial {
     let draw_mode = match text_style.span_style.draw_style {
-        Some(TextDrawStyle::Stroke { width }) if width.is_finite() && width > 0.0 => {
+        Some(TextDrawStyle::Stroke { width }) if is_finite_positive(width) => {
             GpuTextDrawMode::Stroke { width }
         }
         _ => GpuTextDrawMode::Fill,
@@ -168,11 +168,7 @@ fn build_gpu_text_effect(
     material: &GpuTextMaterial,
     text_rect: Rect,
 ) -> Option<(RenderEffect, Rect)> {
-    if !text_rect.width.is_finite()
-        || !text_rect.height.is_finite()
-        || text_rect.width <= 0.0
-        || text_rect.height <= 0.0
-    {
+    if !is_finite_positive(text_rect.width) || !is_finite_positive(text_rect.height) {
         return None;
     }
 
@@ -346,7 +342,7 @@ fn gpu_text_effect_for_style(
     );
     let uses_stroke = matches!(
         text_style.span_style.draw_style,
-        Some(TextDrawStyle::Stroke { width }) if width.is_finite() && width > 0.0
+        Some(TextDrawStyle::Stroke { width }) if is_finite_positive(width)
     );
     if !uses_non_solid_brush && !uses_stroke {
         return None;

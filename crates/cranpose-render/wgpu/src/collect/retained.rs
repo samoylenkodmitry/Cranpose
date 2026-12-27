@@ -9,7 +9,7 @@ use cranpose_render_common::{
     primitive_emit::resolve_clip,
     scene_store::{ItemRef, LayerRef, OwnedLeaf, Reach},
 };
-use cranpose_ui_graphics::{Point, Rect};
+use cranpose_ui_graphics::{Point, Rect, float::is_finite_positive};
 
 use super::{
     LayerMotion, Visit, WalkContext, WalkSettings, collect_child, collect_inline,
@@ -489,7 +489,7 @@ fn eligible_member<'a>(
 }
 
 fn bounds_within_viewport(bounds: Rect, viewport: (u32, u32), root_scale: f32) -> bool {
-    if !root_scale.is_finite() || root_scale <= 0.0 {
+    if !is_finite_positive(root_scale) {
         return false;
     }
     let right = (bounds.x + bounds.width) * root_scale + VIEWPORT_EDGE_MARGIN_PX;

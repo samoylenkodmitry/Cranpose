@@ -3,7 +3,7 @@
 // pixel independent of blur radius, with zero unsafe code and lazy allocation
 // only when a scene actually draws a backdrop blur.
 
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::{float::is_finite_positive, whole};
 
 use super::{ClipBounds, Target, clip_rect_to_window, row_runs::RoundedFill};
 use crate::scene::BackdropBlurDraw;
@@ -14,7 +14,7 @@ pub(crate) const MAX_BLUR_RADIUS: u32 = 64;
 // Splits a positive blur radius across up to three box passes so the total
 // combined support equals the clamped radius.
 pub(crate) fn blur_box_radii(radius: f32) -> [u32; 3] {
-    if !radius.is_finite() || radius <= 0.0 {
+    if !is_finite_positive(radius) {
         return [0; 3];
     }
     let clamped = whole::round(radius).clamp(1.0, MAX_BLUR_RADIUS as f32);

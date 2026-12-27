@@ -30,6 +30,8 @@
 //! holds no knots and `sp_to_dp` is the multiplication again — which is what
 //! those platforms actually do.
 
+use cranpose_ui_graphics::float::is_finite_positive;
+
 /// How many knots a curve keeps.
 ///
 /// The platform's own table has ten, and collapsing the points that sit on a
@@ -206,7 +208,7 @@ fn compress(samples: &[(f32, f32)]) -> Option<Vec<(f32, f32)>> {
     }
     let mut previous_sp = 0.0f32;
     for (sp, dp) in samples {
-        if !sp.is_finite() || !dp.is_finite() || *sp <= previous_sp || *dp <= 0.0 {
+        if !sp.is_finite() || *sp <= previous_sp || !is_finite_positive(*dp) {
             return None;
         }
         previous_sp = *sp;

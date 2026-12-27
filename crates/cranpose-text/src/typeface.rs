@@ -4,6 +4,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
+use cranpose_ui_graphics::float::is_finite_positive;
 use foldhash::fast::FixedState;
 use read_fonts::{
     FontRef, TableProvider,
@@ -388,7 +389,7 @@ impl Typeface {
     // either end; zero for a font without a `trak` table.
     pub(crate) fn tracking(&self, size: f32) -> f32 {
         let track = &self.0.tracking;
-        if track.is_empty() || !size.is_finite() || size <= 0.0 {
+        if track.is_empty() || !is_finite_positive(size) {
             return 0.0;
         }
         self.tracked(size)

@@ -5,7 +5,7 @@ use std::{
 };
 
 use cranpose_core::{collections::bounded_lru::BoundedLruCache, hash::default as default_hash};
-use cranpose_ui_graphics::{Rect, whole};
+use cranpose_ui_graphics::{Rect, float::is_finite_positive, whole};
 
 use super::{
     GlyphDrawCmd, GlyphExtent, GlyphInstance, GlyphInstances, GlyphQuads, TargetRect, TurnedGlyph,
@@ -113,7 +113,7 @@ impl GlyphRunBounds {
         viewport: ViewportUniformParams,
         root_scale: f32,
     ) -> bool {
-        if self.min[0] > self.max[0] || !root_scale.is_finite() || root_scale <= 0.0 {
+        if self.min[0] > self.max[0] || !is_finite_positive(root_scale) {
             return false;
         }
         let left = (source_raster_rect.x + self.min[0] as f32) / root_scale;
@@ -787,7 +787,7 @@ fn visible_logical_rect(
     viewport: ViewportUniformParams,
     root_scale: f32,
 ) -> Option<Rect> {
-    if !root_scale.is_finite() || root_scale <= 0.0 {
+    if !is_finite_positive(root_scale) {
         return None;
     }
     let viewport_rect = viewport.scene_rect(root_scale);

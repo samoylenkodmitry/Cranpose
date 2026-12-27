@@ -2,7 +2,7 @@ use cranpose_ui::text::{AnnotatedString, SharedTextStyle, TextStyle, drawn_text_
 use cranpose_ui_graphics::{
     ArcGeometry, BlendMode, Brush, Color, ColorFilter, CornerRadii, DrawPrimitive, GraphicsLayer,
     ImageBitmap, ImageSampling, LineGeometry, Point, Rect, RoundedCornerShape, ShadowPrimitive,
-    Stroke, TextPrimitive, Trapezoid, arc_band, inflate_rect,
+    Stroke, TextPrimitive, Trapezoid, arc_band, float::is_finite_positive, inflate_rect,
 };
 
 use crate::{
@@ -561,7 +561,7 @@ fn text_draw_params(
         return None;
     }
     let scale = layer_uniform_scale(layer);
-    if !scale.is_finite() || scale <= 0.0 {
+    if !is_finite_positive(scale) {
         return None;
     }
     let mut text_style = drawn_text_style(&text.style);

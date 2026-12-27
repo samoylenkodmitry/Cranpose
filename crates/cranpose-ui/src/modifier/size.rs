@@ -1,3 +1,4 @@
+use cranpose_ui_graphics::float::is_finite_positive;
 use cranpose_ui_layout::IntrinsicSize;
 
 use super::{
@@ -232,5 +233,5 @@ impl Modifier {
 
 /// A finite side of a size bound; an infinite or zero bound is no bound.
 fn bound(value: f32) -> Option<f32> {
-    (value.is_finite() && value > 0.0).then_some(value)
+    is_finite_positive(value).then_some(value)
 }

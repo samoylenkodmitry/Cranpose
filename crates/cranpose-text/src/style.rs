@@ -1,6 +1,6 @@
 use std::hash::{Hash, Hasher};
 
-use cranpose_ui_graphics::{Brush, Color, FxHasher, RenderHash};
+use cranpose_ui_graphics::{Brush, Color, FxHasher, RenderHash, float::is_finite_positive};
 /// The line-height policy lives with the drawing-side text types, because a
 /// [`DrawScope`](cranpose_ui_graphics::DrawScope) has to be able to name it too:
 /// a run drawn through a canvas and a `Text` composable on the same screen must
@@ -314,14 +314,14 @@ impl SpanStyle {
     /// A `default_size` that is not positive and finite counts as
     /// [`cranpose_ui_graphics::DEFAULT_FONT_SIZE`].
     pub fn resolve_font_size(&self, default_size: f32) -> f32 {
-        let fallback = if default_size.is_finite() && default_size > 0.0 {
+        let fallback = if is_finite_positive(default_size) {
             default_size
         } else {
             cranpose_ui_graphics::DEFAULT_FONT_SIZE
         };
         match self.font_size {
-            TextUnit::Sp(value) if value.is_finite() && value > 0.0 => value,
-            TextUnit::Em(value) if value.is_finite() && value > 0.0 => value * fallback,
+            TextUnit::Sp(value) if is_finite_positive(value) => value,
+            TextUnit::Em(value) if is_finite_positive(value) => value * fallback,
             _ => fallback,
         }
     }
@@ -524,14 +524,14 @@ impl TextStyle {
     /// as is and a positive `Em` one multiplies the font size. Otherwise the result is
     /// `natural_line_height`, or the font size when that is not positive and finite.
     pub fn resolve_line_height(&self, default_size: f32, natural_line_height: f32) -> f32 {
-        let fallback = if natural_line_height.is_finite() && natural_line_height > 0.0 {
+        let fallback = if is_finite_positive(natural_line_height) {
             natural_line_height
         } else {
             self.resolve_font_size(default_size)
         };
         match self.paragraph_style.line_height {
-            TextUnit::Sp(value) if value.is_finite() && value > 0.0 => value,
-            TextUnit::Em(value) if value.is_finite() && value > 0.0 => {
+            TextUnit::Sp(value) if is_finite_positive(value) => value,
+            TextUnit::Em(value) if is_finite_positive(value) => {
                 value * self.resolve_font_size(default_size)
             }
             _ => fallback,

@@ -1,4 +1,4 @@
-use cranpose_ui_graphics::{Rect, RenderEffect, SubstrateSpec};
+use cranpose_ui_graphics::{Rect, RenderEffect, SubstrateSpec, float::is_finite_positive};
 
 /// The most taps a blur pass takes on one side of a pixel; a kernel wider
 /// than this in scratch texels truncates there.
@@ -111,7 +111,7 @@ pub fn blur_reach_px(radius_px: f32) -> f32 {
 /// [`blur_reach_px`] in logical pixels for a blur of `blur_radius` logical
 /// pixels drawn at `scale` device pixels per logical pixel.
 pub fn blur_reach(blur_radius: f32, scale: f32) -> f32 {
-    let scale = if scale.is_finite() && scale > 0.0 {
+    let scale = if is_finite_positive(scale) {
         scale
     } else {
         1.0
@@ -122,7 +122,7 @@ pub fn blur_reach(blur_radius: f32, scale: f32) -> f32 {
 /// An upper bound on [`blur_reach`] for every finite scale at least
 /// `minimum_scale`. A nonpositive or nonfinite minimum has no finite bound.
 pub fn blur_reach_for_minimum_scale(blur_radius: f32, minimum_scale: f32) -> f32 {
-    if !minimum_scale.is_finite() || minimum_scale <= 0.0 {
+    if !is_finite_positive(minimum_scale) {
         return f32::INFINITY;
     }
 

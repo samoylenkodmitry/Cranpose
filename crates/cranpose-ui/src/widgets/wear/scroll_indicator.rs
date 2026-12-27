@@ -14,7 +14,7 @@
 //! of stopping at one round cap's width.
 
 use cranpose_core::NodeId;
-use cranpose_ui_graphics::{DrawScope, Stroke, StrokeCap};
+use cranpose_ui_graphics::{DrawScope, Stroke, StrokeCap, float::is_finite_positive};
 
 use crate::{
     composable,
@@ -94,7 +94,7 @@ impl ScrollIndicatorSpec {
 pub fn indicator_for_scaling_list(state: &WearScalingListState) -> Option<IndicatorGeometry> {
     let info = state.layout_info();
     let travel = info.travel();
-    if !travel.is_finite() || travel <= 0.0 || !info.viewport.is_finite() || info.viewport <= 0.0 {
+    if !is_finite_positive(travel) || !is_finite_positive(info.viewport) {
         return None;
     }
     state.with_indicator_list(|thumb, list| {
@@ -144,7 +144,7 @@ pub fn draw_scroll_indicator(
 ) {
     let size = scope.size();
     let radius = size.width.min(size.height) * 0.5;
-    if radius <= 0.0 || !radius.is_finite() || spec.alpha <= 0.0 {
+    if !is_finite_positive(radius) || spec.alpha <= 0.0 {
         return;
     }
     let centre = Point {

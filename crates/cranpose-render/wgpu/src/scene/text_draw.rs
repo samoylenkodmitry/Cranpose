@@ -174,7 +174,8 @@ const _: () = assert!(size_of::<TextDraw>() <= 128, "TextDraw stays at most 128 
 
 impl TextDraw {
     // Fast constructor for a plain text draw whose color is quantized to
-    // 8-bit sRGB directly without an intermediate float round-trip.
+    // 8-bit sRGB directly without an intermediate float round-trip. `paint`
+    // is the paint of `node`.
     pub(crate) fn plain_srgb8(
         node: &cranpose_render_common::graph::TextPrimitiveNode,
         paint: &TextPaint,
@@ -229,7 +230,7 @@ impl TextDraw {
             rect,
             clip_rect,
             snap_origin,
-            font_size: node.font_size(),
+            font_size: paint.font_size,
             color_rgba8,
             flags,
         }

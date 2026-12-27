@@ -3,7 +3,7 @@
 
 use cranpose_text::{SynthesizedStyle, TextLayout};
 use cranpose_ui::text::{RangeStyle, Shadow, SpanStyle, TextDrawStyle, TextStyle};
-use cranpose_ui_graphics::{Rect, whole};
+use cranpose_ui_graphics::{Rect, float::is_finite_positive, whole};
 
 use crate::{
     geometry::blur_reach_for_minimum_scale,
@@ -95,7 +95,7 @@ fn shadow_reach(shadow: Shadow) -> f32 {
 // for filled glyphs.
 fn stroke_width(style: &SpanStyle) -> f32 {
     match style.draw_style {
-        Some(TextDrawStyle::Stroke { width }) if width.is_finite() && width > 0.0 => width,
+        Some(TextDrawStyle::Stroke { width }) if is_finite_positive(width) => width,
         _ => 0.0,
     }
 }

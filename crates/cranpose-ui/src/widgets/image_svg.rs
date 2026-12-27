@@ -1,3 +1,4 @@
+use cranpose_ui_graphics::float::is_finite_positive;
 use tiny_skia::{
     FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect as SkiaRect, Stroke,
     Transform,
@@ -226,7 +227,7 @@ impl SvgColor {
 
 // A side of a raster in whole pixels, for a positive length that fits.
 pub(super) fn raster_axis(value: f32) -> Result<u32, SvgPainterError> {
-    if !value.is_finite() || value <= 0.0 {
+    if !is_finite_positive(value) {
         return Err(SvgPainterError::InvalidRasterDimensions);
     }
 

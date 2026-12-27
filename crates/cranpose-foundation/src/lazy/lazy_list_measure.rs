@@ -6,6 +6,7 @@
 
 use std::{collections::VecDeque, convert::Infallible};
 
+use cranpose_ui_graphics::float::is_finite_positive;
 use cranpose_ui_layout::Axis;
 
 use super::{
@@ -777,7 +778,7 @@ fn adaptive_scroll_beyond_bounds_item_count(
             base_count
         };
     }
-    let item_extent = if average_item_size.is_finite() && average_item_size > 0.0 {
+    let item_extent = if is_finite_positive(average_item_size) {
         average_item_size
     } else {
         DEFAULT_ITEM_SIZE_ESTIMATE

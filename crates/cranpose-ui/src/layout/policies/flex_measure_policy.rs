@@ -1,4 +1,4 @@
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::{float::is_finite_positive, whole};
 use cranpose_ui_layout::{
     Axis, Constraints, FlexParentData, MeasurePolicy, MeasureResult, MeasureScope, ParentData,
     Placement, bias_offset,
@@ -643,8 +643,7 @@ impl FlexMeasurePolicy {
         if alignment == CrossAxisAlignment::Start
             && container_cross.is_finite()
             && child.cross.is_finite()
-            && self.density > 0.0
-            && self.density.is_finite()
+            && is_finite_positive(self.density)
         {
             return 0.0;
         }

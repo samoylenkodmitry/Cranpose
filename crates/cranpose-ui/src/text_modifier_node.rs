@@ -9,6 +9,7 @@ use cranpose_foundation::{
     ModifierNodeContext, NodeCapabilities, NodeHandle, NodeState, SemanticsConfiguration,
     SemanticsNode, Size, WeakNodeHandle,
 };
+use cranpose_ui_graphics::float::is_finite_positive;
 
 use crate::{
     density::{Density, density_by_id},
@@ -664,10 +665,7 @@ impl TextModifierNode {
     // `finalConstraints` read the min and the max width, and a text that
     // scales down fits the max height.
     fn bounds(&self, constraints: Constraints) -> TextBounds {
-        let max_height = if self.is_scale_down()
-            && constraints.max_height.is_finite()
-            && constraints.max_height > 0.0
-        {
+        let max_height = if self.is_scale_down() && is_finite_positive(constraints.max_height) {
             constraints.max_height
         } else {
             f32::INFINITY
@@ -919,7 +917,7 @@ fn measure_text_node_leaf(
 // The max width an intrinsic height is asked at; a width that is not positive
 // and finite is no limit.
 fn intrinsic_width(width: f32) -> f32 {
-    if width.is_finite() && width > 0.0 {
+    if is_finite_positive(width) {
         width
     } else {
         f32::INFINITY

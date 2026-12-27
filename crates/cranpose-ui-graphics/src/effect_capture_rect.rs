@@ -1,4 +1,4 @@
-use crate::{Rect, RenderEffect};
+use crate::{Rect, RenderEffect, float::is_finite_positive};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ShaderPadding {
@@ -81,7 +81,7 @@ pub fn effect_capture_rect(
     layer_rect: Rect,
     scale: f32,
 ) -> Rect {
-    let scale = if scale.is_finite() && scale > 0.0 {
+    let scale = if is_finite_positive(scale) {
         scale
     } else {
         1.0

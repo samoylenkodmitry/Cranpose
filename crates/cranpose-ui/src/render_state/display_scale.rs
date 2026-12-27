@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use cranpose_core::RuntimeHandle;
+use cranpose_ui_graphics::float::is_finite_positive;
 
 use super::{
     AppContext, AppContextId, current_app_context, require_current_app_context, with_render_state,
@@ -160,7 +161,7 @@ impl AppContext {
 }
 
 pub(super) fn normalize_density(density: f32) -> f32 {
-    if density.is_finite() && density > 0.0 {
+    if is_finite_positive(density) {
         density
     } else {
         1.0
@@ -168,7 +169,7 @@ pub(super) fn normalize_density(density: f32) -> f32 {
 }
 
 fn normalize_font_scale(scale: f32) -> f32 {
-    if scale.is_finite() && scale > 0.0 {
+    if is_finite_positive(scale) {
         scale.clamp(MIN_FONT_SCALE, MAX_FONT_SCALE)
     } else {
         1.0

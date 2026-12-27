@@ -17,7 +17,7 @@
 
 use crate::{
     Point, Rect,
-    float::{all_finite, at_least, at_most, within},
+    float::{all_finite, at_least, at_most, is_finite_positive, within},
 };
 
 /// Shape of the two ends of an open stroked path (an arc, today).
@@ -508,7 +508,7 @@ pub fn arc_band(radius: f32, inner_radius: f32, stroke: Option<Stroke>) -> (f32,
 
 /// Grows `rect` by `amount` on every side, clamping to a non-negative size.
 pub fn inflate_rect(rect: Rect, amount: f32) -> Rect {
-    if !amount.is_finite() || amount <= 0.0 {
+    if !is_finite_positive(amount) {
         return rect;
     }
     Rect {
@@ -572,7 +572,7 @@ impl LineGeometry {
 
     /// Whether a stroke `half_width` across on each side draws anything.
     pub(crate) fn width_draws(half_width: f32) -> bool {
-        half_width > 0.0 && half_width.is_finite()
+        is_finite_positive(half_width)
     }
 
     /// The midpoint, unit direction and half length coverage is measured

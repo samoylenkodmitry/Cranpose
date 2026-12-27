@@ -6,7 +6,7 @@ use crate::{
     ArcGeometry, BlendMode, Brush, Color, CornerRadii, DrawPrimitive, GroupMarker, LineGeometry,
     Point, Rect, ShapeRecordBody, ShapeRecordCurve, SliceSide, Stroke, StrokeCap, StrokeJoin, TAU,
     TileMode, arc_band,
-    float::{at_least, within},
+    float::{at_least, is_finite_positive, within},
     vertex_gradient,
 };
 
@@ -1497,8 +1497,7 @@ fn stroked_circle_ring(
     }
     let half = rect.width * 0.5;
     let radius = radii.top_left;
-    if !radius.is_finite()
-        || radius <= 0.0
+    if !is_finite_positive(radius)
         || (radius - half).abs() > CIRCLE_TOLERANCE
         || radii.top_right.to_bits() != radius.to_bits()
         || radii.bottom_right.to_bits() != radius.to_bits()

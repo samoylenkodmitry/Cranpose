@@ -1,6 +1,6 @@
 //! Arrangement strategies for distributing children along an axis
 
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::{float::is_finite_positive, whole};
 
 use crate::{
     alignment::bias_offset,
@@ -220,7 +220,7 @@ impl Arrangement for LinearArrangement {
         if sizes.is_empty() {
             return;
         }
-        if density <= 0.0 || !density.is_finite() {
+        if !is_finite_positive(density) {
             self.arrange_continuous(total_size, sizes, out_positions);
             return;
         }

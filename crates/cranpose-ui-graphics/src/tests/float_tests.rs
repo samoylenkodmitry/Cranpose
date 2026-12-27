@@ -1,4 +1,4 @@
-use super::{all_finite, at_least, within};
+use super::{all_finite, at_least, is_finite_positive, within};
 
 const SAMPLES: [f32; 9] = [
     f32::NAN,
@@ -14,6 +14,18 @@ const SAMPLES: [f32; 9] = [
 
 fn same(a: f32, b: f32) -> bool {
     (a.is_nan() && b.is_nan()) || a == b
+}
+
+#[test]
+fn a_value_is_finite_and_positive_as_the_methods_tell() {
+    let smallest = f32::from_bits(1);
+    for value in SAMPLES.into_iter().chain([smallest, -smallest]) {
+        assert_eq!(
+            is_finite_positive(value),
+            value.is_finite() && value > 0.0,
+            "{value}"
+        );
+    }
 }
 
 #[test]

@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use cranpose_render_common::geometry::blur_reach;
-use cranpose_ui_graphics::{BlendMode, Rect, TileMode};
+use cranpose_ui_graphics::{BlendMode, Rect, TileMode, float::is_finite_positive};
 
 use super::{
     GpuRenderer, RunTier, SegmentClip, ShapePipelineKey, ShapeTurns, ViewportSnap,
@@ -70,11 +70,7 @@ pub(crate) fn shadow_coverage(
     window: &Window,
     max_texture_dim: u32,
 ) -> Option<DeviceRect> {
-    if !shadow.requires_surface()
-        || skip_shadow_draws()
-        || !root_scale.is_finite()
-        || root_scale <= 0.0
-    {
+    if !shadow.requires_surface() || skip_shadow_draws() || !is_finite_positive(root_scale) {
         return None;
     }
     let surface = shadow_surface_bounds(shadow, root_scale, window, max_texture_dim)?;
@@ -261,11 +257,7 @@ impl GpuRenderer {
         window: &Window,
         resolved: &mut Vec<ResolvedComposite>,
     ) {
-        if !shadow.requires_surface()
-            || skip_shadow_draws()
-            || !root_scale.is_finite()
-            || root_scale <= 0.0
-        {
+        if !shadow.requires_surface() || skip_shadow_draws() || !is_finite_positive(root_scale) {
             return;
         }
         let Some(surface) =

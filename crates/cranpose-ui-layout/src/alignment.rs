@@ -1,6 +1,6 @@
 //! Alignment utilities for positioning content
 
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::{float::is_finite_positive, whole};
 
 use crate::pixels::{from_px, to_whole_px};
 
@@ -10,7 +10,7 @@ use crate::pixels::{from_px, to_whole_px};
 /// start when the child is the larger.
 #[inline]
 pub fn bias_offset(bias: f32, available: f32, child: f32, density: f32) -> f32 {
-    if density <= 0.0 || !density.is_finite() {
+    if !is_finite_positive(density) {
         return (available - child) / 2.0 * (1.0 + bias);
     }
     if bias.to_bits() == (-1.0_f32).to_bits() && available.is_finite() && child.is_finite() {
