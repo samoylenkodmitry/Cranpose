@@ -85,6 +85,7 @@ struct IosApp<F: FnMut() + 'static> {
     device_loss: crate::gpu_loss::LossSignal,
     device_loss_drill: crate::gpu_loss::LossDrill,
     memory_pressure: crate::platform_env::PressureSignal,
+    theme: super::theme::ThemeChanges,
 }
 
 const OFF_SCREEN_RENDER_PERIOD: Duration = Duration::from_millis(16);
@@ -187,6 +188,7 @@ impl<F: FnMut() + 'static> IosApp<F> {
             device_loss,
             device_loss_drill,
             memory_pressure,
+            theme: super::theme::ThemeChanges::default(),
         }
     }
 
@@ -325,19 +327,19 @@ impl<F: FnMut() + 'static> IosApp<F> {
         }
     }
 
-    fn refresh_environment(&mut self, window: &Arc<dyn Window>) {
+    fn refresh_insets(&mut self, window: &Arc<dyn Window>) {
         let insets = safe_area_insets(window);
         self.platform_env.set_safe_area(insets);
         if let Some(shell) = self.shell.as_mut() {
             shell.set_safe_area(insets);
         }
-        let theme_changed = window.theme().is_some_and(|theme| {
-            self.platform_env.set_system_theme(match theme {
-                winit::window::Theme::Dark => cranpose_services::SystemTheme::Dark,
-                winit::window::Theme::Light => cranpose_services::SystemTheme::Light,
-            })
-        });
-        if theme_changed && let Some(shell) = self.shell.as_mut() {
+    }
+
+    fn apply_theme(&mut self) {
+        if let Some(theme) = self.theme.take()
+            && self.platform_env.set_system_theme(theme)
+            && let Some(shell) = self.shell.as_mut()
+        {
             shell.request_root_render();
         }
     }
@@ -621,6 +623,7 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.drain_memory_pressure();
+        self.apply_theme();
         if let Some(shell) = self.shell.as_mut() {
             crate::external_drag_queue::drain_into_shell(shell);
             shell.run_pending_tasks();
@@ -703,7 +706,11 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
         let scale_factor = window.scale_factor();
         let density = (scale_factor as f32).max(f32::EPSILON);
         self.platform.set_scale_factor(scale_factor);
-        self.refresh_environment(&window);
+        self.refresh_insets(&window);
+        if let Some(view) = super::scene::winit_view(&*window) {
+            self.theme.observe(&view, self.event_proxy.clone());
+            self.apply_theme();
+        }
 
         let fonts = self.settings.resolve_fonts();
         let mut renderer = crate::gpu_memory_budget::apply(WgpuRenderer::with_text_fonts(fonts));
@@ -772,13 +779,13 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
         match event {
             WindowEvent::SurfaceResized(size) if size.width > 0 && size.height > 0 => {
                 self.reconfigure(size.width, size.height, window.scale_factor());
-                self.refresh_environment(&window);
+                self.refresh_insets(&window);
                 window.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 let size = window.surface_size();
                 self.reconfigure(size.width, size.height, window.scale_factor());
-                self.refresh_environment(&window);
+                self.refresh_insets(&window);
                 window.request_redraw();
             }
             WindowEvent::PointerMoved {

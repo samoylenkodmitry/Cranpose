@@ -3,7 +3,7 @@ use cranpose_foundation::{
     text::TextFieldState, LiveRegionMode, ProgressBarRangeInfo, SemanticsSetProgress,
     SemanticsWidgetRole,
 };
-use cranpose_services::rememberClipboardPastes;
+use cranpose_services::{isSystemInDarkTheme, rememberClipboardPastes};
 use cranpose_ui::{
     composable,
     widgets::{FlowRow, FlowSpec},
@@ -26,7 +26,22 @@ pub fn AccessibilityRobotScreen() {
             .semantics(|config| config.test_tags_as_resource_id = Some(true)),
         ColumnSpec::default().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
-            Text("Accessibility robot", Modifier::empty(), robot_text_style());
+            Row(
+                Modifier::empty(),
+                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(12.0)),
+                || {
+                    Text("Accessibility robot", Modifier::empty(), robot_text_style());
+                    Text(
+                        if isSystemInDarkTheme() {
+                            "Dark theme"
+                        } else {
+                            "Light theme"
+                        },
+                        Modifier::empty(),
+                        robot_text_style(),
+                    );
+                },
+            );
             // Two groups side by side in a desktop window, one above the other
             // on a phone: a reader only reaches what the window shows.
             FlowRow(

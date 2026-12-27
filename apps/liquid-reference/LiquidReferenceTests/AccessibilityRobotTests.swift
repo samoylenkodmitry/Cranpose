@@ -2,6 +2,23 @@ import XCTest
 
 @MainActor
 final class AccessibilityRobotTests: RobotTestCase {
+    func testSystemAppearanceAtLaunchAndWhileActive() {
+        let device = XCUIDevice.shared
+        let previous = device.appearance
+        defer { device.appearance = previous }
+        device.appearance = .dark
+        let app = launch()
+        defer { capture(app, "system-appearance") }
+        XCTAssertTrue(named("Dark theme", in: app).waitForExistence(timeout: 5))
+        app.buttons["Increase"].tap()
+        XCTAssertTrue(named("Action count: 1", in: app).waitForExistence(timeout: 5))
+        device.appearance = .light
+        XCTAssertTrue(named("Light theme", in: app).waitForExistence(timeout: 5))
+        device.appearance = .dark
+        XCTAssertTrue(named("Dark theme", in: app).waitForExistence(timeout: 5))
+        XCTAssertTrue(named("Action count: 1", in: app).exists)
+    }
+
     func testBackgroundAndReturn() {
         let app = launch()
         defer { capture(app, "background-return") }
