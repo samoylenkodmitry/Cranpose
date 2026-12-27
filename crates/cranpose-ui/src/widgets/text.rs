@@ -406,11 +406,7 @@ impl NodeModifier for TextNodeModifier {
             let style = self.style.clone();
             let options = self.options;
             let density = self.density;
-            node.fill_fresh_text_node(move |handle| {
-                crate::text_modifier_node::TextModifierNode::with_self_handle(
-                    text, style, options, density, handle,
-                )
-            });
+            node.fill_fresh_text_node(text, style, options, density);
             return;
         }
         let mut element = Some(self.take_element());

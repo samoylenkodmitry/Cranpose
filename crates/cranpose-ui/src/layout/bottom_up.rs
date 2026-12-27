@@ -69,6 +69,9 @@ struct DirtyNode {
     parent: Option<NodeId>,
     // The constraints the node's own cache holds, for a subcompose parent.
     own_constraints: Option<Constraints>,
+    // The layout parent that last bound this node, and the constraints it gave.
+    holder: Option<NodeId>,
+    given_constraints: Option<Constraints>,
 }
 
 // The plan's walk from a dirty node up to the root. A subcompose node
@@ -82,6 +85,8 @@ struct PlanWalk {
     changed_itself: bool,
     // The constraints `start`'s own cache holds, for a subcompose parent.
     own: Option<Constraints>,
+    start_holder: Option<NodeId>,
+    start_given_constraints: Option<Constraints>,
     // The node that lays out `start`, once the walk passed it.
     first_parent: Option<NodeId>,
     // The constraints `first_parent` gave `start`.
@@ -97,6 +102,8 @@ impl PlanWalk {
             start: dirty.node,
             changed_itself: dirty.dirt.measure || dirty.dirt.layout,
             own: dirty.own_constraints,
+            start_holder: dirty.holder,
+            start_given_constraints: dirty.given_constraints,
             first_parent: None,
             constraints: None,
             child: dirty.node,
@@ -114,14 +121,19 @@ impl PlanWalk {
         }
         if self.child == self.start {
             self.constraints = match ancestor {
-                LiveLayoutNode::Layout(node) => given_constraints(node, self.child),
+                LiveLayoutNode::Layout(_) => (self.start_holder == Some(id))
+                    .then_some(self.start_given_constraints)
+                    .flatten(),
                 LiveLayoutNode::Subcompose(_) => match self.own.filter(|_| !self.changed_itself) {
                     Some(constraints) => Some(constraints),
                     None => {
-                        return Step::StartHere(
-                            ancestor.parent(),
-                            own_constraints(ancestor.cache()),
-                        );
+                        let ancestor_parts = ancestor.parts();
+                        return Step::StartHere {
+                            parent: ancestor.parent(),
+                            own: own_constraints(ancestor_parts.cache()),
+                            holder: ancestor_parts.record().holder_for(id),
+                            given_constraints: ancestor_parts.recorded_measured_constraints(),
+                        };
                     }
                 },
             };
@@ -137,10 +149,18 @@ impl PlanWalk {
 
     // Starts the walk up at the subcompose node `id`, whose own cache holds
     // `own`.
-    fn start_at(&mut self, id: NodeId, own: Option<Constraints>) {
+    fn start_at(
+        &mut self,
+        id: NodeId,
+        own: Option<Constraints>,
+        holder: Option<NodeId>,
+        given_constraints: Option<Constraints>,
+    ) {
         self.start = id;
         self.changed_itself = false;
         self.own = own;
+        self.start_holder = holder;
+        self.start_given_constraints = given_constraints;
         self.first_parent = None;
         self.child = id;
     }
@@ -167,7 +187,12 @@ enum Step {
     SlotHost(Option<NodeId>),
     // A subcompose node whose policy has to measure the walk's start again,
     // with its parent and the constraints its own cache holds.
-    StartHere(Option<NodeId>, Option<Constraints>),
+    StartHere {
+        parent: Option<NodeId>,
+        own: Option<Constraints>,
+        holder: Option<NodeId>,
+        given_constraints: Option<Constraints>,
+    },
     WalkDown,
 }
 
@@ -380,8 +405,13 @@ impl LayoutBuilderState {
                     }
                     parent
                 }
-                Some(Step::StartHere(parent, own)) if id != root => {
-                    walk.start_at(id, own);
+                Some(Step::StartHere {
+                    parent,
+                    own,
+                    holder,
+                    given_constraints,
+                }) if id != root => {
+                    walk.start_at(id, own, holder, given_constraints);
                     parent
                 }
                 Some(Step::SlotHost(parent)) => {
@@ -505,7 +535,7 @@ impl LayoutBuilderState {
     #[inline(never)]
     fn climb_intrinsics(
         &self,
-        mut node: NodeId,
+        node: NodeId,
         mut above: Option<NodeId>,
     ) -> Result<IntrinsicClimb, NodeError> {
         let applier = self
@@ -515,6 +545,10 @@ impl LayoutBuilderState {
                 id: node,
                 reason: "layout applier borrowed",
             })?;
+        let mut child_record = live_layout_node(&applier, node).map(|live| {
+            let record = live.parts().record();
+            (record.holder_for(node), record.read_intrinsics())
+        });
         while let Some(ancestor_id) = above {
             let Some(ancestor) = live_layout_node(&applier, ancestor_id) else {
                 return Ok(IntrinsicClimb::WalkDown);
@@ -525,13 +559,8 @@ impl LayoutBuilderState {
             }
             match &ancestor {
                 LiveLayoutNode::Layout(layout) => {
-                    let read_intrinsics = layout
-                        .layout_runtime_state()
-                        .borrow()
-                        .child_states()
-                        .iter()
-                        .find(|state| state.record().child_id() == node)
-                        .is_none_or(|state| state.record().read_intrinsics());
+                    let read_intrinsics = child_record
+                        .is_none_or(|(holder, read)| holder != Some(ancestor_id) || read);
                     if read_intrinsics {
                         layout.cache().mark_needs_measure();
                         return Ok(IntrinsicClimb::Remeasure(ancestor_id, ancestor.parent()));
@@ -540,7 +569,8 @@ impl LayoutBuilderState {
                         return Ok(IntrinsicClimb::Stopped);
                     }
                     layout.cache().forget_intrinsics();
-                    node = ancestor_id;
+                    let record = layout.layout_parts().record();
+                    child_record = Some((record.holder_for(ancestor_id), record.read_intrinsics()));
                     above = ancestor.parent();
                 }
                 LiveLayoutNode::Subcompose(subcompose) => {
@@ -575,7 +605,13 @@ impl LayoutBuilderState {
         let applier = self.applier.try_borrow().ok()?;
         let recorded = match live_layout_node(&applier, parent)? {
             LiveLayoutNode::Layout(node) if !Node::is_virtual(node) => {
-                Ok(given_constraints(node, child))
+                let child_node = live_layout_node(&applier, child)?;
+                let child_parts = child_node.parts();
+                Ok(child_parts
+                    .record()
+                    .is_held_by(parent, child)
+                    .then(|| child_parts.recorded_measured_constraints())
+                    .flatten())
             }
             LiveLayoutNode::Layout(host) => Err(Node::parent(host)),
             LiveLayoutNode::Subcompose(_) => Err(Some(parent)),
@@ -611,21 +647,34 @@ impl LayoutBuilderState {
                 id: parent,
                 reason: "layout applier borrowed",
             })?;
-        let (parent_data, in_parent, hold) =
-            live_layout_node(&applier, child).map_or_default(|child| {
+        let (parent_data, in_parent, hold, child_record) = live_layout_node(&applier, child)
+            .map_or_default(|child_node| {
+                let child_parts = child_node.parts();
+                let record = child_parts.record();
                 (
-                    (changed_itself && child.parts().record().parent_data_dirty())
-                        .then(|| child.parent_data()),
-                    child.has_in_parent(),
-                    child.cache().watched_hold(),
+                    (changed_itself && record.parent_data_dirty())
+                        .then(|| child_node.parent_data()),
+                    record.has_in_parent(),
+                    child_parts.cache().watched_hold(),
+                    Some((
+                        record.holder_for(child),
+                        record.read_intrinsics(),
+                        record.parent_data_record(),
+                    )),
                 )
             });
         let now = (measured, hold);
         let taken = live_layout_node(&applier, parent).map(|node| {
             let kept_for = match &node {
-                LiveLayoutNode::Layout(node) => {
-                    Self::kept_for(node, child, previous, now, parent_data.as_ref())
-                }
+                LiveLayoutNode::Layout(node) => Self::kept_for(
+                    node,
+                    parent,
+                    child_record,
+                    in_parent,
+                    previous,
+                    now,
+                    parent_data.as_ref(),
+                ),
                 LiveLayoutNode::Subcompose(node) => {
                     // The record of a child the last measure did not place
                     // is from an earlier measure.
@@ -670,30 +719,24 @@ impl LayoutBuilderState {
     // parent data.
     fn kept_for(
         parent: &LayoutNode,
-        child: NodeId,
+        parent_id: NodeId,
+        child_record: Option<(
+            Option<NodeId>,
+            bool,
+            super::layout_runtime_state::ParentDataRecord,
+        )>,
+        placed: bool,
         previous: Option<ForParent>,
         now: (&MeasuredNode, WatchedHold),
         parent_data: Option<&crate::modifier::SharedParentData>,
     ) -> KeptFor {
-        let (placed, record_data) = {
-            let runtime_state = parent.layout_runtime_state().borrow();
-            let child_states = runtime_state.child_states();
-            let Some(record) = child_states
-                .iter()
-                .map(|state| state.record())
-                .find(|record| record.child_id() == child)
-            else {
-                return KeptFor::Nothing;
-            };
-            if record.read_intrinsics() {
-                return KeptFor::Nothing;
-            }
-            (
-                record.has_in_parent(),
-                parent_data.is_some().then(|| record.parent_data_record()),
-            )
+        let Some((holder, read_intrinsics, record_data)) = child_record else {
+            return KeptFor::Nothing;
         };
-        if let (Some(record_data), Some(data)) = (record_data, parent_data)
+        if holder != Some(parent_id) || read_intrinsics {
+            return KeptFor::Nothing;
+        }
+        if let Some(data) = parent_data
             && record_data.reads_parent_data_change(parent.layout_runtime_state(), data)
         {
             return KeptFor::Nothing;
@@ -711,25 +754,18 @@ fn read_dirty_node(applier: &MemoryApplier, mut node: NodeId) -> Option<DirtyNod
             node = live.parent()?;
             continue;
         }
+        let parts = live.parts();
+        let cache = parts.cache();
         return Some(DirtyNode {
             node,
-            dirt: live.cache().dirt(),
+            dirt: cache.dirt(),
             window_root: live.is_window_root(),
             parent: live.parent(),
-            own_constraints: own_constraints(live.cache()),
+            own_constraints: own_constraints(cache),
+            holder: parts.record().holder_for(node),
+            given_constraints: parts.recorded_measured_constraints(),
         });
     }
-}
-
-// The constraints `parent`'s last measure gave `child`.
-fn given_constraints(parent: &LayoutNode, child: NodeId) -> Option<Constraints> {
-    parent
-        .layout_runtime_state()
-        .borrow()
-        .child_states()
-        .iter()
-        .find(|state| state.record().child_id() == child)
-        .and_then(|state| state.recorded_measured_constraints())
 }
 
 // The constraints a node's cache holds, while no parent read its intrinsic

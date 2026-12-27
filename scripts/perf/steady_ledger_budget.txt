@@ -307,6 +307,8 @@
 # The observer-many-states rows come from one hosted run (51920043431) at the
 # head of #3809 merged with main 80f95a2d4; the spreads are those of
 # single-insert-kept-tail, a row of the same binary.
+# The wrapped-texts-resize rows come from five runs and five heap shifts on
+# samarch-1 at the head of #3904 on main 48f2289de.
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -731,6 +733,12 @@ observer-many-states live                     0.00       0.00
 observer-many-states copied                6069587          0
 observer-many-states realloc_bytes           16328          0
 observer-many-states instructions       5001317.32       3.78
+wrapped-texts-resize malloc                   1.00       0.00
+wrapped-texts-resize realloc                  0.00       0.00
+wrapped-texts-resize live                     0.00       0.00
+wrapped-texts-resize copied                    192          0
+wrapped-texts-resize realloc_bytes               0          0
+wrapped-texts-resize instructions       1242130.04       0.01
 subcompose-modifiers malloc                1793.00       0.00
 subcompose-modifiers realloc                  0.00       0.00
 subcompose-modifiers live                     0.00       0.00

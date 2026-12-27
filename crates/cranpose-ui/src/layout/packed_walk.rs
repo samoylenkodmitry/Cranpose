@@ -2,12 +2,16 @@
 // when the chain starts empty (initial layout), bypassing `SmallVec`,
 // `PackedOp::encode_plain`, and indirect `PlainLayoutFns::prepare` dispatch.
 
-use cranpose_foundation::{PLAIN_WORDS_MAX, PlainElement, PlainLayout, PrepareAt};
+use cranpose_foundation::{PLAIN_WORDS_MAX, PlainElement, PlainLayout, PrepareAt, SlabNode};
+use smallvec::SmallVec;
 
-use super::{CoordinatorNodes, DirectLayoutKind, DirectPair};
-use crate::modifier::{
-    Point,
-    packed::{Packed, PackedOp},
+use super::{CoordinatorNodes, DirectLayoutKind, DirectPair, Found};
+use crate::{
+    modifier::{
+        Point,
+        packed::{Packed, PackedOp},
+    },
+    text_modifier_node::TextSlabHandle,
 };
 
 #[inline]
@@ -15,6 +19,7 @@ fn encode_words<E: PlainElement>(element: &E, dst: &mut [u32; PLAIN_WORDS_MAX]) 
     element.to_words(&mut dst[..E::WORDS]);
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(in crate::layout) fn try_build_packed_nodes(
     packed: Packed,
     at: PrepareAt,
@@ -99,4 +104,50 @@ pub(in crate::layout) fn try_build_packed_nodes(
         _ => return None,
     };
     Some((nodes, offset))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(in crate::layout) fn collect_packed_layouts(
+    packed: Packed,
+    at: PrepareAt,
+    layouts: &mut SmallVec<[(usize, Found<'_>); 8]>,
+    offset_total: &mut Point,
+) {
+    packed.for_each_layout_op(|index, op| {
+        let kind = match &op {
+            PackedOp::Padding(_) => DirectLayoutKind::Padding,
+            PackedOp::Fill(_) => DirectLayoutKind::Fill,
+            PackedOp::Size(_) => DirectLayoutKind::Size,
+            PackedOp::Offset(offset) => {
+                let delta = offset.placed(at);
+                offset_total.x += delta.x;
+                offset_total.y += delta.y;
+                DirectLayoutKind::Offset
+            }
+            PackedOp::FractionalOffset(_) => DirectLayoutKind::FractionalOffset,
+            PackedOp::Intrinsic(_) => DirectLayoutKind::IntrinsicSize,
+            _ => return,
+        };
+        let (fns, words) = op.encode_plain();
+        let found = match fns.layout() {
+            Some(layout) => Found::Plain(layout, kind, words),
+            None => Found::PassThrough,
+        };
+        layouts.push((index, found));
+    });
+}
+
+// Syncs `nodes` to a chain's sole slab-backed text modifier node, returning
+// `true` when synced.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(in crate::layout) fn sync_single_slab(nodes: &mut CoordinatorNodes, slab: &SlabNode) -> bool {
+    if matches!(nodes, CoordinatorNodes::OneTextSlab(prev) if prev.matches_slab(slab)) {
+        return true;
+    }
+    let Some(handle) = TextSlabHandle::from_slab_node(slab) else {
+        nodes.clear();
+        return false;
+    };
+    *nodes = CoordinatorNodes::OneTextSlab(handle);
+    true
 }

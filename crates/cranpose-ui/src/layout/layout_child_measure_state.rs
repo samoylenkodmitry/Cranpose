@@ -19,9 +19,7 @@ mod parent_data;
 mod placements;
 
 pub(super) use bind::sync_layout_children_into;
-pub(in crate::layout) use layout_children::ChildPass;
-pub(super) use layout_children::LayoutChildren;
-use layout_children::ListAddress;
+pub(in crate::layout) use layout_children::{ChildPass, ChildStates, LayoutChildren};
 pub(super) use parent_data::DeferredParentDataDrop;
 use parent_data::{
     flex_parent_data_entry, insert_parent_data_entry, remove_parent_data_entry,
@@ -114,14 +112,14 @@ pub(crate) struct LayoutChildMeasureState {
     // Rare `SharedParentData` lives in `UiThreadState` gated by
     // `FLAG_HAS_PARENT_DATA`.
     revision_and_flags: Cell<u32>,
-    // The children list of the parent that bound the record last, which
-    // releases the record before it goes.
-    holder: Cell<Option<ListAddress>>,
+    // The parent node that bound the record last, which releases the record
+    // before it goes.
+    holder: NodeIdCell,
 }
 
 const _: () = assert!(
-    size_of::<LayoutChildMeasureState>() <= 16,
-    "LayoutChildMeasureState stays at most 16 B"
+    size_of::<LayoutChildMeasureState>() <= 12,
+    "LayoutChildMeasureState stays at most 12 B"
 );
 
 impl Drop for LayoutChildMeasureState {
@@ -144,7 +142,7 @@ impl Default for LayoutChildMeasureState {
         Self {
             node_id: NodeIdCell::new(None),
             revision_and_flags: Cell::new(FLAG_PARENT_DATA_DIRTY),
-            holder: Cell::new(None),
+            holder: NodeIdCell::new(None),
         }
     }
 }
@@ -285,6 +283,18 @@ impl LayoutChildMeasureState {
         self.node_id.get().unwrap_or_default()
     }
 
+    #[inline]
+    pub(super) fn holder_for(&self, child: NodeId) -> Option<NodeId> {
+        (self.node_id.get() == Some(child))
+            .then(|| self.holder.get())
+            .flatten()
+    }
+
+    #[inline]
+    pub(super) fn is_held_by(&self, parent: NodeId, child: NodeId) -> bool {
+        self.holder.get() == Some(parent) && self.node_id.get() == Some(child)
+    }
+
     // Whether `policy` reads a change from the parent data of the record's
     // last bind to `data`. A record no parent holds reads it as changed.
     #[inline]
@@ -391,9 +401,9 @@ impl LayoutChildMeasureState {
         }
     }
 
-    // Takes the record from the list at `holder`, if it names that one.
+    // Takes the record from the parent `holder`, if it names that one.
     #[inline]
-    fn release_from(&self, holder: ListAddress) -> Option<SharedParentData> {
+    fn release_from(&self, holder: NodeId) -> Option<SharedParentData> {
         if self.holder.get() == Some(holder) {
             self.release_taking_parent_data()
         } else {
@@ -433,12 +443,12 @@ impl LayoutChildMeasureState {
     reason = "what a parent does with a child's parts, beside its record"
 )]
 impl LayoutParts {
-    // Binds the child `child_id`, whose parts these are, for the parent whose
-    // list is at `holder`. A record another parent held leaves that parent
-    // first.
+    // Binds the child `child_id`, whose parts these are, for the parent
+    // `holder`. A record another parent held leaves that parent first.
+    #[inline]
     fn bind_child(
         &self,
-        (child_id, holder): (NodeId, ListAddress),
+        (child_id, holder): (NodeId, NodeId),
         binding: LayoutChildBinding<'_>,
         dropped_data: &mut DeferredParentDataDrop,
     ) {
@@ -468,7 +478,7 @@ impl LayoutParts {
     // Whether this child's record still matches `child_id` under `holder` with
     // up-to-date parent data.
     #[inline]
-    fn is_still_bound(&self, (child_id, holder): (NodeId, ListAddress)) -> bool {
+    fn is_still_bound(&self, (child_id, holder): (NodeId, NodeId)) -> bool {
         let record = self.record();
         let bits = record.revision_and_flags.get();
         (bits & (REVISION_MASK | FLAG_PARENT_DATA_DIRTY)) == self.cache().revision()
@@ -656,45 +666,27 @@ impl LayoutParts {
     reason = "a node's children records in their file"
 )]
 impl LayoutRuntimeState {
-    pub(super) fn child_states(&self) -> &[Rc<LayoutParts>] {
-        self.children
-            .as_deref()
-            .map_or(&[], LayoutChildren::as_slice)
+    #[inline]
+    pub(super) fn has_children(&self) -> bool {
+        !self.children.is_empty()
     }
 
-    // The children's list for a pass over `count` children. A node with no
-    // children holds no list: one that took the shell of a parent lets its
-    // list go.
-    fn children_for_pass(
-        &mut self,
-        count: usize,
-        dropped_data: &mut DeferredParentDataDrop,
-    ) -> Option<&mut LayoutChildren> {
-        if count == 0 {
-            if let Some(mut children) = self.children.take() {
-                children.truncate(0, dropped_data);
-            }
-            return None;
-        }
-        Some(
-            self.children
-                .get_or_insert_with(|| LayoutChildren::with_capacity(count)),
-        )
+    #[inline]
+    pub(super) fn child_states(&self) -> ChildStates<'_> {
+        self.children.as_states()
     }
 
     // Lets go of every child, as the node leaves the tree: the list keeps
     // its room for up to `KEPT_CHILD_ROOM` children.
-    pub(super) fn release_children(&mut self) {
-        if let Some(children) = &mut self.children {
-            children.release_all(KEPT_CHILD_ROOM);
-        }
+    pub(crate) fn release_children(&mut self, parent_id: Option<NodeId>) {
+        self.children.release_all(parent_id, KEPT_CHILD_ROOM);
     }
 
     // Places the children where the last measure put them and notes that in
     // each child's record. A child that the measure did not place leaves the
     // screen.
     pub(super) fn settle_children(
-        &self,
+        child_states: ChildStates<'_>,
         (parent_id, parent_parts): (NodeId, &LayoutParts),
         pass: &LayoutBuilderState,
         mut placements: ChildPlacements<'_>,
@@ -703,31 +695,40 @@ impl LayoutRuntimeState {
         let context = &pass.context;
         let read_mask = carry.flag_mask();
         let mut z_index_bits = 0;
-        for child in self.child_states() {
-            let record = child.record();
-            let offset = if record.measured_this_pass() {
-                child.cache().held_offset()
-            } else {
-                child.unplace(context);
-                None
+        macro_rules! settle_loop {
+            ($iter:expr) => {
+                for child in $iter {
+                    let record = child.record();
+                    let offset = if record.measured_this_pass() {
+                        child.cache().held_offset()
+                    } else {
+                        child.unplace(context);
+                        None
+                    };
+                    let Some(offset) = offset else {
+                        record.settle(InParent::Nowhere, read_mask);
+                        continue;
+                    };
+                    let child_id = record.child_id();
+                    let Some(placement) = placements.of(child_id) else {
+                        child.unplace(context);
+                        record.settle(InParent::AtOrigin, read_mask);
+                        continue;
+                    };
+                    let position = Point {
+                        x: placement.x + offset.x,
+                        y: placement.y + offset.y,
+                    };
+                    child.place_at(parent_id, child_id, position, placement.z_index, context);
+                    z_index_bits |= placement.z_index.to_bits();
+                    record.settle(InParent::Placed, read_mask);
+                }
             };
-            let Some(offset) = offset else {
-                record.settle(InParent::Nowhere, read_mask);
-                continue;
-            };
-            let child_id = record.child_id();
-            let Some(placement) = placements.of(child_id) else {
-                child.unplace(context);
-                record.settle(InParent::AtOrigin, read_mask);
-                continue;
-            };
-            let position = Point {
-                x: placement.x + offset.x,
-                y: placement.y + offset.y,
-            };
-            child.place_at(parent_id, child_id, position, placement.z_index, context);
-            z_index_bits |= placement.z_index.to_bits();
-            record.settle(InParent::Placed, read_mask);
+        }
+        match child_states {
+            ChildStates::Slice(slice) => settle_loop!(slice),
+            #[cfg(not(target_arch = "wasm32"))]
+            ChildStates::Two(first, second) => settle_loop!([first, second]),
         }
         // Without the sign: a child at -0.0 stands at 0.0.
         parent_parts

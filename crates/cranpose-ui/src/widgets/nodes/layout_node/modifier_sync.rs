@@ -131,11 +131,14 @@ impl LayoutNode {
 
     pub(crate) fn fill_fresh_text_node(
         &mut self,
-        build: impl FnOnce(
-            cranpose_foundation::WeakNodeHandle<crate::text_modifier_node::TextModifierNode>,
-        ) -> crate::text_modifier_node::TextModifierNode,
+        text: crate::text::AnnotatedString,
+        style: crate::text::SharedTextStyle,
+        options: crate::text::TextLayoutOptions,
+        density: crate::density::Density,
     ) {
-        let initialized = self.modifier_chain.init_fresh_text_node(build);
+        let initialized = self
+            .modifier_chain
+            .init_fresh_text_node(text, style, options, density);
         debug_assert!(initialized, "caller checked can_fill_fresh_text_node");
         self.mark_modifier_slices_dirty();
     }

@@ -297,10 +297,11 @@ impl Node for LayoutNode {
             #[cfg(feature = "inspection")]
                 source_trace: _,
         } = self;
-        if let (Some(id), Some(owner_context_id)) = (id.replace(None), owner_context_id.take()) {
+        let old_id = id.replace(None);
+        if let (Some(id), Some(owner_context_id)) = (old_id, owner_context_id.take()) {
             unregister_layout_node(owner_context_id, id);
         }
-        parts.release_for_recycle();
+        parts.release_for_recycle(old_id);
         if children.capacity() > KEPT_CHILD_ROOM {
             *children = crate::widgets::nodes::NodeChildren::Empty;
         } else {

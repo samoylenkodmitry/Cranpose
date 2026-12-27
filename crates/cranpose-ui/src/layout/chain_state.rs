@@ -217,4 +217,15 @@ impl ChainState {
             self.clear_flag(CHAIN_INNER_RARE_BIT);
         }
     }
+
+    #[inline]
+    pub(super) fn reset(&mut self) {
+        if self.flag(CHAIN_INNER_RARE_BIT) {
+            self.clear_rare_inner_size();
+        }
+        self.revision = 0;
+        self.density_id = 0;
+        self.trailing_pass_through = 0;
+        self.flags.set(0);
+    }
 }

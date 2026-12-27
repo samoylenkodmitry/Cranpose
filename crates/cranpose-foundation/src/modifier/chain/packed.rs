@@ -1,166 +1,14 @@
 // Compact inline storage for single-entry and pure plain-element modifier
 // chains inside `ModifierNodeChain` (40 B) alongside `Many` and `Delegated`.
 
-use std::{any::TypeId, cell::RefCell, ops::Deref, rc::Rc, sync::OnceLock};
+use std::{any::TypeId, cell::RefCell, rc::Rc};
 
 use super::{
-    ChainHeader, EntryElement, HeldElement, InvalidationKind, ModifierNode, ModifierNodeEntry,
-    NodeCapabilities, NodePath, PLAIN_WORDS_MAX, PlainFns, PlainLayoutFns, SingleNodeRef,
+    ChainHeader, EntryElement, HeldElement, ModifierNode, ModifierNodeEntry, NodeCapabilities,
+    NodeHeld, NodePath, PLAIN_WORDS_MAX, PlainFns, PlainLayoutFns, SemanticsSources, SingleNodeRef,
+    SlabNode, SoleChainNode,
+    packed_codec::{PACKED_CHAIN_WORDS, PackedChainCodec, PackedCodecId, PlainEntryWords},
 };
-
-/// Number of `u32` words held inline by a packed plain modifier chain (32 B).
-pub const PACKED_CHAIN_WORDS: usize = 8;
-
-pub(super) const MAX_PACKED_CODECS: usize = 8;
-
-static PACKED_CODECS: [OnceLock<&'static PackedChainCodec>; MAX_PACKED_CODECS] =
-    [const { OnceLock::new() }; MAX_PACKED_CODECS];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct PackedCodecId(pub(super) u8);
-
-impl PackedCodecId {
-    #[inline]
-    pub(super) fn register(codec: &'static PackedChainCodec) -> Self {
-        if let Some(first) = PACKED_CODECS[0].get()
-            && std::ptr::eq(*first, codec)
-        {
-            return Self(0);
-        }
-        Self::register_slow(codec)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn register_slow(codec: &'static PackedChainCodec) -> Self {
-        for (index, slot) in PACKED_CODECS.iter().enumerate() {
-            if let Some(existing) = slot.get() {
-                if std::ptr::eq(*existing, codec) {
-                    return Self(u8::try_from(index).expect("codec index fits u8"));
-                }
-                continue;
-            }
-            if slot.set(codec).is_ok()
-                || slot
-                    .get()
-                    .is_some_and(|existing| std::ptr::eq(*existing, codec))
-            {
-                return Self(u8::try_from(index).expect("codec index fits u8"));
-            }
-        }
-        panic!("more than {MAX_PACKED_CODECS} PackedChainCodec instances registered");
-    }
-
-    #[inline]
-    pub(super) fn codec(self) -> &'static PackedChainCodec {
-        let slot = if self.0 == 0 {
-            &PACKED_CODECS[0]
-        } else {
-            &PACKED_CODECS[usize::from(self.0)]
-        };
-        match slot.get() {
-            Some(codec) => codec,
-            None => missing_packed_codec(),
-        }
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn missing_packed_codec() -> ! {
-    panic!("registered PackedCodecId resolves to its codec")
-}
-
-/// A plain element's value words: borrowed directly from an unpacked chain
-/// entry with zero copying, or held inline when decoded from a packed chain.
-#[derive(Clone, Copy, Debug)]
-pub struct PlainEntryWords<'a>(PlainEntryWordsKind<'a>);
-
-#[derive(Clone, Copy, Debug)]
-enum PlainEntryWordsKind<'a> {
-    Borrowed(&'a [u32]),
-    Inline {
-        words: [u32; PLAIN_WORDS_MAX],
-        len: u8,
-    },
-}
-
-impl<'a> PlainEntryWords<'a> {
-    /// Packs the first `len` words of `words` (`len <= PLAIN_WORDS_MAX`).
-    #[inline]
-    pub fn new(words: [u32; PLAIN_WORDS_MAX], len: usize) -> Self {
-        debug_assert!(
-            len <= PLAIN_WORDS_MAX,
-            "plain element word count fits in PLAIN_WORDS_MAX"
-        );
-        Self(PlainEntryWordsKind::Inline {
-            words,
-            len: u8::try_from(len).unwrap_or(0),
-        })
-    }
-
-    /// Borrows an unpacked entry's words without copying.
-    #[inline]
-    pub fn borrowed(src: &'a [u32]) -> Self {
-        Self(PlainEntryWordsKind::Borrowed(src))
-    }
-
-    /// Returns the element's populated words as a slice.
-    #[inline]
-    pub fn as_slice(&self) -> &[u32] {
-        match &self.0 {
-            PlainEntryWordsKind::Borrowed(slice) => slice,
-            PlainEntryWordsKind::Inline { words, len } => &words[..usize::from(*len)],
-        }
-    }
-}
-
-impl PartialEq for PlainEntryWords<'_> {
-    #[inline]
-    fn eq(&self, other: &Self) -> bool {
-        self.as_slice() == other.as_slice()
-    }
-}
-
-impl Eq for PlainEntryWords<'_> {}
-
-impl Deref for PlainEntryWords<'_> {
-    type Target = [u32];
-
-    #[inline]
-    fn deref(&self) -> &[u32] {
-        self.as_slice()
-    }
-}
-
-/// Decoded plain element table and words returned by [`PackedChainCodec::plain_entry`].
-pub type PackedPlainEntry = (&'static PlainFns, [u32; PLAIN_WORDS_MAX]);
-
-/// Decoded optional plain layout table and words returned by [`PackedChainCodec::plain_layout`].
-pub type PackedPlainLayout = (Option<&'static PlainLayoutFns>, [u32; PLAIN_WORDS_MAX]);
-
-/// Callback type for [`PackedChainCodec::diff_invalidations`].
-pub type PackedDiffInvalidationsFn =
-    fn(&[u32; PACKED_CHAIN_WORDS], &[u32; PACKED_CHAIN_WORDS], &mut dyn FnMut(InvalidationKind));
-
-/// Operations on a 32-byte packed representation of pure plain modifier
-/// elements stored directly inside [`super::ModifierNodeChain`].
-pub struct PackedChainCodec {
-    /// Number of plain elements encoded in `words`.
-    pub len: fn(&[u32; PACKED_CHAIN_WORDS]) -> usize,
-    /// Union of capabilities of all elements in `words`.
-    pub capabilities: fn(&[u32; PACKED_CHAIN_WORDS]) -> NodeCapabilities,
-    /// Capabilities of the element at `index`.
-    pub entry_capabilities: fn(&[u32; PACKED_CHAIN_WORDS], usize) -> NodeCapabilities,
-    /// Union of capabilities from `index` to the tail.
-    pub aggregate_from: fn(&[u32; PACKED_CHAIN_WORDS], usize) -> NodeCapabilities,
-    /// Decodes the plain element table and words at `index`.
-    pub plain_entry: fn(&[u32; PACKED_CHAIN_WORDS], usize) -> Option<PackedPlainEntry>,
-    /// Decodes the plain layout table and words at `index`.
-    pub plain_layout: fn(&[u32; PACKED_CHAIN_WORDS], usize) -> Option<PackedPlainLayout>,
-    /// Emits invalidation kinds for elements that differ between `old` and `new`.
-    pub diff_invalidations: PackedDiffInvalidationsFn,
-}
 
 pub(super) struct DelegatedEntries {
     pub(super) entries: Vec<ModifierNodeEntry>,
@@ -173,6 +21,11 @@ pub(super) enum ChainEntries {
         header: ChainHeader,
         element: EntryElement,
         node: Rc<RefCell<dyn ModifierNode>>,
+    },
+    OneSlab {
+        header: ChainHeader,
+        held: NodeHeld,
+        slab: SlabNode,
     },
     OnePlain {
         header: ChainHeader,
@@ -211,6 +64,7 @@ macro_rules! chain_header {
         match $entries {
             ChainEntries::Empty(header)
             | ChainEntries::OneNode { header, .. }
+            | ChainEntries::OneSlab { header, .. }
             | ChainEntries::OnePlain { header, .. }
             | ChainEntries::Packed { header, .. }
             | ChainEntries::Many { header, .. }
@@ -249,7 +103,7 @@ impl ChainEntries {
     pub(super) fn len(&self) -> usize {
         match self {
             Self::Empty(_) => 0,
-            Self::OneNode { .. } | Self::OnePlain { .. } => 1,
+            Self::OneNode { .. } | Self::OneSlab { .. } | Self::OnePlain { .. } => 1,
             Self::Packed { header, words } => (header.codec().codec().len)(words),
             Self::Many { items, .. } => items.len(),
             Self::Delegated { inner, .. } => inner.entries.len(),
@@ -273,7 +127,7 @@ impl ChainEntries {
     pub(super) fn has_materialized(&self) -> bool {
         match self {
             Self::Empty(_) | Self::Packed { .. } => false,
-            Self::OneNode { .. } | Self::OnePlain { .. } => true,
+            Self::OneNode { .. } | Self::OneSlab { .. } | Self::OnePlain { .. } => true,
             Self::Many { items, .. } => !items.is_empty(),
             Self::Delegated { inner, .. } => !inner.entries.is_empty(),
         }
@@ -315,9 +169,18 @@ impl ChainEntries {
     }
 
     #[inline]
-    pub(super) fn for_each_node(&self, mut f: impl FnMut(&Rc<RefCell<dyn ModifierNode>>)) {
+    pub(super) fn node_cell(&self, index: usize) -> Option<&RefCell<dyn ModifierNode>> {
+        if let Self::OneSlab { slab, .. } = self {
+            return (index == 0).then(|| slab.cell());
+        }
+        self.node_rc(index).map(Rc::as_ref)
+    }
+
+    #[inline]
+    pub(super) fn for_each_node(&self, mut f: impl FnMut(&RefCell<dyn ModifierNode>)) {
         match self {
             Self::OneNode { node, .. } => f(node),
+            Self::OneSlab { slab, .. } => f(slab.cell()),
             Self::Many { items, .. } => {
                 for entry in items {
                     if let Some(node) = entry.node() {
@@ -337,18 +200,42 @@ impl ChainEntries {
     }
 
     #[inline]
-    pub(super) fn any_node(
-        &self,
-        mut f: impl FnMut(&Rc<RefCell<dyn ModifierNode>>) -> bool,
-    ) -> bool {
+    pub(super) fn collect_semantics_sources(&self, sources: &mut SemanticsSources) {
+        match self {
+            Self::OneNode { node, .. } => sources.add(node),
+            Self::OneSlab { slab, .. } => sources.add_slab(slab),
+            Self::Many { items, .. } => {
+                for entry in items {
+                    if let Some(node) = entry.node() {
+                        sources.add(node);
+                    }
+                }
+            }
+            Self::Delegated { inner, .. } => {
+                for entry in &inner.entries {
+                    if let Some(node) = entry.node() {
+                        sources.add(node);
+                    }
+                }
+            }
+            Self::Empty(_) | Self::OnePlain { .. } | Self::Packed { .. } => {}
+        }
+    }
+
+    #[inline]
+    pub(super) fn any_node(&self, mut f: impl FnMut(&RefCell<dyn ModifierNode>) -> bool) -> bool {
         match self {
             Self::OneNode { node, .. } => f(node),
-            Self::Many { items, .. } => items.iter().filter_map(ModifierNodeEntry::node).any(f),
+            Self::OneSlab { slab, .. } => f(slab.cell()),
+            Self::Many { items, .. } => items
+                .iter()
+                .filter_map(ModifierNodeEntry::node)
+                .any(|node| f(node)),
             Self::Delegated { inner, .. } => inner
                 .entries
                 .iter()
                 .filter_map(ModifierNodeEntry::node)
-                .any(f),
+                .any(|node| f(node)),
             Self::Empty(_) | Self::OnePlain { .. } | Self::Packed { .. } => false,
         }
     }
@@ -411,6 +298,10 @@ impl ChainEntries {
                 debug_assert_eq!(index, 0, "single-entry chain has only index 0");
                 element.view(node, header.capabilities())
             }
+            Self::OneSlab { header, held, slab } => {
+                debug_assert_eq!(index, 0, "single-entry chain has only index 0");
+                HeldElement::of_node(*held, slab.cell(), header.capabilities())
+            }
             Self::OnePlain { fns, words, .. } => {
                 debug_assert_eq!(index, 0, "single-entry chain has only index 0");
                 HeldElement::of_words(fns, &words[..fns.words()])
@@ -429,7 +320,7 @@ impl ChainEntries {
     #[inline]
     pub(super) fn order_at(&self, index: usize) -> (NodePath, NodeCapabilities, NodeCapabilities) {
         match self {
-            Self::OneNode { header, .. } => {
+            Self::OneNode { header, .. } | Self::OneSlab { header, .. } => {
                 debug_assert_eq!(index, 0, "single-entry chain has only index 0");
                 let caps = header.capabilities();
                 (NodePath::root(0), caps, caps)
@@ -464,7 +355,9 @@ impl ChainEntries {
     pub(super) fn last_capabilities(&self) -> Option<NodeCapabilities> {
         match self {
             Self::Empty(_) => None,
-            Self::OneNode { header, .. } => Some(header.capabilities()),
+            Self::OneNode { header, .. } | Self::OneSlab { header, .. } => {
+                Some(header.capabilities())
+            }
             Self::OnePlain { fns, .. } => Some(fns.capabilities()),
             Self::Packed { header, words } => {
                 let codec = header.codec().codec();
@@ -490,7 +383,7 @@ impl ChainEntries {
         match self {
             Self::Many { items, .. } => f(&mut items[index]),
             Self::Delegated { inner, .. } => f(&mut inner.entries[index]),
-            Self::OneNode { .. } | Self::OnePlain { .. } => {
+            Self::OneNode { .. } | Self::OneSlab { .. } | Self::OnePlain { .. } => {
                 debug_assert_eq!(index, 0, "single-entry chain has only index 0");
                 let (mut header, mut entry) = self.take_single();
                 let result = f(&mut entry);
@@ -504,6 +397,7 @@ impl ChainEntries {
         }
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn take_single(&mut self) -> (ChainHeader, ModifierNodeEntry) {
         let placeholder = Self::Empty(self.header().clone_meta());
         match std::mem::replace(self, placeholder) {
@@ -523,6 +417,7 @@ impl ChainEntries {
                     },
                 )
             }
+            Self::OneSlab { header, held, slab } => promote_single_slab(header, held, &slab),
             Self::OnePlain { header, fns, words } => (
                 header,
                 ModifierNodeEntry::Plain {
@@ -531,7 +426,7 @@ impl ChainEntries {
                     aggregate: fns.capabilities(),
                 },
             ),
-            _ => unreachable!("take_single only called for OneNode or OnePlain"),
+            _ => unreachable!("take_single only called for OneNode, OneSlab or OnePlain"),
         }
     }
 
@@ -601,7 +496,7 @@ impl ChainEntries {
                     };
                 }
             }
-            Self::OneNode { .. } | Self::OnePlain { .. } => {
+            Self::OneNode { .. } | Self::OneSlab { .. } | Self::OnePlain { .. } => {
                 let (header, first) = self.take_single();
                 let mut items = Vec::with_capacity(1 + additional);
                 items.push(first);
@@ -626,7 +521,7 @@ impl ChainEntries {
             }
             Self::Many { items, .. } => items.push(value),
             Self::Delegated { inner, .. } => inner.entries.push(value),
-            Self::OneNode { .. } | Self::OnePlain { .. } => {
+            Self::OneNode { .. } | Self::OneSlab { .. } | Self::OnePlain { .. } => {
                 let (header, first) = self.take_single();
                 *self = Self::Many {
                     header,
@@ -644,7 +539,7 @@ impl ChainEntries {
         );
         match self {
             Self::Empty(_) | Self::Packed { .. } => {}
-            Self::OneNode { .. } | Self::OnePlain { .. } => {
+            Self::OneNode { .. } | Self::OneSlab { .. } | Self::OnePlain { .. } => {
                 if len == 0 {
                     let (_, entry) = self.take_single();
                     on_drop(entry);
@@ -674,7 +569,7 @@ impl ChainEntries {
         );
         match self {
             Self::Empty(_) | Self::Packed { .. } => Vec::new(),
-            Self::OneNode { .. } | Self::OnePlain { .. } => {
+            Self::OneNode { .. } | Self::OneSlab { .. } | Self::OnePlain { .. } => {
                 if at == 0 {
                     let (_, entry) = self.take_single();
                     return vec![entry];
@@ -739,6 +634,19 @@ impl ChainEntries {
                         }],
                     )
                 }
+                Self::OneSlab { header, held, slab } => {
+                    let caps = header.capabilities();
+                    let node = slab.promote_to_rc();
+                    (
+                        header,
+                        vec![ModifierNodeEntry::Node {
+                            element: EntryElement::InNode(held),
+                            node,
+                            capabilities: caps,
+                            aggregate: caps,
+                        }],
+                    )
+                }
                 Self::OnePlain { header, fns, words } => (
                     header,
                     vec![ModifierNodeEntry::Plain {
@@ -768,7 +676,7 @@ impl ChainEntries {
     pub(super) fn link_aggregates(&mut self) {
         let aggregate = match self {
             Self::Empty(_) => NodeCapabilities::empty(),
-            Self::OneNode { header, .. } => header.capabilities(),
+            Self::OneNode { header, .. } | Self::OneSlab { header, .. } => header.capabilities(),
             Self::OnePlain { fns, .. } => fns.capabilities(),
             Self::Packed { header, words } => (header.codec().codec().capabilities)(words),
             Self::Many { items, .. } => {
@@ -802,13 +710,20 @@ impl ChainEntries {
                     .node_state()
                     .set_capabilities(NodeCapabilities::empty());
             }
+            Self::OneSlab { slab, .. } => {
+                let cell = slab.cell();
+                super::detach_node_tree(&mut *cell.borrow_mut());
+                cell.borrow()
+                    .node_state()
+                    .set_capabilities(NodeCapabilities::empty());
+            }
             Self::Many { items, .. } => detach_vec(items),
             Self::Delegated { inner, .. } => detach_vec(inner.entries),
         }
     }
 
     #[inline]
-    pub(super) fn single_node_without_locals(&self) -> Option<&Rc<RefCell<dyn ModifierNode>>> {
+    pub(super) fn single_node_without_locals(&self) -> Option<&RefCell<dyn ModifierNode>> {
         match self {
             Self::OneNode { header, node, .. }
                 if !header
@@ -816,6 +731,13 @@ impl ChainEntries {
                     .contains(NodeCapabilities::MODIFIER_LOCALS) =>
             {
                 Some(node)
+            }
+            Self::OneSlab { header, slab, .. }
+                if !header
+                    .capabilities()
+                    .contains(NodeCapabilities::MODIFIER_LOCALS) =>
+            {
+                Some(slab.cell())
             }
             _ => None,
         }
@@ -826,18 +748,41 @@ impl ChainEntries {
         &self,
         node_type: TypeId,
         disallowed_plain_before: TypeId,
-    ) -> Option<(SingleNodeRef<'_>, Option<u32>)> {
+    ) -> Option<SoleChainNode<'_>> {
         match self {
             Self::OneNode { element, node, .. } if element.matches_node_type(node_type) => {
-                Some((SingleNodeRef(node), None))
+                Some(SoleChainNode::Single(SingleNodeRef::Rc(node)))
+            }
+            Self::OneSlab { held, slab, .. } if held.node_type() == node_type => {
+                Some(SoleChainNode::Single(SingleNodeRef::Slab(slab)))
             }
             Self::Many { items, .. } => {
                 sole_node_in_entries(items, node_type, disallowed_plain_before)
-                    .map(|(node, ordinal)| (node, Some(ordinal)))
+                    .map(|(node, ordinal)| SoleChainNode::Placed { node, ordinal })
             }
             _ => None,
         }
     }
+}
+
+#[cold]
+#[inline(never)]
+fn promote_single_slab(
+    header: ChainHeader,
+    held: NodeHeld,
+    slab: &SlabNode,
+) -> (ChainHeader, ModifierNodeEntry) {
+    let caps = header.capabilities();
+    let node = slab.promote_to_rc();
+    (
+        header,
+        ModifierNodeEntry::Node {
+            element: EntryElement::InNode(held),
+            node,
+            capabilities: caps,
+            aggregate: caps,
+        },
+    )
 }
 
 fn detach_vec(items: Vec<ModifierNodeEntry>) {
@@ -906,8 +851,8 @@ fn sole_node_in_entries(
     items: &[ModifierNodeEntry],
     node_type: TypeId,
     disallowed_plain_before: TypeId,
-) -> Option<(SingleNodeRef<'_>, u32)> {
-    let mut found: Option<(SingleNodeRef<'_>, u32)> = None;
+) -> Option<(&Rc<RefCell<dyn ModifierNode>>, u32)> {
+    let mut found: Option<(&Rc<RefCell<dyn ModifierNode>>, u32)> = None;
     let mut layout_ordinal = 0u32;
     for entry in items {
         match entry {
@@ -932,7 +877,7 @@ fn sole_node_in_entries(
                 if found.is_some() || !element.matches_node_type(node_type) {
                     return None;
                 }
-                found = Some((SingleNodeRef(node), layout_ordinal));
+                found = Some((node, layout_ordinal));
                 if capabilities.contains(NodeCapabilities::LAYOUT) {
                     layout_ordinal += 1;
                 }

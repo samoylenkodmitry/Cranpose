@@ -74,7 +74,8 @@ impl<N> WeakNodeHandle<N> {
         Self(Weak::new())
     }
 
-    pub(crate) fn from_weak(weak: Weak<RefCell<N>>) -> Self {
+    /// Wraps a `Weak<RefCell<N>>` into a weak node handle.
+    pub fn from_weak(weak: Weak<RefCell<N>>) -> Self {
         Self(weak)
     }
 

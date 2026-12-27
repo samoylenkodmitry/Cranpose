@@ -1,13 +1,14 @@
 //! The measurement cache of a layout node and its dirty flags.
 
 use std::cell::Cell;
+#[cfg(not(target_arch = "wasm32"))]
+use std::num::NonZeroU32;
 
-use cranpose_ui_layout::{
-    AlignmentLines, Constraints, ConstraintsHold, HeldIntrinsic, IntrinsicKind,
-};
+use cranpose_ui_layout::{AlignmentLines, Constraints, ConstraintsHold};
 
+#[cfg(target_arch = "wasm32")]
+use super::cold_measurement::ColdMeasurement;
 use super::{
-    cold_measurement::{ColdAsked, ColdMeasurement},
     layout_dirt::{DescendantDirt, LayoutDirt},
     measurement_words::{Contents, HoldForms, Key, MeasurementWords},
 };
@@ -47,7 +48,8 @@ const CHILDREN_DIRTY_BIT: u32 = 1 << 16;
 const MODIFIER_DIRTY_BIT: u32 = 1 << 17;
 // Set while `cold.intrinsics` holds cached results for an `IntrinsicSize`
 // modifier link inside this node's chain.
-const HAS_INNER_INTRINSICS_BIT: u32 = 1 << 18;
+pub(super) const HAS_INNER_INTRINSICS_BIT: u32 = 1 << 18;
+pub(super) const INTRINSICS_READ_BIT_SHIFTED: u32 = (INTRINSICS_READ_BIT as u32) << FLAGS_SHIFT;
 const DIRECT_SYNC_MASK: u32 = CHILDREN_DIRTY_BIT | MODIFIER_DIRTY_BIT;
 const INITIAL_SYNC_DIRTY_BITS: u32 = MODIFIER_DIRTY_BIT;
 const ALL_SYNC_DIRTY_BITS: u32 = CHILDREN_DIRTY_BIT | MODIFIER_DIRTY_BIT;
@@ -129,24 +131,43 @@ pub(crate) struct MeasuredHold {
 }
 
 pub(crate) struct NodeCache {
-    words: Cell<MeasurementWords>,
-    cold: Cell<Option<Box<ColdMeasurement>>>,
+    pub(super) words: Cell<MeasurementWords>,
+    // `None` when empty, `Some(id)` = O(1) slot `id - 1` into
+    // `UiThreadState::cold_measurements`. On 32-bit `wasm32`, a boxed
+    // `ColdMeasurement` is already 4 B inline and avoids linking slab code.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) cold_slot: Cell<Option<NonZeroU32>>,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) cold: Cell<Option<Box<ColdMeasurement>>>,
     // Bits 0..15: `revision` (counts clears and drops so a parent's record
     // detects recycled parts); bit 15: whether the node has bound children;
     // bits 16..18: mirrored children/modifier sync-dirty flags;
     // bits 19..22: the hold's flags; bits 22..24:
     // whether the node has an offset and whether its baselines were read;
     // bits 24..32: `LayoutDirt`, intrinsic/ignore, and cache occupancy flags.
-    revision_and_flags: Cell<u32>,
+    pub(super) revision_and_flags: Cell<u32>,
     epoch: Cell<u32>,
 }
 
-const _: () = assert!(size_of::<NodeCache>() <= 40, "NodeCache stays at most 40 B");
+const _: () = assert!(size_of::<NodeCache>() <= 36, "NodeCache stays at most 36 B");
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for NodeCache {
+    #[inline]
+    fn drop(&mut self) {
+        if self.cold_slot.get().is_some() {
+            self.clear_cold();
+        }
+    }
+}
 
 impl Default for NodeCache {
     fn default() -> Self {
         Self {
             words: Cell::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            cold_slot: Cell::new(None),
+            #[cfg(target_arch = "wasm32")]
             cold: Cell::default(),
             revision_and_flags: Cell::new(
                 INITIAL_SYNC_DIRTY_BITS
@@ -171,7 +192,7 @@ impl NodeCache {
     }
 
     #[inline]
-    fn update_bits(&self, clear: u32, set: u32) {
+    pub(super) fn update_bits(&self, clear: u32, set: u32) {
         self.revision_and_flags
             .set((self.revision_and_flags.get() & !clear) | set);
     }
@@ -330,14 +351,6 @@ impl NodeCache {
         self.update_bits(ANY_DIRT_BITS_SHIFTED, 0);
     }
 
-    // Reads or writes the cold parts, which stay until the node ends.
-    fn with_cold<R>(&self, visit: impl FnOnce(&mut ColdMeasurement) -> R) -> R {
-        let mut cold = self.cold.take().unwrap_or_default();
-        let result = visit(&mut cold);
-        self.cold.set(Some(cold));
-        result
-    }
-
     #[inline]
     fn clear_flags(&self, flags: u8) {
         self.update_bits(u32::from(flags) << FLAGS_SHIFT, 0);
@@ -350,11 +363,10 @@ impl NodeCache {
         self.clear_flags(HAS_MEASUREMENT_BIT | INTRINSICS_READ_BIT | IGNORES_CHILD_SIZES_BIT);
     }
 
-    // Makes the cache that of a node not measured yet; the intrinsic sizes
-    // keep their room, and the revision counts on.
+    // Makes the cache that of a node not measured yet; the revision counts on.
     pub(crate) fn start_over(&self) {
         self.epoch.set(0);
-        self.forget_intrinsics();
+        self.clear_cold();
         self.words.set(MeasurementWords::default());
         let revision = self.revision_and_flags.get() & REVISION_MASK;
         let flags = DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | EMPTY_BIT;
@@ -370,6 +382,11 @@ impl NodeCache {
     #[inline]
     pub(crate) fn is_clean_leaf(&self) -> bool {
         (self.revision_and_flags.get() & (CHILDREN_DIRTY_BIT | HAS_CHILDREN_BIT)) == 0
+    }
+
+    #[inline]
+    pub(crate) fn has_children(&self) -> bool {
+        (self.revision_and_flags.get() & HAS_CHILDREN_BIT) != 0
     }
 
     #[inline]
@@ -487,12 +504,6 @@ impl NodeCache {
             alignment_lines: words.alignment_lines(),
             own_size: OwnSize::AsSeen,
         })
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn cold_seen(&self) -> MeasuredNode {
-        self.with_cold(|cold| cold.seen)
     }
 
     // The size of the last measurement as the parent sees it. `size` is the
@@ -615,12 +626,6 @@ impl NodeCache {
         words.hold(self.seen_size(size))
     }
 
-    #[cold]
-    #[inline(never)]
-    fn cold_asked(&self) -> Option<ColdAsked> {
-        self.with_cold(|cold| cold.asked.as_deref().copied())
-    }
-
     // Writes `measured`, made under `constraints`, over the measurement
     // before.
     #[inline]
@@ -634,30 +639,6 @@ impl NodeCache {
             Some(words) => self.words.set(words),
             None => self.write_cold(constraints, measured, hold),
         }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn write_cold(
-        &self,
-        constraints: Constraints,
-        measured: &MeasuredNode,
-        hold: Option<ConstraintsHold>,
-    ) {
-        let words = MeasurementWords::without_cold(constraints, measured, hold.as_ref());
-        self.words.set(words);
-        self.with_cold(|cold| {
-            if words.contents().has(Contents::COLD_SEEN) {
-                cold.seen = *measured;
-            }
-            if words.contents().has(Contents::COLD_ASKED) {
-                let asked = ColdAsked { constraints, hold };
-                match &mut cold.asked {
-                    Some(room) => **room = asked,
-                    None => cold.asked = Some(Box::new(asked)),
-                }
-            }
-        });
     }
 
     #[inline]
@@ -683,19 +664,9 @@ impl NodeCache {
     // them changed. A parent's earlier read still counts for `has_intrinsics`.
     #[inline]
     pub(crate) fn forget_intrinsics(&self) {
-        let mask = HAS_INNER_INTRINSICS_BIT | (u32::from(INTRINSICS_READ_BIT) << FLAGS_SHIFT);
+        let mask = HAS_INNER_INTRINSICS_BIT | INTRINSICS_READ_BIT_SHIFTED;
         if (self.revision_and_flags.get() & mask) != 0 {
             self.clear_cached_intrinsics();
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn clear_cached_intrinsics(&self) {
-        self.update_bits(HAS_INNER_INTRINSICS_BIT, 0);
-        if let Some(mut cold) = self.cold.take() {
-            cold.intrinsics.clear();
-            self.cold.set(Some(cold));
         }
     }
 
@@ -948,51 +919,7 @@ impl NodeCache {
     }
 
     #[inline]
-    pub(crate) fn intrinsic_range(&self, kind: IntrinsicKind) -> Option<HeldIntrinsic> {
-        if !self.flag(INTRINSICS_READ_BIT) {
-            return None;
-        }
-        let cold = self.cold.take()?;
-        let hit = cold.intrinsic_range(kind);
-        self.cold.set(Some(cold));
-        hit
-    }
-
-    pub(crate) fn store_intrinsic_range(&self, kind: IntrinsicKind, held: HeldIntrinsic) {
-        self.update_bits(0, u32::from(INTRINSICS_READ_BIT) << FLAGS_SHIFT);
-        self.with_cold(|cold| cold.store_intrinsic_range(kind, held));
-    }
-
-    #[inline]
-    pub(crate) fn inner_intrinsic_range(
-        &self,
-        next: usize,
-        kind: IntrinsicKind,
-    ) -> Option<HeldIntrinsic> {
-        if (self.revision_and_flags.get() & HAS_INNER_INTRINSICS_BIT) == 0 {
-            return None;
-        }
-        let slot = u8::try_from(next).ok().filter(|&s| s > 0 && s < 64)?;
-        let cold = self.cold.take()?;
-        let hit = cold.inner_intrinsic_range(slot, kind);
-        self.cold.set(Some(cold));
-        hit
-    }
-
-    pub(crate) fn store_inner_intrinsic_range(
-        &self,
-        next: usize,
-        kind: IntrinsicKind,
-        held: HeldIntrinsic,
-    ) {
-        if let Some(slot) = u8::try_from(next).ok().filter(|&s| s > 0 && s < 64) {
-            self.update_bits(0, HAS_INNER_INTRINSICS_BIT);
-            self.with_cold(|cold| cold.store_inner_intrinsic_range(slot, kind, held));
-        }
-    }
-
-    #[inline]
     pub(crate) fn mark_intrinsics_read(&self) {
-        self.update_bits(0, u32::from(INTRINSICS_READ_BIT) << FLAGS_SHIFT);
+        self.update_bits(0, INTRINSICS_READ_BIT_SHIFTED);
     }
 }
