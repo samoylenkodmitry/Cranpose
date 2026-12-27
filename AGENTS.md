@@ -27,6 +27,7 @@ Code rules (lints and gates check the rest; follow their errors):
 - A refactor keeps behavior and output bytes identical; untested behavior gets a test first.
 - `thiserror` in libraries, `anyhow` in applications; a specific `Result` error for failure, `Option` for absence.
 - Use `cargo add` for dependencies and `cargo upgrade` for upgrades.
+- A dependency that is slow or bulky may give way to code of our own. Measure its share of a shipped build, of a frame or of a start first. Write the part that Cranpose uses, prove equal output against the crate, and delete the crate in the same pull request.
 - Suppress a lint with `#[expect]`, which fails once nothing needs it; use `#[allow]` only where the lint fires in some build configurations and not in others.
 - Prefer `async`/`await` and Tokio for asynchronous work.
 - Do not hardcode configuration; consider parallelism and SIMD where measured benefits hold, including wasm.
