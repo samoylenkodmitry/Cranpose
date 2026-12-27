@@ -208,6 +208,15 @@ impl SolidFillDraw {
         self.placement.translated_bounds(self.fill.rect())
     }
 
+    #[inline]
+    pub(crate) fn gpu_shape(&self) -> (ShapeRecordBody, ShapeRecordCurve) {
+        ShapeRecorder::solid_background_shape(
+            self.fill.rect(),
+            self.fill.radii(),
+            self.fill.color(),
+        )
+    }
+
     #[inline(never)]
     pub(crate) fn gpu_record(&self) -> (ShapeRecordBody, ShapeRecordCurve, RecordSegment) {
         ShapeRecorder::solid_background_record(
@@ -229,7 +238,7 @@ impl SolidFillDraw {
 
     #[inline(never)]
     pub(crate) fn shape_record(&self) -> ShapeRecord {
-        let (body, curve, _) = self.gpu_record();
+        let (body, curve) = self.gpu_shape();
         ShapeRecord {
             rect: body.rect,
             radii: curve.radii,

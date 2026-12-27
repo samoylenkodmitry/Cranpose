@@ -336,6 +336,15 @@ pub(crate) enum ShapeDepth {
 }
 
 impl ShapeDepth {
+    #[inline]
+    fn of(depth: PassDepth) -> Self {
+        if depth.is_on() {
+            Self::Tested
+        } else {
+            Self::Off
+        }
+    }
+
     pub(super) fn stencil_state(self) -> Option<wgpu::DepthStencilState> {
         let (depth_write_enabled, depth_compare) = match self {
             Self::Off => return None,
@@ -395,7 +404,6 @@ pub(crate) struct ShapePipelineKey {
 impl ShapePipelineKey {
     // The flat solid rect fill of a pass without a depth buffer, which every
     // screen draws, a launch's first frames included.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const SOLID_RECT: Self = Self {
         blend_mode: BlendMode::SrcOver,
         tier: RunTier::Arena,
@@ -580,6 +588,33 @@ impl ShapePipelineKey {
         }
     }
 
+    // The pipeline that one solid fill draws with. No placement and no size
+    // changes it: they tell between gradients alone.
+    #[inline]
+    pub(crate) fn of_solid_fill(
+        ablation: ShapeAblation,
+        turns: ShapeTurns,
+        (depth, clip): (PassDepth, SegmentClip),
+    ) -> Self {
+        let variant = if shape_variants_enabled() {
+            ShapeVariant {
+                clip,
+                ..Self::SOLID_RECT.variant
+            }
+        } else {
+            ShapeVariant::GENERAL.clipped_by(clip)
+        };
+        Self {
+            variant: ShapeVariant {
+                ablation,
+                ..variant
+            },
+            turns,
+            depth: ShapeDepth::of(depth),
+            ..Self::SOLID_RECT
+        }
+    }
+
     // The pipeline `segment` of a run at `placement` draws with.
     pub(crate) fn of_run(
         segment: &RecordSegment,
@@ -613,11 +648,7 @@ impl ShapePipelineKey {
                 ),
             ),
             turns,
-            depth: if depth.is_on() {
-                ShapeDepth::Tested
-            } else {
-                ShapeDepth::Off
-            },
+            depth: ShapeDepth::of(depth),
         }
     }
 }
