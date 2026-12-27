@@ -107,7 +107,8 @@ fn labels(count: Rc<RefCell<Option<MutableState<usize>>>>) -> TestComposition {
             move || {
                 for index in 0..rows.get() {
                     let color = if index % 2 == 0 {
-                        Color::from_rgb_u8((index / 2 % 256) as u8, (index / 512) as u8, 7)
+                        let [low, high, ..] = (index / 2).to_le_bytes();
+                        Color::from_rgb_u8(low, high, 7)
                     } else {
                         Color((index as f32 + 0.5) / 8192.0, 0.3, 0.7, 1.0)
                     };
