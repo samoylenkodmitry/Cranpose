@@ -19,7 +19,7 @@ use super::web_codecs::Backend;
 use super::worker_mailbox::ThreadedBackend as Backend;
 use super::{
     AccessUnit, DecoderCapabilities, DecoderConfig, DecoderError, DecoderStats, FrameInfo,
-    VideoCodec, VideoFrame, capabilities,
+    VideoCodec, VideoFrame, VideoRotation, capabilities,
     frame_queue::{FrameProducer, Frames},
 };
 
@@ -86,6 +86,14 @@ impl VideoDecoder {
         self.backend.flush()
     }
 
+    /// Updates the clockwise display rotation stamped onto subsequently decoded pictures.
+    ///
+    /// Takes effect without restarting or flushing the hardware decoder, so live streams whose
+    /// orientation changes mid-call rotate directly on the GPU presentation pass.
+    pub fn set_rotation(&self, rotation: VideoRotation) {
+        self.backend.frames().set_rotation(rotation);
+    }
+
     /// The handle that receives the decoded pictures. It stays usable after the decoder drops,
     /// and returns the pictures that were left.
     pub fn frames(&self) -> DecodedFrames {
@@ -135,6 +143,11 @@ impl DecodedFrames {
     /// reports.
     pub fn next_report(&self) -> Option<FrameInfo> {
         self.frames.next_report()
+    }
+
+    /// The clockwise display rotation currently stamped onto newly decoded pictures.
+    pub fn rotation(&self) -> VideoRotation {
+        self.frames.rotation()
     }
 
     /// What the decoder has done since it started.

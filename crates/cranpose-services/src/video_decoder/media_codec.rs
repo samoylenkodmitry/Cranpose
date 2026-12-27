@@ -38,7 +38,7 @@ use portable_atomic::AtomicU64;
 
 use super::{
     AccessUnit, ColorPrimaries, ColorRange, ColorTransfer, DecodeOrder, DecoderConfig,
-    DecoderError, DecoderOutput, FrameInfo, VideoCodec, VideoColorInfo, VideoFrame, VideoRotation,
+    DecoderError, DecoderOutput, FrameInfo, VideoCodec, VideoColorInfo, VideoFrame,
     admission::Admission,
     annex_b::AccessUnitNals,
     frame_queue::{FrameQueue, Frames},
@@ -98,7 +98,6 @@ struct Shared {
     // The most pictures that wait for the app
     depth: usize,
     order: DecodeOrder,
-    rotation: VideoRotation,
     config_color: Option<VideoColorInfo>,
     stream_meta: Mutex<StreamMetadata>,
     format_color: Mutex<FormatColor>,
@@ -174,13 +173,12 @@ impl Backend {
         let codec = Arc::new(Codec(Mutex::new(codec)));
         let shared = Arc::new(Shared {
             pending: Mutex::new(PendingUnits::new()),
-            queue: Arc::new(FrameQueue::new(depth, REPORTS)),
+            queue: Arc::new(FrameQueue::new(depth, REPORTS).with_rotation(rotation)),
             stop: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             flush_epoch: AtomicU64::new(0),
             depth,
             order,
-            rotation,
             config_color: color,
             stream_meta: Mutex::new(StreamMetadata::default()),
             format_color: Mutex::new(FormatColor::default()),
@@ -788,7 +786,7 @@ impl Output {
                         crop,
                         color,
                         stream.chroma_location.unwrap_or_default(),
-                        self.shared.rotation,
+                        self.shared.queue.rotation(),
                         image,
                     );
                     let mut frames = self.shared.queue.frames.lock();

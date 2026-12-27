@@ -132,6 +132,15 @@ impl VideoFrame {
         self.rotation
     }
 
+    /// Returns this picture with its clockwise display rotation replaced by `rotation`.
+    ///
+    /// Useful for live streams (such as WebRTC with RTP Coordination of Video Orientation) whose
+    /// per-frame rotation is carried out-of-band rather than in a container header.
+    pub const fn with_rotation(mut self, rotation: VideoRotation) -> Self {
+        self.rotation = rotation;
+        self
+    }
+
     /// The visible width and height of the picture after applying [`crop`](Self::crop) and
     /// [`rotation`](Self::rotation).
     pub fn display_size(&self) -> (u32, u32) {
