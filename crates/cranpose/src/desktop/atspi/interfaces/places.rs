@@ -9,6 +9,10 @@ pub(super) const fn extents(rect: Rect) -> Extents {
     (rect.x, rect.y, rect.width, rect.height)
 }
 
+pub(super) fn pair(arguments: &mut Decoder<'_>) -> Result<(i32, i32), Refusal> {
+    Ok((arguments.read()?, arguments.read()?))
+}
+
 pub(super) fn origin(arguments: &mut Decoder<'_>) -> Result<CoordType, Refusal> {
     match arguments.read::<u32>()? {
         0 => Ok(CoordType::Screen),
@@ -51,11 +55,11 @@ fn component(served: &ServedNode, member: &str, arguments: &mut Decoder<'_>) -> 
     let node = &served.node;
     match member {
         "Contains" => {
-            let (x, y) = (arguments.read()?, arguments.read()?);
+            let (x, y) = pair(arguments)?;
             served.reply(node.contains(x, y, origin(arguments)?))
         }
         "GetAccessibleAtPoint" => {
-            let (x, y) = (arguments.read()?, arguments.read()?);
+            let (x, y) = pair(arguments)?;
             served.found(node.accessible_at_point(x, y, origin(arguments)?))
         }
         "GetExtents" => served.reply(node.extents(origin(arguments)?).map(extents)),
@@ -64,7 +68,8 @@ fn component(served: &ServedNode, member: &str, arguments: &mut Decoder<'_>) -> 
         "ScrollTo" => served.reply(node.scroll_to(scroll_type(arguments)?)),
         "ScrollToPoint" => {
             let origin = origin(arguments)?;
-            served.reply(node.scroll_to_point(origin, arguments.read()?, arguments.read()?))
+            let (x, y) = pair(arguments)?;
+            served.reply(node.scroll_to_point(origin, x, y))
         }
         _ => Err(Refusal::unknown_method(member)),
     }
@@ -90,11 +95,11 @@ pub(super) static IMAGE: Interface<ServedNode> = Interface {
 
 fn image(served: &ServedNode, member: &str, arguments: &mut Decoder<'_>) -> Answer {
     let node = &served.node;
-    let pair = |answer| served.said(answer).map(|pair: (i32, i32)| Body::of(&pair));
+    let two = |answer| served.said(answer).map(|two: (i32, i32)| Body::of(&two));
     match member {
         "GetImageExtents" => served.reply(node.image_extents(origin(arguments)?).map(extents)),
-        "GetImagePosition" => pair(node.image_position(origin(arguments)?)),
-        "GetImageSize" => pair(node.image_size()),
+        "GetImagePosition" => two(node.image_position(origin(arguments)?)),
+        "GetImageSize" => two(node.image_size()),
         _ => Err(Refusal::unknown_method(member)),
     }
 }

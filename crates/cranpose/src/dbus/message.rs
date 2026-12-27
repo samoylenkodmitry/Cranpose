@@ -17,6 +17,14 @@ pub(crate) enum Kind {
     Signal = 4,
 }
 
+impl Kind {
+    fn of(code: u8) -> Option<Self> {
+        [Self::Call, Self::Return, Self::Error, Self::Signal]
+            .into_iter()
+            .find(|&kind| kind as u8 == code)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Body {
     signature: String,
@@ -151,6 +159,22 @@ impl Message {
         out.extend_from_slice(&self.body.bytes);
         out
     }
+
+    fn take_field(&mut self, code: u8, value: &Received<'_>) -> Result<(), Malformed> {
+        let text = || value.get::<String>();
+        match code {
+            1 => self.path = value.get::<ObjectPath>().map(|path| path.0.into_owned()),
+            2 => self.interface = text(),
+            3 => self.member = text(),
+            4 => self.error = text(),
+            5 => self.reply_to = value.get(),
+            6 => self.destination = text(),
+            7 => self.sender = text(),
+            8 => self.body.signature = value.signature_text().ok_or(Malformed)?.into(),
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct FixedHeader([u8; FIXED_HEADER]);
@@ -189,12 +213,8 @@ impl FixedHeader {
     // The message whose other bytes are `rest`, or `None` for a kind of
     // message that this side does not know and has to ignore.
     pub(super) fn message(&self, rest: &[u8]) -> Result<Option<Message>, Malformed> {
-        let kind = match self.0[1] {
-            1 => Kind::Call,
-            2 => Kind::Return,
-            3 => Kind::Error,
-            4 => Kind::Signal,
-            _ => return Ok(None),
+        let Some(kind) = Kind::of(self.0[1]) else {
+            return Ok(None);
         };
         let (fields, _) = self.lengths()?;
         let body_at = fields.next_multiple_of(8);
@@ -204,21 +224,8 @@ impl FixedHeader {
         // The fields start at byte 16, a multiple of eight.
         let mut fields = Decoder::new(rest.get(..fields).ok_or(Malformed)?);
         while !fields.is_at_end() {
-            let (code, value) = fields.read::<(u8, Received<'_>)>()?;
-            let text = || value.get::<String>();
-            match code {
-                1 => message.path = value.get::<ObjectPath>().map(|path| path.0.into_owned()),
-                2 => message.interface = text(),
-                3 => message.member = text(),
-                4 => message.error = text(),
-                5 => message.reply_to = value.get(),
-                6 => message.destination = text(),
-                7 => message.sender = text(),
-                8 => {
-                    message.body.signature = value.signature_text().ok_or(Malformed)?.into();
-                }
-                _ => {}
-            }
+            let (code, value) = fields.read()?;
+            message.take_field(code, &value)?;
         }
         message.body.bytes = rest.get(body_at..).ok_or(Malformed)?.to_vec();
         Ok(Some(message))

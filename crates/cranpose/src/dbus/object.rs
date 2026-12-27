@@ -67,7 +67,7 @@ impl Refusal {
     pub(crate) fn unknown_object(path: &str) -> Self {
         Self {
             name: "org.freedesktop.DBus.Error.UnknownObject",
-            message: path.to_owned(),
+            message: format!("Unknown object '{path}'"),
         }
     }
 
@@ -134,6 +134,19 @@ impl<T> Interface<T> {
             Member::Method { name, takes, .. } if *name == method => Some(*takes),
             _ => None,
         })
+    }
+
+    fn run(&self, call: &Message, method: &str, object: &T) -> Answer {
+        let takes = self
+            .method(method)
+            .ok_or_else(|| Refusal::unknown_method(method))?;
+        if call.signature() != takes {
+            return Err(Refusal::invalid(&format!(
+                "{method} takes the arguments '{takes}' and not '{}'",
+                call.signature()
+            )));
+        }
+        (self.call)(object, method, &mut call.arguments())
     }
 }
 
@@ -210,16 +223,7 @@ fn answered<T>(
             .find(|interface| interface.method(member).is_some())
             .ok_or_else(|| Refusal::unknown_method(member))?,
     };
-    let takes = interface
-        .method(member)
-        .ok_or_else(|| Refusal::unknown_method(member))?;
-    if call.signature() != takes {
-        return Err(Refusal::invalid(&format!(
-            "{member} takes the arguments '{takes}' and not '{}'",
-            call.signature()
-        )));
-    }
-    (interface.call)(object, member, &mut call.arguments())
+    interface.run(call, member, object)
 }
 
 fn properties<'i, T: 'i>(

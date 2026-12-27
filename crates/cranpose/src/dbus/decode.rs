@@ -78,11 +78,11 @@ impl<'a> Decoder<'a> {
     fn skip<'s>(&mut self, signature: &'s str, depth: usize) -> Result<&'s str, Malformed> {
         let depth = depth.checked_sub(1).ok_or(Malformed)?;
         let (code, rest) = split_first(signature)?;
+        if let Some(size) = fixed_size(code) {
+            self.align(size);
+            return self.take(size).map(|_| rest);
+        }
         match code {
-            b'y' => self.take(1).map(|_| rest),
-            b'n' | b'q' => self.number::<2>().map(|_| rest),
-            b'b' | b'i' | b'u' | b'h' => self.number::<4>().map(|_| rest),
-            b'x' | b't' | b'd' => self.number::<8>().map(|_| rest),
             b's' | b'o' => self.read::<&str>().map(|_| rest),
             b'g' => self.signature().map(|_| rest),
             b'v' => {
@@ -92,24 +92,22 @@ impl<'a> Decoder<'a> {
             }
             b'(' | b'{' => {
                 self.align(8);
-                let mut fields = fields_of(rest)?;
-                while !fields.starts_with([')', '}']) {
-                    fields = self.skip(fields, depth)?;
-                }
-                split_first(fields).map(|(_, rest)| rest)
+                after_fields(rest, |field| self.skip(field, depth))
             }
-            b'a' => {
-                let (item, _) = split_first(rest)?;
-                // An empty array says nothing of its items' bytes, so their
-                // type is stepped over in the signature alone.
-                let after = complete_type(rest, depth)?;
-                self.array(alignment(item)?, |items| {
-                    items.skip(rest, depth).map(|_| ())
-                })?;
-                Ok(after)
-            }
+            b'a' => self.skip_array(rest, depth),
             _ => Err(Malformed),
         }
+    }
+
+    fn skip_array<'s>(&mut self, items: &'s str, depth: usize) -> Result<&'s str, Malformed> {
+        let (item, _) = split_first(items)?;
+        // An empty array says nothing of its items' bytes, so their type is
+        // stepped over in the signature alone.
+        let after = complete_type(items, depth)?;
+        self.array(alignment(item)?, |bytes| {
+            bytes.skip(items, depth).map(|_| ())
+        })?;
+        Ok(after)
     }
 }
 
@@ -120,21 +118,37 @@ fn split_first(signature: &str) -> Result<(u8, &str), Malformed> {
     Ok((code, signature.get(1..).ok_or(Malformed)?))
 }
 
-fn alignment(code: u8) -> Result<usize, Malformed> {
-    Ok(match code {
-        b'y' | b'g' | b'v' => 1,
-        b'n' | b'q' => 2,
-        b'b' | b'i' | b'u' | b'h' | b's' | b'o' | b'a' => 4,
-        b'x' | b't' | b'd' | b'(' | b'{' => 8,
-        _ => return Err(Malformed),
-    })
+// The size of a value that always has the same one, which is its alignment too.
+const fn fixed_size(code: u8) -> Option<usize> {
+    match code {
+        b'y' => Some(1),
+        b'n' | b'q' => Some(2),
+        b'b' | b'i' | b'u' | b'h' => Some(4),
+        b'x' | b't' | b'd' => Some(8),
+        _ => None,
+    }
 }
 
-// A structure without fields has no bytes, so an array of them has no end.
-fn fields_of(rest: &str) -> Result<&str, Malformed> {
-    (!rest.starts_with([')', '}']))
-        .then_some(rest)
-        .ok_or(Malformed)
+fn alignment(code: u8) -> Result<usize, Malformed> {
+    match code {
+        b'g' | b'v' => Ok(1),
+        b's' | b'o' | b'a' => Ok(4),
+        b'(' | b'{' => Ok(8),
+        _ => fixed_size(code).ok_or(Malformed),
+    }
+}
+
+// What follows the structure whose fields `signature` starts with. A structure
+// without fields has no bytes, so an array of them would have no end.
+fn after_fields(
+    signature: &str,
+    mut step: impl FnMut(&str) -> Result<&str, Malformed>,
+) -> Result<&str, Malformed> {
+    let mut fields = step(signature)?;
+    while !fields.starts_with([')', '}']) {
+        fields = step(fields)?;
+    }
+    split_first(fields).map(|(_, rest)| rest)
 }
 
 // What follows the first complete type of `signature`.
@@ -143,13 +157,7 @@ fn complete_type(signature: &str, depth: usize) -> Result<&str, Malformed> {
     let (code, rest) = split_first(signature)?;
     match code {
         b'a' => complete_type(rest, depth),
-        b'(' | b'{' => {
-            let mut fields = fields_of(rest)?;
-            while !fields.starts_with([')', '}']) {
-                fields = complete_type(fields, depth)?;
-            }
-            split_first(fields).map(|(_, rest)| rest)
-        }
+        b'(' | b'{' => after_fields(rest, |field| complete_type(field, depth)),
         _ => alignment(code).map(|_| rest),
     }
 }

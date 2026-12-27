@@ -2,7 +2,7 @@ use accesskit_atspi_common::Granularity;
 
 use super::{
     ServedNode, one,
-    places::{extents, origin, scroll_type},
+    places::{extents, origin, pair, scroll_type},
 };
 use crate::dbus::{Answer, Body, Decoder, Dict, Interface, Refusal, method, property};
 
@@ -43,29 +43,29 @@ fn call(served: &ServedNode, member: &str, arguments: &mut Decoder<'_>) -> Answe
     match member {
         "GetDefaultAttributes" => {
             let attributes = served.said(node.default_text_attributes())?;
-            return one(Dict(attributes.into_iter().collect()));
+            one(Dict(attributes.into_iter().collect()))
         }
-        "GetNSelections" => return served.reply(node.n_selections()),
+        "GetNSelections" => served.reply(node.n_selections()),
         "GetOffsetAtPoint" => {
-            let (x, y) = (arguments.read()?, arguments.read()?);
-            return served.reply(node.offset_at_point(x, y, origin(arguments)?));
+            let (x, y) = pair(arguments)?;
+            served.reply(node.offset_at_point(x, y, origin(arguments)?))
         }
         "GetSelection" => {
             let ends: (i32, i32) = served.said(node.selection(arguments.read()?))?;
-            return Ok(Body::of(&ends));
+            Ok(Body::of(&ends))
         }
-        "RemoveSelection" => return served.reply(node.remove_selection(arguments.read()?)),
+        "RemoveSelection" => served.reply(node.remove_selection(arguments.read()?)),
         "SetSelection" => {
             let selection = arguments.read()?;
-            return served.reply(node.set_selection(
-                selection,
-                arguments.read()?,
-                arguments.read()?,
-            ));
+            let (start, end) = pair(arguments)?;
+            served.reply(node.set_selection(selection, start, end))
         }
-        _ => {}
+        _ => call_at_place(served, member, arguments),
     }
-    // The other methods name a place in the text first.
+}
+
+fn call_at_place(served: &ServedNode, member: &str, arguments: &mut Decoder<'_>) -> Answer {
+    let node = &served.node;
     let start: i32 = arguments.read()?;
     match member {
         "SetCaretOffset" => served.reply(node.set_caret_offset(start)),
@@ -114,7 +114,7 @@ fn call_for_range(
         }
         "ScrollSubstringToPoint" => {
             let origin = origin(arguments)?;
-            let (x, y) = (arguments.read()?, arguments.read()?);
+            let (x, y) = pair(arguments)?;
             served.reply(node.scroll_substring_to_point(start, end, origin, x, y))
         }
         _ => Err(Refusal::unknown_method(member)),
