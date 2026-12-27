@@ -406,7 +406,8 @@ pub fn Scrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
                                         else {
                                             continue;
                                         };
-                                        let pos = axis_coord(event.position, axis);
+                                        let pos =
+                                            axis_coord(event.position, axis).clamp(0.0, track);
                                         let thumb_start = geometry.offset * track;
                                         let thumb_extent = geometry.length * track;
                                         let travel = track - thumb_extent;
@@ -423,7 +424,8 @@ pub fn Scrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
                                         event.consume();
                                     }
                                     PointerEventKind::Move if active_pointer == Some(event.id) => {
-                                        let pos = axis_coord(event.position, axis);
+                                        let pos =
+                                            axis_coord(event.position, axis).clamp(0.0, track);
                                         let delta = pos - last_pos;
                                         last_pos = pos;
                                         if delta != 0.0 {
@@ -467,12 +469,12 @@ pub fn draw_scrollbar<S: Into<ScrollbarAdapter>>(
 ) {
     let size = scope.size();
     let track = along(size, axis);
-    let thickness = if axis.is_vertical() {
+    let cross = if axis.is_vertical() {
         size.width
     } else {
         size.height
     };
-    if track <= 0.0 || thickness <= 0.0 {
+    if track <= 0.0 || cross <= 0.0 {
         return;
     }
 
@@ -482,13 +484,36 @@ pub fn draw_scrollbar<S: Into<ScrollbarAdapter>>(
         return;
     }
 
-    let radii = CornerRadii::uniform(spec.resolved_corner_radius(thickness));
+    // Paint the bar at `spec.thickness` aligned to the trailing edge so callers
+    // can give the scrollbar a wider touch/pointer hit target without inflating
+    // the painted bar.
+    let base_thickness = if spec.thickness > 0.0 {
+        spec.thickness.min(cross)
+    } else {
+        cross
+    };
+    let thickness = if dragging {
+        (base_thickness * 1.25).min(cross)
+    } else {
+        base_thickness
+    };
+    let cross_offset = (cross - thickness).max(0.0);
+    let track_cross_offset = (cross - base_thickness).max(0.0);
+
+    let track_radii = CornerRadii::uniform(spec.resolved_corner_radius(base_thickness));
     if spec.colors.track.3 > 0.0 {
-        scope.draw_round_rect_at(
-            Rect::from_size(size),
-            Brush::Solid(spec.colors.track),
-            radii,
-        );
+        let track_rect = if axis.is_vertical() {
+            Rect::from_origin_size(
+                Point::new(track_cross_offset, 0.0),
+                Size::new(base_thickness, track),
+            )
+        } else {
+            Rect::from_origin_size(
+                Point::new(0.0, track_cross_offset),
+                Size::new(track, base_thickness),
+            )
+        };
+        scope.draw_round_rect_at(track_rect, Brush::Solid(spec.colors.track), track_radii);
     }
 
     let Some(geometry) = geometry else {
@@ -499,18 +524,23 @@ pub fn draw_scrollbar<S: Into<ScrollbarAdapter>>(
     if thumb_extent <= 0.0 {
         return;
     }
+    let thumb_radii = CornerRadii::uniform(spec.resolved_corner_radius(thickness));
     let rect = if axis.is_vertical() {
         Rect::from_origin_size(
-            Point::new(0.0, thumb_offset),
+            Point::new(cross_offset, thumb_offset),
             Size::new(thickness, thumb_extent),
         )
     } else {
         Rect::from_origin_size(
-            Point::new(thumb_offset, 0.0),
+            Point::new(thumb_offset, cross_offset),
             Size::new(thumb_extent, thickness),
         )
     };
-    scope.draw_round_rect_at(rect, Brush::Solid(spec.colors.thumb_for(dragging)), radii);
+    scope.draw_round_rect_at(
+        rect,
+        Brush::Solid(spec.colors.thumb_for(dragging)),
+        thumb_radii,
+    );
 }
 
 #[cfg(test)]

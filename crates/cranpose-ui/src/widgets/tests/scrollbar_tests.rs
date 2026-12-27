@@ -352,3 +352,33 @@ fn lazy_list_scrollbar_hides_when_all_items_fit() {
         "3 × 40dp items fit inside 200dp viewport"
     );
 }
+
+#[test]
+fn scrollbar_paints_spec_thickness_on_trailing_edge_of_wider_hit_target() {
+    let _runtime = Runtime::new(Arc::new(DefaultScheduler));
+    let _app_context = crate::render_state::app_context_test_scope();
+    let state = scrollable_state(200.0, 800.0, 0.0);
+    let spec = ScrollbarSpec::default()
+        .thickness(6.0)
+        .min_thumb_extent(0.0);
+
+    let resting = rects(&scene(Size::new(24.0, 200.0), state, Axis::Vertical, spec));
+    assert_eq!(resting.len(), 2);
+    assert_eq!(
+        resting[0],
+        Rect::from_origin_size(Point::new(18.0, 0.0), Size::new(6.0, 200.0))
+    );
+    assert_eq!(
+        resting[1],
+        Rect::from_origin_size(Point::new(18.0, 0.0), Size::new(6.0, 50.0))
+    );
+
+    let mut recording = cranpose_ui_graphics::CommandRecording::default();
+    let mut scope = DrawScopeDefault::new(Size::new(24.0, 200.0), &mut recording);
+    draw_scrollbar(&mut scope, state, Axis::Vertical, spec, true);
+    let dragged = rects(&scope.into_primitives());
+    assert_eq!(
+        dragged[1],
+        Rect::from_origin_size(Point::new(16.5, 0.0), Size::new(7.5, 50.0))
+    );
+}
