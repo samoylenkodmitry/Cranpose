@@ -266,7 +266,12 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             && segment.scene.rrect_shadows().is_empty()
             && segment.scene.images().is_empty()
         {
-            return self.plain_ops(renderer, segment, viewport_rect, &run, scratch);
+            return self.plain_ops(
+                (renderer, scratch),
+                0..segment.ops.len(),
+                viewport_rect,
+                &run,
+            );
         }
         let mut items = merge_items(
             segment,
@@ -278,19 +283,21 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         self.items(renderer, &mut items, &run, scratch)
     }
 
+    // Draws the ops `range` of the run's segment, none of them an image or a
+    // shadow.
     #[inline(never)]
     fn plain_ops(
         &mut self,
-        renderer: &mut GpuRenderer,
-        segment: &PassSegment<'s>,
+        (renderer, scratch): (&mut GpuRenderer, &mut PassScratch),
+        range: std::ops::Range<usize>,
         viewport_rect: Rect,
         run: &SegmentRun<'s, '_>,
-        scratch: &mut PassScratch,
     ) -> Result<(), String> {
+        let segment = run.segment;
         let scene = segment.scene;
         let scale = segment.scale;
         let draw_texts = Texts::under(&renderer.ablation) == Texts::Drawn;
-        for (op_index, &op) in segment.ops.iter().enumerate() {
+        for (op_index, op) in range.clone().zip(&segment.ops[range]) {
             match op.kind() {
                 DrawOpKind::Run(index) => {
                     let draw = scene.run(index);
@@ -340,10 +347,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     }
                 }
                 DrawOpKind::Image(_) | DrawOpKind::Shadow(_) | DrawOpKind::RRectShadow(_) => {
-                    debug_assert!(
-                        false,
-                        "plain_ops runs only when images and shadows are empty"
-                    );
+                    debug_assert!(false, "plain_ops draws no image and no shadow");
                 }
             }
         }
@@ -370,18 +374,25 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let turns = crate::render::ShapeTurns::of(SegmentTransform::IDENTITY, self.mixed_turns);
         let ops = members.max_ops();
         for op_index in 0..ops {
-            for segment in members.iter() {
-                let Some(op) = segment.ops.get(op_index) else {
+            for member in 0..members.len() {
+                if op_index >= members.ops_len_at(member) {
                     continue;
-                };
+                }
+                let segment = members.at(member);
+                let op = segment.ops[op_index];
                 let run = SegmentRun::member(&segment, self.viewport_of(&segment), binding, turns);
+                let viewport_rect = segment_viewport_rect(self.target, &segment);
+                if !op.kind().is_image_or_shadow() {
+                    let only = op_index..op_index + 1;
+                    self.plain_ops((renderer, scratch), only, viewport_rect, &run)?;
+                    continue;
+                }
                 let window = (op_index == 0)
                     .then(|| segment.first_run_window.clone())
                     .flatten();
-                let viewport_rect = segment_viewport_rect(self.target, &segment);
                 let mut items = PassItems::single_op(
                     segment.scene,
-                    *op,
+                    op,
                     window,
                     (
                         viewport_rect,

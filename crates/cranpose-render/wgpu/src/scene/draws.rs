@@ -273,6 +273,15 @@ pub(crate) enum DrawOpKind {
     SolidFill(DrawIndex),
 }
 
+impl DrawOpKind {
+    pub(crate) fn is_image_or_shadow(self) -> bool {
+        matches!(
+            self,
+            Self::Image(_) | Self::Shadow(_) | Self::RRectShadow(_)
+        )
+    }
+}
+
 const DRAW_OP_INDEX_BITS: u32 = 29;
 const DRAW_OP_INDEX_MASK: u32 = (1 << DRAW_OP_INDEX_BITS) - 1;
 pub(crate) const DRAW_OP_TAG_RUN: u32 = 0;
