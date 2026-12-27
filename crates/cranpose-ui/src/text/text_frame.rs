@@ -1,4 +1,4 @@
-use cranpose_ui_graphics::Size;
+use cranpose_ui_graphics::{Size, float::is_finite_positive};
 
 use super::layout_options::TextLayoutOptions;
 
@@ -28,7 +28,7 @@ impl TextFrame {
     // limit for any other, whose layout does not depend on it.
     pub(crate) fn fitted_height(options: TextLayoutOptions, max_height: f32) -> f32 {
         let scales = options.overflow.scale_down_min_font_size_sp().is_some();
-        if scales && max_height.is_finite() && max_height > 0.0 {
+        if scales && is_finite_positive(max_height) {
             max_height
         } else {
             f32::INFINITY
@@ -50,7 +50,7 @@ impl TextFrame {
     // draws its text at, and its height for a text that scales down. A node
     // not laid out yet has no width, and no limit.
     pub(crate) fn drawn(size: Size, options: TextLayoutOptions) -> Self {
-        if size.width.is_finite() && size.width > 0.0 {
+        if is_finite_positive(size.width) {
             Self {
                 min_width: size.width,
                 max_width: size.width,

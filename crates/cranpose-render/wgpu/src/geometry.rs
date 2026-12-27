@@ -1,5 +1,5 @@
 use cranpose_render_common::graph::quad_bounds;
-use cranpose_ui_graphics::{Point, Rect, whole};
+use cranpose_ui_graphics::{Point, Rect, float::is_finite_positive, whole};
 
 use crate::{offscreen::COMPOSITION_BYTES_PER_PIXEL, scene::SnapAnchor};
 
@@ -46,7 +46,7 @@ pub(crate) fn translation_stable_anchored_device_pixel_bounds(
     root_scale: f32,
     max_texture_dim: u32,
 ) -> Option<DevicePixelBounds> {
-    if !root_scale.is_finite() || root_scale <= 0.0 {
+    if !is_finite_positive(root_scale) {
         return None;
     }
 
@@ -136,7 +136,7 @@ pub(crate) fn canonicalized_anchored_scaled_quad(
     anchor: SnapAnchor,
     root_scale: f32,
 ) -> [[f32; 2]; 4] {
-    if !root_scale.is_finite() || root_scale <= 0.0 {
+    if !is_finite_positive(root_scale) {
         return canonicalized_scaled_quad(quad, root_scale);
     }
     let origin = snapped_anchor_device_origin(anchor, root_scale);
@@ -187,12 +187,8 @@ fn snapped_far_place(place: [f64; 2]) -> [f64; 2] {
     })
 }
 
-fn is_scale(value: f32) -> bool {
-    value > 0.0 && value <= f32::MAX
-}
-
 pub(crate) fn snapped_anchor_device_origin(anchor: SnapAnchor, root_scale: f32) -> Point {
-    if !is_scale(root_scale) {
+    if !is_finite_positive(root_scale) {
         return Point::default();
     }
     let [x, y] = snapped_place(anchor.origin, f64::from(root_scale)).map(|axis| axis as f32);
@@ -200,7 +196,7 @@ pub(crate) fn snapped_anchor_device_origin(anchor: SnapAnchor, root_scale: f32) 
 }
 
 pub(crate) fn snap_delta_for_anchor(anchor: SnapAnchor, root_scale: f32) -> Point {
-    if !is_scale(root_scale) {
+    if !is_finite_positive(root_scale) {
         return Point::default();
     }
     let root_scale = f64::from(root_scale);

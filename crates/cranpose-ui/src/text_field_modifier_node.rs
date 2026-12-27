@@ -12,7 +12,9 @@ use cranpose_foundation::{
     SemanticsNode, Size,
     text::{OutputTransformation, TextFieldLineLimits, TextFieldState, TextRange},
 };
-use cranpose_ui_graphics::{Brush, Color, Point, Rect, WindowCoordinates};
+use cranpose_ui_graphics::{
+    Brush, Color, Point, Rect, WindowCoordinates, float::is_finite_positive,
+};
 use cranpose_ui_layout::ceil_to_px;
 
 use crate::{
@@ -412,7 +414,7 @@ impl TextFieldModifierNode {
     }
 
     fn wrap_width(&self, available_width: f32) -> Option<f32> {
-        (!self.line_limits.is_single_line() && available_width.is_finite() && available_width > 0.0)
+        (!self.line_limits.is_single_line() && is_finite_positive(available_width))
             .then_some(available_width)
     }
 

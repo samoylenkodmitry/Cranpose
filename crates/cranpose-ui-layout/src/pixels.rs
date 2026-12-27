@@ -1,5 +1,5 @@
 //! Snapping lengths to the device pixel grid the way Compose does.
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::{float::is_finite_positive, whole};
 
 /// A length moved onto the whole device pixel Compose would give it.
 ///
@@ -10,7 +10,7 @@ use cranpose_ui_graphics::whole;
 /// scroll offset reaches.
 #[inline]
 pub fn round_to_px(value: f32, density: f32) -> f32 {
-    if density <= 0.0 || !density.is_finite() {
+    if !is_finite_positive(density) {
         return value;
     }
     round_to_grid(value, density)
@@ -49,7 +49,7 @@ pub(crate) fn from_px(pixels: f32, density: f32) -> f32 {
 /// A length moved up onto the next whole device pixel, as Compose sizes
 /// text: a layout's size is its paragraph's, `ceil`ed, so it never clips.
 pub fn ceil_to_px(value: f32, density: f32) -> f32 {
-    if density <= 0.0 || !density.is_finite() {
+    if !is_finite_positive(density) {
         return value;
     }
     ceil_to_grid(value, density)

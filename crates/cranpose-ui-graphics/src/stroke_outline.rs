@@ -6,8 +6,10 @@
 use std::f32::consts::{PI, TAU};
 
 use crate::{
-    PathContour, Point, Stroke, StrokeCap, StrokeJoin, float::at_most,
-    vector_path::FLATTEN_TOLERANCE, whole::to_i32,
+    PathContour, Point, Stroke, StrokeCap, StrokeJoin,
+    float::{at_most, is_finite_positive},
+    vector_path::FLATTEN_TOLERANCE,
+    whole::to_i32,
 };
 
 // The most points a disc at a round end takes. Discs take an even count, so
@@ -63,7 +65,7 @@ impl StrokeOutline {
         stroke: Stroke,
     ) -> Option<(&[Point], &[Point])> {
         let half = stroke.half_width();
-        if half <= 0.0 || !half.is_finite() {
+        if !is_finite_positive(half) {
             return None;
         }
         let (_, last_seg) = self.trace_sides(points, ContourClosure::Open, stroke, half)?;
@@ -95,7 +97,7 @@ impl StrokeOutline {
         stroke: Stroke,
     ) {
         let half = stroke.half_width();
-        if half <= 0.0 || !half.is_finite() {
+        if !is_finite_positive(half) {
             return;
         }
         let is_closed = closure == ContourClosure::Closed;
@@ -261,7 +263,7 @@ impl Segment {
     #[inline]
     fn new(start: Point, end: Point, half: f32) -> Option<Self> {
         let segment = Self::between(start, end, half);
-        (segment.length > 0.0 && segment.length.is_finite()).then_some(segment)
+        is_finite_positive(segment.length).then_some(segment)
     }
 
     // A segment with no length has no number for its direction.

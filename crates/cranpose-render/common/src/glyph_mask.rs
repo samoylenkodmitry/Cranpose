@@ -12,7 +12,7 @@ use cranpose_text::{
 use cranpose_ui::text::TextMotion;
 #[cfg(feature = "color-glyphs")]
 use cranpose_ui_graphics::Color;
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::{float::is_finite_positive, whole};
 use tiny_skia::{LineCap, LineJoin, PathBuilder, PathSegment, Stroke};
 
 #[cfg(feature = "color-glyphs")]
@@ -202,7 +202,7 @@ pub fn rasterize_glyph(
     };
     let outline = GlyphOutline::of(typeface, glyph, transform)?;
     let stroked = match raster.stroke {
-        Some(width) if width.is_finite() && width > 0.0 => Some((width, StrokeKind::Stroke)),
+        Some(width) if is_finite_positive(width) => Some((width, StrokeKind::Stroke)),
         _ if raster.embolden > 0.0 => Some((raster.embolden, StrokeKind::StrokeAndFill)),
         _ => None,
     };

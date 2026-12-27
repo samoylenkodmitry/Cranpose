@@ -6,7 +6,7 @@ use cranpose_ui::{
     Color,
     text::{Shadow, TextMotion, TextStyle},
 };
-use cranpose_ui_graphics::{Point, Rect, whole};
+use cranpose_ui_graphics::{Point, Rect, float::is_finite_positive, whole};
 
 use crate::{
     glyph_mask::{GlyphMaskCache, GlyphMaskKey},
@@ -102,8 +102,7 @@ impl<'a> TextRasterRequest<'a> {
         self.text.is_empty()
             || self.rect.width <= 0.0
             || self.rect.height <= 0.0
-            || self.scale <= 0.0
-            || !self.scale.is_finite()
+            || !is_finite_positive(self.scale)
     }
 
     // How the glyphs move: kept to whole device pixels when static.

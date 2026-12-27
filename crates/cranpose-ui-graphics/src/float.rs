@@ -43,6 +43,16 @@ pub(crate) fn all_finite<const N: usize>(values: [f32; N]) -> bool {
     values.iter().fold(0.0, |sum, value| sum + value * 0.0) == 0.0
 }
 
+/// Whether `value` is more than zero and finite, as a scale, a density or a
+/// text size has to be. False for NaN.
+///
+/// The compiler turns `value.is_finite() && value > 0.0` into a test of the
+/// float's class: 20 instructions on AArch64, where these two compares take 6.
+#[inline]
+pub const fn is_finite_positive(value: f32) -> bool {
+    value > 0.0 && value <= f32::MAX
+}
+
 // Whether every coordinate is finite, as `all_finite` tells.
 pub(crate) fn finite_points(points: &[Point]) -> bool {
     points

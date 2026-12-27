@@ -1,4 +1,5 @@
 use cranpose_ui::{FocusDirection, layout::node_semantics_from_applier};
+use cranpose_ui_graphics::float::is_finite_positive;
 
 use super::*;
 
@@ -501,7 +502,7 @@ where
     }
 
     fn pointer_zoomed_inner(&mut self, zoom_factor: f32, event_time: PointerEventTime) -> bool {
-        if !zoom_factor.is_finite() || zoom_factor <= 0.0 || zoom_factor == 1.0 {
+        if !is_finite_positive(zoom_factor) || zoom_factor == 1.0 {
             return false;
         }
 
@@ -1234,7 +1235,7 @@ where
     ///
     /// Non-finite or non-positive values are ignored.
     pub fn set_rotary_scroll_factor(&mut self, factor: f32) {
-        if factor.is_finite() && factor > 0.0 {
+        if is_finite_positive(factor) {
             self.app.rotary_scroll_factor = factor;
         }
     }

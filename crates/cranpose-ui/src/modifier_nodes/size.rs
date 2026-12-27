@@ -5,6 +5,7 @@ use cranpose_foundation::{
     Constraints, InvalidationKind, Measurable, ModifierNodeContext, NodeCapabilities, PlainElement,
     PlainIntrinsic, PlainLayout, PlainLayoutFns, PrepareAt, Size,
 };
+use cranpose_ui_graphics::float::is_finite_positive;
 
 // Which of a size element's bounds a slot of its values holds, and the bit
 // of its flags that says the slot holds a bound.
@@ -161,7 +162,7 @@ impl SizeElement {
     fn round_fixed_targets(&self, density: f32) -> Constraints {
         use cranpose_ui_layout::round_to_grid;
 
-        let valid_density = density > 0.0 && density.is_finite();
+        let valid_density = is_finite_positive(density);
         let round_axis = |raw: f32| {
             let max_v = if valid_density {
                 round_to_grid(raw, density).max(0.0)

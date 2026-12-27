@@ -1,4 +1,4 @@
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::{float::is_finite_positive, whole};
 
 // Device pixel grid conversion shared by flex and flow layout policies.
 #[derive(Clone, Copy)]
@@ -11,7 +11,7 @@ pub(super) enum PixelGrid {
 impl PixelGrid {
     #[inline]
     pub(super) fn new(density: f32) -> Self {
-        if !(density > 0.0 && density.is_finite()) {
+        if !is_finite_positive(density) {
             Self::Unsnapped
         } else if density.to_bits() == 1.0_f32.to_bits() {
             Self::Unit

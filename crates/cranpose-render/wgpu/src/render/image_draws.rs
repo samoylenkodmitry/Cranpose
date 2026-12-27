@@ -1,5 +1,7 @@
 use bytemuck::{Pod, Zeroable};
-use cranpose_ui_graphics::{BlendMode, ColorFilter, ImageBitmap, ImageSampling, Point, Rect};
+use cranpose_ui_graphics::{
+    BlendMode, ColorFilter, ImageBitmap, ImageSampling, Point, Rect, float::is_finite_positive,
+};
 
 use super::{
     DrawSpace, FixedPipeline, FrameCommandRecorder, ImageTextures, PassDepth, TargetRect,
@@ -281,7 +283,7 @@ impl ImageBatch {
         }
 
         let (device_quad, scissor_rect) =
-            if sampling == ImageSampling::Nearest && root_scale.is_finite() && root_scale > 0.0 {
+            if sampling == ImageSampling::Nearest && is_finite_positive(root_scale) {
                 let left_px = (rect.x * root_scale).round();
                 let top_px = (rect.y * root_scale).round();
                 let width_px = (rect.width * root_scale).round().max(1.0);
@@ -642,7 +644,7 @@ fn snap_nearest_image_to_device_pixels(
     quad: &mut [[f32; 2]; 4],
     root_scale: f32,
 ) {
-    if sampling != ImageSampling::Nearest || !root_scale.is_finite() || root_scale <= 0.0 {
+    if sampling != ImageSampling::Nearest || !is_finite_positive(root_scale) {
         return;
     }
 
@@ -670,7 +672,7 @@ fn nearest_image_device_quad(
     quad: [[f32; 2]; 4],
     root_scale: f32,
 ) -> Option<[[f32; 2]; 4]> {
-    if sampling != ImageSampling::Nearest || !root_scale.is_finite() || root_scale <= 0.0 {
+    if sampling != ImageSampling::Nearest || !is_finite_positive(root_scale) {
         return None;
     }
 

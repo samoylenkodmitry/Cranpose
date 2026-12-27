@@ -10,6 +10,7 @@
 use crate::{
     LineGeometry, PathFillRule, Point, Rect, Stroke, StrokeCap, StrokeJoin, VectorPath,
     dash_walk::walk_dashes,
+    float::is_finite_positive,
     vector_path::{flatten_cubic_into, quad_as_cubic},
 };
 
@@ -313,7 +314,7 @@ impl DashPathEffect {
             .iter()
             .map(|interval| interval.max(0.0))
             .sum();
-        (self.count >= 2 && self.count.is_multiple_of(2) && period > 0.0 && period.is_finite())
+        (self.count >= 2 && self.count.is_multiple_of(2) && is_finite_positive(period))
             .then_some(period)
     }
 

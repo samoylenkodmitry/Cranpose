@@ -14,7 +14,7 @@
 //! application tiles is usually a region of an atlas, and a wrapped sampler
 //! reads whatever is next to it.
 
-use cranpose_ui_graphics::{Rect, Size};
+use cranpose_ui_graphics::{Rect, Size, float::is_finite_positive};
 
 /// How a region larger than its source is filled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -72,7 +72,7 @@ impl NinePatchInsets {
     /// Insets scaled by `factor`, for a source measured in pixels drawn into a
     /// destination measured in points.
     pub fn scaled(self, factor: f32) -> Self {
-        if !factor.is_finite() || factor <= 0.0 {
+        if !is_finite_positive(factor) {
             return self;
         }
         Self::new(
@@ -93,7 +93,7 @@ impl NinePatchInsets {
 }
 
 fn sanitize(value: f32) -> f32 {
-    if value.is_finite() && value > 0.0 {
+    if is_finite_positive(value) {
         value
     } else {
         0.0

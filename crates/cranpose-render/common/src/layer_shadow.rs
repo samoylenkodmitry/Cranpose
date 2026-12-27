@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use cranpose_ui_graphics::{
-    Color, CornerRadii, GraphicsLayer, Point, Rect, RoundedCornerShape,
+    Color, CornerRadii, GraphicsLayer, Point, Rect, RoundedCornerShape, float::is_finite_positive,
     transform::ProjectiveTransform,
 };
 
@@ -192,8 +192,7 @@ impl ShadowRRect {
     /// `radii` and blur radius `blur_radius`, in the shadow's own coordinate
     /// space. Returns `None` when the geometry or blur radius is empty.
     pub fn drop_shadow(caster: Rect, radii: [f32; 4], blur_radius: f32) -> Option<Self> {
-        if !blur_radius.is_finite()
-            || blur_radius <= 0.0
+        if !is_finite_positive(blur_radius)
             || !caster.x.is_finite()
             || !caster.y.is_finite()
             || !caster.width.is_finite()

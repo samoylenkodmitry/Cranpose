@@ -18,6 +18,8 @@
 
 use std::f32::consts::FRAC_PI_2;
 
+use cranpose_ui_graphics::float::is_finite_positive;
+
 use crate::{
     round_scaling_list::ScalingParams,
     scrollbar::{ThumbBounds, thumb_geometry},
@@ -105,7 +107,7 @@ impl IndicatorArc {
 }
 
 fn height_to_sweep(height: f32, radius: f32) -> f32 {
-    if radius <= 0.0 || !radius.is_finite() {
+    if !is_finite_positive(radius) {
         return 0.0;
     }
     (height * 0.5 / radius).clamp(-1.0, 1.0).asin() * 2.0
@@ -126,7 +128,7 @@ pub fn indicator_arc(radius: f32) -> IndicatorArc {
     let width = indicator_width_dp(radius * 2.0);
     let usable_radius = radius - INDICATOR_EDGE_PADDING_DP;
     let centreline = usable_radius - width * 0.5;
-    if centreline <= 0.0 || !centreline.is_finite() {
+    if !is_finite_positive(centreline) {
         return IndicatorArc {
             centreline: 0.0,
             width,

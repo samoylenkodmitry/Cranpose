@@ -11,7 +11,7 @@ use cranpose_ui::{
         TextDrawStyle, TextStyle,
     },
 };
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::{float::is_finite_positive, whole};
 use smallvec::SmallVec;
 
 use crate::{
@@ -120,9 +120,7 @@ impl GlyphDrawing {
     pub(crate) fn of(style: &SpanStyle, hinting: FontHinting) -> Self {
         Self {
             stroke: match style.draw_style {
-                Some(TextDrawStyle::Stroke { width }) if width.is_finite() && width > 0.0 => {
-                    Some(width)
-                }
+                Some(TextDrawStyle::Stroke { width }) if is_finite_positive(width) => Some(width),
                 _ => None,
             },
             weight: style.font_weight.unwrap_or_default(),

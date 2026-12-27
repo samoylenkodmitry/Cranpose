@@ -98,7 +98,7 @@ mod dash_walk;
 mod draw_group;
 mod draw_placement;
 mod effect_capture_rect;
-mod float;
+pub mod float;
 mod framework_shader;
 pub mod framework_shaders;
 mod fx_hash;

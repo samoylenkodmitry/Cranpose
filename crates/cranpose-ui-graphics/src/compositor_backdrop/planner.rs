@@ -5,7 +5,7 @@ use super::metadata::{
     CompositorBackdropLimits, CompositorSurfaceId, DEFAULT_MAX_BACKDROP_PASSES,
     WindowBackdropMetadata,
 };
-use crate::{Color, CornerRadii, Point, Rect};
+use crate::{Color, CornerRadii, Point, Rect, float::is_finite_positive};
 
 const BYTES_PER_RGBA8_PIXEL: u64 = 4;
 
@@ -404,7 +404,7 @@ fn accumulate_client_scratch(
 }
 
 fn ceil_positive_u32(value: f32) -> u32 {
-    if !value.is_finite() || value <= 0.0 {
+    if !is_finite_positive(value) {
         return 1;
     }
     let ceiled = value.ceil().min(65_536.0);

@@ -6,6 +6,7 @@ use cranpose_render_common::{
     graph::CachePolicy,
     scene_store::{LayerRef, SceneStore},
 };
+use cranpose_ui_graphics::float::is_finite_positive;
 
 pub(super) const ANIMATED_RASTER_STEPS_PER_OCTAVE: f32 = 8.0;
 // How far from its own size, in steps, a layer that starts to scale takes a
@@ -64,7 +65,7 @@ impl LayerMotion {
         (content_hash, update): (u64, SceneUpdate),
     ) -> HeldRaster {
         let exact = HeldRaster::exact(scale);
-        if !cache_policy.keeps_pixels() || !scale.is_finite() || scale <= 0.0 {
+        if !cache_policy.keeps_pixels() || !is_finite_positive(scale) {
             return exact;
         }
         let Some(previous) = layer.node_id().and_then(|id| self.previous.get(&id)) else {

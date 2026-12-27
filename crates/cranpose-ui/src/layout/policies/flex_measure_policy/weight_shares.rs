@@ -1,4 +1,4 @@
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::{float::is_finite_positive, whole};
 
 use super::FlexMeasuredChild;
 
@@ -18,7 +18,7 @@ impl WeightShares {
         children: &[FlexMeasuredChild],
         density: f32,
     ) -> Self {
-        let density = if density > 0.0 && density.is_finite() {
+        let density = if is_finite_positive(density) {
             density
         } else {
             1.0

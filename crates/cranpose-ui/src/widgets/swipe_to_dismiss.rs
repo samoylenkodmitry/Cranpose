@@ -31,6 +31,7 @@ use cranpose_core::{
     with_current_composer,
 };
 use cranpose_foundation::{DRAG_THRESHOLD, PointerId};
+use cranpose_ui_graphics::float::is_finite_positive;
 use cranpose_ui_layout::{Measurables, MeasurePolicy, MeasureResult, MeasureScope, Placement};
 use portable_atomic::AtomicU64;
 
@@ -267,7 +268,7 @@ pub(crate) fn decide_axis(total_dx: f32, total_dy: f32, slop: f32) -> SwipeAxisD
 /// Where the released row should animate to: `Some(±width)` when the offset
 /// crossed the dismiss threshold, `None` to spring back to rest.
 pub(crate) fn dismissal_target(offset: f32, width: f32, threshold_fraction: f32) -> Option<f32> {
-    if !width.is_finite() || width <= 0.0 {
+    if !is_finite_positive(width) {
         return None;
     }
     let threshold = width * threshold_fraction.clamp(f32::EPSILON, 1.0);
@@ -277,7 +278,7 @@ pub(crate) fn dismissal_target(offset: f32, width: f32, threshold_fraction: f32)
 /// Clamps the dragged offset so the content cannot travel further than one
 /// full width in either direction.
 pub(crate) fn clamp_offset(offset: f32, width: f32) -> f32 {
-    if width.is_finite() && width > 0.0 {
+    if is_finite_positive(width) {
         offset.clamp(-width, width)
     } else {
         offset
@@ -433,7 +434,7 @@ impl SwipeDismissState {
     /// would be a guess.
     pub fn progress(&self) -> f32 {
         let width = self.controller.width_px.get();
-        if !width.is_finite() || width <= 0.0 {
+        if !is_finite_positive(width) {
             return 0.0;
         }
         let threshold = width * self.controller.threshold_fraction.get();

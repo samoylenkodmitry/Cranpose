@@ -7,7 +7,7 @@ use std::{
 };
 
 use cranpose_render_common::scene_store::SceneVersion;
-use cranpose_ui_graphics::{BlendMode, Rect, whole};
+use cranpose_ui_graphics::{BlendMode, Rect, float::is_finite_positive, whole};
 use web_time::Instant;
 
 use crate::{
@@ -152,14 +152,13 @@ pub(crate) fn text_logical_geometry_for_draw(
     if !text_draw.has_glyphs()
         || text_draw.rect.width <= 0.0
         || text_draw.rect.height <= 0.0
-        || !root_scale.is_finite()
-        || root_scale <= 0.0
+        || !is_finite_positive(root_scale)
     {
         return None;
     }
 
     let text_scale = text_draw.scale() * root_scale;
-    if !text_scale.is_finite() || text_scale <= 0.0 {
+    if !is_finite_positive(text_scale) {
         return None;
     }
 
