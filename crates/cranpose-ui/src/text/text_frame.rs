@@ -40,7 +40,7 @@ impl TextFrame {
     pub(crate) fn up_to(max_width: Option<f32>, options: TextLayoutOptions) -> Self {
         Self {
             max_width: max_width
-                .filter(|width| width.is_finite() && *width > 0.0)
+                .filter(|width| is_finite_positive(*width))
                 .unwrap_or(f32::INFINITY),
             ..Self::unbounded(options)
         }

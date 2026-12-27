@@ -168,11 +168,7 @@ fn build_gpu_text_effect(
     material: &GpuTextMaterial,
     text_rect: Rect,
 ) -> Option<(RenderEffect, Rect)> {
-    if !text_rect.width.is_finite()
-        || !text_rect.height.is_finite()
-        || text_rect.width <= 0.0
-        || text_rect.height <= 0.0
-    {
+    if !is_finite_positive(text_rect.width) || !is_finite_positive(text_rect.height) {
         return None;
     }
 

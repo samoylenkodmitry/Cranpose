@@ -694,9 +694,8 @@ fn nearest_image_device_quad(
 fn source_axis_uv(start: f32, extent: f32, image_extent: f32) -> Option<(f32, f32, f32, f32)> {
     if !start.is_finite()
         || !extent.is_finite()
-        || !image_extent.is_finite()
         || extent == 0.0
-        || image_extent <= 0.0
+        || !is_finite_positive(image_extent)
     {
         return None;
     }

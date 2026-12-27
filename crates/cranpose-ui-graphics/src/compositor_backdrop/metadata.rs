@@ -532,10 +532,8 @@ fn validate_region_geometry(
     ];
     let bounds_ok = b.x.is_finite()
         && b.y.is_finite()
-        && b.width.is_finite()
-        && b.height.is_finite()
-        && b.width > 0.0
-        && b.height > 0.0;
+        && is_finite_positive(b.width)
+        && is_finite_positive(b.height);
     let radii_ok = radii.iter().all(|r| r.is_finite() && *r >= 0.0);
     if !bounds_ok || !radii_ok {
         return Err(BackdropContractError::InvalidBounds { region_index });

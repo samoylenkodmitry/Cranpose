@@ -195,10 +195,8 @@ impl ShadowRRect {
         if !is_finite_positive(blur_radius)
             || !caster.x.is_finite()
             || !caster.y.is_finite()
-            || !caster.width.is_finite()
-            || !caster.height.is_finite()
-            || caster.width <= 0.0
-            || caster.height <= 0.0
+            || !is_finite_positive(caster.width)
+            || !is_finite_positive(caster.height)
             || !radii.iter().all(|radius| radius.is_finite())
         {
             return None;
