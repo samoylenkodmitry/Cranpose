@@ -3,10 +3,12 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+use cranpose_foundation::lazy::{LazyListScope, LazyListState};
 use cranpose_testing::{RobotTestRule, TestRenderer, create_headless_robot_test};
 use cranpose_ui::{
-    Box, BoxSpec, Column, ColumnSpec, HorizontalScrollbar, Modifier, Row, RowSpec, ScrollState,
-    Size, VerticalScrollbar,
+    Alignment, Box, BoxSpec, Column, ColumnSpec, HorizontalScrollbar, LazyColumn, LazyColumnSpec,
+    Modifier, Row, RowSpec, ScrollState, Scrollbar, ScrollbarSpec, Size, VerticalScrollbar,
+    rememberLazyListState,
 };
 use cranpose_ui_layout::Axis;
 
@@ -122,4 +124,87 @@ fn a_press_on_a_shorter_track_jumps_by_its_new_length() {
         scroll.value()
     );
     robot.mouse_up();
+}
+
+fn lazy_scrolled_content(reverse_layout: bool) -> (Robot, LazyListState) {
+    let captured: Rc<RefCell<Option<LazyListState>>> = Rc::default();
+    let installed = Rc::clone(&captured);
+    let robot = create_headless_robot_test(WINDOW.0, WINDOW.1, move || {
+        let state = rememberLazyListState();
+        *installed.borrow_mut() = Some(state);
+        Box(
+            Modifier::empty().fill_max_size(),
+            BoxSpec::default(),
+            move || {
+                LazyColumn(
+                    Modifier::empty().fill_max_size(),
+                    state,
+                    LazyColumnSpec::new().reverse_layout(reverse_layout),
+                    |scope| {
+                        scope.items(40, |_| {
+                            Box(
+                                Modifier::empty().fill_max_width().height(50.0),
+                                BoxSpec::default(),
+                                || {},
+                            );
+                        });
+                    },
+                );
+                Scrollbar(
+                    Modifier::empty()
+                        .align(Alignment::CENTER_END)
+                        .fill_max_height()
+                        .width(24.0),
+                    state,
+                    Axis::Vertical,
+                    ScrollbarSpec::default().thickness(6.0),
+                );
+            },
+        );
+    });
+    let state = (*captured.borrow()).expect("lazy list composed");
+    (robot, state)
+}
+
+#[test]
+fn lazy_column_scrollbar_drags_forward_and_survives_horizontal_drift() {
+    let (mut robot, state) = lazy_scrolled_content(false);
+    robot.mouse_move(188.0, 10.0);
+    robot.mouse_down();
+    robot.wait_for_idle();
+    // Drift left out of the scrollbar strip while pulling downward.
+    robot.mouse_move(120.0, 100.0);
+    robot.wait_for_idle();
+    let mid = state.first_visible_item_index_non_reactive();
+    assert!(
+        mid >= 10,
+        "dragging lazy scrollbar down scrolled to item {mid}"
+    );
+    robot.mouse_move(80.0, 190.0);
+    robot.wait_for_idle();
+    let end = state.first_visible_item_index_non_reactive();
+    assert!(end > mid, "continuing drag advanced from {mid} to {end}");
+    robot.mouse_up();
+    robot.wait_for_idle();
+}
+
+#[test]
+fn lazy_column_reverse_layout_scrollbar_drags_up_toward_older_items() {
+    let (mut robot, state) = lazy_scrolled_content(true);
+    robot.mouse_move(188.0, 190.0);
+    robot.mouse_down();
+    robot.wait_for_idle();
+    robot.mouse_move(140.0, 90.0);
+    robot.wait_for_idle();
+    let mid = state.first_visible_item_index_non_reactive();
+    assert!(
+        mid >= 10,
+        "dragging reverse_layout scrollbar up scrolled to item {mid}"
+    );
+    robot.mouse_move(140.0, 10.0);
+    robot.wait_for_idle();
+    let top = state.first_visible_item_index_non_reactive();
+    assert!(top > mid, "continuing drag up reached {top} past {mid}");
+    robot.mouse_up();
+    robot.wait_for_idle();
 }
