@@ -840,37 +840,29 @@ where
         if event.type_() == KeyEventType::KeyDown
             && cranpose_ui::text_editing_platform().is_command(event.modifiers())
         {
-            #[cfg(all(
-                feature = "clipboard-native",
-                not(target_arch = "wasm32"),
-                not(target_os = "android"),
-                not(target_os = "ios")
-            ))]
-            {
-                match event.key() {
-                    Key::C => {
-                        if let Some(text) = self.on_copy_inner() {
-                            cranpose_ui::clipboard_session::clipboard_write_text(&text);
-                            return true;
-                        }
+            // The browser reports these as clipboard events of the page.
+            #[cfg(not(target_arch = "wasm32"))]
+            match event.key() {
+                Key::C => {
+                    if let Some(text) = self.on_copy_inner() {
+                        cranpose_ui::clipboard_session::clipboard_write_text(&text);
+                        return true;
                     }
-                    Key::X => {
-                        if let Some(text) = self.on_cut_inner() {
-                            cranpose_ui::clipboard_session::clipboard_write_text(&text);
-                            self.mark_dirty();
-                            self.shell.app.request_layout_pass();
-                            return true;
-                        }
-                    }
-                    Key::V => {
-                        if let Some(text) = cranpose_ui::clipboard_session::clipboard_read_text()
-                            && self.on_paste_inner(&text)
-                        {
-                            return true;
-                        }
-                    }
-                    _ => {}
                 }
+                Key::X => {
+                    if let Some(text) = self.on_cut_inner() {
+                        cranpose_ui::clipboard_session::clipboard_write_text(&text);
+                        return true;
+                    }
+                }
+                Key::V => {
+                    if cranpose_ui::clipboard_session::clipboard_paste(|text| {
+                        self.on_paste_inner(text)
+                    }) {
+                        return true;
+                    }
+                }
+                _ => {}
             }
         }
 

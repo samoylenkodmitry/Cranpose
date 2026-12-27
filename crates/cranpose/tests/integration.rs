@@ -24,6 +24,8 @@ mod gpu_support;
 mod guest_view;
 #[cfg(feature = "renderer-pixels")]
 mod native_view;
+#[cfg(all(feature = "renderer-wgpu", not(target_arch = "wasm32")))]
+mod paste_observers;
 #[cfg(all(
     feature = "video",
     feature = "renderer-wgpu",

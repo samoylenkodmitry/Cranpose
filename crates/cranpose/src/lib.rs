@@ -161,6 +161,8 @@ mod keyboard_host;
 pub mod native_view;
 #[cfg(all(feature = "renderer-wgpu", not(target_arch = "wasm32")))]
 mod offscreen_instance;
+#[cfg(feature = "renderer-wgpu")]
+mod paste_observers;
 mod scoped_weak_stack;
 #[cfg(any(
     test,

@@ -558,6 +558,7 @@ impl<F: FnMut() + 'static> IosApp<F> {
             super::accessibility::initial_display_scale(density),
         );
         shell.app_context().enter(super::clipboard::register);
+        crate::paste_observers::connect(shell.app_context());
         shell.app_context().enter(super::keyboard::register);
         self.install_gesture_recognizers(&**window);
         shell.set_semantics_enabled(true);

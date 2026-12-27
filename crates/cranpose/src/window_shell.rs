@@ -7,8 +7,8 @@ use crate::native_window::{NativeWindowRegistry, with_native_window_registry};
 
 // The shell of an app shown in a window: a desktop window or an embedding
 // host's view. It registers the windows it opens in `registry`, keeps the
-// semantics tree the platform's accessibility bridge reads and copies through
-// the system clipboard.
+// semantics tree the platform's accessibility bridge reads and copies and
+// pastes through the system clipboard.
 pub(crate) fn window_shell(
     renderer: WgpuRenderer,
     registry: &Rc<NativeWindowRegistry>,
@@ -29,5 +29,6 @@ pub(crate) fn window_shell(
     });
     shell.set_semantics_enabled(true);
     shell.use_system_clipboard();
+    crate::paste_observers::connect(shell.app_context());
     shell
 }
