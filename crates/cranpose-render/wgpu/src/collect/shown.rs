@@ -15,7 +15,7 @@ use crate::{
     rrect_shadow::rrect_shadow_bounds,
     scene::RRectShadowDraw,
     scenes::{SceneWriter, ShadowMark},
-    target_state::{AreaKind, Cull, ShownDirectWriter, ShownOwn},
+    target_state::{AreaKind, ShownDirectWriter, ShownOwn},
 };
 
 // Where a walk that records how it draws each record lies in the space of
@@ -259,19 +259,6 @@ fn push_buffered_reach(
         }
     };
     list.push(entry);
-}
-
-// The cull `layer`'s subtree walks under, from `cull`, its parent's;
-// `None` when the walk leaves `layer` out.
-#[inline]
-pub(super) fn culled<'s>(
-    layer: LayerRef<'_>,
-    cull: Option<&'s Cull<'s>>,
-) -> Option<Option<&'s Cull<'s>>> {
-    match cull {
-        Some(cull) => cull.step(layer),
-        None => Some(None),
-    }
 }
 
 // Records that the walk drew nothing of `layer`.

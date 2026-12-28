@@ -433,7 +433,7 @@ fn collect_one(
 ) {
     match item {
         ItemRef::Layer(child_layer) => {
-            collect_child(child_layer, motion, child_context, out);
+            collect_child(child_layer, motion, (child_context, None), out);
         }
         ItemRef::Leaf(inline) => {
             collect_inline(inline, content_offset, child_context, out);
