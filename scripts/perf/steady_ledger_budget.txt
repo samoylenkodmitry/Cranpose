@@ -799,3 +799,9 @@ stand-ins        live                        0.02       0.00
 stand-ins        copied                   5801960          0
 stand-ins        realloc_bytes               9152          2
 stand-ins        peak_malloc               100.00       0.00
+scene-meshes     malloc                     84.02       0.02
+scene-meshes     realloc                    15.00       0.00
+scene-meshes     live                        0.00       0.00
+scene-meshes     copied                   1234603          0
+scene-meshes     realloc_bytes             146368          0
+scene-meshes     peak_malloc                85.00       0.00
