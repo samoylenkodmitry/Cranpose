@@ -11,7 +11,7 @@ use crate::support;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 200;
-const FADE: f32 = 100.0;
+const FADE: u8 = 100;
 const PAGE: [u8; 3] = [200, 120, 40];
 
 #[composable]
@@ -29,10 +29,10 @@ fn BlackUnderAFade(edge: LiquidScrollEdge) {
         FramePage(WIDTH, HEIGHT, Color::BLACK, move || {
             let top = match edge {
                 LiquidScrollEdge::Top => 0.0,
-                LiquidScrollEdge::Bottom => HEIGHT as f32 - FADE,
+                LiquidScrollEdge::Bottom => HEIGHT as f32 - f32::from(FADE),
             };
             LiquidScrollEdgeEffect(
-                rect_modifier([0.0, top, WIDTH as f32, FADE]),
+                rect_modifier([0.0, top, WIDTH as f32, f32::from(FADE)]),
                 edge,
                 LiquidScrollEdgeEffectStyle::Fade,
             );
@@ -61,10 +61,14 @@ fn assert_fades_inward(from_edge: &[[u8; 3]]) {
             "the edge shows the page: {} of {page}",
             level(2)
         );
-        for y in 1..FADE as usize {
+        for y in 1..usize::from(FADE) {
             assert!(level(y) <= level(y - 1) + 1, "it only falls, at {y}");
         }
-        assert_eq!(level(FADE as usize + 2), 0, "the content past it is bare");
+        assert_eq!(
+            level(usize::from(FADE) + 2),
+            0,
+            "the content past it is bare"
+        );
     }
 }
 
