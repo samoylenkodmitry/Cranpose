@@ -35,7 +35,7 @@ use ndk_sys::{
     AMediaFormat_getString, SeekMode, media_status_t, off64_t,
 };
 
-use crate::player_stream::HttpRangeReader;
+use crate::player_stream::RangeReader;
 
 const SAMPLE_FLAG_SYNC: u32 = 1;
 const CODEC_FLAG_EOS: u32 = 4;
@@ -114,7 +114,7 @@ unsafe fn resolve_sym(lib: *mut c_void, name: &CStr) -> Option<*mut c_void> {
 
 enum CustomSource {
     Memory(Arc<[u8]>),
-    Http(Box<HttpRangeReader>),
+    Ranges(RangeReader),
 }
 
 struct CustomDataSource {
@@ -184,7 +184,7 @@ unsafe extern "C" fn custom_read_at(
             out[..count].copy_from_slice(&bytes[start..start + count]);
             isize::try_from(count).unwrap_or(-1)
         }
-        CustomSource::Http(reader) => match reader.read_at(off, out) {
+        CustomSource::Ranges(reader) => match reader.read_at(off, out) {
             Ok(count) => isize::try_from(count).unwrap_or(-1),
             Err(_) => -1,
         },
@@ -199,7 +199,7 @@ unsafe extern "C" fn custom_get_size(userdata: *mut c_void) -> isize {
     let source = unsafe { &*userdata.cast::<CustomSource>() };
     match source {
         CustomSource::Memory(bytes) => isize::try_from(bytes.len()).unwrap_or(-1),
-        CustomSource::Http(reader) => reader
+        CustomSource::Ranges(reader) => reader
             .size()
             .and_then(|s| isize::try_from(s).ok())
             .unwrap_or(-1),
@@ -279,8 +279,8 @@ impl MediaExtractor {
         Self::from_custom(CustomSource::Memory(bytes))
     }
 
-    pub(crate) fn from_http(reader: HttpRangeReader) -> Result<Self, String> {
-        Self::from_custom(CustomSource::Http(Box::new(reader)))
+    pub(crate) fn from_ranges(reader: RangeReader) -> Result<Self, String> {
+        Self::from_custom(CustomSource::Ranges(reader))
     }
 
     pub(crate) fn from_uri(uri: &str) -> Result<Self, String> {

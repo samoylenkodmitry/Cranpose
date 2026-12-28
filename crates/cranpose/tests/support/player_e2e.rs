@@ -4,8 +4,8 @@ use std::{
     net::TcpListener,
     path::{Path, PathBuf},
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+        Arc, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::Duration,
@@ -17,6 +17,7 @@ pub(crate) use cranpose::{
     TrackType, VideoCodec, VideoContainer, install_player, player_capabilities, uri_for_path,
     video_surface_supported,
 };
+use cranpose_services::MediaByteSource;
 
 pub(crate) const WIDTH: u32 = 320;
 pub(crate) const HEIGHT: u32 = 180;
@@ -289,4 +290,173 @@ pub(crate) fn generate_hdr_hevc_mp4(
         .arg(out_path)
         .status()
         .is_ok_and(|s| s.success())
+}
+
+// A film of twenty seconds whose index stands at its end.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn generate_film(ffmpeg: &Path, out_path: &Path) {
+    let status = std::process::Command::new(ffmpeg)
+        .args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=30:d=20",
+            "-vf",
+            "noise=all_strength=30:all_flags=t",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "15",
+        ])
+        .arg(out_path)
+        .status()
+        .expect("run ffmpeg film");
+    assert!(status.success(), "ffmpeg film generation failed");
+}
+
+// A file whose middle never arrives.
+struct GappyFile {
+    bytes: Vec<u8>,
+    gap: std::ops::Range<usize>,
+    refused: AtomicU64,
+}
+
+impl MediaByteSource for GappyFile {
+    fn size(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, out: &mut [u8], patience: Duration) -> std::io::Result<usize> {
+        let at = usize::try_from(offset).expect("an offset");
+        if self.gap.contains(&at) {
+            self.refused.fetch_add(1, Ordering::Relaxed);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a source that waits for a server"
+            )]
+            thread::sleep(patience);
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let end = if at < self.gap.start {
+            self.gap.start
+        } else {
+            self.bytes.len()
+        };
+        let rest = self.bytes.get(at..end).unwrap_or_default();
+        let len = rest.len().min(out.len());
+        out[..len].copy_from_slice(&rest[..len]);
+        Ok(len)
+    }
+}
+
+// Plays a film of which only the first part and the index arrive. A closed player must let go of
+// the source while it waits for the rest.
+pub(crate) fn a_film_with_a_missing_middle_plays_and_lets_go(
+    film: &Path,
+    wait: impl Fn(&mut dyn FnMut() -> bool) -> bool,
+) {
+    install_player();
+    let bytes = fs::read(film).expect("read the film");
+    let film = Arc::new(GappyFile {
+        gap: bytes.len() / 3..bytes.len() - 64 * 1024,
+        bytes,
+        refused: AtomicU64::new(0),
+    });
+    let kept: Weak<GappyFile> = Arc::downgrade(&film);
+    let player = Player::builder()
+        .with_audio_role(AudioRole::Muted)
+        .build()
+        .expect("a player");
+    player.set_media_item(MediaItem::from_source(film, "video/mp4"));
+    player.prepare();
+    player.play();
+
+    assert!(
+        wait(&mut || {
+            player.current_position() > Duration::from_secs(1)
+                && player
+                    .decoded_frames()
+                    .and_then(|frames| frames.latest_frame())
+                    .is_some()
+        }),
+        "the film does not start: state={:?}, position={:?}, err={:?}",
+        player.playback_state(),
+        player.current_position(),
+        player.player_error(),
+    );
+
+    let refused = |film: &Weak<GappyFile>| {
+        film.upgrade()
+            .map_or(0, |film| film.refused.load(Ordering::Relaxed))
+    };
+    player.seek_to(Duration::from_secs(12));
+    let before = refused(&kept);
+    assert!(
+        wait(&mut || refused(&kept) > before),
+        "the player does not ask for the missing part"
+    );
+    player.release();
+    drop(player);
+    assert!(
+        wait(&mut || kept.strong_count() == 0),
+        "a closed player still holds its source"
+    );
+}
+
+/// Plays a sound file of each kind that a messenger carries.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn sound_files_play_from_a_source(
+    ffmpeg: &Path,
+    wait: impl Fn(&mut dyn FnMut() -> bool) -> bool,
+) {
+    install_player();
+    let dir = temp_test_dir("cranpose-player", "sound");
+    for (name, mime) in [
+        ("a.mp3", "audio/mpeg"),
+        ("a.m4a", "audio/mp4"),
+        ("b.m4a", "audio/x-m4a"),
+        ("a.flac", "audio/flac"),
+        ("b.flac", "audio/x-flac"),
+        ("a.wav", "audio/wav"),
+        ("b.wav", "audio/x-wav"),
+        ("a.aac", "audio/aac"),
+        ("a.aiff", "audio/aiff"),
+    ] {
+        let path = dir.join(name);
+        let status = std::process::Command::new(ffmpeg)
+            .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("sine=440:d=5")
+            .arg(&path)
+            .status()
+            .expect("run ffmpeg sound");
+        assert!(status.success(), "ffmpeg cannot write {name}");
+        let player = Player::builder()
+            .with_audio_role(AudioRole::Muted)
+            .build()
+            .expect("a player");
+        let bytes = fs::read(&path).expect("read the sound");
+        let sound = GappyFile {
+            gap: bytes.len()..bytes.len(),
+            bytes,
+            refused: AtomicU64::new(0),
+        };
+        player.set_media_item(MediaItem::from_source(sound, mime));
+        player.prepare();
+        player.play();
+        assert!(
+            wait(&mut || player.current_position() > Duration::from_millis(300)),
+            "{name} as {mime} does not play: state={:?}, err={:?}",
+            player.playback_state(),
+            player.player_error(),
+        );
+        player.release();
+    }
+    drop(fs::remove_dir_all(&dir));
 }

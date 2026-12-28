@@ -1,10 +1,16 @@
 //! Authenticated browser `fetch()`, in-memory `Blob` URLs, and manifest kind classification for
 //! the Web [`PlayerBackend`](cranpose_services::PlayerBackend).
 
-use cranpose_services::MediaItem;
+use std::{io, time::Duration};
+
+use cranpose_core::delay;
+use cranpose_services::{MediaByteSourceRef, MediaItem};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, BlobPropertyBag, Headers, Request, RequestInit, RequestMode};
+
+const SOURCE_STEP_BYTES: usize = 256 * 1024;
+const SOURCE_POLL_STEP: Duration = Duration::from_millis(16);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WebManifestKind {
@@ -43,6 +49,27 @@ pub(crate) fn create_bytes_blob_url(bytes: &[u8], mime: &str) -> Result<String, 
         .map_err(|err| format!("create Blob failed: {err:?}"))?;
     web_sys::Url::create_object_url_with_blob(&blob)
         .map_err(|err| format!("createObjectURL failed: {err:?}"))
+}
+
+// Collects the whole file of an application source, for a media element reads no such source.
+// It returns `None` when `wanted` tells that the player has another item.
+pub(crate) async fn collect_source(
+    source: &MediaByteSourceRef,
+    wanted: impl Fn() -> bool,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    let mut step = vec![0; SOURCE_STEP_BYTES];
+    while wanted() {
+        match source.read_at(bytes.len() as u64, &mut step, Duration::ZERO) {
+            Ok(0) => return Ok(Some(bytes)),
+            Ok(read) => bytes.extend_from_slice(&step[..read]),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                delay(SOURCE_POLL_STEP).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
 }
 
 fn build_request_headers(

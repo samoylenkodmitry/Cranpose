@@ -57,7 +57,7 @@ use windows::{
 };
 use windows_core::implement;
 
-use crate::player_stream::HttpRangeReader;
+use crate::player_stream::RangeReader;
 
 const HNS_PER_SEC: u64 = 10_000_000;
 
@@ -96,7 +96,7 @@ impl Drop for MfSession {
 
 enum ByteSource {
     Memory(Arc<[u8]>),
-    Http(Box<HttpRangeReader>),
+    Ranges(RangeReader),
 }
 
 struct ByteStreamState {
@@ -124,10 +124,10 @@ impl CranposeByteStream {
         .into()
     }
 
-    fn from_http(reader: HttpRangeReader) -> IMFByteStream {
+    fn from_ranges(reader: RangeReader) -> IMFByteStream {
         Self {
             state: Mutex::new(ByteStreamState {
-                source: ByteSource::Http(Box::new(reader)),
+                source: ByteSource::Ranges(reader),
                 pos: 0,
                 closed: false,
                 pending_reads: BTreeMap::new(),
@@ -153,7 +153,7 @@ impl CranposeByteStream {
                     n
                 }
             }
-            ByteSource::Http(reader) => reader.read_at(pos, dst).unwrap_or(0),
+            ByteSource::Ranges(reader) => reader.read_at(pos, dst).unwrap_or(0),
         };
         st.pos = pos.saturating_add(count as u64);
         Ok(u32::try_from(count).unwrap_or(u32::MAX))
@@ -162,7 +162,7 @@ impl CranposeByteStream {
     fn total_length(source: &ByteSource) -> u64 {
         match source {
             ByteSource::Memory(bytes) => bytes.len() as u64,
-            ByteSource::Http(reader) => reader.size().unwrap_or(0),
+            ByteSource::Ranges(reader) => reader.size().unwrap_or(0),
         }
     }
 }
@@ -371,8 +371,8 @@ impl MfSource {
         Self::from_byte_stream(&stream)
     }
 
-    pub(crate) fn from_http(reader: HttpRangeReader) -> Result<(Self, OpenedMediaInfo), String> {
-        let stream = CranposeByteStream::from_http(reader);
+    pub(crate) fn from_ranges(reader: RangeReader) -> Result<(Self, OpenedMediaInfo), String> {
+        let stream = CranposeByteStream::from_ranges(reader);
         Self::from_byte_stream(&stream)
     }
 

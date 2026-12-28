@@ -22,7 +22,8 @@ use web_sys::HtmlVideoElement;
 
 use super::{
     player_fetch::{
-        WebManifestKind, classify_manifest, create_bytes_blob_url, fetch_blob_url, fetch_text,
+        WebManifestKind, classify_manifest, collect_source, create_bytes_blob_url, fetch_blob_url,
+        fetch_text,
     },
     player_mse::{media_source_supported, run_mse_stream},
 };
@@ -172,18 +173,21 @@ impl PlayerBackend for WebPlayerBackend {
         }
 
         if let Some(bytes) = item.bytes.as_deref() {
-            let mime = item.mime_type.as_deref().unwrap_or("video/mp4");
-            match create_bytes_blob_url(bytes, mime) {
-                Ok(url) => {
-                    record_object_url(id, url.clone());
-                    video.set_src(&url);
-                    video.load();
+            load_bytes(id, &video, &sink, bytes, item.mime_type.as_deref());
+            return;
+        }
+        if let Some(source) = item.source {
+            let mime = item.mime_type;
+            spawn_local(async move {
+                match collect_source(&source, || is_generation_alive(id, generation)).await {
+                    Ok(Some(bytes)) => load_bytes(id, &video, &sink, &bytes, mime.as_deref()),
+                    Ok(None) => {}
+                    Err(error) => {
+                        sink.set_loading(false);
+                        sink.report_error(PlayerError::Source(error.to_string()));
+                    }
                 }
-                Err(msg) => {
-                    sink.set_loading(false);
-                    sink.report_error(PlayerError::Source(msg));
-                }
-            }
+            });
             return;
         }
 
@@ -332,6 +336,26 @@ impl PlayerBackend for WebPlayerBackend {
                 .remove_event_listener_with_callback(event, listener.as_ref().unchecked_ref());
         }
         session.sink.set_decoded_frames(None);
+    }
+}
+
+fn load_bytes(
+    id: u64,
+    video: &HtmlVideoElement,
+    sink: &PlayerSink,
+    bytes: &[u8],
+    mime: Option<&str>,
+) {
+    match create_bytes_blob_url(bytes, mime.unwrap_or("video/mp4")) {
+        Ok(url) => {
+            record_object_url(id, url.clone());
+            video.set_src(&url);
+            video.load();
+        }
+        Err(msg) => {
+            sink.set_loading(false);
+            sink.report_error(PlayerError::Source(msg));
+        }
     }
 }
 
