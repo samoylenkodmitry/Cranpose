@@ -1351,6 +1351,8 @@ impl UploadRing {
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[cold]
+    #[inline(never)]
     fn write_glyph_chunks(
         &mut self,
         device: &wgpu::Device,
@@ -1380,15 +1382,14 @@ impl UploadRing {
         let (slot, offset) = self.place(device, binding, total_bytes as u64);
         let buffer = &self.generations[slot].buffer;
         self.written += if self.chunks.is_some() {
-            write_mapped_slices(
-                buffer,
-                offset,
-                total_bytes,
-                first,
-                slices
-                    .iter()
-                    .map(|(buf, range)| &buffers[*buf][range.clone()]),
-            )
+            let mut parts = std::iter::once(bytemuck::cast_slice(first))
+                .chain(
+                    slices
+                        .iter()
+                        .map(|(buf, range)| bytemuck::cast_slice(&buffers[*buf][range.clone()])),
+                )
+                .filter(|bytes| !bytes.is_empty());
+            write_mapped_parts_dyn(buffer, offset, total_bytes, &mut parts)
         } else {
             let mut cursor = offset;
             let mut upload_bytes = 0u64;
@@ -1593,47 +1594,15 @@ pub(crate) fn write_mapped_parts<'a>(
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
-pub(crate) fn write_mapped_slices<'a, T: bytemuck::Pod + 'a>(
+#[cold]
+#[inline(never)]
+pub(crate) fn write_mapped_parts_dyn(
     buffer: &wgpu::Buffer,
     offset: u64,
-    total_len: usize,
-    first: &[T],
-    slices: impl Iterator<Item = &'a [T]>,
+    len: usize,
+    parts: &mut dyn Iterator<Item = &[u8]>,
 ) -> FrameCommandStats {
-    if total_len == 0 {
-        return FrameCommandStats::default();
-    }
-    let lead = offset % wgpu::MAP_ALIGNMENT;
-    let mapped =
-        offset - lead..offset + align_u64_to(total_len as u64, wgpu::COPY_BUFFER_ALIGNMENT);
-    let Ok(mut view) = buffer.slice(mapped).get_mapped_range_mut() else {
-        log::debug!("[gpu-device] a write of {total_len} bytes at {offset} was refused");
-        return FrameCommandStats {
-            refused_writes: 1,
-            ..FrameCommandStats::default()
-        };
-    };
-    let mut written = lead as usize;
-    if !first.is_empty() {
-        let bytes = bytemuck::cast_slice(first);
-        view.slice(written..written + bytes.len())
-            .copy_from_slice(bytes);
-        written += bytes.len();
-    }
-    for slice in slices {
-        if !slice.is_empty() {
-            let bytes = bytemuck::cast_slice(slice);
-            view.slice(written..written + bytes.len())
-                .copy_from_slice(bytes);
-            written += bytes.len();
-        }
-    }
-    view.slice(written..).fill(0);
-    FrameCommandStats {
-        upload_bytes: total_len as u64,
-        upload_writes: 1,
-        ..FrameCommandStats::default()
-    }
+    write_mapped_parts(buffer, offset, len, parts)
 }
 
 /// Writes `bytes` at `offset` of `buffer` through `write`, with a last

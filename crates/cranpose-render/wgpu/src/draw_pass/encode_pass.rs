@@ -64,49 +64,52 @@ impl GpuRenderer {
             }),
             shadows: (!scratch.shadow_instances.is_empty())
                 .then(|| self.upload_shadow_instances(recorder, &scratch.shadow_instances)),
-            glyphs: {
-                #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
-                let upload = if scratch.glyph_instances.plain_chunks.is_empty() {
-                    (!scratch.glyph_instances.plain.is_empty()).then(|| {
-                        if crate::gpu_stats::gpu_stats_enabled() {
-                            let plain = scratch.glyph_instances.plain.iter();
-                            let pixels: f64 = plain.map(crate::render::GlyphInstance::pixels).sum();
-                            self.frame_stats.add_glyph_pixels(pixels);
-                        }
-                        self.upload_glyph_instances(recorder, &scratch.glyph_instances.plain)
-                    })
-                } else {
-                    if crate::gpu_stats::gpu_stats_enabled() {
-                        let pixels: f64 = scratch
-                            .glyph_instances
-                            .plain
-                            .iter()
-                            .chain(scratch.glyph_instances.plain_chunks.iter())
-                            .map(crate::render::GlyphInstance::pixels)
-                            .sum();
-                        self.frame_stats.add_glyph_pixels(pixels);
-                    }
-                    Some(self.upload_glyph_chunks(
-                        recorder,
-                        &scratch.glyph_instances.plain,
-                        &mut scratch.glyph_instances.plain_chunks,
-                    ))
-                };
-                #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
-                let upload = (!scratch.glyph_instances.plain.is_empty()).then(|| {
-                    if crate::gpu_stats::gpu_stats_enabled() {
-                        let plain = scratch.glyph_instances.plain.iter();
-                        let pixels: f64 = plain.map(crate::render::GlyphInstance::pixels).sum();
-                        self.frame_stats.add_glyph_pixels(pixels);
-                    }
-                    self.upload_glyph_instances(recorder, &scratch.glyph_instances.plain)
-                });
-                upload
-            },
+            glyphs: self.upload_plain_glyphs(recorder, &mut scratch.glyph_instances),
             turned_glyphs: (!scratch.glyph_instances.turned.is_empty())
                 .then(|| self.upload_turned_glyphs(recorder, &scratch.glyph_instances.turned)),
             instant: scratch.instant.upload(&self.device),
         }
+    }
+
+    fn upload_plain_glyphs<C: FrameCommandRecorder>(
+        &self,
+        recorder: &mut C,
+        glyphs: &mut crate::render::GlyphInstances,
+    ) -> Option<crate::frame_graph::BufferUpload> {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        let has_chunks = glyphs.has_plain_chunks();
+        #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
+        let has_chunks = false;
+        if !has_chunks && glyphs.plain.is_empty() {
+            return None;
+        }
+        if crate::gpu_stats::gpu_stats_enabled() {
+            let plain_pixels: f64 = glyphs
+                .plain
+                .iter()
+                .map(crate::render::GlyphInstance::pixels)
+                .sum();
+            #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+            let chunk_pixels: f64 = if has_chunks {
+                glyphs
+                    .plain_chunks_iter()
+                    .map(crate::render::GlyphInstance::pixels)
+                    .sum()
+            } else {
+                0.0
+            };
+            #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
+            let chunk_pixels = 0.0;
+            self.frame_stats
+                .add_glyph_pixels(plain_pixels + chunk_pixels);
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        if let Some(chunks) = glyphs.plain_chunks.as_deref_mut()
+            && !chunks.is_empty()
+        {
+            return Some(self.upload_glyph_chunks(recorder, &glyphs.plain, chunks));
+        }
+        Some(self.upload_glyph_instances(recorder, &glyphs.plain))
     }
 
     /// Draws the segments into the target as one render pass, ops and
