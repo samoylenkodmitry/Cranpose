@@ -106,6 +106,7 @@ pub(crate) struct UiThreadState {
     pub(crate) active_selection: RefCell<Weak<RegistrarInner>>,
     // The press that runs belongs to the selected text, a handle or the menu.
     pub(crate) selection_kept_press: Cell<bool>,
+    pub(crate) hold_selection: Cell<Option<crate::selection_press::HoldSelection>>,
     pub(crate) recent_text_styles: RefCell<RecentTextStyles>,
     #[cfg(feature = "localization")]
     pub(crate) localized_text_styles: RefCell<crate::localization::LocalizedTextStyles>,
@@ -157,6 +158,7 @@ impl UiThreadState {
             app_contexts: RefCell::new(fixed_hash_map()),
             active_selection: RefCell::new(Weak::new()),
             selection_kept_press: Cell::new(false),
+            hold_selection: Cell::new(None),
             recent_text_styles: RefCell::new(RecentTextStyles::new()),
             #[cfg(feature = "localization")]
             localized_text_styles: RefCell::new(crate::localization::LocalizedTextStyles::new()),

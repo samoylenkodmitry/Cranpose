@@ -669,6 +669,7 @@ impl SelectionRegistrar {
     // Makes this container the one a copy acts on, clearing the selection of
     // the container that held it before.
     pub(crate) fn activate(&self) {
+        crate::selection_press::hold_container_selection();
         let previous = crate::thread_state::with(|state| {
             state
                 .active_selection

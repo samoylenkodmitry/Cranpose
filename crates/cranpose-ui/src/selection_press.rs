@@ -8,66 +8,75 @@
 //! when a control took the tap, because the control may act on that text. It
 //! also keeps it when a mouse clicks beside the field, as desktop fields do.
 
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use cranpose_foundation::PointerSource;
 use cranpose_ui_graphics::Point;
 
 use crate::{
     Modifier, PointerEvent, PointerEventKind,
-    selection_container::{
-        RegistrarInner, TextSelection, active_selection, clear_active_selection,
-    },
+    selection_container::{active_selection, clear_active_selection},
     text_field_focus::{dispatch_ime_set_selection, focused_editor_state},
 };
 
 // Travel that makes a press a scroll or a drag.
 const TAP_SLOP: f32 = 12.0;
 
-enum Held {
-    Container(Weak<RegistrarInner>, TextSelection),
-    Field { start: usize, end: usize },
+// Finds the selection that a press of a source may end. A text field and a
+// selection container install theirs when an application first uses one, so an
+// application without them does not carry it.
+pub(crate) type HoldSelection = fn(PointerSource) -> Option<EndSelection>;
+
+// Ends the selection, unless something changed it since the press began. The
+// argument tells that a control took the tap. Returns whether it ended.
+pub(crate) type EndSelection = Box<dyn FnOnce(bool) -> bool>;
+
+pub(crate) fn hold_field_selection() {
+    crate::thread_state::with(|state| {
+        if state.hold_selection.get().is_none() {
+            state.hold_selection.set(Some(held_in_field));
+        }
+    });
 }
 
-impl Held {
-    fn now(source: PointerSource) -> Option<Self> {
-        if let Some((container, selection)) = active_selection() {
-            return Some(Self::Container(Rc::downgrade(&container), selection));
-        }
-        let field = source
-            .is_touch_like()
-            .then(focused_editor_state)
-            .flatten()?;
-        let (start, end) = (field.selection_start, field.selection_end);
-        (start != end).then_some(Self::Field { start, end })
-    }
+pub(crate) fn hold_container_selection() {
+    crate::thread_state::with(|state| state.hold_selection.set(Some(held_in_container)));
+}
 
-    // Ends the selection, unless something changed it since the press began.
-    // `used` tells that a control took the tap. Returns whether it ended.
-    fn end(self, used: bool) -> bool {
-        match self {
-            Self::Container(container, selection) => {
-                let same = active_selection().is_some_and(|(now, shown)| {
-                    std::ptr::eq(Rc::as_ptr(&now), container.as_ptr()) && shown == selection
-                });
-                if same {
-                    clear_active_selection();
-                }
-                same
-            }
-            Self::Field { start, end } => {
-                let same = focused_editor_state().is_some_and(|field| {
-                    (field.selection_start, field.selection_end) == (start, end)
-                });
-                same && !used && dispatch_ime_set_selection(end, end)
-            }
+fn held_in_container(source: PointerSource) -> Option<EndSelection> {
+    let Some((container, selection)) = active_selection() else {
+        return held_in_field(source);
+    };
+    let container = Rc::downgrade(&container);
+    Some(Box::new(move |_| {
+        let same = active_selection().is_some_and(|(now, shown)| {
+            std::ptr::eq(Rc::as_ptr(&now), container.as_ptr()) && shown == selection
+        });
+        if same {
+            clear_active_selection();
         }
-    }
+        same
+    }))
+}
+
+fn held_in_field(source: PointerSource) -> Option<EndSelection> {
+    let field = source
+        .is_touch_like()
+        .then(focused_editor_state)
+        .flatten()?;
+    let (start, end) = (field.selection_start, field.selection_end);
+    (start != end).then(|| -> EndSelection {
+        Box::new(move |used| {
+            let same = focused_editor_state()
+                .is_some_and(|field| (field.selection_start, field.selection_end) == (start, end));
+            same && !used && dispatch_ime_set_selection(end, end)
+        })
+    })
 }
 
 /// A press that began while text was selected.
 pub struct SelectionPress {
-    held: Held,
+    end: EndSelection,
     start: Point,
     used: bool,
 }
@@ -76,9 +85,12 @@ impl SelectionPress {
     /// The press of `source` at `at` of the window, or `None` when no text is selected.
     /// Call it before the press reaches its targets.
     pub fn begin(at: Point, source: PointerSource) -> Option<Self> {
-        crate::thread_state::with(|state| state.selection_kept_press.set(false));
-        Held::now(source).map(|held| Self {
-            held,
+        let hold = crate::thread_state::with(|state| {
+            state.selection_kept_press.set(false);
+            state.hold_selection.get()
+        })?;
+        Some(Self {
+            end: hold(source)?,
             start: at,
             used: false,
         })
@@ -99,7 +111,7 @@ impl SelectionPress {
     /// whether a selection ended.
     pub fn lift(self) -> bool {
         let kept = crate::thread_state::with(|state| state.selection_kept_press.get());
-        !kept && self.held.end(self.used)
+        !kept && (self.end)(self.used)
     }
 }
 
