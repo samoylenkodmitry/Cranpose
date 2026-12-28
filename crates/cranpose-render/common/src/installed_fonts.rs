@@ -92,17 +92,20 @@ pub fn install_fallback_file(path: &Path) -> Result<(), FontLoadError> {
     Ok(())
 }
 
-pub(crate) fn install_fallback_face(face: Typeface) -> bool {
+pub(crate) fn installed_face_covers(ch: char) -> bool {
+    let installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
+    installed.iter().any(|face| face.covers(ch))
+}
+
+pub(crate) fn install_fallback_face(face: Typeface) {
     let mut installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
     let known = installed.iter().any(|known| {
         known.content_hash() == face.content_hash() && known.registered_family().is_none()
     });
-    if known {
-        return false;
+    if !known {
+        installed.push(face);
+        INSTALLED_COUNT.store(installed.len(), Ordering::Release);
     }
-    installed.push(face);
-    INSTALLED_COUNT.store(installed.len(), Ordering::Release);
-    true
 }
 
 /// How many faces were installed: it grows with every install, so a holder

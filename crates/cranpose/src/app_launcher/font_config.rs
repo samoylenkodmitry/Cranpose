@@ -335,8 +335,9 @@ impl<Fonts: LauncherFonts> AppLauncher<Fonts> {
     /// Georgian, Armenian, Devanagari, Thai, or Mathematical Alphanumeric
     /// symbols).
     ///
-    /// No system font files are read at startup; each script bucket is probed
-    /// at most once when an unmapped character in that script is laid out.
+    /// No system font files are read at startup. A character that no font has
+    /// reads the system's fonts of its script, one after another, until one
+    /// has it, and each file is read once.
     /// Targets without a host font filesystem (web and CranOS) are a no-op.
     #[cfg(feature = "installed-fonts")]
     pub fn with_system_fallback_fonts(mut self) -> Self {

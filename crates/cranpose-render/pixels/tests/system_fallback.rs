@@ -91,4 +91,25 @@ fn system_fallback_loads_lazily_and_resolves_missing_scripts_on_first_frame() {
             "installed fallback faces must lay out missing scripts on frame 1: tofu={tofu_sizes:?}, resolved={resolved_sizes:?}"
         );
     }
+
+    // Apple Symbols, the first of the symbol fonts on macOS, has the arrow and
+    // lacks the sign of the Saudi riyal, which the last font of the list has.
+    #[cfg(target_os = "macos")]
+    {
+        let sizes_of = |fonts: TextFonts, lines| {
+            let (mut shell, sizes) = shell_for(fonts, lines);
+            shell.update();
+            sizes()
+        };
+        let system = || TextFonts::from_fonts_or_default(&[]).with_system_fallback();
+        const RIYAL: &[&str] = &["\u{20C1}"];
+        // Every shell takes the installed fonts, so the box is measured first.
+        let tofu = sizes_of(TextFonts::from_fonts_or_default(&[]), RIYAL);
+        sizes_of(system(), &["\u{21F1}"]);
+        assert_ne!(
+            sizes_of(system(), RIYAL),
+            tofu,
+            "the search goes on after a font that lacks the character"
+        );
+    }
 }
