@@ -121,6 +121,7 @@ from typing import NamedTuple
 
 from app_size import artifact_bytes
 from browser import FIRST_FRAME_READER_VERSION, PAGE_FILES
+import cpu_counters
 import desktop
 import pictures
 import run_cleanup
@@ -1167,8 +1168,9 @@ class App:
         self.read_error = None
         self._ended = False
         self._cleanup = None
-        self.process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment,
-                                        cwd=WORKING_DIRECTORY.get(name, home), start_new_session=True)
+        self.process, self.counters = cpu_counters.launch(lambda: subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment,
+            cwd=WORKING_DIRECTORY.get(name, home), start_new_session=True))
         self.pid = self.process.pid
         self._cleanup = run_cleanup.register(self.end)
         self.reader = threading.Thread(target=self.read, daemon=True)
@@ -1234,6 +1236,7 @@ class App:
         self._cleanup = None
         patterns = (self.profile,) if self.profile else ()
         run_cleanup.kill_process_group(self.process, match_patterns=patterns, timeout_s=5.0)
+        self.counters.close()
         if hasattr(self, 'reader'):
             self.reader.join(timeout=5)
         if self.process.stdout is not None:
@@ -1364,6 +1367,7 @@ def measure(name, args, server, stage, label, home):
         mine = tree(app.pid)
         mine_seen.update(mine)
         cpu = tree_ticks(mine, app.pid) / TICKS
+        counted_work = app.counters.read()
         server_cpu = (tree_ticks([xserver], None) - server_before) / TICKS if xserver else 0.0
         machine_after = machine_ticks()
         snapshots.append(snapshot_processes())
@@ -1461,8 +1465,17 @@ def measure(name, args, server, stage, label, home):
     leg['shown_fps'] = shown_fps_for(updates, launched, None if slow_start else first, run_s, leg_refresh_hz)
     rate = leg['fps'] or leg['mangohud_fps']
     leg['cpu_ms_per_frame'] = round(cores * 1000 / rate, 2) if rate else None
+    cycles, instructions = counted_work or (None, None)
+    leg['cpu_mcycles_per_frame'] = millions_per_frame(cycles, wall, rate)
+    leg['cpu_minstructions_per_frame'] = millions_per_frame(instructions, wall, rate)
     leg['gpu_ms_per_frame'] = round((render_ms / wall) / rate, 2) if (rate and not leg['drawn_on_cpu']) else None
     return leg
+
+
+def millions_per_frame(count, wall, rate):
+    """`count` over `wall` seconds at `rate` frames a second, in millions a
+    frame, or None where nothing was counted or drawn."""
+    return round(count / 1e6 / wall / rate, 3) if count is not None and rate else None
 
 
 def shown_fps_for(updates, launched, first, run_s, refresh_hz):
@@ -1596,8 +1609,9 @@ def undisturbed_leg(name, args, server, stage, label, start, home, idle, failure
     return legs
 
 
-SUMMARY = ('fps', 'shown_fps', 'mangohud_fps', 'first_frame_s', 'cpu_ms_per_frame', 'gpu_ms_per_frame',
-           'cpu_cores', 'server_cores', 'other_cores', 'ram_mb', 'gpu_ram_mb', 'cpu_mhz', 'gpu_mhz')
+SUMMARY = ('fps', 'shown_fps', 'mangohud_fps', 'first_frame_s', 'cpu_ms_per_frame', 'cpu_mcycles_per_frame',
+           'cpu_minstructions_per_frame', 'gpu_ms_per_frame', 'cpu_cores', 'server_cores', 'other_cores', 'ram_mb',
+           'gpu_ram_mb', 'cpu_mhz', 'gpu_mhz')
 
 
 def kept_legs(legs, name, start):
