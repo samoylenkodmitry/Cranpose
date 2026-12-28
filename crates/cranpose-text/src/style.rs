@@ -453,7 +453,101 @@ impl PartialEq for TextStyle {
     }
 }
 
+/// Compact exact key for a plain [`TextStyle`] whose only non-default fields
+/// are foreground color, font size, font weight, font style, line height and
+/// text align.
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlainTextStyleKey {
+    color: Option<Color>,
+    font_size: TextUnit,
+    font_weight: Option<FontWeight>,
+    font_style: Option<FontStyle>,
+    line_height: TextUnit,
+    text_align: TextAlign,
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline]
+fn span_is_plain_for_key(span: &SpanStyle) -> bool {
+    let SpanStyle {
+        color: _,
+        brush,
+        alpha,
+        font_size: _,
+        font_weight: _,
+        font_style: _,
+        font_synthesis,
+        font_family,
+        font_feature_settings,
+        letter_spacing,
+        baseline_shift,
+        text_geometric_transform,
+        locale_list,
+        background,
+        text_decoration,
+        shadow,
+        platform_style,
+        draw_style,
+    } = span;
+    brush.is_none()
+        && alpha.is_none()
+        && font_synthesis.is_none()
+        && font_family.is_none()
+        && font_feature_settings.is_none()
+        && *letter_spacing == TextUnit::Unspecified
+        && baseline_shift.is_none()
+        && text_geometric_transform.is_none()
+        && locale_list.is_none()
+        && background.is_none()
+        && text_decoration.is_none()
+        && shadow.is_none()
+        && platform_style.is_none()
+        && draw_style.is_none()
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline]
+fn paragraph_is_plain_for_key(paragraph: &ParagraphStyle) -> bool {
+    let ParagraphStyle {
+        text_align: _,
+        text_direction,
+        line_height: _,
+        text_indent,
+        platform_style,
+        line_height_style,
+        line_break,
+        hyphens,
+        text_motion,
+    } = paragraph;
+    *text_direction == TextDirection::Unspecified
+        && text_indent.is_none()
+        && platform_style.is_none()
+        && line_height_style.is_none()
+        && *line_break == LineBreak::UNSPECIFIED
+        && *hyphens == Hyphens::Unspecified
+        && text_motion.is_none()
+}
+
 impl TextStyle {
+    /// Returns a compact exact comparison key when every field outside
+    /// `(color, font_size, font_weight, font_style, line_height, text_align)`
+    /// is at its default value.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub fn plain_key(&self) -> Option<PlainTextStyleKey> {
+        let is_plain = span_is_plain_for_key(&self.span_style)
+            && paragraph_is_plain_for_key(&self.paragraph_style);
+        is_plain.then_some(PlainTextStyleKey {
+            color: self.span_style.color,
+            font_size: self.span_style.font_size,
+            font_weight: self.span_style.font_weight,
+            font_style: self.span_style.font_style,
+            line_height: self.paragraph_style.line_height,
+            text_align: self.paragraph_style.text_align,
+        })
+    }
+
     /// Creates a style from `span_style` and `paragraph_style`.
     pub fn new(span_style: SpanStyle, paragraph_style: ParagraphStyle) -> Self {
         Self {

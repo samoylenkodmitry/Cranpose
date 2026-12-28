@@ -487,6 +487,12 @@ impl LayoutBody {
         }
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn set_single_face(&mut self, face: Typeface) {
+        self.first_face = Some(face);
+    }
+
     pub(crate) fn set_faces(&mut self, faces: SmallOneWord<Typeface>) {
         match faces {
             SmallOne::Empty => {

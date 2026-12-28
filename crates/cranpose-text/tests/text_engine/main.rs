@@ -21,6 +21,8 @@ mod paragraph_lengths;
 mod paragraph_width;
 mod plain_words;
 mod shaper;
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+mod short_ascii_parity;
 mod text_layout;
 mod text_overflow;
 mod text_queries;

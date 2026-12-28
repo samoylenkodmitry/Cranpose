@@ -109,6 +109,46 @@ impl GlyphInks {
         self.state(typeface, glyph) != TIGHT
     }
 
+    // Precomputes the single-line `InkReach` and vertical ASCII ink band
+    // `(y, height)` when the line cuts that band, matching `InkReach::of_line`
+    // and `find_ink_past_lines` for `InkReach::Lines`.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(crate) fn single_line_reach(
+        &self,
+        scale: f32,
+        extent: FontExtent,
+        (baseline, height): (f32, f32),
+    ) -> (InkReach, Option<(f32, f32)>) {
+        let cuts_extent =
+            |ext: FontExtent| baseline < ext.ascent || height - baseline < ext.descent;
+        let band_extent = FontExtent::new(
+            0.0_f32.max(self.band.0 * scale),
+            0.0_f32.max(-self.band.1 * scale),
+            0.0,
+        );
+        let reach = if cuts_extent(extent) && cuts_extent(band_extent) {
+            InkReach::Lines
+        } else {
+            InkReach::Within
+        };
+        let band_past = if reach == InkReach::Lines {
+            let cuts = |(top, bottom): (f32, f32)| {
+                baseline - top * scale < 0.0 || baseline - bottom * scale > height
+            };
+            if cuts((self.ascent, self.descent)) && cuts(self.band) {
+                let (top, bottom) = self.band;
+                let y = baseline - top * scale;
+                let band_height = (top - bottom) * scale;
+                (y < 0.0 || y + band_height > height).then_some((y, band_height))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        (reach, band_past)
+    }
+
     // Where the ink of `glyph` of `typeface` lies. A glyph the font does not
     // count is out.
     fn state(&self, typeface: &Typeface, glyph: GlyphId) -> u8 {

@@ -9,8 +9,8 @@ use cranpose_core::collections::pass_aged::{IDLE_PASSES, PassAgedCache};
 use cranpose_text::HyphenationDictionary;
 use cranpose_text::{
     AdvanceRounding, CachedBody, FontExtent, FontFamily, FontFamilyResolver, FontRequest,
-    FontStyle, FontWeight, LayoutInput, MultiParagraphInput, ParagraphIntrinsics, RenderString,
-    Retired, TextLayout, TextLayoutBody, TextLayouter, paragraph_line_box,
+    FontStyle, FontWeight, HashedPlainStr, LayoutInput, MultiParagraphInput, ParagraphIntrinsics,
+    RenderString, Retired, TextLayout, TextLayoutBody, TextLayouter, paragraph_line_box,
 };
 use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom};
 
@@ -90,6 +90,9 @@ pub(crate) struct TextService {
     // packet holds any more takes a new text in its storage.
     retired: RefCell<Retired<CachedBody>>,
     retired_strings: RefCell<Retired<Arc<RenderString>>>,
+    // Fast skip so initial plain-string creation avoids borrowing an empty pool.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    has_retired_strings: Cell<bool>,
     // Short plain strings seen during initial node creation, shared across
     // repeated sibling texts without pinning steady-state dynamic updates.
     plain_strings: RefCell<ShortPlainInterner>,
@@ -108,6 +111,8 @@ impl TextService {
             )),
             retired: RefCell::new(Retired::new(RETIRED_LAYOUTS)),
             retired_strings: RefCell::new(Retired::new(RETIRED_STRINGS)),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+            has_retired_strings: Cell::new(false),
             plain_strings: RefCell::new(ShortPlainInterner::new()),
         }
     }
@@ -277,7 +282,10 @@ impl TextService {
 
     // Retires only the replaced string when the cache held no layout.
     pub(crate) fn retire_render(&self, text: Arc<RenderString>) {
-        self.retired_strings.borrow_mut().retire_render_string(text);
+        let mut strings = self.retired_strings.borrow_mut();
+        strings.retire_render_string(text);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        self.has_retired_strings.set(!strings.is_empty());
     }
 
     // Retires an uncached compact `TextLayoutBody` without retiring its text.
@@ -297,6 +305,8 @@ impl TextService {
     pub(crate) fn try_retire_render(&self, text: Arc<RenderString>) {
         if let Ok(mut strings) = self.retired_strings.try_borrow_mut() {
             strings.retire_render_string(text);
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+            self.has_retired_strings.set(!strings.is_empty());
         }
     }
 
@@ -337,7 +347,10 @@ impl TextService {
                 };
                 let mut text = free.take_text();
                 if Arc::get_mut(&mut text).is_some() {
-                    self.retired_strings.borrow_mut().retire_render_string(text);
+                    let mut strings = self.retired_strings.borrow_mut();
+                    strings.retire_render_string(text);
+                    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+                    self.has_retired_strings.set(!strings.is_empty());
                 }
                 if !free.layout.shares_lines() {
                     self.retired
@@ -353,6 +366,18 @@ impl TextService {
         self.retired_strings.borrow_mut().plain(text)
     }
 
+    fn plain_hashed(&self, text: HashedPlainStr<'_>) -> AnnotatedString {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        if !self.has_retired_strings.get() {
+            return AnnotatedString::from_hashed_plain(text);
+        }
+        let mut strings = self.retired_strings.borrow_mut();
+        let result = strings.plain_hashed(text);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        self.has_retired_strings.set(!strings.is_empty());
+        result
+    }
+
     // `plain_text` of a string the caller gives up, which keeps its own room
     // when no retired one is free.
     pub(crate) fn plain_string(&self, text: String) -> AnnotatedString {
@@ -363,7 +388,7 @@ impl TextService {
     pub(crate) fn plain_text_initial(&self, text: &str) -> AnnotatedString {
         self.plain_strings
             .borrow_mut()
-            .intern(text, || self.plain_text(text))
+            .intern(text, |hashed| self.plain_hashed(hashed))
     }
 
     pub(crate) fn plain_string_initial(&self, text: String) -> AnnotatedString {
@@ -487,6 +512,48 @@ impl TextService {
         units: TextUnits,
         op: SingleLayoutOp<'_>,
     ) -> Option<TextLayout> {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        let op = match op {
+            SingleLayoutOp::New(None) => {
+                if let Some(req) = super::short_ascii::try_request(
+                    text,
+                    style,
+                    frame,
+                    units,
+                    self.static_advances.get(),
+                ) {
+                    let fonts = self.fonts.borrow();
+                    if let Some(layout) = self
+                        .layouter
+                        .borrow_mut()
+                        .try_layout_short_plain_ascii(&req, &fonts)
+                    {
+                        return Some(layout);
+                    }
+                }
+                SingleLayoutOp::New(None)
+            }
+            SingleLayoutOp::Into(layout) => {
+                if let Some(req) = super::short_ascii::try_request(
+                    text,
+                    style,
+                    frame,
+                    units,
+                    self.static_advances.get(),
+                ) {
+                    let fonts = self.fonts.borrow();
+                    if self
+                        .layouter
+                        .borrow_mut()
+                        .try_layout_short_plain_ascii_into(&req, &fonts, layout)
+                    {
+                        return None;
+                    }
+                }
+                SingleLayoutOp::Into(layout)
+            }
+            SingleLayoutOp::New(Some(shaped)) => SingleLayoutOp::New(Some(shaped)),
+        };
         self.with_input(
             text,
             style,
@@ -673,7 +740,12 @@ impl TextService {
         self.layouts.borrow_mut().give_back(aged);
         self.intrinsics.borrow_mut().begin_pass(idle_passes, drop);
         self.retired.borrow_mut().begin_pass(idle_passes);
-        self.retired_strings.borrow_mut().begin_pass(idle_passes);
+        {
+            let mut strings = self.retired_strings.borrow_mut();
+            strings.begin_pass(idle_passes);
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+            self.has_retired_strings.set(!strings.is_empty());
+        }
         self.plain_strings.borrow_mut().begin_pass();
         self.layouter.borrow_mut().begin_pass(headroom);
     }
@@ -684,6 +756,8 @@ impl TextService {
     pub(crate) fn trim(&self) {
         self.retired.borrow_mut().clear();
         self.retired_strings.borrow_mut().clear();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        self.has_retired_strings.set(false);
         self.plain_strings.borrow_mut().clear();
         self.layouts.borrow_mut().rest();
         let mut layouter = self.layouter.borrow_mut();

@@ -1,3 +1,5 @@
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::{cmp::Ordering, ops::Range};
 
 use cranpose_ui_graphics::shared_sort;
@@ -42,7 +44,14 @@ pub struct FontFamilyResolver {
     // Grouped by family, the families in the order their first typeface came.
     typefaces: Box<[Typeface]>,
     families: Box<[Family]>,
+    // Monotonic id so short-ASCII caches distinguish resolvers cleanly even if
+    // a new resolver is built at the same address without `forget_faces`.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    id: u64,
 }
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+static NEXT_RESOLVER_ID: AtomicU64 = AtomicU64::new(1);
 
 struct Family {
     typefaces: Range<usize>,
@@ -115,7 +124,15 @@ impl FontFamilyResolver {
         Self {
             typefaces: numbered.into_iter().map(|(_, typeface)| typeface).collect(),
             families: families.into_boxed_slice(),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+            id: NEXT_RESOLVER_ID.fetch_add(1, AtomicOrdering::Relaxed),
         }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn id(&self) -> u64 {
+        self.id
     }
 
     /// Every typeface, grouped by family.
