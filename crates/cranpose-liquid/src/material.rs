@@ -24,11 +24,15 @@ use cranpose_ui_graphics::{
     liquid_glass_runtime_effect, set_glass_optical_projection, specialize_liquid_glass,
 };
 
-pub use crate::glass_contour_highlight::GlassContourHighlight;
 use crate::{
     appearance::GlassTintAmount,
     glass_morph::{GlassMorph, glass_morphs_match, morph_output_support, set_morph_uniforms},
     theme::LiquidColors,
+};
+pub use crate::{
+    glass_contour_highlight::GlassContourHighlight,
+    glass_edge::{GlassKeyFill, GlassSpecularHighlight},
+    glass_face_tone::GlassFaceTone,
 };
 
 /// Sets the ambient glass light return direction (screen space, need not be
@@ -333,94 +337,6 @@ pub(crate) fn neutral_surface_tint(foreground: Color, light_alpha: f32, dark_alp
     }
 }
 
-/// Backdrop-dependent reflections from opposing lights, with a sharp rim and a softer inward lobe.
-/// Invalid dimensions or nonfinite fields disable the reflection.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GlassSpecularHighlight {
-    /// Width of the sharp reflection in dp.
-    pub height_dp: f32,
-    /// Direction of the first light in screen-space radians; the second is opposite.
-    pub angle_radians: f32,
-    /// Angular extent of each sharp reflection, in radians.
-    pub spread_radians: f32,
-    /// Exponent of the angular response; must be positive.
-    pub curvature: f32,
-    /// Opacity of the diffuse reflection, clamped to zero through one.
-    pub diffuse_amount: f32,
-    /// Inward extent of the diffuse reflection, in dp.
-    pub diffuse_height_dp: f32,
-    /// Angular extent of each diffuse reflection, in radians.
-    pub diffuse_spread_radians: f32,
-    /// Gain applied to the transmitted surface's chroma in the reflected color.
-    pub saturation: f32,
-    /// Gain applied to the transmitted surface's luminance in the reflected color.
-    pub luma_gain: f32,
-    /// Additive brightness of the reflected color.
-    pub color_bias: f32,
-}
-
-impl GlassSpecularHighlight {
-    fn uniforms(self) -> Option<[f32; 10]> {
-        let values = [
-            self.height_dp,
-            self.angle_radians,
-            self.spread_radians,
-            self.curvature,
-            self.diffuse_amount,
-            self.diffuse_height_dp,
-            self.diffuse_spread_radians,
-            self.saturation,
-            self.luma_gain,
-            self.color_bias,
-        ];
-        (values.iter().all(|value| value.is_finite())
-            && self.height_dp > 0.0
-            && self.spread_radians > 0.0
-            && self.curvature > 0.0
-            && self.diffuse_height_dp > 0.0
-            && self.diffuse_spread_radians > 0.0)
-            .then_some(values)
-    }
-}
-
-/// Opposing edge lights whose color responds to the backdrop.
-/// Nonfinite fields or nonpositive height or curvature disable this treatment.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GlassKeyFill {
-    /// Inward extent of the highlight, in dp.
-    pub height_dp: f32,
-    /// Linear reduction in brightness across the highlight's inward extent.
-    pub curvature: f32,
-    /// Direction of the first light in screen-space radians; the second is opposite.
-    pub angle_radians: f32,
-    /// Gain applied to the backdrop's chroma in the reflected color.
-    pub saturation: f32,
-    /// Gain applied to the backdrop's luminance in the reflected color.
-    pub luma_gain: f32,
-    /// Additive contribution to each reflected color channel.
-    pub offset: f32,
-    /// Whether the highlight width follows the surface transform or stays fixed on screen.
-    pub scale_with_surface: bool,
-}
-
-impl GlassKeyFill {
-    fn uniforms(self) -> Option<[f32; 7]> {
-        let values = [
-            self.height_dp,
-            self.curvature,
-            self.angle_radians,
-            self.saturation,
-            self.luma_gain,
-            self.offset,
-            f32::from(self.scale_with_surface),
-        ];
-        (values.iter().all(|value| value.is_finite())
-            && self.height_dp > 0.0
-            && self.curvature > 0.0)
-            .then_some(values)
-    }
-}
-
 /// Seven-tap RGB spectrum for an edge lens. Distances follow the surface transform.
 /// Nonfinite values, negative extents, or opacities outside zero to one are ignored.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -497,39 +413,6 @@ impl GlassFaceResponse {
             && self.start_dp >= 0.0
             && self.end_dp >= self.start_dp)
             .then_some(values)
-    }
-}
-
-/// A fixed luminance transfer with an independent chroma gain.
-/// Luminance `y` becomes `black + (white - black) * y - (1 - max_luminance) * y²`;
-/// chroma is scaled by `saturation` and the combined RGB is clamped to zero–one.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GlassFaceTone {
-    /// Black input's output, from zero to one.
-    pub black: f32,
-    /// White endpoint before quadratic highlight compression; greater than black.
-    pub white: f32,
-    /// Chroma gain independent of the luminance transfer; finite and nonnegative.
-    pub saturation: f32,
-    /// Highlight compression endpoint, from zero to one. One disables compression.
-    pub max_luminance: f32,
-}
-
-impl GlassFaceTone {
-    fn uniforms(self) -> Option<[f32; 5]> {
-        let values = [
-            self.black,
-            self.white,
-            self.saturation,
-            self.max_luminance,
-            1.0,
-        ];
-        (values.iter().all(|value| value.is_finite())
-            && (0.0..=1.0).contains(&self.black)
-            && self.white > self.black
-            && self.saturation >= 0.0
-            && (0.0..=1.0).contains(&self.max_luminance))
-        .then_some(values)
     }
 }
 
