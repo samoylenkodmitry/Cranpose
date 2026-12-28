@@ -83,6 +83,20 @@ expect "a budget with no value fails" 1 "dashboard .*missing from the run: mallo
 echo "wall-t20 instructions 100.00 0.00" >> "$work_dir/budget.txt"
 expect "an instruction budget stays out of the nightly's verdict" 0 "wall-t20 .* ok" "$at_budget"
 
+# A budget goes down to the highest value of the runs, and only when all of
+# them fell below it.
+cp "$work_dir/budget.txt" "$work_dir/lower.txt"
+fell="${at_budget/malloc 2.00/malloc 1.204}"
+fell="${fell/31556/20000}"
+printf '%s\n' "${fell/8.83/1.00}" > "$work_dir/run-1.txt"
+printf '%s\n' "${fell/33.90/20.00}" > "$work_dir/run-2.txt"
+actual=0
+output=$("$HERE/steady_ledger.sh" --lower "$work_dir/lower.txt" "$work_dir/run-1.txt" "$work_dir/run-2.txt") || actual=$?
+check "the values that fell in both runs are lowered" 0 "^2 budgets lowered" "$output" "$actual"
+output=$(diff <(sed -e 's/^wall-t20 malloc 2.00 /wall-t20 malloc 1.21 /' -e 's/ 31556 / 20000 /' "$work_dir/budget.txt") \
+    <(sed -E 's/ +/ /g' "$work_dir/lower.txt") && echo "the rest stays") || actual=1
+check "a lowered budget is the highest value, rounded up" 0 "the rest stays" "$output" "$actual"
+
 # An A/B's instructions: callgrind counts the same code alike, so any change
 # marks a row; a row whose budget gives its instructions a spread marks only
 # a change past that spread.
