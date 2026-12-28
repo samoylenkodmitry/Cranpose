@@ -725,6 +725,9 @@ impl LayoutRuntimeState {
                 }
             };
         }
+        #[cfg(target_os = "espidf")]
+        settle_loop!((0..child_states.len()).map(|index| child_states.at(index)));
+        #[cfg(not(target_os = "espidf"))]
         match child_states {
             ChildStates::Slice(slice) => settle_loop!(slice),
             #[cfg(not(target_arch = "wasm32"))]

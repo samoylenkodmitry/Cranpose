@@ -20,25 +20,26 @@ pub trait SlabChunk: Any {
 }
 
 /// Reference-counted handle to one modifier-node slot inside a [`SlabChunk`].
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub struct SlabNode {
     chunk: Rc<dyn SlabChunk>,
     slot: u8,
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
 enum Never {}
 
 /// Reference-counted handle to one modifier-node slot inside a [`SlabChunk`].
 ///
-/// Uninhabited on `wasm32`, where single-node chains keep the standard `Rc`
-/// path so small web pages do not link chunked slab machinery.
-#[cfg(target_arch = "wasm32")]
+/// Uninhabited on `wasm32` and ESP-IDF, where single-node chains keep the
+/// standard `Rc` path, so small web pages and board images hold no code of
+/// chunked slabs.
+#[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
 pub struct SlabNode(Never);
 
 const _: () = assert!(size_of::<SlabNode>() <= 24, "SlabNode stays at most 24 B");
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 impl SlabNode {
     /// Wraps a newly allocated `(chunk, slot)` whose slot refcount is already 1.
     #[inline]
@@ -77,7 +78,7 @@ impl SlabNode {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
 impl SlabNode {
     /// Borrows the modifier-node cell at this slot without touching refcounts.
     #[inline]
@@ -109,7 +110,7 @@ impl SlabNode {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 impl Clone for SlabNode {
     #[inline]
     fn clone(&self) -> Self {
@@ -121,7 +122,7 @@ impl Clone for SlabNode {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
 impl Clone for SlabNode {
     #[inline]
     fn clone(&self) -> Self {
@@ -129,7 +130,7 @@ impl Clone for SlabNode {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 impl Drop for SlabNode {
     #[inline]
     fn drop(&mut self) {
@@ -139,13 +140,13 @@ impl Drop for SlabNode {
 
 impl fmt::Debug for SlabNode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
         {
             f.debug_struct("SlabNode")
                 .field("slot", &self.slot)
                 .finish()
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
         {
             let _ = f;
             match self.0 {}

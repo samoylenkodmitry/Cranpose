@@ -78,7 +78,7 @@ use packed_state::{
     pack_text_state,
 };
 pub(crate) use slab::{TextChunk, TextPreparedLayoutHandle, TextSlabHandle};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub(crate) use slab::{TextNodeSlab, alloc_slab_text_node};
 
 impl TextModifierNode {
@@ -592,7 +592,7 @@ impl TextModifierNode {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     #[inline]
     pub(super) fn init_in_empty_slot(
         &mut self,
@@ -615,7 +615,7 @@ impl TextModifierNode {
         self.min_lines_and_wrap = packed.min_lines_and_wrap;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     #[inline]
     pub(super) fn reset_to_empty(
         &mut self,
@@ -634,7 +634,7 @@ impl TextModifierNode {
         self.min_lines_and_wrap = SOFT_WRAP_BIT;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     #[inline]
     pub(super) fn empty_slot(text: &Arc<RenderString>, style: &SharedTextStyle) -> Self {
         Self {
@@ -649,13 +649,13 @@ impl TextModifierNode {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     #[inline]
     pub(super) fn set_self_handle(&mut self, handle: WeakNodeHandle<Self>) {
         self.self_handle = handle;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     #[cold]
     #[inline(never)]
     pub(super) fn snapshot_clone(&self) -> Self {

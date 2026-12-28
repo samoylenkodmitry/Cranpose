@@ -97,12 +97,10 @@ impl<'a> ChildStates<'a> {
     }
 }
 
-impl Index<usize> for ChildStates<'_> {
-    type Output = Rc<LayoutParts>;
-
+impl<'a> ChildStates<'a> {
     #[inline]
-    fn index(&self, index: usize) -> &Self::Output {
-        match *self {
+    pub(in crate::layout) fn at(self, index: usize) -> &'a Rc<LayoutParts> {
+        match self {
             Self::Slice(slice) => &slice[index],
             #[cfg(not(target_arch = "wasm32"))]
             Self::Two(first, second) => match index {
@@ -111,6 +109,15 @@ impl Index<usize> for ChildStates<'_> {
                 _ => child_index_oob(),
             },
         }
+    }
+}
+
+impl Index<usize> for ChildStates<'_> {
+    type Output = Rc<LayoutParts>;
+
+    #[inline]
+    fn index(&self, index: usize) -> &Self::Output {
+        self.at(index)
     }
 }
 

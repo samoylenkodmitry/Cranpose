@@ -564,14 +564,14 @@ impl ModifierChainHandle {
             return false;
         }
         let caps = NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
         let initialized = {
             let slab =
                 crate::text_modifier_node::alloc_slab_text_node(text, style, options, density);
             self.chain
                 .init_single_slab_node::<TextModifierElement>(caps, slab)
         };
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
         let initialized = self
             .chain
             .init_single_node_with::<TextModifierElement>(caps, |weak| {

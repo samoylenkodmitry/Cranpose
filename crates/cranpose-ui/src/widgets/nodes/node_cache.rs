@@ -1,12 +1,12 @@
 //! The measurement cache of a layout node and its dirty flags.
 
 use std::cell::Cell;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_pointer_width = "64")]
 use std::num::NonZeroU32;
 
 use cranpose_ui_layout::{AlignmentLines, Constraints, ConstraintsHold};
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(not(target_pointer_width = "64"))]
 use super::cold_measurement::ColdMeasurement;
 use super::{
     layout_dirt::{DescendantDirt, LayoutDirt},
@@ -133,11 +133,11 @@ pub(crate) struct MeasuredHold {
 pub(crate) struct NodeCache {
     pub(super) words: Cell<MeasurementWords>,
     // `None` when empty, `Some(id)` = O(1) slot `id - 1` into
-    // `UiThreadState::cold_measurements`. On 32-bit `wasm32`, a boxed
-    // `ColdMeasurement` is already 4 B inline and avoids linking slab code.
-    #[cfg(not(target_arch = "wasm32"))]
+    // `UiThreadState::cold_measurements`. On 32-bit targets, a boxed
+    // `ColdMeasurement` is already 4 B inline and needs no slab.
+    #[cfg(target_pointer_width = "64")]
     pub(super) cold_slot: Cell<Option<NonZeroU32>>,
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(not(target_pointer_width = "64"))]
     pub(super) cold: Cell<Option<Box<ColdMeasurement>>>,
     // Bits 0..15: `revision` (counts clears and drops so a parent's record
     // detects recycled parts); bit 15: whether the node has bound children;
@@ -151,7 +151,7 @@ pub(crate) struct NodeCache {
 
 const _: () = assert!(size_of::<NodeCache>() <= 36, "NodeCache stays at most 36 B");
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_pointer_width = "64")]
 impl Drop for NodeCache {
     #[inline]
     fn drop(&mut self) {
@@ -165,9 +165,9 @@ impl Default for NodeCache {
     fn default() -> Self {
         Self {
             words: Cell::default(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(target_pointer_width = "64")]
             cold_slot: Cell::new(None),
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(not(target_pointer_width = "64"))]
             cold: Cell::default(),
             revision_and_flags: Cell::new(
                 INITIAL_SYNC_DIRTY_BITS
