@@ -266,14 +266,9 @@ fn fill_template<'a>(
     scale: f32,
 ) -> PassSegment<'a> {
     PassSegment {
-        scene,
         ops: &[],
         composites: std::slice::from_ref(fill),
-        offset: page.offset,
-        scissor: None,
-        first_run_window: None,
-        transform: SegmentTransform::IDENTITY,
-        scale,
+        ..PassSegment::plain(scene, page.offset, scale)
     }
 }
 
@@ -2209,14 +2204,9 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let below = pass.pending_below(effect.z_end);
         let own_start = below.partition_point(|composite| composite.z_index < effect.z_start);
         let segment = PassSegment {
-            scene,
             ops: &ops,
             composites: &below[own_start..],
-            offset: [source_rect.x, source_rect.y],
-            scissor: None,
-            first_run_window: None,
-            transform: SegmentTransform::IDENTITY,
-            scale,
+            ..PassSegment::plain(scene, [source_rect.x, source_rect.y], scale)
         };
         let target = PassTarget {
             view: &texture.view,

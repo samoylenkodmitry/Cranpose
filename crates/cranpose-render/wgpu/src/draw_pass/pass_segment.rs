@@ -36,6 +36,16 @@ impl FirstRun {
     }
 }
 
+// Whether `ops` holds the segment's whole op list, or the ops `WindowCut`
+// already filtered to `scissor` (and whether any kept op is an image or shadow).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum OpsScope {
+    #[default]
+    Whole,
+    CutPlain,
+    CutMixed,
+}
+
 /// One scene's contribution to a pass: its ops in z order, the composites
 /// resolved for it, where its device space origin sits in the target's
 /// scene space, the target pixels it may touch (the whole target when
@@ -52,6 +62,7 @@ pub(crate) struct PassSegment<'a> {
     pub(crate) first_run_window: Option<FirstRun>,
     pub(crate) transform: SegmentTransform,
     pub(crate) scale: f32,
+    pub(crate) ops_scope: OpsScope,
 }
 
 impl<'a> PassSegment<'a> {
@@ -66,6 +77,7 @@ impl<'a> PassSegment<'a> {
             first_run_window: None,
             transform: SegmentTransform::IDENTITY,
             scale,
+            ops_scope: OpsScope::Whole,
         }
     }
 }
@@ -183,6 +195,7 @@ impl PassSegmentSpec {
             first_run_window: self.first_run_window.clone(),
             transform: self.transform,
             scale: self.scale,
+            ops_scope: OpsScope::Whole,
         }
     }
 }

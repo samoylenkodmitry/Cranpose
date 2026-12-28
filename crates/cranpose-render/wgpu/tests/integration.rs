@@ -204,5 +204,6 @@ mod viewport_uniform_growth;
 mod wear_layer_alpha_pixels;
 mod wear_scaling_list_pixels;
 mod whole_effect_texts;
+mod window_cut_plain_ops;
 mod window_damage;
 mod with_content_recording;

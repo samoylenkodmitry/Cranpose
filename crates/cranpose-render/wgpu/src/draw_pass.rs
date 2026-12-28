@@ -6,10 +6,7 @@ use crate::{
     frame_graph::FrameCommandRecorder,
     geometry::SegmentTransform,
     idle_pool::FrameScratch,
-    render::{
-        ArenaPlacement, GpuRenderer, PassDepth, TargetRect, ViewportUniformParams,
-        text_draw_geometry_in_rect,
-    },
+    render::{ArenaPlacement, GpuRenderer, PassDepth, TargetRect, ViewportUniformParams},
     run_store::{RunDrawCall, run_has_shapes},
     scene::{DrawOpKind, clip_holds},
     scissor::{intersect_target_rects, target_rect_within},
@@ -30,16 +27,14 @@ mod tracked_pass;
 pub(crate) use tracked_pass::TrackedPass;
 mod op_items;
 pub(crate) use op_items::segment_draws_anything;
-use op_items::{
-    OpItems, PassItems, Texts, merge_items, segment_viewport_rect, visible_run_bounds,
-    visible_solid_fill_bounds,
-};
+use op_items::{OpCulling, OpItems, PassItems, Texts, merge_items, segment_viewport_rect};
 mod op_bounds;
 use op_bounds::placed_snapped_bounds;
 pub(crate) use op_bounds::{op_draw_bounds, op_is_visible_in_rect};
 mod pass_target;
 pub(crate) use pass_target::PassTarget;
 pub(crate) mod pass_segment;
+use pass_segment::OpsScope;
 pub(crate) use pass_segment::{FirstRun, PassSegment, PassSegments, SegmentLayout};
 mod resolved_composite;
 pub(crate) use resolved_composite::{ResolvedComposite, ResolvedCompositeKind, SourceContent};
@@ -250,14 +245,21 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             return self.segment_retained_spans(renderer, segment, &run, viewport_rect, scratch);
         }
         self.remaining_shape_records = 0;
+        let plain_ops_only = segment.composites.is_empty()
+            && match segment.ops_scope {
+                OpsScope::CutPlain => true,
+                OpsScope::CutMixed => false,
+                OpsScope::Whole => {
+                    segment.scene.shadow_draws().is_empty()
+                        && segment.scene.rrect_shadows().is_empty()
+                        && segment.scene.images().is_empty()
+                }
+            };
         #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
         let parallel_plan = (segment.ops.len() >= parallel_plain_ops::MIN_PARALLEL_OPS
-            && segment.composites.is_empty()
-            && segment.scene.shadow_draws().is_empty()
-            && segment.scene.rrect_shadows().is_empty()
-            && segment.scene.images().is_empty())
-        .then(|| self.parallel_plain_ops_plan(renderer, &(0..segment.ops.len()), &run))
-        .flatten();
+            && plain_ops_only)
+            .then(|| self.parallel_plain_ops_plan(renderer, &(0..segment.ops.len()), &run))
+            .flatten();
         if segment.ops.len() == segment.scene.draw_ops().len() {
             #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
             let reserve_plain = parallel_plan.is_none();
@@ -276,11 +278,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 self.remaining_shape_records = segment.scene.shape_record_count();
             }
         }
-        if segment.composites.is_empty()
-            && segment.scene.shadow_draws().is_empty()
-            && segment.scene.rrect_shadows().is_empty()
-            && segment.scene.images().is_empty()
-        {
+        if plain_ops_only {
             #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
             if let Some(plan) = parallel_plan {
                 return self.plain_ops_parallel(
@@ -321,13 +319,14 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let segment = run.segment;
         let scene = segment.scene;
         let scale = segment.scale;
+        let culling = OpCulling::of(segment);
         let draw_texts = Texts::under(&renderer.ablation) == Texts::Drawn;
         for (op_index, op) in range.clone().zip(&segment.ops[range]) {
             match op.kind() {
                 DrawOpKind::Run(index) => {
                     let draw = scene.run(index);
                     if run_has_shapes(draw)
-                        && let Some(bounds) = visible_run_bounds(draw, viewport_rect, scale)
+                        && let Some(bounds) = culling.run_bounds(draw, viewport_rect, scale)
                     {
                         let window = (op_index == 0)
                             .then(|| segment.first_run_window.clone())
@@ -341,7 +340,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 }
                 DrawOpKind::SolidFill(index) => {
                     let fill = scene.solid_fill(index);
-                    if let Some(bounds) = visible_solid_fill_bounds(fill, viewport_rect, scale) {
+                    if let Some(bounds) = culling.solid_fill_bounds(fill, viewport_rect, scale) {
                         let window = (op_index == 0)
                             .then(|| segment.first_run_window.clone())
                             .flatten();
@@ -355,16 +354,14 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 DrawOpKind::Text(index) => {
                     if draw_texts {
                         let text = scene.text(index);
-                        if let Some(geometry) =
-                            text_draw_geometry_in_rect(text, viewport_rect, scale)
-                        {
+                        if let Some(geometry) = culling.text_geometry(text, viewport_rect, scale) {
                             self.text_item(renderer, (text, geometry), run, scratch)?;
                         }
                     }
                 }
                 DrawOpKind::RetainedChunk(index) => {
                     let chunk_ref = scene.retained_chunk(index);
-                    if chunk_ref.bounds.intersect(viewport_rect).is_some() {
+                    if culling.retained_chunk_visible(chunk_ref.bounds, viewport_rect) {
                         self.replay_retained_chunk(renderer, chunk_ref, run, scratch)?;
                         if scratch.retained_miss {
                             return Ok(());
