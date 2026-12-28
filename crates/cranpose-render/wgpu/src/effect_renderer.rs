@@ -17,7 +17,7 @@ use crate::{
     pending_pipelines::{PendingKind, PendingPipeline},
     pipeline_compiler::PipelineCompiler,
     pipeline_recorder::PipelineRecorder,
-    render::PassDepth,
+    render::{PassDepth, TargetRect},
     scissor::{read_scissor, scaled_scissor, widened_scissor},
     shader_cache::{
         PipelineCacheTarget, ShaderPipelineCache, ShaderPipelineFit, shader_specialization_enabled,
@@ -26,6 +26,7 @@ use crate::{
     shared_shader::SharedShader,
 };
 
+mod blit_dest;
 mod blit_labels;
 mod blur_draw;
 mod blur_pipelines;
@@ -45,6 +46,7 @@ mod shader_atlas;
 mod uniform_values;
 mod upload_specs;
 mod warm_up;
+pub(crate) use blit_dest::BlitDest;
 use blur_draw::{
     BlurDraw, BlurFilter, BlurSource, BlurSourceSet, BlurUniformSpec, PreparedBlurDraw, blur_block,
 };
@@ -227,29 +229,6 @@ struct BlitUniforms {
     /// `x`: the quad's depth, its place in a pass that lays opaque
     /// interiors down first.
     depth: [f32; 4],
-}
-
-/// Where a blit lands: `rect` (x, y, width, height) in the pixels of a
-/// target `target` pixels in size.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct BlitDest {
-    pub(crate) rect: (f32, f32, f32, f32),
-    pub(crate) target: (u32, u32),
-}
-
-impl BlitDest {
-    /// The rect's left, top, right and bottom in clip space, where the
-    /// blit's vertex stage places its quad.
-    fn clip(self) -> [f32; 4] {
-        let (x, y, width, height) = self.rect;
-        let (target_width, target_height) = (self.target.0 as f32, self.target.1 as f32);
-        [
-            x / target_width * 2.0 - 1.0,
-            1.0 - y / target_height * 2.0,
-            (x + width) / target_width * 2.0 - 1.0,
-            1.0 - (y + height) / target_height * 2.0,
-        ]
-    }
 }
 
 /// The whole target in clip space: a blit with no destination rect.
@@ -500,6 +479,8 @@ pub(crate) struct CompositeBatchItem<'a> {
 pub(crate) struct PreparedCompositeDraw {
     uniform: UniformUpload,
     scissor: Option<(u32, u32, u32, u32)>,
+    // The pixels it can colour, or `None` for any.
+    pub(crate) reach: Option<TargetRect>,
     blend_mode: BlendMode,
     variant: CompositeVariant,
 }

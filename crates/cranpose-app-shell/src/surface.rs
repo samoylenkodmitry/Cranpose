@@ -19,6 +19,7 @@ use cranpose_foundation::{
 use cranpose_render_common::{NodeUpdate, RenderScene, Renderer};
 use cranpose_ui::{
     LayoutTree, PlatformTextInputHandler, SemanticsTree, pointer_icon_session::PointerIconState,
+    selection_press::SelectionPress,
 };
 use cranpose_ui_graphics::{Point, PointerIcon, Size};
 use web_time::Instant;
@@ -107,6 +108,8 @@ pub struct RootSurface<R: Renderer> {
     pub(crate) buttons_pressed: PointerButtons,
     pub(crate) pointer_source: PointerSource,
     pub(crate) hit_path_tracker: HitPathTracker,
+    // The press that runs, while it can still end a text selection.
+    pub(crate) selection_press: Option<SelectionPress>,
     pub(crate) hovered_nodes: Vec<NodeId>,
     pub(crate) hovered_source: PointerSource,
     pub(crate) wheel_hover: crate::shell_input::wheel_hover::WheelHoverSettle<R>,
@@ -159,6 +162,7 @@ impl<R: Renderer> RootSurface<R> {
             buttons_pressed: PointerButtons::NONE,
             pointer_source: PointerSource::Unknown,
             hit_path_tracker: HitPathTracker::new(),
+            selection_press: None,
             hovered_nodes: Vec::new(),
             hovered_source: PointerSource::Unknown,
             wheel_hover: crate::shell_input::wheel_hover::WheelHoverSettle::default(),

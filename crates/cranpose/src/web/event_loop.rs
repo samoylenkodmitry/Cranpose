@@ -906,7 +906,7 @@ fn woken_task_pump(app: std::rc::Weak<RefCell<AppShell<WebRenderer>>>) -> impl F
         }
         let queued = Rc::clone(&queued);
         let app = std::rc::Weak::clone(&app);
-        wasm_bindgen_futures::spawn_local(async move {
+        super::task::spawn(async move {
             queued.set(false);
             if let Some(app) = app.upgrade()
                 && let Ok(mut app) = app.try_borrow_mut()

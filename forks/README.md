@@ -362,6 +362,17 @@ its stages and the slots of its bindings, which are the program's state. A
 texture that two shaders read through different samplers has the same GLSL in
 both and another slot, so each has its own program.
 
+### An encoder takes the commands of another
+
+A frame knows what its passes read, and so what it copies ahead of them, only
+once it recorded them. It then holds two encoders, the copies' and the passes'.
+Each finished encoder is a command buffer of the driver, with a pool, a begin,
+an end and a barrier buffer of its own at the submission. `wgpu-core` encodes
+an encoder's commands when it finishes, so
+`CommandEncoder::record_first` moves the commands of another encoder ahead of
+its own and the frame needs one command buffer. WebGPU in a browser cannot do
+this and gives the encoder back.
+
 ### GL programs are read when a submission first needs one
 
 WebGL answers a program query only once the GPU process has run every

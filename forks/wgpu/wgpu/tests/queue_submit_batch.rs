@@ -6,7 +6,9 @@
 //! uses a buffer destroyed after it was recorded or comes from an encoder
 //! that failed. Every buffer of the failed batch is submitted: submitted
 //! again, it reports so and does not run. The same buffer twice in one batch
-//! fails the batch the same way.
+//! fails the batch the same way. An encoder that takes the commands of another
+//! runs them ahead of its own, in one buffer, and fails with an encoder that
+//! failed.
 
 use std::future::Future;
 use std::pin::pin;
@@ -227,4 +229,52 @@ fn a_buffer_of_a_failed_encoder_after_a_valid_one_fails_the_batch_whole() {
 #[test]
 fn a_buffer_of_a_failed_encoder_before_a_valid_one_fails_the_batch_whole() {
     assert_the_batch_fails_whole(from_a_failed_encoder, true, FAILED_ENCODER);
+}
+
+#[test]
+fn the_commands_an_encoder_takes_run_ahead_of_its_own() {
+    let (device, queue, _) = noop_device();
+    let [first, last] = [(); 2].map(|()| patterned(&device));
+    let passed_on = buffer(&device, wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_buffer_to_buffer(&passed_on, 0, &last, 0, SIZE);
+    encoder.clear_buffer(&first, 0, None);
+    let mut ahead = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    ahead.clear_buffer(&passed_on, 0, None);
+    ahead.copy_buffer_to_buffer(&passed_on, 0, &last, 0, SIZE);
+    let source = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("the bytes that the encoder ahead copies"),
+        size: SIZE,
+        usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: true,
+    });
+    source
+        .slice(..)
+        .get_mapped_range_mut()
+        .expect("the buffer is mapped at creation")
+        .copy_from_slice(&[1; SIZE as usize]);
+    source.unmap();
+    ahead.copy_buffer_to_buffer(&source, 0, &passed_on, 0, SIZE);
+    assert!(encoder.record_first(ahead).is_none(), "wgpu-core merges the encoders");
+    assert_eq!(submit(&device, &queue, [encoder.finish()]), None);
+    assert_eq!(contents(&device, &last), [1; SIZE as usize]);
+    assert_eq!(contents(&device, &first), [0; SIZE as usize]);
+}
+
+#[test]
+fn an_encoder_that_takes_the_commands_of_a_failed_one_fails() {
+    let noop = noop_device();
+    let device = &noop.0;
+    let target = patterned(device);
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.clear_buffer(&target, 0, None);
+    let mut failed = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let source = buffer(device, wgpu::BufferUsages::COPY_SRC);
+    failed.copy_buffer_to_buffer(&source, 0, &target, 0, 3);
+    drop(encoder.record_first(failed));
+    let commands = encoder.finish();
+    assert!(ready(scope.pop()).is_some(), "the encoder reports the failed copy");
+    assert_fails_without_running(&noop, &target, [commands], FAILED_ENCODER);
+    assert_the_queue_goes_on(&noop, &target);
 }

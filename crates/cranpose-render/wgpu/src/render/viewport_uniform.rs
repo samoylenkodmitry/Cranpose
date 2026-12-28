@@ -1,7 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use cranpose_ui_graphics::Rect;
 
-use super::{PassDepth, RendererPipelines, RunTier};
+use super::{PassDepth, RendererPipelines, RunTier, TargetRect};
 use crate::{
     draw_pass::TrackedPass,
     frame_graph::{
@@ -10,6 +10,7 @@ use crate::{
     },
     geometry::SegmentTransform,
     run_store::PlacementData,
+    scissor::quad_pixels,
 };
 
 // The viewport uniform every overlay and shape batch binds, as the shaders
@@ -158,6 +159,23 @@ pub(crate) struct ViewportUniformParams {
 impl ViewportUniformParams {
     pub(crate) fn clip_viewport(self) -> (u32, u32) {
         self.viewport.unwrap_or((self.width, self.height))
+    }
+
+    // The target pixels that a quad between `edges` (left, top, right, bottom)
+    // of the segment's device space can colour, `None` for none.
+    pub(crate) fn quad_pixels(&self, [left, top, right, bottom]: [f32; 4]) -> Option<TargetRect> {
+        let mut rect = Rect {
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+        };
+        if !self.transform.is_identity() {
+            rect = self.transform.target_bounds(rect);
+        }
+        let rect = rect.translate(-self.offset[0], -self.offset[1]);
+        let edges = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
+        quad_pixels(edges, (self.width, self.height))
     }
 
     // The fallback meshes' target in this viewport, counting depth from its

@@ -271,3 +271,151 @@ fn a_long_press_selects_clickable_text_without_opening_it_or_its_parent() {
     robot.find_by_text("Copy").assert_exists();
     assert_eq!(clicks.get(), 0);
 }
+
+// What a press beside a selected text can reach.
+#[derive(Clone)]
+struct Beside {
+    first: Seen,
+    field: Rc<std::cell::Cell<Option<cranpose_ui::TextFieldState>>>,
+    read_on_click: Rc<RefCell<String>>,
+}
+
+// A selected word over a button, a list and blank room, with a field at the end.
+fn beside() -> (cranpose_testing::robot::RobotTestRule<TestRenderer>, Beside) {
+    let seen = Beside {
+        first: Seen::default(),
+        field: Rc::default(),
+        read_on_click: Rc::default(),
+    };
+    let shown = seen.clone();
+    let robot = cranpose_testing::robot::create_headless_robot_test(360, 560, move || {
+        let shown = shown.clone();
+        let field =
+            cranpose_core::remember(|| cranpose_ui::TextFieldState::new("editor")).with(|s| *s);
+        shown.field.set(Some(field));
+        Column(Modifier::empty(), ColumnSpec::default(), move || {
+            cranpose_ui::Spacer(Modifier::empty().height(115.0));
+            container(&["alpha"], Rc::clone(&shown.first));
+            cranpose_ui::Spacer(Modifier::empty().height(60.0));
+            let (first, read) = (Rc::clone(&shown.first), Rc::clone(&shown.read_on_click));
+            Text(
+                "Quote",
+                Modifier::empty().clickable(move |_| {
+                    if let Some(first) = first.borrow().as_ref() {
+                        *read.borrow_mut() = first.selected_text();
+                    }
+                }),
+                TextStyle::default(),
+            );
+            cranpose_ui::Spacer(Modifier::empty().height(80.0));
+            cranpose_ui::BasicTextField(
+                field,
+                Modifier::empty().width(240.0).test_tag("editor"),
+                TextStyle::default(),
+            );
+        });
+    });
+    (robot, seen)
+}
+
+impl Beside {
+    fn selected(&self) -> String {
+        self.first.borrow().as_ref().expect("first").selected_text()
+    }
+}
+
+const BLANK: (f32, f32) = (180.0, 500.0);
+
+#[test]
+fn a_tap_beside_the_selected_text_ends_the_selection() {
+    for source in [
+        cranpose_foundation::PointerSource::Touch,
+        cranpose_foundation::PointerSource::Mouse,
+    ] {
+        let (mut robot, seen) = beside();
+        hold_word(&mut robot, "alpha");
+        assert_eq!(seen.selected(), "alpha");
+        robot.shell_mut().set_pointer_source(source);
+        robot.click_at(BLANK.0, BLANK.1);
+        robot.wait_for_motion();
+        assert_eq!(seen.selected(), "", "{source:?}");
+        assert!(!robot.find_by_text("Copy").exists(), "{source:?}");
+    }
+}
+
+#[test]
+fn a_drag_beside_the_selected_text_keeps_the_selection() {
+    let (mut robot, seen) = beside();
+    hold_word(&mut robot, "alpha");
+    robot.mouse_move(BLANK.0, BLANK.1);
+    robot.mouse_down();
+    robot.mouse_move(BLANK.0, BLANK.1 - 80.0);
+    robot.mouse_move(BLANK.0, BLANK.1);
+    robot.mouse_up();
+    robot.wait_for_motion();
+    assert_eq!(seen.selected(), "alpha", "a finger that scrolls is no tap");
+    robot.find_by_text("Copy").assert_exists();
+}
+
+#[test]
+fn a_button_beside_the_selected_text_reads_the_selection_before_it_ends() {
+    let (mut robot, seen) = beside();
+    hold_word(&mut robot, "alpha");
+    assert!(robot.find_by_text("Quote").click());
+    robot.wait_for_motion();
+    assert_eq!(*seen.read_on_click.borrow(), "alpha");
+    assert_eq!(seen.selected(), "");
+}
+
+#[test]
+fn a_tap_on_a_handle_of_the_selection_keeps_it() {
+    let (mut robot, seen) = beside();
+    hold_word(&mut robot, "alpha");
+    let word = robot.find_by_text("alpha").bounds().expect("word");
+    robot.click_at(word.x + word.width, word.y + word.height + 6.0);
+    robot.wait_for_motion();
+    assert_eq!(seen.selected(), "alpha");
+}
+
+// Selects the word of the field with a double tap.
+fn select_in_field(
+    robot: &mut cranpose_testing::robot::RobotTestRule<TestRenderer>,
+    seen: &Beside,
+) -> cranpose_ui::TextFieldState {
+    let word = robot.find_by_text("editor").bounds().expect("field");
+    robot
+        .shell_mut()
+        .set_pointer_source(cranpose_foundation::PointerSource::Touch);
+    for _ in 0..2 {
+        robot.click_at(word.x + 20.0, word.y + 8.0);
+    }
+    robot.wait_for_motion();
+    let field = seen.field.get().expect("the field was composed");
+    assert_eq!(
+        field.selection(),
+        TextRange::new(0, 6),
+        "the double tap selects the word"
+    );
+    robot.find_by_text("Copy").assert_exists();
+    field
+}
+
+#[test]
+fn a_tap_beside_a_text_field_ends_its_selection_and_leaves_its_focus() {
+    let (mut robot, seen) = beside();
+    let field = select_in_field(&mut robot, &seen);
+    robot.click_at(BLANK.0, BLANK.1);
+    robot.wait_for_motion();
+    assert_eq!(field.selection(), TextRange::new(6, 6));
+    assert!(!robot.find_by_text("Copy").exists());
+    assert!(robot.shell_mut().ime_editor_state().is_some());
+}
+
+#[test]
+fn a_button_beside_a_text_field_leaves_the_field_its_selection() {
+    let (mut robot, seen) = beside();
+    let field = select_in_field(&mut robot, &seen);
+    assert!(robot.find_by_text("Quote").click());
+    robot.wait_for_motion();
+    assert_eq!(field.selection(), TextRange::new(0, 6));
+}

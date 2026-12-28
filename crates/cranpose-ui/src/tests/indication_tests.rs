@@ -171,6 +171,36 @@ fn a_control_without_a_background_shows_the_indication_over_its_own_rect() {
 }
 
 #[test]
+fn a_rounded_indication_rounds_only_a_control_without_a_shape() {
+    let _app_context = crate::render_state::app_context_test_scope();
+    let pressed = Color(1.0, 1.0, 1.0, 0.3);
+    let look = Indication::overlay(Color::TRANSPARENT, pressed).rounded(6.0);
+    let radius_of = |modifier: Modifier| {
+        let slices =
+            collect_slices_from_modifier(&modifier.clickable_with_indication(look, |_| {}));
+        slices.dispatch_pointer_event(event(PointerEventKind::Down, 20.0, PointerSource::Mouse));
+        slices
+            .draw_commands()
+            .iter()
+            .flat_map(|command| recorded(command, SIZE))
+            .find_map(|primitive| match primitive {
+                DrawPrimitive::RoundRect { radii, .. } => Some(radii.top_left),
+                _ => None,
+            })
+    };
+    assert_eq!(
+        radius_of(Modifier::empty()),
+        Some(6.0),
+        "a control without a shape takes the radius of the indication"
+    );
+    assert_eq!(
+        radius_of(Modifier::empty().rounded_corners(3.0)),
+        Some(3.0),
+        "a control keeps its own shape"
+    );
+}
+
+#[test]
 fn the_indication_of_the_local_reaches_the_clickables_under_it() {
     let light = Indication::overlay(Color(1.0, 1.0, 1.0, 0.1), Color(1.0, 1.0, 1.0, 0.3));
     let made = Rc::new(RefCell::new(Vec::new()));
@@ -348,4 +378,17 @@ fn a_late_frame_or_mouse_press_inside_a_scroll_container_shows_without_extra_wai
         event(PointerEventKind::Up, 20.0, PointerSource::Mouse).mark_in_scrollable_container(),
     );
     assert_eq!((clicks.get(), fills(&slices).len()), (2, 1));
+}
+
+#[test]
+fn a_control_that_shows_its_own_press_draws_no_indication() {
+    let _app_context = crate::render_state::app_context_test_scope();
+    for modifier in [
+        Modifier::empty().own_indication().clickable(|_| {}),
+        Modifier::empty().clickable(|_| {}).own_indication(),
+    ] {
+        let slices = collect_slices_from_modifier(&modifier);
+        slices.dispatch_pointer_event(event(PointerEventKind::Down, 20.0, PointerSource::Mouse));
+        assert_eq!(fills(&slices), []);
+    }
 }

@@ -107,6 +107,7 @@ impl SelectionGesture {
             self.arm_long_press();
             return;
         }
+        crate::selection_press::keep_selection();
         self.begin(false);
         let clicked_edge = self.registrar.edge_at(point);
         if event.modifiers.is_some_and(|modifiers| modifiers.shift)
@@ -301,6 +302,7 @@ impl SelectionGesture {
             self.arm_long_press();
             return;
         }
+        crate::selection_press::keep_selection();
         self.begin(true);
         press.unit = self
             .registrar

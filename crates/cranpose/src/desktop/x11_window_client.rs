@@ -76,6 +76,17 @@ pub(super) struct NativeWindowPlatformProbe {
 #[derive(Default)]
 pub(super) struct NativeWindowPlatformProbe {}
 
+#[cfg(not(all(
+    target_os = "linux",
+    not(target_arch = "wasm32"),
+    feature = "desktop-x11"
+)))]
+impl NativeWindowPlatformProbe {
+    pub(super) fn answers_after_a_wait(&self) -> bool {
+        false
+    }
+}
+
 #[cfg(all(
     target_os = "linux",
     not(target_arch = "wasm32"),
@@ -98,6 +109,11 @@ impl NativeWindowPlatformProbe {
             X11WindowClientState::Available(client) => Some(f(client)),
             X11WindowClientState::Unavailable => None,
         }
+    }
+
+    // Whether a question about the pointer waits for an X server.
+    pub(super) fn answers_after_a_wait(&self) -> bool {
+        self.probe_x11_window_client(|_| ()).is_some()
     }
 
     // Whether the window system keeps no copy of what another window covers

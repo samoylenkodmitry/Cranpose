@@ -100,6 +100,7 @@ mod scroll_semantics;
 pub mod scrollbar;
 pub mod selection_container;
 mod selection_gesture;
+pub mod selection_press;
 mod semantics_dispatch;
 mod semantics_layout_log;
 mod subcompose_layout;

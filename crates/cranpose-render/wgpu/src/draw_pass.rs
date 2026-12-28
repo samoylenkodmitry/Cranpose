@@ -46,6 +46,7 @@ mod overlay_batches;
 mod overlay_items;
 #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
 mod parallel_plain_ops;
+mod part_order;
 mod pass_buffers;
 mod pass_scratch;
 mod retained;

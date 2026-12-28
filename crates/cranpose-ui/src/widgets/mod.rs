@@ -3,6 +3,7 @@
 pub mod animate_scroll;
 pub mod animated_content;
 pub mod animated_visibility;
+pub mod backdrop_ink;
 pub mod basic_text_field;
 pub mod box_widget;
 pub mod button;
@@ -56,6 +57,7 @@ pub use animated_content::{
     SeekableAnimatedContent, SizeTransform,
 };
 pub use animated_visibility::*;
+pub use backdrop_ink::*;
 pub use basic_text_field::*;
 pub use box_widget::*;
 pub use button::*;
