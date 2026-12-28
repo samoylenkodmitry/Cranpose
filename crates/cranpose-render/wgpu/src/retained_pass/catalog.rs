@@ -1,8 +1,8 @@
 // Producer-side retained chunk identity keys, live catalog mirror, and
 // `ShownChunks` validity tracking across full repaints and resizes.
 
-use cranpose_core::{RecordRef, StoreId, collections::map::HashMap};
-use cranpose_render_common::scene_store::{BLUR_PIXEL_SLACK, RecordChanges, SceneUpdate};
+use cranpose_core::{RecordRef, SceneUpdate, StoreId, collections::map::HashMap};
+use cranpose_render_common::scene_store::{BLUR_PIXEL_SLACK, RecordChanges};
 use cranpose_ui_graphics::{Point, Rect};
 
 use crate::{render::TargetRect, scene::SnapAnchor, target_state::TargetSetting};
