@@ -203,8 +203,8 @@ impl GlyphTableSnapshot<'_> {
     }
 }
 
-// Out of line, as the next one: few texts touch their clip, and the loop that
-// writes the glyphs of the others keeps its registers.
+// Out of line, as the next one: the loop that writes the glyphs of the texts
+// away from their clips keeps its registers.
 #[cold]
 #[inline(never)]
 fn shown_part(
