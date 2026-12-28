@@ -47,6 +47,19 @@ struct Gpu {
     lag: Duration,
     // How many rows at the top cost a part of the others, and that part.
     cheap: (u32, f64),
+    // After how long a browser tells that a band began or ended, or `None` where
+    // a look at the GPU finds that.
+    told: Option<Duration>,
+    given: usize,
+    news: VecDeque<(Duration, News)>,
+    // How many bands began and ended as far as that is known.
+    known: [usize; 2],
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum News {
+    Begun,
+    Done,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -76,6 +89,10 @@ impl Gpu {
             pass: 1.0,
             lag: Duration::ZERO,
             cheap: (0, 1.0),
+            told: None,
+            given: 0,
+            news: VecDeque::new(),
+            known: [0; 2],
         }
     }
 
@@ -95,6 +112,12 @@ impl Gpu {
             left: self.pass + whole * pixels / PIXELS,
             from: self.time + self.lag,
         });
+        self.given += 1;
+    }
+
+    // How many bands began and ended.
+    fn bands_so_far(&self) -> [usize; 2] {
+        [self.waiting(), self.at_work(Of::Picture)].map(|left| self.given - left)
     }
 
     // How many submits of the page or of its picture it is not done with.
@@ -102,8 +125,17 @@ impl Gpu {
         self.submits.iter().filter(|submit| submit.of == of).count()
     }
 
+    // How many submits of the picture it has not begun.
+    fn waiting(&self) -> usize {
+        let pictures = self.submits.iter().enumerate();
+        let pictures = pictures.filter(|(_, submit)| submit.of == Of::Picture);
+        let begun = |at: usize, submit: &Submit| at == 0 && submit.from < self.time;
+        pictures.filter(|(at, submit)| !begun(*at, submit)).count()
+    }
+
     fn run(&mut self, time: Duration) {
         for _ in 0..time.as_micros() / STEP.as_micros() {
+            let before = self.bands_so_far();
             let mut left = self.clock * STEP.as_secs_f64() * 1000.0;
             self.time += STEP;
             let now = self.time;
@@ -116,6 +148,13 @@ impl Gpu {
                 }
                 left = -submit.left;
                 self.submits.pop_front();
+            }
+            if let Some(told) = self.told {
+                let after = self.bands_so_far();
+                for (at, news) in [News::Begun, News::Done].into_iter().enumerate() {
+                    let new = (before[at]..after[at]).map(|_| (now + told, news));
+                    self.news.extend(new);
+                }
             }
             self.steps += 1;
             if self.steps == CLOCK_STEPS {
@@ -132,9 +171,14 @@ impl Gpu {
 
     // Takes a turn of `bands` that finds the GPU as it is.
     fn turn(&mut self, bands: &mut dyn DrawBands, frame: Option<PageMotion>, since: Duration) {
+        if self.told.is_none() {
+            self.known = self.bands_so_far();
+        }
+        let [waiting, at_work] = self.known.map(|known| self.given - known);
         bands.turn(BandTurn {
             frame,
-            at_work: self.at_work(Of::Picture),
+            at_work,
+            waiting,
             since,
         });
         while let Some((_, y, width, height)) = bands.next() {
@@ -143,9 +187,18 @@ impl Gpu {
         }
     }
 
-    // The time between two frames, with the turns that `bands` ask for. The next
-    // frame starts with one. Returns the time since the last turn.
-    fn run_between(&mut self, bands: &mut dyn DrawBands, time: Duration, late: Late) -> Duration {
+    // The time between two refreshes, with the turns that `bands` ask for. The last
+    // one was `turned` ago. The next frame starts with one. Returns the time
+    // since the last turn.
+    fn run_between(
+        &mut self,
+        bands: &mut dyn DrawBands,
+        mut turned: Duration,
+        (time, late): (Duration, Late),
+    ) -> Duration {
+        if self.told.is_some() {
+            return self.run_until_told(bands, turned, time);
+        }
         let mut left = time;
         while let Some(wait) = bands.look_after() {
             let steps = late(wait).as_micros().div_ceil(STEP.as_micros());
@@ -153,13 +206,35 @@ impl Gpu {
             let wait = (STEP * steps).min(left);
             self.run(wait);
             left -= wait;
-            self.turn(bands, None, wait);
+            self.turn(bands, None, std::mem::take(&mut turned) + wait);
             if left.is_zero() {
                 break;
             }
         }
         self.run(left);
-        left
+        turned + left
+    }
+
+    // The same in a browser, whose bands take a turn once they tell.
+    fn run_until_told(
+        &mut self,
+        bands: &mut dyn DrawBands,
+        mut since: Duration,
+        time: Duration,
+    ) -> Duration {
+        for _ in 0..time.as_micros() / STEP.as_micros() {
+            self.run(STEP);
+            since += STEP;
+            let now = self.time;
+            while let Some((_, news)) = self.news.pop_front_if(|(at, _)| *at <= now) {
+                self.known[1] += usize::from(news == News::Done);
+                if bands.look_after().is_some() {
+                    self.turn(bands, None, std::mem::take(&mut since));
+                }
+                self.known[0] += usize::from(news == News::Begun);
+            }
+        }
+        since
     }
 
     // For how long the GPU works on what it has.
@@ -221,6 +296,7 @@ fn the_bands_cover_each_pixel_once() {
                 bands.turn(BandTurn {
                     frame: (turn % 5 != 4).then_some(pages[turn / 3 % 2]),
                     at_work,
+                    waiting: 0,
                     since: times[turn % times.len()],
                 });
                 while let Some((x, y, width, height)) = bands.next() {
@@ -318,6 +394,7 @@ fn a_picture_ends_on_a_page_that_leaves_the_gpu_no_time() {
         bands.turn(BandTurn {
             frame: Some(PageMotion::Moves),
             at_work: turns % 2,
+            waiting: 0,
             since: REFRESH,
         });
         while bands.next().is_some() {}
@@ -361,6 +438,8 @@ struct Load {
 struct MovingPage {
     gpu: Gpu,
     load: Load,
+    // Whether a finger moves the page, which stops now and then.
+    finger: bool,
     refreshes: u32,
     frames: usize,
     // The same with those before the picture, for the places of the finger.
@@ -368,6 +447,7 @@ struct MovingPage {
     // How late the last frame was, and the time since the last turn.
     late: Duration,
     turned: Duration,
+    since_frame: Duration,
     time: Duration,
 }
 
@@ -376,35 +456,54 @@ impl MovingPage {
         Self {
             gpu,
             load,
+            finger: true,
             refreshes: 0,
             frames: 0,
             moves: 0,
             late: Duration::ZERO,
             turned: Duration::ZERO,
+            since_frame: Duration::ZERO,
             time: Duration::ZERO,
         }
     }
 
-    fn refresh(&mut self, mut bands: Option<&mut dyn DrawBands>) {
-        let turned = match &mut bands {
-            Some(bands) => self.gpu.run_between(*bands, REFRESH, PUNCTUAL),
+    fn refresh(&mut self, mut bands: Option<&mut Box<dyn DrawBands>>) {
+        self.wait(bands.as_deref_mut());
+        if let Some((page, since)) = self.frame()
+            && let Some(bands) = bands
+        {
+            self.gpu.turn(&mut **bands, Some(page), since);
+        }
+    }
+
+    // The time until the next refresh.
+    fn wait(&mut self, bands: Option<&mut Box<dyn DrawBands>>) {
+        self.turned = match bands {
+            Some(bands) => {
+                let refresh = (REFRESH, PUNCTUAL);
+                self.gpu.run_between(&mut **bands, self.turned, refresh)
+            }
             None => {
                 self.gpu.run(REFRESH);
-                REFRESH
+                self.turned + REFRESH
             }
         };
         self.time += REFRESH;
         self.refreshes += 1;
-        self.turned += turned;
+    }
+
+    // Draws a frame. Returns what it did and the time since the last turn, or
+    // `None` for a refresh without a frame.
+    fn frame(&mut self) -> Option<(PageMotion, Duration)> {
         if self.gpu.at_work(Of::Page) >= self.load.queue
             || self.load.misses.contains(&(self.refreshes % 30))
         {
-            return;
+            return None;
         }
         self.frames += 1;
         self.moves += 1;
-        // The finger did not move since every seventh frame.
-        let page = if self.moves.is_multiple_of(7) {
+        // The finger did not move since every seventh frame. An animation runs on.
+        let page = if self.finger && self.moves.is_multiple_of(7) {
             PageMotion::Rests
         } else {
             self.gpu.submits.push_back(Submit {
@@ -418,10 +517,59 @@ impl MovingPage {
         let late = Duration::from_millis([0, 3, 1, 4, 2][self.moves as usize % 5]);
         let before = std::mem::replace(&mut self.late, late);
         let since = (std::mem::take(&mut self.turned) + late).saturating_sub(before);
-        if let Some(bands) = bands {
-            self.gpu.turn(bands, Some(page), since);
+        Some((page, since))
+    }
+
+    // A refresh of a page whose effect changes in each frame, so each frame asks
+    // for a new picture. Returns what the page shows of the effect.
+    fn animate(
+        &mut self,
+        costs: &Arc<EstimatedDrawCosts>,
+        bands: &mut Option<Box<dyn DrawBands>>,
+        earlier: bool,
+    ) -> Shown {
+        self.wait(bands.as_mut());
+        let since_frame = self.since_frame + REFRESH;
+        let Some((page, since)) = self.frame() else {
+            self.since_frame = since_frame;
+            return Shown::Before;
+        };
+        self.since_frame = Duration::ZERO;
+        let end = |bands: &mut Option<Box<dyn DrawBands>>| {
+            let whole = bands.take_if(|bands| bands.is_whole());
+            whole.map(|mut bands| bands.end()).is_some()
+        };
+        let shown = end(bands);
+        if earlier
+            && costs
+                .whole_draw(SHADER, SIZE, since_frame, Duration::ZERO)
+                .is_some()
+        {
+            let whole = self.gpu.whole.as_secs_f64() * 1000.0 + self.gpu.pass;
+            self.gpu.submits.back_mut().expect("the frame").left += whole;
+            return Shown::Now;
+        }
+        let running = bands.is_some();
+        let next = bands.get_or_insert_with(|| self::bands(costs, SIZE));
+        let since = if running { since } else { Duration::ZERO };
+        self.gpu.turn(&mut **next, Some(page), since);
+        if shown || end(bands) {
+            Shown::New
+        } else {
+            Shown::Before
         }
     }
+}
+
+// What a frame shows of an effect that changes in each one.
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    // The picture that it asked for.
+    Now,
+    // A new one, that an earlier frame asked for.
+    New,
+    // What the frame before showed.
+    Before,
 }
 
 // Its name, its GPU, and its load at first and 1.5 s later.
@@ -473,7 +621,7 @@ fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
             }
             let mut bands = bands(&costs(), SIZE);
             while !bands.is_whole() {
-                moving.refresh(Some(&mut *bands));
+                moving.refresh(Some(&mut bands));
                 alone.refresh(None);
                 if moving.time > Duration::from_millis(1_500) {
                     (moving.load, alone.load) = (later, later);
@@ -498,6 +646,105 @@ fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
     }
 }
 
+// What a page shows of an effect that changes in each of its frames.
+struct Animated {
+    // The refresh that showed the first picture.
+    first: u32,
+    // How many frames of each second showed the picture that they asked for, and
+    // how many a new one that an earlier frame asked for.
+    pictures: Vec<[u32; 2]>,
+    // The frames of the page, and those without the effect.
+    frames: usize,
+    alone: usize,
+}
+
+fn animated(gpu: &dyn Fn() -> Gpu, load: Load) -> Animated {
+    let [mut alone, mut moving] = [(); 2].map(|()| MovingPage {
+        finger: false,
+        ..MovingPage::new(gpu(), load)
+    });
+    let costs = costs_of(3_000);
+    let (mut bands, mut first, mut pictures) = (None, 0, vec![[0; 2]; 8]);
+    for [now, new] in &mut pictures {
+        for _ in 0..60 {
+            alone.refresh(None);
+            let shown = moving.animate(&costs, &mut bands, first > 0);
+            *now += u32::from(shown == Shown::Now);
+            *new += u32::from(shown == Shown::New);
+            if shown != Shown::Before && first == 0 {
+                first = moving.refreshes;
+            }
+        }
+    }
+    Animated {
+        first,
+        pictures,
+        frames: moving.frames,
+        alone: alone.frames,
+    }
+}
+
+#[test]
+fn an_animated_effect_follows_each_frame_that_has_room_for_it() {
+    let load = |page, queue, waits| Load {
+        page,
+        queue,
+        waits,
+        misses: &[],
+    };
+    // Pages whose frames show at once, and ones whose frames wait in the queue of
+    // the display. A browser tells late that a band ended.
+    let pages = [
+        load(2.0, 1, 0),
+        load(7.0, 1, 0),
+        load(3.0, 2, 5),
+        load(3.0, 2, 12),
+        load(7.0, 2, 12),
+    ];
+    let tells = [None, Some(1), Some(5)].map(|told| told.map(Duration::from_millis));
+    for (page, load) in pages.into_iter().enumerate() {
+        for (told, ms) in tells
+            .into_iter()
+            .flat_map(|told| [2, 5, 10, 20, 40, 100].map(|ms| (told, ms)))
+        {
+            let gpu = || Gpu {
+                pass: 0.1,
+                lag: Duration::from_micros(300),
+                told,
+                ..Gpu::at_full_clock(Duration::from_millis(ms))
+            };
+            let shown = animated(&gpu, load);
+            let name = format!("page {page}, told after {told:?}, {ms} ms");
+            let later = &shown.pictures[1..];
+            if ms <= 5 {
+                assert!(shown.first <= 10, "{name}: first at {}", shown.first);
+                assert!(
+                    later.iter().all(|&[now, _]| now == 60),
+                    "{name}: {:?}",
+                    shown.pictures
+                );
+            } else {
+                assert!(shown.first <= 90, "{name}: first at {}", shown.first);
+                assert!(
+                    later.iter().flatten().sum::<u32>() > 0,
+                    "{name}: no picture"
+                );
+            }
+            if ms >= 20 {
+                let whole = shown.pictures.iter().map(|&[now, _]| now).sum::<u32>();
+                assert_eq!(whole, 0, "{name}: no frame has room for it");
+            }
+            // A draw that turns out too long costs some refreshes once.
+            assert!(
+                shown.frames + 8 >= shown.alone,
+                "{name}: {} frames of {}",
+                shown.frames,
+                shown.alone
+            );
+        }
+    }
+}
+
 // For how many refreshes of `every` a page that asked for a picture and rests
 // shows it not. At the first one it does as `next` tells.
 fn refreshes_until_shown(
@@ -509,7 +756,7 @@ fn refreshes_until_shown(
     gpu.turn(bands, Some(PageMotion::Moves), Duration::ZERO);
     let mut refreshes = 1;
     loop {
-        let since = gpu.run_between(bands, every, late);
+        let since = gpu.run_between(bands, Duration::ZERO, (every, late));
         if bands.is_whole() {
             return refreshes;
         }
@@ -565,7 +812,7 @@ fn longest_wait(mut gpu: Gpu, page: PageMotion, frames: usize) -> Duration {
         if bands.is_whole() {
             break;
         }
-        let since = gpu.run_between(&mut *bands, REFRESH, PUNCTUAL);
+        let since = gpu.run_between(&mut *bands, Duration::ZERO, (REFRESH, PUNCTUAL));
         gpu.turn(&mut *bands, Some(page), since);
         longest = longest.max(gpu.ahead());
     }
@@ -617,7 +864,7 @@ fn a_page_of_a_browser_that_repeats_itself_gets_its_picture() {
     gpu.turn(&mut *bands, Some(PageMotion::Moves), Duration::ZERO);
     let mut refreshes = 0;
     while !bands.is_whole() {
-        let since = gpu.run_between(&mut *bands, REFRESH, late);
+        let since = gpu.run_between(&mut *bands, Duration::ZERO, (REFRESH, late));
         gpu.turn(&mut *bands, Some(PageMotion::Repeats), since);
         refreshes += 1;
         assert!(refreshes < 20, "the picture takes three refreshes alone");
@@ -630,10 +877,14 @@ fn a_page_without_frames_gets_no_bands() {
     let mut bands = bands(&costs(), SIZE);
     gpu.turn(&mut *bands, Some(PageMotion::Moves), Duration::ZERO);
     for _ in 0..10 {
-        let since = gpu.run_between(&mut *bands, REFRESH, PUNCTUAL);
+        let since = gpu.run_between(&mut *bands, Duration::ZERO, (REFRESH, PUNCTUAL));
         gpu.turn(&mut *bands, Some(PageMotion::Rests), since);
     }
-    gpu.run_between(&mut *bands, Duration::from_millis(200), PUNCTUAL);
+    gpu.run_between(
+        &mut *bands,
+        Duration::ZERO,
+        (Duration::from_millis(200), PUNCTUAL),
+    );
     assert_eq!(gpu.at_work(Of::Picture), 0, "the page is out of sight");
     assert!(!bands.is_whole(), "the picture waits for the page");
     gpu.turn(
