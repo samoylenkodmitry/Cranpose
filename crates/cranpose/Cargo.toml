@@ -1149,6 +1149,12 @@ required-features = ["desktop-x11", "renderer-wgpu", "robot"]
 harness = false
 
 [[test]]
+name = "x11_uncovered_window"
+path = "tests/x11_uncovered_window.rs"
+required-features = ["desktop-x11", "renderer-wgpu"]
+harness = false
+
+[[test]]
 name = "x11_cross_window_drag"
 path = "tests/x11_cross_window_drag.rs"
 required-features = ["desktop-x11", "renderer-wgpu"]

@@ -15,6 +15,8 @@ use winit::{event_loop::EventLoopProxy, window::Window};
 pub(super) struct FrameWakes {
     redraw: AtomicBool,
     proxy: AtomicBool,
+    // Whether the app asked for a redraw since the last one that came.
+    asked: AtomicBool,
 }
 
 impl FrameWakes {
@@ -24,6 +26,16 @@ impl FrameWakes {
     pub(super) fn redraw_taken(&self, pending: &mut bool) {
         *pending = false;
         self.redraw.store(false, Ordering::SeqCst);
+    }
+
+    // Whether the app asked for the redraw that came now.
+    #[cfg(all(
+        target_os = "linux",
+        not(target_arch = "wasm32"),
+        feature = "desktop-x11"
+    ))]
+    pub(super) fn take_asked(&self) -> bool {
+        self.asked.swap(false, Ordering::SeqCst)
     }
 
     // The loop takes up a wake of its proxy.
@@ -74,6 +86,7 @@ fn primary_frame_waker(
                 .is_some_and(|shown| shown.load(Ordering::Relaxed));
         if redraws {
             if !wakes.redraw.swap(true, Ordering::SeqCst) {
+                wakes.asked.store(true, Ordering::SeqCst);
                 request_redraw();
             }
         } else if !wakes.proxy.swap(true, Ordering::SeqCst) {

@@ -1946,13 +1946,14 @@ vulkan-sync:
 # The X11 cases against a disposable X server: a custom cursor shown again,
 # where winit frees a cursor's server image when a window drops its copy, an
 # app that draws on a server without DRI3, the window's place on the screen
-# before the first pointer event, and a drag from one window into another.
+# before the first pointer event, a drag from one window into another, and a
+# window that shows its picture again after a cover goes.
 x11:
     scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,embedded-default-font --lib x11_tests -- --include-ignored
     scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-menus,renderer-wgpu --test x11_cursor -- --include-ignored
     scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-shell,renderer-wgpu --test x11_cursor -- --include-ignored
     env -u WAYLAND_DISPLAY scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-wayland,renderer-wgpu --test x11_cursor -- --include-ignored
-    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,robot --test x11_software_present --test x11_startup_origin --test x11_cross_window_drag -- --include-ignored
+    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,robot --test x11_software_present --test x11_startup_origin --test x11_cross_window_drag --test x11_uncovered_window -- --include-ignored
 
 # Render the liquid-glass cheatsheet montages.
 cheatsheets:
