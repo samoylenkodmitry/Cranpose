@@ -353,22 +353,19 @@ impl WgpuFrameGraphExecutor {
         pass_count: u32,
     ) -> FrameGraphExecution {
         let (uploads, mut before_passes) = self.upload_allocators.finish_writes(device);
-        let submit_count = 1 + tally.cuts.count();
-        let encoder_count = submit_count + u32::from(before_passes.is_some());
         if fence_profile::enabled() {
             fence_profile::end_frame(device, queue, &mut encoder, before_passes.take());
         }
         let parts = (tally.cuts, encoder);
-        let (submission, upload_writes) =
-            submit_frame(queue, before_passes, parts, self.pass_timing.timer());
+        let submitted = submit_frame(queue, before_passes, parts, self.pass_timing.timer());
         self.upload_allocators.recall();
         let retained_texture_bytes = self.retained_texture_bytes();
         let (transient_acquires, transient_news) = self.transient_textures.take_counts();
         FrameGraphExecution {
-            submission,
+            submission: submitted.submission,
             stats: FrameCommandStats {
-                encoder_count,
-                submit_count,
+                encoder_count: submitted.command_buffers,
+                submit_count: submitted.submit_count,
                 pass_count,
                 pass_pixels: take_render_pass_pixels(),
                 transient_texture_bytes: tally.transient_bytes,
@@ -376,7 +373,7 @@ impl WgpuFrameGraphExecutor {
                 copy_count: tally.copies.count,
                 copy_pixels: tally.copies.pixels,
                 upload_bytes: uploads.upload_bytes,
-                upload_writes: upload_writes + uploads.upload_writes,
+                upload_writes: submitted.upload_writes + uploads.upload_writes,
                 refused_writes: uploads.refused_writes,
                 transient_acquires,
                 transient_news,
@@ -797,19 +794,16 @@ impl WgpuFrameEncoder<'_> {
         let copies = self.copies;
         let mut transient_releases = self.transient_releases;
         let (uploads, before_passes) = self.uploads.finish_writes(self.queue);
-        let submit_count = 1 + self.cuts.count();
-        let encoder_count = submit_count + u32::from(before_passes.is_some());
         let parts = (self.cuts, self.encoder);
-        let (submission, upload_writes) =
-            submit_frame(self.queue, before_passes, parts, self.pass_timer);
+        let submitted = submit_frame(self.queue, before_passes, parts, self.pass_timer);
         self.uploads.recall();
         let retained_texture_bytes = transient_releases.retained_texture_bytes();
         let (transient_acquires, transient_news) = transient_releases.take_counts();
         FrameGraphExecution {
-            submission,
+            submission: submitted.submission,
             stats: FrameCommandStats {
-                encoder_count,
-                submit_count,
+                encoder_count: submitted.command_buffers,
+                submit_count: submitted.submit_count,
                 pass_count,
                 pass_pixels: take_render_pass_pixels(),
                 transient_texture_bytes,
@@ -817,7 +811,7 @@ impl WgpuFrameEncoder<'_> {
                 copy_count: copies.count,
                 copy_pixels: copies.pixels,
                 upload_bytes: uploads.upload_bytes,
-                upload_writes: upload_writes + uploads.upload_writes,
+                upload_writes: submitted.upload_writes + uploads.upload_writes,
                 refused_writes: uploads.refused_writes,
                 transient_acquires,
                 transient_news,
