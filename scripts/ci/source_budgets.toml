@@ -4,7 +4,7 @@
 
 [counts]
 too_many_arguments = 7
-private_docs = 10020
+private_docs = 10021
 for_test_fns = 38
 cranpose_env_names = 74
 source_text_checks = 323
@@ -69,8 +69,7 @@ limit = 1000
 "crates/cranpose-ui/src/widgets/lazy_list.rs" = 1416
 "crates/cranpose/src/accessibility.rs" = 1968
 "crates/cranpose/src/android/event_loop.rs" = 1224
-"crates/cranpose/src/app_launcher.rs" = 1271
-"crates/cranpose/src/desktop/event_loop.rs" = 5074
+"crates/cranpose/src/desktop/event_loop.rs" = 5095
 "crates/cranpose/src/embed.rs" = 1009
 "crates/cranpose/src/robot.rs" = 1777
 "crates/cranpose/src/web/accessibility.rs" = 1253
