@@ -25,7 +25,7 @@ use crate::{
     retained_pass::RetainedCatalog,
     scene::Scene,
     scenes::{FrameScenes, LayerIndex, RoomRetention, SceneView, room},
-    target_state::{Prediction, ShownRecord, ShownWrite, TargetSetting, TargetState},
+    target_state::{Prediction, ShownRecord, ShownSink, ShownWrite, TargetSetting, TargetState},
     window_packets::{PacketDraws, WindowPackets},
 };
 
@@ -575,7 +575,7 @@ impl RendererFrontend {
                     matches!(shown_mode, RootShownMode::Buffered).then(|| self.target.pixel_grid());
                 let culled = self.target.cull(store, region);
                 self.root_shown.clear();
-                let mut shown = grid.map(|grid| culled.buffered_sink(&mut self.root_shown, grid));
+                let mut shown = grid.map(|grid| ShownSink::buffered(&mut self.root_shown, grid));
                 collect_root(
                     root_layer,
                     (store.update(), shown.as_mut()),

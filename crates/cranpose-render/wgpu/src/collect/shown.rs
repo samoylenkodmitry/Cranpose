@@ -14,9 +14,7 @@ use crate::{
     rrect_shadow::rrect_shadow_bounds,
     scene::RRectShadowDraw,
     scenes::{SceneWriter, ShadowMark},
-    target_state::{
-        AreaKind, Cull, SavedClip, ShownOwn, ShownSink, layer_placement, own_hard_clip,
-    },
+    target_state::{AreaKind, Cull, PixelBox, ShownOwn, ShownSink, layer_placement, own_hard_clip},
 };
 
 // Where a walk that records how it draws each record lies in the space of
@@ -39,7 +37,10 @@ impl ShownSpace {
 
     #[inline]
     fn is_root(self) -> bool {
-        self.clip.is_none() && self.origin.x.to_bits() == 0 && self.origin.y.to_bits() == 0
+        self.clip.is_none()
+            && self.snap_depth == 0
+            && self.origin.x.to_bits() == 0
+            && self.origin.y.to_bits() == 0
     }
 
     // `reach`, in the walk's space, in the root's, within the clips above
@@ -57,27 +58,26 @@ fn combine_clip(outer: Option<Rect>, local: Option<Rect>, origin: Point) -> Opti
     resolve_clip(outer, local.map(|clip| clip.translate(origin.x, origin.y)))
 }
 
-// Whether this walk tracks target-space shown areas for its layers.
+// The walk's shown space when this walk tracks target-space shown areas.
 #[inline]
-pub(super) fn tracks_shown(context: &WalkContext<'_>) -> bool {
-    context.settings.shown.is_some() && !context.settings.in_space
+pub(super) fn shown_space(context: &WalkContext<'_>) -> Option<ShownSpace> {
+    if context.settings.in_space {
+        None
+    } else {
+        context.settings.shown
+    }
 }
 
 // Narrows the sink's inherited clip box when entering a hard-clipped layer,
-// returning the previous clip state to restore on exit.
-#[cold]
-#[inline(never)]
+// returning the previous clip box to restore on exit.
+#[inline]
 pub(super) fn push_shown_clip(
-    context: &WalkContext<'_>,
-    layer: LayerRef<'_>,
+    space: ShownSpace,
     own_clip: Rect,
     shown: Option<&mut ShownSink<'_>>,
-) -> Option<SavedClip> {
-    let space = context.settings.shown?;
+) -> Option<PixelBox> {
     let shown = shown?;
-    let record = layer.store().record_ref(layer.id());
     Some(shown.push_clip(
-        record,
         own_clip.translate(space.origin.x, space.origin.y),
         space.snap_depth,
     ))
@@ -85,13 +85,9 @@ pub(super) fn push_shown_clip(
 
 // Restores the sink's inherited clip box when leaving a hard-clipped layer.
 #[inline]
-pub(super) fn restore_shown_clip(
-    prev: Option<SavedClip>,
-    layer: LayerRef<'_>,
-    shown: Option<&mut ShownSink<'_>>,
-) {
+pub(super) fn restore_shown_clip(prev: Option<PixelBox>, shown: Option<&mut ShownSink<'_>>) {
     if let (Some(prev), Some(shown)) = (prev, shown) {
-        shown.restore_clip(prev, layer);
+        shown.restore_clip(prev);
     }
 }
 
@@ -105,14 +101,8 @@ pub(super) fn surface_space(
     visit: &Visit<'_>,
     transform: ProjectiveTransform,
     context: &WalkContext<'_>,
-    shown: Option<&mut ShownSink<'_>>,
 ) -> Option<ShownSpace> {
     let space = context.settings.shown?;
-    if !context.settings.in_space
-        && let Some(shown) = shown
-    {
-        shown.note_clipped_surface();
-    }
     let origin = transform
         .as_translation()
         .filter(|_| !context.settings.in_space && visit.graphics.render_effect.is_none())?;
@@ -164,6 +154,9 @@ pub(super) enum Drawn {
         shadows: ShadowMark,
         direct_offset: Option<Point>,
     },
+    // Through a surface of its own whose content the walk keeps areas of,
+    // with the shadows it pushed since the mark.
+    Isolated(ShadowMark),
     // Through a surface of its own whose content the walk keeps no areas
     // of, with the shadows it pushed since the mark.
     Composite(ShadowMark),
@@ -175,6 +168,7 @@ pub(super) enum Drawn {
 #[derive(Clone, Copy)]
 enum DrawnKind {
     InPlace(Option<Point>),
+    Isolated,
     Composite,
     LeafAt(Point),
 }
@@ -196,6 +190,7 @@ pub(super) fn record_drawn(
                 shadows,
                 direct_offset,
             } => (DrawnKind::InPlace(direct_offset), Some(shadows)),
+            Drawn::Isolated(from) => (DrawnKind::Isolated, Some(from)),
             Drawn::Composite(from) => (DrawnKind::Composite, Some(from)),
             Drawn::LeafAt(offset) => (DrawnKind::LeafAt(offset), None),
         };
@@ -227,7 +222,7 @@ fn record_drawn_area(
     let Some(shown) = shown else {
         return;
     };
-    let fast = if shadows.is_empty() && !layer.clip_to_bounds() {
+    let fast = if shadows.is_empty() {
         match kind {
             DrawnKind::LeafAt(origin) if !layer.has_graphics_layer() => Some((origin, true)),
             DrawnKind::InPlace(Some(origin)) => Some((origin, false)),
@@ -265,7 +260,17 @@ fn record_drawn_area(
             ShownOwn::Distinct(place_in_root(own, root_origin, outer_clip))
         }
     };
-    shown.write_reach(record, AreaKind::Drawn, (area, own), Some(root_origin));
+    if space.snap_depth > 0 {
+        shown.write_snapped_reach(
+            record,
+            AreaKind::Drawn,
+            (area, own),
+            Some(root_origin),
+            layer,
+        );
+    } else {
+        shown.write_reach(record, AreaKind::Drawn, (area, own), Some(root_origin));
+    }
 }
 
 #[cold]
@@ -328,22 +333,25 @@ fn record_drawn_area_slow(
         };
         (AreaKind::Drawn, own, origin, own_clip)
     };
-    // Snapped round-rect shadows and backdrops shift their clip by up to half
-    // a pixel; note them for any enclosing clip and leave shadow-bearing
-    // records unclamped to preserve the full margin.
-    if !shadows.is_empty() || layer.graphics_layer().backdrop_effect.is_some() {
-        shown.note_clipped_surface();
-    }
+    // Snapped surfaces, backdrops, and round-rect shadows shift their ancestor
+    // clip by up to half a pixel; widen only their own clipped areas and
+    // ancestor chain so direct siblings keep tight clip bounds.
+    let shifts_self = matches!(kind, DrawnKind::Isolated | DrawnKind::Composite)
+        || layer.graphics_layer().backdrop_effect.is_some();
     if !shadows.is_empty() {
-        shown.write_unclipped_reach(record, area_kind, (reach, own), origin);
+        shown.write_unclipped_reach(record, area_kind, (reach, own), origin, layer);
     } else if let Some(own_clip) = own_clip {
+        let snap_depth = space.snap_depth.saturating_add(u8::from(shifts_self));
         shown.write_clipped_reach(
             record,
             area_kind,
             (reach, own),
             origin,
-            (own_clip, space.snap_depth),
+            (own_clip, snap_depth),
+            layer,
         );
+    } else if shifts_self || space.snap_depth > 0 {
+        shown.write_snapped_reach(record, area_kind, (reach, own), origin, layer);
     } else {
         shown.write_reach(record, area_kind, (reach, own), origin);
     }

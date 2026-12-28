@@ -63,7 +63,7 @@ use rigid_snap::{
 use rounded_clip_corners::{CornerCut, corner_cut, rounded_clip_for_layer};
 use shown::{
     Drawn, ShownSpace, clipped_away, culled, isolated_clipped_away, push_shown_clip, record_drawn,
-    record_hidden, restore_shown_clip, surface_space, tracks_shown,
+    record_hidden, restore_shown_clip, shown_space, surface_space,
 };
 use space_children::collect_space_children;
 use walk_light::WalkLight;
@@ -541,12 +541,12 @@ fn content_context_for<'s>(visit: &Visit<'_>, context: &WalkContext<'s>) -> Cont
 
 #[inline(never)]
 fn collect_clipped(
-    (visit, own_clip): (&Visit<'_>, Rect),
+    (visit, own_clip, space): (&Visit<'_>, Rect, ShownSpace),
     motion: &mut LayerMotion,
     (context, child_context): (&WalkContext<'_>, Option<&WalkContext<'_>>),
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
-    let saved = push_shown_clip(context, visit.layer, own_clip, out.shown());
+    let saved = push_shown_clip(space, own_clip, out.shown());
     let pixel_sensitive = match child_context {
         Some(child_context) => collect_into(visit, motion, child_context, LayerClip::Applied, out),
         None => {
@@ -558,7 +558,7 @@ fn collect_clipped(
             collect_content(visit, motion, &clipped, LayerClip::Applied, out)
         }
     };
-    restore_shown_clip(saved, visit.layer, out.shown());
+    restore_shown_clip(saved, out.shown());
     pixel_sensitive
 }
 
@@ -578,8 +578,8 @@ fn collect_content(
             .visual_clip()
             .map(|clip| clip.translate(context.offset.x, context.offset.y))
         {
-            Some(own_clip) if tracks_shown(context) => {
-                return collect_clipped((visit, own_clip), motion, (context, None), out);
+            Some(own_clip) if let Some(space) = shown_space(context) => {
+                return collect_clipped((visit, own_clip, space), motion, (context, None), out);
             }
             Some(own_clip) => (
                 resolve_clip(context.visual_clip, Some(own_clip)),
@@ -846,10 +846,10 @@ fn collect_direct_child(
             push_backdrop_layer(child, child_offset, &child_context, out);
         }
         if let Some(rounding) = radius.and(child_context.rounding)
-            && tracks_shown(context)
+            && let Some(space) = shown_space(context)
         {
             return collect_clipped(
-                (visit, rounding.rect),
+                (visit, rounding.rect, space),
                 motion,
                 (context, Some(&child_context)),
                 out,
@@ -965,7 +965,7 @@ fn collect_isolated_child(
             (context.settings.light.seen(), context.settings.paint),
         );
     }
-    let shown = surface_space(visit, transform, context, out.shown());
+    let shown = surface_space(visit, transform, context);
     let has_pixel_sensitive_subtree = isolated_child(
         visit,
         motion,
@@ -978,10 +978,7 @@ fn collect_isolated_child(
     // A surface whose content's walk recorded how it drew each record draws
     // as in place does: a change beneath it changes what it changes there.
     let drawn = match shown {
-        Some(_) => Drawn::InPlace {
-            shadows: shadows_before,
-            direct_offset: None,
-        },
+        Some(_) => Drawn::Isolated(shadows_before),
         None => Drawn::Composite(shadows_before),
     };
     record_drawn(child, context, drawn, out);
