@@ -39,10 +39,11 @@ mod linux {
     use super::support::{
         AudioRole, Color, HEIGHT, MediaItem, PlaybackParameters, Player, PlayerState,
         SubtitleConfiguration, TrackType, VideoCodec, VideoContainer, WIDTH,
-        create_shutter_view as make_shutter_view, ffmpeg_binary, generate_hdr_hevc_mp4,
-        generate_two_color_mp4, generate_vod_hls, install_player, pixel_rgba, player_capabilities,
-        spawn_static_http_server, temp_test_dir as make_temp_test_dir, uri_for_path,
-        video_surface_supported, wait_polling as wait_polling_timeout,
+        a_film_with_a_missing_middle_plays_and_lets_go, create_shutter_view as make_shutter_view,
+        ffmpeg_binary, generate_hdr_hevc_mp4, generate_two_color_mp4, generate_vod_hls,
+        install_player, pixel_rgba, player_capabilities, spawn_static_http_server,
+        temp_test_dir as make_temp_test_dir, uri_for_path, video_surface_supported,
+        wait_polling as wait_polling_timeout,
     };
 
     const WAIT_TIMEOUT: Duration = Duration::from_secs(12);
@@ -51,6 +52,7 @@ mod linux {
         capabilities_probe_reports_containers_and_codecs();
         if let Some(ffmpeg) = ffmpeg_binary() {
             local_mp4_renders_to_vulkan_content_frame_with_seek_and_subtitles(&ffmpeg);
+            a_film_with_a_missing_middle_plays_and_lets_go(&ffmpeg, |done| wait_polling(done));
             http_hls_with_custom_headers_and_in_memory_bytes(&ffmpeg);
             hdr_hevc_pq_and_hlg_render_to_vulkan(&ffmpeg);
             super::exit_with_player::every_exit_is_clean(&ffmpeg);
