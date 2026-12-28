@@ -103,64 +103,8 @@ impl Area {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[inline]
-    pub(super) fn from_reach(reach: Reach, kind: AreaKind, grid: PixelGrid) -> Self {
-        match reach {
-            Reach::Empty => Self::Hidden,
-            Reach::Finite(rect) => Self::from_pixels(PixelBox::of(rect, grid), kind),
-            Reach::Unknown => Self::Unknown,
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[inline]
-    pub(super) fn from_reach_clamped(
-        reach: Reach,
-        clip: PixelBox,
-        kind: AreaKind,
-        grid: PixelGrid,
-    ) -> Self {
-        match reach {
-            Reach::Empty => Self::Hidden,
-            Reach::Finite(rect) => Self::from_pixels(
-                PixelBox::of(rect, grid).and_then(|pixels| pixels.intersect(clip)),
-                kind,
-            ),
-            Reach::Unknown => Self::Unknown,
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[inline]
-    pub(super) fn own_unclipped(own: ShownOwn<Reach>, grid: PixelGrid) -> ShownOwn<Self> {
-        match own {
-            ShownOwn::Empty => ShownOwn::Empty,
-            ShownOwn::SameAsArea => ShownOwn::SameAsArea,
-            ShownOwn::Distinct(reach) => {
-                ShownOwn::Distinct(Self::from_reach(reach, AreaKind::Drawn, grid))
-            }
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[inline]
-    pub(super) fn own_clamped(
-        own: ShownOwn<Reach>,
-        clip: PixelBox,
-        grid: PixelGrid,
-    ) -> ShownOwn<Self> {
-        match own {
-            ShownOwn::Empty => ShownOwn::Empty,
-            ShownOwn::SameAsArea => ShownOwn::SameAsArea,
-            ShownOwn::Distinct(reach) => {
-                ShownOwn::Distinct(Self::from_reach_clamped(reach, clip, AreaKind::Drawn, grid))
-            }
-        }
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    #[inline(never)]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn from_reach_in(
         reach: Reach,
         clip: PixelBox,
@@ -170,14 +114,23 @@ impl Area {
         match reach {
             Reach::Empty => Self::Hidden,
             Reach::Finite(rect) => {
-                let pixels = if clip == PixelBox::ALL {
-                    PixelBox::of(rect, grid)
-                } else {
-                    PixelBox::of(rect, grid).and_then(|pixels| pixels.intersect(clip))
-                };
+                // `PixelBox::ALL` is an identity under `intersect`, so one
+                // branchless path handles both clipped and unclipped records.
+                let pixels = PixelBox::of(rect, grid).and_then(|pixels| pixels.intersect(clip));
                 Self::from_pixels(pixels, kind)
             }
             Reach::Unknown => Self::Unknown,
+        }
+    }
+
+    #[inline]
+    pub(super) fn own_in(own: ShownOwn<Reach>, clip: PixelBox, grid: PixelGrid) -> ShownOwn<Self> {
+        match own {
+            ShownOwn::Empty => ShownOwn::Empty,
+            ShownOwn::SameAsArea => ShownOwn::SameAsArea,
+            ShownOwn::Distinct(reach) => {
+                ShownOwn::Distinct(Self::from_reach_in(reach, clip, AreaKind::Drawn, grid))
+            }
         }
     }
 
@@ -486,7 +439,12 @@ impl ShownTable {
         let layer = store.layer(id);
         let prev_shown = self.get(record);
         let own_clip = if layer.clip_to_bounds() || layer.has_graphics_layer() {
-            own_hard_clip(layer)
+            let graphics = layer.graphics_layer();
+            (!layer_casts_shadow(graphics)
+                && graphics.render_effect.is_none()
+                && graphics.backdrop_effect.is_none())
+            .then(|| layer.visual_clip_rect())
+            .flatten()
         } else {
             None
         };
@@ -495,7 +453,7 @@ impl ShownTable {
                 let parent_layer = store.layer(parent);
                 parent_shown.is_clipped()
                     || ((parent_layer.clip_to_bounds() || parent_layer.has_graphics_layer())
-                        && layer_visual_clip(parent_layer).is_some())
+                        && parent_layer.visual_clip_rect().is_some())
             },
             Shown::is_clipped,
         );
@@ -505,7 +463,7 @@ impl ShownTable {
         let snap_depth =
             u8::from(prev_shown.is_some_and(Shown::snapped_clip) || layer_shifts_clip(layer));
         if let Some(own_clip) = own_clip
-            && let Some(delta) = layer_placement(layer).as_translation()
+            && let Some(delta) = layer.placement().as_translation()
         {
             let Some(clamped) = clamp_to_clip(
                 pixels,
@@ -545,7 +503,7 @@ impl ShownTable {
             };
             let layer = store.layer(ancestor);
             if (layer.clip_to_bounds() || layer.has_graphics_layer())
-                && let Some(clip) = layer_visual_clip(layer)
+                && let Some(clip) = layer.visual_clip_rect()
             {
                 let margin = f32::from(snap_depth) * SNAP_CLIP_MARGIN;
                 pixels = clamp_to_clip(pixels, clip, origin, margin, grid)?;
@@ -686,7 +644,7 @@ pub(crate) fn own_hard_clip(layer: LayerRef<'_>) -> Option<Rect> {
 // Whether `layer` itself may draw through an isolated surface, backdrop or
 // shadow whose renderer translates its ancestor clip by a rigid snap delta.
 fn layer_shifts_clip(layer: LayerRef<'_>) -> bool {
-    if layer.needs_surface() || layer_placement(layer).as_translation().is_none() {
+    if layer.needs_surface() || layer.placement().as_translation().is_none() {
         return true;
     }
     if !layer.has_graphics_layer() {

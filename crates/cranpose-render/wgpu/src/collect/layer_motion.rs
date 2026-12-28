@@ -8,6 +8,23 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::float::is_finite_positive;
 
+use super::MeshChildren;
+
+// Mesh surfaces always render offscreen before the 3D pass reads them, so
+// keeping their 2D texture avoids re-rendering static UI when the mesh or
+// camera animates.
+pub(super) fn surface_cache_policy(
+    layer: LayerRef<'_>,
+    mesh: Option<&MeshChildren>,
+) -> CachePolicy {
+    let policy = layer.cache_policy();
+    if mesh.is_some() && !policy.keeps_pixels() {
+        CachePolicy::Auto
+    } else {
+        policy
+    }
+}
+
 pub(super) const ANIMATED_RASTER_STEPS_PER_OCTAVE: f32 = 8.0;
 // How far from its own size, in steps, a layer that starts to scale takes a
 // raster of its own size.

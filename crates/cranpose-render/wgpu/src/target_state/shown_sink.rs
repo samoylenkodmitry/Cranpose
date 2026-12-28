@@ -83,6 +83,15 @@ impl<'a> ShownSink<'a> {
     }
 
     #[inline]
+    pub(crate) fn widen_clip_for_surface(&mut self) -> PixelBox {
+        let prev = self.clip;
+        if prev != PixelBox::ALL {
+            self.clip = prev.widen_one(self.grid);
+        }
+        prev
+    }
+
+    #[inline]
     pub(crate) fn restore_clip(&mut self, prev: PixelBox) {
         self.clip = prev;
     }
@@ -156,18 +165,12 @@ impl<'a> ShownSink<'a> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let clip = self.clip;
-            let (area, own, meta) = if clip == PixelBox::ALL {
-                (
-                    Area::from_reach(reach, kind, self.grid),
-                    Area::own_unclipped(own, self.grid),
-                    ShownMeta::unclipped(origin),
-                )
+            let area = Area::from_reach_in(reach, clip, kind, self.grid);
+            let own = Area::own_in(own, clip, self.grid);
+            let meta = if clip == PixelBox::ALL {
+                ShownMeta::unclipped(origin)
             } else {
-                (
-                    Area::from_reach_clamped(reach, clip, kind, self.grid),
-                    Area::own_clamped(own, clip, self.grid),
-                    ShownMeta::clipped(origin, ClipSnap::Tight),
-                )
+                ShownMeta::clipped(origin, ClipSnap::Tight)
             };
             self.write_resolved(record, area, own, meta);
         }
@@ -185,18 +188,6 @@ impl<'a> ShownSink<'a> {
     }
 
     #[inline(never)]
-    pub(crate) fn write_snapped_child_reach(
-        &mut self,
-        record: RecordRef,
-        kind: AreaKind,
-        reaches: (Reach, ShownOwn<Reach>),
-        origin: Option<Point>,
-    ) {
-        let clip = self.clip.widen_one(self.grid);
-        self.write_in_clip(clip, record, kind, reaches, origin, ClipSnap::Snapped);
-    }
-
-    #[inline(never)]
     fn write_in_clip(
         &mut self,
         clip: PixelBox,
@@ -206,33 +197,8 @@ impl<'a> ShownSink<'a> {
         origin: Option<Point>,
         snap: ClipSnap,
     ) -> Option<PixelBox> {
-        #[cfg(not(target_arch = "wasm32"))]
-        let (area, own) = if clip == PixelBox::ALL {
-            (
-                Area::from_reach(reach, kind, self.grid),
-                Area::own_unclipped(own, self.grid),
-            )
-        } else {
-            (
-                Area::from_reach_clamped(reach, clip, kind, self.grid),
-                Area::own_clamped(own, clip, self.grid),
-            )
-        };
-        #[cfg(target_arch = "wasm32")]
-        let (area, own) = {
-            let area = Area::from_reach_in(reach, clip, kind, self.grid);
-            let own = match own {
-                ShownOwn::Empty => ShownOwn::Empty,
-                ShownOwn::SameAsArea => ShownOwn::SameAsArea,
-                ShownOwn::Distinct(own_reach) => ShownOwn::Distinct(Area::from_reach_in(
-                    own_reach,
-                    clip,
-                    AreaKind::Drawn,
-                    self.grid,
-                )),
-            };
-            (area, own)
-        };
+        let area = Area::from_reach_in(reach, clip, kind, self.grid);
+        let own = Area::own_in(own, clip, self.grid);
         let meta = if clip == PixelBox::ALL {
             ShownMeta::unclipped(origin)
         } else {

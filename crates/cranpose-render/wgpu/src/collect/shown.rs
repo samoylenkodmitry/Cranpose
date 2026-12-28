@@ -9,7 +9,7 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::{Point, Rect, RenderEffect};
 
-use super::{Visit, WalkContext};
+use super::{Visit, WalkContext, rigid_snap::layer_has_pixel_sensitive_subtree};
 use crate::{
     rrect_shadow::rrect_shadow_bounds,
     scene::RRectShadowDraw,
@@ -138,6 +138,16 @@ pub(super) fn record_hidden(
     }
 }
 
+#[inline]
+pub(super) fn hidden_child_result(
+    child: LayerRef<'_>,
+    context: &WalkContext<'_>,
+    out: &mut SceneWriter<'_, '_>,
+) -> bool {
+    record_hidden(child, context, out);
+    context.settings.wants_pixel_sensitive && layer_has_pixel_sensitive_subtree(child)
+}
+
 #[inline(never)]
 fn record_hidden_area(layer: LayerRef<'_>, shown: Option<&mut ShownSink<'_>>) {
     if let Some(shown) = shown {
@@ -260,11 +270,7 @@ fn record_drawn_area(
             ShownOwn::Distinct(place_in_root(own, root_origin, outer_clip))
         }
     };
-    if space.snap_depth > 0 && shown.is_clipped() {
-        shown.write_snapped_child_reach(record, AreaKind::Drawn, (area, own), Some(root_origin));
-    } else {
-        shown.write_reach(record, AreaKind::Drawn, (area, own), Some(root_origin));
-    }
+    shown.write_reach(record, AreaKind::Drawn, (area, own), Some(root_origin));
 }
 
 #[cold]
@@ -346,8 +352,6 @@ fn record_drawn_area_slow(
         );
     } else if shifts_self && shown.is_clipped() {
         shown.write_snapped_reach(record, area_kind, (reach, own), origin, layer);
-    } else if space.snap_depth > 0 && shown.is_clipped() {
-        shown.write_snapped_child_reach(record, area_kind, (reach, own), origin);
     } else {
         shown.write_reach(record, area_kind, (reach, own), origin);
     }

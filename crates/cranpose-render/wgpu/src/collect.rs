@@ -11,7 +11,7 @@ use cranpose_render_common::{
     space::SeenDoor,
 };
 use cranpose_ui_graphics::{
-    BlendMode, GraphicsLayer, Point, Rect, opaque_resting_liquid_glass,
+    BlendMode, GraphicsLayer, Point, Rect,
     space::{Camera, Light, MeshSurface, Multisample},
 };
 use smallvec::SmallVec;
@@ -40,15 +40,18 @@ mod rounded_clip_corners;
 mod shown;
 mod space_children;
 mod walk_light;
-use backdrop_space::{push_backdrop_child, push_backdrop_layer, resting_glass_effects};
+use backdrop_space::{
+    is_empty_opaque_resting_glass_graphics, push_backdrop_child, push_backdrop_layer,
+    resting_glass_effects,
+};
 pub(crate) use child_extras::{ChildExtras, ExtrasIndex};
 use even_transform::{AFFINE_TOLERANCE, placed_translation};
 pub(crate) use even_transform::{direct_translation, similarity_scale, uniform_scale_translation};
 use in_place::can_draw_in_place;
 pub(crate) use in_place::in_place_content_scale;
 use isolated_rounding::{isolated_rounding, rounded_content_key};
-use layer_motion::HeldRaster;
 pub(crate) use layer_motion::LayerMotion;
+use layer_motion::{HeldRaster, surface_cache_policy};
 use owned_leaf::{LeafSnap, collect_inline, collect_owned_leaf};
 use painted::{collect_painted, paint_key, surface_paint};
 use push_content::{assign_shadow_anchor, push_content};
@@ -62,8 +65,8 @@ use rigid_snap::{
 };
 use rounded_clip_corners::{CornerCut, corner_cut, rounded_clip_for_layer};
 use shown::{
-    Drawn, ShownSpace, clipped_away, culled, isolated_clipped_away, push_shown_clip, record_drawn,
-    record_hidden, restore_shown_clip, shown_space, surface_space,
+    Drawn, ShownSpace, clipped_away, culled, hidden_child_result, isolated_clipped_away,
+    push_shown_clip, record_drawn, record_hidden, restore_shown_clip, shown_space, surface_space,
 };
 use space_children::collect_space_children;
 use walk_light::WalkLight;
@@ -374,10 +377,13 @@ fn surface_content(
         settings,
         cull: None,
     };
+    let saved_clip = parent.shown().map(ShownSink::widen_clip_for_surface);
     let mut content = parent.open_child();
     let has_pixel_sensitive_subtree =
         collect_into(visit, motion, &context, LayerClip::OfLayer, &mut content);
-    (content.close(), has_pixel_sensitive_subtree)
+    let layer = content.close();
+    restore_shown_clip(saved_clip, parent.shown());
+    (layer, has_pixel_sensitive_subtree)
 }
 
 // Pushes into `parent` the child that draws `layer` through a surface of its
@@ -484,21 +490,11 @@ fn isolated_child(
     has_pixel_sensitive_subtree
 }
 
-// Mesh surfaces always render offscreen before the 3D pass reads them, so
-// keeping their 2D texture avoids re-rendering static UI when the mesh or
-// camera animates.
-fn surface_cache_policy(layer: LayerRef<'_>, mesh: Option<&MeshChildren>) -> CachePolicy {
-    let policy = layer.cache_policy();
-    if mesh.is_some() && !policy.keeps_pixels() {
-        CachePolicy::Auto
-    } else {
-        policy
-    }
-}
-
 #[derive(Clone, Copy)]
 enum LayerClip {
     OfLayer,
+    Rounded,
+    #[cfg(target_arch = "wasm32")]
     Applied,
 }
 
@@ -549,8 +545,18 @@ fn collect_with_shown_clip(
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let saved = push_shown_clip(space, own_clip, out.shown());
+    #[cfg(not(target_arch = "wasm32"))]
     let pixel_sensitive =
         collect_content_body(visit, motion, (visual_clip, rounding), context, out);
+    #[cfg(target_arch = "wasm32")]
+    let pixel_sensitive = {
+        let clipped = WalkContext {
+            visual_clip,
+            rounding,
+            ..*context
+        };
+        collect_content(visit, motion, &clipped, LayerClip::Applied, out)
+    };
     restore_shown_clip(saved, out.shown());
     pixel_sensitive
 }
@@ -565,7 +571,9 @@ fn collect_content(
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let (own_clip, visual_clip, rounding) = match clip_mode {
-        LayerClip::Applied => (
+        #[cfg(target_arch = "wasm32")]
+        LayerClip::Applied => (None, context.visual_clip, context.rounding),
+        LayerClip::Rounded => (
             context.rounding.map(|rounding| rounding.rect),
             context.visual_clip,
             context.rounding,
@@ -596,8 +604,15 @@ fn collect_content(
     collect_content_body(visit, motion, (visual_clip, rounding), context, out)
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), inline)]
-#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    expect(
+        clippy::inline_always,
+        reason = "inlined into collect_content and cold collect_with_shown_clip; out of line cost +59.5k Ir/frame on gauntlet-t12"
+    )
+)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+#[cfg_attr(target_arch = "wasm32", inline)]
 fn collect_content_body(
     visit: &Visit<'_>,
     motion: &mut LayerMotion,
@@ -756,23 +771,6 @@ fn is_hidden_transparent_graphics(graphics: &GraphicsLayer) -> bool {
         .is_some_and(|(alpha, blend)| alpha == 0.0 && blend == BlendMode::SrcOver)
 }
 
-fn is_empty_opaque_resting_glass_graphics(child: LayerRef<'_>, graphics: &GraphicsLayer) -> bool {
-    child.items().next().is_none()
-        && graphics
-            .backdrop_effect
-            .as_ref()
-            .is_some_and(|effect| opaque_resting_liquid_glass(effect).is_some())
-}
-
-fn hidden_child_result(
-    child: LayerRef<'_>,
-    context: &WalkContext<'_>,
-    out: &mut SceneWriter<'_, '_>,
-) -> bool {
-    record_hidden(child, context, out);
-    context.settings.wants_pixel_sensitive && layer_has_pixel_sensitive_subtree(child)
-}
-
 fn child_clip_context<'s>(
     visit: &Visit<'_>,
     child_offset: Point,
@@ -794,7 +792,7 @@ fn child_clip_context<'s>(
                     cull,
                     ..*context
                 },
-                LayerClip::Applied,
+                LayerClip::Rounded,
             )
         }
         None => (
