@@ -519,9 +519,13 @@ impl Backgrounds {
 
     // The surface that a clickable's indication covers: the rect and shape of
     // the chain's last background, which is the control's face, or the
-    // clickable's `own` rect with the chain's last shape when no background
-    // draws.
-    fn surface(&self, own: CoordinatorRect) -> crate::BackgroundDraw {
+    // clickable's `own` rect with the chain's last shape, or `shape`, when no
+    // background draws.
+    fn surface(
+        &self,
+        own: CoordinatorRect,
+        shape: Option<RoundedCornerShape>,
+    ) -> crate::BackgroundDraw {
         match self.slots.last() {
             Some(slot) => crate::BackgroundDraw::new(
                 slot.color,
@@ -530,7 +534,7 @@ impl Backgrounds {
             ),
             None => crate::BackgroundDraw::new(
                 crate::modifier::Color::TRANSPARENT,
-                self.last_shape.or(self.pending_shape),
+                self.last_shape.or(self.pending_shape).or(shape),
                 own,
             ),
         }
@@ -637,7 +641,7 @@ impl IndicationSite {
     #[inline(never)]
     fn place(self, backgrounds: &Backgrounds, slices: &mut ModifierNodeSlices) {
         let Self { look, own } = self;
-        let surface = backgrounds.surface(own);
+        let surface = backgrounds.surface(own, look.shape());
         slices
             .primary
             .push_draw(DrawCommand::Overlay(Rc::new(move |scope| {

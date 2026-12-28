@@ -171,6 +171,28 @@ fn a_control_without_a_background_shows_the_indication_over_its_own_rect() {
 }
 
 #[test]
+fn a_rounded_indication_rounds_only_a_control_without_a_shape() {
+    let _app_context = crate::render_state::app_context_test_scope();
+    let pressed = Color(1.0, 1.0, 1.0, 0.3);
+    let look = Indication::overlay(Color::TRANSPARENT, pressed).rounded(6.0);
+    let radius_of = |modifier: Modifier| {
+        let slices =
+            collect_slices_from_modifier(&modifier.clickable_with_indication(look, |_| {}));
+        slices.dispatch_pointer_event(event(PointerEventKind::Down, 20.0, PointerSource::Mouse));
+        slices
+            .draw_commands()
+            .iter()
+            .flat_map(|command| recorded(command, SIZE))
+            .find_map(|primitive| match primitive {
+                DrawPrimitive::RoundRect { radii, .. } => Some(radii.top_left),
+                _ => None,
+            })
+    };
+    assert_eq!(radius_of(Modifier::empty()), Some(6.0));
+    assert_eq!(radius_of(Modifier::empty().rounded_corners(3.0)), Some(3.0));
+}
+
+#[test]
 fn the_indication_of_the_local_reaches_the_clickables_under_it() {
     let light = Indication::overlay(Color(1.0, 1.0, 1.0, 0.1), Color(1.0, 1.0, 1.0, 0.3));
     let made = Rc::new(RefCell::new(Vec::new()));
