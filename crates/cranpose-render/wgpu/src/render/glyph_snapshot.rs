@@ -8,11 +8,13 @@ use cranpose_ui_graphics::{Color, Rect};
 
 use super::{
     GlyphInstance, GlyphQuads, GlyphRunBounds, RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TargetRect,
-    ViewportUniformParams,
+    ViewportUniformParams, glyph_cut_edges,
     glyph_draws::unclipped_glyph_bounds,
     glyph_instance::{AtlasTexels, GlyphColor},
     glyph_table::{GLYPH_TABLE_SLOTS_WORDS, GlyphStyle, GlyphStyleKey, GlyphTable},
-    text_glyph_cache::reach_within_viewport_and_clip,
+    text_glyph_cache::{
+        RunCut, cut_run_in_place, reach_within_viewport_and_clip, text_draw_scissor, within_edges,
+    },
     text_raster_geometry_at,
     text_resources::unclipped_interior_fits,
 };
@@ -133,11 +135,22 @@ impl GlyphTableSnapshot<'_> {
         let (_, raster_rect, _, text_scale, _) =
             text_raster_geometry_at(text_draw, logical, root_scale);
         let reach = text_draw.glyph_reach(raster_rect, text_scale);
-        if !reach_within_viewport_and_clip(text_draw, reach, viewport, root_scale)
+        if !viewport.transform.is_identity()
             || text_draw.layout.glyph_count() >= RETAINED_TEXT_GLYPH_RUN_MIN_QUADS
         {
             return SnapshotTextOutcome::Fallback;
         }
+        // The reach goes past the ink, so a text that fills its clip reaches
+        // over it: the glyphs written below tell whether the clip cuts any.
+        let scissor = if reach_within_viewport_and_clip(text_draw, reach, viewport, root_scale) {
+            None
+        } else {
+            let scissor = text_draw_scissor(text_draw, reach, root_scale, viewport);
+            if scissor.is_none() {
+                return SnapshotTextOutcome::Empty;
+            }
+            scissor
+        };
         let origin = [raster_rect.x, raster_rect.y];
         let start = quads.len();
         let mut writer = SnapshotGlyphWriter {
@@ -156,19 +169,47 @@ impl GlyphTableSnapshot<'_> {
             return SnapshotTextOutcome::Fallback;
         }
         let bounds = writer.bounds;
-        let written = quads.len() - start;
         let covered = bounds.at(origin);
-        if !unclipped_interior_fits(reach, covered, bounds, written, viewport.offset) {
+        let drawn = match scissor {
+            None => unclipped_interior_fits(
+                reach,
+                covered,
+                bounds,
+                quads.len() - start,
+                viewport.offset,
+            )
+            .then(|| unclipped_glyph_bounds(covered, viewport.offset)),
+            Some(scissor) => {
+                let clip = text_draw.clip();
+                let edges = glyph_cut_edges(clip, scissor, viewport, root_scale);
+                if within_edges(covered, edges)
+                    && bounds.within_viewport(raster_rect, clip, viewport, root_scale)
+                {
+                    Some(unclipped_glyph_bounds(covered, viewport.offset))
+                } else {
+                    let cut = RunCut {
+                        clip,
+                        raster_rect,
+                        bounds,
+                        scissor,
+                        edges,
+                    };
+                    cut_run_in_place((quads, start), &cut, (viewport, root_scale))
+                }
+            }
+        };
+        let Some(bounds) = drawn else {
             quads.truncate(start);
             return SnapshotTextOutcome::Fallback;
-        }
+        };
+        let written = quads.len() - start;
         if written == 0 {
             return SnapshotTextOutcome::Empty;
         }
         let at = [origin[0], origin[1], origin[0], origin[1]];
         SnapshotTextOutcome::Drawn(SnapshotTextRun {
             quads: GlyphQuads::plain_at(at, viewport.offset),
-            bounds: unclipped_glyph_bounds(covered, viewport.offset),
+            bounds,
             written,
         })
     }

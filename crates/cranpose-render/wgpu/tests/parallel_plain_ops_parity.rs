@@ -9,14 +9,13 @@ use cranpose_render_common::graph::{
     LayerNode, PrimitiveEntry, PrimitiveNode, PrimitivePhase, RenderNode, TextPrimitiveNode,
     TextPrimitiveSpec,
 };
-use cranpose_ui::text::{
-    AnnotatedString, SharedTextStyle, SpanStyle, TextLayoutOptions, TextStyle, TextUnit,
-};
-use cranpose_ui_graphics::{Color, Rect};
+use cranpose_ui::text::{AnnotatedString, SharedTextStyle, SpanStyle, TextLayoutOptions, TextUnit};
+use cranpose_ui_graphics::Rect;
 
 use crate::support::{
     self,
     ablated::{ABLATE, NO_INTERIORS_FIRST},
+    page::*,
 };
 
 const WIDTH: u32 = 320;
@@ -424,11 +423,36 @@ impl Drop for ToggleGuard {
     }
 }
 
+struct ColdFrame {
+    pixels: Vec<u8>,
+    draw_calls: u32,
+}
+
+impl ColdFrame {
+    fn of(renderer: &mut support::LockedRenderer, graph: &LayerNode) -> Self {
+        let frame = support::capture_graph(renderer, graph, WIDTH, HEIGHT);
+        let stats = renderer.last_frame_stats().expect("frame statistics");
+        Self {
+            pixels: frame.pixels,
+            draw_calls: stats.draw_calls,
+        }
+    }
+
+    fn assert_same_pixels(&self, serial: &Self) {
+        let differing = support::differing_pixels(WIDTH, &self.pixels, &serial.pixels);
+        assert!(
+            differing.is_empty(),
+            "parallel plain_ops diverged from single-threaded path: {}",
+            support::describe_differing(&differing)
+        );
+    }
+}
+
 fn capture_cold_frame(
     graph: &LayerNode,
     ablate: Option<&str>,
     depth: DepthMode,
-) -> Option<Vec<u8>> {
+) -> Option<ColdFrame> {
     // Hold the renderer lock across process-wide debug toggle changes.
     // `_guard` drops before `renderer`, restoring toggles before unlock.
     let mut renderer = support::headless_renderer().ok()?;
@@ -441,7 +465,7 @@ fn capture_cold_frame(
             DepthMode::Disabled => Some("1"),
         },
     );
-    Some(support::capture_graph(&mut renderer, graph, WIDTH, HEIGHT).pixels)
+    Some(ColdFrame::of(&mut renderer, graph))
 }
 
 fn assert_parallel_matches_serial(pressure: AtlasPressure) {
@@ -453,13 +477,72 @@ fn assert_parallel_matches_serial(pressure: AtlasPressure) {
         let Some(serial) = capture_cold_frame(&graph, Some("parallel_plain_ops"), depth) else {
             return;
         };
-        let differing = support::differing_pixels(WIDTH, &parallel, &serial);
-        assert!(
-            differing.is_empty(),
-            "parallel plain_ops diverged from single-threaded path: {}",
-            support::describe_differing(&differing)
-        );
+        parallel.assert_same_pixels(&serial);
     }
+}
+
+// Tiles that fill the frame several times over, each a fill under `text`,
+// which a box `width` points wide cuts. A worker draws the fills: their colour
+// has 8 bits a channel.
+#[composable]
+fn ClippedTextWall(text: &'static str, width: f32) {
+    const TILES: usize = 9_000;
+    const COLUMNS: usize = 38;
+    const ROWS: usize = 28;
+    let style = TextStyle::from_span_style(SpanStyle {
+        color: Some(Color::WHITE),
+        font_size: TextUnit::Sp(5.0),
+        ..SpanStyle::default()
+    });
+    FramePage(WIDTH, HEIGHT, Color(0.05, 0.06, 0.09, 1.0), move || {
+        for index in 0..TILES {
+            let slot = index % (COLUMNS * ROWS);
+            let (x, y) = ((slot % COLUMNS) as f32, (slot / COLUMNS) as f32);
+            let fill = Color::from_rgb_u8(26 + (index % 7) as u8 * 13, 51, 77);
+            let style = style.clone();
+            Box(
+                rect_modifier([x * 8.0, y * 8.0, 7.0, 7.0]).background(fill),
+                BoxSpec::new(),
+                move || {
+                    Text(
+                        text,
+                        rect_modifier([0.0, 0.0, width, 6.0]).clip_to_bounds(),
+                        style.clone(),
+                    );
+                },
+            );
+        }
+    });
+}
+
+// Draws the first frame of `page` on several threads and on one: the same
+// pixels, by about as many draws.
+fn assert_threads_break_no_draws_apart(page: fn()) {
+    let first_frame = |ablate: Option<&str>| {
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let (_lock, mut shell) = support::app_shell_for(page, WIDTH, HEIGHT, format, |_| {})?;
+        let _guard = ToggleGuard;
+        set_debug_toggle(ABLATE, ablate);
+        let renderer = shell.renderer();
+        let frame = renderer.capture_frame(WIDTH, HEIGHT).expect("a frame");
+        let stats = renderer.last_frame_stats().expect("frame statistics");
+        Some(ColdFrame {
+            pixels: frame.pixels,
+            draw_calls: stats.draw_calls,
+        })
+    };
+    let Some(parallel) = first_frame(None) else {
+        return;
+    };
+    let Some(serial) = first_frame(Some("parallel_plain_ops")) else {
+        return;
+    };
+    parallel.assert_same_pixels(&serial);
+    let (parallel, serial) = (parallel.draw_calls, serial.draw_calls);
+    assert!(
+        parallel <= serial + 16,
+        "{parallel} draws on several threads against {serial} on one"
+    );
 }
 
 #[test]
@@ -470,4 +553,21 @@ fn parallel_plain_ops_matches_serial_across_piece_borders_clips_and_unseen_glyph
 #[test]
 fn parallel_plain_ops_matches_serial_when_fallback_grows_glyph_atlas() {
     assert_parallel_matches_serial(AtlasPressure::MustGrow);
+}
+
+#[test]
+fn texts_that_fill_their_clip_share_the_draws_of_their_neighbours() {
+    assert_threads_break_no_draws_apart(|| ClippedTextWall("i", 3.0));
+}
+
+#[test]
+fn texts_that_their_clip_cuts_share_the_draws_of_their_neighbours() {
+    assert_threads_break_no_draws_apart(|| ClippedTextWall("A0A0", 6.0));
+}
+
+// A text of 64 glyphs or more keeps a run of its own, which no worker writes.
+#[test]
+fn texts_that_no_worker_writes_share_the_draws_of_their_neighbours() {
+    const LONG: &str = "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii";
+    assert_threads_break_no_draws_apart(|| ClippedTextWall(LONG, 6.0));
 }

@@ -676,9 +676,28 @@ fn shown_pixels(visible: Rect, root_scale: f32, edges: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-// Adds to `plain` the parts of `quads` that lie within `edges` and `shows`
-// lets through, and tells their extent and kind. A run that its clip cuts has
-// most glyphs whole inside or whole outside, which one look at two boxes tells.
+// The part of `glyph` that lies within `edges` and that `shows` lets through,
+// with the box it covers. A run that its clip cuts has most glyphs whole
+// inside or whole outside, which one look at two boxes tells.
+#[inline]
+fn cut_quad(
+    glyph: GlyphInstance,
+    (edges, uncut): ([f32; 4], [f32; 4]),
+    shows: impl Fn(&GlyphInstance) -> bool,
+) -> Option<(GlyphInstance, [f32; 4])> {
+    let rect = glyph.rect();
+    if outside_edges(rect, edges) {
+        return None;
+    }
+    if within_edges(rect, Some(uncut)) {
+        return Some((glyph, rect));
+    }
+    let cut = Some(glyph).filter(shows)?.cut_to(edges)?;
+    Some((cut, cut.rect()))
+}
+
+// Adds to `plain` what `cut` leaves of `quads`, and tells their extent and
+// kind.
 fn append_cut_quads(
     (quads, delta): (&[GlyphInstance], [f32; 2]),
     (edges, uncut, shows): ([f32; 4], [f32; 4], impl Fn(&GlyphInstance) -> bool),
@@ -693,25 +712,43 @@ fn append_cut_quads(
         kind = GlyphQuads::plain_at(first.moved(delta).rect(), offset);
     }
     for glyph in quads {
-        let mut glyph = glyph.moved(delta);
-        let mut rect = glyph.rect();
-        if outside_edges(rect, edges) {
-            continue;
+        if let Some((glyph, rect)) = cut_quad(glyph.moved(delta), (edges, uncut), &shows) {
+            extent.add(rect);
+            plain.push(glyph);
         }
-        if !within_edges(rect, Some(uncut)) {
-            let Some(cut) = Some(glyph)
-                .filter(&shows)
-                .and_then(|glyph| glyph.cut_to(edges))
-            else {
-                continue;
-            };
-            glyph = cut;
-            rect = glyph.rect();
-        }
-        extent.add(rect);
-        plain.push(glyph);
     }
     (extent, kind)
+}
+
+// Cuts the quads of an unturned run, which lie in `quads` from `start` on, in
+// their place, as [`emit_cut_run`] cuts a copy of them. Returns the target
+// pixels they then cover, or `None` for a run that still needs its scissor.
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(super) fn cut_run_in_place(
+    (quads, start): (&mut Vec<GlyphInstance>, usize),
+    cut: &RunCut,
+    (viewport, root_scale): (ViewportUniformParams, f32),
+) -> Option<TargetRect> {
+    let mut extent = GlyphExtent::EMPTY;
+    let mut kept = start;
+    if let Some(visible) = visible_logical_rect(cut.clip, viewport, root_scale) {
+        let edges = cut.edges.unwrap_or(UNCUT);
+        let uncut = shown_pixels(visible, root_scale, edges);
+        for at in start..quads.len() {
+            let shows = |glyph: &GlyphInstance| glyph.shows_in(visible, root_scale);
+            if let Some((glyph, rect)) = cut_quad(quads[at], (edges, uncut), shows) {
+                extent.add(rect);
+                quads[kept] = glyph;
+                kept += 1;
+            }
+        }
+    }
+    quads.truncate(kept);
+    if kept == start {
+        return Some(cut.scissor);
+    }
+    let (scissor, bounds) = shared_glyph_clip(extent, cut.scissor, viewport);
+    scissor.is_none().then_some(bounds)
 }
 
 fn append_turned_quads(
