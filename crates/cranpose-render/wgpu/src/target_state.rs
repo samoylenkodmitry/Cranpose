@@ -362,11 +362,12 @@ impl TargetState {
         if self.damage_rects().pixels() > window_limit || !culls(viewport) {
             return Prediction::Whole;
         }
+        let grid = PixelGrid::of(setting);
         let mut indices = 0..self.changed.len();
         let mut first_escaped = None;
         for at in &mut indices {
             let change = self.changed[at];
-            match self.own_area(store, change, Moment::Predicted, setting) {
+            match self.own_area(store, change, Moment::Predicted, grid) {
                 Area::Drawn(pixels) | Area::Composite(pixels) => {
                     let rect = pixels.rect().snap_out();
                     if !self.damage_rects().covers_rect(rect) {
@@ -386,7 +387,7 @@ impl TargetState {
         run.add(first);
         for at in indices {
             let change = self.changed[at];
-            match self.own_area(store, change, Moment::Predicted, setting) {
+            match self.own_area(store, change, Moment::Predicted, grid) {
                 Area::Drawn(pixels) | Area::Composite(pixels) => {
                     run.add(pixels.rect().snap_out());
                 }
@@ -802,18 +803,25 @@ impl TargetState {
         match (self.ancestor_area(store, record, parent), self.setting) {
             (Some(area), _) => area,
             (None, None) => Area::Unknown,
-            (None, Some(setting)) => self.own_area(store, (record, scope), Moment::Kept, setting),
+            (None, Some(setting)) => match scope {
+                Scope::Subtree | Scope::Placed => {
+                    self.shown.get(record).map_or(Area::Hidden, Shown::area)
+                }
+                Scope::Own(_) => {
+                    self.own_area(store, (record, scope), Moment::Kept, PixelGrid::of(setting))
+                }
+            },
         }
     }
 
     // The area a change of `record` of `scope` takes beside what its
-    // ancestors hold, as `moment` reads it in a frame of `setting`.
+    // ancestors hold, as `moment` reads it in a frame of `grid`.
     fn own_area(
         &mut self,
         store: &SceneStore,
         (record, scope): (RecordRef, Scope),
         moment: Moment,
-        setting: TargetSetting,
+        grid: PixelGrid,
     ) -> Area {
         // A leaf whose redraw changed only where it reached before redraws
         // within its own area, which the begin took: a load of its flags in
@@ -825,10 +833,8 @@ impl TargetState {
         {
             return Area::Hidden;
         }
-        let kept = self.shown.get(record);
-        let grid = PixelGrid::of(setting);
         match (moment, scope) {
-            (_, Scope::Own(within)) => kept.map_or(Area::Hidden, |shown| {
+            (_, Scope::Own(within)) => self.shown.get(record).map_or(Area::Hidden, |shown| {
                 let part = shown.own_part(record.id.index(), &self.shown.rare_own, within, grid);
                 match moment {
                     Moment::Kept => part.area,
@@ -852,7 +858,7 @@ impl TargetState {
                 }
             }),
             (Moment::Kept, Scope::Subtree | Scope::Placed) => {
-                kept.map_or(Area::Hidden, Shown::area)
+                self.shown.get(record).map_or(Area::Hidden, Shown::area)
             }
             // A moved, new or changed record may land anywhere; one whose
             // reach is not known lies in the area of an ancestor that holds

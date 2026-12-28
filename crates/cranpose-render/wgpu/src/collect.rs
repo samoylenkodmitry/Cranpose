@@ -65,8 +65,9 @@ use rigid_snap::{
 };
 use rounded_clip_corners::{CornerCut, corner_cut, rounded_clip_for_layer};
 use shown::{
-    Drawn, ShownSpace, clipped_away, hidden_child_result, isolated_clipped_away, push_shown_clip,
-    record_drawn, record_hidden, restore_shown_clip, shown_space, surface_space,
+    Drawn, ShownSpace, clipped_away, enter_rounded_shown_clip, enter_shown_clip,
+    hidden_child_result, isolated_clipped_away, leave_shown_clip, record_drawn, record_hidden,
+    surface_space,
 };
 use space_children::collect_space_children;
 use walk_light::WalkLight;
@@ -368,7 +369,7 @@ fn surface_content(
     let has_pixel_sensitive_subtree =
         collect_into(visit, motion, &context, LayerClip::OfLayer, &mut content);
     let layer = content.close();
-    restore_shown_clip(saved_clip, parent.shown());
+    leave_shown_clip(saved_clip, parent);
     (layer, has_pixel_sensitive_subtree)
 }
 
@@ -484,8 +485,6 @@ fn isolated_child(
 enum LayerClip {
     OfLayer,
     Rounded,
-    #[cfg(target_arch = "wasm32")]
-    Applied,
 }
 
 fn collect_into(
@@ -525,32 +524,6 @@ fn content_context_for<'s>(visit: &Visit<'_>, context: &WalkContext<'s>) -> Cont
     }
 }
 
-#[cold]
-#[inline(never)]
-fn collect_with_shown_clip(
-    (visit, own_clip, space): (&Visit<'_>, Rect, ShownSpace),
-    motion: &mut LayerMotion,
-    (visual_clip, rounding): (Option<Rect>, Option<ClipRounding>),
-    context: &WalkContext<'_>,
-    out: &mut SceneWriter<'_, '_>,
-) -> bool {
-    let saved = push_shown_clip(space, own_clip, out.shown());
-    #[cfg(not(target_arch = "wasm32"))]
-    let pixel_sensitive =
-        collect_content_body(visit, motion, (visual_clip, rounding), context, out);
-    #[cfg(target_arch = "wasm32")]
-    let pixel_sensitive = {
-        let clipped = WalkContext {
-            visual_clip,
-            rounding,
-            ..*context
-        };
-        collect_content(visit, motion, &clipped, LayerClip::Applied, out)
-    };
-    restore_shown_clip(saved, out.shown());
-    pixel_sensitive
-}
-
 // Collects what the layer of `visit` draws in place under the paint of
 // `context`, which holds the paint of the layer itself.
 fn collect_content(
@@ -560,11 +533,9 @@ fn collect_content(
     clip_mode: LayerClip,
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
-    let (own_clip, visual_clip, rounding) = match clip_mode {
-        #[cfg(target_arch = "wasm32")]
-        LayerClip::Applied => (None, context.visual_clip, context.rounding),
+    let (saved, visual_clip, rounding) = match clip_mode {
         LayerClip::Rounded => (
-            context.rounding.map(|rounding| rounding.rect),
+            enter_rounded_shown_clip(context, out),
             context.visual_clip,
             context.rounding,
         ),
@@ -573,82 +544,57 @@ fn collect_content(
             .map(|clip| clip.translate(context.offset.x, context.offset.y))
         {
             Some(own_clip) => (
-                Some(own_clip),
+                enter_shown_clip(own_clip, context, out),
                 resolve_clip(context.visual_clip, Some(own_clip)),
                 rounding_within(Some(own_clip), context),
             ),
             None => (None, context.visual_clip, context.rounding),
         },
     };
-    if let Some(own_clip) = own_clip
-        && let Some(space) = shown_space(context)
-    {
-        return collect_with_shown_clip(
-            (visit, own_clip, space),
-            motion,
-            (visual_clip, rounding),
-            context,
-            out,
-        );
-    }
-    collect_content_body(visit, motion, (visual_clip, rounding), context, out)
-}
-
-#[cfg_attr(
-    not(target_arch = "wasm32"),
-    expect(
-        clippy::inline_always,
-        reason = "inlined into collect_content and cold collect_with_shown_clip; out of line cost +59.5k Ir/frame on gauntlet-t12"
-    )
-)]
-#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
-#[cfg_attr(target_arch = "wasm32", inline)]
-fn collect_content_body(
-    visit: &Visit<'_>,
-    motion: &mut LayerMotion,
-    (visual_clip, rounding): (Option<Rect>, Option<ClipRounding>),
-    context: &WalkContext<'_>,
-    out: &mut SceneWriter<'_, '_>,
-) -> bool {
-    let layer = visit.layer;
-    if visual_clip.is_some_and(|clip| clip.is_empty()) {
-        return context.settings.wants_pixel_sensitive && layer_has_pixel_sensitive_subtree(layer);
-    }
-    let translated = context.translated || layer.translated_content_context();
-    let translated_anchor = if context.snap_anchor.is_some() {
-        context.snap_anchor
-    } else if !context.translated && layer.translated_content_context() {
-        let layer_bounds = visit.bounds.translate(context.offset.x, context.offset.y);
-        boundary_anchor(layer, ContentMotion::Still, layer_bounds)
-    } else {
-        None
+    let pixel_sensitive = 'content: {
+        let layer = visit.layer;
+        if visual_clip.is_some_and(|clip| clip.is_empty()) {
+            break 'content context.settings.wants_pixel_sensitive
+                && layer_has_pixel_sensitive_subtree(layer);
+        }
+        let translated = context.translated || layer.translated_content_context();
+        let translated_anchor = if context.snap_anchor.is_some() {
+            context.snap_anchor
+        } else if !context.translated && layer.translated_content_context() {
+            let layer_bounds = visit.bounds.translate(context.offset.x, context.offset.y);
+            boundary_anchor(layer, ContentMotion::Still, layer_bounds)
+        } else {
+            None
+        };
+        let child_context = WalkContext {
+            offset: context.offset,
+            visual_clip,
+            rounding,
+            snap_anchor: translated_anchor,
+            translated,
+            settings: context.settings,
+            cull: context.cull,
+        };
+        if context.settings.in_space || visit.graphics.space.is_some() {
+            let content = content_context_for(visit, &child_context);
+            break 'content collect_space_children(layer, motion, (&child_context, &content), out);
+        }
+        let content_offset = layer.content_offset();
+        if context.settings.retained.is_some()
+            && try_collect_retained(
+                visit,
+                content_offset,
+                (context, &child_context, translated),
+                motion,
+                out,
+            )
+        {
+            break 'content false;
+        }
+        collect_layer_entries(visit, content_offset, &child_context, motion, out)
     };
-    let child_context = WalkContext {
-        offset: context.offset,
-        visual_clip,
-        rounding,
-        snap_anchor: translated_anchor,
-        translated,
-        settings: context.settings,
-        cull: context.cull,
-    };
-    if context.settings.in_space || visit.graphics.space.is_some() {
-        let content = content_context_for(visit, &child_context);
-        return collect_space_children(layer, motion, (&child_context, &content), out);
-    }
-    let content_offset = layer.content_offset();
-    if context.settings.retained.is_some()
-        && try_collect_retained(
-            visit,
-            content_offset,
-            (context, &child_context, translated),
-            motion,
-            out,
-        )
-    {
-        return false;
-    }
-    collect_layer_entries(visit, content_offset, &child_context, motion, out)
+    leave_shown_clip(saved, out);
+    pixel_sensitive
 }
 
 #[inline(never)]

@@ -45,6 +45,15 @@ pub(super) enum ClipSnap {
 }
 
 impl ShownMeta {
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn unclipped_at(origin: Point) -> Self {
+        Self {
+            origin,
+            flags: HAS_ORIGIN_BIT,
+        }
+    }
+
     #[inline]
     pub(super) fn unclipped(origin: Option<Point>) -> Self {
         let (origin, flags) = match origin {
@@ -100,6 +109,26 @@ impl Area {
             (Some(pixels), AreaKind::Drawn) => Self::Drawn(pixels),
             (Some(pixels), AreaKind::Composite) => Self::Composite(pixels),
             (None, _) => Self::Hidden,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn from_drawn_reach(reach: Reach, grid: PixelGrid) -> Self {
+        match reach {
+            Reach::Empty => Self::Hidden,
+            Reach::Finite(rect) => PixelBox::of(rect, grid).map_or(Self::Hidden, Self::Drawn),
+            Reach::Unknown => Self::Unknown,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn own_unclipped(own: ShownOwn<Reach>, grid: PixelGrid) -> ShownOwn<Self> {
+        match own {
+            ShownOwn::Empty => ShownOwn::Empty,
+            ShownOwn::SameAsArea => ShownOwn::SameAsArea,
+            ShownOwn::Distinct(reach) => ShownOwn::Distinct(Self::from_drawn_reach(reach, grid)),
         }
     }
 
@@ -220,13 +249,13 @@ impl Default for Shown {
 
 impl Shown {
     #[inline]
-    fn same_area(generation: u32, area: Area, meta: ShownMeta) -> Self {
+    fn with_own_tag(generation: u32, area: Area, own_tag: u8, meta: ShownMeta) -> Self {
         let (area_kind, area_box) = area.split();
         Self {
             generation,
             origin: meta.origin,
             area: area_box,
-            flags: area_kind | (OWN_SAME_AS_AREA << OWN_SHIFT) | meta.flags,
+            flags: area_kind | (own_tag << OWN_SHIFT) | meta.flags,
         }
     }
 
@@ -417,13 +446,7 @@ impl ShownTable {
         let Some(pixels) = PixelBox::of(rect.translate(origin.x, origin.y), grid) else {
             return Some(Area::Hidden);
         };
-        let parent_layer = store.layer(parent);
-        if !layer.clip_to_bounds()
-            && !layer.has_graphics_layer()
-            && !parent_shown.is_clipped()
-            && !parent_layer.clip_to_bounds()
-            && !parent_layer.has_graphics_layer()
-        {
+        if !parent_shown.is_clipped() && !layer.clip_to_bounds() && !layer.has_graphics_layer() {
             return Some(Area::Drawn(pixels));
         }
         Some(self.landed_reach_clipped(
@@ -455,15 +478,8 @@ impl ShownTable {
         } else {
             None
         };
-        let has_ancestor_clip = prev_shown.map_or_else(
-            || {
-                let parent_layer = store.layer(parent);
-                parent_shown.is_clipped()
-                    || ((parent_layer.clip_to_bounds() || parent_layer.has_graphics_layer())
-                        && parent_layer.visual_clip_rect().is_some())
-            },
-            Shown::is_clipped,
-        );
+        let has_ancestor_clip =
+            prev_shown.map_or_else(|| parent_shown.is_clipped(), Shown::is_clipped);
         if own_clip.is_none() && !has_ancestor_clip {
             return Area::Drawn(pixels);
         }
@@ -597,29 +613,27 @@ impl ShownTable {
         let slot = &mut self.rows[row];
         let prev_was_rare = slot.is_rare_own();
         *slot = match own {
-            // Most records draw all they draw themselves: a leaf, and a
-            // record drawn through its own surface.
-            ShownOwn::SameAsArea => {
+            // Most records draw all they draw themselves (leaves and isolated
+            // surfaces) or draw nothing of their own (layout containers).
+            ShownOwn::SameAsArea | ShownOwn::Empty => {
                 if prev_was_rare {
                     remove_rare_own(row, &mut self.rare_own);
                 }
-                Shown::same_area(record.generation, area, meta)
-            }
-            ShownOwn::Empty | ShownOwn::Distinct(_) => {
-                let own_area = match own {
-                    ShownOwn::Distinct(own_area) => own_area,
-                    _ => Area::Hidden,
+                let own_tag = match own {
+                    ShownOwn::SameAsArea => OWN_SAME_AS_AREA,
+                    _ => OWN_HIDDEN,
                 };
-                Shown::new(
-                    row,
-                    record.generation,
-                    area,
-                    own_area,
-                    meta,
-                    prev_was_rare,
-                    &mut self.rare_own,
-                )
+                Shown::with_own_tag(record.generation, area, own_tag, meta)
             }
+            ShownOwn::Distinct(own_area) => Shown::new(
+                row,
+                record.generation,
+                area,
+                own_area,
+                meta,
+                prev_was_rare,
+                &mut self.rare_own,
+            ),
         };
     }
 }
@@ -634,6 +648,11 @@ pub(crate) fn layer_placement(layer: LayerRef<'_>) -> Placement {
 #[inline(never)]
 fn layer_visual_clip(layer: LayerRef<'_>) -> Option<Rect> {
     layer.visual_clip_rect()
+}
+
+// Whether `layer` imposes a rectangular clip on its children.
+pub(super) fn layer_clips_children(layer: LayerRef<'_>) -> bool {
+    (layer.clip_to_bounds() || layer.has_graphics_layer()) && layer_visual_clip(layer).is_some()
 }
 
 // The hard rectangular clip of `layer` in its own space when it casts no

@@ -37,10 +37,7 @@ impl ShownSpace {
 
     #[inline]
     fn is_root(self) -> bool {
-        self.clip.is_none()
-            && self.snap_depth == 0
-            && self.origin.x.to_bits() == 0
-            && self.origin.y.to_bits() == 0
+        self.snap_depth == 0
     }
 
     // `reach`, in the walk's space, in the root's, within the clips above
@@ -58,25 +55,43 @@ fn combine_clip(outer: Option<Rect>, local: Option<Rect>, origin: Point) -> Opti
     resolve_clip(outer, local.map(|clip| clip.translate(origin.x, origin.y)))
 }
 
-// The walk's shown space when this walk tracks target-space shown areas.
-#[inline]
-pub(super) fn shown_space(context: &WalkContext<'_>) -> Option<ShownSpace> {
-    if context.settings.in_space {
-        None
-    } else {
-        context.settings.shown
-    }
-}
-
 // Narrows the sink's inherited clip box when entering a hard-clipped layer,
 // returning the previous clip box to restore on exit.
 #[inline]
-pub(super) fn push_shown_clip(
-    space: ShownSpace,
+pub(super) fn enter_shown_clip(
     own_clip: Rect,
-    shown: Option<&mut ShownSink<'_>>,
+    context: &WalkContext<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> Option<PixelBox> {
-    let shown = shown?;
+    if context.settings.shown.is_none() {
+        return None;
+    }
+    enter_shown_clip_slow(own_clip, context, out)
+}
+
+#[inline]
+pub(super) fn enter_rounded_shown_clip(
+    context: &WalkContext<'_>,
+    out: &mut SceneWriter<'_, '_>,
+) -> Option<PixelBox> {
+    if context.settings.shown.is_none() {
+        return None;
+    }
+    enter_shown_clip_slow(context.rounding?.rect, context, out)
+}
+
+#[cold]
+#[inline(never)]
+fn enter_shown_clip_slow(
+    own_clip: Rect,
+    context: &WalkContext<'_>,
+    out: &mut SceneWriter<'_, '_>,
+) -> Option<PixelBox> {
+    if context.settings.in_space {
+        return None;
+    }
+    let space = context.settings.shown.as_ref()?;
+    let shown = out.shown()?;
     Some(shown.push_clip(
         own_clip.translate(space.origin.x, space.origin.y),
         space.snap_depth,
@@ -85,8 +100,16 @@ pub(super) fn push_shown_clip(
 
 // Restores the sink's inherited clip box when leaving a hard-clipped layer.
 #[inline]
-pub(super) fn restore_shown_clip(prev: Option<PixelBox>, shown: Option<&mut ShownSink<'_>>) {
-    if let (Some(prev), Some(shown)) = (prev, shown) {
+pub(super) fn leave_shown_clip(prev: Option<PixelBox>, out: &mut SceneWriter<'_, '_>) {
+    if let Some(prev) = prev {
+        leave_shown_clip_slow(prev, out);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn leave_shown_clip_slow(prev: PixelBox, out: &mut SceneWriter<'_, '_>) {
+    if let Some(shown) = out.shown() {
         shown.restore_clip(prev);
     }
 }
@@ -179,9 +202,7 @@ pub(super) fn record_drawn(
     drawn: Drawn,
     out: &mut SceneWriter<'_, '_>,
 ) {
-    if let Some(space) = context.settings.shown
-        && !context.settings.in_space
-    {
+    if context.settings.shown.is_some() && !context.settings.in_space {
         let (kind, shadows) = match drawn {
             Drawn::InPlace {
                 shadows,
@@ -191,12 +212,7 @@ pub(super) fn record_drawn(
             Drawn::Composite(from) => (DrawnKind::Composite, Some(from)),
             Drawn::LeafAt(offset) => (DrawnKind::LeafAt(offset), None),
         };
-        record_drawn_area(
-            layer,
-            (context, space),
-            kind,
-            out.shown_with_shadows(shadows),
-        );
+        record_drawn_area(layer, context, kind, out.shown_with_shadows(shadows));
     }
 }
 
@@ -212,11 +228,11 @@ fn place_in_root(reach: Reach, origin: Point, clip: Option<Rect>) -> Reach {
 #[inline(never)]
 fn record_drawn_area(
     layer: LayerRef<'_>,
-    (context, space): (&WalkContext<'_>, ShownSpace),
+    context: &WalkContext<'_>,
     kind: DrawnKind,
     (shown, shadows): (Option<&mut ShownSink<'_>>, &[RRectShadowDraw]),
 ) {
-    let Some(shown) = shown else {
+    let (Some(shown), Some(space)) = (shown, context.settings.shown.as_ref()) else {
         return;
     };
     let fast = if shadows.is_empty() && !layer.clip_to_bounds() {
@@ -229,7 +245,7 @@ fn record_drawn_area(
         None
     };
     let Some((total_origin, same_own)) = fast else {
-        record_drawn_area_slow(layer, (context, space), kind, (shown, shadows));
+        record_drawn_area_slow(layer, (context, *space), kind, (shown, shadows));
         return;
     };
     let record = layer.store().record_ref(layer.id());
@@ -257,7 +273,7 @@ fn record_drawn_area(
             ShownOwn::Distinct(place_in_root(own, root_origin, outer_clip))
         }
     };
-    shown.write_reach(record, AreaKind::Drawn, (area, own), Some(root_origin));
+    shown.write_drawn_reach(record, area, own, root_origin);
 }
 
 #[cold]
@@ -340,7 +356,7 @@ fn record_drawn_area_slow(
     } else if shifts_self && shown.is_clipped() {
         shown.write_snapped_reach(record, area_kind, (reach, own), origin, layer);
     } else {
-        shown.write_reach(record, area_kind, (reach, own), origin);
+        shown.write_slow_reach(record, area_kind, (reach, own), origin, layer);
     }
 }
 

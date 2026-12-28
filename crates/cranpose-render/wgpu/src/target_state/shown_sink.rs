@@ -8,7 +8,7 @@ use super::{
     pixel_box::{PixelBox, PixelGrid, SNAP_CLIP_MARGIN},
     shown::{
         Area, AreaKind, ClipSnap, HAS_CLIP_BIT, SNAPPED_CLIP_BIT, ShownMeta, ShownOwn, ShownRecord,
-        ShownTable,
+        ShownTable, layer_clips_children,
     },
 };
 use crate::retained_pass::{ShownChunkMask, ShownChunks};
@@ -20,6 +20,23 @@ fn widen_or_cover_record(entry: &mut ShownRecord, child_box: Option<PixelBox>, g
         other => other.widen_one(grid),
     };
     entry.meta.flags |= SNAPPED_CLIP_BIT;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClipMark {
+    Inherited,
+    OwnClip,
+}
+
+impl ShownSink<'_> {
+    #[inline]
+    fn clip_mark_for(layer: LayerRef<'_>) -> ClipMark {
+        if layer_clips_children(layer) {
+            ClipMark::OwnClip
+        } else {
+            ClipMark::Inherited
+        }
+    }
 }
 
 // Where a walk records its per-record shown areas: buffered into
@@ -155,36 +172,61 @@ impl<'a> ShownSink<'a> {
     }
 
     #[inline(never)]
-    pub(crate) fn write_reach(
+    pub(crate) fn write_drawn_reach(
         &mut self,
         record: RecordRef,
-        kind: AreaKind,
-        (reach, own): (Reach, ShownOwn<Reach>),
-        origin: Option<Point>,
+        reach: Reach,
+        own: ShownOwn<Reach>,
+        origin: Point,
     ) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let clip = self.clip;
-            let area = Area::from_reach_in(reach, clip, kind, self.grid);
-            let own = Area::own_in(own, clip, self.grid);
-            let meta = if clip == PixelBox::ALL {
-                ShownMeta::unclipped(origin)
-            } else {
-                ShownMeta::clipped(origin, ClipSnap::Tight)
-            };
-            self.write_resolved(record, area, own, meta);
+            if self.clip != PixelBox::ALL {
+                self.write_in_clip(
+                    self.clip,
+                    record,
+                    AreaKind::Drawn,
+                    (reach, own),
+                    Some(origin),
+                    (ClipSnap::Tight, ClipMark::Inherited),
+                );
+                return;
+            }
+            let area = Area::from_drawn_reach(reach, self.grid);
+            let own = Area::own_unclipped(own, self.grid);
+            self.write_resolved(record, area, own, ShownMeta::unclipped_at(origin));
         }
         #[cfg(target_arch = "wasm32")]
         {
             self.write_in_clip(
                 self.clip,
                 record,
-                kind,
+                AreaKind::Drawn,
                 (reach, own),
-                origin,
-                ClipSnap::Tight,
+                Some(origin),
+                (ClipSnap::Tight, ClipMark::Inherited),
             );
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn write_slow_reach(
+        &mut self,
+        record: RecordRef,
+        kind: AreaKind,
+        reaches: (Reach, ShownOwn<Reach>),
+        origin: Option<Point>,
+        layer: LayerRef<'_>,
+    ) {
+        self.write_in_clip(
+            self.clip,
+            record,
+            kind,
+            reaches,
+            origin,
+            (ClipSnap::Tight, Self::clip_mark_for(layer)),
+        );
     }
 
     #[inline(never)]
@@ -195,11 +237,11 @@ impl<'a> ShownSink<'a> {
         kind: AreaKind,
         (reach, own): (Reach, ShownOwn<Reach>),
         origin: Option<Point>,
-        snap: ClipSnap,
+        (snap, mark): (ClipSnap, ClipMark),
     ) -> Option<PixelBox> {
         let area = Area::from_reach_in(reach, clip, kind, self.grid);
         let own = Area::own_in(own, clip, self.grid);
-        let meta = if clip == PixelBox::ALL {
+        let meta = if clip == PixelBox::ALL && mark == ClipMark::Inherited {
             ShownMeta::unclipped(origin)
         } else {
             ShownMeta::clipped(origin, snap)
@@ -223,7 +265,14 @@ impl<'a> ShownSink<'a> {
         } else {
             self.clip.widen_one(self.grid)
         };
-        let child_box = self.write_in_clip(clip, record, kind, reaches, origin, ClipSnap::Snapped);
+        let child_box = self.write_in_clip(
+            clip,
+            record,
+            kind,
+            reaches,
+            origin,
+            (ClipSnap::Snapped, Self::clip_mark_for(layer)),
+        );
         if self.clip != PixelBox::ALL {
             self.mark_clipped_ancestors(layer, child_box);
         }
@@ -255,7 +304,14 @@ impl<'a> ShownSink<'a> {
         } else {
             ClipSnap::Tight
         };
-        let child_box = self.write_in_clip(clip, record, kind, reaches, origin, snap);
+        let child_box = self.write_in_clip(
+            clip,
+            record,
+            kind,
+            reaches,
+            origin,
+            (snap, ClipMark::OwnClip),
+        );
         if prev != PixelBox::ALL && snap_depth > 0 {
             self.mark_clipped_ancestors(layer, child_box);
         }
@@ -277,7 +333,7 @@ impl<'a> ShownSink<'a> {
             kind,
             reaches,
             origin,
-            ClipSnap::Tight,
+            (ClipSnap::Tight, Self::clip_mark_for(layer)),
         );
         if self.clip != PixelBox::ALL {
             self.mark_clipped_ancestors(layer, child_box);
@@ -288,7 +344,7 @@ impl<'a> ShownSink<'a> {
         not(target_arch = "wasm32"),
         expect(
             clippy::inline_always,
-            reason = "hot tail of write_reach; out of line cost +176k Ir/frame on patchwork-t11-present"
+            reason = "hot tail of write_drawn_reach; out of line cost +176k Ir/frame on patchwork-t11-present"
         )
     )]
     #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
