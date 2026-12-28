@@ -10,7 +10,7 @@ use cranpose_services::{
 };
 use cranpose_ui::{DragAndDropPayload, Point};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use wasm_bindgen_futures::{JsFuture, spawn_local};
+use wasm_bindgen_futures::JsFuture;
 use web_sys::{DataTransfer, DragEvent, File, HtmlCanvasElement};
 
 use super::renderer::WebRenderer;
@@ -124,7 +124,7 @@ pub(crate) fn install(
         };
         let app = Rc::clone(&ctx.app);
         let wake = Rc::clone(&ctx.wake);
-        spawn_local(async move {
+        super::task::spawn(async move {
             deliver_drop(app, wake, pending).await;
         });
     })

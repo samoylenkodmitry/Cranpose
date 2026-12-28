@@ -381,7 +381,7 @@ impl PipelineLanding {
         let draw_now = Rc::clone(draw_now);
         let preference = self.preference;
         let fallback_triggered = Rc::clone(&self.fallback_triggered);
-        wasm_bindgen_futures::spawn_local(async move {
+        super::task::spawn(async move {
             delivered.await;
             if trigger_core_pipeline_fallback(&device, backend, preference, &fallback_triggered) {
                 return;
@@ -552,7 +552,7 @@ impl PipelineLanding {
         if self.recording.get() {
             // Asked after this frame: the browser drops a frame asked during one.
             let redraw = Rc::clone(redraw);
-            wasm_bindgen_futures::spawn_local(async move { redraw() });
+            super::task::spawn(async move { redraw() });
         }
         if self.check_failed_pipelines() {
             return true;
@@ -577,7 +577,7 @@ impl PipelineLanding {
             let again = Rc::clone(if hides { draw_now } else { redraw });
             let preference = self.preference;
             let fallback_triggered = Rc::clone(&self.fallback_triggered);
-            wasm_bindgen_futures::spawn_local(async move {
+            super::task::spawn(async move {
                 compiling.await;
                 if trigger_core_pipeline_fallback(&device, backend, preference, &fallback_triggered)
                 {
