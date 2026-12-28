@@ -103,11 +103,7 @@ impl WorkerArena {
 }
 
 struct CompiledWorkers {
-    bodies: Vec<Vec<ShapeRecordBody>>,
-    curves: Vec<Vec<ShapeRecordCurve>>,
-    quads: Vec<Vec<GlyphInstance>>,
-    glyph_cmds: Vec<Vec<PieceGlyphCmd>>,
-    steps: Vec<Vec<PieceStep>>,
+    arenas: Vec<WorkerArena>,
     ordered: Vec<Option<PieceSpan>>,
     used_slots: [u64; GLYPH_TABLE_SLOTS_WORDS],
     total_solids: usize,
@@ -162,6 +158,7 @@ impl OpenSubPass {
         }
     }
 
+    #[inline(never)]
     fn flush_into(&mut self, arena: &mut WorkerArena) {
         let solid_end = arena.bodies.len();
         let glyph_end = arena.glyph_cmds.len();
@@ -334,6 +331,7 @@ fn compile_piece(
     }
 }
 
+#[inline(never)]
 fn run_worker_loop(
     shared: WorkerShared<'_>,
     worker_index: usize,
@@ -351,6 +349,8 @@ fn run_worker_loop(
     }
 }
 
+#[cold]
+#[inline(never)]
 fn run_pieces_in_parallel(
     shared: WorkerShared<'_>,
     num_pieces: usize,
@@ -377,38 +377,25 @@ fn run_pieces_in_parallel(
     collect_compiled_workers(arenas, num_pieces)
 }
 
-fn collect_compiled_workers(arenas: Vec<WorkerArena>, num_pieces: usize) -> CompiledWorkers {
-    let workers = arenas.len();
-    let mut bodies = Vec::with_capacity(workers);
-    let mut curves = Vec::with_capacity(workers);
-    let mut quads = Vec::with_capacity(workers);
-    let mut glyph_cmds = Vec::with_capacity(workers);
-    let mut steps = Vec::with_capacity(workers);
+#[cold]
+#[inline(never)]
+fn collect_compiled_workers(mut arenas: Vec<WorkerArena>, num_pieces: usize) -> CompiledWorkers {
     let mut ordered: Vec<Option<PieceSpan>> = (0..num_pieces).map(|_| None).collect();
     let mut used_slots = [0u64; GLYPH_TABLE_SLOTS_WORDS];
     let mut total_solids = 0usize;
 
-    for arena in arenas {
+    for arena in &mut arenas {
         for (dst, src) in used_slots.iter_mut().zip(&arena.used_slots) {
             *dst |= *src;
         }
         total_solids += arena.bodies.len();
-        for (index, span) in arena.produced {
+        for (index, span) in arena.produced.drain(..) {
             ordered[index] = Some(span);
         }
-        bodies.push(arena.bodies);
-        curves.push(arena.curves);
-        quads.push(arena.quads);
-        glyph_cmds.push(arena.glyph_cmds);
-        steps.push(arena.steps);
     }
 
     CompiledWorkers {
-        bodies,
-        curves,
-        quads,
-        glyph_cmds,
-        steps,
+        arenas,
         ordered,
         used_slots,
         total_solids,
@@ -430,10 +417,7 @@ struct ParallelMergeState {
     fallback_buffer: Option<usize>,
 }
 
-struct SolidArenaViews<'a> {
-    bodies: &'a [Vec<ShapeRecordBody>],
-    curves: &'a [Vec<ShapeRecordCurve>],
-}
+type SolidSlicePair<'a> = (&'a [ShapeRecordBody], &'a [ShapeRecordCurve]);
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -547,11 +531,13 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         self.remaining_shape_records = mark.remaining_shape_records;
     }
 
+    #[cold]
+    #[inline(never)]
     fn flush_pending_merge(
         &mut self,
         renderer: &mut GpuRenderer,
         run: &SegmentRun<'s, '_>,
-        solids: &SolidArenaViews<'_>,
+        solids: &[SolidSlicePair<'_>],
         solid_key: ShapePipelineKey,
         pending: &mut PendingMerge,
         scratch: &mut PassScratch,
@@ -561,7 +547,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             let (chunk, records) = renderer.run_store.place_solid_slices(
                 &renderer.device,
                 PlacementData::plain_zero(run.segment.scale, 0),
-                (solids.bodies, solids.curves),
+                solids,
                 &pending.solids,
                 &SolidBatchPaint {
                     key: solid_key,
@@ -610,10 +596,12 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         pending.glyph_union = None;
     }
 
+    #[cold]
+    #[inline(never)]
     fn merge_piece_subpass(
         &mut self,
         (renderer, scratch): (&mut GpuRenderer, &mut PassScratch),
-        (run, solids): (&SegmentRun<'s, '_>, &SolidArenaViews<'_>),
+        (run, solids): (&SegmentRun<'s, '_>, &[SolidSlicePair<'_>]),
         state: &mut ParallelMergeState,
         (worker, piece_quad_base): (usize, usize),
         (solid_range, occluders, shape_union): (Range<usize>, bool, Option<TargetRect>),
@@ -683,11 +671,13 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn merge_piece_fallback(
         &mut self,
         (renderer, scratch): (&mut GpuRenderer, &mut PassScratch),
         (op_index, viewport_rect, run): (usize, Rect, &SegmentRun<'s, '_>),
-        solids: &SolidArenaViews<'_>,
+        solids: &[SolidSlicePair<'_>],
         state: &mut ParallelMergeState,
         start_generation: u64,
     ) -> Result<AtlasStatus, String> {
@@ -726,6 +716,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         Ok(AtlasStatus::Unchanged)
     }
 
+    #[cold]
+    #[inline(never)]
     fn merge_parallel_pieces(
         &mut self,
         (renderer, scratch): (&mut GpuRenderer, &mut PassScratch),
@@ -734,18 +726,19 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         state: &mut ParallelMergeState,
         start_generation: u64,
     ) -> Result<AtlasStatus, String> {
-        let solids = SolidArenaViews {
-            bodies: &compiled.bodies,
-            curves: &compiled.curves,
-        };
+        let mut solid_views: [SolidSlicePair<'_>; MAX_THREADS] = [(&[], &[]); MAX_THREADS];
+        for (dst, arena) in solid_views.iter_mut().zip(&compiled.arenas) {
+            *dst = (&arena.bodies, &arena.curves);
+        }
+        let solids = &solid_views[..compiled.arenas.len()];
         for span in compiled.ordered.iter().flatten() {
             record_piece_stats(renderer, span.glyph_runs, span.glyph_hits);
             let piece_quad_base = scratch
                 .glyph_instances
                 .plain_chunks_mut()
                 .push_slice(state.quad_buffer_base + span.worker, span.quads.clone());
-            let worker_glyph_cmds = &compiled.glyph_cmds[span.worker];
-            for step in &compiled.steps[span.worker][span.steps.clone()] {
+            let arena = &compiled.arenas[span.worker];
+            for step in &arena.steps[span.steps.clone()] {
                 match step {
                     PieceStep::SubPass {
                         solids: solid_range,
@@ -755,17 +748,17 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                         glyph_union,
                     } => self.merge_piece_subpass(
                         (renderer, scratch),
-                        (run, &solids),
+                        (run, solids),
                         state,
                         (span.worker, piece_quad_base),
                         (solid_range.clone(), *occluders, *shape_union),
-                        (&worker_glyph_cmds[glyphs.clone()], *glyph_union),
+                        (&arena.glyph_cmds[glyphs.clone()], *glyph_union),
                     ),
                     PieceStep::Fallback(op_index) => {
                         if self.merge_piece_fallback(
                             (renderer, scratch),
                             (*op_index, viewport_rect, run),
-                            &solids,
+                            solids,
                             state,
                             start_generation,
                         )? == AtlasStatus::Changed
@@ -779,7 +772,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         self.flush_pending_merge(
             renderer,
             run,
-            &solids,
+            solids,
             state.solid_key,
             &mut state.pending,
             scratch,
@@ -828,10 +821,14 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let num_pieces = (range.end - prefix_end).div_ceil(PIECE_OPS);
         let mut compiled = run_pieces_in_parallel(shared, num_pieces, plan.threads);
         renderer.text.touch_glyph_table_slots(&compiled.used_slots);
-        let quad_buffer_base = scratch
-            .glyph_instances
-            .plain_chunks_mut()
-            .push_buffers(std::mem::take(&mut compiled.quads));
+        let chunks = scratch.glyph_instances.plain_chunks_mut();
+        let mut quad_buffer_base = 0;
+        for (i, arena) in compiled.arenas.iter_mut().enumerate() {
+            let idx = chunks.push_buffer(std::mem::take(&mut arena.quads));
+            if i == 0 {
+                quad_buffer_base = idx;
+            }
+        }
 
         let mut state = ParallelMergeState {
             pending: PendingMerge {

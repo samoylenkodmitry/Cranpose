@@ -132,6 +132,8 @@ impl ArenaGeneration {
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[cold]
+    #[inline(never)]
     pub(super) fn write_parts(
         &mut self,
         table: usize,

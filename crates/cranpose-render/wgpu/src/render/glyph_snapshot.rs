@@ -133,7 +133,7 @@ impl GlyphTableSnapshot<'_> {
         let (_, raster_rect, _, text_scale, _) =
             text_raster_geometry_at(text_draw, logical, root_scale);
         let reach = text_draw.glyph_reach(raster_rect, text_scale);
-        if !reach_within_viewport_and_clip(reach, text_draw.clip(), viewport, root_scale)
+        if !reach_within_viewport_and_clip(text_draw, reach, viewport, root_scale)
             || text_draw.layout.glyph_count() >= RETAINED_TEXT_GLYPH_RUN_MIN_QUADS
         {
             return SnapshotTextOutcome::Fallback;

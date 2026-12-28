@@ -40,6 +40,7 @@ impl PlainGlyphChunks {
         }
     }
 
+    #[cold]
     pub(crate) fn truncate(&mut self, mark: PlainChunksMark) {
         self.buffers.truncate(mark.buffers);
         self.slices.truncate(mark.slices);
@@ -47,18 +48,14 @@ impl PlainGlyphChunks {
         self.len = mark.len;
     }
 
-    pub(crate) fn push_buffers(&mut self, mut buffers: Vec<Vec<GlyphInstance>>) -> usize {
-        let base = self.buffers.len();
-        self.buffers.append(&mut buffers);
-        base
-    }
-
+    #[cold]
     pub(crate) fn push_buffer(&mut self, buffer: Vec<GlyphInstance>) -> usize {
         let index = self.buffers.len();
         self.buffers.push(buffer);
         index
     }
 
+    #[cold]
     pub(crate) fn append_to_buffer(&mut self, buffer: usize, items: &[GlyphInstance]) -> usize {
         let start = self.buffers[buffer].len();
         self.buffers[buffer].extend_from_slice(items);
@@ -88,6 +85,7 @@ impl PlainGlyphChunks {
             .flat_map(|(buffer, range)| self.buffers[*buffer][range.clone()].iter())
     }
 
+    #[cold]
     pub(crate) fn take_for_upload(&mut self) -> PlainGlyphUpload {
         PlainGlyphUpload {
             buffers: std::mem::take(&mut self.buffers),

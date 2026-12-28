@@ -223,15 +223,17 @@ impl ArenaTables {
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[cold]
+    #[inline(never)]
     pub(super) fn place_solid_slices(
         &mut self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         placement: super::PlacementData,
-        (bodies, curves): (
-            &[Vec<cranpose_ui_graphics::ShapeRecordBody>],
-            &[Vec<cranpose_ui_graphics::ShapeRecordCurve>],
-        ),
+        buffers: &[(
+            &[cranpose_ui_graphics::ShapeRecordBody],
+            &[cranpose_ui_graphics::ShapeRecordCurve],
+        )],
         slices: &[super::SolidSlice],
         record_hint: usize,
     ) -> ArenaChunk {
@@ -254,13 +256,13 @@ impl ArenaTables {
             |generation, table, offset, mode| match table {
                 BODY_BUFFER => {
                     let mut parts = slices.iter().map(|slice| {
-                        bytemuck::cast_slice(&bodies[slice.worker][slice.range.clone()])
+                        bytemuck::cast_slice(&buffers[slice.worker].0[slice.range.clone()])
                     });
                     generation.write_parts(BODY_BUFFER, offset, bodies_bytes, mode, &mut parts)
                 }
                 CURVE_BUFFER => {
                     let mut parts = slices.iter().map(|slice| {
-                        bytemuck::cast_slice(&curves[slice.worker][slice.range.clone()])
+                        bytemuck::cast_slice(&buffers[slice.worker].1[slice.range.clone()])
                     });
                     generation.write_parts(CURVE_BUFFER, offset, curves_bytes, mode, &mut parts)
                 }

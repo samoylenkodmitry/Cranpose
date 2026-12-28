@@ -225,7 +225,7 @@ impl GlyphInstances {
     pub(crate) fn clear(&mut self) {
         self.plain.clear();
         #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
-        {
+        if self.plain_chunks.is_some() {
             self.plain_chunks = None;
         }
         self.turned.clear();
