@@ -468,33 +468,39 @@ impl MovingPage {
     }
 
     fn refresh(&mut self, mut bands: Option<&mut Box<dyn DrawBands>>) {
-        self.wait(bands.as_deref_mut());
-        if let Some((page, since)) = self.frame()
+        self.wait(bands.as_deref_mut(), REFRESH);
+        let before = self.late;
+        if let Some(page) = self.frame()
             && let Some(bands) = bands
         {
+            let since = (std::mem::take(&mut self.turned) + self.late).saturating_sub(before);
             self.gpu.turn(&mut **bands, Some(page), since);
         }
     }
 
-    // The time until the next refresh.
-    fn wait(&mut self, bands: Option<&mut Box<dyn DrawBands>>) {
+    // How late the frame after `moves` comes.
+    fn late(moves: u32) -> Duration {
+        Duration::from_millis([0, 3, 1, 4, 2][moves as usize % 5])
+    }
+
+    // The time until the next frame.
+    fn wait(&mut self, bands: Option<&mut Box<dyn DrawBands>>, time: Duration) {
         self.turned = match bands {
             Some(bands) => {
-                let refresh = (REFRESH, PUNCTUAL);
-                self.gpu.run_between(&mut **bands, self.turned, refresh)
+                let next = (time, PUNCTUAL);
+                self.gpu.run_between(&mut **bands, self.turned, next)
             }
             None => {
-                self.gpu.run(REFRESH);
-                self.turned + REFRESH
+                self.gpu.run(time);
+                self.turned + time
             }
         };
-        self.time += REFRESH;
+        self.time += time;
         self.refreshes += 1;
     }
 
-    // Draws a frame. Returns what it did and the time since the last turn, or
-    // `None` for a refresh without a frame.
-    fn frame(&mut self) -> Option<(PageMotion, Duration)> {
+    // Draws a frame. Returns what it did, or `None` for a refresh without a frame.
+    fn frame(&mut self) -> Option<PageMotion> {
         if self.gpu.at_work(Of::Page) >= self.load.queue
             || self.load.misses.contains(&(self.refreshes % 30))
         {
@@ -502,6 +508,7 @@ impl MovingPage {
         }
         self.frames += 1;
         self.moves += 1;
+        self.late = Self::late(self.moves);
         // The finger did not move since every seventh frame. An animation runs on.
         let page = if self.finger && self.moves.is_multiple_of(7) {
             PageMotion::Rests
@@ -513,11 +520,7 @@ impl MovingPage {
             });
             PageMotion::Moves
         };
-        // The frames come some milliseconds early or late.
-        let late = Duration::from_millis([0, 3, 1, 4, 2][self.moves as usize % 5]);
-        let before = std::mem::replace(&mut self.late, late);
-        let since = (std::mem::take(&mut self.turned) + late).saturating_sub(before);
-        Some((page, since))
+        Some(page)
     }
 
     // A refresh of a page whose effect changes in each frame, so each frame asks
@@ -528,9 +531,11 @@ impl MovingPage {
         bands: &mut Option<Box<dyn DrawBands>>,
         earlier: bool,
     ) -> Shown {
-        self.wait(bands.as_mut());
-        let since_frame = self.since_frame + REFRESH;
-        let Some((page, since)) = self.frame() else {
+        let late = Self::late(self.moves + 1);
+        let time = REFRESH + late - std::mem::replace(&mut self.late, late);
+        self.wait(bands.as_mut(), time);
+        let since_frame = self.since_frame + time;
+        let Some(page) = self.frame() else {
             self.since_frame = since_frame;
             return Shown::Before;
         };
@@ -551,7 +556,8 @@ impl MovingPage {
         }
         let running = bands.is_some();
         let next = bands.get_or_insert_with(|| self::bands(costs, SIZE));
-        let since = if running { since } else { Duration::ZERO };
+        let turned = std::mem::take(&mut self.turned);
+        let since = if running { turned } else { Duration::ZERO };
         self.gpu.turn(&mut **next, Some(page), since);
         if shown || end(bands) {
             Shown::New
@@ -705,7 +711,7 @@ fn an_animated_effect_follows_each_frame_that_has_room_for_it() {
     for (page, load) in pages.into_iter().enumerate() {
         for (told, ms) in tells
             .into_iter()
-            .flat_map(|told| [2, 5, 10, 20, 40, 100].map(|ms| (told, ms)))
+            .flat_map(|told| [2, 5, 10, 20, 40, 100, 300, 1000].map(|ms| (told, ms)))
         {
             let gpu = || Gpu {
                 pass: 0.1,
@@ -724,7 +730,8 @@ fn an_animated_effect_follows_each_frame_that_has_room_for_it() {
                     shown.pictures
                 );
             } else {
-                assert!(shown.first <= 90, "{name}: first at {}", shown.first);
+                let latest = if ms <= 100 { 90 } else { 360 };
+                assert!(shown.first <= latest, "{name}: first at {}", shown.first);
                 assert!(
                     later.iter().flatten().sum::<u32>() > 0,
                     "{name}: no picture"
@@ -734,9 +741,15 @@ fn an_animated_effect_follows_each_frame_that_has_room_for_it() {
                 let whole = shown.pictures.iter().map(|&[now, _]| now).sum::<u32>();
                 assert_eq!(whole, 0, "{name}: no frame has room for it");
             }
-            // A draw that turns out too long costs some refreshes once.
+            // A draw that turns out too long costs some refreshes once. The bands
+            // of a slow effect cost some now and then.
+            let kept = if ms <= 20 {
+                shown.alone - 8
+            } else {
+                shown.alone * 7 / 10
+            };
             assert!(
-                shown.frames + 8 >= shown.alone,
+                shown.frames >= kept,
                 "{name}: {} frames of {}",
                 shown.frames,
                 shown.alone
