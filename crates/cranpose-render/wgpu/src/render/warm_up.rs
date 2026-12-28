@@ -311,6 +311,19 @@ impl RendererPipelines {
 
     // Lays shared plain and turned glyphs as instant triangles when the
     // source-over stand-in is built and a referenced glyph pipeline compiles.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    pub(crate) fn awaits_solid_fill_stand_in(
+        &self,
+        depth: PassDepth,
+        key: super::ShapePipelineKey,
+    ) -> bool {
+        self.draws_triangles(depth)
+            && self
+                .shape_pipelines
+                .get(key, crate::run_store::PathLayout::Records)
+                .is_none()
+    }
+
     pub(crate) fn lay_glyphs(
         &self,
         depth: PassDepth,
@@ -320,7 +333,11 @@ impl RendererPipelines {
         if !self.has_instant_stand_in(depth, InstantBlend::SrcOver) {
             return;
         }
-        if !glyphs.plain.is_empty()
+        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        let has_plain = glyphs.has_plain();
+        #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
+        let has_plain = !glyphs.plain.is_empty();
+        if has_plain
             && self
                 .built_glyph_atlas_pipeline(depth, GlyphQuads::Plain)
                 .is_none()
@@ -333,6 +350,16 @@ impl RendererPipelines {
                 .filter(|&quads| drawn.contains(quads) && !self.glyph_quads_ready(depth, quads))
                 .fold(GlyphQuadsSet::default(), GlyphQuadsSet::with);
             if !stood_in.is_empty() {
+                #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+                instant.lay_glyphs(
+                    (GlyphKind::Plain, stood_in),
+                    glyphs
+                        .plain
+                        .iter()
+                        .chain(glyphs.plain_chunks.iter())
+                        .map(|glyph| glyph.quad().instant_corners()),
+                );
+                #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
                 instant.lay_glyphs(
                     (GlyphKind::Plain, stood_in),
                     glyphs

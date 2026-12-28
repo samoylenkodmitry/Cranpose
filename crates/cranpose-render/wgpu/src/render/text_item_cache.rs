@@ -385,6 +385,12 @@ impl TextItemCache {
         self.suppress_stores
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub(crate) fn paint_slots(&self) -> u32 {
         u32::try_from(self.paints.len()).unwrap_or(u32::MAX)
     }

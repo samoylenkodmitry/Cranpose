@@ -118,6 +118,7 @@ mod opaque_prefix_cache;
 mod output_while_compiling;
 mod packed_background_color_parity;
 mod page_background;
+mod parallel_plain_ops_parity;
 mod pass_timing_report;
 mod path_fill;
 mod pipeline_cache_lifecycle;

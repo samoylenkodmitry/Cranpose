@@ -218,7 +218,16 @@ fn rect_inset_contains(outer: [f32; 4], inner: [f32; 4]) -> bool {
         && inner[3] <= outer[3] - 1.0
 }
 
-fn reach_within_viewport_and_clip(
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    expect(
+        clippy::inline_always,
+        reason = "shared by text_resources and glyph_snapshot; out of line counters-present rose +28k Ir/frame"
+    )
+)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+#[cfg_attr(target_arch = "wasm32", inline)]
+pub(super) fn reach_within_viewport_and_clip(
     reach: Rect,
     clip: Option<Rect>,
     viewport: ViewportUniformParams,
@@ -251,19 +260,20 @@ fn reach_within_viewport_and_clip(
     if !rect_inset_contains(vp, inner) {
         return false;
     }
-    clip.is_none_or(|clip| {
-        clip.width > 0.0
-            && clip.height > 0.0
-            && rect_inset_contains(
-                [
-                    clip.x * root_scale,
-                    clip.y * root_scale,
-                    (clip.x + clip.width) * root_scale,
-                    (clip.y + clip.height) * root_scale,
-                ],
-                inner,
-            )
-    })
+    let Some(clip) = clip else {
+        return true;
+    };
+    clip.width > 0.0
+        && clip.height > 0.0
+        && rect_inset_contains(
+            [
+                clip.x * root_scale,
+                clip.y * root_scale,
+                (clip.x + clip.width) * root_scale,
+                (clip.y + clip.height) * root_scale,
+            ],
+            inner,
+        )
 }
 
 #[derive(Clone, Copy)]

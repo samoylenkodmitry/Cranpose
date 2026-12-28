@@ -584,6 +584,14 @@ pub(crate) trait FrameCommandRecorder {
         device: &wgpu::Device,
         bytes: &[u8],
     ) -> BufferUpload;
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    fn upload_glyph_chunks(
+        &mut self,
+        spec: UploadAllocatorSpec,
+        device: &wgpu::Device,
+        first: &[crate::render::GlyphInstance],
+        chunks: &mut crate::render::PlainGlyphChunks,
+    ) -> BufferUpload;
     fn acquire_transient_offscreen(
         &mut self,
         device: &wgpu::Device,
@@ -711,6 +719,18 @@ impl FrameCommandRecorder for PassContext<'_> {
         bytes: &[u8],
     ) -> BufferUpload {
         self.uploads.upload_buffer(spec, device, bytes, device)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    fn upload_glyph_chunks(
+        &mut self,
+        spec: UploadAllocatorSpec,
+        device: &wgpu::Device,
+        first: &[crate::render::GlyphInstance],
+        chunks: &mut crate::render::PlainGlyphChunks,
+    ) -> BufferUpload {
+        self.uploads
+            .upload_glyph_chunks(spec, device, first, chunks, device)
     }
 
     fn acquire_transient_offscreen(
@@ -1330,6 +1350,75 @@ impl UploadRing {
         (slot, offset)
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    fn write_glyph_chunks(
+        &mut self,
+        device: &wgpu::Device,
+        binding: u64,
+        first: &[crate::render::GlyphInstance],
+        chunks: &mut crate::render::PlainGlyphChunks,
+        write: &mut impl FnMut(&wgpu::Buffer, u64, &[u8]) -> u64,
+    ) -> (usize, u64, u64) {
+        debug_assert!(
+            self.writes == RingWrites::Direct,
+            "a staged ring writes when the frame is staged"
+        );
+        const {
+            assert!(
+                (size_of::<crate::render::GlyphInstance>() as u64)
+                    .is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT),
+                "GlyphInstance size must be a multiple of COPY_BUFFER_ALIGNMENT"
+            );
+        }
+        let crate::render::PlainGlyphUpload {
+            buffers,
+            slices,
+            len: chunk_items,
+        } = chunks.take_for_upload();
+        let total_items = first.len() + chunk_items;
+        let total_bytes = total_items * size_of::<crate::render::GlyphInstance>();
+        let (slot, offset) = self.place(device, binding, total_bytes as u64);
+        let buffer = &self.generations[slot].buffer;
+        self.written += if self.chunks.is_some() {
+            write_mapped_slices(
+                buffer,
+                offset,
+                total_bytes,
+                first,
+                slices
+                    .iter()
+                    .map(|(buf, range)| &buffers[*buf][range.clone()]),
+            )
+        } else {
+            let mut cursor = offset;
+            let mut upload_bytes = 0u64;
+            let mut upload_writes = 0u32;
+            if !first.is_empty() {
+                let bytes = bytemuck::cast_slice(first);
+                upload_bytes += write(buffer, cursor, bytes);
+                upload_writes += 1;
+                cursor += bytes.len() as u64;
+            }
+            for (buf, range) in &slices {
+                let slice = &buffers[*buf][range.clone()];
+                if !slice.is_empty() {
+                    let bytes = bytemuck::cast_slice(slice);
+                    upload_bytes += write(buffer, cursor, bytes);
+                    upload_writes += 1;
+                    cursor += bytes.len() as u64;
+                }
+            }
+            FrameCommandStats {
+                upload_bytes,
+                upload_writes,
+                ..FrameCommandStats::default()
+            }
+        };
+        drop(slices);
+        drop(buffers);
+        (slot, offset, total_bytes as u64)
+    }
+
     /// A buffer for an upload of `span` bytes. A copied ring makes one of
     /// `capacity`. A mapped ring reuses a free one: at a frame's start one
     /// that held the last frame, later one that holds the upload; it makes
@@ -1503,6 +1592,50 @@ pub(crate) fn write_mapped_parts<'a>(
     }
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(crate) fn write_mapped_slices<'a, T: bytemuck::Pod + 'a>(
+    buffer: &wgpu::Buffer,
+    offset: u64,
+    total_len: usize,
+    first: &[T],
+    slices: impl Iterator<Item = &'a [T]>,
+) -> FrameCommandStats {
+    if total_len == 0 {
+        return FrameCommandStats::default();
+    }
+    let lead = offset % wgpu::MAP_ALIGNMENT;
+    let mapped =
+        offset - lead..offset + align_u64_to(total_len as u64, wgpu::COPY_BUFFER_ALIGNMENT);
+    let Ok(mut view) = buffer.slice(mapped).get_mapped_range_mut() else {
+        log::debug!("[gpu-device] a write of {total_len} bytes at {offset} was refused");
+        return FrameCommandStats {
+            refused_writes: 1,
+            ..FrameCommandStats::default()
+        };
+    };
+    let mut written = lead as usize;
+    if !first.is_empty() {
+        let bytes = bytemuck::cast_slice(first);
+        view.slice(written..written + bytes.len())
+            .copy_from_slice(bytes);
+        written += bytes.len();
+    }
+    for slice in slices {
+        if !slice.is_empty() {
+            let bytes = bytemuck::cast_slice(slice);
+            view.slice(written..written + bytes.len())
+                .copy_from_slice(bytes);
+            written += bytes.len();
+        }
+    }
+    view.slice(written..).fill(0);
+    FrameCommandStats {
+        upload_bytes: total_len as u64,
+        upload_writes: 1,
+        ..FrameCommandStats::default()
+    }
+}
+
 /// Writes `bytes` at `offset` of `buffer` through `write`, with a last
 /// partial word padded by zeros to the copy alignment: an upload's span in
 /// its ring is padded so, and copies and queue writes move whole words.
@@ -1651,6 +1784,43 @@ impl FrameUploadAllocators {
             buffer: ring.generations[generation].buffer.clone(),
             offset,
             len: bytes.len() as u64,
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    pub(crate) fn upload_glyph_chunks(
+        &mut self,
+        spec: UploadAllocatorSpec,
+        device: &wgpu::Device,
+        first: &[crate::render::GlyphInstance],
+        chunks: &mut crate::render::PlainGlyphChunks,
+        writer: &impl BeforePassWriter,
+    ) -> BufferUpload {
+        debug_assert_ne!(
+            spec.kind,
+            UploadAllocatorKind::Uniform,
+            "upload_glyph_chunks takes a vertex allocator spec"
+        );
+        let Self {
+            buffers,
+            rings,
+            rings_dirty,
+        } = self;
+        *rings_dirty = true;
+        let ring = &mut rings
+            .get_or_insert_with(|| frame_rings(device, UploadMode::for_device(device)))
+            [spec.kind.ring()];
+        let (generation, offset, len) = ring.write_glyph_chunks(
+            device,
+            spec.size,
+            first,
+            chunks,
+            &mut |buffer, offset, bytes| writer.write_before_passes(buffers, buffer, offset, bytes),
+        );
+        BufferUpload {
+            buffer: ring.generations[generation].buffer.clone(),
+            offset,
+            len,
         }
     }
 

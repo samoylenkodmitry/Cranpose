@@ -1,0 +1,175 @@
+use cranpose_render_common::{
+    glyph_mask::GlyphMaskKey,
+    text_atlas::{DrawAtlasGlyphs, draw_solid_text},
+    text_mask_gamma::TextLuminance,
+};
+use cranpose_text::{FontHinting, GlyphId, Typeface};
+use cranpose_ui_graphics::{Color, Rect};
+
+use super::{
+    GlyphInstance, GlyphQuads, GlyphRunBounds, RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TargetRect,
+    ViewportUniformParams,
+    glyph_draws::unclipped_glyph_bounds,
+    glyph_instance::{AtlasTexels, GlyphColor},
+    glyph_table::{GLYPH_TABLE_SLOTS_WORDS, GlyphStyle, GlyphStyleKey, GlyphTable},
+    text_glyph_cache::reach_within_viewport_and_clip,
+    text_raster_geometry_at,
+    text_resources::unclipped_interior_fits,
+};
+use crate::scene::TextDraw;
+
+// Immutable per-pass view of `GlyphTable` shared across scoped worker threads
+// while compiling plain unclipped texts into local quad vectors.
+#[derive(Clone, Copy)]
+pub(crate) struct GlyphTableSnapshot<'a> {
+    pub(super) table: &'a GlyphTable,
+    pub(super) atlas_texels: AtlasTexels,
+    pub(super) hinting: FontHinting,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SnapshotTextRun {
+    pub(crate) quads: GlyphQuads,
+    pub(crate) bounds: TargetRect,
+    pub(crate) written: usize,
+}
+
+pub(crate) enum SnapshotTextOutcome {
+    Empty,
+    Drawn(SnapshotTextRun),
+    Fallback,
+}
+
+struct SnapshotStyle {
+    number: Option<GlyphStyle>,
+    color: GlyphColor,
+}
+
+struct SnapshotGlyphWriter<'a> {
+    table: &'a GlyphTable,
+    atlas_texels: AtlasTexels,
+    quads: &'a mut Vec<GlyphInstance>,
+    used_slots: &'a mut [u64; GLYPH_TABLE_SLOTS_WORDS],
+    origin: [f32; 2],
+    bounds: GlyphRunBounds,
+    mru_luminance: Option<([u32; 3], TextLuminance)>,
+    missed: bool,
+}
+
+impl SnapshotGlyphWriter<'_> {
+    #[inline]
+    fn luminance(&mut self, color: Color) -> TextLuminance {
+        let rgb = [color.0.to_bits(), color.1.to_bits(), color.2.to_bits()];
+        if let Some((held, luminance)) = self.mru_luminance
+            && held == rgb
+        {
+            return luminance;
+        }
+        let luminance = TextLuminance::of_color(color);
+        self.mru_luminance = Some((rgb, luminance));
+        luminance
+    }
+}
+
+impl DrawAtlasGlyphs for SnapshotGlyphWriter<'_> {
+    type Style = SnapshotStyle;
+
+    #[inline]
+    fn style(&mut self, masks: GlyphMaskKey, color: Color) -> SnapshotStyle {
+        let key = GlyphStyleKey {
+            masks,
+            luminance: self.luminance(color),
+        };
+        let number = self.table.lookup_style(key);
+        if number.is_none() {
+            self.missed = true;
+        }
+        SnapshotStyle {
+            number,
+            color: GlyphColor::of(color),
+        }
+    }
+
+    #[inline]
+    fn draw(
+        &mut self,
+        style: &SnapshotStyle,
+        _typeface: &Typeface,
+        glyph: GlyphId,
+        at: (i32, i32),
+    ) {
+        if self.missed || style.color.is_transparent() {
+            return;
+        }
+        let Some(number) = style.number else {
+            self.missed = true;
+            return;
+        };
+        let Some((slot_index, place)) = self.table.lookup_place(number, glyph) else {
+            self.missed = true;
+            return;
+        };
+        self.used_slots[slot_index >> 6] |= 1u64 << (slot_index & 63);
+        if let Some((pos, quad)) =
+            place.to_quad([at.0, at.1], self.origin, self.atlas_texels, style.color)
+        {
+            self.bounds.add(pos, place.ink);
+            self.quads.push(quad);
+        }
+    }
+}
+
+impl GlyphTableSnapshot<'_> {
+    pub(crate) fn write_plain_text(
+        self,
+        (text_draw, logical): (&TextDraw, (Rect, f32)),
+        (viewport, root_scale): (ViewportUniformParams, f32),
+        quads: &mut Vec<GlyphInstance>,
+        used_slots: &mut [u64; GLYPH_TABLE_SLOTS_WORDS],
+    ) -> SnapshotTextOutcome {
+        if !text_draw.static_motion() {
+            return SnapshotTextOutcome::Fallback;
+        }
+        let (_, raster_rect, _, text_scale, _) =
+            text_raster_geometry_at(text_draw, logical, root_scale);
+        let reach = text_draw.glyph_reach(raster_rect, text_scale);
+        if !reach_within_viewport_and_clip(reach, text_draw.clip(), viewport, root_scale)
+            || text_draw.layout.glyph_count() >= RETAINED_TEXT_GLYPH_RUN_MIN_QUADS
+        {
+            return SnapshotTextOutcome::Fallback;
+        }
+        let origin = [raster_rect.x, raster_rect.y];
+        let start = quads.len();
+        let mut writer = SnapshotGlyphWriter {
+            table: self.table,
+            atlas_texels: self.atlas_texels,
+            quads,
+            used_slots,
+            origin,
+            bounds: GlyphRunBounds::EMPTY,
+            mru_luminance: None,
+            missed: false,
+        };
+        let request = text_draw.raster_request(raster_rect, text_scale);
+        if !draw_solid_text(request, self.hinting, &mut writer) || writer.missed {
+            quads.truncate(start);
+            return SnapshotTextOutcome::Fallback;
+        }
+        let bounds = writer.bounds;
+        let written = quads.len() - start;
+        let covered = bounds.at(origin);
+        if !unclipped_interior_fits(reach, covered, bounds, written, viewport.offset) {
+            quads.truncate(start);
+            return SnapshotTextOutcome::Fallback;
+        }
+        if written == 0 {
+            return SnapshotTextOutcome::Empty;
+        }
+        let at = [origin[0], origin[1], origin[0], origin[1]];
+        SnapshotTextOutcome::Drawn(SnapshotTextRun {
+            quads: GlyphQuads::plain_at(at, viewport.offset),
+            bounds: unclipped_glyph_bounds(covered, viewport.offset),
+            written,
+        })
+    }
+}

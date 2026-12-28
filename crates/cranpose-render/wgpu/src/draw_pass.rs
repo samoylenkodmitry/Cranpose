@@ -48,6 +48,8 @@ mod interiors_first;
 mod mixed_turns;
 mod overlay_batches;
 mod overlay_items;
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+mod parallel_plain_ops;
 mod pass_buffers;
 mod pass_scratch;
 mod retained;
@@ -248,8 +250,21 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             return self.segment_retained_spans(renderer, segment, &run, viewport_rect, scratch);
         }
         self.remaining_shape_records = 0;
+        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        let parallel_plan = (segment.ops.len() >= parallel_plain_ops::MIN_PARALLEL_OPS
+            && segment.composites.is_empty()
+            && segment.scene.shadow_draws().is_empty()
+            && segment.scene.rrect_shadows().is_empty()
+            && segment.scene.images().is_empty())
+        .then(|| self.parallel_plain_ops_plan(renderer, &(0..segment.ops.len()), &run))
+        .flatten();
         if segment.ops.len() == segment.scene.draw_ops().len() {
-            if segment.transform.is_identity()
+            #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+            let reserve_plain = parallel_plan.is_none();
+            #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
+            let reserve_plain = true;
+            if reserve_plain
+                && segment.transform.is_identity()
                 && !renderer.ablation.text
                 && scratch.glyph_instances.needs_plain_reserve()
             {
@@ -266,6 +281,16 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             && segment.scene.rrect_shadows().is_empty()
             && segment.scene.images().is_empty()
         {
+            #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+            if let Some(plan) = parallel_plan {
+                return self.plain_ops_parallel(
+                    (renderer, scratch),
+                    plan,
+                    0..segment.ops.len(),
+                    viewport_rect,
+                    &run,
+                );
+            }
             return self.plain_ops(
                 (renderer, scratch),
                 0..segment.ops.len(),

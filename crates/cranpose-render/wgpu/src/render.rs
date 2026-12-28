@@ -1302,6 +1302,18 @@ impl GpuRenderer {
         )
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn upload_glyph_chunks<C: FrameCommandRecorder>(
+        &self,
+        recorder: &mut C,
+        first: &[GlyphInstance],
+        chunks: &mut PlainGlyphChunks,
+    ) -> BufferUpload {
+        recorder.upload_glyph_chunks(glyph_instance_spec(), &self.device, first, chunks)
+    }
+
     pub(crate) fn upload_turned_glyphs<C: FrameCommandRecorder>(
         &self,
         recorder: &mut C,
@@ -1372,6 +1384,8 @@ pub(crate) mod clip_scissor;
 mod glyph_draws;
 mod glyph_instance;
 pub(crate) mod pipeline_builds;
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+mod plain_glyph_chunks;
 mod stage_telemetry;
 pub(crate) use glyph_draws::{
     GlyphDrawCmd, GlyphDrawStep, GlyphDraws, GlyphInstances, GlyphKind, GlyphQuads, GlyphQuadsSet,
@@ -1384,6 +1398,8 @@ pub(crate) use pipeline_builds::{
     build_for_capture, build_pipeline_logged, create_render_pipeline_logged,
 };
 pub use pipeline_builds::{pipelines_created, pipelines_created_off_frame};
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(crate) use plain_glyph_chunks::{PlainChunksMark, PlainGlyphChunks, PlainGlyphUpload};
 pub(crate) use stage_telemetry::{
     instant_ms, should_log_wgpu_render_stage, timed_stage_ms, timed_stage_start,
 };
@@ -1392,7 +1408,11 @@ pub(crate) use text_resources::TextResources;
 pub(crate) mod admission_gate;
 pub(crate) mod frame_txn;
 mod glyph_atlas;
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(crate) mod glyph_snapshot;
 mod glyph_table;
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(crate) use glyph_table::GLYPH_TABLE_SLOTS_WORDS;
 mod glyph_writer;
 mod landings;
 mod painting;
