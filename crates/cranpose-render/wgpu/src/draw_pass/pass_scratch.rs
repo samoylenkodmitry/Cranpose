@@ -1,6 +1,7 @@
 use super::{
     HeldDraws, SegmentRun,
     batch::{Batch, RetainedGlyphsBatch, RetainedShapesBatch},
+    members::Member,
     retained::{PendingRetained, span_held::SpanHeldDraws},
     unpainted::RunPixels,
 };
@@ -55,6 +56,7 @@ pub(crate) struct PassScratch {
     pub(super) batches: FrameScratch<Batch>,
     pub(super) pipelines: PipelineDemand,
     pub(super) held: HeldDraws,
+    pub(super) members: FrameScratch<Member<'static>>,
     pub(super) unpainted: Vec<RunPixels>,
     pub(crate) meshes: crate::mesh_fallback::PassMeshes,
     pub(super) instant: InstantTriangles,
@@ -118,6 +120,7 @@ impl PassScratch {
         self.retained_shapes.end_frame();
         self.retained_glyphs.end_frame();
         self.held.end_frame();
+        self.members.end_frame();
         if std::mem::take(&mut self.span_held_used) {
             self.span_held_idle = 0;
         } else if self.span_held.is_some() {

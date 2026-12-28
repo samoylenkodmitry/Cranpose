@@ -10,9 +10,9 @@ use cranpose_macros::composable;
 use cranpose_services::{
     AbrVariant, AudioFocus, AudioRole, ClippingConfiguration, Cue, CueAlignment, CueGroup,
     DUCKED_GAIN, FrameTiming, HlsRenditionType, LIP_SYNC_TOLERANCE, LoadControl, ManifestError,
-    MasterClock, MediaCommand, MediaItem, MediaMetadata, MediaProperties, PlaybackParameters,
-    PlaybackState, Player, PlayerBackend, PlayerBackendFactory, PlayerCommand, PlayerError,
-    PlayerEvent, PlayerSink, PlayerState, PositionDiscontinuityReason, RepeatMode,
+    MasterClock, MediaByteSource, MediaCommand, MediaItem, MediaMetadata, MediaProperties,
+    PlaybackParameters, PlaybackState, Player, PlayerBackend, PlayerBackendFactory, PlayerCommand,
+    PlayerError, PlayerEvent, PlayerSink, PlayerState, PositionDiscontinuityReason, RepeatMode,
     SubtitleConfiguration, TrackEntry, TrackFormat, TrackGroup, TrackSelectionOverride,
     TrackSelectionParameters, TrackType, Tracks, VideoSize, current_media_item, parse_dash_mpd,
     parse_hls_master, parse_hls_media, parse_srt, parse_subtitles, parse_webvtt, playback_progress,
@@ -773,6 +773,35 @@ fn media_item_builders_carry_headers_clipping_subtitles_and_bytes() {
     let mem = MediaItem::from_bytes(vec![0_u8, 1, 2, 3], "video/mp4");
     assert_eq!(mem.bytes.as_deref(), Some(&[0_u8, 1, 2, 3][..]));
     assert_eq!(mem.mime_type.as_deref(), Some("video/mp4"));
+}
+
+struct Reel(&'static [u8]);
+
+impl MediaByteSource for Reel {
+    fn size(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, out: &mut [u8], _: Duration) -> std::io::Result<usize> {
+        let at = usize::try_from(offset).expect("an offset");
+        let rest = self.0.get(at..).unwrap_or_default();
+        let len = rest.len().min(out.len());
+        out[..len].copy_from_slice(&rest[..len]);
+        Ok(len)
+    }
+}
+
+#[test]
+fn an_item_of_an_application_source_is_equal_only_to_an_item_of_the_same_source() {
+    let item = MediaItem::from_source(Reel(b"film"), "video/mp4");
+    let mut out = [0; 8];
+
+    let source = item.source.as_ref().expect("a source");
+    assert_eq!(source.size(), 4);
+    assert_eq!(source.read_at(1, &mut out, Duration::ZERO).ok(), Some(3));
+    assert_eq!(&out[..3], b"ilm");
+    assert_eq!(item, item.clone());
+    assert_ne!(item, MediaItem::from_source(Reel(b"film"), "video/mp4"));
 }
 
 #[test]

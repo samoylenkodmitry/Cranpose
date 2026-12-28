@@ -298,10 +298,10 @@ pub use launcher::{
 };
 pub use media::{
     AudioFocus, ClippingConfiguration, DUCKED_GAIN, EqualizerBand, EqualizerSettings, MediaArtwork,
-    MediaCapabilities, MediaCommand, MediaError, MediaItem, MediaMetadata, MediaObserver,
-    MediaPlayer, MediaPlayerRef, MediaSamples, MediaSourceHandle, MediaSourceOpener,
-    MediaSourceOpenerRef, OCTAVE_BAND_CENTERS_HZ, PlaybackProgress, PlaybackState,
-    SubtitleConfiguration, audio_focus, clear_platform_media_player,
+    MediaByteSource, MediaByteSourceRef, MediaCapabilities, MediaCommand, MediaError, MediaItem,
+    MediaMetadata, MediaObserver, MediaPlayer, MediaPlayerRef, MediaSamples, MediaSourceHandle,
+    MediaSourceOpener, MediaSourceOpenerRef, OCTAVE_BAND_CENTERS_HZ, PlaybackProgress,
+    PlaybackState, SubtitleConfiguration, audio_focus, clear_platform_media_player,
     clear_platform_media_source_opener, current_media_item, dropped_media_samples,
     latest_media_samples, media_capabilities, media_equalizer, media_equalizer_bands,
     media_playback_supported, media_player, media_volume, observe_audio_focus,

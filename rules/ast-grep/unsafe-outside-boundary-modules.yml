@@ -133,6 +133,7 @@ ignores:
   - crates/cranpose/src/apple/player.rs
   - crates/cranpose/src/apple/player_media.rs
   - crates/cranpose/src/apple/player_route.rs
+  - crates/cranpose/src/apple/player_source.rs
   - crates/cranpose/src/apple/wearable.rs
   - crates/cranpose/src/desktop/accessibility.rs
   - crates/cranpose/src/desktop/media_controls/macos.rs

@@ -89,6 +89,8 @@ pub(crate) mod player;
 mod player_media;
 #[cfg(all(feature = "video", feature = "ios", target_os = "ios"))]
 mod player_route;
+#[cfg(all(feature = "video", any(target_os = "macos", target_os = "ios")))]
+mod player_source;
 #[cfg(all(
     feature = "screen-capture-desktop",
     feature = "desktop-shell",
