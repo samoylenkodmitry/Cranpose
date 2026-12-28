@@ -21,6 +21,8 @@ pub(crate) struct FallbackChain<'a> {
     // Whether the links differ in how well their Han characters suit the
     // text's language.
     ranks_han: bool,
+    // Called when no link maps a non-ignorable character.
+    missing_glyph: Option<fn(char)>,
 }
 
 // A typeface of a chain, and how early Han characters go to it: the highest
@@ -41,7 +43,10 @@ struct Link<'a> {
 }
 
 impl<'a> FallbackChain<'a> {
-    pub(crate) fn new(faces: impl Iterator<Item = ChainFace<'a>>) -> Self {
+    pub(crate) fn new(
+        faces: impl Iterator<Item = ChainFace<'a>>,
+        missing_glyph: Option<fn(char)>,
+    ) -> Self {
         let links: SmallVec<[Link<'a>; 8]> = faces
             .map(|face| Link {
                 typeface: face.index,
@@ -53,6 +58,7 @@ impl<'a> FallbackChain<'a> {
         Self {
             ranks_han: links.iter().any(|link| link.han_rank != links[0].han_rank),
             links,
+            missing_glyph,
         }
     }
 
@@ -153,16 +159,18 @@ impl Split<'_, '_> {
         };
         let needed: SmallVec<[char; 8]> =
             cluster.chars().filter(|&ch| !needs_no_glyph(ch)).collect();
-        if let Some(moved) = self.chain.pick(&needed, wants_color(cluster))
-            && moved != run.link
-        {
-            if run.start < self.cluster_start {
-                visit(run.start..self.cluster_start, links[run.link].typeface);
+        if let Some(moved) = self.chain.pick(&needed, wants_color(cluster)) {
+            if moved != run.link {
+                if run.start < self.cluster_start {
+                    visit(run.start..self.cluster_start, links[run.link].typeface);
+                }
+                self.run = Some(Run {
+                    start: self.cluster_start,
+                    link: moved,
+                });
             }
-            self.run = Some(Run {
-                start: self.cluster_start,
-                link: moved,
-            });
+        } else {
+            report_missing(self.chain.missing_glyph, ch);
         }
     }
 
@@ -191,17 +199,26 @@ impl Split<'_, '_> {
             _ => asks_presentation(ch),
         };
         let needed = [ch];
-        let link = self
+        let picked = self
             .chain
-            .pick(if ignorable { &[] } else { &needed }, wants_color)
-            .or_else(|| run.map(|run| run.link))
-            .unwrap_or(0);
+            .pick(if ignorable { &[] } else { &needed }, wants_color);
+        if picked.is_none() && !ignorable {
+            report_missing(self.chain.missing_glyph, ch);
+        }
+        let link = picked.or_else(|| run.map(|run| run.link)).unwrap_or(0);
         if run.is_none_or(|run| run.link != link) {
             if let Some(run) = run {
                 visit(run.start..at, self.chain.links[run.link].typeface);
             }
             self.run = Some(Run { start: at, link });
         }
+    }
+}
+
+#[inline(never)]
+fn report_missing(handler: Option<fn(char)>, ch: char) {
+    if let Some(handler) = handler {
+        handler(ch);
     }
 }
 
