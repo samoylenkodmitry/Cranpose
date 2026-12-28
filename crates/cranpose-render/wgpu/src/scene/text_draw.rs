@@ -341,7 +341,7 @@ impl TextDraw {
 
     #[inline]
     pub(crate) fn clip(&self) -> Option<Rect> {
-        ((self.flags & TEXT_FLAG_HAS_CLIP) != 0).then(|| self.clip_rect)
+        ((self.flags & TEXT_FLAG_HAS_CLIP) != 0).then_some(self.clip_rect)
     }
 
     pub(crate) fn set_clip(&mut self, clip: Option<Rect>) {
