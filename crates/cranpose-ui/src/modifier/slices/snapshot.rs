@@ -19,6 +19,7 @@ use crate::{
     modifier::{
         Modifier,
         offset::{OffsetPxNode, OffsetReads},
+        own_indication::OwnIndicationNode,
         scroll::{MotionContextAnimatedNode, TranslatedContentContextNode},
     },
     modifier_nodes::{
@@ -183,7 +184,7 @@ pub(super) fn collect_modifier_slices_into(
     }
 
     let mut backgrounds = Backgrounds::default();
-    let mut indication: Option<IndicationSite> = None;
+    let mut indication = Indications::default();
     let mut layers = LayerTrack::default();
     let mut padding = EdgeInsets::default();
     // The layout nodes walked so far: the index of the coordinator the next
@@ -246,6 +247,7 @@ pub(super) fn collect_modifier_slices_into(
 
     // Room for the indication and backgrounds at once so pushing the
     // indication does not spill to capacity 2 right before backgrounds grow it.
+    let indication = indication.shown();
     let trailing = usize::from(indication.is_some()) + backgrounds.slots.len();
     if trailing > 0 {
         slices.primary.reserve_draws_exact(trailing);
@@ -614,6 +616,20 @@ struct IndicationSite {
     own: CoordinatorRect,
 }
 
+// The indication of the last clickable of a chain, and whether the chain shows
+// its press by itself.
+#[derive(Default)]
+struct Indications {
+    site: Option<IndicationSite>,
+    own: bool,
+}
+
+impl Indications {
+    fn shown(self) -> Option<IndicationSite> {
+        self.site.filter(|_| !self.own)
+    }
+}
+
 impl IndicationSite {
     // Draws the chain's indication over the control's surface, in front of its
     // content.
@@ -639,7 +655,7 @@ fn collect_draw_node(
     node: &dyn ModifierNode,
     site: PlainSite<'_>,
     slices: &mut ModifierNodeSlices,
-    indication: &mut Option<IndicationSite>,
+    indication: &mut Indications,
     layers: &mut LayerTrack,
 ) {
     let any = node.as_any();
@@ -658,10 +674,13 @@ fn collect_draw_node(
         }
         return;
     } else if let Some(clickable) = as_kind::<ClickableNode>(any, kind) {
-        *indication = Some(IndicationSite {
+        indication.site = Some(IndicationSite {
             look: clickable.look(),
             own: site.coordinator(),
         });
+    } else if kind == TypeId::of::<OwnIndicationNode>() {
+        indication.own = true;
+        return;
     } else if let Some(z_index_node) = as_kind::<crate::modifier::z_index::ZIndexNode>(any, kind) {
         slices.rare_mut().z_index += z_index_node.z_index();
     } else if let Some(offset_node) = as_kind::<OffsetPxNode>(any, kind) {

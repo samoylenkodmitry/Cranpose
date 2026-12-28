@@ -1,11 +1,10 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     rc::Rc,
     sync::{Once, OnceLock},
 };
 
-use cranpose_animation::{Animatable, AnimationType, spring};
-use cranpose_core::{RuntimeHandle, State, remember, with_current_composer};
+use cranpose_core::{State, remember, with_current_composer};
 use cranpose_foundation::{PointerId, SemanticsCustomAction, SemanticsWidgetRole};
 use cranpose_macros::composable;
 use cranpose_services::{HapticFeedback, default_haptics};
@@ -17,6 +16,7 @@ use cranpose_ui_graphics::{GraphicsLayer, Point, RenderEffect, RuntimeShader, Si
 use cranpose_ui_layout::Alignment;
 
 use crate::{
+    glass_touch::{Contact, growth_of, leaning},
     material::{Glass, GlassDynamics, LiquidModifierExt},
     motion::Press,
 };
@@ -86,68 +86,6 @@ fn contact_lighting(
     Some(RenderEffect::runtime_shader(shader))
 }
 
-struct Contact {
-    runtime: RuntimeHandle,
-    channels: RefCell<[Animatable<f32>; 4]>,
-    origin: Cell<(f32, f32)>,
-}
-
-impl Contact {
-    fn new(runtime: RuntimeHandle) -> Self {
-        Self {
-            channels: RefCell::new(std::array::from_fn(|_| {
-                Animatable::new(0.0, runtime.clone())
-            })),
-            runtime,
-            origin: Cell::new((0.0, 0.0)),
-        }
-    }
-
-    fn target(&self, channel: usize, value: f32, animation: AnimationType, time: Option<u64>) {
-        crate::motion::retarget(
-            &mut self.channels.borrow_mut()[channel],
-            value,
-            animation,
-            time.or_else(|| self.runtime.last_frame_time_nanos()),
-        );
-    }
-
-    fn pressed(&self, press: Press, time: Option<u64>) {
-        let down = press.is_down();
-        let geometry = if down {
-            spring(0.65, 625.0).with_delay(28)
-        } else {
-            spring(0.38, 250.0)
-        };
-        self.target(0, f32::from(down), geometry, time);
-        self.target(
-            1,
-            f32::from(down),
-            spring(1.0, if down { 4000.0 } else { 160.0 }),
-            time,
-        );
-        if !down {
-            self.moved(0.0, 0.0, time);
-        }
-    }
-
-    fn moved(&self, x: f32, y: f32, time: Option<u64>) {
-        self.target(2, x, spring(1.0, 400.0), time);
-        self.target(3, y, spring(1.0, 400.0), time);
-    }
-
-    // Where the press went down on a surface of `size`.
-    fn began(&self, size: Size) -> Point {
-        let (x, y) = self.origin.get();
-        Point::new(size.width * 0.5 + x, size.height * 0.5 + y)
-    }
-
-    fn states(&self) -> [State<f32>; 4] {
-        let channels = self.channels.borrow();
-        std::array::from_fn(|index| channels[index].state())
-    }
-}
-
 #[composable]
 pub(super) fn FloatingButtonSurface(
     material: Option<Glass>,
@@ -213,28 +151,12 @@ pub(super) fn FloatingSurface(
     }
     let transform = Modifier::empty().graphics_layer(move || {
         let size = scale_size.get();
-        let lift = if size.width > 0.0 {
-            1.0 + 16.0 * progress.get() / size.width
-        } else {
-            1.0
-        };
-        let dx = x.get();
-        let dy = y.get();
-        let distance = dx.hypot(dy);
-        let strain = 0.025 * (distance / 60.0).min(1.0).powi(2) * progress.get();
-        let direction = if distance > 0.0 {
-            (dx / distance, dy / distance)
-        } else {
-            (0.0, 0.0)
-        };
-        let axial = strain * (direction.0 * direction.0 - direction.1 * direction.1);
-        GraphicsLayer {
-            scale_x: lift * (1.0 + axial),
-            scale_y: lift * (1.0 - axial),
-            translation_x: size.width * lift * strain * direction.0,
-            translation_y: size.height * lift * strain * direction.1,
-            ..Default::default()
-        }
+        leaning(
+            size,
+            growth_of(size.width),
+            progress.get(),
+            (x.get(), y.get()),
+        )
     });
     let content = if native_lighting {
         let source_size = Rc::clone(&content_size);

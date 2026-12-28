@@ -88,6 +88,7 @@ macro_rules! runtime_shader_identity {
 
 pub mod alpha_mask;
 mod app_wgsl;
+pub mod backdrop_ink;
 mod blurred_edge_treatment;
 mod brush;
 mod brush_sampler;

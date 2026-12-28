@@ -349,3 +349,16 @@ fn a_late_frame_or_mouse_press_inside_a_scroll_container_shows_without_extra_wai
     );
     assert_eq!((clicks.get(), fills(&slices).len()), (2, 1));
 }
+
+#[test]
+fn a_control_that_shows_its_own_press_draws_no_indication() {
+    let _app_context = crate::render_state::app_context_test_scope();
+    for modifier in [
+        Modifier::empty().own_indication().clickable(|_| {}),
+        Modifier::empty().clickable(|_| {}).own_indication(),
+    ] {
+        let slices = collect_slices_from_modifier(&modifier);
+        slices.dispatch_pointer_event(event(PointerEventKind::Down, 20.0, PointerSource::Mouse));
+        assert_eq!(fills(&slices), []);
+    }
+}
