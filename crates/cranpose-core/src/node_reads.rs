@@ -244,20 +244,24 @@ impl NodeReads {
     }
 
     fn changed(&self, modified: &[Rc<dyn StateObject>]) {
+        let own = self.own_writes.get();
         let mut reached: SmallVec<[NodeId; 4]> = SmallVec::new();
         {
             let by_state = self.by_state.borrow();
+            let by_node = self.by_node.borrow();
+            let pass = self.pass.get();
             for state in modified {
-                if let Some(nodes) = by_state.get(&state.object_id()) {
-                    reached.extend(nodes.iter().copied());
+                for node in by_state.get(&state.object_id()).into_iter().flatten() {
+                    if !own || by_node.get(node).is_some_and(|run| run.pass != pass) {
+                        reached.push(*node);
+                    }
                 }
             }
         }
-        if self.own_writes.get() {
-            self.keep_those_the_pass_left_out(&mut reached);
-            self.outran.set(self.outran.get() || !reached.is_empty());
-        }
         if !reached.is_empty() {
+            if own {
+                self.outran.set(true);
+            }
             (self.on_changed)(&reached);
         }
     }
@@ -267,11 +271,5 @@ impl NodeReads {
     #[inline]
     pub fn take_outran(&self) -> bool {
         self.outran.get() && self.outran.replace(false)
-    }
-
-    fn keep_those_the_pass_left_out(&self, nodes: &mut SmallVec<[NodeId; 4]>) {
-        let by_node = self.by_node.borrow();
-        let pass = self.pass.get();
-        nodes.retain(|node| by_node.get(node).is_some_and(|run| run.pass != pass));
     }
 }
