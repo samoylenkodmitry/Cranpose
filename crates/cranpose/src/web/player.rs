@@ -17,7 +17,7 @@ use cranpose_services::{
     parse_subtitles, set_platform_player_factory,
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use wasm_bindgen_futures::{JsFuture, spawn_local};
+use wasm_bindgen_futures::JsFuture;
 use web_sys::HtmlVideoElement;
 
 use super::{
@@ -166,7 +166,7 @@ impl PlayerBackend for WebPlayerBackend {
         if !item.subtitle_configurations.is_empty() {
             let subs = item.subtitle_configurations.clone();
             let headers = item.headers.clone();
-            spawn_local(async move {
+            super::task::spawn(async move {
                 load_sidecar_subtitles(id, generation, subs, headers).await;
             });
         }
@@ -195,7 +195,7 @@ impl PlayerBackend for WebPlayerBackend {
                     .is_empty();
             if !native_hls {
                 with_session(id, |session| session.active_mse = true);
-                spawn_local(async move {
+                super::task::spawn(async move {
                     run_mse_stream(id, generation, video, item, kind, load_control, sink).await;
                 });
                 return;
@@ -205,7 +205,7 @@ impl PlayerBackend for WebPlayerBackend {
         if !item.headers.is_empty() {
             let uri = item.uri;
             let headers = item.headers;
-            spawn_local(async move {
+            super::task::spawn(async move {
                 match fetch_blob_url(&uri, &headers).await {
                     Ok(url) => {
                         if !is_generation_alive(id, generation) {
@@ -241,7 +241,7 @@ impl PlayerBackend for WebPlayerBackend {
         .flatten();
         schedule_video_frame_callback(id);
         if let Some(promise) = promise {
-            spawn_local(async move {
+            super::task::spawn(async move {
                 if let Err(err) = JsFuture::from(promise).await {
                     log::debug!("cranpose web player: browser refused play(): {err:?}");
                 }
@@ -490,7 +490,7 @@ fn on_loaded_metadata(id: u64) {
     publish_tracks(id);
     sync_progress_and_cues(id);
     if let Some(promise) = play_promise {
-        spawn_local(async move {
+        super::task::spawn(async move {
             let _ = JsFuture::from(promise).await;
         });
     }
@@ -530,7 +530,7 @@ fn on_can_play(id: u64) {
         sink.set_loading(false);
         sink.set_playback_state(PlayerState::Ready);
         if let Some(promise) = play_promise {
-            spawn_local(async move {
+            super::task::spawn(async move {
                 let _ = JsFuture::from(promise).await;
             });
         }

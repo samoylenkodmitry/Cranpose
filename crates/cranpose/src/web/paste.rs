@@ -3,7 +3,6 @@ use std::{cell::RefCell, rc::Rc};
 use cranpose_app_shell::AppShell;
 use cranpose_services::{ClipboardData, has_clipboard_paste_observers, publish_clipboard_paste};
 use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::spawn_local;
 use web_sys::{ClipboardEvent, DataTransfer};
 
 use super::{
@@ -59,7 +58,7 @@ pub(super) fn handle(
             .map_or_default(|raw| parse_uri_list(&raw)),
     };
     let request_frame = Rc::clone(request_frame);
-    spawn_local(async move {
+    super::task::spawn(async move {
         for file in files {
             data.items.extend(read_dropped_file(file).await);
         }
