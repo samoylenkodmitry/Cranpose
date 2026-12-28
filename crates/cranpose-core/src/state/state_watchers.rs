@@ -9,8 +9,11 @@ use smallvec::SmallVec;
 
 use super::Subscribers;
 use crate::{
-    RecomposeScope, RecomposeScopeInner, RuntimeHandle, ScopeId, StateId, collections::WordHasher,
-    debug_trace::debug_record_scope_invalidation, runtime::StateArena, with_current_composer_opt,
+    RecomposeScope, RecomposeScopeInner, RuntimeHandle, ScopeId, StateId,
+    collections::WordHasher,
+    debug_trace::debug_record_scope_invalidation,
+    runtime::{InvalidationBatch, StateArena},
+    with_current_composer_opt,
 };
 
 // How many readers a state invalidates from a list on the stack.
@@ -371,12 +374,17 @@ impl StateWatchers {
     }
 
     fn invalidate_each(&self, live: &[RecomposeScope], type_name: &'static str) {
+        if live.is_empty() {
+            return;
+        }
+        let mut batch = InvalidationBatch::new(&self.runtime);
+        let state_id = self.state_id.get();
         for watcher in live {
-            debug_record_scope_invalidation(watcher.id(), self.state_id.get(), type_name);
-            if let Some(state_id) = self.state_id.get() {
-                watcher.invalidate_from_state(state_id);
+            debug_record_scope_invalidation(watcher.id(), state_id, type_name);
+            if let Some(state_id) = state_id {
+                watcher.invalidate_from_state_with(state_id, batch.as_mut());
             } else {
-                watcher.invalidate();
+                watcher.invalidate_with(batch.as_mut());
             }
         }
     }
