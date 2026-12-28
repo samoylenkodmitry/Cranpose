@@ -54,6 +54,10 @@ mod linux {
     #[test]
     #[ignore = "runs in a child process of each case below"]
     fn report_drivers() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the parent test passes the child a private driver directory"
+        )]
         if let Some(home) = std::env::var_os("CRANPOSE_TEST_CONCURRENT_VULKAN") {
             open_together(&Path::new(&home).join("vulkan"));
         }
@@ -220,7 +224,7 @@ mod linux {
             ("CRANPOSE_TEST_CONCURRENT_VULKAN", &hardware.0),
         ]);
         assert_eq!(report.adapter_types, ["Cpu"], "the loader finds lavapipe");
-        assert!(report.lavapipe_loaded());
+        assert!(report.lavapipe_loaded(), "the loader mapped lavapipe");
     }
 
     fn open_together(link: &Path) {
@@ -238,11 +242,18 @@ mod linux {
             (open(), other.join().expect("the concurrent instance"))
         });
         let expected = adapter_types(&first);
-        assert_eq!(adapter_types(&second), expected);
+        assert_eq!(adapter_types(&second), expected, "concurrent opens agree");
         drop((first, second));
         fs::remove_file(link).expect("unlink the private driver directory");
-        assert_eq!(adapter_types(&vulkan_instance()), expected);
-        assert!(wgpu::hal::vulkan::load_drivers_through_loader());
+        assert_eq!(
+            adapter_types(&vulkan_instance()),
+            expected,
+            "the third instance keeps the original drivers"
+        );
+        assert!(
+            wgpu::hal::vulkan::load_drivers_through_loader(),
+            "the process loaded its hardware drivers directly"
+        );
     }
 
     fn lavapipe_only(name: &str, manifest: &Path) -> Scratch {
