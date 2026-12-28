@@ -1928,10 +1928,10 @@ robot-linux classes="all": (robot-gpu classes) (robot-captures classes)
 # The half of the Linux suite a pull request waits for.
 robot-linux-fast: robot-gpu-fast
 
-# The MPRIS player a desktop app publishes, read and driven over a disposable
-# session bus.
-mpris:
-    dbus-run-session -- cargo test --profile ci -p cranpose --no-default-features --features desktop,renderer-wgpu,media,embedded-default-font --lib media_controls -- --include-ignored
+# The MPRIS player and the tray icon that a desktop app publishes, read and
+# driven over a disposable session bus.
+session-bus:
+    dbus-run-session -- cargo test --profile ci -p cranpose --no-default-features --features desktop,renderer-wgpu,media,desktop-menus,embedded-default-font --lib -- --include-ignored media_controls menus::tray
 
 # The Linux screenshot backend's PNG writer and its cut of a desktop portal
 # picture.

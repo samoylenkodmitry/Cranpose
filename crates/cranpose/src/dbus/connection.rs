@@ -172,7 +172,13 @@ impl Connection {
         Ok(())
     }
 
-    fn send_call(&self, to: Destination<'_>, member: &str, body: Body) -> Result<u32, BusError> {
+    // Calls `member` and leaves the reply among the messages of `next`.
+    pub(crate) fn send_call(
+        &self,
+        to: Destination<'_>,
+        member: &str,
+        body: Body,
+    ) -> Result<u32, BusError> {
         let mut call = Message::signal(to.path, to.interface, member, body);
         call.kind = Kind::Call;
         call.wants_reply = true;
