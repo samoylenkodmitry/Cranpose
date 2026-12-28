@@ -48,6 +48,8 @@ pub struct FontFamilyResolver {
     // a new resolver is built at the same address without `forget_faces`.
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     id: usize,
+    // Optional callback invoked when no typeface covers a non-ignorable character.
+    missing_glyph: Option<fn(char)>,
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
@@ -126,6 +128,7 @@ impl FontFamilyResolver {
             families: families.into_boxed_slice(),
             #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
             id: NEXT_RESOLVER_ID.fetch_add(1, AtomicOrdering::Relaxed),
+            missing_glyph: None,
         }
     }
 
@@ -135,6 +138,15 @@ impl FontFamilyResolver {
         self.id
     }
 
+    /// Registers a callback invoked whenever fallback resolution encounters a
+    /// non-ignorable character that none of the loaded typefaces cover.
+    ///
+    /// Hosts can use this hook to lazily install platform fallback fonts on
+    /// demand without loading unused scripts at startup.
+    pub fn with_missing_glyph_handler(mut self, handler: fn(char)) -> Self {
+        self.missing_glyph = Some(handler);
+        self
+    }
     /// Every typeface, grouped by family.
     pub fn typefaces(&self) -> &[Typeface] {
         &self.typefaces
@@ -203,7 +215,7 @@ impl FontFamilyResolver {
         }
         let primary = self.primary(request)?;
         let primary_face = &self.typefaces[primary];
-        (self.typefaces.len() == 1
+        ((self.typefaces.len() == 1 && self.missing_glyph.is_none())
             || (!primary_face.is_color()
                 && draws_plainly(primary_face.coverage(), text)
                 && language.is_none_or(|language| {
@@ -286,6 +298,7 @@ impl FontFamilyResolver {
                         }
                     })
                 }),
+            self.missing_glyph,
         )
     }
 

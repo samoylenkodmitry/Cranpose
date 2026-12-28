@@ -1055,9 +1055,6 @@ global-hotkey = { version = "0.11", default-features = false, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { version = "0.19.0", optional = true }
-# The tray as a StatusNotifierItem over D-Bus (`ksni`): no GTK main loop.
-tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"], optional = true }
-muda = { version = "0.22.2", default-features = false, features = ["snapshot"], optional = true }
 global-hotkey = { version = "0.11", default-features = false, optional = true }
 
 [dev-dependencies]
@@ -1149,6 +1146,12 @@ harness = false
 name = "x11_startup_origin"
 path = "tests/x11_startup_origin.rs"
 required-features = ["desktop-x11", "renderer-wgpu", "robot"]
+harness = false
+
+[[test]]
+name = "x11_uncovered_window"
+path = "tests/x11_uncovered_window.rs"
+required-features = ["desktop-x11", "renderer-wgpu"]
 harness = false
 
 [[test]]

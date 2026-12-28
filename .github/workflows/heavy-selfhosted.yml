@@ -266,9 +266,9 @@ jobs:
         shell: bash --noprofile --norc -eo pipefail {0}
         run: just robot-linux-fast
 
-      - name: Check the MPRIS player over a session bus
+      - name: Check the MPRIS player and the tray icon over a session bus
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
-        run: just mpris
+        run: just session-bus
 
       - name: Check the Linux screenshot backend
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'

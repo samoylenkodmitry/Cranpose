@@ -611,3 +611,73 @@ fn deforming_mesh_with_shared_indices_skips_index_reupload_and_renders_new_shape
         "reusing indices via Mesh::with_vertices must skip uploading the {index_bytes}-byte index buffer"
     );
 }
+
+#[test]
+fn a_scene_of_many_meshes_uploads_each_mesh_once() {
+    const MESHES: usize = 80;
+    let (_lock, renderer) = support::headless_renderer_parts().expect("headless renderer");
+    let turn_cell: Rc<RefCell<Option<MutableState<f32>>>> = Rc::new(RefCell::new(None));
+    let turn_for_app = Rc::clone(&turn_cell);
+    let mut shell = AppShell::new(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        move || {
+            let turn = rememberMutableStateOf(|| 0.0_f32);
+            *turn_for_app.borrow_mut() = Some(turn);
+            let meshes = remember(|| {
+                (0..MESHES)
+                    .map(|_| Arc::new(Mesh::sphere(32, 32)))
+                    .collect::<Rc<[_]>>()
+            })
+            .with(Rc::clone);
+            Box(scene_modifier(), BoxSpec::default(), move || {
+                for mesh in meshes.iter() {
+                    let mesh = Arc::clone(mesh);
+                    Box(
+                        Modifier::empty()
+                            .size_points(8.0, 8.0)
+                            .mesh_surface(move || MeshSurface {
+                                mesh: Arc::clone(&mesh),
+                                transform: plane_transform(turn.value()),
+                                material: Material::Lit,
+                                casts_shadow: false,
+                                solid: true,
+                            })
+                            .background(Color::WHITE),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                }
+            });
+        },
+    );
+    shell.set_viewport(WIDTH as f32, HEIGHT as f32);
+    shell.set_buffer_size(WIDTH, HEIGHT);
+    let mut upload_at = |turn: f32| {
+        turn_cell.borrow().expect("turn state").set(turn);
+        shell.update();
+        shell
+            .renderer()
+            .capture_frame(WIDTH, HEIGHT)
+            .expect("capture");
+        shell
+            .renderer()
+            .last_frame_stats()
+            .expect("frame stats")
+            .upload_bytes
+    };
+
+    let first = upload_at(0.1);
+    upload_at(0.2);
+    let moved = upload_at(0.3);
+
+    let vertices = (MESHES * Mesh::sphere(32, 32).positions().len() * 32) as u64;
+    assert!(
+        first >= vertices,
+        "the first frame uploads every mesh: {first} of {vertices} bytes"
+    );
+    assert!(
+        moved * 20 < vertices,
+        "a frame that only turns the meshes must not send their {vertices} bytes again, sent {moved}"
+    );
+}
