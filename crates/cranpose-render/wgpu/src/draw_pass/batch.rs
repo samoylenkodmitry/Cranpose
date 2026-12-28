@@ -171,6 +171,23 @@ impl Batch {
         }
     }
 
+    // The scissor that holds all of its pixels, or `None` for one that may draw
+    // anywhere.
+    pub(super) fn scissor(&self, cmds: PassCmds<'_>) -> Option<TargetRect> {
+        match self {
+            Self::StoreRun { scissor, .. }
+            | Self::Arena { scissor, .. }
+            | Self::Images { scissor, .. }
+            | Self::Glyphs { scissor, .. }
+            | Self::Shadows { scissor, .. } => *scissor,
+            Self::RetainedShapes(index) => cmds.retained_shapes[*index as usize].scissor,
+            Self::RetainedGlyphs(index) => cmds.retained_glyphs[*index as usize].scissor,
+            Self::Composite(..) | Self::Shader(..) | Self::Projective(..) | Self::Instant(..) => {
+                None
+            }
+        }
+    }
+
     pub(super) fn kind(&self) -> DrawKind {
         match self {
             Self::StoreRun { .. } | Self::Arena { .. } | Self::RetainedShapes(_) => {
