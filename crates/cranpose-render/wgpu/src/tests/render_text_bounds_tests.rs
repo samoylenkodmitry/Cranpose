@@ -185,7 +185,7 @@ fn cut_viewport(transform: SegmentTransform) -> ViewportUniformParams {
 fn a_text_its_clip_leaves_whole_is_cut_at_its_own_scissor() {
     // Its scissor is its draw rect: a last line's descenders past it are cut
     // as the scissor would cut them, so the text needs no scissor to draw.
-    let viewport = cut_viewport(SegmentTransform::IDENTITY);
+    let viewport = cut_viewport(SegmentTransform::Identity);
     for clip in [
         None,
         Some(Rect {
@@ -214,7 +214,7 @@ fn an_unturned_text_is_cut_at_its_scissor_s_pixel_edges() {
         glyph_cut_edges(
             Some(clip),
             (7, 5, 40, 13),
-            cut_viewport(SegmentTransform::IDENTITY),
+            cut_viewport(SegmentTransform::Identity),
             1.0
         ),
         Some([10.0, 10.0, 50.0, 23.0]),

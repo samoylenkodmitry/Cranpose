@@ -240,74 +240,31 @@ pub(crate) fn axis_aligned_quad_rect(dest_quad: [[f32; 2]; 4]) -> Option<Rect> {
     })
 }
 
-/// Where a segment's device space lands in the device space of the target
-/// it draws into: an invertible affine map, with the inverse the shape stage
-/// maps fragments back through. Only a layer drawn in place under its rigid
-/// transform moves its segments; every other segment keeps the identity,
-/// and every consumer takes its untransformed arithmetic for that.
+// Where a segment's device space lands in the device space of the target it
+// draws into. Only a layer drawn in place under its rigid transform moves its
+// segments. A pass asks for each draw whether its segment stays where it is, so
+// that answer is the variant.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SegmentTransform {
+pub(crate) enum SegmentTransform {
+    Identity,
+    Moved(AffineMap),
+}
+
+// An invertible affine map, with the inverse the shape stage maps fragments
+// back through.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AffineMap {
     linear: [f32; 4],
     translation: [f32; 2],
     inverse: [f32; 4],
 }
 
-impl SegmentTransform {
-    pub(crate) const IDENTITY: Self = Self {
+impl AffineMap {
+    const IDENTITY: Self = Self {
         linear: [1.0, 0.0, 0.0, 1.0],
         translation: [0.0, 0.0],
         inverse: [1.0, 0.0, 0.0, 1.0],
     };
-
-    /// The map `p -> linear * p + translation`, `linear` row-major; `None`
-    /// when `linear` is singular.
-    pub(crate) fn affine(linear: [f32; 4], translation: [f32; 2]) -> Option<Self> {
-        let [a, b, c, d] = linear;
-        let determinant = a * d - b * c;
-        if !determinant.is_finite() || determinant.abs() <= f32::EPSILON {
-            return None;
-        }
-        let reciprocal = 1.0 / determinant;
-        Some(Self {
-            linear,
-            translation,
-            inverse: [
-                d * reciprocal,
-                -b * reciprocal,
-                -c * reciprocal,
-                a * reciprocal,
-            ],
-        })
-    }
-
-    pub(crate) fn is_identity(self) -> bool {
-        self == Self::IDENTITY
-    }
-
-    // Whether the map turns or skews the edges of an upright rect.
-    pub(crate) fn slants(self) -> bool {
-        self.linear[1] != 0.0 || self.linear[2] != 0.0
-    }
-
-    pub(crate) fn bits(self) -> [u32; 6] {
-        [
-            self.linear[0].to_bits(),
-            self.linear[1].to_bits(),
-            self.linear[2].to_bits(),
-            self.linear[3].to_bits(),
-            self.translation[0].to_bits(),
-            self.translation[1].to_bits(),
-        ]
-    }
-
-    /// `self` applied first, then `outer`.
-    pub(crate) fn then(self, outer: Self) -> Self {
-        Self {
-            linear: multiply_linear(outer.linear, self.linear),
-            translation: outer.map(self.translation),
-            inverse: multiply_linear(self.inverse, outer.inverse),
-        }
-    }
 
     fn map(self, [x, y]: [f32; 2]) -> [f32; 2] {
         let [a, b, c, d] = self.linear;
@@ -322,21 +279,90 @@ impl SegmentTransform {
         let (x, y) = (x - self.translation[0], y - self.translation[1]);
         [a * x + b * y, c * x + d * y]
     }
+}
 
-    /// The target-space bounds of a rect of the segment's device space.
+impl From<AffineMap> for SegmentTransform {
+    fn from(map: AffineMap) -> Self {
+        if map == AffineMap::IDENTITY {
+            Self::Identity
+        } else {
+            Self::Moved(map)
+        }
+    }
+}
+
+impl SegmentTransform {
+    // The map `p -> linear * p + translation`, `linear` row-major; `None`
+    // when `linear` is singular.
+    pub(crate) fn affine(linear: [f32; 4], translation: [f32; 2]) -> Option<Self> {
+        let [a, b, c, d] = linear;
+        let determinant = a * d - b * c;
+        if !determinant.is_finite() || determinant.abs() <= f32::EPSILON {
+            return None;
+        }
+        let reciprocal = 1.0 / determinant;
+        Some(Self::from(AffineMap {
+            linear,
+            translation,
+            inverse: [
+                d * reciprocal,
+                -b * reciprocal,
+                -c * reciprocal,
+                a * reciprocal,
+            ],
+        }))
+    }
+
+    pub(crate) fn is_identity(self) -> bool {
+        matches!(self, Self::Identity)
+    }
+
+    // Whether the map turns or skews the edges of an upright rect.
+    pub(crate) fn slants(self) -> bool {
+        matches!(self, Self::Moved(map) if map.linear[1] != 0.0 || map.linear[2] != 0.0)
+    }
+
+    pub(crate) fn bits(self) -> [u32; 6] {
+        let ([a, b, c, d], [x, y], _) = self.uniform_parts();
+        [a, b, c, d, x, y].map(f32::to_bits)
+    }
+
+    // `self` applied first, then `outer`.
+    pub(crate) fn then(self, outer: Self) -> Self {
+        match (self, outer) {
+            (Self::Identity, other) | (other, Self::Identity) => other,
+            (Self::Moved(inner), Self::Moved(outer)) => Self::from(AffineMap {
+                linear: multiply_linear(outer.linear, inner.linear),
+                translation: outer.map(inner.translation),
+                inverse: multiply_linear(inner.inverse, outer.inverse),
+            }),
+        }
+    }
+
+    // The target-space bounds of a rect of the segment's device space.
     pub(crate) fn target_bounds(self, rect: Rect) -> Rect {
-        corner_bounds(rect, |corner| self.map(corner))
+        match self {
+            Self::Identity => rect,
+            Self::Moved(map) => corner_bounds(rect, |corner| map.map(corner)),
+        }
     }
 
-    /// The segment-space bounds of a rect of the target's device space.
+    // The segment-space bounds of a rect of the target's device space.
     pub(crate) fn segment_bounds(self, rect: Rect) -> Rect {
-        corner_bounds(rect, |corner| self.unmap(corner))
+        match self {
+            Self::Identity => rect,
+            Self::Moved(map) => corner_bounds(rect, |corner| map.unmap(corner)),
+        }
     }
 
-    /// The linear part (row-major) and translation of the map, and the
-    /// linear part of its inverse, as the viewport uniform carries them.
+    // The linear part (row-major) and translation of the map, and the
+    // linear part of its inverse, as the viewport uniform carries them.
     pub(crate) fn uniform_parts(self) -> ([f32; 4], [f32; 2], [f32; 4]) {
-        (self.linear, self.translation, self.inverse)
+        let map = match self {
+            Self::Identity => AffineMap::IDENTITY,
+            Self::Moved(map) => map,
+        };
+        (map.linear, map.translation, map.inverse)
     }
 }
 

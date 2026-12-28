@@ -54,7 +54,7 @@ fn a_runs_bounds_are_the_box_its_glyphs_cover() {
 #[test]
 fn a_run_lies_within_a_viewport_only_while_every_glyph_does() {
     let bounds = whole_ink(&LINE);
-    let view = viewport(100, 50, SegmentTransform::IDENTITY);
+    let view = viewport(100, 50, SegmentTransform::Identity);
     assert!(bounds.within_viewport(at(10.0, 10.0), None, view, 1.0));
     // The tall glyph reaches above the viewport's top.
     assert!(!bounds.within_viewport(at(10.0, 1.0), None, view, 1.0));
@@ -77,6 +77,6 @@ fn a_run_lies_within_a_viewport_only_while_every_glyph_does() {
 
 #[test]
 fn an_empty_run_never_skips_the_per_glyph_test() {
-    let view = viewport(100, 50, SegmentTransform::IDENTITY);
+    let view = viewport(100, 50, SegmentTransform::Identity);
     assert!(!GlyphRunBounds::EMPTY.within_viewport(at(10.0, 10.0), None, view, 1.0));
 }

@@ -121,7 +121,7 @@ fn vertex_shading_requires_an_aligned_placement_and_viewport_without_turns() {
                     width: 256,
                     height: 256,
                     offset,
-                    transform: SegmentTransform::IDENTITY,
+                    transform: SegmentTransform::Identity,
                     origin: [0.0; 2],
                     depth_base: 0.0,
                     viewport: None,

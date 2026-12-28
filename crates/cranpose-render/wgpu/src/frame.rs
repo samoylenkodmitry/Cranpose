@@ -1558,7 +1558,7 @@ fn flush_parts<'s>(
         complete &= push_in_place(
             &mut parts,
             (layer, child),
-            SegmentTransform::IDENTITY,
+            SegmentTransform::Identity,
             target.scale,
             scissor,
             depth,

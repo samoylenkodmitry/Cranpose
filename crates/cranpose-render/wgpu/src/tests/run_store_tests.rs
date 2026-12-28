@@ -85,7 +85,7 @@ fn arena_draws(runs: &[(RunDraw, ShapePipelineKey)]) -> Vec<RunDrawCall> {
             chunk,
             run,
             0..records,
-            (1.0, SegmentTransform::IDENTITY, [0.0; 2], 0),
+            (1.0, SegmentTransform::Identity, [0.0; 2], 0),
             (|_: &_| *key, |_| PathLayout::Sides),
             (&mut wanted, &mut || usize::MAX),
         );
@@ -355,7 +355,7 @@ fn a_placement_folds_its_snap_delta_clip_and_filter_into_the_uniform() {
     .with_color_filter(Some(Arc::new(ColorFilter::modulate(Color(
         0.5, 0.25, 1.0, 1.0,
     )))));
-    let data = PlacementData::of(&placement, 2.0, SegmentTransform::IDENTITY, [0.0; 2]);
+    let data = PlacementData::of(&placement, 2.0, SegmentTransform::Identity, [0.0; 2]);
     assert_eq!(
         data.flags,
         PLACEMENT_CANONICALIZE | PLACEMENT_CLIPPED | PLACEMENT_FILTERED | PLACEMENT_PAINTED
@@ -370,7 +370,7 @@ fn a_placement_folds_its_snap_delta_clip_and_filter_into_the_uniform() {
     let plain = PlacementData::of(
         &Placement::at(Point::default(), None, None),
         1.0,
-        SegmentTransform::IDENTITY,
+        SegmentTransform::Identity,
         [0.0; 2],
     );
     assert_eq!(plain.flags, 0);
@@ -403,12 +403,12 @@ fn shape_turns_follow_the_placement_unless_the_pass_mixes_flat_and_turned_record
         panic!("a quarter turn is invertible");
     };
     assert_eq!(
-        ShapeTurns::of(SegmentTransform::IDENTITY, false),
+        ShapeTurns::of(SegmentTransform::Identity, false),
         ShapeTurns::None
     );
     assert_eq!(ShapeTurns::of(turned, false), ShapeTurns::All);
     assert_eq!(
-        ShapeTurns::of(SegmentTransform::IDENTITY, true),
+        ShapeTurns::of(SegmentTransform::Identity, true),
         ShapeTurns::Mixed
     );
     assert_eq!(ShapeTurns::of(turned, true), ShapeTurns::Mixed);
@@ -493,7 +493,7 @@ fn arena_wants(
         chunk,
         run,
         window,
-        (1.0, SegmentTransform::IDENTITY, [0.0; 2], 0),
+        (1.0, SegmentTransform::Identity, [0.0; 2], 0),
         (arena_key, |_| PathLayout::Sides),
         (&mut wanted, &mut || usize::MAX),
     );
@@ -821,7 +821,7 @@ fn a_pass_asks_for_the_pipelines_of_all_that_its_draws_take() {
                 chunk,
                 &run,
                 0..run.record_count(),
-                (1.0, SegmentTransform::IDENTITY, [0.0; 2], 0),
+                (1.0, SegmentTransform::Identity, [0.0; 2], 0),
                 (key_of, |_| PathLayout::Sides),
                 (&mut asked, &mut || oldest),
             );
