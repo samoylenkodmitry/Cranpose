@@ -1131,7 +1131,12 @@ drawn `fps`, MangoHud's present rate, and the subject's present mode beside it,
 plus **`cpu_ms_per_frame`**
 (all threads of the app and the X server) and **`gpu_ms_per_frame`** (from
 Linux DRM fdinfo `drm-engine-render`) as the per-frame cost across every
-subject. MangoHud
+subject. A time depends on the clock that the CPU picks. A light screen ran at
+0.75 GHz in one run and at 3 GHz in the next, and its frames took 1.5 and 0.6 ms.
+So `cpu_counters.py` also counts the cycles and the instructions of the app and
+of all it starts, without the kernel and the X server
+(`cpu_mcycles_per_frame` and `cpu_minstructions_per_frame`, in millions). The
+instructions repeat to about 1 %. MangoHud
 0.8.4 starts no log by itself while its HUD is hidden, so the harness starts
 it through MangoHud's control socket (`control=mangohud-%p`, `:logging=1;`)
 the moment the app opens it; `mangohud_from_s` says when its first row came.
