@@ -202,6 +202,48 @@ impl CommandEncoderStatus {
         cmd_buf_data.commands.extend(commands);
     }
 
+    /// Ends the recording and returns its commands, for another encoder.
+    fn take_commands(&mut self) -> Result<Vec<Command<ArcReferences>>, CommandEncoderError> {
+        match self {
+            Self::Recording {
+                inner,
+                locked: false,
+            } => {
+                let commands = mem::take(&mut inner.commands);
+                *self = Self::Consumed;
+                Ok(commands)
+            }
+            Self::Recording { locked: true, .. } => {
+                *self = make_error_state(EncoderStateError::Locked);
+                Err(EncoderStateError::Locked.into())
+            }
+            Self::Consumed | Self::Finished(_) => Err(EncoderStateError::Ended.into()),
+            Self::Error(state) => Err(state.error.clone()),
+        }
+    }
+
+    /// Records `first` ahead of the commands recorded so far.
+    fn insert_first(&mut self, first: Result<Vec<Command<ArcReferences>>, CommandEncoderError>) {
+        match (self, first) {
+            (
+                Self::Recording {
+                    inner,
+                    locked: false,
+                },
+                Ok(commands),
+            ) => {
+                inner.commands.splice(0..0, commands);
+            }
+            (Self::Error(_), _) => {}
+            (status, Err(error)) => {
+                status.invalidate(error);
+            }
+            (status, Ok(_)) => {
+                status.invalidate(EncoderStateError::Locked);
+            }
+        }
+    }
+
     /// Push a command provided by a closure onto the encoder.
     ///
     /// If the encoder is in the [`Self::Recording`] state, calls the closure to
@@ -1523,6 +1565,13 @@ impl CommandEncoder {
         });
 
         (cmd_buf, error)
+    }
+
+    /// Ends `first` and records its commands ahead of the commands that this
+    /// encoder holds, so both go to the GPU in one command buffer.
+    pub fn record_first(&self, first: &Self) {
+        let commands = first.data.lock().take_commands();
+        self.data.lock().insert_first(commands);
     }
 
     pub fn finish(
