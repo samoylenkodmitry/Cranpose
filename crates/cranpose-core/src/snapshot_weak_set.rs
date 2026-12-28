@@ -85,7 +85,9 @@ impl Default for SnapshotWeakSet {
 // next set takes it again.
 impl Drop for SnapshotWeakSet {
     fn drop(&mut self) {
-        self.remove_if(|_| false);
+        for state in self.entries.iter().filter_map(Weak::upgrade) {
+            state.records().clear_awaiting_cleanup();
+        }
     }
 }
 

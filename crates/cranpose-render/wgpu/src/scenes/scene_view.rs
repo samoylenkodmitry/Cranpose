@@ -1,9 +1,8 @@
 // A layer of a frame's scenes as its readers see it: its part of every
 // list of its bank.
 
-use std::sync::Arc;
-
 use cranpose_ui_graphics::RenderEffect;
+use smallvec::SmallVec;
 
 use super::{
     LayerIndex,
@@ -273,8 +272,10 @@ impl<'a> SceneView<'a> {
     // The meshes of `child` when it is a mesh surface in a scene, its owner
     // first; empty for a flat layer.
     #[inline]
-    pub(crate) fn mesh(self, child: &ChildLayer) -> &'a [Arc<MeshChild>] {
-        self.extras(child).map_or(&[], |extras| &extras.mesh)
+    pub(crate) fn mesh(self, child: &ChildLayer) -> &'a [MeshChild] {
+        self.extras(child)
+            .and_then(|extras| extras.mesh.as_deref())
+            .map_or(&[], SmallVec::as_slice)
     }
 }
 

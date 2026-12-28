@@ -306,7 +306,7 @@ fn isolated_layers_snap_their_own_text_and_translating_text_descendants() {
                     settings: &walk_settings(&light),
                     cull: None,
                 },
-                MeshChildren::new(),
+                None,
                 &mut parent,
             );
             let child = parent.children().last().expect("the child is pushed");
