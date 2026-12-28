@@ -147,6 +147,29 @@ fn a_blob_store_keeps_its_blobs_and_refuses_names_that_leave_it() {
 }
 
 #[test]
+fn a_cached_blob_is_there_for_the_next_reader_and_replaces_the_old_one() {
+    let root = tempfile::tempdir().expect("a folder");
+    let store = FileBlobStore::at_dir(root.path());
+    store.write("media", "photo", b"old").expect("a blob");
+    let photo = vec![7; 200 << 10];
+    store
+        .write_cached("media", "photo", &photo)
+        .expect("a cached blob");
+
+    let reader = FileBlobStore::at_dir(root.path());
+    assert_eq!(reader.read("media", "photo"), Ok(Some(photo)));
+    assert_eq!(
+        reader.list_keys("media"),
+        Ok(vec!["photo".to_owned()]),
+        "no temporary file stays"
+    );
+    assert!(matches!(
+        store.write_cached("media", "../photo", b""),
+        Err(BlobStoreError::InvalidKey(_))
+    ));
+}
+
+#[test]
 fn the_clocks_and_the_random_bytes_come_from_the_system() {
     let before = monotonic_nanos();
     assert!(monotonic_nanos() >= before);

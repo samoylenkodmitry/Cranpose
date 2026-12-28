@@ -47,7 +47,8 @@ templates, the GL link reads, the WebGL extensions, the GL varying minimum,
 the presentable image identities (with weak-referenced non-volatile Metal
 drawable tracking), the Metal multi-draws without indirect command buffers,
 the WebGL frames drawn into the canvas, the GL bindings a
-link already sets, the NUL after each GL debug string, the GL viewport limit,
+link already sets, the NUL after each GL debug string, the GL device
+names compared without Unicode's case tables, the GL viewport limit,
 non-blocking parallel GL link polling (with single-atomic `unreported_links`
 early exit) and Metal prebuilt `MTLBinaryArchive` lookup/persistence (with
 archive-backed shader label filtering so non-archived `.metallib` modules
