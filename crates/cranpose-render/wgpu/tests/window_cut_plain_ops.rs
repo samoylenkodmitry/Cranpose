@@ -79,7 +79,7 @@ fn static_mixed_card(still_image: ImageBitmap) {
                 Modifier::empty()
                     .offset(52.0, 16.0)
                     .size(Size::new(48.0, 48.0))
-                    .graphics_layer(GraphicsLayer {
+                    .graphics_layer(|| GraphicsLayer {
                         render_effect: Some(RenderEffect::blur(4.0)),
                         ..GraphicsLayer::default()
                     })
@@ -284,7 +284,10 @@ impl MixedCutHarness {
 #[test]
 fn window_cut_plain_and_mixed_damage_regions_match_fresh_frames() {
     for scale in SCALES {
-        let Some(renderer) = support::gpu_renderer() else {
+        let Some((_lock, renderer)) = support::headless_renderer_parts_with_display_format(FORMAT)
+            .map_err(|err| eprintln!("skipping (headless WGPU init failed): {err}"))
+            .ok()
+        else {
             return;
         };
         let mut harness = MixedCutHarness::new(renderer, scale);
@@ -292,7 +295,9 @@ fn window_cut_plain_and_mixed_damage_regions_match_fresh_frames() {
         harness.draw_and_compare(&format!("scale {scale} initial"), FrameMode::Fresh);
 
         // Single plain region changes (one damage rect, non-overlapping composites cleared).
-        harness.state.plain_a.set(1);
+        harness.shell.debug_enter_app_context(|| {
+            harness.state.plain_a.set(1);
+        });
         let single_plain =
             harness.draw_and_compare(&format!("scale {scale} single plain"), FrameMode::Kept);
         assert!(
@@ -303,8 +308,10 @@ fn window_cut_plain_and_mixed_damage_regions_match_fresh_frames() {
         );
 
         // Two separated plain regions change (multi-cut, both CutPlain -> plain_ops).
-        harness.state.plain_a.set(2);
-        harness.state.plain_b.set(1);
+        harness.shell.debug_enter_app_context(|| {
+            harness.state.plain_a.set(2);
+            harness.state.plain_b.set(1);
+        });
         let two_plain =
             harness.draw_and_compare(&format!("scale {scale} two plain cuts"), FrameMode::Kept);
         assert!(
@@ -315,9 +322,11 @@ fn window_cut_plain_and_mixed_damage_regions_match_fresh_frames() {
         );
 
         // Plain cuts + mixed cut containing an image and shadow (CutPlain + CutMixed).
-        harness.state.plain_a.set(3);
-        harness.state.plain_b.set(2);
-        harness.state.mixed_c.set(1);
+        harness.shell.debug_enter_app_context(|| {
+            harness.state.plain_a.set(3);
+            harness.state.plain_b.set(2);
+            harness.state.mixed_c.set(1);
+        });
         let plain_and_mixed = harness.draw_and_compare(
             &format!("scale {scale} plain and mixed cuts"),
             FrameMode::Kept,
@@ -330,7 +339,9 @@ fn window_cut_plain_and_mixed_damage_regions_match_fresh_frames() {
         );
 
         // Mixed cut alone (shadow + image + text).
-        harness.state.mixed_c.set(2);
+        harness.shell.debug_enter_app_context(|| {
+            harness.state.mixed_c.set(2);
+        });
         let mixed_only =
             harness.draw_and_compare(&format!("scale {scale} mixed only"), FrameMode::Kept);
         assert!(
