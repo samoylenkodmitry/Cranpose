@@ -104,7 +104,9 @@ impl ChildLayer {
     }
 }
 
-pub(crate) type MeshChildren = SmallVec<[Arc<MeshChild>; 1]>;
+// The meshes of one layer, its owner first, in one allocation: the scene's pass holds them past
+// the walk.
+pub(crate) type MeshChildren = Arc<SmallVec<[MeshChild; 1]>>;
 
 /// A scene the window shows, as the 3D pass of its surfaces draws it, all in
 /// the space its eye stands in.
@@ -386,7 +388,7 @@ fn isolated_child(
     visit: &Visit<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
-    (mesh, shown, shadows_before): (MeshChildren, Option<ShownSpace>, ShadowMark),
+    (mesh, shown, shadows_before): (Option<MeshChildren>, Option<ShownSpace>, ShadowMark),
     (to_parent, transform): (ProjectiveTransform, ProjectiveTransform),
     parent: &mut SceneWriter<'_, '_>,
 ) -> bool {
@@ -397,7 +399,7 @@ fn isolated_child(
     let mut filter = None;
     let (paint, alpha) = surface_paint(visit, around, &mut filter);
     let content_hash = content_key(layer, translated, context.settings.update) ^ paint_key(paint);
-    let cache_policy = surface_cache_policy(layer, &mesh);
+    let cache_policy = surface_cache_policy(layer, mesh.as_ref());
     let nominal_scale = layer_uniform_scale(graphics);
     let held = motion.held_raster(
         layer,
@@ -418,7 +420,7 @@ fn isolated_child(
         wants_pixel_sensitive: context.settings.wants_pixel_sensitive
             || (!context.translated && context.snap_anchor.is_none()),
         update: context.settings.update,
-        in_space: context.settings.in_space || !mesh.is_empty(),
+        in_space: context.settings.in_space || mesh.is_some(),
         shown,
         paint,
         retained: None,
@@ -440,7 +442,7 @@ fn isolated_child(
     let own_scale = held.own_scale(nominal_scale);
     let drawn = (own_scale, corner_radii.is_some());
     let in_place =
-        mesh.is_empty() && can_draw_in_place(visit, transform, drawn, || parent.view(content));
+        mesh.is_none() && can_draw_in_place(visit, transform, drawn, || parent.view(content));
     let surface_scale = if in_place { own_scale } else { held.surface };
     motion.record(layer, (nominal_scale, held.drawn(in_place)), content_hash);
     let effects = resting_glass_effects(graphics, alpha, local_alpha, || {
@@ -484,9 +486,9 @@ fn isolated_child(
 // Mesh surfaces always render offscreen before the 3D pass reads them, so
 // keeping their 2D texture avoids re-rendering static UI when the mesh or
 // camera animates.
-fn surface_cache_policy(layer: LayerRef<'_>, mesh: &MeshChildren) -> CachePolicy {
+fn surface_cache_policy(layer: LayerRef<'_>, mesh: Option<&MeshChildren>) -> CachePolicy {
     let policy = layer.cache_policy();
-    if !mesh.is_empty() && !policy.keeps_pixels() {
+    if mesh.is_some() && !policy.keeps_pixels() {
         CachePolicy::Auto
     } else {
         policy
@@ -782,7 +784,7 @@ fn collect_direct_child(
     let child = visit.layer;
     let custom = kind == ChildGraphics::Custom;
     if custom && is_empty_opaque_resting_glass_graphics(child, visit.graphics) {
-        return collect_isolated_child(visit, motion, context, MeshChildren::new(), out);
+        return collect_isolated_child(visit, motion, context, None, out);
     }
     let child_offset = Point::new(
         context.offset.x + translation.x,
@@ -855,7 +857,7 @@ fn collect_child(
         Placement::Direct(translation) => (translation, None),
         Placement::DirectRounded(translation, radius) => (translation, Some(radius)),
         Placement::Isolated => {
-            return collect_isolated_child(&visit, motion, context, MeshChildren::new(), out);
+            return collect_isolated_child(&visit, motion, context, None, out);
         }
     };
     collect_direct_child(
@@ -898,7 +900,7 @@ fn collect_isolated_child(
     visit: &Visit<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
-    mesh: MeshChildren,
+    mesh: Option<MeshChildren>,
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let child = visit.layer;
@@ -908,7 +910,7 @@ fn collect_isolated_child(
         context.offset.y,
     ));
     let child_bounds = transform.bounds_for_rect(visit.bounds);
-    if mesh.is_empty() && isolated_clipped_away(visit, transform, context.visual_clip) {
+    if mesh.is_none() && isolated_clipped_away(visit, transform, context.visual_clip) {
         record_hidden(child, context, out);
         return context.settings.wants_pixel_sensitive
             && direct_translation(to_parent).is_some()
