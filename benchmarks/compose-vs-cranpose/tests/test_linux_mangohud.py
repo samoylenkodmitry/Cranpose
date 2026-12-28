@@ -838,19 +838,19 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
         self.assertGreater(leg['shown_fps'], dropped_tail_shown)
         self.assertEqual(leg['shown_fps'], leg['fps'])
 
+    # The writer must exceed 200 Hz until the harness stops it. A tight
+    # loop can fill the reader's frame list faster than it can end the leg.
+    FAST_APP = """
+import itertools
+import time
+print("PERF first_frame 10 ms", flush=True)
+for frame in itertools.count(1):
+    print(f"PERF update {frame}", flush=True)
+    time.sleep(0.001)
+"""
+
     def test_fractional_uncapped_leg_caps_partial_second_to_refresh_hz(self):
-        # The app draws until the harness stops it: an app that ends on a
-        # clock of its own can end before the harness reads its health,
-        # which fails the leg.
-        script = (
-            'import sys, time\n'
-            'print("PERF first_frame 10 ms", flush=True)\n'
-            'frame = 1\n'
-            'while True:\n'
-            '    print(f"PERF update {frame}", flush=True)\n'
-            '    frame += 1\n'
-        )
-        leg = self._run_measure(script, run_s=0.6, refresh_hz=200.0)
+        leg = self._run_measure(self.FAST_APP, run_s=0.6, refresh_hz=200.0)
         # The partial second is the timeline's only one, every frame in it.
         self.assertEqual(len(leg['fps_by_second']), 1)
         self.assertGreater(leg['fps'], 200.0)
@@ -858,18 +858,10 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
         self.assertLessEqual(leg['shown_fps'], 200.0)
 
     def test_dual_monitor_leg_uses_windows_output_or_omits_shown_fps_when_unknown(self):
-        script = (
-            'import sys, time\n'
-            'print("PERF first_frame 10 ms", flush=True)\n'
-            'frame = 1\n'
-            'while True:\n'
-            '    print(f"PERF update {frame}", flush=True)\n'
-            '    frame += 1\n'
-        )
         # Window on HDMI-1 (60 Hz) beside DP-1 (200 Hz) via real xdotool/xwininfo
         # output must cap at 60 Hz, not 200 Hz.
         on_hdmi = self._run_measure(
-            script, run_s=0.6, refresh_hz=None, xrandr=DisplayTest.DUAL_XRANDR,
+            self.FAST_APP, run_s=0.6, refresh_hz=None, xrandr=DisplayTest.DUAL_XRANDR,
             xwininfo_output=(
                 '  Absolute upper-left X:  2000\n'
                 '  Absolute upper-left Y:  100\n'
@@ -887,7 +879,7 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
         # dual monitors, linux.py must NOT fall back to (0, 0) on DP-1 (200 Hz);
         # display_hz and shown_fps must both stay None while window size is kept.
         missing_coords = self._run_measure(
-            script, run_s=0.6, refresh_hz=None, xrandr=DisplayTest.DUAL_XRANDR,
+            self.FAST_APP, run_s=0.6, refresh_hz=None, xrandr=DisplayTest.DUAL_XRANDR,
             xwininfo_output='  Width: 1280\n  Height: 820\n',
         )
         self.assertEqual(missing_coords['window'], '1280 x 820')
@@ -897,7 +889,7 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
         # Without window geometry on mismatched dual monitors, refresh rate stays unknown
         # and shown_fps is omitted (None).
         unknown = self._run_measure(
-            script, run_s=0.6, refresh_hz=None, xrandr=DisplayTest.DUAL_XRANDR,
+            self.FAST_APP, run_s=0.6, refresh_hz=None, xrandr=DisplayTest.DUAL_XRANDR,
             window_geom=None,
         )
         self.assertIsNone(unknown['display_hz'])
@@ -912,7 +904,7 @@ class DisturbedRetryAndNamingTest(unittest.TestCase):
         fields = ['S'] + ['0'] * 10 + [str(utime), str(stime), '0', '0', '20', '0', '1', '0', str(starttime), '0']
         (pid_dir / 'stat').write_text(f'{pid} ({comm}) ' + ' '.join(fields) + '\n')
 
-    def _run_screens_with_load(self, load_per_attempt, *, rounds=1, fail_attempts=()):
+    def _run_screens_with_load(self, load_per_attempt, *, rounds=1, fail_attempts=(), io_samples=None):
         class StubCreated:
             at = None
 
@@ -993,7 +985,7 @@ class DisturbedRetryAndNamingTest(unittest.TestCase):
             args = argparse.Namespace(
                 presentwatch=None, output=work, display=':0', xauthority='', scenario='gauntlet', key='gauntlet',
                 tier=16, scale={}, present='uncapped', run=0.25, rounds=rounds, host_lock=False,
-                max_others=1.5, max_idle=0.9, max_idle_wait=0.0, scanout=True, refresh_hz=200.0,
+                max_others=1.5, max_idle=0.9, max_idle_wait=0.0, max_io_percent=5.0, scanout=True, refresh_hz=200.0,
                 xrandr=None,
             )
             with ExitStack() as stack:
@@ -1009,6 +1001,8 @@ class DisturbedRetryAndNamingTest(unittest.TestCase):
                 stack.enter_context(patch.object(linux, 'PresentWatch', PresentAtLaunch))
                 stack.enter_context(patch.object(linux, 'display_server', lambda *_: 9002))
                 stack.enter_context(patch.object(linux, 'machine_ticks', fake_machine_ticks))
+                pressure = stack.enter_context(patch.object(linux, 'IO_PRESSURE'))
+                pressure.read_text.side_effect = io_samples or FileNotFoundError
                 stack.enter_context(patch.object(linux, 'snapshot_processes', fake_snapshot))
                 stack.enter_context(patch.object(linux, 'tree', lambda *_: {9001}))
                 stack.enter_context(patch.object(linux, 'tree_ticks', lambda *_: 0))
@@ -1019,6 +1013,24 @@ class DisturbedRetryAndNamingTest(unittest.TestCase):
                 stack.enter_context(patch.object(linux, 'outputs', lambda: {'card0-DP-1': {'status': 'connected', 'enabled': 'enabled', 'dpms': 'On'}}))
                 (screen,), _held = linux.measure_screens([args], ['stub'], None, stage)
                 return screen, state['quiet_calls']
+
+    def test_io_stall_retries_a_quiet_launch_and_keeps_the_stalled_attempt(self):
+        samples = [f'some avg10=0.00 avg60=0.01 avg300=0.05 total={total}\n'
+                   'full avg10=0.00 avg60=0.00 avg300=0.00 total=700\n'
+                   for total in (1_000_000, 1_190_000, 2_000_000, 2_012_500)]
+        screen, _ = self._run_screens_with_load([0.1, 0.1], io_samples=samples)
+        self.assertEqual([leg['disturbed'] for leg in screen['legs']], [True, False])
+        # The retry spent exactly 5% of its 250 ms at I/O.
+        self.assertEqual([leg['io_stall_ms'] for leg in screen['legs']], [190, 12.5])
+        self.assertEqual(screen['starts']['first']['attempts'], {'stub': 2})
+
+    def test_unavailable_io_pressure_keeps_the_cpu_verdict(self):
+        for samples in ([PermissionError(), 'some total=1500000'], ['some total=100', 'some total=bad'],
+                        ['full total=100', 'full total=180000'], ['some total=110', 'some total=100']):
+            with self.subTest(samples=samples):
+                screen, _ = self._run_screens_with_load([0.1], io_samples=samples)
+                self.assertEqual([leg['disturbed'] for leg in screen['legs']], [False])
+                self.assertIsNone(screen['legs'][0]['io_stall_ms'])
 
     def test_busy_process_causes_retry_and_keeps_both_attempts(self):
         screen, quiet_calls = self._run_screens_with_load([4.0, 0.0])
@@ -1460,11 +1472,14 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
             argv = [
                 'linux.py', '--output', str(work), '--apps', 'egui,avalonia',
                 '--scenario', 'gauntlet:11', '--presents', 'vsync',
+                '--max-io-percent', '3',
                 '--run', '0.25', '--rounds', '1', '--no-host-lock',
             ]
             with ExitStack() as stack:
                 stack.enter_context(patch.dict(os.environ, {'PATH': f'{bin_dir}:{os.environ.get("PATH", "")}'}))
                 stack.enter_context(patch.object(sys, 'argv', argv))
+                pressure = stack.enter_context(patch.object(linux, 'IO_PRESSURE'))
+                pressure.read_text.return_value = 'some total=1234'
                 stack.enter_context(patch.dict(linux.APPS, {'egui': [present_exe], 'avalonia': [missing_exe]}))
                 stack.enter_context(patch.object(linux, 'clear_app_state', lambda: None))
                 stack.enter_context(patch.object(linux, 'wake_display', lambda *_: None))
@@ -1492,6 +1507,7 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
 
             report = json.loads((work / 'report.json').read_text())
             self.assertEqual(report['protocol']['requested_presents'], ['vsync'])
+            self.assertEqual(report['protocol']['max_io_percent'], 3)
             self.assertEqual(report['protocol']['first_frame_reader'], linux.FIRST_FRAME_READER_VERSION)
             entry = publish.index_entry(report, 'runs/partial.json')
             scenario = entry['scenarios']['gauntlet']

@@ -213,6 +213,15 @@ impl LayoutRuntimeState {
         self.coordinator_chain.sync(node);
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(crate) fn sync_fresh_chain(
+        &mut self,
+        chain_handle: &crate::modifier::ModifierChainHandle,
+        density_id: u16,
+    ) -> bool {
+        self.coordinator_chain.sync_fresh(chain_handle, density_id)
+    }
+
     pub(crate) fn bind_subcompose(
         &mut self,
         density: crate::density::Density,

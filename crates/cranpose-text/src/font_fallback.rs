@@ -272,7 +272,7 @@ pub(crate) fn draws_plainly(coverage: &Coverage, text: &str) -> bool {
 }
 
 // The ASCII control characters, which need no glyph.
-const ASCII_CONTROLS: u128 = ((1 << 0x20) - 1) | (1 << 0x7F);
+pub(crate) const ASCII_CONTROLS: u128 = ((1 << 0x20) - 1) | (1 << 0x7F);
 
 // Punctuation and spaces that stay in the run's typeface when it has them,
 // so that punctuation after a fallback word matches the word (Android's

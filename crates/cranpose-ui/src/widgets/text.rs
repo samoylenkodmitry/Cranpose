@@ -170,7 +170,17 @@ impl StaticText {
     ) -> crate::text::AnnotatedString {
         match self {
             Self::Owned(mut text) => {
-                if text.capacity() - text.len() > SPARE_ROOM_KEPT {
+                // Skip `shrink_to_fit` when `plain_string_initial` will copy a
+                // short ASCII string into inline `CompactString` and drop `text`.
+                #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+                let copied_inline = matches!((context, mode), (Some(_), PlainTextMode::Initial))
+                    && !text.is_empty()
+                    && text.len() <= crate::text::SHORT_PLAIN_MAX_BYTES
+                    && text.is_ascii()
+                    && !text.as_bytes().contains(&0);
+                #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
+                let copied_inline = false;
+                if !copied_inline && text.capacity() - text.len() > SPARE_ROOM_KEPT {
                     text.shrink_to_fit();
                 }
                 match (context, mode) {

@@ -343,9 +343,9 @@ impl LayoutCache {
             Miss::Absent(hash) => hash,
         };
         match admission {
-            CacheAdmission::First => {}
+            CacheAdmission::First if self.kept.len() < self.kept.capacity() => {}
             _ if self.headroom == MemoryHeadroom::Tight => return None,
-            CacheAdmission::Changed | CacheAdmission::Drawn => {
+            CacheAdmission::First | CacheAdmission::Changed | CacheAdmission::Drawn => {
                 let recent_hash = key.mixed_hash();
                 if !self.returning.contains(recent_hash) {
                     self.returning.put(recent_hash);

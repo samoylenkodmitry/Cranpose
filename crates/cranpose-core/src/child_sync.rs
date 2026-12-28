@@ -138,8 +138,10 @@ pub(crate) fn join_made_children(
     parent.update_children(children);
     parent.mark_needs_layout();
     parent.mark_needs_measure();
-    for &child_id in children {
-        note_structural("attach", parent_id, child_id);
+    if crate::DIAGNOSTICS.structural_diag.is_set() {
+        for &child_id in children {
+            note_structural("attach", parent_id, child_id);
+        }
     }
     applier.record_structural_change(parent_id);
 }
