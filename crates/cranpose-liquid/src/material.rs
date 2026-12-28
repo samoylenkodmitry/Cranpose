@@ -98,9 +98,11 @@ impl LiquidShape {
 /// the interactive lens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum GlassVariant {
-    /// Frosted: strong backdrop blur, vibrancy boost, scheme-adaptive lift.
+    /// The glass of iOS: a blurred backdrop in the tone of a native control.
     #[default]
     Regular,
+    /// Frosted: strong backdrop blur, vibrancy boost, scheme-adaptive lift.
+    Frosted,
     /// Transparent: minimal blur, mild vibrancy — for media-rich backdrops.
     Clear,
     /// The interactive magnifying bubble (drag lenses, flying selection):
@@ -521,10 +523,42 @@ pub struct Glass {
 }
 
 impl Glass {
-    /// A motion-stable frosted surface without optical displacement.
+    /// The glass of iOS, for the bars, the buttons and the cards of an application.
+    ///
+    /// The edge bends the backdrop inwards, so what lies beside the edge shows mirrored there. A
+    /// line of light lies inside the edge above and below, in the color of what the glass shows,
+    /// and a fine dark line stands at the sides. The face takes the tone of a native control until
+    /// [`Self::lift`], [`Self::contrast`] or [`Self::adaptive_frost`] sets another one.
+    /// [`Self::highlight`] lights the edge further, as a touch does.
     pub fn regular() -> Self {
         Self {
             variant: GlassVariant::Regular,
+            refraction: GlassRefraction::Surface { reach_dp: 31.0 },
+            refraction_depth_dp: Some(15.5),
+            transmission_refraction: 1.0,
+            highlight: 0.0,
+            face_lighting: false,
+            key_fill: Some(GlassKeyFill::TOUCH),
+            contour_highlight: Some(GlassContourHighlight {
+                offset_dp: -0.2,
+                ..GlassContourHighlight::outline(0.6, -0.65)
+            }),
+            specular_highlight: Some(GlassSpecularHighlight {
+                spread_radians: 1.2,
+                luma_gain: 1.0,
+                color_bias: 0.3,
+                ..GlassSpecularHighlight::PANEL
+            }),
+            adaptive_frost: 0.0,
+            ..Self::frosted()
+        }
+    }
+
+    /// A frosted pane with a wide lit bevel. It bends nothing, so its backdrop stays still while
+    /// the pane moves.
+    pub fn frosted() -> Self {
+        Self {
+            variant: GlassVariant::Frosted,
             face_tone: None,
             shape: LiquidShape::Capsule,
             tint: None,
@@ -587,7 +621,7 @@ impl Glass {
             transmission_refraction: 1.0,
             highlight: 1.15,
             adaptive_frost: 0.0,
-            ..Self::regular()
+            ..Self::frosted()
         }
     }
 
@@ -856,15 +890,26 @@ impl Glass {
 
     fn default_blur_radius(&self) -> f32 {
         match self.variant {
-            GlassVariant::Regular => 8.0,
+            GlassVariant::Regular | GlassVariant::Frosted => 8.0,
             GlassVariant::Clear => 3.0,
             GlassVariant::Lens => 0.0,
         }
     }
 
+    fn default_lift(&self, is_dark: bool) -> f32 {
+        match (self.variant, is_dark) {
+            (GlassVariant::Regular | GlassVariant::Frosted, false) => 0.42,
+            (GlassVariant::Regular | GlassVariant::Frosted, true) => -0.38,
+            (GlassVariant::Clear, false) => 0.12,
+            (GlassVariant::Clear, true) => -0.12,
+            (GlassVariant::Lens, false) => 0.10,
+            (GlassVariant::Lens, true) => -0.08,
+        }
+    }
+
     fn default_saturation(&self) -> f32 {
         match self.variant {
-            GlassVariant::Regular => 1.5,
+            GlassVariant::Regular | GlassVariant::Frosted => 1.5,
             GlassVariant::Clear => 1.25,
             GlassVariant::Lens => 1.0,
         }
@@ -882,6 +927,20 @@ impl Glass {
         self.resolve(colors).backdrop_effect(density, dynamics)
     }
 
+    fn native_tone(&self, is_dark: bool) -> Option<GlassFaceTone> {
+        let shaped = self.lift.is_some()
+            || self.contrast.is_some()
+            || self.adaptive_tone
+            || self.adaptive_frost > 0.0;
+        (self.variant == GlassVariant::Regular && !shaped).then(|| {
+            let control = GlassFaceTone::control(is_dark);
+            GlassFaceTone {
+                saturation: self.saturation.unwrap_or(control.saturation),
+                ..control
+            }
+        })
+    }
+
     fn preferred_foreground(&self, colors: &LiquidColors) -> Color {
         self.foreground
             .filter(|color| {
@@ -893,14 +952,9 @@ impl Glass {
     }
 
     pub(crate) fn resolve(&self, colors: &LiquidColors) -> ResolvedGlass {
-        let lift = self.lift.unwrap_or(match (self.variant, colors.is_dark) {
-            (GlassVariant::Regular, false) => 0.42,
-            (GlassVariant::Regular, true) => -0.38,
-            (GlassVariant::Clear, false) => 0.12,
-            (GlassVariant::Clear, true) => -0.12,
-            (GlassVariant::Lens, false) => 0.10,
-            (GlassVariant::Lens, true) => -0.08,
-        });
+        let lift = self
+            .lift
+            .unwrap_or_else(|| self.default_lift(colors.is_dark));
         let foreground = self.preferred_foreground(colors);
         let shadow = self.shadow_style.unwrap_or_else(|| {
             GlassShadow::new(
@@ -928,7 +982,7 @@ impl Glass {
             )
         });
         ResolvedGlass {
-            face_tone: self.face_tone,
+            face_tone: self.face_tone.or_else(|| self.native_tone(colors.is_dark)),
             shape: self.shape,
             tint: self.tint.unwrap_or(colors.glass_tint),
             tint_transmission: self.tint_transmission,

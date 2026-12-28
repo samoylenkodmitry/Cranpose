@@ -1,3 +1,5 @@
+use std::f32::consts::FRAC_PI_2;
+
 /// Backdrop-dependent reflections from opposing lights, with a sharp rim and a softer inward lobe.
 /// Invalid dimensions or nonfinite fields disable the reflection.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,6 +27,20 @@ pub struct GlassSpecularHighlight {
 }
 
 impl GlassSpecularHighlight {
+    // The light inside the edge of a menu and of a sheet of iOS 27.
+    pub(crate) const PANEL: Self = Self {
+        height_dp: 2.5 / 3.0,
+        angle_radians: FRAC_PI_2,
+        spread_radians: 80.0_f32.to_radians(),
+        curvature: 0.75,
+        diffuse_amount: 0.44,
+        diffuse_height_dp: 11.3,
+        diffuse_spread_radians: 52.0_f32.to_radians(),
+        saturation: 1.1765,
+        luma_gain: 0.908,
+        color_bias: 0.176,
+    };
+
     pub(crate) fn uniforms(self) -> Option<[f32; 10]> {
         let values = [
             self.height_dp,
@@ -69,6 +85,17 @@ pub struct GlassKeyFill {
 }
 
 impl GlassKeyFill {
+    // The light that a touch adds along the edge above and below.
+    pub(crate) const TOUCH: Self = Self {
+        height_dp: 9.0,
+        curvature: 1.0,
+        angle_radians: FRAC_PI_2,
+        saturation: 1.3,
+        luma_gain: 1.1,
+        offset: 0.22,
+        scale_with_surface: true,
+    };
+
     pub(crate) fn uniforms(self) -> Option<[f32; 7]> {
         let values = [
             self.height_dp,

@@ -14,6 +14,25 @@ pub struct GlassFaceTone {
 }
 
 impl GlassFaceTone {
+    // The tone of a button and a bar of iOS 27.
+    pub(crate) fn control(is_dark: bool) -> Self {
+        if is_dark {
+            Self {
+                black: 0.125,
+                white: 1.125,
+                saturation: 1.3,
+                max_luminance: 0.6,
+            }
+        } else {
+            Self {
+                black: 0.41,
+                white: 1.055,
+                saturation: 1.0,
+                max_luminance: 0.96,
+            }
+        }
+    }
+
     pub(crate) fn uniforms(self) -> Option<[f32; 5]> {
         let values = [
             self.black,
