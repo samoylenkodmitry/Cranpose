@@ -541,12 +541,11 @@ release)
     # The desktop screens the release's app knows, which desktop.py runs it on.
     {
         echo gauntlet
-        if grep -q '"wall" => Self::Wall' "$app/src/lib.rs"; then
-            echo wall
-        fi
-        if grep -q '"patchwork" => Self::Patchwork' "$app/src/lib.rs"; then
-            echo patchwork
-        fi
+        for screen in wall patchwork; do
+            if grep -qF "\"$screen\"" "$app/src/lib.rs"; then
+                echo "$screen"
+            fi
+        done
     } > "$cache/targets/cranpose-release/screens.txt"
     ln -sfn "$cache/targets/cranpose-release" "$here/cranpose-app/target-release"
     ;;
