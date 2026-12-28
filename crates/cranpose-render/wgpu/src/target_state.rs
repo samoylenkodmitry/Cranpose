@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 mod pixel_box;
 mod shown;
+mod shown_sink;
 
 use cranpose_core::{RecordId, RecordRef, collections::growth_slack::GrowthSlack};
 use cranpose_render_common::{
@@ -22,8 +23,9 @@ use pixel_box::{MARK_STAMP_MASK, PixelRegion, pack_mark, unpack_mark};
 pub(crate) use pixel_box::{PixelBox, PixelGrid};
 use shown::{Area, Shown, ShownTable, record_shown};
 pub(crate) use shown::{
-    AreaKind, ShownOwn, ShownRecord, ShownSink, ShownWrite, layer_placement, own_hard_clip,
+    AreaKind, ShownOwn, ShownRecord, ShownWrite, layer_placement, own_hard_clip,
 };
+pub(crate) use shown_sink::ShownSink;
 
 use crate::{
     frame::{

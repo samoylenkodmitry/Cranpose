@@ -222,7 +222,7 @@ fn record_drawn_area(
     let Some(shown) = shown else {
         return;
     };
-    let fast = if shadows.is_empty() {
+    let fast = if shadows.is_empty() && !layer.clip_to_bounds() {
         match kind {
             DrawnKind::LeafAt(origin) if !layer.has_graphics_layer() => Some((origin, true)),
             DrawnKind::InPlace(Some(origin)) => Some((origin, false)),
@@ -260,14 +260,8 @@ fn record_drawn_area(
             ShownOwn::Distinct(place_in_root(own, root_origin, outer_clip))
         }
     };
-    if space.snap_depth > 0 {
-        shown.write_snapped_reach(
-            record,
-            AreaKind::Drawn,
-            (area, own),
-            Some(root_origin),
-            layer,
-        );
+    if space.snap_depth > 0 && shown.is_clipped() {
+        shown.write_snapped_child_reach(record, AreaKind::Drawn, (area, own), Some(root_origin));
     } else {
         shown.write_reach(record, AreaKind::Drawn, (area, own), Some(root_origin));
     }
@@ -350,8 +344,10 @@ fn record_drawn_area_slow(
             (own_clip, snap_depth),
             layer,
         );
-    } else if shifts_self || space.snap_depth > 0 {
+    } else if shifts_self && shown.is_clipped() {
         shown.write_snapped_reach(record, area_kind, (reach, own), origin, layer);
+    } else if space.snap_depth > 0 && shown.is_clipped() {
+        shown.write_snapped_child_reach(record, area_kind, (reach, own), origin);
     } else {
         shown.write_reach(record, area_kind, (reach, own), origin);
     }
