@@ -350,6 +350,30 @@ impl TextGlyphAtlas {
         self.table.place(style, glyph)
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[inline]
+    pub(super) fn table(&self) -> &GlyphTable {
+        &self.table
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    pub(super) fn touch_used_table_slots(
+        &mut self,
+        used: &[u64; super::glyph_table::GLYPH_TABLE_SLOTS_WORDS],
+    ) {
+        for (word_index, &bits) in used.iter().enumerate() {
+            let mut mask = bits;
+            while mask != 0 {
+                let bit = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                let slot_index = word_index * 64 + bit;
+                if let Some(key) = self.table.slot_key(slot_index) {
+                    let _ = self.entries.get(&key);
+                }
+            }
+        }
+    }
+
     // The place of `glyph` of `typeface` in `style`, whose key is `key`: its
     // mask from `masks`, put in the atlas now when it is not there; a placed
     // glyph reaches the texture at [`Self::flush_uploads`]. `None` when the

@@ -42,6 +42,8 @@ mod draw_call;
 mod empty_tables;
 mod occlusion_cut;
 mod paint;
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+mod parallel_solids;
 mod path_row;
 mod placement_data;
 mod record_frame;
@@ -65,6 +67,8 @@ use draw_call::JOINED_PLAIN_RECORDS;
 pub(crate) use draw_call::{ArcTrig, PathLayout, RunDrawCall, window_draws};
 use draw_call::{DrawnSegment, stored_sides};
 use paint::{PaintKey, painted_stops};
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(crate) use parallel_solids::{SolidBatchPaint, SolidSlice};
 pub(crate) use placement_data::PlacementData;
 use placement_data::{FoldedPlacement, snapped_offset};
 pub(crate) use run_buffer_mode::RunBufferMode;

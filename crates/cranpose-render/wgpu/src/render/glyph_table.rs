@@ -8,6 +8,8 @@ use cranpose_ui_graphics::Color;
 use super::glyph_atlas::GlyphAtlasEntry;
 
 const SLOTS: usize = 512;
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(crate) const GLYPH_TABLE_SLOTS_WORDS: usize = SLOTS / 64;
 
 // The styles that a frame looks up by comparing: past them the one looked up
 // longest ago leaves with its glyphs.
@@ -63,6 +65,27 @@ impl GlyphPlace {
                 edge(ink.bottom)?,
             ],
             entry,
+        })
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[inline]
+    pub(super) fn to_quad(
+        self,
+        at: [i32; 2],
+        origin: [f32; 2],
+        atlas_texels: super::glyph_instance::AtlasTexels,
+        color: super::glyph_instance::GlyphColor,
+    ) -> Option<([i32; 2], super::GlyphInstance)> {
+        (self.entry.width != 0).then(|| {
+            let pos = [at[0] + i32::from(self.left), at[1] + i32::from(self.top)];
+            let quad = super::GlyphInstance {
+                place: [origin[0] + pos[0] as f32, origin[1] + pos[1] as f32],
+                texels: atlas_texels.moved(self.entry.x, self.entry.y),
+                size: [self.entry.width, self.entry.height],
+                color,
+            };
+            (pos, quad)
         })
     }
 }
@@ -172,5 +195,34 @@ impl GlyphTable {
     // Forgets every style, and with it the places of its glyphs.
     pub(super) fn clear(&mut self) {
         self.styles.clear();
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[inline]
+    pub(super) fn lookup_style(&self, key: GlyphStyleKey) -> Option<GlyphStyle> {
+        self.styles
+            .iter()
+            .find(|(held, _)| *held == key)
+            .map(|(_, style)| *style)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[inline]
+    pub(super) fn lookup_place(
+        &self,
+        style: GlyphStyle,
+        glyph: GlyphId,
+    ) -> Option<(usize, GlyphPlace)> {
+        let slots = self.slots.as_deref()?;
+        let index = Self::slot_of(style, glyph);
+        let slot = &slots[index];
+        (slot.style == style && slot.glyph == glyph).then_some((index, slot.place))
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    pub(super) fn slot_key(&self, index: usize) -> Option<GlyphStyleKey> {
+        let slot = self.slots.as_deref()?.get(index)?;
+        let (style_key, _) = self.styles.iter().find(|(_, style)| *style == slot.style)?;
+        Some(style_key.with_glyph(slot.glyph))
     }
 }

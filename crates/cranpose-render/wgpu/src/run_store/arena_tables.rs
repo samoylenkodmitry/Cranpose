@@ -114,12 +114,12 @@ impl ArenaTables {
         self.generations.is_empty() && self.last_totals[BODY_BUFFER] == 0
     }
 
-    fn widen_bindings(&mut self, upload: &ArenaUpload<'_>) {
+    fn widen_bindings(&mut self, lens: &[u64; BUFFER_COUNT]) {
         if !self.mode.storage {
             return;
         }
         for index in BRUSH_BUFFER..BUFFER_COUNT {
-            let needed = upload.tables[index].len() as u64;
+            let needed = lens[index];
             if needed > self.bindings[index] {
                 // Grow with headroom so streaming increments do not spawn a
                 // fresh ArenaGeneration on every few frames.
@@ -132,16 +132,21 @@ impl ArenaTables {
         }
     }
 
-    pub(super) fn place(
+    #[expect(
+        clippy::inline_always,
+        reason = "inlines into place with one loop; out-of-line reserve_place added +34 Ir/call on every steady row and +255 B on wasm32"
+    )]
+    #[inline(always)]
+    fn place_with(
         &mut self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        upload: &ArenaUpload<'_>,
+        lens: &[u64; BUFFER_COUNT],
         record_hint: usize,
-    ) -> ArenaChunk {
-        self.widen_bindings(upload);
+        mut write_table: impl FnMut(&mut ArenaGeneration, usize, u64, UploadMode) -> FrameCommandStats,
+    ) -> (usize, [u32; BUFFER_COUNT]) {
+        self.widen_bindings(lens);
         let current = self.generations.last();
-        let lens: [u64; BUFFER_COUNT] = std::array::from_fn(|index| upload.len(index) as u64);
         let placements: [UploadPlacement; BUFFER_COUNT] = std::array::from_fn(|index| {
             let cursor = if lens[index] == 0 {
                 0
@@ -188,14 +193,93 @@ impl ArenaTables {
                 UploadPlacement::At(offset) if !grows => offset,
                 _ => 0,
             };
-            written += generation.write(table, offset, upload, mode);
+            written += write_table(generation, table, offset, mode);
             u32::try_from(offset).expect("a frame's arena tables fit a dynamic offset")
         });
         self.written += written;
+        (index, offsets)
+    }
+
+    pub(super) fn place(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        upload: &ArenaUpload<'_>,
+        record_hint: usize,
+    ) -> ArenaChunk {
+        let lens: [u64; BUFFER_COUNT] = std::array::from_fn(|index| upload.len(index) as u64);
+        let (index, offsets) = self.place_with(
+            device,
+            layout,
+            &lens,
+            record_hint,
+            |generation, table, offset, mode| generation.write(table, offset, upload, mode),
+        );
         ArenaChunk {
             generation: index,
             offsets,
             sides: u64::from(offsets[BRUSH_BUFFER]) + upload.tables[BRUSH_BUFFER].len() as u64,
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    pub(super) fn place_solid_slices(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        placement: super::PlacementData,
+        (bodies, curves): (
+            &[Vec<cranpose_ui_graphics::ShapeRecordBody>],
+            &[Vec<cranpose_ui_graphics::ShapeRecordCurve>],
+        ),
+        slices: &[super::SolidSlice],
+        record_hint: usize,
+    ) -> ArenaChunk {
+        let total_records: usize = slices.iter().map(|slice| slice.range.len()).sum();
+        let bodies_bytes = total_records * ELEMENT_SIZES[BODY_BUFFER];
+        let curves_bytes = total_records * ELEMENT_SIZES[CURVE_BUFFER];
+        let placement_bytes = bytemuck::bytes_of(&placement);
+        let lens = [
+            bodies_bytes as u64,
+            curves_bytes as u64,
+            0,
+            0,
+            placement_bytes.len() as u64,
+        ];
+        let (index, offsets) = self.place_with(
+            device,
+            layout,
+            &lens,
+            record_hint.max(total_records),
+            |generation, table, offset, mode| match table {
+                BODY_BUFFER => generation.write_slices(
+                    BODY_BUFFER,
+                    offset,
+                    bodies_bytes,
+                    mode,
+                    slices
+                        .iter()
+                        .map(|slice| &bodies[slice.worker][slice.range.clone()]),
+                ),
+                CURVE_BUFFER => generation.write_slices(
+                    CURVE_BUFFER,
+                    offset,
+                    curves_bytes,
+                    mode,
+                    slices
+                        .iter()
+                        .map(|slice| &curves[slice.worker][slice.range.clone()]),
+                ),
+                super::PLACEMENT_BUFFER => {
+                    generation.write_bytes(super::PLACEMENT_BUFFER, offset, placement_bytes, mode)
+                }
+                _ => FrameCommandStats::default(),
+            },
+        );
+        ArenaChunk {
+            generation: index,
+            offsets,
+            sides: u64::from(offsets[BRUSH_BUFFER]),
         }
     }
 

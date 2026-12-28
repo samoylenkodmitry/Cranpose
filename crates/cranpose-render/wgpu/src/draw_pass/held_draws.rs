@@ -10,7 +10,7 @@ use crate::{
 /// long stretch of shapes checks each against a bounded list.
 const MAX_HELD_DRAWS: usize = 256;
 
-fn target_rect_union(a: TargetRect, b: TargetRect) -> TargetRect {
+pub(super) fn target_rect_union(a: TargetRect, b: TargetRect) -> TargetRect {
     let left = a.0.min(b.0);
     let top = a.1.min(b.1);
     let right = (a.0 + a.2).max(b.0 + b.2);
@@ -85,7 +85,7 @@ impl Default for Band {
 
 // The target pixels one lane of held draws touches.
 #[derive(Default)]
-struct LaneCells {
+pub(super) struct LaneCells {
     union: Option<TargetRect>,
     // The bands of cell rows, of which the first `used` hold draws. A shape
     // is checked only against the narrow draws of the cells it touches and
@@ -100,7 +100,7 @@ struct LaneCells {
 }
 
 impl LaneCells {
-    fn mark(&mut self, rect: TargetRect) {
+    pub(super) fn mark(&mut self, rect: TargetRect) {
         self.union = Some(
             self.union
                 .map_or(rect, |union| target_rect_union(union, rect)),
@@ -136,14 +136,14 @@ impl LaneCells {
         self.bands.resize_with(bands, Band::default);
     }
 
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.union.is_none()
     }
 
     // Whether a draw touching `rect` would cover a held draw. Most lanes hold
     // nothing near it.
     #[inline]
-    fn overlaps(&self, rect: TargetRect) -> bool {
+    pub(super) fn overlaps(&self, rect: TargetRect) -> bool {
         self.union
             .is_some_and(|union| target_rects_overlap(union, rect))
             && self.overlaps_in_cells(rect)
@@ -176,7 +176,7 @@ impl LaneCells {
         })
     }
 
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         for band in &mut self.bands[..self.used] {
             for column in set_columns(band.narrow) {
                 band.heads[column] = None;

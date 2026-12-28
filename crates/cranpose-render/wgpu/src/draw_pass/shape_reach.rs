@@ -137,6 +137,36 @@ fn shape_reach(
     Some((x, y, width, height))
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+#[inline]
+pub(super) fn plain_solid_reach(
+    shapes: Rect,
+    moved: cranpose_ui_graphics::Point,
+    scale: f32,
+    viewport: &crate::render::ViewportUniformParams,
+) -> Option<TargetRect> {
+    let [across, down] = viewport.offset;
+    let (x, width) = AxisReach {
+        edges: [shapes.x, shapes.x + shapes.width],
+        moved: moved.x.abs(),
+        clip: None,
+        snapped: false,
+        scale,
+        offset: across,
+    }
+    .pixels(viewport.width)?;
+    let (y, height) = AxisReach {
+        edges: [shapes.y, shapes.y + shapes.height],
+        moved: moved.y.abs(),
+        clip: None,
+        snapped: false,
+        scale,
+        offset: down,
+    }
+    .pixels(viewport.height)?;
+    Some((x, y, width, height))
+}
+
 // Out of line: few runs hold a line or an arc or lie in a turned segment.
 #[inline(never)]
 fn wide_reach(bounds: Rect, scale: f32, run: &SegmentRun<'_, '_>) -> Option<TargetRect> {

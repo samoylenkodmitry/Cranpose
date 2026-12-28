@@ -36,6 +36,9 @@ pub(crate) struct Ablation {
     pub(crate) occlusion_cut: bool,
     // Records join the newest draw alone.
     pub(crate) grouped_draws: bool,
+    // Disables the scoped parallel plain_ops path on multi-core native hosts.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    pub(crate) parallel_plain_ops: bool,
 }
 
 impl Ablation {
@@ -60,6 +63,8 @@ impl Ablation {
                 "glass_refraction" => ablation.glass_flags.refraction = true,
                 "occlusion_cut" => ablation.occlusion_cut = true,
                 "grouped_draws" => ablation.grouped_draws = true,
+                #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+                "parallel_plain_ops" => ablation.parallel_plain_ops = true,
                 _ => {}
             }
         }

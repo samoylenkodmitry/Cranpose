@@ -63,6 +63,35 @@ enum WrittenQuads {
     Cache(usize),
 }
 
+// `PreparedScissor::Unclipped` guarantees identity transform and at least 1 px
+// margin from `reach` to both the viewport and any clip. Rounding `reach`
+// conservatively to whole target pixels (staying strictly inside
+// `canonicalize_device_coordinate`'s 1/32 snap) keeps texts whose `glyph_part`
+// height is fractional on the unclipped fast path.
+#[inline(always)]
+pub(super) fn unclipped_interior_fits(
+    reach: Rect,
+    covered: [f32; 4],
+    bounds: GlyphRunBounds,
+    written: usize,
+    [ox, oy]: [f32; 2],
+) -> bool {
+    const CANONICAL_MARGIN: f32 = 1.0 / 16.0;
+    written == 0
+        || (bounds.min[0] < bounds.max[0]
+            && bounds.min[1] < bounds.max[1]
+            && covered[0] - ox
+                >= cranpose_ui_graphics::whole::floor(reach.x + CANONICAL_MARGIN - ox)
+            && covered[1] - oy
+                >= cranpose_ui_graphics::whole::floor(reach.y + CANONICAL_MARGIN - oy)
+            && covered[2] - ox
+                <= cranpose_ui_graphics::whole::ceil(reach.x + reach.width - CANONICAL_MARGIN - ox)
+            && covered[3] - oy
+                <= cranpose_ui_graphics::whole::ceil(
+                    reach.y + reach.height - CANONICAL_MARGIN - oy,
+                ))
+}
+
 #[inline]
 fn store_text_item(
     text_draw: &TextDraw,
@@ -140,6 +169,36 @@ impl TextResources {
 
     pub(crate) fn glyph_atlas_generation(&self) -> u64 {
         self.glyph_atlas.generation()
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    pub(crate) fn glyph_table_snapshot(&self) -> super::glyph_snapshot::GlyphTableSnapshot<'_> {
+        super::glyph_snapshot::GlyphTableSnapshot {
+            table: self.glyph_atlas.table(),
+            atlas_texels: AtlasTexels::of_atlas(self.glyph_atlas.size()),
+            hinting: self.glyph_mask_cache.static_hinting(),
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    pub(crate) fn touch_glyph_table_slots(
+        &mut self,
+        used: &[u64; super::glyph_table::GLYPH_TABLE_SLOTS_WORDS],
+    ) {
+        self.glyph_atlas.touch_used_table_slots(used);
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    pub(crate) fn allows_parallel_plain_ops(&self) -> bool {
+        self.item_cache.stores_suppressed() || self.item_cache.is_empty()
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    pub(crate) fn glyph_atlas_bind_group_ref(
+        &self,
+        transform: crate::geometry::SegmentTransform,
+    ) -> &Rc<crate::owned::Owned<wgpu::BindGroup>> {
+        self.glyph_atlas.bind_group_ref(transform)
     }
 
     pub(crate) fn begin_frame(&mut self, packet: &crate::frame_packet::FramePacket) {
@@ -540,29 +599,7 @@ impl TextResources {
     ) -> bool {
         let origin = [raster_rect.x, raster_rect.y];
         let covered = bounds.at(origin);
-        // `PreparedScissor::Unclipped` guarantees identity transform and at
-        // least 1 px margin from `reach` to both the viewport and any clip.
-        // Rounding `reach` conservatively to whole target pixels (staying
-        // strictly inside `canonicalize_device_coordinate`'s 1/32 snap) keeps
-        // texts whose `glyph_part` height is fractional on this fast path.
-        const CANONICAL_MARGIN: f32 = 1.0 / 16.0;
-        let [ox, oy] = viewport.offset;
-        let fits = written == 0
-            || (bounds.min[0] < bounds.max[0]
-                && bounds.min[1] < bounds.max[1]
-                && covered[0] - ox
-                    >= cranpose_ui_graphics::whole::floor(reach.x + CANONICAL_MARGIN - ox)
-                && covered[1] - oy
-                    >= cranpose_ui_graphics::whole::floor(reach.y + CANONICAL_MARGIN - oy)
-                && covered[2] - ox
-                    <= cranpose_ui_graphics::whole::ceil(
-                        reach.x + reach.width - CANONICAL_MARGIN - ox,
-                    )
-                && covered[3] - oy
-                    <= cranpose_ui_graphics::whole::ceil(
-                        reach.y + reach.height - CANONICAL_MARGIN - oy,
-                    ));
-        if !fits {
+        if !unclipped_interior_fits(reach, covered, bounds, written, viewport.offset) {
             return false;
         }
         self.emit_whole_shared_run(

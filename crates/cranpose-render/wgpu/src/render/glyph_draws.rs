@@ -2,6 +2,8 @@ use std::rc::Rc;
 
 use cranpose_ui_graphics::{Rect, whole};
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+use super::PlainGlyphChunks;
 use super::{
     CachedGpuTextGlyphRun, GlyphInstance, RendererPipelines, TargetRect, TurnedGlyph,
     ViewportUniformParams, ViewportUniforms, confined_scissor,
@@ -149,6 +151,8 @@ impl<'a> SharedGlyphs<'a> {
 #[derive(Default)]
 pub(crate) struct GlyphInstances {
     pub(crate) plain: FrameScratch<GlyphInstance>,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    pub(crate) plain_chunks: PlainGlyphChunks,
     pub(crate) turned: FrameScratch<TurnedGlyph>,
     behind: HeldGlyphs,
     parked: HeldGlyphs,
@@ -220,9 +224,23 @@ impl GlyphInstances {
 
     pub(crate) fn clear(&mut self) {
         self.plain.clear();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        self.plain_chunks.clear();
         self.turned.clear();
         self.behind.clear();
         self.parked.clear();
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[inline]
+    pub(crate) fn has_plain(&self) -> bool {
+        !self.plain.is_empty() || !self.plain_chunks.is_empty()
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[inline]
+    pub(crate) fn finalize_plain_chunks(&mut self, cmds: &mut [GlyphDrawCmd]) {
+        self.plain_chunks.finalize(self.plain.len(), cmds);
     }
 
     #[inline]
@@ -239,6 +257,8 @@ impl GlyphInstances {
     /// most glyphs at startup, when nothing is cached yet.
     pub(crate) fn end_frame(&mut self) {
         self.plain.end_frame();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        self.plain_chunks.end_frame();
         self.turned.end_frame();
         self.behind.cmds.end_frame();
         self.behind.quads.end_frame();
@@ -554,7 +574,7 @@ impl GlyphDrawCmd {
     // Merges a contiguous shared instance range of the same atlas, scissor,
     // and quad pipeline into `self`, extending its instance range and unioning
     // bounds.
-    pub(super) fn try_merge_shared_range(
+    pub(crate) fn try_merge_shared_range(
         &mut self,
         (range, next_quads): (std::ops::Range<usize>, GlyphQuads),
         scissor: Option<TargetRect>,
@@ -634,7 +654,7 @@ impl GlyphDrawCmd {
 
     // Moves the plain quads the draw reads, which start at or after `from`,
     // to start at `to` instead. Turned quads and retained runs stay.
-    fn move_quads(&mut self, from: usize, to: usize) {
+    pub(crate) fn move_quads(&mut self, from: usize, to: usize) {
         if let GlyphDrawSource::Shared {
             instance_start,
             quads: GlyphQuads::Plain | GlyphQuads::Aligned,
