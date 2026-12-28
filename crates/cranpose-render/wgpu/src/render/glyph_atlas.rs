@@ -368,7 +368,7 @@ impl TextGlyphAtlas {
                 mask &= mask - 1;
                 let slot_index = word_index * 64 + bit;
                 if let Some(key) = self.table.slot_key(slot_index) {
-                    let _ = self.entries.get(&key);
+                    let _: Option<&GlyphAtlasEntry> = self.entries.get(&key);
                 }
             }
         }

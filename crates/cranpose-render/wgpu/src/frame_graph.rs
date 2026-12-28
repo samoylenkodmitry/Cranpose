@@ -1365,8 +1365,8 @@ impl UploadRing {
         );
         const {
             assert!(
-                size_of::<crate::render::GlyphInstance>()
-                    .is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT as usize),
+                (size_of::<crate::render::GlyphInstance>() as u64)
+                    .is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT),
                 "GlyphInstance size must be a multiple of COPY_BUFFER_ALIGNMENT"
             );
         }

@@ -256,7 +256,7 @@ fn compile_text_op(
     (op_index, text_index, piece_quad_origin): (usize, DrawIndex, usize),
     open: &mut OpenSubPass,
     arena: &mut WorkerArena,
-    stats: (&mut u32, &mut u32),
+    stats: &mut (u32, u32),
 ) {
     if shared.draw_texts != Texts::Drawn {
         return;
@@ -281,8 +281,8 @@ fn compile_text_op(
             let quad_start = quad_end - drawn.written;
             open.push_glyph(arena, quad_start..quad_end, drawn.quads, drawn.bounds);
             arena.held_cells.mark(drawn.bounds);
-            *stats.0 = stats.0.saturating_add(1);
-            *stats.1 = stats
+            stats.0 = stats.0.saturating_add(1);
+            stats.1 = stats
                 .1
                 .saturating_add(u32::try_from(drawn.written).unwrap_or(u32::MAX));
         }
@@ -301,8 +301,7 @@ fn compile_piece(
     let step_start = arena.steps.len();
     let mut open = OpenSubPass::new(arena);
     arena.held_cells.clear();
-    let mut glyph_runs = 0u32;
-    let mut glyph_hits = 0u32;
+    let mut glyph_stats = (0u32, 0u32);
 
     for op_index in start..end {
         match shared.ops[op_index].kind() {
@@ -315,7 +314,7 @@ fn compile_piece(
                     (op_index, index, quad_start),
                     &mut open,
                     arena,
-                    (&mut glyph_runs, &mut glyph_hits),
+                    &mut glyph_stats,
                 );
             }
             DrawOpKind::Run(_) | DrawOpKind::RetainedChunk(_) => {
@@ -332,8 +331,8 @@ fn compile_piece(
         worker: worker_index,
         quads: quad_start..arena.quads.len(),
         steps: step_start..arena.steps.len(),
-        glyph_runs,
-        glyph_hits,
+        glyph_runs: glyph_stats.0,
+        glyph_hits: glyph_stats.1,
     }
 }
 
@@ -532,12 +531,12 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         &mut self,
         renderer: &mut GpuRenderer,
         scratch: &mut PassScratch,
-        mark: PassRollbackMark,
+        mark: &PassRollbackMark,
     ) {
         if let Some(open) = self.chunk.take() {
             renderer.run_store.discard_open_arena(open);
         }
-        let _ = self.held.take();
+        drop(self.held.take());
         self.held_runs.clear();
         self.unpainted.clear();
         self.batches.truncate(mark.batches);
@@ -575,7 +574,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 PlacementData::plain_zero(run.segment.scale, 0),
                 (solids.bodies, solids.curves),
                 &pending.solids,
-                SolidBatchPaint {
+                &SolidBatchPaint {
                     key: solid_key,
                     occluders: pending.occluders,
                     record_hint: pending.remaining_records,
@@ -870,7 +869,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         // before pass buffer upload maps the glyph staging ring.
         drop(compiled);
         if status == AtlasStatus::Changed {
-            self.rollback_parallel_tail(renderer, scratch, mark);
+            self.rollback_parallel_tail(renderer, scratch, &mark);
             return self.plain_ops(
                 (renderer, scratch),
                 prefix_end..range.end,

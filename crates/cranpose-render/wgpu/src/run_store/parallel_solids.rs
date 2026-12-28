@@ -38,7 +38,7 @@ impl RunStore {
         placement: PlacementData,
         buffers: (&[Vec<ShapeRecordBody>], &[Vec<ShapeRecordCurve>]),
         slices: &[SolidSlice],
-        paint: SolidBatchPaint,
+        paint: &SolidBatchPaint,
         (out, pipelines): (&mut Vec<RunDrawCall>, &mut PipelineDemand),
     ) -> (usize, u32) {
         let total: usize = slices.iter().map(|slice| slice.range.len()).sum();

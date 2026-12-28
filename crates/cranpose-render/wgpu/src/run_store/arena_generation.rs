@@ -144,7 +144,8 @@ impl ArenaGeneration {
         match upload {
             UploadMode::Copied => {
                 let staged = &mut self.staged[table];
-                staged.resize(offset as usize, 0);
+                let offset_usize = usize::try_from(offset).expect("arena offset fits usize");
+                staged.resize(offset_usize, 0);
                 staged.extend_from_slice(bytes);
                 FrameCommandStats::default()
             }
@@ -170,8 +171,10 @@ impl ArenaGeneration {
         match upload {
             UploadMode::Copied => {
                 let staged = &mut self.staged[table];
-                staged.resize(offset as usize, 0);
-                let needed = self.capacities[table] as usize;
+                let offset_usize = usize::try_from(offset).expect("arena offset fits usize");
+                staged.resize(offset_usize, 0);
+                let needed =
+                    usize::try_from(self.capacities[table]).expect("arena capacity fits usize");
                 if staged.capacity() < needed {
                     staged.reserve(needed.saturating_sub(staged.len()));
                 } else {
