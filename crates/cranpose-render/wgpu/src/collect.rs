@@ -769,7 +769,7 @@ fn child_clip_context<'s>(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ChildGraphics {
+pub(super) enum ChildGraphics {
     Default,
     Custom,
 }
@@ -798,6 +798,23 @@ fn collect_direct_child(
         .snap_anchor
         .or_else(|| context.translated.then(|| rigid_snap_anchor(child_bounds)));
     let shadows_from = out.bank().shadow_mark();
+    #[cfg(not(target_arch = "wasm32"))]
+    if radius.is_none()
+        && (!custom
+            || (!layer_casts_shadow(visit.graphics)
+                && visit.graphics.backdrop_effect.is_none()
+                && !paints_content(visit.graphics)))
+        && retained::try_collect_moving_layer(
+            visit,
+            kind,
+            (child_offset, child_anchor, shadows_from),
+            context,
+            motion,
+            out,
+        )
+    {
+        return false;
+    }
     if custom && layer_casts_shadow(visit.graphics) {
         push_direct_layer_shadow(
             child,

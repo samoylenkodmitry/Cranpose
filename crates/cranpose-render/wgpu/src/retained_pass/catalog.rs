@@ -2,10 +2,10 @@
 // `ShownChunks` validity tracking across full repaints and resizes.
 
 use cranpose_core::{RecordRef, StoreId, collections::map::HashMap};
-use cranpose_render_common::scene_store::{BLUR_PIXEL_SLACK, RecordChanges};
+use cranpose_render_common::scene_store::{BLUR_PIXEL_SLACK, RecordChanges, SceneUpdate};
 use cranpose_ui_graphics::{Point, Rect};
 
-use crate::{scene::SnapAnchor, target_state::TargetSetting};
+use crate::{render::TargetRect, scene::SnapAnchor, target_state::TargetSetting};
 
 // 128-bit fingerprint of a flat retainable sibling span, its walk context,
 // and the exact revision and placement of every member.
@@ -80,6 +80,59 @@ impl RetainedKeyBuilder {
         }
         self.count = self.count.saturating_add(1);
         self.mix_hash(changes);
+        self.mix_pair(origin.x.to_bits(), origin.y.to_bits());
+        self.mix_pair(content_offset.x.to_bits(), content_offset.y.to_bits());
+        self.mix_u64(u64::from(kind_tag));
+    }
+
+    pub(crate) fn for_moving_layer(
+        store_id: StoreId,
+        root_scale: f32,
+        record: RecordRef,
+        subtree: SceneUpdate,
+        content_offset: Point,
+        translated: u8,
+    ) -> RetainedChunkKey {
+        let mut builder =
+            Self::new_moving(store_id, root_scale, record, content_offset, translated);
+        builder.mix_hash(subtree);
+        builder.count = 1;
+        builder.finish().expect("moving layer key has first record")
+    }
+
+    pub(crate) fn new_moving(
+        store_id: StoreId,
+        root_scale: f32,
+        first: RecordRef,
+        content_offset: Point,
+        translated: u8,
+    ) -> Self {
+        let mut builder = Self {
+            hi: 0x517c_c1b7_2722_0a95,
+            lo: 0x94d0_49bb_1331_11eb,
+            count: 0,
+            first: Some(first),
+        };
+        builder.mix_hash(store_id);
+        builder.mix_u64(u64::from(root_scale.to_bits()));
+        builder.mix_hash(first);
+        builder.mix_pair(content_offset.x.to_bits(), content_offset.y.to_bits());
+        builder.mix_u64(u64::from(translated));
+        builder
+    }
+
+    #[inline]
+    pub(crate) fn push_moving_child(
+        &mut self,
+        record: RecordRef,
+        subtree: SceneUpdate,
+        origin: Point,
+        content_offset: Point,
+        kind_tag: u8,
+    ) {
+        self.count = self.count.saturating_add(1);
+        self.mix_hash(record);
+        self.mix_hash(subtree);
         self.mix_pair(origin.x.to_bits(), origin.y.to_bits());
         self.mix_pair(content_offset.x.to_bits(), content_offset.y.to_bits());
         self.mix_u64(u64::from(kind_tag));
@@ -164,6 +217,8 @@ pub(crate) struct RetainedChunkRef {
     pub(crate) has_occluders: bool,
     pub(crate) depth_span: u32,
     pub(crate) item_count: u32,
+    pub(crate) replay_origin_px: [f32; 2],
+    pub(crate) replay_clip: Option<TargetRect>,
 }
 
 // A flat retainable sibling span collected normally into `draw_ops[op_start..op_end]`
@@ -174,6 +229,7 @@ pub(crate) struct RetainedSpan {
     pub(crate) op_start: usize,
     pub(crate) op_end: usize,
     pub(crate) first_record: RecordRef,
+    pub(crate) compiled_origin_px: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -340,6 +396,9 @@ impl ShownChunks {
     ) {
         if recorded == ShownRecorded::Yes {
             for span in spans {
+                if span.compiled_origin_px.is_some() {
+                    continue;
+                }
                 let (word, bit) = Self::slot_bit(span.first_record);
                 self.slot_mask[word] |= bit;
                 self.chunks.insert(span.first_record, span.key);

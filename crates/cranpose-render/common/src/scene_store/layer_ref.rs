@@ -146,6 +146,20 @@ impl RecordChanges {
         self.subtree == update || self.placed == update || self.parent_placed == update
     }
 
+    /// Whether the record's subtree changed during `update`.
+    #[cfg(feature = "window-damage")]
+    #[inline]
+    pub fn subtree_changed_in(self, update: SceneUpdate) -> bool {
+        self.subtree == update
+    }
+
+    /// The latest update that changed the record's subtree content.
+    #[cfg(feature = "window-damage")]
+    #[inline]
+    pub fn subtree_update(self) -> SceneUpdate {
+        self.subtree
+    }
+
     /// Whether the record's own placement or its parent's content offset
     /// changed during `update`.
     #[cfg(feature = "window-damage")]

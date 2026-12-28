@@ -575,14 +575,26 @@ impl RendererFrontend {
         let root_layer = store.root_layer().expect("the scene has a root");
         match cull {
             Some(region) => {
+                let setting = self.target.current_setting();
                 let culled = self.target.cull(store, region);
                 self.root_shown.clear();
                 let mut shown = matches!(shown_mode, RootShownMode::Buffered)
                     .then(|| ShownSink::Buffered(&mut self.root_shown));
+                #[cfg(not(target_arch = "wasm32"))]
+                let retained = (window && self.retained_ready).then_some(RetainedCollect {
+                    catalog: &self.retained_catalog,
+                    shown: None,
+                    viewport,
+                    root_scale,
+                    setting,
+                    allow_skip,
+                });
+                #[cfg(target_arch = "wasm32")]
+                let retained = None;
                 collect_root(
                     root_layer,
                     (store.update(), shown.as_mut()),
-                    (Some(&culled), None),
+                    (Some(&culled), retained),
                     &mut self.layer_motion,
                     root_scale,
                     scenes,

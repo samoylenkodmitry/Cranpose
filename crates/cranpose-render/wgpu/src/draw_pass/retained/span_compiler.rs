@@ -16,6 +16,18 @@ use crate::{
     scene::{DrawOp, DrawOpKind, RunDraw, SolidFillDraw},
 };
 
+pub(super) fn moving_span_has_internal_clip(span: &RetainedSpan, compiler: &SpanCompiler) -> bool {
+    span.compiled_origin_px.is_some()
+        && (compiler
+            .glyph_draws
+            .iter()
+            .any(|draw| draw.scissor.is_some())
+            || compiler
+                .steps
+                .iter()
+                .any(|step| matches!(step, RetainedStep::Shapes { clip: Some(_), .. })))
+}
+
 pub(super) fn locate_span_in_segment(
     segment: &PassSegment<'_>,
     span: &RetainedSpan,

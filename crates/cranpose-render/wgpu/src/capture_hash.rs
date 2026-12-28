@@ -208,6 +208,9 @@ fn hash_capture_op<H: Hasher>(
             if window.touches_logical(chunk.bounds, OP_MARGIN, scale) {
                 6u8.hash(state);
                 chunk.key.hash(state);
+                chunk.replay_origin_px[0].to_bits().hash(state);
+                chunk.replay_origin_px[1].to_bits().hash(state);
+                chunk.replay_clip.hash(state);
                 hash_device_tuple(
                     (
                         chunk.bounds.x * scale,

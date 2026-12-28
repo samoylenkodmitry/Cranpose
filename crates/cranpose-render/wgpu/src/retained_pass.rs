@@ -139,6 +139,7 @@ pub(crate) struct RetainedChunk {
     pub(crate) depth_span: u32,
     pub(crate) has_occluders: bool,
     pub(crate) compiled_depth: PassDepth,
+    pub(crate) compiled_origin_px: [f32; 2],
     pub(crate) atlas_generation: u64,
     pub(crate) ablation: Ablation,
     bytes: usize,
@@ -152,6 +153,7 @@ impl RetainedChunk {
         glyph_draws: Vec<RetainedGlyphDraw>,
         glyph_pixels: f64,
         steps: Vec<RetainedStep>,
+        compiled_origin_px: [f32; 2],
         (depth_span, compiled_depth, atlas_generation, ablation): (u32, PassDepth, u64, Ablation),
     ) -> Self {
         let mut bytes: usize = subchunks.iter().map(|sub| sub.bytes).sum();
@@ -171,6 +173,7 @@ impl RetainedChunk {
             depth_span,
             has_occluders,
             compiled_depth,
+            compiled_origin_px,
             atlas_generation,
             ablation,
             bytes,

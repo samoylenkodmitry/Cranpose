@@ -235,6 +235,7 @@ fn emit_retained_span(
             op_start,
             op_end,
             first_record,
+            compiled_origin_px: None,
         });
     }
 }
@@ -368,6 +369,8 @@ fn collect_retained_items(
                 has_occluders: meta.has_occluders,
                 depth_span: meta.depth_span,
                 item_count: group.items,
+                replay_origin_px: [0.0, 0.0],
+                replay_clip: None,
             });
             index = group.end;
             continue;
@@ -516,4 +519,261 @@ fn can_skip_chunk(
         }
     }
     Some(meta)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const MOVING_MIN_CHUNK_ITEMS: u32 = 32;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn rect_strictly_within(inner: Rect, outer: Rect, margin: f32) -> bool {
+    inner.x >= outer.x + margin
+        && inner.y >= outer.y + margin
+        && inner.x + inner.width <= outer.x + outer.width - margin
+        && inner.y + inner.height <= outer.y + outer.height - margin
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn whole_device_origin(
+    child_offset: Point,
+    child_anchor: Option<crate::scene::SnapAnchor>,
+    root_scale: f32,
+) -> Option<[f32; 2]> {
+    if !is_finite_positive(root_scale) {
+        return None;
+    }
+    let snap_delta = child_anchor.map_or(Point::default(), |anchor| {
+        crate::geometry::snap_delta_for_anchor(anchor, root_scale)
+    });
+    let px = (child_offset.x + snap_delta.x) * root_scale;
+    let py = (child_offset.y + snap_delta.y) * root_scale;
+    let rx = px.round();
+    let ry = py.round();
+    ((px - rx).abs() <= 1e-3 && (py - ry).abs() <= 1e-3).then_some([rx, ry])
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn moving_layer_key_and_items(
+    child: LayerRef<'_>,
+    kind: super::ChildGraphics,
+    context: &WalkContext<'_>,
+    root_scale: f32,
+) -> Option<(crate::retained_pass::RetainedChunkKey, u32)> {
+    let update = context.settings.update;
+    let record = child.store().record_ref(child.id());
+    let translated = u8::from(context.translated || child.translated_content_context());
+    if kind == super::ChildGraphics::Default {
+        if child.changes().subtree_changed_in(update) {
+            return None;
+        }
+        let (flat, sub_items) = child.flat_retainable_items();
+        let sub_items = u32::from(sub_items);
+        if !flat || !(MOVING_MIN_CHUNK_ITEMS..=MAX_CHUNK_ITEMS).contains(&sub_items) {
+            return None;
+        }
+        let key = RetainedKeyBuilder::for_moving_layer(
+            child.store().id(),
+            root_scale,
+            record,
+            child.changes().subtree_update(),
+            child.content_offset(),
+            translated,
+        );
+        return Some((key, sub_items));
+    }
+    // Pure-translation GraphicsLayer container (e.g. a resting Card whose
+    // children are flat retainable and unmutated).
+    if child.item_count() == 0 || !child.owned_leaves().is_empty() || child.own_draw_facts().drawn {
+        return None;
+    }
+    let mut builder = RetainedKeyBuilder::new_moving(
+        child.store().id(),
+        root_scale,
+        record,
+        child.content_offset(),
+        translated,
+    );
+    let mut total_items = 0u32;
+    for pos in 0..child.item_count() {
+        let item = child.item(pos)?;
+        let (sub, is_leaf) = match item {
+            ItemRef::Layer(sub) => (sub, false),
+            ItemRef::Leaf(sub) => (sub, true),
+            _ => return None,
+        };
+        if sub.changes().subtree_changed_in(update) {
+            return None;
+        }
+        let (flat, items) = sub.flat_retainable_items();
+        let items = u32::from(items);
+        if !flat || items == 0 {
+            return None;
+        }
+        total_items = total_items.saturating_add(items);
+        if total_items > MAX_CHUNK_ITEMS {
+            return None;
+        }
+        builder.push_moving_child(
+            sub.store().record_ref(sub.id()),
+            sub.changes().subtree_update(),
+            sub.origin(),
+            sub.content_offset(),
+            u8::from(is_leaf),
+        );
+    }
+    if total_items < MOVING_MIN_CHUNK_ITEMS {
+        return None;
+    }
+    Some((builder.finish()?, total_items))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn emit_moving_retained_span(
+    visit: &Visit<'_>,
+    (key, origin_px): (crate::retained_pass::RetainedChunkKey, [f32; 2]),
+    (child_offset, child_anchor, shadows_from): (
+        Point,
+        Option<crate::scene::SnapAnchor>,
+        crate::scenes::ShadowMark,
+    ),
+    context: &WalkContext<'_>,
+    motion: &mut LayerMotion,
+    out: &mut SceneWriter<'_, '_>,
+) {
+    let child = visit.layer;
+    super::shown::record_drawn(
+        child,
+        context,
+        super::shown::Drawn::Composite(shadows_from),
+        out,
+    );
+    out.bank().flush_loose();
+    let op_start = out.draw_ops().len();
+    let before = NonFlatCounts::of(out);
+    let span_settings = WalkSettings {
+        retained: None,
+        shown: None,
+        ..*context.settings
+    };
+    let span_context = WalkContext {
+        offset: child_offset,
+        visual_clip: None,
+        rounding: None,
+        snap_anchor: child_anchor,
+        translated: context.translated,
+        settings: &span_settings,
+        cull: None,
+    };
+    let _ = super::collect_content(visit, motion, &span_context, super::LayerClip::Applied, out);
+    out.bank().flush_loose();
+    let op_end = out.draw_ops().len();
+    if op_end > op_start && before == NonFlatCounts::of(out) {
+        out.push_retained_span(RetainedSpan {
+            key,
+            op_start,
+            op_end,
+            first_record: child.store().record_ref(child.id()),
+            compiled_origin_px: Some(origin_px),
+        });
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn try_collect_moving_layer(
+    visit: &Visit<'_>,
+    kind: super::ChildGraphics,
+    (child_offset, child_anchor, shadows_from): (
+        Point,
+        Option<crate::scene::SnapAnchor>,
+        crate::scenes::ShadowMark,
+    ),
+    context: &WalkContext<'_>,
+    motion: &mut LayerMotion,
+    out: &mut SceneWriter<'_, '_>,
+) -> bool {
+    let Some(retained) = context.settings.retained else {
+        return false;
+    };
+    if context.cull.is_none()
+        || context.rounding.is_some()
+        || context.settings.wants_pixel_sensitive
+        || context.settings.in_space
+        || visit.visual_clip().is_some()
+    {
+        return false;
+    }
+    let child = visit.layer;
+    let extent = child.extent();
+    let Reach::Finite(local) = extent.reach else {
+        return false;
+    };
+    if extent.caster.is_some() {
+        return false;
+    }
+    let Some(origin_px) = whole_device_origin(child_offset, child_anchor, retained.root_scale)
+    else {
+        return false;
+    };
+    let Some((key, item_count)) =
+        moving_layer_key_and_items(child, kind, context, retained.root_scale)
+    else {
+        return false;
+    };
+    let world_reach = local.translate(child_offset.x, child_offset.y);
+    let Some(clipped_bounds) = resolve_clip(context.visual_clip, Some(world_reach)) else {
+        return false;
+    };
+    if clipped_bounds.width <= 0.0 || clipped_bounds.height <= 0.0 {
+        return false;
+    }
+    let replay_clip = context.visual_clip.and_then(|clip| {
+        crate::scissor::scissor_in_target(
+            (
+                clip.x * retained.root_scale,
+                clip.y * retained.root_scale,
+                clip.width * retained.root_scale,
+                clip.height * retained.root_scale,
+            ),
+            retained.viewport,
+            [0.0, 0.0],
+        )
+    });
+    if context.visual_clip.is_some() && replay_clip.is_none() {
+        return false;
+    }
+    if retained.allow_skip == RetainedSkip::Allow
+        && let Some(meta) = retained.catalog.lookup(key)
+    {
+        super::shown::record_drawn(
+            child,
+            context,
+            super::shown::Drawn::Composite(shadows_from),
+            out,
+        );
+        out.bank().push_retained_chunk(RetainedChunkRef {
+            key,
+            bounds: clipped_bounds,
+            has_occluders: meta.has_occluders,
+            depth_span: meta.depth_span,
+            item_count,
+            replay_origin_px: origin_px,
+            replay_clip,
+        });
+        return true;
+    }
+    if !bounds_within_viewport(world_reach, retained.viewport, retained.root_scale)
+        || context
+            .visual_clip
+            .is_some_and(|clip| !rect_strictly_within(world_reach, clip, 1.0))
+    {
+        return false;
+    }
+    emit_moving_retained_span(
+        visit,
+        (key, origin_px),
+        (child_offset, child_anchor, shadows_from),
+        context,
+        motion,
+        out,
+    );
+    true
 }
