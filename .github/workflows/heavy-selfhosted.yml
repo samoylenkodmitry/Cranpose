@@ -379,8 +379,8 @@ jobs:
             target/watchos/evidence/
           if-no-files-found: error
 
-  # The nightly alone built the board's firmware, so three merges of two days
-  # took its image past the ceiling before one check said so.
+  # Any change of a framework crate can take the board's image past its
+  # ceiling. The nightly boots the same firmware in QEMU, once a day.
   esp32-size:
     name: ESP32-S3 image size (mac)
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
