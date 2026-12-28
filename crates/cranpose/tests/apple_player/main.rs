@@ -31,10 +31,10 @@ mod macos {
         AudioRole, Color, HEIGHT, MediaItem, PlaybackParameters, Player, PlayerState,
         SubtitleConfiguration, TrackType, VideoCodec, VideoContainer, WIDTH,
         a_film_with_a_missing_middle_plays_and_lets_go, create_shutter_view as make_shutter_view,
-        ffmpeg_binary, generate_hdr_hevc_mp4, generate_two_color_mp4, generate_vod_hls,
-        install_player, pixel_rgba, player_capabilities, sound_files_play_from_a_source,
-        spawn_static_http_server, temp_test_dir as make_temp_dir, uri_for_path,
-        video_surface_supported,
+        ffmpeg_binary, generate_film, generate_hdr_hevc_mp4, generate_two_color_mp4,
+        generate_vod_hls, install_player, pixel_rgba, player_capabilities,
+        sound_files_play_from_a_source, spawn_static_http_server, temp_test_dir as make_temp_dir,
+        uri_for_path, video_surface_supported,
     };
 
     const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -49,7 +49,11 @@ mod macos {
             local_mp4_renders_to_metal_content_frame_with_seek_and_subtitles(&ffmpeg);
             http_hls_with_custom_headers_and_in_memory_bytes(&ffmpeg);
             hdr_hevc_pq_and_hlg_render_to_metal(&ffmpeg);
-            a_film_with_a_missing_middle_plays_and_lets_go(&ffmpeg, |done| wait_pumping(done));
+            let dir = temp_test_dir("source");
+            let film = dir.join("film.mp4");
+            generate_film(&ffmpeg, &film);
+            a_film_with_a_missing_middle_plays_and_lets_go(&film, |done| wait_pumping(done));
+            drop(fs::remove_dir_all(&dir));
             sound_files_play_from_a_source(&ffmpeg, |done| wait_pumping(done));
         }
     }

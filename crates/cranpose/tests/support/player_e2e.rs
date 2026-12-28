@@ -17,7 +17,6 @@ pub(crate) use cranpose::{
     TrackType, VideoCodec, VideoContainer, install_player, player_capabilities, uri_for_path,
     video_surface_supported,
 };
-#[cfg(not(target_os = "android"))]
 use cranpose_services::MediaByteSource;
 
 pub(crate) const WIDTH: u32 = 320;
@@ -295,7 +294,7 @@ pub(crate) fn generate_hdr_hevc_mp4(
 
 // A film of twenty seconds whose index stands at its end.
 #[cfg(not(target_os = "android"))]
-fn generate_film(ffmpeg: &Path, out_path: &Path) {
+pub(crate) fn generate_film(ffmpeg: &Path, out_path: &Path) {
     let status = std::process::Command::new(ffmpeg)
         .args([
             "-y",
@@ -323,14 +322,12 @@ fn generate_film(ffmpeg: &Path, out_path: &Path) {
 }
 
 // A file whose middle never arrives.
-#[cfg(not(target_os = "android"))]
 struct GappyFile {
     bytes: Vec<u8>,
     gap: std::ops::Range<usize>,
     refused: AtomicU64,
 }
 
-#[cfg(not(target_os = "android"))]
 impl MediaByteSource for GappyFile {
     fn size(&self) -> u64 {
         self.bytes.len() as u64
@@ -361,16 +358,12 @@ impl MediaByteSource for GappyFile {
 
 // Plays a film of which only the first part and the index arrive. A closed player must let go of
 // the source while it waits for the rest.
-#[cfg(not(target_os = "android"))]
 pub(crate) fn a_film_with_a_missing_middle_plays_and_lets_go(
-    ffmpeg: &Path,
+    film: &Path,
     wait: impl Fn(&mut dyn FnMut() -> bool) -> bool,
 ) {
     install_player();
-    let dir = temp_test_dir("cranpose-player", "source");
-    let path = dir.join("film.mp4");
-    generate_film(ffmpeg, &path);
-    let bytes = fs::read(&path).expect("read the film");
+    let bytes = fs::read(film).expect("read the film");
     let film = Arc::new(GappyFile {
         gap: bytes.len() / 3..bytes.len() - 64 * 1024,
         bytes,
@@ -415,7 +408,6 @@ pub(crate) fn a_film_with_a_missing_middle_plays_and_lets_go(
         wait(&mut || kept.strong_count() == 0),
         "a closed player still holds its source"
     );
-    drop(fs::remove_dir_all(&dir));
 }
 
 /// Plays a sound file of each kind that a messenger carries.
