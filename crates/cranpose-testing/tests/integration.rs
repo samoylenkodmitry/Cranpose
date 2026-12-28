@@ -30,6 +30,7 @@ mod large_mesh_picture_test;
 mod layer_motion_layout_test;
 mod layer_translation_hit_test;
 mod layout_modifier_test;
+mod layout_reads_list_test;
 mod lazy_content_padding_test;
 mod lazy_grid_test;
 mod lazy_moved_items_test;

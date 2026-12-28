@@ -398,19 +398,52 @@ fn glass_builders_clamp_physical_inputs() {
 
 #[test]
 fn material_variants_resolve_distinct_frost_levels() {
-    let regular = Glass::regular().resolve(&light_colors());
+    let frosted = Glass::frosted().resolve(&light_colors());
     let clear = Glass::clear().resolve(&light_colors());
     let lens = Glass::lens().resolve(&light_colors());
-    assert!(regular.blur_radius_dp > clear.blur_radius_dp);
+    assert!(frosted.blur_radius_dp > clear.blur_radius_dp);
     assert!(clear.blur_radius_dp > lens.blur_radius_dp);
-    assert!(regular.saturation > clear.saturation);
+    assert!(frosted.saturation > clear.saturation);
     assert_eq!(lens.rim_style, 1.0);
-    assert_eq!(regular.refraction_depth, 0.0);
-    assert_eq!(regular.transmission_refraction, 0.0);
-    assert_eq!(regular.refraction_curve, 0.25);
+    assert_eq!(frosted.refraction_depth, 0.0);
+    assert_eq!(frosted.transmission_refraction, 0.0);
+    assert_eq!(frosted.refraction_curve, 0.25);
     assert_eq!(lens.refraction_curve, 1.0);
-    assert_eq!(regular.dispersion, 0.0);
+    assert_eq!(frosted.dispersion, 0.0);
     assert_eq!(lens.dispersion, 0.30);
+}
+
+#[test]
+fn plain_glass_bends_its_edge_and_lights_it_as_a_native_menu_does() {
+    for colors in [light_colors(), LiquidColors::dark(Color::BLUE)] {
+        for glass in [Glass::regular(), Glass::clear()] {
+            let shader =
+                terminal_shader(glass.backdrop_effect(&colors, 3.0, GlassDynamics::default()));
+            let uniforms = shader.uniforms();
+            assert_eq!(uniforms[GLASS_REFRACTION_MODE_UNIFORM], 1.0);
+            assert_eq!(uniforms[GLASS_EDGE_REFRACTION_REACH_UNIFORM], 31.0);
+            assert!(uniforms[GLASS_CONTOUR_HIGHLIGHT_UNIFORM] > 0.0, "the line");
+            assert!(
+                uniforms[GLASS_SPECULAR_HIGHLIGHT_UNIFORM] > 0.0,
+                "the light"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tone_set_by_the_application_replaces_the_native_tone() {
+    let colors = LiquidColors::dark(Color::BLUE);
+    assert!(Glass::regular().resolve(&colors).face_tone.is_some());
+    for glass in [
+        Glass::regular().lift(0.1),
+        Glass::regular().contrast(1.2),
+        Glass::regular().adaptive_frost(Color::WHITE, 0.5),
+        Glass::clear(),
+        Glass::frosted(),
+    ] {
+        assert!(glass.resolve(&colors).face_tone.is_none(), "{glass:?}");
+    }
 }
 
 #[test]
@@ -601,7 +634,7 @@ fn key_fill_preserves_valid_parameters_and_rejects_invalid_fields() {
         offset: 1.125,
         scale_with_surface: true,
     };
-    for glass in [Glass::regular(), Glass::clear(), Glass::lens()] {
+    for glass in [Glass::frosted(), Glass::lens()] {
         assert!(glass.key_fill.is_none());
         let material = glass.key_fill(lighting);
         assert_eq!(material.key_fill, Some(lighting));
@@ -914,7 +947,7 @@ fn face_response_preserves_valid_ranges_and_rejects_invalid_values() {
 
 #[test]
 fn face_lighting_is_explicit_and_preserves_each_material_default() {
-    for glass in [Glass::regular(), Glass::clear(), Glass::lens()] {
+    for glass in [Glass::frosted(), Glass::lens()] {
         assert!(glass.face_lighting);
         for enabled in [false, true] {
             let material = glass.clone().face_lighting(enabled);
@@ -933,7 +966,7 @@ fn face_lighting_is_explicit_and_preserves_each_material_default() {
 #[test]
 fn layer_clipping_has_one_owner_for_material_coverage() {
     for clipped in [false, true] {
-        let mut glass = Glass::regular();
+        let mut glass = Glass::frosted();
         if !clipped {
             glass = glass.no_clip();
         }
@@ -1167,7 +1200,7 @@ fn optical_activity_reaches_identity_without_removing_the_glass_geometry() {
 
 #[test]
 fn surface_refraction_is_explicit_and_reaches_the_shader() {
-    for glass in [Glass::regular(), Glass::lens()] {
+    for glass in [Glass::frosted(), Glass::lens()] {
         assert_eq!(glass.refraction, GlassRefraction::Radial);
         let surface = glass.surface_refraction(31.0);
         assert_eq!(

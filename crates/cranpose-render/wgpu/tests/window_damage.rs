@@ -1035,7 +1035,7 @@ fn StatusOverParagraph(step: MutableState<u32>) {
                 for _ in 0..5 {
                     GlassSurface(
                         Modifier::empty().size(Size::new(14.0, 14.0)),
-                        Glass::regular().shape(LiquidShape::Capsule),
+                        Glass::frosted().shape(LiquidShape::Capsule),
                         || {},
                     );
                 }
@@ -1046,7 +1046,7 @@ fn StatusOverParagraph(step: MutableState<u32>) {
                 Modifier::empty()
                     .align(Alignment::BOTTOM_START)
                     .padding(8.0),
-                Glass::regular().shape(LiquidShape::Capsule),
+                Glass::frosted().shape(LiquidShape::Capsule),
                 || {
                     Text(
                         "Copied",
@@ -1187,11 +1187,11 @@ fn Page(scene: Scene, step: MutableState<u32>) {
                     Box(blur_pane(UPPER_GLASS), BoxSpec::default(), || {});
                 }
                 Scene::UnderLiquidGlass => {
-                    GlassSurface(rect_modifier(GLASS), Glass::regular(), || {});
+                    GlassSurface(rect_modifier(GLASS), Glass::frosted(), || {});
                 }
                 Scene::Spinner | Scene::TurnedSpinner | Scene::SpinnerAndCaret => {
-                    GlassSurface(rect_modifier(GLASS), Glass::regular(), || {});
-                    GlassSurface(rect_modifier(UPPER_GLASS), Glass::regular(), || {});
+                    GlassSurface(rect_modifier(GLASS), Glass::frosted(), || {});
+                    GlassSurface(rect_modifier(UPPER_GLASS), Glass::frosted(), || {});
                 }
                 _ => {}
             }

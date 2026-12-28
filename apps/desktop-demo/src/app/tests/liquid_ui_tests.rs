@@ -77,7 +77,7 @@ fn tab_swipe_reference_backdrop_uses_target_geometry() {
 #[test]
 fn tab_swipe_reference_row_is_physical_glass() {
     let glass = tab_swipe_reference_glass();
-    assert_eq!(glass.variant, GlassVariant::Regular);
+    assert_eq!(glass.variant, GlassVariant::Frosted);
     assert!(glass.shadow);
     assert_eq!(glass.refraction_depth, 0.0);
     assert!(glass.blur_radius.is_none());

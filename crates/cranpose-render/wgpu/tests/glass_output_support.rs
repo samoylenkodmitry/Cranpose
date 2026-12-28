@@ -13,7 +13,7 @@ const NODE: [f32; 4] = [40.0, 40.0, 280.0, 160.0];
 const TOGGLE: &str = "CRANPOSE_NO_EFFECT_DOMAINS";
 
 fn lens_glass() -> Glass {
-    Glass::regular()
+    Glass::frosted()
         .shape(LiquidShape::RoundedRect(12.0))
         .blur_radius(12.0)
         .shadow(false)

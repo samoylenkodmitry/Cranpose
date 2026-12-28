@@ -31,7 +31,7 @@ const TOGGLE: &str = "CRANPOSE_NO_SHADER_SPECIALIZATION";
 /// The showcase's card material: refracting, dispersing, adaptive frost,
 /// no blur.
 fn card_glass() -> Glass {
-    Glass::regular()
+    Glass::frosted()
         .shape(LiquidShape::RoundedRect(20.0))
         .blur_radius(0.0)
         .refraction_depth(0.58)
@@ -244,7 +244,7 @@ fn a_glass_folded_only_to_what_its_neighbours_share_keeps_its_bytes() {
 /// tone. One program with the folds of all of them draws each as its own does.
 #[test]
 fn glasses_that_differ_in_every_feature_share_a_program_that_keeps_their_bytes() {
-    let plain = || Glass::regular().blur_radius(0.0);
+    let plain = || Glass::frosted().blur_radius(0.0);
     let deep = || plain().refraction_depth(0.58).refraction_curve(0.62);
     let toned = plain().tint(Color(0.9, 0.3, 0.2, 0.4)).saturation(1.8);
     let looks = [

@@ -24,11 +24,15 @@ use cranpose_ui_graphics::{
     liquid_glass_runtime_effect, set_glass_optical_projection, specialize_liquid_glass,
 };
 
-pub use crate::glass_contour_highlight::GlassContourHighlight;
 use crate::{
     appearance::GlassTintAmount,
     glass_morph::{GlassMorph, glass_morphs_match, morph_output_support, set_morph_uniforms},
     theme::LiquidColors,
+};
+pub use crate::{
+    glass_contour_highlight::GlassContourHighlight,
+    glass_edge::{GlassKeyFill, GlassSpecularHighlight},
+    glass_face_tone::GlassFaceTone,
 };
 
 /// Sets the ambient glass light return direction (screen space, need not be
@@ -94,9 +98,11 @@ impl LiquidShape {
 /// the interactive lens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum GlassVariant {
-    /// Frosted: strong backdrop blur, vibrancy boost, scheme-adaptive lift.
+    /// The glass of iOS: a blurred backdrop in the tone of a native control.
     #[default]
     Regular,
+    /// Frosted: strong backdrop blur, vibrancy boost, scheme-adaptive lift.
+    Frosted,
     /// Transparent: minimal blur, mild vibrancy — for media-rich backdrops.
     Clear,
     /// The interactive magnifying bubble (drag lenses, flying selection):
@@ -333,94 +339,6 @@ pub(crate) fn neutral_surface_tint(foreground: Color, light_alpha: f32, dark_alp
     }
 }
 
-/// Backdrop-dependent reflections from opposing lights, with a sharp rim and a softer inward lobe.
-/// Invalid dimensions or nonfinite fields disable the reflection.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GlassSpecularHighlight {
-    /// Width of the sharp reflection in dp.
-    pub height_dp: f32,
-    /// Direction of the first light in screen-space radians; the second is opposite.
-    pub angle_radians: f32,
-    /// Angular extent of each sharp reflection, in radians.
-    pub spread_radians: f32,
-    /// Exponent of the angular response; must be positive.
-    pub curvature: f32,
-    /// Opacity of the diffuse reflection, clamped to zero through one.
-    pub diffuse_amount: f32,
-    /// Inward extent of the diffuse reflection, in dp.
-    pub diffuse_height_dp: f32,
-    /// Angular extent of each diffuse reflection, in radians.
-    pub diffuse_spread_radians: f32,
-    /// Gain applied to the transmitted surface's chroma in the reflected color.
-    pub saturation: f32,
-    /// Gain applied to the transmitted surface's luminance in the reflected color.
-    pub luma_gain: f32,
-    /// Additive brightness of the reflected color.
-    pub color_bias: f32,
-}
-
-impl GlassSpecularHighlight {
-    fn uniforms(self) -> Option<[f32; 10]> {
-        let values = [
-            self.height_dp,
-            self.angle_radians,
-            self.spread_radians,
-            self.curvature,
-            self.diffuse_amount,
-            self.diffuse_height_dp,
-            self.diffuse_spread_radians,
-            self.saturation,
-            self.luma_gain,
-            self.color_bias,
-        ];
-        (values.iter().all(|value| value.is_finite())
-            && self.height_dp > 0.0
-            && self.spread_radians > 0.0
-            && self.curvature > 0.0
-            && self.diffuse_height_dp > 0.0
-            && self.diffuse_spread_radians > 0.0)
-            .then_some(values)
-    }
-}
-
-/// Opposing edge lights whose color responds to the backdrop.
-/// Nonfinite fields or nonpositive height or curvature disable this treatment.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GlassKeyFill {
-    /// Inward extent of the highlight, in dp.
-    pub height_dp: f32,
-    /// Linear reduction in brightness across the highlight's inward extent.
-    pub curvature: f32,
-    /// Direction of the first light in screen-space radians; the second is opposite.
-    pub angle_radians: f32,
-    /// Gain applied to the backdrop's chroma in the reflected color.
-    pub saturation: f32,
-    /// Gain applied to the backdrop's luminance in the reflected color.
-    pub luma_gain: f32,
-    /// Additive contribution to each reflected color channel.
-    pub offset: f32,
-    /// Whether the highlight width follows the surface transform or stays fixed on screen.
-    pub scale_with_surface: bool,
-}
-
-impl GlassKeyFill {
-    fn uniforms(self) -> Option<[f32; 7]> {
-        let values = [
-            self.height_dp,
-            self.curvature,
-            self.angle_radians,
-            self.saturation,
-            self.luma_gain,
-            self.offset,
-            f32::from(self.scale_with_surface),
-        ];
-        (values.iter().all(|value| value.is_finite())
-            && self.height_dp > 0.0
-            && self.curvature > 0.0)
-            .then_some(values)
-    }
-}
-
 /// Seven-tap RGB spectrum for an edge lens. Distances follow the surface transform.
 /// Nonfinite values, negative extents, or opacities outside zero to one are ignored.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -497,39 +415,6 @@ impl GlassFaceResponse {
             && self.start_dp >= 0.0
             && self.end_dp >= self.start_dp)
             .then_some(values)
-    }
-}
-
-/// A fixed luminance transfer with an independent chroma gain.
-/// Luminance `y` becomes `black + (white - black) * y - (1 - max_luminance) * y²`;
-/// chroma is scaled by `saturation` and the combined RGB is clamped to zero–one.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GlassFaceTone {
-    /// Black input's output, from zero to one.
-    pub black: f32,
-    /// White endpoint before quadratic highlight compression; greater than black.
-    pub white: f32,
-    /// Chroma gain independent of the luminance transfer; finite and nonnegative.
-    pub saturation: f32,
-    /// Highlight compression endpoint, from zero to one. One disables compression.
-    pub max_luminance: f32,
-}
-
-impl GlassFaceTone {
-    fn uniforms(self) -> Option<[f32; 5]> {
-        let values = [
-            self.black,
-            self.white,
-            self.saturation,
-            self.max_luminance,
-            1.0,
-        ];
-        (values.iter().all(|value| value.is_finite())
-            && (0.0..=1.0).contains(&self.black)
-            && self.white > self.black
-            && self.saturation >= 0.0
-            && (0.0..=1.0).contains(&self.max_luminance))
-        .then_some(values)
     }
 }
 
@@ -638,10 +523,42 @@ pub struct Glass {
 }
 
 impl Glass {
-    /// A motion-stable frosted surface without optical displacement.
+    /// The glass of iOS, for the bars, the buttons and the cards of an application.
+    ///
+    /// The edge bends the backdrop inwards, so what lies beside the edge shows mirrored there. A
+    /// line of light lies inside the edge above and below, in the color of what the glass shows,
+    /// and a fine dark line stands at the sides. The face takes the tone of a native control until
+    /// [`Self::lift`], [`Self::contrast`] or [`Self::adaptive_frost`] sets another one.
+    /// [`Self::highlight`] lights the edge further, as a touch does.
     pub fn regular() -> Self {
         Self {
             variant: GlassVariant::Regular,
+            refraction: GlassRefraction::Surface { reach_dp: 31.0 },
+            refraction_depth_dp: Some(15.5),
+            transmission_refraction: 1.0,
+            highlight: 0.0,
+            face_lighting: false,
+            key_fill: Some(GlassKeyFill::TOUCH),
+            contour_highlight: Some(GlassContourHighlight {
+                offset_dp: -0.2,
+                ..GlassContourHighlight::outline(0.6, -0.65)
+            }),
+            specular_highlight: Some(GlassSpecularHighlight {
+                spread_radians: 1.2,
+                luma_gain: 1.0,
+                color_bias: 0.3,
+                ..GlassSpecularHighlight::PANEL
+            }),
+            adaptive_frost: 0.0,
+            ..Self::frosted()
+        }
+    }
+
+    /// A frosted pane with a wide lit bevel. It bends nothing, so its backdrop stays still while
+    /// the pane moves.
+    pub fn frosted() -> Self {
+        Self {
+            variant: GlassVariant::Frosted,
             face_tone: None,
             shape: LiquidShape::Capsule,
             tint: None,
@@ -704,7 +621,7 @@ impl Glass {
             transmission_refraction: 1.0,
             highlight: 1.15,
             adaptive_frost: 0.0,
-            ..Self::regular()
+            ..Self::frosted()
         }
     }
 
@@ -973,15 +890,26 @@ impl Glass {
 
     fn default_blur_radius(&self) -> f32 {
         match self.variant {
-            GlassVariant::Regular => 8.0,
+            GlassVariant::Regular | GlassVariant::Frosted => 8.0,
             GlassVariant::Clear => 3.0,
             GlassVariant::Lens => 0.0,
         }
     }
 
+    fn default_lift(&self, is_dark: bool) -> f32 {
+        match (self.variant, is_dark) {
+            (GlassVariant::Regular | GlassVariant::Frosted, false) => 0.42,
+            (GlassVariant::Regular | GlassVariant::Frosted, true) => -0.38,
+            (GlassVariant::Clear, false) => 0.12,
+            (GlassVariant::Clear, true) => -0.12,
+            (GlassVariant::Lens, false) => 0.10,
+            (GlassVariant::Lens, true) => -0.08,
+        }
+    }
+
     fn default_saturation(&self) -> f32 {
         match self.variant {
-            GlassVariant::Regular => 1.5,
+            GlassVariant::Regular | GlassVariant::Frosted => 1.5,
             GlassVariant::Clear => 1.25,
             GlassVariant::Lens => 1.0,
         }
@@ -999,6 +927,20 @@ impl Glass {
         self.resolve(colors).backdrop_effect(density, dynamics)
     }
 
+    fn native_tone(&self, is_dark: bool) -> Option<GlassFaceTone> {
+        let shaped = self.lift.is_some()
+            || self.contrast.is_some()
+            || self.adaptive_tone
+            || self.adaptive_frost > 0.0;
+        (self.variant == GlassVariant::Regular && !shaped).then(|| {
+            let control = GlassFaceTone::control(is_dark);
+            GlassFaceTone {
+                saturation: self.saturation.unwrap_or(control.saturation),
+                ..control
+            }
+        })
+    }
+
     fn preferred_foreground(&self, colors: &LiquidColors) -> Color {
         self.foreground
             .filter(|color| {
@@ -1010,14 +952,9 @@ impl Glass {
     }
 
     pub(crate) fn resolve(&self, colors: &LiquidColors) -> ResolvedGlass {
-        let lift = self.lift.unwrap_or(match (self.variant, colors.is_dark) {
-            (GlassVariant::Regular, false) => 0.42,
-            (GlassVariant::Regular, true) => -0.38,
-            (GlassVariant::Clear, false) => 0.12,
-            (GlassVariant::Clear, true) => -0.12,
-            (GlassVariant::Lens, false) => 0.10,
-            (GlassVariant::Lens, true) => -0.08,
-        });
+        let lift = self
+            .lift
+            .unwrap_or_else(|| self.default_lift(colors.is_dark));
         let foreground = self.preferred_foreground(colors);
         let shadow = self.shadow_style.unwrap_or_else(|| {
             GlassShadow::new(
@@ -1045,7 +982,7 @@ impl Glass {
             )
         });
         ResolvedGlass {
-            face_tone: self.face_tone,
+            face_tone: self.face_tone.or_else(|| self.native_tone(colors.is_dark)),
             shape: self.shape,
             tint: self.tint.unwrap_or(colors.glass_tint),
             tint_transmission: self.tint_transmission,

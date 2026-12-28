@@ -69,7 +69,7 @@ fn card_glass(shape: LiquidShape) -> Glass {
 }
 
 fn card_glass_with_dispersion(shape: LiquidShape, dispersion: f32) -> Glass {
-    Glass::regular()
+    Glass::frosted()
         .shape(shape)
         .no_clip()
         .blur_radius(0.0)
@@ -82,7 +82,7 @@ fn card_glass_with_dispersion(shape: LiquidShape, dispersion: f32) -> Glass {
 }
 
 fn lens_glass(blur: f32) -> Glass {
-    Glass::regular()
+    Glass::frosted()
         .shape(LiquidShape::RoundedRect(12.0))
         .blur_radius(blur)
         .shadow(false)
@@ -477,7 +477,7 @@ fn changing_light_direction_preserves_reference_pixels() {
 fn surface_and_lens_rims_match_reference_at_physical_refraction_depths() {
     let mut renderer = support::headless_renderer().expect("headless WGPU init failed");
     let colors = LiquidColors::dark(Color::from_rgb_u8(120, 140, 255));
-    for glass in [Glass::regular(), Glass::lens()] {
+    for glass in [Glass::frosted(), Glass::lens()] {
         for depth in [0.0, 40.0, 240.0] {
             for activity in [0.2, 1.0] {
                 assert_matches_reference(
