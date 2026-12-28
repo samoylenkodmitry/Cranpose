@@ -2,7 +2,11 @@ use std::ops::Range;
 
 use cranpose_ui_graphics::Rect;
 
-use super::{PassSegment, PassTarget, op_draw_bounds, op_items::segment_viewport_rect_for_scissor};
+use super::{
+    PassSegment, PassTarget, op_draw_bounds,
+    op_items::{composite_visible, segment_viewport_rect_for_scissor},
+    pass_segment::OpsScope,
+};
 use crate::{idle_pool::FrameScratch, scene::DrawOp, scissor::intersect_scissors};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -50,13 +54,16 @@ pub(crate) struct WindowCut {
 }
 
 // A segment cut to one part: the segment it came from, the scissor of the
-// part, the run of the cut's ops, and whether that run starts with the
-// segment's first op.
+// part, the run of the cut's ops, whether that run starts with the segment's
+// first op, whether any kept op is an image or shadow, and whether any
+// composite overlaps the part.
 struct Cut {
     source: usize,
     scissor: (u32, u32, u32, u32),
     ops: Range<usize>,
     first: bool,
+    scope: OpsScope,
+    has_composites: bool,
 }
 
 impl WindowCut {
@@ -151,31 +158,16 @@ impl WindowCut {
         target: PassTarget<'_>,
         fill_base: Option<&PassSegment<'a>>,
     ) {
+        let target_size = (target.width, target.height);
         if let &[only] = parts {
-            segments.retain_mut(
-                |segment| match intersect_scissors(segment.scissor, Some(only)) {
-                    Some(scissor) => {
-                        segment.scissor = scissor;
-                        true
-                    }
-                    None => false,
-                },
-            );
-            if let Some(base) = fill_base {
-                segments.insert(
-                    0,
-                    PassSegment {
-                        scissor: Some(only),
-                        ..base.clone()
-                    },
-                );
-            }
+            cut_single_part(segments, only, target_size, fill_base);
             return;
         }
         self.ops.clear();
         self.cuts.clear();
         for (source, segment) in segments.iter().enumerate() {
             self.fill_segment_bounds(segment);
+            let scene_kind = SceneKind::of(segment.scene);
             for &part in parts {
                 let Some(Some(scissor)) = intersect_scissors(segment.scissor, Some(part)) else {
                     continue;
@@ -185,11 +177,17 @@ impl WindowCut {
                     segment,
                     segment_viewport_rect_for_scissor(target, segment, Some(scissor)),
                 );
+                let has_composites = has_visible_composites(segment, target_size, Some(scissor));
+                if start == self.ops.len() && !has_composites {
+                    continue;
+                }
                 self.cuts.push(Cut {
                     source,
                     scissor,
                     ops: start..self.ops.len(),
                     first,
+                    scope: scene_kind.cut_scope(&self.ops[start..]),
+                    has_composites,
                 });
             }
         }
@@ -208,12 +206,87 @@ impl WindowCut {
             let segment = &segments[cut.source];
             out.push(PassSegment {
                 ops: &this.ops[cut.ops.clone()],
+                composites: if cut.has_composites {
+                    segment.composites
+                } else {
+                    &[]
+                },
                 scissor: Some(cut.scissor),
                 first_run_window: segment.first_run_window.clone().filter(|_| cut.first),
+                ops_scope: cut.scope,
                 ..segment.clone()
             });
         }
         *segments = out;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SceneKind {
+    Plain,
+    Mixed,
+}
+
+impl SceneKind {
+    fn of(scene: crate::scenes::SceneView<'_>) -> Self {
+        if scene.images().is_empty()
+            && scene.shadow_draws().is_empty()
+            && scene.rrect_shadows().is_empty()
+        {
+            Self::Plain
+        } else {
+            Self::Mixed
+        }
+    }
+
+    fn cut_scope(self, ops: &[DrawOp]) -> OpsScope {
+        match self {
+            Self::Plain => OpsScope::CutPlain,
+            Self::Mixed if ops.iter().any(|op| op.kind().is_image_or_shadow()) => {
+                OpsScope::CutMixed
+            }
+            Self::Mixed => OpsScope::CutPlain,
+        }
+    }
+}
+
+fn has_visible_composites(
+    segment: &PassSegment<'_>,
+    target_size: (u32, u32),
+    scissor: Option<(u32, u32, u32, u32)>,
+) -> bool {
+    segment
+        .composites
+        .iter()
+        .any(|composite| composite_visible(composite, target_size, segment.offset, scissor))
+}
+
+fn cut_single_part<'a>(
+    segments: &mut smallvec::SmallVec<[PassSegment<'a>; 4]>,
+    only: (u32, u32, u32, u32),
+    target_size: (u32, u32),
+    fill_base: Option<&PassSegment<'a>>,
+) {
+    segments.retain_mut(
+        |segment| match intersect_scissors(segment.scissor, Some(only)) {
+            Some(scissor) => {
+                segment.scissor = scissor;
+                if !has_visible_composites(segment, target_size, scissor) {
+                    segment.composites = &[];
+                }
+                !segment.ops.is_empty() || !segment.composites.is_empty()
+            }
+            None => false,
+        },
+    );
+    if let Some(base) = fill_base {
+        segments.insert(
+            0,
+            PassSegment {
+                scissor: Some(only),
+                ..base.clone()
+            },
+        );
     }
 }
 

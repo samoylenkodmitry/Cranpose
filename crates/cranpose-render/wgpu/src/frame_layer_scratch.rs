@@ -10,7 +10,6 @@ use super::{
 use crate::{
     draw_pass::{PassSegment, ResolvedComposite, op_draw_bounds},
     frame_graph::FrameCommandRecorder,
-    geometry::SegmentTransform,
     scene::DrawOp,
     scenes::SceneView,
 };
@@ -370,14 +369,10 @@ pub(super) fn page_only_segments<'a>(
     let mut single = smallvec::SmallVec::new();
     if !flush.ops.is_empty() || !flush.composites.is_empty() {
         single.push(PassSegment {
-            scene,
             ops: flush.ops,
             composites: flush.composites,
-            offset,
-            scissor: None,
             first_run_window: flush.first_run_window.clone(),
-            transform: SegmentTransform::IDENTITY,
-            scale,
+            ..PassSegment::plain(scene, offset, scale)
         });
     }
     single
@@ -394,16 +389,12 @@ pub(super) fn flush_segments<'a>(
         .iter()
         .map(|part| match part {
             FlushPart::Page { ops, composites } => PassSegment {
-                scene,
                 ops: &flush.ops[ops.clone()],
                 composites: &flush.composites[composites.clone()],
-                offset,
-                scissor: None,
                 first_run_window: (ops.start == 0)
                     .then(|| flush.first_run_window.clone())
                     .flatten(),
-                transform: SegmentTransform::IDENTITY,
-                scale,
+                ..PassSegment::plain(scene, offset, scale)
             },
             FlushPart::InPlace {
                 scene,
@@ -412,14 +403,10 @@ pub(super) fn flush_segments<'a>(
                 scale,
                 scissor,
             } => PassSegment {
-                scene: *scene,
                 ops,
-                composites: &[],
-                offset,
                 scissor: *scissor,
-                first_run_window: None,
                 transform: *transform,
-                scale: *scale,
+                ..PassSegment::plain(*scene, offset, *scale)
             },
         })
         .collect()

@@ -63,6 +63,8 @@ pub struct RootSurface<R: Renderer> {
     pub(crate) viewport: (f32, f32),
     pub(crate) buffer_size: (u32, u32),
     pub(crate) layout_tree: Option<LayoutTree>,
+    // The layer moves of the scene when `layout_tree` was built.
+    layout_tree_moves: u64,
     pub(crate) semantics_tree: Option<SemanticsTree>,
     /// A layout pass ran since `semantics_tree` was brought up to date, so
     /// its bounds may be out of date though no node marked its semantics.
@@ -134,6 +136,7 @@ impl<R: Renderer> RootSurface<R> {
             viewport,
             buffer_size,
             layout_tree: None,
+            layout_tree_moves: 0,
             semantics_tree: None,
             semantics_moved: false,
             seen_layer_moves: 0,
@@ -357,12 +360,16 @@ impl<R: Renderer> RootSurface<R> {
     }
 
     pub(crate) fn layout_tree_in_context(&mut self, app: &mut ShellApp) -> Option<&LayoutTree> {
-        if self.layout_tree.is_none() {
+        // The boxes of the tree lie where the layers draw them, and an animated
+        // layer moves without the layout pass that would drop the tree.
+        let moves = self.renderer.scene().layer_moves();
+        if self.layout_tree.is_none() || self.layout_tree_moves != moves {
             let root = self.root_node(app)?;
             let applier = app.composition.applier_handle();
             match cranpose_ui::build_layout_tree_from_applier(&applier, root) {
                 Ok(layout_tree) => {
                     self.layout_tree = layout_tree;
+                    self.layout_tree_moves = moves;
                 }
                 Err(err) => {
                     log::debug!("failed to build layout snapshot: {err}");
