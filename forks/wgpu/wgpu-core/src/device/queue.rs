@@ -7,6 +7,7 @@ use core::{
     ptr::NonNull,
     sync::atomic::Ordering,
 };
+use arrayvec::ArrayVec;
 use smallvec::SmallVec;
 use thiserror::Error;
 use wgt::{
@@ -654,6 +655,7 @@ impl PendingWrites {
                     list: vec![cmd_buf],
                     device: device.clone(),
                     is_open: false,
+                    aside: ArrayVec::new(),
                     api: crate::command::EncodingApi::InternalUse,
                     label: "(wgpu internal) PendingWrites command encoder".into(),
                 },
@@ -1833,6 +1835,12 @@ impl Queue {
                     let mut baked = command_buffer.take_claimed();
                     taken += 1;
 
+                    // The last command buffer of the encoder may still be open. It
+                    // waits while the transitions before all of them are recorded.
+                    if let Err(e) = baked.encoder.put_aside() {
+                        break 'error Err(e.into());
+                    }
+
                     if let Err(e) = baked
                         .process_deferred_query_set_resolves(&self.device, &submission.snatch_guard)
                     {
@@ -1911,11 +1919,12 @@ impl Queue {
                     // `prepare_surface_texture_for_present` would submit once more.
                     let ends_surfaces =
                         taken == command_buffers.len() && !used_surface_textures.is_empty();
+                    baked.encoder.take_up();
                     if !depth_slice_discards.is_empty() || ends_surfaces {
-                        if let Err(e) = baked.encoder.open_pass(hal_label(
-                            Some("(wgpu internal) Finalize"),
-                            self.device.instance_flags,
-                        )) {
+                        if let Err(e) = baked
+                            .encoder
+                            .open_transit(self.device.instance_flags)
+                        {
                             break 'error Err(e.into());
                         }
 
@@ -1942,9 +1951,9 @@ impl Queue {
                                 baked.encoder.raw.transition_textures(&texture_barriers);
                             };
                         }
-                        if let Err(e) = baked.encoder.close() {
-                            break 'error Err(e.into());
-                        }
+                    }
+                    if let Err(e) = baked.encoder.close_if_open() {
+                        break 'error Err(e.into());
                     }
 
                     // done

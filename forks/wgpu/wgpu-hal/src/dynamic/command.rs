@@ -22,6 +22,15 @@ pub trait DynCommandEncoder: DynResource + core::fmt::Debug {
     /// Dynamic version of [CommandEncoder::discard_encoding]
     unsafe fn discard_encoding(&mut self);
 
+    /// Dynamic version of [CommandEncoder::sets_aside]
+    fn sets_aside(&self) -> bool;
+
+    /// Dynamic version of [CommandEncoder::set_aside]
+    unsafe fn set_aside(&mut self) -> Box<dyn DynCommandBuffer>;
+
+    /// Dynamic version of [CommandEncoder::take_up]
+    unsafe fn take_up(&mut self, buffer: Box<dyn DynCommandBuffer>);
+
     /// Dynamic version of [CommandEncoder::end_encoding]
     unsafe fn end_encoding(&mut self) -> Result<Box<dyn DynCommandBuffer>, DeviceError>;
 
@@ -305,6 +314,19 @@ impl<C: CommandEncoder + DynResource> DynCommandEncoder for C {
 
     unsafe fn discard_encoding(&mut self) {
         unsafe { C::discard_encoding(self) }
+    }
+
+    fn sets_aside(&self) -> bool {
+        C::sets_aside(self)
+    }
+
+    unsafe fn set_aside(&mut self) -> Box<dyn DynCommandBuffer> {
+        let buffer: Box<<C::A as Api>::CommandBuffer> = Box::new(unsafe { C::set_aside(self) });
+        buffer
+    }
+
+    unsafe fn take_up(&mut self, buffer: Box<dyn DynCommandBuffer>) {
+        unsafe { C::take_up(self, buffer.unbox()) }
     }
 
     unsafe fn end_encoding(&mut self) -> Result<Box<dyn DynCommandBuffer>, DeviceError> {
