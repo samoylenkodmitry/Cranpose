@@ -34,13 +34,17 @@ built_in! {
     LIQUID_GLASS_INTERIOR = LIQUID_GLASS_INTERIOR_WGSL;
     OFFSET = OFFSET_WGSL;
     BLIT = BLIT_WGSL;
-    TEXEL_BLIT = TEXEL_BLIT_WGSL;
     PROJECTIVE_BLIT = PROJECTIVE_BLIT_WGSL;
     OUTPUT_CONVERSION = OUTPUT_CONVERSION_WGSL;
     MESH_SURFACE = MESH_SURFACE_WGSL;
     MESH_FALLBACK = MESH_FALLBACK_WGSL;
     EXTERNAL_FRAME_ENCODE = EXTERNAL_FRAME_ENCODE_WGSL;
 }
+
+pub(crate) const TEXEL_BLIT: ShaderCode = ShaderCode::static_wgsl(
+    || Cow::Borrowed(wgsl::TEXEL_BLIT_WGSL),
+    cranpose_ui_graphics::runtime_shader_source_hash(wgsl::TEXEL_BLIT_WGSL),
+);
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 built_in! {

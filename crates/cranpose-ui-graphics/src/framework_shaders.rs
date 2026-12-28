@@ -94,9 +94,9 @@ pub static EXTERNAL_FRAME_ENCODE_WGSL: &str = fixed_module_wgsl!("external_frame
 /// Crops and turns a browser's video picture.
 pub static VIDEO_BLIT_WGSL: &str = fixed_module_wgsl!("video_blit.wgsl");
 
-/// Each module the renderer builds pipelines from, by name: the shaders a
-/// WebGL page gets as GLSL templates written at build time.
-pub const MODULES: [(&str, &str); 16] = [
+/// Each module the renderer builds pipelines from on every backend, by name: the
+/// shaders a WebGL page gets as GLSL templates written at build time.
+pub const MODULES: [(&str, &str); 15] = [
     ("SHAPE", SHAPE_WGSL),
     ("IMAGE", IMAGE_WGSL),
     ("GLYPH_ATLAS", GLYPH_ATLAS_WGSL),
@@ -105,7 +105,6 @@ pub const MODULES: [(&str, &str); 16] = [
     ("LIQUID_GLASS_INTERIOR", LIQUID_GLASS_INTERIOR_WGSL),
     ("OFFSET", OFFSET_WGSL),
     ("BLIT", BLIT_WGSL),
-    ("TEXEL_BLIT", TEXEL_BLIT_WGSL),
     ("PROJECTIVE_BLIT", PROJECTIVE_BLIT_WGSL),
     ("OUTPUT_CONVERSION", OUTPUT_CONVERSION_WGSL),
     ("MESH_SURFACE", MESH_SURFACE_WGSL),
@@ -114,6 +113,9 @@ pub const MODULES: [(&str, &str); 16] = [
     ("EXTERNAL_FRAME_ENCODE", EXTERNAL_FRAME_ENCODE_WGSL),
     ("VIDEO_BLIT", VIDEO_BLIT_WGSL),
 ];
+
+/// Each module of the renderer that WebGL draws nothing with, by name.
+pub const MODULES_WITHOUT_WEBGL: [(&str, &str); 1] = [("TEXEL_BLIT", TEXEL_BLIT_WGSL)];
 
 /// RuntimeShader source for GPU text brush effects (gradient/stroked text).
 pub static GPU_TEXT_BRUSH_EFFECT_WGSL: &str =

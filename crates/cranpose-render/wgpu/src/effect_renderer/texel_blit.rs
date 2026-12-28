@@ -52,7 +52,7 @@ impl TexelLayer {
         ));
         let on_edges = [x, y, width, height, left, top]
             .iter()
-            .all(|edge| whole::floor(*edge) == *edge);
+            .all(|edge| edge - whole::floor(*edge) == 0.0);
         let scaled = (width, height) != (columns, rows);
         if !on_edges || (scaled && item.source_viewport.is_some()) {
             return None;

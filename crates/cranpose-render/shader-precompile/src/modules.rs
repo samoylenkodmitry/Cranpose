@@ -190,10 +190,12 @@ impl ShaderModuleBundle {
         self
     }
 
-    /// Registers every fixed rendering shader in
-    /// [`cranpose_ui_graphics::framework_shaders::MODULES`].
+    /// Registers every fixed rendering shader:
+    /// [`cranpose_ui_graphics::framework_shaders::MODULES`] and
+    /// [`cranpose_ui_graphics::framework_shaders::MODULES_WITHOUT_WEBGL`].
     pub fn add_framework_fixed_shaders(&mut self) -> &mut Self {
-        for (name, source) in framework_shaders::MODULES {
+        let every_backend = framework_shaders::MODULES.into_iter();
+        for (name, source) in every_backend.chain(framework_shaders::MODULES_WITHOUT_WEBGL) {
             self.add(name, source);
         }
         self
