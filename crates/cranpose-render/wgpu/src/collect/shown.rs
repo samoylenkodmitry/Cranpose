@@ -63,9 +63,7 @@ pub(super) fn enter_shown_clip(
     context: &WalkContext<'_>,
     out: &mut SceneWriter<'_, '_>,
 ) -> Option<PixelBox> {
-    if context.settings.shown.is_none() {
-        return None;
-    }
+    context.settings.shown.as_ref()?;
     enter_shown_clip_slow(own_clip, context, out)
 }
 
@@ -74,9 +72,7 @@ pub(super) fn enter_rounded_shown_clip(
     context: &WalkContext<'_>,
     out: &mut SceneWriter<'_, '_>,
 ) -> Option<PixelBox> {
-    if context.settings.shown.is_none() {
-        return None;
-    }
+    context.settings.shown.as_ref()?;
     enter_shown_clip_slow(context.rounding?.rect, context, out)
 }
 
