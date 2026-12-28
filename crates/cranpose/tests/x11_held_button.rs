@@ -132,7 +132,6 @@ mod linux {
         let frames = FRAMES.load(Ordering::Relaxed) - before;
         fake(conn, root, BUTTON_RELEASE_EVENT, (0, 0))?;
         let questions = questions?;
-        println!("{questions} questions in {frames} frames");
         wait_until("the app hears of no release", || {
             CLICKS.load(Ordering::Relaxed) == 1
         })?;
