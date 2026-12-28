@@ -16,15 +16,18 @@ use std::{
 
 use cranpose_services::{
     AbrVariant, DashAdaptationSet, DashManifest, HlsMasterPlaylist, HlsMediaPlaylist,
-    HttpClientRef, HttpControl, HttpRequest, HttpResponse, MediaItem, SubtitleTrack, TrackEntry,
-    TrackFormat, TrackGroup, TrackSelectionParameters, TrackType, Tracks, default_http_client,
-    parse_dash_mpd, parse_hls_master, parse_hls_media, parse_subtitles, select_abr_variant,
+    HttpClientRef, HttpControl, HttpRequest, HttpResponse, MediaByteSourceRef, MediaItem,
+    SubtitleTrack, TrackEntry, TrackFormat, TrackGroup, TrackSelectionParameters, TrackType,
+    Tracks, default_http_client, parse_dash_mpd, parse_hls_master, parse_hls_media,
+    parse_subtitles, select_abr_variant,
 };
 
 use crate::player_control::{choose_dash_representation, select_track_index};
 
 const FORWARD_SKIP_LIMIT: u64 = 256 * 1024;
 const DEFAULT_BANDWIDTH_BPS: u32 = 4_000_000;
+// A closed item waits this long at most for a source that brings nothing.
+const SOURCE_PATIENCE: Duration = Duration::from_millis(50);
 
 pub(crate) fn is_http_uri(uri: &str) -> bool {
     uri.split_once("://").is_some_and(|(scheme, rest)| {
@@ -321,6 +324,39 @@ impl Drop for HttpRangeReader {
     fn drop(&mut self) {
         self.stream = None;
         self.cancel.disarm();
+    }
+}
+
+// The bytes of a file that a demuxer reads by offset.
+pub(crate) enum RangeReader {
+    Http(Box<HttpRangeReader>),
+    Source {
+        source: MediaByteSourceRef,
+        cancel: FetchCancel,
+    },
+}
+
+impl RangeReader {
+    pub(crate) fn size(&self) -> Option<u64> {
+        match self {
+            Self::Http(reader) => reader.size(),
+            Self::Source { source, .. } => Some(source.size()),
+        }
+    }
+
+    pub(crate) fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Http(reader) => reader.read_at(offset, buf),
+            Self::Source { source, cancel } => {
+                while !cancel.is_cancelled() {
+                    match source.read_at(offset, buf, SOURCE_PATIENCE) {
+                        Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
+                        answer => return answer,
+                    }
+                }
+                Ok(0)
+            }
+        }
     }
 }
 

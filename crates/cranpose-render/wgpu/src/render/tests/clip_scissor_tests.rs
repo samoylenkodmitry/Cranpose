@@ -48,7 +48,7 @@ fn an_unturned_clip_keeps_exactly_the_pixels_the_clip_test_would() {
                 let Some((left, top, columns, rows)) = clip_scissor(
                     &placement(Some(clip)),
                     1.0,
-                    viewport([offset, offset], SegmentTransform::IDENTITY),
+                    viewport([offset, offset], SegmentTransform::Identity),
                 ) else {
                     panic!("an unturned clip takes a scissor");
                 };
@@ -81,7 +81,7 @@ fn a_clip_takes_the_root_scale_before_its_scissor() {
         clip_scissor(
             &placement(Some(clip)),
             2.0,
-            viewport([0.0, 0.0], SegmentTransform::IDENTITY)
+            viewport([0.0, 0.0], SegmentTransform::Identity)
         ),
         Some((4, 2, 9, 6)),
         "device clip 4.5..12.5 × 2..8 keeps centres 4.5 through 12.5 and 2.5 through 7.5"
@@ -108,7 +108,7 @@ fn a_turned_or_unclipped_run_takes_no_scissor() {
         clip_scissor(
             &placement(None),
             1.0,
-            viewport([0.0, 0.0], SegmentTransform::IDENTITY)
+            viewport([0.0, 0.0], SegmentTransform::Identity)
         ),
         None
     );
@@ -189,7 +189,7 @@ fn a_kept_scissor_serves_only_a_run_with_every_input_the_same() {
         let viewport = ViewportUniformParams {
             width: run.extent.0,
             height: run.extent.1,
-            ..viewport(run.offset, SegmentTransform::IDENTITY)
+            ..viewport(run.offset, SegmentTransform::Identity)
         };
         let fresh = clip_scissor(&placement, run.scale, viewport);
         if index != 1 {
@@ -203,6 +203,6 @@ fn a_kept_scissor_serves_only_a_run_with_every_input_the_same() {
         previous = fresh;
     }
     let unclipped = placement(None);
-    let viewport = viewport([0.0, 0.0], SegmentTransform::IDENTITY);
+    let viewport = viewport([0.0, 0.0], SegmentTransform::Identity);
     assert_eq!(last.arena(&unclipped, 1.0, &viewport), None);
 }

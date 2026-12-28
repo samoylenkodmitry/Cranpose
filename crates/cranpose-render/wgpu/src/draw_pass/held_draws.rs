@@ -3,20 +3,12 @@ use std::num::NonZeroU32;
 use crate::{
     idle_pool::IDLE_FRAMES,
     render::{GlyphDrawCmd, TargetRect, ViewportUniformParams},
-    scissor::target_rects_overlap,
+    scissor::{target_rect_union, target_rects_overlap},
 };
 
 /// Most glyph and image draws held back at once; past this they draw, so a
 /// long stretch of shapes checks each against a bounded list.
 const MAX_HELD_DRAWS: usize = 256;
-
-pub(super) fn target_rect_union(a: TargetRect, b: TargetRect) -> TargetRect {
-    let left = a.0.min(b.0);
-    let top = a.1.min(b.1);
-    let right = (a.0 + a.2).max(b.0 + b.2);
-    let bottom = (a.1 + a.3).max(b.1 + b.3);
-    (left, top, right - left, bottom - top)
-}
 
 /// Log2 of the side, in target pixels, of the cells [`HeldDraws`] marks.
 const HELD_CELL_SHIFT: u32 = 6;

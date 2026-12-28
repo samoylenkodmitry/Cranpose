@@ -151,8 +151,8 @@ impl Area {
 
     fn split(self) -> (u8, PixelBox) {
         match self {
-            Self::Unknown => (KIND_UNKNOWN, PixelBox::EMPTY),
-            Self::Hidden => (KIND_HIDDEN, PixelBox::EMPTY),
+            Self::Unknown => (KIND_UNKNOWN, PixelBox::ANYWHERE),
+            Self::Hidden => (KIND_HIDDEN, PixelBox::HIDDEN),
             Self::Drawn(pixels) => (KIND_DRAWN, pixels),
             Self::Composite(pixels) => (KIND_COMPOSITE, pixels),
         }
@@ -212,7 +212,7 @@ impl Default for Shown {
         Self {
             generation: 0,
             origin: Point { x: 0.0, y: 0.0 },
-            area: PixelBox::EMPTY,
+            area: PixelBox::ANYWHERE,
             flags: 0,
         }
     }
@@ -267,6 +267,13 @@ impl Shown {
             (self.flags >> OWN_SHIFT) & OWN_MASK,
             OWN_DRAWN_RARE | OWN_COMPOSITE_RARE
         )
+    }
+
+    // The pixels a culled walk compares: of a record whose area is hidden or
+    // not known, a box that overlaps none or all of them.
+    #[inline]
+    pub(super) fn pixels(&self) -> PixelBox {
+        self.area
     }
 
     pub(super) fn area(self) -> Area {

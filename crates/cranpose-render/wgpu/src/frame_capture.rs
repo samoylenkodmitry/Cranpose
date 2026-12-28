@@ -321,7 +321,7 @@ impl CaptureScratch {
                 offset: region_offset(region),
                 scissor: Some(region_scissor),
                 first_run_window: None,
-                transform: SegmentTransform::IDENTITY,
+                transform: SegmentTransform::Identity,
                 scale: pass.scale,
             });
             push_translated_beneath_pending(&mut self.segments, pass, region, region_scissor);
@@ -375,7 +375,7 @@ fn push_translated_beneath_pending(
             offset: [offset[0] + shift[0], offset[1] + shift[1]],
             scissor: Some(region_scissor),
             first_run_window: None,
-            transform: SegmentTransform::IDENTITY,
+            transform: SegmentTransform::Identity,
             scale: pass.scale,
         });
     }
@@ -394,7 +394,7 @@ fn own_segment_spec(
         offset: own.offset,
         scissor: Some(own.scissor),
         first_run_window: own.page_fill.map(FirstRun::SnappedPageFill),
-        transform: SegmentTransform::IDENTITY,
+        transform: SegmentTransform::Identity,
         scale,
     }
 }

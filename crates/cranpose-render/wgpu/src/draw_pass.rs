@@ -40,11 +40,13 @@ mod resolved_composite;
 pub(crate) use resolved_composite::{ResolvedComposite, ResolvedCompositeKind, SourceContent};
 mod encode_pass;
 mod interiors_first;
+mod members;
 mod mixed_turns;
 mod overlay_batches;
 mod overlay_items;
 #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
 mod parallel_plain_ops;
+mod part_order;
 mod pass_buffers;
 mod pass_scratch;
 mod retained;
@@ -231,7 +233,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         );
         let viewport = self.viewport_of(segment);
         let bound = ViewportUniformParams {
-            transform: SegmentTransform::IDENTITY,
+            transform: SegmentTransform::Identity,
             ..viewport
         };
         let binding = self.bind((renderer, scratch), bound, segment.scissor);
@@ -421,59 +423,6 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 DrawOpKind::Image(_) | DrawOpKind::Shadow(_) | DrawOpKind::RRectShadow(_) => {
                     debug_assert!(false, "plain_ops draws no image and no shadow");
                 }
-            }
-        }
-        Ok(())
-    }
-
-    // Draws side-by-side atlas members in lockstep under one shared binding.
-    #[inline(never)]
-    fn members(
-        &mut self,
-        renderer: &mut GpuRenderer,
-        members: PassSegments<'s>,
-        scratch: &mut PassScratch,
-    ) -> Result<(), String> {
-        let Some(first) = members.first() else {
-            return Ok(());
-        };
-        self.remaining_shape_records = 0;
-        let bound = ViewportUniformParams {
-            offset: [0.0; 2],
-            ..self.viewport_of(&first)
-        };
-        let binding = self.bind((renderer, scratch), bound, None);
-        let turns = crate::render::ShapeTurns::of(SegmentTransform::IDENTITY, self.mixed_turns);
-        let ops = members.max_ops();
-        for op_index in 0..ops {
-            for member in 0..members.len() {
-                if op_index >= members.ops_len_at(member) {
-                    continue;
-                }
-                let segment = members.at(member);
-                let op = segment.ops[op_index];
-                let run = SegmentRun::member(&segment, self.viewport_of(&segment), binding, turns);
-                let viewport_rect = segment_viewport_rect(self.target, &segment);
-                if !op.kind().is_image_or_shadow() {
-                    let only = op_index..op_index + 1;
-                    self.plain_ops((renderer, scratch), only, viewport_rect, &run)?;
-                    continue;
-                }
-                let window = (op_index == 0)
-                    .then(|| segment.first_run_window.clone())
-                    .flatten();
-                let mut items = PassItems::single_op(
-                    segment.scene,
-                    op,
-                    window,
-                    (
-                        viewport_rect,
-                        segment.scale,
-                        Texts::under(&renderer.ablation),
-                    ),
-                )
-                .peekable();
-                self.items(renderer, &mut items, &run, scratch)?;
             }
         }
         Ok(())

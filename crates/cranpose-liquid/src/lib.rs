@@ -8,6 +8,7 @@ mod glass_edge;
 mod glass_face_tone;
 pub mod glass_morph;
 mod glass_padding;
+mod glass_touch;
 pub mod icons;
 mod inverted_colors;
 pub mod material;
@@ -21,6 +22,7 @@ pub mod widgets;
 pub use appearance::{GlassTintAmount, InvalidGlassTintAmount};
 pub use dynamics::{LiquidDynamics, LiquidPose, rememberLiquidDynamics};
 pub use glass_morph::{GlassDeformation, GlassMorph, GlassTail, GlassTailEdge};
+pub use glass_touch::GlassTouch;
 pub use material::{
     Glass, GlassContourHighlight, GlassDynamics, GlassFaceResponse, GlassFaceTone, GlassKeyFill,
     GlassRefraction, GlassShadow, GlassSpectrum, GlassSpecularHighlight, GlassVariant,
@@ -42,6 +44,7 @@ pub mod prelude {
         appearance::{GlassTintAmount, InvalidGlassTintAmount},
         dynamics::{LiquidDynamics, LiquidPose, rememberLiquidDynamics},
         glass_morph::{GlassDeformation, GlassMorph, GlassTail, GlassTailEdge},
+        glass_touch::GlassTouch,
         icons,
         material::{
             Glass, GlassContourHighlight, GlassDynamics, GlassFaceResponse, GlassFaceTone,

@@ -13,7 +13,7 @@ use super::{
     WalkContext,
     push_content::{push_content, push_text_node, run_placement_at},
     rigid_snap::{ContentMotion, content_needs_rigid_snap, rigid_snap_anchor},
-    shown::{Drawn, culled, outside_clip, record_drawn, record_hidden},
+    shown::{Drawn, outside_clip, record_drawn, record_hidden},
 };
 use crate::{
     scene::{ContentContext, RunDraw, SnapAnchor, TextDraw},
@@ -188,10 +188,6 @@ pub(super) fn collect_inline(
     context: &WalkContext<'_>,
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
-    // A leaf holds no records, so the cull beneath it goes unused.
-    if culled(inline, context.cull).is_none() {
-        return false;
-    }
     // A translation alone places a leaf, past its parent's content offset.
     let placement = inline.origin_in_parent();
     let origin = Point::new(

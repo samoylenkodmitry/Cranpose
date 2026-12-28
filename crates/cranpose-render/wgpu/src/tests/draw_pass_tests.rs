@@ -289,7 +289,7 @@ fn held_glyphs_answer_as_checking_every_one_of_them() {
 #[test]
 fn a_run_goes_to_the_lane_that_a_look_at_every_held_draw_gives() {
     let mut random = Lcg(11);
-    let viewport = viewport_at([0.0; 2], SegmentTransform::IDENTITY);
+    let viewport = viewport_at([0.0; 2], SegmentTransform::Identity);
     let (mut chunk, mut behind, mut flush) = (0, 0, 0);
     for _ in 0..4_000 {
         let most = if random.one_in(16) { 90 } else { 6 };
@@ -347,7 +347,7 @@ impl View {
             } else {
                 offset
             },
-            transform: SegmentTransform::IDENTITY,
+            transform: SegmentTransform::Identity,
         }
     }
 

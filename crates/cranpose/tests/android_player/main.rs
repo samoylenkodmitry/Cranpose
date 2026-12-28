@@ -47,8 +47,9 @@ mod android_e2e {
 
     use super::support::{
         AudioRole, Color, HEIGHT, MediaItem, PlaybackParameters, Player, PlayerState,
-        SubtitleConfiguration, TrackType, VideoCodec, VideoContainer, WIDTH, create_shutter_view,
-        install_player, pixel_rgba, player_capabilities, spawn_static_http_server, uri_for_path,
+        SubtitleConfiguration, TrackType, VideoCodec, VideoContainer, WIDTH,
+        a_film_with_a_missing_middle_plays_and_lets_go, create_shutter_view, install_player,
+        pixel_rgba, player_capabilities, spawn_static_http_server, uri_for_path,
         video_surface_supported, wait_polling,
     };
 
@@ -87,6 +88,8 @@ mod android_e2e {
             local_mp4_renders_to_vulkan_content_frame_with_seek_and_subtitles(&root);
             http_hls_with_custom_headers_and_in_memory_bytes(&root);
             hdr_hevc_clips_render_non_black(&root);
+            let film = root.join("film.mp4");
+            a_film_with_a_missing_middle_plays_and_lets_go(&film, |done| wait_until(done));
         }
     }
 

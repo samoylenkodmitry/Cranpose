@@ -556,7 +556,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 offset: [0.0, 0.0],
                 scissor: Some((placement.x, placement.y, fill.size.0, fill.size.1)),
                 first_run_window: None,
-                transform: SegmentTransform::IDENTITY,
+                transform: SegmentTransform::Identity,
                 scale: 1.0,
             });
             drawn = drawn.saturating_add(1);
@@ -669,7 +669,7 @@ fn surface_segment_spec(
         ],
         scissor: Some((placement.x, placement.y, plan.width, plan.height)),
         first_run_window: None,
-        transform: SegmentTransform::IDENTITY,
+        transform: SegmentTransform::Identity,
         scale: plan.surface_scale,
     }
 }

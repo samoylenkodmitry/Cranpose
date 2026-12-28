@@ -193,6 +193,14 @@ impl RegistrarInner {
     }
 }
 
+// The container with the selected text of the window, and the selection. A
+// container that left the composition has none: a gesture may outlive it.
+pub(crate) fn active_selection() -> Option<(Rc<RegistrarInner>, TextSelection)> {
+    let active = crate::thread_state::with(|state| state.active_selection.borrow().upgrade())?;
+    let selection = active.selection.try_get_non_reactive()??;
+    Some((active, selection))
+}
+
 pub(crate) fn clear_active_selection() {
     let previous = crate::thread_state::with(|state| state.active_selection.take().upgrade());
     if let Some(previous) = previous {
@@ -661,6 +669,7 @@ impl SelectionRegistrar {
     // Makes this container the one a copy acts on, clearing the selection of
     // the container that held it before.
     pub(crate) fn activate(&self) {
+        crate::selection_press::hold_container_selection();
         let previous = crate::thread_state::with(|state| {
             state
                 .active_selection

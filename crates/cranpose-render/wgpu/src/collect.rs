@@ -51,7 +51,7 @@ use in_place::can_draw_in_place;
 pub(crate) use in_place::in_place_content_scale;
 use isolated_rounding::{isolated_rounding, rounded_content_key};
 pub(crate) use layer_motion::LayerMotion;
-use layer_motion::{HeldRaster, surface_cache_policy};
+use layer_motion::{HeldRaster, content_key, surface_cache_policy};
 use owned_leaf::{LeafSnap, collect_inline, collect_owned_leaf};
 use painted::{collect_painted, paint_key, surface_paint};
 use push_content::{assign_shadow_anchor, push_content};
@@ -65,8 +65,8 @@ use rigid_snap::{
 };
 use rounded_clip_corners::{CornerCut, corner_cut, rounded_clip_for_layer};
 use shown::{
-    Drawn, ShownSpace, clipped_away, culled, hidden_child_result, isolated_clipped_away,
-    push_shown_clip, record_drawn, record_hidden, restore_shown_clip, shown_space, surface_space,
+    Drawn, ShownSpace, clipped_away, hidden_child_result, isolated_clipped_away, push_shown_clip,
+    record_drawn, record_hidden, restore_shown_clip, shown_space, surface_space,
 };
 use space_children::collect_space_children;
 use walk_light::WalkLight;
@@ -315,7 +315,10 @@ pub(crate) fn collect_root(
         cull,
     };
     let mut out = scenes.open_root_with_shown(shown);
-    collect_child(root, motion, &context, &mut out);
+    let step = cull.map_or(Some(None), |cull| cull.step(root.store(), root.id()));
+    if let Some(cull) = step {
+        collect_child(root, motion, (&context, cull), &mut out);
+    }
     let layer = out.close();
     match cull {
         Some(_) => motion.end_culled_frame(root.store()),
@@ -338,23 +341,6 @@ pub(crate) fn collect_overlay(
         root_scale,
         scenes,
     )
-}
-
-/// The key of what `layer` draws. A layer whose content changed in update
-/// `update` and in the one before gets a key of this update alone instead
-/// of a hash of its content: the content is new, so the cache treats it as
-/// it treats content that changes, without the hashing.
-fn content_key(layer: LayerRef<'_>, translated: bool, update: SceneUpdate) -> u64 {
-    const CHURN_SALT: u64 = 0x6a09_e667_f3bc_c909;
-    if layer.content_churns(update) {
-        let number = u64::from(update.since(SceneUpdate::default()));
-        return number.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ CHURN_SALT;
-    }
-    if translated {
-        layer.translated_target_content_hash()
-    } else {
-        layer.target_content_hash()
-    }
 }
 
 // The content of the layer of `visit`, walked under `settings` from the
@@ -405,7 +391,11 @@ fn isolated_child(
     let translated = context.translated || layer.translated_content_context();
     let mut filter = None;
     let (paint, alpha) = surface_paint(visit, around, &mut filter);
-    let content_hash = content_key(layer, translated, context.settings.update) ^ paint_key(paint);
+    let content_hash = content_key(
+        layer,
+        ContentMotion::from(translated),
+        context.settings.update,
+    ) ^ paint_key(paint);
     let cache_policy = surface_cache_policy(layer, mesh.as_ref());
     let nominal_scale = layer_uniform_scale(graphics);
     let held = motion.held_raster(
@@ -742,10 +732,23 @@ fn collect_layer_entries<'s>(
                 .map_or(usize::MAX, OwnedLeaf::item_start);
             continue;
         }
+        let mut cull = None;
+        // The walk leaves out children alone, so an own item asks nothing.
+        if let Some(walk) = child_context.cull
+            && raw_items[pos].as_child().is_some()
+        {
+            let ahead = &raw_items[pos..next_leaf.min(total)];
+            let (left_out, step) = walk.pass_over(layer.store(), layer.id(), ahead);
+            pos += left_out;
+            let Some(step) = step else { continue };
+            cull = step;
+        }
         let raw = raw_items[pos];
         pos += 1;
         has_pixel_sensitive_subtree |= match layer.resolve_item(raw) {
-            ItemRef::Layer(child_layer) => collect_child(child_layer, motion, child_context, out),
+            ItemRef::Layer(child_layer) => {
+                collect_child(child_layer, motion, (child_context, cull), out)
+            }
             ItemRef::Leaf(inline) => collect_inline(inline, content_offset, child_context, out),
             item => {
                 push_own_item(visit, child_context, &mut content, out, item);
@@ -871,12 +874,9 @@ fn collect_direct_child(
 fn collect_child(
     child: LayerRef<'_>,
     motion: &mut LayerMotion,
-    context: &WalkContext<'_>,
+    (context, cull): (&WalkContext<'_>, Option<&Cull<'_>>),
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
-    let Some(cull) = culled(child, context.cull) else {
-        return false;
-    };
     let (kind, graphics) = if child.has_graphics_layer() {
         (ChildGraphics::Custom, child.graphics_layer())
     } else {

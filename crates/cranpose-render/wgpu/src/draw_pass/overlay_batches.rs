@@ -30,7 +30,7 @@ fn place_retained_runs(renderer: &mut GpuRenderer, cmds: &mut [GlyphDrawCmd], pl
 
 // The uniform slot of a batch drawn under `viewport` at `place`, `None` in
 // a pass without a depth buffer.
-fn slot_at(
+pub(super) fn slot_at(
     renderer: &mut GpuRenderer,
     binding: SegmentBinding,
     viewport: ViewportUniformParams,
@@ -78,7 +78,7 @@ impl<C: FrameCommandRecorder> PassPrep<'_, '_, C> {
 
     // The place in the pass's order of a batch placed at `base`, or next in
     // it without a base; `None` in a pass without a depth buffer.
-    fn place(&mut self, base: Option<u32>) -> Option<u32> {
+    pub(super) fn place(&mut self, base: Option<u32>) -> Option<u32> {
         self.depth
             .is_on()
             .then(|| base.unwrap_or_else(|| self.next_place()))

@@ -2370,6 +2370,15 @@ impl dispatch::CommandEncoderInterface for CoreCommandEncoder {
         .into()
     }
 
+    fn record_first(
+        &mut self,
+        first: dispatch::DispatchCommandEncoder,
+    ) -> Option<dispatch::DispatchCommandEncoder> {
+        self.wgpu_command_encoder
+            .record_first(&first.as_core().wgpu_command_encoder);
+        None
+    }
+
     fn finish(&mut self) -> dispatch::DispatchCommandBuffer {
         let descriptor = wgt::CommandBufferDescriptor::default();
         let wgpu_command_buffer = self.wgpu_command_encoder.finish(&descriptor);

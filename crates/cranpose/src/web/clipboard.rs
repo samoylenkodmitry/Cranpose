@@ -11,7 +11,7 @@ use cranpose_services::{
 };
 use cranpose_ui::clipboard_session::PlatformClipboard;
 use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::{JsFuture, spawn_local};
+use wasm_bindgen_futures::JsFuture;
 
 use super::renderer::WebRenderer;
 
@@ -72,14 +72,14 @@ impl ClipboardBackend for WebRichClipboard {
         if let Some(html) = &data.html {
             let html = html.clone();
             let fallback = data.text.clone();
-            spawn_local(async move {
+            super::task::spawn(async move {
                 write_html_async(&clipboard, &html, fallback.as_deref()).await;
             });
             return Ok(());
         }
         if let Some(text) = &data.text {
             let promise = clipboard.write_text(text);
-            spawn_local(async move {
+            super::task::spawn(async move {
                 if let Err(error) = JsFuture::from(promise).await {
                     log::warn!("browser clipboard write failed: {error:?}");
                 }
@@ -93,7 +93,7 @@ impl ClipboardBackend for WebRichClipboard {
         let Some(clipboard) = dom_clipboard() else {
             return Err(ClipboardError::Unsupported);
         };
-        spawn_local(async move {
+        super::task::spawn(async move {
             if let Some(payload) = read_rich_async(&clipboard).await
                 && !payload.is_empty()
             {
@@ -282,7 +282,7 @@ impl PlatformClipboard for WebClipboard {
             return;
         };
         let promise = clipboard.write_text(text);
-        spawn_local(async move {
+        super::task::spawn(async move {
             if let Err(error) = JsFuture::from(promise).await {
                 log::warn!("browser clipboard write failed: {error:?}");
             }
@@ -304,7 +304,7 @@ impl PlatformClipboard for WebClipboard {
         let promise = clipboard.read_text();
         let app = Weak::clone(&self.app);
         let request_frame = Rc::clone(&self.request_frame);
-        spawn_local(async move {
+        super::task::spawn(async move {
             let text = match JsFuture::from(promise).await {
                 Ok(value) => value.as_string().unwrap_or_default(),
                 Err(error) => {

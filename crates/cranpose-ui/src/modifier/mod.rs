@@ -32,6 +32,7 @@ mod local;
 mod long_press;
 mod minimum_interactive;
 mod offset;
+mod own_indication;
 pub(crate) mod packed;
 pub(crate) mod packed_chain;
 mod padding;

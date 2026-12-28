@@ -14,15 +14,14 @@ const FRAMES: u32 = 16;
 // them late.
 const SMALLER: u32 = 6;
 
-// The pixels of one band.
+// What the frames told of the bands of a shader. It lasts from picture to picture:
+// one that each frame asks for anew is painted before its bands could learn.
 #[derive(Clone, Copy)]
 pub(crate) struct MotionShare {
+    // The pixels of one band.
     pub(crate) pixels: u64,
     // The bands got smaller once, so they are near what the GPU can do.
     pub(crate) settled: bool,
-}
-
-pub(crate) struct MotionBands {
     // The fewest pixels of a band.
     least: u64,
     late: Duration,
@@ -43,9 +42,11 @@ pub(crate) struct MotionBands {
     lost: bool,
 }
 
-impl MotionBands {
-    pub(crate) fn new(least: u64) -> Self {
+impl MotionShare {
+    pub(crate) fn new(pixels: u64, least: u64) -> Self {
         Self {
+            pixels,
+            settled: false,
             least,
             late: LATE_FOR,
             queued: 0,
@@ -58,16 +59,15 @@ impl MotionBands {
         }
     }
 
+    // The same for a picture whose bands have at least `least` pixels.
+    pub(crate) fn with_least(self, least: u64) -> Self {
+        Self { least, ..self }
+    }
+
     // Sizes the next band after a frame that came `since` the one before. The
     // GPU has `held` bands then. `ended` are the pixels of the largest one with
     // which it is done.
-    pub(crate) fn size(
-        &mut self,
-        share: &mut MotionShare,
-        held: usize,
-        ended: Option<u64>,
-        since: Duration,
-    ) {
+    pub(crate) fn size(&mut self, held: usize, ended: Option<u64>, since: Duration) {
         self.frames += 1;
         self.time += since;
         let late = if self.pace.is_zero() {
@@ -79,9 +79,9 @@ impl MotionBands {
         // makes them smaller, since a finger may lose one as well.
         let lost_one = late > self.pace * 3 / 4;
         if late > self.pace * 7 / 4 {
-            self.lose_pace(share, ended);
+            self.lose_pace(ended);
         } else if self.frames == FRAMES {
-            self.keep_pace(share.pixels);
+            self.keep_pace();
         }
         match ended {
             Some(pixels) if held <= self.queued => {
@@ -91,32 +91,32 @@ impl MotionBands {
                     return;
                 }
                 // Each step past what the GPU can do makes a frame late.
-                let more = share.pixels / if share.settled { 16 } else { 8 };
+                let more = self.pixels / if self.settled { 16 } else { 8 };
                 // The last band of a strip says nothing of a larger one.
-                share.pixels = share.pixels.max((share.pixels + more).min(pixels * 2));
+                self.pixels = self.pixels.max((self.pixels + more).min(pixels * 2));
             }
             _ => {
                 self.late = self.late.saturating_sub(since);
                 if self.late.is_zero() {
-                    self.shrink(share, held);
+                    self.shrink(held);
                 }
             }
         }
     }
 
-    fn keep_pace(&mut self, share: u64) {
+    fn keep_pace(&mut self) {
         let pace = std::mem::take(&mut self.time) / FRAMES;
         if self.pace.is_zero() || pace < self.pace {
             self.pace = pace;
         }
         self.frames = 0;
-        self.kept = share;
+        self.kept = self.pixels;
         self.lost = false;
     }
 
     // A page that loses refreshes to the bands gives them more time, and they
     // are in time. So its frames tell what the bands do not.
-    fn lose_pace(&mut self, share: &mut MotionShare, ended: Option<u64>) {
+    fn lose_pace(&mut self, ended: Option<u64>) {
         if self.lost {
             // Smaller bands did not help. So the page has more to draw than
             // before, or its frames wait in no queue any more and come late
@@ -129,30 +129,30 @@ impl MotionBands {
         // An uneven page loses more refreshes in one row of frames than in the
         // next, and not all of that is the bands'.
         self.pace += (self.time / self.frames - self.pace) / 8;
-        share.settled = true;
+        self.settled = true;
         // A queue shows a loss late, so the last size may cost one as well.
         // A band is an even part of its strip, so its share may be larger.
-        let kept = share.pixels.min(self.kept);
+        let kept = self.pixels.min(self.kept);
         let kept = ended.map_or(kept, |pixels| kept.min(pixels));
         self.kept = self.least.max(kept - kept / 8);
-        share.pixels = self.kept;
+        self.pixels = self.kept;
         self.frames = 0;
         self.time = Duration::ZERO;
     }
 
-    fn shrink(&mut self, share: &mut MotionShare, held: usize) {
+    fn shrink(&mut self, held: usize) {
         if self.smaller.0 == 0 {
-            self.smaller.1 = share.pixels;
+            self.smaller.1 = self.pixels;
         }
         self.smaller.0 += 1;
         if self.smaller.0 > SMALLER && held > self.queued {
             self.queued = held;
             self.late = LATE_FOR;
-            share.pixels = self.smaller.1;
+            self.pixels = self.smaller.1;
             self.smaller.0 = 0;
             return;
         }
-        share.settled = true;
-        share.pixels = self.least.max(share.pixels - share.pixels / 8);
+        self.settled = true;
+        self.pixels = self.least.max(self.pixels - self.pixels / 8);
     }
 }

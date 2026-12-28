@@ -2,7 +2,7 @@ use super::{wgsl::SHAPE_WGSL as SHADER, *};
 
 #[test]
 fn every_built_in_module_validates_for_webgpu() {
-    for (name, source) in wgsl::MODULES {
+    for (name, source) in wgsl::MODULES.into_iter().chain(wgsl::MODULES_WITHOUT_WEBGL) {
         validate_wgsl_module(source).unwrap_or_else(|error| panic!("{name}: {error}"));
     }
 }

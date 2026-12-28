@@ -110,7 +110,7 @@ pub(super) fn collect_space_children(
                     collect_seen_surfaces(&draw, view, motion, &context, out);
                 }
                 !(in_space && child_layer.graphics_layer().space.is_some())
-                    && collect_child(child_layer, motion, &context, out)
+                    && collect_child(child_layer, motion, (&context, None), out)
             }
             ItemRef::Leaf(inline) => collect_inline(inline, content_offset, &context, out),
             ItemRef::Draw(_) | ItemRef::Text(_) | ItemRef::Run(_) | ItemRef::Shape(_) => {

@@ -14,7 +14,7 @@ use crate::{
     instant_triangles::{InstantBlend, InstantDraw, LayerTexels},
     pending_pipelines::PendingPipeline,
     render::{GpuRenderer, TargetRect, blend_modes::supported_layer_blend_mode},
-    scissor::{intersect_scissors, intersect_target_rects, scissor_in_target},
+    scissor::{intersect_scissors, scissor_in_target},
 };
 
 // The composites a pass draws among its items: layer surfaces blitted, turned
@@ -63,14 +63,11 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             return self.open_place(renderer).filter(|_| self.depth.is_on());
         };
         let dest = dest_in_target(composite.dest, offset);
-        let reach =
-            scissor_in_target(dest, self.target_size(), [0.0, 0.0]).and_then(
-                |rect| match scissor {
-                    Some(scissor) => intersect_target_rects(rect, scissor),
-                    None => Some(rect),
-                },
-            );
-        let Some(reach) = reach else {
+        let dest = BlitDest {
+            rect: dest,
+            target: self.target_size(),
+        };
+        let Some(reach) = dest.pixels(scissor) else {
             return self.open_place(renderer).filter(|_| self.depth.is_on());
         };
         if self.held.full() || self.held.overlaps(reach) {
@@ -127,7 +124,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                     depth: place.map(crate::render::pass_order_depth),
                 };
                 let (fx, dev) = (&mut renderer.effect_renderer, &renderer.device);
-                let prepared = fx.prepare_composite_draw(self.recorder, dev, self.load_op, &item);
+                let to = (&mut *self.recorder, &mut *scratch.layers);
+                let prepared = fx.prepare_composite_draw(to, dev, self.load_op, &item);
                 let stand_in = fx.composite_stand_in(dev, &prepared);
                 let (inst, layer) = (
                     &mut scratch.instant,
@@ -137,11 +135,11 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                     let texels = LayerTexels::new(&composite.source, *source_viewport);
                     inst.lay_composite(composite.dest, texels, *alpha)
                 });
-                scratch.composite_draws += u32::from(pushed);
+                scratch.has_composite |= pushed;
             }
             ResolvedCompositeKind::Shader { .. } => {
                 let ok = self.shader_item(renderer, (slot, composite), (dest, scissor, offset))?;
-                scratch.composite_draws += u32::from(ok);
+                scratch.has_composite |= ok;
             }
             ResolvedCompositeKind::Projective {
                 dest,

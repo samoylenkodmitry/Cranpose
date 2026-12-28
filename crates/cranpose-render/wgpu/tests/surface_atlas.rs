@@ -857,7 +857,8 @@ fn atlas_members_draw_equal_bytes_in_different_atlas_sizes() {
     support::wait_for_background_compiler_idle();
     let (two_stats, _) = step_cards(&mut tall, tall_states, size, 2, 1);
     // Six 1288x680 cards pack into one 4096-tall atlas (4080 px) and keep
-    // member batching on BrowserWebGpu: +4 composites, zero extra atlas draws.
+    // member batching on BrowserWebGpu: zero extra atlas draws, and one draw
+    // composites them all.
     support::settle(|| step_cards(&mut tall, tall_states, size, 6, 2));
     support::wait_for_background_compiler_idle();
     let (six_stats, _) = step_cards(&mut tall, tall_states, size, 6, 3);
@@ -872,11 +873,8 @@ fn atlas_members_draw_equal_bytes_in_different_atlas_sizes() {
     assert_eq!(six_stats.shape_passes, two_stats.shape_passes);
     assert_eq!(six_stats.text_passes, two_stats.text_passes);
     assert_eq!(
-        six_stats.draw_calls,
-        two_stats.draw_calls + 4,
-        "six cards in one atlas must add only four composites (two={} six={})",
-        two_stats.draw_calls,
-        six_stats.draw_calls,
+        six_stats.draw_calls, two_stats.draw_calls,
+        "six cards in one atlas must draw in as many calls as two",
     );
     // Seven 1288x680 cards need 4760 px of height, crossing the 4096 boundary:
     // packing splits into two atlases capped at 4096 while keeping member

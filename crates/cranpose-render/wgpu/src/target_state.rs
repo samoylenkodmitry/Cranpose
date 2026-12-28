@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+mod cull;
 mod pixel_box;
 mod shown;
 mod shown_sink;
@@ -13,13 +14,14 @@ mod shown_sink;
 use cranpose_core::{RecordId, RecordRef, collections::growth_slack::GrowthSlack};
 use cranpose_render_common::{
     scene_store::{
-        JournalEntry, JournalRead, LayerRef, Reach, RecordEvent, RecordEvents, SceneStore,
-        SceneVersion,
+        JournalEntry, JournalRead, Reach, RecordEvent, RecordEvents, SceneStore, SceneVersion,
     },
     space::scene_of,
 };
 use cranpose_ui_graphics::Rect;
-use pixel_box::{MARK_STAMP_MASK, PixelRegion, pack_mark, unpack_mark};
+pub(crate) use cull::Cull;
+use cull::Visit;
+use pixel_box::{MARK_STAMP_MASK, PixelRegion, culls, pack_mark, unpack_mark};
 pub(crate) use pixel_box::{PixelBox, PixelGrid};
 use shown::{Area, Shown, ShownTable, record_shown};
 pub(crate) use shown::{
@@ -63,62 +65,6 @@ pub(crate) enum Prediction {
     Begun,
     // The caller's scratch list holds the widened predicted areas.
     Scratch,
-}
-
-// How a culled walk takes a record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Visit {
-    // It leaves the record out: it lies outside the region, as it did.
-    Skip,
-    // It walks the record, culling beneath it.
-    Walk,
-    // It walks all the record's subtree: the subtree moved or is new.
-    WalkAll,
-}
-
-// What a window's walk leaves out: the records that did not change and lie
-// outside a region, as the target last drew them.
-pub(crate) struct Cull<'a> {
-    region: &'a PixelRegion,
-    shown: &'a [Shown],
-    marks: &'a [u32],
-    stamp: u32,
-}
-
-impl Cull<'_> {
-    // How a culled walk steps into `layer`: `None` to skip, `Some(Some(self))`
-    // to cull beneath it, `Some(None)` to walk the whole subtree unculled.
-    pub(crate) fn step(&self, layer: LayerRef<'_>) -> Option<Option<&Self>> {
-        match self.visit_layer(layer) {
-            Visit::Skip => None,
-            Visit::Walk => Some(Some(self)),
-            Visit::WalkAll => Some(None),
-        }
-    }
-
-    fn visit_layer(&self, layer: LayerRef<'_>) -> Visit {
-        let id = layer.id();
-        let row = id.index();
-        if let Some(&packed) = self.marks.get(row) {
-            let (stamp, visit) = unpack_mark(packed);
-            if stamp == self.stamp {
-                return visit;
-            }
-        }
-        let Some(shown) = self.shown.get(row) else {
-            return Visit::Walk;
-        };
-        if shown.generation != layer.store().record_ref(id).generation {
-            return Visit::Walk;
-        }
-        match shown.area() {
-            Area::Drawn(pixels) | Area::Composite(pixels) if !self.region.meets(pixels) => {
-                Visit::Skip
-            }
-            Area::Hidden => Visit::Skip,
-            Area::Drawn(_) | Area::Composite(_) | Area::Unknown => Visit::Walk,
-        }
-    }
 }
 
 // What of a record a change reaches.
@@ -413,7 +359,7 @@ impl TargetState {
         }
         let viewport = setting.viewport;
         let window_limit = crate::frame::FULL_SHARE * (viewport.0 as f32) * (viewport.1 as f32);
-        if self.damage_rects().pixels() > window_limit {
+        if self.damage_rects().pixels() > window_limit || !culls(viewport) {
             return Prediction::Whole;
         }
         let mut indices = 0..self.changed.len();

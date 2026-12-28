@@ -953,7 +953,11 @@ impl<Fonts: LauncherFonts> AppLauncher<Fonts> {
         canvas_id: &str,
         content: impl FnMut() + 'static,
     ) -> Result<(), wasm_bindgen::JsValue> {
-        crate::web::run(canvas_id, self.into_settings(), content).await
+        // An exported `async fn` of the app spawns this future, and `js_sys`
+        // compiles what it spawns twice. The box keeps the start itself single.
+        let start: std::pin::Pin<Box<dyn Future<Output = Result<(), wasm_bindgen::JsValue>>>> =
+            Box::pin(crate::web::run(canvas_id, self.into_settings(), content));
+        start.await
     }
 }
 

@@ -8,7 +8,23 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::float::is_finite_positive;
 
-use super::MeshChildren;
+use super::{MeshChildren, rigid_snap::ContentMotion};
+
+// The key of what `layer` draws. A layer whose content changed in update
+// `update` and in the one before gets a key of this update alone instead
+// of a hash of its content: the content is new, so the cache treats it as
+// it treats content that changes, without the hashing.
+pub(super) fn content_key(layer: LayerRef<'_>, motion: ContentMotion, update: SceneUpdate) -> u64 {
+    const CHURN_SALT: u64 = 0x6a09_e667_f3bc_c909;
+    if layer.content_churns(update) {
+        let number = u64::from(update.since(SceneUpdate::default()));
+        return number.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ CHURN_SALT;
+    }
+    match motion {
+        ContentMotion::Translated => layer.translated_target_content_hash(),
+        ContentMotion::Still => layer.target_content_hash(),
+    }
+}
 
 // Mesh surfaces always render offscreen before the 3D pass reads them, so
 // keeping their 2D texture avoids re-rendering static UI when the mesh or

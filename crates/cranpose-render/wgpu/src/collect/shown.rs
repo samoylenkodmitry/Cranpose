@@ -14,7 +14,7 @@ use crate::{
     rrect_shadow::rrect_shadow_bounds,
     scene::RRectShadowDraw,
     scenes::{SceneWriter, ShadowMark},
-    target_state::{AreaKind, Cull, PixelBox, ShownOwn, ShownSink, layer_placement, own_hard_clip},
+    target_state::{AreaKind, PixelBox, ShownOwn, ShownSink, layer_placement, own_hard_clip},
 };
 
 // Where a walk that records how it draws each record lies in the space of
@@ -111,19 +111,6 @@ pub(super) fn surface_space(
         clip: combine_clip(space.clip, context.visual_clip, space.origin),
         snap_depth: space.snap_depth.saturating_add(1),
     })
-}
-
-// The cull `layer`'s subtree walks under, from `cull`, its parent's;
-// `None` when the walk leaves `layer` out.
-#[inline]
-pub(super) fn culled<'s>(
-    layer: LayerRef<'_>,
-    cull: Option<&'s Cull<'s>>,
-) -> Option<Option<&'s Cull<'s>>> {
-    match cull {
-        Some(cull) => cull.step(layer),
-        None => Some(None),
-    }
 }
 
 // Records that the walk drew nothing of `layer`.
