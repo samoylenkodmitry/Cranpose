@@ -1073,8 +1073,9 @@ arboard = { version = "3.7", default-features = false, features = ["image-data"]
 png = { version = "0.18.1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-# Drives pointer motion and reads the cursor the X server shows (`x11_cursor`).
-x11rb = { version = "0.14.0", features = ["xfixes", "xtest"] }
+# Drives pointer motion, reads the cursor the X server shows (`x11_cursor`) and
+# counts what an app asks the server (`x11_held_button`).
+x11rb = { version = "0.14.0", features = ["record", "xfixes", "xtest"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # Pumps the main NSRunLoop in the harness-less AVPlayer integration test.
@@ -1151,6 +1152,12 @@ harness = false
 [[test]]
 name = "x11_one_submission"
 path = "tests/x11_one_submission.rs"
+required-features = ["desktop-x11", "renderer-wgpu"]
+harness = false
+
+[[test]]
+name = "x11_held_button"
+path = "tests/x11_held_button.rs"
 required-features = ["desktop-x11", "renderer-wgpu"]
 harness = false
 

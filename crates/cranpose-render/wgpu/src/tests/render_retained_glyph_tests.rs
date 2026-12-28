@@ -98,7 +98,7 @@ fn queue_glyph(renderer: &mut GpuRenderer, key: u64, x: f32, commands: &mut Vec<
         width: 8,
         height: 8,
         offset: [0.0; 2],
-        ..viewport(SegmentTransform::IDENTITY)
+        ..viewport(SegmentTransform::Identity)
     };
     let raster = Rect {
         x,
@@ -116,7 +116,7 @@ fn queue_glyph(renderer: &mut GpuRenderer, key: u64, x: f32, commands: &mut Vec<
         renderer
             .text
             .glyph_atlas
-            .bind_group(SegmentTransform::IDENTITY),
+            .bind_group(SegmentTransform::Identity),
     ));
 }
 
@@ -298,7 +298,7 @@ fn the_viewport_uniform_lays_out_as_the_shaders_declare_it() {
     assert_eq!(std::mem::offset_of!(Uniforms, origin), 64);
     assert_eq!(std::mem::offset_of!(Uniforms, placement), 80);
     let identity = Uniforms::of(
-        viewport(SegmentTransform::IDENTITY),
+        viewport(SegmentTransform::Identity),
         PlacementData::zeroed(),
         RunTier::Arena,
     );
@@ -316,7 +316,7 @@ fn the_viewport_uniform_lays_out_as_the_shaders_declare_it() {
 
 #[test]
 fn a_turned_viewport_shows_and_scissors_the_bounds_its_turn_maps() {
-    let identity = viewport(SegmentTransform::IDENTITY);
+    let identity = viewport(SegmentTransform::Identity);
     assert_eq!(
         identity.scene_rect(2.0),
         Rect {
@@ -361,7 +361,7 @@ fn a_retained_glyph_run_under_a_turn_adds_its_raster_origin_before_the_turn() {
         height: 8.0,
     };
     let untransformed =
-        TextResources::retained_glyph_viewport(viewport(SegmentTransform::IDENTITY), raster);
+        TextResources::retained_glyph_viewport(viewport(SegmentTransform::Identity), raster);
     assert_eq!(untransformed.offset, [3.0, 17.0]);
     assert_eq!(untransformed.origin, [0.0, 0.0]);
     let turned = TextResources::retained_glyph_viewport(viewport(quarter_turn()), raster);
@@ -374,7 +374,7 @@ fn a_retained_glyph_run_under_a_turn_adds_its_raster_origin_before_the_turn() {
 fn a_draw_samples_as_it_asks_on_the_pixel_grid_and_filtered_off_it() {
     for sampling in [ImageSampling::Nearest, ImageSampling::Linear] {
         assert_eq!(
-            sampling_under(sampling, SegmentTransform::IDENTITY),
+            sampling_under(sampling, SegmentTransform::Identity),
             sampling
         );
         assert_eq!(
@@ -432,7 +432,7 @@ fn consecutive_shared_glyph_quads_draw_as_one_until_a_state_changes() {
     let texel = renderer
         .text
         .glyph_atlas
-        .bind_group(SegmentTransform::IDENTITY);
+        .bind_group(SegmentTransform::Identity);
     let filtered = renderer.text.glyph_atlas.bind_group(quarter_turn());
     let full = (0, 0, 8, 8);
     let half = (0, 0, 4, 8);
@@ -841,7 +841,7 @@ fn shared_glyphs_inside_their_scissor_draw_unclipped_within_their_bounds() {
     });
     let identity = ViewportUniformParams {
         offset: [0.0, 0.0],
-        ..viewport(SegmentTransform::IDENTITY)
+        ..viewport(SegmentTransform::Identity)
     };
     assert_eq!(
         shared_glyph_clip(extent, (0, 0, 8, 8), identity),
@@ -1047,7 +1047,7 @@ fn test_viewport_128x32() -> ViewportUniformParams {
         width: 128,
         height: 32,
         offset: [0.0, 0.0],
-        ..viewport(SegmentTransform::IDENTITY)
+        ..viewport(SegmentTransform::Identity)
     }
 }
 

@@ -243,7 +243,7 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
 
 #[test]
 fn the_identity_segment_transform_leaves_rects_and_the_uniform_as_they_are() {
-    let identity = SegmentTransform::IDENTITY;
+    let identity = SegmentTransform::Identity;
     let area = rect(-3.5, 2.25, 10.0, 4.0);
     assert!(identity.is_identity());
     assert_eq!(identity.target_bounds(area), area);

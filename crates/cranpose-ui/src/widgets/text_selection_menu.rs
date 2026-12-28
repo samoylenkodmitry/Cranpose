@@ -32,9 +32,10 @@ use cranpose_ui_graphics::{
 use crate::{
     PointerInputScope, composable,
     modifier::{Color, Modifier},
+    selection_press::{keep_selection, keeps_selection},
     text::{AnnotatedString, TextStyle, TextUnit, measure_text},
     widgets::{
-        Row, RowSpec, Text,
+        BackdropInk, Row, RowSpec, Text,
         box_widget::{Box, BoxSpec},
         popup::{Popup, PopupBesideFocus, local_popup_viewport},
         popup_placement::{
@@ -57,12 +58,10 @@ const SEPARATOR_WIDTH: f32 = 1.0;
 const SEPARATOR_HEIGHT: f32 = 17.0;
 const MENU_FONT_SP: f32 = 15.0;
 
-/// CompositionLocal marking the surface the floating glass sits over as
-/// LIGHT. Liquid glass is transparent, so its labels and hairlines must
-/// flip to dark ink over a light backdrop to stay readable — the same
-/// content over a dark app keeps its near-white ink. `LiquidTheme` provides
-/// it from its scheme; without a theme it is `false` (a dark surface), and a
-/// light screen provides `true`.
+/// Whether the surface under floating glass is light, for a renderer without
+/// shaders. Any other renderer takes the ink of the text menu from what lies
+/// behind the menu, whatever the theme is. `LiquidTheme` provides it from its
+/// scheme. Without a theme it is `false`, a dark surface.
 pub fn local_on_light_surface() -> cranpose_core::CompositionLocal<bool> {
     crate::environment_locals::cached_local(
         |locals| &locals.on_light_surface,
@@ -79,31 +78,15 @@ fn menu_fg(on_light: bool) -> Color {
     }
 }
 
-/// Hairline separator: a whisper of the ink polarity.
-fn separator_color(on_light: bool) -> Color {
-    if on_light {
-        Color(0.0, 0.0, 0.0, 0.10)
-    } else {
-        Color(1.0, 1.0, 1.0, 0.07)
-    }
+// The ink of `on_light` at `coverage`, for the hairlines and the disc.
+fn faint_ink(on_light: bool, coverage: f32) -> Color {
+    menu_fg(on_light).with_alpha(coverage)
 }
 
-/// The chevron disc glass fill and its pressed flash follow the polarity.
-fn disc_color(on_light: bool) -> Color {
-    if on_light {
-        Color(0.0, 0.0, 0.0, 0.10)
-    } else {
-        Color(1.0, 1.0, 1.0, 0.19)
-    }
-}
+const SEPARATOR_COVERAGE: f32 = 0.10;
+const DISC_COVERAGE: f32 = 0.16;
+const DISC_PRESSED_COVERAGE: f32 = 0.45;
 
-fn disc_pressed_color(on_light: bool) -> Color {
-    if on_light {
-        Color(0.0, 0.0, 0.0, 0.55)
-    } else {
-        Color(1.0, 1.0, 1.0, 0.9)
-    }
-}
 /// Backdrop blur behind the capsule, dp.
 /// The materialize smudge radius; the effect resolves it to ~a fifth as the
 /// menu sharpens (the settled reference pill keeps backdrop text readable).
@@ -171,6 +154,7 @@ pub(crate) fn menu_item_pointer_input(label: &str, action: Rc<dyn Fn()>) -> Modi
                         let event = await_scope.await_pointer_event().await;
                         match event.kind {
                             PointerEventKind::Down => {
+                                keep_selection();
                                 pressed = true;
                                 event.consume();
                             }
@@ -216,7 +200,10 @@ fn disc_pointer_input(disc: MoreDisc, pages: usize) -> Modifier {
                 loop {
                     let event = await_scope.await_pointer_event().await;
                     match event.kind {
-                        PointerEventKind::Down => disc.pressed.set(true),
+                        PointerEventKind::Down => {
+                            keep_selection();
+                            disc.pressed.set(true);
+                        }
                         PointerEventKind::Up => {
                             if disc.pressed.get() {
                                 disc.turn(pages);
@@ -501,49 +488,62 @@ fn TextMenu(
     }
 }
 
-// The glass of a menu with `page` on it. `shown` runs from 0 to 1 as it fades in.
+// The glass of a menu, and `page` on it. `shown` runs from 0 to 1 as it fades in.
 #[composable(no_skip)]
 fn MenuCapsule(page: MenuPage, disc: MoreDisc, shown: f32) {
-    let width = page.width;
+    let size = Size {
+        width: page.width,
+        height: MENU_HEIGHT,
+    };
+    Box(
+        keeps_selection().size(size),
+        BoxSpec::default(),
+        move || {
+            MenuGlass(size, shown);
+            let page = page.clone();
+            BackdropInk(size, shown, move || {
+                let page = page.clone();
+                Row(
+                    Modifier::empty().size(size),
+                    RowSpec::default().vertical_alignment(
+                        cranpose_ui_layout::VerticalAlignment::CenterVertically,
+                    ),
+                    move || MenuItems(page.clone(), disc),
+                );
+            });
+        },
+    );
+}
+
+#[composable(no_skip)]
+fn MenuGlass(size: Size, shown: f32) {
     let density = crate::current_density();
+    let shape = LayerShape::Rounded(RoundedCornerShape::uniform(1.0e6));
     Box(
         Modifier::empty()
-            .size(Size {
-                width,
-                height: MENU_HEIGHT,
+            .size(size)
+            .drop_shadow(shape, move |scope| {
+                scope.radius = 16.0;
+                scope.spread = -2.0;
+                scope.offset.y = 0.0;
+                scope.color = Color(1.0, 1.0, 1.0, 0.12 * shown * (1.0 - shown));
+                scope.cutout = true;
             })
-            .drop_shadow(
-                LayerShape::Rounded(RoundedCornerShape::uniform(1.0e6)),
-                move |scope| {
-                    scope.radius = 16.0;
-                    scope.spread = -2.0;
-                    scope.offset.y = 0.0;
-                    scope.color = Color(1.0, 1.0, 1.0, 0.12 * shown * (1.0 - shown));
-                    scope.cutout = true;
-                },
-            )
             .graphics_layer(move || GraphicsLayer {
                 alpha: shown,
                 backdrop_effect: (shown > 0.001).then(|| {
-                    liquid_menu_glass_effect((width, MENU_HEIGHT), MENU_BLUR_DP * density, shown)
+                    liquid_menu_glass_effect(
+                        (size.width, size.height),
+                        MENU_BLUR_DP * density,
+                        shown,
+                    )
                 }),
-                shape: LayerShape::Rounded(RoundedCornerShape::uniform(1.0e6)),
+                shape,
                 clip: true,
                 ..Default::default()
             }),
         BoxSpec::default(),
-        move || {
-            let page = page.clone();
-            Row(
-                Modifier::empty().size(Size {
-                    width,
-                    height: MENU_HEIGHT,
-                }),
-                RowSpec::default()
-                    .vertical_alignment(cranpose_ui_layout::VerticalAlignment::CenterVertically),
-                move || MenuItems(page.clone(), disc),
-            );
-        },
+        || {},
     );
 }
 
@@ -559,7 +559,7 @@ fn MenuItems(page: MenuPage, disc: MoreDisc) {
                         width: SEPARATOR_WIDTH,
                         height: SEPARATOR_HEIGHT,
                     })
-                    .background(separator_color(page.on_light)),
+                    .background(faint_ink(page.on_light, SEPARATOR_COVERAGE)),
                 BoxSpec::default(),
                 || {},
             );
@@ -584,10 +584,10 @@ fn MenuItems(page: MenuPage, disc: MoreDisc) {
 // The disc at the end of a menu of `pages` pages, which turns to the next one.
 #[composable(no_skip)]
 fn TurnPage(disc: MoreDisc, pages: usize, on_light: bool) {
-    let color = if disc.pressed.value() {
-        disc_pressed_color(on_light)
+    let coverage = if disc.pressed.value() {
+        DISC_PRESSED_COVERAGE
     } else {
-        disc_color(on_light)
+        DISC_COVERAGE
     };
     Box(
         Modifier::empty()
@@ -595,7 +595,7 @@ fn TurnPage(disc: MoreDisc, pages: usize, on_light: bool) {
                 width: MENU_HEIGHT,
                 height: MENU_HEIGHT,
             })
-            .background(color)
+            .background(faint_ink(on_light, coverage))
             .rounded_corners(MENU_HEIGHT * 0.5)
             .then(disc_pointer_input(disc, pages))
             .then(read_as_button(Rc::new(move || disc.turn(pages)))),

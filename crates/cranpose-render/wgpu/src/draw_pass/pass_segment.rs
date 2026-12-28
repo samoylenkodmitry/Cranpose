@@ -75,7 +75,7 @@ impl<'a> PassSegment<'a> {
             offset,
             scissor: None,
             first_run_window: None,
-            transform: SegmentTransform::IDENTITY,
+            transform: SegmentTransform::Identity,
             scale,
             ops_scope: OpsScope::Whole,
         }

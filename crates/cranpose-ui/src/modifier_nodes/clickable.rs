@@ -10,7 +10,7 @@ use cranpose_foundation::{
     ModifierNodeElement, NodeCapabilities, NodeState, PointerEvent, PointerEventKind, PointerId,
     PointerInputNode,
 };
-use cranpose_ui_graphics::Color;
+use cranpose_ui_graphics::{Color, RoundedCornerShape};
 use smallvec::SmallVec;
 
 use crate::{
@@ -95,6 +95,11 @@ impl ClickLook {
     // while it shows nothing.
     pub(crate) fn color(&self) -> Option<Color> {
         self.indication.get().color(self.state())
+    }
+
+    // The shape of the indication over a control that has none.
+    pub(crate) fn shape(&self) -> Option<RoundedCornerShape> {
+        self.indication.get().shape()
     }
 
     // A finger rests on nothing: hover belongs to the mouse and the stylus.

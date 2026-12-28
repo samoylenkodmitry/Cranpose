@@ -482,6 +482,7 @@ fn popup_scrim_pointer_input(id: u64, on_dismiss: Rc<dyn Fn()>) -> Modifier {
                         let event = await_scope.await_pointer_event().await;
                         match event.kind {
                             PointerEventKind::Down => {
+                                crate::selection_press::keep_selection();
                                 pressed = true;
                                 event.consume();
                             }

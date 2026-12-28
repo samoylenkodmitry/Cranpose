@@ -3,7 +3,7 @@
 //! [`LiquidModifierExt::glass_effect`] — the analogue of SwiftUI's
 //! `.glassEffect(_:in:)`.
 
-use std::{cell::RefCell, sync::Once};
+use std::{cell::RefCell, rc::Rc, sync::Once};
 
 use cranpose_ui::{Modifier, current_density};
 use cranpose_ui_graphics::{
@@ -27,6 +27,7 @@ use cranpose_ui_graphics::{
 use crate::{
     appearance::GlassTintAmount,
     glass_morph::{GlassMorph, glass_morphs_match, morph_output_support, set_morph_uniforms},
+    glass_touch::{GlassTouch, rememberTouchedGlass},
     theme::LiquidColors,
 };
 pub use crate::{
@@ -518,6 +519,8 @@ pub struct Glass {
     /// Adapts the face transfer curve to the mean captured backdrop brightness.
     /// Foreground polarity selects the preferred light or dark treatment.
     pub adaptive_tone: bool,
+    /// How the glass answers a finger by itself.
+    pub touch: GlassTouch,
     /// Resting edge sharpness, from a soft eight-dp fade at zero to pixel antialiasing at one.
     pub resting_edge_sharpness: f32,
 }
@@ -596,6 +599,7 @@ impl Glass {
             foreground: None,
             adaptive_frost: 0.65,
             adaptive_tone: false,
+            touch: GlassTouch::Still,
             resting_edge_sharpness: 0.0,
         }
     }
@@ -656,6 +660,14 @@ impl Glass {
     /// Nonfinite values, negative radii, and opacity outside zero to one disable it.
     pub fn inner_shadow(mut self, shadow: GlassShadow) -> Self {
         self.inner_shadow = shadow.uniforms().map(|_| shadow);
+        self
+    }
+
+    /// Lets the glass answer a finger by itself. It follows the finger without
+    /// taking the gesture, so the controls on it and a scroll around it work as
+    /// before. A clickable of the same node draws no indication over the glass.
+    pub fn touch(mut self, touch: GlassTouch) -> Self {
+        self.touch = touch;
         self
     }
 
@@ -1659,6 +1671,8 @@ impl LiquidModifierExt for Modifier {
     ) -> Modifier {
         let colors = crate::theme::liquid_colors();
         let options = cranpose_services::local_accessibility_options().current();
+        let touch = glass.touch;
+        let touched = (touch != GlassTouch::Still).then(|| rememberTouchedGlass());
         let resolved = if options.reduce_transparency {
             glass.resolve(&colors).without_transparency(&colors)
         } else {
@@ -1667,6 +1681,13 @@ impl LiquidModifierExt for Modifier {
         let shape = resolved.shape;
 
         let mut modifier = self;
+        if let Some(touched) = &touched
+            && touch == GlassTouch::Lift
+            && !options.reduce_motion
+        {
+            let touched = Rc::clone(touched);
+            modifier = modifier.graphics_layer(move || touched.layer());
+        }
         if resolved.shadow && resolved.clip {
             let shadow_color = resolved.shadow_color;
             let (radius, offset_y, spread) = (
@@ -1684,7 +1705,18 @@ impl LiquidModifierExt for Modifier {
         }
 
         let layer = cached_glass_layer(resolved);
-        modifier.graphics_layer(move || layer(current_density(), dynamics()))
+        // The shape also bounds what a clickable of the node draws over it.
+        let outline = shape.clip_shape();
+        let Some(touched) = touched else {
+            return modifier
+                .graphics_layer(move || layer(current_density(), dynamics()))
+                .rounded_corner_shape(outline);
+        };
+        let lit = Rc::clone(&touched);
+        let modifier = modifier
+            .graphics_layer(move || layer(current_density(), lit.light_up(dynamics())))
+            .rounded_corner_shape(outline);
+        touched.watch(modifier)
     }
 }
 
