@@ -214,6 +214,12 @@ impl LayoutParts {
         &self.runtime_state
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn runtime_state_mut(&mut self) -> &mut LayoutRuntimeState {
+        self.runtime_state.get_mut()
+    }
+
     // Where the last measure placed the coordinator `ordinal` of a node of
     // `node_size`, as `CoordinatorRect` names it; `None` before layout placed
     // it.
