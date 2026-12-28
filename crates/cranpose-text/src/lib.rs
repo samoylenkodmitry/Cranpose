@@ -108,8 +108,8 @@ mod word_cache;
 mod word_split;
 
 pub use annotated_string::{
-    AnnotatedString, LinkAnnotation, LinkKey, RangeStyle, RenderString, SpanBoundaries,
-    StringAnnotation,
+    AnnotatedString, HashedPlainStr, LinkAnnotation, LinkKey, RangeStyle, RenderString,
+    SpanBoundaries, StringAnnotation,
 };
 pub use bidi_level::BidiLevel;
 pub use decoration::{Shadow, TextDecoration};
@@ -142,6 +142,8 @@ pub use shaped_glyphs::{GlyphOffset, ShapedGlyph, ShapedGlyphs};
 pub use shaper::Shaper;
 pub use shaping_span::ShapingSpan;
 pub use shared_text_style::SharedTextStyle;
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+pub use style::PlainTextStyleKey;
 pub use style::{
     BaselineShift, LineHeightAlignment, LineHeightMode, LineHeightStyle, LineHeightTrim,
     LocaleList, ParagraphStyle, PlatformParagraphStyle, PlatformSpanStyle, PlatformTextStyle,
@@ -150,6 +152,8 @@ pub use style::{
 pub use synthesized_style::SynthesizedStyle;
 pub use text_layout::{CaretDirection, GlyphRun, PositionedGlyph, TextLayout};
 pub use text_layout_body::{CachedBody, TextLayoutBody};
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+pub use text_layouter::ShortPlainAsciiRequest;
 pub use text_layouter::TextLayouter;
 pub use typeface::{
     DecorationMetrics, FontBytes, FontFamilyKey, LineMetrics, Synthesis, Typeface, TypefaceError,

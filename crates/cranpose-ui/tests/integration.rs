@@ -83,6 +83,7 @@ mod text_measured_layout_integration;
 mod text_options_contract_integration;
 mod text_overflow_ellipsis_integration;
 mod text_prepared_cache_annotations_integration;
+mod text_short_ascii_and_cache;
 #[cfg(feature = "southeast-asian-line-breaks")]
 mod thai_line_breaks;
 #[path = "support/thread_exit.rs"]

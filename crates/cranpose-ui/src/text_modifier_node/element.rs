@@ -1,6 +1,8 @@
 use std::hash::{Hash, Hasher};
 
 use cranpose_foundation::{ModifierNodeElement, NodeCapabilities, WeakNodeHandle};
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+use cranpose_text::PlainTextStyleKey;
 
 use super::TextModifierNode;
 use crate::{
@@ -87,6 +89,8 @@ const SHARED_TEXT_STYLES: usize = 16;
 // full only where it is equal.
 pub(crate) struct RecentTextStyle {
     settings: u32,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    plain: Option<PlainTextStyleKey>,
     style: SharedTextStyle,
 }
 
@@ -119,14 +123,34 @@ pub(crate) type RecentTextStyles = RecentValues<RecentTextStyle, SHARED_TEXT_STY
 // some 300 bytes, which a move would copy at each text composed.
 pub(crate) fn shared_text_style(style: &TextStyle) -> SharedTextStyle {
     let settings = common_settings(&style.span_style);
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    let plain = style.plain_key();
     crate::thread_state::with(|state| {
         let mut recent = state.recent_text_styles.borrow_mut();
-        if let Some(kept) = recent.find(|kept| kept.settings == settings && *kept.style == *style) {
+        if let Some(kept) = recent.find(|kept| {
+            if kept.settings != settings {
+                return false;
+            }
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+            if let (Some(a), Some(b)) = (plain, kept.plain) {
+                return a == b;
+            }
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+            if plain.is_some() != kept.plain.is_some() {
+                return false;
+            }
+            *kept.style == *style
+        }) {
             return kept.style.clone();
         }
         let style = SharedTextStyle::new(style.clone());
         recent
-            .keep(RecentTextStyle { settings, style })
+            .keep(RecentTextStyle {
+                settings,
+                #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+                plain,
+                style,
+            })
             .style
             .clone()
     })
