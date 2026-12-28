@@ -324,14 +324,14 @@ fn generate_film(ffmpeg: &Path, out_path: &Path) {
 
 // A file whose middle never arrives.
 #[cfg(not(target_os = "android"))]
-struct GappyFilm {
+struct GappyFile {
     bytes: Vec<u8>,
     gap: std::ops::Range<usize>,
     refused: AtomicU64,
 }
 
 #[cfg(not(target_os = "android"))]
-impl MediaByteSource for GappyFilm {
+impl MediaByteSource for GappyFile {
     fn size(&self) -> u64 {
         self.bytes.len() as u64
     }
@@ -371,12 +371,12 @@ pub(crate) fn a_film_with_a_missing_middle_plays_and_lets_go(
     let path = dir.join("film.mp4");
     generate_film(ffmpeg, &path);
     let bytes = fs::read(&path).expect("read the film");
-    let film = Arc::new(GappyFilm {
+    let film = Arc::new(GappyFile {
         gap: bytes.len() / 3..bytes.len() - 64 * 1024,
         bytes,
         refused: AtomicU64::new(0),
     });
-    let kept: Weak<GappyFilm> = Arc::downgrade(&film);
+    let kept: Weak<GappyFile> = Arc::downgrade(&film);
     let player = Player::builder()
         .with_audio_role(AudioRole::Muted)
         .build()
@@ -399,7 +399,7 @@ pub(crate) fn a_film_with_a_missing_middle_plays_and_lets_go(
         player.player_error(),
     );
 
-    let refused = |film: &Weak<GappyFilm>| {
+    let refused = |film: &Weak<GappyFile>| {
         film.upgrade()
             .map_or(0, |film| film.refused.load(Ordering::Relaxed))
     };
@@ -415,5 +415,56 @@ pub(crate) fn a_film_with_a_missing_middle_plays_and_lets_go(
         wait(&mut || kept.strong_count() == 0),
         "a closed player still holds its source"
     );
+    drop(fs::remove_dir_all(&dir));
+}
+
+/// Plays a sound file of each kind that a messenger carries.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn sound_files_play_from_a_source(
+    ffmpeg: &Path,
+    wait: impl Fn(&mut dyn FnMut() -> bool) -> bool,
+) {
+    install_player();
+    let dir = temp_test_dir("cranpose-player", "sound");
+    for (name, mime) in [
+        ("a.mp3", "audio/mpeg"),
+        ("a.m4a", "audio/mp4"),
+        ("b.m4a", "audio/x-m4a"),
+        ("a.flac", "audio/flac"),
+        ("b.flac", "audio/x-flac"),
+        ("a.wav", "audio/wav"),
+        ("b.wav", "audio/x-wav"),
+        ("a.aac", "audio/aac"),
+        ("a.aiff", "audio/aiff"),
+    ] {
+        let path = dir.join(name);
+        let status = std::process::Command::new(ffmpeg)
+            .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("sine=440:d=5")
+            .arg(&path)
+            .status()
+            .expect("run ffmpeg sound");
+        assert!(status.success(), "ffmpeg cannot write {name}");
+        let player = Player::builder()
+            .with_audio_role(AudioRole::Muted)
+            .build()
+            .expect("a player");
+        let bytes = fs::read(&path).expect("read the sound");
+        let sound = GappyFile {
+            gap: bytes.len()..bytes.len(),
+            bytes,
+            refused: AtomicU64::new(0),
+        };
+        player.set_media_item(MediaItem::from_source(sound, mime));
+        player.prepare();
+        player.play();
+        assert!(
+            wait(&mut || player.current_position() > Duration::from_millis(300)),
+            "{name} as {mime} does not play: state={:?}, err={:?}",
+            player.playback_state(),
+            player.player_error(),
+        );
+        player.release();
+    }
     drop(fs::remove_dir_all(&dir));
 }

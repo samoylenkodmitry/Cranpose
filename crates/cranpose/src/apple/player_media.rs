@@ -454,8 +454,12 @@ fn uti_for_mime(mime: Option<&str>) -> &'static str {
     match mime.map(str::to_ascii_lowercase).as_deref() {
         Some("video/quicktime") => "com.apple.quicktime-movie",
         Some("video/mp2t") => "public.mpeg-2-transport-stream",
-        Some("audio/mpeg") => "public.mp3",
-        Some("audio/mp4" | "audio/aac") => "public.mpeg-4-audio",
+        Some("audio/mpeg" | "audio/mp3") => "public.mp3",
+        Some("audio/mp4" | "audio/x-m4a" | "audio/m4a") => "public.mpeg-4-audio",
+        Some("audio/aac" | "audio/aacp") => "public.aac-audio",
+        Some("audio/flac" | "audio/x-flac") => "org.xiph.flac",
+        Some("audio/wav" | "audio/x-wav" | "audio/vnd.wave") => "com.microsoft.waveform-audio",
+        Some("audio/aiff" | "audio/x-aiff") => "public.aiff-audio",
         _ => "public.mpeg-4",
     }
 }
