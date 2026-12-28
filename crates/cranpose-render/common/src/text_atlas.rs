@@ -72,6 +72,7 @@ fn place_plain_solid_text(
 /// `hinting` says. Returns `false`, giving it none, for a spanned text or one
 /// that cannot draw from an atlas: in motion, with a gradient, a shadow or a
 /// stroke, or in a color font whose colors the build draws.
+#[inline]
 #[must_use]
 pub fn draw_plain_solid_text(
     request: TextRasterRequest<'_>,
