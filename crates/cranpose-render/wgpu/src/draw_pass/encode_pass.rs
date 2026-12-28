@@ -6,6 +6,7 @@ use super::{
     },
     interiors_first::takes_depth,
     mixed_turns::turns_mixed,
+    part_order::{in_draw_order, joined_shadows},
     pass_buffers::PassBuffers,
     pass_segment::PassSegments,
     retained::PendingRetained,
@@ -517,7 +518,8 @@ impl GpuRenderer {
     ) -> Result<(), String> {
         self.draw_interiors_prepass(pass, frame, batches, cmds, pending_retained)?;
         let meshes = buffers.run_meshes(cmds.meshes);
-        for batch in batches {
+        let mut order = in_draw_order(batches, cmds).peekable();
+        while let Some(batch) = order.next() {
             pass.begin_kind(batch.kind());
             match batch {
                 Batch::StoreRun { .. } | Batch::Arena { .. } | Batch::RetainedShapes(_) => {
@@ -572,7 +574,9 @@ impl GpuRenderer {
                     instances,
                     uniform_slot,
                     scissor,
+                    ..
                 } => {
+                    let instances = instances.start..joined_shadows(&mut order, batch);
                     let buffer = buffers
                         .shadows
                         .as_ref()
@@ -581,7 +585,7 @@ impl GpuRenderer {
                         pass,
                         buffer,
                         *uniform_slot,
-                        instances.clone(),
+                        instances,
                         *scissor,
                         frame,
                     )?;

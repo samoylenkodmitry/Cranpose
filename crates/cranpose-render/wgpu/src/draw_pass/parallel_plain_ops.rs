@@ -7,7 +7,7 @@ use cranpose_ui_graphics::{Rect, ShapeRecordBody, ShapeRecordCurve};
 
 use super::{
     Batch, PassPrep, PassScratch, SegmentRun,
-    held_draws::{LaneCells, target_rect_union},
+    held_draws::LaneCells,
     op_items::{Texts, visible_solid_fill_bounds},
     overlay_batches::GlyphBatchPlace,
     shape_reach::plain_solid_reach,
@@ -23,7 +23,7 @@ use crate::{
     run_store::{PlacementData, SolidBatchPaint, SolidSlice},
     scene::{DrawOp, DrawOpKind},
     scenes::{DrawIndex, SceneView},
-    scissor::target_rects_overlap,
+    scissor::{target_rect_union, target_rects_overlap},
     shape_pipelines::DemandedPaint,
 };
 

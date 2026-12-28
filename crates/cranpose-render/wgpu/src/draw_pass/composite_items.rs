@@ -14,7 +14,7 @@ use crate::{
     instant_triangles::{InstantBlend, InstantDraw, LayerTexels},
     pending_pipelines::PendingPipeline,
     render::{GpuRenderer, TargetRect, blend_modes::supported_layer_blend_mode},
-    scissor::{intersect_scissors, intersect_target_rects, scissor_in_target},
+    scissor::{intersect_scissors, scissor_in_target},
 };
 
 // The composites a pass draws among its items: layer surfaces blitted, turned
@@ -63,14 +63,11 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             return self.open_place(renderer).filter(|_| self.depth.is_on());
         };
         let dest = dest_in_target(composite.dest, offset);
-        let reach =
-            scissor_in_target(dest, self.target_size(), [0.0, 0.0]).and_then(
-                |rect| match scissor {
-                    Some(scissor) => intersect_target_rects(rect, scissor),
-                    None => Some(rect),
-                },
-            );
-        let Some(reach) = reach else {
+        let dest = BlitDest {
+            rect: dest,
+            target: self.target_size(),
+        };
+        let Some(reach) = dest.pixels(scissor) else {
             return self.open_place(renderer).filter(|_| self.depth.is_on());
         };
         if self.held.full() || self.held.overlaps(reach) {

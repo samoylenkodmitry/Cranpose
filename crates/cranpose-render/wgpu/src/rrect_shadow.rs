@@ -26,6 +26,8 @@ pub(crate) struct ShadowInstance {
     radii: [f32; 4],
     ramp: [f32; 4],
     color: [f32; 4],
+    // Its place in the order of a pass with a depth buffer.
+    pub(crate) place: f32,
 }
 
 // How the rect of an instance that tests no hole lies.
@@ -62,12 +64,13 @@ fn turn_of_ramp([sin, cos]: [f32; 2]) -> (ShadowTurn, RectLies) {
 }
 
 impl ShadowInstance {
-    const ATTRIBS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    const ATTRIBS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
         0 => Float32x4,
         1 => Float32x4,
         2 => Float32x4,
         3 => Float32x4,
         4 => Float32x4,
+        5 => Float32,
     ];
 
     pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
@@ -77,6 +80,14 @@ impl ShadowInstance {
             attributes: &Self::ATTRIBS,
         }
     }
+
+    // Puts `instances` at one `place`.
+    pub(crate) fn put(instances: &mut [Self], place: f32) {
+        for instance in instances {
+            instance.place = place;
+        }
+    }
+
     // The rect this instance covers, the shadow it is a part of and the
     // shadow's colour.
     pub(crate) fn part(&self) -> ([f32; 4], ShadowRRect, [f32; 4]) {
@@ -167,21 +178,20 @@ fn intersect(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
     (cut[0] < cut[2] && cut[1] < cut[3]).then_some(cut)
 }
 
-/// Appends the instances `draw`'s shadow takes in the device pixels of a
-/// segment at `root_scale`, which `transform` places: the rects around a square
-/// hole, which leave it out whole, or one rect whose pixels test a round hole,
-/// each cut to the clip.
+// Appends the instances `draw`'s shadow takes in the device pixels of a
+// segment at `root_scale`, which `transform` places: the rects around a square
+// hole, which leave it out whole, or one rect whose pixels test a round hole,
+// each cut to the clip. Returns the rect that holds them all, or `None` where
+// the clip leaves nothing.
 pub(crate) fn append_shadow_instances(
     draw: &RRectShadowDraw,
     (root_scale, transform): (f32, SegmentTransform),
     instances: &mut Vec<ShadowInstance>,
-) {
+) -> Option<[f32; 4]> {
     let shadow = device_shadow(draw, root_scale);
     let (bounds, covered) = (edges(shadow.bounds), edges(shadow.covered()));
     let clip = device_clip(draw, root_scale);
-    let Some(area) = clip.map_or(Some(covered), |clip| intersect(covered, clip)) else {
-        return;
-    };
+    let area = clip.map_or(Some(covered), |clip| intersect(covered, clip))?;
     let color = [
         draw.color.r(),
         draw.color.g(),
@@ -199,6 +209,7 @@ pub(crate) fn append_shadow_instances(
             radius_or_cosine,
         ],
         color,
+        place: 0.0,
     };
     let whole = turn_ramp(shadow.turn, RectLies::Upright);
     match (shadow.hole, shadow.hole_rect()) {
@@ -241,6 +252,7 @@ pub(crate) fn append_shadow_instances(
         }
         (None, _) => instances.push(instance(area, whole)),
     }
+    Some(area)
 }
 
 /// The round rect shadow pipeline for a pass with a depth buffer or not.
