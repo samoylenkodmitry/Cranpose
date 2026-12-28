@@ -37,6 +37,8 @@
 #                                        binaries, for a diff that reaches no
 #                                        other row; the output names the rows
 #                                        left out. The base keeps all rows
+#                                        with --repeats: measure these rows
+#                                        alone, for the budgets of new rows
 #   --size SCRIPT                        with --ab, also run SCRIPT BASE HEAD
 #                                        here (a code size A/B) and print it
 #   --dir DIR                            builds and runs (default:
@@ -636,7 +638,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -n "$rows" ]; then
-    case $mode in ab | ab-tars | build-side | build-one | ab-built) ;; *) die "--rows leaves rows out of an A/B" ;; esac
+    case $mode in ab | ab-tars | build-side | build-one | ab-built | repeats) ;; *) die "--rows goes with an A/B or --repeats" ;; esac
     for row in $rows; do
         [[ " $(all_rows | xargs) " == *" $row "* ]] || die "no row $row; the rows: $(all_rows | xargs)"
     done
