@@ -62,7 +62,7 @@ use rigid_snap::{
 };
 use rounded_clip_corners::{CornerCut, corner_cut, rounded_clip_for_layer};
 use shown::{
-    Drawn, ShownSpace, clipped_away, culled, isolated_clipped_away, record_drawn, record_hidden,
+    Drawn, ShownSpace, clipped_away, isolated_clipped_away, record_drawn, record_hidden,
     surface_space,
 };
 pub(crate) use shown::{ShownArea, ShownRecord, ShownSink};
@@ -311,7 +311,10 @@ pub(crate) fn collect_root(
         cull,
     };
     let mut out = scenes.open_root_with_shown(shown);
-    collect_child(root, motion, &context, &mut out);
+    let step = cull.map_or(Some(None), |cull| cull.step(root.store(), root.id()));
+    if let Some(cull) = step {
+        collect_child(root, motion, (&context, cull), &mut out);
+    }
     let layer = out.close();
     match cull {
         Some(_) => motion.end_culled_frame(root.store()),
@@ -685,10 +688,20 @@ fn collect_layer_entries<'s>(
                 .map_or(usize::MAX, OwnedLeaf::item_start);
             continue;
         }
+        let mut cull = None;
+        if let Some(walk) = child_context.cull {
+            let ahead = &raw_items[pos..next_leaf.min(total)];
+            let (left_out, step) = walk.pass_over(layer.store(), layer.id(), ahead);
+            pos += left_out;
+            let Some(step) = step else { continue };
+            cull = step;
+        }
         let raw = raw_items[pos];
         pos += 1;
         has_pixel_sensitive_subtree |= match layer.resolve_item(raw) {
-            ItemRef::Layer(child_layer) => collect_child(child_layer, motion, child_context, out),
+            ItemRef::Layer(child_layer) => {
+                collect_child(child_layer, motion, (child_context, cull), out)
+            }
             ItemRef::Leaf(inline) => collect_inline(inline, content_offset, child_context, out),
             item => {
                 push_own_item(visit, child_context, &mut content, out, item);
@@ -831,12 +844,9 @@ fn collect_direct_child(
 fn collect_child(
     child: LayerRef<'_>,
     motion: &mut LayerMotion,
-    context: &WalkContext<'_>,
+    (context, cull): (&WalkContext<'_>, Option<&Cull<'_>>),
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
-    let Some(cull) = culled(child, context.cull) else {
-        return false;
-    };
     let (kind, graphics) = if child.has_graphics_layer() {
         (ChildGraphics::Custom, child.graphics_layer())
     } else {

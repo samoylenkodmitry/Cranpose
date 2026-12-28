@@ -65,6 +65,7 @@ impl Item {
     }
 
     /// What the item is.
+    #[inline]
     pub fn kind(self) -> ItemKind {
         match self.0.get() & KIND_MASK {
             1 => ItemKind::Child,
@@ -75,11 +76,13 @@ impl Item {
         }
     }
 
+    #[inline]
     pub(crate) fn index(self) -> usize {
         (self.0.get() >> KIND_BITS) as usize
     }
 
     /// The child record, when the item is one.
+    #[inline]
     pub fn as_child(self) -> Option<RecordId> {
         (self.kind() == ItemKind::Child)
             .then(|| RecordId::from_index(self.index()).expect("a child item names a record row"))

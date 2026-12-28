@@ -7,6 +7,11 @@ use cranpose_ui_graphics::Rect;
 use super::TargetSetting;
 use crate::frame::{DamageRects, DeviceRect, MAX_DAMAGE_RECTS};
 
+const _: () = assert!(
+    MAX_DAMAGE_RECTS <= 32,
+    "a bit of `NearParts` names each part"
+);
+
 // The pixels a record's area takes in a target, whole pixels from the
 // first to past the last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +72,22 @@ impl PixelBox {
         y1: 0,
     };
 
+    // The box of what the target drew nothing of: it overlaps no part of a region.
+    pub(super) const HIDDEN: Self = Self {
+        x0: MOST_PIXEL,
+        y0: MOST_PIXEL,
+        x1: 0,
+        y1: 0,
+    };
+
+    // The box of what may lie anywhere: it overlaps every region.
+    pub(super) const ANYWHERE: Self = Self {
+        x0: 0,
+        y0: 0,
+        x1: MOST_PIXEL,
+        y1: MOST_PIXEL,
+    };
+
     // The pixels of `grid` that `rect`, in logical units, may touch; `None`
     // when it touches none.
     pub(super) fn of(rect: Rect, grid: PixelGrid) -> Option<Self> {
@@ -121,11 +142,6 @@ impl PixelBox {
     }
 
     #[inline]
-    pub(super) fn overlaps(self, other: Self) -> bool {
-        self.x0 < other.x1 && self.x1 > other.x0 && self.y0 < other.y1 && self.y1 > other.y0
-    }
-
-    #[inline]
     pub(super) fn union(self, other: Self) -> Self {
         Self {
             x0: self.x0.min(other.x0),
@@ -153,19 +169,71 @@ impl PixelBox {
     }
 }
 
-// A damage region snapped to whole pixels for `Cull::visit`.
+// The last pixel of a target whose frames cull: a lane of 16 bits keeps its top
+// bit for the borrow.
+const MOST_PIXEL: u16 = 0x7fff;
+const TOP_BITS: u64 = 0x8000_8000_8000_8000;
+
+// Whether a culled walk can compare the boxes of a target of `viewport`.
+pub(super) fn culls((width, height): (u32, u32)) -> bool {
+    width.max(height) <= u32::from(MOST_PIXEL)
+}
+
+// The lanes of a box that others are compared with, four at once: a box
+// overlaps it when each of its own lanes is less.
+#[derive(Clone, Copy)]
+struct LaneLimits(u64);
+
+impl LaneLimits {
+    // Only a box of the whole target is less.
+    const NOTHING: Self = Self(0x0001_0001_0001_0001);
+
+    fn of(area: PixelBox) -> Self {
+        let [x0, y0, x1, y1] =
+            [area.x0, area.y0, area.x1, area.y1].map(|edge| edge.min(MOST_PIXEL));
+        Self(lanes(x1, y1, MOST_PIXEL - x0, MOST_PIXEL - y0))
+    }
+
+    #[inline]
+    fn overlaps(self, topped: ToppedLanes) -> bool {
+        topped.0.wrapping_sub(self.0) & TOP_BITS == 0
+    }
+}
+
+// The lanes of a box, each with its top bit set, so that taking a limit from
+// it clears that bit when the lane is less.
+#[derive(Clone, Copy)]
+struct ToppedLanes(u64);
+
+impl ToppedLanes {
+    #[inline]
+    fn of(area: PixelBox) -> Self {
+        Self(lanes(area.x0, area.y0, area.x1, area.y1) ^ 0xffff_ffff_8000_8000)
+    }
+}
+
+#[inline]
+fn lanes(a: u16, b: u16, c: u16, d: u16) -> u64 {
+    u64::from(a) | u64::from(b) << 16 | u64::from(c) << 32 | u64::from(d) << 48
+}
+
+// A damage region snapped to whole pixels for a culled walk.
 pub(super) struct PixelRegion {
-    boxes: [PixelBox; MAX_DAMAGE_RECTS],
+    parts: [LaneLimits; MAX_DAMAGE_RECTS],
     len: usize,
-    union: PixelBox,
+    // A bit for each part.
+    all: u32,
+    // What a box overlaps when it overlaps a part.
+    union: LaneLimits,
 }
 
 impl Default for PixelRegion {
     fn default() -> Self {
         Self {
-            boxes: [PixelBox::EMPTY; MAX_DAMAGE_RECTS],
+            parts: [LaneLimits::NOTHING; MAX_DAMAGE_RECTS],
             len: 0,
-            union: PixelBox::EMPTY,
+            all: 0,
+            union: LaneLimits::NOTHING,
         }
     }
 }
@@ -173,29 +241,78 @@ impl Default for PixelRegion {
 impl PixelRegion {
     pub(super) fn fill_from_damage(&mut self, region: &DamageRects) {
         let mut len = 0;
+        let mut all = 0;
         let mut union = PixelBox::EMPTY;
         for &part in region.as_slice() {
             if let Some(area) = PixelBox::covering_device(part)
-                && let Some(slot) = self.boxes.get_mut(len)
+                && let Some(slot) = self.parts.get_mut(len)
             {
-                *slot = area;
+                *slot = LaneLimits::of(area);
                 len += 1;
+                all = (all << 1) | 1;
                 union = union.union(area);
             }
         }
         self.len = len;
-        self.union = union;
+        self.all = all;
+        self.union = if len == 0 {
+            LaneLimits::NOTHING
+        } else {
+            LaneLimits::of(union)
+        };
     }
 
+    // All its parts.
+    pub(super) fn all(&self) -> NearParts<'_> {
+        NearParts {
+            parts: &self.parts,
+            near: self.all,
+            union: self.union,
+        }
+    }
+
+    // The parts that `pixels` overlaps.
+    pub(super) fn near(&self, pixels: PixelBox) -> NearParts<'_> {
+        let lanes = ToppedLanes::of(pixels);
+        let near = self.parts[..self.len]
+            .iter()
+            .zip(0..)
+            .filter(|(part, _)| part.overlaps(lanes))
+            .fold(0, |near, (_, at)| near | 1u32 << at);
+        NearParts {
+            parts: &self.parts,
+            near,
+            union: match near.count_ones() {
+                0 => LaneLimits::NOTHING,
+                1 => self.parts[near.trailing_zeros() as usize],
+                _ => self.union,
+            },
+        }
+    }
+}
+
+// Parts of a region, those of the set bits of `near`.
+#[derive(Clone, Copy)]
+pub(super) struct NearParts<'a> {
+    parts: &'a [LaneLimits; MAX_DAMAGE_RECTS],
+    near: u32,
+    union: LaneLimits,
+}
+
+impl NearParts<'_> {
     #[inline]
-    pub(super) fn meets(&self, pixels: PixelBox) -> bool {
-        if !self.union.overlaps(pixels) {
+    pub(super) fn meet(&self, pixels: PixelBox) -> bool {
+        let lanes = ToppedLanes::of(pixels);
+        if !self.union.overlaps(lanes) {
             return false;
         }
-        self.len <= 1
-            || self.boxes[..self.len]
-                .iter()
-                .any(|part| part.overlaps(pixels))
+        let mut left = self.near;
+        let mut meets = left.count_ones() <= 1;
+        while !meets && left != 0 {
+            meets = self.parts[left.trailing_zeros() as usize].overlaps(lanes);
+            left &= left - 1;
+        }
+        meets
     }
 }
 
@@ -244,4 +361,14 @@ pub(super) fn unpack_mark(packed: u32) -> (u32, super::Visit) {
         _ => super::Visit::Skip,
     };
     (packed >> 2, visit)
+}
+
+// How the frame of `stamp` marked a record to be taken, if it did.
+#[inline]
+pub(super) fn marked(packed: u32, stamp: u32) -> Option<super::Visit> {
+    #[cold]
+    fn visit(packed: u32) -> super::Visit {
+        unpack_mark(packed).1
+    }
+    (packed >> 2 == stamp).then(|| visit(packed))
 }

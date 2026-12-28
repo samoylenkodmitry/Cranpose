@@ -1,0 +1,101 @@
+// What a walk of a window leaves out of the scene, by the areas that the target
+// last drew its records in.
+
+use cranpose_core::RecordId;
+use cranpose_render_common::scene_store::{Item, SceneStore};
+
+use super::{
+    pixel_box::{NearParts, PixelRegion, marked},
+    shown::Shown,
+};
+
+// How a culled walk takes a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Visit {
+    // It leaves the record out: it lies outside the region, as it did.
+    Skip,
+    // It walks the record, culling beneath it.
+    Walk,
+    // It walks all the record's subtree: the subtree moved or is new.
+    WalkAll,
+}
+
+// From how many items on a walk first finds the parts of the region near their
+// parent.
+const MANY_ITEMS: usize = 16;
+
+// What a window's walk leaves out: the records that did not change and lie
+// outside a region, as the target last drew them.
+pub(crate) struct Cull<'a> {
+    pub(super) region: &'a PixelRegion,
+    pub(super) shown: &'a [Shown],
+    pub(super) marks: &'a [u32],
+    pub(super) stamp: u32,
+}
+
+impl Cull<'_> {
+    // How a culled walk steps into the record `id`: `None` to skip,
+    // `Some(Some(self))` to cull beneath it, `Some(None)` to walk the whole
+    // subtree unculled.
+    #[inline]
+    pub(crate) fn step(&self, store: &SceneStore, id: RecordId) -> Option<Option<&Self>> {
+        self.step_near(self.region.all(), store, id)
+    }
+
+    // Passes over the records that the walk leaves out from the first of
+    // `items` of `parent` on: their count, and how the walk steps into the item
+    // after them, `None` past the last one. It reads the target's areas alone,
+    // so a record left out costs no read of the record itself. Kept out of line
+    // for the registers of its loop.
+    #[inline(never)]
+    pub(crate) fn pass_over(
+        &self,
+        store: &SceneStore,
+        parent: RecordId,
+        items: &[Item],
+    ) -> (usize, Option<Option<&Self>>) {
+        let region = match self.shown_at(store, parent) {
+            Some(parent) if items.len() >= MANY_ITEMS => self.region.near(parent.pixels()),
+            _ => self.region.all(),
+        };
+        for (at, item) in items.iter().enumerate() {
+            let step = match item.as_child() {
+                Some(id) => self.step_near(region, store, id),
+                None => Some(Some(self)),
+            };
+            if step.is_some() {
+                return (at, step);
+            }
+        }
+        (items.len(), None)
+    }
+
+    // How the target last drew the record `id`.
+    #[inline]
+    fn shown_at(&self, store: &SceneStore, id: RecordId) -> Option<&Shown> {
+        let shown = self.shown.get(id.index())?;
+        (shown.generation == store.record_ref(id).generation).then_some(shown)
+    }
+
+    #[inline]
+    fn step_near(
+        &self,
+        region: NearParts<'_>,
+        store: &SceneStore,
+        id: RecordId,
+    ) -> Option<Option<&Self>> {
+        if let Some(&packed) = self.marks.get(id.index())
+            && let Some(visit) = marked(packed, self.stamp)
+        {
+            return match visit {
+                Visit::Skip => None,
+                Visit::Walk => Some(Some(self)),
+                Visit::WalkAll => Some(None),
+            };
+        }
+        let left_out = self
+            .shown_at(store, id)
+            .is_some_and(|shown| !region.meet(shown.pixels()));
+        (!left_out).then_some(Some(self))
+    }
+}
