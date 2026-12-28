@@ -426,7 +426,7 @@ pub(super) fn emit_exact_text_hit(
                     atlas,
                     (start..end, draw.alignment.quads()),
                     (draw.scissor, draw.bounds),
-                    &SegmentTransform::IDENTITY,
+                    &SegmentTransform::Identity,
                     glyph_cmds,
                 );
                 stats.record_text_glyph_atlas_hits(u32::try_from(end - start).unwrap_or(u32::MAX));

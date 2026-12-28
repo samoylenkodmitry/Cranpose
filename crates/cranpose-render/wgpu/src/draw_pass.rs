@@ -231,7 +231,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         );
         let viewport = self.viewport_of(segment);
         let bound = ViewportUniformParams {
-            transform: SegmentTransform::IDENTITY,
+            transform: SegmentTransform::Identity,
             ..viewport
         };
         let binding = self.bind((renderer, scratch), bound, segment.scissor);
@@ -443,7 +443,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             ..self.viewport_of(&first)
         };
         let binding = self.bind((renderer, scratch), bound, None);
-        let turns = crate::render::ShapeTurns::of(SegmentTransform::IDENTITY, self.mixed_turns);
+        let turns = crate::render::ShapeTurns::of(SegmentTransform::Identity, self.mixed_turns);
         let ops = members.max_ops();
         for op_index in 0..ops {
             for member in 0..members.len() {
