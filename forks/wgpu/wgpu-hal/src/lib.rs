@@ -1541,6 +1541,44 @@ pub trait CommandEncoder: WasmNotSendSync + fmt::Debug {
     /// multiple times in a row.
     unsafe fn discard_encoding(&mut self);
 
+    /// Whether an open command buffer can wait aside while this
+    /// `CommandEncoder` records another one.
+    fn sets_aside(&self) -> bool {
+        false
+    }
+
+    /// Takes the open command buffer out of this `CommandEncoder` as it is, for
+    /// [`take_up`] to record on in it later.
+    ///
+    /// This puts this `CommandEncoder` in the "closed" state.
+    ///
+    /// [`take_up`]: CommandEncoder::take_up
+    ///
+    /// # Safety
+    ///
+    /// - [`sets_aside`] must be true, and this `CommandEncoder` must be in the
+    ///   "recording" state, outside of a pass.
+    /// - The buffer must be taken up again before it is submitted or reset.
+    ///
+    /// [`sets_aside`]: CommandEncoder::sets_aside
+    unsafe fn set_aside(&mut self) -> <Self::A as Api>::CommandBuffer {
+        unreachable!("the backend records one command buffer at a time")
+    }
+
+    /// Records on in `buffer`, which [`set_aside`] took from this
+    /// `CommandEncoder`.
+    ///
+    /// This puts this `CommandEncoder` in the "recording" state.
+    ///
+    /// [`set_aside`]: CommandEncoder::set_aside
+    ///
+    /// # Safety
+    ///
+    /// This `CommandEncoder` must be in the "closed" state.
+    unsafe fn take_up(&mut self, _buffer: <Self::A as Api>::CommandBuffer) {
+        unreachable!("the backend records one command buffer at a time")
+    }
+
     /// Return a fresh [`CommandBuffer`] holding the recorded commands.
     ///
     /// The returned [`CommandBuffer`] holds all the commands recorded
