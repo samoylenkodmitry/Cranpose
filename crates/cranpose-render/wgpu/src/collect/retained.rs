@@ -554,34 +554,18 @@ fn whole_device_origin(
 #[cfg(not(target_arch = "wasm32"))]
 fn moving_layer_key_and_items(
     child: LayerRef<'_>,
-    kind: super::ChildGraphics,
     context: &WalkContext<'_>,
     root_scale: f32,
 ) -> Option<(crate::retained_pass::RetainedChunkKey, u32)> {
     let update = context.settings.update;
     let record = child.store().record_ref(child.id());
     let translated = u8::from(context.translated || child.translated_content_context());
-    if kind == super::ChildGraphics::Default {
-        if child.changes().subtree_changed_in(update) {
-            return None;
-        }
-        let (flat, sub_items) = child.flat_retainable_items();
-        let sub_items = u32::from(sub_items);
-        if !flat || !(MOVING_MIN_CHUNK_ITEMS..=MAX_CHUNK_ITEMS).contains(&sub_items) {
-            return None;
-        }
-        let key = RetainedKeyBuilder::for_moving_layer(
-            child.store().id(),
-            root_scale,
-            record,
-            child.changes().subtree_update(),
-            child.content_offset(),
-            translated,
-        );
-        return Some((key, sub_items));
-    }
-    // Pure-translation GraphicsLayer container (e.g. a resting Card whose
-    // children are flat retainable and unmutated).
+    // `write_head` bumps a moved container's own `subtree_rev` when its
+    // `origin_in_parent` or `GraphicsLayer::translation` changes, while its
+    // children's `subtree_rev` stays untouched. Keying by the container's
+    // children's `(record, subtree_rev, origin, content_offset)` stays stable
+    // across both moving and resting frames whenever the container draws
+    // nothing itself.
     if child.item_count() == 0 || !child.owned_leaves().is_empty() || child.own_draw_facts().drawn {
         return None;
     }
@@ -680,7 +664,6 @@ fn emit_moving_retained_span(
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn try_collect_moving_layer(
     visit: &Visit<'_>,
-    kind: super::ChildGraphics,
     (child_offset, child_anchor, shadows_from): (
         Point,
         Option<crate::scene::SnapAnchor>,
@@ -713,8 +696,7 @@ pub(super) fn try_collect_moving_layer(
     else {
         return false;
     };
-    let Some((key, item_count)) =
-        moving_layer_key_and_items(child, kind, context, retained.root_scale)
+    let Some((key, item_count)) = moving_layer_key_and_items(child, context, retained.root_scale)
     else {
         return false;
     };

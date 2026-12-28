@@ -806,7 +806,6 @@ fn collect_direct_child(
                 && !paints_content(visit.graphics)))
         && retained::try_collect_moving_layer(
             visit,
-            kind,
             (child_offset, child_anchor, shadows_from),
             context,
             motion,

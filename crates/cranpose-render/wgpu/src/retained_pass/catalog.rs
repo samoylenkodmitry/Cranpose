@@ -85,21 +85,6 @@ impl RetainedKeyBuilder {
         self.mix_u64(u64::from(kind_tag));
     }
 
-    pub(crate) fn for_moving_layer(
-        store_id: StoreId,
-        root_scale: f32,
-        record: RecordRef,
-        subtree: SceneUpdate,
-        content_offset: Point,
-        translated: u8,
-    ) -> RetainedChunkKey {
-        let mut builder =
-            Self::new_moving(store_id, root_scale, record, content_offset, translated);
-        builder.mix_hash(subtree);
-        builder.count = 1;
-        builder.finish().expect("moving layer key has first record")
-    }
-
     pub(crate) fn new_moving(
         store_id: StoreId,
         root_scale: f32,
