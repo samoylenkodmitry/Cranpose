@@ -39,6 +39,7 @@ pub(crate) struct SelectionGesture {
     registrar: SelectionRegistrar,
     press: Cell<Option<Press>>,
     taps: TapCounter,
+    pub(crate) custom_menu: Cell<bool>,
     frame_clock: cranpose_core::internal::FrameClock,
     long_press: RefCell<Option<cranpose_core::internal::FrameCallbackRegistration>>,
     long_press_start: Cell<Option<u64>>,
@@ -59,6 +60,7 @@ impl SelectionGesture {
             registrar,
             press: Cell::new(None),
             taps: TapCounter::default(),
+            custom_menu: Cell::new(false),
             frame_clock,
             long_press: RefCell::new(None),
             long_press_start: Cell::new(None),
@@ -223,7 +225,7 @@ impl SelectionGesture {
             height: 0.0,
         });
         let request = self.menu_request(anchor_rect, Some(event.global_position));
-        if present_text_menu(request) {
+        if !self.custom_menu.get() && present_text_menu(request) {
             self.menu.set(None);
         } else {
             self.menu.set(Some(MenuPlace::Click(event.global_position)));
@@ -236,7 +238,7 @@ impl SelectionGesture {
             .first_highlight_in_window()
             .unwrap_or_else(|| self.window.get().bounds());
         let request = self.menu_request(anchor_rect, None);
-        if present_text_menu(request) {
+        if !self.custom_menu.get() && present_text_menu(request) {
             self.menu.set(None);
         } else {
             let at = Point::new(anchor_rect.x + anchor_rect.width * 0.5, anchor_rect.y);
@@ -342,12 +344,21 @@ impl SelectionGesture {
         true
     }
 
+    pub(crate) fn accepts(&self, selection: TextSelection) -> bool {
+        self.is_active() && self.registrar.selection_non_reactive() == Some(selection)
+    }
+
     pub(crate) fn dismiss(&self) {
+        self.deactivate();
+        dismiss_text_menu();
+    }
+
+    pub(crate) fn deactivate(&self) {
+        self.on_cancel();
         self.registrar.set_selection(None);
         self.last_anchor.set(None);
         self.direct_manipulation.set(false);
         self.close_menu();
-        dismiss_text_menu();
     }
 
     pub(crate) fn open_text_menu(&self) {

@@ -52,7 +52,7 @@ use cranpose_foundation::{
     DRAG_THRESHOLD, PointerEvent, PointerId, PointerUptime,
     nodes::input::gestures::{TransformGesture, TransformGestureEvent},
 };
-use cranpose_ui_graphics::{GraphicsLayer, Point, TransformOrigin};
+use cranpose_ui_graphics::{GraphicsLayer, Point, Size, TransformOrigin};
 
 use crate::modifier::{Modifier, PointerEventKind};
 
@@ -76,6 +76,8 @@ struct ZoomStateInner {
     offset_y: OwnedMutableState<f32>,
     min_scale: Cell<f32>,
     max_scale: Cell<f32>,
+    bounds: Cell<Option<(Size, Size)>>,
+    double_tap_scale: Cell<Option<f32>>,
 }
 
 impl Default for ZoomState {
@@ -109,6 +111,8 @@ impl ZoomState {
                     offset_y: OwnedMutableState::with_runtime(0.0f32, runtime.clone()),
                     min_scale: Cell::new(min_scale),
                     max_scale: Cell::new(max_scale),
+                    bounds: Cell::new(None),
+                    double_tap_scale: Cell::new(None),
                 },
                 runtime,
             ),
@@ -181,15 +185,65 @@ impl ZoomState {
         self.scale_non_reactive() > 1.0 + SCALE_EPSILON
     }
 
+    /// Limits pan to the visible edges of centered content. Both sizes use the
+    /// coordinate space of the gesture before zoom. Call again on resize.
+    /// An empty size releases the bounds.
+    pub fn set_content_bounds(&self, viewport: Size, content: Size) {
+        let bounds = (viewport.width > 0.0
+            && viewport.height > 0.0
+            && content.width > 0.0
+            && content.height > 0.0)
+            .then_some((viewport, content));
+        if self.inner().bounds.replace(bounds) != bounds {
+            self.set_offset(self.offset_non_reactive());
+        }
+    }
+
+    /// Enables double tap to zoom around the tap at identity. A second
+    /// double tap resets the transform. A scale at or below one disables zoom in.
+    pub fn set_double_tap_scale(&self, scale: f32) {
+        self.inner()
+            .double_tap_scale
+            .set((scale > 1.0).then_some(scale));
+    }
+
+    fn double_tap(&self, at: Point) -> bool {
+        if self.is_transformed() {
+            self.reset();
+        } else if let Some(scale) = self.inner().double_tap_scale.get() {
+            self.apply_transform(at, Point::new(0.0, 0.0), scale);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// Sets the scale directly (clamped to the configured range).
     pub fn set_scale(&self, scale: f32) {
         let clamped = scale.clamp(self.min_scale(), self.max_scale());
         self.inner().scale.set(clamped);
+        if self.inner().bounds.get().is_some() {
+            self.set_offset(self.offset_non_reactive());
+        }
     }
 
     /// Sets the pan offset directly.
     pub fn set_offset(&self, offset: Point) {
         let inner = self.inner();
+        let offset = if let Some((viewport, content)) = inner.bounds.get() {
+            let scale = self.scale_non_reactive();
+            let constrain = |position: f32, view: f32, extent: f32| {
+                let center = view * (1.0 - scale) * 0.5;
+                let travel = (extent * scale - view).max(0.0) * 0.5;
+                position.clamp(center - travel, center + travel)
+            };
+            Point::new(
+                constrain(offset.x, viewport.width, content.width),
+                constrain(offset.y, viewport.height, content.height),
+            )
+        } else {
+            offset
+        };
         inner.offset_x.set(offset.x);
         inner.offset_y.set(offset.y);
     }
@@ -229,10 +283,11 @@ impl ZoomState {
             }
         };
 
-        if new_scale != old_scale {
+        let scale_changed = new_scale != old_scale;
+        if scale_changed {
             self.inner().scale.set(new_scale);
         }
-        if new_offset != old_offset {
+        if new_offset != old_offset || scale_changed {
             self.set_offset(new_offset);
         }
     }
@@ -382,8 +437,7 @@ impl Modifier {
                                             let uptime = event.uptime();
                                             if gs.is_double_tap(uptime, up_position) {
                                                 gs.last_tap = None;
-                                                if state.is_transformed() {
-                                                    state.reset();
+                                                if state.double_tap(up_position) {
                                                     event.consume();
                                                 }
                                             } else {

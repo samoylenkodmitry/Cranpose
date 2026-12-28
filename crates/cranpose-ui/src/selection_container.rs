@@ -10,7 +10,7 @@
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use cranpose_core::MutableState;
@@ -178,7 +178,26 @@ pub(crate) struct RegistrarInner {
     next_key: Cell<u64>,
     selectables: RefCell<Vec<Selectable>>,
     selection: MutableState<Option<TextSelection>>,
+    gesture: RefCell<Weak<SelectionGesture>>,
     attach_text: SelectableTextBuilder,
+}
+
+impl RegistrarInner {
+    fn dismiss(&self) {
+        let gesture = self.gesture.borrow().upgrade();
+        if let Some(gesture) = gesture {
+            gesture.deactivate();
+        } else {
+            self.selection.set(None);
+        }
+    }
+}
+
+pub(crate) fn clear_active_selection() {
+    let previous = crate::thread_state::with(|state| state.active_selection.take().upgrade());
+    if let Some(previous) = previous {
+        previous.dismiss();
+    }
 }
 
 /// The texts of one [`SelectionContainer`](crate::widgets::SelectionContainer)
@@ -201,6 +220,7 @@ impl SelectionRegistrar {
                 next_key: Cell::new(1),
                 selectables: RefCell::new(Vec::new()),
                 selection,
+                gesture: RefCell::default(),
                 attach_text: crate::widgets::selection_container::selectable_text,
             }),
         }
@@ -641,16 +661,21 @@ impl SelectionRegistrar {
     // Makes this container the one a copy acts on, clearing the selection of
     // the container that held it before.
     pub(crate) fn activate(&self) {
-        crate::thread_state::with(|state| {
-            let active = &state.active_selection;
-            let previous = active.borrow().upgrade();
-            if let Some(previous) = previous
-                && !Rc::ptr_eq(&previous, &self.inner)
-            {
-                previous.selection.set(None);
-            }
-            *active.borrow_mut() = Rc::downgrade(&self.inner);
+        let previous = crate::thread_state::with(|state| {
+            state
+                .active_selection
+                .replace(Rc::downgrade(&self.inner))
+                .upgrade()
         });
+        if let Some(previous) = previous
+            && !Rc::ptr_eq(&previous, &self.inner)
+        {
+            previous.dismiss();
+        }
+    }
+
+    pub(crate) fn bind_gesture(&self, gesture: &Rc<SelectionGesture>) {
+        self.inner.gesture.replace(Rc::downgrade(gesture));
     }
 
     /// What is selected, the texts joined by line breaks in reading order.
