@@ -191,7 +191,7 @@ class LinuxCommandLineTest(unittest.TestCase):
              '--pictures' if pictures_of else '--no-pictures',
              '--scenario', 'patchwork:11', '--run', str(run_s), '--presents', 'vsync', '--display', DISPLAY,
              '--xauthority', str(scratch / 'Xauthority'), '--no-host-lock', '--max-others', '1000',
-             '--max-idle-others', '1000'],
+             '--max-idle-others', '1000', '--max-io-percent', '100'],
             env=environment, capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout[-3000:] + run.stderr[-3000:])
         report = json.loads((output / 'report.json').read_text())
