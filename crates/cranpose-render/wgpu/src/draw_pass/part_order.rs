@@ -11,8 +11,9 @@ const WINDOW: usize = u64::BITS as usize;
 
 // The batches of a pass in the order in which it draws them. A page drawn in
 // several parts has shapes and texts in each one, and each card of a list has a
-// shadow and a layer. Batches that share no pixel may change places, so those of one kind follow each other: a draw that
-// comes after one of its kind keeps the pipeline and most of the bindings.
+// shadow and a layer. Batches that share no pixel may change places, so those
+// of one kind follow each other: a draw that comes after one of its kind keeps
+// the pipeline and most of the bindings.
 pub(super) fn in_draw_order<'a>(
     batches: &'a [Batch],
     cmds: PassCmds<'a>,
