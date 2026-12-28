@@ -227,6 +227,67 @@ pub const LIQUID_GLASS_SPECIALIZATIONS: &[LiquidGlassSpecialization] = &[
     },
 ];
 
+const _: () = assert!(
+    LIQUID_GLASS_SPECIALIZATIONS.len() <= 64,
+    "every specialization has a bit of its own"
+);
+
+/// The bits of the named flags, each at its place in
+/// [`LIQUID_GLASS_SPECIALIZATIONS`]. A name that the table lacks stops the
+/// build of a constant.
+pub const fn liquid_glass_flags(names: &[&str]) -> u64 {
+    let mut flags = 0;
+    let mut name = 0;
+    while name < names.len() {
+        let mut place = 0;
+        while !same_text(LIQUID_GLASS_SPECIALIZATIONS[place].flag, names[name]) {
+            place += 1;
+        }
+        flags |= 1 << place;
+        name += 1;
+    }
+    flags
+}
+
+const fn same_text(one: &str, other: &str) -> bool {
+    let (one, other) = (one.as_bytes(), other.as_bytes());
+    if one.len() != other.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < one.len() {
+        if one[at] != other[at] {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+// The lens, which sets how wide the edge of a glass without a key fill fades.
+const LENS: u64 = liquid_glass_flags(&[
+    "GLASS_DIRECTIONAL_REFRACTION_OFF",
+    GLASS_PHYSICAL_REFRACTION_OFF_FLAG,
+]);
+
+// What the mask that cuts the content of a glass to its shape reads: the
+// outline, the edge and what lets the shader leave outside of them.
+const MASK_READS: u64 = LENS
+    | liquid_glass_flags(&[
+        "GLASS_SCENE_SHAPES_OFF",
+        "GLASS_WOBBLE_OFF",
+        "GLASS_ELLIPSE_BLEND_OFF",
+        "GLASS_STRAIN_OFF",
+        "GLASS_CONTENT_MASK_OFF",
+        "GLASS_SHADOW_OFF",
+        "GLASS_RING_SHADOW_OFF",
+        "GLASS_CONTOUR_HIGHLIGHT_OFF",
+        "GLASS_KEY_FILL_OFF",
+        "GLASS_PARTIAL_ACTIVITY_OFF",
+        "GLASS_CAPSULE_SMOOTHING_OFF",
+        "GLASS_TAIL_OFF",
+    ]);
+
 /// The inset shadow's presence, the last of its eight slots.
 const GLASS_INNER_SHADOW_PRESENCE_UNIFORM: usize = GLASS_INNER_SHADOW_UNIFORM + 7;
 
@@ -273,6 +334,27 @@ fn pinned_refraction_mode(uniforms: &[f32]) -> Option<u8> {
 pub(crate) const GLASS_SPECIALIZATION_CACHE_CAPACITY: usize = 32;
 
 impl GlassSpecializationKey {
+    // The mask of the content draws the same whatever the optics of its glass
+    // are, so glasses that differ only there share one program for it.
+    fn of_content_mask(self) -> Self {
+        let own = Self {
+            flags: self.flags | !MASK_READS,
+            pane_still: false,
+            face_tone: false,
+            ..self
+        };
+        // The edge of a key fill is a pixel wide with any lens.
+        if self.key_fill == Some(true) {
+            Self {
+                flags: own.flags | LENS,
+                refraction_mode: Some(0),
+                ..own
+            }
+        } else {
+            own
+        }
+    }
+
     fn for_uniforms(uniforms: &[f32]) -> Self {
         let content_mask = slot(uniforms, 112) > 0.5;
         let substrate_radius =
@@ -288,7 +370,7 @@ impl GlassSpecializationKey {
         let backdrop_radius =
             (!content_mask && stage == 2 && slot(uniforms, GLASS_BACKDROP_BLUR_UNIFORM) > 0.0)
                 .then(|| slot(uniforms, GLASS_BACKDROP_BLUR_UNIFORM).to_bits());
-        Self {
+        let own = Self {
             flags: specialization_flags(uniforms),
             substrate_radius,
             mean_tone,
@@ -300,6 +382,11 @@ impl GlassSpecializationKey {
             content_mask,
             key_fill: pinned_key_fill(uniforms),
             face_tone: slot(uniforms, GLASS_FACE_TONE_UNIFORM + 4) > 0.5,
+        };
+        if content_mask {
+            own.of_content_mask()
+        } else {
+            own
         }
     }
 

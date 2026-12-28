@@ -3,7 +3,7 @@
 //! [`LiquidModifierExt::glass_effect`] — the analogue of SwiftUI's
 //! `.glassEffect(_:in:)`.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Once};
 
 use cranpose_ui::{Modifier, current_density};
 use cranpose_ui_graphics::{
@@ -1717,6 +1717,22 @@ pub(crate) fn cached_glass_content_layers(
     })
 }
 
+// A glass that clips its content in a shader masks it there, and a press puts
+// content on a glass that has none. One program masks every glass at rest, so
+// the first glass asks for it before a press waits for it.
+fn warm_content_mask(resolved: &ResolvedGlass, density: f32) {
+    static WARM_UP: Once = Once::new();
+    if !(resolved.clip && resolved.clips_in_shader()) {
+        return;
+    }
+    WARM_UP.call_once(|| {
+        let mask = resolved.runtime_effect(density, &GlassDynamics::default(), true);
+        if let RenderEffect::Shader { shader } = mask {
+            cranpose_ui_graphics::request_shader_warm_ups([(*shader).clone()]);
+        }
+    });
+}
+
 fn cached_glass_layers<T: Clone>(
     resolved: ResolvedGlass,
     separate_content: bool,
@@ -1734,6 +1750,7 @@ fn cached_glass_layers<T: Clone>(
         {
             return previous.value.clone();
         }
+        warm_content_mask(&resolved, density);
         let render_effect = ((!resolved.clip && dynamics.morph.is_some())
             || (resolved.clip && resolved.clips_in_shader()))
         .then(|| resolved.runtime_effect(density, &dynamics, true));
