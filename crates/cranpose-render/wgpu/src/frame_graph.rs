@@ -1380,15 +1380,14 @@ impl UploadRing {
         let (slot, offset) = self.place(device, binding, total_bytes as u64);
         let buffer = &self.generations[slot].buffer;
         self.written += if self.chunks.is_some() {
-            write_mapped_slices(
-                buffer,
-                offset,
-                total_bytes,
-                first,
-                slices
-                    .iter()
-                    .map(|(buf, range)| &buffers[*buf][range.clone()]),
-            )
+            let mut parts = std::iter::once(bytemuck::cast_slice(first))
+                .chain(
+                    slices
+                        .iter()
+                        .map(|(buf, range)| bytemuck::cast_slice(&buffers[*buf][range.clone()])),
+                )
+                .filter(|bytes| !bytes.is_empty());
+            write_mapped_parts_dyn(buffer, offset, total_bytes, &mut parts)
         } else {
             let mut cursor = offset;
             let mut upload_bytes = 0u64;
@@ -1548,10 +1547,51 @@ pub(crate) fn create_filled_buffer(
     buffer
 }
 
+#[inline]
+fn map_upload_range(
+    buffer: &wgpu::Buffer,
+    offset: u64,
+    len: usize,
+) -> Option<(wgpu::BufferViewMut, usize)> {
+    // A mapped range starts at a multiple of eight bytes, a glyph of 20 bytes at
+    // one of four.
+    let lead = offset % wgpu::MAP_ALIGNMENT;
+    let mapped = offset - lead..offset + align_u64_to(len as u64, wgpu::COPY_BUFFER_ALIGNMENT);
+    // A device lost while a frame records leaves its new buffers invalid and
+    // unmapped. The frame fails by the count, whatever the reason is.
+    let Ok(view) = buffer.slice(mapped).get_mapped_range_mut() else {
+        log::debug!("[gpu-device] a write of {len} bytes at {offset} was refused");
+        return None;
+    };
+    Some((view, lead as usize))
+}
+
+#[cold]
+fn refused_write_stats() -> FrameCommandStats {
+    FrameCommandStats {
+        refused_writes: 1,
+        ..FrameCommandStats::default()
+    }
+}
+
 /// Writes `bytes` at `offset` of a mapped `buffer`, with a last partial
 /// word padded by zeros: a mapped range covers whole words.
 pub(crate) fn write_mapped(buffer: &wgpu::Buffer, offset: u64, bytes: &[u8]) -> FrameCommandStats {
-    write_mapped_parts(buffer, offset, bytes.len(), std::iter::once(bytes))
+    let len = bytes.len();
+    if len == 0 {
+        return FrameCommandStats::default();
+    }
+    let Some((mut view, start)) = map_upload_range(buffer, offset, len) else {
+        return refused_write_stats();
+    };
+    let end = start + len;
+    view.slice(start..end).copy_from_slice(bytes);
+    view.slice(end..).fill(0);
+    FrameCommandStats {
+        upload_bytes: len as u64,
+        upload_writes: 1,
+        ..FrameCommandStats::default()
+    }
 }
 
 /// Writes `parts`, `len` bytes together, one after the other at `offset` of a
@@ -1565,20 +1605,9 @@ pub(crate) fn write_mapped_parts<'a>(
     if len == 0 {
         return FrameCommandStats::default();
     }
-    // A mapped range starts at a multiple of eight bytes, a glyph of 20 bytes at
-    // one of four.
-    let lead = offset % wgpu::MAP_ALIGNMENT;
-    let mapped = offset - lead..offset + align_u64_to(len as u64, wgpu::COPY_BUFFER_ALIGNMENT);
-    // A device lost while a frame records leaves its new buffers invalid and
-    // unmapped. The frame fails by the count, whatever the reason is.
-    let Ok(mut view) = buffer.slice(mapped).get_mapped_range_mut() else {
-        log::debug!("[gpu-device] a write of {len} bytes at {offset} was refused");
-        return FrameCommandStats {
-            refused_writes: 1,
-            ..FrameCommandStats::default()
-        };
+    let Some((mut view, mut written)) = map_upload_range(buffer, offset, len) else {
+        return refused_write_stats();
     };
-    let mut written = lead as usize;
     for part in parts {
         view.slice(written..written + part.len())
             .copy_from_slice(part);
@@ -1593,47 +1622,14 @@ pub(crate) fn write_mapped_parts<'a>(
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
-pub(crate) fn write_mapped_slices<'a, T: bytemuck::Pod + 'a>(
+#[inline(never)]
+pub(crate) fn write_mapped_parts_dyn(
     buffer: &wgpu::Buffer,
     offset: u64,
-    total_len: usize,
-    first: &[T],
-    slices: impl Iterator<Item = &'a [T]>,
+    len: usize,
+    parts: &mut dyn Iterator<Item = &[u8]>,
 ) -> FrameCommandStats {
-    if total_len == 0 {
-        return FrameCommandStats::default();
-    }
-    let lead = offset % wgpu::MAP_ALIGNMENT;
-    let mapped =
-        offset - lead..offset + align_u64_to(total_len as u64, wgpu::COPY_BUFFER_ALIGNMENT);
-    let Ok(mut view) = buffer.slice(mapped).get_mapped_range_mut() else {
-        log::debug!("[gpu-device] a write of {total_len} bytes at {offset} was refused");
-        return FrameCommandStats {
-            refused_writes: 1,
-            ..FrameCommandStats::default()
-        };
-    };
-    let mut written = lead as usize;
-    if !first.is_empty() {
-        let bytes = bytemuck::cast_slice(first);
-        view.slice(written..written + bytes.len())
-            .copy_from_slice(bytes);
-        written += bytes.len();
-    }
-    for slice in slices {
-        if !slice.is_empty() {
-            let bytes = bytemuck::cast_slice(slice);
-            view.slice(written..written + bytes.len())
-                .copy_from_slice(bytes);
-            written += bytes.len();
-        }
-    }
-    view.slice(written..).fill(0);
-    FrameCommandStats {
-        upload_bytes: total_len as u64,
-        upload_writes: 1,
-        ..FrameCommandStats::default()
-    }
+    write_mapped_parts(buffer, offset, len, parts)
 }
 
 /// Writes `bytes` at `offset` of `buffer` through `write`, with a last

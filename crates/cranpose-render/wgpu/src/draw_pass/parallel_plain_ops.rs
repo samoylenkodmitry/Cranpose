@@ -1,7 +1,5 @@
 use std::{
-    any::Any,
     ops::Range,
-    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -133,7 +131,7 @@ struct PassRollbackMark {
     arena_draws: usize,
     glyph_cmds: usize,
     plain_quads: usize,
-    plain_chunks: PlainChunksMark,
+    plain_chunks: Option<PlainChunksMark>,
     image_vertices: usize,
     image_indices: usize,
     image_clips: usize,
@@ -363,38 +361,19 @@ fn run_pieces_in_parallel(
         .map(|_| WorkerArena::preallocated(pieces_per_worker, shared.draw_texts))
         .collect();
     let next_piece = AtomicUsize::new(0);
-    let mut first_panic: Option<Box<dyn Any + Send>> = None;
 
     std::thread::scope(|scope| {
         let (first, rest) = arenas.split_first_mut().expect("threads >= 2");
-        let mut handles = Vec::with_capacity(rest.len());
         for (offset, arena) in rest.iter_mut().enumerate() {
             let worker_index = offset + 1;
             let next_piece = &next_piece;
-            handles.push(scope.spawn(move || {
+            scope.spawn(move || {
                 run_worker_loop(shared, worker_index, num_pieces, next_piece, arena);
-            }));
+            });
         }
-        let main_result = catch_unwind(AssertUnwindSafe(|| {
-            run_worker_loop(shared, 0, num_pieces, &next_piece, first);
-        }));
-        for handle in handles {
-            if let Err(payload) = handle.join()
-                && first_panic.is_none()
-            {
-                first_panic = Some(payload);
-            }
-        }
-        if let Err(payload) = main_result
-            && first_panic.is_none()
-        {
-            first_panic = Some(payload);
-        }
+        run_worker_loop(shared, 0, num_pieces, &next_piece, first);
     });
 
-    if let Some(payload) = first_panic {
-        resume_unwind(payload);
-    }
     collect_compiled_workers(arenas, num_pieces)
 }
 
@@ -512,7 +491,11 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             arena_draws: self.arena_draws.len(),
             glyph_cmds: scratch.glyph_cmds.len(),
             plain_quads: scratch.glyph_instances.plain.len(),
-            plain_chunks: scratch.glyph_instances.plain_chunks.mark(),
+            plain_chunks: scratch
+                .glyph_instances
+                .plain_chunks
+                .as_deref()
+                .map(crate::render::PlainGlyphChunks::mark),
             image_vertices: scratch.images.vertices.len(),
             image_indices: scratch.images.indices.len(),
             image_clips: scratch.images.clips.len(),
@@ -543,10 +526,16 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         self.arena_draws.truncate(mark.arena_draws);
         scratch.glyph_cmds.truncate(mark.glyph_cmds);
         scratch.glyph_instances.plain.truncate(mark.plain_quads);
-        scratch
-            .glyph_instances
-            .plain_chunks
-            .truncate(mark.plain_chunks);
+        match mark.plain_chunks {
+            Some(chunks_mark) => {
+                if let Some(chunks) = scratch.glyph_instances.plain_chunks.as_deref_mut() {
+                    chunks.truncate(chunks_mark);
+                }
+            }
+            None => {
+                scratch.glyph_instances.plain_chunks = None;
+            }
+        }
         scratch.images.vertices.truncate(mark.image_vertices);
         scratch.images.indices.truncate(mark.image_indices);
         scratch.images.clips.truncate(mark.image_clips);
@@ -723,13 +712,12 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             return Ok(AtlasStatus::Changed);
         }
         if scratch.glyph_instances.plain.len() > fb_quad_start {
-            let fb_buf = *state.fallback_buffer.get_or_insert_with(|| {
-                scratch.glyph_instances.plain_chunks.push_buffer(Vec::new())
-            });
-            let dst_base = scratch
-                .glyph_instances
-                .plain_chunks
-                .append_to_buffer(fb_buf, &scratch.glyph_instances.plain[fb_quad_start..]);
+            let chunks = scratch.glyph_instances.plain_chunks.get_or_insert_default();
+            let fb_buf = *state
+                .fallback_buffer
+                .get_or_insert_with(|| chunks.push_buffer(Vec::new()));
+            let dst_base =
+                chunks.append_to_buffer(fb_buf, &scratch.glyph_instances.plain[fb_quad_start..]);
             scratch.glyph_instances.plain.truncate(fb_quad_start);
             for cmd in &mut scratch.glyph_cmds[fb_cmd_start..] {
                 cmd.move_quads(fb_quad_start, dst_base);
@@ -754,7 +742,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             record_piece_stats(renderer, span.glyph_runs, span.glyph_hits);
             let piece_quad_base = scratch
                 .glyph_instances
-                .plain_chunks
+                .plain_chunks_mut()
                 .push_slice(state.quad_buffer_base + span.worker, span.quads.clone());
             let worker_glyph_cmds = &compiled.glyph_cmds[span.worker];
             for step in &compiled.steps[span.worker][span.steps.clone()] {
@@ -842,7 +830,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         renderer.text.touch_glyph_table_slots(&compiled.used_slots);
         let quad_buffer_base = scratch
             .glyph_instances
-            .plain_chunks
+            .plain_chunks_mut()
             .push_buffers(std::mem::take(&mut compiled.quads));
 
         let mut state = ParallelMergeState {
@@ -880,7 +868,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         self.overlay_glyphs = None;
         scratch
             .glyph_instances
-            .plain_chunks
+            .plain_chunks_mut()
             .push_cmd_range(parallel_cmd_start..scratch.glyph_cmds.len());
         Ok(())
     }

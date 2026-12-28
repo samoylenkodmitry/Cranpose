@@ -1,6 +1,6 @@
 use cranpose_render_common::{
     glyph_mask::GlyphMaskKey,
-    text_atlas::{DrawAtlasGlyphs, draw_solid_text},
+    text_atlas::{DrawAtlasGlyphs, draw_plain_solid_text},
     text_mask_gamma::TextLuminance,
 };
 use cranpose_text::{FontHinting, GlyphId, Typeface};
@@ -151,7 +151,7 @@ impl GlyphTableSnapshot<'_> {
             missed: false,
         };
         let request = text_draw.raster_request(raster_rect, text_scale);
-        if !draw_solid_text(request, self.hinting, &mut writer) || writer.missed {
+        if !draw_plain_solid_text(request, self.hinting, &mut writer) || writer.missed {
             quads.truncate(start);
             return SnapshotTextOutcome::Fallback;
         }

@@ -252,27 +252,25 @@ impl ArenaTables {
             &lens,
             record_hint.max(total_records),
             |generation, table, offset, mode| match table {
-                BODY_BUFFER => generation.write_slices(
-                    BODY_BUFFER,
-                    offset,
-                    bodies_bytes,
-                    mode,
-                    slices
-                        .iter()
-                        .map(|slice| &bodies[slice.worker][slice.range.clone()]),
-                ),
-                CURVE_BUFFER => generation.write_slices(
-                    CURVE_BUFFER,
-                    offset,
-                    curves_bytes,
-                    mode,
-                    slices
-                        .iter()
-                        .map(|slice| &curves[slice.worker][slice.range.clone()]),
-                ),
-                super::PLACEMENT_BUFFER => {
-                    generation.write_bytes(super::PLACEMENT_BUFFER, offset, placement_bytes, mode)
+                BODY_BUFFER => {
+                    let mut parts = slices.iter().map(|slice| {
+                        bytemuck::cast_slice(&bodies[slice.worker][slice.range.clone()])
+                    });
+                    generation.write_parts(BODY_BUFFER, offset, bodies_bytes, mode, &mut parts)
                 }
+                CURVE_BUFFER => {
+                    let mut parts = slices.iter().map(|slice| {
+                        bytemuck::cast_slice(&curves[slice.worker][slice.range.clone()])
+                    });
+                    generation.write_parts(CURVE_BUFFER, offset, curves_bytes, mode, &mut parts)
+                }
+                super::PLACEMENT_BUFFER => generation.write_parts(
+                    super::PLACEMENT_BUFFER,
+                    offset,
+                    placement_bytes.len(),
+                    mode,
+                    &mut std::iter::once(placement_bytes),
+                ),
                 _ => FrameCommandStats::default(),
             },
         );
