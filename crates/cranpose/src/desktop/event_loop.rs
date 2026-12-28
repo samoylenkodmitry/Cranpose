@@ -160,6 +160,8 @@ mod present_choice;
 #[path = "primary_device.rs"]
 mod primary_device;
 use primary_device::request_primary_device;
+#[path = "pointer_looks.rs"]
+mod pointer_looks;
 #[path = "primary_frame.rs"]
 mod primary_frame;
 #[path = "primary_pointer_poll.rs"]
@@ -191,7 +193,7 @@ use held_press::{
 };
 use native_window_size::{DeclaredSize, sync_native_window_state_size, update_native_options_size};
 use native_window_wakes::native_window_wakes;
-use primary_pointer_poll::{PrimaryPointerGesturePollAction, primary_pointer_gesture_poll_action};
+use pointer_looks::PointerLooks;
 use primary_surface::{
     PrimarySurface, ResizeReason, headless_requested_viewport, primary_viewport_for_surface_size,
     surface_logical_viewport_size,
@@ -522,6 +524,7 @@ struct App {
     // platform's pointer.
     pointer_moved_in: Option<WinitWindowId>,
     unreported_button: UnreportedButton,
+    pointer_looks: PointerLooks,
     release_elsewhere: ReleaseElsewhere,
     primary_held_press: Option<PhysicalPosition<f64>>,
     handed_press: Option<HandedPress>,
@@ -626,6 +629,7 @@ impl App {
             native_global_primary_down: false,
             pointer_moved_in: None,
             unreported_button: UnreportedButton::default(),
+            pointer_looks: PointerLooks::default(),
             release_elsewhere: ReleaseElsewhere::default(),
             primary_held_press: None,
             handed_press: None,
@@ -4822,7 +4826,7 @@ impl ApplicationHandler for App {
                     webview_deadline,
                     primary_next_event_time,
                     native.next_event,
-                    self.release_elsewhere.deadline(),
+                    self.pointer_deadline(),
                     self.accessibility
                         .as_ref()
                         .and_then(super::accessibility::DesktopAccessibilityBridge::wake_deadline),

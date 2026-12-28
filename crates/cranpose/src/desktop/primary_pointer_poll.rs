@@ -42,22 +42,54 @@ impl App {
     // Reads what the platform's pointer shows beside the events. Returns
     // whether the event loop has to look at it again before it waits.
     pub(super) fn poll_pointer(&mut self, event_loop: &dyn ActiveEventLoop, now: Instant) -> bool {
+        let looks = self.looks_at_the_pointer(now);
         self.unreported_button.begin_turn();
-        if self.poll_native_primary_release()
-            | self.poll_missed_primary_press()
-            | self.cancel_press_released_elsewhere(event_loop, now)
-        {
+        let found =
+            looks && (self.poll_native_primary_release() | self.poll_missed_primary_press());
+        if found | self.cancel_press_released_elsewhere(event_loop, now) {
             self.refresh_and_sync_native_windows(event_loop);
         }
         if self.poll_active_native_window_drags(now) {
             self.refresh_and_sync_native_windows(event_loop);
         }
-        let turn_again =
-            self.poll_primary_pointer_gesture() || self.unreported_button.awaits_an_event();
+        let turn_again = looks && self.poll_primary_pointer_gesture()
+            || self.unreported_button.awaits_an_event();
         if self.poll_external_native_window_moves(now) {
             self.refresh_and_sync_native_windows(event_loop);
         }
         turn_again
+    }
+
+    // When the loop has to look at the pointer again with no event to wake it.
+    pub(super) fn pointer_deadline(&self) -> Option<Instant> {
+        self.release_elsewhere
+            .deadline()
+            .into_iter()
+            .chain(self.pointer_looks.deadline())
+            .min()
+    }
+
+    // Whether this turn asks for the platform's pointer, which only a held
+    // button or a move over a window makes worth a look.
+    fn looks_at_the_pointer(&mut self, now: Instant) -> bool {
+        if !self.native_window_platform_probe.answers_after_a_wait() {
+            return true;
+        }
+        let watches = self.native_global_primary_down
+            || self.pointer_moved_in.is_some()
+            || self
+                .app
+                .as_ref()
+                .is_some_and(AppShell::has_active_primary_gesture);
+        if !watches {
+            self.pointer_looks.rest();
+            return false;
+        }
+        if self.unreported_button.awaits_an_event() {
+            self.pointer_looks.look(now);
+            return true;
+        }
+        self.pointer_looks.is_due(now)
     }
 
     fn poll_primary_pointer_gesture(&mut self) -> bool {
