@@ -1,4 +1,4 @@
-use cranpose_ui_graphics::BlendMode;
+use cranpose_ui_graphics::{BlendMode, whole};
 
 use super::{
     BlitDest, BlitKind, BlitVariant, CompositeBatchItem, EffectRenderer, composite::CompositeMask,
@@ -50,11 +50,11 @@ impl TexelLayer {
             item.source.width as f32,
             item.source.height as f32,
         ));
-        let whole = [x, y, width, height, left, top]
+        let on_edges = [x, y, width, height, left, top]
             .iter()
-            .all(|edge| edge.fract() == 0.0);
+            .all(|edge| whole::floor(*edge) == *edge);
         let scaled = (width, height) != (columns, rows);
-        if !whole || (scaled && item.source_viewport.is_some()) {
+        if !on_edges || (scaled && item.source_viewport.is_some()) {
             return None;
         }
         let (clip_middle, clip_half, radii) = match item.rounded_mask {

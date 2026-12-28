@@ -5,9 +5,9 @@
 use cranpose_ui_graphics::{BlendMode, RenderEffect, SubstrateSpec, TileMode};
 
 use super::{
-    BLUR_TILE_MODES, BlitKind, BlitVariant, CaptureSubstrates, CompositeSampleMode,
-    CompositeVariant, EffectRenderer, RoundedCompositeMask, blur_draw::blur_block,
-    blur_pipelines::BlurPipeline, blur_scratch_size, composite::CompositeMask,
+    BLUR_TILE_MODES, BlitKind, BlitVariant, CaptureSubstrates, CompositeSampleMode, EffectRenderer,
+    RoundedCompositeMask, blur_draw::blur_block, blur_pipelines::BlurPipeline, blur_scratch_size,
+    composite::CompositeMask,
 };
 use crate::{
     pending_pipelines::{PendingKind, PendingPipeline},
@@ -39,7 +39,7 @@ impl EffectRenderer {
         device: &wgpu::Device,
         composite: crate::render::scene_families::LayerComposite,
     ) {
-        use super::ProjectiveVariant;
+        use super::{CompositeVariant, ProjectiveVariant};
         use crate::render::scene_families::LayerComposite;
 
         let (lane, depth) = (CompileLane::WarmUp, PassDepth::Off);
