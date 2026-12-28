@@ -258,6 +258,10 @@
 # main 2c401f244.
 # The patchwork-t11-present rows come from three runs (--repeats 3) on samarch-1
 # at e00e52b05 (WindowCut plain_ops routing + skip redundant cut visibility checks).
+# The gauntlet-t12-present rows come from three runs (--repeats 3) on samarch-1
+# at main d636bdddf. They count the gauntlet presented through the 3-image
+# swapchain path: 1.9 of the 3.2 million bytes that a frame copies are its
+# uploads of glyphs and shapes.
 # row             metric                    budget     spread   (3 runs)
 # The wall-t20-a11y rows come from one hosted A/B (run 51632879953) at the
 # commit after the one that adds them, on main a04220d7a, with the spreads of
@@ -483,6 +487,12 @@ gauntlet-t12     copied                     112662        253
 gauntlet-t12     realloc_bytes                1021          0
 gauntlet-t12     peak_malloc               1963.00       5.00
 gauntlet-t12     instructions          34513560.19    2078.30
+gauntlet-t12-present malloc                 653.72       0.10
+gauntlet-t12-present realloc                 27.68       0.02
+gauntlet-t12-present live                    26.63       0.30
+gauntlet-t12-present copied                3177445          3
+gauntlet-t12-present realloc_bytes          133033         15
+gauntlet-t12-present peak_malloc           2089.00       1.00
 gauntlet-t12-a11y malloc                     562.40       1.65
 gauntlet-t12-a11y realloc                      1.79       0.05
 gauntlet-t12-a11y live                        77.24       3.95
