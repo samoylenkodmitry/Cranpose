@@ -536,7 +536,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         if let Some(open) = self.chunk.take() {
             renderer.run_store.discard_open_arena(open);
         }
-        drop(self.held.take());
+        self.held.take();
         self.held_runs.clear();
         self.unpainted.clear();
         self.batches.truncate(mark.batches);
