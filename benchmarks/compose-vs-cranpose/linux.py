@@ -78,10 +78,12 @@ fewer than two frames from its first, is a slow start: its leg keeps the span
 and the frames of each second, zero where it moved on to none, is marked
 `slow_start` and has no first frame. An app that ends or panics in its span,
 or a page that logs an uncaught error, fails the leg.
-A leg in which other processes spent more than `--max-others` cores above the
-machine's idle load is measured again, up to three times, and marked
-`disturbed` when it stays so. An app with a start that has disturbed legs
-alone gets one more round after the last app.
+The harness marks a leg `disturbed` when other processes use more than
+`--max-others` cores above idle or tasks wait for I/O for more than
+`--max-io-percent` of the launch. It keeps every attempt and tries a start
+up to three times. A start with only disturbed attempts gets one more round
+after the last app. The report leaves I/O time null on kernels without
+pressure counters.
 
 A display whose GPU drives no connected output scans nothing out: every leg
 is then marked `no_scanout`, and `scripts/perf/publish.py` publishes no such
@@ -814,6 +816,24 @@ def machine_ticks():
     return sum(cells) - idle, sum(cells)
 
 
+IO_PRESSURE = Path('/proc/pressure/io')
+
+
+def io_stall_us():
+    """Microseconds since boot with at least one task waiting for I/O."""
+    try:
+        for line in IO_PRESSURE.read_text().splitlines():
+            if not line.startswith('some '):
+                continue
+            for field in line.split():
+                if field.startswith('total='):
+                    total = int(field.removeprefix('total='))
+                    return total if total >= 0 else None
+    except (OSError, ValueError):
+        pass  # The kernel can omit pressure accounting.
+    return None
+
+
 # How often `/proc` is sampled during a leg to identify busy processes outside
 # the measured app, and the cutoffs for the recorded disturber list.
 DISTURBER_SAMPLE_S = 0.5
@@ -1317,6 +1337,7 @@ def measure(name, args, server, stage, label, home):
     paged = server is not None and name in PAGE_APPS
     try:
         watch = PresentWatch(args.presentwatch, args.display, args.xauthority)
+        io_before = io_stall_us()
         launched = time.monotonic()
         app = App(name, args, server, stage, label, home, folder)
         control = Control(app)
@@ -1334,6 +1355,7 @@ def measure(name, args, server, stage, label, home):
         if server and name in PAGE_APPS:
             server.hear_renderer_end(app.lines)
         ended = time.monotonic()
+        io_after = io_stall_us()
         run_s = args.run
         if app.read_error is not None:
             raise RuntimeError(f'{name} output reader failed: {app.read_error}')
@@ -1388,6 +1410,9 @@ def measure(name, args, server, stage, label, home):
     # frames from its first, is a slow start, as on a Mac.
     slow_start = first is None or sum(1 for stamp, _ in updates if stamp >= first) < 2
     wall = ended - launched
+    stall_ms = None
+    if io_before is not None and io_after is not None and io_after >= io_before:
+        stall_ms = (io_after - io_before) / 1000
     busy = (machine_after[0] - machine_before[0]) / TICKS / wall
     cores = cpu / wall + server_cpu / wall
     excluded = mine_seen | ({xserver} if xserver else set())
@@ -1396,6 +1421,7 @@ def measure(name, args, server, stage, label, home):
     leg = {
         'run_s': round(run_s, 3), 'first_frame_s': None if slow_start else round(first - launched, 3),
         'cpu_cores': round(cores, 2), 'server_cores': round(server_cpu / wall, 2),
+        'io_stall_ms': stall_ms,
         'other_cores': round(max(0.0, busy - cores), 2), 'ram_mb': ram,
         'gpu_ram_mb': None if is_cpu_drawn else gpu_ram_mb,
         'mangohud_attach': hooks, 'graphics_api': apis, 'window': window,
@@ -1548,14 +1574,20 @@ def undisturbed_leg(name, args, server, stage, label, start, home, idle, failure
         leg['idle_other_cores'] = round(current_idle, 2)
         # A leg whose monitor went dark in a run that started on a lit one
         # is measured again, as one other processes disturbed.
-        leg['disturbed'] = leg['other_cores'] > desktop.disturbed_limit(current_idle, args.max_others, args.max_idle) \
+        stall_ms = leg['io_stall_ms']
+        leg['disturbed'] = (
+            leg['other_cores'] > desktop.disturbed_limit(current_idle, args.max_others, args.max_idle)
+            or (stall_ms is not None and stall_ms > args.run * 1000 * args.max_io_percent / 100)
             or (leg['no_scanout'] and args.scanout)
+        )
         if not leg['disturbed']:
             leg.pop('disturbers', None)
         else:
             leg.setdefault('disturbers', [])
         legs.append(leg)
         extra = f', disturbers [{format_disturbers(leg["disturbers"])}]' if leg.get('disturbers') else ''
+        if stall_ms is not None:
+            extra += f', I/O wait {stall_ms:g} ms'
         print(f'{label:20} fps {leg["fps"]} mangohud {leg["mangohud_fps"]} from {leg["mangohud_from_s"]} s, '
               f'presents {leg["presents"]} updates {leg["updates_in_presents_span"]}, attach {leg["mangohud_attach"]}, '
               f'others {leg["other_cores"]}{extra}', flush=True)
@@ -1813,12 +1845,17 @@ def main():
     parser.add_argument('--xauthority', default=os.environ.get('XAUTHORITY', str(Path.home() / '.Xauthority')))
     parser.add_argument('--main', help='the commit the Cranpose app was built at, recorded with the run')
     parser.add_argument('--max-others', type=float, default=1.5)
+    # Quiet 10 s gauntlet launches on samarch-1 spent 211 and 186 ms in I/O.
+    parser.add_argument('--max-io-percent', type=float, default=4.0,
+                        help='retry when I/O stalls exceed this percentage of the run')
     parser.add_argument('--max-idle-others', dest='max_idle', type=float, default=desktop.MAX_IDLE_OTHERS)
     parser.add_argument('--max-idle-wait', dest='max_idle_wait', type=float, default=desktop.MAX_IDLE_WAIT_S)
     parser.add_argument('--host-lock', action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument('--pictures', action=argparse.BooleanOptionalAction, default=True,
                         help="hold each subject's picture of each screen to Compose's")
     args = parser.parse_args()
+    if not 0 <= args.max_io_percent <= 100:
+        parser.error('--max-io-percent must be between 0 and 100')
     args.release = args.release or None
     if not shutil.which('mangohud'):
         sys.exit('MangoHud is not installed: the distribution package `mangohud` provides it')
@@ -1884,6 +1921,7 @@ def main():
         'subjects': [versions.subject(name, 'linux', built_versions, args.release) for name in [*apps, *absent]],
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds,
                      'max_other_cores': args.max_others, 'max_idle_other_cores': args.max_idle,
+                     'max_io_percent': args.max_io_percent,
                      'present': present_sentence(args.presents, [name for name, _ in screens]),
                      'requested_presents': list(args.presents),
                      'display': mode, 'display_hz': report_refresh_hz(legs, xrandr), 'driver': driver_name(legs),
