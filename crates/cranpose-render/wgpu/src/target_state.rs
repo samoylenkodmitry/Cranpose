@@ -18,12 +18,12 @@ use cranpose_render_common::{
     space::scene_of,
 };
 use cranpose_ui_graphics::Rect;
+pub(crate) use pixel_box::PixelGrid;
 use pixel_box::{MARK_STAMP_MASK, PixelRegion, pack_mark, unpack_mark};
-pub(crate) use pixel_box::{PixelBox, PixelGrid};
 use shown::{Area, Shown, ShownTable, record_shown};
 pub(crate) use shown::{
-    AreaKind, ShownOwn, ShownRecord, ShownSink, ShownWrite, layer_placement, own_hard_clip,
-    subtree_shifts_clip,
+    AreaKind, SavedClip, ShownOwn, ShownRecord, ShownSink, ShownWrite, layer_placement,
+    own_hard_clip,
 };
 
 use crate::{
@@ -84,7 +84,18 @@ pub(crate) struct Cull<'a> {
     stamp: u32,
 }
 
-impl Cull<'_> {
+impl<'a> Cull<'a> {
+    pub(crate) fn buffered_sink<'b>(
+        &self,
+        list: &'b mut Vec<ShownRecord>,
+        grid: PixelGrid,
+    ) -> ShownSink<'b>
+    where
+        'a: 'b,
+    {
+        ShownSink::buffered(list, self.shown, grid)
+    }
+
     // How a culled walk steps into `layer`: `None` to skip, `Some(Some(self))`
     // to cull beneath it, `Some(None)` to walk the whole subtree unculled.
     pub(crate) fn step(&self, layer: LayerRef<'_>) -> Option<Option<&Self>> {

@@ -13,9 +13,7 @@ use cranpose_render_common::{
 use web_time::Instant;
 
 use crate::{
-    collect::{
-        LayerMotion, RetainedCollect, RetainedSkip, ShownSink, collect_overlay, collect_root,
-    },
+    collect::{LayerMotion, RetainedCollect, RetainedSkip, collect_overlay, collect_root},
     fill_budget::FreshFillLimit,
     frame::{
         Damage, DamageRects, DamageRectsPool, ImageContent, OwnedRects, PacketDamage, SharedRects,
@@ -577,7 +575,7 @@ impl RendererFrontend {
                     matches!(shown_mode, RootShownMode::Buffered).then(|| self.target.pixel_grid());
                 let culled = self.target.cull(store, region);
                 self.root_shown.clear();
-                let mut shown = grid.map(|grid| ShownSink::buffered(&mut self.root_shown, grid));
+                let mut shown = grid.map(|grid| culled.buffered_sink(&mut self.root_shown, grid));
                 collect_root(
                     root_layer,
                     (store.update(), shown.as_mut()),

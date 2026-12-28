@@ -159,6 +159,19 @@ impl PixelBox {
     }
 
     #[inline]
+    pub(super) fn widen_one(self, grid: PixelGrid) -> Self {
+        if self.x0 >= self.x1 || self.y0 >= self.y1 {
+            return self;
+        }
+        Self {
+            x0: self.x0.saturating_sub(1),
+            y0: self.y0.saturating_sub(1),
+            x1: self.x1.saturating_add(1).min(grid.width_u16),
+            y1: self.y1.saturating_add(1).min(grid.height_u16),
+        }
+    }
+
+    #[inline]
     pub(crate) fn intersect(self, other: Self) -> Option<Self> {
         let x0 = self.x0.max(other.x0);
         let y0 = self.y0.max(other.y0);

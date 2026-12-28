@@ -43,18 +43,22 @@ struct ShownMeta {
 
 impl ShownMeta {
     #[inline]
-    fn new(origin: Option<Point>, clip: PixelBox, snapped_clip: bool) -> Self {
-        let (origin, mut flags) = match origin {
+    fn unclipped(origin: Option<Point>) -> Self {
+        let (origin, flags) = match origin {
             Some(point) => (point, HAS_ORIGIN_BIT),
             None => (Point { x: 0.0, y: 0.0 }, 0),
         };
-        if clip != PixelBox::ALL {
-            flags |= HAS_CLIP_BIT;
-        }
-        if snapped_clip {
-            flags |= SNAPPED_CLIP_BIT;
-        }
         Self { origin, flags }
+    }
+
+    #[inline]
+    fn clipped(origin: Option<Point>, snapped_clip: bool) -> Self {
+        let mut meta = Self::unclipped(origin);
+        meta.flags |= HAS_CLIP_BIT;
+        if snapped_clip {
+            meta.flags |= SNAPPED_CLIP_BIT;
+        }
+        meta
     }
 }
 
@@ -96,11 +100,21 @@ impl Area {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    fn from_reach(reach: Reach, kind: AreaKind, grid: PixelGrid) -> Self {
+        match reach {
+            Reach::Empty => Self::Hidden,
+            Reach::Finite(rect) => Self::from_pixels(PixelBox::of(rect, grid), kind),
+            Reach::Unknown => Self::Unknown,
+        }
+    }
+
     #[cfg_attr(
         not(target_arch = "wasm32"),
         expect(
             clippy::inline_always,
-            reason = "two sites in write_reach; out of line cost +341k Ir/frame on patchwork-t11-present"
+            reason = "two sites in write_reach_in_clip; out of line cost +341k Ir/frame on patchwork-t11-present"
         )
     )]
     #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
@@ -117,6 +131,14 @@ impl Area {
                 Self::from_pixels(pixels, kind)
             }
             Reach::Unknown => Self::Unknown,
+        }
+    }
+
+    fn widen_one(self, grid: PixelGrid) -> Self {
+        match self {
+            Self::Drawn(pixels) => Self::Drawn(pixels.widen_one(grid)),
+            Self::Composite(pixels) => Self::Composite(pixels.widen_one(grid)),
+            other => other,
         }
     }
 
@@ -377,7 +399,7 @@ impl ShownTable {
         let snap_depth = u8::from(
             prev_shown.is_some_and(Shown::snapped_clip)
                 || parent_shown.snapped_clip()
-                || subtree_shifts_clip(layer),
+                || layer_shifts_clip(layer),
         );
         if let Some(own_clip) = own_clip
             && let Some(delta) = layer_placement(layer).as_translation()
@@ -570,17 +592,6 @@ fn layer_shifts_clip(layer: LayerRef<'_>) -> bool {
         || (graphics.clip && matches!(graphics.shape, LayerShape::Rounded(_)))
 }
 
-// Whether `layer` or any descendant may shift an ancestor clip by a rigid
-// snap delta. Flat-retainable subtrees hold no surfaces, transforms,
-// backdrops or shadows and return in one cached bit check.
-#[inline(never)]
-pub(crate) fn subtree_shifts_clip(layer: LayerRef<'_>) -> bool {
-    if layer.flat_retainable_items().0 {
-        return false;
-    }
-    layer_shifts_clip(layer) || layer.children().any(subtree_shifts_clip)
-}
-
 fn clamp_to_clip(
     pixels: PixelBox,
     clip: Rect,
@@ -592,12 +603,57 @@ fn clamp_to_clip(
     pixels.intersect(clip_box)
 }
 
+#[cold]
+#[inline(never)]
+fn widen_subtree_in_table(table: &mut ShownTable, layer: LayerRef<'_>, grid: PixelGrid) {
+    let record = layer.store().record_ref(layer.id());
+    let row = record.id.index();
+    if let Some(slot) = table.rows.get_mut(row)
+        && slot.generation == record.generation
+        && !slot.snapped_clip()
+    {
+        slot.area = slot.area.widen_one(grid);
+        slot.flags |= SNAPPED_CLIP_BIT;
+        if slot.is_rare_own()
+            && let Ok(key) = u32::try_from(row)
+            && let Some(own) = table.rare_own.get_mut(&key)
+        {
+            *own = own.widen_one(grid);
+        }
+    }
+    for child in layer.children() {
+        widen_subtree_in_table(table, child, grid);
+    }
+}
+
+#[inline]
+fn widen_buffered_record(entry: &mut ShownRecord, grid: PixelGrid) {
+    if (entry.meta.flags & SNAPPED_CLIP_BIT) == 0 {
+        entry.area = entry.area.widen_one(grid);
+        if let ShownOwn::Distinct(own) = &mut entry.own {
+            *own = own.widen_one(grid);
+        }
+        entry.meta.flags |= SNAPPED_CLIP_BIT;
+    }
+}
+
+// Saved clip stack state returned by `ShownSink::push_clip`.
+#[derive(Clone, Copy)]
+pub(crate) struct SavedClip {
+    clip: PixelBox,
+    snapped_clip: bool,
+    clipped_surfaces: u32,
+    buf_start: usize,
+    depth: u8,
+}
+
 // Where a walk records its per-record shown areas: buffered into
 // `ShownRecord`s for a culled walk, or written straight into `TargetState`.
 pub(crate) struct ShownSink<'a> {
     grid: PixelGrid,
     clip: PixelBox,
     snapped_clip: bool,
+    clipped_surfaces: u32,
     dest: ShownDest<'a>,
 }
 
@@ -606,7 +662,10 @@ enum ShownDest<'a> {
         table: &'a mut ShownTable,
         chunk_mask: Option<&'a ShownChunkMask>,
     },
-    Buffered(&'a mut Vec<ShownRecord>),
+    Buffered {
+        list: &'a mut Vec<ShownRecord>,
+        prior: &'a [Shown],
+    },
 }
 
 impl<'a> ShownSink<'a> {
@@ -619,43 +678,151 @@ impl<'a> ShownSink<'a> {
             grid,
             clip: PixelBox::ALL,
             snapped_clip: false,
+            clipped_surfaces: 0,
             dest: ShownDest::Direct { table, chunk_mask },
         }
     }
 
-    pub(crate) fn buffered(list: &'a mut Vec<ShownRecord>, grid: PixelGrid) -> Self {
+    pub(super) fn buffered(
+        list: &'a mut Vec<ShownRecord>,
+        prior: &'a [Shown],
+        grid: PixelGrid,
+    ) -> Self {
         Self {
             grid,
             clip: PixelBox::ALL,
             snapped_clip: false,
-            dest: ShownDest::Buffered(list),
+            clipped_surfaces: 0,
+            dest: ShownDest::Buffered { list, prior },
+        }
+    }
+
+    #[inline]
+    pub(crate) fn note_clipped_surface(&mut self) {
+        if self.clip != PixelBox::ALL {
+            self.note_clipped_surface_slow();
         }
     }
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn push_clip(&mut self, rect_in_root: Rect, snap_depth: u8) -> (PixelBox, bool) {
-        let prev = (self.clip, self.snapped_clip);
-        let margin = f32::from(snap_depth) * SNAP_CLIP_MARGIN;
+    fn note_clipped_surface_slow(&mut self) {
+        self.clipped_surfaces = self.clipped_surfaces.wrapping_add(1);
+        if !self.snapped_clip {
+            self.clip = self.clip.widen_one(self.grid);
+            self.snapped_clip = true;
+        }
+    }
+
+    fn record_had_snapped_clip(&self, record: RecordRef) -> bool {
+        let rows = match &self.dest {
+            ShownDest::Direct { table, .. } => table.rows.as_slice(),
+            ShownDest::Buffered { prior, .. } => prior,
+        };
+        rows.get(record.id.index())
+            .is_some_and(|shown| shown.generation == record.generation && shown.snapped_clip())
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn push_clip(
+        &mut self,
+        record: RecordRef,
+        rect_in_root: Rect,
+        space_snap_depth: u8,
+    ) -> SavedClip {
+        let depth = space_snap_depth.saturating_add(u8::from(self.record_had_snapped_clip(record)));
+        let buf_start = match &self.dest {
+            ShownDest::Direct { .. } => 0,
+            ShownDest::Buffered { list, .. } => list.len(),
+        };
+        let saved = SavedClip {
+            clip: self.clip,
+            snapped_clip: self.snapped_clip,
+            clipped_surfaces: self.clipped_surfaces,
+            buf_start,
+            depth,
+        };
+        let margin = f32::from(depth) * SNAP_CLIP_MARGIN;
         self.clip = PixelBox::of_clip(rect_in_root, margin, self.grid)
-            .and_then(|own| prev.0.intersect(own))
+            .and_then(|own| saved.clip.intersect(own))
             .unwrap_or(PixelBox::EMPTY);
-        self.snapped_clip |= snap_depth > 0;
-        prev
+        self.snapped_clip |= depth > 0;
+        saved
     }
 
     #[inline]
-    pub(crate) fn restore_clip(&mut self, (clip, snapped_clip): (PixelBox, bool)) {
-        self.clip = clip;
-        self.snapped_clip = snapped_clip;
+    pub(crate) fn restore_clip(&mut self, saved: SavedClip, layer: LayerRef<'_>) {
+        self.clip = saved.clip;
+        self.snapped_clip = saved.snapped_clip;
+        if saved.depth == 0 && self.clipped_surfaces != saved.clipped_surfaces {
+            self.mark_clip_snapped(layer, saved.buf_start);
+        }
+    }
+
+    // One-time discovery path: when an isolated surface or backdrop first draws
+    // inside a clip box that had no snap margin, widen the clip's kept areas by
+    // 1 px and stamp `SNAPPED_CLIP_BIT` so subsequent frames push with margin.
+    #[cold]
+    #[inline(never)]
+    fn mark_clip_snapped(&mut self, layer: LayerRef<'_>, buf_start: usize) {
+        let grid = self.grid;
+        match &mut self.dest {
+            ShownDest::Direct { table, .. } => widen_subtree_in_table(table, layer, grid),
+            ShownDest::Buffered { list, .. } => {
+                let owner = layer.store().record_ref(layer.id());
+                let from = if buf_start > 0 && list[buf_start - 1].record == owner {
+                    buf_start - 1
+                } else {
+                    buf_start
+                };
+                for entry in &mut list[from..] {
+                    widen_buffered_record(entry, grid);
+                }
+            }
+        }
     }
 
     pub(crate) fn write_hidden(&mut self, record: RecordRef) {
-        self.write_resolved(record, Area::Hidden, ShownOwn::SameAsArea, None);
+        let meta = if self.clip == PixelBox::ALL {
+            ShownMeta::unclipped(None)
+        } else {
+            ShownMeta::clipped(None, self.snapped_clip)
+        };
+        self.write_resolved(record, Area::Hidden, ShownOwn::SameAsArea, meta);
     }
 
     #[inline(never)]
     pub(crate) fn write_reach(
+        &mut self,
+        record: RecordRef,
+        kind: AreaKind,
+        (reach, own): (Reach, ShownOwn<Reach>),
+        origin: Option<Point>,
+    ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.clip != PixelBox::ALL {
+                self.write_reach_in_clip(record, kind, (reach, own), origin);
+                return;
+            }
+            let area = Area::from_reach(reach, kind, self.grid);
+            let own = match own {
+                ShownOwn::Empty => ShownOwn::Empty,
+                ShownOwn::SameAsArea => ShownOwn::SameAsArea,
+                ShownOwn::Distinct(own_reach) => {
+                    ShownOwn::Distinct(Area::from_reach(own_reach, AreaKind::Drawn, self.grid))
+                }
+            };
+            self.write_resolved(record, area, own, ShownMeta::unclipped(origin));
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.write_reach_in_clip(record, kind, (reach, own), origin);
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline(never))]
+    #[cfg_attr(target_arch = "wasm32", inline)]
+    fn write_reach_in_clip(
         &mut self,
         record: RecordRef,
         kind: AreaKind,
@@ -674,7 +841,12 @@ impl<'a> ShownSink<'a> {
                 self.grid,
             )),
         };
-        self.write_resolved(record, area, own, origin);
+        let meta = if clip == PixelBox::ALL {
+            ShownMeta::unclipped(origin)
+        } else {
+            ShownMeta::clipped(origin, self.snapped_clip)
+        };
+        self.write_resolved(record, area, own, meta);
     }
 
     #[cold]
@@ -685,11 +857,12 @@ impl<'a> ShownSink<'a> {
         kind: AreaKind,
         reaches: (Reach, ShownOwn<Reach>),
         origin: Option<Point>,
-        (own_clip_in_root, snap_depth): (Rect, u8),
+        (own_clip_in_root, space_snap_depth): (Rect, u8),
     ) {
-        let prev = self.push_clip(own_clip_in_root, snap_depth);
-        self.write_reach(record, kind, reaches, origin);
-        self.restore_clip(prev);
+        let saved = self.push_clip(record, own_clip_in_root, space_snap_depth);
+        self.write_reach_in_clip(record, kind, reaches, origin);
+        self.clip = saved.clip;
+        self.snapped_clip = saved.snapped_clip;
     }
 
     #[cold]
@@ -710,7 +883,7 @@ impl<'a> ShownSink<'a> {
         not(target_arch = "wasm32"),
         expect(
             clippy::inline_always,
-            reason = "hot tail of write_reach; out of line cost +176k Ir/frame on patchwork-t11-present"
+            reason = "hot tail of write_reach and write_reach_in_clip; out of line cost +176k Ir/frame on patchwork-t11-present"
         )
     )]
     #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
@@ -720,9 +893,8 @@ impl<'a> ShownSink<'a> {
         record: RecordRef,
         area: Area,
         own: ShownOwn<Area>,
-        origin: Option<Point>,
+        meta: ShownMeta,
     ) {
-        let meta = ShownMeta::new(origin, self.clip, self.snapped_clip);
         match &mut self.dest {
             ShownDest::Direct { table, chunk_mask } => {
                 if let Some(mask) = *chunk_mask
@@ -732,7 +904,7 @@ impl<'a> ShownSink<'a> {
                 }
                 table.write_areas(record, area, own, meta);
             }
-            ShownDest::Buffered(list) => {
+            ShownDest::Buffered { list, .. } => {
                 list.push(ShownRecord {
                     record,
                     area,

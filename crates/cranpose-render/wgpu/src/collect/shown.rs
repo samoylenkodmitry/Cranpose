@@ -15,8 +15,7 @@ use crate::{
     scene::RRectShadowDraw,
     scenes::{SceneWriter, ShadowMark},
     target_state::{
-        AreaKind, Cull, PixelBox, ShownOwn, ShownSink, layer_placement, own_hard_clip,
-        subtree_shifts_clip,
+        AreaKind, Cull, SavedClip, ShownOwn, ShownSink, layer_placement, own_hard_clip,
     },
 };
 
@@ -65,7 +64,7 @@ pub(super) fn tracks_shown(context: &WalkContext<'_>) -> bool {
 }
 
 // Narrows the sink's inherited clip box when entering a hard-clipped layer,
-// returning the previous box and snap flag to restore on exit.
+// returning the previous clip state to restore on exit.
 #[cold]
 #[inline(never)]
 pub(super) fn push_shown_clip(
@@ -73,26 +72,26 @@ pub(super) fn push_shown_clip(
     layer: LayerRef<'_>,
     own_clip: Rect,
     shown: Option<&mut ShownSink<'_>>,
-) -> Option<(PixelBox, bool)> {
+) -> Option<SavedClip> {
     let space = context.settings.shown?;
     let shown = shown?;
-    let snap_depth = space
-        .snap_depth
-        .saturating_add(u8::from(subtree_shifts_clip(layer)));
+    let record = layer.store().record_ref(layer.id());
     Some(shown.push_clip(
+        record,
         own_clip.translate(space.origin.x, space.origin.y),
-        snap_depth,
+        space.snap_depth,
     ))
 }
 
 // Restores the sink's inherited clip box when leaving a hard-clipped layer.
 #[inline]
 pub(super) fn restore_shown_clip(
-    prev: Option<(PixelBox, bool)>,
+    prev: Option<SavedClip>,
+    layer: LayerRef<'_>,
     shown: Option<&mut ShownSink<'_>>,
 ) {
     if let (Some(prev), Some(shown)) = (prev, shown) {
-        shown.restore_clip(prev);
+        shown.restore_clip(prev, layer);
     }
 }
 
@@ -106,8 +105,14 @@ pub(super) fn surface_space(
     visit: &Visit<'_>,
     transform: ProjectiveTransform,
     context: &WalkContext<'_>,
+    shown: Option<&mut ShownSink<'_>>,
 ) -> Option<ShownSpace> {
     let space = context.settings.shown?;
+    if !context.settings.in_space
+        && let Some(shown) = shown
+    {
+        shown.note_clipped_surface();
+    }
     let origin = transform
         .as_translation()
         .filter(|_| !context.settings.in_space && visit.graphics.render_effect.is_none())?;
@@ -323,20 +328,21 @@ fn record_drawn_area_slow(
         };
         (AreaKind::Drawn, own, origin, own_clip)
     };
-    // Snapped round-rect shadows shift their clip by up to half a pixel, so
-    // leave shadow-bearing records unclamped to preserve the full margin.
+    // Snapped round-rect shadows and backdrops shift their clip by up to half
+    // a pixel; note them for any enclosing clip and leave shadow-bearing
+    // records unclamped to preserve the full margin.
+    if !shadows.is_empty() || layer.graphics_layer().backdrop_effect.is_some() {
+        shown.note_clipped_surface();
+    }
     if !shadows.is_empty() {
         shown.write_unclipped_reach(record, area_kind, (reach, own), origin);
     } else if let Some(own_clip) = own_clip {
-        let snap_depth = space
-            .snap_depth
-            .saturating_add(u8::from(subtree_shifts_clip(layer)));
         shown.write_clipped_reach(
             record,
             area_kind,
             (reach, own),
             origin,
-            (own_clip, snap_depth),
+            (own_clip, space.snap_depth),
         );
     } else {
         shown.write_reach(record, area_kind, (reach, own), origin);
