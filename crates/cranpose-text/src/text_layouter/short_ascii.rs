@@ -59,7 +59,7 @@ pub struct ShortPlainAsciiRequest<'a> {
 const SHORT_ASCII_SLOTS: usize = 4;
 
 struct ShortAsciiKey {
-    resolver_id: u64,
+    resolver_id: usize,
     family: FontFamily,
     weight: FontWeight,
     style: FontStyle,
@@ -75,7 +75,7 @@ struct ShortAsciiKey {
 impl ShortAsciiKey {
     fn from_request(
         req: &ShortPlainAsciiRequest<'_>,
-        resolver_id: u64,
+        resolver_id: usize,
         asked: f32,
         grid: f32,
         script: Script,
@@ -99,7 +99,7 @@ impl ShortAsciiKey {
     fn matches(
         &self,
         req: &ShortPlainAsciiRequest<'_>,
-        resolver_id: u64,
+        resolver_id: usize,
         asked_bits: u32,
         grid_bits: u32,
         script: Script,
@@ -121,7 +121,7 @@ impl ShortAsciiKey {
 struct ShortAsciiEntry {
     typeface: Typeface,
     ascii_mask: u128,
-    shaper_epoch: u64,
+    shaper_epoch: usize,
     face_index: usize,
     plain_index: usize,
     advances: AdvanceScale,
@@ -160,7 +160,7 @@ impl ShortAsciiCache {
     fn find_slot(
         &mut self,
         req: &ShortPlainAsciiRequest<'_>,
-        resolver_id: u64,
+        resolver_id: usize,
         asked_bits: u32,
         grid_bits: u32,
         script: Script,

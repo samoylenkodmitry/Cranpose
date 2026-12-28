@@ -85,12 +85,6 @@ impl<T> Retired<T> {
     pub fn clear(&mut self) {
         *self = Self::new(self.bound);
     }
-
-    /// Returns `true` when the pool holds no retired items.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
 }
 
 impl Retired<CachedBody> {

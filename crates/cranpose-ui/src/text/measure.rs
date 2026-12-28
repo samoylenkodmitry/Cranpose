@@ -90,9 +90,6 @@ pub(crate) struct TextService {
     // packet holds any more takes a new text in its storage.
     retired: RefCell<Retired<CachedBody>>,
     retired_strings: RefCell<Retired<Arc<RenderString>>>,
-    // Fast skip so initial plain-string creation avoids borrowing an empty pool.
-    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-    has_retired_strings: Cell<bool>,
     // Short plain strings seen during initial node creation, shared across
     // repeated sibling texts without pinning steady-state dynamic updates.
     plain_strings: RefCell<ShortPlainInterner>,
@@ -111,8 +108,6 @@ impl TextService {
             )),
             retired: RefCell::new(Retired::new(RETIRED_LAYOUTS)),
             retired_strings: RefCell::new(Retired::new(RETIRED_STRINGS)),
-            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-            has_retired_strings: Cell::new(false),
             plain_strings: RefCell::new(ShortPlainInterner::new()),
         }
     }
@@ -282,10 +277,7 @@ impl TextService {
 
     // Retires only the replaced string when the cache held no layout.
     pub(crate) fn retire_render(&self, text: Arc<RenderString>) {
-        let mut strings = self.retired_strings.borrow_mut();
-        strings.retire_render_string(text);
-        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-        self.has_retired_strings.set(!strings.is_empty());
+        self.retired_strings.borrow_mut().retire_render_string(text);
     }
 
     // Retires an uncached compact `TextLayoutBody` without retiring its text.
@@ -305,8 +297,6 @@ impl TextService {
     pub(crate) fn try_retire_render(&self, text: Arc<RenderString>) {
         if let Ok(mut strings) = self.retired_strings.try_borrow_mut() {
             strings.retire_render_string(text);
-            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-            self.has_retired_strings.set(!strings.is_empty());
         }
     }
 
@@ -347,10 +337,7 @@ impl TextService {
                 };
                 let mut text = free.take_text();
                 if Arc::get_mut(&mut text).is_some() {
-                    let mut strings = self.retired_strings.borrow_mut();
-                    strings.retire_render_string(text);
-                    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-                    self.has_retired_strings.set(!strings.is_empty());
+                    self.retired_strings.borrow_mut().retire_render_string(text);
                 }
                 if !free.layout.shares_lines() {
                     self.retired
@@ -367,15 +354,7 @@ impl TextService {
     }
 
     fn plain_hashed(&self, text: HashedPlainStr<'_>) -> AnnotatedString {
-        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-        if !self.has_retired_strings.get() {
-            return AnnotatedString::from_hashed_plain(text);
-        }
-        let mut strings = self.retired_strings.borrow_mut();
-        let result = strings.plain_hashed(text);
-        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-        self.has_retired_strings.set(!strings.is_empty());
-        result
+        self.retired_strings.borrow_mut().plain_hashed(text)
     }
 
     // `plain_text` of a string the caller gives up, which keeps its own room
@@ -740,12 +719,7 @@ impl TextService {
         self.layouts.borrow_mut().give_back(aged);
         self.intrinsics.borrow_mut().begin_pass(idle_passes, drop);
         self.retired.borrow_mut().begin_pass(idle_passes);
-        {
-            let mut strings = self.retired_strings.borrow_mut();
-            strings.begin_pass(idle_passes);
-            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-            self.has_retired_strings.set(!strings.is_empty());
-        }
+        self.retired_strings.borrow_mut().begin_pass(idle_passes);
         self.plain_strings.borrow_mut().begin_pass();
         self.layouter.borrow_mut().begin_pass(headroom);
     }
@@ -756,8 +730,6 @@ impl TextService {
     pub(crate) fn trim(&self) {
         self.retired.borrow_mut().clear();
         self.retired_strings.borrow_mut().clear();
-        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-        self.has_retired_strings.set(false);
         self.plain_strings.borrow_mut().clear();
         self.layouts.borrow_mut().rest();
         let mut layouter = self.layouter.borrow_mut();

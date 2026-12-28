@@ -16,7 +16,7 @@ use crate::{
 )]
 impl Shaper {
     #[inline]
-    pub(crate) fn plan_epoch(&self) -> u64 {
+    pub(crate) fn plan_epoch(&self) -> usize {
         self.plan_epoch
     }
 
@@ -34,7 +34,7 @@ impl Shaper {
         weight: FontWeight,
         style: FontStyle,
         script: Script,
-    ) -> Option<(u64, usize, usize)> {
+    ) -> Option<(usize, usize, usize)> {
         let face = self.face(typeface, weight, style);
         let asked = PlanAsk {
             rtl: false,

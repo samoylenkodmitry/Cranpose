@@ -1,5 +1,5 @@
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::{cmp::Ordering, ops::Range};
 
 use cranpose_ui_graphics::shared_sort;
@@ -47,11 +47,11 @@ pub struct FontFamilyResolver {
     // Monotonic id so short-ASCII caches distinguish resolvers cleanly even if
     // a new resolver is built at the same address without `forget_faces`.
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-    id: u64,
+    id: usize,
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-static NEXT_RESOLVER_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_RESOLVER_ID: AtomicUsize = AtomicUsize::new(1);
 
 struct Family {
     typefaces: Range<usize>,
@@ -131,7 +131,7 @@ impl FontFamilyResolver {
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     #[inline]
-    pub(crate) fn id(&self) -> u64 {
+    pub(crate) fn id(&self) -> usize {
         self.id
     }
 

@@ -58,7 +58,7 @@ pub struct Shaper {
     // Bumped whenever `faces` or any face's `plain` indices are removed or
     // cleared so external short-ASCII caches validate indices in one compare.
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-    plan_epoch: u64,
+    plan_epoch: usize,
 }
 
 struct ShapingFace {
@@ -400,16 +400,13 @@ impl Shaper {
         script: Option<ShapingScript>,
         language: Option<&Language>,
     ) -> usize {
-        let features = &self.features;
         let used = face;
         let evicted_plan = self.faces[face].plans.len() == KEPT_PLANS;
         if evicted_plan {
             self.faces[face].forget_oldest_plan();
-            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-            {
-                self.plan_epoch = self.plan_epoch.wrapping_add(1);
-            }
+            self.plans_moved();
         }
+        let features = &self.features;
         let face = &mut self.faces[face];
         let key = face.plan_key(direction, script, language, features);
         let plain = face.plan_glyphs(direction, script, features);
@@ -439,10 +436,15 @@ impl Shaper {
             let oldest = &mut self.faces[oldest];
             bytes -= oldest.plan_bytes();
             oldest.forget_plans();
-            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-            {
-                self.plan_epoch = self.plan_epoch.wrapping_add(1);
-            }
+            self.plans_moved();
+        }
+    }
+
+    #[inline]
+    fn plans_moved(&mut self) {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        {
+            self.plan_epoch = self.plan_epoch.wrapping_add(1);
         }
     }
 
@@ -459,10 +461,7 @@ impl Shaper {
         self.faces.clear();
         self.uses.clear();
         self.most_plan_bytes = KEPT_PLAN_BYTES;
-        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-        {
-            self.plan_epoch = self.plan_epoch.wrapping_add(1);
-        }
+        self.plans_moved();
     }
 
     // The index of the shaping face for `typeface` at `weight` and `style`,
@@ -497,10 +496,7 @@ impl Shaper {
             let oldest = oldest.unwrap_or(0);
             self.faces.remove(oldest);
             self.uses.remove(oldest);
-            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-            {
-                self.plan_epoch = self.plan_epoch.wrapping_add(1);
-            }
+            self.plans_moved();
         }
         self.made += 1;
         // The next item of each face searches its plans, which notes that the
