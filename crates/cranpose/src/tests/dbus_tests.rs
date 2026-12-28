@@ -390,6 +390,43 @@ fn signal_with(value: &[u8]) -> Vec<u8> {
     bytes
 }
 
+// `message` with a header field and a flag that no version of D-Bus has yet.
+fn from_a_later_version(message: &[u8]) -> Vec<u8> {
+    let (start, rest) = message.split_at(16);
+    let length = u32::from_le_bytes(*start.last_chunk().expect("a whole start"));
+    let (fields, _) = rest.split_at(usize::try_from(length).expect("a short header"));
+    let mut later = start.to_vec();
+    later[2] |= 0x80;
+    later.extend_from_slice(fields);
+    later.resize(later.len().next_multiple_of(8), 0);
+    later.extend_from_slice(b"\xc8\x01s\0\x02\0\0\0hi\0");
+    let length = u32::try_from(later.len() - 16).expect("a short header");
+    later[12..16].copy_from_slice(&length.to_le_bytes());
+    later.resize(later.len().next_multiple_of(8), 0);
+    later.extend_from_slice(&rest[fields.len().next_multiple_of(8)..]);
+    later
+}
+
+#[test]
+fn a_message_that_this_side_does_not_know_ends_no_connection() {
+    let whole = signal_with(&[1, b'y', 0, 9]);
+    let argument = |message: Message| {
+        let (value,): (Received<'_>,) = message.read().expect("its argument");
+        value.get::<u8>()
+    };
+    let later = peer_that_sends(from_a_later_version(&whole)).expect("the later message");
+    assert_eq!(argument(later), Some(9));
+
+    let mut other_kind = whole.clone();
+    other_kind[1] = 77;
+    // A signal without fields and arguments, in the other byte order.
+    let other_order = b"B\x04\0\x01\0\0\0\0\0\0\0\x02\0\0\0\0".to_vec();
+    for ignored in [other_kind, other_order] {
+        let after = peer_that_sends([ignored, whole.clone()].concat());
+        assert_eq!(argument(after.expect("the message after it")), Some(9));
+    }
+}
+
 #[test]
 fn broken_messages_are_errors_and_never_a_panic_or_an_endless_loop() {
     let whole = signal_with(&[1, b'y', 0, 9]);
@@ -401,11 +438,11 @@ fn broken_messages_are_errors_and_never_a_panic_or_an_endless_loop() {
         let cut = whole[..length].to_vec();
         assert!(matches!(peer_that_sends(cut), Err(BusError::Connection(_))));
     }
-    let mut other_order = whole.clone();
-    other_order[0] = b'B';
+    let mut no_order = whole.clone();
+    no_order[0] = b'x';
     let mut huge = whole;
     huge[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
-    for refused in [other_order, huge] {
+    for refused in [no_order, huge] {
         assert!(matches!(
             peer_that_sends(refused),
             Err(BusError::Malformed(_))

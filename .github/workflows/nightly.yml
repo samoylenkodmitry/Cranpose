@@ -130,9 +130,9 @@ jobs:
         shell: bash --noprofile --norc -eo pipefail {0}
         run: just robot-linux-fast
 
-      - name: Check the MPRIS player over a session bus
+      - name: Check the MPRIS player and the tray icon over a session bus
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'robot suite (self-hosted Linux)') }}
-        run: just mpris
+        run: just session-bus
 
       - name: Check the wgpu fork's Vulkan synchronization
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'robot suite (self-hosted Linux)') }}
