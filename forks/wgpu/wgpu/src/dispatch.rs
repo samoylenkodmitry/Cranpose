@@ -410,6 +410,12 @@ pub trait CommandEncoderInterface: CommonTraits {
         &self,
         desc: &crate::RayTracingPassDescriptor<'_>,
     ) -> DispatchRayTracingPass;
+    /// Records the commands of `first` ahead of this encoder's own, or gives
+    /// `first` back where a backend cannot.
+    fn record_first(&mut self, first: DispatchCommandEncoder) -> Option<DispatchCommandEncoder> {
+        Some(first)
+    }
+
     fn finish(&mut self) -> DispatchCommandBuffer;
 
     fn clear_texture(
