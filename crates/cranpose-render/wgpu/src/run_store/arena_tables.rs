@@ -223,15 +223,17 @@ impl ArenaTables {
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[cold]
+    #[inline(never)]
     pub(super) fn place_solid_slices(
         &mut self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         placement: super::PlacementData,
-        (bodies, curves): (
-            &[Vec<cranpose_ui_graphics::ShapeRecordBody>],
-            &[Vec<cranpose_ui_graphics::ShapeRecordCurve>],
-        ),
+        buffers: &[(
+            &[cranpose_ui_graphics::ShapeRecordBody],
+            &[cranpose_ui_graphics::ShapeRecordCurve],
+        )],
         slices: &[super::SolidSlice],
         record_hint: usize,
     ) -> ArenaChunk {
@@ -252,27 +254,25 @@ impl ArenaTables {
             &lens,
             record_hint.max(total_records),
             |generation, table, offset, mode| match table {
-                BODY_BUFFER => generation.write_slices(
-                    BODY_BUFFER,
-                    offset,
-                    bodies_bytes,
-                    mode,
-                    slices
-                        .iter()
-                        .map(|slice| &bodies[slice.worker][slice.range.clone()]),
-                ),
-                CURVE_BUFFER => generation.write_slices(
-                    CURVE_BUFFER,
-                    offset,
-                    curves_bytes,
-                    mode,
-                    slices
-                        .iter()
-                        .map(|slice| &curves[slice.worker][slice.range.clone()]),
-                ),
-                super::PLACEMENT_BUFFER => {
-                    generation.write_bytes(super::PLACEMENT_BUFFER, offset, placement_bytes, mode)
+                BODY_BUFFER => {
+                    let mut parts = slices.iter().map(|slice| {
+                        bytemuck::cast_slice(&buffers[slice.worker].0[slice.range.clone()])
+                    });
+                    generation.write_parts(BODY_BUFFER, offset, bodies_bytes, mode, &mut parts)
                 }
+                CURVE_BUFFER => {
+                    let mut parts = slices.iter().map(|slice| {
+                        bytemuck::cast_slice(&buffers[slice.worker].1[slice.range.clone()])
+                    });
+                    generation.write_parts(CURVE_BUFFER, offset, curves_bytes, mode, &mut parts)
+                }
+                super::PLACEMENT_BUFFER => generation.write_parts(
+                    super::PLACEMENT_BUFFER,
+                    offset,
+                    placement_bytes.len(),
+                    mode,
+                    &mut std::iter::once(placement_bytes),
+                ),
                 _ => FrameCommandStats::default(),
             },
         );

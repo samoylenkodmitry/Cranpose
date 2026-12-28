@@ -228,8 +228,8 @@ fn rect_inset_contains(outer: [f32; 4], inner: [f32; 4]) -> bool {
 #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 #[cfg_attr(target_arch = "wasm32", inline)]
 pub(super) fn reach_within_viewport_and_clip(
+    text_draw: &TextDraw,
     reach: Rect,
-    clip: Option<Rect>,
     viewport: ViewportUniformParams,
     root_scale: f32,
 ) -> bool {
@@ -260,20 +260,19 @@ pub(super) fn reach_within_viewport_and_clip(
     if !rect_inset_contains(vp, inner) {
         return false;
     }
-    let Some(clip) = clip else {
-        return true;
-    };
-    clip.width > 0.0
-        && clip.height > 0.0
-        && rect_inset_contains(
-            [
-                clip.x * root_scale,
-                clip.y * root_scale,
-                (clip.x + clip.width) * root_scale,
-                (clip.y + clip.height) * root_scale,
-            ],
-            inner,
-        )
+    text_draw.clip().is_none_or(|clip| {
+        clip.width > 0.0
+            && clip.height > 0.0
+            && rect_inset_contains(
+                [
+                    clip.x * root_scale,
+                    clip.y * root_scale,
+                    (clip.x + clip.width) * root_scale,
+                    (clip.y + clip.height) * root_scale,
+                ],
+                inner,
+            )
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -289,7 +288,7 @@ impl PreparedScissor {
         viewport: ViewportUniformParams,
         root_scale: f32,
     ) -> Option<Self> {
-        if reach_within_viewport_and_clip(reach, text_draw.clip(), viewport, root_scale) {
+        if reach_within_viewport_and_clip(text_draw, reach, viewport, root_scale) {
             return Some(Self::Unclipped);
         }
         text_draw_scissor(text_draw, reach, root_scale, viewport).map(Self::Clipped)

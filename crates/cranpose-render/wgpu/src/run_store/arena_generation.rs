@@ -132,40 +132,18 @@ impl ArenaGeneration {
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
-    pub(super) fn write_bytes(
+    #[cold]
+    #[inline(never)]
+    pub(super) fn write_parts(
         &mut self,
         table: usize,
         offset: u64,
-        bytes: &[u8],
+        len: usize,
         upload: UploadMode,
+        parts: &mut dyn Iterator<Item = &[u8]>,
     ) -> FrameCommandStats {
-        let len = bytes.len();
         self.cursors[table] = offset + len as u64;
-        match upload {
-            UploadMode::Copied => {
-                let staged = &mut self.staged[table];
-                let offset_usize = usize::try_from(offset).expect("arena offset fits usize");
-                staged.resize(offset_usize, 0);
-                staged.extend_from_slice(bytes);
-                FrameCommandStats::default()
-            }
-            UploadMode::Mapped(_) => {
-                crate::frame_graph::write_mapped(&self.buffers[table], offset, bytes)
-            }
-        }
-    }
-
-    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
-    pub(super) fn write_slices<'a, T: bytemuck::Pod + 'a>(
-        &mut self,
-        table: usize,
-        offset: u64,
-        total_len: usize,
-        upload: UploadMode,
-        slices: impl Iterator<Item = &'a [T]>,
-    ) -> FrameCommandStats {
-        self.cursors[table] = offset + total_len as u64;
-        if total_len == 0 {
+        if len == 0 {
             return FrameCommandStats::default();
         }
         match upload {
@@ -173,27 +151,17 @@ impl ArenaGeneration {
                 let staged = &mut self.staged[table];
                 let offset_usize = usize::try_from(offset).expect("arena offset fits usize");
                 staged.resize(offset_usize, 0);
-                let needed =
-                    usize::try_from(self.capacities[table]).expect("arena capacity fits usize");
-                if staged.capacity() < needed {
-                    staged.reserve(needed.saturating_sub(staged.len()));
-                } else {
-                    staged.reserve(total_len);
-                }
-                for slice in slices {
-                    if !slice.is_empty() {
-                        staged.extend_from_slice(bytemuck::cast_slice(slice));
+                staged.reserve(len);
+                for part in parts {
+                    if !part.is_empty() {
+                        staged.extend_from_slice(part);
                     }
                 }
                 FrameCommandStats::default()
             }
-            UploadMode::Mapped(_) => crate::frame_graph::write_mapped_slices(
-                &self.buffers[table],
-                offset,
-                total_len,
-                &[],
-                slices,
-            ),
+            UploadMode::Mapped(_) => {
+                crate::frame_graph::write_mapped_parts_dyn(&self.buffers[table], offset, len, parts)
+            }
         }
     }
 

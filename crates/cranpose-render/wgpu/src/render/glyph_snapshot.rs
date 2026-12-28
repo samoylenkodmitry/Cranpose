@@ -1,6 +1,6 @@
 use cranpose_render_common::{
     glyph_mask::GlyphMaskKey,
-    text_atlas::{DrawAtlasGlyphs, draw_solid_text},
+    text_atlas::{DrawAtlasGlyphs, draw_plain_solid_text},
     text_mask_gamma::TextLuminance,
 };
 use cranpose_text::{FontHinting, GlyphId, Typeface};
@@ -133,7 +133,7 @@ impl GlyphTableSnapshot<'_> {
         let (_, raster_rect, _, text_scale, _) =
             text_raster_geometry_at(text_draw, logical, root_scale);
         let reach = text_draw.glyph_reach(raster_rect, text_scale);
-        if !reach_within_viewport_and_clip(reach, text_draw.clip(), viewport, root_scale)
+        if !reach_within_viewport_and_clip(text_draw, reach, viewport, root_scale)
             || text_draw.layout.glyph_count() >= RETAINED_TEXT_GLYPH_RUN_MIN_QUADS
         {
             return SnapshotTextOutcome::Fallback;
@@ -151,7 +151,7 @@ impl GlyphTableSnapshot<'_> {
             missed: false,
         };
         let request = text_draw.raster_request(raster_rect, text_scale);
-        if !draw_solid_text(request, self.hinting, &mut writer) || writer.missed {
+        if !draw_plain_solid_text(request, self.hinting, &mut writer) || writer.missed {
             quads.truncate(start);
             return SnapshotTextOutcome::Fallback;
         }

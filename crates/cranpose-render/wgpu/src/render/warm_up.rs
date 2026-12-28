@@ -356,7 +356,7 @@ impl RendererPipelines {
                     glyphs
                         .plain
                         .iter()
-                        .chain(glyphs.plain_chunks.iter())
+                        .chain(glyphs.plain_chunks_iter())
                         .map(|glyph| glyph.quad().instant_corners()),
                 );
                 #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]

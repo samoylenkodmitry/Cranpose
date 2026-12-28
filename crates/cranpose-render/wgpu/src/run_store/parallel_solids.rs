@@ -32,11 +32,13 @@ impl RunStore {
         self.fill_stats
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn place_solid_slices(
         &mut self,
         device: &wgpu::Device,
         placement: PlacementData,
-        buffers: (&[Vec<ShapeRecordBody>], &[Vec<ShapeRecordCurve>]),
+        buffers: &[(&[ShapeRecordBody], &[ShapeRecordCurve])],
         slices: &[SolidSlice],
         paint: &SolidBatchPaint,
         (out, pipelines): (&mut Vec<RunDrawCall>, &mut PipelineDemand),

@@ -52,6 +52,46 @@ impl<'a, D: DrawAtlasGlyphs> DrawGlyphs<'a> for SolidText<'_, D> {
     }
 }
 
+#[inline]
+fn place_plain_solid_text(
+    request: TextRasterRequest<'_>,
+    hinting: FontHinting,
+    to: &mut impl DrawAtlasGlyphs,
+) -> bool {
+    let Some(paint) = SolidPaint::of(&request.style.span_style, &request, hinting) else {
+        return false;
+    };
+    if paint.color.3 <= 0.0 {
+        return true;
+    }
+    place_single_paint_glyphs(request.layout, &paint, request.scale, SolidText(to));
+    true
+}
+
+/// Gives `to` each glyph of plain (unspanned) `request`, its mask hinted as
+/// `hinting` says. Returns `false`, giving it none, for a spanned text or one
+/// that cannot draw from an atlas: in motion, with a gradient, a shadow or a
+/// stroke, or in a color font whose colors the build draws.
+#[inline]
+#[must_use]
+pub fn draw_plain_solid_text(
+    request: TextRasterRequest<'_>,
+    hinting: FontHinting,
+    to: &mut impl DrawAtlasGlyphs,
+) -> bool {
+    if request.is_degenerate() {
+        return true;
+    }
+    if !request.text.is_plain()
+        || request.motion() != TextMotion::Static
+        || (cfg!(feature = "color-glyphs")
+            && request.layout.typefaces().iter().any(Typeface::is_color))
+    {
+        return false;
+    }
+    place_plain_solid_text(request, hinting, to)
+}
+
 /// Gives `to` each glyph of `request`, its mask hinted as `hinting` says.
 /// Returns false, giving it none, for a text that cannot draw from an atlas:
 /// one in motion, with a gradient, a shadow or a stroke, or in a color font
@@ -72,14 +112,7 @@ pub fn draw_solid_text(
         return false;
     }
     if request.text.is_plain() {
-        let Some(paint) = SolidPaint::of(&request.style.span_style, &request, hinting) else {
-            return false;
-        };
-        if paint.color.3 <= 0.0 {
-            return true;
-        }
-        place_single_paint_glyphs(request.layout, &paint, request.scale, SolidText(to));
-        return true;
+        return place_plain_solid_text(request, hinting, to);
     }
     draw_solid_spanned_text(request, hinting, to)
 }
