@@ -1124,10 +1124,11 @@ run_test() {
         cat "$attempt_output" >> "$output_file" 2>/dev/null
 
         # A robot that marks a line with a cross or a warning sign did not see
-        # what it looked for, whatever its exit code says.
+        # what it looked for, whatever its exit code says. A desktop program
+        # beside the robot prints Xlib's `fatal IO error` when its server ends.
         local fail_in_log=false
         if [ -n "$(grep -iE '\bFAIL\b|\bFATAL\b|panicked|✗|⚠' "$attempt_output" \
-            | grep -vE '^[[:space:]]*0 failed|test result:.*0 failed')" ]; then
+            | grep -vE '^[[:space:]]*0 failed|test result:.*0 failed|fatal IO error [0-9]+ \(')" ]; then
             fail_in_log=true
         fi
 

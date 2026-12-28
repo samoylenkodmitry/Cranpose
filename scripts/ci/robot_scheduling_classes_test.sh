@@ -205,9 +205,12 @@ fails_with() {
 }
 check "a robot that saw everything passes" passes_with '  ✓ the button is there'
 check "a robot that reports no failed test passes" passes_with 'test result: ok. 3 passed; 0 failed'
+check "a robot beside a program that lost its display server passes" \
+    passes_with 'XIO:  fatal IO error 11 (Resource temporarily unavailable) on X server ":3"'
 check "a robot that marks a line with a cross fails" fails_with '  ✗ no button'
 check "a robot that marks a line with a warning fails" fails_with '  ⚠️  no button, skipping'
 check "a robot that prints FAIL fails" fails_with 'FAIL: no button'
+check "a robot that prints a fatal error fails" fails_with 'fatal: no button'
 
 if [ "$failures" -ne 0 ]; then
     echo "$failures robot scheduling-class check(s) failed" >&2
