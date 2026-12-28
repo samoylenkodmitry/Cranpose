@@ -361,12 +361,12 @@ fn missing_glyph_handler_runs_only_for_unmapped_characters() {
     SEEN.lock().expect("lock").clear();
     let resolver = FontFamilyResolver::new([typeface(ROBOTO)]).with_missing_glyph_handler(record);
 
-    let _ = runs(&resolver, "Hello world", plain(&FontFamily::Default));
+    assert!(!runs(&resolver, "Hello world", plain(&FontFamily::Default)).is_empty());
     assert!(
         SEEN.lock().expect("lock").is_empty(),
         "covered Latin text must not invoke missing_glyph_handler"
     );
 
-    let _ = runs(&resolver, "A\u{1D400}B", plain(&FontFamily::Default));
+    assert!(!runs(&resolver, "A\u{1D400}B", plain(&FontFamily::Default)).is_empty());
     assert_eq!(SEEN.lock().expect("lock").as_slice(), &['\u{1D400}']);
 }
