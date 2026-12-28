@@ -912,7 +912,7 @@ class DisturbedRetryAndNamingTest(unittest.TestCase):
         fields = ['S'] + ['0'] * 10 + [str(utime), str(stime), '0', '0', '20', '0', '1', '0', str(starttime), '0']
         (pid_dir / 'stat').write_text(f'{pid} ({comm}) ' + ' '.join(fields) + '\n')
 
-    def _run_screens_with_load(self, load_per_attempt, *, rounds=1, fail_attempts=()):
+    def _run_screens_with_load(self, load_per_attempt, *, rounds=1, fail_attempts=(), io_samples=None):
         class StubCreated:
             at = None
 
@@ -993,7 +993,7 @@ class DisturbedRetryAndNamingTest(unittest.TestCase):
             args = argparse.Namespace(
                 presentwatch=None, output=work, display=':0', xauthority='', scenario='gauntlet', key='gauntlet',
                 tier=16, scale={}, present='uncapped', run=0.25, rounds=rounds, host_lock=False,
-                max_others=1.5, max_idle=0.9, max_idle_wait=0.0, scanout=True, refresh_hz=200.0,
+                max_others=1.5, max_idle=0.9, max_idle_wait=0.0, max_io_percent=5.0, scanout=True, refresh_hz=200.0,
                 xrandr=None,
             )
             with ExitStack() as stack:
@@ -1009,6 +1009,8 @@ class DisturbedRetryAndNamingTest(unittest.TestCase):
                 stack.enter_context(patch.object(linux, 'PresentWatch', PresentAtLaunch))
                 stack.enter_context(patch.object(linux, 'display_server', lambda *_: 9002))
                 stack.enter_context(patch.object(linux, 'machine_ticks', fake_machine_ticks))
+                pressure = stack.enter_context(patch.object(linux, 'IO_PRESSURE'))
+                pressure.read_text.side_effect = io_samples or FileNotFoundError
                 stack.enter_context(patch.object(linux, 'snapshot_processes', fake_snapshot))
                 stack.enter_context(patch.object(linux, 'tree', lambda *_: {9001}))
                 stack.enter_context(patch.object(linux, 'tree_ticks', lambda *_: 0))
@@ -1019,6 +1021,24 @@ class DisturbedRetryAndNamingTest(unittest.TestCase):
                 stack.enter_context(patch.object(linux, 'outputs', lambda: {'card0-DP-1': {'status': 'connected', 'enabled': 'enabled', 'dpms': 'On'}}))
                 (screen,), _held = linux.measure_screens([args], ['stub'], None, stage)
                 return screen, state['quiet_calls']
+
+    def test_io_stall_retries_a_quiet_launch_and_keeps_the_stalled_attempt(self):
+        samples = [f'some avg10=0.00 avg60=0.01 avg300=0.05 total={total}\n'
+                   'full avg10=0.00 avg60=0.00 avg300=0.00 total=700\n'
+                   for total in (1_000_000, 1_190_000, 2_000_000, 2_012_500)]
+        screen, _ = self._run_screens_with_load([0.1, 0.1], io_samples=samples)
+        self.assertEqual([leg['disturbed'] for leg in screen['legs']], [True, False])
+        # The retry spent exactly 5% of its 250 ms at I/O.
+        self.assertEqual([leg['io_stall_ms'] for leg in screen['legs']], [190, 12.5])
+        self.assertEqual(screen['starts']['first']['attempts'], {'stub': 2})
+
+    def test_unavailable_io_pressure_keeps_the_cpu_verdict(self):
+        for samples in ([PermissionError(), 'some total=1500000'], ['some total=100', 'some total=bad'],
+                        ['full total=100', 'full total=180000'], ['some total=110', 'some total=100']):
+            with self.subTest(samples=samples):
+                screen, _ = self._run_screens_with_load([0.1], io_samples=samples)
+                self.assertEqual([leg['disturbed'] for leg in screen['legs']], [False])
+                self.assertIsNone(screen['legs'][0]['io_stall_ms'])
 
     def test_busy_process_causes_retry_and_keeps_both_attempts(self):
         screen, quiet_calls = self._run_screens_with_load([4.0, 0.0])
