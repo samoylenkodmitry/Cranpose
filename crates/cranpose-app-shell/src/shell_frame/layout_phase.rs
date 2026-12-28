@@ -231,7 +231,7 @@ where
     pub(super) fn lay_out(&mut self, composed: Composed, stages: &mut FrameStages) -> LaidOut {
         self.run_layout_phase_in_context();
         #[cfg(feature = "installed-fonts")]
-        if self.apply_installed_fonts() {
+        while self.apply_installed_fonts() {
             self.app.request_layout_pass();
             self.run_layout_phase_in_context();
         }

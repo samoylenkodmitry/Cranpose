@@ -2,21 +2,26 @@
 //! typefaces.
 //!
 //! Nothing here runs at startup or for characters covered by the app's own
-//! fonts. When layout encounters an unmapped character, its Unicode script
-//! bucket is looked up at most once per process and the matching OS font file
-//! is installed through [`crate::installed_fonts`].
+//! fonts. A character that no face has asks for the OS font files of its
+//! Unicode script, one after another, until a face has it. Each file is read
+//! at most once per process and installed through [`crate::installed_fonts`].
 
 use std::{
     path::Path,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use cranpose_text::Typeface;
 
-use crate::{font_source::read_font_file, installed_fonts::install_fallback_face};
+use crate::{
+    font_source::read_font_file,
+    installed_fonts::{install_fallback_face, installed_face_covers},
+};
 
-// Bitmask of script buckets already probed in this process.
-static PROBED_BUCKETS: AtomicU32 = AtomicU32::new(0);
+const BUCKETS: usize = ScriptBucket::General as usize + 1;
+
+// How many files of each bucket's list were read.
+static READ: [AtomicUsize; BUCKETS] = [const { AtomicUsize::new(0) }; BUCKETS];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -36,10 +41,6 @@ enum ScriptBucket {
 }
 
 impl ScriptBucket {
-    const fn bit(self) -> u32 {
-        1_u32 << (self as u8)
-    }
-
     const fn of(ch: char) -> Self {
         match ch as u32 {
             0x1D400..=0x1D7FF
@@ -72,39 +73,23 @@ impl ScriptBucket {
     }
 }
 
-/// Lazily loads and installs an OS system fallback font covering `ch` if its
-/// script bucket has not yet been probed in this process.
+/// Loads and installs the OS fonts of the script of `ch` until one has `ch` or
+/// none is left. An installed face that has it already ends the search.
 ///
 /// Platforms without a host font filesystem (such as web and CranOS) are a
 /// fast no-op.
 pub fn load_system_fallback_for(ch: char) {
     let bucket = ScriptBucket::of(ch);
-    let bit = bucket.bit();
-    if (PROBED_BUCKETS.load(Ordering::Relaxed) & bit) != 0 {
-        return;
-    }
-    if (PROBED_BUCKETS.fetch_or(bit, Ordering::AcqRel) & bit) != 0 {
-        return;
-    }
-    probe_candidates(candidate_paths(bucket), ch);
-}
-
-fn probe_candidates(paths: &[&str], ch: char) {
-    for candidate in paths {
-        let path = Path::new(candidate);
-        if !path.is_file() {
-            continue;
-        }
-        let Ok(bytes) = read_font_file(path) else {
-            continue;
-        };
-        let Ok(face) = Typeface::from_bytes(bytes) else {
-            continue;
-        };
-        let covers = face.covers(ch);
-        let _ = install_fallback_face(face);
-        if covers {
+    let paths = candidate_paths(bucket);
+    let read = &READ[bucket as usize];
+    while read.load(Ordering::Relaxed) < paths.len() && !installed_face_covers(ch) {
+        let Some(path) = paths.get(read.fetch_add(1, Ordering::Relaxed)) else {
             return;
+        };
+        if let Ok(bytes) = read_font_file(Path::new(path))
+            && let Ok(face) = Typeface::from_bytes(bytes)
+        {
+            install_fallback_face(face);
         }
     }
 }
@@ -227,14 +212,17 @@ const fn candidate_paths(bucket: ScriptBucket) -> &'static [&'static str] {
         ScriptBucket::Georgian => &[
             "/system/fonts/NotoSansGeorgian-VF.ttf",
             "/system/fonts/NotoSansGeorgian-Regular.ttf",
+            "/system/fonts/NotoSansGeorgian-Regular.otf",
         ],
         ScriptBucket::Armenian => &[
             "/system/fonts/NotoSansArmenian-VF.ttf",
             "/system/fonts/NotoSansArmenian-Regular.ttf",
+            "/system/fonts/NotoSansArmenian-Regular.otf",
         ],
         ScriptBucket::Devanagari => &[
             "/system/fonts/NotoSansDevanagari-VF.ttf",
             "/system/fonts/NotoSansDevanagari-Regular.ttf",
+            "/system/fonts/NotoSansDevanagari-Regular.otf",
         ],
         ScriptBucket::Thai => &["/system/fonts/NotoSansThai-Regular.ttf"],
         ScriptBucket::Hangul | ScriptBucket::Kana | ScriptBucket::Han => {
