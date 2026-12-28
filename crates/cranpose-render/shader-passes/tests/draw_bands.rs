@@ -768,6 +768,33 @@ fn an_animated_effect_follows_each_frame_that_has_room_for_it() {
     }
 }
 
+#[test]
+fn an_animated_effect_follows_the_frames_of_a_slow_page() {
+    // Six frames a second: each comes as late as one after a pause does.
+    const MISSES: &[u32] = &[
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27,
+        28, 29,
+    ];
+    let load = Load {
+        page: 2.0,
+        queue: 1,
+        waits: 0,
+        misses: MISSES,
+    };
+    for ms in [2, 5, 20, 100] {
+        let gpu = || Gpu::at_full_clock(Duration::from_millis(ms));
+        let shown = animated(&gpu, load);
+        assert_eq!(
+            shown.frames, shown.alone,
+            "{ms} ms: the page keeps its frames"
+        );
+        let follows = shown.pictures[4..]
+            .iter()
+            .all(|&[now, _, frames]| now == frames);
+        assert_eq!(follows, ms <= 5, "{ms} ms: {:?}", shown.pictures);
+    }
+}
+
 // For how many refreshes of `every` a page that asked for a picture and rests
 // shows it not. At the first one it does as `next` tells.
 fn refreshes_until_shown(

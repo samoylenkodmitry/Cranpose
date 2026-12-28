@@ -76,10 +76,12 @@ impl WholeDraws {
         since: Duration,
         before: Duration,
     ) -> Option<Duration> {
-        if since > PAUSED {
-            (self.frames, self.time) = (0, Duration::ZERO);
+        if since > PAUSED && self.pace.is_some() {
+            // What the frames before the pause told still holds.
+            self.drew = false;
         } else if since > SAME_FRAME {
-            self.note_frame(since);
+            // Each frame of a slow page may come that late.
+            self.note_frame(since.min(PAUSED));
         }
         let room = self.pace?.min(REFRESH) / 2;
         let time = self.time_of(pixels);
@@ -92,9 +94,11 @@ impl WholeDraws {
         let drew_whole = std::mem::take(&mut self.drew);
         self.wait = self.wait.saturating_sub(1);
         self.frames += 1;
-        self.time += since;
         // The first ones lose nothing that they could tell.
         let pace = self.pace.unwrap_or(PAUSED);
+        // A frame that comes far later waited for something else than the draw,
+        // which takes half of a frame at most.
+        self.time += since.min(pace * 2);
         let late = self.time.saturating_sub(pace * self.frames);
         let ends = self.frames == FRAMES;
         if !drew_whole {
