@@ -682,9 +682,10 @@ impl EffectRenderer {
             wgpu::ShaderStages::VERTEX_FRAGMENT,
         );
 
-        let blur_shader = SharedShader::new(
-            device,
-            adapter_backend,
+        let shader = |label, code, layouts: &[_]| {
+            SharedShader::new(device, adapter_backend, label, code, layouts)
+        };
+        let blur_shader = shader(
             "Blur Shader",
             shaders::BLUR,
             &[
@@ -693,9 +694,7 @@ impl EffectRenderer {
             ],
         );
 
-        let offset_shader = SharedShader::new(
-            device,
-            adapter_backend,
+        let offset_shader = shader(
             "Offset Shader",
             shaders::OFFSET,
             &[
@@ -710,28 +709,15 @@ impl EffectRenderer {
             Some(&effect_texture_bind_group_layout),
             Some(&blit_uniform_bind_group_layout),
         ];
-        let blit_shader = SharedShader::new(
-            device,
-            adapter_backend,
-            "Blit Shader",
-            shaders::BLIT,
-            &blit_layouts,
-        );
+        let blit_shader = shader("Blit Shader", shaders::BLIT, &blit_layouts);
 
-        let texel_blit_shader = SharedShader::new(
-            device,
-            adapter_backend,
-            "Texel Blit Shader",
-            shaders::TEXEL_BLIT,
-            &blit_layouts[..1],
-        );
+        let texel_blit_shader =
+            shader("Texel Blit Shader", shaders::TEXEL_BLIT, &blit_layouts[..1]);
 
         let [blit_pipeline, blit_pipeline_src, blit_pipeline_dst_out] = blit_labels::BLIT_LABELS
             .map(|labels| pipeline_cache.fixed_array(surface_format, labels));
 
-        let projective_blit_shader = SharedShader::new(
-            device,
-            adapter_backend,
+        let projective_blit_shader = shader(
             "Projective Blit Shader",
             shaders::PROJECTIVE_BLIT,
             &blit_layouts,

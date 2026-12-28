@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use super::{
     Batch, PassPrep, PassScratch, PassTarget, RunCalls, SegmentLayout, TrackedPass,
     batch::{
@@ -13,7 +15,7 @@ use super::{
     tracked_pass::DrawKind,
 };
 use crate::{
-    effect_renderer::TexelLayer,
+    effect_renderer::{PreparedCompositeDraw, TexelLayer},
     frame_graph::FrameCommandRecorder,
     instant_triangles::InstantBlend,
     lazy_resource::Pending,
@@ -594,13 +596,8 @@ impl GpuRenderer {
                 Batch::Composite(slot, prepared) => {
                     let texture = slot.bind_group(segments)?;
                     let instances = joined_layers(&mut order, (prepared, texture), segments);
-                    self.effect_renderer.draw_prepared_composite(
-                        pass,
-                        (&self.device, frame.size),
-                        (prepared, instances),
-                        (texture, buffers.layers.as_ref()),
-                    );
-                    self.frame_stats.add_draw_calls(1);
+                    let layer = (prepared, instances, texture);
+                    self.draw_composites(pass, frame, layer, buffers);
                 }
                 Batch::Shader(..) | Batch::Projective(..) | Batch::Instant(..) => {
                     self.draw_layer(pass, frame, batch, segments, buffers)?;
@@ -611,6 +608,22 @@ impl GpuRenderer {
             self.frame_stats.add_batch_breaks(breaks);
         }
         Ok(())
+    }
+
+    fn draw_composites(
+        &self,
+        pass: &mut TrackedPass<'_, '_>,
+        frame: PassFrame,
+        (prepared, instances, texture): (&PreparedCompositeDraw, Range<u32>, &wgpu::BindGroup),
+        buffers: &PassBuffers,
+    ) {
+        self.effect_renderer.draw_prepared_composite(
+            pass,
+            (&self.device, frame.size),
+            (prepared, instances),
+            (texture, buffers.layers.as_ref()),
+        );
+        self.frame_stats.add_draw_calls(1);
     }
 
     fn draw_glyphs_batch(
