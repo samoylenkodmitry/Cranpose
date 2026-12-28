@@ -188,8 +188,16 @@ fn a_rounded_indication_rounds_only_a_control_without_a_shape() {
                 _ => None,
             })
     };
-    assert_eq!(radius_of(Modifier::empty()), Some(6.0));
-    assert_eq!(radius_of(Modifier::empty().rounded_corners(3.0)), Some(3.0));
+    assert_eq!(
+        radius_of(Modifier::empty()),
+        Some(6.0),
+        "a control without a shape takes the radius of the indication"
+    );
+    assert_eq!(
+        radius_of(Modifier::empty().rounded_corners(3.0)),
+        Some(3.0),
+        "a control keeps its own shape"
+    );
 }
 
 #[test]
