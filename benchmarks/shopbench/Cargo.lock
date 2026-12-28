@@ -1018,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu"
-version = "31.0.6"
+version = "31.0.7"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1046,7 +1046,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core"
-version = "31.0.5"
+version = "31.0.6"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -1081,42 +1081,42 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core-deps-apple"
-version = "31.0.4"
+version = "31.0.5"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-emscripten"
-version = "31.0.4"
+version = "31.0.5"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-linux-android-bsd"
-version = "31.0.4"
+version = "31.0.5"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-wasm"
-version = "31.0.4"
+version = "31.0.5"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-windows"
-version = "31.0.4"
+version = "31.0.5"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-hal"
-version = "31.0.4"
+version = "31.0.5"
 dependencies = [
  "android_system_properties",
  "arrayvec",

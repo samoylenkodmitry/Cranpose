@@ -487,8 +487,6 @@ impl super::Instance {
             shared: Arc::new(super::InstanceShared {
                 raw: raw_instance,
                 extensions,
-                #[cfg(target_os = "linux")]
-                direct_drivers: None,
                 drop_guard,
                 flags,
                 memory_budget_thresholds,
@@ -510,15 +508,6 @@ impl super::Instance {
     fn has_devices(&self) -> bool {
         unsafe { self.shared.raw.enumerate_physical_devices() }
             .is_ok_and(|devices| !devices.is_empty())
-    }
-
-    /// Keeps the code of `drivers` loaded while the instance made on them
-    /// lives.
-    #[cfg(target_os = "linux")]
-    fn keep(&mut self, drivers: super::direct_drivers::DirectDrivers) {
-        Arc::get_mut(&mut self.shared)
-            .expect("a new instance is not shared yet")
-            .direct_drivers = Some(drivers);
     }
 
     fn create_surface_from_xlib(
@@ -879,8 +868,7 @@ impl super::Instance {
                 let mut list = drivers.list();
                 let direct = Some((drivers.extensions.as_slice(), &mut list));
                 match unsafe { Self::create(desc, entry.clone(), instance_api_version, direct, None) } {
-                    Ok(mut instance) if instance.has_devices() => {
-                        instance.keep(drivers);
+                    Ok(instance) if instance.has_devices() => {
                         super::direct_drivers::note_loaded_directly();
                         return Ok(instance);
                     }
