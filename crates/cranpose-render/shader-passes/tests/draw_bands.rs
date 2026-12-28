@@ -708,13 +708,13 @@ fn an_animated_effect_follows_each_frame_that_has_room_for_it() {
         load(3.0, 2, 5),
         load(3.0, 2, 12),
         load(7.0, 2, 12),
-        // The frames of these come late for reasons of their own.
+        // These lose a refresh now and then for reasons of their own.
         Load {
-            misses: &[2, 3, 5, 6, 7, 20],
+            misses: &[10],
             ..load(3.0, 1, 0)
         },
         Load {
-            misses: &[10, 11, 12, 13],
+            misses: &[10],
             ..load(7.0, 2, 12)
         },
     ];
@@ -725,9 +725,6 @@ fn an_animated_effect_follows_each_frame_that_has_room_for_it() {
             .flat_map(|told| [2, 5, 10, 20, 40, 100, 300, 1000].map(|ms| (told, ms)))
         {
             let busy = !load.misses.is_empty();
-            if busy && ms > 10 {
-                continue;
-            }
             let gpu = || Gpu {
                 pass: 0.1,
                 lag: Duration::from_micros(300),
@@ -758,13 +755,9 @@ fn an_animated_effect_follows_each_frame_that_has_room_for_it() {
                 let whole = shown.pictures.iter().map(|&[now, ..]| now).sum::<usize>();
                 assert_eq!(whole, 0, "{name}: no frame has room for it");
             }
-            // A draw that turns out too long costs some refreshes once. The bands
-            // of a slow effect cost some now and then.
-            let kept = if ms <= 20 {
-                shown.alone - 8
-            } else {
-                shown.alone * 7 / 10
-            };
+            // A draw that turns out too long costs some refreshes once, and so do
+            // the first bands of a slow effect.
+            let kept = shown.alone * if ms <= 300 { 19 } else { 17 } / 20;
             assert!(
                 shown.frames >= kept,
                 "{name}: {} frames of {}",

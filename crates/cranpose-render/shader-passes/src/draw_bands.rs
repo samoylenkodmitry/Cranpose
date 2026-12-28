@@ -2,10 +2,7 @@
 
 use std::{collections::VecDeque, ops::RangeInclusive, sync::Arc, time::Duration};
 
-use crate::{
-    draw_costs::EstimatedDrawCosts,
-    motion_share::{MotionBands, MotionShare},
-};
+use crate::{draw_costs::EstimatedDrawCosts, motion_share::MotionShare};
 
 // The bands of a first painting that take as long as one submit of a draw.
 const BANDS_A_SUBMIT: u64 = 50;
@@ -134,7 +131,6 @@ pub(crate) struct EstimatedBands {
     since_frame: Duration,
     // The time since the page drew something new.
     still: Duration,
-    motion: MotionBands,
     // The fewest pixels of a band.
     least: u64,
     // The pixels of the bands that the GPU has, the first one first, and for
@@ -173,23 +169,26 @@ impl EstimatedBands {
         let page = known.map_or(Page::Unknown, |_| Page::Moves);
         let first = pixels_of(size) / u64::from(submits) / BANDS_A_SUBMIT;
         let least = LEAST_PIXELS.max(pixels_of(size) / MOST_BANDS);
+        let shares = known.map_or_else(
+            || Shares {
+                at_rest: first,
+                in_motion: MotionShare::new(first, least),
+            },
+            |shares| Shares {
+                in_motion: shares.in_motion.with_least(least),
+                ..shares
+            },
+        );
         Self {
             costs,
             source,
             size,
             at: (0, 0),
-            shares: known.unwrap_or(Shares {
-                at_rest: first,
-                in_motion: MotionShare {
-                    pixels: first,
-                    settled: false,
-                },
-            }),
+            shares,
             page,
             frame: PageMotion::Moves,
             since_frame: Duration::ZERO,
             still: REST_AFTER,
-            motion: MotionBands::new(least),
             least,
             given: VecDeque::with_capacity(BANDS_AT_ONCE),
             first: Duration::ZERO..=Duration::ZERO,
@@ -315,8 +314,7 @@ impl EstimatedBands {
         if moves && drew && self.bands > 0 && (held == 0 || self.given_in != Page::Rests) {
             // A frame that found no room for a band makes the last one late.
             let ended = largest.filter(|_| self.fresh > 0);
-            self.motion
-                .size(&mut self.shares.in_motion, held, ended, since);
+            self.shares.in_motion.size(held, ended, since);
         }
         self.fresh = 0;
     }

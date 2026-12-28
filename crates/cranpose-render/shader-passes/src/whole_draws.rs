@@ -23,13 +23,13 @@ pub(crate) struct WholeDraws {
     time: Duration,
     // The least time of `FRAMES` for one of them, or `None` before the first ones.
     pace: Option<Duration>,
-    // The last `FRAMES` lost a refresh.
-    lost_one: bool,
+    // How much later than usual the frames with such a draw came by now.
+    over: Duration,
     // The last frame drew the effect itself.
     drew: bool,
-    // How late `FRAMES` come for reasons of the page's own, as the ones without
-    // such a draw tell.
+    // How late `FRAMES` without such a draw come: on average, and at most lately.
     usual: Duration,
+    latest: Duration,
     // How many frames get no whole draw, and how many after the next loss.
     wait: u32,
     pause: u32,
@@ -42,9 +42,10 @@ impl WholeDraws {
             frames: 0,
             time: Duration::ZERO,
             pace: None,
-            lost_one: false,
+            over: Duration::ZERO,
             drew: false,
             usual: Duration::ZERO,
+            latest: Duration::ZERO,
             wait: 0,
             pause: PAUSE,
         }
@@ -96,29 +97,34 @@ impl WholeDraws {
         let pace = self.pace.unwrap_or(PAUSED);
         let late = self.time.saturating_sub(pace * self.frames);
         let ends = self.frames == FRAMES;
-        // A page loses one refresh now and then for reasons of its own, and more
-        // on a busy machine.
-        let own = self.usual * 3 / 2;
-        let lost_one = late > own + pace * 3 / 4;
-        let lost = drew_whole && (late > own + pace * 7 / 4 || (ends && lost_one && self.lost_one));
-        if !ends && !lost {
+        if !drew_whole {
+            if ends {
+                self.latest = late.max(self.latest * 7 / 8);
+                self.usual = (self.usual * 3 + late) / 4;
+                self.end_frames();
+            }
             return;
         }
-        if ends {
-            self.pace = Some(pace.min(self.time / FRAMES));
-        }
-        (self.frames, self.time) = (0, Duration::ZERO);
-        self.lost_one = lost_one && !lost;
-        if !drew_whole {
-            self.usual = self.usual.max(late).min(pace * FRAMES / 4);
-        } else if lost {
+        // A page loses one refresh now and then for reasons of its own, and more
+        // on a busy machine. What the draw costs adds up.
+        let over = (self.over + late).saturating_sub(self.usual + pace / 4);
+        if over > pace * 5 / 4 + self.latest.saturating_sub(self.usual) {
             self.wait = self.pause;
             self.pause = (self.pause * 2).min(LONGEST_PAUSE);
-        } else {
-            self.usual -= self.usual.saturating_sub(late) / 32;
-            if !lost_one {
+            self.over = Duration::ZERO;
+            (self.frames, self.time) = (0, Duration::ZERO);
+        } else if ends {
+            if over.is_zero() {
                 self.pause = self.pause.saturating_sub(FRAMES).max(PAUSE);
             }
+            self.over = over;
+            self.end_frames();
         }
+    }
+
+    fn end_frames(&mut self) {
+        let time = std::mem::take(&mut self.time) / FRAMES;
+        self.pace = Some(self.pace.map_or(time, |pace| pace.min(time)));
+        self.frames = 0;
     }
 }
