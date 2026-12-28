@@ -11,6 +11,7 @@ use std::{rc::Rc, sync::Arc};
 use cranpose_core::NodeId;
 use cranpose_render_common::raster_cache::LayerRasterCacheKey;
 use cranpose_ui_graphics::RuntimeShader;
+use web_time::Duration;
 
 use crate::{band_painter::BandPainter, frame::DeviceRect, offscreen::OffscreenTarget};
 
@@ -58,6 +59,8 @@ pub(crate) struct Paintings {
     pub(crate) same_scene: bool,
     // Whether a capture is drawn, which has no later frame to wait for.
     pub(crate) capturing: bool,
+    // For how long the heavy effects that the frame draws whole keep the GPU.
+    pub(crate) drawn_whole: Duration,
 }
 
 impl Paintings {
@@ -94,11 +97,11 @@ impl Paintings {
         self.rank(node).map(|at| self.painted[at])
     }
 
-    // Notes the new picture of a layer. Returns the key of the one before if
-    // no layer shows that one again. A key without a node stands for content
-    // that may come back.
+    // Notes the new picture of a layer, which leaves one at work without a use.
+    // Returns the key of the one before if no layer shows that one again. A key
+    // without a node stands for content that may come back.
     pub(crate) fn keep(&mut self, painted: Painted) -> Option<LayerRasterCacheKey> {
-        self.job.take_if(|job| job.ask.key == painted.key);
+        self.job.take_if(|job| job.ask.node == painted.node);
         let before = self.rank(painted.node).map(|at| self.painted.remove(at));
         if self.painted.len() == MOST_PAINTED {
             self.painted.remove(0);

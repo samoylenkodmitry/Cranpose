@@ -25,10 +25,10 @@ fn wait(time: Duration) {
     thread::sleep(time);
 }
 
-// Waits for the time that a display leaves between two frames.
-fn between_frames() {
-    wait(Duration::from_millis(2));
-}
+// The time that a display leaves between two frames.
+const BETWEEN_FRAMES: Duration = Duration::from_millis(2);
+// The same for a page that has the pace of a common display.
+const REFRESH: Duration = Duration::from_millis(16);
 
 type State = &'static thread::LocalKey<Cell<Option<MutableState<f32>>>>;
 
@@ -38,6 +38,7 @@ struct Window {
     shell: AppShell<WgpuRenderer>,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    between_frames: Duration,
     // The bands painted before each frame that drew.
     bands: Vec<u32>,
 }
@@ -66,13 +67,14 @@ impl Window {
             shell,
             texture,
             view,
+            between_frames: BETWEEN_FRAMES,
             bands: Vec::new(),
         }
     }
 
     // One turn of the frame loop. Returns whether it drew.
     fn frame(&mut self) -> bool {
-        between_frames();
+        wait(self.between_frames);
         self.shell.update();
         let renderer = self.shell.renderer();
         if renderer.shows_scene(WIDTH, HEIGHT) {
@@ -87,10 +89,36 @@ impl Window {
     }
 
     fn picture(&mut self) -> Vec<u8> {
+        let shown = self.texture.clone();
+        self.read(&shown)
+    }
+
+    fn gpu(&mut self) -> (wgpu::Device, wgpu::Queue) {
         let renderer = self.shell.renderer();
         let device = renderer.try_device().expect("device").clone();
-        let queue = renderer.try_queue_for_tests().expect("queue").clone();
-        support::read_texture(&device, &queue, &self.texture)
+        (
+            device,
+            renderer.try_queue_for_tests().expect("queue").clone(),
+        )
+    }
+
+    fn read(&mut self, texture: &wgpu::Texture) -> Vec<u8> {
+        let (device, queue) = self.gpu();
+        support::read_texture(&device, &queue, texture)
+    }
+
+    // What the window shows now, for a look at it after later frames.
+    fn copy(&mut self) -> wgpu::Texture {
+        let (device, queue) = self.gpu();
+        let (copy, _) = support::swapchain_target(&device, WIDTH, HEIGHT);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_texture(
+            self.texture.as_image_copy(),
+            copy.as_image_copy(),
+            copy.size(),
+        );
+        queue.submit([encoder.finish()]);
+        copy
     }
 
     fn set(&self, state: State, value: f32) {
@@ -279,7 +307,7 @@ fn the_present_thread_paints_between_its_frames() {
     let mut turns = 0;
     while turns == 0 || shell.renderer().needs_frame_warmup() || shell.renderer().awaits_pipelines()
     {
-        between_frames();
+        wait(BETWEEN_FRAMES);
         turns += 1;
         assert!(turns < 2000, "the page asks for frames for good");
         shell.update();
@@ -318,4 +346,42 @@ fn a_page_at_rest_paints_on_between_two_frames() {
         window.bands[1] > 2 * frames
     });
     assert!(paints_on, "the GPU rests until the next frame");
+}
+
+// Whether the window of a page in motion comes to show in each frame the picture
+// that the frame asks for, within so many `rounds` of its animation.
+fn follows_each_frame(page: Page, weight: Weight, rounds: usize) -> bool {
+    let phases = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+    let mut light = Window::open((page, Weight::Light, 0.6));
+    let whole = phases.map(|phase| {
+        light.set(&PHASE, phase);
+        assert!(light.frame(), "a light shader draws in its frame");
+        light.picture()
+    });
+    let mut window = Window::open((page, weight, 0.6));
+    window.between_frames = REFRESH;
+    (0..rounds).any(|_| {
+        window.bands.clear();
+        let shown = phases.map(|phase| {
+            window.set(&PHASE, phase);
+            assert!(window.frame(), "the page moves in each frame");
+            // Reading each frame would hold up the page.
+            window.copy()
+        });
+        window.bands == [0; 7]
+            && shown.iter().zip(&whole).all(|(shown, whole)| {
+                let shown = window.read(shown);
+                support::pixels_differing_beyond(WIDTH, whole, &shown, 1).is_empty()
+            })
+    })
+}
+
+#[test]
+fn a_frame_draws_an_animated_effect_that_it_has_room_for() {
+    let _lock = support::gpu_test_lock();
+    for page in [Page::Tail, Page::Layer] {
+        // Another process may take the GPU, so the page may lose some refreshes.
+        assert!(follows_each_frame(page, Weight::Heavy, 60), "{page:?}");
+        assert!(!follows_each_frame(page, Weight::Slow, 4), "{page:?}");
+    }
 }

@@ -14,7 +14,10 @@ use std::{
     time::Duration,
 };
 
-use crate::draw_bands::{DrawBands, EstimatedBands, Shares};
+use crate::{
+    draw_bands::{DrawBands, EstimatedBands, Shares},
+    whole_draws::WholeDraws,
+};
 
 // The operations that one submit runs while no draw of the device was timed.
 const SUBMIT_OPERATIONS: u64 = 1 << 32;
@@ -60,6 +63,18 @@ pub trait DrawCosts: Send + Sync {
     /// wide and high: one, or at most one for each row of pixels.
     fn submits(&self, source: u64, size: (u32, u32)) -> u32;
 
+    /// For how long a draw of `source` over `size` pixels keeps the GPU in a frame
+    /// whose page moves. `None` where it is too long for such a frame, or where
+    /// no painting told its time: then the page shows a painting. The frame comes
+    /// `since` the last one that asked, and has draws that take `before` already.
+    fn whole_draw(
+        &self,
+        source: u64,
+        size: (u32, u32),
+        since: Duration,
+        before: Duration,
+    ) -> Option<Duration>;
+
     /// Learns from the time that `draw` took. Returns all that is known, for
     /// the next launch, where that is new.
     fn learn(&self, draw: TimedDraw<'_>) -> Option<Vec<u8>>;
@@ -82,8 +97,7 @@ struct Known {
     // The few shaders that the app drew with.
     shaders: Vec<ShaderCost>,
     paces: Vec<ShaderPace>,
-    // The shares of the bands for each shader that painted a picture.
-    shares: Vec<(u64, Shares)>,
+    painted: Vec<PaintedShader>,
 }
 
 // How many operations, as `fragment_operations` counts them, a GPU ran in a
@@ -108,6 +122,13 @@ impl ShaderPace {
     }
 }
 
+// What the paintings of a shader told.
+struct PaintedShader {
+    source: u64,
+    shares: Shares,
+    whole: WholeDraws,
+}
+
 struct ShaderCost {
     source: u64,
     operations: u64,
@@ -117,6 +138,12 @@ struct ShaderCost {
 impl Known {
     fn shader(&self, source: u64) -> Option<&ShaderCost> {
         self.shaders.iter().find(|cost| cost.source == source)
+    }
+
+    fn painted_mut(&mut self, source: u64) -> Option<&mut PaintedShader> {
+        self.painted
+            .iter_mut()
+            .find(|painted| painted.source == source)
     }
 
     // What a timed draw of `source` told or proved at least, or else the
@@ -187,17 +214,30 @@ impl EstimatedDrawCosts {
         bytes
     }
 
-    // Keeps the shares of `source` for its next painting. Returns whether these
-    // were its first ones.
-    pub(crate) fn keep_shares(&self, source: u64, shares: Shares) -> bool {
+    // Keeps what a painting of `pixels` told that kept the GPU for `time` at
+    // most: the shares for the next one, and the time of a whole draw. Returns
+    // whether it was the first one of `source`.
+    pub(crate) fn keep_painting(
+        &self,
+        source: u64,
+        shares: Shares,
+        (pixels, time): (u64, Duration),
+    ) -> bool {
         let mut known = self.known();
-        let before = known.shares.iter().position(|(of, _)| *of == source);
-        match before {
-            Some(at) => known.shares[at].1 = shares,
-            None => known.shares.push((source, shares)),
+        let before = known.painted_mut(source);
+        let first = before.is_none();
+        if let Some(painted) = before {
+            painted.shares = shares;
+            painted.whole.learn(pixels, time);
+        } else {
+            known.painted.push(PaintedShader {
+                source,
+                shares,
+                whole: WholeDraws::new((pixels, time)),
+            });
         }
         drop(known);
-        before.is_none()
+        first
     }
 
     // Learns from a painting of `size` pixels as `learn` does from a draw. The
@@ -280,6 +320,18 @@ impl DrawCosts for EstimatedDrawCosts {
             .clamp(1, height.max(1))
     }
 
+    fn whole_draw(
+        &self,
+        source: u64,
+        size: (u32, u32),
+        since: Duration,
+        before: Duration,
+    ) -> Option<Duration> {
+        let pixels = u64::from(size.0) * u64::from(size.1);
+        let mut known = self.known();
+        known.painted_mut(source)?.whole.next(pixels, since, before)
+    }
+
     fn learn(&self, draw: TimedDraw<'_>) -> Option<Vec<u8>> {
         let submits = draw.done.len() as u64;
         let whole = *draw.done.last()?;
@@ -314,9 +366,8 @@ impl DrawCosts for EstimatedDrawCosts {
 
     fn bands(self: Arc<Self>, source: u64, size: (u32, u32)) -> Box<dyn DrawBands> {
         let submits = self.submits(source, size);
-        let known = self.known();
-        let shares = known.shares.iter().find(|(of, _)| *of == source);
-        let shares = shares.map(|(_, shares)| *shares);
+        let mut known = self.known();
+        let shares = known.painted_mut(source).map(|painted| painted.shares);
         drop(known);
         Box::new(EstimatedBands::new(self, (source, size), submits, shares))
     }

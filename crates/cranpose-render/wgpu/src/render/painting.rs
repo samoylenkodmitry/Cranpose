@@ -1,6 +1,7 @@
 use std::{rc::Rc, sync::Arc};
 
 use cranpose_shader_passes::PageMotion;
+use web_time::Duration;
 
 use super::GpuRenderer;
 use crate::{
@@ -68,6 +69,7 @@ impl GpuRenderer {
     // frame before.
     #[inline]
     pub(super) fn collect_painting(&mut self) {
+        self.layer_cache.paintings.drawn_whole = Duration::ZERO;
         if self.layer_cache.paintings.at_work() {
             self.collect_job();
         }
