@@ -114,3 +114,160 @@ fn a_selection_made_in_one_container_clears_the_other() {
     assert_eq!(second.selected_text(), "words");
     assert_eq!(first.selection(), None, "the window holds one selection");
 }
+
+fn hold_word(robot: &mut cranpose_testing::robot::RobotTestRule<TestRenderer>, text: &str) {
+    let point = robot.find_by_text(text).center().expect("word");
+    robot
+        .shell_mut()
+        .set_pointer_source(cranpose_foundation::PointerSource::Touch);
+    robot.mouse_move(point.x, point.y);
+    robot.mouse_down();
+    robot.advance_time(16_000_000);
+    robot.advance_time(600_000_000);
+    robot.mouse_up();
+    robot.wait_for_motion();
+}
+
+#[test]
+fn a_second_touch_selection_replaces_the_first_menu_and_highlight() {
+    let first = Seen::default();
+    let second = Seen::default();
+    let (a, b) = (Rc::clone(&first), Rc::clone(&second));
+    let mut robot = cranpose_testing::robot::create_headless_robot_test(360, 560, move || {
+        let (a, b) = (Rc::clone(&a), Rc::clone(&b));
+        Column(Modifier::empty(), ColumnSpec::default(), move || {
+            cranpose_ui::Spacer(Modifier::empty().height(115.0));
+            container(&["alpha"], Rc::clone(&a));
+            cranpose_ui::Spacer(Modifier::empty().height(160.0));
+            container(&["bravo"], Rc::clone(&b));
+        });
+    });
+    hold_word(&mut robot, "alpha");
+    assert_eq!(
+        first.borrow().as_ref().expect("first").selected_text(),
+        "alpha"
+    );
+    let top = robot.find_by_text("Copy").center().expect("first menu");
+    hold_word(&mut robot, "bravo");
+    assert_eq!(
+        second.borrow().as_ref().expect("second").selected_text(),
+        "bravo"
+    );
+    assert!(
+        first
+            .borrow()
+            .as_ref()
+            .expect("first")
+            .selection()
+            .is_none()
+    );
+    assert!(robot.find_by_text("Copy").center().expect("second menu").y > top.y);
+    assert!(robot.find_by_text("Copy").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_text("Copy").exists());
+}
+
+#[test]
+fn selection_container_releases_the_menu_when_an_editor_takes_focus() {
+    let first = Seen::default();
+    let a = Rc::clone(&first);
+    let mut robot = cranpose_testing::robot::create_headless_robot_test(360, 560, move || {
+        let a = Rc::clone(&a);
+        let field =
+            cranpose_core::remember(|| cranpose_ui::TextFieldState::new("editor")).with(|s| *s);
+        Column(Modifier::empty(), ColumnSpec::default(), move || {
+            cranpose_ui::Spacer(Modifier::empty().height(115.0));
+            container(&["alpha"], Rc::clone(&a));
+            cranpose_ui::Spacer(Modifier::empty().height(160.0));
+            cranpose_ui::BasicTextField(
+                field,
+                Modifier::empty().width(240.0).test_tag("editor"),
+                TextStyle::default(),
+            );
+        });
+    });
+    hold_word(&mut robot, "alpha");
+    robot.find_by_text("Copy").assert_exists();
+    assert!(robot.find_by_tag("editor").click());
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().ime_editor_state().is_some());
+    assert!(
+        first
+            .borrow()
+            .as_ref()
+            .expect("first")
+            .selection()
+            .is_none()
+    );
+    assert!(!robot.find_by_text("Copy").exists());
+}
+
+#[test]
+fn selection_container_custom_action_receives_the_word_and_dismisses() {
+    use cranpose_ui::widgets::{SelectionContainerWithActions, TextMenuItem};
+    let selected = Rc::new(RefCell::new(None));
+    let observed = Rc::clone(&selected);
+    let mut robot = cranpose_testing::robot::create_headless_robot_test(360, 560, move || {
+        let observed = Rc::clone(&observed);
+        Column(Modifier::empty(), ColumnSpec::default(), move || {
+            cranpose_ui::Spacer(Modifier::empty().height(130.0));
+            let observed = Rc::clone(&observed);
+            SelectionContainerWithActions(
+                Modifier::empty(),
+                move |selection| {
+                    let observed = Rc::clone(&observed);
+                    vec![TextMenuItem::new("Quote", move || {
+                        *observed.borrow_mut() =
+                            Some((selection.anchor.offset, selection.focus.offset));
+                    })]
+                },
+                || {
+                    Text("a цитата b", Modifier::empty(), TextStyle::default());
+                },
+            );
+        });
+    });
+    hold_word(&mut robot, "a цитата b");
+    robot.find_by_text("Copy").assert_exists();
+    assert!(robot.find_by_text("Quote").click());
+    robot.wait_for_motion();
+    assert_eq!(*selected.borrow(), Some(("a ".len(), "a цитата".len())));
+    assert!(!robot.find_by_text("Copy").exists());
+    assert!(!robot.find_by_text("Quote").exists());
+}
+
+#[test]
+fn a_long_press_selects_clickable_text_without_opening_it_or_its_parent() {
+    let clicks = Rc::new(std::cell::Cell::new(0));
+    let seen = Rc::clone(&clicks);
+    let mut robot = cranpose_testing::robot::create_headless_robot_test(360, 560, move || {
+        let parent = Rc::clone(&seen);
+        let link = Rc::clone(&seen);
+        Column(
+            Modifier::empty().clickable(move |_| parent.set(parent.get() + 1)),
+            ColumnSpec::default(),
+            move || {
+                cranpose_ui::Spacer(Modifier::empty().height(130.0));
+                let link = Rc::clone(&link);
+                SelectionContainer(Modifier::empty(), move || {
+                    let link = Rc::clone(&link);
+                    cranpose_ui::widgets::ClickableText(
+                        "select this link",
+                        Modifier::empty(),
+                        TextStyle::default(),
+                        move |_| link.set(link.get() + 1),
+                    );
+                    SelectionContainer(Modifier::empty(), || {
+                        Text("plain body", Modifier::empty(), TextStyle::default());
+                    });
+                });
+            },
+        );
+    });
+    hold_word(&mut robot, "plain body");
+    robot.find_by_text("Copy").assert_exists();
+    assert_eq!(clicks.get(), 0);
+    hold_word(&mut robot, "select this link");
+    robot.find_by_text("Copy").assert_exists();
+    assert_eq!(clicks.get(), 0);
+}

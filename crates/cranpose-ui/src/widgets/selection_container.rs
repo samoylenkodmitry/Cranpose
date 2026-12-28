@@ -80,6 +80,30 @@ pub(crate) fn current_selection_registrar() -> Option<SelectionRegistrar> {
 /// ```
 #[composable]
 pub fn SelectionContainer(modifier: Modifier, content: impl FnMut() + 'static) {
+    SelectableContent(modifier, None, content);
+}
+
+/// Adds application actions to the same menu as Copy and Select All.
+/// The builder receives the current byte offsets, including reversed selections.
+/// Cranpose closes the selection before invoking an action. Secondary clicks
+/// and keyboard menu requests use this menu too.
+#[composable]
+pub fn SelectionContainerWithActions(
+    modifier: Modifier,
+    actions: impl Fn(TextSelection) -> Vec<TextMenuItem> + 'static,
+    content: impl FnMut() + 'static,
+) {
+    SelectableContent(modifier, Some(Rc::new(actions)), content);
+}
+
+type SelectionActions = Rc<dyn Fn(TextSelection) -> Vec<TextMenuItem>>;
+
+#[composable(no_skip)]
+fn SelectableContent(
+    modifier: Modifier,
+    actions: Option<SelectionActions>,
+    content: impl FnMut() + 'static,
+) {
     let selection = rememberMutableStateOf(|| None::<TextSelection>);
     let menu = rememberMutableStateOf(|| None);
     let direct_manipulation = rememberMutableStateOf(|| false);
@@ -89,15 +113,18 @@ pub fn SelectionContainer(modifier: Modifier, content: impl FnMut() + 'static) {
     let gesture = {
         let registrar = registrar.clone();
         remember(move || {
-            Rc::new(SelectionGesture::new(
-                registrar,
+            let gesture = Rc::new(SelectionGesture::new(
+                registrar.clone(),
                 frame_clock,
                 menu,
                 direct_manipulation,
-            ))
+            ));
+            registrar.bind_gesture(&gesture);
+            gesture
         })
         .with(Rc::clone)
     };
+    gesture.custom_menu.set(actions.is_some());
     {
         let gesture = Rc::clone(&gesture);
         crate::UnhandledKeyEvents(move |event| gesture.on_key(event));
@@ -124,7 +151,7 @@ pub fn SelectionContainer(modifier: Modifier, content: impl FnMut() + 'static) {
     }
     if let Some(place) = menu.get() {
         let menu_visible = drag_pos.get().is_none();
-        selection_menu(&registrar, &gesture, place, menu_visible);
+        selection_menu(&registrar, &gesture, place, menu_visible, actions);
     }
 }
 
@@ -245,6 +272,12 @@ async fn select_with_pointer(scope: PointerInputScope, gesture: Rc<SelectionGest
         .await_pointer_event_scope(|events| async move {
             loop {
                 let event = events.await_pointer_event().await;
+                // Clickable text can see the release before its selection container.
+                if event.kind == PointerEventKind::Up && gesture.owns_release() {
+                    gesture.on_up();
+                    event.consume();
+                    continue;
+                }
                 if event.is_consumed() {
                     if event.kind == PointerEventKind::Up {
                         gesture.on_cancel();
@@ -276,6 +309,7 @@ fn selection_menu(
     gesture: &Rc<SelectionGesture>,
     place: MenuPlace,
     visible: bool,
+    actions: Option<SelectionActions>,
 ) {
     let line = registrar.first_highlight_in_window();
     let mut items = Vec::new();
@@ -291,6 +325,20 @@ fn selection_menu(
                 }
             },
         ));
+    }
+    if line.is_some()
+        && let Some(actions) = actions
+        && let Some(selection) = registrar.selection()
+    {
+        for item in actions(selection) {
+            let owner = Rc::clone(gesture);
+            items.push(TextMenuItem::new(item.label, move || {
+                if owner.accepts(selection) {
+                    owner.dismiss();
+                    (item.action)();
+                }
+            }));
+        }
     }
     if registrar.leaves_out() {
         let (everything, gesture) = (registrar.clone(), Rc::clone(gesture));

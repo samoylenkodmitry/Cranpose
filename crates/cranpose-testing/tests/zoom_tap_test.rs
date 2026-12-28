@@ -108,3 +108,25 @@ fn a_press_that_moved_past_the_drag_threshold_is_not_the_first_tap() {
         "a drag that ended in place is no tap, so the next tap is not a double tap"
     );
 }
+
+#[test]
+fn a_fitted_photo_zooms_at_the_tap_and_keeps_the_short_axis_centered() {
+    use cranpose_ui::Size;
+
+    let (mut shell, state) = zoomable_shell();
+    state.set_content_bounds(Size::new(320.0, 200.0), Size::new(320.0, 80.0));
+    state.set_double_tap_scale(2.0);
+    tap(&mut shell, 80.0, 105.0, 1000);
+    tap(&mut shell, 80.0, 105.0, 1200);
+    assert_eq!(state.scale_non_reactive(), 2.0);
+    assert_eq!(state.offset_non_reactive(), Point::new(-80.0, -100.0));
+    state.apply_transform(Point::new(0.0, 0.0), Point::new(-1000.0, 1000.0), 1.0);
+    assert_eq!(state.offset_non_reactive(), Point::new(-320.0, -100.0));
+    state.apply_transform(Point::new(0.0, 0.0), Point::new(16.0, 0.0), 1.0);
+    assert_eq!(state.offset_non_reactive(), Point::new(-304.0, -100.0));
+    state.set_content_bounds(Size::new(200.0, 320.0), Size::new(200.0, 50.0));
+    assert_eq!(state.offset_non_reactive(), Point::new(-200.0, -160.0));
+    tap(&mut shell, 40.0, 100.0, 2000);
+    tap(&mut shell, 40.0, 100.0, 2200);
+    assert!(!state.is_transformed());
+}
