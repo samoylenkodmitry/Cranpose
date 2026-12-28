@@ -27,6 +27,10 @@ use crate::{
     word_split::{SpaceCut, WordSplit, word_split},
 };
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[path = "shaper/short_ascii.rs"]
+mod short_ascii;
+
 /// Shapes items with HarfRust. Keeps, for each typeface instance it met, the
 /// shaping font and its shape plans, the words it shaped where the font lets
 /// words shape apart, and one glyph buffer for every call.
@@ -51,6 +55,10 @@ pub struct Shaper {
     // lack them.
     ink_reach: InkReach,
     synthesized: SynthesizedStyle,
+    // Bumped whenever `faces` or any face's `plain` indices are removed or
+    // cleared so external short-ASCII caches validate indices in one compare.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    plan_epoch: usize,
 }
 
 struct ShapingFace {
@@ -145,6 +153,8 @@ impl Default for Shaper {
             pieces: Vec::new(),
             ink_reach: InkReach::Within,
             synthesized: SynthesizedStyle::default(),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+            plan_epoch: 0,
         }
     }
 }
@@ -319,6 +329,8 @@ impl Shaper {
             uses: _,
             made: _,
             most_plan_bytes: _,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+                plan_epoch: _,
         } = self;
         let (direction, script, language) =
             settings.unwrap_or_else(|| shaping_settings(features, item, span));
@@ -388,12 +400,14 @@ impl Shaper {
         script: Option<ShapingScript>,
         language: Option<&Language>,
     ) -> usize {
-        let features = &self.features;
         let used = face;
-        let face = &mut self.faces[face];
-        if face.plans.len() == KEPT_PLANS {
-            face.forget_oldest_plan();
+        let evicted_plan = self.faces[face].plans.len() == KEPT_PLANS;
+        if evicted_plan {
+            self.faces[face].forget_oldest_plan();
+            self.plans_moved();
         }
+        let features = &self.features;
+        let face = &mut self.faces[face];
         let key = face.plan_key(direction, script, language, features);
         let plain = face.plan_glyphs(direction, script, features);
         face.push_plan(direction, script, language, features, (plain, key));
@@ -422,6 +436,15 @@ impl Shaper {
             let oldest = &mut self.faces[oldest];
             bytes -= oldest.plan_bytes();
             oldest.forget_plans();
+            self.plans_moved();
+        }
+    }
+
+    #[inline]
+    fn plans_moved(&mut self) {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        {
+            self.plan_epoch = self.plan_epoch.wrapping_add(1);
         }
     }
 
@@ -438,6 +461,7 @@ impl Shaper {
         self.faces.clear();
         self.uses.clear();
         self.most_plan_bytes = KEPT_PLAN_BYTES;
+        self.plans_moved();
     }
 
     // The index of the shaping face for `typeface` at `weight` and `style`,
@@ -472,6 +496,7 @@ impl Shaper {
             let oldest = oldest.unwrap_or(0);
             self.faces.remove(oldest);
             self.uses.remove(oldest);
+            self.plans_moved();
         }
         self.made += 1;
         // The next item of each face searches its plans, which notes that the

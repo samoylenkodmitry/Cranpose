@@ -60,6 +60,22 @@ impl RecordChain {
         Rc::clone(&self.records.borrow()[0])
     }
 
+    // Marks the state as one that waits for a cleanup, and reports whether it
+    // did not wait before. Any record of the chain may hold the mark, because
+    // a write puts another record at the head.
+    pub(crate) fn mark_awaiting_cleanup(&self) -> bool {
+        let records = self.records.borrow();
+        let waits = records.iter().any(|record| record.awaits_cleanup.get());
+        records[0].awaits_cleanup.set(true);
+        !waits
+    }
+
+    pub(crate) fn clear_awaiting_cleanup(&self) {
+        for record in self.records.borrow().iter() {
+            record.awaits_cleanup.set(false);
+        }
+    }
+
     pub(crate) fn prepend(&self, record: Rc<StateRecord>) {
         self.records.borrow_mut().insert(0, record);
     }

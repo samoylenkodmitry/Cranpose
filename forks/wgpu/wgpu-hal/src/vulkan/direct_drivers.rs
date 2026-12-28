@@ -25,6 +25,7 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 use ash::vk;
@@ -102,7 +103,7 @@ pub(super) struct DirectDrivers {
     infos: Vec<vk::DirectDriverLoadingInfoLUNARG<'static>>,
     /// The instance extensions the drivers offer.
     pub(super) extensions: Vec<vk::ExtensionProperties>,
-    // The code behind `infos`, loaded while an instance made with them lives.
+    // These libraries own the function pointers in `infos` for the process lifetime.
     _libraries: Vec<libloading::Library>,
 }
 
@@ -110,7 +111,7 @@ impl DirectDrivers {
     /// The installed hardware drivers that find a device, when a software
     /// driver is installed too and the loader of `loader_version` takes each
     /// of them directly.
-    pub(super) fn find(loader_version: u32) -> Option<Self> {
+    pub(super) fn find(loader_version: u32) -> Option<&'static Self> {
         if loader_version < FIRST_LOADER
             || THROUGH_LOADER.load(Ordering::Relaxed)
             || elevated()
@@ -121,6 +122,14 @@ impl DirectDrivers {
         {
             return None;
         }
+
+        // The loader's lock does not cover our driver calls. Concurrent probes
+        // can crash the driver even when discovery falls back to the loader.
+        static DRIVERS: OnceLock<Option<DirectDrivers>> = OnceLock::new();
+        DRIVERS.get_or_init(Self::discover).as_ref()
+    }
+
+    fn discover() -> Option<Self> {
         let libraries = driver_libraries();
         let pci_vendors = pci_display_vendors(Path::new(PCI_DEVICES_DIR));
         let candidates = select_hardware_libraries(&libraries, pci_vendors.as_deref())?;

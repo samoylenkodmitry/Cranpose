@@ -295,15 +295,19 @@ impl LayoutCells {
         // A node the running pass cleared while it was placed changes
         // nothing the scene draws by being placed again, and its clear
         // noted it to the semantics log in this pass.
-        let newly_placed = !was_placed
-            && !context
-                .placement_pass()
-                .restore(current & PLACEMENT_PASS_MASK);
+        let newly_placed = if was_placed {
+            false
+        } else {
+            let cleared_in = current & PLACEMENT_PASS_MASK;
+            cleared_in == 0 || !context.placement_pass().restore(cleared_in)
+        };
         let moved = self.position.replace(position) != position;
         if !moved && was_placed {
             return;
         }
-        self.state.set(current | STATE_PLACED_BIT);
+        if !was_placed {
+            self.state.set(current | STATE_PLACED_BIT);
+        }
         if let Some(id) = node_id {
             if newly_placed {
                 context.semantics_layout.record(id);

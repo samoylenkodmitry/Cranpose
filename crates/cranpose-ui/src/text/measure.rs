@@ -9,8 +9,8 @@ use cranpose_core::collections::pass_aged::{IDLE_PASSES, PassAgedCache};
 use cranpose_text::HyphenationDictionary;
 use cranpose_text::{
     AdvanceRounding, CachedBody, FontExtent, FontFamily, FontFamilyResolver, FontRequest,
-    FontStyle, FontWeight, LayoutInput, MultiParagraphInput, ParagraphIntrinsics, RenderString,
-    Retired, TextLayout, TextLayoutBody, TextLayouter, paragraph_line_box,
+    FontStyle, FontWeight, HashedPlainStr, LayoutInput, MultiParagraphInput, ParagraphIntrinsics,
+    RenderString, Retired, TextLayout, TextLayoutBody, TextLayouter, paragraph_line_box,
 };
 use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom};
 
@@ -353,6 +353,10 @@ impl TextService {
         self.retired_strings.borrow_mut().plain(text)
     }
 
+    fn plain_hashed(&self, text: HashedPlainStr<'_>) -> AnnotatedString {
+        self.retired_strings.borrow_mut().plain_hashed(text)
+    }
+
     // `plain_text` of a string the caller gives up, which keeps its own room
     // when no retired one is free.
     pub(crate) fn plain_string(&self, text: String) -> AnnotatedString {
@@ -363,7 +367,7 @@ impl TextService {
     pub(crate) fn plain_text_initial(&self, text: &str) -> AnnotatedString {
         self.plain_strings
             .borrow_mut()
-            .intern(text, || self.plain_text(text))
+            .intern(text, |hashed| self.plain_hashed(hashed))
     }
 
     pub(crate) fn plain_string_initial(&self, text: String) -> AnnotatedString {
@@ -487,6 +491,48 @@ impl TextService {
         units: TextUnits,
         op: SingleLayoutOp<'_>,
     ) -> Option<TextLayout> {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        let op = match op {
+            SingleLayoutOp::New(None) => {
+                if let Some(req) = super::short_ascii::try_request(
+                    text,
+                    style,
+                    frame,
+                    units,
+                    self.static_advances.get(),
+                ) {
+                    let fonts = self.fonts.borrow();
+                    if let Some(layout) = self
+                        .layouter
+                        .borrow_mut()
+                        .try_layout_short_plain_ascii(&req, &fonts)
+                    {
+                        return Some(layout);
+                    }
+                }
+                SingleLayoutOp::New(None)
+            }
+            SingleLayoutOp::Into(layout) => {
+                if let Some(req) = super::short_ascii::try_request(
+                    text,
+                    style,
+                    frame,
+                    units,
+                    self.static_advances.get(),
+                ) {
+                    let fonts = self.fonts.borrow();
+                    if self
+                        .layouter
+                        .borrow_mut()
+                        .try_layout_short_plain_ascii_into(&req, &fonts, layout)
+                    {
+                        return None;
+                    }
+                }
+                SingleLayoutOp::Into(layout)
+            }
+            SingleLayoutOp::New(Some(shaped)) => SingleLayoutOp::New(Some(shaped)),
+        };
         self.with_input(
             text,
             style,

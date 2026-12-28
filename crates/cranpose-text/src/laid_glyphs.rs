@@ -1,5 +1,7 @@
 use std::{ops::Range, sync::Arc};
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+use crate::shaped_glyphs::BreakBefore;
 use crate::{
     glyph_id::GlyphId,
     index_range::widen,
@@ -8,7 +10,7 @@ use crate::{
 
 // Inline capacity for short runs (short labels or numbers) so they stay
 // inside `Arc<LayoutBody>` with no second `Arc<[PackedGlyph]>` allocation.
-const INLINE_GLYPHS: usize = 6;
+pub(crate) const INLINE_GLYPHS: usize = 6;
 
 // A layout's glyphs when at least one glyph draws off its pen.
 #[derive(Clone, Debug)]
@@ -106,8 +108,24 @@ fn takes_room(room: usize, count: usize) -> bool {
 pub(crate) struct CompactGlyph(u32);
 
 impl CompactGlyph {
-    const ZERO: Self = Self(0);
+    pub(crate) const ZERO: Self = Self(0);
     const ADVANCE_BITS: u32 = 0x7FFF << 16;
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn try_pack_plain(id: u16, advance: i32, before: BreakBefore) -> Option<Self> {
+        if advance.cast_unsigned().wrapping_add(1 << 14) >> 15 != 0 {
+            return None;
+        }
+        let flag = match before {
+            BreakBefore::Safe => 0,
+            BreakBefore::Unsafe => 1 << 31,
+        };
+        let id_bits = u32::from(id) | flag;
+        Some(Self(
+            id_bits | (advance.cast_unsigned() << 16) & Self::ADVANCE_BITS,
+        ))
+    }
 
     #[inline]
     pub(crate) fn id(self) -> GlyphId {
@@ -263,6 +281,26 @@ impl<'a> RunGlyphs<'a> {
 }
 
 impl LaidGlyphs {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn from_inline(
+        glyphs: [CompactGlyph; INLINE_GLYPHS],
+        clusters: [u8; INLINE_GLYPHS],
+        len: u8,
+    ) -> Self {
+        Self::Plain(Glyphs::Inline {
+            glyphs,
+            clusters,
+            len,
+        })
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn is_packed(&self) -> bool {
+        matches!(self, Self::Plain(Glyphs::Packed { .. }))
+    }
+
     fn try_inline(shaped: &ShapedGlyphs) -> Option<Glyphs> {
         let len = u8::try_from(shaped.len()).ok()?;
         if shaped.len() > INLINE_GLYPHS {

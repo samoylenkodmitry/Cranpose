@@ -207,10 +207,6 @@ pub struct InstanceShared {
     #[cfg(windows)]
     dxgi_instance: Option<swapchain::DxgiInstance>,
 
-    /// The drivers the instance loaded itself, unloaded after it is destroyed.
-    #[cfg(target_os = "linux")]
-    direct_drivers: Option<direct_drivers::DirectDrivers>,
-
     // The `drop_guard` field must be the last field of this struct so it is dropped last.
     // Do not add new fields after it.
     drop_guard: Option<crate::DropGuard>,
@@ -232,8 +228,6 @@ impl fmt::Debug for InstanceShared {
             swapchain_kind,
             #[cfg(windows)]
                 dxgi_instance: _,
-            #[cfg(target_os = "linux")]
-                direct_drivers: _,
             drop_guard: _,
         } = self;
         f.debug_struct("InstanceShared")

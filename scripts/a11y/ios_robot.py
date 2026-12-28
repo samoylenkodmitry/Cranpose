@@ -42,22 +42,28 @@ STEP_SECONDS = 300
 # macm3 a simulator process that opens a file on the external volume, where the runners work, can
 # stop at a privacy dialog of that host.
 SCRATCH_ROOT = '/Users/Shared'
+TESTS_FOLDER = Path(__file__).resolve().parents[2] / 'apps/liquid-reference/LiquidReferenceTests'
 
 
 class Suite(NamedTuple):
     """The tests of one class and the device that they run on."""
 
     test_class: str
-    tests: int
     device_type: str
     loses_the_gpu: bool
 
+    @property
+    def tests(self):
+        """How many tests the class has, so that a run which left one out fails."""
+        source = (TESTS_FOLDER / f'{self.test_class}.swift').read_text(encoding='utf-8')
+        return len(re.findall(r'^\s*func test\w*\(', source, re.MULTILINE))
+
 
 SUITES = {
-    'touch': Suite('AccessibilityRobotTests', 8,
+    'touch': Suite('AccessibilityRobotTests',
                    'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro', loses_the_gpu=True),
     # An iPhone has no pointer.
-    'pointer': Suite('PointerRobotTests', 1,
+    'pointer': Suite('PointerRobotTests',
                      'com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-16GB', loses_the_gpu=False),
 }
 

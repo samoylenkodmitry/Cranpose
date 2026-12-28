@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use cranpose_text::{AnnotatedString, RenderString};
+use cranpose_text::{AnnotatedString, HashedPlainStr, RenderString};
 
 const SHORT_PLAIN_BUCKETS: usize = 2048;
 const SHORT_PLAIN_IDLE_PASSES: u64 = 30;
-pub(super) const SHORT_PLAIN_MAX_BYTES: usize = 15;
+pub(crate) const SHORT_PLAIN_MAX_BYTES: usize = 15;
 
 // Two-way direct-mapped table that shares short plain strings created within
 // initial node construction. Unshared entries clear on `begin_pass` so dynamic
@@ -70,21 +70,27 @@ impl ShortPlainInterner {
     pub(super) fn intern(
         &mut self,
         text: &str,
-        create: impl FnOnce() -> AnnotatedString,
+        create: impl FnOnce(HashedPlainStr<'_>) -> AnnotatedString,
     ) -> AnnotatedString {
-        if text.is_empty() || text.len() > SHORT_PLAIN_MAX_BYTES {
-            return create();
+        if text.is_empty() {
+            return AnnotatedString::default();
+        }
+        let hashed = HashedPlainStr::new(text);
+        if text.len() > SHORT_PLAIN_MAX_BYTES {
+            return create(hashed);
         }
         self.idle_passes = 0;
         let table = self.table.get_or_insert_with(InternTable::new);
-        let index = bucket_index(text);
+        let hash = hashed.render_hash();
+        let mixed = hash ^ (hash >> 32);
+        let index = usize::try_from(mixed & (SHORT_PLAIN_BUCKETS as u64 - 1)).unwrap_or(0);
         let bucket = &mut table.buckets[index];
         for shared in bucket.iter().flatten() {
-            if shared.text() == text {
+            if shared.render_hash() == hash && shared.text() == text {
                 return AnnotatedString::from(Arc::clone(shared));
             }
         }
-        let created = create();
+        let created = create(hashed);
         let victim = match (&bucket[0], &bucket[1]) {
             (None, _) => 0,
             (_, None) => 1,
@@ -111,13 +117,4 @@ impl ShortPlainInterner {
     pub(super) fn clear(&mut self) {
         self.table = None;
     }
-}
-
-#[inline]
-fn bucket_index(text: &str) -> usize {
-    use std::hash::Hasher;
-
-    let mut hasher = cranpose_ui_graphics::FxHasher::default();
-    hasher.write(text.as_bytes());
-    usize::try_from(hasher.finish() & (SHORT_PLAIN_BUCKETS as u64 - 1)).unwrap_or(0)
 }
