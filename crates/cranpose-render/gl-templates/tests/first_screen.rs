@@ -3,7 +3,7 @@ use cranpose_gl_templates::{
 };
 use cranpose_ui_graphics::framework_shaders::{MODULES, RUNTIME_MODULES, SOURCES_KEY};
 
-const BLIT: &str = "1080x2340|app|BLIT|blit_vs|blit_fs|BLIT_UNMASKED_NEAREST=1";
+const BLIT: &str = "1080x2340|app|BLIT|blit_vs|blit_fs|";
 
 // The source of `modules` in a debug build.
 fn long_names(modules: &[(&str, Vec<Template>)]) -> String {
@@ -70,7 +70,7 @@ fn the_file_names_its_shaders_its_canvas_and_the_sizes_of_each_program() {
             format!("cranpose-first-screen-glsl/3/{SOURCES_KEY}").as_str(),
             "app",
             "1",
-            "BLIT|blit_vs|blit_fs|BLIT_UNMASKED_NEAREST=1",
+            "BLIT|blit_vs|blit_fs|",
             "1080x2340 2560x1600",
         ]
     );

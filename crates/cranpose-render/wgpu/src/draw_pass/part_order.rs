@@ -1,10 +1,11 @@
-use std::iter::Peekable;
+use std::{iter::Peekable, ops::Range};
 
 use super::{
     batch::{Batch, PassCmds},
+    pass_segment::PassSegments,
     tracked_pass::DrawKind,
 };
-use crate::scissor::target_rects_overlap;
+use crate::{effect_renderer::PreparedCompositeDraw, scissor::target_rects_overlap};
 
 // How many batches are put in order together.
 const WINDOW: usize = u64::BITS as usize;
@@ -46,6 +47,28 @@ pub(super) fn joined_shadows<'a>(
         end = instances.end;
     }
     end
+}
+
+// Takes from `order` the layers of `texture` that the draw of `layer` can copy
+// too, whose instances follow its own, and returns the instances of them all.
+pub(super) fn joined_layers<'a>(
+    order: &mut Peekable<impl Iterator<Item = &'a Batch>>,
+    (layer, texture): (&PreparedCompositeDraw, &wgpu::BindGroup),
+    segments: PassSegments<'_>,
+) -> Range<u32> {
+    let Some(start) = layer.texels() else {
+        return 0..1;
+    };
+    let mut end = start + 1;
+    while let Some(_joined) = order.next_if(|next| {
+        matches!(next, Batch::Composite(slot, more)
+            if more.texels() == Some(end)
+                && layer.draws_with(more)
+                && slot.bind_group(segments).is_ok_and(|group| group == texture))
+    }) {
+        end += 1;
+    }
+    start..end
 }
 
 struct DrawOrder<'a> {

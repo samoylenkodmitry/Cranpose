@@ -190,10 +190,12 @@ impl ShaderModuleBundle {
         self
     }
 
-    /// Registers every fixed rendering shader in
-    /// [`cranpose_ui_graphics::framework_shaders::MODULES`].
+    /// Registers every fixed rendering shader:
+    /// [`cranpose_ui_graphics::framework_shaders::MODULES`] and
+    /// [`cranpose_ui_graphics::framework_shaders::MODULES_WITHOUT_WEBGL`].
     pub fn add_framework_fixed_shaders(&mut self) -> &mut Self {
-        for (name, source) in framework_shaders::MODULES {
+        let every_backend = framework_shaders::MODULES.into_iter();
+        for (name, source) in every_backend.chain(framework_shaders::MODULES_WITHOUT_WEBGL) {
             self.add(name, source);
         }
         self
@@ -202,7 +204,7 @@ impl ShaderModuleBundle {
     /// Registers Cranpose's built-in fixed core modules and their finite
     /// override-specialized stages (`IMAGE`, `GLYPH_ATLAS`, `RRECT_SHADOW`,
     /// `LIQUID_GLASS_INTERIOR`, `OFFSET`, `OUTPUT_CONVERSION`, `MESH_FALLBACK`,
-    /// `INSTANT`, `MESH_SURFACE`, `BLIT`, `PROJECTIVE_BLIT`, and `BLUR`
+    /// `INSTANT`, `MESH_SURFACE`, `BLIT`, `TEXEL_BLIT`, `PROJECTIVE_BLIT`, and `BLUR`
     /// kernel/downsample/mean variants).
     pub fn add_framework_fixed_core_shaders(&mut self) -> &mut Self {
         for (name, source) in [
@@ -210,6 +212,7 @@ impl ShaderModuleBundle {
             ("GLYPH_ATLAS", framework_shaders::GLYPH_ATLAS_WGSL),
             ("RRECT_SHADOW", framework_shaders::RRECT_SHADOW_WGSL),
             ("OFFSET", framework_shaders::OFFSET_WGSL),
+            ("TEXEL_BLIT", framework_shaders::TEXEL_BLIT_WGSL),
             (
                 "OUTPUT_CONVERSION",
                 framework_shaders::OUTPUT_CONVERSION_WGSL,
@@ -252,14 +255,12 @@ impl ShaderModuleBundle {
             );
         }
 
-        for (name, value) in [("BLIT_GENERAL", 0.0), ("BLIT_UNMASKED_NEAREST", 1.0)] {
-            self.add_specialized_entries(
-                name,
-                framework_shaders::BLIT_WGSL,
-                &[("BLIT_UNMASKED_NEAREST", value)],
-                &["blit_vs", "blit_fs"],
-            );
-        }
+        self.add_specialized_entries(
+            "BLIT",
+            framework_shaders::BLIT_WGSL,
+            &[],
+            &["blit_vs", "blit_fs"],
+        );
 
         for (name, texels, rounded) in [
             ("PROJECTIVE_BLIT_FILTERED", 0.0, 0.0),

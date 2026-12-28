@@ -255,6 +255,7 @@ impl BundleCollector {
     fn new() -> Self {
         let framework_fixed_hashes: FxHashSet<u64> = framework_shaders::MODULES
             .iter()
+            .chain(&framework_shaders::MODULES_WITHOUT_WEBGL)
             .map(|(_, wgsl)| runtime_shader_source_hash(wgsl))
             .collect();
         let mut runtime_sources: FxHashMap<u64, String> = FxHashMap::default();

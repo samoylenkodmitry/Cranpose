@@ -7,6 +7,9 @@ use std::{
 use cranpose_shader_precompile::{CompiledStageKind, PrecompileTarget, ShaderModuleBundle};
 use cranpose_ui_graphics::framework_shaders;
 
+const FRAMEWORK_MODULES: usize =
+    framework_shaders::MODULES.len() + framework_shaders::MODULES_WITHOUT_WEBGL.len();
+
 const COMPUTE_WGSL: &str = "
 @group(0) @binding(0) var<storage, read_write> out_buf: array<u32>;
 @compute @workgroup_size(1)
@@ -40,7 +43,7 @@ fn compiles_all_framework_fixed_modules_and_compute_to_spirv() {
 
     assert_eq!(
         compiled.len(),
-        framework_shaders::MODULES.len() + 1,
+        FRAMEWORK_MODULES + 1,
         "output count must match registered modules"
     );
     for module in &compiled {
@@ -125,8 +128,8 @@ fn compiles_all_framework_fixed_modules_to_web_wgsl() {
 
     assert_eq!(
         compiled.len(),
-        framework_shaders::MODULES.len(),
-        "output count must match framework MODULES"
+        FRAMEWORK_MODULES,
+        "output count must match the framework's modules"
     );
     for module in &compiled {
         let wgsl = module

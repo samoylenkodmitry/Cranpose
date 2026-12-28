@@ -124,7 +124,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                     depth: place.map(crate::render::pass_order_depth),
                 };
                 let (fx, dev) = (&mut renderer.effect_renderer, &renderer.device);
-                let prepared = fx.prepare_composite_draw(self.recorder, dev, self.load_op, &item);
+                let to = (&mut *self.recorder, &mut *scratch.layers);
+                let prepared = fx.prepare_composite_draw(to, dev, self.load_op, &item);
                 let stand_in = fx.composite_stand_in(dev, &prepared);
                 let (inst, layer) = (
                     &mut scratch.instant,
@@ -134,11 +135,11 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                     let texels = LayerTexels::new(&composite.source, *source_viewport);
                     inst.lay_composite(composite.dest, texels, *alpha)
                 });
-                scratch.composite_draws += u32::from(pushed);
+                scratch.has_composite |= pushed;
             }
             ResolvedCompositeKind::Shader { .. } => {
                 let ok = self.shader_item(renderer, (slot, composite), (dest, scissor, offset))?;
-                scratch.composite_draws += u32::from(ok);
+                scratch.has_composite |= ok;
             }
             ResolvedCompositeKind::Projective {
                 dest,
