@@ -35,7 +35,10 @@ where
     // so an app without a field does not carry it.
     pub(crate) fn reveal_caret(&mut self) {
         if let Some(reveal) = self.app.app_context.due_caret_reveal() {
-            reveal(self);
+            // The table of a borrowed shell holds no code that drops a shell,
+            // which nothing here calls: 6 KB of an ESP32 image.
+            let mut shell = self;
+            reveal(&mut shell);
         }
     }
 

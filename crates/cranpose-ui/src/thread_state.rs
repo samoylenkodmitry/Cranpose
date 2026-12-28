@@ -117,10 +117,10 @@ pub(crate) struct UiThreadState {
     pub(crate) spare_modifier_slices: Cell<Option<Rc<ModifierNodeSlices>>>,
     pub(crate) recent_policies: RecentPolicies,
     // Indexed slab with free list for sparse `ColdMeasurement` payloads.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_pointer_width = "64")]
     pub(crate) cold_measurements: RefCell<crate::widgets::nodes::ColdMeasurements>,
     // Chunked slab for plain `TextModifierNode` entries in single-node chains.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     pub(crate) text_node_slab: RefCell<crate::text_modifier_node::TextNodeSlab>,
     // The parts every layout node shell of the thread shares.
     pub(crate) shell_parts: OnceCell<Rc<crate::widgets::nodes::LayoutParts>>,
@@ -165,9 +165,9 @@ impl UiThreadState {
             empty_slices: OnceCell::new(),
             spare_modifier_slices: Cell::new(None),
             recent_policies: RecentPolicies::new(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(target_pointer_width = "64")]
             cold_measurements: RefCell::new(crate::widgets::nodes::ColdMeasurements::new()),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
             text_node_slab: RefCell::new(crate::text_modifier_node::TextNodeSlab::new()),
             shell_parts: OnceCell::new(),
             node_densities_fast: [Cell::new(None), Cell::new(None)],

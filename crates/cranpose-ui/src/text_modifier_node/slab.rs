@@ -4,10 +4,10 @@
 use std::{cell::Ref, fmt};
 
 use cranpose_foundation::NodeHandle;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub(crate) use native::{TextChunk, TextNodeSlab, TextSlabHandle, alloc_slab_text_node};
-#[cfg(target_arch = "wasm32")]
-pub(crate) use wasm_stub::{TextChunk, TextSlabHandle};
+#[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
+pub(crate) use without_slab::{TextChunk, TextSlabHandle};
 
 use super::TextModifierNode;
 
@@ -40,7 +40,7 @@ impl TextPreparedLayoutHandle {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 mod native {
     use std::{
         any::Any,
@@ -419,8 +419,8 @@ mod native {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-mod wasm_stub {
+#[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
+mod without_slab {
     use std::{
         cell::{Ref, RefCell},
         fmt,

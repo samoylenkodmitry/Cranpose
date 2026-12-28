@@ -110,7 +110,22 @@ impl<'a> DirectFlexChildren<'a> for &'a [Rc<LayoutParts>] {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+// One copy of the measure for the boards, whose images and instruction caches
+// are small.
+#[cfg(target_os = "espidf")]
+impl<'a> DirectFlexChildren<'a> for ChildStates<'a> {
+    #[inline]
+    fn len(&self) -> usize {
+        ChildStates::len(*self)
+    }
+
+    #[inline]
+    fn child(&self, index: usize) -> &'a Rc<LayoutParts> {
+        self.at(index)
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 impl<'a> DirectFlexChildren<'a> for [&'a Rc<LayoutParts>; 2] {
     #[inline]
     fn len(&self) -> usize {
@@ -257,6 +272,15 @@ impl FlexMeasurePolicy {
     ) -> DirectFlexMeasurement {
         let mut hold = None;
         let hold_slot = (ask_hold == AskHold::Compute).then_some(&mut hold);
+        #[cfg(target_os = "espidf")]
+        let (measurement, outcome) = {
+            let mut cursor = DirectFlexCursor {
+                direct,
+                children: direct.children,
+            };
+            self.measure_flex_core(cursor, constraints, &mut cursor, hold_slot)
+        };
+        #[cfg(not(target_os = "espidf"))]
         let (measurement, outcome) = match direct.children {
             ChildStates::Slice(children) => {
                 let mut cursor = DirectFlexCursor { direct, children };

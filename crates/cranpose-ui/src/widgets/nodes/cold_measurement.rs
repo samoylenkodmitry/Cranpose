@@ -1,7 +1,7 @@
 //! What few measurements have: the parts for which a node's cache keeps no
 //! room in place.
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_pointer_width = "64")]
 use std::{cell::Cell, num::NonZeroU32};
 
 use cranpose_ui_layout::{BoundRange, Constraints, ConstraintsHold, HeldIntrinsic, IntrinsicKind};
@@ -50,13 +50,13 @@ pub(super) struct ColdAsked {
 // Indexed slab with a free list for sparse `ColdMeasurement` payloads, keeping
 // `NodeCache` to a 4-byte `Option<NonZeroU32>` slot index with O(1) lookup,
 // update and removal.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_pointer_width = "64")]
 pub(crate) struct ColdMeasurements {
     entries: Vec<Option<ColdMeasurement>>,
     free: Vec<u32>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_pointer_width = "64")]
 impl ColdMeasurements {
     pub(crate) const fn new() -> Self {
         Self {
@@ -152,7 +152,7 @@ impl ColdMeasurement {
     reason = "cold measurement storage and intrinsic cache helpers live beside ColdMeasurement"
 )]
 impl NodeCache {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_pointer_width = "64")]
     #[inline]
     fn read_cold<R>(&self, visit: impl FnOnce(&ColdMeasurement) -> R) -> Option<R> {
         let slot = self.cold_slot.get()?;
@@ -166,7 +166,7 @@ impl NodeCache {
         .flatten()
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(not(target_pointer_width = "64"))]
     #[inline]
     fn read_cold<R>(&self, visit: impl FnOnce(&ColdMeasurement) -> R) -> Option<R> {
         let cold = self.cold.take()?;
@@ -175,7 +175,7 @@ impl NodeCache {
         Some(result)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_pointer_width = "64")]
     #[inline]
     fn mutate_existing_cold(&self, f: impl FnOnce(&mut ColdMeasurement)) {
         let Some(slot) = self.cold_slot.get() else {
@@ -190,7 +190,7 @@ impl NodeCache {
         });
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(not(target_pointer_width = "64"))]
     #[inline]
     fn mutate_existing_cold(&self, f: impl FnOnce(&mut ColdMeasurement)) {
         if let Some(mut cold) = self.cold.take() {
@@ -199,7 +199,7 @@ impl NodeCache {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_pointer_width = "64")]
     #[inline]
     fn mutate_or_alloc_cold(&self, f: impl FnOnce(&mut ColdMeasurement)) {
         let _: Option<()> = crate::thread_state::try_with(|state| {
@@ -209,7 +209,7 @@ impl NodeCache {
         });
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(not(target_pointer_width = "64"))]
     #[inline]
     fn mutate_or_alloc_cold(&self, f: impl FnOnce(&mut ColdMeasurement)) {
         let mut cold = self.cold.take().unwrap_or_default();
@@ -217,7 +217,7 @@ impl NodeCache {
         self.cold.set(Some(cold));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_pointer_width = "64")]
     #[cold]
     #[inline(never)]
     fn remove_cold_slot(&self) {
@@ -228,7 +228,7 @@ impl NodeCache {
         });
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_pointer_width = "64")]
     #[inline]
     pub(crate) fn clear_cold(&self) {
         if self.cold_slot.get().is_some() {
@@ -236,7 +236,7 @@ impl NodeCache {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(not(target_pointer_width = "64"))]
     #[inline]
     pub(crate) fn clear_cold(&self) {
         self.cold.set(None);
