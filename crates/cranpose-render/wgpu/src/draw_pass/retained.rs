@@ -256,11 +256,23 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let mark = self.capture_span_mark(scratch);
         let mut compiler = SpanCompiler::start(renderer, self.depth, mark, scratch);
         renderer.text.in_retained_span = true;
+        let compile_viewport = if span.compiled_origin_px.is_some() {
+            let (width, height) = self.target_size();
+            let inv = 1.0 / run.segment.scale;
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: width as f32 * inv,
+                height: height as f32 * inv,
+            }
+        } else {
+            viewport_rect
+        };
         let resume_offset = self.compile_span_ops(
             renderer,
             span_ops,
             run,
-            viewport_rect,
+            compile_viewport,
             (&mut compiler, scratch),
         );
         renderer.text.in_retained_span = false;

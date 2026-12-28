@@ -760,7 +760,8 @@ pub(super) fn try_collect_moving_layer(
         });
         return true;
     }
-    if !bounds_within_viewport(world_reach, retained.viewport, retained.root_scale)
+    if !child.changes().placed_in(context.settings.update)
+        || !bounds_within_viewport(world_reach, retained.viewport, retained.root_scale)
         || context
             .visual_clip
             .is_some_and(|clip| !rect_strictly_within(world_reach, clip, 1.0))
