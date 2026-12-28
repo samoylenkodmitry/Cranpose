@@ -656,9 +656,9 @@ fn a_page_in_motion_keeps_its_frames_and_gets_its_picture() {
 struct Animated {
     // The refresh that showed the first picture.
     first: u32,
-    // How many frames of each second showed the picture that they asked for, and
-    // how many a new one that an earlier frame asked for.
-    pictures: Vec<[u32; 2]>,
+    // How many frames of each second showed the picture that they asked for, how
+    // many a new one that an earlier frame asked for, and how many the page had.
+    pictures: Vec<[usize; 3]>,
     // The frames of the page, and those without the effect.
     frames: usize,
     alone: usize,
@@ -670,17 +670,19 @@ fn animated(gpu: &dyn Fn() -> Gpu, load: Load) -> Animated {
         ..MovingPage::new(gpu(), load)
     });
     let costs = costs_of(3_000);
-    let (mut bands, mut first, mut pictures) = (None, 0, vec![[0; 2]; 8]);
-    for [now, new] in &mut pictures {
+    let (mut bands, mut first, mut pictures) = (None, 0, vec![[0; 3]; 8]);
+    for [now, new, frames] in &mut pictures {
+        let before = moving.frames;
         for _ in 0..60 {
             alone.refresh(None);
             let shown = moving.animate(&costs, &mut bands, first > 0);
-            *now += u32::from(shown == Shown::Now);
-            *new += u32::from(shown == Shown::New);
+            *now += usize::from(shown == Shown::Now);
+            *new += usize::from(shown == Shown::New);
             if shown != Shown::Before && first == 0 {
                 first = moving.refreshes;
             }
         }
+        *frames = moving.frames - before;
     }
     Animated {
         first,
@@ -706,6 +708,15 @@ fn an_animated_effect_follows_each_frame_that_has_room_for_it() {
         load(3.0, 2, 5),
         load(3.0, 2, 12),
         load(7.0, 2, 12),
+        // The frames of these come late for reasons of their own.
+        Load {
+            misses: &[2, 3, 5, 6, 7, 20],
+            ..load(3.0, 1, 0)
+        },
+        Load {
+            misses: &[10, 11, 12, 13],
+            ..load(7.0, 2, 12)
+        },
     ];
     let tells = [None, Some(1), Some(5)].map(|told| told.map(Duration::from_millis));
     for (page, load) in pages.into_iter().enumerate() {
@@ -713,6 +724,10 @@ fn an_animated_effect_follows_each_frame_that_has_room_for_it() {
             .into_iter()
             .flat_map(|told| [2, 5, 10, 20, 40, 100, 300, 1000].map(|ms| (told, ms)))
         {
+            let busy = !load.misses.is_empty();
+            if busy && ms > 10 {
+                continue;
+            }
             let gpu = || Gpu {
                 pass: 0.1,
                 lag: Duration::from_micros(300),
@@ -721,11 +736,13 @@ fn an_animated_effect_follows_each_frame_that_has_room_for_it() {
             };
             let shown = animated(&gpu, load);
             let name = format!("page {page}, told after {told:?}, {ms} ms");
-            let later = &shown.pictures[1..];
+            // The bands tell what the page loses without the effect.
+            let later = &shown.pictures[if busy { 4 } else { 1 }..];
             if ms <= 5 {
-                assert!(shown.first <= 10, "{name}: first at {}", shown.first);
+                let latest = if busy { 20 } else { 10 };
+                assert!(shown.first <= latest, "{name}: first at {}", shown.first);
                 assert!(
-                    later.iter().all(|&[now, _]| now == 60),
+                    later.iter().all(|&[now, _, frames]| now == frames),
                     "{name}: {:?}",
                     shown.pictures
                 );
@@ -733,12 +750,12 @@ fn an_animated_effect_follows_each_frame_that_has_room_for_it() {
                 let latest = if ms <= 100 { 90 } else { 360 };
                 assert!(shown.first <= latest, "{name}: first at {}", shown.first);
                 assert!(
-                    later.iter().flatten().sum::<u32>() > 0,
+                    later.iter().any(|&[now, new, _]| now + new > 0),
                     "{name}: no picture"
                 );
             }
             if ms >= 20 {
-                let whole = shown.pictures.iter().map(|&[now, _]| now).sum::<u32>();
+                let whole = shown.pictures.iter().map(|&[now, ..]| now).sum::<usize>();
                 assert_eq!(whole, 0, "{name}: no frame has room for it");
             }
             // A draw that turns out too long costs some refreshes once. The bands

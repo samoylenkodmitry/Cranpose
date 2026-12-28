@@ -25,6 +25,11 @@ pub(crate) struct WholeDraws {
     pace: Option<Duration>,
     // The last `FRAMES` lost a refresh.
     lost_one: bool,
+    // The last frame drew the effect itself.
+    drew: bool,
+    // How late `FRAMES` come for reasons of the page's own, as the ones without
+    // such a draw tell.
+    usual: Duration,
     // How many frames get no whole draw, and how many after the next loss.
     wait: u32,
     pause: u32,
@@ -38,6 +43,8 @@ impl WholeDraws {
             time: Duration::ZERO,
             pace: None,
             lost_one: false,
+            drew: false,
+            usual: Duration::ZERO,
             wait: 0,
             pause: PAUSE,
         }
@@ -75,11 +82,13 @@ impl WholeDraws {
         }
         let room = self.pace?.min(REFRESH) / 2;
         let time = self.time_of(pixels);
-        (self.wait == 0 && time + before <= room).then_some(time)
+        let whole = self.wait == 0 && time + before <= room;
+        self.drew |= whole;
+        whole.then_some(time)
     }
 
     fn note_frame(&mut self, since: Duration) {
-        let drew_whole = self.wait == 0;
+        let drew_whole = std::mem::take(&mut self.drew);
         self.wait = self.wait.saturating_sub(1);
         self.frames += 1;
         self.time += since;
@@ -87,9 +96,11 @@ impl WholeDraws {
         let pace = self.pace.unwrap_or(PAUSED);
         let late = self.time.saturating_sub(pace * self.frames);
         let ends = self.frames == FRAMES;
-        // A page loses one refresh now and then for reasons of its own.
-        let lost_one = late > pace * 3 / 4;
-        let lost = late > pace * 7 / 4 || (ends && lost_one && self.lost_one);
+        // A page loses one refresh now and then for reasons of its own, and more
+        // on a busy machine.
+        let own = self.usual * 3 / 2;
+        let lost_one = late > own + pace * 3 / 4;
+        let lost = drew_whole && (late > own + pace * 7 / 4 || (ends && lost_one && self.lost_one));
         if !ends && !lost {
             return;
         }
@@ -98,11 +109,16 @@ impl WholeDraws {
         }
         (self.frames, self.time) = (0, Duration::ZERO);
         self.lost_one = lost_one && !lost;
-        if drew_whole && lost {
+        if !drew_whole {
+            self.usual = self.usual.max(late).min(pace * FRAMES / 4);
+        } else if lost {
             self.wait = self.pause;
             self.pause = (self.pause * 2).min(LONGEST_PAUSE);
-        } else if drew_whole && !lost_one {
-            self.pause = self.pause.saturating_sub(FRAMES).max(PAUSE);
+        } else {
+            self.usual -= self.usual.saturating_sub(late) / 32;
+            if !lost_one {
+                self.pause = self.pause.saturating_sub(FRAMES).max(PAUSE);
+            }
         }
     }
 }
