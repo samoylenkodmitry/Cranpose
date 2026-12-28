@@ -884,6 +884,12 @@ the drivers to the loader. On an Intel host with lavapipe and NVIDIA's driver
 installed, the bench app's launch held 20.6 MiB less at rest and 21.3 MiB
 less at its peak.
 
+The first eligible instance probes the drivers once per process. Other
+instances wait for that result because the Vulkan loader's lock does not
+cover these calls. The process keeps the selected libraries loaded so their
+function pointers stay valid after the first instance drops. It also keeps
+a decision to use the loader when the probe finds no suitable drivers.
+
 An X server without DRI3, such as Xvfb, takes frames only from a software
 driver. When no Vulkan adapter of such an instance presents to a window,
 Cranpose calls `vulkan::load_drivers_through_loader`, which makes the
