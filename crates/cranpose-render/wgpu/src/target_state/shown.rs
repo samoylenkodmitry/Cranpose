@@ -722,7 +722,7 @@ impl<'a> ShownSink<'a> {
     ) {
         let prev = self.push_snapped_surface(outer_clip);
         if let Some(own_clip) = own_clip {
-            let _ = self.push_clip(own_clip);
+            self.push_clip(own_clip);
         }
         self.write_reach(record, kind, reaches, origin);
         self.restore_snapped_surface(prev);
