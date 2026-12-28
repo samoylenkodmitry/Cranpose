@@ -27,6 +27,7 @@ use crate::{
 pub(super) struct ShownSpace {
     origin: Point,
     clip: Option<Rect>,
+    snap_depth: u8,
 }
 
 impl ShownSpace {
@@ -34,6 +35,7 @@ impl ShownSpace {
     pub(super) const ROOT: Self = Self {
         origin: Point { x: 0.0, y: 0.0 },
         clip: None,
+        snap_depth: 0,
     };
 
     #[inline]
@@ -63,52 +65,34 @@ pub(super) fn tracks_shown(context: &WalkContext<'_>) -> bool {
 }
 
 // Narrows the sink's inherited clip box when entering a hard-clipped layer,
-// returning the previous box to restore on exit.
+// returning the previous box and snap flag to restore on exit.
 #[cold]
 #[inline(never)]
 pub(super) fn push_shown_clip(
     context: &WalkContext<'_>,
+    layer: LayerRef<'_>,
     own_clip: Rect,
     shown: Option<&mut ShownSink<'_>>,
-) -> Option<PixelBox> {
+) -> Option<(PixelBox, bool)> {
     let space = context.settings.shown?;
     let shown = shown?;
-    Some(shown.push_clip(own_clip.translate(space.origin.x, space.origin.y)))
+    let snap_depth = space
+        .snap_depth
+        .saturating_add(u8::from(subtree_shifts_clip(layer)));
+    Some(shown.push_clip(
+        own_clip.translate(space.origin.x, space.origin.y),
+        snap_depth,
+    ))
 }
 
 // Restores the sink's inherited clip box when leaving a hard-clipped layer.
 #[inline]
-pub(super) fn restore_shown_clip(prev: Option<PixelBox>, shown: Option<&mut ShownSink<'_>>) {
-    if let (Some(prev), Some(shown)) = (prev, shown) {
-        shown.restore_clip(prev);
-    }
-}
-
-// Widens the sink's inherited clip box while entering an isolated surface
-// whose compositor translates its clip by up to half a pixel on rigid snap.
-#[cold]
-#[inline(never)]
-pub(super) fn push_snapped_surface_clip(
-    context: &WalkContext<'_>,
-    shown: Option<&mut ShownSink<'_>>,
-) -> Option<(PixelBox, u8)> {
-    let space = context
-        .settings
-        .shown
-        .filter(|_| !context.settings.in_space)?;
-    let shown = shown?;
-    let outer_clip = combine_clip(space.clip, context.visual_clip, space.origin);
-    Some(shown.push_snapped_surface(outer_clip))
-}
-
-// Restores the sink's clip box and snap depth after leaving an isolated surface.
-#[inline]
-pub(super) fn restore_snapped_surface_clip(
-    prev: Option<(PixelBox, u8)>,
+pub(super) fn restore_shown_clip(
+    prev: Option<(PixelBox, bool)>,
     shown: Option<&mut ShownSink<'_>>,
 ) {
     if let (Some(prev), Some(shown)) = (prev, shown) {
-        shown.restore_snapped_surface(prev);
+        shown.restore_clip(prev);
     }
 }
 
@@ -130,6 +114,7 @@ pub(super) fn surface_space(
     Some(ShownSpace {
         origin: Point::new(space.origin.x + origin.x, space.origin.y + origin.y),
         clip: combine_clip(space.clip, context.visual_clip, space.origin),
+        snap_depth: space.snap_depth.saturating_add(1),
     })
 }
 
@@ -174,9 +159,6 @@ pub(super) enum Drawn {
         shadows: ShadowMark,
         direct_offset: Option<Point>,
     },
-    // Through a surface of its own whose content was tracked in place: the
-    // sink's snap depth was already bumped for its clipped surface.
-    IsolatedInPlace(ShadowMark),
     // Through a surface of its own whose content the walk keeps no areas
     // of, with the shadows it pushed since the mark.
     Composite(ShadowMark),
@@ -188,7 +170,6 @@ pub(super) enum Drawn {
 #[derive(Clone, Copy)]
 enum DrawnKind {
     InPlace(Option<Point>),
-    IsolatedInPlace,
     Composite,
     LeafAt(Point),
 }
@@ -210,7 +191,6 @@ pub(super) fn record_drawn(
                 shadows,
                 direct_offset,
             } => (DrawnKind::InPlace(direct_offset), Some(shadows)),
-            Drawn::IsolatedInPlace(from) => (DrawnKind::IsolatedInPlace, Some(from)),
             Drawn::Composite(from) => (DrawnKind::Composite, Some(from)),
             Drawn::LeafAt(offset) => (DrawnKind::LeafAt(offset), None),
         };
@@ -245,11 +225,7 @@ fn record_drawn_area(
     let fast = if shadows.is_empty() && !layer.clip_to_bounds() {
         match kind {
             DrawnKind::LeafAt(origin) if !layer.has_graphics_layer() => Some((origin, true)),
-            DrawnKind::InPlace(Some(origin))
-                if !shown.is_clipped() || layer.flat_retainable_items().0 =>
-            {
-                Some((origin, false))
-            }
+            DrawnKind::InPlace(Some(origin)) => Some((origin, false)),
             _ => None,
         }
     } else {
@@ -349,25 +325,19 @@ fn record_drawn_area_slow(
     };
     // Snapped round-rect shadows shift their clip by up to half a pixel, so
     // leave shadow-bearing records unclamped to preserve the full margin.
-    // Direct containers holding an isolated surface or backdrop widen their
-    // clip by the rigid-snap margin so kept damage covers snapped edges.
-    let isolated_surface = matches!(kind, DrawnKind::Composite | DrawnKind::IsolatedInPlace);
     if !shadows.is_empty() {
         shown.write_unclipped_reach(record, area_kind, (reach, own), origin);
-    } else if !isolated_surface
-        && (shown.is_clipped() || own_clip.is_some())
-        && (layer.graphics_layer().backdrop_effect.is_some() || subtree_shifts_clip(layer))
-    {
-        let outer_clip = combine_clip(space.clip, context.visual_clip, space.origin);
-        shown.write_snapped_clipped_reach(
+    } else if let Some(own_clip) = own_clip {
+        let snap_depth = space
+            .snap_depth
+            .saturating_add(u8::from(subtree_shifts_clip(layer)));
+        shown.write_clipped_reach(
             record,
             area_kind,
             (reach, own),
             origin,
-            (outer_clip, own_clip),
+            (own_clip, snap_depth),
         );
-    } else if let Some(own_clip) = own_clip {
-        shown.write_clipped_reach(record, area_kind, (reach, own), origin, own_clip);
     } else {
         shown.write_reach(record, area_kind, (reach, own), origin);
     }

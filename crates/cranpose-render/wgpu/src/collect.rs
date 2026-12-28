@@ -62,9 +62,8 @@ use rigid_snap::{
 };
 use rounded_clip_corners::{CornerCut, corner_cut, rounded_clip_for_layer};
 use shown::{
-    Drawn, ShownSpace, clipped_away, culled, isolated_clipped_away, push_shown_clip,
-    push_snapped_surface_clip, record_drawn, record_hidden, restore_shown_clip,
-    restore_snapped_surface_clip, surface_space, tracks_shown,
+    Drawn, ShownSpace, clipped_away, culled, isolated_clipped_away, push_shown_clip, record_drawn,
+    record_hidden, restore_shown_clip, surface_space, tracks_shown,
 };
 use space_children::collect_space_children;
 use walk_light::WalkLight;
@@ -501,22 +500,6 @@ fn surface_cache_policy(layer: LayerRef<'_>, mesh: Option<&MeshChildren>) -> Cac
 enum LayerClip {
     OfLayer,
     Applied,
-    RoundedShown,
-}
-
-#[inline]
-fn shown_clip_for_mode(
-    visit: &Visit<'_>,
-    context: &WalkContext<'_>,
-    clip_mode: LayerClip,
-) -> Option<Rect> {
-    match clip_mode {
-        LayerClip::Applied => None,
-        LayerClip::RoundedShown => context.rounding.map(|rounding| rounding.rect),
-        LayerClip::OfLayer => visit
-            .visual_clip()
-            .map(|clip| clip.translate(context.offset.x, context.offset.y)),
-    }
 }
 
 fn collect_into(
@@ -562,17 +545,13 @@ fn collect_with_clip(
     (visit, own_clip): (&Visit<'_>, Rect),
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
-    clip_mode: LayerClip,
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
-    let saved = push_shown_clip(context, own_clip, out.shown());
-    let clipped = match clip_mode {
-        LayerClip::RoundedShown => *context,
-        _ => WalkContext {
-            visual_clip: resolve_clip(context.visual_clip, Some(own_clip)),
-            rounding: rounding_within(Some(own_clip), context),
-            ..*context
-        },
+    let saved = push_shown_clip(context, visit.layer, own_clip, out.shown());
+    let clipped = WalkContext {
+        visual_clip: resolve_clip(context.visual_clip, Some(own_clip)),
+        rounding: rounding_within(Some(own_clip), context),
+        ..*context
     };
     let pixel_sensitive = collect_content(visit, motion, &clipped, LayerClip::Applied, out);
     restore_shown_clip(saved, out.shown());
@@ -589,15 +568,21 @@ fn collect_content(
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let layer = visit.layer;
-    let (visual_clip, rounding) = match shown_clip_for_mode(visit, context, clip_mode) {
-        Some(own_clip) if tracks_shown(context) => {
-            return collect_with_clip((visit, own_clip), motion, context, clip_mode, out);
-        }
-        Some(own_clip) if matches!(clip_mode, LayerClip::OfLayer) => (
-            resolve_clip(context.visual_clip, Some(own_clip)),
-            rounding_within(Some(own_clip), context),
-        ),
-        _ => (context.visual_clip, context.rounding),
+    let (visual_clip, rounding) = match clip_mode {
+        LayerClip::Applied => (context.visual_clip, context.rounding),
+        LayerClip::OfLayer => match visit
+            .visual_clip()
+            .map(|clip| clip.translate(context.offset.x, context.offset.y))
+        {
+            Some(own_clip) if tracks_shown(context) => {
+                return collect_with_clip((visit, own_clip), motion, context, out);
+            }
+            Some(own_clip) => (
+                resolve_clip(context.visual_clip, Some(own_clip)),
+                rounding_within(Some(own_clip), context),
+            ),
+            None => (context.visual_clip, context.rounding),
+        },
     };
     if visual_clip.is_some_and(|clip| clip.is_empty()) {
         return context.settings.wants_pixel_sensitive && layer_has_pixel_sensitive_subtree(layer);
@@ -766,72 +751,29 @@ fn hidden_child_result(
     context.settings.wants_pixel_sensitive && layer_has_pixel_sensitive_subtree(child)
 }
 
-fn child_clip_context<'s>(
-    visit: &Visit<'_>,
-    child_offset: Point,
-    child_anchor: Option<SnapAnchor>,
-    (context, cull, radius): (&WalkContext<'s>, Option<&'s Cull<'s>>, Option<f32>),
-) -> (WalkContext<'s>, LayerClip) {
-    match radius {
-        Some(radius) => {
-            let clip = visit
-                .visual_clip()
-                .map(|clip| clip.translate(child_offset.x, child_offset.y));
-            (
-                WalkContext {
-                    offset: child_offset,
-                    visual_clip: resolve_clip(context.visual_clip, clip),
-                    rounding: clip.map(|rect| ClipRounding { rect, radius }),
-                    snap_anchor: child_anchor,
-                    settings: context.settings,
-                    cull,
-                    ..*context
-                },
-                if clip.is_some() {
-                    LayerClip::RoundedShown
-                } else {
-                    LayerClip::Applied
-                },
-            )
-        }
-        None => (
-            WalkContext {
-                offset: child_offset,
-                snap_anchor: child_anchor,
-                settings: context.settings,
-                cull,
-                ..*context
-            },
-            LayerClip::OfLayer,
-        ),
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChildGraphics {
     Default,
     Custom,
 }
 
-fn collect_direct_child(
+#[inline]
+fn begin_direct_child(
     visit: &Visit<'_>,
     kind: ChildGraphics,
-    motion: &mut LayerMotion,
-    (context, cull, translation, radius): (&WalkContext<'_>, Option<&Cull<'_>>, Point, Option<f32>),
+    context: &WalkContext<'_>,
+    translation: Point,
     out: &mut SceneWriter<'_, '_>,
-) -> bool {
+) -> Option<(Point, Option<SnapAnchor>)> {
     let child = visit.layer;
     let custom = kind == ChildGraphics::Custom;
-    if custom && is_empty_opaque_resting_glass_graphics(child, visit.graphics) {
-        return collect_isolated_child(visit, motion, context, None, out);
-    }
     let child_offset = Point::new(
         context.offset.x + translation.x,
         context.offset.y + translation.y,
     );
     let child_bounds = visit.bounds.translate(child_offset.x, child_offset.y);
     if clipped_away(visit, child_bounds, context.visual_clip) {
-        return hidden_child_result(child, context, out);
+        return None;
     }
     let child_anchor = context
         .snap_anchor
@@ -855,16 +797,75 @@ fn collect_direct_child(
         },
         out,
     );
-    let (child_context, clip_mode) =
-        child_clip_context(visit, child_offset, child_anchor, (context, cull, radius));
+    Some((child_offset, child_anchor))
+}
+
+fn collect_direct_child(
+    visit: &Visit<'_>,
+    kind: ChildGraphics,
+    motion: &mut LayerMotion,
+    (context, cull, translation): (&WalkContext<'_>, Option<&Cull<'_>>, Point),
+    out: &mut SceneWriter<'_, '_>,
+) -> bool {
+    let (child, custom) = (visit.layer, kind == ChildGraphics::Custom);
+    let Some((child_offset, child_anchor)) =
+        begin_direct_child(visit, kind, context, translation, out)
+    else {
+        return hidden_child_result(child, context, out);
+    };
+    let child_context = WalkContext {
+        offset: child_offset,
+        snap_anchor: child_anchor,
+        settings: context.settings,
+        cull,
+        ..*context
+    };
     if custom && visit.graphics.backdrop_effect.is_some() {
         push_backdrop_layer(child, child_offset, &child_context, out);
     }
     if custom && paints_content(visit.graphics) {
-        collect_painted(visit, motion, &child_context, clip_mode, out)
+        collect_painted(visit, motion, &child_context, LayerClip::OfLayer, out)
     } else {
-        collect_content(visit, motion, &child_context, clip_mode, out)
+        collect_content(visit, motion, &child_context, LayerClip::OfLayer, out)
     }
+}
+
+#[cold]
+#[inline(never)]
+fn collect_rounded_direct_child(
+    visit: &Visit<'_>,
+    kind: ChildGraphics,
+    motion: &mut LayerMotion,
+    (context, cull, translation, radius): (&WalkContext<'_>, Option<&Cull<'_>>, Point, f32),
+    out: &mut SceneWriter<'_, '_>,
+) -> bool {
+    let (child, custom) = (visit.layer, kind == ChildGraphics::Custom);
+    let Some((child_offset, child_anchor)) =
+        begin_direct_child(visit, kind, context, translation, out)
+    else {
+        return hidden_child_result(child, context, out);
+    };
+    let clip = visit
+        .visual_clip()
+        .map(|clip| clip.translate(child_offset.x, child_offset.y));
+    let child_context = WalkContext {
+        offset: child_offset,
+        visual_clip: resolve_clip(context.visual_clip, clip),
+        rounding: clip.map(|rect| ClipRounding { rect, radius }),
+        snap_anchor: child_anchor,
+        settings: context.settings,
+        cull,
+        ..*context
+    };
+    if custom && visit.graphics.backdrop_effect.is_some() {
+        push_backdrop_layer(child, child_offset, &child_context, out);
+    }
+    let saved = clip
+        .filter(|_| tracks_shown(context))
+        .and_then(|own_clip| push_shown_clip(context, child, own_clip, out.shown()));
+    let pixel_sensitive = collect_into(visit, motion, &child_context, LayerClip::Applied, out);
+    restore_shown_clip(saved, out.shown());
+    pixel_sensitive
 }
 
 fn collect_child(
@@ -886,26 +887,27 @@ fn collect_child(
         graphics,
         bounds: child.local_bounds(),
     };
-    if kind == ChildGraphics::Custom && is_hidden_transparent_graphics(graphics) {
-        return hidden_child_result(child, context, out);
+    if kind == ChildGraphics::Custom {
+        if is_hidden_transparent_graphics(graphics) {
+            return hidden_child_result(child, context, out);
+        }
+        if is_empty_opaque_resting_glass_graphics(child, graphics) {
+            return collect_isolated_child(&visit, motion, context, None, out);
+        }
     }
     // A rounded clip draws in place inside another one too: the outer one
     // drew in place only with every rounded layer under it clear of its
     // corners, where it cuts as its rect does, so the inner radius replaces it.
-    let (translation, radius) = match child_placement(&visit, context.settings.raster_scale) {
-        Placement::Direct(translation) => (translation, None),
-        Placement::DirectRounded(translation, radius) => (translation, Some(radius)),
-        Placement::Isolated => {
-            return collect_isolated_child(&visit, motion, context, None, out);
+    match child_placement(&visit, context.settings.raster_scale) {
+        Placement::Direct(translation) => {
+            collect_direct_child(&visit, kind, motion, (context, cull, translation), out)
         }
-    };
-    collect_direct_child(
-        &visit,
-        kind,
-        motion,
-        (context, cull, translation, radius),
-        out,
-    )
+        Placement::DirectRounded(translation, radius) => {
+            let args = (context, cull, translation, radius);
+            collect_rounded_direct_child(&visit, kind, motion, args, out)
+        }
+        Placement::Isolated => collect_isolated_child(&visit, motion, context, None, out),
+    }
 }
 
 #[inline(never)]
@@ -971,7 +973,6 @@ fn collect_isolated_child(
         );
     }
     let shown = surface_space(visit, transform, context);
-    let saved_clip = push_snapped_surface_clip(context, out.shown());
     let has_pixel_sensitive_subtree = isolated_child(
         visit,
         motion,
@@ -984,11 +985,13 @@ fn collect_isolated_child(
     // A surface whose content's walk recorded how it drew each record draws
     // as in place does: a change beneath it changes what it changes there.
     let drawn = match shown {
-        Some(_) => Drawn::IsolatedInPlace(shadows_before),
+        Some(_) => Drawn::InPlace {
+            shadows: shadows_before,
+            direct_offset: None,
+        },
         None => Drawn::Composite(shadows_before),
     };
     record_drawn(child, context, drawn, out);
-    restore_snapped_surface_clip(saved_clip, out.shown());
     direct_translation(to_parent).is_some() && has_pixel_sensitive_subtree
 }
 
