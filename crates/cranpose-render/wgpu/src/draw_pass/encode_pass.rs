@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::iter::Peekable;
 
 use super::{
     Batch, PassPrep, PassScratch, PassTarget, RunCalls, SegmentLayout, TrackedPass,
@@ -15,7 +15,7 @@ use super::{
     tracked_pass::DrawKind,
 };
 use crate::{
-    effect_renderer::{PreparedCompositeDraw, TexelLayer},
+    effect_renderer::TexelLayer,
     frame_graph::FrameCommandRecorder,
     instant_triangles::InstantBlend,
     lazy_resource::Pending,
@@ -573,31 +573,8 @@ impl GpuRenderer {
                         frame,
                     )?;
                 }
-                Batch::Shadows {
-                    instances,
-                    uniform_slot,
-                    scissor,
-                    ..
-                } => {
-                    let instances = instances.start..joined_shadows(&mut order, batch);
-                    let buffer = buffers
-                        .shadows
-                        .as_ref()
-                        .ok_or_else(|| "shadow batch without shadow instances".to_string())?;
-                    self.draw_shadow_instances(
-                        pass,
-                        buffer,
-                        *uniform_slot,
-                        instances,
-                        *scissor,
-                        frame,
-                    )?;
-                }
-                Batch::Composite(slot, prepared) => {
-                    let texture = slot.bind_group(segments)?;
-                    let instances = joined_layers(&mut order, (prepared, texture), segments);
-                    let layer = (prepared, instances, texture);
-                    self.draw_composites(pass, frame, layer, buffers);
+                Batch::Shadows { .. } | Batch::Composite(..) => {
+                    self.draw_joined(pass, frame, (batch, &mut order), segments, buffers)?;
                 }
                 Batch::Shader(..) | Batch::Projective(..) | Batch::Instant(..) => {
                     self.draw_layer(pass, frame, batch, segments, buffers)?;
@@ -610,20 +587,43 @@ impl GpuRenderer {
         Ok(())
     }
 
-    fn draw_composites(
+    // Draws `batch` with those of `rest` that one draw takes too.
+    fn draw_joined<'a>(
         &self,
         pass: &mut TrackedPass<'_, '_>,
         frame: PassFrame,
-        (prepared, instances, texture): (&PreparedCompositeDraw, Range<u32>, &wgpu::BindGroup),
+        (batch, rest): (&'a Batch, &mut Peekable<impl Iterator<Item = &'a Batch>>),
+        segments: PassSegments<'_>,
         buffers: &PassBuffers,
-    ) {
-        self.effect_renderer.draw_prepared_composite(
-            pass,
-            (&self.device, frame.size),
-            (prepared, instances),
-            (texture, buffers.layers.as_ref()),
-        );
-        self.frame_stats.add_draw_calls(1);
+    ) -> Result<(), String> {
+        match batch {
+            Batch::Shadows {
+                instances,
+                uniform_slot,
+                scissor,
+                ..
+            } => {
+                let instances = instances.start..joined_shadows(rest, batch);
+                let buffer = buffers
+                    .shadows
+                    .as_ref()
+                    .ok_or_else(|| "shadow batch without shadow instances".to_string())?;
+                self.draw_shadow_instances(pass, buffer, *uniform_slot, instances, *scissor, frame)
+            }
+            Batch::Composite(slot, prepared) => {
+                let texture = slot.bind_group(segments)?;
+                let instances = joined_layers(rest, (prepared, texture), segments);
+                self.effect_renderer.draw_prepared_composite(
+                    pass,
+                    (&self.device, frame.size),
+                    (prepared, instances),
+                    (texture, buffers.layers.as_ref()),
+                );
+                self.frame_stats.add_draw_calls(1);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     fn draw_glyphs_batch(
