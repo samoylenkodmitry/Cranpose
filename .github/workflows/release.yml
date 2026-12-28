@@ -44,7 +44,9 @@ jobs:
   create-release:
     name: Create GitHub Release
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'v'))
-    runs-on: [self-hosted, macOS, ARM64]
+    # The job calls GitHub's API alone. The owner's Mac also takes jobs of any
+    # Mac, and it drops a job when its owner comes back.
+    runs-on: [self-hosted, Linux, cranpose-heavy]
     outputs:
       tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}
     steps:
@@ -87,7 +89,7 @@ jobs:
             artifact_name: cranpose-demo-linux-x86_64
 
           - name: macos-aarch64
-            runner: [self-hosted, macOS, ARM64]
+            runner: [self-hosted, macOS, ARM64, cranpose-mac-long]
             target: aarch64-apple-darwin
             artifact_name: cranpose-demo-macos-aarch64
 
@@ -173,7 +175,7 @@ jobs:
     name: Build windows-x86_64
     needs: create-release
     if: ${{ inputs.only != 'android' }}
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac-long]
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -244,7 +246,7 @@ jobs:
     name: Build Android APK
     needs: create-release
     if: ${{ inputs.only != 'windows' }}
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac-long]
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
