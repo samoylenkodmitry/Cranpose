@@ -348,3 +348,25 @@ fn text_of_the_default_family_leaves_a_first_font_with_the_forms_of_another_lang
     let named = FontFamily::Named(HAN_SC.into());
     assert_eq!(family_in(&named, "ja"), [HAN_SC]);
 }
+
+#[test]
+fn missing_glyph_handler_runs_only_for_unmapped_characters() {
+    use std::sync::Mutex;
+
+    static SEEN: Mutex<Vec<char>> = Mutex::new(Vec::new());
+    fn record(ch: char) {
+        SEEN.lock().expect("lock").push(ch);
+    }
+
+    SEEN.lock().expect("lock").clear();
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO)]).with_missing_glyph_handler(record);
+
+    assert!(!runs(&resolver, "Hello world", plain(&FontFamily::Default)).is_empty());
+    assert!(
+        SEEN.lock().expect("lock").is_empty(),
+        "covered Latin text must not invoke missing_glyph_handler"
+    );
+
+    assert!(!runs(&resolver, "A\u{1D400}B", plain(&FontFamily::Default)).is_empty());
+    assert_eq!(SEEN.lock().expect("lock").as_slice(), &['\u{1D400}']);
+}

@@ -34,7 +34,7 @@ mod variants;
 pub(crate) use app_shader::{AppShader, ShadedShader, ShaderPipeline, VolumeShader};
 use app_shader::{kept_shader, kept_shader_index};
 pub(crate) use mesh_buffers::SceneMeshBuffers;
-use mesh_buffers::{KeptMesh, SceneVertex, kept_mesh_buffers};
+use mesh_buffers::{IDLE_MESHES, KeptMesh, SceneVertex, kept_mesh_buffers};
 pub(crate) use shadow_map::ShadowMap;
 use shadow_map::{
     ShadowLayoutKind, ShadowSamplers, SoftShadowMaskParts, create_shadow_map,
@@ -625,7 +625,7 @@ impl ScenePass {
     /// volume shaders nobody holds, and the shadow map once no recent frame
     /// cast shadows.
     pub(crate) fn end_frame(&mut self) {
-        self.meshes.end_frame();
+        self.meshes.end_frame_keeping(IDLE_MESHES);
         self.scratch_vertices.end_frame();
         self.solid.end_frame();
         if !self.volumes.is_empty() {

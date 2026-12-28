@@ -209,7 +209,7 @@ impl App {
                 hand_over(surface.renderer(), native.surface_config.format);
             }
             native.surface_dirty = true;
-            native.window.request_redraw();
+            native.ask_redraw();
         }
         if let Some(content) = &self.device_loss.content {
             content.set(gpu.clone());

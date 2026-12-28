@@ -179,7 +179,7 @@ impl LinePixels {
 }
 
 // Device pixels per layout pixel, `1.0` for a grid that names none.
-fn pixel_grid(grid: f32) -> f32 {
+pub(crate) fn pixel_grid(grid: f32) -> f32 {
     if is_finite_positive(grid) { grid } else { 1.0 }
 }
 
@@ -231,7 +231,7 @@ impl LineBoxInputs {
 
     // Out of line: the layouter takes most line boxes from `LastLineBox`.
     #[inline(never)]
-    fn pixels(self) -> LinePixels {
+    pub(crate) fn pixels(self) -> LinePixels {
         aosp_line_pixels(self.style, self.extent, self.asked, self.padding, self.grid)
     }
 

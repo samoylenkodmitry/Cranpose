@@ -65,13 +65,47 @@ mod native {
 
     const _: () = assert!(CHUNK_LEN <= 256, "a slot number fits a `u8`");
 
+    // One bit for each slot that a text gave back, so no list grows while a
+    // lazy list scrolls.
+    #[derive(Default)]
+    struct FreeSlots([Cell<u64>; CHUNK_LEN.div_ceil(64)]);
+
+    impl FreeSlots {
+        #[inline]
+        fn put(&self, slot: u8) {
+            let word = &self.0[usize::from(slot / 64)];
+            word.set(word.get() | 1 << (slot % 64));
+        }
+
+        fn take(&self) -> Option<u8> {
+            for (index, word) in self.0.iter().enumerate() {
+                let slots = word.get();
+                if slots != 0 {
+                    word.set(slots & (slots - 1));
+                    return u8::try_from(index * 64 + slots.trailing_zeros() as usize).ok();
+                }
+            }
+            None
+        }
+
+        fn is_empty(&self) -> bool {
+            self.0.iter().all(|word| word.get() == 0)
+        }
+
+        fn clear(&self) {
+            for word in &self.0 {
+                word.set(0);
+            }
+        }
+    }
+
     pub(crate) struct TextChunk {
         slots: Box<[RefCell<TextModifierNode>; CHUNK_LEN]>,
         refs: [Cell<u16>; CHUNK_LEN],
         live: Cell<u16>,
         cursor: Cell<u16>,
         in_partial: Cell<bool>,
-        free_slots: RefCell<Vec<u8>>,
+        free_slots: FreeSlots,
         empty_text: Arc<RenderString>,
         empty_style: SharedTextStyle,
         self_weak: Weak<Self>,
@@ -97,7 +131,7 @@ mod native {
                 live: Cell::new(0),
                 cursor: Cell::new(0),
                 in_partial: Cell::new(false),
-                free_slots: RefCell::new(Vec::new()),
+                free_slots: FreeSlots::default(),
                 empty_text: Arc::clone(empty_text),
                 empty_style: empty_style.clone(),
                 self_weak: Weak::clone(weak),
@@ -176,11 +210,6 @@ mod native {
             SlabNode::new(Rc::clone(self) as Rc<dyn SlabChunk>, slot)
         }
 
-        #[inline]
-        fn pop_free_slot(&self) -> Option<u8> {
-            self.free_slots.borrow_mut().pop()
-        }
-
         #[inline(never)]
         fn release_slot(&self, slot: u8) {
             let remaining = self.live.get().saturating_sub(1);
@@ -196,17 +225,13 @@ mod native {
                 self.slots[usize::from(slot)]
                     .borrow_mut()
                     .reset_to_empty(&self.empty_text, &self.empty_style);
-                if let Ok(mut free) = self.free_slots.try_borrow_mut() {
-                    free.clear();
-                }
+                self.free_slots.clear();
                 return;
             }
             self.slots[usize::from(slot)]
                 .borrow_mut()
                 .reset_to_empty(&self.empty_text, &self.empty_style);
-            if let Ok(mut free) = self.free_slots.try_borrow_mut() {
-                free.push(slot);
-            }
+            self.free_slots.put(slot);
             if !self.in_partial.get() {
                 let weak = Weak::clone(&self.self_weak);
                 let _: Option<()> = crate::thread_state::try_with(|state| {
@@ -310,7 +335,7 @@ mod native {
         #[inline(never)]
         fn reserve_slot_slow(&mut self) -> (Rc<TextChunk>, u8) {
             if let Some(active) = &self.active
-                && let Some(slot) = active.pop_free_slot()
+                && let Some(slot) = active.free_slots.take()
             {
                 return (Rc::clone(active), slot);
             }
@@ -327,8 +352,8 @@ mod native {
                     self.active = Some(Rc::clone(&chunk));
                     return (chunk, slot);
                 }
-                if let Some(slot) = chunk.pop_free_slot() {
-                    if !chunk.free_slots.borrow().is_empty() {
+                if let Some(slot) = chunk.free_slots.take() {
+                    if !chunk.free_slots.is_empty() {
                         chunk.in_partial.set(true);
                         self.partial.push(weak);
                     }

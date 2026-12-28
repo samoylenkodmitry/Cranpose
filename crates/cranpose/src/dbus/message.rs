@@ -4,6 +4,7 @@ use super::{
 };
 
 const LITTLE_ENDIAN: u8 = b'l';
+const BIG_ENDIAN: u8 = b'B';
 const VERSION: u8 = 1;
 const NO_REPLY_EXPECTED: u8 = 1;
 const FIXED_HEADER: usize = 16;
@@ -185,21 +186,20 @@ impl FixedHeader {
     }
 
     fn lengths(&self) -> Result<(usize, usize), Malformed> {
-        let mut words = Decoder::new(&self.0);
-        let (_, body, _, fields) = (
-            words.read::<u32>()?,
-            words.read::<u32>()?,
-            words.read::<u32>()?,
-            words.read::<u32>()?,
-        );
-        let size = |length| usize::try_from(length).map_err(|_| Malformed);
-        Ok((size(fields)?, size(body)?))
+        let read = match self.0[0] {
+            LITTLE_ENDIAN => u32::from_le_bytes,
+            BIG_ENDIAN => u32::from_be_bytes as fn([u8; 4]) -> u32,
+            _ => return Err(Malformed),
+        };
+        let [_, body, _, fields] = self.0.as_chunks().0 else {
+            return Err(Malformed);
+        };
+        let size = |length| usize::try_from(read(length)).map_err(|_| Malformed);
+        Ok((size(*fields)?, size(*body)?))
     }
 
     pub(super) fn remaining(&self) -> Result<usize, Malformed> {
-        // The other byte order, which no peer on this machine writes, would
-        // read as a wrong length.
-        if self.0[0] != LITTLE_ENDIAN || self.0[3] != VERSION {
+        if self.0[3] != VERSION {
             return Err(Malformed);
         }
         let (fields, body) = self.lengths()?;
@@ -210,10 +210,12 @@ impl FixedHeader {
             .ok_or(Malformed)
     }
 
-    // The message whose other bytes are `rest`, or `None` for a kind of
-    // message that this side does not know and has to ignore.
+    // The message whose other bytes are `rest`, or `None` for one that this
+    // side ignores: a kind that it does not know, and the other byte order,
+    // which no client on this machine has a reason to write. Any client may
+    // send such a message, so it must not end the connection.
     pub(super) fn message(&self, rest: &[u8]) -> Result<Option<Message>, Malformed> {
-        let Some(kind) = Kind::of(self.0[1]) else {
+        let Some(kind) = Kind::of(self.0[1]).filter(|_| self.0[0] == LITTLE_ENDIAN) else {
             return Ok(None);
         };
         let (fields, _) = self.lengths()?;

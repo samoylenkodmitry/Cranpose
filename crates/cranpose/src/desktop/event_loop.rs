@@ -175,6 +175,13 @@ mod release_elsewhere;
 mod robot_driver;
 #[path = "robot_seat.rs"]
 mod robot_seat;
+#[cfg(all(
+    target_os = "linux",
+    not(target_arch = "wasm32"),
+    feature = "desktop-x11"
+))]
+#[path = "uncovered_window.rs"]
+mod uncovered_window;
 #[path = "unreported_button.rs"]
 mod unreported_button;
 use focus_change::{on_native_focus, on_primary_focus};
@@ -221,6 +228,8 @@ struct NativeWindowSurface {
     last_cursor_physical_position: Option<PhysicalPosition<f64>>,
     last_frame_start_time: Option<Instant>,
     last_redraw_empty: bool,
+    // Whether the app asked for a redraw since the last one that came.
+    redraw_asked: Cell<bool>,
     vsync_interval: Duration,
     pending_outer_positions: PendingNativeWindowPositions,
     active_drag: Option<NativeWindowPollingDragSession>,
@@ -412,6 +421,11 @@ impl PendingNativeWindowPositions {
 }
 
 impl NativeWindowSurface {
+    fn ask_redraw(&self) {
+        self.redraw_asked.set(true);
+        self.window.request_redraw();
+    }
+
     fn new(
         request: NativeWindowRequest,
         window: Arc<dyn Window>,
@@ -446,6 +460,7 @@ impl NativeWindowSurface {
             last_cursor_physical_position: None,
             last_frame_start_time: None,
             last_redraw_empty: false,
+            redraw_asked: Cell::new(true),
             vsync_interval: default_vsync_interval(),
             pending_outer_positions: PendingNativeWindowPositions::default(),
             active_drag: None,
@@ -733,7 +748,7 @@ impl App {
                 native.vsync_interval,
             );
             native.last_frame_start_time = None;
-            native.window.request_redraw();
+            native.ask_redraw();
         }
     }
 
@@ -1015,7 +1030,7 @@ impl App {
                     native.key,
                     native.options.title
                 );
-                native.window.request_redraw();
+                native.ask_redraw();
             }
         } else if options_changed && request.options.visible {
             trace_native_window!(
@@ -1024,7 +1039,7 @@ impl App {
                 native.options.title,
                 request.options.visible
             );
-            native.window.request_redraw();
+            native.ask_redraw();
         }
         if resized {
             Self::present_before_the_desktop_composites(app, native, target, "resize");
@@ -2496,7 +2511,7 @@ impl App {
                     &mut native.last_frame_start_time,
                     input_frame_request(handled),
                 );
-                native.window.request_redraw();
+                native.ask_redraw();
                 handled_any = true;
             }
         }
@@ -2562,7 +2577,7 @@ impl App {
                 trace_native_window!("drag finish key={:?} reason=global-release", native.key);
                 if native_surface(app, native).is_some_and(|mut surface| surface.pointer_released())
                 {
-                    native.window.request_redraw();
+                    native.ask_redraw();
                     needs_registry_sync = true;
                 }
                 app.sync_selection_to_primary();
@@ -2916,7 +2931,7 @@ impl App {
                     sync_after_event = true;
                 }
                 if handled {
-                    native.window.request_redraw();
+                    native.ask_redraw();
                     sync_after_event = true;
                 }
             }
@@ -3084,6 +3099,12 @@ impl App {
         if let Some(presence) = &mut self.primary_presence {
             presence.observe(window_id, event);
         }
+        #[cfg(all(
+            target_os = "linux",
+            not(target_arch = "wasm32"),
+            feature = "desktop-x11"
+        ))]
+        self.show_uncovered_window(window_id, event);
     }
 
     fn publish_settled_presence(&mut self) {

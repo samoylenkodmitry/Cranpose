@@ -72,6 +72,11 @@ where
         self.slots.len()
     }
 
+    /// Returns the maximum number of entries the cache holds.
+    pub fn capacity(&self) -> usize {
+        self.cap.get()
+    }
+
     /// Returns `true` if the cache holds no entries.
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
