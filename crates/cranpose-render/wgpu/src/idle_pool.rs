@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 /// The frames a retained texture may go unused before it is released: long
 /// enough to outlast a scroll back or a paused animation, short enough that
 /// textures a scene has moved past -- another scale, content it no longer
@@ -8,14 +10,16 @@ pub(crate) const IDLE_FRAMES: u64 = 120;
 /// Items handed back for reuse, oldest first, each stamped with the frame
 /// it came back in.
 pub(crate) struct IdlePool<T> {
-    available: Vec<(T, u64)>,
+    // A frame mostly takes the oldest items, in the order in which the last
+    // frame handed them back.
+    available: VecDeque<(T, u64)>,
     frame: u64,
 }
 
 impl<T> Default for IdlePool<T> {
     fn default() -> Self {
         Self {
-            available: Vec::new(),
+            available: VecDeque::new(),
             frame: 0,
         }
     }
@@ -25,7 +29,7 @@ impl<T> IdlePool<T> {
     /// Takes the oldest item `matches` accepts.
     pub(crate) fn take(&mut self, matches: impl Fn(&T) -> bool) -> Option<T> {
         let index = self.available.iter().position(|(item, _)| matches(item))?;
-        Some(self.available.remove(index).0)
+        self.available.remove(index).map(|(item, _)| item)
     }
 
     /// Hands `item` back, then drops the oldest items while more than
@@ -51,7 +55,7 @@ impl<T> IdlePool<T> {
         kept: impl Fn(&T) -> bool,
         mut dropped: impl FnMut(T),
     ) {
-        self.available.push((item, self.frame));
+        self.available.push_back((item, self.frame));
         let excess = self.available.len().saturating_sub(max_len);
         self.available.drain(..excess);
         let mut held: u64 = self.iter().map(&bytes).sum();
@@ -61,7 +65,9 @@ impl<T> IdlePool<T> {
                 index += 1;
                 continue;
             }
-            let (item, _) = self.available.remove(index);
+            let Some((item, _)) = self.available.remove(index) else {
+                return;
+            };
             held = held.saturating_sub(bytes(&item));
             dropped(item);
         }
@@ -71,8 +77,10 @@ impl<T> IdlePool<T> {
     // final entry when even one item exceeds the shared renderer budget.
     pub(crate) fn trim_to_bytes(&mut self, max_bytes: u64, bytes: impl Fn(&T) -> u64) {
         let mut held: u64 = self.iter().map(&bytes).sum();
-        while held > max_bytes && !self.available.is_empty() {
-            let (dropped, _) = self.available.remove(0);
+        while held > max_bytes {
+            let Some((dropped, _)) = self.available.pop_front() else {
+                return;
+            };
             held = held.saturating_sub(bytes(&dropped));
         }
     }
@@ -113,7 +121,7 @@ impl<T> IdlePool<T> {
         self.available.len()
     }
 
-    // forwards on purpose: encapsulates private `available` Vec for pool draining on hide/OOM
+    // forwards on purpose: encapsulates private `available` for pool draining on hide/OOM
     pub(crate) fn clear(&mut self) {
         self.available.clear();
     }
