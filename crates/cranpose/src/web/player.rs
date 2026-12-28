@@ -178,7 +178,7 @@ impl PlayerBackend for WebPlayerBackend {
         }
         if let Some(source) = item.source {
             let mime = item.mime_type;
-            spawn_local(async move {
+            super::task::spawn(async move {
                 match collect_source(&source, || is_generation_alive(id, generation)).await {
                     Ok(Some(bytes)) => load_bytes(id, &video, &sink, &bytes, mime.as_deref()),
                     Ok(None) => {}
