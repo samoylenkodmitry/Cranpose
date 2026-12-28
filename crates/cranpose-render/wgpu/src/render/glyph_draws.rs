@@ -151,11 +151,11 @@ impl<'a> SharedGlyphs<'a> {
 #[derive(Default)]
 pub(crate) struct GlyphInstances {
     pub(crate) plain: FrameScratch<GlyphInstance>,
-    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
-    pub(crate) plain_chunks: PlainGlyphChunks,
     pub(crate) turned: FrameScratch<TurnedGlyph>,
     behind: HeldGlyphs,
     parked: HeldGlyphs,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    pub(crate) plain_chunks: Option<Box<PlainGlyphChunks>>,
 }
 
 // The draws of texts that wait apart from the pass's lists, and their plain
@@ -225,7 +225,9 @@ impl GlyphInstances {
     pub(crate) fn clear(&mut self) {
         self.plain.clear();
         #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
-        self.plain_chunks.clear();
+        if self.plain_chunks.is_some() {
+            self.plain_chunks = None;
+        }
         self.turned.clear();
         self.behind.clear();
         self.parked.clear();
@@ -233,14 +235,39 @@ impl GlyphInstances {
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
     #[inline]
+    pub(crate) fn has_plain_chunks(&self) -> bool {
+        self.plain_chunks
+            .as_deref()
+            .is_some_and(|chunks| !chunks.is_empty())
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[inline]
     pub(crate) fn has_plain(&self) -> bool {
-        !self.plain.is_empty() || !self.plain_chunks.is_empty()
+        !self.plain.is_empty() || self.has_plain_chunks()
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[inline]
+    pub(crate) fn plain_chunks_mut(&mut self) -> &mut PlainGlyphChunks {
+        self.plain_chunks.get_or_insert_default()
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[inline]
+    pub(crate) fn plain_chunks_iter(&self) -> impl Iterator<Item = &GlyphInstance> {
+        self.plain_chunks
+            .as_deref()
+            .into_iter()
+            .flat_map(PlainGlyphChunks::iter)
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
     #[inline]
     pub(crate) fn finalize_plain_chunks(&mut self, cmds: &mut [GlyphDrawCmd]) {
-        self.plain_chunks.finalize(self.plain.len(), cmds);
+        if let Some(chunks) = self.plain_chunks.as_deref_mut() {
+            chunks.finalize(self.plain.len(), cmds);
+        }
     }
 
     #[inline]
@@ -258,7 +285,9 @@ impl GlyphInstances {
     pub(crate) fn end_frame(&mut self) {
         self.plain.end_frame();
         #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
-        self.plain_chunks.end_frame();
+        if self.plain_chunks.is_some() {
+            self.plain_chunks = None;
+        }
         self.turned.end_frame();
         self.behind.cmds.end_frame();
         self.behind.quads.end_frame();

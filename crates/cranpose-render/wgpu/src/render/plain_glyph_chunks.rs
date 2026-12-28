@@ -40,6 +40,7 @@ impl PlainGlyphChunks {
         }
     }
 
+    #[cold]
     pub(crate) fn truncate(&mut self, mark: PlainChunksMark) {
         self.buffers.truncate(mark.buffers);
         self.slices.truncate(mark.slices);
@@ -47,18 +48,14 @@ impl PlainGlyphChunks {
         self.len = mark.len;
     }
 
-    pub(crate) fn push_buffers(&mut self, mut buffers: Vec<Vec<GlyphInstance>>) -> usize {
-        let base = self.buffers.len();
-        self.buffers.append(&mut buffers);
-        base
-    }
-
+    #[cold]
     pub(crate) fn push_buffer(&mut self, buffer: Vec<GlyphInstance>) -> usize {
         let index = self.buffers.len();
         self.buffers.push(buffer);
         index
     }
 
+    #[cold]
     pub(crate) fn append_to_buffer(&mut self, buffer: usize, items: &[GlyphInstance]) -> usize {
         let start = self.buffers[buffer].len();
         self.buffers[buffer].extend_from_slice(items);
@@ -88,6 +85,7 @@ impl PlainGlyphChunks {
             .flat_map(|(buffer, range)| self.buffers[*buffer][range.clone()].iter())
     }
 
+    #[cold]
     pub(crate) fn take_for_upload(&mut self) -> PlainGlyphUpload {
         PlainGlyphUpload {
             buffers: std::mem::take(&mut self.buffers),
@@ -96,56 +94,13 @@ impl PlainGlyphChunks {
         }
     }
 
-    #[inline]
-    pub(crate) fn finalize(&mut self, plain_len: usize, cmds: &mut [GlyphDrawCmd]) {
-        if !self.cmd_ranges.is_empty() {
-            self.finalize_cold(plain_len, cmds);
-        }
-    }
-
     #[cold]
     #[inline(never)]
-    fn finalize_cold(&mut self, plain_len: usize, cmds: &mut [GlyphDrawCmd]) {
+    pub(crate) fn finalize(&mut self, plain_len: usize, cmds: &mut [GlyphDrawCmd]) {
         for range in self.cmd_ranges.drain(..) {
             for cmd in &mut cmds[range] {
                 cmd.move_quads(0, plain_len);
             }
         }
-    }
-
-    #[inline]
-    pub(crate) fn clear(&mut self) {
-        if self.len != 0 || !self.buffers.is_empty() || !self.cmd_ranges.is_empty() {
-            self.clear_cold();
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn clear_cold(&mut self) {
-        self.buffers.clear();
-        self.slices.clear();
-        self.cmd_ranges.clear();
-        self.len = 0;
-    }
-
-    #[inline]
-    pub(crate) fn end_frame(&mut self) {
-        if self.buffers.capacity() > 0
-            || self.slices.capacity() > 0
-            || self.cmd_ranges.capacity() > 0
-            || self.len != 0
-        {
-            self.end_frame_cold();
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn end_frame_cold(&mut self) {
-        self.clear_cold();
-        self.buffers.shrink_to_fit();
-        self.slices.shrink_to_fit();
-        self.cmd_ranges.shrink_to_fit();
     }
 }
