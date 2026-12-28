@@ -256,6 +256,8 @@
 # patchwork-t17, feed, movable-lazy and subcompose-wear-scaling-scroll come
 # from the hosted A/B of the walk that takes slots out of the active list on
 # main 2c401f244.
+# The patchwork-t11-present rows come from three runs (--repeats 3) on samarch-1
+# at e00e52b05 (WindowCut plain_ops routing + skip redundant cut visibility checks).
 # row             metric                    budget     spread   (3 runs)
 # The wall-t20-a11y rows come from one hosted A/B (run 51632879953) at the
 # commit after the one that adds them, on main a04220d7a, with the spreads of
@@ -423,6 +425,12 @@ patchwork-t17    copied                     191401          0
 patchwork-t17    realloc_bytes                6465          0
 patchwork-t17    peak_malloc              13116.00       0.00
 patchwork-t17    instructions          62959488.37     760.53
+patchwork-t11-present malloc               1867.18       0.45
+patchwork-t11-present realloc                29.92       0.15
+patchwork-t11-present live                   27.73       0.32
+patchwork-t11-present copied               1268742         17
+patchwork-t11-present realloc_bytes           8431         22
+patchwork-t11-present peak_malloc          2491.00       0.00
 gauntlet-t16     malloc                    1362.42       0.55
 gauntlet-t16     realloc                      8.27       0.03
 gauntlet-t16     live                         2.77       0.67

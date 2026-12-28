@@ -109,10 +109,9 @@ impl WindowCut {
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(always))]
-    fn append_part_ops(&mut self, segment: &PassSegment<'_>, rect: Rect) -> (bool, OpsScope) {
-        let mut mixed = false;
+    fn append_part_ops(&mut self, segment: &PassSegment<'_>, rect: Rect) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        let first = {
+        {
             let rect = rect_box(rect);
             for ((&union, ops_chunk), bounds_chunk) in self
                 .chunks
@@ -125,7 +124,6 @@ impl WindowCut {
                 }
                 for (&op, &item) in ops_chunk.iter().zip(bounds_chunk) {
                     if boxes_overlap(item, rect) {
-                        mixed |= op.kind().is_image_or_shadow();
                         self.ops.push(op);
                     }
                 }
@@ -133,26 +131,19 @@ impl WindowCut {
             self.bounds
                 .first()
                 .is_some_and(|&item| boxes_overlap(item, rect))
-        };
+        }
         #[cfg(target_arch = "wasm32")]
-        let first = {
+        {
             let meets = |bounds: &Option<Rect>| {
                 bounds.is_some_and(|bounds| bounds.intersect(rect).is_some())
             };
             for (op, bounds) in segment.ops.iter().zip(self.bounds.iter()) {
                 if meets(bounds) {
-                    mixed |= op.kind().is_image_or_shadow();
                     self.ops.push(*op);
                 }
             }
             self.bounds.first().is_some_and(meets)
-        };
-        let scope = if mixed {
-            OpsScope::CutMixed
-        } else {
-            OpsScope::CutPlain
-        };
-        (first, scope)
+        }
     }
 
     // Cuts `segments` to each of `parts` in turn, in their order, prepending
@@ -176,12 +167,13 @@ impl WindowCut {
         self.cuts.clear();
         for (source, segment) in segments.iter().enumerate() {
             self.fill_segment_bounds(segment);
+            let scene_kind = SceneKind::of(segment.scene);
             for &part in parts {
                 let Some(Some(scissor)) = intersect_scissors(segment.scissor, Some(part)) else {
                     continue;
                 };
                 let start = self.ops.len();
-                let (first, scope) = self.append_part_ops(
+                let first = self.append_part_ops(
                     segment,
                     segment_viewport_rect_for_scissor(target, segment, Some(scissor)),
                 );
@@ -194,7 +186,7 @@ impl WindowCut {
                     scissor,
                     ops: start..self.ops.len(),
                     first,
-                    scope,
+                    scope: scene_kind.cut_scope(&self.ops[start..]),
                     has_composites,
                 });
             }
@@ -226,6 +218,35 @@ impl WindowCut {
             });
         }
         *segments = out;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SceneKind {
+    Plain,
+    Mixed,
+}
+
+impl SceneKind {
+    fn of(scene: crate::scenes::SceneView<'_>) -> Self {
+        if scene.images().is_empty()
+            && scene.shadow_draws().is_empty()
+            && scene.rrect_shadows().is_empty()
+        {
+            Self::Plain
+        } else {
+            Self::Mixed
+        }
+    }
+
+    fn cut_scope(self, ops: &[DrawOp]) -> OpsScope {
+        match self {
+            Self::Plain => OpsScope::CutPlain,
+            Self::Mixed if ops.iter().any(|op| op.kind().is_image_or_shadow()) => {
+                OpsScope::CutMixed
+            }
+            Self::Mixed => OpsScope::CutPlain,
+        }
     }
 }
 

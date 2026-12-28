@@ -289,6 +289,15 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     &run,
                 );
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            if OpCulling::of(segment) == OpCulling::CutIdentity {
+                return self.plain_ops_cut(
+                    (renderer, scratch),
+                    0..segment.ops.len(),
+                    viewport_rect,
+                    &run,
+                );
+            }
             return self.plain_ops(
                 (renderer, scratch),
                 0..segment.ops.len(),
@@ -307,7 +316,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     }
 
     // Draws the ops `range` of the run's segment, none of them an image or a
-    // shadow.
+    // shadow. On native targets, uncut segments compile without per-op culling
+    // branches while identity-transform cut segments specialize in `plain_ops_cut`.
     #[inline(never)]
     fn plain_ops(
         &mut self,
@@ -316,10 +326,50 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         viewport_rect: Rect,
         run: &SegmentRun<'s, '_>,
     ) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
+        let culling = OpCulling::of(run.segment);
+        #[cfg(not(target_arch = "wasm32"))]
+        let culling = OpCulling::Whole;
+        self.plain_ops_with_culling((renderer, scratch), range, viewport_rect, run, culling)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(never)]
+    fn plain_ops_cut(
+        &mut self,
+        (renderer, scratch): (&mut GpuRenderer, &mut PassScratch),
+        range: std::ops::Range<usize>,
+        viewport_rect: Rect,
+        run: &SegmentRun<'s, '_>,
+    ) -> Result<(), String> {
+        self.plain_ops_with_culling(
+            (renderer, scratch),
+            range,
+            viewport_rect,
+            run,
+            OpCulling::CutIdentity,
+        )
+    }
+
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        expect(
+            clippy::inline_always,
+            reason = "constant-folds `culling` in `plain_ops` and `plain_ops_cut` so uncut frames take zero extra branches"
+        )
+    )]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    fn plain_ops_with_culling(
+        &mut self,
+        (renderer, scratch): (&mut GpuRenderer, &mut PassScratch),
+        range: std::ops::Range<usize>,
+        viewport_rect: Rect,
+        run: &SegmentRun<'s, '_>,
+        culling: OpCulling,
+    ) -> Result<(), String> {
         let segment = run.segment;
         let scene = segment.scene;
         let scale = segment.scale;
-        let culling = OpCulling::of(segment);
         let draw_texts = Texts::under(&renderer.ablation) == Texts::Drawn;
         for (op_index, op) in range.clone().zip(&segment.ops[range]) {
             match op.kind() {
