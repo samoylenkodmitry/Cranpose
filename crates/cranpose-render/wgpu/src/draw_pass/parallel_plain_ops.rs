@@ -31,6 +31,9 @@ const SERIAL_PREFIX_OPS: usize = 256;
 const PIECE_OPS: usize = 4_096;
 const MIN_OPS_PER_THREAD: usize = 8_192;
 const MAX_THREADS: usize = 6;
+// One draw in this many may come back from the workers: each breaks the draws
+// around it apart, where the pass on one thread holds them back and joins them.
+const OPS_PER_GIVEN_BACK: usize = 32;
 pub(super) const MIN_PARALLEL_OPS: usize = SERIAL_PREFIX_OPS + MIN_OPS_PER_THREAD * 2;
 
 #[derive(Clone, Copy)]
@@ -120,6 +123,26 @@ struct WorkerShared<'s> {
     viewport_rect: Rect,
     draw_texts: Texts,
     snapshot: GlyphTableSnapshot<'s>,
+    given_back: &'s GivenBack,
+}
+
+// How many draws the workers gave back, and how many they may.
+struct GivenBack {
+    count: AtomicUsize,
+    most: usize,
+}
+
+impl GivenBack {
+    fn among(ops: usize) -> Self {
+        Self {
+            count: AtomicUsize::new(0),
+            most: ops / OPS_PER_GIVEN_BACK,
+        }
+    }
+
+    fn is_too_many(&self) -> bool {
+        self.count.load(Ordering::Relaxed) > self.most
+    }
 }
 
 struct PassRollbackMark {
@@ -156,6 +179,13 @@ impl OpenSubPass {
             glyph_cmd_start: arena.glyph_cmds.len(),
             glyph_union: None,
         }
+    }
+
+    // Leaves the draw op at `op_index` to the calling thread, after all before it.
+    fn give_back(&mut self, shared: WorkerShared<'_>, op_index: usize, arena: &mut WorkerArena) {
+        self.flush_into(arena);
+        arena.steps.push(PieceStep::Fallback(op_index));
+        shared.given_back.count.fetch_add(1, Ordering::Relaxed);
     }
 
     #[inline(never)]
@@ -218,8 +248,7 @@ fn compile_solid_op(
         return;
     }
     if !fill.placement.is_plain_unclipped() {
-        open.flush_into(arena);
-        arena.steps.push(PieceStep::Fallback(op_index));
+        open.give_back(shared, op_index, arena);
         return;
     }
     let reach = plain_solid_reach(
@@ -268,8 +297,7 @@ fn compile_text_op(
     ) {
         SnapshotTextOutcome::Empty => {}
         SnapshotTextOutcome::Fallback => {
-            open.flush_into(arena);
-            arena.steps.push(PieceStep::Fallback(op_index));
+            open.give_back(shared, op_index, arena);
         }
         SnapshotTextOutcome::Drawn(drawn) => {
             let quad_end = arena.quads.len() - piece_quad_origin;
@@ -313,8 +341,7 @@ fn compile_piece(
                 );
             }
             DrawOpKind::Run(_) | DrawOpKind::RetainedChunk(_) => {
-                open.flush_into(arena);
-                arena.steps.push(PieceStep::Fallback(op_index));
+                open.give_back(shared, op_index, arena);
             }
             DrawOpKind::Image(_) | DrawOpKind::Shadow(_) | DrawOpKind::RRectShadow(_) => {
                 debug_assert!(false, "plain_ops draws no image and no shadow");
@@ -341,7 +368,7 @@ fn run_worker_loop(
 ) {
     loop {
         let piece_index = next_piece.fetch_add(1, Ordering::Relaxed);
-        if piece_index >= num_pieces {
+        if piece_index >= num_pieces || shared.given_back.is_too_many() {
             break;
         }
         let span = compile_piece(shared, worker_index, piece_index, arena);
@@ -806,6 +833,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let mark = self.rollback_mark(scratch);
         let parallel_cmd_start = scratch.glyph_cmds.len();
         let start_generation = renderer.text.glyph_atlas_generation();
+        let given_back = GivenBack::among(range.end - prefix_end);
         let shared = WorkerShared {
             scene: run.segment.scene,
             ops: run.segment.ops,
@@ -816,10 +844,19 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             viewport_rect,
             draw_texts: Texts::under(&renderer.ablation),
             snapshot: renderer.text.glyph_table_snapshot(),
+            given_back: &given_back,
         };
 
         let num_pieces = (range.end - prefix_end).div_ceil(PIECE_OPS);
         let mut compiled = run_pieces_in_parallel(shared, num_pieces, plan.threads);
+        if given_back.is_too_many() {
+            return self.plain_ops(
+                (renderer, scratch),
+                prefix_end..range.end,
+                viewport_rect,
+                run,
+            );
+        }
         renderer.text.touch_glyph_table_slots(&compiled.used_slots);
         let chunks = scratch.glyph_instances.plain_chunks_mut();
         let mut quad_buffer_base = 0;
