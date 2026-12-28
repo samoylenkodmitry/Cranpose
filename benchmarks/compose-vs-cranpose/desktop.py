@@ -1295,6 +1295,9 @@ MAX_IDLE_WAIT_S = 60.0
 HOST_LOCK_YIELD_S = 0.2
 # A turn of the exclusive host lock takes no further app after this long.
 HOST_LOCK_TURN_S = 420.0
+# The round after the last, for the starts other processes disturbed, takes no
+# further app after this long: on a host busy all night it would double the run.
+DISTURBED_ROUND_S = 1200.0
 
 
 def _load_host_flock():
@@ -1332,6 +1335,33 @@ def in_host_turns(names, enabled):
             yield waiting.pop(0)
             while waiting and time.monotonic() - started < HOST_LOCK_TURN_S:
                 yield waiting.pop(0)
+
+
+def disturbed_throughout(legs, name):
+    """Whether other processes disturbed every leg of one of `name`'s starts."""
+    of_start = ([leg['disturbed'] for leg in legs if leg['subject'] == name and leg['start'] == start]
+                for start in STARTS)
+    return any(disturbed and all(disturbed) for disturbed in of_start)
+
+
+def measured_turns(rounds, apps, screens, enabled):
+    """The turns of a run under the host lock (`in_host_turns`): each one's
+    round, app and those of the `screens`, pairs of a screen's arguments and
+    findings, that the app draws in it. One more round follows the last for
+    the screens on which a start of an app has disturbed legs alone: a build
+    that takes no host lock outlasts three legs in a row, and seldom a run.
+    That round starts no further app after `DISTURBED_ROUND_S`."""
+    for round_index in range(rounds):
+        for name in in_host_turns(apps, enabled):
+            yield round_index, name, [(args, found) for args, found in screens if shows(name, args.scenario)]
+    left = {name: [(args, found) for args, found in screens if disturbed_throughout(found['legs'], name)]
+            for name in apps}
+    started = None
+    for name in in_host_turns([name for name in apps if left[name]], enabled):
+        started = started or time.monotonic()
+        if time.monotonic() - started > DISTURBED_ROUND_S:
+            return
+        yield rounds, name, left[name]
 
 
 def builds_lock(enabled):
@@ -1566,14 +1596,11 @@ def measure_screens(screens, apps, server, stage, window):
     found = [(args, {'legs': [], 'failures': []}) for args in screens]
     max_idle = getattr(first, 'max_idle', MAX_IDLE_OTHERS)
     max_idle_wait = getattr(first, 'max_idle_wait', MAX_IDLE_WAIT_S)
-    for round_index in range(first.rounds):
-        for name in in_host_turns(apps, getattr(first, 'host_lock', False)):
-            idle, idle_waited = quiet_idle(max_idle, max_idle_wait)
-            print(f'round {round_index + 1} {name}: the machine idles at {idle:.2f} cores', flush=True)
-            for args, screen in found:
-                if shows(name, args.scenario):
-                    idle, idle_waited = measure_starts(name, args, server, stage, round_index, idle,
-                                                       idle_waited, screen)
+    for round_index, name, shown in measured_turns(first.rounds, apps, found, getattr(first, 'host_lock', False)):
+        idle, idle_waited = quiet_idle(max_idle, max_idle_wait)
+        print(f'round {round_index + 1} {name}: the machine idles at {idle:.2f} cores', flush=True)
+        for args, screen in shown:
+            idle, idle_waited = measure_starts(name, args, server, stage, round_index, idle, idle_waited, screen)
     return [screen_entry(args, apps, screen, window) for args, screen in found]
 
 

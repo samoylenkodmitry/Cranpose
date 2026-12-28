@@ -80,7 +80,8 @@ and the frames of each second, zero where it moved on to none, is marked
 or a page that logs an uncaught error, fails the leg.
 A leg in which other processes spent more than `--max-others` cores above the
 machine's idle load is measured again, up to three times, and marked
-`disturbed` when it stays so.
+`disturbed` when it stays so. An app with a start that has disturbed legs
+alone gets one more round after the last app.
 
 A display whose GPU drives no connected output scans nothing out: every leg
 is then marked `no_scanout`, and `scripts/perf/publish.py` publishes no such
@@ -1694,16 +1695,15 @@ def measure_screens(screens, apps, server, stage, sizes=None):
     first = screens[0]
     found = {args.key: {'legs': [], 'failures': [], 'no_picture': {}} for args in screens}
     held = {}
-    for round_index in range(first.rounds):
-        for name in desktop.in_host_turns(apps, first.host_lock):
-            taken = time.monotonic()
-            idle = quiet_idle(first.max_idle, first.max_idle_wait)
-            print(f'round {round_index + 1} {name}: the machine idles at {idle:.2f} cores', flush=True)
-            home = round_home(stage, name, round_index)
-            for args in screens:
-                if desktop.shows(name, args.scenario):
-                    measure_starts(name, args, server, stage, round_index, idle, home, found[args.key])
-            held[name] = max(held.get(name, 0.0), round(time.monotonic() - taken, 1))
+    turns = desktop.measured_turns(first.rounds, apps, [(args, found[args.key]) for args in screens], first.host_lock)
+    for round_index, name, shown in turns:
+        taken = time.monotonic()
+        idle = quiet_idle(first.max_idle, first.max_idle_wait)
+        print(f'round {round_index + 1} {name}: the machine idles at {idle:.2f} cores', flush=True)
+        home = round_home(stage, name, round_index)
+        for args, screen in shown:
+            measure_starts(name, args, server, stage, round_index, idle, home, screen)
+        held[name] = max(held.get(name, 0.0), round(time.monotonic() - taken, 1))
     with desktop.builds_lock(first.host_lock and getattr(first, 'pictures', False)):
         for name in apps:
             for args in screens:

@@ -1039,10 +1039,19 @@ class DisturbedRetryAndNamingTest(unittest.TestCase):
         self.assertEqual(start['attempts'], {'stub': 2})
         self.assertEqual(start['disturbers'], {})
 
-    def test_persistent_busy_process_keeps_all_three_attempts_with_process_named(self):
-        screen, quiet_calls = self._run_screens_with_load([4.0, 4.0, 4.0])
-        self.assertEqual(quiet_calls, 3)
-        self.assertEqual(len(screen['legs']), 3)
+    def test_a_start_busy_throughout_its_round_is_measured_in_one_more(self):
+        screen, _quiet_calls = self._run_screens_with_load([4.0, 4.0, 4.0, 0.0])
+        self.assertEqual([(leg['round'], leg['attempt'], leg['disturbed']) for leg in screen['legs']],
+                         [(0, 1, True), (0, 2, True), (0, 3, True), (1, 1, False)])
+        start = screen['starts']['first']
+        self.assertIn('fps', start['summary']['stub'])
+        self.assertEqual(start['disturbers'], {})
+
+    def test_persistent_busy_process_keeps_every_attempt_of_both_rounds_with_process_named(self):
+        screen, quiet_calls = self._run_screens_with_load([4.0])
+        self.assertEqual(quiet_calls, 6)
+        self.assertEqual([(leg['round'], leg['attempt']) for leg in screen['legs']],
+                         [(0, 1), (0, 2), (0, 3), (1, 1), (1, 2), (1, 3)])
         self.assertTrue(all(leg['disturbed'] for leg in screen['legs']))
         start = screen['starts']['first']
         self.assertEqual(start['summary']['stub'], {})
