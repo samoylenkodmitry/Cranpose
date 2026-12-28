@@ -123,6 +123,9 @@ def prepare(simulator, app, report):
     for attempt in range(1, PREPARE_ATTEMPTS + 1):
         try:
             boot(simulator)
+            # On iOS 27.2 a new simulator whose look an XCTest changes first stays light for good.
+            for appearance in ('dark', 'light'):
+                simulator.simctl('ui', simulator.device, 'appearance', appearance)
             simulator.simctl('install', simulator.device, str(app), timeout=STEP_SECONDS)
             report['prepare_attempts'] = attempt
             return
