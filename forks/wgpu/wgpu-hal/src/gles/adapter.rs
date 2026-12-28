@@ -113,8 +113,8 @@ impl super::Adapter {
     }
 
     fn make_info(vendor_orig: String, renderer_orig: String, version: String) -> wgt::AdapterInfo {
-        let vendor = vendor_orig.to_lowercase();
-        let renderer = renderer_orig.to_lowercase();
+        let vendor = vendor_orig.to_ascii_lowercase();
+        let renderer = renderer_orig.to_ascii_lowercase();
 
         // opengl has no way to discern device_type, so we can try to infer it from the renderer string
         let strings_that_imply_integrated = [
@@ -716,7 +716,7 @@ impl super::Adapter {
             super::PrivateCapabilities::TEXTURE_STORAGE,
             supported((3, 0), (4, 2)),
         );
-        let is_mali = renderer.to_lowercase().contains("mali");
+        let is_mali = renderer.to_ascii_lowercase().contains("mali");
         let debug_fns_enabled = match backend_options.debug_fns {
             wgt::GlDebugFns::Auto => gl.supports_debug() && !is_mali,
             wgt::GlDebugFns::ForceEnabled => gl.supports_debug(),
@@ -978,7 +978,7 @@ impl super::Adapter {
             cfg!(any(webgl, Emscripten)),
         );
 
-        let r = renderer.to_lowercase();
+        let r = renderer.to_ascii_lowercase();
         // Check for Mesa sRGB clear bug. See
         // [`super::PrivateCapabilities::MESA_I915_SRGB_SHADER_CLEAR`].
         if context.is_owned()
