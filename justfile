@@ -750,6 +750,11 @@ layout-parity out="target/layout-parity": _benchmark-python layout-parity-check
 steady-ledger *args:
     scripts/perf/steady_ledger.sh {{args}}
 
+# Write the ledger's budgets that fell in every one of these rows files, which
+# `just steady-ledger --repeats 3` leaves in target/steady-ledger.
+steady-ledger-lower +rows:
+    scripts/perf/steady_ledger.sh --lower scripts/perf/steady_ledger_budget.txt {{rows}}
+
 # Arena occlusion-cut scan benchmark (#2616): mixed segments with many small
 # shapes, large strokes and late large fills. Nightly runs it.
 bench-occlusion-cut-scan *args:
