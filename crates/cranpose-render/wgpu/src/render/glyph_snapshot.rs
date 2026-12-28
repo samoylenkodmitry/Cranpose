@@ -145,11 +145,11 @@ impl GlyphTableSnapshot<'_> {
         let scissor = if reach_within_viewport_and_clip(text_draw, reach, viewport, root_scale) {
             None
         } else {
-            let scissor = text_draw_scissor(text_draw, reach, root_scale, viewport);
-            if scissor.is_none() {
+            let shown = shown_part(text_draw, reach, (viewport, root_scale));
+            if shown.is_none() {
                 return SnapshotTextOutcome::Empty;
             }
-            scissor
+            shown
         };
         let origin = [raster_rect.x, raster_rect.y];
         let start = quads.len();
@@ -179,24 +179,12 @@ impl GlyphTableSnapshot<'_> {
                 viewport.offset,
             )
             .then(|| unclipped_glyph_bounds(covered, viewport.offset)),
-            Some(scissor) => {
-                let clip = text_draw.clip();
-                let edges = glyph_cut_edges(clip, scissor, viewport, root_scale);
-                if within_edges(covered, edges)
-                    && bounds.within_viewport(raster_rect, clip, viewport, root_scale)
-                {
-                    Some(unclipped_glyph_bounds(covered, viewport.offset))
-                } else {
-                    let cut = RunCut {
-                        clip,
-                        raster_rect,
-                        bounds,
-                        scissor,
-                        edges,
-                    };
-                    cut_run_in_place((quads, start), &cut, (viewport, root_scale))
-                }
-            }
+            Some(scissor) => cut_to_clip(
+                text_draw,
+                (raster_rect, bounds, scissor),
+                (viewport, root_scale),
+                (quads, start),
+            ),
         };
         let Some(bounds) = drawn else {
             quads.truncate(start);
@@ -213,4 +201,45 @@ impl GlyphTableSnapshot<'_> {
             written,
         })
     }
+}
+
+// Out of line, as the next one: few texts touch their clip, and the loop that
+// writes the glyphs of the others keeps its registers.
+#[cold]
+#[inline(never)]
+fn shown_part(
+    text_draw: &TextDraw,
+    reach: Rect,
+    (viewport, root_scale): (ViewportUniformParams, f32),
+) -> Option<TargetRect> {
+    text_draw_scissor(text_draw, reach, root_scale, viewport)
+}
+
+// Leaves of the glyphs in `quads` from `start` on, which cover `bounds` at
+// `raster_rect`, what the text's clip shows. Returns the target pixels they
+// then cover, or `None` for a run that needs its scissor.
+#[cold]
+#[inline(never)]
+fn cut_to_clip(
+    text_draw: &TextDraw,
+    (raster_rect, bounds, scissor): (Rect, GlyphRunBounds, TargetRect),
+    (viewport, root_scale): (ViewportUniformParams, f32),
+    (quads, start): (&mut Vec<GlyphInstance>, usize),
+) -> Option<TargetRect> {
+    let clip = text_draw.clip();
+    let edges = glyph_cut_edges(clip, scissor, viewport, root_scale);
+    let covered = bounds.at([raster_rect.x, raster_rect.y]);
+    if within_edges(covered, edges)
+        && bounds.within_viewport(raster_rect, clip, viewport, root_scale)
+    {
+        return Some(unclipped_glyph_bounds(covered, viewport.offset));
+    }
+    let cut = RunCut {
+        clip,
+        raster_rect,
+        bounds,
+        scissor,
+        edges,
+    };
+    cut_run_in_place((quads, start), &cut, (viewport, root_scale))
 }
