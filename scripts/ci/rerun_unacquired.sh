@@ -45,18 +45,46 @@ if [ -z "$repo" ] || [ -z "$run_id" ] || [ -z "$attempt" ]; then
   exit 2
 fi
 
+annotations() {
+  "$gh_api" "repos/$repo/check-runs/$1/annotations" --jq '.[].message'
+}
+
+# A restart of one job copies the others into the new attempt. A copy has no
+# annotation, so the last attempt that holds one names the reason.
+earlier_annotations() {
+  local name="$1" before="$attempt" jobs id notes=""
+  while [ -z "$notes" ] && [ "$before" -gt 1 ]; do
+    before=$((before - 1))
+    jobs="$("$gh_api" --paginate "repos/$repo/actions/runs/$run_id/attempts/$before/jobs?per_page=100" \
+      --jq '.jobs[] | "\(.id)\t\(.name)"')"
+    id="$(awk -F '\t' -v name="$name" '$2 == name { print $1; exit }' <<< "$jobs")"
+    if [ -n "$id" ]; then
+      notes="$(annotations "$id")"
+    fi
+  done
+  printf '%s' "$notes"
+}
+
 unfinished="$("$gh_api" --paginate "repos/$repo/actions/runs/$run_id/jobs?per_page=100" \
-  --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id')"
+  --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | "\(.id)\t\(.name)"')"
 unacquired=()
+copied=""
 others=0
-for job in $unfinished; do
-  notes="$("$gh_api" "repos/$repo/check-runs/$job/annotations" --jq '.[].message')"
+while IFS=$'\t' read -r job name; do
+  [ -n "$job" ] || continue
+  notes="$(annotations "$job")"
+  copy=""
+  if [ -z "$notes" ]; then
+    notes="$(earlier_annotations "$name")"
+    copy="$job"
+  fi
   if grep -q "not acquired by Runner of type hosted" <<< "$notes"; then
     unacquired+=("$job")
+    copied="${copied:-$copy}"
   else
     others=$((others + 1))
   fi
-done
+done <<< "$unfinished"
 echo "rerun_unacquired: ${#unacquired[@]} jobs got no machine, $others ended red for another reason" >&2
 
 if [ "${#unacquired[@]}" -eq 0 ]; then
@@ -81,5 +109,6 @@ fi
 if [ "$others" -eq 0 ]; then
   "$gh_api" -X POST "repos/$repo/actions/runs/$run_id/rerun-failed-jobs"
 else
-  "$gh_api" -X POST "repos/$repo/actions/jobs/${unacquired[0]}/rerun"
+  # A copy waited for its turn while another job had one.
+  "$gh_api" -X POST "repos/$repo/actions/jobs/${copied:-${unacquired[0]}}/rerun"
 fi
