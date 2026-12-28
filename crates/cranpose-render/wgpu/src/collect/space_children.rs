@@ -7,10 +7,11 @@ use cranpose_render_common::{
     scene_store::{ItemRef, LayerEntry, LayerRef},
     space::{EyeView, SeenSurface, SpaceTree, scene_of},
 };
+use smallvec::SmallVec;
 
 use super::{
-    LayerMotion, MeshChild, MeshChildren, SceneDraw, SeenDraw, Visit, WalkContext, WalkSettings,
-    collect_child, collect_inline, collect_isolated_child, layer_has_pixel_sensitive_subtree,
+    LayerMotion, MeshChild, SceneDraw, SeenDraw, Visit, WalkContext, WalkSettings, collect_child,
+    collect_inline, collect_isolated_child, layer_has_pixel_sensitive_subtree,
     owned_leaf::{LeafSnap, collect_owned_leaf},
     push_content::push_content,
     rigid_snap::ContentMotion,
@@ -131,22 +132,29 @@ fn collect_seen_surfaces(
     context: &WalkContext<'_>,
     out: &mut SceneWriter<'_, '_>,
 ) {
-    let mesh_child = |seen: SeenSurface<'_>| {
-        Arc::new(MeshChild {
-            scene: Arc::clone(draw),
-            surface: seen.surface,
-            content: seen.content,
-            seen: seen.seen,
-        })
+    let mesh_child = |seen: SeenSurface<'_>| MeshChild {
+        scene: Arc::clone(draw),
+        surface: seen.surface,
+        content: seen.content,
+        seen: seen.seen,
     };
-    let mut surfaces = view.surfaces.into_iter().peekable();
+    let mut surfaces = view.surfaces.into_iter();
     while let Some(owner) = surfaces.next() {
         let layer = owner.layer;
-        let mut meshes = MeshChildren::new();
+        let more = surfaces
+            .as_slice()
+            .iter()
+            .take_while(|next| next.mesh != 0)
+            .count();
+        let mut meshes = SmallVec::with_capacity(1 + more);
         meshes.push(mesh_child(owner));
-        while let Some(more) = surfaces.next_if(|next| next.mesh != 0) {
-            meshes.push(mesh_child(more));
-        }
-        collect_isolated_child(&Visit::of(layer), motion, context, meshes, out);
+        meshes.extend(surfaces.by_ref().take(more).map(mesh_child));
+        collect_isolated_child(
+            &Visit::of(layer),
+            motion,
+            context,
+            Some(Arc::new(meshes)),
+            out,
+        );
     }
 }

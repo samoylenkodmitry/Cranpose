@@ -244,7 +244,7 @@ fn child(
         return true;
     }
     let extras = parent.extras(child);
-    if extras.is_some_and(|extras| !extras.mesh.is_empty()) {
+    if extras.is_some_and(|extras| extras.mesh.is_some()) {
         return false;
     }
     let Some(clip) = child.clip.map_or(Some(place.clip), |clip| {

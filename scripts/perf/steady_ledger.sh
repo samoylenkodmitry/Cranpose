@@ -37,6 +37,8 @@
 #                                        binaries, for a diff that reaches no
 #                                        other row; the output names the rows
 #                                        left out. The base keeps all rows
+#                                        with --repeats: measure these rows
+#                                        alone, for the budgets of new rows
 #   --size SCRIPT                        with --ab, also run SCRIPT BASE HEAD
 #                                        here (a code size A/B) and print it
 #   --dir DIR                            builds and runs (default:
@@ -156,6 +158,7 @@ readonly LAYOUTS=(
     "subcompose-measure-toggle subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_measure_toggle"
     "scene-lower-fresh scene_lower scene_lower::steady_frames --steady-ledger"
     "stand-ins stand_ins stand_ins::steady_frames --steady-ledger"
+    "scene-meshes stand_ins stand_ins::steady_frames --steady-ledger --case=meshes"
 )
 # The screens of the framebuffer_frame bench that get a row.
 readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills wall)
@@ -163,7 +166,7 @@ readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills wall)
 readonly START_ROWS="wall-t20 wall-t20-a11y wall-t20-present"
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the starts of START_ROWS and the framebuffer rows.
-readonly INSTRUCTION_ROWS=" wall-t20-a11y wall-t20-present gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed counters-present charts article-present paragraphs-present movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle wrapped-texts-resize scene-lower-fresh stand-ins stand-ins idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures observer-many-states "
+readonly INSTRUCTION_ROWS=" wall-t20-a11y wall-t20-present gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed counters-present charts article-present paragraphs-present movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle wrapped-texts-resize scene-lower-fresh stand-ins scene-meshes idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures observer-many-states "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
@@ -640,7 +643,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -n "$rows" ]; then
-    case $mode in ab | ab-tars | build-side | build-one | ab-built) ;; *) die "--rows leaves rows out of an A/B" ;; esac
+    case $mode in ab | ab-tars | build-side | build-one | ab-built | repeats) ;; *) die "--rows goes with an A/B or --repeats" ;; esac
     for row in $rows; do
         [[ " $(all_rows | xargs) " == *" $row "* ]] || die "no row $row; the rows: $(all_rows | xargs)"
     done

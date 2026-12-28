@@ -193,7 +193,7 @@ impl LayerPass<'_> {
         let glass = self
             .meshes
             .iter()
-            .any(|held| matches!(held.mesh.surface.material, Material::Glass(_)));
+            .any(|held| matches!(held.mesh().surface.material, Material::Glass(_)));
         let texture = &self.page.texture;
         let size = (texture.width, texture.height);
         let page = ScenePage {
@@ -506,10 +506,10 @@ pub(super) fn glass_backdrop(
     };
     let mut covered: Option<DeviceRect> = None;
     for held in meshes {
-        if !matches!(held.mesh.surface.material, Material::Glass(_)) {
+        if !matches!(held.mesh().surface.material, Material::Glass(_)) {
             continue;
         }
-        let scene = &held.mesh.scene;
+        let scene = &held.mesh().scene;
         let Some((left, top, width, height)) = scene_scissor(scene, held.clip, page) else {
             continue;
         };
@@ -522,7 +522,7 @@ pub(super) fn glass_backdrop(
         .intersect(page_bounds) else {
             continue;
         };
-        let surface = &held.mesh.surface;
+        let surface = &held.mesh().surface;
         let reach =
             crate::scene_pass::surface_page_bounds(scene, &surface.transform, &surface.mesh, page)
                 .and_then(|[left, top, right, bottom]| {

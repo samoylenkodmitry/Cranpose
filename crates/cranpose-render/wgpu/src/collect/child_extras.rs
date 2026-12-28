@@ -12,13 +12,13 @@ pub(crate) struct ChildExtras {
     pub(crate) backdrop: Option<RenderEffect>,
     pub(crate) backdrop_alpha: f32,
     // For a mesh surface in a scene: its meshes, its owner first, in the
-    // scene's 3D pass in place of a composite; empty for a flat layer.
-    pub(crate) mesh: MeshChildren,
+    // scene's 3D pass in place of a composite; `None` for a flat layer.
+    pub(crate) mesh: Option<MeshChildren>,
 }
 
 impl ChildExtras {
     pub(crate) fn is_empty(&self) -> bool {
-        self.effect.is_none() && self.backdrop.is_none() && self.mesh.is_empty()
+        self.effect.is_none() && self.backdrop.is_none() && self.mesh.is_none()
     }
 
     // The backdrop through which the child reads what lies beneath it, and

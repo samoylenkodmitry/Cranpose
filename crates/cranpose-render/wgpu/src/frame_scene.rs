@@ -19,7 +19,7 @@ use super::{
     composites_nothing, draws_nothing,
 };
 use crate::{
-    collect::{ChildLayer, MeshChild, SceneDraw},
+    collect::{ChildLayer, MeshChild, MeshChildren, SceneDraw},
     draw_pass::SourceContent,
     frame_graph::{FrameCommandRecorder, UploadAllocatorId},
     offscreen::OffscreenTarget,
@@ -32,6 +32,8 @@ use crate::{
     },
 };
 
+#[path = "frame_scene_phase.rs"]
+mod phase;
 #[path = "frame_portal.rs"]
 mod portals;
 #[path = "frame_scene_prepass.rs"]
@@ -40,6 +42,7 @@ mod prepass;
 mod target;
 
 use self::{
+    phase::ScenePhase,
     portals::{PortalPass, PreparedWindows, encode_portals},
     prepass::{
         HostDepth, ResolvedShadow, ShadowMode, SoftSurfacePlan, StepShadow, colour_pass_steps,
@@ -50,54 +53,6 @@ use self::{
     },
     target::{SceneTarget, glass_backdrop, intersect_scissor, source_region},
 };
-
-/// The surfaces of a scene that draw together, in the order the phases
-/// draw.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ScenePhase {
-    /// The surfaces of the scene's own space that are neither glass nor
-    /// glow nor volumes, nor coloured by an app's shader.
-    Opaque,
-    /// The surfaces of the scene's own space an app's shader colours, each
-    /// with its own pipeline.
-    Shaded,
-    /// Volumes, each drawn with its own shader.
-    Volume,
-    /// The surfaces in the spaces the scene's portals show, which draw
-    /// inside their windows: those that are neither glass nor glow.
-    Portal,
-    /// Glass in the spaces the scene's portals show.
-    PortalGlass,
-    /// Glow in the spaces the scene's portals show.
-    PortalGlow,
-    /// Glass, which reads a copy of the page the opaque surfaces and the
-    /// volumes left.
-    Glass,
-    /// Glow, added onto the page.
-    Glow,
-    // Glow an app's shader colours, added onto the page, each shader with
-    // its own pipeline.
-    ShadedGlow,
-}
-
-impl ScenePhase {
-    /// The phase `mesh` draws in: its material's, in the space the scene's
-    /// eye stands in or through a doorway.
-    fn of(mesh: &MeshChild) -> Self {
-        let through_doorway = mesh.seen != 0;
-        match (&mesh.surface.material, through_doorway) {
-            (Material::Glass(_), false) => Self::Glass,
-            (Material::Glass(_), true) => Self::PortalGlass,
-            (Material::Glow, false) => Self::Glow,
-            (Material::Glow | Material::ShadedGlow(_), true) => Self::PortalGlow,
-            (Material::ShadedGlow(_), false) => Self::ShadedGlow,
-            (_, true) => Self::Portal,
-            (Material::Volume(_), false) => Self::Volume,
-            (Material::Shaded(_), false) => Self::Shaded,
-            (Material::Lit | Material::Unlit | Material::Emissive, false) => Self::Opaque,
-        }
-    }
-}
 
 /// What a step draws its surfaces with.
 #[derive(Clone, Copy)]
@@ -142,12 +97,12 @@ fn shadow_projection(scene: &SceneDraw, meshes: &[PendingMesh]) -> Option<Mat4> 
     light.shadow_projection(
         meshes
             .iter()
-            .filter(|held| casts_shadow(&held.mesh))
-            .map(|held| &held.mesh.surface),
+            .filter(|held| casts_shadow(held.mesh()))
+            .map(|held| &held.mesh().surface),
         meshes
             .iter()
-            .filter(|held| takes_shadow(&held.mesh))
-            .map(|held| &held.mesh.surface),
+            .filter(|held| takes_shadow(held.mesh()))
+            .map(|held| &held.mesh().surface),
         (&scene.camera, scene.rect.size()),
     )
 }
@@ -167,10 +122,18 @@ pub(super) struct PendingMesh {
     z: usize,
     /// How far the surface lies from the eye, for drawing far to near.
     depth: f32,
-    mesh: Arc<MeshChild>,
+    // The layer's meshes, and which of them this is.
+    meshes: MeshChildren,
+    index: usize,
     surface: SurfaceRender,
     alpha: f32,
     clip: Option<Rect>,
+}
+
+impl PendingMesh {
+    pub(super) fn mesh(&self) -> &MeshChild {
+        &self.meshes[self.index]
+    }
 }
 
 #[expect(clippy::multiple_inherent_impl, reason = "3D steps in their files")]
@@ -187,9 +150,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let Some(extras) = pass.layer.extras(child) else {
             return Ok(());
         };
-        let Some(owner) = extras.mesh.first() else {
+        let Some(meshes) = &extras.mesh else {
             return Ok(());
         };
+        let owner = &meshes[0];
         let page = ScenePage {
             scale: pass.scale,
             offset: pass.page.offset,
@@ -199,8 +163,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return Ok(());
         }
         // A volume shows what its shader finds, with or without content.
-        let volume = extras
-            .mesh
+        let volume = meshes
             .iter()
             .any(|mesh| matches!(mesh.surface.material, Material::Volume(_)));
         let layer = pass.layer;
@@ -209,14 +172,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
         // An app's shader colours a mesh whose node draws nothing on its whole surface. The mesh
         // reads one white texel, so no pass renders the empty content.
-        let shaded = |mesh: &Arc<MeshChild>| {
+        let shaded = |mesh: &MeshChild| {
             matches!(
                 mesh.surface.material,
                 Material::Shaded(_) | Material::ShadedGlow(_)
             )
         };
         let content = layer.content(child);
-        let surface = if draws_nothing(content) && extras.mesh.iter().all(shaded) {
+        let surface = if draws_nothing(content) && meshes.iter().all(shaded) {
             self.solid_white_surface()
         } else {
             let shown = DeviceRect::from_logical(owner.scene.rect, pass.scale);
@@ -246,11 +209,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 surface
             }
         };
-        for mesh in &extras.mesh {
+        for (index, mesh) in meshes.iter().enumerate() {
             pass.meshes.push(PendingMesh {
                 z: child.z_index,
                 depth: view_depth(&mesh.scene, &mesh.surface),
-                mesh: Arc::clone(mesh),
+                meshes: Arc::clone(meshes),
+                index,
                 surface: surface.clone(),
                 alpha: child.alpha,
                 clip: child.clip,
@@ -299,7 +263,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 .layer
                 .mesh(&pass.layer.children()[*index])
                 .first()
-                .is_some_and(|mesh| Arc::ptr_eq(&mesh.scene, &held.mesh.scene)),
+                .is_some_and(|mesh| Arc::ptr_eq(&mesh.scene, &held.mesh().scene)),
             Event::Backdrop(_) | Event::Effect(_) | Event::Shadow(_) => false,
         };
         if same_scene {
@@ -317,7 +281,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     ) -> Result<(), String> {
         match pass.meshes.first() {
             Some(first) => {
-                let first = (first.z, Arc::clone(&first.mesh.scene));
+                let first = (first.z, Arc::clone(&first.mesh().scene));
                 self.draw_scene(pass, stages, first)
             }
             None => Ok(()),
@@ -342,6 +306,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let mut meshes = std::mem::take(pass.meshes);
         cranpose_ui_graphics::shared_sort::sort_by(&mut meshes, |a, b| b.depth.total_cmp(&a.depth));
         let drew = self.encode_scene_pass(pass, &meshes, (first_z, into_page))?;
+        meshes.clear();
+        *pass.meshes = meshes;
         if into_page {
             if drew {
                 pass.load_op = None;
@@ -365,7 +331,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let Some(first) = meshes.first() else {
             return Ok(false);
         };
-        let scene = Arc::clone(&first.mesh.scene);
+        let scene = Arc::clone(&first.mesh().scene);
         let Some(target) = self.scene_target(pass, &scene, (first_z, into_page)) else {
             return Ok(false);
         };
@@ -614,7 +580,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         let mut casters = draws
             .iter()
-            .filter(|draw| casts_shadow(&draw.held.mesh))
+            .filter(|draw| casts_shadow(draw.held.mesh()))
             .peekable();
         if casters.peek().is_none() {
             self.recorder.record_empty_render_pass(&descriptor);
@@ -637,9 +603,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         held: &'m PendingMesh,
         view: SceneView,
     ) -> Option<PreparedSurface<'m>> {
-        let scene = &held.mesh.scene;
-        let surface = &held.mesh.surface;
-        let phase = ScenePhase::of(&held.mesh);
+        let scene = &held.mesh().scene;
+        let surface = &held.mesh().surface;
+        let phase = ScenePhase::of(held.mesh());
         let scissor = intersect_scissor(scene_scissor(scene, held.clip, view.page)?, view.visible)?;
         // Note shaded/volume shaders before uniform upload so mask eligibility
         // can reuse the shader slot and skip mask uploads for translucent draws.
@@ -656,7 +622,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let mask_page = view
             .mask_page
             .filter(|_| writes_soft_mask(self.renderer, phase, held.alpha, shaded_index));
-        let space = space_shading(&held.mesh);
+        let space = space_shading(held.mesh());
         let (uniform, mask_uniform) = self.upload_surface_uniforms(held, mask_page, space, view)?;
         let layout = self.renderer.scene_uniform_layout();
         let shaded = match &surface.material {
@@ -699,8 +665,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         crate::frame_graph::UniformUpload,
         Option<crate::frame_graph::UniformUpload>,
     )> {
-        let scene = &held.mesh.scene;
-        let surface = &held.mesh.surface;
+        let scene = &held.mesh().scene;
+        let surface = &held.mesh().surface;
         let layout = self.renderer.scene_uniform_layout();
         let mut mask_uniform = None;
         let uniform = match &surface.material {
@@ -708,7 +674,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 let uniforms = volume_uniforms(
                     scene,
                     (&surface.transform, &surface.mesh, volume),
-                    (held.alpha, source_region(&held.surface, held.mesh.content)),
+                    (
+                        held.alpha,
+                        source_region(&held.surface, held.mesh().content),
+                    ),
                     (view.page, view.eye, space),
                 )?;
                 self.recorder.upload_uniform(
@@ -725,8 +694,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     material,
                     edges: surface.mesh.texture_edges(),
                     alpha: held.alpha,
-                    source_region: source_region(&held.surface, held.mesh.content),
-                    light_projection: view.light_projection.filter(|_| held.mesh.seen == 0),
+                    source_region: source_region(&held.surface, held.mesh().content),
+                    light_projection: view.light_projection.filter(|_| held.mesh().seen == 0),
                     backdrop_region: view.backdrop_region,
                     space,
                 };
@@ -780,7 +749,7 @@ struct PreparedSurface<'m> {
 impl PreparedSurface<'_> {
     /// The seen space the surface lies in.
     fn seen(&self) -> usize {
-        self.held.mesh.seen
+        self.held.mesh().seen
     }
 
     /// The surface's texture, bound as the scene's shaders read it.
@@ -860,7 +829,7 @@ fn draw_surfaces<'d>(
     let effects = &renderer.effect_renderer;
     for draw in draws {
         let mut shaded = false;
-        match (kind, &draw.held.mesh.surface.material) {
+        match (kind, &draw.held.mesh().surface.material) {
             (StepPipeline::Volumes(variant), Material::Volume(volume)) => {
                 let pipeline = renderer.scene_volume_pipeline(&volume.shader, (variant, samples));
                 let Some(pipeline) = pipeline else {

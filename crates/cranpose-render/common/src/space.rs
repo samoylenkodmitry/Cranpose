@@ -473,7 +473,7 @@ impl<'a> EyeView<'a> {
                 light: tree.cells[cell].scene.light,
                 door: None,
             }],
-            surfaces: Vec::new(),
+            surfaces: Vec::with_capacity(tree.surfaces.len()),
         };
         view.look_through(tree, (0, None), Rect::from_size(size));
         let mut seen_of = vec![None; tree.cells.len()];
