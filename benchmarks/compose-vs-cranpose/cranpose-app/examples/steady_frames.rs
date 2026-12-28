@@ -10,12 +10,12 @@
 //!
 //! The layout comes from the app's own command line, as on a desktop
 //! (`--scenario=feed --speed=12000 --fcols=4 --ui=0.3`), in the 1280 by 820
-//! point window of the desktop apps at `--density` (default 2). The run
-//! starts the app with its first frame in `start`, steps `--warmup` frames,
-//! then counts `--frames` frames in `steady_frames`; the gate's script sets
-//! both. It prints one line of counts: the start's `malloc`, `realloc` and
-//! `free` calls, the bytes its reallocs kept and the nodes it left, then
-//! those of the counted frames.
+//! point window of the desktop apps at `--density` (default 2) and
+//! `--font-scale` (default 1). The run starts the app with its first frame in
+//! `start`, steps `--warmup` frames, then counts `--frames` frames in
+//! `steady_frames`; the gate's script sets both. It prints one line of
+//! counts: the start's `malloc`, `realloc` and `free` calls, the bytes its
+//! reallocs kept and the nodes it left, then those of the counted frames.
 //!
 //! `--semantics-every=N` reads the semantics tree at the end of the start and
 //! after every Nth frame of the warm-up and of the counted frames, as an

@@ -489,6 +489,7 @@ fn ClippedTextWall(text: &'static str, width: f32) {
     const TILES: usize = 9_000;
     const COLUMNS: usize = 38;
     const ROWS: usize = 28;
+    const REDS: [u8; 7] = [26, 39, 52, 65, 78, 91, 104];
     let style = TextStyle::from_span_style(SpanStyle {
         color: Some(Color::WHITE),
         font_size: TextUnit::Sp(5.0),
@@ -498,7 +499,7 @@ fn ClippedTextWall(text: &'static str, width: f32) {
         for index in 0..TILES {
             let slot = index % (COLUMNS * ROWS);
             let (x, y) = ((slot % COLUMNS) as f32, (slot / COLUMNS) as f32);
-            let fill = Color::from_rgb_u8(26 + (index % 7) as u8 * 13, 51, 77);
+            let fill = Color::from_rgb_u8(REDS[index % REDS.len()], 51, 77);
             let style = style.clone();
             Box(
                 rect_modifier([x * 8.0, y * 8.0, 7.0, 7.0]).background(fill),
