@@ -78,6 +78,36 @@ fn install(
     Ok(())
 }
 
+/// Installs the font file at `path` as an unregistered fallback typeface.
+///
+/// Unlike [`install_font_file`], the face does not claim a named family; it
+/// only supplies glyphs missing from the app's own typefaces.
+pub fn install_fallback_file(path: &Path) -> Result<(), FontLoadError> {
+    let bytes = read_font_file(path)?;
+    let face = Typeface::from_bytes(bytes).map_err(|source| FontLoadError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    install_fallback_face(face);
+    Ok(())
+}
+
+pub(crate) fn installed_face_covers(ch: char) -> bool {
+    let installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
+    installed.iter().any(|face| face.covers(ch))
+}
+
+pub(crate) fn install_fallback_face(face: Typeface) {
+    let mut installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
+    let known = installed.iter().any(|known| {
+        known.content_hash() == face.content_hash() && known.registered_family().is_none()
+    });
+    if !known {
+        installed.push(face);
+        INSTALLED_COUNT.store(installed.len(), Ordering::Release);
+    }
+}
+
 /// How many faces were installed: it grows with every install, so a holder
 /// that saw the same number has every installed face.
 pub fn installed_font_generation() -> usize {

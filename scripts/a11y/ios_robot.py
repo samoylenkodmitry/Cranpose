@@ -42,22 +42,28 @@ STEP_SECONDS = 300
 # macm3 a simulator process that opens a file on the external volume, where the runners work, can
 # stop at a privacy dialog of that host.
 SCRATCH_ROOT = '/Users/Shared'
+TESTS_FOLDER = Path(__file__).resolve().parents[2] / 'apps/liquid-reference/LiquidReferenceTests'
 
 
 class Suite(NamedTuple):
     """The tests of one class and the device that they run on."""
 
     test_class: str
-    tests: int
     device_type: str
     loses_the_gpu: bool
 
+    @property
+    def tests(self):
+        """How many tests the class has, so that a run which left one out fails."""
+        source = (TESTS_FOLDER / f'{self.test_class}.swift').read_text(encoding='utf-8')
+        return len(re.findall(r'^\s*func test\w*\(', source, re.MULTILINE))
+
 
 SUITES = {
-    'touch': Suite('AccessibilityRobotTests', 8,
+    'touch': Suite('AccessibilityRobotTests',
                    'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro', loses_the_gpu=True),
     # An iPhone has no pointer.
-    'pointer': Suite('PointerRobotTests', 1,
+    'pointer': Suite('PointerRobotTests',
                      'com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-16GB', loses_the_gpu=False),
 }
 
@@ -123,6 +129,9 @@ def prepare(simulator, app, report):
     for attempt in range(1, PREPARE_ATTEMPTS + 1):
         try:
             boot(simulator)
+            # On iOS 27.2 a new simulator whose look an XCTest changes first stays light for good.
+            for appearance in ('dark', 'light'):
+                simulator.simctl('ui', simulator.device, 'appearance', appearance)
             simulator.simctl('install', simulator.device, str(app), timeout=STEP_SECONDS)
             report['prepare_attempts'] = attempt
             return

@@ -23,7 +23,7 @@ fn a_stopped_or_closed_item_reads_as_stopped() {
     assert_eq!(status_name(None), "Stopped");
 }
 
-// Runs under `just mpris`, which provides a disposable session bus.
+// Runs under `just session-bus`, which provides a disposable session bus.
 #[test]
 #[ignore = "requires a session bus"]
 fn a_client_reads_the_playing_item_and_its_commands_reach_the_app() {

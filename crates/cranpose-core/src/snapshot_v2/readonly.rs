@@ -51,8 +51,8 @@ impl ReadonlySnapshot {
 
     /// Runs `f` with this snapshot as the current snapshot of the thread and returns its result.
     /// The previous current snapshot is restored when `f` returns.
-    pub fn enter<T>(&self, f: impl FnOnce() -> T) -> T {
-        enter_snapshot_scope(AnySnapshot::Readonly(self.root_readonly()), f)
+    pub fn enter<T>(self: &Rc<Self>, f: impl FnOnce() -> T) -> T {
+        enter_snapshot_scope(AnySnapshot::Readonly(Rc::clone(self)), f)
     }
 
     /// Takes another read-only snapshot with the same view of state. Reads inside the new snapshot
