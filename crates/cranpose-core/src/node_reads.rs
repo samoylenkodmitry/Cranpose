@@ -21,6 +21,12 @@ use crate::{
 // Takes the nodes whose reads a change of state reaches.
 type OnChanged = Box<dyn Fn(&[NodeId])>;
 
+// The last run of a node's work: its pass and the states it read.
+struct NodeRun {
+    pass: u32,
+    states: SmallVec<[ObjectId; 2]>,
+}
+
 /// Which states the work of each node read in the passes it ran in.
 pub struct NodeReads {
     this: Weak<Self>,
@@ -30,8 +36,8 @@ pub struct NodeReads {
     seen: RefCell<Vec<(NodeId, ObjectId)>>,
     // The nodes the pass ran again that hold reads of an earlier run.
     ran_again: RefCell<Vec<NodeId>>,
-    // The states each node's last run read.
-    by_node: RefCell<HashMap<NodeId, SmallVec<[ObjectId; 2]>>>,
+    // The last run of each node that read a state.
+    by_node: RefCell<HashMap<NodeId, NodeRun>>,
     // The nodes whose last run read each state.
     by_state: RefCell<HashMap<ObjectId, SmallVec<[NodeId; 2]>>>,
     // How many nodes hold reads, which a run checks before it looks its
@@ -39,8 +45,12 @@ pub struct NodeReads {
     holders: Cell<usize>,
     read_observer: ReadObserver,
     passes: ReadPasses,
+    // Counts the passes, to tell a node that ran in the last one.
+    pass: Cell<u32>,
     // Whether the running notice is about states that a pass wrote itself.
     own_writes: Cell<bool>,
+    // Whether a pass wrote a state that a node it did not run had read.
+    outran: Cell<bool>,
     // Registered when a pass first keeps a read.
     apply: RefCell<Option<ObserverHandle>>,
     on_changed: OnChanged,
@@ -94,7 +104,9 @@ impl NodeReads {
                     }
                 }),
                 passes: ReadPasses::default(),
+                pass: Cell::new(0),
                 own_writes: Cell::new(false),
+                outran: Cell::new(false),
                 apply: RefCell::new(None),
                 on_changed: Box::new(on_changed),
             }
@@ -102,9 +114,12 @@ impl NodeReads {
     }
 
     /// Runs `pass`, keeping each read for the node whose work made it. A
-    /// state that the pass writes reaches the other observers and hands no
-    /// node to the owner: a pass never asks for the next one.
+    /// state that the pass writes reaches the other observers and the nodes
+    /// that read it in an earlier pass and did not run in this one. A node
+    /// that ran in this pass is not handed over: work that writes what it
+    /// reads would ask for passes without end.
     pub fn observe<R>(&self, pass: impl FnOnce() -> R) -> R {
+        self.pass.set(self.pass.get().wrapping_add(1));
         let result = self.passes.run(&self.read_observer, pass);
         self.keep_seen();
         let _own = OwnWrites::of(self);
@@ -147,12 +162,12 @@ impl NodeReads {
         if self.holders.get() == 0 {
             return;
         }
-        let Some(states) = self.by_node.borrow_mut().remove(&node) else {
+        let Some(run) = self.by_node.borrow_mut().remove(&node) else {
             return;
         };
         self.holders.set(self.holders.get() - 1);
         let mut by_state = self.by_state.borrow_mut();
-        for state in states {
+        for state in run.states {
             if let Some(nodes) = by_state.get_mut(&state) {
                 nodes.retain(|reader| *reader != node);
                 if nodes.is_empty() {
@@ -197,12 +212,15 @@ impl NodeReads {
             let mut by_node = self.by_node.borrow_mut();
             let mut by_state = self.by_state.borrow_mut();
             for &(node, state) in seen.iter() {
-                let states = by_node.entry(node).or_insert_with(|| {
+                let run = by_node.entry(node).or_insert_with(|| {
                     self.holders.set(self.holders.get() + 1);
-                    SmallVec::new()
+                    NodeRun {
+                        pass: self.pass.get(),
+                        states: SmallVec::new(),
+                    }
                 });
-                if !states.contains(&state) {
-                    states.push(state);
+                if !run.states.contains(&state) {
+                    run.states.push(state);
                     by_state.entry(state).or_default().push(node);
                 }
             }
@@ -226,20 +244,32 @@ impl NodeReads {
     }
 
     fn changed(&self, modified: &[Rc<dyn StateObject>]) {
-        if self.own_writes.get() {
-            return;
-        }
+        let own = self.own_writes.get();
         let mut reached: SmallVec<[NodeId; 4]> = SmallVec::new();
         {
             let by_state = self.by_state.borrow();
+            let by_node = self.by_node.borrow();
+            let pass = self.pass.get();
             for state in modified {
-                if let Some(nodes) = by_state.get(&state.object_id()) {
-                    reached.extend(nodes.iter().copied());
+                for node in by_state.get(&state.object_id()).into_iter().flatten() {
+                    if !own || by_node.get(node).is_some_and(|run| run.pass != pass) {
+                        reached.push(*node);
+                    }
                 }
             }
         }
         if !reached.is_empty() {
+            if own {
+                self.outran.set(true);
+            }
             (self.on_changed)(&reached);
         }
+    }
+
+    /// Whether a pass since the last call wrote a state that a node it did
+    /// not run had read. The owner took that node: another pass runs it.
+    #[inline]
+    pub fn take_outran(&self) -> bool {
+        self.outran.get() && self.outran.replace(false)
     }
 }
