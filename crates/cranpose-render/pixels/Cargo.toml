@@ -44,3 +44,7 @@ cranpose-macros = { path = "../../cranpose-macros" }
 [[test]]
 name = "installed_fonts"
 required-features = ["installed-fonts", "cranpose-app-shell/installed-fonts"]
+
+[[test]]
+name = "system_fallback"
+required-features = ["installed-fonts", "cranpose-app-shell/installed-fonts"]
