@@ -5,12 +5,9 @@
 use cranpose_ui_graphics::{BlendMode, RenderEffect, SubstrateSpec, TileMode};
 
 use super::{
-    BLUR_TILE_MODES, CaptureSubstrates, CompositeSampleMode, CompositeVariant, EffectRenderer,
-    RoundedCompositeMask,
-    blur_draw::blur_block,
-    blur_pipelines::BlurPipeline,
-    blur_scratch_size,
-    composite::{CompositeMask, unmasked_nearest},
+    BLUR_TILE_MODES, BlitKind, BlitVariant, CaptureSubstrates, CompositeSampleMode,
+    CompositeVariant, EffectRenderer, RoundedCompositeMask, blur_draw::blur_block,
+    blur_pipelines::BlurPipeline, blur_scratch_size, composite::CompositeMask,
 };
 use crate::{
     pending_pipelines::{PendingKind, PendingPipeline},
@@ -49,9 +46,8 @@ impl EffectRenderer {
         drop(match composite {
             LayerComposite::GridBlit { masked } => {
                 let mask = CompositeMask::rounded(masked);
-                let sampling =
-                    unmasked_nearest(self.adapter_backend, CompositeSampleMode::Nearest, mask);
-                let variant = CompositeVariant::new(sampling, depth);
+                let kind = BlitKind::of(self.adapter_backend, CompositeSampleMode::Nearest, mask);
+                let variant = BlitVariant { kind, depth };
                 self.prefetch_blit(lane, device, BlendMode::SrcOver, variant)
             }
             LayerComposite::FlatProjective { masked } => {
@@ -165,8 +161,10 @@ impl EffectRenderer {
         missing: &mut impl FnMut(PendingPipeline),
     ) {
         let mask = CompositeMask::rounded(rounded_mask.is_some());
-        let sampling = unmasked_nearest(self.adapter_backend, sample_mode, mask);
-        let variant = CompositeVariant::new(sampling, PassDepth::Off);
+        let variant = BlitVariant {
+            kind: BlitKind::of(self.adapter_backend, sample_mode, mask),
+            depth: PassDepth::Off,
+        };
         let (blit, _, _) = self.blit_pipeline_target(BlendMode::SrcOver, variant);
         if !blit.ready_or_queue(&self.compiler, self.adapter_backend, || {
             self.blit_pipeline_job(device, BlendMode::SrcOver, variant)

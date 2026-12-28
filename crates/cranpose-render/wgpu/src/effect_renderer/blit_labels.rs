@@ -1,23 +1,31 @@
 // Fixed pipeline labels for effect blit and projective-blit variants.
 
-pub(super) const BLIT_LABELS: [[&str; 4]; 3] = [
+use super::BlitVariant;
+
+pub(super) const BLIT_LABELS: [[&str; BlitVariant::COUNT]; 3] = [
     [
         "effect/blit-src-over",
-        "effect/blit-src-over-nearest-unmasked",
+        "effect/blit-src-over-texels",
+        "effect/blit-src-over-texels-rounded",
         "effect/blit-src-over-depth",
-        "effect/blit-src-over-nearest-unmasked-depth",
+        "effect/blit-src-over-texels-depth",
+        "effect/blit-src-over-texels-rounded-depth",
     ],
     [
         "effect/blit-src",
-        "effect/blit-src-nearest-unmasked",
+        "effect/blit-src-texels",
+        "effect/blit-src-texels-rounded",
         "effect/blit-src-depth",
-        "effect/blit-src-nearest-unmasked-depth",
+        "effect/blit-src-texels-depth",
+        "effect/blit-src-texels-rounded-depth",
     ],
     [
         "effect/blit-dst-out",
-        "effect/blit-dst-out-nearest-unmasked",
+        "effect/blit-dst-out-texels",
+        "effect/blit-dst-out-texels-rounded",
         "effect/blit-dst-out-depth",
-        "effect/blit-dst-out-nearest-unmasked-depth",
+        "effect/blit-dst-out-texels-depth",
+        "effect/blit-dst-out-texels-rounded-depth",
     ],
 ];
 

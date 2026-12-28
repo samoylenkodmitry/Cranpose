@@ -61,6 +61,9 @@ pub static BLIT_WGSL: &str = fixed_module_wgsl!(
     "composite_sample_fn.wgsl",
     "blit_fs_main.wgsl"
 );
+/// Composites layers texel for texel, many of one texture in one draw.
+pub static TEXEL_BLIT_WGSL: &str =
+    fixed_module_wgsl!("sdf_rounded_rect_fn.wgsl", "texel_blit.wgsl");
 /// Composites a layer under a projective (perspective) transform.
 pub static PROJECTIVE_BLIT_WGSL: &str = fixed_module_wgsl!(
     "projective_blit_fs.wgsl",
@@ -93,7 +96,7 @@ pub static VIDEO_BLIT_WGSL: &str = fixed_module_wgsl!("video_blit.wgsl");
 
 /// Each module the renderer builds pipelines from, by name: the shaders a
 /// WebGL page gets as GLSL templates written at build time.
-pub const MODULES: [(&str, &str); 15] = [
+pub const MODULES: [(&str, &str); 16] = [
     ("SHAPE", SHAPE_WGSL),
     ("IMAGE", IMAGE_WGSL),
     ("GLYPH_ATLAS", GLYPH_ATLAS_WGSL),
@@ -102,6 +105,7 @@ pub const MODULES: [(&str, &str); 15] = [
     ("LIQUID_GLASS_INTERIOR", LIQUID_GLASS_INTERIOR_WGSL),
     ("OFFSET", OFFSET_WGSL),
     ("BLIT", BLIT_WGSL),
+    ("TEXEL_BLIT", TEXEL_BLIT_WGSL),
     ("PROJECTIVE_BLIT", PROJECTIVE_BLIT_WGSL),
     ("OUTPUT_CONVERSION", OUTPUT_CONVERSION_WGSL),
     ("MESH_SURFACE", MESH_SURFACE_WGSL),
