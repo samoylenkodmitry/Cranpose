@@ -95,9 +95,7 @@ impl<'a> ChildStates<'a> {
             }
         }
     }
-}
 
-impl<'a> ChildStates<'a> {
     #[inline]
     pub(in crate::layout) fn at(self, index: usize) -> &'a Rc<LayoutParts> {
         match self {
