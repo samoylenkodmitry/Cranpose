@@ -143,6 +143,35 @@ impl LayoutNode {
         self.mark_modifier_slices_dirty();
     }
 
+    // Eagerly syncs a freshly filled node's coordinator chain while its
+    // modifier chain and parts are already in L1, letting fresh leaves take
+    // the direct-`LayoutParts` path on their first measure pass.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(crate) fn sync_fresh_coordinator_chain(&mut self) {
+        if self.is_window_root() || cranpose_core::Node::is_virtual(self) {
+            return;
+        }
+        let Self {
+            parts,
+            modifier_chain,
+            density_id,
+            ..
+        } = self;
+        let synced = if let Some(unique) = Rc::get_mut(parts) {
+            unique
+                .runtime_state_mut()
+                .sync_fresh_chain(modifier_chain, *density_id)
+        } else {
+            parts
+                .runtime_state()
+                .borrow_mut()
+                .sync_fresh_chain(modifier_chain, *density_id)
+        };
+        if synced {
+            parts.cache().clear_modifier_dirty();
+        }
+    }
+
     // The node after `modifier`'s elements in the node's chain, when the
     // chain holds them and that one node more, and a set of an equal
     // modifier would leave the chain as it is: `None` too for a chain that
