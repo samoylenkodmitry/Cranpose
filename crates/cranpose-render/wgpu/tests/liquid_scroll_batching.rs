@@ -559,7 +559,7 @@ fn clipped_surface_refraction_card_matches_outward_padding() {
         return;
     }
     let colors = LiquidColors::light(Color::rgba(0.0, 0.48, 1.0, 1.0));
-    let effect = Glass::regular()
+    let effect = Glass::frosted()
         .blur_radius(0.0)
         .surface_refraction(31.0)
         .refraction_depth_dp(15.5)

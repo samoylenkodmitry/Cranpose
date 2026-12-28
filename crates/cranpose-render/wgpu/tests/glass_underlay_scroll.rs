@@ -181,7 +181,7 @@ fn a_glass_bar_with_a_nested_glass_button_follows_the_feed_scrolling_beneath_it(
 }
 
 fn feed_glass() -> Glass {
-    Glass::regular()
+    Glass::frosted()
         .blur_radius(0.0)
         .refraction_depth(0.35)
         .refraction_depth_dp(6.0)

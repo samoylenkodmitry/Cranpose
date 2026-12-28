@@ -4113,7 +4113,7 @@ Card(Modifier::empty().padding(16.0), || {
 });
 ```
 
-`LiquidCard` is the implementation behind `Card`. `GlassSurface` accepts an explicit `Glass` material.
+`LiquidCard` is the implementation behind `Card`. `GlassSurface` accepts an explicit `Glass` material: `Glass::regular()` is the glass of an iOS button, `Glass::clear()` blurs less, and `Glass::frosted()` bends nothing at its edge.
 
 #### LiquidListSection
 
@@ -4459,9 +4459,10 @@ SearchField(Modifier::empty().fill_max_width(), query, "Search books");
 #### LiquidNavBar
 
 Collapse the title as the content scrolls. Share the `ScrollState` with the content.
-Place the bar after the content in a `Box`: the bar frosts the content that scrolls under it.
-A bar at the top of the window takes the insets of the system bars: `LiquidNavBarSpec::new("Library").with_window_insets(local_safe_area_insets().current())`. Its frost then covers the status bar too.
-`LiquidScrollEdgeEffect` with `LiquidScrollEdgeEffectStyle::Bar` draws the same frost under a bar of your own.
+Place the bar after the content in a `Box`: the content that scrolls under it blurs and fades into the `background` color of the theme.
+A bar at the top of the window takes the insets of the system bars: `LiquidNavBarSpec::new("Library").with_window_insets(local_safe_area_insets().current())`. The fade then covers the status bar too.
+`with_edge_style(LiquidScrollEdgeEffectStyle::Bar)` draws the frost of `UINavigationBar` with a hairline under it.
+`LiquidScrollEdgeEffect` draws the same styles under a bar of your own.
 
 ```rust preview=nav_bar
 use cranpose::liquid::prelude::*;

@@ -4,6 +4,8 @@
 pub mod appearance;
 pub mod dynamics;
 mod glass_contour_highlight;
+mod glass_edge;
+mod glass_face_tone;
 pub mod glass_morph;
 mod glass_padding;
 pub mod icons;

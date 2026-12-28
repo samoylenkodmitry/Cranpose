@@ -31,7 +31,7 @@ const PANEL_TOP: usize = 100;
 const PANEL: [f32; 4] = [40.0, PANEL_TOP as f32, 280.0, 200.0];
 
 fn panel_glass(pane_blur_radius: f32) -> Glass {
-    Glass::regular()
+    Glass::frosted()
         .shape(LiquidShape::RoundedRect(34.0))
         .tint_amount(GlassTintAmount::from_percent(50.0).expect("a valid amount"))
         .pane_blur_radius(pane_blur_radius)
