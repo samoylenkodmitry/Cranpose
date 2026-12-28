@@ -163,7 +163,12 @@ impl Queue {
                 wgt::TextureUses::PRESENT,
             );
             if needs_transition_barrier {
-                transitions.collect::<Vec<track::PendingTransition<wgt::TextureUses>>>()
+                // No backend counts `PRESENT` among its ordered uses, so the
+                // tracker also reports a step from `PRESENT` to itself. The
+                // image needs no barrier then, and no submission for one.
+                transitions
+                    .filter(|step| step.usage.from != wgt::TextureUses::PRESENT)
+                    .collect::<Vec<track::PendingTransition<wgt::TextureUses>>>()
             } else {
                 drop(transitions);
                 Vec::new()
@@ -786,8 +791,8 @@ impl WebGpuError for QueueSubmitError {
 /// three-step process:
 ///
 /// 1) Call [`Queue::allocate_submission`] to acquire the necessary locks,
-///    assign a submission index, wrap them all up as a [`PendingSubmission`],
-///    and return it.
+///    choose the next submission index, wrap them all up as a
+///    [`PendingSubmission`], and return it.
 ///
 /// 2) Add the command buffers to be submitted to [`executions`], and note any
 ///    surface textures they reference in [`surface_textures`]. Contribute to
@@ -803,9 +808,9 @@ impl WebGpuError for QueueSubmitError {
 ///    writes mutex guard to [`submit`].
 ///
 /// It is also acceptable to drop the `PendingSubmission` without submitting;
-/// this frees its locks in the appropriate order. This may be necessary when
-/// those locks are required to access the state that determines whether a
-/// submission is needed at all.
+/// this frees its locks in the appropriate order and leaves its index to the
+/// next submission. This may be necessary when those locks are required to
+/// access the state that determines whether a submission is needed at all.
 ///
 /// This split allows the various places in `wgpu_core` that need to submit
 /// commands to the GPU to share the common initial code for locking and final
@@ -1727,6 +1732,9 @@ impl Queue {
             if !command_buffers.is_empty() {
                 profiling::scope!("prepare");
 
+                // Every texture of the finished buffers has its index by now.
+                used_surface_textures.set_size(self.device.tracker_indices.textures.size());
+
                 let mut first_error = None;
                 // The buffers before the first error, which this submission
                 // claimed and validated, and whether it claimed the buffer
@@ -1741,10 +1749,6 @@ impl Queue {
                 #[deny(clippy::question_mark_used)]
                 for command_buffer in command_buffers {
                     profiling::scope!("process command buffer");
-
-                    // we reset the used surface textures every time we use
-                    // it, so make sure to set_size on it.
-                    used_surface_textures.set_size(self.device.tracker_indices.textures.size());
 
                     if first_error.is_some() {
                         command_buffer.leave_submitted_unless_claimed();
@@ -1901,7 +1905,13 @@ impl Queue {
                         }
                     }
 
-                    if !depth_slice_discards.is_empty() || !used_surface_textures.is_empty() {
+                    // The surface textures go to the `Present` state after the last
+                    // command buffer of the batch. A buffer that drew into one after
+                    // its transition would leave it in the state of that use, and
+                    // `prepare_surface_texture_for_present` would submit once more.
+                    let ends_surfaces =
+                        taken == command_buffers.len() && !used_surface_textures.is_empty();
+                    if !depth_slice_discards.is_empty() || ends_surfaces {
                         if let Err(e) = baked.encoder.open_pass(hal_label(
                             Some("(wgpu internal) Finalize"),
                             self.device.instance_flags,
@@ -1920,23 +1930,21 @@ impl Queue {
                             ));
                         }
 
-                        // Transition surface textures into `Present` state.
-                        // Note: we could technically do it after all of the command buffers,
-                        // but here we have a command encoder by hand, so it's easier to use it.
-                        let texture_barriers = trackers
-                            .textures
-                            .set_from_usage_scope_and_drain_transitions(
-                                &used_surface_textures,
-                                &submission.snatch_guard,
-                            )
-                            .collect::<Vec<_>>();
-                        unsafe {
-                            baked.encoder.raw.transition_textures(&texture_barriers);
-                        };
+                        if ends_surfaces {
+                            let texture_barriers = trackers
+                                .textures
+                                .set_from_usage_scope_and_drain_transitions(
+                                    &used_surface_textures,
+                                    &submission.snatch_guard,
+                                )
+                                .collect::<Vec<_>>();
+                            unsafe {
+                                baked.encoder.raw.transition_textures(&texture_barriers);
+                            };
+                        }
                         if let Err(e) = baked.encoder.close() {
                             break 'error Err(e.into());
                         }
-                        used_surface_textures = track::TextureUsageScope::default();
                     }
 
                     // done
@@ -2030,7 +2038,7 @@ impl Queue {
         }
     }
 
-    /// Allocate a submission index and prepare for a submission.
+    /// Choose the next submission index and prepare for a submission.
     ///
     /// This is an internal API used in [`Queue::submit`] and other places within
     /// `wgpu-core` that need to submit work.
@@ -2056,9 +2064,8 @@ impl Queue {
         &'a self,
         snatch_guard: SnatchGuard<'a>,
     ) -> Result<PendingSubmission<'a>, DeviceError> {
-        let mut command_index_guard = self.device.command_indices.write();
-        command_index_guard.active_submission_index += 1;
-        let index = command_index_guard.active_submission_index;
+        let command_index_guard = self.device.command_indices.write();
+        let index = command_index_guard.active_submission_index + 1;
 
         self.device.check_is_valid()?;
 
@@ -2097,11 +2104,13 @@ impl Queue {
         let PendingSubmission {
             queue: _,
             snatch_guard,
-            command_index_guard,
+            mut command_index_guard,
             mut executions,
             mut surface_textures,
             index: submit_index,
         } = prepared;
+        // Only a submission that gets here takes its index.
+        command_index_guard.active_submission_index = submit_index;
 
         let mut used_surface_textures = track::TextureUsageScope::default();
         used_surface_textures.set_size(self.device.tracker_indices.textures.size());

@@ -71,6 +71,7 @@ use wgpu_sync::atomic::AtomicU64;
 pub(crate) struct CommandIndices {
     /// The index of the last command submission that was attempted.
     ///
+    /// A submission that ended before it reached the HAL queue does not count.
     /// Note that `fence` may never be signalled with this value, if the command
     /// submission failed. If you need to wait for everything running on a
     /// `Queue` to complete, wait for [`last_successful_submission_index`].
