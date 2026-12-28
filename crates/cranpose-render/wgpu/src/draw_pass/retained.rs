@@ -19,7 +19,7 @@ use super::{
     batch::{RetainedGlyphsBatch, RetainedShapesBatch, RetainedSource},
     held_run::HeldRun,
     item::ShapeItem,
-    op_items::{Texts, merge_items},
+    op_items::{OpCulling, Texts, merge_items},
     shape_reach::RunReach,
 };
 use crate::{
@@ -348,13 +348,14 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let mut compiler = SpanCompiler::start(renderer, self.depth, mark, scratch);
         renderer.text.in_retained_span = true;
         let mut resume_offset = span_ops.len();
+        let op_view = (
+            viewport_rect,
+            run.segment.scale,
+            Texts::Drawn,
+            OpCulling::Whole,
+        );
         for (offset, op) in span_ops.iter().enumerate() {
-            let mut items = OpItems::of(
-                run.segment.scene,
-                *op,
-                None,
-                (viewport_rect, run.segment.scale, Texts::Drawn),
-            );
+            let mut items = OpItems::of(run.segment.scene, *op, None, op_view);
             let mut consumed = true;
             for item in &mut items {
                 match item {

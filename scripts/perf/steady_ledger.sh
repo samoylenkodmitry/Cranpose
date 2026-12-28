@@ -100,6 +100,7 @@ readonly LAYOUTS=(
     "wall-t20-a11y steady_frames steady_frames::steady_frames --scenario=wall --tier=20 --semantics-every=60"
     "wall-t20-present steady_frames steady_frames::steady_frames --scenario=wall --tier=20 --present-images=3"
     "patchwork-t17 steady_frames steady_frames::steady_frames --scenario=patchwork --tier=17 --chat=inline"
+    "patchwork-t11-present steady_frames steady_frames::steady_frames --scenario=patchwork --tier=11 --chat=inline --present-images=3"
     "gauntlet-t16 steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=16"
     "gauntlet-t12 steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=12"
     "gauntlet-t12-a11y steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=12 --semantics-every=60"
@@ -166,13 +167,13 @@ readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills wall)
 readonly START_ROWS="wall-t20 wall-t20-a11y wall-t20-present"
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the starts of START_ROWS and the framebuffer rows.
-readonly INSTRUCTION_ROWS=" wall-t20-a11y wall-t20-present gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed counters-present charts article-present paragraphs-present movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle wrapped-texts-resize scene-lower-fresh stand-ins scene-meshes idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures observer-many-states "
+readonly INSTRUCTION_ROWS=" wall-t20-a11y wall-t20-present gauntlet-t12 gauntlet-t12-a11y patchwork-t17 patchwork-t11-present feed counters-present charts article-present paragraphs-present movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle wrapped-texts-resize scene-lower-fresh stand-ins scene-meshes idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures observer-many-states "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
 # one commit), so the comparison prints that count and leaves it out of the
 # verdict. Every other row must leave nothing live.
-readonly PHASED_ROWS=" wall-t20-present patchwork-t17 gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y feed ticker ticker-present counters-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present borders-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present sparklines-present article-present paragraphs-present "
+readonly PHASED_ROWS=" wall-t20-present patchwork-t17 patchwork-t11-present gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y feed ticker ticker-present counters-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present borders-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present sparklines-present article-present paragraphs-present "
 
 # What the A/Bs of all lanes on a host share: the lock that lets one fat LTO
 # build run at a time, and the measured bases. STEADY_LEDGER_SHARED moves

@@ -1,17 +1,96 @@
 use cranpose_ui_graphics::Rect;
 
 use super::{
-    FirstRun, Item, PassSegment, PassTarget, ResolvedComposite, op_bounds::run_draw_bounds,
-    op_is_visible_in_rect, target_space::dest_in_target,
+    FirstRun, Item, PassSegment, PassTarget, ResolvedComposite,
+    op_bounds::{run_draw_bounds, solid_fill_draw_bounds},
+    op_is_visible_in_rect,
+    pass_segment::OpsScope,
+    target_space::dest_in_target,
 };
 use crate::{
     ablation::Ablation,
-    render::{segment_scene_rect, text_draw_geometry_in_rect},
+    render::{segment_scene_rect, text_draw_geometry_in_rect, text_logical_geometry_for_draw},
     run_store::run_has_shapes,
-    scene::{DrawOp, DrawOpKind, RunDraw, TextDraw},
+    scene::{DrawOp, DrawOpKind, RunDraw, SolidFillDraw, TextDraw},
     scenes::SceneView,
     scissor::{intersect_scissors, scissor_in_target},
 };
+
+// Whether ops still need per-op culling against the segment viewport rect,
+// or `WindowCut` already kept only ops whose bounds overlap `scissor`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OpCulling {
+    Whole,
+    CutIdentity,
+    CutTransformed,
+}
+
+impl OpCulling {
+    #[inline]
+    pub(super) fn of(segment: &PassSegment<'_>) -> Self {
+        match segment.ops_scope {
+            OpsScope::Whole => Self::Whole,
+            OpsScope::CutPlain | OpsScope::CutMixed => {
+                if segment.transform.is_identity() {
+                    Self::CutIdentity
+                } else {
+                    Self::CutTransformed
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn text_geometry(
+        self,
+        text: &TextDraw,
+        viewport_rect: Rect,
+        root_scale: f32,
+    ) -> Option<(Rect, f32)> {
+        match self {
+            Self::Whole => text_draw_geometry_in_rect(text, viewport_rect, root_scale),
+            Self::CutIdentity | Self::CutTransformed => {
+                text_logical_geometry_for_draw(text, root_scale)
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn run_bounds(
+        self,
+        run: &RunDraw,
+        viewport_rect: Rect,
+        root_scale: f32,
+    ) -> Option<Rect> {
+        match self {
+            Self::Whole => visible_run_bounds(run, viewport_rect, root_scale),
+            Self::CutIdentity if run.holds_only_rects() => Some(run.bounds),
+            Self::CutIdentity | Self::CutTransformed => run_draw_bounds(run, root_scale),
+        }
+    }
+
+    #[inline]
+    pub(super) fn solid_fill_bounds(
+        self,
+        fill: &SolidFillDraw,
+        viewport_rect: Rect,
+        root_scale: f32,
+    ) -> Option<Rect> {
+        match self {
+            Self::Whole => visible_solid_fill_bounds(fill, viewport_rect, root_scale),
+            Self::CutIdentity => Some(fill.bounds()),
+            Self::CutTransformed => solid_fill_draw_bounds(fill, root_scale),
+        }
+    }
+
+    #[inline]
+    pub(super) fn retained_chunk_visible(self, bounds: Rect, viewport_rect: Rect) -> bool {
+        match self {
+            Self::Whole => bounds.intersect(viewport_rect).is_some(),
+            Self::CutIdentity | Self::CutTransformed => true,
+        }
+    }
+}
 
 // Whether a segment's texts draw, or the text ablation leaves them out.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,6 +122,7 @@ pub(super) struct PassItems<'a> {
     scissor: Option<(u32, u32, u32, u32)>,
     first_run_window: Option<FirstRun>,
     texts: Texts,
+    culling: OpCulling,
 }
 
 impl<'a> PassItems<'a> {
@@ -57,12 +137,18 @@ impl<'a> PassItems<'a> {
             ops: &[],
             op_index: 0,
             composites: &[],
-            pending: OpItems::of(scene, op, window, (viewport_rect, root_scale, texts)),
+            pending: OpItems::of(
+                scene,
+                op,
+                window,
+                (viewport_rect, root_scale, texts, OpCulling::Whole),
+            ),
             target_size: (0, 0),
             offset: [0.0; 2],
             scissor: None,
             first_run_window: None,
             texts,
+            culling: OpCulling::Whole,
         }
     }
 }
@@ -98,6 +184,7 @@ impl<'a> Iterator for PassItems<'a> {
                     self.pending.viewport_rect,
                     self.pending.root_scale,
                     self.texts,
+                    self.culling,
                 ),
             );
         }
@@ -121,6 +208,7 @@ pub(super) fn merge_items<'a>(
         scissor: segment.scissor,
         first_run_window: segment.first_run_window.clone(),
         texts,
+        culling: OpCulling::of(segment),
     }
 }
 
@@ -156,9 +244,14 @@ impl<'a> OpItems<'a> {
         scene: SceneView<'a>,
         op: DrawOp,
         window: Option<FirstRun>,
-        (viewport_rect, root_scale, texts): (Rect, f32, Texts),
+        (viewport_rect, root_scale, texts, culling): (Rect, f32, Texts, OpCulling),
     ) -> Self {
-        let (first, texts) = match op_item(scene, op, window, (viewport_rect, root_scale, texts)) {
+        let (first, texts) = match op_item(
+            scene,
+            op,
+            window,
+            (viewport_rect, root_scale, texts, culling),
+        ) {
             OpItem::Draw(item) => (Some(item), [].iter()),
             OpItem::Shadow(texts, casters) => (casters, texts),
             OpItem::Nothing => (None, [].iter()),
@@ -195,27 +288,40 @@ fn op_item(
     scene: SceneView<'_>,
     op: DrawOp,
     window: Option<FirstRun>,
-    (viewport_rect, root_scale, texts): (Rect, f32, Texts),
+    (viewport_rect, root_scale, texts, culling): (Rect, f32, Texts, OpCulling),
 ) -> OpItem<'_> {
     let item = match op.kind() {
         DrawOpKind::Text(index) => {
-            let text = scene.text(index);
-            text_draw_geometry_in_rect(text, viewport_rect, root_scale)
-                .filter(|_| texts == Texts::Drawn)
-                .map(|geometry| Item::Text(text, geometry))
+            if texts == Texts::Drawn {
+                let text = scene.text(index);
+                culling
+                    .text_geometry(text, viewport_rect, root_scale)
+                    .map(|geometry| Item::Text(text, geometry))
+            } else {
+                None
+            }
         }
         DrawOpKind::Run(index) => {
             let run = scene.run(index);
-            visible_run_bounds(run, viewport_rect, root_scale)
-                .filter(|_| run_has_shapes(run))
-                .map(|bounds| Item::Run(super::item::ShapeItem::Run(run), window, bounds))
+            if run_has_shapes(run) {
+                culling
+                    .run_bounds(run, viewport_rect, root_scale)
+                    .map(|bounds| Item::Run(super::item::ShapeItem::Run(run), window, bounds))
+            } else {
+                None
+            }
         }
         DrawOpKind::SolidFill(index) => {
             let fill = scene.solid_fill(index);
-            visible_solid_fill_bounds(fill, viewport_rect, root_scale)
+            culling
+                .solid_fill_bounds(fill, viewport_rect, root_scale)
                 .map(|bounds| Item::Run(super::item::ShapeItem::Solid(fill), window, bounds))
         }
-        _ if !op_is_visible_in_rect(scene, op, viewport_rect, root_scale) => None,
+        _ if culling == OpCulling::Whole
+            && !op_is_visible_in_rect(scene, op, viewport_rect, root_scale) =>
+        {
+            None
+        }
         DrawOpKind::Shadow(index) => {
             let shadow = scene.shadow_draw(index);
             let casters = shadow.shapes.as_ref().and_then(|run| {
@@ -242,15 +348,15 @@ pub(super) fn visible_run_bounds(
 }
 
 pub(super) fn visible_solid_fill_bounds(
-    fill: &crate::scene::SolidFillDraw,
+    fill: &SolidFillDraw,
     viewport_rect: Rect,
     root_scale: f32,
 ) -> Option<Rect> {
-    super::op_bounds::solid_fill_draw_bounds(fill, root_scale)
+    solid_fill_draw_bounds(fill, root_scale)
         .filter(|bounds| bounds.intersect(viewport_rect).is_some())
 }
 
-fn composite_visible(
+pub(super) fn composite_visible(
     composite: &ResolvedComposite,
     target_size: (u32, u32),
     segment_offset: [f32; 2],

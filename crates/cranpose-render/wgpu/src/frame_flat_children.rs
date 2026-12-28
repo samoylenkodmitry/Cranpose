@@ -241,14 +241,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let content = layer.content(child);
         let ops = z_ordered_ops(content.draw_ops());
         let segment = PassSegment {
-            scene: content,
             ops: &ops,
             composites,
-            offset: [plan.surface_rect.x, plan.surface_rect.y],
-            scissor: None,
-            first_run_window: None,
-            transform: SegmentTransform::IDENTITY,
-            scale: plan.surface_scale,
+            ..PassSegment::plain(
+                content,
+                [plan.surface_rect.x, plan.surface_rect.y],
+                plan.surface_scale,
+            )
         };
         let target = PassTarget {
             view: &texture.view,

@@ -57,14 +57,8 @@ fn shadow_run_items_preserve_geometry_culling_and_first_run_window() {
     });
     let scene = written.view();
     let segment = PassSegment {
-        scene,
-        ops: scene.draw_ops(),
-        composites: &[],
-        offset: [0.0, 0.0],
-        scissor: None,
         first_run_window: Some(FirstRun::Window(1..2)),
-        transform: SegmentTransform::IDENTITY,
-        scale: 1.0,
+        ..PassSegment::plain(scene, [0.0, 0.0], 1.0)
     };
     let items = merge_items(
         &segment,
