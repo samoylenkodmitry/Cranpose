@@ -275,7 +275,7 @@ pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth1
 const PASS_DEPTH_STEP: f32 = 1.0 / 65_535.0;
 
 /// The depth of the draw at `index` in its pass's order, as the shaders'
-/// `record_depth` and `batch_depth` place it: later draws nearer.
+/// `record_depth`, `batch_depth` and `place_depth` place it: later draws nearer.
 pub(crate) fn pass_order_depth(index: u32) -> f32 {
     (1.0 - (index as f32 + 1.0) * PASS_DEPTH_STEP).max(0.0)
 }

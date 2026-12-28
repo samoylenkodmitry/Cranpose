@@ -1,14 +1,17 @@
-use std::mem::{Discriminant, discriminant};
+use std::iter::Peekable;
 
-use super::batch::{Batch, PassCmds};
+use super::{
+    batch::{Batch, PassCmds},
+    tracked_pass::DrawKind,
+};
 use crate::scissor::target_rects_overlap;
 
 // How many batches are put in order together.
 const WINDOW: usize = u64::BITS as usize;
 
 // The batches of a pass in the order in which it draws them. A page drawn in
-// several parts has shapes and texts in each one. Batches whose scissors do not
-// meet may change places, so those of one kind follow each other: a draw that
+// several parts has shapes and texts in each one, and each card of a list has a
+// shadow and a layer. Batches that share no pixel may change places, so those of one kind follow each other: a draw that
 // comes after one of its kind keeps the pipeline and most of the bindings.
 pub(super) fn in_draw_order<'a>(
     batches: &'a [Batch],
@@ -19,6 +22,31 @@ pub(super) fn in_draw_order<'a>(
         .flat_map(move |batches| DrawOrder::of(batches, cmds))
 }
 
+// Takes from `order` the shadows that one draw of `shadows` can draw too, whose
+// instances follow its own, and returns the end of the instances of them all.
+pub(super) fn joined_shadows<'a>(
+    order: &mut Peekable<impl Iterator<Item = &'a Batch>>,
+    shadows: &Batch,
+) -> u32 {
+    let Batch::Shadows {
+        instances,
+        uniform_slot,
+        scissor,
+        ..
+    } = shadows
+    else {
+        unreachable!("only shadows join shadows");
+    };
+    let mut end = instances.end;
+    while let Some(Batch::Shadows { instances, .. }) = order.next_if(|next| {
+        matches!(next, Batch::Shadows { instances: more, uniform_slot: slot, scissor: cut, .. }
+            if more.start == end && slot == uniform_slot && cut == scissor)
+    }) {
+        end = instances.end;
+    }
+    end
+}
+
 struct DrawOrder<'a> {
     batches: &'a [Batch],
     cmds: PassCmds<'a>,
@@ -26,7 +54,7 @@ struct DrawOrder<'a> {
     apart: bool,
     // The batch that comes next, and the kind that this round draws.
     at: usize,
-    kind: Option<Discriminant<Batch>>,
+    kind: Option<DrawKind>,
     // The batches before `at` that wait for a later round.
     waits: u64,
     // The batches that this round looks at.
@@ -69,15 +97,15 @@ impl<'a> Iterator for DrawOrder<'a> {
             }
             let at = self.round.trailing_zeros() as usize;
             let batch = &self.batches[at];
-            let kind = *self.kind.get_or_insert_with(|| discriminant(batch));
+            let kind = *self.kind.get_or_insert_with(|| batch.kind());
             let mut waits = Bits(self.waits);
-            if kind == discriminant(batch)
+            if kind == batch.kind()
                 && !waits.any(|before| meet(&self.batches[before], batch, self.cmds))
             {
                 self.round &= self.round - 1;
                 return Some(batch);
             }
-            if batch.scissor(self.cmds).is_none() {
+            if batch.reach(self.cmds).is_none() {
                 // Nothing after it may come before it.
                 self.waits |= std::mem::take(&mut self.round);
             } else {
@@ -103,7 +131,7 @@ impl Iterator for Bits {
 
 // Whether both batches may draw to one pixel.
 fn meet(a: &Batch, b: &Batch, cmds: PassCmds<'_>) -> bool {
-    match (a.scissor(cmds), b.scissor(cmds)) {
+    match (a.reach(cmds), b.reach(cmds)) {
         (Some(a), Some(b)) => target_rects_overlap(a, b),
         _ => true,
     }

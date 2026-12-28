@@ -10,7 +10,7 @@ use crate::{
     render::{PassDepth, RunStage, StoreRunBatch, TargetRect},
     retained_pass::RetainedChunkKey,
     run_store::RunDrawCall,
-    scissor::intersect_target_rects,
+    scissor::{intersect_scissors, intersect_target_rects},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -150,6 +150,8 @@ pub(super) enum Batch {
         instances: std::ops::Range<u32>,
         uniform_slot: usize,
         scissor: Option<(u32, u32, u32, u32)>,
+        // The pixels they can colour, or `None` for any.
+        reach: Option<TargetRect>,
     },
     Composite(CompositeSlot, PreparedCompositeDraw),
     Shader(CompositeSlot, PreparedShaderDraw),
@@ -171,20 +173,20 @@ impl Batch {
         }
     }
 
-    // The scissor that holds all of its pixels, or `None` for one that may draw
+    // A rect that holds all of its pixels, or `None` for one that may draw
     // anywhere.
-    pub(super) fn scissor(&self, cmds: PassCmds<'_>) -> Option<TargetRect> {
+    pub(super) fn reach(&self, cmds: PassCmds<'_>) -> Option<TargetRect> {
         match self {
             Self::StoreRun { scissor, .. }
             | Self::Arena { scissor, .. }
             | Self::Images { scissor, .. }
-            | Self::Glyphs { scissor, .. }
-            | Self::Shadows { scissor, .. } => *scissor,
+            | Self::Glyphs { scissor, .. } => *scissor,
+            Self::Shadows { scissor, reach, .. } => intersect_scissors(*scissor, *reach).flatten(),
+            Self::Composite(_, draw) => draw.reach,
+            Self::Instant(_, draw) => draw.scissor,
             Self::RetainedShapes(index) => cmds.retained_shapes[*index as usize].scissor,
             Self::RetainedGlyphs(index) => cmds.retained_glyphs[*index as usize].scissor,
-            Self::Composite(..) | Self::Shader(..) | Self::Projective(..) | Self::Instant(..) => {
-                None
-            }
+            Self::Shader(..) | Self::Projective(..) => None,
         }
     }
 

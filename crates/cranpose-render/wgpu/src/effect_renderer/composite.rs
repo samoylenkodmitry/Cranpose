@@ -86,9 +86,13 @@ impl EffectRenderer {
             &self.blit_uniform_bind_group_layout,
             bytemuck::bytes_of(&uniforms),
         );
+        let [whole, reach] = [None, item.scissor]
+            .map(|scissor| item.dest_viewport.and_then(|dest| dest.pixels(scissor)));
         PreparedCompositeDraw {
             uniform,
-            scissor: item.scissor,
+            // One that cuts nothing would only keep the draw from the last one's.
+            scissor: item.scissor.filter(|_| reach.is_none() || reach != whole),
+            reach,
             blend_mode: item.blend_mode,
             variant,
         }
