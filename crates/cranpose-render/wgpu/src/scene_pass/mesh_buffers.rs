@@ -8,8 +8,10 @@ use crate::{
     idle_pool::{FrameScratch, IdlePool},
 };
 
-/// The meshes whose buffers stay on the GPU between frames.
-const KEPT_MESHES: usize = 64;
+// The meshes no frame draws now whose buffers wait for a mesh that comes back
+// or for a new shape that fits them. A mesh that the last frame drew counts
+// for nothing here: a scene of any size keeps all of its buffers.
+pub(super) const IDLE_MESHES: usize = 64;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -105,7 +107,7 @@ pub(super) fn kept_mesh_buffers(
             mesh: Arc::downgrade(mesh),
             buffers: buffers.clone(),
         },
-        KEPT_MESHES,
+        usize::MAX,
         u64::MAX,
         |_| 0,
     );
