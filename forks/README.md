@@ -590,6 +590,22 @@ buffers, 3.6 MB, of which a frame records two to four a pool. The fork
 allocates one at first and as many as the pool holds each time it runs out,
 up to 16 in one call.
 
+### Vulkan records a pass's transitions at the end of the pass before it
+
+`wgpu-core` learns what a render pass uses while it records the pass, so the
+transitions ahead of it went into a `(wgpu internal) Pre Pass` command buffer
+recorded after it and submitted before it. The end of a submission took one
+more, `(wgpu internal) Finalize`. A frame of N passes recorded 2N + 3 raw
+command buffers. Each costs a driver a begin, an end and the setup of its whole
+state: Mesa's Intel driver runs about 29,000 instructions and writes 18 KB for
+one. Vulkan lets a pool record several command buffers at once. So the hal
+encoder has `set_aside` and `take_up`: the command buffer before a pass stays
+open while the pass records, takes the pass's transitions at its end, and the
+pass's own takes the commands after it up to the end of the submission. The
+same frame records N + 2. A pass with a compute pass or a query's resolve
+beside it ends its command buffer as before. A backend whose
+`CommandEncoder::sets_aside` is false, DX12 among them, keeps the old order.
+
 ### WebGPU pipelines compile in the background
 
 On the WebGPU backend `createRenderPipeline` hands the browser each

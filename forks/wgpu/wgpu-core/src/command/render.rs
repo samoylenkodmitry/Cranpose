@@ -2434,7 +2434,7 @@ pub(super) fn encode_render_pass(
         // we need to make sure to close the previous one.
         parent_state
             .raw_encoder
-            .close_if_open()
+            .put_aside()
             .map_pass_err(pass_scope)?;
         parent_state
             .raw_encoder
@@ -2845,9 +2845,6 @@ pub(super) fn encode_render_pass(
         )
         .map_pass_err(pass_scope)?;
 
-        if !share_encoder {
-            parent_state.raw_encoder.close().map_pass_err(pass_scope)?;
-        }
         (trackers, pending_discard_init_fixups, pending_query_resets)
     };
 
@@ -2862,7 +2859,7 @@ pub(super) fn encode_render_pass(
 
     {
         let transit = encoder
-            .open_pass(hal_label(
+            .open_before(hal_label(
                 Some("(wgpu internal) Pre Pass"),
                 device.instance_flags,
             ))
@@ -2910,7 +2907,7 @@ pub(super) fn encode_render_pass(
         unsafe { transit.encode_deferred_multi_draws() };
     }
 
-    encoder.close_and_swap().map_pass_err(pass_scope)?;
+    encoder.close_before().map_pass_err(pass_scope)?;
 
     Ok(())
 }

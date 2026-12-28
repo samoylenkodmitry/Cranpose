@@ -35,6 +35,8 @@ use core::convert::Infallible;
 use core::mem::{self, ManuallyDrop};
 use core::{ops, panic};
 
+use arrayvec::ArrayVec;
+
 #[cfg(feature = "serde")]
 pub(crate) use self::encoder_command::serde_object_reference_struct;
 #[cfg(any(feature = "trace", feature = "replay"))]
@@ -680,6 +682,11 @@ pub(crate) struct InnerCommandEncoder {
     /// [`wgpu_hal::CommandEncoder`]: hal::CommandEncoder
     pub(crate) is_open: bool,
 
+    /// Open command buffers of `raw` that wait while it records another one:
+    /// the last commands before a pass, or the pass itself while the
+    /// transitions before it are recorded. Each comes after all of `list`.
+    pub(crate) aside: ArrayVec<Box<dyn hal::DynCommandBuffer>, 1>,
+
     /// Tracks which API is being used to encode commands.
     ///
     /// Mixing the wgpu encoding API with access to the raw hal encoder via
@@ -804,7 +811,7 @@ impl InnerCommandEncoder {
     /// On return, the underlying hal encoder is closed.
     ///
     /// [l]: InnerCommandEncoder::list
-    fn close_if_open(&mut self) -> Result<(), DeviceError> {
+    pub(crate) fn close_if_open(&mut self) -> Result<(), DeviceError> {
         if self.is_open {
             self.is_open = false;
             let cmd_buf =
@@ -845,6 +852,59 @@ impl InnerCommandEncoder {
         Ok(self.raw.as_mut())
     }
 
+    /// Ends the recording into the open command buffer, if any, for another one
+    /// to follow it. A backend that records several at once keeps it open for
+    /// the transitions of a pass, or for more commands after them.
+    pub(crate) fn put_aside(&mut self) -> Result<(), DeviceError> {
+        if self.is_open && self.raw.sets_aside() {
+            self.is_open = false;
+            self.aside.push(unsafe { self.raw.set_aside() });
+        }
+        self.close_if_open()
+    }
+
+    /// Records on in the command buffer put aside, if any. Otherwise the
+    /// encoder stays closed.
+    pub(crate) fn take_up(&mut self) {
+        assert!(!self.is_open);
+        if let Some(buffer) = self.aside.pop() {
+            unsafe { self.raw.take_up(buffer) };
+            self.is_open = true;
+        }
+    }
+
+    /// Opens the command buffer for what has to run before the open one, a
+    /// pass: the one put aside before it, or a new one.
+    fn open_before(
+        &mut self,
+        label: Option<&str>,
+    ) -> Result<&mut dyn hal::DynCommandEncoder, DeviceError> {
+        assert!(self.is_open);
+        if !self.raw.sets_aside() {
+            self.close()?;
+            return self.open_pass(label);
+        }
+        let pass = unsafe { self.raw.set_aside() };
+        self.is_open = false;
+        self.take_up();
+        self.aside.push(pass);
+        if !self.is_open {
+            self.open_pass(label)?;
+        }
+        Ok(self.raw.as_mut())
+    }
+
+    /// Closes the command buffer of [`Self::open_before`]. The one after it is
+    /// open again where the backend records several at once.
+    fn close_before(&mut self) -> Result<(), DeviceError> {
+        if !self.raw.sets_aside() {
+            return self.close_and_swap();
+        }
+        self.close()?;
+        self.take_up();
+        Ok(())
+    }
+
     /// Begin recording a new command buffer for a render or compute pass, with
     /// its own label.
     ///
@@ -880,8 +940,12 @@ impl InnerCommandEncoder {
 
 impl Drop for InnerCommandEncoder {
     fn drop(&mut self) {
-        if self.is_open {
-            unsafe { self.raw.discard_encoding() };
+        while self.is_open || !self.aside.is_empty() {
+            if self.is_open {
+                unsafe { self.raw.discard_encoding() };
+                self.is_open = false;
+            }
+            self.take_up();
         }
         unsafe {
             self.raw.reset_all(mem::take(&mut self.list));
@@ -1022,6 +1086,7 @@ impl CommandEncoder {
                             list: Vec::new(),
                             device: device.clone(),
                             is_open: false,
+                            aside: ArrayVec::new(),
                             api: EncodingApi::Undecided,
                             label: label.to_string(),
                         },
@@ -1492,8 +1557,9 @@ impl CommandEncoder {
             ))?;
         }
 
-        // Close the encoder, unless it was closed already by a render or compute pass.
-        cmd_buf_data.encoder.close_if_open()?;
+        // Close the encoder, unless it was closed already by a render or compute pass
+        // or its last command buffer stays open for the end of a submission.
+        cmd_buf_data.encoder.put_aside()?;
 
         // Note: if we want to stop tracking the swapchain texture view,
         // this is the place to do it.
