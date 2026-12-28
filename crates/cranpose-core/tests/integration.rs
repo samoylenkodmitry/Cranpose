@@ -64,5 +64,6 @@ mod tracked_parent;
 mod typed_reads;
 mod update_during_apply;
 mod value_slot_handle_ui;
+mod watcher_schedule_batching;
 mod worker_jobs;
 mod written_state_cleanup;
