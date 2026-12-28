@@ -6,6 +6,7 @@ use super::{
     unpainted::RunPixels,
 };
 use crate::{
+    effect_renderer::TexelLayer,
     idle_pool::{FrameScratch, IDLE_FRAMES},
     instant_triangles::InstantTriangles,
     rrect_shadow::ShadowInstance,
@@ -50,6 +51,7 @@ pub(crate) struct PassScratch {
     /// Where a glyph batch's draws of one kind wait while it groups them.
     pub(super) glyph_moved: Vec<crate::render::GlyphDrawCmd>,
     pub(super) shadow_instances: FrameScratch<ShadowInstance>,
+    pub(super) layers: FrameScratch<TexelLayer>,
     pub(super) arena_draws: FrameScratch<RunDrawCall>,
     pub(super) batches: FrameScratch<Batch>,
     pub(super) pipelines: PipelineDemand,
@@ -67,7 +69,7 @@ pub(crate) struct PassScratch {
     pub(super) retained_miss: bool,
     pub(super) current_segment: u32,
     pub(super) next_composite: u32,
-    pub(super) composite_draws: u32,
+    pub(super) has_composite: bool,
 }
 
 /// Where the image draws an item appends start in a pass's scratch.
@@ -88,6 +90,7 @@ impl PassScratch {
         self.glyph_instances.clear();
         self.glyph_cmds.clear();
         self.shadow_instances.clear();
+        self.layers.clear();
         self.instant.clear();
         self.pending_retained.clear();
         self.retained_shapes.clear();
@@ -95,7 +98,7 @@ impl PassScratch {
         self.retained_miss = false;
         self.current_segment = 0;
         self.next_composite = 0;
-        self.composite_draws = 0;
+        self.has_composite = false;
     }
 
     // Opens a frame: stand-in triangles keep their storage only while
@@ -110,6 +113,7 @@ impl PassScratch {
         self.glyph_instances.end_frame();
         self.glyph_cmds.end_frame();
         self.shadow_instances.end_frame();
+        self.layers.end_frame();
         self.arena_draws.end_frame();
         self.batches.end_frame();
         self.pending_retained.end_frame();

@@ -10,6 +10,7 @@ pub(super) struct PassBuffers {
     pub(super) meshes: Option<crate::mesh_fallback::MeshBuffers>,
     pub(super) images: Option<ImageSlot>,
     pub(super) shadows: Option<crate::frame_graph::BufferUpload>,
+    pub(super) layers: Option<crate::frame_graph::BufferUpload>,
     pub(super) glyphs: Option<crate::frame_graph::BufferUpload>,
     pub(super) turned_glyphs: Option<crate::frame_graph::BufferUpload>,
     pub(super) instant: Option<crate::instant_triangles::InstantBuffers>,
