@@ -18,9 +18,13 @@ use cranpose_render_common::{
     space::scene_of,
 };
 use cranpose_ui_graphics::Rect;
-use pixel_box::{MARK_STAMP_MASK, PixelGrid, PixelRegion, pack_mark, unpack_mark};
-use shown::{Area, Shown, ShownTable, area_at, record_shown};
-pub(crate) use shown::{AreaKind, ShownDirectWriter, ShownOwn, ShownWrite};
+use pixel_box::{MARK_STAMP_MASK, PixelRegion, pack_mark, unpack_mark};
+pub(crate) use pixel_box::{PixelBox, PixelGrid};
+use shown::{Area, Shown, ShownTable, record_shown};
+pub(crate) use shown::{
+    AreaKind, ShownOwn, ShownRecord, ShownSink, ShownWrite, layer_placement, own_hard_clip,
+    subtree_shifts_clip,
+};
 
 use crate::{
     frame::{
@@ -209,16 +213,15 @@ impl ShownValidity<'_> {
     }
 }
 
-fn begin_direct_writer<'a>(
+fn begin_direct_sink<'a>(
     shown: &'a mut ShownTable,
     chunks: &'a ShownChunks,
-    setting: Option<TargetSetting>,
+    grid: PixelGrid,
     store: &SceneStore,
-) -> ShownDirectWriter<'a> {
-    let grid = PixelGrid::of(setting.expect("target setting initialized for recording frame"));
+) -> ShownSink<'a> {
     shown.begin_direct(store.record_slots());
     let chunk_mask = (!chunks.is_empty()).then_some(chunks.slot_mask());
-    ShownDirectWriter::new(shown, grid, chunk_mask)
+    ShownSink::direct(shown, grid, chunk_mask)
 }
 
 #[derive(Default)]
@@ -547,6 +550,13 @@ impl TargetState {
         self.setting
     }
 
+    pub(crate) fn pixel_grid(&self) -> PixelGrid {
+        PixelGrid::of(
+            self.setting
+                .expect("target setting initialized for recording frame"),
+        )
+    }
+
     pub(crate) fn retained_metadata_bytes(&self) -> usize {
         self.shown_chunks.heap_bytes()
     }
@@ -559,21 +569,23 @@ impl TargetState {
         }
     }
 
-    pub(crate) fn direct_writer(&mut self, store: &SceneStore) -> ShownDirectWriter<'_> {
-        begin_direct_writer(&mut self.shown, &self.shown_chunks, self.setting, store)
+    pub(crate) fn direct_sink(&mut self, store: &SceneStore) -> ShownSink<'_> {
+        let grid = self.pixel_grid();
+        begin_direct_sink(&mut self.shown, &self.shown_chunks, grid, store)
     }
 
     pub(crate) fn direct_walk_parts(
         &mut self,
         store: &SceneStore,
-    ) -> (ShownValidity<'_>, ShownDirectWriter<'_>) {
+    ) -> (ShownValidity<'_>, ShownSink<'_>) {
+        let grid = self.pixel_grid();
         let validity = ShownValidity {
             chunks: &self.shown_chunks,
             needs_shown: self.needs_shown(),
             lost_root: self.lost_root.is_some(),
         };
-        let writer = begin_direct_writer(&mut self.shown, &self.shown_chunks, self.setting, store);
-        (validity, writer)
+        let sink = begin_direct_sink(&mut self.shown, &self.shown_chunks, grid, store);
+        (validity, sink)
     }
 
     // Ends the frame whose collect drew `root`, each record written as `write`
@@ -671,8 +683,7 @@ impl TargetState {
                 }
             }
             ShownWrite::Buffered(shown) => {
-                let grid = PixelGrid::of(setting);
-                record_shown(&mut self.shown, shown, grid);
+                record_shown(&mut self.shown, shown);
                 if shown.is_empty() {
                     ShownRecorded::No
                 } else {
@@ -874,7 +885,23 @@ impl TargetState {
                 let part = shown.own_part(record.id.index(), &self.shown.rare_own, within, grid);
                 match moment {
                     Moment::Kept => part.area,
-                    Moment::Predicted => part.past.map_or(Area::Hidden, Area::Drawn),
+                    Moment::Predicted => match part.past {
+                        Some(past) if shown.is_clipped() => match store.resolve(record) {
+                            Some(id) => self
+                                .shown
+                                .clip_to_ancestors(
+                                    store,
+                                    Some(id),
+                                    past,
+                                    u8::from(shown.snapped_clip()),
+                                    grid,
+                                )
+                                .map_or(Area::Hidden, Area::Drawn),
+                            None => Area::Drawn(past),
+                        },
+                        Some(past) => Area::Drawn(past),
+                        None => Area::Hidden,
+                    },
                 }
             }),
             (Moment::Kept, Scope::Subtree | Scope::Placed) => {
@@ -884,7 +911,7 @@ impl TargetState {
             // reach is not known lies in the area of an ancestor that holds
             // it, which the begin took.
             (Moment::Predicted, Scope::Subtree | Scope::Placed) => {
-                match self.landed_reach(store, record, grid) {
+                match self.shown.landed_reach(store, record, grid) {
                     Some(Area::Unknown) if self.ancestor_area(store, record, None).is_some() => {
                         Area::Hidden
                     }
@@ -939,26 +966,6 @@ impl TargetState {
             }
         }
         None
-    }
-
-    // Where the subtree of `record` lands at the origin the frame before
-    // drew its parent's space at: its reach there. `None` when that origin
-    // is not known, or the record casts an elevation shadow, which the
-    // window's light places.
-    fn landed_reach(&self, store: &SceneStore, record: RecordRef, grid: PixelGrid) -> Option<Area> {
-        let id = store.resolve(record)?;
-        let extent = store.layer(id).extent();
-        let rect = match (extent.reach, extent.caster) {
-            (Reach::Unknown, _) => return Some(Area::Unknown),
-            (Reach::Empty, None) => return Some(Area::Hidden),
-            (Reach::Finite(rect), None) => rect,
-            (_, Some(_)) => return None,
-        };
-        let origin = store
-            .parent(id)
-            .and_then(|parent| self.shown.get(store.record_ref(parent)))
-            .and_then(Shown::origin)?;
-        Some(area_at(rect, origin, grid))
     }
 
     fn add_area(whole: &mut bool, run: &mut DamageRun<'_>, area: Area) {

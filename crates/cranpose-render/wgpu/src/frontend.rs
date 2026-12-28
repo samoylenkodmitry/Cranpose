@@ -14,8 +14,7 @@ use web_time::Instant;
 
 use crate::{
     collect::{
-        LayerMotion, RetainedCollect, RetainedSkip, ShownRecord, ShownSink, collect_overlay,
-        collect_root,
+        LayerMotion, RetainedCollect, RetainedSkip, ShownSink, collect_overlay, collect_root,
     },
     fill_budget::FreshFillLimit,
     frame::{
@@ -28,7 +27,7 @@ use crate::{
     retained_pass::RetainedCatalog,
     scene::Scene,
     scenes::{FrameScenes, LayerIndex, RoomRetention, SceneView, room},
-    target_state::{Prediction, ShownWrite, TargetSetting, TargetState},
+    target_state::{Prediction, ShownRecord, ShownWrite, TargetSetting, TargetState},
     window_packets::{PacketDraws, WindowPackets},
 };
 
@@ -389,8 +388,7 @@ impl RendererFrontend {
         let window = purpose == PacketFor::Window;
         let records = window && self.overlay_target.records();
         let overlay = self.dev_overlay.root_layer().map(|overlay| {
-            let mut shown = records
-                .then(|| ShownSink::Direct(self.overlay_target.direct_writer(&self.dev_overlay)));
+            let mut shown = records.then(|| self.overlay_target.direct_sink(&self.dev_overlay));
             collect_overlay(overlay, root_scale, shown.as_mut(), scenes)
         });
         if window {
@@ -575,10 +573,11 @@ impl RendererFrontend {
         let root_layer = store.root_layer().expect("the scene has a root");
         match cull {
             Some(region) => {
+                let grid =
+                    matches!(shown_mode, RootShownMode::Buffered).then(|| self.target.pixel_grid());
                 let culled = self.target.cull(store, region);
                 self.root_shown.clear();
-                let mut shown = matches!(shown_mode, RootShownMode::Buffered)
-                    .then(|| ShownSink::Buffered(&mut self.root_shown));
+                let mut shown = grid.map(|grid| ShownSink::buffered(&mut self.root_shown, grid));
                 collect_root(
                     root_layer,
                     (store.update(), shown.as_mut()),
@@ -592,8 +591,8 @@ impl RendererFrontend {
                 let setting = self.target.current_setting();
                 let (validity, mut shown) = match shown_mode {
                     RootShownMode::Direct => {
-                        let (validity, writer) = self.target.direct_walk_parts(store);
-                        (validity, Some(ShownSink::Direct(writer)))
+                        let (validity, sink) = self.target.direct_walk_parts(store);
+                        (validity, Some(sink))
                     }
                     RootShownMode::Buffered | RootShownMode::None => {
                         (self.target.shown_validity(), None)

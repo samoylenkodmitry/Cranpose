@@ -62,12 +62,14 @@ use rigid_snap::{
 };
 use rounded_clip_corners::{CornerCut, corner_cut, rounded_clip_for_layer};
 use shown::{
-    Drawn, ShownSpace, clipped_away, culled, isolated_clipped_away, record_drawn, record_hidden,
-    surface_space,
+    Drawn, ShownSpace, clipped_away, culled, isolated_clipped_away, push_shown_clip,
+    push_snapped_surface_clip, record_drawn, record_hidden, restore_shown_clip,
+    restore_snapped_surface_clip, surface_space, tracks_shown,
 };
-pub(crate) use shown::{ShownArea, ShownRecord, ShownSink};
 use space_children::collect_space_children;
 use walk_light::WalkLight;
+
+pub(crate) use crate::target_state::ShownSink;
 
 /// An isolated child composited into its parent at `z_index`: its content is
 /// rendered into its own texture, then drawn with `transform`, `alpha`,
@@ -499,6 +501,22 @@ fn surface_cache_policy(layer: LayerRef<'_>, mesh: Option<&MeshChildren>) -> Cac
 enum LayerClip {
     OfLayer,
     Applied,
+    RoundedShown,
+}
+
+#[inline]
+fn shown_clip_for_mode(
+    visit: &Visit<'_>,
+    context: &WalkContext<'_>,
+    clip_mode: LayerClip,
+) -> Option<Rect> {
+    match clip_mode {
+        LayerClip::Applied => None,
+        LayerClip::RoundedShown => context.rounding.map(|rounding| rounding.rect),
+        LayerClip::OfLayer => visit
+            .visual_clip()
+            .map(|clip| clip.translate(context.offset.x, context.offset.y)),
+    }
 }
 
 fn collect_into(
@@ -538,6 +556,29 @@ fn content_context_for<'s>(visit: &Visit<'_>, context: &WalkContext<'s>) -> Cont
     }
 }
 
+#[cold]
+#[inline(never)]
+fn collect_with_clip(
+    (visit, own_clip): (&Visit<'_>, Rect),
+    motion: &mut LayerMotion,
+    context: &WalkContext<'_>,
+    clip_mode: LayerClip,
+    out: &mut SceneWriter<'_, '_>,
+) -> bool {
+    let saved = push_shown_clip(context, own_clip, out.shown());
+    let clipped = match clip_mode {
+        LayerClip::RoundedShown => *context,
+        _ => WalkContext {
+            visual_clip: resolve_clip(context.visual_clip, Some(own_clip)),
+            rounding: rounding_within(Some(own_clip), context),
+            ..*context
+        },
+    };
+    let pixel_sensitive = collect_content(visit, motion, &clipped, LayerClip::Applied, out);
+    restore_shown_clip(saved, out.shown());
+    pixel_sensitive
+}
+
 // Collects what the layer of `visit` draws in place under the paint of
 // `context`, which holds the paint of the layer itself.
 fn collect_content(
@@ -548,21 +589,15 @@ fn collect_content(
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let layer = visit.layer;
-    let (visual_clip, rounding) = match clip_mode {
-        LayerClip::Applied => (context.visual_clip, context.rounding),
-        LayerClip::OfLayer => {
-            if let Some(own_clip) = visit
-                .visual_clip()
-                .map(|clip| clip.translate(context.offset.x, context.offset.y))
-            {
-                (
-                    resolve_clip(context.visual_clip, Some(own_clip)),
-                    rounding_within(Some(own_clip), context),
-                )
-            } else {
-                (context.visual_clip, context.rounding)
-            }
+    let (visual_clip, rounding) = match shown_clip_for_mode(visit, context, clip_mode) {
+        Some(own_clip) if tracks_shown(context) => {
+            return collect_with_clip((visit, own_clip), motion, context, clip_mode, out);
         }
+        Some(own_clip) if matches!(clip_mode, LayerClip::OfLayer) => (
+            resolve_clip(context.visual_clip, Some(own_clip)),
+            rounding_within(Some(own_clip), context),
+        ),
+        _ => (context.visual_clip, context.rounding),
     };
     if visual_clip.is_some_and(|clip| clip.is_empty()) {
         return context.settings.wants_pixel_sensitive && layer_has_pixel_sensitive_subtree(layer);
@@ -752,7 +787,11 @@ fn child_clip_context<'s>(
                     cull,
                     ..*context
                 },
-                LayerClip::Applied,
+                if clip.is_some() {
+                    LayerClip::RoundedShown
+                } else {
+                    LayerClip::Applied
+                },
             )
         }
         None => (
@@ -932,6 +971,7 @@ fn collect_isolated_child(
         );
     }
     let shown = surface_space(visit, transform, context);
+    let saved_clip = push_snapped_surface_clip(context, out.shown());
     let has_pixel_sensitive_subtree = isolated_child(
         visit,
         motion,
@@ -944,13 +984,11 @@ fn collect_isolated_child(
     // A surface whose content's walk recorded how it drew each record draws
     // as in place does: a change beneath it changes what it changes there.
     let drawn = match shown {
-        Some(_) => Drawn::InPlace {
-            shadows: shadows_before,
-            direct_offset: None,
-        },
+        Some(_) => Drawn::IsolatedInPlace(shadows_before),
         None => Drawn::Composite(shadows_before),
     };
     record_drawn(child, context, drawn, out);
+    restore_snapped_surface_clip(saved_clip, out.shown());
     direct_translation(to_parent).is_some() && has_pixel_sensitive_subtree
 }
 
