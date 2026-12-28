@@ -46,6 +46,10 @@
 #                                        path on H, default steady-ledger)
 #   steady_ledger.sh --compare ROWS BUDGET GROUPS
 #                                        compare a rows file with a budget
+#   steady_ledger.sh --lower BUDGET ROWS...
+#                                        cut each budget that fell in all of
+#                                        these rows files (`--repeats` writes
+#                                        DIR/rows-1.txt and so on)
 #
 # The parts of an A/B whose sides are built on machines of their own
 # (.github/workflows/ledger-ab.yml, which ledger_ab.sh starts); --rows holds
@@ -633,6 +637,7 @@ while [ $# -gt 0 ]; do
     --build-one) mode="build-one"; args=("$2" "$3"); shift 3 ;;
     --ab-built) mode="ab-built"; shift ;;
     --compare) mode=compare; args=("$2" "$3" "$4"); shift 4 ;;
+    --lower) mode=lower; budget=$2; shift 2; args=("$@"); break ;;
     --job) mode=job; shift; args=("$@"); break ;;
     *) die "unknown argument $1 (see the head of $self)" ;;
     esac
@@ -647,6 +652,7 @@ fi
 
 case $mode in
 compare) ledger compare "${args[@]}" "$PHASED_ROWS"; exit ;;
+lower) ledger lower "$budget" "$PHASED_ROWS" "${args[@]}"; exit ;;
 job) job "${args[@]}"; exit ;;
 build-base)
     # Under the fat LTO lock; a lane can have built this base while this one

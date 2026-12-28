@@ -4,21 +4,21 @@
 
 [lints]
 "clippy::cast_possible_truncation" = 938
-"clippy::cast_sign_loss" = 500
+"clippy::cast_sign_loss" = 499
 "clippy::disallowed_methods" = 155
 "clippy::float_cmp" = 137
 "clippy::fn_params_excessive_bools" = 5
-"clippy::inline_always" = 47
-"clippy::iter_over_hash_type" = 29
+"clippy::inline_always" = 46
+"clippy::iter_over_hash_type" = 28
 "clippy::let_underscore_must_use" = 235
-"clippy::let_underscore_untyped" = 634
+"clippy::let_underscore_untyped" = 633
 "clippy::missing_assert_message" = 175
-"clippy::needless_pass_by_value" = 150
+"clippy::needless_pass_by_value" = 149
 "clippy::ref_option" = 15
 "clippy::significant_drop_tightening" = 191
-"clippy::string_slice" = 210
+"clippy::string_slice" = 207
 "clippy::too_many_lines" = 74
-"clippy::trivially_copy_pass_by_ref" = 24
+"clippy::trivially_copy_pass_by_ref" = 21
 "clippy::unused_result_ok" = 30
 "clippy::wildcard_imports" = 33
 
@@ -30,6 +30,6 @@
 "clippy::iter_over_hash_type" = -1
 "clippy::let_underscore_untyped" = 13
 "clippy::missing_assert_message" = 7
-"clippy::needless_pass_by_value" = 1
+"clippy::needless_pass_by_value" = 2
 "clippy::significant_drop_tightening" = 2
 "clippy::trivially_copy_pass_by_ref" = 1

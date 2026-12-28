@@ -11,11 +11,13 @@ budget a line, `ROW METRIC BUDGET SPREAD`.
   steady_ledger.py instructions RUN_DIR FRAMES START_ROWS > ROWS
   steady_ledger.py compare ROWS BUDGET GROUPS PHASED
   steady_ledger.py spread ROWS...
+  steady_ledger.py lower BUDGET PHASED ROWS...
   steady_ledger.py diff BUDGET GROUPS BASE_ROWS HEAD_ROWS
   steady_ledger.py functions BASE_RUN HEAD_RUN FRAMES START_ROWS
 """
 
 import json
+import math
 import os
 import re
 import sys
@@ -543,6 +545,32 @@ def spread(paths):
     return 0
 
 
+def lower(budget_path, phased, rows_paths):
+    """Writes the budget file with each budget that all the runs stay below,
+    as `compare` counts it, cut to their highest value. The spreads stay."""
+    runs, phased = [read_rows(path) for path in rows_paths], set(phased.split())
+    lines, lowered = [], 0
+    for line in open(budget_path):
+        fields = line.split()
+        if len(fields) == 4 and not line.startswith("#"):
+            row, metric, budget, spread = fields
+            limit = float(budget)
+            seen = [run[row][metric] for run in runs if metric in run.get(row, {})]
+            if (len(seen) == len(runs) and not (metric == "live" and row in phased)
+                    and max(seen) < limit - float(spread) - slack(metric, limit)):
+                # Rounded up, as the budget is the highest value and no less.
+                step = 1 if in_bytes(metric) else 100
+                high = math.ceil(round(max(seen) * step, 4)) / step
+                text = f"{high:.0f}" if in_bytes(metric) else f"{high:.2f}"
+                line = f"{row:<16} {metric:<20} {text:>12} {spread:>10}\n"
+                lowered += 1
+        lines.append(line)
+    with open(budget_path, "w") as out:
+        out.writelines(lines)
+    print(f"{lowered} budgets lowered in {budget_path}")
+    return 0
+
+
 def diff(budget_path, groups_path, base_path, head_path):
     """The head's values and head minus base a row; `*` marks a change past
     the spread in the budget file."""
@@ -614,6 +642,8 @@ def main(argv):
         return compare(argv[2], argv[3], argv[4], argv[5])
     if command == "spread":
         return spread(argv[2:])
+    if command == "lower":
+        return lower(argv[2], argv[3], argv[4:])
     if command == "diff":
         return diff(argv[2], argv[3], argv[4], argv[5])
     if command == "functions":
