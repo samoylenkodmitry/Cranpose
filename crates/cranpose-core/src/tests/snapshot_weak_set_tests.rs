@@ -125,7 +125,7 @@ fn test_weak_set_remove_all() {
     let states: Vec<_> = (0..5).map(MockState::tracked).collect();
 
     for state in &states {
-        add(&mut set, &state);
+        add(&mut set, state);
     }
 
     assert_eq!(set.alive_count(), 5);
