@@ -689,7 +689,10 @@ fn collect_layer_entries<'s>(
             continue;
         }
         let mut cull = None;
-        if let Some(walk) = child_context.cull {
+        // The walk leaves out children alone, so an own item asks nothing.
+        if let Some(walk) = child_context.cull
+            && raw_items[pos].as_child().is_some()
+        {
             let ahead = &raw_items[pos..next_leaf.min(total)];
             let (left_out, step) = walk.pass_over(layer.store(), layer.id(), ahead);
             pos += left_out;

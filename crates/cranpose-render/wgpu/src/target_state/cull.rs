@@ -54,9 +54,12 @@ impl Cull<'_> {
         parent: RecordId,
         items: &[Item],
     ) -> (usize, Option<Option<&Self>>) {
-        let region = match self.shown_at(store, parent) {
-            Some(parent) if items.len() >= MANY_ITEMS => self.region.near(parent.pixels()),
-            _ => self.region.all(),
+        let region = if items.len() >= MANY_ITEMS
+            && let Some(parent) = self.shown_at(store, parent)
+        {
+            self.region.near(parent.pixels())
+        } else {
+            self.region.all()
         };
         for (at, item) in items.iter().enumerate() {
             let step = match item.as_child() {
