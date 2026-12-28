@@ -21,7 +21,7 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const FRAME: Duration = Duration::from_nanos(16_666_667);
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 320;
-const SCALES: [f32; 2] = [1.0, 1.5];
+const SCALES: [(f32, u32, u32); 2] = [(1.0, WIDTH, HEIGHT), (1.5, 480, 480)];
 
 const TARGET_USAGES: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT
     .union(wgpu::TextureUsages::COPY_SRC)
@@ -217,9 +217,7 @@ struct MixedCutHarness {
 }
 
 impl MixedCutHarness {
-    fn new(renderer: WgpuRenderer, scale: f32) -> Self {
-        let buffer_width = (WIDTH as f32 * scale).round() as u32;
-        let buffer_height = (HEIGHT as f32 * scale).round() as u32;
+    fn new(renderer: WgpuRenderer, (scale, buffer_width, buffer_height): (f32, u32, u32)) -> Self {
         let device = renderer.try_device().expect("device").clone();
         let queue = renderer.try_queue_for_tests().expect("queue").clone();
         let kept =
@@ -283,14 +281,14 @@ impl MixedCutHarness {
 
 #[test]
 fn window_cut_plain_and_mixed_damage_regions_match_fresh_frames() {
-    for scale in SCALES {
+    for (scale, buffer_width, buffer_height) in SCALES {
         let Some((_lock, renderer)) = support::headless_renderer_parts_with_display_format(FORMAT)
             .map_err(|err| eprintln!("skipping (headless WGPU init failed): {err}"))
             .ok()
         else {
             return;
         };
-        let mut harness = MixedCutHarness::new(renderer, scale);
+        let mut harness = MixedCutHarness::new(renderer, (scale, buffer_width, buffer_height));
 
         harness.draw_and_compare(&format!("scale {scale} initial"), FrameMode::Fresh);
 
