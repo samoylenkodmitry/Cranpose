@@ -353,27 +353,8 @@ impl<'s> PassSegments<'s> {
     }
 
     #[inline]
-    pub(super) fn ops_len_at(&self, index: usize) -> usize {
-        match self {
-            Self::Slice(slice) => slice[index].ops.len(),
-            Self::Indexed { specs, .. } => match specs[index].ops {
-                OpsSpan::Empty => 0,
-                OpsSpan::Layer(a, b) | OpsSpan::Deferred(a, b) | OpsSpan::Scratch(a, b) => b - a,
-            },
-        }
-    }
-
-    #[inline]
     pub(super) fn single(&self) -> Option<PassSegment<'s>> {
         (self.len() == 1).then(|| self.at(0))
-    }
-
-    #[inline]
-    pub(super) fn max_ops(&self) -> usize {
-        (0..self.len())
-            .map(|i| self.ops_len_at(i))
-            .max()
-            .unwrap_or(0)
     }
 
     #[inline]

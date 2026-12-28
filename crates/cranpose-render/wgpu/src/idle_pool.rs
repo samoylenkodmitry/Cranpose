@@ -184,6 +184,17 @@ impl<T> Default for FrameScratch<T> {
 }
 
 impl<T> FrameScratch<T> {
+    // The vector emptied for items of another lifetime: `U` is laid out like
+    // `T`, so collecting in place keeps the storage.
+    #[inline]
+    pub(crate) fn emptied_for<U>(mut self) -> FrameScratch<U> {
+        self.clear();
+        FrameScratch {
+            items: self.items.into_iter().filter_map(|_| None).collect(),
+            peak: self.peak,
+        }
+    }
+
     #[inline]
     pub(crate) fn note_len(&mut self, len: usize) {
         if self.items.capacity() > min_shrink_cap::<T>() || len > min_shrink_cap::<T>() {
