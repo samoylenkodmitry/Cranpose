@@ -35,8 +35,8 @@ fn each_warm_up_names_the_pipeline_its_pass_draws() {
         height: 10.0,
     };
     for (warm_up, pass) in [
-        (&warm_ups[0], InkPass::Color),
-        (&warm_ups[1], InkPass::Mask),
+        (&warm_ups[0], BackdropInkPass::Ink),
+        (&warm_ups[1], BackdropInkPass::Cut),
     ] {
         let RenderEffect::Shader { shader } = effect(pass, size, selection(), grid(), false) else {
             panic!("vibrancy is a runtime shader effect");

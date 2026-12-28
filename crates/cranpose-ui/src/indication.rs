@@ -6,7 +6,7 @@
 //! look once, at its root, and every button, row and toggle under it shows it.
 
 use cranpose_core::{CompositionLocal, compositionLocalOf, try_with_composer};
-use cranpose_ui_graphics::Color;
+use cranpose_ui_graphics::{Color, RoundedCornerShape};
 
 /// What a control shows while a pointer rests on it and while one presses
 /// it: a color laid over the control's surface. Compose's `Indication`.
@@ -21,6 +21,7 @@ use cranpose_ui_graphics::Color;
 pub struct Indication {
     hovered: Color,
     pressed: Color,
+    corners: f32,
 }
 
 impl Indication {
@@ -28,12 +29,30 @@ impl Indication {
     pub const NONE: Self = Self {
         hovered: Color::TRANSPARENT,
         pressed: Color::TRANSPARENT,
+        corners: 0.0,
     };
 
     /// Lays `hovered` over the control while a pointer rests on it, and
     /// `pressed` while one presses it.
     pub const fn overlay(hovered: Color, pressed: Color) -> Self {
-        Self { hovered, pressed }
+        Self {
+            hovered,
+            pressed,
+            corners: 0.0,
+        }
+    }
+
+    /// Rounds the overlay of a control that has no background and no corner
+    /// shape by `radius` dp, so a plain label or row never shows a bare
+    /// rectangle. A control with a shape keeps its own.
+    pub const fn rounded(mut self, radius: f32) -> Self {
+        self.corners = radius;
+        self
+    }
+
+    // The shape of the overlay over a control that has none.
+    pub(crate) fn shape(&self) -> Option<RoundedCornerShape> {
+        (self.corners > 0.0).then(|| RoundedCornerShape::uniform(self.corners))
     }
 
     /// The color over a control that a pointer hovers, or `None` for no

@@ -183,6 +183,9 @@ where
         }
 
         if self.surface().buttons_pressed != PointerButtons::NONE {
+            let at = Point { x, y };
+            let press = &mut self.surface_mut().selection_press;
+            press.take_if(|press| !press.rests_at(at));
             let targets = self.resolve_gesture_targets(PointerId::PRIMARY);
             if targets.is_empty() {
                 return false;
@@ -454,28 +457,24 @@ where
                 .remove_path(PointerId::PRIMARY);
         }
 
-        if !targets.is_empty() {
-            let event = self
-                .pointer_event(
-                    PointerEventKind::Up,
-                    Point {
-                        x: self.surface().cursor.0,
-                        y: self.surface().cursor.1,
-                    },
-                    Point {
-                        x: self.surface().cursor.0,
-                        y: self.surface().cursor.1,
-                    },
-                    event_time,
-                )
-                .with_buttons(corrected_buttons)
-                .with_source(self.surface().pointer_source);
-
-            self.dispatch_targets(&targets, event, Stop::Never);
-            true
-        } else {
-            false
+        let (x, y) = self.surface().cursor;
+        let at = Point { x, y };
+        let event = self
+            .pointer_event(PointerEventKind::Up, at, at, event_time)
+            .with_buttons(corrected_buttons)
+            .with_source(self.surface().pointer_source);
+        let handled = !targets.is_empty();
+        if handled {
+            self.dispatch_targets(&targets, event.clone(), Stop::Never);
         }
+        let press = self.surface_mut().selection_press.take();
+        let ended = press
+            .filter(|press| press.rests_at(at))
+            .is_some_and(|mut press| {
+                press.note(&event);
+                press.lift()
+            });
+        handled || ended
     }
 
     /// Dispatches a discrete zoom step (desktop ctrl+wheel, browser pinch)
@@ -725,6 +724,7 @@ where
         let targets = self.resolve_gesture_targets(PointerId::PRIMARY);
 
         self.surface_mut().hit_path_tracker.clear();
+        self.surface_mut().selection_press = None;
         self.surface_mut().buttons_pressed = PointerButtons::NONE;
 
         if !targets.is_empty() {

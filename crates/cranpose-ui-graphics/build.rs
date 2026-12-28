@@ -163,9 +163,15 @@ fn write_wasm_gl_templates(out: &Path) -> io::Result<()> {
     let rounded_alpha_mask = assemble(&["runtime_shader_region.wgsl", "rounded_alpha_mask.wgsl"])?;
     let gradient_fade_dst_out =
         assemble(&["runtime_shader_region.wgsl", "gradient_fade_dst_out.wgsl"])?;
+    let vibrancy = assemble(&[
+        "runtime_shader_region.wgsl",
+        "glass_geometry.wgsl",
+        "liquid_vibrancy.wgsl",
+    ])?;
     let text_brush = assemble(&["runtime_shader_region.wgsl", "gpu_text_brush_effect.wgsl"])?;
     let modules = [
         ("LIQUID_GLASS", liquid_glass.as_str()),
+        ("LIQUID_VIBRANCY", vibrancy.as_str()),
         ("GRADIENT_BLUR", gradient_blur.as_str()),
         ("GRADIENT_CUT_MASK", gradient_cut_mask.as_str()),
         ("ROUNDED_ALPHA_MASK", rounded_alpha_mask.as_str()),
