@@ -15,9 +15,9 @@
 // own, so the screen comes to its whole picture after few programs of glasses.
 // The next start of the page knows all of them and builds no program in their
 // place. So does a start that opens on that screen at once, although it reads what
-// it knows after its first frame. The clock of the compiles stands still on that
-// screen. This check moves it from one program to the next and takes a picture
-// after each, so the count is the same on a slow machine.
+// it knows after its first frame and is busy meanwhile. The clock of the compiles
+// stands still on that screen. This check moves it from one program to the next and
+// takes a picture after each, so the count is the same on a slow machine.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -123,6 +123,16 @@ const compilesAt = when => `
     gl.getSyncParameter = function (fence, name) {
         const signaled = now() >= behind.get(fence);
         return name === gl.SYNC_STATUS && !signaled ? gl.UNSIGNALED : getSyncParameter.call(this, fence, name);
+    };
+`;
+// Keeps the page busy, as a slow phone is at its start, for longer than it waits
+// for its database.
+const BUSY_WHILE_READING = `
+    const { open } = IDBFactory.prototype;
+    IDBFactory.prototype.open = function (...values) {
+        const request = open.apply(this, values), end = performance.now() + 500;
+        setTimeout(() => { while (performance.now() < end); });
+        return request;
     };
 `;
 const wait = milliseconds => new Promise(done => setTimeout(done, milliseconds));
@@ -237,12 +247,14 @@ const laterWhole = await open(LATER_SCREEN, compilesAt("link"), async cdp => {
     // start builds no program that draws in place of them.
     await cdp.until('Object.keys(localStorage).some(key => key.startsWith("cranpose_gpu_cache"))');
     await start(cdp, LATER_SCREEN);
+    await settled(cdp);
     const second = await laterScreen(cdp, "second-start");
     assert.ok(second.glasses < first.glasses, `the second start builds ${second.glasses} programs of glasses, the first ${first.glasses}`);
     // A frame waits as long as one program takes.
     const [shared, own] = [first, second].map(({ glassCodes }) => Math.max(...glassCodes));
     assert.ok(shared <= own * SHARED_GROWTH, `a program of several glasses holds ${shared} bytes, the largest of one ${own}`);
     console.log(`ok   (web-held-links) the second start: ${second.glasses} programs of glasses, the largest of ${own} bytes in place of ${shared}`);
+    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: BUSY_WHILE_READING });
     await start(cdp, LATER_SCREEN_AT_ONCE);
     const { glassCodes } = await settled(cdp), unknown = glassCodes.filter(code => !second.glassCodes.includes(code));
     assert.ok(glassCodes.length > 1, "a start on the later screen builds programs of glasses");
