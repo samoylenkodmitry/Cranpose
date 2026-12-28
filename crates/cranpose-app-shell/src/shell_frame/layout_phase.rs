@@ -61,7 +61,17 @@ where
         self.run_layout_phase_in_context();
     }
 
+    // Lays out what asks for it. A pass can change what a node it did not
+    // measure had read: one more pass measures those nodes in this frame, and
+    // what that one leaves waits for the next frame.
     pub(crate) fn run_layout_phase_in_context(&mut self) {
+        self.run_layout_pass_in_context();
+        if self.app.app_context.take_measure_outran() {
+            self.run_layout_pass_in_context();
+        }
+    }
+
+    fn run_layout_pass_in_context(&mut self) {
         let context = &self.app.app_context;
         let has_scoped_repasses =
             context.has_pending_layout_repasses() || context.has_pending_measure_repasses();
