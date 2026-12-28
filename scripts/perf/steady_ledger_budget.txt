@@ -269,6 +269,11 @@
 # Its copied, realloc_bytes and peak_malloc come from the nightly on samarch-1
 # (run 51891392010), which runs this gate: at 7a4a643f8 a frame copied 63,322
 # bytes there and 51,410 on GitHub's machine (run 51899261823).
+# The wall-large-text-present rows come from three runs (--repeats 3) on
+# samarch-1 at 52b5d7f49. They count the presented wall of tier 12 at a font
+# scale at which a text's box touches its clip. Their live has the spread of
+# wall-t20-present. The scene holds one of two sizes: whether a worker's
+# buffer grows once more depends on how the threads share the ops.
 # The falling_rings rows come from one hosted A/B (run 51416993471) at the
 # commit that adds them on 618b597f9; the spreads are those of dashboard,
 # without its realloc and malloc ones.
@@ -418,6 +423,40 @@ wall-t20-present-start held:scene                    113          0
 wall-t20-present-start held:app                   0          0
 wall-t20-present-start held:other                 2          1
 wall-t20-present-start instructions        12956.50       0.52
+wall-large-text-present malloc                      84.13       0.18
+wall-large-text-present realloc                      6.58       0.00
+wall-large-text-present live                         0.00      49.67
+wall-large-text-present copied                     134486        106
+wall-large-text-present realloc_bytes               12046          0
+wall-large-text-present peak_malloc                153.00       1.00
+wall-large-text-present-start malloc                       3.39       0.00
+wall-large-text-present-start realloc                      0.22       0.00
+wall-large-text-present-start live                         1.86       0.00
+wall-large-text-present-start copied                        246        129
+wall-large-text-present-start realloc_bytes                 412         27
+wall-large-text-present-start group:node                   1.01       0.00
+wall-large-text-present-start group:node-ids               0.01       0.01
+wall-large-text-present-start group:parent-lists           0.00       0.00
+wall-large-text-present-start group:policies               0.00       0.00
+wall-large-text-present-start group:semantics              0.00       0.00
+wall-large-text-present-start group:modifiers              0.00       0.00
+wall-large-text-present-start group:text                   0.52       0.00
+wall-large-text-present-start group:slots                  0.20       0.00
+wall-large-text-present-start group:scene                  0.01       0.00
+wall-large-text-present-start group:app                    0.40       0.00
+wall-large-text-present-start group:other                  0.03       0.00
+wall-large-text-present-start held                          650        103
+wall-large-text-present-start held:node                     249          0
+wall-large-text-present-start held:node-ids                  14          2
+wall-large-text-present-start held:parent-lists               2          0
+wall-large-text-present-start held:policies                   0          0
+wall-large-text-present-start held:semantics                  0          0
+wall-large-text-present-start held:modifiers                 23          0
+wall-large-text-present-start held:text                      43          0
+wall-large-text-present-start held:slots                     52          0
+wall-large-text-present-start held:scene                    255        101
+wall-large-text-present-start held:app                        0          0
+wall-large-text-present-start held:other                     12          1
 patchwork-t17    malloc                    8133.39       0.00
 patchwork-t17    realloc                     13.94       0.00
 patchwork-t17    live                        11.82       0.00
