@@ -79,7 +79,8 @@ unretained `Metal` command buffers
 render pipelines drop their shader modules on every `wgpu-core` backend (`Vulkan` / `Metal` / `Dx12` / `Gl` / `Noop`), hands presented images back as they presented (and
 forgets them on occlusion or request), encodes a buffer copy without a heap
 list, records each render pass into the emptied command list of an earlier one,
-validates each submitted command buffer where it lies, sizes an encoder's
+validates each submitted command buffer where it lies, presents a frame of
+several command buffers without a second submission, sizes an encoder's
 buffer or texture tracker to the device's high-water index on its first transfer
 or buffer clear, keeps a recycling `TrackerIndexAllocator` free list sized to
 its high-water index (minimum 64 once a resource type recycles), reserves a
@@ -1024,6 +1025,30 @@ takes each buffer while it holds `Device::trackers`, so the ranks also let
 The steady-frame ledger's `ticker-present` scenario copied 265,607 bytes
 per steady frame before the patch and 256,391 after it, with one `malloc`
 call less. On wgpu 30 it copied 259,581.
+
+### A frame of several command buffers is one submission
+
+`Queue::present` submits a barrier of its own when the surface's texture is
+not in the `PRESENT` state. In upstream `wgpu-core` that was every frame on
+Vulkan, DX12 and GL, for two reasons.
+
+- `Queue::submit` moved the surface textures of a batch to `PRESENT` after its
+  first command buffer. A later buffer that drew into the texture took it out
+  of that state again. The fork moves them after the last buffer.
+- No backend counts `PRESENT` among its ordered uses, so the tracker reports a
+  step from `PRESENT` to itself. The fork makes no barrier of that step. A
+  kept image that no submission used still gets a submission, which waits for
+  its acquisition.
+
+A submission costs a call into the driver and the kernel on Vulkan and DX12,
+and a fence with a flush on GL.
+
+`Queue::allocate_submission` took a submission index for each check whether
+work waits, such as the ones in `Device::poll`. Now only a submission that
+reaches the HAL queue takes one, so the numbers of `wgpu::SubmissionIndex`
+count the submissions.
+`crates/cranpose/tests/x11_one_submission.rs` counts them over the frames of
+a moving app on X11.
 
 ### CoreSurface reports lost device configuration failures
 
