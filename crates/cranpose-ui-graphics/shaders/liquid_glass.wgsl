@@ -1069,7 +1069,9 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // wcKSRD's `smoothstep(0, 1, rb1)` is the material's coverage transition.
     // Premultiplied compositing against the untouched backdrop is equivalent
     // to the reference shader's final `mix(backdrop, lighting, transition)`.
-    if GLASS_SHADOW_OFF & GLASS_RING_SHADOW_OFF & GLASS_CONTOUR_HIGHLIGHT_OFF & (!intermediate_stage && d >= max(gradient_extent, 0.0)) {
+    // A glass that its layer clips covers every fragment, so none leaves here.
+    let layer_clipped = get_float(134u) > 0.5;
+    if GLASS_SHADOW_OFF & GLASS_RING_SHADOW_OFF & GLASS_CONTOUR_HIGHLIGHT_OFF & (!intermediate_stage && !layer_clipped && d >= max(gradient_extent, 0.0)) {
         return vec4<f32>(0.0);
     }
     let inradius = max(min(half_size.x, half_size.y), 1.0);
@@ -1110,7 +1112,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     let dome_coverage = select(
         smoothstep(0.0, 1.0, clamp(-d / coverage_ramp, 0.0, 1.0)),
         1.0,
-        (get_float(134u) > 0.5) & (material_activity >= 1.0),
+        layer_clipped & (material_activity >= 1.0),
     );
     let coverage = select(dome_coverage, clamp(0.5 - d, 0.0, 1.0), key_fill);
     let optical_coverage = smoothstep(

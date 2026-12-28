@@ -31,7 +31,7 @@ const FEED_GLASS_CHROMA: f32 = 0.30;
 const FEED_GLASS_TRANSMISSION: f32 = 1.0;
 
 fn feed_glass() -> Glass {
-    Glass::regular()
+    Glass::frosted()
         .blur_radius(0.0)
         .refraction_depth(FEED_GLASS_DEPTH)
         .refraction_depth_dp(FEED_GLASS_DEPTH_DP)
