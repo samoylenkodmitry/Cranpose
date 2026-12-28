@@ -15,7 +15,7 @@ use cranpose_ui_graphics::space::{
 use crate::{
     fixed_pipeline::FixedPipeline,
     frame_graph::{FrameCommandRecorder, FrameCommandStats},
-    idle_pool::{FrameScratch, IDLE_FRAMES, IdlePool},
+    idle_pool::{FrameScratch, IDLE_FRAMES},
     owned::Owned,
     pipeline_compiler::CompilerSend,
     render::{DEPTH_FORMAT, create_render_pipeline_logged},
@@ -34,7 +34,7 @@ mod variants;
 pub(crate) use app_shader::{AppShader, ShadedShader, ShaderPipeline, VolumeShader};
 use app_shader::{kept_shader, kept_shader_index};
 pub(crate) use mesh_buffers::SceneMeshBuffers;
-use mesh_buffers::{IDLE_MESHES, KeptMesh, SceneVertex, kept_mesh_buffers};
+use mesh_buffers::{KeptMeshes, SceneVertex, kept_mesh_buffers};
 pub(crate) use shadow_map::ShadowMap;
 use shadow_map::{
     ShadowLayoutKind, ShadowSamplers, SoftShadowMaskParts, create_shadow_map,
@@ -152,7 +152,7 @@ pub(crate) struct ScenePass {
     /// The unit square portals' windows are drawn on, made when a scene
     /// first shows a portal.
     window: OnceCell<Arc<Mesh>>,
-    meshes: IdlePool<KeptMesh>,
+    meshes: KeptMeshes,
     scratch_vertices: FrameScratch<SceneVertex>,
     volumes: Vec<VolumeShader>,
     shaded: Vec<ShadedShader>,
@@ -171,7 +171,7 @@ impl Default for ScenePass {
                 ScenePipeline::ALL.map(|kind| FixedPipeline::new(kind.record_label(samples)))
             }),
             window: OnceCell::new(),
-            meshes: IdlePool::default(),
+            meshes: KeptMeshes::default(),
             scratch_vertices: FrameScratch::default(),
             volumes: Vec::new(),
             shaded: Vec::new(),
@@ -625,7 +625,7 @@ impl ScenePass {
     /// volume shaders nobody holds, and the shadow map once no recent frame
     /// cast shadows.
     pub(crate) fn end_frame(&mut self) {
-        self.meshes.end_frame_keeping(IDLE_MESHES);
+        self.meshes.end_frame();
         self.scratch_vertices.end_frame();
         self.solid.end_frame();
         if !self.volumes.is_empty() {
