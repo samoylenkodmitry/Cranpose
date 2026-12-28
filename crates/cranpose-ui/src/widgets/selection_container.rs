@@ -272,6 +272,12 @@ async fn select_with_pointer(scope: PointerInputScope, gesture: Rc<SelectionGest
         .await_pointer_event_scope(|events| async move {
             loop {
                 let event = events.await_pointer_event().await;
+                // Clickable text can see the release before its selection container.
+                if event.kind == PointerEventKind::Up && gesture.owns_release() {
+                    gesture.on_up();
+                    event.consume();
+                    continue;
+                }
                 if event.is_consumed() {
                     if event.kind == PointerEventKind::Up {
                         gesture.on_cancel();

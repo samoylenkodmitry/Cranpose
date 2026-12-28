@@ -181,6 +181,14 @@ impl SelectionGesture {
         true
     }
 
+    pub(crate) fn owns_release(&self) -> bool {
+        self.press.get().is_some_and(|press| press.unit.is_some())
+            && self
+                .registrar
+                .selection_non_reactive()
+                .is_some_and(|selection| selection.anchor != selection.focus)
+    }
+
     pub(crate) fn on_up(&self) {
         self.cancel_long_press();
         let Some(press) = self.press.take() else {

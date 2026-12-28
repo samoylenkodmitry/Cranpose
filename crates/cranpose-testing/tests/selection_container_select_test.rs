@@ -235,3 +235,39 @@ fn selection_container_custom_action_receives_the_word_and_dismisses() {
     assert!(!robot.find_by_text("Copy").exists());
     assert!(!robot.find_by_text("Quote").exists());
 }
+
+#[test]
+fn a_long_press_selects_clickable_text_without_opening_it_or_its_parent() {
+    let clicks = Rc::new(std::cell::Cell::new(0));
+    let seen = Rc::clone(&clicks);
+    let mut robot = cranpose_testing::robot::create_headless_robot_test(360, 560, move || {
+        let parent = Rc::clone(&seen);
+        let link = Rc::clone(&seen);
+        Column(
+            Modifier::empty().clickable(move |_| parent.set(parent.get() + 1)),
+            ColumnSpec::default(),
+            move || {
+                cranpose_ui::Spacer(Modifier::empty().height(130.0));
+                let link = Rc::clone(&link);
+                SelectionContainer(Modifier::empty(), move || {
+                    let link = Rc::clone(&link);
+                    cranpose_ui::widgets::ClickableText(
+                        "select this link",
+                        Modifier::empty(),
+                        TextStyle::default(),
+                        move |_| link.set(link.get() + 1),
+                    );
+                    SelectionContainer(Modifier::empty(), || {
+                        Text("plain body", Modifier::empty(), TextStyle::default());
+                    });
+                });
+            },
+        );
+    });
+    hold_word(&mut robot, "plain body");
+    robot.find_by_text("Copy").assert_exists();
+    assert_eq!(clicks.get(), 0);
+    hold_word(&mut robot, "select this link");
+    robot.find_by_text("Copy").assert_exists();
+    assert_eq!(clicks.get(), 0);
+}

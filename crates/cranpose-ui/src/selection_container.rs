@@ -674,6 +674,14 @@ impl SelectionRegistrar {
         }
     }
 
+    pub(crate) fn owns_release(&self) -> bool {
+        self.inner
+            .gesture
+            .borrow()
+            .upgrade()
+            .is_some_and(|g| g.owns_release())
+    }
+
     pub(crate) fn bind_gesture(&self, gesture: &Rc<SelectionGesture>) {
         self.inner.gesture.replace(Rc::downgrade(gesture));
     }
