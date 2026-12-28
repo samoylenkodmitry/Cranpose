@@ -16,7 +16,11 @@ mod returning_texts;
 mod scaled_drawing;
 pub(crate) mod shared_plain_text;
 mod shared_text;
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+mod short_ascii;
 mod short_plain_interner;
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+pub(crate) use short_plain_interner::SHORT_PLAIN_MAX_BYTES;
 #[cfg(any(test, feature = "test-helpers"))]
 mod test_fonts;
 pub(crate) mod text_frame;

@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use crate::{
-    annotated_string::{AnnotatedString, RenderString},
+    annotated_string::{AnnotatedString, HashedPlainStr, RenderString},
     text_layout_body::{CachedBody, TextLayoutBody},
 };
 
@@ -129,7 +129,15 @@ impl Retired<Arc<RenderString>> {
     /// A plain string of `text`, in the room of a retired string when
     /// nothing holds one any more.
     pub fn plain(&mut self, text: &str) -> AnnotatedString {
-        self.plain_of(Plain::Borrowed(text))
+        if text.is_empty() {
+            return AnnotatedString::default();
+        }
+        self.plain_of(Plain::Hashed(HashedPlainStr::new(text)))
+    }
+
+    /// Like [`Self::plain`], reusing a precomputed [`HashedPlainStr`] hash.
+    pub fn plain_hashed(&mut self, text: HashedPlainStr<'_>) -> AnnotatedString {
+        self.plain_of(Plain::Hashed(text))
     }
 
     /// [`Self::plain`] of a string the caller gives up, whose room the
@@ -150,28 +158,28 @@ impl Retired<Arc<RenderString>> {
             && let Some(render) = Arc::get_mut(&mut content)
         {
             match text {
-                Plain::Borrowed(text) => render.refill_plain(text),
+                Plain::Hashed(text) => render.refill_hashed_plain(text),
                 Plain::Owned(text) => render.replace_plain(text),
             }
             return AnnotatedString::from(content);
         }
         match text {
-            Plain::Borrowed(text) => AnnotatedString::from(text),
+            Plain::Hashed(text) => AnnotatedString::from_hashed_plain(text),
             Plain::Owned(text) => AnnotatedString::new(text),
         }
     }
 }
 
-// A plain text a retired string takes: copied, or given up with its room.
+// A plain text a retired string takes: copied with its hash, or given up with its room.
 enum Plain<'a> {
-    Borrowed(&'a str),
+    Hashed(HashedPlainStr<'a>),
     Owned(String),
 }
 
 impl Plain<'_> {
     fn as_str(&self) -> &str {
         match self {
-            Self::Borrowed(text) => text,
+            Self::Hashed(text) => text.text(),
             Self::Owned(text) => text,
         }
     }
