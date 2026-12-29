@@ -783,6 +783,17 @@ impl WgpuRenderer {
             .and_then(|renderer| renderer.pipelines.first_screen_pipelines())
     }
 
+    /// Makes this renderer's first screen last until it drew with no other
+    /// pipeline for two seconds. A run that records the first screen for later
+    /// launches calls this before its first frame: a computer under load may
+    /// take longer than two seconds to draw all of it. Does nothing for a
+    /// renderer that does not draw on the calling thread.
+    pub fn settle_first_screen(&self) {
+        if let Some(renderer) = self.sync_gpu_renderer() {
+            renderer.pipelines.recorder.settle_first_screen();
+        }
+    }
+
     /// Builds now the pipelines one set in `records` names: sets
     /// [`Self::first_screen_pipelines`] wrote, one after another, each at the
     /// logical size its first frame drew. A web page calls this as its renderer

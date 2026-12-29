@@ -50,15 +50,18 @@ struct FirstScreen {
     /// phone and a desktop window with as many device pixels lay out
     /// otherwise.
     viewport: (u32, u32),
+    /// Whether each pipeline that it draws with for the first time starts its
+    /// span again: a run that records it for other launches may draw it slowly.
+    until_settled: bool,
     over: bool,
 }
 
 impl FirstScreen {
     /// Whether the first screen ended; once ended it stays so.
     fn over(&mut self) -> bool {
-        self.over |= self.started.is_some_and(|started| {
-            started.elapsed().saturating_add(clock_offset()) > FIRST_SCREEN_SPAN
-        });
+        self.over |= self
+            .started
+            .is_some_and(|started| now().saturating_duration_since(started) > FIRST_SCREEN_SPAN);
         self.over
     }
 }
@@ -74,6 +77,10 @@ fn clock_offset() -> Duration {
 #[cfg(not(feature = "test-support"))]
 fn clock_offset() -> Duration {
     Duration::ZERO
+}
+
+fn now() -> Instant {
+    Instant::now() + clock_offset()
 }
 
 /// A test clock for the first screen's recording window: the two seconds
@@ -133,7 +140,7 @@ impl PipelineRecorder {
     pub(crate) fn begin_frame(&self, (width, height): (u32, u32), scale: f32) {
         let mut first_screen = self.first_screen();
         if first_screen.started.is_none() {
-            first_screen.started = Some(Instant::now());
+            first_screen.started = Some(now());
             first_screen.viewport = (logical_pixels(width, scale), logical_pixels(height, scale));
         }
     }
@@ -143,8 +150,13 @@ impl PipelineRecorder {
     pub(crate) fn hold_first_screen(&self) {
         let mut first_screen = self.first_screen();
         if !first_screen.over() {
-            first_screen.started = Some(Instant::now());
+            first_screen.started = Some(now());
         }
+    }
+
+    /// Keeps the first screen open until no pipeline joined it for its span.
+    pub(crate) fn settle_first_screen(&self) {
+        self.first_screen().until_settled = true;
     }
 
     /// Whether a draw now is the first screen's.
@@ -193,17 +205,25 @@ impl PipelineRecorder {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    // Counts a pipeline that a draw noted for the first time.
+    fn drew_another(&self, first_screen: bool) {
+        if first_screen && self.first_screen().until_settled {
+            self.hold_first_screen();
+        }
+        self.changed();
+    }
+
     /// Notes a shape pipeline drawn with, by its key's bits.
     pub(crate) fn note_shape(&self, key: u64, first_screen: bool) {
         if note(&mut self.drawn().shapes, key, first_screen) {
-            self.changed();
+            self.drew_another(first_screen);
         }
     }
 
     /// Notes a runtime shader pipeline drawn with.
     pub(crate) fn note_shader(&self, record: ShaderPipelineRecord, first_screen: bool) {
         if note(&mut self.drawn().shaders, record, first_screen) {
-            self.changed();
+            self.drew_another(first_screen);
         }
     }
 
@@ -244,7 +264,7 @@ impl PipelineRecorder {
     /// Notes a fixed pipeline drawn with, by its label.
     pub(crate) fn note_fixed(&self, label: &'static str, first_screen: bool) {
         if note(&mut self.drawn().fixed, label, first_screen) {
-            self.changed();
+            self.drew_another(first_screen);
         }
     }
 

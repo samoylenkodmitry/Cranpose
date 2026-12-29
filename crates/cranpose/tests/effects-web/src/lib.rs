@@ -378,6 +378,30 @@ pub async fn run_app_in_frame_loop(canvas_id: &str) -> Result<(), JsValue> {
     .await
 }
 
+// All effects under a tile that moves in every frame.
+#[composable]
+fn EffectsInMotion() {
+    let along = rememberMutableStateOf(|| 0.0f32);
+    LaunchedEffect((), async move |scope| {
+        while scope.is_active() {
+            scope.with_frame_nanos(|_| {}).await;
+            along.set((along.get() + 1.0) % 200.0);
+        }
+    });
+    Column(Modifier::empty(), ColumnSpec::default(), move || {
+        Tile(Modifier::empty().graphics_layer(move || GraphicsLayer {
+            translation_x: along.get(),
+            ..GraphicsLayer::default()
+        }));
+        AllEffects();
+    });
+}
+
+#[wasm_bindgen]
+pub async fn run_app_in_motion(canvas_id: &str) -> Result<(), JsValue> {
+    run(canvas_id, EffectsInMotion).await
+}
+
 #[wasm_bindgen]
 pub async fn run_app_glass_first(canvas_id: &str) -> Result<(), JsValue> {
     run(canvas_id, || GlassFirst(false)).await

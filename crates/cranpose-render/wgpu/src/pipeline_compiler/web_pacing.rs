@@ -43,6 +43,10 @@ pub(crate) struct PacedLanding {
     #[cfg(target_arch = "wasm32")]
     awaited: std::cell::Cell<bool>,
     moving_frames: std::cell::Cell<u32>,
+    // Whether the last build linked its programs although the page still held
+    // some that it linked ahead.
+    #[cfg(target_arch = "wasm32")]
+    linked_anew: std::cell::Cell<bool>,
     #[cfg(target_arch = "wasm32")]
     unchanged_frames: std::cell::Cell<u32>,
 }
@@ -62,7 +66,8 @@ enum NextFence {
 
 // The moving frames a demanded paced build waits for a still one at most on
 // non-parallel WebGL: a scene that never stands still gets its pipelines one
-// per this many frames.
+// per this many frames. A build of programs that the page linked ahead waits for
+// none.
 pub(crate) const MOVING_FRAMES_PER_BUILD: u32 = 60;
 
 // Moving-frame stride for backends whose build starts an asynchronous compile
@@ -120,6 +125,24 @@ impl PacedLanding {
         frames >= every
     }
 
+    // Whether the next build likely finds its programs among those that the page
+    // linked ahead: it then holds no frame, so a moving scene waits for none.
+    #[cfg(target_arch = "wasm32")]
+    fn finds_linked(&self, device: &wgpu::Device) -> bool {
+        !self.linked_anew.get() && device.programs_linked_ahead() > 0
+    }
+
+    // Runs a paced build. A frame that drew with its pipelines at once would wait
+    // for their links, so they count as missing until `land_paced_build` read them.
+    #[cfg(target_arch = "wasm32")]
+    fn build(&self, job: Job, device: &wgpu::Device) {
+        let ahead = device.programs_linked_ahead();
+        job();
+        device.defer_program_links();
+        self.linked_anew
+            .set(ahead > 0 && device.programs_linked_ahead() == ahead);
+    }
+
     // A build run while the page draws no frames: an empty submit places the
     // fence that tells when the GPU process has linked it, which no frame's
     // submit does now.
@@ -157,14 +180,6 @@ impl PacedLanding {
             fences.fetch_sub(1, Ordering::AcqRel);
         });
     }
-}
-
-// Runs a paced build. A frame that drew with its pipelines at once would wait
-// for their links, so they count as missing until `land_paced_build` read them.
-#[cfg(target_arch = "wasm32")]
-fn build_deferred(job: Job, device: &wgpu::Device) {
-    job();
-    device.defer_program_links();
 }
 
 /// On the web, the frame drawn while none has shown whole yet, and the builds
@@ -229,8 +244,8 @@ impl PipelineCompiler {
             SceneMotion::Still => Some(WorkerRole::Single),
             SceneMotion::Moving => {
                 let demanded = !self.paced.borrow().demanded.is_empty();
-                self.paced_landing
-                    .waited_out(demanded)
+                let waited = self.paced_landing.waited_out(demanded);
+                (waited || demanded && self.paced_landing.finds_linked(device))
                     .then_some(WorkerRole::DemandedOnly)
             }
             SceneMotion::Held => None,
@@ -239,7 +254,7 @@ impl PipelineCompiler {
             .filter(|_| self.paced_landing.may_build())
             .and_then(|role| self.paced.borrow_mut().next(role, true));
         if let Some(job) = paced {
-            build_deferred(job, device);
+            self.paced_landing.build(job, device);
             self.paced_landing.built();
         }
     }
@@ -375,7 +390,7 @@ impl PipelineCompiler {
         let paced = self.paced.borrow_mut().next(WorkerRole::Single, true);
         let builds = paced.is_some();
         if let Some(job) = paced {
-            build_deferred(job, device);
+            self.paced_landing.build(job, device);
             self.paced_landing.built_between_frames(queue);
         }
         builds
