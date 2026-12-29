@@ -147,6 +147,29 @@ fn a_blob_store_keeps_its_blobs_and_refuses_names_that_leave_it() {
 }
 
 #[test]
+fn blob_sizes_follow_cached_writes_and_removal() {
+    let dir = tempfile::tempdir().expect("directory");
+    let store = FileBlobStore::at_dir(dir.path());
+    assert_eq!(store.stored_bytes("media", "a"), Ok(None));
+    store.write("media", "a", b"").expect("empty blob");
+    assert_eq!(store.stored_bytes("media", "a"), Ok(Some(0)));
+    store
+        .write_cached("media", "a", b"test")
+        .expect("overwrite");
+    let reopened = FileBlobStore::at_dir(dir.path());
+    assert_eq!(reopened.stored_bytes("media", "a"), Ok(Some(4)));
+    assert_eq!(reopened.stored_bytes("other", "a"), Ok(None));
+    reopened.remove("media", "a").expect("remove");
+    assert_eq!(store.stored_bytes("media", "a"), Ok(None));
+    for (namespace, key) in [("../", "a"), ("media", "../a")] {
+        assert!(matches!(
+            store.stored_bytes(namespace, key),
+            Err(BlobStoreError::InvalidKey(_))
+        ));
+    }
+}
+
+#[test]
 fn a_cached_blob_is_there_for_the_next_reader_and_replaces_the_old_one() {
     let root = tempfile::tempdir().expect("a folder");
     let store = FileBlobStore::at_dir(root.path());

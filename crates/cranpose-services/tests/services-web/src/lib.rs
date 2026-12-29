@@ -13,7 +13,20 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]
 pub fn start() {
+    use cranpose_services::{BlobStoreError, MediaCache, blob_store};
+
     console_error_panic_hook::set_once();
+    assert_eq!(
+        blob_store().stored_bytes("media", "clip"),
+        Err(BlobStoreError::Unavailable)
+    );
+    let cache = MediaCache::in_memory(6);
+    cache.put_bytes("clip", b"abc").expect("cache clip");
+    let before = cache.stats();
+    assert_eq!(cache.stored_bytes("clip"), Some(3));
+    assert_eq!(cache.stats(), before);
+    cache.clear();
+    assert_eq!(cache.stored_bytes("clip"), None);
 }
 
 // Notifies, vibrates, shares and opens a sound. Returns what the share sheet
@@ -37,7 +50,7 @@ pub fn use_services() -> String {
 #[wasm_bindgen]
 pub fn random_bytes() -> Result<Vec<u8>, String> {
     let mut bytes = vec![0; 64];
-    for part in bytes.chunks_exact_mut(32) {
+    for part in bytes.as_chunks_mut::<32>().0 {
         fill_random(part).map_err(|err| err.to_string())?;
     }
     Ok(bytes)
