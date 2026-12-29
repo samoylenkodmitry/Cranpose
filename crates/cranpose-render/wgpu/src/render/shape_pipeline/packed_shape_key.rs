@@ -1,6 +1,8 @@
 use cranpose_ui_graphics::{BlendMode, FRAGMENT_KIND_FILL, FRAGMENT_KIND_TRAPEZOID};
 
-use super::{RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ShapeVariant};
+use super::{
+    RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ShapeVariant, ShapeVariantParts,
+};
 use crate::ablation::ShapeAblation;
 
 // The key of the pipeline that draws a key's records in one word, which the
@@ -61,7 +63,7 @@ impl PackedShapeKey {
         (bits.0 == 0).then_some(ShapePipelineKey {
             blend_mode,
             tier,
-            variant: ShapeVariant {
+            variant: ShapeVariant::from_parts(ShapeVariantParts {
                 kinds,
                 brush,
                 solid,
@@ -69,7 +71,7 @@ impl PackedShapeKey {
                 interior,
                 dither,
                 ablation,
-            },
+            }),
             turns,
             depth,
         })
@@ -83,21 +85,22 @@ impl From<ShapePipelineKey> for PackedShapeKey {
         bits.put(key.blend_mode as u64, 5);
         bits.put(key.tier as u64, 2);
         let variant = key.variant;
-        bits.put(u64::from(variant.kinds), KIND_BITS);
-        bits.put_byte(variant.brush);
-        bits.put(u64::from(variant.solid), 1);
+        let ablation = variant.ablation();
+        bits.put(u64::from(variant.kinds()), KIND_BITS);
+        bits.put_byte(variant.brush());
+        bits.put(u64::from(variant.solid()), 1);
         bits.put(
-            match variant.clip {
+            match variant.clip() {
                 SegmentClip::Untested => 0,
                 SegmentClip::Tested => 1,
                 SegmentClip::Rounded => 2,
             },
             2,
         );
-        bits.put(u64::from(variant.interior), 1);
-        bits.put(u64::from(variant.dither), 1);
-        bits.put(u64::from(variant.ablation.material), 1);
-        bits.put(u64::from(variant.ablation.fill), 1);
+        bits.put(u64::from(variant.interior()), 1);
+        bits.put(u64::from(variant.dither()), 1);
+        bits.put(u64::from(ablation.material), 1);
+        bits.put(u64::from(ablation.fill), 1);
         bits.put(
             match key.turns {
                 ShapeTurns::None => 0,

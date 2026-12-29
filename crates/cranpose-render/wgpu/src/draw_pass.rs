@@ -6,7 +6,9 @@ use crate::{
     frame_graph::FrameCommandRecorder,
     geometry::SegmentTransform,
     idle_pool::FrameScratch,
-    render::{ArenaPlacement, GpuRenderer, PassDepth, TargetRect, ViewportUniformParams},
+    render::{
+        ArenaPlacement, GpuRenderer, PassDepth, ShapeVariants, TargetRect, ViewportUniformParams,
+    },
     run_store::{RunDrawCall, run_has_shapes},
     scene::{DrawOpKind, clip_holds},
     scissor::{intersect_target_rects, target_rect_within},
@@ -78,6 +80,7 @@ struct PassPrep<'a, 's, C> {
     held_runs: Vec<HeldRun<'s>>,
     /// Whether the pass has a depth buffer its opaque interiors fill first.
     depth: PassDepth,
+    shape_variants: ShapeVariants,
     /// Whether the pass's flat and turned segments alternate often enough
     /// that its shapes draw with the pipeline telling them apart per record.
     mixed_turns: bool,
@@ -125,6 +128,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             held: std::mem::take(&mut scratch.held),
             held_runs: Vec::new(),
             depth,
+            shape_variants: ShapeVariants::current(),
             mixed_turns,
             overlay_glyphs: None,
             overlay_images: None,
@@ -878,13 +882,6 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         self.chunk_clip = clip.paint;
         let segment_clip = clip.tested;
         let mut newest = 0;
-        let at = ArenaPlacement {
-            space: run.space(),
-            shift: run.shift,
-            turns: run.turns,
-            snap: run.snap,
-            depth: self.depth,
-        };
         while from < total {
             if self
                 .chunk
@@ -895,21 +892,35 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             let open = self.chunk.unwrap_or_else(|| self.open_chunk(renderer));
             let depth_skip = self.depth_seq - self.chunk_base;
             let taken = match draw {
-                ShapeItem::Run(run_draw) => renderer.append_arena_run(
-                    open,
-                    run_draw,
-                    from..total,
-                    (at, depth_skip),
-                    segment_clip,
-                    (&mut self.pipelines, self.depth_keys.as_mut(), &mut || {
-                        self.unpainted.oldest_draw(reach)
-                    }),
-                ),
+                ShapeItem::Run(run_draw) => {
+                    let at = ArenaPlacement {
+                        space: run.space(),
+                        shift: run.shift,
+                        turns: run.turns,
+                        snap: run.snap,
+                        depth: self.depth,
+                    };
+                    renderer.append_arena_run(
+                        open,
+                        run_draw,
+                        from..total,
+                        (at, depth_skip),
+                        segment_clip,
+                        (&mut self.pipelines, self.depth_keys.as_mut(), &mut || {
+                            self.unpainted.oldest_draw(reach)
+                        }),
+                    )
+                }
                 ShapeItem::Solid(solid) => renderer.append_arena_solid(
                     open,
                     solid,
-                    (at, depth_skip),
-                    segment_clip,
+                    (
+                        run.segment.scale,
+                        &run.viewport.transform,
+                        run.shift,
+                        depth_skip,
+                    ),
+                    (self.shape_variants, run.turns, self.depth, segment_clip),
                     (&mut self.pipelines, self.depth_keys.as_mut(), &mut || {
                         self.unpainted.oldest_draw(reach)
                     }),

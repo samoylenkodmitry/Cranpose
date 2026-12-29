@@ -5,10 +5,12 @@ use cranpose_ui_graphics::SliceSide;
 
 use super::{
     ArenaPlacement, DrawSpace, GpuRenderer, PassDepth, RunStage, RunTier, SegmentClip,
-    ShapePipelineKey, StoreRunBatch, ViewportUniformParams, iter_interior_run_draws,
+    ShapePipelineKey, ShapeTurns, ShapeVariants, StoreRunBatch, ViewportUniformParams,
+    iter_interior_run_draws,
 };
 use crate::{
     draw_pass::{RunCalls, TrackedPass},
+    geometry::SegmentTransform,
     mesh_fallback::{MeshBlend, MeshRecords, PassMeshes, RunMeshes},
     pending_pipelines::PendingPipeline,
     run_store::{Appended, ArcTrig, ArenaBinding, PathLayout, PlacementData, RunDrawCall},
@@ -118,35 +120,36 @@ impl GpuRenderer {
         self.run_store.arena_accepts_solid(chunk)
     }
 
+    #[inline]
     pub(crate) fn append_arena_solid(
         &mut self,
         chunk: usize,
         solid: &SolidFillDraw,
-        (at, depth_skip): (ArenaPlacement, u32),
-        clip: SegmentClip,
+        space: (f32, &SegmentTransform, [f32; 2], u32),
+        (variants, turns, depth, clip): (ShapeVariants, ShapeTurns, PassDepth, SegmentClip),
         (pipelines, depth_keys, oldest): (
             &mut PipelineDemand,
             Option<&mut PipelineDemand>,
             &mut dyn FnMut() -> usize,
         ),
     ) -> Appended {
-        let (ablation, turns) = (self.ablation.shape, at.turns);
+        let ablation = self.ablation.shape;
         if let Some(keys) = depth_keys {
             keys.add(DemandedPaint {
-                key: ShapePipelineKey::of_solid_fill(ablation, turns, (PassDepth::On, clip)),
+                key: ShapePipelineKey::of_solid_fill_in(
+                    ablation,
+                    variants,
+                    turns,
+                    (PassDepth::On, clip),
+                ),
                 occluders: solid.occludes(),
             });
         }
         self.run_store.append_arena_solid(
             chunk,
             solid,
-            (
-                at.space.scale,
-                at.space.viewport.transform,
-                at.shift,
-                depth_skip,
-            ),
-            ShapePipelineKey::of_solid_fill(ablation, turns, (at.depth, clip)),
+            space,
+            ShapePipelineKey::of_solid_fill_in(ablation, variants, turns, (depth, clip)),
             (pipelines, oldest),
         )
     }

@@ -200,9 +200,60 @@ impl Placement {
 
     // Whether the placement carries no clip, snap anchor, rounding, alpha, or
     // color filter.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
     #[inline]
     pub(crate) fn is_plain_unclipped(&self) -> bool {
         self.flags == 0 && self.effects.is_none()
+    }
+
+    // Whether the placement carries at most a snap anchor, with no clip,
+    // rounding, alpha, or color filter.
+    #[inline]
+    pub(crate) fn is_unclipped_unpainted(&self) -> bool {
+        (self.flags & !PLACEMENT_FLAG_HAS_SNAP_ANCHOR) == 0 && self.effects.is_none()
+    }
+
+    #[inline]
+    pub(crate) fn has_no_effects(&self) -> bool {
+        self.effects.is_none()
+    }
+
+    #[inline]
+    pub(crate) fn raw_flags(&self) -> u8 {
+        self.flags
+    }
+
+    #[inline]
+    pub(crate) fn has_rounding(&self) -> bool {
+        (self.flags & PLACEMENT_FLAG_HAS_ROUNDING) != 0
+    }
+
+    #[inline]
+    pub(crate) fn clip_bits(&self) -> [u32; 4] {
+        [
+            self.clip_rect.x.to_bits(),
+            self.clip_rect.y.to_bits(),
+            self.clip_rect.width.to_bits(),
+            self.clip_rect.height.to_bits(),
+        ]
+    }
+
+    #[inline]
+    pub(crate) fn rounding_bits(&self) -> ([u32; 4], u32) {
+        (
+            [
+                self.rounding_rect.x.to_bits(),
+                self.rounding_rect.y.to_bits(),
+                self.rounding_rect.width.to_bits(),
+                self.rounding_rect.height.to_bits(),
+            ],
+            self.rounding_radius.to_bits(),
+        )
+    }
+
+    #[inline]
+    pub(crate) fn snap_origin(&self) -> Point {
+        self.snap_origin
     }
 
     // Whether the placement paints its records: an alpha or a colour

@@ -194,7 +194,7 @@ fn all_shape_entry_pairs() -> BTreeSet<(&'static str, &'static str)> {
                             let key = ShapePipelineKey {
                                 blend_mode: BlendMode::SrcOver,
                                 tier: RunTier::Store,
-                                variant: ShapeVariant {
+                                variant: ShapeVariant::from_parts(super::ShapeVariantParts {
                                     kinds,
                                     brush: None,
                                     solid,
@@ -202,7 +202,7 @@ fn all_shape_entry_pairs() -> BTreeSet<(&'static str, &'static str)> {
                                     interior: true,
                                     dither,
                                     ablation: ShapeAblation::default(),
-                                },
+                                }),
                                 turns,
                                 depth,
                             };
