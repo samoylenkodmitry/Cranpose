@@ -62,15 +62,16 @@ async function start({ on: [platform, platformVersion], gpu, later = false, quer
     return { questions: await cdp.evaluate("window.__questions ?? []"), programs: askers(PROGRAMS), pipelines: askers(PIPELINES), drawsOn };
 }
 
-// Keeps whether a page linked programs, and the sizes that its canvas took after
-// that and before the app read the outcome of a link.
+// Says that a page linked a program, and keeps the sizes that its canvas took
+// after that and before the app read the outcome of a link.
+const LINKED = "the page links its programs";
 const WATCHED_SIZES = `
-    window.__linked = false;
     window.__waited = [];
-    let read = false;
+    let linked = false, read = false;
     const { linkProgram, getProgramParameter, LINK_STATUS } = WebGL2RenderingContext.prototype;
     WebGL2RenderingContext.prototype.linkProgram = function(program) {
-        window.__linked = true;
+        if (!linked) console.log("${LINKED}");
+        linked = true;
         return linkProgram.call(this, program);
     };
     WebGL2RenderingContext.prototype.getProgramParameter = function(program, name) {
@@ -82,12 +83,21 @@ const WATCHED_SIZES = `
         Object.defineProperty(HTMLCanvasElement.prototype, side, {
             ...own,
             set(size) {
-                if (window.__linked && !read && this[side] !== size) window.__waited.push([side, size]);
+                if (linked && !read && this[side] !== size) window.__waited.push([side, size]);
                 own.set.call(this, size);
             },
         });
     }
 `;
+
+// Waits for a line of the page's log. A question to a page that still opens may
+// fail.
+async function logged(line) {
+    for (const deadline = Date.now() + 10_000; !cdp.logs.some(log => log.includes(line)); ) {
+        assert.ok(Date.now() < deadline, `the page logs no line "${line}"`);
+        await new Promise(done => setTimeout(done, 5));
+    }
+}
 
 // The window loses the height of a toolbar while the page, whose programs link
 // already, still waits for its module.
@@ -97,7 +107,7 @@ async function startUnderToolbar() {
     await metrics(860);
     await Promise.all([
         openWith({ [MODULE]: [LATE_ANSWER] }),
-        cdp.until("window.__linked === true").then(() => metrics(804)),
+        logged(LINKED).then(() => metrics(804)),
     ]);
     await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     return cdp.evaluate(`(() => {
