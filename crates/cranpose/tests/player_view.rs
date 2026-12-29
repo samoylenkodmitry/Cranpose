@@ -21,7 +21,7 @@ use cranpose_testing::{
     placed_semantics_from_shell,
 };
 
-use crate::player_test_support::TestFactory;
+use crate::{host_effects::system_bars, player_test_support::TestFactory};
 
 type Robot = RobotTestRule<TestRenderer>;
 
@@ -137,6 +137,7 @@ fn video(film: &Film) -> Robot {
 
 #[test]
 fn a_video_shows_a_poster_and_a_spinner_until_its_picture_comes() {
+    let _bars = system_bars();
     let film = film();
     let mut robot = video(&film);
     assert!(find(&mut robot, "Loading").is_some());
@@ -158,6 +159,7 @@ fn a_video_shows_a_poster_and_a_spinner_until_its_picture_comes() {
 
 #[test]
 fn a_finger_on_the_time_line_seeks_one_time_when_it_lets_go() {
+    let _bars = system_bars();
     let film = film();
     let mut robot = video(&film);
     film.arrive();
@@ -186,6 +188,7 @@ fn a_finger_on_the_time_line_seeks_one_time_when_it_lets_go() {
 
 #[test]
 fn the_buttons_the_picture_and_the_keys_drive_the_video() {
+    let _bars = system_bars();
     let film = film();
     let mut robot = video(&film);
     film.arrive();
@@ -220,6 +223,7 @@ fn the_buttons_the_picture_and_the_keys_drive_the_video() {
 
 #[test]
 fn a_file_without_a_codec_says_so() {
+    let _bars = system_bars();
     let film = film();
     let mut robot = video(&film);
     film.sink
@@ -231,6 +235,7 @@ fn a_file_without_a_codec_says_so() {
 
 #[test]
 fn the_next_item_takes_the_place_of_the_playing_one() {
+    let _bars = system_bars();
     let film = film();
     let player = film.player.clone();
     let address = Rc::new(Cell::new(None));
@@ -308,6 +313,7 @@ fn bar_of(player: Player) {
 
 #[test]
 fn a_closed_player_lets_go_of_its_item() {
+    let _bars = system_bars();
     for whole in [video_of as Whole, bar_of] {
         let song = Arc::new(Song);
         let kept = Arc::downgrade(&song);
