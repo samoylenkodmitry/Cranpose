@@ -46,6 +46,7 @@ impl Glyphs {
         }
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn all(&self) -> RunGlyphs<'_> {
         match self {
             Self::Inline {
@@ -288,6 +289,7 @@ impl<'a> RunGlyphs<'a> {
         true
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn slice(self, range: Range<usize>) -> Self {
         match self {
             Self::Inline { glyphs, clusters } => Self::Inline {
@@ -435,6 +437,7 @@ impl LaidGlyphs {
         self.all().slice(range)
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn all(&self) -> RunGlyphs<'_> {
         self.glyphs().all()
     }
