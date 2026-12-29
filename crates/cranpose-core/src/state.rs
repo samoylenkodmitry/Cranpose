@@ -27,7 +27,7 @@ mod record_chain;
 mod snapshot_state_list;
 mod state_watchers;
 
-pub(crate) use derived_state::DerivedState;
+pub(crate) use derived_state::{Compute, Derivation, DerivedState};
 use readable_record::{ReadNotice, StateReadFailure, readable_record_for_active_snapshot};
 #[cfg(test)]
 pub(crate) use record_apply::box_typed_merge;

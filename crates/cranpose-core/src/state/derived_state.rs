@@ -12,13 +12,39 @@ use crate::{RecomposeScope, RecomposeScopeInner, RuntimeHandle, StateId, runtime
 
 // How a derived state gets its value: a closure that another of its type can
 // replace in place.
-trait Derivation<T>: Any {
+pub(crate) trait Derivation<T>: Any {
     fn value(&self) -> T;
 }
 
 impl<T, F: Fn() -> T + 'static> Derivation<T> for F {
     fn value(&self) -> T {
         self()
+    }
+}
+
+// The closure that a call brings. The code around it exists once for each type
+// of value, and these two calls once for each closure.
+pub(crate) trait Compute<T> {
+    // Gives the closure a block of its own.
+    fn share(&mut self) -> Rc<dyn Derivation<T>>;
+    // Puts the closure in the place of `held`, in the same block where that is
+    // the closure of an earlier composition and nothing runs it. The caller
+    // drops what it replaced once nothing borrows the state.
+    fn replace(&mut self, held: &mut Rc<dyn Derivation<T>>) -> Option<Rc<dyn Derivation<T>>>;
+}
+
+impl<T, F: Fn() -> T + 'static> Compute<T> for Option<F> {
+    fn share(&mut self) -> Rc<dyn Derivation<T>> {
+        Rc::new(self.take().expect("a call brings one closure"))
+    }
+
+    fn replace(&mut self, held: &mut Rc<dyn Derivation<T>>) -> Option<Rc<dyn Derivation<T>>> {
+        let place = Rc::get_mut(held).and_then(|held| (held as &mut dyn Any).downcast_mut::<F>());
+        if let (Some(place), Some(compute)) = (place, self.as_mut()) {
+            std::mem::swap(place, compute);
+            return None;
+        }
+        Some(std::mem::replace(held, self.share()))
     }
 }
 
@@ -37,12 +63,12 @@ struct DerivedCore<T: Clone + PartialEq + 'static> {
 impl<T: Clone + PartialEq + 'static> DerivedState<T> {
     pub(crate) fn new(
         runtime: RuntimeHandle,
-        compute: impl Fn() -> T + 'static,
+        compute: Rc<dyn Derivation<T>>,
         derivation: Option<&RecomposeScope>,
     ) -> Self {
-        let initial = compute();
+        let initial = compute.value();
         let core = Rc::new(DerivedCore {
-            compute: RefCell::new(Rc::new(compute)),
+            compute: RefCell::new(compute),
             state: OwnedMutableState::with_runtime_structural_eq(initial, runtime),
             derivation: derivation.map_or_else(Weak::new, RecomposeScope::downgrade),
             refreshing: Cell::new(false),
@@ -55,22 +81,10 @@ impl<T: Clone + PartialEq + 'static> DerivedState<T> {
         Self { core }
     }
 
-    // Derives the next values with `compute`, which takes the place of the
-    // closure of the composition before it: both come from one call site, so
-    // both have one type.
-    pub(crate) fn set_compute<F: Fn() -> T + 'static>(&self, compute: F) {
-        let mut held = self.core.compute.borrow_mut();
-        let in_place =
-            Rc::get_mut(&mut held).and_then(|held| (held as &mut dyn Any).downcast_mut::<F>());
-        if let Some(place) = in_place {
-            let replaced = std::mem::replace(place, compute);
-            drop(held);
-            drop(replaced);
-        } else {
-            let replaced = std::mem::replace(&mut *held, Rc::new(compute));
-            drop(held);
-            drop(replaced);
-        }
+    // Derives the next values with `compute`.
+    pub(crate) fn set_compute(&self, compute: &mut dyn Compute<T>) {
+        let replaced = compute.replace(&mut self.core.compute.borrow_mut());
+        drop(replaced);
     }
 
     pub(crate) fn recompute(&self) {

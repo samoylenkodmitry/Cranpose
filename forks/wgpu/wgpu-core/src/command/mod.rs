@@ -1651,7 +1651,7 @@ impl CommandEncoder {
                     });
                 }
 
-                if error.0.is_destroyed_error() {
+                if matches!(&error, EncoderError::First(first) if first.is_destroyed_error()) {
                     // Errors related to destroyed resources are not reported until the
                     // command buffer is submitted.
                     (make_error_state(error), None)
@@ -2063,24 +2063,30 @@ impl From<InvalidOrDestroyedResourceError> for CommandEncoderError {
 /// The first error of an encoder. The encoder's `finish` reports it, and the
 /// submission of its command buffer reports it again.
 #[derive(Clone, Debug, Error)]
-#[error(transparent)]
-pub struct EncoderError(Arc<CommandEncoderError>);
-
-impl EncoderError {
-    fn new(error: CommandEncoderError) -> Self {
-        Self(Arc::new(error))
-    }
+pub enum EncoderError {
+    /// Every encoder that ends or that a pass locks holds one, so it takes no
+    /// block of its own.
+    #[error(transparent)]
+    State(EncoderStateError),
+    #[error(transparent)]
+    First(Arc<CommandEncoderError>),
 }
 
 impl<E: Into<CommandEncoderError>> From<E> for EncoderError {
     fn from(error: E) -> Self {
-        Self::new(error.into())
+        match error.into() {
+            CommandEncoderError::State(state) => Self::State(state),
+            error => Self::First(Arc::new(error)),
+        }
     }
 }
 
 impl WebGpuError for EncoderError {
     fn webgpu_error_type(&self) -> ErrorType {
-        self.0.webgpu_error_type()
+        match self {
+            Self::State(state) => state.webgpu_error_type(),
+            Self::First(error) => error.webgpu_error_type(),
+        }
     }
 }
 
