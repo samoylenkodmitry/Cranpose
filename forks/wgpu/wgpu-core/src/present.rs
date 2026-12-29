@@ -50,8 +50,16 @@ pub struct SurfaceImage {
     pub index: u32,
     /// Whether the texture holds what the image last presented: the surface
     /// keeps presented images and this one was presented since the surface
-    /// was configured. Otherwise its contents are undefined.
+    /// was configured. Otherwise its contents are undefined, unless the
+    /// surface copied another image into it.
     pub kept: bool,
+    /// The slot of the image presented last, whose picture the surface copied
+    /// into this one because it held nothing.
+    pub copy_of: Option<u32>,
+    /// Whether the surface copies the picture it presented last into each
+    /// image that comes holding nothing. The copy fails where the system took
+    /// the memory of that picture: `copy_of` tells.
+    pub copies: bool,
     /// How many presentable images the surface hands out: until it has
     /// handed out that many since it was configured, or one twice, the next
     /// may be one it never handed out.
@@ -73,6 +81,8 @@ pub(crate) struct PresentedImages {
     kept: u8,
     /// The slot a new image takes once every slot is taken.
     next: usize,
+    /// The slot of the image presented last.
+    last: Option<u32>,
 }
 
 impl PresentedImages {
@@ -89,20 +99,34 @@ impl PresentedImages {
                     .unwrap_or(self.next);
                 self.next = (slot + 1) % IMAGE_SLOTS;
                 self.ids[slot] = Some(id);
-                self.kept &= !(1 << slot);
+                self.keep(slot as u32, false);
                 slot
             }
         };
         (slot as u32, self.kept & (1 << slot) != 0)
     }
 
-    /// Marks the image in `slot` as holding what it presented, or not.
+    /// The slot and the identity of the image presented last, while it holds
+    /// its picture and the image of `id` holds none.
+    fn picture_for(&self, id: u64) -> Option<(u32, u64)> {
+        let kept = |slot: usize| self.kept & (1 << slot) != 0;
+        if (0..IMAGE_SLOTS).any(|slot| self.ids[slot] == Some(id) && kept(slot)) {
+            return None;
+        }
+        let last = self.last?;
+        Some((last, self.ids[last as usize]?))
+    }
+
+    /// Marks the image in `slot` as holding what it presented just now, or
+    /// nothing.
     fn keep(&mut self, slot: u32, kept: bool) {
         let bit = 1u8 << slot;
         if kept {
             self.kept |= bit;
+            self.last = Some(slot);
         } else {
             self.kept &= !bit;
+            self.last = self.last.filter(|last| *last != slot);
         }
     }
 
@@ -113,6 +137,7 @@ impl PresentedImages {
             *self = Self::default();
         } else {
             self.kept = 0;
+            self.last = None;
         }
     }
 }
@@ -333,14 +358,21 @@ impl Surface {
                 .map_err(|e| device.handle_hal_error(e))?;
 
                 let image_id = ast.texture.image_id();
+                let keeps = self.keep_images.load(Ordering::Acquire);
+                let copies = keeps && suf.copies_presented();
+                let copied = image_id
+                    .filter(|_| copies)
+                    .and_then(|id| self.copy_presented_into(id, ast.texture.as_ref()));
                 let mut presentation = self.presentation.lock();
                 let present = presentation.as_mut().unwrap();
                 let slot = image_id.map(|id| present.images.acquire(id));
                 // An image that holds what it presented stays as it is: in
                 // the layout it was presented in, and initialized, so a pass
-                // that loads it reads those pixels instead of a clear.
-                let kept = self.keep_images.load(Ordering::Acquire)
-                    && slot.is_some_and(|(_, kept)| kept);
+                // that loads it reads those pixels instead of a clear. The
+                // same holds for one that took a copy of the last picture.
+                let kept = keeps && slot.is_some_and(|(_, kept)| kept);
+                let copy_of = copied.filter(|slot| present.images.last == Some(*slot));
+                let holds = kept || copy_of.is_some();
                 let texture = resource::Texture::new(
                     &device,
                     resource::TextureInner::Surface { raw: ast.texture },
@@ -350,7 +382,7 @@ impl Surface {
                     resource::TextureClearMode::Surface {
                         clear_view: ManuallyDrop::new(clear_view),
                     },
-                    !kept,
+                    !holds,
                     None,
                 );
 
@@ -358,7 +390,7 @@ impl Surface {
 
                 device.trackers.lock().textures.insert_single(
                     &texture,
-                    if kept {
+                    if holds {
                         wgt::TextureUses::PRESENT
                     } else {
                         wgt::TextureUses::UNINITIALIZED
@@ -373,6 +405,8 @@ impl Surface {
                 image = slot.map(|(index, _)| SurfaceImage {
                     index,
                     kept,
+                    copy_of,
+                    copies,
                     images: ast.images,
                 });
 
@@ -416,6 +450,22 @@ impl Surface {
             texture,
             image,
         })
+    }
+
+    /// Copies the picture presented last into `to`, the image of `id`, when
+    /// that one holds none. Returns the slot whose picture it took.
+    fn copy_presented_into(&self, id: u64, to: &dyn hal::DynSurfaceTexture) -> Option<u32> {
+        let (device, (slot, from)) = {
+            let presentation = self.presentation.lock();
+            let present = presentation.as_ref()?;
+            (present.device.clone(), present.images.picture_for(id)?)
+        };
+        let queue = device.get_queue()?;
+        let surface = self.raw(device.backend())?;
+        // The queue is synchronized with submit and present calls, as
+        // `Queue::present_with_damage` does.
+        let _command_indices = device.command_indices.write();
+        unsafe { queue.raw().copy_presented(surface, from, to) }.then_some(slot)
     }
 
     /// Marks the image in `slot` as holding what it presented.

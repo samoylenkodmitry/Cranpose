@@ -794,6 +794,18 @@ image twice, the next image may be one that holds nothing. Cranpose's
 renderer then collects the whole page for it, where a page collected for
 the part an image redraws would be refused and collected again.
 
+A Metal layer makes its drawables as frames need them, so its third one may
+come long after the first frame, with nothing in it. `Queue::copy_presented`
+of `wgpu-hal` copies the picture presented last into such an image. Metal
+alone has it: the layer's textures stay readable after their present, unless
+the layer is `framebufferOnly`. `SurfaceImage::copy_of` names the slot whose
+picture the image took, and `SurfaceImage::copies` says that the surface
+copies so. The renderer then draws what changed since that picture. Without
+the copy it would draw the whole page for the late image and keep a copy of
+its composition for it. Vulkan gives no right to read an image that was
+presented. `forget_presented_images` forgets the picture presented last too,
+so no image takes a copy of it.
+
 Keeping images also tells the backend at configure
 (`SurfaceConfiguration::keep_presented`): a Vulkan swapchain is made
 unclipped, since a clipped one may leave the pixels other windows cover

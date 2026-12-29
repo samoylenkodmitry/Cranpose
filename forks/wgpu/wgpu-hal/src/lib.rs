@@ -820,6 +820,12 @@ pub trait Surface: WasmNotSendSync {
     /// [`SurfaceTexture`]: Api::SurfaceTexture
     /// [`self.acquire_texture`]: Surface::acquire_texture
     unsafe fn discard_texture(&self, texture: <Self::A as Api>::SurfaceTexture);
+
+    /// Whether [`Queue::copy_presented`] reads the images presented to this
+    /// surface, as it is configured (Cranpose fork).
+    fn copies_presented(&self) -> bool {
+        false
+    }
 }
 
 pub trait Adapter: WasmNotSendSync {
@@ -1426,6 +1432,30 @@ pub trait Queue: WasmNotSendSync {
         texture: <Self::A as Api>::SurfaceTexture,
         damage_rects: &[wgt::Rect<u32>],
     ) -> Result<(), SurfaceError>;
+    /// Copies the image of identity `from` ([`DynSurfaceTexture::image_id`]),
+    /// as it was presented last, into the whole of `to`, after everything
+    /// submitted so far and before everything submitted later. Returns
+    /// `false`, with `to` as it was acquired, where the image is gone or the
+    /// surface does not let its presented images be read
+    /// ([`Surface::copies_presented`]) (Cranpose fork).
+    ///
+    /// # Safety
+    ///
+    /// - `to` must have been acquired from `surface` via
+    ///   [`Surface::acquire_texture`] and not yet presented or discarded.
+    /// - The image of identity `from` must have been presented to `surface`
+    ///   since it was configured and must not be acquired.
+    /// - Must be externally synchronized with all other queue operations on the
+    ///   same queue, and with [`Surface::configure`] and
+    ///   [`Surface::unconfigure`] on its device.
+    unsafe fn copy_presented(
+        &self,
+        _surface: &<Self::A as Api>::Surface,
+        _from: u64,
+        _to: &<Self::A as Api>::SurfaceTexture,
+    ) -> bool {
+        false
+    }
     /// Block until all previously submitted work on this queue has completed,
     /// including any pending presentations.
     ///

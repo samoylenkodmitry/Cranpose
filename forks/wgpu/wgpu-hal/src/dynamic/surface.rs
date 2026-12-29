@@ -38,6 +38,9 @@ pub trait DynSurface: DynResource {
         fence: &dyn DynFence,
     ) -> Result<DynAcquiredSurfaceTexture, SurfaceError>;
 
+    /// Dynamic version of [Surface::copies_presented]
+    fn copies_presented(&self) -> bool;
+
     /// Dynamic version of [Surface::discard_texture]
     unsafe fn discard_texture(&self, texture: Box<dyn DynSurfaceTexture>);
 }
@@ -72,6 +75,10 @@ impl<S: Surface + DynResource> DynSurface for S {
                 images: ast.images,
             }
         })
+    }
+
+    fn copies_presented(&self) -> bool {
+        S::copies_presented(self)
     }
 
     unsafe fn discard_texture(&self, texture: Box<dyn DynSurfaceTexture>) {

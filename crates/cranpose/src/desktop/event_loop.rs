@@ -2914,16 +2914,18 @@ impl App {
 
     fn observe_presence(&mut self, window_id: WinitWindowId, event: &WindowEvent) {
         if let Some(native) = self.native_windows.get_mut(&window_id) {
-            match event {
-                WindowEvent::Occluded(occluded) => native.occluded = *occluded,
-                WindowEvent::SurfaceResized(size) => {
-                    native.minimized = size.width == 0 || size.height == 0;
-                }
-                _ => {}
+            if super::lifecycle::shown_again(&mut native.occluded, event) {
+                native.surface.forget_presented_images();
+            }
+            if let WindowEvent::SurfaceResized(size) = event {
+                native.minimized = size.width == 0 || size.height == 0;
             }
         }
-        if let Some(presence) = &mut self.primary_presence {
-            presence.observe(window_id, event);
+        if let Some(presence) = &mut self.primary_presence
+            && presence.observe(window_id, event)
+            && let Some(surface) = self.surface.as_ref().and_then(|surface| surface.inline())
+        {
+            surface.forget_presented_images();
         }
         #[cfg(all(
             target_os = "linux",

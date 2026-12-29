@@ -199,9 +199,6 @@ pub(super) fn present_primary_frame_owed_while_hidden(
     if let WindowEvent::Occluded(occluded) = event
         && occlusion_leaves_a_frame_owed(*occluded)
     {
-        if let Some(surface) = primary.surface.inline() {
-            surface.forget_presented_images();
-        }
         *surface_dirty = true;
         *redraw_pending = false;
         request_redraw_once(primary.window, redraw_pending);
