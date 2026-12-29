@@ -33,8 +33,7 @@ impl BlockSizes {
     /// blocks, a block with 2.9 MiB free held no free 512 KiB range. Each
     /// larger buffer that a frame ring or a glyph arena grew to then took a
     /// new block, and the GL memory the process reports keeps every block it
-    /// ever had. So a resource from an eighth of the first block gets its own,
-    /// and one below 256 KiB never does.
+    /// ever had. So a resource from half of the first block gets its own.
     pub(super) fn new(hints: &wgt::MemoryHints, dedicated: bool) -> Self {
         const MB: u64 = 1024 * 1024;
 
@@ -44,15 +43,14 @@ impl BlockSizes {
             wgt::MemoryHints::Manual {
                 suballocated_device_memory_block_size: sizes,
             } => {
-                let start = sizes.start.clamp(MB / 2, 256 * MB);
+                let start = sizes.start.clamp(MB, 256 * MB);
                 start..sizes.end.clamp(start, 256 * MB)
             }
         };
-        let half = |size: u64| (size / 2).max(MB / 2);
-        let host = half(device.start)..half(device.end);
+        let host = device.start / 2..device.end / 2;
         Self {
             dedicated: if dedicated {
-                (host.start / 8).max(MB / 4)
+                host.start / 2
             } else {
                 u64::MAX
             },

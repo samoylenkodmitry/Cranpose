@@ -175,15 +175,14 @@ range, and the GL memory Android reports for the process stays at the
 allocator's peak. wgpu 31 also gives resources flagged
 `MemoryFlags::TRANSIENT` a second allocator with blocks of its own.
 
-`vulkan/memory.rs` sends every resource to one allocator. A resource from an
-eighth of the first block on, and from 256 KiB at least, gets a dedicated
-allocation (`VkMemoryDedicatedAllocateInfo`, core since Vulkan 1.1; a Vulkan
-1.0 device shares its blocks). The others share blocks that start at the
-smallest configured size, or half of it for memory that the CPU sees, and at
-512 KiB at the least. They grow to a sixteenth of what the memory type already
-holds, and never past an eighth of its heap. One empty block of each type stays
-for buffers that come and go. An image in a shared block takes whole pages of
-`bufferImageGranularity`.
+`vulkan/memory.rs` sends every resource to one allocator. Resources share blocks
+that start at the smallest configured size, 1 MiB at the least, or at half of it
+for memory that the CPU sees. The blocks grow to a sixteenth of what the memory
+type already holds, and never past an eighth of its heap. A resource from half
+of the first such block on gets a dedicated allocation
+(`VkMemoryDedicatedAllocateInfo`, core since Vulkan 1.1; a Vulkan 1.0 device
+shares its blocks). One empty block of each type stays for buffers that come and
+go. An image in a shared block takes whole pages of `bufferImageGranularity`.
 
 A resource that finds no memory in one type tries each other type that fits it.
 A device allows a limited number of allocations, 4096 on most: an app that holds
