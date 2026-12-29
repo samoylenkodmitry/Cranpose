@@ -3,6 +3,7 @@
 use cranpose_core::RecordRef;
 use cranpose_render_common::scene_store::{LayerRef, Reach};
 use cranpose_ui_graphics::{Point, Rect};
+use smallvec::SmallVec;
 
 use super::{
     pixel_box::{PixelBox, PixelGrid, SNAP_CLIP_MARGIN},
@@ -44,6 +45,7 @@ impl ShownSink<'_> {
 pub(crate) struct ShownSink<'a> {
     grid: PixelGrid,
     clip: PixelBox,
+    clip_stack: SmallVec<[PixelBox; 8]>,
     outer_clip_buf_start: usize,
     dest: ShownDest<'a>,
 }
@@ -65,6 +67,7 @@ impl<'a> ShownSink<'a> {
         Self {
             grid,
             clip: PixelBox::ALL,
+            clip_stack: SmallVec::new(),
             outer_clip_buf_start: 0,
             dest: ShownDest::Direct { table, chunk_mask },
         }
@@ -74,6 +77,7 @@ impl<'a> ShownSink<'a> {
         Self {
             grid,
             clip: PixelBox::ALL,
+            clip_stack: SmallVec::new(),
             outer_clip_buf_start: 0,
             dest: ShownDest::Buffered(list),
         }
@@ -85,32 +89,36 @@ impl<'a> ShownSink<'a> {
     }
 
     #[inline(never)]
-    pub(crate) fn push_clip(&mut self, rect_in_root: Rect, space_snap_depth: u8) -> PixelBox {
+    pub(crate) fn push_clip(&mut self, rect_in_root: Rect, space_snap_depth: u8) {
         let prev = self.clip;
         if prev == PixelBox::ALL
             && let ShownDest::Buffered(list) = &self.dest
         {
             self.outer_clip_buf_start = list.len().saturating_sub(1);
         }
+        self.clip_stack.push(prev);
         let margin = f32::from(space_snap_depth) * SNAP_CLIP_MARGIN;
         self.clip = PixelBox::of_clip(rect_in_root, margin, self.grid)
             .and_then(|own| prev.intersect(own))
             .unwrap_or(PixelBox::EMPTY);
-        prev
     }
 
     #[inline]
-    pub(crate) fn widen_clip_for_surface(&mut self) -> PixelBox {
+    pub(crate) fn widen_clip_for_surface(&mut self) -> bool {
         let prev = self.clip;
-        if prev != PixelBox::ALL {
-            self.clip = prev.widen_one(self.grid);
+        if prev == PixelBox::ALL {
+            return false;
         }
-        prev
+        self.clip_stack.push(prev);
+        self.clip = prev.widen_one(self.grid);
+        true
     }
 
     #[inline]
-    pub(crate) fn restore_clip(&mut self, prev: PixelBox) {
-        self.clip = prev;
+    pub(crate) fn pop_clip(&mut self) {
+        if let Some(prev) = self.clip_stack.pop() {
+            self.clip = prev;
+        }
     }
 
     #[cold]
@@ -181,20 +189,19 @@ impl<'a> ShownSink<'a> {
     ) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if self.clip != PixelBox::ALL {
-                self.write_in_clip(
-                    self.clip,
-                    record,
-                    AreaKind::Drawn,
-                    (reach, own),
-                    Some(origin),
-                    (ClipSnap::Tight, ClipMark::Inherited),
-                );
-                return;
-            }
             let area = Area::from_drawn_reach(reach, self.grid);
             let own = Area::own_unclipped(own, self.grid);
-            self.write_resolved(record, area, own, ShownMeta::unclipped_at(origin));
+            let clip = self.clip;
+            let (area, own, meta) = if clip == PixelBox::ALL {
+                (area, own, ShownMeta::unclipped_at(origin))
+            } else {
+                (
+                    area.intersect(clip),
+                    Area::intersect_own(own, clip),
+                    ShownMeta::clipped_at(origin),
+                )
+            };
+            self.write_resolved(record, area, own, meta);
         }
         #[cfg(target_arch = "wasm32")]
         {

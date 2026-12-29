@@ -14,7 +14,7 @@ use crate::{
     rrect_shadow::rrect_shadow_bounds,
     scene::RRectShadowDraw,
     scenes::{SceneWriter, ShadowMark},
-    target_state::{AreaKind, PixelBox, ShownOwn, ShownSink, layer_placement, own_hard_clip},
+    target_state::{AreaKind, ShownOwn, ShownSink, layer_placement, own_hard_clip},
 };
 
 // Where a walk that records how it draws each record lies in the space of
@@ -56,24 +56,28 @@ fn combine_clip(outer: Option<Rect>, local: Option<Rect>, origin: Point) -> Opti
 }
 
 // Narrows the sink's inherited clip box when entering a hard-clipped layer,
-// returning the previous clip box to restore on exit.
+// returning whether a previous clip was pushed and must be popped on exit.
 #[inline]
 pub(super) fn enter_shown_clip(
     own_clip: Rect,
     context: &WalkContext<'_>,
     out: &mut SceneWriter<'_, '_>,
-) -> Option<PixelBox> {
-    context.settings.shown.as_ref()?;
-    enter_shown_clip_slow(own_clip, context, out)
+) -> bool {
+    context.settings.shown.is_some() && enter_shown_clip_slow(own_clip, context, out)
 }
 
 #[inline]
 pub(super) fn enter_rounded_shown_clip(
     context: &WalkContext<'_>,
     out: &mut SceneWriter<'_, '_>,
-) -> Option<PixelBox> {
-    context.settings.shown.as_ref()?;
-    enter_shown_clip_slow(context.rounding?.rect, context, out)
+) -> bool {
+    if context.settings.shown.is_none() {
+        return false;
+    }
+    let Some(rounding) = context.rounding else {
+        return false;
+    };
+    enter_shown_clip_slow(rounding.rect, context, out)
 }
 
 #[cold]
@@ -82,31 +86,29 @@ fn enter_shown_clip_slow(
     own_clip: Rect,
     context: &WalkContext<'_>,
     out: &mut SceneWriter<'_, '_>,
-) -> Option<PixelBox> {
+) -> bool {
     if context.settings.in_space {
-        return None;
+        return false;
     }
-    let space = context.settings.shown.as_ref()?;
-    let shown = out.shown()?;
-    Some(shown.push_clip(
+    let Some(space) = context.settings.shown.as_ref() else {
+        return false;
+    };
+    let Some(shown) = out.shown() else {
+        return false;
+    };
+    shown.push_clip(
         own_clip.translate(space.origin.x, space.origin.y),
         space.snap_depth,
-    ))
+    );
+    true
 }
 
 // Restores the sink's inherited clip box when leaving a hard-clipped layer.
-#[inline]
-pub(super) fn leave_shown_clip(prev: Option<PixelBox>, out: &mut SceneWriter<'_, '_>) {
-    if let Some(prev) = prev {
-        leave_shown_clip_slow(prev, out);
-    }
-}
-
 #[cold]
 #[inline(never)]
-fn leave_shown_clip_slow(prev: PixelBox, out: &mut SceneWriter<'_, '_>) {
+pub(super) fn leave_shown_clip(out: &mut SceneWriter<'_, '_>) {
     if let Some(shown) = out.shown() {
-        shown.restore_clip(prev);
+        shown.pop_clip();
     }
 }
 

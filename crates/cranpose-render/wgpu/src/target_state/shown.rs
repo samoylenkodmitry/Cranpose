@@ -54,6 +54,15 @@ impl ShownMeta {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn clipped_at(origin: Point) -> Self {
+        Self {
+            origin,
+            flags: HAS_ORIGIN_BIT | HAS_CLIP_BIT,
+        }
+    }
+
     #[inline]
     pub(super) fn unclipped(origin: Option<Point>) -> Self {
         let (origin, flags) = match origin {
@@ -129,6 +138,25 @@ impl Area {
             ShownOwn::Empty => ShownOwn::Empty,
             ShownOwn::SameAsArea => ShownOwn::SameAsArea,
             ShownOwn::Distinct(reach) => ShownOwn::Distinct(Self::from_drawn_reach(reach, grid)),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn intersect(self, clip: PixelBox) -> Self {
+        match self {
+            Self::Drawn(pixels) => pixels.intersect(clip).map_or(Self::Hidden, Self::Drawn),
+            Self::Composite(pixels) => pixels.intersect(clip).map_or(Self::Hidden, Self::Composite),
+            other => other,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn intersect_own(own: ShownOwn<Self>, clip: PixelBox) -> ShownOwn<Self> {
+        match own {
+            ShownOwn::Distinct(area) => ShownOwn::Distinct(area.intersect(clip)),
+            other => other,
         }
     }
 

@@ -21,8 +21,8 @@ use cranpose_render_common::{
 use cranpose_ui_graphics::Rect;
 pub(crate) use cull::Cull;
 use cull::Visit;
+pub(crate) use pixel_box::PixelGrid;
 use pixel_box::{MARK_STAMP_MASK, PixelRegion, culls, pack_mark, unpack_mark};
-pub(crate) use pixel_box::{PixelBox, PixelGrid};
 use shown::{Area, Shown, ShownTable, record_shown};
 pub(crate) use shown::{
     AreaKind, ShownOwn, ShownRecord, ShownWrite, layer_placement, own_hard_clip,
@@ -794,6 +794,7 @@ impl TargetState {
     // say: that of its topmost ancestor drawn hidden or through a surface,
     // or that shows a scene, else its own as the walk kept it. A record gone
     // from the store is found under `parent`.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn area_of(
         &mut self,
         store: &SceneStore,

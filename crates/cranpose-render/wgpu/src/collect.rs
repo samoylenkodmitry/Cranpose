@@ -364,12 +364,16 @@ fn surface_content(
         settings,
         cull: None,
     };
-    let saved_clip = parent.shown().map(ShownSink::widen_clip_for_surface);
+    let widened = parent
+        .shown()
+        .is_some_and(ShownSink::widen_clip_for_surface);
     let mut content = parent.open_child();
     let has_pixel_sensitive_subtree =
         collect_into(visit, motion, &context, LayerClip::OfLayer, &mut content);
     let layer = content.close();
-    leave_shown_clip(saved_clip, parent);
+    if widened {
+        leave_shown_clip(parent);
+    }
     (layer, has_pixel_sensitive_subtree)
 }
 
@@ -533,7 +537,7 @@ fn collect_content(
     clip_mode: LayerClip,
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
-    let (saved, visual_clip, rounding) = match clip_mode {
+    let (pushed_clip, visual_clip, rounding) = match clip_mode {
         LayerClip::Rounded => (
             enter_rounded_shown_clip(context, out),
             context.visual_clip,
@@ -548,7 +552,7 @@ fn collect_content(
                 resolve_clip(context.visual_clip, Some(own_clip)),
                 rounding_within(Some(own_clip), context),
             ),
-            None => (None, context.visual_clip, context.rounding),
+            None => (false, context.visual_clip, context.rounding),
         },
     };
     let pixel_sensitive = 'content: {
@@ -593,7 +597,9 @@ fn collect_content(
         }
         collect_layer_entries(visit, content_offset, &child_context, motion, out)
     };
-    leave_shown_clip(saved, out);
+    if pushed_clip {
+        leave_shown_clip(out);
+    }
     pixel_sensitive
 }
 
