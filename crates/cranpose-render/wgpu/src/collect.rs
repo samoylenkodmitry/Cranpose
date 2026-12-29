@@ -801,6 +801,37 @@ enum ChildGraphics {
     Custom,
 }
 
+#[inline(never)]
+fn collect_custom_direct_child(
+    visit: &Visit<'_>,
+    motion: &mut LayerMotion,
+    (context, cull, radius): (&WalkContext<'_>, Option<&Cull<'_>>, Option<f32>),
+    (child_offset, child_bounds, child_anchor): (Point, Rect, Option<SnapAnchor>),
+    out: &mut SceneWriter<'_, '_>,
+) -> bool {
+    let child = visit.layer;
+    let shadows_from = out.bank().shadow_mark();
+    if layer_casts_shadow(visit.graphics) {
+        push_direct_layer_shadow(
+            child,
+            (child_offset, child_bounds),
+            child_anchor,
+            context,
+            out.bank(),
+        );
+    }
+    record_drawn(child, context, Drawn::InPlace(shadows_from), out);
+    let (child_context, clip_mode) =
+        child_clip_context(visit, child_offset, child_anchor, (context, cull, radius));
+    if visit.graphics.backdrop_effect.is_some() {
+        push_backdrop_layer(child, child_offset, &child_context, out);
+    }
+    if paints_content(visit.graphics) {
+        return collect_painted(visit, motion, &child_context, clip_mode, out);
+    }
+    collect_content(visit, motion, &child_context, clip_mode, out)
+}
+
 fn collect_direct_child(
     visit: &Visit<'_>,
     kind: ChildGraphics,
@@ -823,33 +854,23 @@ fn collect_direct_child(
     let child_anchor = context
         .snap_anchor
         .or_else(|| context.translated.then(|| rigid_snap_anchor(child_bounds)));
-    let drawn = if custom {
-        let shadows_from = out.bank().shadow_mark();
-        if layer_casts_shadow(visit.graphics) {
-            push_direct_layer_shadow(
-                child,
-                (child_offset, child_bounds),
-                child_anchor,
-                context,
-                out.bank(),
-            );
-        }
-        Drawn::InPlace(shadows_from)
-    } else {
-        Drawn::DirectAt(child_offset)
-    };
-    record_drawn(child, context, drawn, out);
-    let (child_context, clip_mode) =
-        child_clip_context(visit, child_offset, child_anchor, (context, cull, radius));
-    if custom {
-        if visit.graphics.backdrop_effect.is_some() {
-            push_backdrop_layer(child, child_offset, &child_context, out);
-        }
-        if paints_content(visit.graphics) {
-            return collect_painted(visit, motion, &child_context, clip_mode, out);
-        }
+    if !custom {
+        record_drawn(child, context, Drawn::DirectAt(child_offset), out);
+        let child_context = WalkContext {
+            offset: child_offset,
+            snap_anchor: child_anchor,
+            cull,
+            ..*context
+        };
+        return collect_content(visit, motion, &child_context, LayerClip::OfLayer, out);
     }
-    collect_content(visit, motion, &child_context, clip_mode, out)
+    collect_custom_direct_child(
+        visit,
+        motion,
+        (context, cull, radius),
+        (child_offset, child_bounds, child_anchor),
+        out,
+    )
 }
 
 fn collect_child(

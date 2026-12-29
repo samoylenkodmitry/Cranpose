@@ -281,13 +281,27 @@ impl<'a> ShownSink<'a> {
                 )
             }
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let child_box = {
+            let (reach, own) = reaches;
+            let area = Area::from_reach_in(reach, clip, kind, self.grid);
+            let own = Area::own_in(own, clip, self.grid);
+            let meta = if clip == PixelBox::ALL && mark == ClipMark::Inherited {
+                ShownMeta::unclipped(origin)
+            } else {
+                ShownMeta::clipped(origin, snap)
+            };
+            self.write_resolved(record, area, own, meta);
+            area.pixels()
+        };
+        #[cfg(target_arch = "wasm32")]
         let child_box = self.write_in_clip(clip, record, kind, reaches, origin, (snap, mark));
         if widen_ancestors {
             self.mark_clipped_ancestors(layer, child_box);
         }
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg(target_arch = "wasm32")]
     fn write_in_clip(
         &mut self,
         clip: PixelBox,
