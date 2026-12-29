@@ -366,6 +366,26 @@ fn a_file_that_lost_its_end_brings_the_lost_parts_again() {
 }
 
 #[test]
+fn a_finished_reader_requests_no_tail_after_clear_until_it_seeks() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let cache = cache(directory.path());
+    let size = 3 * PART + 5;
+    let bytes = film(size);
+    cache.put_bytes(FILM, &bytes).expect("a cached film");
+    let player = cache.open_media(FILM, size, PART);
+    let network = Network::of(&player);
+    let tail = 3 * PART;
+    assert_eq!(read(&player, tail, 5), bytes[index(tail)..]);
+
+    cache.clear();
+    assert_eq!(network.demand.next_part(|_| false), None);
+    assert!(is_missing(&player, 0));
+    assert_eq!(network.demand.next_part(|_| false), Some(0));
+    assert!(is_missing(&player, tail));
+    assert_eq!(network.demand.next_part(|_| false), Some(3));
+}
+
+#[test]
 fn a_cleared_cache_does_not_stop_a_player() {
     let directory = tempfile::tempdir().expect("a directory");
     let cache = cache(directory.path());

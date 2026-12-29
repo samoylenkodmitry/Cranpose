@@ -338,6 +338,19 @@ impl MediaCache {
         }
     }
 
+    // The disk does not give back the parts that `media` stored since its loss number `losses`, so
+    // the network brings them again. Returns whether they were still there: a clear that comes
+    // first takes them itself, and the parts stored after it stay.
+    pub(super) fn lose(&self, media: &Shared, losses: u64) -> bool {
+        let mut state = self.inner.state.lock();
+        let held = media.losses() == losses;
+        if held {
+            state.lose(media);
+        }
+        drop(state);
+        held
+    }
+
     // Notes that all parts of `media` are here, unless somebody cleared the cache meanwhile.
     pub(super) fn finish(&self, media: &Shared) {
         let mut state = self.inner.state.lock();
@@ -396,6 +409,16 @@ impl CacheState {
         if let Some(previous) = self.entries.insert(key, entry) {
             self.total_bytes = self.total_bytes.saturating_sub(previous.stored.byte_len);
         }
+    }
+
+    // Drops the stored parts of `media` and takes them out of the count.
+    fn lose(&mut self, media: &Shared) {
+        let Some(entry) = self.entry_of(media) else {
+            return media.forget_stored();
+        };
+        let bytes = entry.stored.byte_len;
+        entry.discard();
+        self.total_bytes = self.total_bytes.saturating_sub(bytes);
     }
 
     // The entry of `media`, or `None` after another file took its place.

@@ -68,7 +68,8 @@ impl Cursors {
     ) -> Option<u64> {
         self.places
             .iter()
-            .filter(|cursor| self.reads - cursor.last_read <= IDLE_AFTER)
+            // At EOF a short final part still contains the byte offset of the cursor.
+            .filter(|cursor| cursor.next < grid.size && self.reads - cursor.last_read <= IDLE_AFTER)
             .filter_map(|cursor| {
                 let window = cursor.window(grid);
                 let start = window.start;
