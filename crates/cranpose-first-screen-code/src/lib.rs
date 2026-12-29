@@ -33,5 +33,5 @@ mod types;
 pub use error::Error;
 pub use mark::{MARKS_EXPORT, mark_blocks};
 pub use move_branches::{Moved, move_branches};
-pub use order_functions::order_functions;
+pub use order_functions::{order_for_download, order_functions};
 pub use request_early::{FileNames, FirstScreenFiles, PageModules, request_early};
