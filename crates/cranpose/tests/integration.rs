@@ -4,6 +4,8 @@ mod framebuffer;
 #[cfg(feature = "framebuffer")]
 mod glyph_ink;
 mod host_effects;
+#[cfg(all(target_os = "ios", feature = "ios", feature = "renderer-wgpu"))]
+mod ios_notifications;
 mod ios_scene_static;
 mod java_natives;
 mod prelude_surface;
