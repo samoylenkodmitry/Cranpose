@@ -636,6 +636,10 @@ impl EncodingApi {
     }
 }
 
+/// The room for the command buffers of an encoder: one before a pass, the pass
+/// and one after it for the few passes of a frame (Cranpose fork).
+const COMMAND_BUFFERS: usize = 8;
+
 /// A raw [`CommandEncoder`][rce], and the raw [`CommandBuffer`][rcb]s built from it.
 ///
 /// Each wgpu-core [`CommandBuffer`] owns an instance of this type, which is
@@ -1103,7 +1107,7 @@ impl CommandEncoder {
                     inner: CommandBufferMutable {
                         encoder: InnerCommandEncoder {
                             raw: ManuallyDrop::new(encoder),
-                            list: Vec::new(),
+                            list: Vec::with_capacity(COMMAND_BUFFERS),
                             device: device.clone(),
                             is_open: false,
                             aside: ArrayVec::new(),
