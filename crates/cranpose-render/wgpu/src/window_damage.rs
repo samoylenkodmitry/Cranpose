@@ -53,12 +53,18 @@ const COPY_LIMIT: CopyLimit = CopyLimit {
 };
 // Past it a frame drawn whole for the sake of its swapchain image is copied
 // for the other images, a window of memory more. Below it each of them draws
-// the page whole. On the Mi TV Stick that costs a page of 432 items over 4.4
-// windows no frame and one of 805 items over 4.5 windows two.
+// the page whole.
+#[cfg(not(target_os = "android"))]
 const SWAPCHAIN_COPY_LIMIT: CopyLimit = CopyLimit {
     items: 512,
     windows: 5.0,
 };
+// A Mali driver keeps the memory of a copy that lived for four frames as long
+// as the app runs. On the Mi TV Stick that was 8.8 of the gauntlet's 16.1 MB
+// of GPU memory, and the first second of a start shows no frame less without
+// the copy.
+#[cfg(target_os = "android")]
+const SWAPCHAIN_COPY_LIMIT: CopyLimit = FIRST_COPY_LIMIT;
 // Past it a start keeps a copy of its first frame for images that come
 // cleared, for which the first picture waits. Below it the second frame that
 // changes a part of the page draws it whole again. In Chrome on a Mate 20 X the
