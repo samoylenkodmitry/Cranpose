@@ -377,8 +377,9 @@ once it recorded them. It then holds two encoders, the copies' and the passes'.
 Each finished encoder is a command buffer of the driver, with a pool, a begin,
 an end and a barrier buffer of its own at the submission. `wgpu-core` encodes
 an encoder's commands when it finishes, so
-`CommandEncoder::record_first` moves the commands of another encoder ahead of
-its own and the frame needs one command buffer. WebGPU in a browser cannot do
+`CommandEncoder::record_first` takes the commands of another encoder to run
+ahead of its own and the frame needs one command buffer. The two lists stay
+apart, so taking them moves no command. WebGPU in a browser cannot do
 this and gives the encoder back.
 
 ### GL programs are read when a submission first needs one

@@ -211,7 +211,8 @@ impl CommandEncoderStatus {
                 inner,
                 locked: false,
             } => {
-                let commands = mem::take(&mut inner.commands);
+                let ahead = mem::take(&mut inner.commands_ahead);
+                let commands = joined(ahead, mem::take(&mut inner.commands));
                 *self = Self::Consumed;
                 Ok(commands)
             }
@@ -234,7 +235,8 @@ impl CommandEncoderStatus {
                 },
                 Ok(commands),
             ) => {
-                inner.commands.splice(0..0, commands);
+                let ahead = mem::take(&mut inner.commands_ahead);
+                inner.commands_ahead = joined(commands, ahead);
             }
             (Self::Error(_), _) => {}
             (status, Err(error)) => {
@@ -475,8 +477,8 @@ impl CommandEncoderStatus {
                 inner: cmd_buf_data,
                 locked: false,
             } => Some(
-                mem::take(&mut cmd_buf_data.commands)
-                    .into_iter()
+                cmd_buf_data
+                    .take_commands()
                     .map(crate::device::trace::IntoTrace::into_trace)
                     .collect(),
             ),
@@ -993,6 +995,9 @@ pub struct CommandBufferMutable {
 
     indirect_draw_validation_resources: crate::indirect_validation::DrawResources,
 
+    /// Commands of other encoders that run ahead of `commands`. They have a list
+    /// of their own, so a frame moves neither list to join them.
+    commands_ahead: Vec<Command<ArcReferences>>,
     pub(crate) commands: Vec<Command<ArcReferences>>,
 
     /// If tracing, `command_encoder_finish` replaces the `Arc`s in `commands`
@@ -1011,9 +1016,25 @@ pub struct CommandBufferMutable {
     submission_claimed: bool,
 }
 
+type ArcCommands = alloc::vec::IntoIter<ArcCommand>;
+
+fn joined(mut first: Vec<ArcCommand>, mut last: Vec<ArcCommand>) -> Vec<ArcCommand> {
+    if first.is_empty() {
+        return last;
+    }
+    first.append(&mut last);
+    first
+}
+
 impl CommandBufferMutable {
+    /// Takes the recorded commands in the order in which they run.
+    fn take_commands(&mut self) -> core::iter::Chain<ArcCommands, ArcCommands> {
+        let ahead = mem::take(&mut self.commands_ahead);
+        ahead.into_iter().chain(mem::take(&mut self.commands))
+    }
+
     fn release_anv_clear_tickets(&mut self) {
-        for command in &mut self.commands {
+        for command in self.commands_ahead.iter_mut().chain(&mut self.commands) {
             if let ArcCommand::RunRenderPass {
                 anv_clear_ticket, ..
             } = command
@@ -1099,6 +1120,7 @@ impl CommandEncoder {
                         temp_resources: Default::default(),
                         indirect_draw_validation_resources:
                             crate::indirect_validation::DrawResources::new(device.clone()),
+                        commands_ahead: Vec::new(),
                         commands: Vec::new(),
                         query_set_writes: Default::default(),
                         deferred_query_set_resolves: Default::default(),
@@ -1293,16 +1315,18 @@ impl CommandEncoder {
         if cmd_buf_data.encoder.api == EncodingApi::Raw {
             // Should have panicked on the first call that switched APIs,
             // but lets be sure.
+            assert!(cmd_buf_data.commands_ahead.is_empty());
             assert!(cmd_buf_data.commands.is_empty());
         }
 
-        let commands = mem::take(&mut cmd_buf_data.commands);
 
         #[cfg(feature = "trace")]
         if device.trace.lock().is_some() {
             cmd_buf_data.trace_commands = Some(
-                commands
+                cmd_buf_data
+                    .commands_ahead
                     .iter()
+                    .chain(&cmd_buf_data.commands)
                     .map(crate::device::trace::IntoTrace::to_trace)
                     .collect(),
             );
@@ -1310,7 +1334,7 @@ impl CommandEncoder {
 
         struct CommandTicketGuard<'a> {
             device: &'a Device,
-            commands: alloc::vec::IntoIter<ArcCommand>,
+            commands: core::iter::Chain<ArcCommands, ArcCommands>,
         }
         impl Drop for CommandTicketGuard<'_> {
             fn drop(&mut self) {
@@ -1328,7 +1352,7 @@ impl CommandEncoder {
 
         let mut command_guard = CommandTicketGuard {
             device,
-            commands: commands.into_iter(),
+            commands: cmd_buf_data.take_commands(),
         };
         while let Some(command) = command_guard.commands.next() {
             if matches!(
