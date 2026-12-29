@@ -109,7 +109,7 @@ pub const GLASS_TINT_TRANSMISSION_UNIFORM: usize = 202;
 /// Tint crossfade: zero disables it, otherwise one plus the interpolation fraction.
 /// The next four uniforms hold the plain source tint's RGBA components.
 pub const GLASS_TINT_CROSSFADE_UNIFORM: usize = 215;
-/// Selects white contact illumination in place of the standard touch glow.
+/// The strength of the white light at the finger; above zero it replaces the standard touch glow.
 pub const GLASS_CONTACT_LIGHT_UNIFORM: usize = 204;
 /// Ten slots for specular height, angle, spread, curvature, diffuse amount, height, spread,
 /// reflected chroma gain, luminance gain and color bias.

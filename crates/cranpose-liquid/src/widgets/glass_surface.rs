@@ -6,10 +6,13 @@ use cranpose_ui::{
 use cranpose_ui_graphics::Color;
 use cranpose_ui_layout::Alignment;
 
-use crate::material::{
-    Glass, GlassContourHighlight, GlassDynamics, GlassFaceResponse, GlassFaceTone, GlassKeyFill,
-    GlassRefraction, GlassShadow, GlassSpecularHighlight, LiquidModifierExt, LiquidShape,
-    foreground_is_dark,
+use crate::{
+    material::{
+        Glass, GlassContourHighlight, GlassDynamics, GlassFaceResponse, GlassFaceTone,
+        GlassKeyFill, GlassRefraction, GlassShadow, GlassSpecularHighlight, LiquidModifierExt,
+        LiquidShape, foreground_is_dark,
+    },
+    touch_answer::TouchAnswer,
 };
 
 pub(crate) fn surface_material(foreground: Color) -> Glass {
@@ -173,11 +176,7 @@ pub(crate) fn floating_dynamics(
     center: (f32, f32),
 ) -> GlassDynamics {
     let height = size.height;
-    let lift = if size.width > 0.0 {
-        1.0 + 16.0 * expansion / size.width
-    } else {
-        1.0
-    };
+    let lift = TouchAnswer::of(size).scale(expansion);
     GlassDynamics {
         morph: Some(crate::GlassMorph {
             node_size: (size.width, size.height),
@@ -190,7 +189,7 @@ pub(crate) fn floating_dynamics(
             ),
             ..Default::default()
         }),
-        contact_lighting: true,
+        contact_light: 1.0,
         touch: Some((center.0, center.1, press.clamp(0.0, 1.0))),
         touch_radius_dp: Some(height * 0.75),
         refraction: Some(GlassRefraction::LayeredSurface {

@@ -1,12 +1,29 @@
-//! Opt-in byte-bounded LRU media cache for feed preloading and offline playback.
+//! Opt-in byte-bounded LRU media cache for feed preloading, streaming and offline playback.
 
-use std::sync::{Arc, atomic::Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+mod disk;
+#[cfg(target_arch = "wasm32")]
+mod memory;
+mod parts;
+
+use std::sync::{
+    Arc, OnceLock, Weak,
+    atomic::Ordering,
+    mpsc::{Receiver, Sender, channel},
+};
 
 use cranpose_core::collections::map::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
+use disk as storage;
+#[cfg(target_arch = "wasm32")]
+use memory as storage;
 use parking_lot::Mutex;
+pub(super) use parts::{PartGrid, PartSet};
 use portable_atomic::AtomicU64;
 use sha2::{Digest, Sha256};
+pub(super) use storage::PartFile;
 
+use super::progressive::{ProgressiveMedia, Shared};
 use crate::media::MediaItem;
 
 /// Error returned by [`MediaCache`] operations.
@@ -28,7 +45,7 @@ pub enum MediaCacheError {
 /// Usage and eviction telemetry snapshot for a [`MediaCache`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MediaCacheStats {
-    /// Number of cached media entries currently stored.
+    /// Number of cached media entries currently stored, with the ones that have gaps.
     pub entry_count: usize,
     /// Total cached payload bytes currently stored.
     pub total_bytes: u64,
@@ -42,170 +59,49 @@ pub struct MediaCacheStats {
     pub evictions: u64,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-mod storage {
-    use std::{
-        fs,
-        path::{Path, PathBuf},
-        time::UNIX_EPOCH,
-    };
-
-    use super::MediaCacheError;
-    use crate::media::{MediaItem, uri_for_path};
-
-    pub(super) struct DiskStore {
-        dir: PathBuf,
-    }
-
-    pub(super) struct StoredEntry {
-        pub(super) path: PathBuf,
-        pub(super) byte_len: u64,
-        pub(super) last_access: u64,
-    }
-
-    impl DiskStore {
-        pub(super) fn open(
-            dir: PathBuf,
-        ) -> Result<(Self, Vec<(String, StoredEntry)>), MediaCacheError> {
-            fs::create_dir_all(&dir).map_err(|e| MediaCacheError::Io(e.to_string()))?;
-            let mut entries = Vec::new();
-            let read_dir = fs::read_dir(&dir).map_err(|e| MediaCacheError::Io(e.to_string()))?;
-            for entry in read_dir.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("cache") {
-                    continue;
-                }
-                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                    continue;
-                };
-                let Ok(meta) = entry.metadata() else {
-                    continue;
-                };
-                if !meta.is_file() {
-                    continue;
-                }
-                let mtime = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs());
-                entries.push((
-                    stem.to_owned(),
-                    StoredEntry {
-                        path,
-                        byte_len: meta.len(),
-                        last_access: mtime,
-                    },
-                ));
-            }
-            Ok((Self { dir }, entries))
-        }
-
-        pub(super) fn write_entry(
-            &self,
-            key: &str,
-            bytes: &[u8],
-            access: u64,
-        ) -> Result<StoredEntry, MediaCacheError> {
-            let final_path = self.dir.join(format!("{key}.cache"));
-            let tmp_path = self.dir.join(format!("{key}.{access}.tmp"));
-            fs::write(&tmp_path, bytes).map_err(|e| MediaCacheError::Io(e.to_string()))?;
-            if let Err(err) = fs::rename(&tmp_path, &final_path) {
-                if let Err(remove_err) = fs::remove_file(&tmp_path) {
-                    log::debug!(
-                        "media cache: cleanup {} failed: {remove_err}",
-                        tmp_path.display()
-                    );
-                }
-                return Err(MediaCacheError::Io(err.to_string()));
-            }
-            Ok(StoredEntry {
-                path: final_path,
-                byte_len: bytes.len() as u64,
-                last_access: access,
-            })
-        }
-
-        pub(super) fn remove_entry(&self, entry: &StoredEntry) {
-            if let Err(err) = fs::remove_file(&entry.path)
-                && err.kind() != std::io::ErrorKind::NotFound
-            {
-                log::debug!("media cache: remove {} failed: {err}", entry.path.display());
-            }
-        }
-
-        pub(super) fn resolve_item(entry: &StoredEntry, original: &MediaItem) -> MediaItem {
-            let mut resolved = original.clone();
-            resolved.uri = uri_for_path(&entry.path);
-            resolved.bytes = None;
-            resolved
-        }
-
-        pub(super) fn directory(&self) -> &Path {
-            &self.dir
-        }
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-mod storage {
-    use std::sync::Arc;
-
-    use super::MediaCacheError;
-    use crate::media::MediaItem;
-
-    pub(super) struct DiskStore;
-
-    pub(super) struct StoredEntry {
-        pub(super) bytes: Arc<[u8]>,
-        pub(super) byte_len: u64,
-        pub(super) last_access: u64,
-    }
-
-    impl DiskStore {
-        pub(super) fn write_entry(
-            &self,
-            _key: &str,
-            bytes: &[u8],
-            access: u64,
-        ) -> Result<StoredEntry, MediaCacheError> {
-            Ok(StoredEntry {
-                bytes: Arc::from(bytes),
-                byte_len: bytes.len() as u64,
-                last_access: access,
-            })
-        }
-
-        pub(super) fn remove_entry(&self, _entry: &StoredEntry) {}
-
-        pub(super) fn resolve_item(entry: &StoredEntry, original: &MediaItem) -> MediaItem {
-            let mut resolved = original.clone();
-            resolved.bytes = Some(Arc::clone(&entry.bytes));
-            resolved
-        }
-    }
-}
-
 struct CacheState {
-    entries: HashMap<String, storage::StoredEntry>,
+    entries: HashMap<String, Entry>,
     total_bytes: u64,
     hits: u64,
     misses: u64,
     evictions: u64,
 }
 
+struct Entry {
+    stored: storage::StoredEntry,
+    // The handles that read the item or bring its parts. Such an item stays.
+    live: Weak<Shared>,
+}
+
 struct CacheInner {
-    store: storage::DiskStore,
+    store: storage::Store,
     max_bytes: u64,
     clock: AtomicU64,
     state: Mutex<CacheState>,
+    saver: OnceLock<Option<Sender<Job>>>,
 }
 
-/// Opt-in byte-bounded LRU media cache supporting feed preloading and offline playback.
+// Whether an item can go over the limit of the cache. Only a download asks for that.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Limit {
+    Holds,
+    Yields,
+}
+
+// What the thread of the cache does.
+enum Job {
+    Save(Arc<Shared>, u64),
+    Touch(Arc<Shared>),
+}
+
+/// Opt-in byte-bounded LRU media cache supporting feed preloading, streaming and offline playback.
 ///
 /// On native platforms, cached media payloads persist across restarts under the configured cache
-/// directory using atomic write-and-rename and resolve to `file://` [`MediaItem`]s. On `wasm32`,
-/// entries are held in a byte-bounded in-memory LRU store resolving to in-memory [`MediaItem`]s.
+/// directory and resolve to `file://` [`MediaItem`]s. On `wasm32`, entries are held in a
+/// byte-bounded in-memory LRU store resolving to in-memory [`MediaItem`]s.
+///
+/// [`open_media`](Self::open_media) keeps an item that arrives by parts. The other calls see such
+/// an item once it is whole.
 #[derive(Clone)]
 pub struct MediaCache {
     inner: Arc<CacheInner>,
@@ -228,21 +124,34 @@ impl MediaCache {
         directory: impl Into<std::path::PathBuf>,
         max_bytes: u64,
     ) -> Result<Self, MediaCacheError> {
-        let (store, existing) = storage::DiskStore::open(directory.into())?;
-        let mut entries = HashMap::default();
-        entries.reserve(existing.len());
-        let mut total_bytes: u64 = 0;
-        let mut max_access: u64 = 1;
-        for (key, entry) in existing {
-            total_bytes = total_bytes.saturating_add(entry.byte_len);
-            max_access = max_access.max(entry.last_access);
-            entries.insert(key, entry);
-        }
-        let cache = Self {
+        let (store, existing) = storage::Store::open(directory.into())?;
+        let cache = Self::with_store(store, max_bytes, existing);
+        cache.make_room(0);
+        Ok(cache)
+    }
+
+    /// Creates an in-memory byte-bounded [`MediaCache`] on `wasm32`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn in_memory(max_bytes: u64) -> Self {
+        Self::with_store(storage::Store, max_bytes, Vec::new())
+    }
+
+    fn with_store(
+        store: storage::Store,
+        max_bytes: u64,
+        existing: Vec<(String, storage::StoredEntry)>,
+    ) -> Self {
+        let total_bytes = existing.iter().map(|(_, entry)| entry.byte_len).sum();
+        let last_access = existing.iter().map(|(_, entry)| entry.last_access).max();
+        let entries = existing
+            .into_iter()
+            .map(|(key, stored)| (key, Entry::new(stored)))
+            .collect();
+        Self {
             inner: Arc::new(CacheInner {
                 store,
                 max_bytes,
-                clock: AtomicU64::new(max_access.saturating_add(1)),
+                clock: AtomicU64::new(last_access.unwrap_or(1).saturating_add(1)),
                 state: Mutex::new(CacheState {
                     entries,
                     total_bytes,
@@ -250,27 +159,7 @@ impl MediaCache {
                     misses: 0,
                     evictions: 0,
                 }),
-            }),
-        };
-        cache.evict_to_budget();
-        Ok(cache)
-    }
-
-    /// Creates an in-memory byte-bounded [`MediaCache`] on `wasm32`.
-    #[cfg(target_arch = "wasm32")]
-    pub fn in_memory(max_bytes: u64) -> Self {
-        Self {
-            inner: Arc::new(CacheInner {
-                store: storage::DiskStore,
-                max_bytes,
-                clock: AtomicU64::new(1),
-                state: Mutex::new(CacheState {
-                    entries: HashMap::default(),
-                    total_bytes: 0,
-                    hits: 0,
-                    misses: 0,
-                    evictions: 0,
-                }),
+                saver: OnceLock::new(),
             }),
         }
     }
@@ -279,6 +168,42 @@ impl MediaCache {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn directory(&self) -> &std::path::Path {
         self.inner.store.directory()
+    }
+
+    /// Opens the item `uri` of `size` bytes, which arrives in parts of `part_bytes`.
+    ///
+    /// The parts that an earlier playback or download left here are there at once. While a handle
+    /// to the item lives, a second call returns the same item. The cache does not evict it then.
+    /// It evicts others when a new part needs the place.
+    pub fn open_media(&self, uri: &str, size: u64, part_bytes: u64) -> ProgressiveMedia {
+        let key = cache_key(uri);
+        let grid = PartGrid::new(size, part_bytes);
+        let access = self.next_access();
+        let mut state = self.inner.state.lock();
+        let live = state
+            .entries
+            .get(&key)
+            .and_then(|entry| entry.live.upgrade());
+        if let Some(live) = live.filter(|live| live.grid() == grid) {
+            return ProgressiveMedia::from_shared(live);
+        }
+        // An item that nobody reads and that got no part leaves no trace.
+        state
+            .entries
+            .retain(|_, entry| entry.stored.byte_len > 0 || entry.is_live());
+        let (file, parts) = self.inner.store.part_file(&key, grid);
+        let mut stored = self.inner.store.entry(&key, access);
+        stored.byte_len = parts.bytes();
+        stored.whole = parts.is_full();
+        let media = ProgressiveMedia::open(self.clone(), key.clone(), (file, parts));
+        let entry = Entry {
+            stored,
+            live: Arc::downgrade(media.shared()),
+        };
+        state.insert(key, entry);
+        drop(state);
+        self.send(Job::Touch(Arc::clone(media.shared())));
+        media
     }
 
     /// Stores `bytes` for `uri`, evicting least-recently-used entries as needed to stay within
@@ -292,73 +217,64 @@ impl MediaCache {
             });
         }
         let key = cache_key(uri);
-        let access = self.inner.clock.fetch_add(1, Ordering::AcqRel);
-        let entry = self.inner.store.write_entry(&key, bytes, access)?;
-        {
-            let mut state = self.inner.state.lock();
-            if let Some(previous) = state.entries.insert(key, entry) {
-                state.total_bytes = state.total_bytes.saturating_sub(previous.byte_len);
-            }
-            state.total_bytes = state.total_bytes.saturating_add(size);
-        }
-        self.evict_to_budget();
+        let access = self.next_access();
+        let stored = self.inner.store.write_whole(&key, bytes, access)?;
+        self.inner.state.lock().insert(key, Entry::new(stored));
+        self.make_room(0);
         Ok(())
     }
 
-    /// Whether `uri` is currently stored in the cache (does not alter hit/miss counters).
+    /// Whether all of `uri` is currently stored in the cache (does not alter hit/miss counters).
     pub fn contains(&self, uri: &str) -> bool {
-        let key = cache_key(uri);
-        self.inner.state.lock().entries.contains_key(&key)
+        let state = self.inner.state.lock();
+        state
+            .entries
+            .get(&cache_key(uri))
+            .is_some_and(|entry| entry.stored.whole)
     }
 
     /// Returns the local cached file path for `uri`, updating its LRU recency.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn lookup_path(&self, uri: &str) -> Option<std::path::PathBuf> {
-        let key = cache_key(uri);
-        let access = self.inner.clock.fetch_add(1, Ordering::AcqRel);
-        let mut state = self.inner.state.lock();
-        if let Some(entry) = state.entries.get_mut(&key) {
-            entry.last_access = access;
-            let path = entry.path.clone();
-            state.hits = state.hits.saturating_add(1);
-            Some(path)
-        } else {
-            state.misses = state.misses.saturating_add(1);
-            None
-        }
+        self.look_up(uri, |stored| stored.path().to_path_buf())
     }
 
     /// Resolves `item` against the cache: on a cache hit, returns a [`MediaItem`] backed by the
     /// cached local file or bytes while preserving metadata, MIME type, clipping, and subtitles;
     /// on a miss, returns `item` cloned unchanged.
     pub fn resolve_media_item(&self, item: &MediaItem) -> MediaItem {
-        let key = cache_key(&item.uri);
-        let access = self.inner.clock.fetch_add(1, Ordering::AcqRel);
-        let mut state = self.inner.state.lock();
-        if let Some(entry) = state.entries.get_mut(&key) {
-            entry.last_access = access;
-            let resolved = storage::DiskStore::resolve_item(entry, item);
-            state.hits = state.hits.saturating_add(1);
-            drop(state);
-            resolved
-        } else {
-            state.misses = state.misses.saturating_add(1);
-            drop(state);
-            item.clone()
-        }
+        self.look_up(&item.uri, |stored| stored.resolve(item))
+            .unwrap_or_else(|| item.clone())
     }
 
-    /// Removes the cached entry for `uri`, if present.
-    pub fn remove(&self, uri: &str) {
-        let key = cache_key(uri);
+    fn look_up<T>(&self, uri: &str, found: impl FnOnce(&storage::StoredEntry) -> T) -> Option<T> {
+        let access = self.next_access();
         let mut state = self.inner.state.lock();
-        let removed = state.entries.remove(&key);
-        if let Some(ref entry) = removed {
-            state.total_bytes = state.total_bytes.saturating_sub(entry.byte_len);
-        }
+        let entry = state
+            .entries
+            .get_mut(&cache_key(uri))
+            .filter(|entry| entry.stored.whole);
+        let answer = entry.map(|entry| {
+            entry.stored.last_access = access;
+            found(&entry.stored)
+        });
+        let count = if answer.is_some() {
+            &mut state.hits
+        } else {
+            &mut state.misses
+        };
+        *count = count.saturating_add(1);
+        answer
+    }
+
+    /// Removes the cached entry for `uri`, if present. Whoever reads the item goes on with the
+    /// parts that still come.
+    pub fn remove(&self, uri: &str) {
+        let mut state = self.inner.state.lock();
+        let removed = state.remove(&cache_key(uri));
         drop(state);
         if let Some(entry) = removed {
-            self.inner.store.remove_entry(&entry);
+            entry.discard();
         }
     }
 
@@ -366,11 +282,10 @@ impl MediaCache {
     pub fn clear(&self) {
         let mut state = self.inner.state.lock();
         state.total_bytes = 0;
-        let drained: Vec<storage::StoredEntry> =
-            state.entries.drain().map(|(_, entry)| entry).collect();
+        let entries = std::mem::take(&mut state.entries);
         drop(state);
-        for entry in drained {
-            self.inner.store.remove_entry(&entry);
+        for entry in entries.into_values() {
+            entry.discard();
         }
     }
 
@@ -378,7 +293,11 @@ impl MediaCache {
     pub fn stats(&self) -> MediaCacheStats {
         let state = self.inner.state.lock();
         MediaCacheStats {
-            entry_count: state.entries.len(),
+            entry_count: state
+                .entries
+                .values()
+                .filter(|entry| entry.stored.byte_len > 0)
+                .count(),
             total_bytes: state.total_bytes,
             max_bytes: self.inner.max_bytes,
             hits: state.hits,
@@ -387,27 +306,145 @@ impl MediaCache {
         }
     }
 
-    fn evict_to_budget(&self) {
+    // Takes the place for `len` bytes of the item `key`.
+    pub(super) fn admit(&self, key: &str, len: u64, limit: Limit) -> bool {
+        if !self.make_room(len) && limit == Limit::Holds {
+            return false;
+        }
+        let mut state = self.inner.state.lock();
+        if !state.entries.contains_key(key) {
+            // Somebody cleared the cache under a reader.
+            let entry = self.inner.store.entry(key, self.next_access());
+            state.entries.insert(key.to_owned(), Entry::new(entry));
+        }
+        if let Some(entry) = state.entries.get_mut(key) {
+            entry.stored.byte_len += len;
+            state.total_bytes += len;
+        }
+        true
+    }
+
+    // Gives the place of `len` bytes back.
+    pub(super) fn release(&self, key: &str, len: u64) {
+        let mut state = self.inner.state.lock();
+        if let Some(entry) = state.entries.get_mut(key) {
+            let len = len.min(entry.stored.byte_len);
+            entry.stored.byte_len -= len;
+            entry.stored.whole = false;
+            state.total_bytes -= len;
+        }
+    }
+
+    // Notes that the item `key` is whole.
+    pub(super) fn finish(&self, key: &str) {
+        if let Some(entry) = self.inner.state.lock().entries.get_mut(key) {
+            entry.stored.whole = true;
+        }
+    }
+
+    // Writes a part of `media` on the thread of the cache.
+    pub(super) fn save(&self, media: &Arc<Shared>, part: u64) {
+        self.send(Job::Save(Arc::clone(media), part));
+    }
+
+    fn send(&self, job: Job) {
+        let saver = self.inner.saver.get_or_init(start_saver);
+        let refused = match saver {
+            Some(saver) => saver.send(job).err().map(|refused| refused.0),
+            None => Some(job),
+        };
+        // A target without threads does the work here.
+        if let Some(job) = refused {
+            job.run();
+        }
+    }
+
+    fn next_access(&self) -> u64 {
+        self.inner.clock.fetch_add(1, Ordering::AcqRel)
+    }
+
+    // Evicts the items that nobody used for the longest time until `len` more bytes fit. Returns
+    // whether they do.
+    fn make_room(&self, len: u64) -> bool {
         let mut evicted = Vec::new();
         let mut state = self.inner.state.lock();
-        while state.total_bytes > self.inner.max_bytes {
+        while state.total_bytes.saturating_add(len) > self.inner.max_bytes {
             let oldest = state
                 .entries
                 .iter()
-                .min_by_key(|(_, entry)| entry.last_access)
-                .map(|(k, _)| k.clone());
-            let Some(oldest_key) = oldest else {
+                .filter(|(_, entry)| entry.stored.byte_len > 0 && !entry.is_live())
+                .min_by_key(|(_, entry)| entry.stored.last_access)
+                .map(|(key, _)| key.clone());
+            let Some(entry) = oldest.and_then(|key| state.remove(&key)) else {
                 break;
             };
-            if let Some(entry) = state.entries.remove(&oldest_key) {
-                state.total_bytes = state.total_bytes.saturating_sub(entry.byte_len);
-                state.evictions = state.evictions.saturating_add(1);
-                evicted.push(entry);
-            }
+            state.evictions = state.evictions.saturating_add(1);
+            evicted.push(entry);
         }
+        let fits = state.total_bytes.saturating_add(len) <= self.inner.max_bytes;
         drop(state);
         for entry in evicted {
-            self.inner.store.remove_entry(&entry);
+            entry.discard();
+        }
+        fits
+    }
+}
+
+impl CacheState {
+    fn insert(&mut self, key: String, entry: Entry) {
+        self.total_bytes = self.total_bytes.saturating_add(entry.stored.byte_len);
+        if let Some(previous) = self.entries.insert(key, entry) {
+            self.total_bytes = self.total_bytes.saturating_sub(previous.stored.byte_len);
+        }
+    }
+
+    fn remove(&mut self, key: &str) -> Option<Entry> {
+        let entry = self.entries.remove(key)?;
+        self.total_bytes = self.total_bytes.saturating_sub(entry.stored.byte_len);
+        Some(entry)
+    }
+}
+
+impl Entry {
+    fn new(stored: storage::StoredEntry) -> Self {
+        Self {
+            stored,
+            live: Weak::new(),
+        }
+    }
+
+    fn is_live(&self) -> bool {
+        self.live.strong_count() > 0
+    }
+
+    fn discard(self) {
+        self.stored.remove();
+        if let Some(live) = self.live.upgrade() {
+            live.forget_stored();
+        }
+    }
+}
+
+impl Job {
+    fn run(self) {
+        match self {
+            Self::Save(media, part) => media.save(part),
+            Self::Touch(media) => media.touch(),
+        }
+    }
+}
+
+// The thread ends with the cache, because the cache has the only sender.
+fn start_saver() -> Option<Sender<Job>> {
+    let (jobs, taken): (_, Receiver<Job>) = channel();
+    let started = std::thread::Builder::new()
+        .name("cranpose-media-cache".into())
+        .spawn(move || taken.into_iter().for_each(Job::run));
+    match started {
+        Ok(_) => Some(jobs),
+        Err(error) => {
+            log::debug!("media cache: no thread for the disk: {error}");
+            None
         }
     }
 }

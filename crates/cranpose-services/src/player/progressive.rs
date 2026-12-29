@@ -1,0 +1,345 @@
+//! Media files that arrive by parts while somebody reads them.
+
+mod cursors;
+mod demand;
+mod download;
+
+use std::{
+    collections::BTreeMap,
+    fmt, io,
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+
+use cursors::{Cursors, most_in_memory};
+pub use demand::{MediaDemand, WrongPartLength};
+pub use download::MediaDownload;
+use web_time::Instant;
+
+use super::cache::{Limit, MediaCache, PartFile, PartGrid, PartSet};
+use crate::media::MediaByteSource;
+
+/// A file that arrives by parts while players and downloads read it.
+///
+/// A [`MediaCache`] opens it and keeps its parts. All handles to one file share the parts, so a
+/// player and a [`download`](Self::download) never bring a part twice, and neither does the next
+/// run of the app. The network side of the application takes the [`MediaDemand`], asks it for the
+/// next missing part and gives it the bytes.
+///
+/// A player reads the file through [`MediaItem::from_source`](crate::MediaItem::from_source).
+#[derive(Clone)]
+pub struct ProgressiveMedia(Arc<Shared>);
+
+pub(super) struct Shared {
+    key: String,
+    grid: PartGrid,
+    cache: MediaCache,
+    file: PartFile,
+    state: Mutex<State>,
+    arrived: Condvar,
+}
+
+struct State {
+    // The parts that did not reach the disk yet, or that it does not take.
+    fresh: BTreeMap<u64, Arc<[u8]>>,
+    stored: PartSet,
+    cursors: Cursors,
+    downloads: usize,
+    saving: bool,
+    whole: bool,
+    demanded: bool,
+    failure: Option<String>,
+}
+
+impl fmt::Debug for ProgressiveMedia {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("ProgressiveMedia")
+            .field("size", &self.size())
+            .field("loaded_bytes", &self.loaded_bytes())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for ProgressiveMedia {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ProgressiveMedia {}
+
+impl ProgressiveMedia {
+    pub(super) fn open(
+        cache: MediaCache,
+        key: String,
+        (file, stored): (PartFile, PartSet),
+    ) -> Self {
+        let whole = stored.is_full();
+        Self(Arc::new(Shared {
+            key,
+            grid: stored.grid(),
+            cache,
+            file,
+            state: Mutex::new(State {
+                fresh: BTreeMap::new(),
+                stored,
+                cursors: Cursors::default(),
+                downloads: 0,
+                saving: true,
+                whole,
+                demanded: false,
+                failure: None,
+            }),
+            arrived: Condvar::new(),
+        }))
+    }
+
+    pub(super) fn from_shared(shared: Arc<Shared>) -> Self {
+        Self(shared)
+    }
+
+    pub(super) fn shared(&self) -> &Arc<Shared> {
+        &self.0
+    }
+
+    /// The bytes of the whole file.
+    #[must_use]
+    pub fn size(&self) -> u64 {
+        self.0.grid.size
+    }
+
+    /// The bytes that are here.
+    #[must_use]
+    pub fn loaded_bytes(&self) -> u64 {
+        let state = self.0.lock();
+        let fresh: u64 = state
+            .fresh
+            .keys()
+            .map(|part| self.0.grid.len_of(*part))
+            .sum();
+        state.stored.bytes() + fresh
+    }
+
+    /// Whether the whole file is in the cache.
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
+        self.0.lock().whole
+    }
+
+    /// The whole file on the disk, or `None` while parts are missing. The file stays there at
+    /// least as long as this handle.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.is_whole().then(|| self.0.file.path())
+    }
+
+    /// Why the missing parts do not come.
+    #[must_use]
+    pub fn failure(&self) -> Option<String> {
+        self.0.lock().failure.clone()
+    }
+
+    /// The side of the network, or `None` while another owner has it.
+    ///
+    /// Taking it forgets an earlier failure.
+    #[must_use]
+    pub fn take_demand(&self) -> Option<MediaDemand> {
+        let mut state = self.0.lock();
+        if std::mem::replace(&mut state.demanded, true) {
+            return None;
+        }
+        state.failure = None;
+        drop(state);
+        Some(MediaDemand::new(&self.0))
+    }
+
+    /// Asks for all missing parts of the file. A player still gets its next parts first.
+    ///
+    /// The file can be larger than the limit of the cache. Dropping the last [`MediaDownload`]
+    /// pauses the work, and the parts stay.
+    #[must_use]
+    pub fn download(&self) -> MediaDownload {
+        MediaDownload::start(self.clone())
+    }
+}
+
+impl MediaByteSource for ProgressiveMedia {
+    fn size(&self) -> u64 {
+        Self::size(self)
+    }
+
+    fn read_at(&self, offset: u64, out: &mut [u8], patience: Duration) -> io::Result<usize> {
+        self.0.read_at(offset, out, patience)
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn grid(&self) -> PartGrid {
+        self.grid
+    }
+
+    pub(super) fn touch(&self) {
+        self.file.touch();
+    }
+
+    fn read_at(&self, offset: u64, out: &mut [u8], patience: Duration) -> io::Result<usize> {
+        if out.is_empty() || offset >= self.grid.size {
+            return Ok(0);
+        }
+        let part = self.grid.part_at(offset);
+        let within = offset - self.grid.start(part);
+        let rest = self.grid.len_of(part) - within;
+        let len = usize::try_from(rest).map_or(out.len(), |rest| rest.min(out.len()));
+        let within = usize::try_from(within).map_err(io::Error::other)?;
+        let out = &mut out[..len];
+        let deadline = Instant::now() + patience;
+        let mut state = self.lock();
+        state.cursors.follow(offset, self.grid);
+        loop {
+            if let Some(bytes) = state.fresh.get(&part) {
+                out.copy_from_slice(&bytes[within..within + len]);
+                break;
+            }
+            if state.stored.contains(part) {
+                drop(state);
+                let read = self.file.read(offset, out);
+                state = self.lock();
+                match read {
+                    Ok(()) => break,
+                    Err(error) => self.lose(&mut state, part, &error),
+                }
+            }
+            if let Some(reason) = &state.failure {
+                return Err(io::Error::other(reason.clone()));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            state = self
+                .arrived
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        state.cursors.advance(offset, len as u64);
+        drop(state);
+        Ok(len)
+    }
+
+    // The disk does not give a part back, so the network brings the stored parts again.
+    fn lose(&self, state: &mut State, part: u64, error: &io::Error) {
+        log::warn!("media cache: cannot read part {part}: {error}");
+        if state.stored.contains(part) {
+            self.file.discard();
+            self.cache.release(&self.key, state.stored.bytes());
+            state.forget_stored(self.grid);
+        }
+    }
+
+    fn deliver(self: &Arc<Self>, part: u64, bytes: Arc<[u8]>) {
+        let mut state = self.lock();
+        if state.has(part) {
+            return;
+        }
+        state.fresh.insert(part, bytes);
+        let saving = state.saving;
+        if !saving {
+            state.forget_far_parts(self.grid);
+        }
+        drop(state);
+        self.arrived.notify_all();
+        if saving {
+            self.cache.save(self, part);
+        }
+    }
+
+    // Writes a part that just came. The cache calls it on its own thread.
+    pub(super) fn save(&self, part: u64) {
+        let state = self.lock();
+        let Some(bytes) = state.fresh.get(&part).map(Arc::clone) else {
+            return;
+        };
+        let limit = if state.downloads > 0 {
+            Limit::Yields
+        } else {
+            Limit::Holds
+        };
+        drop(state);
+        let len = bytes.len() as u64;
+        if !self.cache.admit(&self.key, len, limit) {
+            self.keep_in_memory(None);
+            return;
+        }
+        if let Err(error) = self.file.write(part, &bytes) {
+            log::warn!("media cache: cannot keep part {part}: {error}");
+            self.cache.release(&self.key, len);
+            self.keep_in_memory(Some(&error));
+            return;
+        }
+        let mut state = self.lock();
+        state.fresh.remove(&part);
+        state.stored.insert(part);
+        let full = state.stored.is_full();
+        drop(state);
+        if full {
+            self.file.finish();
+            self.cache.finish(&self.key);
+            self.lock().whole = true;
+        }
+        self.arrived.notify_all();
+    }
+
+    // A player goes on without the disk. A download cannot.
+    fn keep_in_memory(&self, error: Option<&io::Error>) {
+        let mut state = self.lock();
+        state.saving = false;
+        if let Some(error) = error
+            && state.downloads > 0
+        {
+            state.failure = Some(format!("the disk does not take the file: {error}"));
+        }
+        state.forget_far_parts(self.grid);
+        drop(state);
+        self.arrived.notify_all();
+    }
+
+    // Goes on without the parts on the disk after somebody cleared the cache.
+    pub(super) fn forget_stored(&self) {
+        self.file.close();
+        self.lock().forget_stored(self.grid);
+    }
+
+    fn fail(&self, reason: String) {
+        self.lock().failure = Some(reason);
+        self.arrived.notify_all();
+    }
+}
+
+impl State {
+    fn has(&self, part: u64) -> bool {
+        self.stored.contains(part) || self.fresh.contains_key(&part)
+    }
+
+    fn forget_stored(&mut self, grid: PartGrid) {
+        self.stored = PartSet::empty(grid);
+        self.whole = false;
+    }
+
+    fn forget_far_parts(&mut self, grid: PartGrid) {
+        while self.fresh.len() > most_in_memory(grid)
+            && let Some(far) = self
+                .fresh
+                .keys()
+                .copied()
+                .max_by_key(|part| self.cursors.distance(*part, grid))
+        {
+            self.fresh.remove(&far);
+        }
+    }
+}

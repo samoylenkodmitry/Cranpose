@@ -16,9 +16,10 @@ use cranpose_ui_graphics::{GraphicsLayer, Point, RenderEffect, RuntimeShader, Si
 use cranpose_ui_layout::Alignment;
 
 use crate::{
-    glass_touch::{Contact, growth_of, leaning},
+    glass_touch::Contact,
     material::{Glass, GlassDynamics, LiquidModifierExt},
     motion::Press,
+    touch_answer::TouchAnswer,
 };
 
 pub(super) fn floating_button_content(
@@ -151,12 +152,7 @@ pub(super) fn FloatingSurface(
     }
     let transform = Modifier::empty().graphics_layer(move || {
         let size = scale_size.get();
-        leaning(
-            size,
-            growth_of(size.width),
-            progress.get(),
-            (x.get(), y.get()),
-        )
+        TouchAnswer::of(size).layer(size, progress.get(), (x.get(), y.get()))
     });
     let content = if native_lighting {
         let source_size = Rc::clone(&content_size);

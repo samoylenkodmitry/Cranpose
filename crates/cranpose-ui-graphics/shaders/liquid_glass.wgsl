@@ -1746,8 +1746,9 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         let touch_px = vec2<f32>(get_float(118u), get_float(119u)) * touch_scale;
         let requested_touch_radius = get_float(133u);
         let touch_reach = select(58.0, requested_touch_radius, requested_touch_radius > 0.0) * optical_scale;
-        if get_float(204u) > 0.5 {
-            rgb = floating_contact_light(rgb, distance(coord, touch_px), touch_reach, touch_strength);
+        let spot = get_float(204u);
+        if spot > 0.0 {
+            rgb = floating_contact_light(rgb, distance(coord, touch_px), touch_reach, touch_strength, spot);
         } else {
             let touch_falloff =
                 1.0 - smoothstep(0.0, touch_reach, distance(coord, touch_px));
