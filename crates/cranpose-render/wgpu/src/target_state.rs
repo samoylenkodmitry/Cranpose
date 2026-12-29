@@ -21,8 +21,8 @@ use cranpose_render_common::{
 use cranpose_ui_graphics::Rect;
 pub(crate) use cull::Cull;
 use cull::Visit;
-pub(crate) use pixel_box::PixelGrid;
 use pixel_box::{MARK_STAMP_MASK, PixelRegion, culls, pack_mark, unpack_mark};
+pub(crate) use pixel_box::{PixelBox, PixelGrid};
 use shown::{Area, Shown, ShownTable, record_shown};
 pub(crate) use shown::{
     AreaKind, ShownOwn, ShownRecord, ShownWrite, layer_placement, own_hard_clip,
@@ -305,6 +305,7 @@ impl TargetState {
                     .rects_mut()
                     .run();
                 let mut track_chunks = !self.shown_chunks.is_empty();
+                let grid = PixelGrid::of(setting);
                 if !(self.whole || self.unknown_before) || track_chunks {
                     for entry in entries {
                         if track_chunks && entry.event.leaves() {
@@ -312,7 +313,7 @@ impl TargetState {
                             track_chunks = !self.shown_chunks.is_empty();
                         }
                         if !(self.whole || self.unknown_before) {
-                            self.note(store, entry, &mut run);
+                            self.note(store, entry, grid, &mut run);
                         } else if !track_chunks {
                             break;
                         }
@@ -451,7 +452,13 @@ impl TargetState {
 
     // Puts the area the frame before drew the record of `entry` in into the
     // damage, and keeps the record to add its area after the collect.
-    fn note(&mut self, store: &SceneStore, entry: &JournalEntry, run: &mut DamageRun<'_>) {
+    fn note(
+        &mut self,
+        store: &SceneStore,
+        entry: &JournalEntry,
+        grid: PixelGrid,
+        run: &mut DamageRun<'_>,
+    ) {
         let scope = Scope::of(entry.event);
         // A record that moves and changes in one update logs the two one
         // after the other, as a layer that a translation moves does. Each
@@ -471,7 +478,7 @@ impl TargetState {
         }
         let takes_area = !matches!(entry.event, RecordEvent::Inserted | RecordEvent::Claimed);
         if takes_area {
-            let area = self.area_of(store, (entry.record, scope), entry.parent);
+            let area = self.area_of(store, (entry.record, scope), entry.parent, grid);
             Self::add_area(&mut self.whole, run, area);
         }
         if entry.event != RecordEvent::Removed {
@@ -668,13 +675,14 @@ impl TargetState {
                 Self::add_area(&mut self.whole, &mut run, before);
                 Self::add_area(&mut self.whole, &mut run, now);
             }
+            let grid = PixelGrid::of(setting);
             for at in 0..self.changed.len() {
                 if self.whole {
                     break;
                 }
                 let (record, scope) = self.changed[at];
                 if store.resolve(record).is_some() {
-                    let area = self.area_of(store, (record, scope), None);
+                    let area = self.area_of(store, (record, scope), None, grid);
                     Self::add_area(&mut self.whole, &mut run, area);
                 }
             }
@@ -800,18 +808,11 @@ impl TargetState {
         store: &SceneStore,
         (record, scope): (RecordRef, Scope),
         parent: Option<RecordRef>,
+        grid: PixelGrid,
     ) -> Area {
-        match (self.ancestor_area(store, record, parent), self.setting) {
-            (Some(area), _) => area,
-            (None, None) => Area::Unknown,
-            (None, Some(setting)) => match scope {
-                Scope::Subtree | Scope::Placed => {
-                    self.shown.get(record).map_or(Area::Hidden, Shown::area)
-                }
-                Scope::Own(_) => {
-                    self.own_area(store, (record, scope), Moment::Kept, PixelGrid::of(setting))
-                }
-            },
+        match self.ancestor_area(store, record, parent) {
+            Some(area) => area,
+            None => self.own_area(store, (record, scope), Moment::Kept, grid),
         }
     }
 

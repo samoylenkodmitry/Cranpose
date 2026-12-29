@@ -50,6 +50,7 @@ impl PixelGrid {
 
     // The grid of `setting`: a pixel past a rect for filtering and
     // snapping, and under a scale of one the blur pixels a reach leaves out.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn of(setting: TargetSetting) -> Self {
         let scale = setting.root_scale;
         let (width, height) = setting.viewport;
