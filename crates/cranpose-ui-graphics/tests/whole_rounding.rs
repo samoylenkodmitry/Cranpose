@@ -78,6 +78,65 @@ fn round_matches_f32_round() {
 }
 
 #[test]
+fn round_bounded_matches_f32_round() {
+    for value in edge_values()
+        .into_iter()
+        .chain(sweep())
+        .filter(|value| value.abs() < whole::WHOLE_FROM)
+    {
+        let (ours, theirs) = (whole::round_bounded(value), value.round());
+        assert_eq!(
+            ours.to_bits(),
+            theirs.to_bits(),
+            "round_bounded({value:?}) gave {ours:?}, f32::round gives {theirs:?}"
+        );
+    }
+}
+
+#[test]
+fn floor_u32_bounded_matches_f32_floor() {
+    for value in edge_values()
+        .into_iter()
+        .chain(sweep())
+        .filter(|value| (0.0..=whole::WHOLE_FROM).contains(value))
+    {
+        let ours = whole::floor_u32_bounded(value);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "value is filtered to 0.0..=WHOLE_FROM; lint fires under clippy_budget"
+        )]
+        let theirs = value.floor() as u32;
+        assert_eq!(
+            ours, theirs,
+            "floor_u32_bounded({value:?}) gave {ours}, f32::floor gives {theirs}"
+        );
+    }
+}
+
+#[test]
+fn round_to_i32_matches_to_i32_round() {
+    let boundary = [
+        4_194_303.0_f32,
+        4_194_303.5_f32.next_down(),
+        4_194_303.5_f32,
+        4_194_304.0_f32.next_down(),
+        4_194_304.0_f32,
+        4_194_304.5_f32,
+        -4_194_303.5_f32,
+        -4_194_304.0_f32,
+    ];
+    for value in edge_values().into_iter().chain(boundary).chain(sweep()) {
+        let ours = whole::round_to_i32(value);
+        let theirs = whole::to_i32(value.round());
+        assert_eq!(
+            ours, theirs,
+            "round_to_i32({value:?}) gave {ours}, to_i32(f32::round) gives {theirs}"
+        );
+    }
+}
+
+#[test]
 fn is_whole_holds_for_the_finite_floats_without_a_fraction() {
     for value in edge_values().into_iter().chain(sweep()) {
         let expected = value.is_finite() && value.fract() == 0.0;
