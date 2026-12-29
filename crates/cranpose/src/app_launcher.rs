@@ -44,6 +44,11 @@ pub use launch_error::LaunchError;
     any(feature = "desktop-shell", feature = "ios")
 ))]
 pub(crate) use launch_error::exit_after_launch_error;
+#[cfg(all(
+    feature = "renderer-wgpu",
+    any(feature = "desktop-shell", all(feature = "ios", target_os = "ios"))
+))]
+pub(crate) use launch_error::run_winit_app;
 pub use launcher_fonts::{AppFonts, DefaultFont, LauncherFonts};
 
 #[cfg(test)]

@@ -27,7 +27,7 @@ cranpose-fonts-cjk-data-2 = { workspace = true, optional = true }
 cranpose-fonts-cjk-data-3 = { workspace = true, optional = true }
 
 [dev-dependencies]
-ab_glyph = "0.2.32"
+ab_glyph = "0.2.33"
 
 [lints]
 workspace = true

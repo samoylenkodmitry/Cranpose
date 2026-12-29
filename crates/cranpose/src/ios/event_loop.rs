@@ -960,10 +960,5 @@ pub fn try_run(settings: AppSettings, content: impl FnMut() + 'static) -> Result
         Rc::clone(&launch_error),
         gpu_start,
     );
-    let run_result = event_loop.run_app(app);
-
-    if let Some(error) = launch_error.borrow_mut().take() {
-        return Err(error);
-    }
-    run_result.map_err(LaunchError::EventLoopRun)
+    crate::app_launcher::run_winit_app(event_loop, app, &launch_error)
 }
