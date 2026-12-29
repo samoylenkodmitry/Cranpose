@@ -1,0 +1,90 @@
+use std::sync::{Arc, Weak};
+
+use super::{Shared, cursors::most_unsaved};
+
+/// The side of a [`ProgressiveMedia`](super::ProgressiveMedia) that brings the parts.
+///
+/// One owner has it, usually the queue of requests of the application. It keeps no file open.
+/// Dropping it gives the place to the next owner.
+pub struct MediaDemand(Weak<Shared>);
+
+/// A part whose length does not fit its place in the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a part of the file has {got} bytes in place of {expected}")]
+pub struct WrongPartLength {
+    /// The bytes of the part in the file.
+    pub expected: u64,
+    /// The bytes that came.
+    pub got: u64,
+}
+
+impl MediaDemand {
+    pub(super) fn new(shared: &Arc<Shared>) -> Self {
+        Self(Arc::downgrade(shared))
+    }
+
+    /// Whether a player or a download still has the file and no failure ended it.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|shared| shared.lock().failure.is_none())
+    }
+
+    /// The bytes of the whole file, or `None` when nobody has it any more.
+    #[must_use]
+    pub fn size(&self) -> Option<u64> {
+        Some(self.0.upgrade()?.grid.size)
+    }
+
+    /// The number of the next part to bring, without the parts that are `on_the_way`.
+    ///
+    /// The part that a player needs first comes first. A download gets the rest in the order of
+    /// the file.
+    #[must_use]
+    pub fn next_part(&self, on_the_way: impl Fn(u64) -> bool) -> Option<u64> {
+        let shared = self.0.upgrade()?;
+        let state = shared.lock();
+        if state.failure.is_some() || state.stored.is_full() {
+            return None;
+        }
+        let is_missing = |part: u64| !state.has(part) && !on_the_way(part);
+        state
+            .cursors
+            .next_missing(shared.grid, is_missing)
+            .or_else(|| {
+                if state.downloads == 0 || state.fresh.len() >= most_unsaved(shared.grid) {
+                    return None;
+                }
+                state.stored.missing().find(|part| is_missing(*part))
+            })
+    }
+
+    /// Hands over the bytes of a part. The cache writes them on a thread of its own.
+    pub fn deliver(&self, part: u64, bytes: Vec<u8>) -> Result<(), WrongPartLength> {
+        let Some(shared) = self.0.upgrade() else {
+            return Ok(());
+        };
+        let (expected, got) = (shared.grid.len_of(part), bytes.len() as u64);
+        if expected != got {
+            return Err(WrongPartLength { expected, got });
+        }
+        shared.deliver(part, bytes.into());
+        Ok(())
+    }
+
+    /// Ends the wait of every reader with `reason`. The parts that are here stay readable.
+    pub fn fail(&self, reason: impl Into<String>) {
+        if let Some(shared) = self.0.upgrade() {
+            shared.fail(reason.into());
+        }
+    }
+}
+
+impl Drop for MediaDemand {
+    fn drop(&mut self) {
+        if let Some(shared) = self.0.upgrade() {
+            shared.lock().demanded = false;
+        }
+    }
+}
