@@ -1078,8 +1078,8 @@ bytes more than wgpu 30 did.
 
 The fork validates each finished buffer under its lock, where it lies, and
 marks it claimed by the submission. The processing loop then takes each
-claimed buffer once, at its place in the batch, and turns it into
-`BakedCommands` there. The submission builds no list of the batch. A buffer
+claimed buffer once, at its place in the batch. The submission builds no
+list of the batch. A buffer
 that appears twice in one batch reports `Submitted` at its second place, as
 upstream does. A batch with an invalid buffer still fails whole. Every
 buffer of it ends submitted, none of it runs and the device stays.
@@ -1093,6 +1093,18 @@ takes each buffer while it holds `Device::trackers`, so the ranks also let
 The steady-frame ledger's `ticker-present` scenario copied 265,607 bytes
 per steady frame before the patch and 256,391 after it, with one `malloc`
 call less. On wgpu 30 it copied 259,581.
+
+### An encoder's state stays in one block
+
+`CommandBufferMutable` is 1.8 KB. `CommandEncoder::finish`, `Queue::submit`
+and `Device::maintain` moved it by value between the encoder, the command
+buffer, `BakedCommands`, the list of the submission and the end of the
+submission: 15 copies for each encoder. The fork keeps it in one `Box` from
+the first command until the GPU has run them (`device/encoders_in_flight.rs`).
+A submission of up to two encoders needs no list on the heap, so the count of
+allocations stays the same. The crate `wgpu` has a recursion limit of 256: its
+check that `CoreQueue` is `Send` goes through these types, one level more than
+the default allows.
 
 ### A frame of several command buffers is one submission
 

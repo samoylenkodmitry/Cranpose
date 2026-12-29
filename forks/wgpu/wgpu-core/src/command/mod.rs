@@ -162,9 +162,10 @@ pub(crate) enum CommandEncoderStatus {
     /// when `locked` is true.
     ///
     /// Storing the lock bit inline lets pass begin/end toggle the lock in place
-    /// without moving `CommandBufferMutable`.
+    /// without moving `CommandBufferMutable`. It stays in one block from the
+    /// first command to the end of the submission (Cranpose fork).
     Recording {
-        inner: CommandBufferMutable,
+        inner: Box<CommandBufferMutable>,
         locked: bool,
     },
 
@@ -182,7 +183,7 @@ pub(crate) enum CommandEncoderStatus {
     /// See <https://www.w3.org/TR/webgpu/#encoder-state-ended>
     ///
     /// [`Queue::submit`]: crate::device::queue::Queue::submit
-    Finished(CommandBufferMutable),
+    Finished(Box<CommandBufferMutable>),
 
     /// The command encoder is invalid.
     ///
@@ -973,19 +974,6 @@ impl Drop for InnerCommandEncoder {
     }
 }
 
-/// Look at the documentation for [`CommandBufferMutable`] for an explanation of
-/// the fields in this struct. This is the "built" counterpart to that type.
-pub(crate) struct BakedCommands {
-    pub(crate) encoder: InnerCommandEncoder,
-    pub(crate) trackers: Tracker,
-    pub(crate) temp_resources: Vec<TempResource>,
-    pub(crate) indirect_draw_validation_resources: crate::indirect_validation::DrawResources,
-    buffer_memory_init_actions: Vec<BufferInitTrackerAction>,
-    texture_memory_actions: CommandBufferTextureMemoryActions,
-    pub(crate) query_set_writes: query::QuerySetWrites,
-    pub(crate) deferred_query_set_resolves: Vec<query::DeferredQuerySetResolve>,
-}
-
 /// The mutable state of a [`CommandBuffer`].
 pub struct CommandBufferMutable {
     /// The [`wgpu_hal::Api::CommandBuffer`]s we've built so far, and the encoder
@@ -1007,7 +995,7 @@ pub struct CommandBufferMutable {
     texture_memory_actions: CommandBufferTextureMemoryActions,
 
     as_actions: Vec<AsAction>,
-    temp_resources: Vec<TempResource>,
+    pub(crate) temp_resources: Vec<TempResource>,
 
     indirect_draw_validation_resources: crate::indirect_validation::DrawResources,
 
@@ -1067,25 +1055,21 @@ impl CommandBufferMutable {
 }
 
 impl CommandBufferMutable {
-    pub(crate) fn into_baked_commands(self) -> BakedCommands {
-        BakedCommands {
-            encoder: self.encoder,
-            trackers: self.trackers,
-            temp_resources: self.temp_resources,
-            indirect_draw_validation_resources: self.indirect_draw_validation_resources,
-            buffer_memory_init_actions: self.buffer_memory_init_actions,
-            texture_memory_actions: self.texture_memory_actions,
-            query_set_writes: self.query_set_writes,
-            deferred_query_set_resolves: self.deferred_query_set_resolves,
-        }
+    /// Lets go of what only the submission needed. The rest lives until the GPU
+    /// has run the commands.
+    pub(crate) fn shed_submitted(&mut self) {
+        self.buffer_memory_init_actions = Vec::new();
+        self.texture_memory_actions = Default::default();
+        self.as_actions = Vec::new();
+        self.query_set_writes = Default::default();
+        self.deferred_query_set_resolves = Vec::new();
     }
 }
 
 /// A buffer of commands to be submitted to the GPU for execution.
 ///
-/// Once a command buffer is submitted to the queue, its contents are taken
-/// to construct a [`BakedCommands`], whose contents eventually become the
-/// property of the submission queue.
+/// Once a command buffer is submitted to the queue, its [`CommandBufferMutable`]
+/// is taken and becomes the property of the submission queue.
 pub struct CommandBuffer {
     pub(crate) device: Arc<Device>,
     /// The `label` from the descriptor used to create the resource.
@@ -1116,7 +1100,7 @@ impl CommandEncoder {
             data: Mutex::new(
                 rank::COMMAND_BUFFER_DATA,
                 CommandEncoderStatus::Recording {
-                    inner: CommandBufferMutable {
+                    inner: Box::new(CommandBufferMutable {
                         encoder: InnerCommandEncoder {
                             raw: ManuallyDrop::new(encoder),
                             list: Vec::with_capacity(COMMAND_BUFFERS),
@@ -1147,7 +1131,7 @@ impl CommandEncoder {
                         } else {
                             None
                         },
-                    },
+                    }),
                     locked: false,
                 },
             ),
@@ -1744,14 +1728,14 @@ impl CommandBuffer {
 
     /// Takes the buffer that [`Self::validate_for_submission`] claimed for
     /// this submission, to be processed, and leaves it submitted.
-    pub(crate) fn take_claimed(&self) -> BakedCommands {
+    pub(crate) fn take_claimed(&self) -> Box<CommandBufferMutable> {
         use CommandEncoderStatus as St;
         let taken = mem::replace(
             &mut *self.data.lock(),
             make_error_state(EncoderStateError::Submitted),
         );
         match taken {
-            St::Finished(data) => data.into_baked_commands(),
+            St::Finished(data) => data,
             _ => unreachable!("a claimed buffer stays finished until its submission takes it"),
         }
     }

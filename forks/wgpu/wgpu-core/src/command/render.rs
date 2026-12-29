@@ -1271,7 +1271,7 @@ impl RenderPassInfo {
             // Discards are usually deferred as long as possible (i.e. until the
             // next use of the subresource). But discarded depth slices of 3D
             // textures will be reinitialized at the end of the command buffer
-            // (by [`BakedCommands::initialize_discarded_depth_slices`]),
+            // (by [`CommandBufferMutable::initialize_discarded_depth_slices`]),
             // because the primary init tracker does not track individual slices.
             texture_memory_actions.discard(TextureSurfaceDiscard {
                 texture: view.parent.clone(),

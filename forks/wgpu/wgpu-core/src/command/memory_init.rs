@@ -15,7 +15,7 @@ use crate::{
     FastHashMap,
 };
 
-use super::{clear_texture, BakedCommands, ClearError, ZeroBufferClear};
+use super::{clear_texture, ClearError, CommandBufferMutable, ZeroBufferClear};
 
 /// Surface that was discarded by `StoreOp::Discard` of a preceding renderpass.
 /// Any read access to this surface needs to be preceded by a texture initialization.
@@ -237,7 +237,7 @@ pub(crate) fn fixup_discarded_surfaces(
     Ok(())
 }
 
-impl BakedCommands {
+impl CommandBufferMutable {
     /// Initialize buffers.
     ///
     /// Inserts all buffer initializations that are going to be needed for
