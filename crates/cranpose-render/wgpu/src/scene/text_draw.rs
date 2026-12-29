@@ -448,7 +448,14 @@ impl TextDraw {
     }
 
     // Hashes the colors of the glyphs: `color` and the paint over it.
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        expect(
+            clippy::inline_always,
+            reason = "two-field paint hash shared by hot text cache key and cold paragraph cache"
+        )
+    )]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
     pub(crate) fn hash_glyph_paint<H: Hasher>(&self, state: &mut H) {
         self.color().render_hash().hash(state);
         self.layer_paint().hash(state);

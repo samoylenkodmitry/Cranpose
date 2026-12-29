@@ -5,7 +5,6 @@
 //! whose glyphs changed emit shared quads.
 
 use std::{
-    cell::Cell,
     hash::{Hash, Hasher},
     ops::Range,
     rc::Rc,
@@ -21,14 +20,14 @@ use cranpose_text::TextLayout;
 use cranpose_ui_graphics::{Rect, whole};
 
 use super::{
-    FrameUploads, GlyphDrawCmd, GlyphExtent, GlyphInstance, GlyphInstances, GlyphQuads,
-    GlyphRunBounds, PassDepth, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES, TargetRect, ViewportUniformParams,
+    FrameUploads, GlyphDrawCmd, GlyphInstance, GlyphInstances, GlyphQuads, GlyphRunBounds,
+    TEXT_GLYPH_GPU_RUN_IDLE_FRAMES, TargetRect, ViewportUniformParams,
     glyph_atlas::TextGlyphAtlas,
     glyph_instance::AtlasTexels,
     glyph_writer::GlyphWriter,
     text_glyph_cache::{
-        CachedGpuTextGlyphRun, GlyphCmdSink, PreparedScissor, SharedGlyphScissor,
-        TextGlyphRunCacheKey, record_shared_glyph_cmd,
+        CachedGpuTextGlyphRun, GlyphCmdSink, PreparedScissor, TextGlyphRunCacheKey,
+        push_shared_glyph_cmd,
     },
     text_item_cache::MAX_INDEXED_NODE_ID,
     text_resources::TextResources,
@@ -36,7 +35,6 @@ use super::{
 use crate::{glyph_run_arena::GlyphRunArena, gpu_stats::FrameStats, scene::TextDraw};
 
 const MAX_RETAINED_PARAGRAPHS: usize = 8;
-const SEEN_MULTILINE_SLOTS: usize = 256;
 const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
 
 struct RetainedParagraph {
@@ -61,6 +59,7 @@ pub(super) struct GlyphStage<'a> {
     pub(super) atlas: &'a mut TextGlyphAtlas,
     pub(super) masks: &'a mut GlyphMaskCache,
     pub(super) arena: &'a mut GlyphRunArena,
+    pub(super) seen: &'a mut RecentHashes<4>,
     pub(super) frame: u64,
 }
 
@@ -72,19 +71,18 @@ pub(super) struct ParagraphDrawInput<'a> {
     pub(super) text_scale: f32,
     pub(super) scissor: PreparedScissor,
     pub(super) viewport: ViewportUniformParams,
-    pub(super) depth: PassDepth,
+    pub(super) kind: GlyphQuads,
     pub(super) root_scale: f32,
 }
 
-pub(super) enum GlyphLineWrite {
-    Ok(GlyphRunBounds),
+enum GlyphLineWrite {
+    Ok,
     AtlasFull,
     Unsupported,
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-#[cfg_attr(not(target_arch = "wasm32"), inline)]
-pub(super) fn write_glyph_lines_once(
+fn write_glyph_lines_once(
     (text_draw, raster_rect, text_scale): (&TextDraw, Rect, f32),
     lines: Range<usize>,
     origin: [f32; 2],
@@ -125,10 +123,10 @@ pub(super) fn write_glyph_lines_once(
         }
         line = next;
     }
-    let (bounds, written) = (writer.bounds, writer.quads.len() - start);
+    let written = writer.quads.len() - start;
     stats.record_text_glyph_run_collected();
     stats.record_text_glyph_atlas_hits(u32::try_from(written).unwrap_or(u32::MAX));
-    GlyphLineWrite::Ok(bounds)
+    GlyphLineWrite::Ok
 }
 
 pub(super) enum ParagraphEmitOutcome {
@@ -138,8 +136,8 @@ pub(super) enum ParagraphEmitOutcome {
 }
 
 pub(super) struct ParagraphGlyphCache {
-    seen_multiline: RecentHashes<4>,
     entries: [Option<RetainedParagraph>; MAX_RETAINED_PARAGRAPHS],
+    active: u8,
     matches: Vec<u8>,
 }
 
@@ -159,6 +157,7 @@ pub(super) fn emit_changing_paragraph(
             atlas: &mut text.glyph_atlas,
             masks: &mut text.glyph_mask_cache,
             arena: &mut text.glyph_run_arena,
+            seen: &mut text.drawn_glyph_runs,
             frame: text.glyph_run_frame,
         };
         match text
@@ -184,49 +183,38 @@ impl ParagraphGlyphCache {
     pub(super) fn new() -> Self {
         const EMPTY: Option<RetainedParagraph> = None;
         Self {
-            seen_multiline: RecentHashes::new(SEEN_MULTILINE_SLOTS),
             entries: [EMPTY; MAX_RETAINED_PARAGRAPHS],
+            active: 0,
             matches: Vec::new(),
         }
     }
 
+    fn clear_slot(&mut self, idx: usize) {
+        if self.entries[idx].take().is_some() {
+            self.active -= 1;
+        }
+    }
+
+    fn set_slot(&mut self, idx: usize, entry: RetainedParagraph) {
+        if self.entries[idx].replace(entry).is_none() {
+            self.active += 1;
+        }
+    }
+
     pub(super) fn clear(&mut self) {
+        if self.active == 0 {
+            return;
+        }
         for slot in &mut self.entries {
             *slot = None;
         }
-    }
-
-    fn probe_admits(
-        &mut self,
-        node_id: NodeId,
-        paint_hash: u64,
-        layout: &TextLayout,
-        frame: u64,
-    ) -> bool {
-        let count = layout.line_count();
-        if count == 0 {
-            return false;
-        }
-        let prev_tag = mix64(frame.wrapping_sub(1));
-        let curr_tag = mix64(frame);
-        let node_paint = mix64(node_id.0 as u64) ^ paint_hash.rotate_left(17);
-        let mut hits = 0u8;
-        for slot in 0..3usize {
-            let line = match slot {
-                0 => 0,
-                1 => count / 2,
-                _ => count - 1,
-            };
-            let base = node_paint ^ mix64(layout.line_fingerprint(line) ^ (slot as u64));
-            if self.seen_multiline.contains(base ^ prev_tag) {
-                hits += 1;
-            }
-            self.seen_multiline.put(base ^ curr_tag);
-        }
-        hits >= if count <= 2 { 1 } else { 2 }
+        self.active = 0;
     }
 
     pub(super) fn begin_frame(&mut self, frame: u64, atlas_generation: u64, evacuating: &[u64]) {
+        if self.active == 0 {
+            return;
+        }
         for slot in &mut self.entries {
             if let Some(entry) = slot.as_ref()
                 && (entry.atlas_generation != atlas_generation
@@ -234,6 +222,7 @@ impl ParagraphGlyphCache {
                     || evacuating.contains(&entry.run.span.chunk()))
             {
                 *slot = None;
+                self.active -= 1;
             }
         }
     }
@@ -250,19 +239,10 @@ impl ParagraphGlyphCache {
         let node_id = text_draw.node_id;
         if !text_draw.string().span_styles().is_empty()
             || node_id.0 >= MAX_INDEXED_NODE_ID
-            || self
-                .seen_multiline
-                .contains(cooldown_tag(node_id, stage.frame >> 5))
+            || seen_contains(stage.seen, cooldown_tag(node_id, stage.frame >> 5))
         {
             return ParagraphEmitOutcome::Fallback;
         }
-        let origin = [input.raster_rect.x, input.raster_rect.y];
-        let Some(kind) = upload
-            .pipelines
-            .retained_glyph_quads(input.depth, input.viewport, origin)
-        else {
-            return ParagraphEmitOutcome::Fallback;
-        };
         let Some(scissor) =
             input
                 .scissor
@@ -270,39 +250,39 @@ impl ParagraphGlyphCache {
         else {
             return ParagraphEmitOutcome::Emitted;
         };
-        let mut idx = None;
-        for (i, slot) in self.entries.iter().enumerate() {
-            if let Some(entry) = slot.as_ref()
-                && entry.node_id == node_id
-            {
-                idx = Some(i);
-                break;
-            }
-        }
+        let idx = (self.active > 0)
+            .then(|| {
+                self.entries
+                    .iter()
+                    .position(|slot| slot.as_ref().is_some_and(|e| e.node_id == node_id))
+            })
+            .flatten();
         let paint_hash =
             paragraph_paint_hash(text_draw, input.text_scale, stage.atlas.generation());
-        if idx.is_none() && !self.probe_admits(node_id, paint_hash, &text_draw.layout, stage.frame)
+        if idx.is_none()
+            && !probe_admits(
+                stage.seen,
+                node_id,
+                paint_hash,
+                &text_draw.layout,
+                stage.frame,
+            )
         {
             return ParagraphEmitOutcome::Fallback;
         }
         let text = (text_draw, input.raster_rect, input.text_scale);
-        let draw = (kind, scissor, input.viewport);
-        if let Some(i) = idx {
-            let (same_paint, ever_matched) = match self.entries[i].as_mut() {
-                Some(entry) => {
-                    entry.last_frame = stage.frame;
-                    (entry.paint_hash == paint_hash, entry.matched_once)
-                }
-                None => (false, true),
-            };
-            if same_paint {
-                let (matched, suffix) = self.match_lines(i, text_draw, input.text_scale);
+        let draw = (input.kind, scissor, input.viewport);
+        if let Some(i) = idx
+            && let Some(entry) = self.entries[i].as_mut()
+        {
+            entry.last_frame = stage.frame;
+            if entry.paint_hash == paint_hash {
+                let (matched, suffix) =
+                    match_lines(entry, &mut self.matches, text_draw, input.text_scale);
                 if matched > 0 && matched * 2 >= text_draw.layout.line_count() {
-                    if let Some(entry) = self.entries[i].as_mut() {
-                        entry.matched_once = true;
-                    }
-                    return self.emit_matched_plan(
-                        (i, suffix),
+                    entry.matched_once = true;
+                    return emit_matched_plan(
+                        (entry, &self.matches, suffix),
                         text,
                         draw,
                         stage,
@@ -311,12 +291,11 @@ impl ParagraphGlyphCache {
                     );
                 }
             }
-            if !ever_matched {
-                self.entries[i] = None;
+            if !entry.matched_once {
+                self.clear_slot(i);
                 let epoch = stage.frame >> 5;
-                self.seen_multiline.put(cooldown_tag(node_id, epoch));
-                self.seen_multiline
-                    .put(cooldown_tag(node_id, epoch.wrapping_add(1)));
+                seen_put(stage.seen, cooldown_tag(node_id, epoch));
+                seen_put(stage.seen, cooldown_tag(node_id, epoch.wrapping_add(1)));
                 return ParagraphEmitOutcome::Fallback;
             }
         }
@@ -332,12 +311,8 @@ impl ParagraphGlyphCache {
         glyph_cmds: &mut GlyphCmdSink<'_>,
         upload: &mut FrameUploads<'_>,
     ) -> ParagraphEmitOutcome {
-        let slot = match idx {
-            Some(i) => i,
-            None => match pick_eviction_slot(&self.entries, stage.frame) {
-                Some(i) => i,
-                None => return ParagraphEmitOutcome::Fallback,
-            },
+        let Some(slot) = idx.or_else(|| pick_eviction_slot(&self.entries, stage.frame)) else {
+            return ParagraphEmitOutcome::Fallback;
         };
         let (text_draw, raster_rect, text_scale) = text;
         let lines = 0..text_draw.layout.line_count();
@@ -352,42 +327,40 @@ impl ParagraphGlyphCache {
             Some(&mut quad_ends),
             (stage.atlas, stage.masks, upload.stats),
         ) {
-            GlyphLineWrite::Ok(_) => {}
+            GlyphLineWrite::Ok => {}
             GlyphLineWrite::AtlasFull => return ParagraphEmitOutcome::AtlasFull,
             GlyphLineWrite::Unsupported => {
                 if let Some(i) = idx {
-                    self.entries[i] = None;
+                    self.clear_slot(i);
                 }
                 return ParagraphEmitOutcome::Fallback;
             }
         }
-        let Some(span) = stage
-            .arena
-            .place_staged(&upload.pipelines.device, staged_start)
-        else {
+        let atlas_generation = stage.atlas.generation();
+        let Some(run) = TextResources::place_retained_run(
+            stage.arena,
+            &upload.pipelines.device,
+            staged_start,
+            atlas_generation,
+            stage.frame,
+        ) else {
             if let Some(i) = idx {
-                self.entries[i] = None;
+                self.clear_slot(i);
             }
             return ParagraphEmitOutcome::Fallback;
         };
-        let atlas_generation = stage.atlas.generation();
         let entry = RetainedParagraph {
             node_id: text_draw.node_id,
             paint_hash,
             atlas_generation,
             last_frame: stage.frame,
             matched_once: false,
-            run: Rc::new(CachedGpuTextGlyphRun {
-                span,
-                atlas_generation,
-                last_frame: Cell::new(stage.frame),
-            }),
+            run,
             quad_ends,
             layout: text_draw.layout.clone(),
         };
         let vis = vis_y_bounds(draw.1, draw.2.offset[1], raster_rect.y);
-        let can_cull = text_draw.layout.glyphs_stay_within_lines()
-            && text_draw.spread() == InkSpread::default();
+        let can_cull = can_cull_lines(text_draw);
         let mut local_sink = GlyphCmdSink::new(glyph_cmds.cmds);
         emit_retained_line_run(
             &entry,
@@ -398,154 +371,179 @@ impl ParagraphGlyphCache {
             stage.atlas,
             &mut local_sink,
         );
-        self.entries[slot] = Some(entry);
+        self.set_slot(slot, entry);
         ParagraphEmitOutcome::Emitted
     }
+}
 
-    fn match_lines(
-        &mut self,
-        idx: usize,
-        text_draw: &TextDraw,
-        text_scale: f32,
-    ) -> (usize, Option<ShiftedSuffix>) {
-        let new_layout = &text_draw.layout;
-        let line_count = new_layout.line_count();
-        self.matches.clear();
-        self.matches.resize(line_count, 0);
-        let Some(entry) = self.entries[idx].as_ref() else {
-            return (0, None);
-        };
-        let old_count = entry.quad_ends.len();
-        let mut matched = 0usize;
-        let limit = old_count.min(line_count);
-        for (line_idx, matched_flag) in self.matches[..limit].iter_mut().enumerate() {
-            if new_layout.line_baseline(line_idx).to_bits()
-                == entry.layout.line_baseline(line_idx).to_bits()
-                && new_layout.line_matches_glyphs(line_idx, &entry.layout, line_idx)
-            {
-                *matched_flag = 1;
-                matched += 1;
-            }
-        }
-        let mut suffix: Option<ShiftedSuffix> = None;
-        if line_count != old_count
-            && text_draw.text_style.span_style.baseline_shift.is_none()
-            && new_layout.glyphs_stay_within_lines()
-            && entry.layout.glyphs_stay_within_lines()
+fn match_lines(
+    entry: &RetainedParagraph,
+    matches: &mut Vec<u8>,
+    text_draw: &TextDraw,
+    text_scale: f32,
+) -> (usize, Option<ShiftedSuffix>) {
+    let new_layout = &text_draw.layout;
+    let line_count = new_layout.line_count();
+    matches.clear();
+    matches.resize(line_count, 0);
+    let old_count = entry.quad_ends.len();
+    let mut matched = 0usize;
+    let limit = old_count.min(line_count);
+    for (line_idx, matched_flag) in matches[..limit].iter_mut().enumerate() {
+        if new_layout.line_baseline(line_idx).to_bits()
+            == entry.layout.line_baseline(line_idx).to_bits()
+            && new_layout.line_matches_glyphs(line_idx, &entry.layout, line_idx)
         {
-            let mut new_i = line_count;
-            let mut old_i = old_count;
-            while new_i > 0 && old_i > 0 {
-                new_i -= 1;
-                old_i -= 1;
-                if self.matches[new_i] != 0 {
-                    break;
-                }
-                let dy_px = whole::round_to_i32(new_layout.line_baseline(new_i) * text_scale)
-                    - whole::round_to_i32(entry.layout.line_baseline(old_i) * text_scale);
-                if let Some(prev) = suffix
-                    && prev.dy_px != dy_px
-                {
-                    break;
-                }
-                if !new_layout.line_matches_glyphs(new_i, &entry.layout, old_i) {
-                    break;
-                }
-                suffix = Some(ShiftedSuffix {
-                    new_start: new_i,
-                    old_start: old_i,
-                    dy_px,
-                });
-                matched += 1;
-            }
+            *matched_flag = 1;
+            matched += 1;
         }
-        (matched, suffix)
     }
-
-    fn emit_matched_plan(
-        &mut self,
-        (idx, suffix): (usize, Option<ShiftedSuffix>),
-        (text_draw, raster_rect, text_scale): (&TextDraw, Rect, f32),
-        (kind, scissor, viewport): (GlyphQuads, TargetRect, ViewportUniformParams),
-        stage: &mut GlyphStage<'_>,
-        (glyph_instances, glyph_cmds): (&mut GlyphInstances, &mut GlyphCmdSink<'_>),
-        upload: &mut FrameUploads<'_>,
-    ) -> ParagraphEmitOutcome {
-        let Some(entry) = self.entries[idx].as_ref() else {
-            return ParagraphEmitOutcome::Fallback;
-        };
-        let cmds_start = glyph_cmds.cmds.len();
-        let plain_start = glyph_instances.plain.len();
-        let mut local_sink = GlyphCmdSink::new(glyph_cmds.cmds);
-        let vis = vis_y_bounds(scissor, viewport.offset[1], raster_rect.y);
-        let can_cull = text_draw.layout.glyphs_stay_within_lines()
-            && text_draw.spread() == InkSpread::default();
-        entry.run.last_frame.set(stage.frame);
-        let count = match suffix {
-            Some(s) => s.new_start,
-            None => self.matches.len(),
-        };
-        let mut i = 0;
-        while i < count {
-            let kept = self.matches[i];
-            let mut j = i + 1;
-            while j < count && self.matches[j] == kept {
-                j += 1;
+    let mut suffix: Option<ShiftedSuffix> = None;
+    if line_count != old_count
+        && text_draw.text_style.span_style.baseline_shift.is_none()
+        && new_layout.glyphs_stay_within_lines()
+        && entry.layout.glyphs_stay_within_lines()
+    {
+        let mut new_i = line_count;
+        let mut old_i = old_count;
+        while new_i > 0 && old_i > 0 {
+            new_i -= 1;
+            old_i -= 1;
+            if matches[new_i] != 0 {
+                break;
             }
-            if kept != 0 {
-                emit_retained_line_run(
-                    entry,
-                    i..j,
-                    0,
-                    (raster_rect, text_scale, vis, can_cull),
-                    (kind, scissor, viewport),
-                    stage.atlas,
-                    &mut local_sink,
-                );
-            } else {
-                let visible = if can_cull {
-                    visible_lines(&text_draw.layout, i..j, text_scale, vis)
-                } else {
-                    i..j
-                };
-                if !visible.is_empty() {
-                    let outcome = emit_changed_lines(
-                        (text_draw, raster_rect, text_scale),
-                        visible,
-                        (scissor, viewport),
-                        stage,
-                        (glyph_instances, &mut local_sink),
-                        upload,
-                    );
-                    if !matches!(outcome, ParagraphEmitOutcome::Emitted) {
-                        glyph_cmds.cmds.truncate(cmds_start);
-                        glyph_instances.plain.truncate(plain_start);
-                        return outcome;
-                    }
-                }
+            let dy_px = whole::round_to_i32(new_layout.line_baseline(new_i) * text_scale)
+                - whole::round_to_i32(entry.layout.line_baseline(old_i) * text_scale);
+            if let Some(prev) = suffix
+                && prev.dy_px != dy_px
+            {
+                break;
             }
-            i = j;
+            if !new_layout.line_matches_glyphs(new_i, &entry.layout, old_i) {
+                break;
+            }
+            suffix = Some(ShiftedSuffix {
+                new_start: new_i,
+                old_start: old_i,
+                dy_px,
+            });
+            matched += 1;
         }
-        if let Some(s) = suffix {
-            let len = self.matches.len() - s.new_start;
+    }
+    (matched, suffix)
+}
+
+fn emit_matched_plan(
+    (entry, matches, suffix): (&RetainedParagraph, &[u8], Option<ShiftedSuffix>),
+    (text_draw, raster_rect, text_scale): (&TextDraw, Rect, f32),
+    (kind, scissor, viewport): (GlyphQuads, TargetRect, ViewportUniformParams),
+    stage: &mut GlyphStage<'_>,
+    (glyph_instances, glyph_cmds): (&mut GlyphInstances, &mut GlyphCmdSink<'_>),
+    upload: &mut FrameUploads<'_>,
+) -> ParagraphEmitOutcome {
+    let cmds_start = glyph_cmds.cmds.len();
+    let plain_start = glyph_instances.plain.len();
+    let mut local_sink = GlyphCmdSink::new(glyph_cmds.cmds);
+    let vis = vis_y_bounds(scissor, viewport.offset[1], raster_rect.y);
+    let can_cull = can_cull_lines(text_draw);
+    entry.run.last_frame.set(stage.frame);
+    let count = suffix.map_or(matches.len(), |s| s.new_start);
+    let mut i = 0;
+    while i < count {
+        let kept = matches[i];
+        let mut j = i + 1;
+        while j < count && matches[j] == kept {
+            j += 1;
+        }
+        if kept != 0 {
             emit_retained_line_run(
                 entry,
-                s.old_start..(s.old_start + len),
-                s.dy_px,
+                i..j,
+                0,
                 (raster_rect, text_scale, vis, can_cull),
                 (kind, scissor, viewport),
                 stage.atlas,
                 &mut local_sink,
             );
+        } else {
+            let visible = cull_lines(&text_draw.layout, i..j, text_scale, vis, can_cull);
+            if !visible.is_empty() {
+                let outcome = emit_changed_lines(
+                    (text_draw, raster_rect, text_scale),
+                    visible,
+                    (kind, scissor, viewport),
+                    stage,
+                    (glyph_instances, &mut local_sink),
+                    upload,
+                );
+                if !matches!(outcome, ParagraphEmitOutcome::Emitted) {
+                    glyph_cmds.cmds.truncate(cmds_start);
+                    glyph_instances.plain.truncate(plain_start);
+                    return outcome;
+                }
+            }
         }
-        ParagraphEmitOutcome::Emitted
+        i = j;
     }
+    if let Some(s) = suffix {
+        let len = matches.len() - s.new_start;
+        emit_retained_line_run(
+            entry,
+            s.old_start..(s.old_start + len),
+            s.dy_px,
+            (raster_rect, text_scale, vis, can_cull),
+            (kind, scissor, viewport),
+            stage.atlas,
+            &mut local_sink,
+        );
+    }
+    ParagraphEmitOutcome::Emitted
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn seen_contains(seen: &RecentHashes<4>, tag: u64) -> bool {
+    seen.contains(tag)
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn seen_put(seen: &mut RecentHashes<4>, tag: u64) {
+    seen.put(tag);
+}
+
+fn probe_admits(
+    seen: &mut RecentHashes<4>,
+    node_id: NodeId,
+    paint_hash: u64,
+    layout: &TextLayout,
+    frame: u64,
+) -> bool {
+    let count = layout.line_count();
+    if count == 0 {
+        return false;
+    }
+    let prev_tag = mix64(frame.wrapping_sub(1));
+    let curr_tag = mix64(frame);
+    let node_paint = mix64(node_id.0 as u64) ^ paint_hash.rotate_left(17);
+    let lines = [0, count / 2, count - 1];
+    let mut hits = 0u8;
+    for (slot, line) in lines.into_iter().enumerate() {
+        let base = node_paint ^ mix64(layout.line_fingerprint(line) ^ (slot as u64));
+        if seen_contains(seen, base ^ prev_tag) {
+            hits += 1;
+        }
+        seen_put(seen, base ^ curr_tag);
+    }
+    hits >= if count <= 2 { 1 } else { 2 }
+}
+
+fn can_cull_lines(text_draw: &TextDraw) -> bool {
+    text_draw.layout.glyphs_stay_within_lines() && text_draw.spread() == InkSpread::default()
 }
 
 fn emit_changed_lines(
     (text_draw, raster_rect, text_scale): (&TextDraw, Rect, f32),
     lines: Range<usize>,
-    (scissor, viewport): (TargetRect, ViewportUniformParams),
+    (kind, scissor, viewport): (GlyphQuads, TargetRect, ViewportUniformParams),
     stage: &mut GlyphStage<'_>,
     (glyph_instances, sink): (&mut GlyphInstances, &mut GlyphCmdSink<'_>),
     upload: &mut FrameUploads<'_>,
@@ -560,19 +558,14 @@ fn emit_changed_lines(
         None,
         (stage.atlas, stage.masks, upload.stats),
     ) {
-        GlyphLineWrite::Ok(bounds) => {
+        GlyphLineWrite::Ok => {
             let end = glyph_instances.plain.len();
             if end > start {
-                let mut extent = GlyphExtent::EMPTY;
-                extent.add(bounds.at(origin));
-                let shared_kind = GlyphQuads::plain_at(
-                    [origin[0], origin[1], origin[0], origin[1]],
-                    viewport.offset,
-                );
-                record_shared_glyph_cmd(
+                push_shared_glyph_cmd(
                     stage.atlas,
-                    (start..end, shared_kind),
-                    (SharedGlyphScissor::Clipped(extent, scissor), viewport),
+                    (start..end, kind),
+                    (Some(scissor), scissor),
+                    &viewport.transform,
                     sink,
                 );
             }
@@ -583,7 +576,6 @@ fn emit_changed_lines(
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn mix64(x: u64) -> u64 {
     let x = x.wrapping_mul(MIX);
     (x ^ (x >> 32)).wrapping_mul(MIX)
@@ -628,13 +620,16 @@ fn vis_y_bounds(scissor: TargetRect, offset_y: f32, origin_y: f32) -> (f32, f32)
     )
 }
 
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn visible_lines(
+fn cull_lines(
     layout: &TextLayout,
     range: Range<usize>,
     text_scale: f32,
     (vis_top, vis_bot): (f32, f32),
+    can_cull: bool,
 ) -> Range<usize> {
+    if !can_cull {
+        return range;
+    }
     const PAD: f32 = 2.0;
     let mut start = range.start;
     while start < range.end && layout.line_bottom(start) * text_scale + PAD <= vis_top {
@@ -657,16 +652,13 @@ fn emit_retained_line_run(
     atlas: &TextGlyphAtlas,
     sink: &mut GlyphCmdSink<'_>,
 ) {
-    let visible = if can_cull {
-        visible_lines(
-            &entry.layout,
-            lines,
-            text_scale,
-            (vis.0 - dy_px as f32, vis.1 - dy_px as f32),
-        )
-    } else {
-        lines
-    };
+    let visible = cull_lines(
+        &entry.layout,
+        lines,
+        text_scale,
+        (vis.0 - dy_px as f32, vis.1 - dy_px as f32),
+        can_cull,
+    );
     if visible.is_empty() {
         return;
     }
@@ -684,14 +676,14 @@ fn emit_retained_line_run(
         y: raster_rect.y + dy_px as f32,
         ..raster_rect
     };
-    sink.cmds.push(GlyphDrawCmd::retained_range(
+    GlyphDrawCmd::push_retained(
+        sink.cmds,
         (
             Rc::clone(&entry.run),
             (span_start + q_start)..(span_start + q_end),
-            TextResources::retained_glyph_viewport(viewport, shifted_rect),
-            kind == GlyphQuads::Aligned,
+            kind,
         ),
-        scissor,
-        atlas.bind_group(viewport.transform),
-    ));
+        (viewport, shifted_rect, scissor),
+        atlas,
+    );
 }
