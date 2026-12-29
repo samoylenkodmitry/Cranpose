@@ -175,7 +175,7 @@ fn a_finger_on_the_time_line_seeks_one_time_when_it_lets_go() {
         pass(&mut robot, 1);
     }
     assert!(robot.find_by_text("1:15 / 1:40").exists(), "the held place");
-    assert_eq!(film.seeks(), [], "a held place loads nothing");
+    assert!(film.seeks().is_empty(), "a held place loads nothing");
     robot.mouse_up();
     pass(&mut robot, 30);
     let seeks = film.seeks();
