@@ -27,6 +27,14 @@
 # store makes one a few times in its first thousands of frames: v0.34.0 does
 # so within 60 frames of a warm-up of 280, 340 or 500 frames.
 #
+# The peak_malloc spread of patchwork-t17 is the idle strings that wait when its
+# busiest frame begins. Frame 63 shows 1,257 texts more than the frame before
+# and takes the room of the strings that texts gave up: 483 waited at 804c19f7a,
+# the commit of the budget, and 359 at 91cfe0285, from the same texts. The scene
+# holds given-up strings for the first 60 frames of a start, and how many of them
+# are free when it lets go follows from its caches. None of the other 59 frames
+# allocates more at 91cfe0285.
+#
 # Measured on samarch (x86-64 Linux, glibc 2.44, valgrind 3.25.1), main
 # 2fc547b0d, three runs.
 # The rows of wall-t20, patchwork-t17, gauntlet-t16, gauntlet-t12, feed,
@@ -466,7 +474,7 @@ patchwork-t17    realloc                     13.94       0.00
 patchwork-t17    live                        11.82       0.00
 patchwork-t17    copied                     191401          0
 patchwork-t17    realloc_bytes                5493          0
-patchwork-t17    peak_malloc              10920.00       0.00
+patchwork-t17    peak_malloc              10920.00     124.00
 patchwork-t17    instructions          62959488.37     760.53
 patchwork-t11-present malloc               1867.18       0.45
 patchwork-t11-present realloc                29.92       0.15
