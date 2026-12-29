@@ -1104,7 +1104,9 @@ buffer, `BakedCommands`, the list of the submission and the end of the
 submission: 15 copies for each encoder. The fork keeps it in one `Box` from
 the first command until the GPU has run them (`device/encoders_in_flight.rs`).
 A submission of up to two encoders needs no list on the heap, so the count of
-allocations stays the same.
+allocations stays the same. The crate `wgpu` has a recursion limit of 256: its
+check that `CoreQueue` is `Send` goes through these types, one level more than
+the default allows.
 
 ### A frame of several command buffers is one submission
 
