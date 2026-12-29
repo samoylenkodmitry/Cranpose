@@ -118,8 +118,14 @@ impl Paintings {
     }
 
     pub(crate) fn remove_nodes(&mut self, nodes: &[NodeId]) {
-        self.job
-            .take_if(|job| nodes.binary_search(&job.ask.node).is_ok());
+        let removed = |node: NodeId| nodes.binary_search(&node).is_ok();
+        self.job.take_if(|job| removed(job.ask.node));
+        self.painted.retain(|painted| !removed(painted.node));
+    }
+
+    // The keys of the last pictures.
+    pub(crate) fn pictures(&self) -> impl Iterator<Item = &LayerRasterCacheKey> {
+        self.painted.iter().map(|painted| &painted.key)
     }
 
     // The bytes of the picture at work. The layer cache counts its source.

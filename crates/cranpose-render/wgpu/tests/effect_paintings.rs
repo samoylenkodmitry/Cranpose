@@ -242,6 +242,44 @@ fn an_earlier_picture_keeps_its_size_and_place() {
     assert_same("at the new size", &whole, &window.picture());
 }
 
+// The rest of a layer whose page goes on.
+#[derive(Clone, Copy, Debug)]
+enum Rest {
+    Long,
+    // The host lets idle memory go in it.
+    Trimmed,
+}
+
+#[test]
+fn a_layer_that_changes_after_a_rest_shows_its_earlier_picture() {
+    let _lock = support::gpu_test_lock();
+    for (page, rest) in [
+        (Page::Space, Rest::Long),
+        (Page::Space, Rest::Trimmed),
+        (Page::Tail, Rest::Long),
+    ] {
+        let mut window = Window::open((page, Weight::Slow, 1.0));
+        window.settle();
+        let turns: u8 = match rest {
+            Rest::Long => 150,
+            Rest::Trimmed => 3,
+        };
+        // The frames draw the layer from a picture kept around it.
+        for turn in (0..turns).rev() {
+            window.set(&AWAY, f32::from(turn));
+            assert!(window.frame(), "the page moves in each frame");
+        }
+        if matches!(rest, Rest::Trimmed) {
+            window.shell.renderer().release_idle_memory(false);
+        }
+        let before = window.picture();
+        window.set(&PHASE, 5.0);
+        assert!(window.frame(), "the page draws the change");
+        let told = format!("{page:?} after a rest: {rest:?}");
+        assert_same(&told, &before, &window.picture());
+    }
+}
+
 #[test]
 fn a_capture_while_a_painting_runs_is_complete() {
     let _lock = support::gpu_test_lock();

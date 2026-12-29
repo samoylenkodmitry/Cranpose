@@ -503,6 +503,14 @@ impl LayerCache {
     // down to the idle floor.
     pub(crate) fn end_frame(&mut self) {
         self.end_waiting_frame();
+        // A frame that takes a layer from a picture kept around it reads none of
+        // the paintings inside. Without its last one a layer that changes shows
+        // its bare content until the GPU has painted the next.
+        for picture in self.paintings.pictures() {
+            if let Some(entry) = self.entries.get_mut(picture) {
+                entry.used = self.frame;
+            }
+        }
         self.frame += 1;
         let oldest_kept = self.frame.saturating_sub(self.idle_frames);
         while self.ledger.bytes > self.idle_floor
