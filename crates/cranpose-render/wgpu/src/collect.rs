@@ -11,7 +11,7 @@ use cranpose_render_common::{
     space::SeenDoor,
 };
 use cranpose_ui_graphics::{
-    BlendMode, GraphicsLayer, Point, Rect, opaque_resting_liquid_glass,
+    BlendMode, GraphicsLayer, Point, Rect,
     space::{Camera, Light, MeshSurface, Multisample},
 };
 use smallvec::SmallVec;
@@ -40,15 +40,18 @@ mod rounded_clip_corners;
 mod shown;
 mod space_children;
 mod walk_light;
-use backdrop_space::{push_backdrop_child, push_backdrop_layer, resting_glass_effects};
+use backdrop_space::{
+    is_empty_opaque_resting_glass_graphics, push_backdrop_child, push_backdrop_layer,
+    resting_glass_effects,
+};
 pub(crate) use child_extras::{ChildExtras, ExtrasIndex};
 use even_transform::{AFFINE_TOLERANCE, placed_translation};
 pub(crate) use even_transform::{direct_translation, similarity_scale, uniform_scale_translation};
 use in_place::can_draw_in_place;
 pub(crate) use in_place::in_place_content_scale;
 use isolated_rounding::{isolated_rounding, rounded_content_key};
-use layer_motion::HeldRaster;
 pub(crate) use layer_motion::LayerMotion;
+use layer_motion::{HeldRaster, content_key, surface_cache_policy};
 use owned_leaf::{LeafSnap, collect_inline, collect_owned_leaf};
 use painted::{collect_painted, paint_key, surface_paint};
 use push_content::{assign_shadow_anchor, push_content};
@@ -62,12 +65,13 @@ use rigid_snap::{
 };
 use rounded_clip_corners::{CornerCut, corner_cut, rounded_clip_for_layer};
 use shown::{
-    Drawn, ShownSpace, clipped_away, isolated_clipped_away, record_drawn, record_hidden,
-    surface_space,
+    Drawn, ShownSpace, clipped_away, enter_shown_clip, hidden_child_result, isolated_clipped_away,
+    leave_shown_clip, record_drawn, record_hidden, surface_space,
 };
-pub(crate) use shown::{ShownArea, ShownRecord, ShownSink};
 use space_children::collect_space_children;
 use walk_light::WalkLight;
+
+pub(crate) use crate::target_state::ShownSink;
 
 /// An isolated child composited into its parent at `z_index`: its content is
 /// rendered into its own texture, then drawn with `transform`, `alpha`,
@@ -339,23 +343,6 @@ pub(crate) fn collect_overlay(
     )
 }
 
-/// The key of what `layer` draws. A layer whose content changed in update
-/// `update` and in the one before gets a key of this update alone instead
-/// of a hash of its content: the content is new, so the cache treats it as
-/// it treats content that changes, without the hashing.
-fn content_key(layer: LayerRef<'_>, translated: bool, update: SceneUpdate) -> u64 {
-    const CHURN_SALT: u64 = 0x6a09_e667_f3bc_c909;
-    if layer.content_churns(update) {
-        let number = u64::from(update.since(SceneUpdate::default()));
-        return number.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ CHURN_SALT;
-    }
-    if translated {
-        layer.translated_target_content_hash()
-    } else {
-        layer.target_content_hash()
-    }
-}
-
 // The content of the layer of `visit`, walked under `settings` from the
 // origin of a surface of its own, translated or not, its shapes cut by
 // `rounding`, into a layer beneath `parent`, and whether it draws text or an
@@ -376,10 +363,15 @@ fn surface_content(
         settings,
         cull: None,
     };
+    let saved_clip = parent.shown().map(ShownSink::widen_clip_for_surface);
     let mut content = parent.open_child();
     let has_pixel_sensitive_subtree =
         collect_into(visit, motion, &context, LayerClip::OfLayer, &mut content);
-    (content.close(), has_pixel_sensitive_subtree)
+    let layer = content.close();
+    if let Some(saved) = saved_clip {
+        leave_shown_clip(saved, parent);
+    }
+    (layer, has_pixel_sensitive_subtree)
 }
 
 // Pushes into `parent` the child that draws `layer` through a surface of its
@@ -401,7 +393,11 @@ fn isolated_child(
     let translated = context.translated || layer.translated_content_context();
     let mut filter = None;
     let (paint, alpha) = surface_paint(visit, around, &mut filter);
-    let content_hash = content_key(layer, translated, context.settings.update) ^ paint_key(paint);
+    let content_hash = content_key(
+        layer,
+        ContentMotion::from(translated),
+        context.settings.update,
+    ) ^ paint_key(paint);
     let cache_policy = surface_cache_policy(layer, mesh.as_ref());
     let nominal_scale = layer_uniform_scale(graphics);
     let held = motion.held_raster(
@@ -486,21 +482,10 @@ fn isolated_child(
     has_pixel_sensitive_subtree
 }
 
-// Mesh surfaces always render offscreen before the 3D pass reads them, so
-// keeping their 2D texture avoids re-rendering static UI when the mesh or
-// camera animates.
-fn surface_cache_policy(layer: LayerRef<'_>, mesh: Option<&MeshChildren>) -> CachePolicy {
-    let policy = layer.cache_policy();
-    if mesh.is_some() && !policy.keeps_pixels() {
-        CachePolicy::Auto
-    } else {
-        policy
-    }
-}
-
 #[derive(Clone, Copy)]
 enum LayerClip {
     OfLayer,
+    Rounded,
     Applied,
 }
 
@@ -541,6 +526,40 @@ fn content_context_for<'s>(visit: &Visit<'_>, context: &WalkContext<'s>) -> Cont
     }
 }
 
+#[inline]
+fn translated_anchor(visit: &Visit<'_>, context: &WalkContext<'_>) -> Option<SnapAnchor> {
+    if context.snap_anchor.is_some() {
+        context.snap_anchor
+    } else if !context.translated && visit.layer.translated_content_context() {
+        let layer_bounds = visit.bounds.translate(context.offset.x, context.offset.y);
+        boundary_anchor(visit.layer, ContentMotion::Still, layer_bounds)
+    } else {
+        None
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn collect_with_shown_clip(
+    (visit, own_clip): (&Visit<'_>, Option<Rect>),
+    motion: &mut LayerMotion,
+    (visual_clip, rounding): (Option<Rect>, Option<ClipRounding>),
+    context: &WalkContext<'_>,
+    out: &mut SceneWriter<'_, '_>,
+) -> bool {
+    let saved = own_clip.and_then(|clip| enter_shown_clip(clip, context, out));
+    let clipped = WalkContext {
+        visual_clip,
+        rounding,
+        ..*context
+    };
+    let pixel_sensitive = collect_content(visit, motion, &clipped, LayerClip::Applied, out);
+    if let Some(saved) = saved {
+        leave_shown_clip(saved, out);
+    }
+    pixel_sensitive
+}
+
 // Collects what the layer of `visit` draws in place under the paint of
 // `context`, which holds the paint of the layer itself.
 fn collect_content(
@@ -550,35 +569,44 @@ fn collect_content(
     clip_mode: LayerClip,
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
-    let layer = visit.layer;
     let (visual_clip, rounding) = match clip_mode {
-        LayerClip::Applied => (context.visual_clip, context.rounding),
-        LayerClip::OfLayer => {
-            if let Some(own_clip) = visit
-                .visual_clip()
-                .map(|clip| clip.translate(context.offset.x, context.offset.y))
-            {
-                (
-                    resolve_clip(context.visual_clip, Some(own_clip)),
-                    rounding_within(Some(own_clip), context),
-                )
-            } else {
-                (context.visual_clip, context.rounding)
-            }
+        LayerClip::Rounded if context.settings.shown.is_some() => {
+            return collect_with_shown_clip(
+                (visit, context.rounding.map(|rounding| rounding.rect)),
+                motion,
+                (context.visual_clip, context.rounding),
+                context,
+                out,
+            );
         }
+        LayerClip::Applied | LayerClip::Rounded => (context.visual_clip, context.rounding),
+        LayerClip::OfLayer => match visit
+            .visual_clip()
+            .map(|clip| clip.translate(context.offset.x, context.offset.y))
+        {
+            Some(own_clip) => {
+                let visual_clip = resolve_clip(context.visual_clip, Some(own_clip));
+                let rounding = rounding_within(Some(own_clip), context);
+                if context.settings.shown.is_some() {
+                    return collect_with_shown_clip(
+                        (visit, Some(own_clip)),
+                        motion,
+                        (visual_clip, rounding),
+                        context,
+                        out,
+                    );
+                }
+                (visual_clip, rounding)
+            }
+            None => (context.visual_clip, context.rounding),
+        },
     };
+    let layer = visit.layer;
     if visual_clip.is_some_and(|clip| clip.is_empty()) {
         return context.settings.wants_pixel_sensitive && layer_has_pixel_sensitive_subtree(layer);
     }
     let translated = context.translated || layer.translated_content_context();
-    let translated_anchor = if context.snap_anchor.is_some() {
-        context.snap_anchor
-    } else if !context.translated && layer.translated_content_context() {
-        let layer_bounds = visit.bounds.translate(context.offset.x, context.offset.y);
-        boundary_anchor(layer, ContentMotion::Still, layer_bounds)
-    } else {
-        None
-    };
+    let translated_anchor = translated_anchor(visit, context);
     let child_context = WalkContext {
         offset: context.offset,
         visual_clip,
@@ -730,23 +758,6 @@ fn is_hidden_transparent_graphics(graphics: &GraphicsLayer) -> bool {
         .is_some_and(|(alpha, blend)| alpha == 0.0 && blend == BlendMode::SrcOver)
 }
 
-fn is_empty_opaque_resting_glass_graphics(child: LayerRef<'_>, graphics: &GraphicsLayer) -> bool {
-    child.items().next().is_none()
-        && graphics
-            .backdrop_effect
-            .as_ref()
-            .is_some_and(|effect| opaque_resting_liquid_glass(effect).is_some())
-}
-
-fn hidden_child_result(
-    child: LayerRef<'_>,
-    context: &WalkContext<'_>,
-    out: &mut SceneWriter<'_, '_>,
-) -> bool {
-    record_hidden(child, context, out);
-    context.settings.wants_pixel_sensitive && layer_has_pixel_sensitive_subtree(child)
-}
-
 fn child_clip_context<'s>(
     visit: &Visit<'_>,
     child_offset: Point,
@@ -768,7 +779,7 @@ fn child_clip_context<'s>(
                     cull,
                     ..*context
                 },
-                LayerClip::Applied,
+                LayerClip::Rounded,
             )
         }
         None => (
@@ -790,6 +801,37 @@ enum ChildGraphics {
     Custom,
 }
 
+#[inline(never)]
+fn collect_custom_direct_child(
+    visit: &Visit<'_>,
+    motion: &mut LayerMotion,
+    (context, cull, radius): (&WalkContext<'_>, Option<&Cull<'_>>, Option<f32>),
+    (child_offset, child_bounds, child_anchor): (Point, Rect, Option<SnapAnchor>),
+    out: &mut SceneWriter<'_, '_>,
+) -> bool {
+    let child = visit.layer;
+    let shadows_from = out.bank().shadow_mark();
+    if layer_casts_shadow(visit.graphics) {
+        push_direct_layer_shadow(
+            child,
+            (child_offset, child_bounds),
+            child_anchor,
+            context,
+            out.bank(),
+        );
+    }
+    record_drawn(child, context, Drawn::InPlace(shadows_from), out);
+    let (child_context, clip_mode) =
+        child_clip_context(visit, child_offset, child_anchor, (context, cull, radius));
+    if visit.graphics.backdrop_effect.is_some() {
+        push_backdrop_layer(child, child_offset, &child_context, out);
+    }
+    if paints_content(visit.graphics) {
+        return collect_painted(visit, motion, &child_context, clip_mode, out);
+    }
+    collect_content(visit, motion, &child_context, clip_mode, out)
+}
+
 fn collect_direct_child(
     visit: &Visit<'_>,
     kind: ChildGraphics,
@@ -797,8 +839,7 @@ fn collect_direct_child(
     (context, cull, translation, radius): (&WalkContext<'_>, Option<&Cull<'_>>, Point, Option<f32>),
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
-    let child = visit.layer;
-    let custom = kind == ChildGraphics::Custom;
+    let (child, custom) = (visit.layer, kind == ChildGraphics::Custom);
     if custom && is_empty_opaque_resting_glass_graphics(child, visit.graphics) {
         return collect_isolated_child(visit, motion, context, None, out);
     }
@@ -813,35 +854,23 @@ fn collect_direct_child(
     let child_anchor = context
         .snap_anchor
         .or_else(|| context.translated.then(|| rigid_snap_anchor(child_bounds)));
-    let shadows_from = out.bank().shadow_mark();
-    if custom && layer_casts_shadow(visit.graphics) {
-        push_direct_layer_shadow(
-            child,
-            (child_offset, child_bounds),
-            child_anchor,
-            context,
-            out.bank(),
-        );
+    if !custom {
+        record_drawn(child, context, Drawn::DirectAt(child_offset), out);
+        let child_context = WalkContext {
+            offset: child_offset,
+            snap_anchor: child_anchor,
+            cull,
+            ..*context
+        };
+        return collect_content(visit, motion, &child_context, LayerClip::OfLayer, out);
     }
-    record_drawn(
-        child,
-        context,
-        Drawn::InPlace {
-            shadows: shadows_from,
-            direct_offset: (!custom).then_some(child_offset),
-        },
+    collect_custom_direct_child(
+        visit,
+        motion,
+        (context, cull, radius),
+        (child_offset, child_bounds, child_anchor),
         out,
-    );
-    let (child_context, clip_mode) =
-        child_clip_context(visit, child_offset, child_anchor, (context, cull, radius));
-    if custom && visit.graphics.backdrop_effect.is_some() {
-        push_backdrop_layer(child, child_offset, &child_context, out);
-    }
-    if custom && paints_content(visit.graphics) {
-        collect_painted(visit, motion, &child_context, clip_mode, out)
-    } else {
-        collect_content(visit, motion, &child_context, clip_mode, out)
-    }
+    )
 }
 
 fn collect_child(
@@ -957,10 +986,7 @@ fn collect_isolated_child(
     // A surface whose content's walk recorded how it drew each record draws
     // as in place does: a change beneath it changes what it changes there.
     let drawn = match shown {
-        Some(_) => Drawn::InPlace {
-            shadows: shadows_before,
-            direct_offset: None,
-        },
+        Some(_) => Drawn::Isolated(shadows_before),
         None => Drawn::Composite(shadows_before),
     };
     record_drawn(child, context, drawn, out);

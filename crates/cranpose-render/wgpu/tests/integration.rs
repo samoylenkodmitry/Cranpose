@@ -30,6 +30,7 @@ mod capture_culling;
 mod chunk_across_glyphs;
 mod chunk_across_overlays;
 mod clipped_fills;
+mod clipped_neighbor_damage;
 mod clipped_out_layer;
 mod clipped_text_batching;
 mod coalesced_render_passes;

@@ -315,7 +315,7 @@ impl ShownChunks {
         }
     }
 
-    pub(crate) fn remove_written(&mut self, shown: &[crate::collect::ShownRecord]) {
+    pub(crate) fn remove_written(&mut self, shown: &[crate::target_state::ShownRecord]) {
         for record in shown {
             if self.may_hold(record.record) {
                 self.remove_present(record.record);

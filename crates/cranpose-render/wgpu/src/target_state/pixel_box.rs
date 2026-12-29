@@ -7,15 +7,18 @@ use cranpose_ui_graphics::Rect;
 use super::TargetSetting;
 use crate::frame::{DamageRects, DeviceRect, MAX_DAMAGE_RECTS};
 
+// Maximum device-pixel shift `snap_delta_for_anchor` can apply to a clip
+// (`SNAP_UP_WITHIN = 0.53125` px plus float rounding slack).
+pub(crate) const SNAP_CLIP_MARGIN: f32 = 0.5625;
+
 const _: () = assert!(
     MAX_DAMAGE_RECTS <= 32,
     "a bit of `NearParts` names each part"
 );
-
 // The pixels a record's area takes in a target, whole pixels from the
 // first to past the last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct PixelBox {
+pub(crate) struct PixelBox {
     pub(super) x0: u16,
     pub(super) y0: u16,
     pub(super) x1: u16,
@@ -26,7 +29,7 @@ pub(super) struct PixelBox {
 // `margin` of pixels past a rect all around, in a window `width` by `height`
 // pixels, clamped to 65,535.
 #[derive(Clone, Copy)]
-pub(super) struct PixelGrid {
+pub(crate) struct PixelGrid {
     scale: f32,
     margin: f32,
     width: f32,
@@ -65,11 +68,18 @@ impl PixelGrid {
 }
 
 impl PixelBox {
-    pub(super) const EMPTY: Self = Self {
+    pub(crate) const EMPTY: Self = Self {
         x0: u16::MAX,
         y0: u16::MAX,
         x1: 0,
         y1: 0,
+    };
+
+    pub(crate) const ALL: Self = Self {
+        x0: 0,
+        y0: 0,
+        x1: u16::MAX,
+        y1: u16::MAX,
     };
 
     // The box of what the target drew nothing of: it overlaps no part of a region.
@@ -87,9 +97,10 @@ impl PixelBox {
         x1: MOST_PIXEL,
         y1: MOST_PIXEL,
     };
-
     // The pixels of `grid` that `rect`, in logical units, may touch; `None`
     // when it touches none.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn of(rect: Rect, grid: PixelGrid) -> Option<Self> {
         let PixelGrid {
             scale,
@@ -124,6 +135,16 @@ impl PixelBox {
         (y0 < y1).then_some(Self { x0, y0, x1, y1 })
     }
 
+    // The pixels of `grid` inside a hard rectangular clip `rect` widened by
+    // `margin` device pixels on each side (0.0 for direct clips; rigid-snap
+    // margin for isolated surfaces and backdrops whose clip shifts on snap).
+    pub(crate) fn of_clip(rect: Rect, margin: f32, grid: PixelGrid) -> Option<Self> {
+        if !(rect.width > 0.0 && rect.height > 0.0) {
+            return None;
+        }
+        Self::of(rect, PixelGrid { margin, ..grid })
+    }
+
     // Whole pixel range covering `rect` so integer overlap matches
     // `rect.intersect(box.rect()).is_some()` for every valid `PixelBox`.
     pub(super) fn covering_device(rect: DeviceRect) -> Option<Self> {
@@ -151,7 +172,21 @@ impl PixelBox {
         }
     }
 
-    pub(super) fn intersect(self, other: Self) -> Option<Self> {
+    #[inline]
+    pub(super) fn widen_one(self, grid: PixelGrid) -> Self {
+        if self.x0 >= self.x1 || self.y0 >= self.y1 {
+            return self;
+        }
+        Self {
+            x0: self.x0.saturating_sub(1),
+            y0: self.y0.saturating_sub(1),
+            x1: self.x1.saturating_add(1).min(grid.width_u16),
+            y1: self.y1.saturating_add(1).min(grid.height_u16),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn intersect(self, other: Self) -> Option<Self> {
         let x0 = self.x0.max(other.x0);
         let y0 = self.y0.max(other.y0);
         let x1 = self.x1.min(other.x1);

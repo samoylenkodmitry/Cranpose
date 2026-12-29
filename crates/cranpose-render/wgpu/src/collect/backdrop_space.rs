@@ -19,6 +19,18 @@ use crate::{
     scenes::{SceneWriter, ShadowMark},
 };
 
+#[inline]
+pub(super) fn is_empty_opaque_resting_glass_graphics(
+    child: LayerRef<'_>,
+    graphics: &GraphicsLayer,
+) -> bool {
+    child.items().next().is_none()
+        && graphics
+            .backdrop_effect
+            .as_ref()
+            .is_some_and(|effect| opaque_resting_liquid_glass(effect).is_some())
+}
+
 #[inline(never)]
 pub(super) fn push_backdrop_layer(
     layer: LayerRef<'_>,

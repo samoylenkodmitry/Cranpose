@@ -4,8 +4,6 @@
 // clipped and unclipped text) repaints partial updates byte-for-byte equal to
 // fresh whole-window draws across integer and fractional display scales.
 
-use std::time::Duration;
-
 use cranpose_app_shell::AppShell;
 use cranpose_core::{MutableState, location_key, mutableStateOf, remember};
 use cranpose_render_wgpu::{RenderStatsSnapshot, WgpuRenderer};
@@ -15,24 +13,16 @@ use cranpose_ui::{
 };
 use cranpose_ui_graphics::{ImageBitmap, RoundedCornerShape};
 
-use crate::support;
+use crate::support::{
+    self,
+    page_pair::{
+        KeptFrameMode, SWAPCHAIN_PARITY_FORMAT, SWAPCHAIN_PARITY_FRAME, SwapchainParityTargets,
+    },
+};
 
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const FRAME: Duration = Duration::from_nanos(16_666_667);
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 320;
 const SCALES: [(f32, u32, u32); 2] = [(1.0, WIDTH, HEIGHT), (1.5, 480, 480)];
-
-const TARGET_USAGES: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT
-    .union(wgpu::TextureUsages::COPY_SRC)
-    .union(wgpu::TextureUsages::COPY_DST)
-    .union(wgpu::TextureUsages::TEXTURE_BINDING);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FrameMode {
-    Fresh,
-    Kept,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct MixedPageState {
@@ -208,22 +198,17 @@ fn mixed_damage_page(state: MixedPageState, still_image: ImageBitmap, mixed_imag
 struct MixedCutHarness {
     shell: AppShell<WgpuRenderer>,
     state: MixedPageState,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    kept: (wgpu::Texture, wgpu::TextureView),
-    fresh: (wgpu::Texture, wgpu::TextureView),
-    buffer_width: u32,
+    targets: SwapchainParityTargets,
     whole_pixels: u64,
 }
 
 impl MixedCutHarness {
     fn new(renderer: WgpuRenderer, (scale, buffer_width, buffer_height): (f32, u32, u32)) -> Self {
-        let device = renderer.try_device().expect("device").clone();
-        let queue = renderer.try_queue_for_tests().expect("queue").clone();
-        let kept =
-            support::render_target(&device, buffer_width, buffer_height, FORMAT, TARGET_USAGES);
-        let fresh =
-            support::render_target(&device, buffer_width, buffer_height, FORMAT, TARGET_USAGES);
+        let targets = SwapchainParityTargets::new(
+            &renderer,
+            (buffer_width, buffer_height),
+            SWAPCHAIN_PARITY_FORMAT,
+        );
         let still_image = make_bitmap([220, 90, 50, 255]);
         let mixed_image = make_bitmap([55, 165, 225, 255]);
         let slot = std::rc::Rc::new(std::cell::Cell::new(None::<MixedPageState>));
@@ -248,56 +233,37 @@ impl MixedCutHarness {
         Self {
             shell,
             state,
-            device,
-            queue,
-            kept,
-            fresh,
-            buffer_width,
+            targets,
             whole_pixels: u64::from(buffer_width) * u64::from(buffer_height),
         }
     }
 
-    fn draw_and_compare(&mut self, label: &str, mode: FrameMode) -> RenderStatsSnapshot {
-        self.shell.update_after_exact_interval(FRAME);
-        let kept = mode == FrameMode::Kept;
-        support::draw_settled(self.shell.renderer(), |renderer| {
-            renderer.render_swapchain_image_for_tests(&self.kept.0, &self.kept.1, 0, 1, kept)
-        })
-        .expect("kept frame renders");
-        let stats = self
-            .shell
-            .renderer()
-            .last_frame_stats()
-            .expect("frame statistics");
-        let kept_pixels = support::read_texture(&self.device, &self.queue, &self.kept.0);
-
-        support::render_drawn(self.shell.renderer(), &self.fresh.0, &self.fresh.1)
-            .expect("fresh frame renders");
-        let fresh_pixels = support::read_texture(&self.device, &self.queue, &self.fresh.0);
-        support::assert_same_bytes(label, self.buffer_width, &kept_pixels, &fresh_pixels);
-        stats
+    fn draw_and_compare(&mut self, label: &str, mode: KeptFrameMode) -> RenderStatsSnapshot {
+        self.targets
+            .draw_and_compare(&mut self.shell, SWAPCHAIN_PARITY_FRAME, label, mode)
     }
 }
 
 #[test]
 fn window_cut_plain_and_mixed_damage_regions_match_fresh_frames() {
     for (scale, buffer_width, buffer_height) in SCALES {
-        let Some((_lock, renderer)) = support::headless_renderer_parts_with_display_format(FORMAT)
-            .map_err(|err| eprintln!("skipping (headless WGPU init failed): {err}"))
-            .ok()
+        let Some((_lock, renderer)) =
+            support::headless_renderer_parts_with_display_format(SWAPCHAIN_PARITY_FORMAT)
+                .map_err(|err| eprintln!("skipping (headless WGPU init failed): {err}"))
+                .ok()
         else {
             return;
         };
         let mut harness = MixedCutHarness::new(renderer, (scale, buffer_width, buffer_height));
 
-        harness.draw_and_compare(&format!("scale {scale} initial"), FrameMode::Fresh);
+        harness.draw_and_compare(&format!("scale {scale} initial"), KeptFrameMode::Fresh);
 
         // Single plain region changes (one damage rect, non-overlapping composites cleared).
         harness.shell.debug_enter_app_context(|| {
             harness.state.plain_a.set(1);
         });
         let single_plain =
-            harness.draw_and_compare(&format!("scale {scale} single plain"), FrameMode::Kept);
+            harness.draw_and_compare(&format!("scale {scale} single plain"), KeptFrameMode::Kept);
         assert!(
             single_plain.repainted_pixels < harness.whole_pixels,
             "scale {scale}: single plain update should repaint partially, got {} / {}",
@@ -310,8 +276,10 @@ fn window_cut_plain_and_mixed_damage_regions_match_fresh_frames() {
             harness.state.plain_a.set(2);
             harness.state.plain_b.set(1);
         });
-        let two_plain =
-            harness.draw_and_compare(&format!("scale {scale} two plain cuts"), FrameMode::Kept);
+        let two_plain = harness.draw_and_compare(
+            &format!("scale {scale} two plain cuts"),
+            KeptFrameMode::Kept,
+        );
         assert!(
             two_plain.repainted_pixels < harness.whole_pixels,
             "scale {scale}: two plain cuts should repaint partially, got {} / {}",
@@ -327,7 +295,7 @@ fn window_cut_plain_and_mixed_damage_regions_match_fresh_frames() {
         });
         let plain_and_mixed = harness.draw_and_compare(
             &format!("scale {scale} plain and mixed cuts"),
-            FrameMode::Kept,
+            KeptFrameMode::Kept,
         );
         assert!(
             plain_and_mixed.repainted_pixels < harness.whole_pixels,
@@ -341,7 +309,7 @@ fn window_cut_plain_and_mixed_damage_regions_match_fresh_frames() {
             harness.state.mixed_c.set(2);
         });
         let mixed_only =
-            harness.draw_and_compare(&format!("scale {scale} mixed only"), FrameMode::Kept);
+            harness.draw_and_compare(&format!("scale {scale} mixed only"), KeptFrameMode::Kept);
         assert!(
             mixed_only.repainted_pixels < harness.whole_pixels,
             "scale {scale}: mixed-only update should repaint partially, got {} / {}",
