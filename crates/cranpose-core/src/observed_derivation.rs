@@ -10,7 +10,7 @@ use crate::{
     RuntimeHandle, State,
     calculation_reads::{Calculation, forget_reads, note_reads},
     runtime::{DerivedOwner, DerivedRefresh},
-    state::StructuralEqual,
+    state::{Derivation, StructuralEqual},
 };
 
 struct ObservedDerivation {
@@ -23,7 +23,7 @@ struct ObservedDerivation {
 
 pub(crate) fn observed_derived_state<T: Clone + PartialEq + 'static>(
     runtime: &RuntimeHandle,
-    compute: Rc<dyn Fn() -> T>,
+    compute: Rc<dyn Derivation<T>>,
 ) -> State<T> {
     let derivation = Rc::new_cyclic(|this| ObservedDerivation {
         this: Weak::clone(this),
@@ -35,7 +35,7 @@ pub(crate) fn observed_derived_state<T: Clone + PartialEq + 'static>(
     let reads = Weak::clone(&derivation.this);
     let observed = move || {
         let mut value = None;
-        note(&reads, &mut || value = Some(compute()));
+        note(&reads, &mut || value = Some(compute.value()));
         value.expect("an observed block runs once")
     };
     let state = runtime.alloc_persistent_state_with_policy(observed(), Rc::new(StructuralEqual));

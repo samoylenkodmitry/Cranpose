@@ -117,7 +117,11 @@ pub fn round_bounded(value: f32) -> f32 {
 
 /// `to_i32(round(value))`: halves away from zero, saturating at the ends of
 /// `i32` and returning `0` for NaN.
-#[inline]
+#[expect(
+    clippy::inline_always,
+    reason = "each drawn glyph asks for it, and an opt-level of z leaves a call"
+)]
+#[inline(always)]
 pub fn round_to_i32(value: f32) -> i32 {
     if ROUNDS_HALVES_IN_HARDWARE {
         return to_i32(value.round());
