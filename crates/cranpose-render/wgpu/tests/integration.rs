@@ -142,6 +142,7 @@ mod render_contract;
 mod retained_full_repaint;
 mod retained_full_repaint_cases;
 mod retained_full_repaint_isolation;
+mod retained_miss_held_text;
 mod rotate_scale_pixels;
 mod rotated_grid_relayout;
 mod rotating_record_upload;
