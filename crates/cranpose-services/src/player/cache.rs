@@ -232,16 +232,21 @@ impl MediaCache {
     /// download. An absent or cleared item gives `None`. This query preserves
     /// eviction order and lookup counters.
     pub fn stored_bytes(&self, uri: &str) -> Option<u64> {
-        let key = cache_key(uri);
-        let state = self.inner.state.lock();
-        let stored = &state.entries.get(&key)?.stored;
-        (stored.whole || stored.byte_len > 0).then_some(stored.byte_len)
+        self.inner
+            .state
+            .lock()
+            .entries
+            .get(&cache_key(uri))
+            .map(|entry| &entry.stored)
+            .filter(|stored| stored.whole || stored.byte_len > 0)
+            .map(|stored| stored.byte_len)
     }
 
     /// Whether all of `uri` is currently stored in the cache (does not alter hit/miss counters).
     pub fn contains(&self, uri: &str) -> bool {
-        let state = self.inner.state.lock();
-        state
+        self.inner
+            .state
+            .lock()
             .entries
             .get(&cache_key(uri))
             .is_some_and(|entry| entry.stored.whole)
