@@ -46,9 +46,17 @@ struct State {
     cursors: Cursors,
     downloads: usize,
     saving: bool,
+    // How often the stored parts went away.
+    losses: u64,
     whole: bool,
     demanded: bool,
     failure: Option<String>,
+}
+
+// Why a part does not reach the disk.
+pub(super) enum Unsaved {
+    Full,
+    Broken(io::Error),
 }
 
 impl fmt::Debug for ProgressiveMedia {
@@ -86,6 +94,7 @@ impl ProgressiveMedia {
                 cursors: Cursors::default(),
                 downloads: 0,
                 saving: true,
+                losses: 0,
                 whole,
                 demanded: false,
                 failure: None,
@@ -179,6 +188,10 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(super) fn key(&self) -> &str {
+        &self.key
+    }
+
     pub(super) fn grid(&self) -> PartGrid {
         self.grid
     }
@@ -206,13 +219,18 @@ impl Shared {
                 break;
             }
             if state.stored.contains(part) {
+                let losses = state.losses;
                 drop(state);
                 let read = self.file.read(offset, out);
-                state = self.lock();
-                match read {
-                    Ok(()) => break,
-                    Err(error) => self.lose(&mut state, part, &error),
+                if let Err(error) = &read {
+                    self.lose(part, error);
                 }
+                state = self.lock();
+                // A file that went away meanwhile gives holes in place of its parts.
+                if read.is_ok() && state.losses == losses {
+                    break;
+                }
+                continue;
             }
             if let Some(reason) = &state.failure {
                 return Err(io::Error::other(reason.clone()));
@@ -233,13 +251,13 @@ impl Shared {
     }
 
     // The disk does not give a part back, so the network brings the stored parts again.
-    fn lose(&self, state: &mut State, part: u64, error: &io::Error) {
-        log::warn!("media cache: cannot read part {part}: {error}");
-        if state.stored.contains(part) {
-            self.file.discard();
-            self.cache.release(&self.key, state.stored.bytes());
-            state.forget_stored(self.grid);
+    fn lose(&self, part: u64, error: &io::Error) {
+        if !self.lock().stored.contains(part) {
+            return;
         }
+        log::warn!("media cache: cannot read part {part}: {error}");
+        let lost = self.forget_stored();
+        self.cache.release(self, lost);
     }
 
     fn deliver(self: &Arc<Self>, part: u64, bytes: Arc<[u8]>) {
@@ -261,58 +279,80 @@ impl Shared {
 
     // Writes a part that just came. The cache calls it on its own thread.
     pub(super) fn save(&self, part: u64) {
+        while !self.settle(part) {}
+    }
+
+    // Returns whether the part needs no other try. It needs one when the stored parts went away or
+    // when a download began during this one.
+    fn settle(&self, part: u64) -> bool {
         let state = self.lock();
         let Some(bytes) = state.fresh.get(&part).map(Arc::clone) else {
-            return;
+            return true;
         };
-        let limit = if state.downloads > 0 {
-            Limit::Yields
-        } else {
-            Limit::Holds
-        };
+        let (limit, losses) = (state.limit(), state.losses);
         drop(state);
+        let written = self.write(part, &bytes, limit);
+        let mut state = self.lock();
+        match written {
+            Ok(()) if state.losses != losses => {
+                drop(state);
+                self.cache.release(self, bytes.len() as u64);
+                return false;
+            }
+            Ok(()) => {
+                state.fresh.remove(&part);
+                state.stored.insert(part);
+                let full = state.stored.is_full();
+                drop(state);
+                if full {
+                    self.file.finish();
+                    self.cache.finish(self);
+                }
+            }
+            Err(Unsaved::Full) if state.limit() != limit => return false,
+            // A player goes on without the disk. A download cannot.
+            Err(reason) => {
+                state.saving = false;
+                if let Unsaved::Broken(error) = reason
+                    && state.downloads > 0
+                {
+                    state.failure = Some(format!("the disk does not take the file: {error}"));
+                }
+                state.forget_far_parts(self.grid);
+                drop(state);
+            }
+        }
+        self.arrived.notify_all();
+        true
+    }
+
+    fn write(&self, part: u64, bytes: &[u8], limit: Limit) -> Result<(), Unsaved> {
         let len = bytes.len() as u64;
-        if !self.cache.admit(&self.key, len, limit) {
-            self.keep_in_memory(None);
-            return;
-        }
-        if let Err(error) = self.file.write(part, &bytes) {
+        self.cache.admit(self, len, limit)?;
+        self.file.write(part, bytes).map_err(|error| {
             log::warn!("media cache: cannot keep part {part}: {error}");
-            self.cache.release(&self.key, len);
-            self.keep_in_memory(Some(&error));
-            return;
-        }
-        let mut state = self.lock();
-        state.fresh.remove(&part);
-        state.stored.insert(part);
-        let full = state.stored.is_full();
-        drop(state);
-        if full {
-            self.file.finish();
-            self.cache.finish(&self.key);
-            self.lock().whole = true;
-        }
-        self.arrived.notify_all();
+            self.cache.release(self, len);
+            Unsaved::Broken(error)
+        })
     }
 
-    // A player goes on without the disk. A download cannot.
-    fn keep_in_memory(&self, error: Option<&io::Error>) {
+    // Removes the parts on the disk and returns their bytes. Whoever reads the item goes on with
+    // the parts that come again.
+    pub(super) fn forget_stored(&self) -> u64 {
+        self.file.discard();
         let mut state = self.lock();
-        state.saving = false;
-        if let Some(error) = error
-            && state.downloads > 0
-        {
-            state.failure = Some(format!("the disk does not take the file: {error}"));
-        }
-        state.forget_far_parts(self.grid);
-        drop(state);
-        self.arrived.notify_all();
+        let lost = state.stored.bytes();
+        state.stored = PartSet::empty(self.grid);
+        state.whole = false;
+        state.losses += 1;
+        lost
     }
 
-    // Goes on without the parts on the disk after somebody cleared the cache.
-    pub(super) fn forget_stored(&self) {
-        self.file.close();
-        self.lock().forget_stored(self.grid);
+    // Tells the readers that the file is whole, if it still is.
+    pub(super) fn note_whole(&self) -> bool {
+        let mut state = self.lock();
+        state.whole = state.stored.is_full();
+        state.whole
     }
 
     fn fail(&self, reason: String) {
@@ -326,9 +366,12 @@ impl State {
         self.stored.contains(part) || self.fresh.contains_key(&part)
     }
 
-    fn forget_stored(&mut self, grid: PartGrid) {
-        self.stored = PartSet::empty(grid);
-        self.whole = false;
+    fn limit(&self) -> Limit {
+        if self.downloads > 0 {
+            Limit::Yields
+        } else {
+            Limit::Holds
+        }
     }
 
     fn forget_far_parts(&mut self, grid: PartGrid) {

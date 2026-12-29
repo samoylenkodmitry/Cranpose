@@ -383,3 +383,67 @@ fn a_cleared_cache_does_not_stop_a_player() {
     assert_eq!(network.bring_next(), Some(0));
     assert_eq!(read(&media, 0, 1024), film(PART));
 }
+
+#[test]
+fn a_file_in_use_stays_one_item_after_its_cache_is_cleared() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let cache = cache(directory.path());
+    let player = cache.open_media(FILM, 100 * PART, PART);
+    let mut network = Network::of(&player);
+    assert!(is_missing(&player, 0));
+    while network.bring_next().is_some() {}
+    until("the parts reach the disk", || {
+        cache.stats().total_bytes == player.loaded_bytes()
+    });
+
+    for forget in [MediaCache::clear, |cache: &MediaCache| cache.remove(FILM)] {
+        forget(&cache);
+        assert_eq!(cache.stats().total_bytes, 0);
+        let again = cache.open_media(FILM, 100 * PART, PART);
+        assert!(again == player, "two items write one file");
+
+        let _download = again.download();
+        network.bring_all();
+        until("the whole film", || cache.contains(FILM));
+        assert_eq!(cache.stats().total_bytes, 100 * PART);
+        let path = again.path().expect("a whole file");
+        assert!(std::fs::read(path).expect("the film") == film(100 * PART));
+    }
+}
+
+#[test]
+fn a_cache_that_is_cleared_while_parts_arrive_gives_no_wrong_bytes() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let cache = cache(directory.path());
+    let whole = film(100 * PART);
+    for _ in 0..50 {
+        let media = cache.open_media(FILM, 100 * PART, PART);
+        let _download = media.download();
+        let mut network = Network::of(&media);
+        std::thread::scope(|scope| {
+            let clearing = scope.spawn(|| {
+                for _ in 0..20 {
+                    std::thread::yield_now();
+                    cache.clear();
+                }
+            });
+            while !clearing.is_finished() || !media.is_whole() {
+                if network.bring_next().is_none() {
+                    std::thread::yield_now();
+                }
+                let mut out = [0; 100];
+                if let Ok(len) = media.read_at(40 * PART, &mut out, NOW) {
+                    assert_eq!(out[..len], whole[index(40 * PART)..][..len]);
+                }
+            }
+        });
+        assert_eq!(cache.stats().total_bytes, 100 * PART);
+        assert!(cache.contains(FILM));
+        let path = media.path().expect("a whole file");
+        assert!(
+            std::fs::read(path).expect("the film") == whole,
+            "the file has holes"
+        );
+        cache.clear();
+    }
+}

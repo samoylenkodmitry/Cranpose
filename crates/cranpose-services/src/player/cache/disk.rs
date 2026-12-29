@@ -193,11 +193,6 @@ impl PartFile {
         });
     }
 
-    // Lets go of the files, which somebody removed.
-    pub(in crate::player) fn close(&self) {
-        *self.open.lock() = None;
-    }
-
     // Tells the next run that this item was in use now.
     pub(in crate::player) fn touch(&self) {
         let touched = File::options()

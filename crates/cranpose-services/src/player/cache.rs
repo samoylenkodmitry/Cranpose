@@ -6,10 +6,13 @@ mod disk;
 mod memory;
 mod parts;
 
-use std::sync::{
-    Arc, OnceLock, Weak,
-    atomic::Ordering,
-    mpsc::{Receiver, Sender, channel},
+use std::{
+    io,
+    sync::{
+        Arc, OnceLock, Weak,
+        atomic::Ordering,
+        mpsc::{Receiver, Sender, channel},
+    },
 };
 
 use cranpose_core::collections::map::HashMap;
@@ -23,7 +26,7 @@ use portable_atomic::AtomicU64;
 use sha2::{Digest, Sha256};
 pub(super) use storage::PartFile;
 
-use super::progressive::{ProgressiveMedia, Shared};
+use super::progressive::{ProgressiveMedia, Shared, Unsaved};
 use crate::media::MediaItem;
 
 /// Error returned by [`MediaCache`] operations.
@@ -77,6 +80,7 @@ struct CacheInner {
     store: storage::Store,
     max_bytes: u64,
     clock: AtomicU64,
+    // Whoever has it can take the lock of an item. Nobody asks for it under the lock of an item.
     state: Mutex<CacheState>,
     saver: OnceLock<Option<Sender<Job>>>,
 }
@@ -270,23 +274,24 @@ impl MediaCache {
     /// Removes the cached entry for `uri`, if present. Whoever reads the item goes on with the
     /// parts that still come.
     pub fn remove(&self, uri: &str) {
+        let key = cache_key(uri);
         let mut state = self.inner.state.lock();
-        let removed = state.remove(&cache_key(uri));
-        drop(state);
-        if let Some(entry) = removed {
-            entry.discard();
+        let Some(entry) = state.entries.get_mut(&key) else {
+            return;
+        };
+        let bytes = entry.stored.byte_len;
+        if !entry.discard() {
+            state.entries.remove(&key);
         }
+        state.total_bytes = state.total_bytes.saturating_sub(bytes);
     }
 
-    /// Removes all cached entries and resets total stored bytes to zero.
+    /// Removes all cached entries and resets total stored bytes to zero. Whoever reads an item
+    /// goes on with the parts that still come.
     pub fn clear(&self) {
         let mut state = self.inner.state.lock();
         state.total_bytes = 0;
-        let entries = std::mem::take(&mut state.entries);
-        drop(state);
-        for entry in entries.into_values() {
-            entry.discard();
-        }
+        state.entries.retain(|_, entry| entry.discard());
     }
 
     /// Current entry count, stored byte total, hit/miss, and eviction counters.
@@ -306,28 +311,24 @@ impl MediaCache {
         }
     }
 
-    // Takes the place for `len` bytes of the item `key`.
-    pub(super) fn admit(&self, key: &str, len: u64, limit: Limit) -> bool {
+    // Takes the place for `len` more bytes of `media`.
+    pub(super) fn admit(&self, media: &Shared, len: u64, limit: Limit) -> Result<(), Unsaved> {
         if !self.make_room(len) && limit == Limit::Holds {
-            return false;
+            return Err(Unsaved::Full);
         }
         let mut state = self.inner.state.lock();
-        if !state.entries.contains_key(key) {
-            // Somebody cleared the cache under a reader.
-            let entry = self.inner.store.entry(key, self.next_access());
-            state.entries.insert(key.to_owned(), Entry::new(entry));
-        }
-        if let Some(entry) = state.entries.get_mut(key) {
-            entry.stored.byte_len += len;
-            state.total_bytes += len;
-        }
-        true
+        let entry = state.entry_of(media).ok_or_else(|| {
+            Unsaved::Broken(io::Error::other("the cache got another file in its place"))
+        })?;
+        entry.stored.byte_len += len;
+        state.total_bytes += len;
+        Ok(())
     }
 
     // Gives the place of `len` bytes back.
-    pub(super) fn release(&self, key: &str, len: u64) {
+    pub(super) fn release(&self, media: &Shared, len: u64) {
         let mut state = self.inner.state.lock();
-        if let Some(entry) = state.entries.get_mut(key) {
+        if let Some(entry) = state.entry_of(media) {
             let len = len.min(entry.stored.byte_len);
             entry.stored.byte_len -= len;
             entry.stored.whole = false;
@@ -335,10 +336,12 @@ impl MediaCache {
         }
     }
 
-    // Notes that the item `key` is whole.
-    pub(super) fn finish(&self, key: &str) {
-        if let Some(entry) = self.inner.state.lock().entries.get_mut(key) {
-            entry.stored.whole = true;
+    // Notes that all parts of `media` are here, unless somebody cleared the cache meanwhile.
+    pub(super) fn finish(&self, media: &Shared) {
+        let mut state = self.inner.state.lock();
+        let whole = media.note_whole();
+        if let Some(entry) = state.entry_of(media) {
+            entry.stored.whole = whole;
         }
     }
 
@@ -366,7 +369,6 @@ impl MediaCache {
     // Evicts the items that nobody used for the longest time until `len` more bytes fit. Returns
     // whether they do.
     fn make_room(&self, len: u64) -> bool {
-        let mut evicted = Vec::new();
         let mut state = self.inner.state.lock();
         while state.total_bytes.saturating_add(len) > self.inner.max_bytes {
             let oldest = state
@@ -375,18 +377,14 @@ impl MediaCache {
                 .filter(|(_, entry)| entry.stored.byte_len > 0 && !entry.is_live())
                 .min_by_key(|(_, entry)| entry.stored.last_access)
                 .map(|(key, _)| key.clone());
-            let Some(entry) = oldest.and_then(|key| state.remove(&key)) else {
+            let Some(entry) = oldest.and_then(|key| state.entries.remove(&key)) else {
                 break;
             };
+            entry.stored.remove();
+            state.total_bytes = state.total_bytes.saturating_sub(entry.stored.byte_len);
             state.evictions = state.evictions.saturating_add(1);
-            evicted.push(entry);
         }
-        let fits = state.total_bytes.saturating_add(len) <= self.inner.max_bytes;
-        drop(state);
-        for entry in evicted {
-            entry.discard();
-        }
-        fits
+        state.total_bytes.saturating_add(len) <= self.inner.max_bytes
     }
 }
 
@@ -398,10 +396,10 @@ impl CacheState {
         }
     }
 
-    fn remove(&mut self, key: &str) -> Option<Entry> {
-        let entry = self.entries.remove(key)?;
-        self.total_bytes = self.total_bytes.saturating_sub(entry.stored.byte_len);
-        Some(entry)
+    // The entry of `media`, or `None` after another file took its place.
+    fn entry_of(&mut self, media: &Shared) -> Option<&mut Entry> {
+        let entry = self.entries.get_mut(media.key())?;
+        std::ptr::eq(entry.live.as_ptr(), media).then_some(entry)
     }
 }
 
@@ -417,11 +415,17 @@ impl Entry {
         self.live.strong_count() > 0
     }
 
-    fn discard(self) {
-        self.stored.remove();
-        if let Some(live) = self.live.upgrade() {
-            live.forget_stored();
-        }
+    // Removes the bytes of the item. Returns whether somebody still has the item. It then keeps
+    // its entry, so the next one who opens it gets the same item.
+    fn discard(&mut self) -> bool {
+        let Some(live) = self.live.upgrade() else {
+            self.stored.remove();
+            return false;
+        };
+        live.forget_stored();
+        self.stored.byte_len = 0;
+        self.stored.whole = false;
+        true
     }
 }
 

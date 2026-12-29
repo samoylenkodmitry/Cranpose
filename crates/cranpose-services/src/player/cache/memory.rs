@@ -92,10 +92,6 @@ impl PartFile {
     pub(in crate::player) fn finish(&self) {}
 
     pub(in crate::player) fn discard(&self) {
-        self.close();
-    }
-
-    pub(in crate::player) fn close(&self) {
         self.parts.lock().clear();
     }
 
