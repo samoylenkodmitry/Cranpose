@@ -367,7 +367,9 @@ after the other. The device takes a program with the same texts out of that
 map instead of compiling and linking its own, and reads its link and sets its
 bindings as it does for its own. `glow` names only the programs that its own
 `create_program` made, so the context's `createProgram` answers that one call
-with the page's program. Upstream has no such way in.
+with the page's program. `Device::programs_linked_ahead` tells how many of them
+no pipeline took yet: a pipeline of such a program starts no link, so a scene in
+motion builds it without a wait for a still frame. Upstream has no such way in.
 
 ### GL pipelines share a program by its GLSL
 

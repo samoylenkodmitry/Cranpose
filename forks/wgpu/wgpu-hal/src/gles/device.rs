@@ -283,6 +283,15 @@ impl super::Device {
         }
     }
 
+    /// How many programs that the page linked before this backend started no
+    /// pipeline took yet. A pipeline made of such a program starts no link.
+    pub fn programs_linked_ahead(&self) -> u32 {
+        #[cfg(webgl)]
+        return self.shared.context.programs_linked_ahead();
+        #[cfg(not(webgl))]
+        0
+    }
+
     /// Whether the GL context supports non-blocking link completion checks
     /// (`KHR_parallel_shader_compile` / `ARB_parallel_shader_compile`).
     pub fn has_parallel_shader_compile(&self) -> bool {
