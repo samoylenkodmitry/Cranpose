@@ -354,15 +354,16 @@ pub(crate) trait DrawGlyphs<'a> {
     fn draw(&mut self, style: &Self::Style, typeface: &'a Typeface, glyph: GlyphId, at: (i32, i32));
 }
 
-// Gives `to` each glyph `layout` draws at `scale` device pixels a layout
-// pixel, all in `paint`.
+// Gives `to` each glyph of `lines` that `layout` draws at `scale` device
+// pixels a layout pixel, all in `paint`.
 pub(crate) fn place_single_paint_glyphs<'a, D: DrawGlyphs<'a>>(
     layout: &'a TextLayout,
     paint: &'a D::Paint,
     scale: f32,
+    lines: Range<usize>,
     mut to: D,
 ) {
-    for line in 0..layout.line_count() {
+    for line in lines {
         for run in layout.glyph_runs(line) {
             let typeface = run.typeface;
             let size = run.size * scale;

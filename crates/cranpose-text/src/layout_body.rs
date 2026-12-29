@@ -471,6 +471,63 @@ impl LayoutBody {
         )
     }
 
+    // Compact visual fingerprint of `line` (horizontal placement, width,
+    // stretch, and text byte length), ignoring vertical baseline so shifted
+    // suffixes still match across consecutive frames.
+    pub(crate) fn line_fingerprint(&self, line: usize) -> u64 {
+        if line >= self.lines.len() {
+            return 0;
+        }
+        let l = self.line(line);
+        let a = u64::from(l.left.to_bits()) | (u64::from(l.width.to_bits()) << 32);
+        let b = u64::from(l.stretch.to_bits()) | ((l.text.range().len() as u64) << 32);
+        a.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ b.rotate_left(17)
+    }
+
+    // Whether `line` in `self` and `other_line` in `other` place identical
+    // glyphs, advances, offsets, typefaces, sizes, horizontal geometry, and
+    // spacing, apart from vertical baseline position.
+    pub(crate) fn line_matches_glyphs(&self, line: usize, other: &Self, other_line: usize) -> bool {
+        if line >= self.lines.len()
+            || other_line >= other.lines.len()
+            || self.glyphs.has_offsets()
+            || other.glyphs.has_offsets()
+            || self.faces() != other.faces()
+        {
+            return false;
+        }
+        let a = self.line(line);
+        let b = other.line(other_line);
+        if a.left.to_bits() != b.left.to_bits()
+            || a.width.to_bits() != b.width.to_bits()
+            || a.stretch.to_bits() != b.stretch.to_bits()
+            || a.level != b.level
+            || a.flags.is_ellipsized() != b.flags.is_ellipsized()
+        {
+            return false;
+        }
+        let a_runs = self.line_runs(line);
+        let b_runs = other.line_runs(other_line);
+        if a_runs.len() != b_runs.len() {
+            return false;
+        }
+        for i in 0..a_runs.len() {
+            let (ra, rb) = (&a_runs[i], &b_runs[i]);
+            let ga = ra.glyphs.range();
+            let gb = rb.glyphs.range();
+            if !run_matches_geometry(ra, rb)
+                || ga.len() != gb.len()
+                || !self.glyphs.run(ga).matches_visual(
+                    other.glyphs.run(gb),
+                    ra.text.start() as i64 - rb.text.start() as i64,
+                )
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     #[inline]
     pub(crate) fn first_face(&self) -> Option<&Typeface> {
         self.first_face.as_ref().or_else(|| self.faces().first())
@@ -787,4 +844,17 @@ fn align_fraction(align: TextAlign, level: BidiLevel) -> f32 {
         TextAlign::Start | TextAlign::Justify | TextAlign::Unspecified => start,
         TextAlign::End => 1.0 - start,
     }
+}
+
+fn run_matches_geometry(ra: &LineRun, rb: &LineRun) -> bool {
+    ra.face == rb.face
+        && ra.size.to_bits() == rb.size.to_bits()
+        && ra.spacing.to_bits() == rb.spacing.to_bits()
+        && ra.word_spacing.to_bits() == rb.word_spacing.to_bits()
+        && ra.spaces == rb.spaces
+        && ra.baseline_shift.to_bits() == rb.baseline_shift.to_bits()
+        && ra.level == rb.level
+        && ra.x.to_bits() == rb.x.to_bits()
+        && ra.width.to_bits() == rb.width.to_bits()
+        && ra.shift.to_bits() == rb.shift.to_bits()
 }

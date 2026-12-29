@@ -1272,18 +1272,18 @@ impl GpuRenderer {
                     }
                     pass.draw(0..GLYPH_QUAD_CORNERS, instances);
                 }
-                GlyphDrawStep::Retained { run, viewport, .. } => {
-                    let RunViewport::Placed(retained_slot) = viewport else {
+                GlyphDrawStep::Retained(step) => {
+                    let RunViewport::Placed(retained_slot) = step.viewport else {
                         return Err("a retained glyph run drawn outside a placed batch".to_string());
                     };
                     shared_bound = None;
                     self.viewport_uniforms.bind(pass, retained_slot)?;
-                    let instances = run.span.instance_buffer();
-                    if bound_run_instances != Some(instances) {
-                        pass.set_vertex_buffer(0, instances.slice(..));
-                        bound_run_instances = Some(instances);
+                    let buf = step.run.span.instance_buffer();
+                    if bound_run_instances != Some(buf) {
+                        pass.set_vertex_buffer(0, buf.slice(..));
+                        bound_run_instances = Some(buf);
                     }
-                    pass.draw(0..GLYPH_QUAD_CORNERS, run.span.instances());
+                    pass.draw(0..GLYPH_QUAD_CORNERS, step.instances);
                 }
             }
         }
@@ -1439,6 +1439,7 @@ mod image_textures;
 pub(crate) use image_textures::ImageTextures;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use image_textures::SharedImageTextures;
+mod paragraph_glyph_cache;
 mod text_glyph_cache;
 mod text_image_cache;
 mod text_item_cache;
@@ -1497,12 +1498,11 @@ use text_glyph_cache::{
 };
 
 #[cfg(test)]
+#[path = "tests/frame_clear_tests.rs"]
+mod frame_clear_tests;
+#[cfg(test)]
 #[path = "tests/render_retained_glyph_tests.rs"]
 mod retained_glyph_tests;
 #[cfg(test)]
 #[path = "tests/render_text_bounds_tests.rs"]
 mod text_bounds_tests;
-
-#[cfg(test)]
-#[path = "tests/frame_clear_tests.rs"]
-mod frame_clear_tests;

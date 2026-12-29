@@ -10,6 +10,8 @@ use cranpose_ui::text::{SharedTextStyle, TextLayoutOptions, TextStyle};
 use cranpose_ui_graphics::{Color, ImageSampling, Point};
 
 use super::*;
+#[path = "paragraph_glyph_cache_tests.rs"]
+mod paragraph_glyph_cache_tests;
 use crate::{
     draw_pass::{PassSegment, PassTarget, SegmentLayout},
     frame_graph::WgpuFrameGraphExecutor,
@@ -461,7 +463,7 @@ fn consecutive_shared_glyph_quads_draw_as_one_until_a_state_changes() {
     let draws: Vec<_> = GlyphDraws::new(&cmds)
         .map(|draw| match draw.step {
             GlyphDrawStep::Shared(instances, _) => (Some(instances), draw.scissor),
-            GlyphDrawStep::Retained { .. } => (None, draw.scissor),
+            GlyphDrawStep::Retained(_) => (None, draw.scissor),
         })
         .collect();
 
@@ -954,7 +956,7 @@ fn a_glyph_placed_before_the_atlas_fills_reaches_the_atlas_its_draws_bind() {
     );
 }
 
-fn styled_text_draw(
+pub(super) fn styled_text_draw(
     node_id: NodeId,
     content: &str,
     rect: Rect,
@@ -962,6 +964,10 @@ fn styled_text_draw(
     style: TextStyle,
     clip: Option<Rect>,
 ) -> TextDraw {
+    let font_size = match style.span_style.font_size {
+        cranpose_ui::text::TextUnit::Sp(size) => size,
+        _ => 16.0,
+    };
     let annotated = cranpose_ui::text::shared_plain_annotated_string(content);
     let layout = cranpose_ui::AppContext::new().enter(|| {
         cranpose_ui::text::set_text_fonts(TextFonts::from_fonts_or_default(&[]).resolver());
@@ -987,7 +993,7 @@ fn styled_text_draw(
         color,
         layer_paint: cranpose_render_common::layer_paint::LayerPaint::NONE,
         text_style: SharedTextStyle::new(style),
-        font_size: 16.0,
+        font_size,
         scale: 1.0,
         clip,
     })

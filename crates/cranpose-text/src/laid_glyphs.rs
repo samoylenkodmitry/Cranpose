@@ -268,6 +268,26 @@ impl<'a> RunGlyphs<'a> {
         (0..self.len()).filter_map(move |index| self.get(index))
     }
 
+    pub(crate) fn matches_visual(self, other: Self, cluster_shift: i64) -> bool {
+        if cluster_shift == 0 {
+            return self == other;
+        }
+        let (Self::Packed(a), Self::Packed(b)) = (self, other) else {
+            return false;
+        };
+        if a.len() != b.len() {
+            return false;
+        }
+        for i in 0..a.len() {
+            if ((a[i].compact.0 ^ b[i].compact.0) & 0x7FFF_FFFF) != 0
+                || i64::from(a[i].cluster) - i64::from(b[i].cluster) != cluster_shift
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     fn slice(self, range: Range<usize>) -> Self {
         match self {
             Self::Inline { glyphs, clusters } => Self::Inline {
@@ -410,6 +430,7 @@ impl LaidGlyphs {
     }
 
     // The glyphs of `range`.
+    #[inline]
     pub(crate) fn run(&self, range: Range<usize>) -> RunGlyphs<'_> {
         self.all().slice(range)
     }

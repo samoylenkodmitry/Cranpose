@@ -9,8 +9,7 @@ use cranpose_core::{
     hash::default as default_hash,
 };
 use cranpose_render_common::{
-    glyph_mask::GlyphMaskCache, text_atlas::draw_solid_text, text_canvas::TextPixels,
-    text_raster::rasterize_text,
+    glyph_mask::GlyphMaskCache, text_canvas::TextPixels, text_raster::rasterize_text,
 };
 use cranpose_ui_graphics::{FxHasher, ImageBitmap, ImageSampling, Point, Rect};
 
@@ -20,10 +19,12 @@ use super::{
     PassDepth, RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES,
     ViewportUniformParams, draw_rect_is_visible_in_viewport,
     glyph_atlas::TextGlyphAtlas,
-    glyph_cut_edges,
-    glyph_instance::AtlasTexels,
-    glyph_writer::GlyphWriter,
-    log_text_atlas_fallback, sampling_under,
+    glyph_cut_edges, log_text_atlas_fallback,
+    paragraph_glyph_cache::{
+        GlyphLineWrite, ParagraphDrawInput, ParagraphGlyphCache, emit_changing_paragraph,
+        write_glyph_lines_once,
+    },
+    sampling_under,
     text_glyph_cache::{
         CachedEmit, CachedGpuTextGlyphRun, DRAWN_GLYPH_RUNS_SLOTS, GlyphCmdSink, GlyphEmitOut,
         MAX_TEXT_GLYPH_MASK_CACHE_BYTES, MAX_TEXT_GLYPH_MASK_CACHE_ITEMS,
@@ -116,7 +117,7 @@ pub(crate) struct TextResources {
     pub(super) glyph_atlas: TextGlyphAtlas,
     // The long runs drawn in the frames before: a run that comes back is
     // retained, as one that changes each frame gains nothing from it.
-    drawn_glyph_runs: RecentHashes<4>,
+    pub(super) drawn_glyph_runs: RecentHashes<4>,
     // The runs that filled an empty atlas of the largest size. A full atlas
     // is not reset for them again.
     outgrown_glyph_runs: RecentHashes<4>,
@@ -126,6 +127,7 @@ pub(crate) struct TextResources {
     pub(super) glyph_run_frame: u64,
     pub(super) glyph_mask_cache: GlyphMaskCache,
     item_cache: TextItemCache,
+    pub(super) paragraph_cache: ParagraphGlyphCache,
     pub(crate) in_retained_span: bool,
 }
 
@@ -157,6 +159,7 @@ impl TextResources {
             .with_most_bytes(MAX_TEXT_GLYPH_MASK_CACHE_BYTES)
             .with_static_hinting(font_hinting),
             item_cache: TextItemCache::default(),
+            paragraph_cache: ParagraphGlyphCache::new(),
             in_retained_span: false,
         }
     }
@@ -176,7 +179,7 @@ impl TextResources {
     pub(crate) fn glyph_table_snapshot(&self) -> super::glyph_snapshot::GlyphTableSnapshot<'_> {
         super::glyph_snapshot::GlyphTableSnapshot {
             table: self.glyph_atlas.table(),
-            atlas_texels: AtlasTexels::of_atlas(self.glyph_atlas.size()),
+            atlas_texels: super::glyph_instance::AtlasTexels::of_atlas(self.glyph_atlas.size()),
             hinting: self.glyph_mask_cache.static_hinting(),
         }
     }
@@ -223,6 +226,8 @@ impl TextResources {
         );
         self.glyph_run_arena.begin_frame();
         let evacuating = self.glyph_run_arena.evacuating();
+        self.paragraph_cache
+            .begin_frame(frame, self.glyph_atlas.generation(), evacuating);
         if !evacuating.is_empty() {
             let moving: Vec<TextGlyphRunCacheKey> = self
                 .glyph_gpu_run_cache
@@ -289,43 +294,37 @@ impl TextResources {
     // draw from the atlas or whose glyphs it cannot hold.
     fn write_glyphs(
         &mut self,
-        (text_draw, raster_rect, text_scale): (&TextDraw, Rect, f32),
+        text: (&TextDraw, Rect, f32),
         origin: [f32; 2],
         quads: &mut Vec<GlyphInstance>,
         upload: &mut FrameUploads<'_>,
     ) -> Option<GlyphRunBounds> {
-        let start = quads.len();
-        let hinting = self.glyph_mask_cache.static_hinting();
         let mut emptied_largest = false;
+        let lines = 0..text.0.layout.line_count();
         for _ in 0..2 {
-            let atlas_texels = AtlasTexels::of_atlas(self.glyph_atlas.size());
-            let mut writer = GlyphWriter {
-                atlas_texels,
-                atlas: &mut self.glyph_atlas,
-                masks: &mut self.glyph_mask_cache,
-                stats: upload.stats,
-                quads,
+            match write_glyph_lines_once(
+                text,
+                lines.clone(),
                 origin,
-                bounds: GlyphRunBounds::EMPTY,
-                full: false,
-            };
-            let request = text_draw.raster_request(raster_rect, text_scale);
-            if !draw_solid_text(request, hinting, &mut writer) {
-                log_text_atlas_fallback(text_draw);
-                return None;
-            }
-            let (bounds, full) = (writer.bounds, writer.full);
-            if !full {
-                upload.stats.record_text_glyph_run_collected();
-                let written = quads.len() - start;
-                let written = u32::try_from(written).unwrap_or(u32::MAX);
-                upload.stats.record_text_glyph_atlas_hits(written);
-                return Some(bounds);
-            }
-            quads.truncate(start);
-            let run = text_glyph_run_cache_key(text_draw, raster_rect, text_scale);
-            if !self.empty_full_atlas(run, &mut emptied_largest, upload) {
-                return None;
+                quads,
+                None,
+                (
+                    &mut self.glyph_atlas,
+                    &mut self.glyph_mask_cache,
+                    upload.stats,
+                ),
+            ) {
+                GlyphLineWrite::Ok(bounds) => return Some(bounds),
+                GlyphLineWrite::Unsupported => {
+                    log_text_atlas_fallback(text.0);
+                    return None;
+                }
+                GlyphLineWrite::AtlasFull => {
+                    let run = text_glyph_run_cache_key(text.0, text.1, text.2);
+                    if !self.empty_full_atlas(run, &mut emptied_largest, upload) {
+                        return None;
+                    }
+                }
             }
         }
         None
@@ -376,6 +375,7 @@ impl TextResources {
         let (generation, next_size) = (self.glyph_atlas.generation(), self.glyph_atlas.size());
         log::warn!("[text-glyph-atlas] reset gen={generation} {prev_size}->{next_size}");
         self.item_cache.sync_atlas(generation);
+        self.paragraph_cache.clear();
         if *emptied_largest {
             self.outgrown_glyph_runs.put(run.0);
         }
@@ -715,6 +715,29 @@ impl TextResources {
                 (text_draw, raster_rect, reach, text_scale),
                 (scissor, viewport, depth, root_scale),
                 glyph_cmds.cmds,
+                upload,
+            )
+        {
+            return true;
+        }
+        if let Some(key) = long_run
+            && text_draw.layout.line_count() >= 2
+            && viewport.transform.is_identity()
+            && emit_changing_paragraph(
+                self,
+                key,
+                ParagraphDrawInput {
+                    text_draw,
+                    raster_rect,
+                    reach,
+                    text_scale,
+                    scissor,
+                    viewport,
+                    depth,
+                    root_scale,
+                },
+                glyph_instances,
+                glyph_cmds,
                 upload,
             )
         {
