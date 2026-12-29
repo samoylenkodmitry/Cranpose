@@ -1,20 +1,20 @@
 use alloc::{sync::Arc, vec::Vec};
 use core::slice::Iter;
 
-/// The first room of a tracker: a frame's encoder uses about as many
-/// resources of a kind, so its list does not grow over smaller blocks
-/// (Cranpose fork).
-const FIRST_ROOM: usize = 16;
-
 /// A tracker that holds strong references to resources.
 ///
-/// This is only used to keep resources alive.
+/// This is only used to keep resources alive. Its list starts with `ROOM`
+/// places (Cranpose fork).
 #[derive(Debug)]
-pub(crate) struct StatelessTracker<T> {
+pub(crate) struct StatelessTracker<T, const ROOM: usize = 4> {
     resources: Vec<Arc<T>>,
 }
 
-impl<T> StatelessTracker<T> {
+/// The tracker of a kind of resource that a frame's encoder uses many of: its
+/// list does not grow over smaller blocks (Cranpose fork).
+pub(crate) type FrameTracker<T> = StatelessTracker<T, 16>;
+
+impl<T, const ROOM: usize> StatelessTracker<T, ROOM> {
     pub fn new() -> Self {
         Self {
             resources: Vec::new(),
@@ -26,15 +26,21 @@ impl<T> StatelessTracker<T> {
     /// Returns a reference to the newly inserted resource.
     /// (This allows avoiding a clone/reference count increase in many cases.)
     pub fn insert_single(&mut self, resource: Arc<T>) -> &Arc<T> {
-        if self.resources.capacity() == 0 {
-            self.resources.reserve(FIRST_ROOM);
+        if self.resources.len() == self.resources.capacity() {
+            self.make_room();
         }
         self.resources.push(resource);
         unsafe { self.resources.last().unwrap_unchecked() }
     }
+
+    #[cold]
+    #[inline(never)]
+    fn make_room(&mut self) {
+        self.resources.reserve(ROOM);
+    }
 }
 
-impl<'a, T> IntoIterator for &'a StatelessTracker<T> {
+impl<'a, T, const ROOM: usize> IntoIterator for &'a StatelessTracker<T, ROOM> {
     type Item = &'a Arc<T>;
     type IntoIter = Iter<'a, Arc<T>>;
 
