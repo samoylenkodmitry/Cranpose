@@ -48,7 +48,7 @@ globalThis.__cranposeFirstScreenRecorder = (() => {
         GPUCanvasContext.prototype.getCurrentTexture = function () {
             const { id, width, height } = this.canvas;
             const logical = pixels => Math.round(pixels / devicePixelRatio);
-            record.canvas ??= { id, width: logical(width), height: logical(height) };
+            record.canvas ??= { id, width: logical(width), height: logical(height), density: devicePixelRatio };
             return take.call(this);
         };
     }
@@ -73,11 +73,11 @@ globalThis.__cranposeFirstScreenRecorder = (() => {
                 if (!written.has(key)) written.set(key, screens[kind].push(asked) - 1);
                 return written.get(key);
             };
-            for (const { canvas: { width, height }, modules, groups, layouts, pipelines } of records) {
+            for (const { canvas: { width, height, density }, modules, groups, layouts, pipelines } of records) {
                 const layout = asked => put("layouts", { ...asked, bindGroupLayouts: asked.bindGroupLayouts.map(at => put("groups", groups[at])) });
                 const stage = asked => ({ ...asked, module: put("modules", modules[asked.module]) });
                 const pipeline = asked => put("pipelines", { ...asked, layout: layout(layouts[asked.layout]), vertex: stage(asked.vertex), fragment: stage(asked.fragment) });
-                screens.screens.push({ width, height, pipelines: pipelines.map(pipeline) });
+                screens.screens.push({ width, height, density, pipelines: pipelines.map(pipeline) });
             }
             const text = JSON.stringify(screens);
             const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));

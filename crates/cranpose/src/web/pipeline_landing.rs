@@ -326,6 +326,7 @@ impl PipelineLanding {
         let target = self.target.borrow();
         renderer.set_atlas_viewport_bounds(Some(target.atlas_viewport_bounds));
         renderer.init_gpu(target.target.clone());
+        renderer.begin_first_picture();
     }
 
     // Hands the landing the device that replaced a lost one. The first

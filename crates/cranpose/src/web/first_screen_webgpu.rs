@@ -5,8 +5,9 @@
 // `first_screen_webgpu.json` beside its wasm (`record_first_screen_webgpu.js`,
 // which cranpose-build reads from this crate). The snippet asks for the
 // adapter and the device as the browser loads the wasm-bindgen glue, and
-// creates the pipelines of the screen recorded at the logical size nearest the
-// canvas's. The app then asks for its own: `navigator.gpu`, the adapter and
+// creates the pipelines of the screen recorded at the logical size and the
+// density nearest the canvas's: an app can smooth its edges with other
+// pipelines on a plain screen. The app then asks for its own: `navigator.gpu`, the adapter and
 // the device answer those calls with the objects already made where the
 // descriptors are equal (`makes`), and pass on any other call. So the app
 // draws on the one device that the page opened. A page whose first screen
@@ -140,7 +141,7 @@ function makes(device, create, name, key) {
 function nearest({ canvas: id, screens }) {
     const box = document.getElementById(id)?.getBoundingClientRect() ?? { width: innerWidth, height: innerHeight };
     const away = (drawn, side) => Math.abs(Math.log(drawn / Math.max(1, side)));
-    const distance = ({ width, height }) => away(width, box.width) + away(height, box.height);
+    const distance = ({ width, height, density }) => away(width, box.width) + away(height, box.height) + Math.abs(Math.log(density / devicePixelRatio));
     return screens.reduce((best, screen) => (distance(screen) < distance(best) ? screen : best));
 }
 function compile(device, file) {

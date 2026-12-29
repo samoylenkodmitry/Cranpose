@@ -2,8 +2,9 @@
 //
 // Records the pipelines a Cranpose web app's first screen draws with, for
 // its next build to embed (CRANPOSE_FIRST_SCREEN_PIPELINES): serves the
-// built site in SITE, opens SITE/PAGE in headless Chrome at a phone's and two
-// desktops' viewports, on WebGL and on the backend the page picks itself,
+// built site in SITE, opens SITE/PAGE in headless Chrome at a phone's viewport
+// and at a desktop's on a dense and on a plain screen, on WebGL and on the
+// backend the page picks itself,
 // and writes each run's first screen to OUT_DIR/first_screen_pipelines.bin,
 // one set after another. A run that recorded what an earlier one did, as
 // one on a Chrome without WebGPU does, adds nothing. PHONE_QUERY and
