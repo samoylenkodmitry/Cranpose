@@ -113,6 +113,7 @@ pub fn draw_solid_text(
 /// with a gradient, a shadow or a stroke, or in a color font whose colors the
 /// build draws.
 #[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 #[must_use]
 pub fn draw_solid_text_lines(
     request: TextRasterRequest<'_>,
