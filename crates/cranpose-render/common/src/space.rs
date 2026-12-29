@@ -278,7 +278,8 @@ impl<'a> SpaceTree<'a> {
         let scene = scene_of(scene_layer)?;
         let mut tree = Self {
             cells: Vec::new(),
-            surfaces: Vec::new(),
+            // One for each layer in 3D but the scene's own.
+            surfaces: Vec::with_capacity(scene_layer.store().space_layers() - 1),
         };
         let index = tree.open(scene_layer, scene, None)?;
         walk(&mut tree, scene_layer, &Mat4::IDENTITY, (index, None));

@@ -127,6 +127,11 @@ impl SceneStore {
             .map(|slot| &self.graphics_layers[slot.index()])
     }
 
+    // How many graphics layers of the store lie in 3D.
+    pub(crate) fn space_layers(&self) -> usize {
+        self.space_layers as usize
+    }
+
     // Whether a graphics layer of the store lies in 3D.
     #[inline]
     pub(crate) fn holds_space(&self) -> bool {
