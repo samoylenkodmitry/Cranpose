@@ -44,11 +44,12 @@ impl BlockSizes {
             wgt::MemoryHints::Manual {
                 suballocated_device_memory_block_size: sizes,
             } => {
-                let start = sizes.start.clamp(MB, 256 * MB);
+                let start = sizes.start.clamp(MB / 2, 256 * MB);
                 start..sizes.end.clamp(start, 256 * MB)
             }
         };
-        let host = device.start / 2..device.end / 2;
+        let half = |size: u64| (size / 2).max(MB / 2);
+        let host = half(device.start)..half(device.end);
         Self {
             dedicated: if dedicated {
                 (host.start / 8).max(MB / 4)
@@ -174,6 +175,8 @@ pub(super) struct MemoryAllocator {
     /// Resources that take at least this many bytes get dedicated allocations.
     dedicated_bytes: u64,
     buffer_image_granularity: u64,
+    /// How many blocks the device may have, those of imported memory included.
+    most_blocks: usize,
     buffer_device_address: bool,
     types: Mutex<Vec<MemoryType>>,
 }
@@ -182,7 +185,7 @@ impl MemoryAllocator {
     pub(super) fn new(
         device: ash::Device,
         memory_properties: &vk::PhysicalDeviceMemoryProperties,
-        buffer_image_granularity: u64,
+        limits: &vk::PhysicalDeviceLimits,
         buffer_device_address: bool,
         sizes: BlockSizes,
     ) -> Self {
@@ -192,15 +195,19 @@ impl MemoryAllocator {
             .iter()
             .map(|memory_type| {
                 let properties = memory_type.property_flags;
-                let block_sizes = if properties.contains(vk::MemoryPropertyFlags::HOST_VISIBLE) {
-                    sizes.host.clone()
-                } else {
-                    sizes.device.clone()
-                };
+                let heap_size = heaps[memory_type.heap_index as usize].size;
+                let Range { start, end } =
+                    if properties.contains(vk::MemoryPropertyFlags::HOST_VISIBLE) {
+                        sizes.host.clone()
+                    } else {
+                        sizes.device.clone()
+                    };
+                // A small heap has room for several blocks too.
+                let largest = heap_size / 8;
                 MemoryType {
                     properties,
-                    heap_size: heaps[memory_type.heap_index as usize].size,
-                    block_sizes,
+                    heap_size,
+                    block_sizes: start.min(largest)..end.min(largest),
                     blocks: Vec::new(),
                 }
             })
@@ -208,7 +215,8 @@ impl MemoryAllocator {
         Self {
             device,
             dedicated_bytes: sizes.dedicated,
-            buffer_image_granularity,
+            buffer_image_granularity: limits.buffer_image_granularity,
+            most_blocks: limits.max_memory_allocation_count as usize,
             buffer_device_address,
             types: Mutex::new(types),
         }
@@ -219,31 +227,41 @@ impl MemoryAllocator {
         request: &MemoryRequest<'_>,
     ) -> Result<MemoryAllocation, crate::DeviceError> {
         let mut types = self.types.lock();
-        let find = |types: &[MemoryType], flags| {
-            types.iter().enumerate().position(|(index, memory_type)| {
-                request.requirements.memory_type_bits & (1 << index) != 0
-                    && memory_type.properties.contains(flags)
-            })
+        // Most devices allow 4096 blocks. An app that holds half of them shares
+        // the largest blocks for all that fits into one.
+        let blocks: usize = types.iter().map(|each| each.blocks.iter().flatten().count()).sum();
+        let crowded = blocks > self.most_blocks / 2;
+        let fits = |index: usize, memory_type: &MemoryType, flags| {
+            request.requirements.memory_type_bits & (1 << index) != 0
+                && memory_type.properties.contains(flags)
         };
         let [preferred, required] = request.location.property_flags();
-        let Some(index) = find(&types, preferred).or_else(|| find(&types, required)) else {
-            log::error!("No memory type fits {:?}", request.requirements);
-            return Err(crate::DeviceError::Lost);
-        };
-        let allocation = self.allocate_from(&mut types[index], index, request);
-        // The device memory that the CPU sees is small on some GPUs.
-        match find(&types, required) {
-            Some(other) if other != index && allocation.is_err() => {
-                self.allocate_from(&mut types[other], other, request)
+        let mut failure = None;
+        // The memory of one type may run out while another one has room: the
+        // device memory that the CPU sees is small on some GPUs.
+        for best in [true, false] {
+            for (index, memory_type) in types.iter_mut().enumerate() {
+                let is_best = fits(index, memory_type, preferred);
+                if is_best != best || !(is_best || fits(index, memory_type, required)) {
+                    continue;
+                }
+                match self.allocate_from(memory_type, index, crowded, request) {
+                    Err(error @ crate::DeviceError::OutOfMemory) => failure = Some(error),
+                    other => return other,
+                }
             }
-            _ => allocation,
         }
+        Err(failure.unwrap_or_else(|| {
+            log::error!("No memory type fits {:?}", request.requirements);
+            crate::DeviceError::Lost
+        }))
     }
 
     fn allocate_from(
         &self,
         memory_type: &mut MemoryType,
         type_index: usize,
+        crowded: bool,
         request: &MemoryRequest<'_>,
     ) -> Result<MemoryAllocation, crate::DeviceError> {
         let vk::MemoryRequirements {
@@ -258,8 +276,12 @@ impl MemoryAllocator {
             .shared_blocks()
             .map(|block| block.ranges.size())
             .sum();
-        let block_size = next_block_size(held, &memory_type.block_sizes);
-        let shared = size < self.dedicated_bytes && size <= block_size;
+        let block_size = if crowded {
+            memory_type.block_sizes.end
+        } else {
+            next_block_size(held, &memory_type.block_sizes)
+        };
+        let shared = (crowded || size < self.dedicated_bytes) && size <= block_size;
         if shared && matches!(request.resource, MemoryResource::Image(_)) {
             // An image takes whole pages of the device's granularity, so that
             // no buffer lies on one of them.
@@ -285,13 +307,18 @@ impl MemoryAllocator {
         let (index, offset) = match placed {
             Some(placed) => placed,
             None => {
-                let block_size = if shared { block_size.max(size) } else { size };
-                let mut block = self.new_block(
-                    memory_type.properties,
-                    type_index,
-                    (block_size, shared),
-                    request,
-                )?;
+                let new_block = |size, shared| {
+                    self.new_block(memory_type.properties, type_index, (size, shared), request)
+                };
+                let mut block = if shared {
+                    // A heap that is nearly full may still hold the resource alone.
+                    new_block(block_size.max(size), true).or_else(|error| match error {
+                        crate::DeviceError::OutOfMemory => new_block(size, false),
+                        other => Err(other),
+                    })?
+                } else {
+                    new_block(size, false)?
+                };
                 let offset = block
                     .ranges
                     .take(size, alignment, request.name)
@@ -343,7 +370,8 @@ impl MemoryAllocator {
             MemoryResource::Buffer(buffer) => vk::MemoryDedicatedAllocateInfo::default().buffer(buffer),
             MemoryResource::Image(image) => vk::MemoryDedicatedAllocateInfo::default().image(image),
         };
-        if !shared && size >= self.dedicated_bytes {
+        // The driver wants the exact size that it named for the resource.
+        if !shared && size >= self.dedicated_bytes && size == request.requirements.size {
             info = info.push_next(&mut dedicated);
         }
         // SAFETY: the size is not zero and the type is one of the device's.
@@ -360,8 +388,10 @@ impl MemoryAllocator {
                 Err(error) => {
                     // SAFETY: nothing uses the memory yet.
                     unsafe { self.device.free_memory(memory, None) };
-                    log::error!("Failed to map {size} bytes of device memory: {error}");
-                    return Err(crate::DeviceError::Lost);
+                    // The process has no room for the mapping, or the driver
+                    // is out of memory. A smaller block may still fit.
+                    log::warn!("Failed to map {size} bytes of device memory: {error}");
+                    return Err(crate::DeviceError::OutOfMemory);
                 }
             }
         } else {
@@ -448,3 +478,7 @@ impl Drop for MemoryAllocator {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/memory_tests.rs"]
+mod tests;

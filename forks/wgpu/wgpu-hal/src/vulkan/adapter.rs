@@ -3310,10 +3310,7 @@ impl super::Adapter {
         let mem_allocator = super::MemoryAllocator::new(
             shared.raw.clone(),
             &mem_properties,
-            self.phd_capabilities
-                .properties
-                .limits
-                .buffer_image_granularity,
+            &self.phd_capabilities.properties.limits,
             enabled_extensions.contains(&khr::buffer_device_address::NAME),
             block_sizes,
         );

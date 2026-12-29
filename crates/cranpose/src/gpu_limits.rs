@@ -1,8 +1,10 @@
 // The sizes of the device memory blocks that small resources share, from the
 // first block to the largest. Memory that the CPU sees, which is all memory of
-// a mobile GPU, comes in blocks of half the size. The default `Performance`
-// preset reserves 128 MB of device memory and 64 MB of host memory up front.
-const DEVICE_MEMORY_BLOCK_BYTES: core::ops::Range<u64> = 1024 * 1024..8 * 1024 * 1024;
+// a mobile GPU, grows to half the size. The default `Performance` preset
+// reserves 128 MB of device memory and 64 MB of host memory up front.
+// Mesa's Intel driver cuts a block of 1 MB from a slab of 8 MB and one of
+// 512 KB from a slab of 4 MB.
+const DEVICE_MEMORY_BLOCK_BYTES: core::ops::Range<u64> = 512 * 1024..8 * 1024 * 1024;
 
 pub(crate) fn device_descriptor(
     label: &str,

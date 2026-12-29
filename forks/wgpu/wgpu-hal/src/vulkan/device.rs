@@ -1015,8 +1015,7 @@ impl super::Device {
     /// If so, returns `Err(crate::DeviceError::OutOfMemory)`. If not, returns
     /// `Ok(())`.
     ///
-    /// The heap is the one that [`super::memory::MemoryAllocators`] takes the
-    /// allocation from.
+    /// The heap is the one that [`super::memory::MemoryAllocator`] tries first.
     fn error_if_would_oom_on_resource_allocation(
         &self,
         location: MemoryLocation,
@@ -1169,6 +1168,9 @@ impl crate::Device for super::Device {
             .inspect_err(|_| {
                 unsafe { self.shared.raw.destroy_buffer(raw, None) };
             })?;
+        let allocation = scopeguard::guard(allocation, |allocation| {
+            self.mem_allocator.free(allocation);
+        });
 
         unsafe {
             self.shared
@@ -1179,6 +1181,7 @@ impl crate::Device for super::Device {
         .inspect_err(|_| {
             unsafe { self.shared.raw.destroy_buffer(raw, None) };
         })?;
+        let allocation = scopeguard::ScopeGuard::into_inner(allocation);
 
         if let Some(label) = desc.label {
             unsafe { self.shared.set_object_name(raw, label) };
@@ -1328,6 +1331,9 @@ impl crate::Device for super::Device {
             .inspect_err(|_| {
                 unsafe { self.shared.raw.destroy_image(image.raw, None) };
             })?;
+        let allocation = scopeguard::guard(allocation, |allocation| {
+            self.mem_allocator.free(allocation);
+        });
 
         unsafe {
             self.shared
@@ -1338,6 +1344,7 @@ impl crate::Device for super::Device {
         .inspect_err(|_| {
             unsafe { self.shared.raw.destroy_image(image.raw, None) };
         })?;
+        let allocation = scopeguard::ScopeGuard::into_inner(allocation);
 
         self.counters.texture_memory.add(allocation.size() as isize);
         self.counters.textures.add(1);
@@ -3140,13 +3147,20 @@ impl crate::Device for super::Device {
                 .mem_allocator
                 .allocate(&MemoryRequest {
                     name,
-                    requirements,
+                    requirements: vk::MemoryRequirements {
+                        memory_type_bits: requirements.memory_type_bits
+                            & self.valid_ash_memory_types,
+                        ..requirements
+                    },
                     location: MemoryLocation::GpuOnly,
                     resource: MemoryResource::Buffer(raw_buffer),
                 })
                 .inspect_err(|_| {
                     self.shared.raw.destroy_buffer(raw_buffer, None);
                 })?;
+            let allocation = scopeguard::guard(allocation, |allocation| {
+                self.mem_allocator.free(allocation);
+            });
 
             self.shared
                 .raw
@@ -3203,7 +3217,7 @@ impl crate::Device for super::Device {
             Ok(super::AccelerationStructure {
                 raw: raw_acceleration_structure,
                 buffer: raw_buffer,
-                allocation,
+                allocation: scopeguard::ScopeGuard::into_inner(allocation),
                 compacted_size_query: pool,
             })
         }

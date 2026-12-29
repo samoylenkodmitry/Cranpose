@@ -179,10 +179,15 @@ allocator's peak. wgpu 31 also gives resources flagged
 eighth of the first block on, and from 256 KiB at least, gets a dedicated
 allocation (`VkMemoryDedicatedAllocateInfo`, core since Vulkan 1.1; a Vulkan
 1.0 device shares its blocks). The others share blocks that start at the
-smallest configured size, 1 MiB at the least and half of it for memory that
-the CPU sees, and grow to a sixteenth of what the memory type already holds.
-One empty block of each type stays for buffers that come and go. An image in a
-shared block takes whole pages of `bufferImageGranularity`.
+smallest configured size, or half of it for memory that the CPU sees, and at
+512 KiB at the least. They grow to a sixteenth of what the memory type already
+holds, and never past an eighth of its heap. One empty block of each type stays
+for buffers that come and go. An image in a shared block takes whole pages of
+`bufferImageGranularity`.
+
+A resource that finds no memory in one type tries each other type that fits it.
+A device allows a limited number of allocations, 4096 on most: an app that holds
+half of them shares the largest blocks for all that fits into one.
 
 On a Huawei Mate 20 X (Mali-G76) at gauntlet tier 12 the blocks hold 23.8 MB
 for 23.1 MB of resources, against 26.7 MB with blocks of 4 MiB, and the lowest
