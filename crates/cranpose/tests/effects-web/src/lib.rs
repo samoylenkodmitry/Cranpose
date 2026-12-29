@@ -9,7 +9,7 @@ use cranpose::{
     AppLauncher,
     liquid::prelude::*,
     prelude::*,
-    space::{Camera, Glass, Light, Mat4, Material, Mesh, MeshSurface, Multisample, Scene3d, Vec3},
+    space::{self, Camera, Light, Mat4, Material, Mesh, MeshSurface, Multisample, Scene3d, Vec3},
 };
 use cranpose_ui::text::TextUnit;
 use cranpose_ui_graphics::{
@@ -352,7 +352,7 @@ fn CrossedPanes(top: f32, multisample: Multisample) {
         let middle = Vec3::new(150.0, 150.0, 0.0);
         Pane(Color::RED, Material::Emissive, (200.0, 0.6, middle));
         Pane(Color::BLUE, Material::Emissive, (200.0, -0.6, middle));
-        let glass = Glass {
+        let glass = space::Glass {
             index: 1.0,
             thickness: 0.0,
             tint: Color::BLUE,

@@ -342,6 +342,23 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         })
     }
 
+    // Lets the passes that follow draw into the textures that lie on the page of
+    // `pass` already. Only a page beneath no backdrop, as a WebGL canvas, may
+    // forget what was drawn on it.
+    pub(super) fn reuse_drawn(&mut self, pass: &mut LayerPass<'_>) {
+        pass.drawn.clear();
+        let mut index = 0;
+        while let Some((_, target)) = self.transients.get(index) {
+            if Rc::strong_count(target) == 1 {
+                let (descriptor, target) = self.transients.swap_remove(index);
+                self.recorder
+                    .release_transient_offscreen(descriptor, target);
+            } else {
+                index += 1;
+            }
+        }
+    }
+
     // The texture that the next pass into `target` leaves the scene in, for a
     // scene that draws apart.
     pub(super) fn scene_texture(&mut self, target: &SceneTarget) -> Option<Rc<OffscreenTarget>> {
