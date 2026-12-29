@@ -190,6 +190,41 @@ fn a_launch_builds_the_first_screen_recorded_nearest_its_size() {
     );
 }
 
+// A computer under load draws a first screen in parts, some of them more than two
+// seconds after its first frame. A run that records it waits for them all.
+#[test]
+fn a_recorded_first_screen_lasts_until_it_draws_with_nothing_new() {
+    const PART: Duration = Duration::from_millis(1500);
+    let Ok(mut recorded) = support::headless_renderer() else {
+        return;
+    };
+    let clock = cranpose_render_wgpu::pipeline_disk_cache::FirstScreenClock::install();
+    recorded.settle_first_screen();
+    support::capture_graph(
+        &mut recorded,
+        &gradient_screen(WIDTH, HEIGHT),
+        WIDTH,
+        HEIGHT,
+    );
+    clock.advance(PART);
+    support::capture_graph(&mut recorded, &screen(), WIDTH, HEIGHT);
+    clock.advance(PART);
+    assert!(
+        recorded.first_screen_pipelines().is_none(),
+        "the first screen ends although its last part came late"
+    );
+    support::capture_graph(&mut recorded, &screen(), WIDTH, HEIGHT);
+    clock.advance(PART);
+    let records = recorded
+        .first_screen_pipelines()
+        .expect("a frame that draws with nothing new holds the first screen no longer");
+    assert_eq!(
+        first_frame_after(&records).0,
+        0,
+        "a launch builds the late part ahead of its first frame"
+    );
+}
+
 // A phone and a desktop window can have as many device pixels: the launch
 // builds the set drawn at its own logical size.
 #[test]
