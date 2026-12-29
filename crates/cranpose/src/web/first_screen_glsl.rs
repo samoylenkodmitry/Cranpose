@@ -112,7 +112,7 @@ function linkFirstScreen({ canvas: id, programs }) {
     const own = programs.filter(({ sizes }) => sizes.some((size) => distance(size) === nearest));
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
-    const gl = canvas.getContext("webgl2", { antialias: false, depth: true, stencil: true });
+    const gl = canvas.getContext("webgl2", { antialias: false, depth: false, stencil: false });
     if (!gl) return;
     linked = gl;
     canvas.addEventListener("webglcontextlost", firstScreenDrawn, { once: true });

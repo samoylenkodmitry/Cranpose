@@ -519,10 +519,12 @@ backdrop, sample it; otherwise it draws into a texture of the viewport's
 size and converts that into the image in one more full-screen pass. The
 fork reports the copies and sampling for both.
 
-A WebGL canvas took the default depth buffer (8.1 MiB at 1080 x 1975),
-which no draw used while the GL backend rendered into its surface texture.
-The frames now draw into the canvas (next section), and its depth and
-stencil buffers serve the passes that draw there.
+A WebGL canvas asks for no depth and no stencil. Chrome keeps one of these
+for each buffer of the canvas, whether a pass uses it or not. On a Mate 20 X
+(1080 x 1975, Chrome 156) the gauntlet's page held 63 MB of GPU memory
+without them and 89 MB with them. A pass that draws into the canvas (next
+section) with a depth or stencil attachment panics. Cranpose draws a 3D
+scene in a texture with depth of its own and lays that over the page.
 
 ### WebGL frames draw into the canvas
 
@@ -535,11 +537,9 @@ down, as every GL target does, so the surface flips an
 compositor applies as it shows the canvas. The page that shows an
 `OffscreenCanvas` flips that canvas itself. Cranpose reads pointer
 positions from `clientX` and `clientY` against the canvas's rect, which the
-flip does not change. The canvas has depth and stencil, which a pass
-drawing into it uses in place of its own depth attachment (Cranpose's depth
-passes clear it at the start and drop it at the end). A pass into the
-canvas leaves `drawBuffers` alone, which WebGL refuses on the default
-framebuffer. The surface can be copied from and to within a frame
+flip does not change. A pass into the canvas leaves `drawBuffers` alone,
+which WebGL refuses on the default framebuffer. The surface can be copied
+from and to within a frame
 (`copyTexSubImage2D` and `blitFramebuffer`), but not sampled, so a frame
 whose backdrop reads the page draws into a texture and converts it into the
 canvas, as it would without sampling. The browser hands the canvas back

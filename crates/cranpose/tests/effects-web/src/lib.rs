@@ -308,6 +308,52 @@ fn Paths() {
     });
 }
 
+// A square that stands `turn` radians about the upright axis.
+#[composable]
+fn Pane(color: Color, turn: f32) {
+    let mesh = Arc::new(Mesh::plane());
+    let size = Vec3::new(200.0, 200.0, 1.0);
+    let place = Mat4::scaling(size)
+        .then(&Mat4::rotation_y(turn))
+        .then(&Mat4::translation(Vec3::new(150.0, 150.0, 0.0)));
+    let pane = Modifier::empty()
+        .size(TILE)
+        .mesh_surface(move || MeshSurface {
+            mesh: Arc::clone(&mesh),
+            transform: place,
+            material: Material::Emissive,
+            casts_shadow: false,
+            solid: false,
+        });
+    Box(pane.background(color), BoxSpec::default(), || {});
+}
+
+// A scene of one sample over a green ground and under a black stripe. Its two
+// squares cut through each other, so each hides a half of the other.
+#[composable]
+fn CrossedPanes() {
+    let ground = Modifier::empty().size(Size::new(300.0, 300.0));
+    let ground = ground.background(Color::GREEN);
+    let scene = ground.scene3d(|| Scene3d {
+        camera: Camera::look_at(
+            Vec3::new(150.0, 150.0, -900.0),
+            Vec3::new(150.0, 150.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            900.0,
+        ),
+        light: None,
+        eye: None,
+        multisample: Multisample::Off,
+    });
+    Box(scene, BoxSpec::default(), || {
+        Pane(Color::RED, 0.6);
+        Pane(Color::BLUE, -0.6);
+    });
+    let stripe = Modifier::empty().offset(0.0, 200.0);
+    let stripe = stripe.size(Size::new(300.0, 10.0)).background(Color::BLACK);
+    Box(stripe, BoxSpec::default(), || {});
+}
+
 // Asks for every frame and changes nothing in it.
 #[composable]
 fn FrameLoop() {
@@ -345,6 +391,14 @@ pub async fn run_app_later_screen(canvas_id: &str) -> Result<(), JsValue> {
 #[wasm_bindgen]
 pub async fn run_app_paths(canvas_id: &str) -> Result<(), JsValue> {
     run(canvas_id, Paths).await
+}
+
+#[wasm_bindgen]
+pub async fn run_app_crossed_panes(canvas_id: &str) -> Result<(), JsValue> {
+    run(canvas_id, || {
+        Box(Modifier::empty(), BoxSpec::default(), CrossedPanes);
+    })
+    .await
 }
 
 #[wasm_bindgen]
