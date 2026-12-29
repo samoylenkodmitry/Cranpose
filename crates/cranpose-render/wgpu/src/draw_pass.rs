@@ -61,6 +61,8 @@ mod window_cut;
 pub(crate) use interiors_first::lays_interiors_first;
 pub(crate) use pass_scratch::{EncodeScratch, PassScratch, PassWindowScratch};
 use segment_run::{ArenaClip, ClipHold, SegmentBinding, SegmentRun};
+#[cfg(not(target_arch = "wasm32"))]
+use shape_reach::ReachCache;
 use shape_reach::{RunReach, unclipped_reach};
 pub(crate) use target_space::mask_in_target;
 use unpainted::Unpainted;
@@ -105,6 +107,8 @@ struct PassPrep<'a, 's, C> {
     chunk_clip: Option<TargetRect>,
     chunk_scissor: Option<TargetRect>,
     clip_scissor: crate::render::clip_scissor::Last,
+    #[cfg(not(target_arch = "wasm32"))]
+    reach_cache: ReachCache,
     // Remaining shape records expected from the current full-scene segment.
     remaining_shape_records: usize,
     // What the open chunk's records since its last cut can colour.
@@ -145,6 +149,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             chunk_clip: None,
             chunk_scissor: None,
             clip_scissor: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            reach_cache: ReachCache::default(),
             remaining_shape_records: 0,
             unpainted: Unpainted::reusing(std::mem::take(&mut scratch.unpainted)),
         }
@@ -735,7 +741,11 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             return ArenaClip::from_unslotted(placement, paint, hold, run.binding.scissor);
         };
         let paint = clip.filter(|_| placement.clip_rounded());
-        let reach = reach.get().and_then(|reach| match clip {
+        #[cfg(not(target_arch = "wasm32"))]
+        let reach = reach.cached(&mut self.reach_cache);
+        #[cfg(target_arch = "wasm32")]
+        let reach = reach.get();
+        let reach = reach.and_then(|reach| match clip {
             Some(clip) => intersect_target_rects(reach, clip),
             None => Some(reach),
         });
@@ -798,7 +808,11 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let lane = if self.held.is_empty() {
             ShapeLane::Chunk
         } else {
-            self.held.place_shapes(reach.get())
+            #[cfg(not(target_arch = "wasm32"))]
+            let reach = reach.cached(&mut self.reach_cache);
+            #[cfg(target_arch = "wasm32")]
+            let reach = reach.get();
+            self.held.place_shapes(reach)
         };
         match lane {
             ShapeLane::Chunk => {}

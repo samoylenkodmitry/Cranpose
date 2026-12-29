@@ -1029,6 +1029,17 @@ impl super::Device {
             return Ok(Arc::clone(program));
         }
 
+        let from_naga = |&(_, stage): &ShaderStage| {
+            matches!(stage.module.source, super::ShaderModuleSource::Naga(_))
+        };
+        if let (Some(hear), [(_, vertex, _), (_, fragment, _)]) =
+            (crate::OWN_PROGRAMS.get(), &stages[..])
+        {
+            if shaders.iter().any(from_naga) {
+                hear(vertex, fragment);
+            }
+        }
+
         #[cfg(webgl)]
         let linked_ahead = self
             .shared

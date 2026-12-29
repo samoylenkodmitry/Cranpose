@@ -30,6 +30,9 @@ pub const WHOLE_FROM: f32 = 8_388_608.0;
 /// From this magnitude up every `f64` is whole.
 pub const WHOLE_FROM_F64: f64 = 4_503_599_627_370_496.0;
 
+// The float below a half: a half itself would lift 0.49999997 to one.
+const HALF_DOWN: f32 = 0.5_f32.next_down();
+
 /// `value` without its fraction, and the fraction, for a magnitude below
 /// 2^23, where both are exact; `None` for a value that is whole already,
 /// infinite or NaN.
@@ -87,6 +90,61 @@ pub fn round(value: f32) -> f32 {
     }
 }
 
+/// `value.round()` (halves away from zero) for a finite `value` with
+/// `value.abs() < WHOLE_FROM`.
+///
+/// Uses pure float arithmetic on targets without hardware rounding so callers
+/// rounding several edges together auto-vectorize without integer-domain
+/// saturation guards.
+#[inline]
+pub fn round_bounded(value: f32) -> f32 {
+    debug_assert!(
+        value.abs() < WHOLE_FROM,
+        "bounded value must have magnitude below WHOLE_FROM"
+    );
+    if ROUNDS_HALVES_IN_HARDWARE {
+        return value.round();
+    }
+    if ROUNDS_IN_HARDWARE {
+        return (value + HALF_DOWN.copysign(value)).trunc();
+    }
+    let size = value.abs();
+    let up = size + HALF_DOWN;
+    let near = (up + WHOLE_FROM) - WHOLE_FROM;
+    let over = if near > up { 1.0 } else { 0.0 };
+    (near - over).copysign(value)
+}
+
+/// `to_i32(round(value))`: halves away from zero, saturating at the ends of
+/// `i32` and returning `0` for NaN.
+#[inline]
+pub fn round_to_i32(value: f32) -> i32 {
+    if ROUNDS_HALVES_IN_HARDWARE {
+        return to_i32(value.round());
+    }
+    if ROUNDS_IN_HARDWARE {
+        return to_i32(value + HALF_DOWN.copysign(value));
+    }
+    // Non-negative values below 2^22 fit in the 2^23 mantissa grid without
+    // saturating float-to-int conversions; one unsigned bit test rejects
+    // negative, infinite, NaN and large inputs.
+    const MAX_FAST_BITS: u32 = 4_194_304.0_f32.to_bits();
+    if value.to_bits() < MAX_FAST_BITS {
+        let up = value + HALF_DOWN;
+        let magic = up + WHOLE_FROM;
+        let near = magic - WHOLE_FROM;
+        let whole = (magic.to_bits() - WHOLE_FROM.to_bits()) as i32;
+        return whole - i32::from(near > up);
+    }
+    round_to_i32_slow(value)
+}
+
+#[cold]
+#[inline(never)]
+fn round_to_i32_slow(value: f32) -> i32 {
+    to_i32(round(value))
+}
+
 /// Whether `value` has no fraction; an infinite one and NaN do not count as
 /// whole.
 #[inline(always)]
@@ -110,6 +168,31 @@ pub fn floor_size(size: f64) -> f64 {
     let near = (size + WHOLE_FROM_F64) - WHOLE_FROM_F64;
     let over = if near > size { 1.0 } else { 0.0 };
     near - over
+}
+
+/// `value.floor() as u32` for a finite `value` in `0.0..=WHOLE_FROM`.
+#[inline]
+pub fn floor_u32_bounded(value: f32) -> u32 {
+    debug_assert!(
+        (0.0..=WHOLE_FROM).contains(&value),
+        "bounded pixel coordinate must lie in 0.0..=WHOLE_FROM"
+    );
+    #[cfg(any(target_family = "wasm", target_arch = "aarch64"))]
+    {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "caller guarantees 0.0 <= value <= WHOLE_FROM; lint fires under clippy_budget"
+        )]
+        let whole = value as u32;
+        whole
+    }
+    #[cfg(not(any(target_family = "wasm", target_arch = "aarch64")))]
+    {
+        let magic = value + WHOLE_FROM;
+        let near = magic - WHOLE_FROM;
+        (magic.to_bits() - WHOLE_FROM.to_bits()) - u32::from(near > value)
+    }
 }
 
 /// `value` as a whole number, its fraction dropped toward zero: what a

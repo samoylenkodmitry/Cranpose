@@ -833,6 +833,24 @@ impl WgpuRenderer {
         }
     }
 
+    /// Holds back the pipelines that only save time until
+    /// [`Self::showed_first_picture`].
+    #[cfg(target_arch = "wasm32")]
+    pub fn begin_first_picture(&self) {
+        if let Some(gpu_renderer) = self.sync_gpu_renderer() {
+            gpu_renderer.pipelines.compiler.begin_first_picture();
+        }
+    }
+
+    /// Tells the renderer that a frame which left out no draw showed. The
+    /// pipelines that only save time build from now on.
+    #[cfg(target_arch = "wasm32")]
+    pub fn showed_first_picture(&self) {
+        if let Some(gpu_renderer) = self.sync_gpu_renderer() {
+            gpu_renderer.pipelines.compiler.showed_first_picture();
+        }
+    }
+
     /// Tells the renderer that the pipelines the browser compiled in the
     /// background landed (`wgpu::Device::compile_pipelines_in_background`).
     /// Earlier frames left out the draws that use them: the next frame drops

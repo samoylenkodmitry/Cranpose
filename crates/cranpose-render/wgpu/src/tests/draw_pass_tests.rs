@@ -4,6 +4,8 @@ use cranpose_ui_graphics::{
     Brush, Color, CornerRadii, DrawPrimitive, Point, Rect, ShapeRecorder, Stroke,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::shape_reach::ReachCache;
 use super::{
     op_bounds::{placed_snapped_bounds, run_draw_bounds},
     op_items::merge_items,
@@ -565,4 +567,123 @@ fn a_reach_holds_what_stands_beside_a_shape_that_is_not_finite() {
         upright > 10_000 && turned > 3_000,
         "each kind of view was asked: {upright} upright, {turned} turned"
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn assert_cached_reach_matches(
+    cache: &mut ReachCache,
+    written: &WrittenLayer,
+    rect: Rect,
+    idx: usize,
+    placement: Placement,
+    scale: f32,
+    offset: [f32; 2],
+) {
+    let mut recorder = ShapeRecorder::default();
+    recorder.push_primitive(DrawPrimitive::Rect {
+        rect,
+        brush: Brush::solid(Color::WHITE),
+        stroke: None,
+    });
+    let draw = RunDraw::whole(Arc::new(recorder), placement).expect("rect records a run");
+    let segment = PassSegment::plain(written.view(), offset, scale);
+    let bound = viewport_at(offset, SegmentTransform::Identity);
+    let binding = SegmentBinding {
+        uniform_slot: 0,
+        bound,
+        scissor: None,
+    };
+    let turns = ShapeTurns::of(SegmentTransform::Identity, false);
+    let run = SegmentRun::new(&segment, bound, binding, ([0.0; 2], None), turns);
+    let item = ShapeItem::Run(&draw);
+    let bounds = placed_snapped_bounds(draw.bounds, &draw.placement, scale);
+    assert_eq!(
+        RunReach::new(item, bounds, &run).cached(cache),
+        RunReach::new(item, bounds, &run).get(),
+        "cached reach diverged from uncached at case {idx}"
+    );
+    let inf_bounds = Rect {
+        x: f32::INFINITY,
+        ..bounds
+    };
+    assert_eq!(
+        RunReach::new(item, inf_bounds, &run).cached(cache),
+        RunReach::new(item, inf_bounds, &run).get(),
+        "cached reach diverged on infinite edge at case {idx}"
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn reach_cache_matches_uncached_across_alternating_clips_scales_and_snaps() {
+    let written = WrittenLayer::of(|_| {});
+    let mk = |x, y, width, height| Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    let rect = mk(4.0, 6.0, 48.0, 22.0);
+    let clip_a = mk(10.0, 8.0, 80.0, 50.0);
+    let clip_b = mk(24.0, 12.0, 60.0, 40.0);
+    let clip_c = mk(0.0, 0.0, 30.0, 20.0);
+    let snap_zero = Some(SnapAnchor::rigid(Point::ZERO));
+    let snap_a = Some(SnapAnchor::rigid(Point::new(0.3, 0.7)));
+    let snap_b = Some(SnapAnchor::rigid(Point::new(1.6, 2.4)));
+    let cases = [
+        (
+            Placement::at(Point::new(8.0, 6.0), None, Some(clip_a)),
+            2.0,
+            [0.0, 0.0],
+        ),
+        (
+            Placement::at(Point::new(12.0, 9.0), snap_zero, Some(clip_a)),
+            2.0,
+            [0.0, 0.0],
+        ),
+        (
+            Placement::at(Point::new(14.0, 10.0), snap_a, Some(clip_b)),
+            2.0,
+            [0.0, 0.0],
+        ),
+        (
+            Placement::at(Point::new(16.0, 12.0), snap_a, Some(clip_a)),
+            2.0,
+            [0.0, 0.0],
+        ),
+        (
+            Placement::at(Point::new(18.0, 14.0), snap_b, Some(clip_a)),
+            2.0,
+            [0.0, 0.0],
+        ),
+        (
+            Placement::at(Point::new(18.0, 14.0), snap_b, Some(clip_a)),
+            1.5,
+            [0.0, 0.0],
+        ),
+        (
+            Placement::at(Point::new(18.0, 14.0), snap_b, Some(clip_a)),
+            2.0,
+            [12.5, -3.25],
+        ),
+        (
+            Placement::at(Point::new(20.0, 16.0), snap_a, Some(clip_c)),
+            2.0,
+            [0.0, 0.0],
+        ),
+        (
+            Placement::at(Point::new(22.0, 18.0), snap_a, None),
+            2.0,
+            [0.0, 0.0],
+        ),
+        (
+            Placement::at(Point::new(f32::NAN, 10.0), snap_a, Some(clip_a)),
+            2.0,
+            [0.0, 0.0],
+        ),
+    ];
+    let mut cache = ReachCache::default();
+    for (idx, (placement, scale, offset)) in cases.into_iter().enumerate() {
+        assert_cached_reach_matches(&mut cache, &written, rect, idx, placement, scale, offset);
+    }
 }

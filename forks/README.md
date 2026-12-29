@@ -43,7 +43,8 @@ the Vulkan memory allocator, the GL point size, the GL state tracker,
 the web surface usages, the boxed GL copy commands, the Vulkan command pools
 that give a burst's memory back, the GL shaders without the branches their
 constants decide, the GL program status read only on failure, the GLSL
-templates, the GL link reads, the WebGL extensions, the GL varying minimum,
+templates, the GL programs of an app's own shaders told to a recording run, the
+GL link reads, the WebGL extensions, the GL varying minimum,
 the presentable image identities (with weak-referenced non-volatile Metal
 drawable tracking), the Metal multi-draws without indirect command buffers,
 the WebGL frames drawn into the canvas, the GL bindings a
@@ -965,6 +966,16 @@ bench page they took 11,943 bytes of wasm. The fork maps the features
 `ALLOWED_ON_WEB_BACKEND` holds through a table of their WebGPU names, as
 wgpu 30 did, with `shader-primitive-index` read as `primitive-index`. A
 compile-time check keeps the table equal to `ALLOWED_ON_WEB_BACKEND`.
+
+### An encoder shares its first error
+
+An encoder keeps the first error of its commands for `finish` to report, and
+its command buffer keeps the same error for the submission. A pass hands its
+own error to its encoder when it ends. Upstream's copies the error in each of
+these places, and a copy of `CommandEncoderError` can clone every error type of
+wgpu-core. The fork moves the error out of the pass and shares it from the
+encoder on (`EncoderError`), so no error type is cloned. The page of one text
+is 14.6 KB smaller.
 
 ### Ray tracing sits behind the `ray-tracing` feature
 

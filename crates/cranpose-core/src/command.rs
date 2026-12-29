@@ -1,7 +1,7 @@
 use crate::{
-    Applier, ChildList, ChildPlace, DisposalBatch, Node, NodeError, NodeId, apply_remove_child,
+    Applier, ChildPlace, DisposalBatch, Node, NodeError, NodeId, apply_remove_child,
     attach_child_at, child_sync::note_structural_move, cleanup_detached_child,
-    detach_child_from_parent, insert_child_with_reparenting, sync_or_settle_children,
+    detach_child_from_parent, insert_child_with_reparenting,
 };
 
 pub(crate) type CommandCallback =
@@ -157,12 +157,6 @@ pub(crate) enum Command {
     DetachChild {
         parent_id: NodeId,
         child_id: NodeId,
-    },
-    /// Makes `parent_id`'s children `expected_children`; `None` when the pass
-    /// composed the children the parent held before it, in the same order.
-    SyncChildren {
-        parent_id: NodeId,
-        expected_children: Option<ChildList>,
     },
     Callback(CommandCallback),
 }
@@ -360,15 +354,6 @@ impl Command {
                 deferred_cleanup.preserve_deferred_child(child_id, generation);
                 Ok(())
             }
-            Self::SyncChildren {
-                parent_id,
-                expected_children,
-            } => sync_or_settle_children(
-                applier,
-                parent_id,
-                expected_children.as_deref(),
-                deferred_cleanup,
-            ),
             Self::Callback(callback) => callback(applier),
         }
     }
