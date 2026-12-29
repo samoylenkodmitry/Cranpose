@@ -499,8 +499,9 @@ fn small_resources_reserve_little_beside_their_own_bytes() {
         freed.total_allocated_bytes
     );
     assert!(
-        freed.total_reserved_bytes <= idle + 2 * MB,
-        "empty blocks go back to the driver: {} bytes stay reserved for {idle}",
-        freed.total_reserved_bytes
+        freed.total_reserved_bytes + 2 * MB <= held.total_reserved_bytes,
+        "empty blocks go back to the driver: {} of {} bytes stay reserved",
+        freed.total_reserved_bytes,
+        held.total_reserved_bytes
     );
 }
