@@ -237,11 +237,12 @@ impl Instance {
         })
     }
 
-    /// The canvas's own buffers, which frames draw into, need no
-    /// multisampling, and depth and stencil for the passes that use them.
+    /// The canvas's own buffers, which frames draw into, take no multisampling
+    /// and no depth or stencil: Chrome allocates both, whether a pass uses
+    /// them or not.
     fn create_context_options() -> js_sys::Object {
         let context_options = js_sys::Object::new();
-        for (option, value) in [("antialias", false), ("depth", true), ("stencil", true)] {
+        for (option, value) in [("antialias", false), ("depth", false), ("stencil", false)] {
             js_sys::Reflect::set(&context_options, &option.into(), &JsValue::from_bool(value))
                 .expect("Cannot create context options");
         }
@@ -371,11 +372,9 @@ impl super::Device {
 /// the page that shows an `OffscreenCanvas` flips it. A pointer position
 /// read from the canvas through `offsetX` and `offsetY` flips with it;
 /// `clientX` and `clientY` against the canvas's bounding rect do not. The
-/// canvas has depth and stencil buffers, which a pass drawing into it uses in
-/// place of its own depth attachment, cleared as that attachment asks; the
-/// canvas has one of each, so passes that draw into it share them. The
-/// canvas can be copied from and to within a frame, but not sampled, and its
-/// one format is `Rgba8Unorm`.
+/// canvas has no depth and no stencil, and a pass into it with such an
+/// attachment panics. The canvas can be copied from and to within a frame, but
+/// not sampled, and its one format is `Rgba8Unorm`.
 #[derive(Debug)]
 pub struct Surface {
     canvas: Canvas,

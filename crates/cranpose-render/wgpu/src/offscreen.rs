@@ -182,6 +182,16 @@ impl OffscreenTarget {
             owner: Owner::none(),
         }
     }
+
+    // Whether the target is the drawing buffer of a WebGL canvas, the one page
+    // of the web that no shader samples. It has no depth and takes none.
+    pub(crate) fn is_webgl_canvas(&self) -> bool {
+        cfg!(target_arch = "wasm32")
+            && !self
+                .texture()
+                .usage()
+                .contains(wgpu::TextureUsages::TEXTURE_BINDING)
+    }
 }
 
 pub(crate) struct OffscreenPool {

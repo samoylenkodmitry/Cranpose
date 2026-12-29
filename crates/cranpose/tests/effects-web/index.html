@@ -10,6 +10,7 @@
         await init();
         window.effects = effects;
         const runs = {
+            '?crossed-panes': effects.run_app_crossed_panes,
             '?frame-loop': effects.run_app_in_frame_loop,
             '?in-motion': effects.run_app_in_motion,
             '?glass-first': effects.run_app_glass_first,

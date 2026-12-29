@@ -9,7 +9,7 @@ use cranpose::{
     AppLauncher,
     liquid::prelude::*,
     prelude::*,
-    space::{Camera, Light, Mat4, Material, Mesh, MeshSurface, Multisample, Scene3d, Vec3},
+    space::{self, Camera, Light, Mat4, Material, Mesh, MeshSurface, Multisample, Scene3d, Vec3},
 };
 use cranpose_ui::text::TextUnit;
 use cranpose_ui_graphics::{
@@ -308,6 +308,67 @@ fn Paths() {
     });
 }
 
+// A square of `size` that stands `turn` radians about the upright axis at `center`.
+#[composable]
+fn Pane(color: Color, material: Material, (size, turn, center): (f32, f32, Vec3)) {
+    let mesh = Arc::new(Mesh::plane());
+    let place = Mat4::translation(Vec3::new(-0.5, -0.5, 0.0))
+        .then(&Mat4::scaling(Vec3::new(size, size, 1.0)))
+        .then(&Mat4::rotation_y(turn))
+        .then(&Mat4::translation(center));
+    let pane = Modifier::empty()
+        .size(TILE)
+        .mesh_surface(move || MeshSurface {
+            mesh: Arc::clone(&mesh),
+            transform: place,
+            material: material.clone(),
+            casts_shadow: false,
+            solid: false,
+        });
+    Box(pane.background(color), BoxSpec::default(), || {});
+}
+
+// A scene over a green ground and under a black stripe. Its two squares cut
+// through each other, so each hides a half of the other. A blue glass that bends
+// nothing stands before the right edge of the blue square.
+#[composable]
+fn CrossedPanes(top: f32, multisample: Multisample) {
+    let ground = Modifier::empty().offset(0.0, top);
+    let ground = ground
+        .size(Size::new(300.0, 300.0))
+        .background(Color::GREEN);
+    let scene = ground.scene3d(move || Scene3d {
+        camera: Camera::look_at(
+            Vec3::new(150.0, 150.0, -900.0),
+            Vec3::new(150.0, 150.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            900.0,
+        ),
+        light: None,
+        eye: None,
+        multisample,
+    });
+    Box(scene, BoxSpec::default(), || {
+        let middle = Vec3::new(150.0, 150.0, 0.0);
+        Pane(Color::RED, Material::Emissive, (200.0, 0.6, middle));
+        Pane(Color::BLUE, Material::Emissive, (200.0, -0.6, middle));
+        let glass = space::Glass {
+            index: 1.0,
+            thickness: 0.0,
+            tint: Color::BLUE,
+        };
+        let before = Vec3::new(225.0, 150.0, -100.0);
+        Pane(
+            Color::TRANSPARENT,
+            Material::Glass(glass),
+            (50.0, 0.0, before),
+        );
+    });
+    let stripe = Modifier::empty().offset(0.0, top + 200.0);
+    let stripe = stripe.size(Size::new(300.0, 10.0)).background(Color::BLACK);
+    Box(stripe, BoxSpec::default(), || {});
+}
+
 // Asks for every frame and changes nothing in it.
 #[composable]
 fn FrameLoop() {
@@ -369,6 +430,17 @@ pub async fn run_app_later_screen(canvas_id: &str) -> Result<(), JsValue> {
 #[wasm_bindgen]
 pub async fn run_app_paths(canvas_id: &str) -> Result<(), JsValue> {
     run(canvas_id, Paths).await
+}
+
+#[wasm_bindgen]
+pub async fn run_app_crossed_panes(canvas_id: &str) -> Result<(), JsValue> {
+    run(canvas_id, || {
+        Box(Modifier::empty(), BoxSpec::default(), || {
+            CrossedPanes(0.0, Multisample::Off);
+            CrossedPanes(300.0, Multisample::X4);
+        });
+    })
+    .await
 }
 
 #[wasm_bindgen]

@@ -109,6 +109,10 @@ impl<T> IdlePool<T> {
         self.available.iter().map(|(item, _)| item)
     }
 
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.available.iter_mut().map(|(item, _)| item)
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.available.len()
     }

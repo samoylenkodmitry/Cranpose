@@ -10,6 +10,9 @@
 // scene that scrolls finds the same targets each frame. They lie over the
 // part of the scene the page shows.
 //
+// A scene of one sample draws apart like that too, into the texture itself,
+// where the page is the canvas of WebGL: a pass into the canvas has no depth.
+//
 // A scene that covers a page which still holds only its transparent clear
 // needs no composite: its one pass clears the samples and averages them
 // into the page, which that pass replaces. The samples are a transient
@@ -56,11 +59,12 @@ pub(super) struct SceneTarget {
 enum SceneColour {
     // The page itself, which the passes draw over.
     Page(Rc<OffscreenTarget>),
-    // Colour several samples deep, cleared at each pass, whose average each
-    // pass lays over the page at `z`, where `shown`, the pixels of the
-    // targets the page shows, lie.
-    Sampled {
-        view: wgpu::TextureView,
+    // A texture of the scene's own, cleared at each pass, which each pass lays
+    // over the page at `z`, where `shown`, the pixels of the targets the page
+    // shows, lie. It holds the average of `samples`, the colour several samples
+    // deep, or what the pass of a scene of one sample draws.
+    Apart {
+        samples: Option<wgpu::TextureView>,
         z: usize,
         shown: (u32, u32, u32, u32),
     },
@@ -80,7 +84,7 @@ impl SceneTarget {
     pub(super) fn drawn_below(&self, z: usize) -> usize {
         match self.colour {
             SceneColour::Page(_) | SceneColour::Resolving { .. } | SceneColour::Placeholder(_) => z,
-            SceneColour::Sampled { .. } => z + 1,
+            SceneColour::Apart { .. } => z + 1,
         }
     }
 
@@ -100,11 +104,13 @@ impl SceneTarget {
     }
 
     // The colour a pass draws into: the page, which keeps what it holds, or
-    // the samples, cleared, then averaged into `resolved` and dropped.
+    // `own`, cleared: straight, or as the average of the samples, which the
+    // pass drops.
     pub(super) fn colour<'a>(
         &'a self,
-        resolved: Option<&'a OffscreenTarget>,
+        own: Option<&'a OffscreenTarget>,
     ) -> wgpu::RenderPassColorAttachment<'a> {
+        let own = own.map(|own| &own.view);
         let (view, resolve_target, ops) = match &self.colour {
             SceneColour::Page(page) => (
                 &page.view,
@@ -114,10 +120,17 @@ impl SceneTarget {
                     store: wgpu::StoreOp::Store,
                 },
             ),
-            SceneColour::Sampled { view, .. } => (
-                view,
-                resolved.map(|resolved| &resolved.view),
-                cleared_and_dropped(),
+            SceneColour::Apart {
+                samples: Some(samples),
+                ..
+            } => (samples, own, cleared_and_dropped()),
+            SceneColour::Apart { samples: None, .. } => (
+                own.expect("a scene apart has a texture of its own"),
+                None,
+                wgpu::Operations {
+                    store: wgpu::StoreOp::Store,
+                    ..cleared_and_dropped()
+                },
             ),
             SceneColour::Resolving { view, page } => {
                 (view, Some(&page.view), cleared_and_dropped())
@@ -134,21 +147,17 @@ impl SceneTarget {
 
     pub(super) fn visible_rect(&self) -> (u32, u32, u32, u32) {
         match self.colour {
-            SceneColour::Sampled { shown, .. } => shown,
+            SceneColour::Apart { shown, .. } => shown,
             SceneColour::Page(_) | SceneColour::Resolving { .. } | SceneColour::Placeholder(_) => {
                 (0, 0, self.page.size.0, self.page.size.1)
             }
         }
     }
 
-    // The composite that lays `resolved`, a pass's averaged samples, over the
-    // page where the scene shows.
-    pub(super) fn composite(
-        &self,
-        resolved: Option<Rc<OffscreenTarget>>,
-    ) -> Option<ResolvedComposite> {
-        let (&SceneColour::Sampled { z, shown, .. }, Some(source)) = (&self.colour, resolved)
-        else {
+    // The composite that lays `own`, the texture a pass drew the scene into,
+    // over the page where the scene shows.
+    pub(super) fn composite(&self, own: Option<Rc<OffscreenTarget>>) -> Option<ResolvedComposite> {
+        let (&SceneColour::Apart { z, shown, .. }, Some(source)) = (&self.colour, own) else {
             return None;
         };
         let (x, y, width, height) = (
@@ -191,9 +200,9 @@ impl LayerPass<'_> {
     }
 
     // Whether `scene`, whose first surface lies at `z`, draws in a texture of its own and
-    // reads nothing of the page: it averages its samples there, and holds no glass.
+    // reads nothing of the page: it holds no glass.
     pub(super) fn draws_apart(&self, scene: &SceneDraw, z: usize) -> bool {
-        scene.multisample != Multisample::Off
+        !draws_onto(&self.page.texture, scene)
             && !self.holds_glass()
             && !self.resolves_into_page(scene, z)
     }
@@ -232,6 +241,11 @@ impl LayerPass<'_> {
     }
 }
 
+// Whether the passes of `scene` draw onto `page` itself, over what it holds.
+fn draws_onto(page: &OffscreenTarget, scene: &SceneDraw) -> bool {
+    scene.multisample == Multisample::Off && !page.is_webgl_canvas()
+}
+
 fn cleared_and_dropped() -> wgpu::Operations<wgpu::Color> {
     wgpu::Operations {
         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -242,8 +256,8 @@ fn cleared_and_dropped() -> wgpu::Operations<wgpu::Color> {
 #[expect(clippy::multiple_inherent_impl, reason = "3D steps in their files")]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // The target the passes of `scene`, whose first surface lies at `z` in
-    // `pass`, draw into; `None` when a multisampled scene covers no pixel of
-    // the page.
+    // `pass`, draw into; `None` when a scene that draws apart covers no pixel
+    // of the page.
     pub(super) fn scene_target(
         &mut self,
         pass: &LayerPass<'_>,
@@ -258,7 +272,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         let renderer = &mut *self.renderer;
         let samples = scene.multisample;
-        if samples == Multisample::Off {
+        if draws_onto(texture, scene) {
             let (depth, keeps_depth) = renderer.depth_targets.scene(&renderer.device, page.size);
             return Some(SceneTarget {
                 page,
@@ -299,10 +313,15 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             (page.size.1, max_dim),
         );
         let size = (size_x, size_y);
-        let format = renderer.pipelines.composition_format;
-        let (view, depth) = renderer
-            .sampled_targets
-            .scene(&renderer.device, (size, format, samples));
+        let (samples_view, depth) = if samples == Multisample::Off {
+            (None, renderer.depth_targets.scene(&renderer.device, size).0)
+        } else {
+            let format = renderer.pipelines.composition_format;
+            let (view, depth) = renderer
+                .sampled_targets
+                .scene(&renderer.device, (size, format, samples));
+            (Some(view), depth)
+        };
         Some(SceneTarget {
             page: ScenePage {
                 scale: page.scale,
@@ -315,26 +334,41 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             samples,
             depth,
             keeps_depth: false,
-            colour: SceneColour::Sampled {
-                view,
+            colour: SceneColour::Apart {
+                samples: samples_view,
                 z,
                 shown: (shown_x, shown_y, width, height),
             },
         })
     }
 
-    // The texture the next pass into `target` averages its samples into;
-    // none for a target that is the page.
-    pub(super) fn scene_resolved(&mut self, target: &SceneTarget) -> Option<Rc<OffscreenTarget>> {
+    // Lets the passes that follow draw into the textures that lie on the page of
+    // `pass` already. Only a page beneath no backdrop, as a WebGL canvas, may
+    // forget what was drawn on it.
+    pub(super) fn reuse_drawn(&mut self, pass: &mut LayerPass<'_>) {
+        pass.drawn.clear();
+        let mut index = 0;
+        while let Some((_, target)) = self.transients.get(index) {
+            if Rc::strong_count(target) == 1 {
+                let (descriptor, target) = self.transients.swap_remove(index);
+                self.recorder
+                    .release_transient_offscreen(descriptor, target);
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    // The texture that the next pass into `target` leaves the scene in, for a
+    // scene that draws apart.
+    pub(super) fn scene_texture(&mut self, target: &SceneTarget) -> Option<Rc<OffscreenTarget>> {
         match target.colour {
             SceneColour::Page(_) | SceneColour::Resolving { .. } | SceneColour::Placeholder(_) => {
                 None
             }
-            SceneColour::Sampled { .. } => Some(self.acquire_transient(
-                "Scene Samples Averaged",
-                target.page.size.0,
-                target.page.size.1,
-            )),
+            SceneColour::Apart { .. } => {
+                Some(self.acquire_transient("Scene Apart", target.page.size.0, target.page.size.1))
+            }
         }
     }
 
