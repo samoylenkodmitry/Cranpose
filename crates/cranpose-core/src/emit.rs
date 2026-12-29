@@ -1,10 +1,10 @@
 #[cfg(target_arch = "wasm32")]
 use crate::recycled_node::take_once;
 use crate::{
-    Applier, ChildPlace, Command, Composer, DirtyBubble, MutableState, Node, NodeError, NodeId,
-    OwnedMutableState, ParentAttachMode, PassCommands, RecyclableShell, debug_scope_label,
-    join_made_children, memory_applier::EmittedNode, recycled_node::emit_recyclable_into_applier,
-    slot::NodeSlotUpdate,
+    Applier, ChildPlace, Command, Composer, DirtyBubble, LentChildren, MutableState, Node,
+    NodeError, NodeId, OwnedMutableState, ParentAttachMode, PassCommands, RecyclableShell,
+    debug_scope_label, join_made_children, memory_applier::EmittedNode,
+    recycled_node::emit_recyclable_into_applier, slot::NodeSlotUpdate,
 };
 
 #[derive(Clone, Copy)]
@@ -723,15 +723,24 @@ impl Composer {
             parent_stack.push(id, ParentAttachMode::Made);
             return;
         }
+        let mut lent = parent_stack.lend_children();
+        drop(parent_stack);
+        self.list_held_children(id, &mut lent);
         let in_subcompose = !self.core.subcompose_stack.borrow().is_empty();
+        let attach_mode = if in_subcompose || lent.holds_any() {
+            ParentAttachMode::DeferredSync
+        } else {
+            ParentAttachMode::ImmediateAppend
+        };
+        self.parent_stack().push_holding(id, attach_mode, lent);
+    }
+
+    fn list_held_children(&self, id: NodeId, lent: &mut LentChildren) {
         let applier = self.borrow_applier();
-        let mut top = parent_stack.push(id, ParentAttachMode::DeferredSync);
-        if let Ok(node) = applier.get_ref(id) {
-            node.for_each_child(&mut |child| top.hold_child(child));
-        }
-        if !in_subcompose && top.held().is_empty() {
-            top.frame.attach_mode = ParentAttachMode::ImmediateAppend;
-        }
+        let Ok(node) = applier.get_ref(id) else {
+            return;
+        };
+        node.for_each_child(&mut |child| lent.hold(child));
     }
 
     /// Composes nothing under node `id`, which holds children when

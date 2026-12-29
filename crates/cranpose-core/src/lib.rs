@@ -196,7 +196,7 @@ pub use composer::{
     CapturedCompositionContext, ComposableGroup, ComposedScopes, Composer, ParameterChange,
     ScopedBranchGroupGuard, ValueSlotHandle,
 };
-pub(crate) use composer::{ComposerCore, ParentAttachMode};
+pub(crate) use composer::{ComposerCore, LentChildren, ParentAttachMode};
 #[cfg(any(test, feature = "leak-debug"))]
 pub use composition::CompositionPassDebugStats;
 pub use composition::{Composition, LayoutBudget, ROOT_RENDER_REPLAY_LIMIT};

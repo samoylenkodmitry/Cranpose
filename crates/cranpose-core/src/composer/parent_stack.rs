@@ -3,8 +3,8 @@
 
 use crate::NodeId;
 
-// The most child ids an emptied stack keeps room for.
-const SPARE_CHILD_IDS: usize = 4096;
+// The child ids that a spare stack has room for after one larger pass.
+const SPARE_CHILD_IDS: usize = 1024;
 
 pub(crate) struct ParentFrame {
     pub(crate) id: NodeId,
@@ -50,17 +50,68 @@ pub(crate) struct ParentStack {
     // those the pass composed. Only the frame on top gets more, so one list
     // serves all, and a frame's lists take no blocks of their own.
     children: Vec<NodeId>,
+    // The most ids that `children` held at once in this pass, and in the one
+    // before it.
+    most_children: usize,
+    most_children_before: usize,
+}
+
+// The list of a stack while the node of its next frame adds the children that
+// it holds: nothing borrows the stack as the node lists them.
+pub(crate) struct LentChildren {
+    ids: Vec<NodeId>,
+    held_start: usize,
+}
+
+impl LentChildren {
+    // Lists `id` as the next child that the node holds.
+    pub(crate) fn hold(&mut self, id: NodeId) {
+        self.ids.push(id);
+    }
+
+    pub(crate) fn holds_any(&self) -> bool {
+        self.ids.len() > self.held_start
+    }
 }
 
 impl ParentStack {
+    // Lends the list for the children of the next frame's node. `push_holding`
+    // gives it back.
+    pub(crate) fn lend_children(&mut self) -> LentChildren {
+        LentChildren {
+            held_start: self.children.len(),
+            ids: std::mem::take(&mut self.children),
+        }
+    }
+
+    // Opens the frame of `id`, whose node holds the children it added to
+    // `lent`.
+    pub(crate) fn push_holding(
+        &mut self,
+        id: NodeId,
+        attach_mode: ParentAttachMode,
+        lent: LentChildren,
+    ) {
+        self.children = lent.ids;
+        self.open(id, attach_mode, lent.held_start);
+    }
+
     // Opens the frame of `id`, which lists no children yet.
     pub(crate) fn push(&mut self, id: NodeId, attach_mode: ParentAttachMode) -> TopFrame<'_> {
-        let start = self.children.len();
+        self.open(id, attach_mode, self.children.len())
+    }
+
+    fn open(
+        &mut self,
+        id: NodeId,
+        attach_mode: ParentAttachMode,
+        held_start: usize,
+    ) -> TopFrame<'_> {
         TopFrame {
             frame: self.frames.push_mut(ParentFrame {
                 id,
-                held_start: start,
-                composed_start: start,
+                held_start,
+                composed_start: self.children.len(),
                 attach_mode,
                 synthetic_root: false,
                 last_made: None,
@@ -93,6 +144,7 @@ impl ParentStack {
 
     pub(crate) fn pop(&mut self) {
         if let Some(frame) = self.frames.pop() {
+            self.most_children = self.most_children.max(self.children.len());
             self.children.truncate(frame.held_start);
         }
     }
@@ -100,7 +152,16 @@ impl ParentStack {
     pub(crate) fn clear(&mut self) {
         self.frames.clear();
         self.children.clear();
-        self.children.shrink_to(SPARE_CHILD_IDS);
+    }
+
+    // Empties the stack for the next pass. The list keeps the room that two
+    // passes in a row filled. That of one alone goes, such as a first
+    // composition's.
+    pub(super) fn spare(&mut self) {
+        self.clear();
+        let most = std::mem::take(&mut self.most_children);
+        let filled_twice = std::mem::replace(&mut self.most_children_before, most).min(most);
+        self.children.shrink_to(filled_twice.max(SPARE_CHILD_IDS));
     }
 
     pub(super) fn capacity(&self) -> usize {
@@ -123,13 +184,6 @@ impl TopFrame<'_> {
     // The children the pass composed under the frame so far.
     pub(crate) fn composed(&self) -> &[NodeId] {
         &self.children[self.frame.composed_start..]
-    }
-
-    // Lists `id` as the next child the frame's node holds, before the pass
-    // composes any.
-    pub(crate) fn hold_child(&mut self, id: NodeId) {
-        self.children.push(id);
-        self.frame.composed_start = self.children.len();
     }
 
     // Joins `id`, a node the pass made.

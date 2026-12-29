@@ -109,14 +109,17 @@ impl ArenaGeneration {
     }
 
     // The bytes staged for `table` up to `offset`, with room for `len` more.
-    // A list that holds a chunk and outgrows its block takes the room of the
-    // whole buffer at once, in place of a larger block every few chunks.
+    // A list that outgrows its block and holds a quarter of what the buffer
+    // takes gets the room of the whole buffer: `clear` keeps a list of that
+    // size.
     fn staged_at(&mut self, table: usize, offset: u64, len: usize) -> &mut Vec<u8> {
         let staged = &mut self.staged[table];
         let offset = offset as usize;
-        if !staged.is_empty() && staged.capacity() < offset + len {
+        if staged.capacity() < offset + len {
             let room = usize::try_from(self.capacities[table]).unwrap_or(0);
-            staged.reserve_exact(room.max(offset + len) - staged.len());
+            if staged.len() >= room / 4 {
+                staged.reserve_exact(room.max(offset + len) - staged.len());
+            }
         }
         staged.resize(offset, 0);
         staged.reserve(len);
