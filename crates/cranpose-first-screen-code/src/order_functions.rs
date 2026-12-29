@@ -25,6 +25,22 @@ const STARTS: usize = 8;
 /// This is the last step on a module. An optimizer such as `wasm-opt` sorts
 /// the functions again.
 pub fn order_functions(wasm: &[u8]) -> Result<Vec<u8>, Error> {
+    order(wasm, DebugNames::Keep)
+}
+
+/// Orders a release module like [`order_functions`] and drops its optional
+/// `name` section. Imports and exports retain their public names.
+pub fn order_for_download(wasm: &[u8]) -> Result<Vec<u8>, Error> {
+    order(wasm, DebugNames::Strip)
+}
+
+#[derive(Clone, Copy)]
+enum DebugNames {
+    Keep,
+    Strip,
+}
+
+fn order(wasm: &[u8], names: DebugNames) -> Result<Vec<u8>, Error> {
     Validator::new().validate_all(wasm)?;
     let mut imported = 0;
     let mut bodies = Vec::new();
@@ -54,7 +70,7 @@ pub fn order_functions(wasm: &[u8]) -> Result<Vec<u8>, Error> {
         }
     }
     let runs = Runs::read(&bodies, calls.get(imported..).unwrap_or_default());
-    let ordered = smallest(wasm, imported, &runs)?;
+    let ordered = smallest(wasm, imported, &runs, names)?;
     Validator::new()
         .validate_all(&ordered)
         .map_err(Error::Written)?;
@@ -63,7 +79,7 @@ pub fn order_functions(wasm: &[u8]) -> Result<Vec<u8>, Error> {
 
 // The smallest download among the orders of `wasm`, whose functions of its own
 // stand after `imported` others.
-fn smallest(wasm: &[u8], imported: usize, runs: &Runs<'_>) -> Written<Vec<u8>> {
+fn smallest(wasm: &[u8], imported: usize, runs: &Runs<'_>, names: DebugNames) -> Written<Vec<u8>> {
     let threads = thread::available_parallelism().map_or(1, usize::from);
     let mut tried: Vec<Written<Compressed>> = Vec::new();
     tried.resize_with(STARTS, || Ok(Compressed::default()));
@@ -71,7 +87,7 @@ fn smallest(wasm: &[u8], imported: usize, runs: &Runs<'_>) -> Written<Vec<u8>> {
         for (start, tried) in (0..).zip(&mut tried) {
             scope.spawn(move || {
                 let order = runs.order(start, threads.div_ceil(STARTS));
-                *tried = Ordered::new(order, imported).write(wasm);
+                *tried = Ordered::new(order, imported, names).write(wasm);
             });
         }
     });
@@ -89,6 +105,7 @@ struct Compressed {
 
 // Writes a module again with its functions in another order.
 struct Ordered {
+    names: DebugNames,
     // Which of the module's own functions stands at each place.
     order: Vec<usize>,
     // The new number of each function, imported ones included.
@@ -99,12 +116,16 @@ type Written<T = ()> = Result<T, reencode::Error>;
 
 impl Ordered {
     // `order` for the functions of a module that stand after `imported` others.
-    fn new(order: Vec<usize>, imported: usize) -> Self {
+    fn new(order: Vec<usize>, imported: usize, names: DebugNames) -> Self {
         let mut numbers: Vec<u32> = (0..).take(imported + order.len()).collect();
         for (number, &function) in (0..).skip(imported).zip(&order) {
             numbers[imported + function] = number;
         }
-        Self { order, numbers }
+        Self {
+            order,
+            numbers,
+            names,
+        }
     }
 
     fn write(mut self, wasm: &[u8]) -> Written<Compressed> {
@@ -171,6 +192,17 @@ impl Reencode for Ordered {
             self.parse_function_body(code, bodies[self.order[place]].clone())?;
         }
         Ok(())
+    }
+
+    fn parse_custom_section(
+        &mut self,
+        module: &mut Module,
+        section: wasmparser::CustomSectionReader<'_>,
+    ) -> Written {
+        if matches!(self.names, DebugNames::Strip) && section.name() == "name" {
+            return Ok(());
+        }
+        utils::parse_custom_section(self, module, section)
     }
 
     // The names of functions, and of what is in them, stand in the order of the
