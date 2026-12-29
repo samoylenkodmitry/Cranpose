@@ -74,15 +74,17 @@ pub fn ceil(value: f32) -> f32 {
 /// `value.round()`: halves away from zero.
 #[inline(always)]
 pub fn round(value: f32) -> f32 {
+    // The float below a half: a half itself would lift 0.49999997 to one.
+    const HALF: f32 = 0.5_f32.next_down();
     if ROUNDS_HALVES_IN_HARDWARE {
         return value.round();
     }
     if ROUNDS_IN_HARDWARE {
-        return (value + HALF_DOWN.copysign(value)).trunc();
+        return (value + HALF.copysign(value)).trunc();
     }
     let size = value.abs();
     if size < WHOLE_FROM {
-        (to_i32(size + HALF_DOWN) as f32).copysign(value)
+        (to_i32(size + HALF) as f32).copysign(value)
     } else {
         value
     }
