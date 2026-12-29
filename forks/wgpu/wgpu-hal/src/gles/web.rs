@@ -238,8 +238,8 @@ impl Instance {
     }
 
     /// The canvas's own buffers, which frames draw into, take no multisampling
-    /// and no depth or stencil: Chrome keeps one of these for each buffer of
-    /// the canvas, whether a pass uses it or not.
+    /// and no depth or stencil: Chrome allocates both, whether a pass uses
+    /// them or not.
     fn create_context_options() -> js_sys::Object {
         let context_options = js_sys::Object::new();
         for (option, value) in [("antialias", false), ("depth", false), ("stencil", false)] {

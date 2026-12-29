@@ -521,12 +521,11 @@ backdrop, sample it; otherwise it draws into a texture of the viewport's
 size and converts that into the image in one more full-screen pass. The
 fork reports the copies and sampling for both.
 
-A WebGL canvas asks for no depth and no stencil. Chrome keeps one of these
-for each buffer of the canvas, whether a pass uses it or not. On a Mate 20 X
-(1080 x 1975, Chrome 156) the gauntlet's page held 63 MB of GPU memory
-without them and 89 MB with them. A pass that draws into the canvas (next
-section) with a depth or stencil attachment panics. Cranpose draws a 3D
-scene in a texture with depth of its own and lays that over the page.
+A WebGL canvas asks for no depth and no stencil. Chrome allocates both
+(8.1 MiB at 1080 x 1975), whether a pass uses them or not. A pass that draws
+into the canvas (next section) with a depth or stencil attachment panics.
+Cranpose draws a 3D scene in a texture with depth of its own and lays that
+over the page.
 
 ### WebGL frames draw into the canvas
 
