@@ -1,19 +1,20 @@
 //! The whole players: a finger, the keys and a screen reader drive them.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use cranpose::{
-    KeyEvent, MediaItem, MediaProperties, Player, PlayerBackendFactory, PlayerError, PlayerEvent,
-    PlayerObserver, PlayerSink, PlayerState, RepeatMode,
+    KeyEvent, MediaByteSource, MediaItem, MediaProperties, Player, PlayerBackendFactory,
+    PlayerError, PlayerEvent, PlayerObserver, PlayerSink, PlayerState, RepeatMode,
     prelude::{
         AudioPlayerBar, AudioPlayerSpec, Key, MediaPlayback, Modifier, PlayMedia, Text, TextStyle,
         VideoPlayer, VideoPlayerSpec,
     },
+    rememberPlayerWith,
 };
 use cranpose_testing::{
     PlacedSemanticsNode, RobotTestRule, TestRenderer, create_headless_robot_test,
@@ -275,4 +276,65 @@ fn the_next_item_takes_the_place_of_the_playing_one() {
         .report_error(PlayerError::Unsupported("wma".into()));
     pass(&mut robot, 5);
     assert!(robot.find_by_text("This item does not play here").exists());
+}
+
+struct Song;
+
+impl MediaByteSource for Song {
+    fn size(&self) -> u64 {
+        1 << 20
+    }
+
+    fn read_at(&self, _: u64, _: &mut [u8], _: Duration) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::TimedOut.into())
+    }
+}
+
+type Whole = fn(Player);
+
+fn video_of(player: Player) {
+    VideoPlayer(
+        player,
+        Modifier::empty().fill_max_size(),
+        VideoPlayerSpec::new("The film"),
+        || {},
+        || {},
+    );
+}
+
+fn bar_of(player: Player) {
+    AudioPlayerBar(player, Modifier::empty(), AudioPlayerSpec::default(), || {});
+}
+
+#[test]
+fn a_closed_player_lets_go_of_its_item() {
+    for whole in [video_of as Whole, bar_of] {
+        let song = Arc::new(Song);
+        let kept = Arc::downgrade(&song);
+        let item = Rc::new(RefCell::new(Some(MediaItem::from_source(
+            song,
+            "video/mp4",
+        ))));
+        let factory = TestFactory::new();
+        let open = Rc::new(Cell::new(None));
+        let (slot, shown, players) = (Rc::clone(&open), Rc::clone(&item), Arc::clone(&factory));
+        let mut robot = screen(move || {
+            let state = cranpose_core::rememberMutableStateOf(|| true);
+            slot.set(Some(state));
+            if !state.value() {
+                return;
+            }
+            let players = Arc::clone(&players) as Arc<dyn PlayerBackendFactory>;
+            let player = rememberPlayerWith(|builder| builder.with_backend_factory(players));
+            if let Some(item) = shown.borrow().clone() {
+                PlayMedia(player.clone(), item, MediaPlayback::Once);
+            }
+            whole(player);
+        });
+        item.take();
+        open.get().expect("the screen").set(false);
+        pass(&mut robot, 60);
+        factory.forget_sink();
+        assert_eq!(kept.strong_count(), 0, "the closed player keeps its item");
+    }
 }
