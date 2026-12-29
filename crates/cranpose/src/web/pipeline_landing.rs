@@ -40,6 +40,7 @@ use std::{
     sync::Arc,
 };
 
+use cranpose_render_common::Renderer as _;
 use cranpose_render_wgpu::WgpuRenderer;
 
 use super::backend_preference::{WebBackendPreference, is_core_webgpu_pipeline, leave_webgpu};
@@ -103,6 +104,9 @@ pub(crate) struct PipelineLanding {
     // Whether this is a recording run whose first screen is still to be
     // left in `RECORDED`.
     recording: Cell<bool>,
+    // Whether a frame of this device that left out no draw presented yet. On
+    // WebGL an earlier one shows without the draws whose programs still link.
+    drew_whole: Cell<bool>,
     // The `id` of the canvas whose context the page's snippet may make ahead
     // of the app (`first_screen_glsl`), or empty.
     canvas_id: String,
@@ -143,12 +147,14 @@ impl PipelineLanding {
         let recording = recording_requested();
         if recording {
             cranpose_render_wgpu::list_first_screen_stages();
+            super::first_screen_glsl::hear_own_programs();
         }
         Self {
             target: RefCell::new(target),
             viewport,
             stage: Rc::new(RefCell::new(Stage::Shown)),
             recording: Cell::new(recording),
+            drew_whole: Cell::new(false),
             canvas_id,
             saved_first_screen: Cell::new(false),
             save_timer_armed: Cell::new(false),
@@ -316,6 +322,7 @@ impl PipelineLanding {
         let target = self.target.borrow();
         renderer.set_atlas_viewport_bounds(Some(target.atlas_viewport_bounds));
         renderer.init_gpu(target.target.clone());
+        renderer.begin_first_picture();
     }
 
     // Hands the landing the device that replaced a lost one. The first
@@ -323,6 +330,7 @@ impl PipelineLanding {
     pub(crate) fn recovered(&self, target: GpuTarget) {
         *self.target.borrow_mut() = target;
         *self.stage.borrow_mut() = Stage::Shown;
+        self.drew_whole.set(false);
         self.visited_warmed.set(false);
     }
 
@@ -332,6 +340,12 @@ impl PipelineLanding {
         if !self.first_visible_presented.replace(true) {
             crate::gpu_memory_budget::refresh(renderer);
             super::first_screen_glsl::refresh_webgpu_probe();
+        }
+        if !self.drew_whole.get() && !renderer.awaits_pipelines() {
+            self.drew_whole.set(true);
+            renderer.showed_first_picture();
+            super::first_screen_glsl::drawn();
+            super::first_screen_webgpu::drawn();
         }
         if self.recording.get() || self.visited_warmed.replace(true) {
             return;
@@ -470,6 +484,7 @@ impl PipelineLanding {
             renderer.build_first_screen_pipelines(records, self.viewport);
             stages +=
                 &cranpose_render_wgpu::first_screen_stages(Some(self.viewport), &self.canvas_id);
+            stages += &super::first_screen_glsl::own_programs(self.viewport, &self.canvas_id);
         }
         stages
     }

@@ -67,7 +67,7 @@ fn the_file_names_its_shaders_its_canvas_and_the_sizes_of_each_program() {
     assert_eq!(
         fields(&file, 5).unwrap(),
         [
-            format!("cranpose-first-screen-glsl/3/{SOURCES_KEY}").as_str(),
+            format!("cranpose-first-screen-glsl/4/{SOURCES_KEY}").as_str(),
             "app",
             "1",
             "BLIT|blit_vs|blit_fs|",
@@ -92,6 +92,30 @@ fn runs_that_drew_to_two_canvases_name_none() {
     let other = BLIT.replace("|app|", "|other|");
     let file = first_screen_glsl(&MODULES, SOURCES_KEY, &format!("{BLIT}\n{other}")).unwrap();
     assert_eq!(fields(&file, 2).unwrap()[1], "");
+}
+
+#[test]
+fn the_programs_of_the_apps_own_shaders_end_the_file_as_they_are() {
+    let own = "1080x2340|app|GLSL\t#version 300 es\u{b}in vec2 a;\u{b}\t#version 300 es\u{b}int b = 1 | 2;\u{b}\u{b}";
+    let desktop = own.replace("1080x2340", "2560x1600");
+    let written = |stages: &str| first_screen_glsl(&MODULES, SOURCES_KEY, stages);
+    let framework = written(BLIT).unwrap();
+    let framework = framework.strip_suffix("1:0").unwrap();
+    let file = written(&format!("{own}\n{BLIT}\n{desktop}")).unwrap();
+    let end = file.strip_prefix(framework).unwrap();
+    let last = fields(end, 4).unwrap();
+    assert_eq!(
+        last,
+        [
+            "1",
+            "1080x2340 2560x1600",
+            "#version 300 es\nin vec2 a;\n",
+            "#version 300 es\nint b = 1 | 2;\n\n",
+        ]
+    );
+    assert_eq!(fields(end, 5), None);
+    let error = written("1x1|app|GLSL\tone text").unwrap_err();
+    assert!(error.contains("one text"), "{error}");
 }
 
 #[test]
