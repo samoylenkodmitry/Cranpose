@@ -391,3 +391,20 @@ fn a_refresh_lost_at_launch_keeps_no_frame() {
         }
     }
 }
+
+// The compositor takes no frame for a refresh, though one is ready. A longer
+// queue would not help, so the frame that this leaves there goes again.
+#[test]
+fn a_refresh_that_the_display_loses_keeps_no_frame() {
+    for (gpu_tenths, before) in [(3, 120), (5, 200)] {
+        for seed in 0..10 {
+            let mut launch = Launch::on(STICK, gpu_tenths, seed);
+            let calm = launch.refreshes(before);
+            assert_eq!(launch.last_age(&calm), Some(3), "seed {seed}: {calm:?}");
+            launch.app.refresh_without_a_frame();
+            let shown = launch.refreshes(40);
+            assert_eq!(empty(&shown), 0, "seed {seed}: {shown:?}");
+            assert_eq!(launch.last_age(&shown), Some(3), "seed {seed}: {shown:?}");
+        }
+    }
+}
