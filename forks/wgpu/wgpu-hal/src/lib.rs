@@ -1579,6 +1579,18 @@ pub trait CommandEncoder: WasmNotSendSync + fmt::Debug {
         unreachable!("the backend records one command buffer at a time")
     }
 
+    /// Records on in `buffer`, which [`set_aside`] took from this
+    /// `CommandEncoder`, and leaves the open command buffer there in its place.
+    ///
+    /// [`set_aside`]: CommandEncoder::set_aside
+    ///
+    /// # Safety
+    ///
+    /// As for [`set_aside`].
+    unsafe fn swap_aside(&mut self, _buffer: &mut <Self::A as Api>::CommandBuffer) {
+        unreachable!("the backend records one command buffer at a time")
+    }
+
     /// Return a fresh [`CommandBuffer`] holding the recorded commands.
     ///
     /// The returned [`CommandBuffer`] holds all the commands recorded

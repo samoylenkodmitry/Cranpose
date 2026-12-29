@@ -409,6 +409,15 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.texture_stages_widened = buffer.texture_stages_widened;
     }
 
+    unsafe fn swap_aside(&mut self, buffer: &mut super::CommandBuffer) {
+        assert_ne!(self.active, vk::CommandBuffer::null());
+        mem::swap(&mut self.active, &mut buffer.raw);
+        mem::swap(
+            &mut self.texture_stages_widened,
+            &mut buffer.texture_stages_widened,
+        );
+    }
+
     unsafe fn end_encoding(&mut self) -> Result<super::CommandBuffer, crate::DeviceError> {
         let raw = self.active;
         self.active = vk::CommandBuffer::null();

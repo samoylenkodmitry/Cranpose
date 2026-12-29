@@ -31,6 +31,9 @@ pub trait DynCommandEncoder: DynResource + core::fmt::Debug {
     /// Dynamic version of [CommandEncoder::take_up]
     unsafe fn take_up(&mut self, buffer: Box<dyn DynCommandBuffer>);
 
+    /// Dynamic version of [CommandEncoder::swap_aside]
+    unsafe fn swap_aside(&mut self, buffer: &mut dyn DynCommandBuffer);
+
     /// Dynamic version of [CommandEncoder::end_encoding]
     unsafe fn end_encoding(&mut self) -> Result<Box<dyn DynCommandBuffer>, DeviceError>;
 
@@ -327,6 +330,14 @@ impl<C: CommandEncoder + DynResource> DynCommandEncoder for C {
 
     unsafe fn take_up(&mut self, buffer: Box<dyn DynCommandBuffer>) {
         unsafe { C::take_up(self, buffer.unbox()) }
+    }
+
+    unsafe fn swap_aside(&mut self, buffer: &mut dyn DynCommandBuffer) {
+        let buffer = buffer
+            .as_any_mut()
+            .downcast_mut()
+            .expect("the command buffer is of another backend");
+        unsafe { C::swap_aside(self, buffer) }
     }
 
     unsafe fn end_encoding(&mut self) -> Result<Box<dyn DynCommandBuffer>, DeviceError> {

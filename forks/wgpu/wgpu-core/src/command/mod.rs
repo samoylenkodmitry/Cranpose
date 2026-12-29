@@ -884,14 +884,13 @@ impl InnerCommandEncoder {
             self.close()?;
             return self.open_pass(label);
         }
-        let pass = unsafe { self.raw.set_aside() };
-        self.is_open = false;
-        self.take_up();
-        self.aside.push(pass);
-        if !self.is_open {
-            self.open_pass(label)?;
+        if let Some(before) = self.aside.last_mut() {
+            unsafe { self.raw.swap_aside(before.as_mut()) };
+            return Ok(self.raw.as_mut());
         }
-        Ok(self.raw.as_mut())
+        self.aside.push(unsafe { self.raw.set_aside() });
+        self.is_open = false;
+        self.open_pass(label)
     }
 
     /// Closes the command buffer of [`Self::open_before`]. The one after it is
