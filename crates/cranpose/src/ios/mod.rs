@@ -75,3 +75,5 @@ pub(crate) mod writable_folder;
 
 #[cfg(feature = "renderer-wgpu")]
 pub use event_loop::*;
+#[cfg(feature = "renderer-wgpu")]
+pub use notifier::{notification_link, notification_request};
