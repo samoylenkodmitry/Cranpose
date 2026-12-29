@@ -115,7 +115,7 @@ impl ArenaGeneration {
         let staged = &mut self.staged[table];
         let offset = offset as usize;
         if !staged.is_empty() && staged.capacity() < offset + len {
-            let room = self.capacities[table] as usize;
+            let room = usize::try_from(self.capacities[table]).unwrap_or(0);
             staged.reserve_exact(room.max(offset + len) - staged.len());
         }
         staged.resize(offset, 0);
