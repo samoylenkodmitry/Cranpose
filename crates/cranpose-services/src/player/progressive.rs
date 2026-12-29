@@ -297,7 +297,6 @@ impl Shared {
                 let full = state.stored.is_full();
                 drop(state);
                 if full {
-                    self.file.finish();
                     self.cache.finish(self);
                 }
             }
@@ -334,19 +333,23 @@ impl Shared {
     }
 
     // Removes the parts on the disk. Whoever reads the item goes on with the parts that come
-    // again. The cache calls it under its lock, so it counts the bytes of the same parts.
+    // again. The cache calls it under its lock, so it counts the bytes of the same parts. The
+    // state stays locked meanwhile: a read of the next file, which has holes, then sees the loss.
     pub(super) fn forget_stored(&self) {
-        self.file.discard();
         let mut state = self.lock();
+        self.file.discard();
         state.stored = PartSet::empty(self.grid);
         state.whole = false;
         state.losses += 1;
     }
 
-    // Tells the readers that the file is whole, if it still is.
+    // Marks the file as whole, if it still is, and tells the readers.
     pub(super) fn note_whole(&self) -> bool {
         let mut state = self.lock();
         state.whole = state.stored.is_full();
+        if state.whole {
+            self.file.finish();
+        }
         state.whole
     }
 
