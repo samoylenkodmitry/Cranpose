@@ -6,7 +6,9 @@ use crate::geometry::SegmentTransform;
 fn whole_ink(glyphs: &[([i32; 2], [u16; 2])]) -> GlyphRunBounds {
     let mut bounds = GlyphRunBounds::EMPTY;
     for &(at, [width, height]) in glyphs {
-        bounds.add(at, [0, 0, width, height]);
+        if width > 0 && height > 0 {
+            bounds.add_box(at, [at[0] + i32::from(width), at[1] + i32::from(height)]);
+        }
     }
     bounds
 }

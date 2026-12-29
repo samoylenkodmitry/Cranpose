@@ -64,6 +64,7 @@ pub struct GlyphMaskKey {
 impl GlyphMaskKey {
     /// The key of `glyph` of `typeface` at `size` device pixels per em drawn
     /// as `raster` says.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn of(typeface: &Typeface, glyph: GlyphId, size: f32, raster: GlyphRaster) -> Self {
         Self {
             font_hash: typeface.content_hash(),
@@ -80,6 +81,7 @@ impl GlyphMaskKey {
     }
 
     /// The key of `glyph` in the face, the size and the drawing of this one.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn with_glyph(self, glyph: GlyphId) -> Self {
         Self {
             glyph_id: glyph.0,

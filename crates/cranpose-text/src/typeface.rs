@@ -273,6 +273,7 @@ impl Typeface {
 
     /// Whether the font draws glyphs in color (a `COLR`, `CBDT`, `sbix` or
     /// `SVG` table), as emoji fonts do.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn is_color(&self) -> bool {
         self.0.is_color
     }
@@ -286,6 +287,7 @@ impl Typeface {
     /// this typeface, as `synthesis` allows: a bold for a weight of 600 or
     /// more when the typeface draws none that heavy, and an italic when it
     /// draws none.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn synthesis(
         &self,
         weight: FontWeight,
@@ -337,11 +339,13 @@ impl Typeface {
 
     /// A hash of the font's bytes and its axis positions: equal for two
     /// loads of one instance.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn content_hash(&self) -> u64 {
         self.0.content_hash
     }
 
     /// The font's design units in an em.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn units_per_em(&self) -> u16 {
         self.0.font.units_per_em()
     }

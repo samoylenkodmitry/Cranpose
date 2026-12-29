@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use cranpose_text::{FontHinting, FontSynthesis, GlyphId, TextLayout, Typeface};
+use cranpose_text::{FontHinting, FontSynthesis, GlyphId, PlainRunGlyphs, TextLayout, Typeface};
 use cranpose_ui::{
     Brush, Color,
     text::{
@@ -134,6 +134,7 @@ impl GlyphDrawing {
     // at `size` device pixels per em and `scale` device pixels a layout pixel,
     // for glyph 0: stroked, and with the bold and italic Compose synthesizes
     // for a face that lacks them.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn mask_key(&self, typeface: &Typeface, size: f32, scale: f32) -> GlyphMaskKey {
         let synthesis = typeface.synthesis(self.weight, self.style, self.synthesis);
         let raster = GlyphRaster {
@@ -236,19 +237,25 @@ pub(crate) struct SolidPaint {
 impl SolidPaint {
     // The paint of a span in `style` of `request`'s text: the color of its
     // `SpanPaint`. `None` for a gradient, a shadow or a stroke.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn of(
         style: &SpanStyle,
         request: &TextRasterRequest<'_>,
         hinting: FontHinting,
     ) -> Option<Self> {
         let (color, alpha) = match &style.brush {
+            None => (
+                style.color.unwrap_or(request.fallback_color),
+                style.alpha.map_or(1.0, |alpha| alpha.clamp(0.0, 1.0)),
+            ),
             Some(Brush::Solid(color)) => (*color, brush_alpha(style)),
             Some(_) => return None,
-            None => (style.resolve_foreground_color(request.fallback_color), 1.0),
         };
-        let shows = |shadow: Shadow| request.layer_paint.color(shadow.color).3 > 0.0;
         let drawing = GlyphDrawing::of(style, hinting);
-        if drawing.stroke.is_some() || drawn_shadow(style).is_some_and(shows) {
+        if drawing.stroke.is_some()
+            || drawn_shadow(style)
+                .is_some_and(|shadow| request.layer_paint.color(shadow.color).3 > 0.0)
+        {
             return None;
         }
         let color = request.layer_paint.color(color);
@@ -334,6 +341,20 @@ impl<P: PartialEq> SpanPaints<P> {
     }
 }
 
+// Visits each glyph of plain `glyphs` at whole device pixels on baseline `y`.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+pub(crate) fn draw_plain_run_default(
+    glyphs: PlainRunGlyphs<'_>,
+    scale: f32,
+    y: i32,
+    mut draw: impl FnMut(GlyphId, (i32, i32)),
+) -> bool {
+    for (glyph, x) in glyphs {
+        draw(glyph, (whole::round_to_i32(x * scale), y));
+    }
+    true
+}
+
 // What draws a text's glyphs as `place_glyphs` places them, each in whole
 // device pixels from the text's top left corner.
 pub(crate) trait DrawGlyphs<'a> {
@@ -352,10 +373,25 @@ pub(crate) trait DrawGlyphs<'a> {
     ) -> Self::Style;
 
     fn draw(&mut self, style: &Self::Style, typeface: &'a Typeface, glyph: GlyphId, at: (i32, i32));
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn draw_plain_run(
+        &mut self,
+        style: &Self::Style,
+        typeface: &'a Typeface,
+        glyphs: PlainRunGlyphs<'a>,
+        scale: f32,
+        y: i32,
+    ) -> bool {
+        draw_plain_run_default(glyphs, scale, y, |glyph, at| {
+            self.draw(style, typeface, glyph, at);
+        })
+    }
 }
 
 // Gives `to` each glyph of `lines` that `layout` draws at `scale` device
 // pixels a layout pixel, all in `paint`.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
 pub(crate) fn place_single_paint_glyphs<'a, D: DrawGlyphs<'a>>(
     layout: &'a TextLayout,
     paint: &'a D::Paint,
@@ -363,12 +399,39 @@ pub(crate) fn place_single_paint_glyphs<'a, D: DrawGlyphs<'a>>(
     lines: Range<usize>,
     mut to: D,
 ) {
+    if lines.start == 0
+        && lines.end == 1
+        && let Some(run) = layout.single_plain_run()
+    {
+        let style = to.style(paint, run.typeface, run.size * scale, scale);
+        let fixed_y = whole::round_to_i32(run.baseline * scale);
+        if to.draw_plain_run(&style, run.typeface, run.glyphs, scale, fixed_y) {
+            return;
+        }
+    }
+    place_single_paint_many(layout, paint, scale, lines, &mut to);
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
+fn place_single_paint_many<'a, D: DrawGlyphs<'a>>(
+    layout: &'a TextLayout,
+    paint: &'a D::Paint,
+    scale: f32,
+    lines: Range<usize>,
+    to: &mut D,
+) {
     for line in lines {
         for run in layout.glyph_runs(line) {
             let typeface = run.typeface;
             let size = run.size * scale;
-            let fixed_y = (!run.has_offsets()).then(|| whole::round_to_i32(run.baseline() * scale));
             let style = to.style(paint, typeface, size, scale);
+            let fixed_y = (!run.has_offsets()).then(|| whole::round_to_i32(run.baseline() * scale));
+            if let Some(y) = fixed_y
+                && let Some(plain) = run.plain_glyphs()
+                && to.draw_plain_run(&style, typeface, plain, scale, y)
+            {
+                continue;
+            }
             run.for_each_position(|glyph| {
                 let x = whole::round_to_i32(glyph.x * scale);
                 let y = fixed_y.unwrap_or_else(|| whole::round_to_i32(glyph.y * scale));

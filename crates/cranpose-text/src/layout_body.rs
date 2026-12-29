@@ -403,6 +403,26 @@ impl LayoutBody {
         })
     }
 
+    // Direct plain run for a single compact line and face without offsets:
+    // skips `LayoutLine`, `RunSlice`, `LineRun`, and the `glyph_runs` closure.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn single_plain_run(&self) -> Option<crate::text_layout::PlainGlyphRun<'_>> {
+        if let BodyLines::Single { single, .. } = &self.lines
+            && let Some(typeface) = self.first_face.as_ref()
+            && let LaidGlyphs::Plain(glyphs) = &self.glyphs
+        {
+            let scale = single.size / f32::from(typeface.units_per_em());
+            let plain = glyphs.all().plain_glyphs(single.left, scale)?;
+            return Some(crate::text_layout::PlainGlyphRun {
+                typeface,
+                size: single.size,
+                baseline: single.baseline,
+                glyphs: plain,
+            });
+        }
+        None
+    }
+
     // The width the lines wrap at between `min_width` and `max_width`, as
     // Compose's `finalMaxWidth` gives it.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]

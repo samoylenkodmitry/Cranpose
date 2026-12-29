@@ -125,6 +125,7 @@ pub use glyph_outline::{GlyphOutline, OutlineSegment, OutlineTransform};
 #[cfg(feature = "hyphenation")]
 pub use hyphenator::{HyphenationDictionary, HyphenationError, Hyphenator};
 pub use itemizer::{Itemizer, TextItem};
+pub use laid_glyphs::PlainRunGlyphs;
 pub use layout_input::{AdvanceRounding, LayoutInput, ParagraphLengths};
 pub use layout_options::{TextLayoutOptions, TextOptions, TextOverflow};
 pub use line_box::{FontExtent, LineBox, line_box, paragraph_line_box};
@@ -150,7 +151,7 @@ pub use style::{
     SpanStyle, TextDrawStyle, TextGeometricTransform, TextMotion, TextShaping, TextStyle,
 };
 pub use synthesized_style::SynthesizedStyle;
-pub use text_layout::{CaretDirection, GlyphRun, PositionedGlyph, TextLayout};
+pub use text_layout::{CaretDirection, GlyphRun, PlainGlyphRun, PositionedGlyph, TextLayout};
 pub use text_layout_body::{CachedBody, TextLayoutBody};
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub use text_layouter::ShortPlainAsciiRequest;

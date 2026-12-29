@@ -23,7 +23,6 @@ use super::{
     FrameUploads, GlyphDrawCmd, GlyphInstance, GlyphInstances, GlyphQuads, GlyphRunBounds,
     TEXT_GLYPH_GPU_RUN_IDLE_FRAMES, TargetRect, ViewportUniformParams,
     glyph_atlas::TextGlyphAtlas,
-    glyph_instance::AtlasTexels,
     glyph_writer::GlyphWriter,
     text_glyph_cache::{
         CachedGpuTextGlyphRun, GlyphCmdSink, PreparedScissor, TextGlyphRunCacheKey,
@@ -93,7 +92,6 @@ fn write_glyph_lines_once(
     let start = quads.len();
     let hinting = masks.static_hinting();
     let mut writer = GlyphWriter {
-        atlas_texels: AtlasTexels::of_atlas(atlas.size()),
         atlas,
         masks,
         stats,

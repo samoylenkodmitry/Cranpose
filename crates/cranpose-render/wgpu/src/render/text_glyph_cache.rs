@@ -81,19 +81,11 @@ impl GlyphRunBounds {
         max: [i32::MIN; 2],
     };
 
-    // Grows the box by a mask at `at` whose ink has `ink` as its left, top,
-    // right and bottom edges.
+    // Grows the box by a non-empty ink box `[min_x, min_y]`..`[max_x, max_y]`.
     #[inline]
-    pub(super) fn add(&mut self, at: [i32; 2], ink: [u16; 4]) {
-        let [left, top, right, bottom] = ink.map(i32::from);
-        if left >= right || top >= bottom {
-            return;
-        }
-        self.min = [self.min[0].min(at[0] + left), self.min[1].min(at[1] + top)];
-        self.max = [
-            self.max[0].max(at[0] + right),
-            self.max[1].max(at[1] + bottom),
-        ];
+    pub(super) fn add_box(&mut self, min: [i32; 2], max: [i32; 2]) {
+        self.min = [self.min[0].min(min[0]), self.min[1].min(min[1])];
+        self.max = [self.max[0].max(max[0]), self.max[1].max(max[1])];
     }
 
     /// The box the glyphs cover from `origin`, as left, top, right, bottom.
