@@ -965,7 +965,8 @@ own error to its encoder when it ends. Upstream's copies the error in each of
 these places, and a copy of `CommandEncoderError` can clone every error type of
 wgpu-core. The fork moves the error out of the pass and shares it from the
 encoder on (`EncoderError`), so no error type is cloned. The page of one text
-is 14.6 KB smaller.
+is 14.6 KB smaller. Every encoder that ends holds an error of its state, which
+`EncoderError` keeps without a block of its own.
 
 ### Ray tracing sits behind the `ray-tracing` feature
 
