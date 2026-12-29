@@ -351,3 +351,43 @@ fn a_refresh_lost_after_the_frame_left_brings_it_back_to_stay() {
         }
     }
 }
+
+// One frame takes longer in the GPU, and those after it as long as a refresh or
+// as before. The frame returns for them. The others soon keep as much as before
+// it left, so it leaves again.
+#[test]
+fn a_dip_that_passes_keeps_no_frame() {
+    for display in [STICK, STICK_AGAIN] {
+        for seed in 0..5 {
+            for full in 0..=12 {
+                let mut launch = settled(display, seed);
+                let mut shown = launch.with_long_ones(1, 5, 1);
+                let gpu_ns = std::mem::replace(&mut launch.gpu_ns, VSYNC - 1_000_000);
+                shown.extend(launch.refreshes(full));
+                launch.gpu_ns = gpu_ns;
+                shown.extend(launch.refreshes(100));
+                let case = format!("seed {seed}, {full} full refreshes");
+                assert_eq!(empty(&shown), 0, "{case}: {shown:?}");
+                assert_eq!(launch.last_age(&shown), Some(3), "{case}: {shown:?}");
+            }
+        }
+    }
+}
+
+// A refresh lost while the launch tries the shorter queue tells nothing of the
+// frame that left either.
+#[test]
+fn a_refresh_lost_at_launch_keeps_no_frame() {
+    for display in [STICK, STICK_AGAIN] {
+        for seed in 0..5 {
+            for after in (10..40).step_by(3) {
+                let mut launch = Launch::on(display, 8, seed);
+                launch.refreshes(after);
+                launch.blocked(3);
+                let shown = launch.refreshes(160);
+                let case = format!("seed {seed}, {after} refreshes before");
+                assert_eq!(launch.last_age(&shown), Some(3), "{case}: {shown:?}");
+            }
+        }
+    }
+}

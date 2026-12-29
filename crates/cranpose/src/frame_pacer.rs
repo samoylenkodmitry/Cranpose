@@ -440,7 +440,7 @@ impl FramePacer {
             Level::Buffered => {
                 let waited = i64::from(queued.most.saturating_sub(1)).max(i64::from(held_two));
                 let most_ns = frame.most_spare_ns(vsync_period_ns);
-                let spare_ns = self.queue.most_spare_ns(most_ns);
+                let spare_ns = self.queue.most_spare_ns(most_ns, vsync_period_ns);
                 let at_one_ns = spare_ns - waited * vsync_period_ns;
                 let early_ns = at_one_ns + Level::Early.head_start_ns(vsync_period_ns);
                 if early_ns < 0 {
