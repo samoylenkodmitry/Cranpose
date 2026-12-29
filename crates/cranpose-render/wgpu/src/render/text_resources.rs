@@ -23,7 +23,9 @@ use super::{
     glyph_cut_edges,
     glyph_instance::AtlasTexels,
     glyph_writer::GlyphWriter,
-    log_text_atlas_fallback, sampling_under,
+    log_text_atlas_fallback,
+    paragraph_glyph_cache::{ParagraphDrawInput, ParagraphGlyphCache, emit_changing_paragraph},
+    sampling_under,
     text_glyph_cache::{
         CachedEmit, CachedGpuTextGlyphRun, DRAWN_GLYPH_RUNS_SLOTS, GlyphCmdSink, GlyphEmitOut,
         MAX_TEXT_GLYPH_MASK_CACHE_BYTES, MAX_TEXT_GLYPH_MASK_CACHE_ITEMS,
@@ -116,7 +118,7 @@ pub(crate) struct TextResources {
     pub(super) glyph_atlas: TextGlyphAtlas,
     // The long runs drawn in the frames before: a run that comes back is
     // retained, as one that changes each frame gains nothing from it.
-    drawn_glyph_runs: RecentHashes<4>,
+    pub(super) drawn_glyph_runs: RecentHashes<4>,
     // The runs that filled an empty atlas of the largest size. A full atlas
     // is not reset for them again.
     outgrown_glyph_runs: RecentHashes<4>,
@@ -126,6 +128,7 @@ pub(crate) struct TextResources {
     pub(super) glyph_run_frame: u64,
     pub(super) glyph_mask_cache: GlyphMaskCache,
     item_cache: TextItemCache,
+    pub(super) paragraph_cache: ParagraphGlyphCache,
     pub(crate) in_retained_span: bool,
 }
 
@@ -157,6 +160,7 @@ impl TextResources {
             .with_most_bytes(MAX_TEXT_GLYPH_MASK_CACHE_BYTES)
             .with_static_hinting(font_hinting),
             item_cache: TextItemCache::default(),
+            paragraph_cache: ParagraphGlyphCache::new(),
             in_retained_span: false,
         }
     }
@@ -223,6 +227,8 @@ impl TextResources {
         );
         self.glyph_run_arena.begin_frame();
         let evacuating = self.glyph_run_arena.evacuating();
+        self.paragraph_cache
+            .begin_frame(frame, self.glyph_atlas.generation(), evacuating);
         if !evacuating.is_empty() {
             let moving: Vec<TextGlyphRunCacheKey> = self
                 .glyph_gpu_run_cache
@@ -376,6 +382,7 @@ impl TextResources {
         let (generation, next_size) = (self.glyph_atlas.generation(), self.glyph_atlas.size());
         log::warn!("[text-glyph-atlas] reset gen={generation} {prev_size}->{next_size}");
         self.item_cache.sync_atlas(generation);
+        self.paragraph_cache.clear();
         if *emptied_largest {
             self.outgrown_glyph_runs.put(run.0);
         }
@@ -715,6 +722,29 @@ impl TextResources {
                 (text_draw, raster_rect, reach, text_scale),
                 (scissor, viewport, depth, root_scale),
                 glyph_cmds.cmds,
+                upload,
+            )
+        {
+            return true;
+        }
+        if let Some(key) = long_run
+            && text_draw.layout.line_count() >= 2
+            && viewport.transform.is_identity()
+            && emit_changing_paragraph(
+                self,
+                key,
+                ParagraphDrawInput {
+                    text_draw,
+                    raster_rect,
+                    reach,
+                    text_scale,
+                    scissor,
+                    viewport,
+                    depth,
+                    root_scale,
+                },
+                glyph_instances,
+                glyph_cmds,
                 upload,
             )
         {

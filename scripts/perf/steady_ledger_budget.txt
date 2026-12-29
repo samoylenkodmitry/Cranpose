@@ -328,6 +328,9 @@
 # single-insert-kept-tail, a row of the same binary.
 # The wrapped-texts-resize rows come from five runs and five heap shifts on
 # samarch-1 at the head of #3904 on main 48f2289de.
+# The paragraph-present rows come from three runs (--repeats 3) on samarch-1
+# at the head of this PR on main aef107cd6; its live spread follows
+# article-present.
 wall-t20         malloc                       2.00       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -666,6 +669,12 @@ paragraphs-present live                          0.35       1.30
 paragraphs-present copied                      107024         66
 paragraphs-present realloc_bytes                1135          4
 paragraphs-present peak_malloc                116.00       1.00
+paragraph-present malloc                       79.85       0.07
+paragraph-present realloc                       0.13       0.00
+paragraph-present live                          0.00       1.20
+paragraph-present copied                       58608         45
+paragraph-present realloc_bytes                 5605          0
+paragraph-present peak_malloc                 100.00       4.00
 dashboard        malloc                      23.22       0.05
 dashboard        realloc                      0.30       0.20
 dashboard        live                         0.00       0.00

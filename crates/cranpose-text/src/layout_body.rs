@@ -471,6 +471,44 @@ impl LayoutBody {
         )
     }
 
+    // Whether `line` in `self` and `other_line` in `other` place identical
+    // glyphs, advances, offsets, typefaces, sizes, horizontal geometry, and
+    // spacing, apart from vertical baseline position.
+    pub(crate) fn line_matches_glyphs(&self, line: usize, other: &Self, other_line: usize) -> bool {
+        if line >= self.lines.len() || other_line >= other.lines.len() {
+            return false;
+        }
+        let a = self.line(line);
+        let b = other.line(other_line);
+        if a.left != b.left
+            || a.width != b.width
+            || a.stretch != b.stretch
+            || a.level != b.level
+            || a.flags.is_ellipsized() != b.flags.is_ellipsized()
+        {
+            return false;
+        }
+        let a_runs = self.line_runs(line);
+        let b_runs = other.line_runs(other_line);
+        if a_runs.len() != b_runs.len() {
+            return false;
+        }
+        let a_faces = self.faces();
+        let b_faces = other.faces();
+        a_runs.iter().zip(b_runs.iter()).all(|(ra, rb)| {
+            let ga = ra.glyphs.range();
+            let gb = rb.glyphs.range();
+            run_matches_geometry(ra, rb)
+                && ga.len() == gb.len()
+                && a_faces.get(widen(ra.face)) == b_faces.get(widen(rb.face))
+                && self.glyphs.offsets(ga.clone()) == other.glyphs.offsets(gb.clone())
+                && self.glyphs.run(ga).matches_visual(
+                    other.glyphs.run(gb),
+                    ra.text.start() as i64 - rb.text.start() as i64,
+                )
+        })
+    }
+
     #[inline]
     pub(crate) fn first_face(&self) -> Option<&Typeface> {
         self.first_face.as_ref().or_else(|| self.faces().first())
@@ -787,4 +825,16 @@ fn align_fraction(align: TextAlign, level: BidiLevel) -> f32 {
         TextAlign::Start | TextAlign::Justify | TextAlign::Unspecified => start,
         TextAlign::End => 1.0 - start,
     }
+}
+
+fn run_matches_geometry(ra: &LineRun, rb: &LineRun) -> bool {
+    ra.size == rb.size
+        && ra.spacing == rb.spacing
+        && ra.word_spacing == rb.word_spacing
+        && ra.spaces == rb.spaces
+        && ra.baseline_shift == rb.baseline_shift
+        && ra.level == rb.level
+        && ra.x == rb.x
+        && ra.width == rb.width
+        && ra.shift == rb.shift
 }
