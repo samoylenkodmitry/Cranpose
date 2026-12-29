@@ -84,7 +84,6 @@ pub(super) fn present_native_frame_owed_while_hidden(
     if let winit::event::WindowEvent::Occluded(occluded) = event
         && occlusion_leaves_a_frame_owed(*occluded)
     {
-        native.surface.forget_presented_images();
         native.surface_dirty = true;
         native.ask_redraw();
     }

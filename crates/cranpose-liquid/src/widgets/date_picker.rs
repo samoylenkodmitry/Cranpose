@@ -211,6 +211,19 @@ const YEARS: std::ops::RangeInclusive<i32> = 1900..=2100;
 /// A reader hears each day as its full date and whether it is picked.
 #[composable]
 pub fn LiquidDatePicker(state: LiquidDatePickerState, today: CalendarDate, modifier: Modifier) {
+    LiquidDatePickerWithDayContent(state, today, modifier, |_, _| {});
+}
+
+/// The month picker with a slot behind each day number for a marker or a preview.
+/// The slot receives the date and whether it is selected. The picker keeps the
+/// date label, keyboard focus and selection action. Content should be decorative.
+#[composable]
+pub fn LiquidDatePickerWithDayContent(
+    state: LiquidDatePickerState,
+    today: CalendarDate,
+    modifier: Modifier,
+    day_content: impl Fn(CalendarDate, bool) + Clone + 'static,
+) {
     let text = rememberCalendarText();
     let choosing_month = rememberMutableStateOf(|| false);
     Column(modifier, ColumnSpec::default(), move || {
@@ -220,11 +233,12 @@ pub fn LiquidDatePicker(state: LiquidDatePickerState, today: CalendarDate, modif
             choosing_month,
         );
         let text = text.clone();
+        let day_content = day_content.clone();
         Crossfade(choosing_month.get(), spring(1.0, 300.0), move |choosing| {
             if choosing {
                 MonthWheels(state, text.months());
             } else {
-                MonthGrid(state, today, text.clone());
+                MonthGrid(state, today, text.clone(), day_content.clone());
             }
         });
     });
@@ -343,7 +357,12 @@ fn draw_centered(scope: &mut dyn DrawScope, chevron: Chevron, color: Color) {
 
 // The weekdays and the days of the shown month.
 #[composable]
-fn MonthGrid(state: LiquidDatePickerState, today: CalendarDate, text: CalendarText) {
+fn MonthGrid(
+    state: LiquidDatePickerState,
+    today: CalendarDate,
+    text: CalendarText,
+    day_content: impl Fn(CalendarDate, bool) + Clone + 'static,
+) {
     let shown = state.displayed_month();
     let selected = state.selected();
     let day_in_month = |day| CalendarDate {
@@ -368,6 +387,7 @@ fn MonthGrid(state: LiquidDatePickerState, today: CalendarDate, text: CalendarTe
             WeekdayNames(weekdays.clone());
             for week in 0..weeks {
                 let days = Rc::clone(&days);
+                let day_content = day_content.clone();
                 Row(
                     Modifier::empty().fill_max_width(),
                     RowSpec::default(),
@@ -383,6 +403,7 @@ fn MonthGrid(state: LiquidDatePickerState, today: CalendarDate, text: CalendarTe
                                     selected == Some(*date),
                                     *date == today,
                                     state,
+                                    day_content.clone(),
                                 ),
                                 None => {
                                     Box(
@@ -498,6 +519,7 @@ fn DayCell(
     selected: bool,
     today: bool,
     state: LiquidDatePickerState,
+    day_content: impl Fn(CalendarDate, bool) + 'static,
 ) {
     let colors = liquid_colors();
     let (dot, digits, weight) = match (selected, today) {
@@ -524,6 +546,7 @@ fn DayCell(
             .content_description(description),
         BoxSpec::default().content_alignment(Alignment::CENTER),
         move || {
+            day_content(date, selected);
             Text(
                 date.day.to_string(),
                 Modifier::empty().hide_from_accessibility(),

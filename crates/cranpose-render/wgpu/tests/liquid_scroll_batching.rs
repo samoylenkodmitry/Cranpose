@@ -544,7 +544,7 @@ fn render_clipped_card(backdrop: RenderEffect) -> Vec<u8> {
     );
     shell.update();
     support::draw_settled(shell.renderer(), |renderer| {
-        renderer.render_cleared_image_for_tests(&texture, &view)
+        renderer.render_surface_image_for_tests(&texture, &view, None)
     })
     .expect("clipped card render succeeds");
     let _poll = device.poll(wgpu::PollType::wait_indefinitely());

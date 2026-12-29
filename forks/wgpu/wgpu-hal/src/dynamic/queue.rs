@@ -22,6 +22,13 @@ pub trait DynQueue: DynResource {
         texture: Box<dyn DynSurfaceTexture>,
         damage_rects: &[wgt::Rect<u32>],
     ) -> Result<(), SurfaceError>;
+    /// Dynamic version of [Queue::copy_presented]
+    unsafe fn copy_presented(
+        &self,
+        surface: &dyn DynSurface,
+        from: u64,
+        to: &dyn DynSurfaceTexture,
+    ) -> bool;
     /// Dynamic version of [Queue::get_timestamp_period]
     unsafe fn get_timestamp_period(&self) -> f32;
     /// Dynamic version of [Queue::wait_for_idle]
@@ -63,6 +70,16 @@ impl<Q: Queue + DynResource> DynQueue for Q {
     ) -> Result<(), SurfaceError> {
         let surface = surface.expect_downcast_ref();
         unsafe { Q::present(self, surface, texture.unbox(), damage_rects) }
+    }
+
+    unsafe fn copy_presented(
+        &self,
+        surface: &dyn DynSurface,
+        from: u64,
+        to: &dyn DynSurfaceTexture,
+    ) -> bool {
+        let surface = surface.expect_downcast_ref();
+        unsafe { Q::copy_presented(self, surface, from, to.expect_downcast_ref()) }
     }
 
     unsafe fn get_timestamp_period(&self) -> f32 {

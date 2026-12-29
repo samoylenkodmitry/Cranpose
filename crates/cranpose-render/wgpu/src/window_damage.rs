@@ -225,16 +225,6 @@ impl Repaint {
     }
 }
 
-/// A swapchain image a frame draws into, as the surface handed it out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PresentedImage {
-    pub(crate) index: u32,
-    /// Whether it holds what it last presented.
-    pub(crate) kept: bool,
-    // How many images the surface hands out.
-    pub(crate) images: u32,
-}
-
 /// What the renderer knows of the pixels a presentable image holds when a
 /// frame draws into it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,7 +232,7 @@ pub(crate) enum ImageContent {
     /// A texture the caller hands in, drawn whole.
     Untracked,
     /// A swapchain image its surface tells apart from the others.
-    Numbered(PresentedImage),
+    Numbered(wgpu::SurfaceImage),
     /// An image of a surface that hands every image out cleared, as a
     /// WebGPU canvas does.
     Cleared,
@@ -252,13 +242,7 @@ impl ImageContent {
     /// What `frame` holds: a surface that does not tell its images apart
     /// hands them out cleared.
     pub(crate) fn of(frame: &wgpu::SurfaceTexture) -> Self {
-        frame.image().map_or(Self::Cleared, |image| {
-            Self::Numbered(PresentedImage {
-                index: image.index,
-                kept: image.kept,
-                images: image.images,
-            })
-        })
+        frame.image().map_or(Self::Cleared, Self::Numbered)
     }
 }
 
