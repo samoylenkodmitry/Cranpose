@@ -526,7 +526,7 @@ fn many_animated_blurred_shadows_reuse_pass_local_scratch_without_allocating_tex
 // texture goes once plain pages drew straight into their images for a while.
 #[test]
 fn plain_pages_let_go_of_the_texture_that_glass_read() {
-    let Ok(mut renderer) = support::headless_renderer() else {
+    let Ok(mut renderer) = support::headless_renderer_unencoded() else {
         eprintln!("skipping (headless WGPU init failed)");
         return;
     };
