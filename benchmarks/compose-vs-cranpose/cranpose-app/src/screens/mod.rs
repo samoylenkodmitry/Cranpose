@@ -12,6 +12,7 @@ pub mod flings;
 pub mod gauntlet;
 pub mod heavy;
 pub mod layers;
+pub mod paragraph;
 pub mod particles;
 pub mod patchwork;
 pub mod shadows;
