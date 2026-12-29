@@ -77,6 +77,7 @@ mod gradient_blur_reference;
 mod grouped_draw_ends;
 mod grouped_draws;
 mod heavy_draws;
+mod heavy_pass_parts;
 mod held_compiler_threads;
 mod held_images;
 mod held_shapes;
