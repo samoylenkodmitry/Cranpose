@@ -357,7 +357,8 @@ pub use network_status::{
 };
 pub use notifier::{
     Notifier, NotifierRef, NotifyRequest, ProvideNotifier, clear_platform_notifier,
-    default_notifier, local_notifier, set_platform_notifier,
+    default_notifier, local_notifier, publish_notification_permission,
+    rememberNotificationsAllowed, set_platform_notifier,
 };
 pub use opened_links::{
     clear_opened_links, observe_opened_links, publish_opened_link, rememberOpenedLinks,

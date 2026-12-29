@@ -34,6 +34,9 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     if let Some(granted) = answer(&results, &HEART_RATE_PERMISSIONS) {
         publish_heart_rate_permission(granted);
     }
+    if answer(&results, &["android.permission.POST_NOTIFICATIONS"]).is_some() {
+        cranpose_services::publish_notification_permission();
+    }
     if answer(&results, &[MICROPHONE_PERMISSION]).is_some() {
         publish_microphone_permission();
     }
