@@ -452,6 +452,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return Ok(());
         }
         let below = target.drawn_below(first_z);
+        if pass.page.texture.is_webgl_canvas() {
+            // The canvas can be copied and not sampled, so nothing may wait to draw on it.
+            self.flush_page(pass, below)?;
+        }
         let copy = self.capture(pass, below, backdrop, "Scene Glass Backdrop")?;
         self.encode_steps(
             (pass, target, shadow),

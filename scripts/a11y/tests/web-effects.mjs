@@ -4,8 +4,8 @@
 // shader of the framework must build from its GLSL without an error. An app that
 // asks for frames and changes nothing in them must get the pipelines it draws
 // with too, as must one with a finger on the screen, and an app at rest must ask
-// for no frame. The page's canvas has no depth, and the squares of a 3D scene of
-// one sample must hide each other all the same.
+// for no frame. The page's canvas has no depth, and the squares of a 3D scene must
+// hide each other all the same. A glass before them must show what they drew.
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -108,14 +108,15 @@ async function crossedPanes(cdp) {
     const context = "document.querySelector('canvas').getContext('webgl2').getContextAttributes()";
     const { depth, stencil } = await cdp.evaluate(context);
     assert.deepEqual({ depth, stencil }, { depth: false, stencil: false }, "the canvas's own buffers");
-    const points = [[100, 150], [200, 150], [10, 10], [100, 205]];
-    const drawn = [RED, BLUE, GREEN, BLACK];
+    const scene = [[100, 150], [200, 150], [215, 150], [255, 150], [10, 10], [100, 205]];
+    const points = [0, 300].flatMap(top => scene.map(([x, y]) => [x, top + y]));
+    const drawn = [0, 300].flatMap(() => [RED, BLUE, BLUE, BLACK, GREEN, BLACK]);
     let seen;
     for (let tries = 0; tries < 50 && seen?.join() !== drawn.join(); tries++) {
         await wait(200);
         seen = await pixels(cdp, points);
     }
-    assert.deepEqual(seen, drawn, "each square hides a half of the other, over the ground and under the stripe");
+    assert.deepEqual(seen, drawn, "in both scenes each square hides a half of the other, and the glass shows what lies behind it");
 }
 
 await check("index.html", output, ALL, {
