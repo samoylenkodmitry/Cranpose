@@ -388,7 +388,7 @@ enum Blend {
     Over,
     /// Premultiplied colour added onto the page, which keeps its alpha.
     Add,
-    // Raw channels written without blending.
+    // Written without blending: raw channels, or a colour that hides the page.
     Replace,
 }
 
@@ -601,6 +601,8 @@ impl ScenePass {
                     "scene/shaded-portal",
                     "scene/shaded-glow",
                     "scene/shaded-portal-glow",
+                    "scene/shaded-opaque",
+                    "scene/shaded-shadowed-opaque",
                 ],
                 [
                     "scene/shaded-x4",
@@ -610,6 +612,8 @@ impl ScenePass {
                     "scene/shaded-portal-x4",
                     "scene/shaded-glow-x4",
                     "scene/shaded-portal-glow-x4",
+                    "scene/shaded-opaque-x4",
+                    "scene/shaded-shadowed-opaque-x4",
                 ],
             ],
         ));

@@ -143,6 +143,37 @@ impl GpuRenderer {
         )
     }
 
+    // The pipeline of `variant` for a shaded surface whose content and alpha
+    // hide all that lies behind it; `None` where its shader does not, and until
+    // the pipeline is built.
+    pub(crate) fn scene_shaded_opaque_pipeline(
+        &self,
+        shaded_index: usize,
+        (variant, samples): (ShadedVariant, Multisample),
+    ) -> Option<&wgpu::RenderPipeline> {
+        let variant = variant.opaque()?;
+        let kept = self.scene_pass.shaded_at(shaded_index)?;
+        if !kept.preserves_alpha() {
+            return None;
+        }
+        kept.pipeline(variant as usize, samples).if_ready(
+            (
+                &self.pipelines.recorder,
+                &self.pipelines.compiler,
+                self.pipelines.adapter_backend,
+            ),
+            || {
+                crate::scene_pass::shaded_pipeline_job(
+                    &self.device,
+                    self.pipelines.pipeline_cache.clone(),
+                    self.scene_target(),
+                    (variant, samples),
+                    (self.scene_pipeline_parts(), kept),
+                )
+            },
+        )
+    }
+
     // The format the scene's surfaces draw into and the backend that draws
     // them.
     fn scene_target(&self) -> (wgpu::TextureFormat, wgpu::Backend) {

@@ -99,6 +99,7 @@ mod liquid_scroll_batching;
 mod liquid_toggle_track;
 mod many_images;
 mod mesh_surface_cache;
+mod mesh_surface_opaque;
 mod mesh_surface_pixels;
 mod mesh_surface_soft_shadow;
 #[cfg(target_os = "macos")]
