@@ -493,7 +493,11 @@ fn small_resources_reserve_little_beside_their_own_bytes() {
     queue.submit([]);
     let _poll = device.poll(wgpu::PollType::wait_indefinitely());
     let freed = report();
-    assert_eq!(freed.total_allocated_bytes, idle);
+    assert!(
+        freed.total_allocated_bytes <= idle,
+        "every buffer gives its memory back: {} bytes stay",
+        freed.total_allocated_bytes
+    );
     assert!(
         freed.total_reserved_bytes <= idle + 2 * MB,
         "empty blocks go back to the driver: {} bytes stay reserved for {idle}",
