@@ -354,6 +354,23 @@ pub(crate) trait DrawGlyphs<'a> {
     fn draw(&mut self, style: &Self::Style, typeface: &'a Typeface, glyph: GlyphId, at: (i32, i32));
 }
 
+// On wasm32 `opt-level = z` declines to inline `whole::round_to_i32` across
+// crates, shifting the web function table and gzip dictionary; expand directly
+// to `whole::to_i32(whole::round(..))` there while native targets use the
+// single-step `whole::round_to_i32`.
+macro_rules! glyph_px {
+    ($value:expr) => {{
+        #[cfg(target_arch = "wasm32")]
+        {
+            whole::to_i32(whole::round($value))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            whole::round_to_i32($value)
+        }
+    }};
+}
+
 // Gives `to` each glyph `layout` draws at `scale` device pixels a layout
 // pixel, all in `paint`.
 pub(crate) fn place_single_paint_glyphs<'a, D: DrawGlyphs<'a>>(
@@ -366,11 +383,11 @@ pub(crate) fn place_single_paint_glyphs<'a, D: DrawGlyphs<'a>>(
         for run in layout.glyph_runs(line) {
             let typeface = run.typeface;
             let size = run.size * scale;
-            let fixed_y = (!run.has_offsets()).then(|| whole::round_to_i32(run.baseline() * scale));
+            let fixed_y = (!run.has_offsets()).then(|| glyph_px!(run.baseline() * scale));
             let style = to.style(paint, typeface, size, scale);
             run.for_each_position(|glyph| {
-                let x = whole::round_to_i32(glyph.x * scale);
-                let y = fixed_y.unwrap_or_else(|| whole::round_to_i32(glyph.y * scale));
+                let x = glyph_px!(glyph.x * scale);
+                let y = fixed_y.unwrap_or_else(|| glyph_px!(glyph.y * scale));
                 to.draw(&style, typeface, glyph.id, (x, y));
             });
         }
@@ -390,7 +407,7 @@ pub(crate) fn place_glyphs<'a, D: DrawGlyphs<'a>>(
         for run in layout.glyph_runs(line) {
             let typeface = run.typeface;
             let size = run.size * scale;
-            let fixed_y = (!run.has_offsets()).then(|| whole::round_to_i32(run.baseline() * scale));
+            let fixed_y = (!run.has_offsets()).then(|| glyph_px!(run.baseline() * scale));
             let fixed = single_paint.map(|paint| to.style(paint, typeface, size, scale));
             // The span of the glyph before.
             let mut span: Option<(&Range<usize>, D::Style)> = None;
@@ -406,8 +423,8 @@ pub(crate) fn place_glyphs<'a, D: DrawGlyphs<'a>>(
                         style
                     }
                 };
-                let x = whole::round_to_i32(glyph.x * scale);
-                let y = fixed_y.unwrap_or_else(|| whole::round_to_i32(glyph.y * scale));
+                let x = glyph_px!(glyph.x * scale);
+                let y = fixed_y.unwrap_or_else(|| glyph_px!(glyph.y * scale));
                 to.draw(style, typeface, glyph.id, (x, y));
             });
         }
