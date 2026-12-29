@@ -11,7 +11,9 @@
 //! [`FULL_HISTORY`] frames keep is compared with what the last ones kept
 //! before it joined. A frame that gave less than half a period leaves again. It
 //! stays out unless some frames in a row keep half a period less than before,
-//! as those of a list that starts to scroll.
+//! as those of a list that starts to scroll. Where the shorter queue did well
+//! until then, a frame that returned leaves once the others keep as much as
+//! before it left first: the few that took longer are over.
 //!
 //! A frame also leaves a queue of two that more presents follow. Another one
 //! may follow it where the first one took less than a quarter of a period from
@@ -83,20 +85,30 @@ enum Trial {
     // None, or the frame that joined it last earned its place.
     Open,
     // A frame joined it. Its frames kept `shorter_ns` before. `returned` tells
-    // that a frame had left it before.
+    // that a frame had left it before. Its frames kept `calm_ns` before that,
+    // and enough for a while after it.
     Longer {
         shorter_ns: i64,
         returned: bool,
+        calm_ns: Option<i64>,
     },
     // A frame left it. Its frames kept `longer_ns` before, and `lacks_ns` less
-    // since the queue asks for the frame in vain. `returned` as above.
+    // since the queue asks for the frame in vain, once enough of them tell.
+    // `returned` as above.
     Shorter {
         longer_ns: i64,
-        lacks_ns: i64,
+        lacks_ns: Option<i64>,
         returned: bool,
     },
     // A refresh was lost, or the frame that returned earned its place.
     Over,
+}
+
+// What a frame on trial did for the others.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Earned,
+    GaveNothing,
 }
 
 // What the last frames say about the queue, since its length last changed.
@@ -156,17 +168,10 @@ impl FrameQueue {
     }
 
     // The same while the app launches. Its first frames lose refreshes in a
-    // queue of any length, so they tell nothing of a frame that joined it.
+    // queue of any length, so they tell nothing of a frame that joined it or
+    // left it.
     pub(crate) fn note_lost_refresh_at_launch(&mut self) {
-        let joined = matches!(
-            self.trial,
-            Trial::Longer {
-                returned: false,
-                ..
-            }
-        );
-        self.note_lost_refresh();
-        if joined {
+        if !matches!(self.trial, Trial::Over) {
             self.trial = Trial::Open;
         }
     }
@@ -210,13 +215,17 @@ impl FrameQueue {
     // asked for one more. So the trial changes nothing else that the pacer
     // decides. That queue gives each frame `lacks_ns` more. A frame can also
     // come that much later than the others there before the GPU waits for it.
-    pub(crate) fn most_spare_ns(&self, most_ns: i64) -> i64 {
+    // The frame that left gave less than half a period, or it returns.
+    pub(crate) fn most_spare_ns(&self, most_ns: i64, vsync_period_ns: i64) -> i64 {
         match self.trial {
             Trial::Shorter {
                 longer_ns,
                 lacks_ns,
                 ..
-            } => (most_ns + 2 * lacks_ns).min(most_ns.max(longer_ns)),
+            } => {
+                let lacks_ns = lacks_ns.unwrap_or(vsync_period_ns / 2);
+                (most_ns + 2 * lacks_ns).min(most_ns.max(longer_ns))
+            }
             Trial::Open | Trial::Longer { .. } | Trial::Over => most_ns,
         }
     }
@@ -254,31 +263,58 @@ impl FrameQueue {
             Trial::Longer {
                 shorter_ns,
                 returned,
-            } if self.gave_ns(shorter_ns) >= Some(vsync_period_ns / 2) => {
+                calm_ns,
+            } if self.verdict(shorter_ns, calm_ns, vsync_period_ns) == Some(Verdict::Earned) => {
                 self.trial = if returned { Trial::Over } else { Trial::Open };
             }
             Trial::Shorter {
                 longer_ns,
+                lacks_ns,
                 returned,
-                ..
-            } if asks => {
-                let gave_ns = self.gave_ns(longer_ns).unwrap_or(0);
-                self.trial = Trial::Shorter {
-                    longer_ns,
-                    lacks_ns: (-gave_ns).max(0),
-                    returned,
-                };
+            } => {
+                if let Some(kept_ns) = self.kept_ns() {
+                    let lacks_ns = if asks {
+                        (longer_ns - kept_ns).max(0)
+                    } else {
+                        lacks_ns.unwrap_or(0)
+                    };
+                    self.trial = Trial::Shorter {
+                        longer_ns,
+                        lacks_ns: Some(lacks_ns),
+                        returned,
+                    };
+                }
             }
-            Trial::Open | Trial::Longer { .. } | Trial::Shorter { .. } | Trial::Over => {}
+            Trial::Open | Trial::Longer { .. } | Trial::Over => {}
         }
     }
 
-    // How much more than `shorter_ns` a full history of frames kept.
-    fn gave_ns(&self, shorter_ns: i64) -> Option<i64> {
+    // What the frame that joined the queue gave the others, once a full history
+    // of them tells: half a period more than the `shorter_ns` that they kept
+    // before, or nothing. It gave nothing either where they keep as much as
+    // the `calm_ns` of a queue that did well without it. It stays on trial
+    // where they came late before it joined.
+    fn verdict(
+        &self,
+        shorter_ns: i64,
+        calm_ns: Option<i64>,
+        vsync_period_ns: i64,
+    ) -> Option<Verdict> {
+        let kept_ns = self.kept_ns()?;
+        if calm_ns.is_some_and(|calm_ns| kept_ns >= calm_ns - vsync_period_ns / 4) {
+            Some(Verdict::GaveNothing)
+        } else if kept_ns - shorter_ns >= vsync_period_ns / 2 {
+            Some(Verdict::Earned)
+        } else {
+            (shorter_ns >= 0).then_some(Verdict::GaveNothing)
+        }
+    }
+
+    // What a full history of frames kept.
+    fn kept_ns(&self) -> Option<i64> {
         (self.kept.len() == FULL_HISTORY)
             .then(|| self.median_ns(FULL_HISTORY))
             .flatten()
-            .map(|now_ns| now_ns - shorter_ns)
     }
 
     // Notes that a slot stays empty, so the queue drains by a frame.
@@ -298,9 +334,13 @@ impl FrameQueue {
         let earns_nothing = depth == BUFFERED_DEPTH
             && match self.trial {
                 Trial::Open => long,
-                Trial::Longer { shorter_ns, .. } => self
-                    .gave_ns(shorter_ns)
-                    .is_some_and(|gave_ns| gave_ns < half_ns),
+                Trial::Longer {
+                    shorter_ns,
+                    calm_ns,
+                    ..
+                } => {
+                    self.verdict(shorter_ns, calm_ns, vsync_period_ns) == Some(Verdict::GaveNothing)
+                }
                 Trial::Shorter {
                     longer_ns,
                     returned,
@@ -332,16 +372,24 @@ impl FrameQueue {
     // A frame joins the queue. The frames before those that ask for it may have
     // had less to do.
     fn note_longer(&mut self) {
-        let returned = match self.trial {
-            Trial::Open => false,
-            Trial::Longer { returned, .. } => returned,
-            Trial::Shorter { .. } => true,
+        let (returned, calm_ns) = match self.trial {
+            Trial::Open => (false, None),
+            Trial::Longer {
+                returned, calm_ns, ..
+            } => (returned, calm_ns),
+            Trial::Shorter { longer_ns, .. } => {
+                // As many frames as ask for the one that left kept enough
+                // without it.
+                let did_well = self.kept.len() >= 2 * HISTORY;
+                (true, did_well.then_some(longer_ns))
+            }
             Trial::Over => return,
         };
         if let Some(shorter_ns) = self.median_ns(HISTORY) {
             self.trial = Trial::Longer {
                 shorter_ns,
                 returned,
+                calm_ns,
             };
         }
     }
@@ -349,13 +397,17 @@ impl FrameQueue {
     // A frame leaves the queue.
     fn note_shorter(&mut self) {
         let returned = match self.trial {
-            Trial::Longer { returned, .. } | Trial::Shorter { returned, .. } => returned,
+            // A dip that passed tells nothing of the queue before it.
+            Trial::Longer {
+                returned, calm_ns, ..
+            } => returned && calm_ns.is_none(),
+            Trial::Shorter { returned, .. } => returned,
             Trial::Open | Trial::Over => false,
         };
         if let Some(longer_ns) = self.median_ns(HISTORY) {
             self.trial = Trial::Shorter {
                 longer_ns,
-                lacks_ns: 0,
+                lacks_ns: None,
                 returned,
             };
         }

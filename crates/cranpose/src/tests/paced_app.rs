@@ -287,13 +287,24 @@ impl AnimatedApp {
     pub(super) fn refresh(&mut self) -> Refresh {
         let refresh = self.shows();
         self.calls_back();
+        self.runs();
+        refresh
+    }
+
+    // The passes of the loop until the next refresh.
+    fn runs(&mut self) {
         self.wake = self.wake.max(self.now + PASS_NS);
         let end = self.now + self.display.period;
         while self.wake < end {
             self.passes(self.wake);
         }
         self.now = end;
-        refresh
+    }
+
+    // A refresh for which the compositor takes no frame, while the loop runs.
+    pub(super) fn refresh_without_a_frame(&mut self) {
+        self.calls_back();
+        self.runs();
     }
 
     // A refresh while the loop is blocked.
