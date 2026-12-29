@@ -1469,13 +1469,16 @@ web-pages-build: _disk-guard
 
 # Build the page of one text, the least that a web application downloads, with
 # its functions in the order that `just web` gives them, and compare its size
-# and its parts with scripts/perf/one_text_page_budget.txt.
+# and its parts with scripts/perf/one_text_page_budget.txt. It links as an
+# application's release does, with fat LTO of one codegen unit: thin LTO copies
+# functions between its units, by another choice after every change of the code.
 web-one-text-page: _disk-guard
     #!/usr/bin/env bash
     set -euo pipefail
     stage="$(mktemp -d "${TMPDIR:-/tmp}/web-one-text.XXXXXX")"
     trap 'rm -rf "$stage"' EXIT
-    just _web-page crates/cranpose/tests/one-text-web "$stage/pkg" {{quote(workspace_target)}}
+    CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+        just _web-page crates/cranpose/tests/one-text-web "$stage/pkg" {{quote(workspace_target)}}
     scripts/web/order_functions.sh . "$stage"/pkg/*_bg.wasm
     scripts/ci/one_text_page.py "$stage/pkg" scripts/perf/one_text_page_budget.txt
 
