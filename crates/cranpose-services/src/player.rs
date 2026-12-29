@@ -1,5 +1,6 @@
 //! Media3-aligned asynchronous [`Player`] engine, A/V master clock, subtitles, streaming manifest
-//! parsers, bounded [`PlayerPool`], and persistent LRU [`MediaCache`].
+//! parsers, bounded [`PlayerPool`], persistent LRU [`MediaCache`], and [`ProgressiveMedia`] that plays
+//! while it arrives.
 
 mod backend;
 mod cache;
@@ -8,6 +9,7 @@ mod cues;
 mod engine;
 mod hooks;
 mod pool;
+mod progressive;
 mod state;
 mod streaming;
 mod tracks;
@@ -29,6 +31,7 @@ pub use hooks::{
     rememberPlayerState,
 };
 pub use pool::{PlayerPool, PlayerPoolConfig, PlayerPriority};
+pub use progressive::{MediaDemand, MediaDownload, ProgressiveMedia, WrongPartLength};
 pub use streaming::{
     AbrVariant, DashAdaptationSet, DashManifest, DashRepresentation, DashSegment,
     HlsMasterPlaylist, HlsMediaPlaylist, HlsRendition, HlsRenditionType, HlsSegment, HlsVariant,

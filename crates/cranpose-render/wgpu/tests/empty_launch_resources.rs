@@ -370,6 +370,26 @@ fn wait_presented(
     }
 }
 
+// Waits until the thread returned a frame that nobody drained yet. The thread counts a frame as
+// presented a moment before it returns the frame, so the count alone does not say that it is here.
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn wait_returned(renderer: &cranpose_render_wgpu::WgpuRenderer) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !renderer.frame_credit_returned() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for a returned frame"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn drain_returned(renderer: &mut cranpose_render_wgpu::WgpuRenderer) -> usize {
+    wait_returned(renderer);
+    renderer.drain_present_returns()
+}
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
 fn demand_during_frame_and_spread_demand_never_spawn_on_render_thread() {
@@ -399,7 +419,7 @@ fn demand_during_frame_and_spread_demand_never_spawn_on_render_thread() {
         );
         assert_eq!(pipelines_created(), inline_t);
         assert_eq!(pipelines_created_off_frame(), off_t);
-        assert_eq!(threaded.drain_present_returns(), 1);
+        assert_eq!(drain_returned(&mut threaded), 1);
         support::wait_for_background_compiler_idle();
         assert_eq!(pipelines_created(), inline_t);
         assert!(
@@ -855,7 +875,7 @@ fn persistence_dirty_activates_watcher_off_frame_and_writes_after_quiet() {
     );
     wait_presented(&mut renderer, &wake_rx, 1);
     assert!(!cache.path.exists());
-    assert_eq!(renderer.drain_present_returns(), 1);
+    assert_eq!(drain_returned(&mut renderer), 1);
     support::wait_for_background_compiler_idle();
     let (rev, _) = clock.wait_until_settled_quiet_wait();
     assert!(!cache.path.exists());
@@ -1220,7 +1240,7 @@ fn concurrent_spawn_failure_during_threaded_insertion_keeps_live_job_off_render_
             assert_eq!(renderer.publish_frame(64, 64), PublishOutcome::Published);
             presented += 1;
             wait_presented(&mut renderer, &wake_rx, presented);
-            let _: usize = renderer.drain_present_returns();
+            assert_eq!(drain_returned(&mut renderer), 1);
         }
     }
     assert_eq!(
@@ -1239,6 +1259,7 @@ fn concurrent_spawn_failure_during_threaded_insertion_keeps_live_job_off_render_
         assert_eq!(renderer.publish_frame(64, 64), PublishOutcome::Published);
         presented += 1;
         wait_presented(&mut renderer, &wake_rx, presented);
+        wait_returned(&renderer);
         assert!(
             background_compiles_in_flight() > 0,
             "trigger shader must stay queued before drain"
@@ -1256,10 +1277,8 @@ fn concurrent_spawn_failure_during_threaded_insertion_keeps_live_job_off_render_
         for _ in 0..(round % 4) {
             std::thread::yield_now();
         }
-        assert!(
-            renderer.drain_present_returns() >= 1,
-            "trigger frame return must drain"
-        );
+        let drained = renderer.drain_present_returns();
+        assert!(drained >= 1, "trigger frame return must drain");
         presented += 1;
         wait_presented(&mut renderer, &wake_rx, presented);
         assert!(
@@ -1282,7 +1301,9 @@ fn concurrent_spawn_failure_during_threaded_insertion_keeps_live_job_off_render_
             break;
         }
         let _fail_drain = WorkerSpawnFailureGuard::install();
-        let _: usize = renderer.drain_present_returns();
+        if drained < 2 {
+            assert_eq!(drained + drain_returned(&mut renderer), 2);
+        }
     }
     assert!(
         saw_live_after_rollback,
@@ -1341,6 +1362,7 @@ fn concurrent_spawn_failure_during_threaded_fixed_pipeline_keeps_live_job_off_re
             PublishOutcome::Published
         );
         wait_presented(&mut fixed_r, &fixed_wake, 1);
+        wait_returned(&fixed_r);
         let fail = WorkerSpawnFailureGuard::install();
         let rejected_before = fail.rejected_spawns();
         let page = text_page();

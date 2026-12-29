@@ -1,3 +1,4 @@
+use cranpose_core::collections::map::HashMap;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 use crate::{
@@ -7,7 +8,12 @@ use crate::{
 
 pub(crate) struct WebNotifier;
 
-pub(crate) type ActiveNotification = (web_sys::Notification, Closure<dyn FnMut()>);
+// Each shown notification under the id of its request, with the closure that its click calls.
+type ActiveNotifications = HashMap<String, (web_sys::Notification, Closure<dyn FnMut()>)>;
+
+fn with_active<R>(f: impl FnOnce(&mut ActiveNotifications) -> R) -> R {
+    crate::thread_state::with(|state| state.page.active_notifications.with_mut(f))
+}
 
 impl Notifier for WebNotifier {
     // A page in Safari on an iPhone and one in a web view have no
@@ -58,22 +64,15 @@ impl Notifier for WebNotifier {
         }) as Box<dyn FnMut()>);
         notification.set_onclick(Some(on_click.as_ref().unchecked_ref()));
 
-        let previous = crate::thread_state::with(|state| {
-            state
-                .page
-                .active_notifications
-                .borrow_mut()
-                .insert(request.id.clone(), (notification, on_click))
-        });
+        let previous =
+            with_active(|active| active.insert(request.id.clone(), (notification, on_click)));
         if let Some((previous, _closure)) = previous {
             previous.close();
         }
     }
 
     fn cancel(&self, id: &str) {
-        if let Some((notification, _closure)) = crate::thread_state::with(|state| {
-            state.page.active_notifications.borrow_mut().remove(id)
-        }) {
+        if let Some((notification, _closure)) = with_active(|active| active.remove(id)) {
             notification.close();
         }
     }

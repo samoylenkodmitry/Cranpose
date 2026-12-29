@@ -1,0 +1,346 @@
+//! The whole players: a finger, the keys and a screen reader drive them.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use cranpose::{
+    KeyEvent, MediaByteSource, MediaItem, MediaProperties, Player, PlayerBackendFactory,
+    PlayerError, PlayerEvent, PlayerObserver, PlayerSink, PlayerState, RepeatMode,
+    prelude::{
+        AudioPlayerBar, AudioPlayerSpec, Key, MediaPlayback, Modifier, PlayMedia, Text, TextStyle,
+        VideoPlayer, VideoPlayerSpec,
+    },
+    rememberPlayerWith,
+};
+use cranpose_testing::{
+    PlacedSemanticsNode, RobotTestRule, TestRenderer, create_headless_robot_test,
+    placed_semantics_from_shell,
+};
+
+use crate::{host_effects::system_bars, player_test_support::TestFactory};
+
+type Robot = RobotTestRule<TestRenderer>;
+
+const FRAME: u64 = 16_666_667;
+
+// A player with a film of 100 seconds, whose first 40 seconds are here.
+struct Film {
+    player: Player,
+    sink: PlayerSink,
+    seeks: Arc<Mutex<Vec<Duration>>>,
+    _observer: PlayerObserver,
+}
+
+fn film() -> Film {
+    let factory = TestFactory::new();
+    let player = Player::builder()
+        .with_backend_factory(Arc::clone(&factory) as Arc<dyn PlayerBackendFactory>)
+        .build()
+        .expect("a player");
+    let seeks: Arc<Mutex<Vec<Duration>>> = Arc::default();
+    let log = Arc::clone(&seeks);
+    let observer = player.observe_events(move |event| {
+        if let PlayerEvent::PositionDiscontinuity { position, .. } = event {
+            log.lock().expect("the seeks").push(position);
+        }
+    });
+    let sink = factory.sink();
+    Film {
+        player,
+        sink,
+        seeks,
+        _observer: observer,
+    }
+}
+
+impl Film {
+    fn arrive(&self) {
+        self.sink.set_media_properties(MediaProperties {
+            duration: Some(Duration::from_secs(100)),
+            is_live: false,
+            is_seekable: true,
+        });
+        self.sink
+            .set_progress(Duration::from_secs(20), Duration::from_secs(40));
+        self.sink.set_playback_state(PlayerState::Ready);
+        self.seeks.lock().expect("the seeks").clear();
+    }
+
+    fn seeks(&self) -> Vec<Duration> {
+        self.seeks.lock().expect("the seeks").clone()
+    }
+}
+
+fn screen(content: impl FnMut() + 'static) -> Robot {
+    let mut robot = create_headless_robot_test(400, 700, content);
+    robot.shell_mut().set_semantics_enabled(true);
+    pass(&mut robot, 30);
+    robot
+}
+
+fn pass(robot: &mut Robot, frames: u32) {
+    for _ in 0..frames {
+        robot.advance_time(FRAME);
+    }
+}
+
+fn find(robot: &mut Robot, label: &str) -> Option<PlacedSemanticsNode> {
+    let tree = placed_semantics_from_shell(robot.shell_mut())?;
+    let mut nodes = tree.flatten().into_iter();
+    nodes
+        .find(|node| node.label.as_deref() == Some(label))
+        .cloned()
+}
+
+fn tap(robot: &mut Robot, label: &str) {
+    let bounds = find(robot, label)
+        .unwrap_or_else(|| panic!("nothing is named {label}"))
+        .target_bounds();
+    let (x, y) = (
+        bounds.x + bounds.width * 0.5,
+        bounds.y + bounds.height * 0.5,
+    );
+    robot.mouse_move(x, y);
+    robot.mouse_down();
+    robot.mouse_up();
+    pass(robot, 30);
+}
+
+fn video(film: &Film) -> Robot {
+    let player = film.player.clone();
+    screen(move || {
+        PlayMedia(
+            player.clone(),
+            MediaItem::new("https://example.com/film.mp4"),
+            MediaPlayback::Once,
+        );
+        VideoPlayer(
+            player.clone(),
+            Modifier::empty().fill_max_size(),
+            VideoPlayerSpec {
+                stated_duration: Some(Duration::from_secs(99)),
+                ..VideoPlayerSpec::new("The film")
+            },
+            || {
+                Text("Poster", Modifier::empty(), TextStyle::default());
+            },
+            || {
+                Text("Save", Modifier::empty(), TextStyle::default());
+            },
+        );
+    })
+}
+
+#[test]
+fn a_video_shows_a_poster_and_a_spinner_until_its_picture_comes() {
+    let _bars = system_bars();
+    let film = film();
+    let mut robot = video(&film);
+    assert!(find(&mut robot, "Loading").is_some());
+    assert!(robot.find_by_text("Poster").exists());
+    assert!(
+        robot.find_by_text("0:00 / 1:39").exists(),
+        "the stated length"
+    );
+    assert!(robot.find_by_text("The film").exists());
+    assert!(robot.find_by_text("Save").exists());
+
+    film.arrive();
+    film.sink.notify_rendered_first_frame();
+    pass(&mut robot, 30);
+    assert!(find(&mut robot, "Loading").is_none());
+    assert!(!robot.find_by_text("Poster").exists());
+    assert!(robot.find_by_text("0:20 / 1:40").exists());
+}
+
+#[test]
+fn a_finger_on_the_time_line_seeks_one_time_when_it_lets_go() {
+    let _bars = system_bars();
+    let film = film();
+    let mut robot = video(&film);
+    film.arrive();
+    pass(&mut robot, 30);
+
+    let line = find(&mut robot, "Position")
+        .expect("the time line")
+        .target_bounds();
+    let y = line.y + line.height * 0.5;
+    robot.mouse_move(line.x + line.width * 0.25, y);
+    robot.mouse_down();
+    for step in 0..=10 {
+        let fraction = 0.25 + 0.05 * step as f32;
+        robot.mouse_move(line.x + line.width * fraction, y);
+        pass(&mut robot, 1);
+    }
+    assert!(robot.find_by_text("1:15 / 1:40").exists(), "the held place");
+    assert!(film.seeks().is_empty(), "a held place loads nothing");
+    robot.mouse_up();
+    pass(&mut robot, 30);
+    let seeks = film.seeks();
+    assert_eq!(seeks.len(), 1, "{seeks:?}");
+    assert!(seeks[0].abs_diff(Duration::from_secs(75)) < Duration::from_millis(500));
+    assert!(robot.find_by_text("1:15 / 1:40").exists());
+}
+
+#[test]
+fn the_buttons_the_picture_and_the_keys_drive_the_video() {
+    let _bars = system_bars();
+    let film = film();
+    let mut robot = video(&film);
+    film.arrive();
+    film.sink.notify_rendered_first_frame();
+    pass(&mut robot, 30);
+    assert!(film.player.play_when_ready());
+
+    tap(&mut robot, "Pause");
+    assert!(!film.player.play_when_ready());
+    tap(&mut robot, "Play");
+    assert!(film.player.play_when_ready());
+    robot.click_at(200.0, 300.0);
+    pass(&mut robot, 30);
+    assert!(!film.player.play_when_ready(), "a tap on the picture");
+    robot
+        .shell_mut()
+        .on_key_event(&KeyEvent::key_down(Key::Spacebar, " "));
+    pass(&mut robot, 30);
+    assert!(film.player.play_when_ready(), "the space bar");
+
+    tap(&mut robot, "Mute");
+    assert!(film.player.is_muted());
+    tap(&mut robot, "Unmute");
+    assert!(!film.player.is_muted());
+
+    for expected in [1.5, 2.0, 0.5, 1.0] {
+        let shown = film.player.playback_parameters().speed;
+        tap(&mut robot, &format!("{shown}\u{d7}"));
+        assert_eq!(film.player.playback_parameters().speed, expected);
+    }
+}
+
+#[test]
+fn a_file_without_a_codec_says_so() {
+    let _bars = system_bars();
+    let film = film();
+    let mut robot = video(&film);
+    film.sink
+        .report_error(PlayerError::Unsupported("theora".into()));
+    pass(&mut robot, 30);
+    assert!(find(&mut robot, "Loading").is_none());
+    assert!(robot.find_by_text("This item does not play here").exists());
+}
+
+#[test]
+fn the_next_item_takes_the_place_of_the_playing_one() {
+    let _bars = system_bars();
+    let film = film();
+    let player = film.player.clone();
+    let address = Rc::new(Cell::new(None));
+    let slot = Rc::clone(&address);
+    let mut robot = screen(move || {
+        let state = cranpose_core::rememberMutableStateOf(|| "https://example.com/1.mp3");
+        slot.set(Some(state));
+        PlayMedia(
+            player.clone(),
+            MediaItem::new(state.value()),
+            MediaPlayback::Loop,
+        );
+        AudioPlayerBar(
+            player.clone(),
+            Modifier::empty(),
+            AudioPlayerSpec {
+                title: "A song".into(),
+                artist: Some("A singer".into()),
+                stated_duration: Some(Duration::from_secs(3_723)),
+            },
+            || {
+                Text("Close", Modifier::empty(), TextStyle::default());
+            },
+        );
+    });
+    assert_eq!(film.player.repeat_mode(), RepeatMode::One);
+    assert!(film.player.is_muted(), "a loop has no sound");
+    assert!(find(&mut robot, "Loading").is_some());
+    assert!(robot.find_by_text("A song \u{2014} A singer").exists());
+    assert!(robot.find_by_text("0:00 / 1:02:03").exists());
+    assert!(robot.find_by_text("Close").exists());
+
+    let playing = |film: &Film| film.player.current_media_item().map(|item| item.uri);
+    assert_eq!(playing(&film).as_deref(), Some("https://example.com/1.mp3"));
+    address
+        .get()
+        .expect("the address")
+        .set("https://example.com/2.mp3");
+    pass(&mut robot, 5);
+    assert_eq!(playing(&film).as_deref(), Some("https://example.com/2.mp3"));
+
+    film.sink
+        .report_error(PlayerError::Unsupported("wma".into()));
+    pass(&mut robot, 5);
+    assert!(robot.find_by_text("This item does not play here").exists());
+}
+
+struct Song;
+
+impl MediaByteSource for Song {
+    fn size(&self) -> u64 {
+        1 << 20
+    }
+
+    fn read_at(&self, _: u64, _: &mut [u8], _: Duration) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::TimedOut.into())
+    }
+}
+
+type Whole = fn(Player);
+
+fn video_of(player: Player) {
+    VideoPlayer(
+        player,
+        Modifier::empty().fill_max_size(),
+        VideoPlayerSpec::new("The film"),
+        || {},
+        || {},
+    );
+}
+
+fn bar_of(player: Player) {
+    AudioPlayerBar(player, Modifier::empty(), AudioPlayerSpec::default(), || {});
+}
+
+#[test]
+fn a_closed_player_lets_go_of_its_item() {
+    let _bars = system_bars();
+    for whole in [video_of as Whole, bar_of] {
+        let song = Arc::new(Song);
+        let kept = Arc::downgrade(&song);
+        let item = Rc::new(RefCell::new(Some(MediaItem::from_source(
+            song,
+            "video/mp4",
+        ))));
+        let factory = TestFactory::new();
+        let open = Rc::new(Cell::new(None));
+        let (slot, shown, players) = (Rc::clone(&open), Rc::clone(&item), Arc::clone(&factory));
+        let mut robot = screen(move || {
+            let state = cranpose_core::rememberMutableStateOf(|| true);
+            slot.set(Some(state));
+            if !state.value() {
+                return;
+            }
+            let players = Arc::clone(&players) as Arc<dyn PlayerBackendFactory>;
+            let player = rememberPlayerWith(|builder| builder.with_backend_factory(players));
+            if let Some(item) = shown.borrow().clone() {
+                PlayMedia(player.clone(), item, MediaPlayback::Once);
+            }
+            whole(player);
+        });
+        item.take();
+        open.get().expect("the screen").set(false);
+        pass(&mut robot, 60);
+        factory.forget_sink();
+        assert_eq!(kept.strong_count(), 0, "the closed player keeps its item");
+    }
+}

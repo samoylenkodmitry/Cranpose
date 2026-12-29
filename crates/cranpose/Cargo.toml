@@ -236,6 +236,7 @@ media-backend = ["dep:cranpose-media", "dep:objc2-media-player"]
 # brings what makes a picture's IOSurface a Metal texture.
 video = [
     "audio",
+    "dep:cranpose-animation",
     "cranpose-services/http-native",
     "dep:pollster",
     "dep:portable-atomic",
@@ -465,6 +466,8 @@ js-sys = { version = "0.3", optional = true }
 log = "0.4"
 cranpose-capabilities = { workspace = true }
 cranpose-liquid = { workspace = true }
+# The bar of the player grows under the finger.
+cranpose-animation = { workspace = true, optional = true }
 cranpose-services = { workspace = true, default-features = false }
 cranpose-storekit = { workspace = true, default-features = false, optional = true }
 thiserror = "2.0.21"
@@ -1063,6 +1066,7 @@ cranpose-animation.workspace = true
 # workspace's shared test scratch directory for this crate's own tests.
 cranpose-core = { path = "../cranpose-core", features = ["test-helpers", "diagnostics"] }
 cranpose-runtime-std = { path = "../cranpose-runtime-std" }
+cranpose-testing = { path = "../cranpose-testing" }
 cranpose-ui-graphics.workspace = true
 stats_alloc = "0.1.10"
 

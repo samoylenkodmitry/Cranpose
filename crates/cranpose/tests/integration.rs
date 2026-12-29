@@ -43,5 +43,7 @@ mod player_surface;
 mod player_test_support;
 #[cfg(feature = "video")]
 mod player_ui_integration;
+#[cfg(feature = "video")]
+mod player_view;
 #[cfg(all(feature = "renderer-wgpu", not(target_arch = "wasm32")))]
 mod shared_gpu_owner;
