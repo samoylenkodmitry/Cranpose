@@ -104,12 +104,9 @@ pub(crate) struct PipelineLanding {
     // Whether this is a recording run whose first screen is still to be
     // left in `RECORDED`.
     recording: Cell<bool>,
-    // Whether a frame of this device that left out no draw presented yet. On WebGL an earlier
-    // one shows without the draws whose programs still link.
+    // Whether a frame of this device that left out no draw presented yet. On
+    // WebGL an earlier one shows without the draws whose programs still link.
     drew_whole: Cell<bool>,
-    // The WebGL programs of the app's own shaders that the first picture of a
-    // recording run drew with.
-    own_programs: RefCell<String>,
     // The `id` of the canvas whose context the page's snippet may make ahead
     // of the app (`first_screen_glsl`), or empty.
     canvas_id: String,
@@ -150,7 +147,7 @@ impl PipelineLanding {
         let recording = recording_requested();
         if recording {
             cranpose_render_wgpu::list_first_screen_stages();
-            cranpose_render_wgpu::list_first_picture_programs();
+            super::first_screen_glsl::hear_own_programs();
         }
         Self {
             target: RefCell::new(target),
@@ -158,7 +155,6 @@ impl PipelineLanding {
             stage: Rc::new(RefCell::new(Stage::Shown)),
             recording: Cell::new(recording),
             drew_whole: Cell::new(false),
-            own_programs: RefCell::default(),
             canvas_id,
             saved_first_screen: Cell::new(false),
             save_timer_armed: Cell::new(false),
@@ -350,10 +346,6 @@ impl PipelineLanding {
             renderer.showed_first_picture();
             super::first_screen_glsl::drawn();
             super::first_screen_webgpu::drawn();
-            if self.recording.get() {
-                *self.own_programs.borrow_mut() =
-                    cranpose_render_wgpu::first_picture_programs(self.viewport, &self.canvas_id);
-            }
         }
         if self.recording.get() || self.visited_warmed.replace(true) {
             return;
@@ -492,7 +484,7 @@ impl PipelineLanding {
             renderer.build_first_screen_pipelines(records, self.viewport);
             stages +=
                 &cranpose_render_wgpu::first_screen_stages(Some(self.viewport), &self.canvas_id);
-            stages += &self.own_programs.borrow();
+            stages += &super::first_screen_glsl::own_programs(self.viewport, &self.canvas_id);
         }
         stages
     }

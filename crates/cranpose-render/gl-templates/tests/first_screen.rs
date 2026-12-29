@@ -30,14 +30,14 @@ fn constant_free_built_in_stages_emit_exact_first_screen_glsl() {
 412x915|app|RRECT_SHADOW|rrect_shadow_vs_main|rrect_shadow_fs_main|
 412x915|app|IMAGE|image_rounded_vs_main|image_rounded_fs_main|";
     let file = first_screen_glsl(&MODULES, SOURCES_KEY, stages).unwrap();
-    let head = fields(&file, 6).unwrap();
+    let head = fields(&file, 5).unwrap();
     assert_eq!(head[1], "app");
-    assert_eq!(head[3], "4");
+    assert_eq!(head[2], "4");
     assert_eq!(
-        head[4],
+        head[3],
         "GLYPH_ATLAS|glyph_atlas_aligned_vs_main|glyph_atlas_aligned_fs_main|"
     );
-    assert_eq!(head[5], "412x915");
+    assert_eq!(head[4], "412x915");
 }
 
 #[test]
@@ -65,11 +65,10 @@ fn the_file_names_its_shaders_its_canvas_and_the_sizes_of_each_program() {
     let desktop = BLIT.replace("1080x2340", "2560x1600");
     let file = first_screen_glsl(&MODULES, SOURCES_KEY, &format!("{BLIT}\n{desktop}")).unwrap();
     assert_eq!(
-        fields(&file, 6).unwrap(),
+        fields(&file, 5).unwrap(),
         [
             format!("cranpose-first-screen-glsl/4/{SOURCES_KEY}").as_str(),
             "app",
-            "0",
             "1",
             "BLIT|blit_vs|blit_fs|",
             "1080x2340 2560x1600",
@@ -82,7 +81,7 @@ fn a_program_the_first_screen_did_not_draw_with_names_no_size() {
     let later = BLIT.replace("1080x2340", "");
     let sizes = |stages: &str| {
         let file = first_screen_glsl(&MODULES, SOURCES_KEY, stages).unwrap();
-        fields(&file, 6).unwrap()[5].to_owned()
+        fields(&file, 5).unwrap()[4].to_owned()
     };
     assert_eq!(sizes(&later), "");
     assert_eq!(sizes(&format!("{later}\n{BLIT}")), "1080x2340");
@@ -96,23 +95,26 @@ fn runs_that_drew_to_two_canvases_name_none() {
 }
 
 #[test]
-fn a_program_of_the_apps_own_shader_goes_to_the_page_as_it_is() {
+fn the_programs_of_the_apps_own_shaders_end_the_file_as_they_are() {
     let own = "1080x2340|app|GLSL\t#version 300 es\u{b}in vec2 a;\u{b}\t#version 300 es\u{b}int b = 1 | 2;\u{b}\u{b}";
     let desktop = own.replace("1080x2340", "2560x1600");
-    let stages = format!("{BLIT}\n{own}\n{desktop}");
-    let file = first_screen_glsl(&MODULES, SOURCES_KEY, &stages).unwrap();
+    let written = |stages: &str| first_screen_glsl(&MODULES, SOURCES_KEY, stages);
+    let framework = written(BLIT).unwrap();
+    let framework = framework.strip_suffix("1:0").unwrap();
+    let file = written(&format!("{own}\n{BLIT}\n{desktop}")).unwrap();
+    let end = file.strip_prefix(framework).unwrap();
+    let last = fields(end, 4).unwrap();
     assert_eq!(
-        fields(&file, 8).unwrap()[2..],
+        last,
         [
             "1",
             "1080x2340 2560x1600",
             "#version 300 es\nin vec2 a;\n",
             "#version 300 es\nint b = 1 | 2;\n\n",
-            "1",
-            "BLIT|blit_vs|blit_fs|",
         ]
     );
-    let error = first_screen_glsl(&MODULES, SOURCES_KEY, "1x1|app|GLSL\tone text").unwrap_err();
+    assert_eq!(fields(end, 5), None);
+    let error = written("1x1|app|GLSL\tone text").unwrap_err();
     assert!(error.contains("one text"), "{error}");
 }
 

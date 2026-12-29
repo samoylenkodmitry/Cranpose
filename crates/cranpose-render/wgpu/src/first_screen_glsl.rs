@@ -45,10 +45,6 @@ static LISTED: Mutex<Option<String>> = Mutex::new(None);
 // its entry points and the pipeline's constants.
 pub(crate) type List = fn(&str, (&str, &str), &[(&str, f64)]);
 
-// The programs of the app's own shaders, a line each, that the first picture of
-// a recording run draws with.
-static OWN: Mutex<Option<String>> = Mutex::new(None);
-
 // What lists a pipeline's stages, set by `list_first_screen_stages`: a page
 // that never lists them carries no listing code.
 static LISTING: OnceLock<List> = OnceLock::new();
@@ -62,11 +58,10 @@ struct Program {
 
 /// Builds each WebGL pipeline whose module, entry points and constants a
 /// program of `file` names from that program's GLSL: a page calls it with
-/// its `first_screen_glsl.txt` before it builds its first screen's
-/// pipelines.
-pub fn use_first_screen_glsl(mut file: Vec<u8>) -> Result<(), FirstScreenGlslError> {
-    let mut head = Fields { rest: &file };
-    let key = head
+/// its `first_screen_glsl.txt`, up to the programs of the app's own shaders,
+/// before it builds its first screen's pipelines.
+pub fn use_first_screen_glsl(file: Vec<u8>) -> Result<(), FirstScreenGlslError> {
+    let key = Fields { rest: &file }
         .text()
         .and_then(|header| header.strip_prefix(HEADER))
         .ok_or(FirstScreenGlslError::Malformed)?;
@@ -76,14 +71,13 @@ pub fn use_first_screen_glsl(mut file: Vec<u8>) -> Result<(), FirstScreenGlslErr
     if PROGRAMS.get().is_some() {
         return Err(FirstScreenGlslError::InUse);
     }
-    head.skip_own_programs()
-        .ok_or(FirstScreenGlslError::Malformed)?;
-    let framework = file.len() - head.rest.len();
     // The device keeps a module's templates for as long as the page runs,
     // as it keeps the build's own, so the file's text lives as long.
     let mut fields = Fields {
-        rest: Vec::leak(file.split_off(framework)),
+        rest: Vec::leak(file),
     };
+    let _header = fields.text();
+    let _canvas = fields.text();
     let programs = fields
         .programs()
         .filter(|_| fields.rest.is_empty())
@@ -101,28 +95,6 @@ pub fn list_first_screen_stages() {
     let _ = LISTING.set(list);
 }
 
-/// Starts listing the programs of the app's own shaders, for a recording run of
-/// the page's first screen: [`first_picture_programs`] takes the list.
-pub fn list_first_picture_programs() {
-    *OWN.lock().unwrap_or_else(PoisonError::into_inner) = Some(String::new());
-    let _ = wgpu::hal::OWN_PROGRAMS.set(|vertex, fragment| {
-        if let Some(listed) = OWN.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-            let line = ["GLSL", vertex, fragment].join("\t").replace('\n', "\u{b}");
-            listed.push_str(&line);
-            listed.push('\n');
-        }
-    });
-}
-
-/// The programs of the app's own shaders linked since
-/// [`list_first_picture_programs`], a line each as `cranpose-first-screen-glsl`
-/// reads them, and ends the listing. `size` and `canvas` are those of
-/// [`first_screen_stages`].
-pub fn first_picture_programs(size: (u32, u32), canvas: &str) -> String {
-    let listed = OWN.lock().unwrap_or_else(PoisonError::into_inner).take();
-    of_canvas(&listed.unwrap_or_default(), Some(size), canvas)
-}
-
 /// The WebGL stages listed since [`list_first_screen_stages`], a line each
 /// as `cranpose-first-screen-glsl` reads them, and ends the listing. The first
 /// screen on a canvas of `size` logical pixels draws with them; `None` where it
@@ -134,11 +106,6 @@ pub fn first_screen_stages(size: Option<(u32, u32)>, canvas: &str) -> String {
         .unwrap_or_else(PoisonError::into_inner)
         .take()
         .unwrap_or_default();
-    of_canvas(&listed, size, canvas)
-}
-
-// The lines of `listed`, each after the size and the `id` of the canvas.
-fn of_canvas(listed: &str, size: Option<(u32, u32)>, canvas: &str) -> String {
     // An `id` the lines cannot carry names no canvas.
     let canvas = if canvas.contains(['|', '\n', '\r']) {
         ""
@@ -216,17 +183,6 @@ impl<'a> Fields<'a> {
         let (field, rest) = self.rest[colon + 1..].split_at_checked(length as usize)?;
         self.rest = rest;
         std::str::from_utf8(field).ok()
-    }
-
-    // Passes the canvas and the programs of the app's own shaders. The page's
-    // script reads those.
-    fn skip_own_programs(&mut self) -> Option<()> {
-        let _canvas = self.text()?;
-        for _ in 0..self.number()? {
-            let _sizes = self.text()?;
-            let (_vertex, _fragment) = (self.text()?, self.text()?);
-        }
-        Some(())
     }
 
     fn number(&mut self) -> Option<u32> {

@@ -55,8 +55,7 @@ mod gpu_target;
 mod host_gl;
 #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
 pub use first_screen_glsl::{
-    FirstScreenGlslError, first_picture_programs, first_screen_stages, list_first_picture_programs,
-    list_first_screen_stages, use_first_screen_glsl,
+    FirstScreenGlslError, first_screen_stages, list_first_screen_stages, use_first_screen_glsl,
 };
 #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
 mod gl_templates {

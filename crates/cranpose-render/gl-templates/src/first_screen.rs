@@ -10,13 +10,8 @@
 //! its second the `id` of the canvas the page drew to, empty where the page
 //! named none or the runs named several.
 //!
-//! Then come the programs of the app's own shaders: their number, then for each
-//! one the sizes of the canvases whose first screen draws with it, its vertex
-//! GLSL and its fragment GLSL. The page links them ahead of the app and hands
-//! them over by their text.
-//!
-//! The programs of the framework follow: their number, then for each one its line, `MODULE|VERTEX|FRAGMENT|NAME=VALUE,...`,
-//! then the sizes of the canvases whose first screen draws with it,
+//! Then come the programs of the framework: their number, then for each one its
+//! line, `MODULE|VERTEX|FRAGMENT|NAME=VALUE,...`, then the sizes of the canvases whose first screen draws with it,
 //! `WIDTHxHEIGHT` in logical pixels apart by spaces, empty for one that the page
 //! builds later, then its vertex stage and its fragment stage,
 //! each as: the GLSL;
@@ -25,6 +20,12 @@
 //! storage, group, binding, `1` and the sampler's group and binding or `0`
 //! for no sampler; the number of varyings, then each one's name and
 //! location; and the number of clip distances.
+//!
+//! The programs of the app's own shaders end the file: their number, then for
+//! each one the sizes of the canvases whose first screen draws with it, its
+//! vertex GLSL and its fragment GLSL. The page's script links them ahead of the
+//! app, hands them over by their text and cuts them off the file that the app
+//! reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -60,14 +61,6 @@ pub fn first_screen_glsl(
     let mut file = Fields::default();
     file.text(&format!("cranpose-first-screen-glsl/4/{sources_key}"));
     file.text(canvas);
-    file.number(own.len());
-    for (line, sizes) in own {
-        let (vertex, fragment) =
-            own_program(line).ok_or_else(|| format!("not a program's line: {line}"))?;
-        file.sizes(sizes);
-        file.text(&vertex);
-        file.text(&fragment);
-    }
     file.number(framework.len());
     for (line, sizes) in framework {
         let [name, vertex, fragment, constants] = line.split('|').collect::<Vec<_>>()[..] else {
@@ -93,6 +86,14 @@ pub fn first_screen_glsl(
         ] {
             file.stage(&crate::exact::exact((module, info), entry, stage, &values)?);
         }
+    }
+    file.number(own.len());
+    for (line, sizes) in own {
+        let (vertex, fragment) =
+            own_program(line).ok_or_else(|| format!("not a program's line: {line}"))?;
+        file.sizes(sizes);
+        file.text(&vertex);
+        file.text(&fragment);
     }
     Ok(file.0)
 }

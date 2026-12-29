@@ -50,9 +50,14 @@ function fetchFile(force = false) {
         .then((response) => (response.ok ? response.arrayBuffer() : null))
         .catch(() => null)
         .then((buffer) => {
-            try { if (buffer && !probed && !taken) linkFirstScreen(new Uint8Array(buffer)); }
-            catch (error) { console.warn("[first-screen-glsl] " + error); }
-            return buffer;
+            if (!buffer) return null;
+            const bytes = new Uint8Array(buffer);
+            try {
+                const screen = firstScreen(bytes);
+                if (!probed && !taken) linkFirstScreen(screen);
+                return bytes.subarray(0, screen.framework);
+            } catch (error) { console.warn("[first-screen-glsl] " + error); }
+            return bytes;
         });
 }
 let taken = false;
@@ -60,15 +65,14 @@ let linked = null;
 function firstScreen(bytes) {
     const decoder = new TextDecoder();
     let at = 0;
-    const text = () => {
-        const colon = bytes.indexOf(58, at);
-        const end = colon + 1 + Number(decoder.decode(bytes.subarray(at, colon)));
-        const field = decoder.decode(bytes.subarray(colon + 1, end));
-        at = end;
-        return field;
+    const field = () => {
+        const start = bytes.indexOf(58, at) + 1;
+        at = start + Number(decoder.decode(bytes.subarray(at, start - 1)));
+        return bytes.subarray(start, at);
     };
+    const text = () => decoder.decode(field());
     const number = () => Number(text());
-    const skip = (fields) => { while (fields-- > 0) text(); };
+    const skip = (fields) => { while (fields-- > 0) field(); };
     const stage = () => {
         const glsl = text();
         skip(4 * number());
@@ -82,17 +86,16 @@ function firstScreen(bytes) {
     if (!text().startsWith("cranpose-first-screen-glsl/4/")) return { canvas: "", programs: [] };
     const canvas = text();
     const sizes = () => text().split(" ").filter(Boolean);
-    const own = [];
-    for (let count = number(); count > 0; count--) own.push({ sizes: sizes(), stages: [text(), text()] });
     const programs = [];
     for (let count = number(); count > 0; count--) {
         skip(1);
         programs.push({ sizes: sizes(), stages: [stage(), stage()] });
     }
-    return { canvas, programs: [...programs, ...own] };
+    const framework = at;
+    for (let count = number(); count > 0; count--) programs.push({ sizes: sizes(), stages: [text(), text()] });
+    return { canvas, programs, framework };
 }
-function linkFirstScreen(bytes) {
-    const { canvas: id, programs } = firstScreen(bytes);
+function linkFirstScreen({ canvas: id, programs }) {
     const canvas = id && document.getElementById(id);
     // A canvas with a context draws on that one alone: a page whose own probe
     // refused WebGL2 goes on to draw pixels.
@@ -140,7 +143,19 @@ function linkFirstScreen(bytes) {
 export function firstScreenBuilt() {
     if (linked) delete linked.getParameter;
 }
+// The programs of the app's own shaders that a recording run links for its first
+// picture, as lines of its stages.
+const ownPrograms = new Set();
+let drawn = false;
+export function firstScreenProgram(vertex, fragment) {
+    if (!drawn) ownPrograms.add(["GLSL", vertex, fragment].join("\t").replaceAll("\n", "\v"));
+}
+export function firstScreenPrograms(width, height, canvas) {
+    const run = `${width}x${height}|${/[|\r\n]/.test(canvas) ? "" : canvas}|`;
+    return Array.from(ownPrograms, (program) => run + program + "\n").join("");
+}
 export function firstScreenDrawn() {
+    drawn = true;
     firstScreenBuilt();
     linked?.linkedPrograms?.forEach((program) => linked.deleteProgram(program));
     if (linked) delete linked.linkedPrograms;
@@ -302,6 +317,14 @@ extern "C" {
     #[wasm_bindgen(js_name = firstScreenDrawn)]
     pub(super) fn drawn();
 
+    // Keeps a program of a recording run until the first picture showed.
+    #[wasm_bindgen(js_name = firstScreenProgram)]
+    fn own_program(vertex: &str, fragment: &str);
+
+    // The programs kept, a line each as `cranpose-first-screen-glsl` reads them.
+    #[wasm_bindgen(js_name = firstScreenPrograms)]
+    fn own_program_lines(width: u32, height: u32, canvas: &str) -> String;
+
     // Recorded first-screen pipeline bytes embedded into the snippet after build.
     #[wasm_bindgen(js_name = firstScreenPipelines)]
     fn embedded_pipelines() -> js_sys::Uint8Array;
@@ -331,10 +354,21 @@ pub(super) async fn take() {
         log::warn!("[first-screen-glsl] first_screen_glsl.txt did not load");
         return;
     }
-    let file = js_sys::Uint8Array::new(&file).to_vec();
+    let file = js_sys::Uint8Array::from(file).to_vec();
     if let Err(error) = cranpose_render_wgpu::use_first_screen_glsl(file) {
         log::warn!("[first-screen-glsl] {error}");
     }
+}
+
+// Has the snippet keep the programs of the app's own shaders, for a recording run.
+pub(super) fn hear_own_programs() {
+    let _ = wgpu::hal::OWN_PROGRAMS.set(own_program);
+}
+
+// The programs of the app's own shaders that the first picture drew with on
+// `canvas` of `viewport` logical pixels.
+pub(super) fn own_programs(viewport: (u32, u32), canvas: &str) -> String {
+    own_program_lines(viewport.0, viewport.1, canvas)
 }
 
 // The snippet's single WebGPU adapter request promise.
