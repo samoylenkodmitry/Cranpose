@@ -18,7 +18,7 @@ use cranpose_services::{
 use cranpose_testing::{
     RobotTestRule, TestRenderer, create_headless_robot_test, placed_semantics_from_shell,
 };
-use cranpose_ui::Modifier;
+use cranpose_ui::{Modifier, widgets::Text};
 
 fn date(year: i32, month: u8, day: u8) -> CalendarDate {
     CalendarDate::new(year, month, day).expect("a valid date")
@@ -150,6 +150,49 @@ fn a_tap_picks_the_day_and_a_reader_hears_it_picked() {
     screen.tap("Tuesday, October 20, 2026");
     assert_eq!(screen.state().selected(), Some(date(2026, 10, 20)));
     assert_eq!(screen.picked(), ["Tuesday, October 20, 2026"]);
+}
+
+#[test]
+fn decorated_days_update_with_selection_and_month_without_losing_the_date_label() {
+    let mut robot = create_headless_robot_test(320, 480, || {
+        LiquidTheme(LiquidThemeSpec::default(), || {
+            let state = rememberLiquidDatePickerState(None, TODAY);
+            CompositionLocalProvider(
+                [local_first_day_of_week().provides(Some(DayOfWeek::Monday))],
+                move || {
+                    LiquidDatePickerWithDayContent(
+                        state,
+                        TODAY,
+                        Modifier::empty().fill_max_width(),
+                        |day, selected| {
+                            if day == TODAY {
+                                Text(
+                                    if selected { "picked" } else { "mark" },
+                                    Modifier::empty().hide_from_accessibility(),
+                                    Default::default(),
+                                );
+                            }
+                        },
+                    );
+                },
+            );
+        });
+    });
+    robot.shell_mut().set_semantics_enabled(true);
+    robot.wait_for_idle();
+    assert!(robot.find_by_text("mark").exists());
+    let label = "Wednesday, October 14, 2026";
+    let (x, y) = day_center(&mut robot, label);
+    robot.click_at(x, y);
+    robot.wait_for_idle();
+    assert!(robot.find_by_text("picked").exists());
+    assert_eq!(crate::reader::node(&mut robot, label).selected, Some(true));
+    let (x, y) = day_center(&mut robot, "Next month");
+    robot.click_at(x, y);
+    robot.wait_for_idle();
+    assert!(robot.find_by_text("November 2026").exists());
+    assert!(!robot.find_by_text("picked").exists());
+    assert!(!robot.find_by_text("mark").exists());
 }
 
 #[test]
