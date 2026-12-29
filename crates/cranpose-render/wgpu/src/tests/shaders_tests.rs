@@ -498,7 +498,9 @@ fn mesh_shaders_keep_invariant_on_vertex_outputs_and_off_gles_fragment_inputs() 
     );
     for entry in [
         "mesh_shaded_fs",
+        "mesh_shaded_opaque_fs",
         "mesh_shaded_shadowed_fs",
+        "mesh_shaded_shadowed_opaque_fs",
         "mesh_shaded_shadowed_soft_fs",
         "mesh_shaded_shadowed_soft_masked_fs",
         "mesh_shaded_portal_fs",

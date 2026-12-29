@@ -11,7 +11,7 @@ use std::{rc::Rc, sync::Arc};
 
 use cranpose_ui_graphics::{
     Rect,
-    space::{Mat4, Material, Multisample, Vec3},
+    space::{Mat4, Material, Multisample, TextureEdges, Vec3},
 };
 
 use super::{
@@ -126,6 +126,8 @@ pub(super) struct PendingMesh {
     meshes: MeshChildren,
     index: usize,
     surface: SurfaceRender,
+    // Whether the content is one colour that nothing shows through.
+    opaque_content: bool,
     alpha: f32,
     clip: Option<Rect>,
 }
@@ -133,6 +135,14 @@ pub(super) struct PendingMesh {
 impl PendingMesh {
     pub(super) fn mesh(&self) -> &MeshChild {
         &self.meshes[self.index]
+    }
+
+    // Whether the surface shows nothing of what lies behind it, as far as its
+    // shader keeps the alpha of the content.
+    fn hides_all(&self) -> bool {
+        self.opaque_content
+            && self.alpha >= 1.0
+            && self.mesh().surface.mesh.texture_edges() == TextureEdges::Seams
     }
 }
 
@@ -179,8 +189,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             )
         };
         let content = layer.content(child);
-        let surface = if draws_nothing(content) && meshes.iter().all(shaded) {
-            self.solid_white_surface()
+        let (surface, opaque_content) = if draws_nothing(content) && meshes.iter().all(shaded) {
+            (self.solid_white_surface(), true)
         } else {
             let shown = DeviceRect::from_logical(owner.scene.rect, pass.scale);
             let solid = (extras.effect.is_none()
@@ -199,14 +209,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 })
                 .flatten();
             if let Some(surface) = solid.and_then(|rgba| self.try_solid_surface(rgba)) {
-                surface
+                (surface, true)
             } else {
                 let Some(surface) =
                     self.render_child_surface(pass, child, child.z_index, None, shown)?
                 else {
                     return Ok(());
                 };
-                surface
+                (surface, false)
             }
         };
         for (index, mesh) in meshes.iter().enumerate() {
@@ -216,6 +226,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 meshes: Arc::clone(meshes),
                 index,
                 surface: surface.clone(),
+                opaque_content,
                 alpha: child.alpha,
                 clip: child.clip,
             });
@@ -296,10 +307,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         stages: &mut super::ResolveStages<'scene>,
         (first_z, scene): (usize, Arc<SceneDraw>),
     ) -> Result<(), String> {
+        // Draws that wait for the page share their pass with those above a scene that
+        // draws in a texture of its own
+        let apart = stages.is_empty() && pass.draws_apart(&scene, first_z);
         self.run_stages(pass, stages)?;
         // A scene that averages its samples into a blank page replaces the page's clear
-        let into_page = pass.resolves_into_page(&scene, first_z);
-        if !into_page {
+        let into_page = !apart && pass.resolves_into_page(&scene, first_z);
+        if !into_page && !apart {
             self.flush_page(pass, first_z)?;
             self.start_page(pass)?;
         }
@@ -774,7 +788,16 @@ impl PreparedSurface<'_> {
         (variant, samples): (ShadedVariant, Multisample),
     ) -> Option<&'r wgpu::RenderPipeline> {
         self.shaded.as_ref()?;
-        renderer.scene_shaded_pipeline(self.shaded_index?, (variant, samples))
+        let index = self.shaded_index?;
+        let own = renderer.scene_shaded_pipeline(index, (variant, samples))?;
+        let opaque = self.held.hides_all().then(|| {
+            let stated = matches!(
+                &self.held.mesh().surface.material,
+                Material::Shaded(shaded) if shaded.opaque
+            );
+            renderer.scene_shaded_opaque_pipeline((index, stated), (variant, samples))
+        });
+        Some(opaque.flatten().unwrap_or(own))
     }
 
     /// Binds the values a shaded surface's shader reads, in the place of

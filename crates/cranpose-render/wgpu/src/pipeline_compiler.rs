@@ -158,8 +158,9 @@ pub(crate) enum CompileLane {
     /// A frame drew without this pipeline, with a stand-in, a placeholder or
     /// fallback triangles, or left its draw out, until it is ready.
     Demanded,
-    /// A glass drew its last look in place of this pipeline's: built behind
-    /// the demanded ones.
+    /// The frame drew without this pipeline: a glass its last look, or a
+    /// surface with a pipeline that costs more. Built behind the demanded
+    /// ones.
     Covered,
     /// No frame has asked for this pipeline yet; it is built ahead of its
     /// first use.
@@ -690,6 +691,25 @@ impl PipelineCompiler {
         #[cfg(target_arch = "wasm32")]
         {
             self.is_active() || self.first_frame.drawing.get()
+        }
+    }
+
+    // The lane of a pipeline whose draw looks the same without it, or `None`
+    // while its build would hold up the first picture or the frames after it.
+    // A page on the web that always moves runs no warm-ups.
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        expect(unused_variables, reason = "native builds compile on threads")
+    )]
+    pub(crate) fn spare_lane(&self, device: &wgpu::Device) -> Option<CompileLane> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Some(CompileLane::WarmUp)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            (!self.first_frame.drawing.get() && !self.frames_wait_for_builds(device))
+                .then_some(CompileLane::Covered)
         }
     }
 

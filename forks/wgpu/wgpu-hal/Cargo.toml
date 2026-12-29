@@ -148,7 +148,6 @@ vulkan = [
     "dep:smallvec",
     "dep:windows",
     "dep:windows-core",
-    "gpu-allocator/vulkan",
     "windows/Win32",
     "windows/Win32_Devices_Display",
     "windows/Win32_Foundation",

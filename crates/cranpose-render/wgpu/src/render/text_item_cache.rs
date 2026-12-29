@@ -11,10 +11,23 @@ use crate::{
     scene::TextDraw,
 };
 
+mod keys;
 mod load;
 mod slab_span;
+use keys::{ContentKey, ExactKey, PaintPresence, fast_plain_target_bounds};
 use load::Load;
 use slab_span::{Order, SlabSpan, close_gaps};
+
+// Shared glyph shift-and-append helper so all plain cache emission paths share
+// one `Vec::extend` monomorphization.
+#[inline]
+pub(super) fn extend_moved_glyphs(
+    out: &mut Vec<GlyphInstance>,
+    src: &[GlyphInstance],
+    moved: [f32; 2],
+) {
+    out.extend(src.iter().map(|glyph| glyph.moved(moved)));
+}
 
 // Coordinates well inside f32's exact integer range so translating a cached
 // whole-pixel glyph rect by an integer origin delta matches `origin + glyph.x`
@@ -37,9 +50,6 @@ const TEXT_ITEM_IDLE_FRAMES: usize = 90;
 // Sentinel or synthetic ids far above real node ranges skip the radix table so
 // `IdPages`'s directory vector stays small.
 pub(crate) const MAX_INDEXED_NODE_ID: usize = 1 << 22;
-
-const FLAG_SNAPPED: u8 = 1 << 0;
-const FLAG_HAS_CLIP: u8 = 1 << 1;
 
 #[derive(Clone, Copy)]
 struct EntryIndex(u32);
@@ -85,163 +95,36 @@ pub(crate) struct ExactPlainDraw {
     pub(crate) bounds: TargetRect,
 }
 
+// Whether a plain cut slice stored in `exact_plain` is tied to an external
+// clip/viewport edge (`Clipped`) or was cut solely by the text's own
+// `glyph_reach` at whole-pixel `origin`, making it reusable across whole-pixel
+// moves while its shifted `rel_bounds` stay inside the viewport and clip.
+#[derive(Clone, Copy)]
+pub(crate) enum PlainCutKind {
+    Clipped,
+    ReachCut {
+        origin: [f32; 2],
+        rel_bounds: [i16; 4],
+    },
+}
+
 #[derive(Clone, Copy)]
 enum ExactDraw {
     Empty,
-    // The run's quads, moved by this from where they lie in the cache.
+    // The run's quads, moved by this from where they lie in `plain`.
     WholePlain(ExactPlainDraw, [f32; 2]),
+    // The run's `glyph_reach`-only cut quads in `exact_plain`, aligned and
+    // un-scissored, shifted by `moved` from `origin` with tight `rel_bounds`.
+    ReachCutPlain {
+        bounds: TargetRect,
+        moved: [f32; 2],
+        origin: [f32; 2],
+        rel_bounds: [i16; 4],
+    },
     ClippedPlain(ExactPlainDraw),
-    Turned { scissor: TargetRect },
-}
-
-#[derive(Clone, Copy)]
-struct ContentKey {
-    text_hash: u64,
-    style_hash: u64,
-    layout_id: u32,
-    font_size: u32,
-    scale: u32,
-    root_scale: u32,
-    color: [u32; 4],
-    has_paint: bool,
-}
-
-impl ContentKey {
-    fn of(text_draw: &TextDraw, root_scale: f32, has_paint: bool) -> Self {
-        Self {
-            text_hash: text_draw.text_render_hash(),
-            style_hash: text_draw.style_hash,
-            layout_id: text_draw.layout.id(),
-            font_size: text_draw.font_size.to_bits(),
-            scale: text_draw.scale().to_bits(),
-            root_scale: root_scale.to_bits(),
-            color: [
-                text_draw.color().r().to_bits(),
-                text_draw.color().g().to_bits(),
-                text_draw.color().b().to_bits(),
-                text_draw.color().a().to_bits(),
-            ],
-            has_paint,
-        }
-    }
-
-    #[inline]
-    fn matches(
-        self,
-        text_draw: &TextDraw,
-        root_scale: f32,
-        paint_slot: u32,
-        paints: &[LayerPaint],
-    ) -> bool {
-        if self.text_hash != text_draw.text_render_hash()
-            || self.layout_id != text_draw.layout.id()
-            || self.style_hash != text_draw.style_hash
-            || self.font_size != text_draw.font_size.to_bits()
-            || self.scale != text_draw.scale().to_bits()
-            || self.root_scale != root_scale.to_bits()
-            || self.color
-                != [
-                    text_draw.color().r().to_bits(),
-                    text_draw.color().g().to_bits(),
-                    text_draw.color().b().to_bits(),
-                    text_draw.color().a().to_bits(),
-                ]
-        {
-            return false;
-        }
-        if !self.has_paint {
-            *text_draw.layer_paint() == LayerPaint::NONE
-        } else {
-            paints
-                .get(paint_slot as usize)
-                .is_some_and(|paint| paint == text_draw.layer_paint())
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct ExactKey {
-    logical: [u32; 4],
-    clip: [u32; 4],
-    vp_offset: [u32; 2],
-    vp_size: [u32; 2],
-    transform: [u32; 6],
-    flags: u8,
-}
-
-impl ExactKey {
-    const EMPTY: Self = Self {
-        logical: [0; 4],
-        clip: [0; 4],
-        vp_offset: [0; 2],
-        vp_size: [0; 2],
-        transform: [0; 6],
-        flags: 0,
-    };
-
-    #[inline]
-    fn of(text_draw: &TextDraw, logical: Rect, viewport: ViewportUniformParams) -> Self {
-        let mut flags = u8::from(text_draw.has_snap_anchor()) * FLAG_SNAPPED;
-        let clip = match text_draw.clip() {
-            Some(clip) => {
-                flags |= FLAG_HAS_CLIP;
-                [
-                    clip.x.to_bits(),
-                    clip.y.to_bits(),
-                    clip.width.to_bits(),
-                    clip.height.to_bits(),
-                ]
-            }
-            None => [0; 4],
-        };
-        Self {
-            logical: [
-                logical.x.to_bits(),
-                logical.y.to_bits(),
-                logical.width.to_bits(),
-                logical.height.to_bits(),
-            ],
-            clip,
-            vp_offset: [viewport.offset[0].to_bits(), viewport.offset[1].to_bits()],
-            vp_size: [viewport.width, viewport.height],
-            transform: viewport.transform.bits(),
-            flags,
-        }
-    }
-
-    #[inline]
-    fn matches(self, text_draw: &TextDraw, logical: Rect, viewport: ViewportUniformParams) -> bool {
-        if self.logical[0] != logical.x.to_bits()
-            || self.logical[1] != logical.y.to_bits()
-            || self.logical[2] != logical.width.to_bits()
-            || self.logical[3] != logical.height.to_bits()
-            || self.vp_offset[0] != viewport.offset[0].to_bits()
-            || self.vp_offset[1] != viewport.offset[1].to_bits()
-            || self.vp_size[0] != viewport.width
-            || self.vp_size[1] != viewport.height
-            || self.transform != viewport.transform.bits()
-        {
-            return false;
-        }
-        let snapped = (self.flags & FLAG_SNAPPED) != 0;
-        if snapped != text_draw.has_snap_anchor() {
-            return false;
-        }
-        let has_clip = (self.flags & FLAG_HAS_CLIP) != 0;
-        match text_draw.clip() {
-            Some(clip) => {
-                has_clip
-                    && self.clip
-                        == [
-                            clip.x.to_bits(),
-                            clip.y.to_bits(),
-                            clip.width.to_bits(),
-                            clip.height.to_bits(),
-                        ]
-            }
-            None => !has_clip,
-        }
-    }
+    Turned {
+        scissor: TargetRect,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -285,7 +168,10 @@ impl TextItemEntry {
     // Takes `exact` for the text's last draw. Quads cut for the one before it
     // serve no draw again.
     fn set_exact(&mut self, exact: ExactDraw) {
-        if !matches!(exact, ExactDraw::ClippedPlain(_)) {
+        if !matches!(
+            exact,
+            ExactDraw::ClippedPlain(_) | ExactDraw::ReachCutPlain { .. }
+        ) {
             self.exact_plain.len = 0;
         }
         if !matches!(exact, ExactDraw::Turned { .. }) {
@@ -561,7 +447,7 @@ impl TextItemCache {
         &mut self,
         text_draw: &TextDraw,
         logical: Rect,
-        viewport: ViewportUniformParams,
+        viewport: &ViewportUniformParams,
         root_scale: f32,
     ) -> TextItemHit<'_> {
         let node_id = text_draw.node_id.0;
@@ -601,6 +487,15 @@ impl TextItemCache {
                     moved,
                     draw,
                 },
+                ExactDraw::ReachCutPlain { bounds, moved, .. } => ExactHit::Plain {
+                    instances: &self.exact_plain[entry.exact_plain.range()],
+                    moved,
+                    draw: ExactPlainDraw {
+                        alignment: CachedPlainAlignment::Aligned,
+                        scissor: None,
+                        bounds,
+                    },
+                },
                 ExactDraw::ClippedPlain(draw) => ExactHit::Plain {
                     instances: &self.exact_plain[entry.exact_plain.range()],
                     moved: [0.0; 2],
@@ -621,25 +516,72 @@ impl TextItemCache {
         (entry.base_origin, entry.run_bounds, entry.run.len as usize)
     }
 
-    // The pixels that the run at `slot` covers from its origin, when its last
-    // draw put all of it on whole pixels, inside the reach of a text box as
-    // high as `logical`. The run lies inside that reach from any whole pixel:
-    // of the box, a text's reach takes the corner and the height alone.
+    // Fast path for a moving plain text whose previous draw was either an
+    // aligned uncut `WholePlain` or a `glyph_reach`-only `ReachCutPlain` at
+    // the same logical height: shifts directly into `out` and updates the
+    // entry in one slot access, skipping divisions, `floor`/`ceil`,
+    // `glyph_reach`, `text_draw_scissor`, and `emit_cut_run`.
     #[inline]
-    pub(crate) fn uncut_run_bounds(&self, slot: u32, logical: Rect) -> Option<[i32; 4]> {
-        let entry = &self.entries[slot as usize];
-        let uncut = matches!(
-            entry.exact,
-            Some(ExactDraw::WholePlain(
+    pub(crate) fn try_emit_fast_plain(
+        &mut self,
+        slot: u32,
+        (text_draw, logical, origin): (&TextDraw, Rect, [f32; 2]),
+        (viewport, root_scale): (&ViewportUniformParams, f32),
+        out: &mut Vec<GlyphInstance>,
+    ) -> Option<(TargetRect, usize)> {
+        if !viewport.transform.is_identity() {
+            return None;
+        }
+        let entry = &mut self.entries[slot as usize];
+        if entry.exact_key.logical[3] != logical.height.to_bits() {
+            return None;
+        }
+        let (reach_cut, src_origin, rel_bounds) = match entry.exact? {
+            ExactDraw::WholePlain(
                 ExactPlainDraw {
                     alignment: CachedPlainAlignment::Aligned,
+                    scissor: None,
                     ..
                 },
-                _
-            ))
-        );
-        let height = entry.exact_key.logical[3];
-        (uncut && height == logical.height.to_bits()).then_some(entry.run_bounds)
+                _,
+            ) => (None, entry.base_origin, entry.run_bounds),
+            ExactDraw::ReachCutPlain {
+                origin: cut_origin,
+                rel_bounds,
+                ..
+            } => (Some(rel_bounds), cut_origin, rel_bounds.map(i32::from)),
+            _ => return None,
+        };
+        let bounds =
+            fast_plain_target_bounds(origin, rel_bounds, text_draw.clip(), viewport, root_scale)?;
+        let moved = [origin[0] - src_origin[0], origin[1] - src_origin[1]];
+        let (src, next_exact) = match reach_cut {
+            None => (
+                &self.plain[entry.run.range()],
+                ExactDraw::WholePlain(
+                    ExactPlainDraw {
+                        alignment: CachedPlainAlignment::Aligned,
+                        scissor: None,
+                        bounds,
+                    },
+                    moved,
+                ),
+            ),
+            Some(rel_bounds) => (
+                &self.exact_plain[entry.exact_plain.range()],
+                ExactDraw::ReachCutPlain {
+                    bounds,
+                    moved,
+                    origin: src_origin,
+                    rel_bounds,
+                },
+            ),
+        };
+        let count = src.len();
+        extend_moved_glyphs(out, src, moved);
+        entry.exact_key = ExactKey::of(text_draw, logical, viewport);
+        entry.exact = Some(next_exact);
+        Some((bounds, count))
     }
 
     #[inline]
@@ -656,7 +598,7 @@ impl TextItemCache {
         &mut self,
         slot: u32,
         origin: [f32; 2],
-        (text_draw, logical, viewport): (&TextDraw, Rect, ViewportUniformParams),
+        (text_draw, logical, viewport): (&TextDraw, Rect, &ViewportUniformParams),
         draw: ExactPlainDraw,
         out: &mut Vec<GlyphInstance>,
     ) {
@@ -666,7 +608,7 @@ impl TextItemCache {
             origin[0] - entry.base_origin[0],
             origin[1] - entry.base_origin[1],
         ];
-        out.extend(self.plain[range].iter().map(|glyph| glyph.moved(moved)));
+        extend_moved_glyphs(out, &self.plain[range], moved);
         entry.exact_key = ExactKey::of(text_draw, logical, viewport);
         entry.set_exact(ExactDraw::WholePlain(draw, moved));
     }
@@ -675,7 +617,7 @@ impl TextItemCache {
     pub(crate) fn remember_exact_empty(
         &mut self,
         slot: u32,
-        (text_draw, logical, viewport): (&TextDraw, Rect, ViewportUniformParams),
+        (text_draw, logical, viewport): (&TextDraw, Rect, &ViewportUniformParams),
     ) {
         if let Some(entry) = self.entries.get_mut(slot as usize) {
             entry.exact_key = ExactKey::of(text_draw, logical, viewport);
@@ -687,8 +629,9 @@ impl TextItemCache {
     pub(crate) fn remember_exact_plain(
         &mut self,
         slot: u32,
-        (text_draw, logical, viewport): (&TextDraw, Rect, ViewportUniformParams),
+        (text_draw, logical, viewport): (&TextDraw, Rect, &ViewportUniformParams),
         draw: ExactPlainDraw,
+        cut_kind: PlainCutKind,
         instances: &[GlyphInstance],
     ) {
         if self.suppress_stores {
@@ -709,7 +652,16 @@ impl TextItemCache {
             .write_slice(&mut self.exact_plain, instances)
         {
             entry.exact_key = ExactKey::of(text_draw, logical, viewport);
-            entry.set_exact(ExactDraw::ClippedPlain(draw));
+            let exact = match cut_kind {
+                PlainCutKind::ReachCut { origin, rel_bounds } => ExactDraw::ReachCutPlain {
+                    bounds: draw.bounds,
+                    moved: [0.0; 2],
+                    origin,
+                    rel_bounds,
+                },
+                PlainCutKind::Clipped => ExactDraw::ClippedPlain(draw),
+            };
+            entry.set_exact(exact);
             if entry.exact_plain.len > old_len {
                 self.seen_exact_plain += u64::from(entry.exact_plain.len - old_len);
             }
@@ -720,7 +672,7 @@ impl TextItemCache {
     pub(crate) fn remember_exact_turned(
         &mut self,
         slot: u32,
-        (text_draw, logical, viewport): (&TextDraw, Rect, ViewportUniformParams),
+        (text_draw, logical, viewport): (&TextDraw, Rect, &ViewportUniformParams),
         scissor: TargetRect,
         instances: &[TurnedGlyph],
     ) {
@@ -791,13 +743,13 @@ impl TextItemCache {
                 &self.paints,
             )
         });
-        let (paint_slot, has_paint) = self.store_paint(
+        let (paint_slot, paint) = self.store_paint(
             item.text_draw.layer_paint(),
             existing.map_or(NO_PAINT, |slot| self.entries[slot.0 as usize].paint_slot),
         );
-        let content = ContentKey::of(item.text_draw, item.root_scale, has_paint);
+        let content = ContentKey::of(item.text_draw, item.root_scale, paint);
         let exact_key = if exact.is_some() {
-            ExactKey::of(item.text_draw, item.logical, item.viewport)
+            ExactKey::of(item.text_draw, item.logical, &item.viewport)
         } else {
             ExactKey::EMPTY
         };
@@ -956,21 +908,21 @@ impl TextItemCache {
 
     // Stores `paint` in `existing_slot` when the entry already owns one,
     // preserving `existing_slot` even when `paint` returns to `LayerPaint::NONE`.
-    fn store_paint(&mut self, paint: &LayerPaint, existing_slot: u32) -> (u32, bool) {
+    fn store_paint(&mut self, paint: &LayerPaint, existing_slot: u32) -> (u32, PaintPresence) {
         if *paint == LayerPaint::NONE {
-            return (existing_slot, false);
+            return (existing_slot, PaintPresence::None);
         }
         if existing_slot != NO_PAINT
             && let Some(kept) = self.paints.get_mut(existing_slot as usize)
         {
             kept.clone_from(paint);
-            return (existing_slot, true);
+            return (existing_slot, PaintPresence::Stored);
         }
         let Ok(slot) = u32::try_from(self.paints.len()) else {
-            return (existing_slot, false);
+            return (existing_slot, PaintPresence::None);
         };
         self.paints.push(paint.clone());
-        (slot, true)
+        (slot, PaintPresence::Stored)
     }
 }
 

@@ -99,6 +99,7 @@ mod liquid_scroll_batching;
 mod liquid_toggle_track;
 mod many_images;
 mod mesh_surface_cache;
+mod mesh_surface_opaque;
 mod mesh_surface_pixels;
 mod mesh_surface_soft_shadow;
 #[cfg(target_os = "macos")]
@@ -106,6 +107,7 @@ mod metal_kept_surface;
 #[cfg(target_os = "macos")]
 mod metal_present;
 mod mirrored_layers;
+mod multisampled_scene_passes;
 mod nested_composite_order;
 mod nested_level_labels;
 mod nested_rotated_relayout;

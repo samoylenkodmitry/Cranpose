@@ -184,16 +184,26 @@ impl SceneTarget {
     reason = "scene target helpers in their file"
 )]
 impl LayerPass<'_> {
+    fn holds_glass(&self) -> bool {
+        self.meshes
+            .iter()
+            .any(|held| matches!(held.mesh().surface.material, Material::Glass(_)))
+    }
+
+    // Whether `scene`, whose first surface lies at `z`, draws in a texture of its own and
+    // reads nothing of the page: it averages its samples there, and holds no glass.
+    pub(super) fn draws_apart(&self, scene: &SceneDraw, z: usize) -> bool {
+        scene.multisample != Multisample::Off
+            && !self.holds_glass()
+            && !self.resolves_into_page(scene, z)
+    }
+
     // Whether `scene`, whose first surface lies at `z`, can average its samples straight into the
     // page: it covers the page whole, the page still holds its transparent clear, and nothing
     // below `z` has drawn or waits to draw. Glass reads the page its scene drew, so a pass of its
     // own follows the first and needs the page the first left. Where a window of the page is
     // drawn again, the rest keeps the frame before's pixels.
     pub(super) fn resolves_into_page(&self, scene: &SceneDraw, z: usize) -> bool {
-        let glass = self
-            .meshes
-            .iter()
-            .any(|held| matches!(held.mesh().surface.material, Material::Glass(_)));
         let texture = &self.page.texture;
         let size = (texture.width, texture.height);
         let page = ScenePage {
@@ -202,7 +212,7 @@ impl LayerPass<'_> {
             size,
         };
         scene.multisample != Multisample::Off
-            && !glass
+            && !self.holds_glass()
             && self.page.window.is_none()
             && is_transparent_clear(self.load_op)
             && scene_scissor(scene, None, page) == Some((0, 0, size.0, size.1))
