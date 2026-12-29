@@ -708,7 +708,7 @@ impl PipelineCompiler {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            (!self.first_frame.drawing.get() && !self.build_holds_page(device))
+            (!self.first_frame.drawing.get() && !self.frames_wait_for_builds(device))
                 .then_some(CompileLane::Covered)
         }
     }

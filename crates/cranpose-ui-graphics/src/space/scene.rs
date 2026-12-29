@@ -474,13 +474,13 @@ impl Shaded {
     }
 
     /// States that the shader's colour has an alpha of 1 at each point of the
-    /// surface where its content is opaque. The GPU then shades no pixel that a
-    /// nearer surface covers.
+    /// surface where its content is opaque. The renderer ignores the alpha of
+    /// this surface once it draws it without blending. A tile GPU then shades
+    /// no pixel that a nearer surface covers.
     ///
     /// The renderer finds this by itself for a shader that always returns such
     /// a colour. State it for one that fades with some `params` or in some
-    /// places, on the surfaces where it does not: the renderer ignores the alpha
-    /// of these, and builds one pipeline fewer than for two shaders.
+    /// places, on the surfaces where it does not.
     #[must_use]
     pub fn opaque(mut self) -> Self {
         self.opaque = true;
