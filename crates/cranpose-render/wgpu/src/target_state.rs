@@ -27,7 +27,7 @@ use shown::{Area, Shown, ShownTable, record_shown};
 pub(crate) use shown::{
     AreaKind, ShownOwn, ShownRecord, ShownWrite, layer_placement, own_hard_clip,
 };
-pub(crate) use shown_sink::ShownSink;
+pub(crate) use shown_sink::{ShownSink, SlowClip};
 
 use crate::{
     frame::{

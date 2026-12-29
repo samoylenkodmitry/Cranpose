@@ -14,7 +14,9 @@ use crate::{
     rrect_shadow::rrect_shadow_bounds,
     scene::RRectShadowDraw,
     scenes::{SceneWriter, ShadowMark},
-    target_state::{AreaKind, PixelBox, ShownOwn, ShownSink, layer_placement, own_hard_clip},
+    target_state::{
+        AreaKind, PixelBox, ShownOwn, ShownSink, SlowClip, layer_placement, own_hard_clip,
+    },
 };
 
 // Where a walk that records how it draws each record lies in the space of
@@ -138,12 +140,12 @@ fn record_hidden_area(layer: LayerRef<'_>, shown: Option<&mut ShownSink<'_>>) {
 // How a walk drew a record.
 #[derive(Clone, Copy)]
 pub(super) enum Drawn {
-    // In place, with the shadows it pushed since the mark, and its already-resolved
-    // translated offset in the walk's space when it has no graphics layer.
-    InPlace {
-        shadows: ShadowMark,
-        direct_offset: Option<Point>,
-    },
+    // In place, with a custom graphics layer and the shadows it pushed since
+    // the mark.
+    InPlace(ShadowMark),
+    // In place, without a custom graphics layer, at its already-resolved
+    // translated offset in the walk's space: pushes no shadow.
+    DirectAt(Point),
     // Through a surface of its own whose content the walk keeps areas of,
     // with the shadows it pushed since the mark.
     Isolated(ShadowMark),
@@ -157,7 +159,8 @@ pub(super) enum Drawn {
 
 #[derive(Clone, Copy)]
 enum DrawnKind {
-    InPlace(Option<Point>),
+    InPlace,
+    DirectAt(Point),
     Isolated,
     Composite,
     LeafAt(Point),
@@ -174,10 +177,8 @@ pub(super) fn record_drawn(
 ) {
     if context.settings.shown.is_some() && !context.settings.in_space {
         let (kind, shadows) = match drawn {
-            Drawn::InPlace {
-                shadows,
-                direct_offset,
-            } => (DrawnKind::InPlace(direct_offset), Some(shadows)),
+            Drawn::InPlace(shadows) => (DrawnKind::InPlace, Some(shadows)),
+            Drawn::DirectAt(offset) => (DrawnKind::DirectAt(offset), None),
             Drawn::Isolated(from) => (DrawnKind::Isolated, Some(from)),
             Drawn::Composite(from) => (DrawnKind::Composite, Some(from)),
             Drawn::LeafAt(offset) => (DrawnKind::LeafAt(offset), None),
@@ -187,7 +188,6 @@ pub(super) fn record_drawn(
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), inline)]
-#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn place_in_root(reach: Reach, origin: Point, clip: Option<Rect>) -> Reach {
     reach
         .mapped(|rect| rect.translate(origin.x, origin.y))
@@ -206,10 +206,10 @@ fn record_drawn_area(
     let (Some(shown), Some(space)) = (shown, context.settings.shown.as_ref()) else {
         return;
     };
-    let fast = if shadows.is_empty() && !layer.clip_to_bounds() {
+    let fast = if !layer.clip_to_bounds() {
         match kind {
             DrawnKind::LeafAt(origin) if !layer.has_graphics_layer() => Some((origin, true)),
-            DrawnKind::InPlace(Some(origin)) => Some((origin, false)),
+            DrawnKind::DirectAt(origin) => Some((origin, false)),
             _ => None,
         }
     } else {
@@ -272,6 +272,7 @@ fn record_drawn_area_slow(
             .union(shadow_reach)
             .within(context.visual_clip),
     );
+    let graphics = layer.graphics_layer();
     let (area_kind, own, origin, own_clip) = if composite {
         (AreaKind::Composite, ShownOwn::SameAsArea, None, None)
     } else {
@@ -285,7 +286,8 @@ fn record_drawn_area_slow(
         let own_clip = origin
             .filter(|_| shadows.is_empty())
             .and_then(|root_origin| {
-                own_hard_clip(layer).map(|clip| clip.translate(root_origin.x, root_origin.y))
+                own_hard_clip(layer, graphics)
+                    .map(|clip| clip.translate(root_origin.x, root_origin.y))
             });
         // A leaf without a graphics layer draws nothing beside its own
         // draws, where its reach lies: its own area is its area.
@@ -311,33 +313,22 @@ fn record_drawn_area_slow(
     // clip by up to half a pixel; widen only their own clipped areas and
     // ancestor chain so direct siblings keep tight clip bounds.
     let shifts_self = matches!(kind, DrawnKind::Isolated | DrawnKind::Composite)
-        || layer.graphics_layer().backdrop_effect.is_some();
-    if !shadows.is_empty() {
-        shown.write_unclipped_reach(record, area_kind, (reach, own), origin, layer);
+        || graphics.backdrop_effect.is_some();
+    let mode = if !shadows.is_empty() {
+        SlowClip::Unclipped
     } else if let Some(own_clip) = own_clip {
-        let snap_depth = space.snap_depth.saturating_add(u8::from(shifts_self));
-        shown.write_clipped_reach(
-            record,
-            area_kind,
-            (reach, own),
-            origin,
-            (own_clip, snap_depth),
-            layer,
-        );
-    } else if shifts_self && shown.is_clipped() {
-        shown.write_snapped_reach(record, area_kind, (reach, own), origin, layer);
-    } else {
-        #[cfg(not(target_arch = "wasm32"))]
-        if !composite
-            && !shifts_self
-            && let Some(origin) = origin
-            && !crate::pipeline::layer_casts_shadow(layer.graphics_layer())
-        {
-            shown.write_drawn_reach(record, reach, own, origin);
-            return;
+        SlowClip::Clipped {
+            own_clip,
+            snap_depth: space.snap_depth.saturating_add(u8::from(shifts_self)),
         }
-        shown.write_slow_reach(record, area_kind, (reach, own), origin, layer);
-    }
+    } else if shifts_self && shown.is_clipped() {
+        SlowClip::Snapped
+    } else if !composite && !shifts_self && !crate::pipeline::layer_casts_shadow(graphics) {
+        SlowClip::Plain
+    } else {
+        SlowClip::Inherited
+    };
+    shown.write_slow_reach(record, area_kind, (reach, own), origin, (mode, layer));
 }
 
 // Where the rounded-rect shadows pushed from `from` on draw.

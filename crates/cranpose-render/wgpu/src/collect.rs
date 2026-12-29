@@ -823,25 +823,22 @@ fn collect_direct_child(
     let child_anchor = context
         .snap_anchor
         .or_else(|| context.translated.then(|| rigid_snap_anchor(child_bounds)));
-    let shadows_from = out.bank().shadow_mark();
-    if custom && layer_casts_shadow(visit.graphics) {
-        push_direct_layer_shadow(
-            child,
-            (child_offset, child_bounds),
-            child_anchor,
-            context,
-            out.bank(),
-        );
-    }
-    record_drawn(
-        child,
-        context,
-        Drawn::InPlace {
-            shadows: shadows_from,
-            direct_offset: (!custom).then_some(child_offset),
-        },
-        out,
-    );
+    let drawn = if custom {
+        let shadows_from = out.bank().shadow_mark();
+        if layer_casts_shadow(visit.graphics) {
+            push_direct_layer_shadow(
+                child,
+                (child_offset, child_bounds),
+                child_anchor,
+                context,
+                out.bank(),
+            );
+        }
+        Drawn::InPlace(shadows_from)
+    } else {
+        Drawn::DirectAt(child_offset)
+    };
+    record_drawn(child, context, drawn, out);
     let (child_context, clip_mode) =
         child_clip_context(visit, child_offset, child_anchor, (context, cull, radius));
     if custom {

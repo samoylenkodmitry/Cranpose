@@ -2,7 +2,7 @@
 
 use cranpose_core::{RecordId, RecordRef, collections::growth_slack::GrowthSlack};
 use cranpose_render_common::scene_store::{LayerRef, Placement, Reach, SceneStore};
-use cranpose_ui_graphics::{FxHashMap, LayerShape, Point, Rect};
+use cranpose_ui_graphics::{FxHashMap, GraphicsLayer, LayerShape, Point, Rect};
 
 use super::pixel_box::{PixelBox, PixelGrid, SNAP_CLIP_MARGIN};
 use crate::pipeline::layer_casts_shadow;
@@ -497,12 +497,7 @@ impl ShownTable {
         let layer = store.layer(id);
         let prev_shown = self.get(record);
         let own_clip = if layer.clip_to_bounds() || layer.has_graphics_layer() {
-            let graphics = layer.graphics_layer();
-            (!layer_casts_shadow(graphics)
-                && graphics.render_effect.is_none()
-                && graphics.backdrop_effect.is_none())
-            .then(|| layer.visual_clip_rect())
-            .flatten()
+            own_hard_clip(layer, layer.graphics_layer())
         } else {
             None
         };
@@ -686,8 +681,7 @@ pub(super) fn layer_clips_children(layer: LayerRef<'_>) -> bool {
 // The hard rectangular clip of `layer` in its own space when it casts no
 // elevation shadow and applies no effect that can paint outside its bounds.
 #[inline(never)]
-pub(crate) fn own_hard_clip(layer: LayerRef<'_>) -> Option<Rect> {
-    let graphics = layer.graphics_layer();
+pub(crate) fn own_hard_clip(layer: LayerRef<'_>, graphics: &GraphicsLayer) -> Option<Rect> {
     (!layer_casts_shadow(graphics)
         && graphics.render_effect.is_none()
         && graphics.backdrop_effect.is_none())
