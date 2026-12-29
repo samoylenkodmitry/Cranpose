@@ -92,6 +92,16 @@ impl BlobStore for FileBlobStore {
         }
     }
 
+    fn stored_bytes(&self, namespace: &str, key: &str) -> Result<Option<u64>, BlobStoreError> {
+        let path = self.blob_path(namespace, key)?;
+        // Match list_keys, which includes only regular files.
+        match fs::symlink_metadata(path) {
+            Ok(data) => Ok(data.is_file().then_some(data.len())),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
     fn write(&self, namespace: &str, key: &str, data: &[u8]) -> Result<(), BlobStoreError> {
         let (dir, temp) = self.temp_blob(namespace, key, data)?;
         temp.as_file().sync_all()?;
