@@ -317,12 +317,14 @@ impl MediaCache {
             return Err(Unsaved::Full);
         }
         let mut state = self.inner.state.lock();
-        let entry = state.entry_of(media).ok_or_else(|| {
-            Unsaved::Broken(io::Error::other("the cache got another file in its place"))
-        })?;
-        entry.stored.byte_len += len;
-        state.total_bytes += len;
-        Ok(())
+        if let Some(entry) = state.entry_of(media) {
+            entry.stored.byte_len += len;
+            state.total_bytes += len;
+            return Ok(());
+        }
+        drop(state);
+        let replaced = io::Error::other("the cache got another file in its place");
+        Err(Unsaved::Broken(replaced))
     }
 
     // Gives the place of `len` bytes back.
