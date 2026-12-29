@@ -93,19 +93,29 @@ impl Pane {
         }
     }
 
+    // The frames here follow a clock of their own, 16 ms each. An event with
+    // the time of the real clock would start its spring late on a busy host.
+    fn move_to(&mut self, x: u32) {
+        let now = self.shell.exact_pointer_event_time(None);
+        self.shell
+            .set_cursor_at_event_time(x as f32, MIDDLE as f32, now);
+    }
+
     fn press(&mut self, x: u32) {
-        self.shell.set_cursor(x as f32, MIDDLE as f32);
-        self.shell.pointer_pressed();
+        self.move_to(x);
+        let now = self.shell.exact_pointer_event_time(None);
+        self.shell.pointer_pressed_at_event_time(now);
         self.wait(640);
     }
 
     fn drag(&mut self, x: u32) {
-        self.shell.set_cursor(x as f32, MIDDLE as f32);
+        self.move_to(x);
         self.wait(640);
     }
 
     fn release(&mut self) {
-        self.shell.pointer_released();
+        let now = self.shell.exact_pointer_event_time(None);
+        self.shell.pointer_released_at_event_time(now);
         self.wait(640);
     }
 
