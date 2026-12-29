@@ -9,23 +9,26 @@ pub(crate) struct WebNotifier;
 
 pub(crate) type ActiveNotification = (web_sys::Notification, Closure<dyn FnMut()>);
 
-impl WebNotifier {
+impl Notifier for WebNotifier {
     // A page in Safari on an iPhone and one in a web view have no
     // notifications, and there each use of the class throws.
-    fn supported() -> bool {
+    fn supported(&self) -> bool {
         js_sys::Reflect::has(&js_sys::global(), &JsValue::from_str("Notification")).unwrap_or(false)
     }
-}
 
-impl Notifier for WebNotifier {
     fn request_permission(&self) {
-        if Self::supported() {
-            let _ = web_sys::Notification::request_permission();
+        if self.supported()
+            && let Ok(answer) = web_sys::Notification::request_permission()
+        {
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = wasm_bindgen_futures::JsFuture::from(answer).await;
+                crate::publish_notification_permission();
+            });
         }
     }
 
     fn allowed(&self) -> bool {
-        Self::supported()
+        self.supported()
             && web_sys::Notification::permission() == web_sys::NotificationPermission::Granted
     }
 

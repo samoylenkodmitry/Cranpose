@@ -47,6 +47,7 @@ pub(crate) fn refresh_allowed() {
                 | UNAuthorizationStatus::Ephemeral
         );
         ALLOWED.store(allowed, Ordering::Relaxed);
+        cranpose_services::publish_notification_permission();
     });
     UNUserNotificationCenter::currentNotificationCenter()
         .getNotificationSettingsWithCompletionHandler(&answered);
