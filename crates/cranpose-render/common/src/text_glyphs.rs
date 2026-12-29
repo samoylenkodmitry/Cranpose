@@ -366,12 +366,11 @@ pub(crate) fn place_single_paint_glyphs<'a, D: DrawGlyphs<'a>>(
         for run in layout.glyph_runs(line) {
             let typeface = run.typeface;
             let size = run.size * scale;
-            let fixed_y =
-                (!run.has_offsets()).then(|| whole::to_i32(whole::round(run.baseline() * scale)));
+            let fixed_y = (!run.has_offsets()).then(|| whole::round_to_i32(run.baseline() * scale));
             let style = to.style(paint, typeface, size, scale);
             run.for_each_position(|glyph| {
-                let x = whole::to_i32(whole::round(glyph.x * scale));
-                let y = fixed_y.unwrap_or_else(|| whole::to_i32(whole::round(glyph.y * scale)));
+                let x = whole::round_to_i32(glyph.x * scale);
+                let y = fixed_y.unwrap_or_else(|| whole::round_to_i32(glyph.y * scale));
                 to.draw(&style, typeface, glyph.id, (x, y));
             });
         }
@@ -391,8 +390,7 @@ pub(crate) fn place_glyphs<'a, D: DrawGlyphs<'a>>(
         for run in layout.glyph_runs(line) {
             let typeface = run.typeface;
             let size = run.size * scale;
-            let fixed_y =
-                (!run.has_offsets()).then(|| whole::to_i32(whole::round(run.baseline() * scale)));
+            let fixed_y = (!run.has_offsets()).then(|| whole::round_to_i32(run.baseline() * scale));
             let fixed = single_paint.map(|paint| to.style(paint, typeface, size, scale));
             // The span of the glyph before.
             let mut span: Option<(&Range<usize>, D::Style)> = None;
@@ -408,8 +406,8 @@ pub(crate) fn place_glyphs<'a, D: DrawGlyphs<'a>>(
                         style
                     }
                 };
-                let x = whole::to_i32(whole::round(glyph.x * scale));
-                let y = fixed_y.unwrap_or_else(|| whole::to_i32(whole::round(glyph.y * scale)));
+                let x = whole::round_to_i32(glyph.x * scale);
+                let y = fixed_y.unwrap_or_else(|| whole::round_to_i32(glyph.y * scale));
                 to.draw(style, typeface, glyph.id, (x, y));
             });
         }

@@ -36,6 +36,7 @@ pub(crate) struct RunDraw {
     key: RunKey,
     pub segments: Range<u32>,
     pub records: u32,
+    holds_only_rects: bool,
     pub placement: Placement,
     // The scene-space rect the run's records can reach, before snapping.
     pub bounds: Rect,
@@ -116,11 +117,19 @@ impl RunDraw {
             },
             |bounds| placement.translated_bounds(bounds),
         );
+        const RECTS: u8 = (1 << cranpose_ui_graphics::FRAGMENT_KIND_FILL)
+            | (1 << cranpose_ui_graphics::FRAGMENT_KIND_STROKE);
+        let holds_only_rects = recorder.tables().segments
+            [segments.start as usize..segments.end as usize]
+            .iter()
+            .filter(|segment| segment.lane == cranpose_ui_graphics::RecordLane::Shapes)
+            .all(|segment| segment.kinds & !RECTS == 0);
         Self {
             recorder,
             key,
             segments,
             records,
+            holds_only_rects,
             placement,
             bounds,
         }
@@ -181,11 +190,9 @@ impl RunDraw {
 
     // Whether every record of the run is a rect or a rounded rect, filled or
     // stroked: no line, path slice or arc.
+    #[inline]
     pub(crate) fn holds_only_rects(&self) -> bool {
-        const RECTS: u8 = (1 << cranpose_ui_graphics::FRAGMENT_KIND_FILL)
-            | (1 << cranpose_ui_graphics::FRAGMENT_KIND_STROKE);
-        self.segment_records()
-            .all(|segment| segment.kinds & !RECTS == 0)
+        self.holds_only_rects
     }
 }
 
