@@ -485,19 +485,12 @@ impl LayoutBody {
         }
         let a = self.line(line);
         let b = other.line(other_line);
-        if (
-            a.left.to_bits(),
-            a.width.to_bits(),
-            a.stretch.to_bits(),
-            a.level,
-            a.flags.is_ellipsized(),
-        ) != (
-            b.left.to_bits(),
-            b.width.to_bits(),
-            b.stretch.to_bits(),
-            b.level,
-            b.flags.is_ellipsized(),
-        ) {
+        if a.left.to_bits() != b.left.to_bits()
+            || a.width.to_bits() != b.width.to_bits()
+            || a.stretch.to_bits() != b.stretch.to_bits()
+            || a.level != b.level
+            || a.flags.is_ellipsized() != b.flags.is_ellipsized()
+        {
             return false;
         }
         let a_runs = self.line_runs(line);
@@ -836,27 +829,14 @@ fn align_fraction(align: TextAlign, level: BidiLevel) -> f32 {
 }
 
 fn run_matches_geometry(ra: &LineRun, rb: &LineRun) -> bool {
-    (
-        ra.face,
-        ra.size.to_bits(),
-        ra.spacing.to_bits(),
-        ra.word_spacing.to_bits(),
-        ra.spaces,
-        ra.baseline_shift.to_bits(),
-        ra.level,
-        ra.x.to_bits(),
-        ra.width.to_bits(),
-        ra.shift.to_bits(),
-    ) == (
-        rb.face,
-        rb.size.to_bits(),
-        rb.spacing.to_bits(),
-        rb.word_spacing.to_bits(),
-        rb.spaces,
-        rb.baseline_shift.to_bits(),
-        rb.level,
-        rb.x.to_bits(),
-        rb.width.to_bits(),
-        rb.shift.to_bits(),
-    )
+    ra.face == rb.face
+        && ra.size.to_bits() == rb.size.to_bits()
+        && ra.spacing.to_bits() == rb.spacing.to_bits()
+        && ra.word_spacing.to_bits() == rb.word_spacing.to_bits()
+        && ra.spaces == rb.spaces
+        && ra.baseline_shift.to_bits() == rb.baseline_shift.to_bits()
+        && ra.level == rb.level
+        && ra.x.to_bits() == rb.x.to_bits()
+        && ra.width.to_bits() == rb.width.to_bits()
+        && ra.shift.to_bits() == rb.shift.to_bits()
 }

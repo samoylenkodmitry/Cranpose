@@ -179,9 +179,10 @@ pub(super) fn emit_changing_paragraph(
 
 impl ParagraphGlyphCache {
     pub(super) fn new() -> Self {
+        const EMPTY: Option<RetainedParagraph> = None;
         Self {
             seen_multiline: RecentHashes::new(SEEN_MULTILINE_SLOTS),
-            entries: std::array::from_fn(|_| None),
+            entries: [EMPTY; MAX_RETAINED_PARAGRAPHS],
             matches: Vec::new(),
         }
     }
@@ -233,10 +234,15 @@ impl ParagraphGlyphCache {
             return ParagraphEmitOutcome::Emitted;
         };
         let node_id = text_draw.node_id;
-        let idx = self
-            .entries
-            .iter()
-            .position(|slot| slot.as_ref().is_some_and(|e| e.node_id == node_id));
+        let mut idx = None;
+        for (i, slot) in self.entries.iter().enumerate() {
+            if let Some(entry) = slot.as_ref()
+                && entry.node_id == node_id
+            {
+                idx = Some(i);
+                break;
+            }
+        }
         if idx.is_none() {
             let node_hash = (node_id.0 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             if !self.seen_multiline.contains(node_hash) {
@@ -248,43 +254,24 @@ impl ParagraphGlyphCache {
             paragraph_paint_hash(text_draw, input.text_scale, stage.atlas.generation());
         let text = (text_draw, input.raster_rect, input.text_scale);
         let draw = (kind, scissor, input.viewport);
-        let Some(idx) = idx else {
-            return self.replace_entry((None, paint_hash), text, draw, stage, glyph_cmds, upload);
-        };
-        let Some(entry) = self.entries[idx].as_mut() else {
-            return ParagraphEmitOutcome::Fallback;
-        };
-        if entry.paint_hash != paint_hash {
-            return self.replace_entry(
-                (Some(idx), paint_hash),
-                text,
-                draw,
-                stage,
-                glyph_cmds,
-                upload,
-            );
+        if let Some(i) = idx
+            && let Some(entry) = self.entries[i].as_mut()
+            && entry.paint_hash == paint_hash
+        {
+            entry.last_frame = stage.frame;
+            let (matched, suffix) = self.match_lines(i, text_draw, input.text_scale);
+            if matched > 0 && matched * 2 >= text_draw.layout.line_count() {
+                return self.emit_matched_plan(
+                    (i, suffix),
+                    text,
+                    draw,
+                    stage,
+                    (glyph_instances, glyph_cmds),
+                    upload,
+                );
+            }
         }
-        entry.last_frame = stage.frame;
-        let line_count = text_draw.layout.line_count();
-        let (matched, suffix) = self.match_lines(idx, text_draw, input.text_scale);
-        if matched == 0 || matched * 2 < line_count {
-            return self.replace_entry(
-                (Some(idx), paint_hash),
-                text,
-                draw,
-                stage,
-                glyph_cmds,
-                upload,
-            );
-        }
-        self.emit_matched_plan(
-            (idx, suffix),
-            text,
-            draw,
-            stage,
-            (glyph_instances, glyph_cmds),
-            upload,
-        )
+        self.replace_entry((idx, paint_hash), text, draw, stage, glyph_cmds, upload)
     }
 
     fn replace_entry(
@@ -354,7 +341,10 @@ impl ParagraphGlyphCache {
             stage.atlas,
             &mut local_sink,
         );
-        let slot = idx.unwrap_or_else(|| pick_eviction_slot(&self.entries));
+        let slot = match idx {
+            Some(i) => i,
+            None => pick_eviction_slot(&self.entries),
+        };
         self.entries[slot] = Some(entry);
         ParagraphEmitOutcome::Emitted
     }
@@ -438,7 +428,10 @@ impl ParagraphGlyphCache {
         let can_cull = text_draw.layout.glyphs_stay_within_lines()
             && text_draw.spread() == InkSpread::default();
         entry.run.last_frame.set(stage.frame);
-        let count = suffix.map_or(self.matches.len(), |s| s.new_start);
+        let count = match suffix {
+            Some(s) => s.new_start,
+            None => self.matches.len(),
+        };
         let mut i = 0;
         while i < count {
             let kept = self.matches[i];
@@ -463,43 +456,18 @@ impl ParagraphGlyphCache {
                     i..j
                 };
                 if !visible.is_empty() {
-                    let origin = [raster_rect.x, raster_rect.y];
-                    let start = glyph_instances.plain.len();
-                    match write_glyph_lines_once(
+                    let outcome = emit_changed_lines(
                         (text_draw, raster_rect, text_scale),
                         visible,
-                        origin,
-                        &mut glyph_instances.plain,
-                        None,
-                        (stage.atlas, stage.masks, upload.stats),
-                    ) {
-                        GlyphLineWrite::Ok(bounds) => {
-                            let end = glyph_instances.plain.len();
-                            if end > start {
-                                let mut extent = GlyphExtent::EMPTY;
-                                extent.add(bounds.at(origin));
-                                let shared_kind = GlyphQuads::plain_at(
-                                    [origin[0], origin[1], origin[0], origin[1]],
-                                    viewport.offset,
-                                );
-                                record_shared_glyph_cmd(
-                                    stage.atlas,
-                                    (start..end, shared_kind),
-                                    (SharedGlyphScissor::Clipped(extent, scissor), viewport),
-                                    &mut local_sink,
-                                );
-                            }
-                        }
-                        GlyphLineWrite::AtlasFull => {
-                            glyph_cmds.cmds.truncate(cmds_start);
-                            glyph_instances.plain.truncate(plain_start);
-                            return ParagraphEmitOutcome::AtlasFull;
-                        }
-                        GlyphLineWrite::Unsupported => {
-                            glyph_cmds.cmds.truncate(cmds_start);
-                            glyph_instances.plain.truncate(plain_start);
-                            return ParagraphEmitOutcome::Fallback;
-                        }
+                        (scissor, viewport),
+                        stage,
+                        (glyph_instances, &mut local_sink),
+                        upload,
+                    );
+                    if !matches!(outcome, ParagraphEmitOutcome::Emitted) {
+                        glyph_cmds.cmds.truncate(cmds_start);
+                        glyph_instances.plain.truncate(plain_start);
+                        return outcome;
                     }
                 }
             }
@@ -518,6 +486,47 @@ impl ParagraphGlyphCache {
             );
         }
         ParagraphEmitOutcome::Emitted
+    }
+}
+
+fn emit_changed_lines(
+    (text_draw, raster_rect, text_scale): (&TextDraw, Rect, f32),
+    lines: Range<usize>,
+    (scissor, viewport): (TargetRect, ViewportUniformParams),
+    stage: &mut GlyphStage<'_>,
+    (glyph_instances, sink): (&mut GlyphInstances, &mut GlyphCmdSink<'_>),
+    upload: &mut FrameUploads<'_>,
+) -> ParagraphEmitOutcome {
+    let origin = [raster_rect.x, raster_rect.y];
+    let start = glyph_instances.plain.len();
+    match write_glyph_lines_once(
+        (text_draw, raster_rect, text_scale),
+        lines,
+        origin,
+        &mut glyph_instances.plain,
+        None,
+        (stage.atlas, stage.masks, upload.stats),
+    ) {
+        GlyphLineWrite::Ok(bounds) => {
+            let end = glyph_instances.plain.len();
+            if end > start {
+                let mut extent = GlyphExtent::EMPTY;
+                extent.add(bounds.at(origin));
+                let shared_kind = GlyphQuads::plain_at(
+                    [origin[0], origin[1], origin[0], origin[1]],
+                    viewport.offset,
+                );
+                record_shared_glyph_cmd(
+                    stage.atlas,
+                    (start..end, shared_kind),
+                    (SharedGlyphScissor::Clipped(extent, scissor), viewport),
+                    sink,
+                );
+            }
+            ParagraphEmitOutcome::Emitted
+        }
+        GlyphLineWrite::AtlasFull => ParagraphEmitOutcome::AtlasFull,
+        GlyphLineWrite::Unsupported => ParagraphEmitOutcome::Fallback,
     }
 }
 
