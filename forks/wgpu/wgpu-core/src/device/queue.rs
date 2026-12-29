@@ -15,7 +15,11 @@ use wgt::{
     AccelerationStructureFlags,
 };
 
-use super::{life::LifetimeTracker, Device};
+use super::{
+    encoders_in_flight::{EncoderInFlight, EncodersInFlight, WritesInFlight},
+    life::LifetimeTracker,
+    Device,
+};
 #[cfg(feature = "trace")]
 use crate::device::trace::{Action, IntoTrace};
 use crate::{
@@ -24,7 +28,7 @@ use crate::{
         validate_linear_texture_data, validate_texture_buffer_copy,
         validate_texture_copy_dst_format, validate_texture_copy_range, ClearError,
         CommandAllocator, CommandBuffer, CommandEncoder, CommandEncoderError, CopyRange, CopySide, EncoderError,
-        TransferError,
+        InnerCommandEncoder, TransferError,
     },
     device::{DeviceError, QueueDescriptor, WaitIdleError},
     get_lowest_common_denom, hal_label,
@@ -42,7 +46,7 @@ use crate::{
     resource_log,
     scratch::ScratchBuffer,
     snatch::{SnatchGuard, Snatchable},
-    track::{self, Tracker, TrackerIndex},
+    track::{self, TrackerIndex},
     FastHashMap, LabelHelpers, SubmissionIndex,
 };
 use crate::{device::resource::CommandIndices, resource::RawResourceAccess};
@@ -344,29 +348,6 @@ pub enum TempResource {
     DestroyedQuerySet(DestroyedQuerySet),
 }
 
-/// A series of raw [`CommandBuffer`]s that have been submitted to a
-/// queue, and the [`wgpu_hal::CommandEncoder`] that built them.
-///
-/// [`CommandBuffer`]: hal::Api::CommandBuffer
-/// [`wgpu_hal::CommandEncoder`]: hal::CommandEncoder
-pub(crate) struct EncoderInFlight {
-    inner: crate::command::InnerCommandEncoder,
-    pub(crate) trackers: Tracker,
-    pub(crate) temp_resources: Vec<TempResource>,
-    /// We only need to keep these resources alive.
-    _indirect_draw_validation_resources: crate::indirect_validation::DrawResources,
-
-    /// These are the buffers that have been tracked by `PendingWrites`.
-    pub(crate) pending_buffers: FastHashMap<TrackerIndex, Arc<Buffer>>,
-    /// These are the textures that have been tracked by `PendingWrites`.
-    pub(crate) pending_textures: FastHashMap<TrackerIndex, Arc<Texture>>,
-    /// These are the BLASes that have been tracked by `PendingWrites`.
-    pub(crate) pending_blas_s: FastHashMap<TrackerIndex, Arc<Blas>>,
-    /// These are the shader binding data buffers that have been tracked by `PendingWrites`.
-    /// Only need to keep these live while the writes wait.
-    _pending_shader_binding_data: Vec<Arc<ray_tracing_pipeline::ShaderBindingData>>,
-}
-
 /// A private command encoder for writes made directly on the device
 /// or queue.
 ///
@@ -585,7 +566,7 @@ impl PendingWrites {
     /// is responsible for keeping them alive until the submission completes.
     fn record_hoisted_barriers(
         &mut self,
-        encoder: &mut EncoderInFlight,
+        encoder: &mut InnerCommandEncoder,
         snatch_guard: &SnatchGuard,
     ) -> Result<Vec<FlushedStagingBuffer>, DeviceError> {
         let staging_buffers = mem::take(&mut self.hoisted_staging_buffers);
@@ -614,11 +595,9 @@ impl PendingWrites {
             .collect::<Vec<_>>();
 
         if !barriers.is_empty() {
-            encoder
-                .inner
-                .open_pass(Some("(wgpu internal) PendingWrites Transit"))?;
-            unsafe { encoder.inner.raw.transition_buffers(&barriers) };
-            encoder.inner.close_and_push_front()?;
+            encoder.open_pass(Some("(wgpu internal) PendingWrites Transit"))?;
+            unsafe { encoder.raw.transition_buffers(&barriers) };
+            encoder.close_and_push_front()?;
         }
 
         Ok(staging_buffers)
@@ -630,16 +609,16 @@ impl PendingWrites {
         device: &Arc<Device>,
         queue: &Queue,
         snatch_guard: &SnatchGuard,
-    ) -> Result<Option<EncoderInFlight>, DeviceError> {
+    ) -> Result<Option<Box<WritesInFlight>>, DeviceError> {
         if device.zero_buffer_pending_clear() {
             let encoder = self.activate();
             device.clear_zero_buffer_on_encoder(encoder);
         }
         if self.is_recording {
-            let pending_buffers = mem::take(&mut self.dst_buffers);
-            let pending_textures = mem::take(&mut self.dst_textures);
-            let pending_blas_s = mem::take(&mut self.copied_blas_s);
-            let pending_shader_binding_data = mem::take(&mut self.written_shader_binding_data);
+            let buffers = mem::take(&mut self.dst_buffers);
+            let textures = mem::take(&mut self.dst_textures);
+            let blas_s = mem::take(&mut self.copied_blas_s);
+            let shader_binding_data = mem::take(&mut self.written_shader_binding_data);
 
             let cmd_buf = unsafe { self.command_encoder.end_encoding() }
                 .map_err(|e| device.handle_hal_error(e))?;
@@ -649,8 +628,8 @@ impl PendingWrites {
                 .acquire_encoder(device.raw(), queue.raw())
                 .map_err(|e| device.handle_hal_error(e))?;
 
-            let mut encoder = EncoderInFlight {
-                inner: crate::command::InnerCommandEncoder {
+            let mut writes = Box::new(WritesInFlight {
+                encoder: InnerCommandEncoder {
                     raw: ManuallyDrop::new(mem::replace(&mut self.command_encoder, new_encoder)),
                     list: vec![cmd_buf],
                     device: device.clone(),
@@ -659,23 +638,19 @@ impl PendingWrites {
                     api: crate::command::EncodingApi::InternalUse,
                     label: "(wgpu internal) PendingWrites command encoder".into(),
                 },
-                trackers: Tracker::new(device.ordered_buffer_usages, device.ordered_texture_usages),
                 temp_resources: mem::take(&mut self.temp_resources),
-                _indirect_draw_validation_resources: crate::indirect_validation::DrawResources::new(
-                    device.clone(),
-                ),
-                pending_buffers,
-                pending_textures,
-                pending_blas_s,
-                _pending_shader_binding_data: pending_shader_binding_data,
-            };
+                buffers,
+                textures,
+                blas_s,
+                _shader_binding_data: shader_binding_data,
+            });
 
-            let staging_buffers = self.record_hoisted_barriers(&mut encoder, snatch_guard)?;
-            encoder
+            let staging_buffers = self.record_hoisted_barriers(&mut writes.encoder, snatch_guard)?;
+            writes
                 .temp_resources
                 .extend(staging_buffers.into_iter().map(TempResource::StagingBuffer));
 
-            Ok(Some(encoder))
+            Ok(Some(writes))
         } else {
             self.dst_buffers.clear();
             self.dst_textures.clear();
@@ -853,7 +828,7 @@ pub(crate) struct PendingSubmission<'a> {
 
     /// Command buffers to be submitted, along with trackers for the resources
     /// they use.
-    pub executions: Vec<EncoderInFlight>,
+    pub executions: EncodersInFlight,
 
     /// Surface textures referenced by command buffers in this submission.
     ///
@@ -1960,17 +1935,8 @@ impl Queue {
                     }
 
                     // done
-                    submission.executions.push(EncoderInFlight {
-                        inner: baked.encoder,
-                        trackers: baked.trackers,
-                        temp_resources: baked.temp_resources,
-                        _indirect_draw_validation_resources: baked
-                            .indirect_draw_validation_resources,
-                        pending_buffers: FastHashMap::default(),
-                        pending_textures: FastHashMap::default(),
-                        pending_blas_s: FastHashMap::default(),
-                        _pending_shader_binding_data: Vec::new(),
-                    });
+                    baked.shed_submitted();
+                    submission.executions.push(EncoderInFlight::Commands(baked));
                 }
             }
 
@@ -2085,7 +2051,7 @@ impl Queue {
             queue: self,
             command_index_guard,
             snatch_guard,
-            executions: Vec::new(),
+            executions: EncodersInFlight::new(),
             surface_textures: FastHashMap::default(),
             index,
         };
@@ -2172,15 +2138,13 @@ impl Queue {
             self,
             &snatch_guard,
         ) {
-            Ok(Some(pending_execution)) => {
-                executions.insert(0, pending_execution);
-            }
+            Ok(Some(writes)) => executions.insert(0, EncoderInFlight::Writes(writes)),
             Ok(None) => {}
             Err(e) => return Err(e),
         }
         let hal_command_buffers = executions
             .iter()
-            .flat_map(|e| e.inner.list.iter().map(|b| b.as_ref()))
+            .flat_map(|e| e.encoder().list.iter().map(|b| b.as_ref()))
             .collect::<Vec<_>>();
 
         {
