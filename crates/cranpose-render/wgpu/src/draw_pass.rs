@@ -48,6 +48,7 @@ mod overlay_items;
 mod parallel_plain_ops;
 mod part_order;
 mod pass_buffers;
+mod pass_parts;
 mod pass_scratch;
 mod retained;
 mod segment_run;

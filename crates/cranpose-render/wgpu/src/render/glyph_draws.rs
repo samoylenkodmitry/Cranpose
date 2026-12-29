@@ -593,6 +593,14 @@ impl GlyphDrawCmd {
         }
     }
 
+    // How many quads of the shared buffer the draw takes.
+    pub(crate) fn shared_quads(&self) -> usize {
+        match &self.source {
+            GlyphDrawSource::Shared { instance_count, .. } => *instance_count as usize,
+            GlyphDrawSource::Retained { .. } => 0,
+        }
+    }
+
     // Whether the draw takes plain quads of the shared buffer, which can wait
     // in `GlyphInstances::hold_behind`: a retained run claims a place of its
     // own, and turned quads live in a buffer of their own.

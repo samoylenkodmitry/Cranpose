@@ -222,7 +222,6 @@ impl GpuRenderer {
                     (label, target, layout, load_op, depth),
                     (&batches, segments, &buffers),
                 );
-                recorder.record_pass();
                 if !scratch.pending_retained.is_empty() {
                     self.finish_pending_retained(scratch, draw_result.is_ok());
                 }
@@ -254,25 +253,36 @@ impl GpuRenderer {
             crate::anv_fast_clear::PreClearPass::new(target, layout, depth),
             &mut load_op,
         );
-        let draw_result = {
-            let frame = PassFrame {
-                size: (target.width, target.height),
-                depth,
-            };
-            let bounds = self.surface_atlases.viewport_bounds();
+        let frame = PassFrame {
+            size: (target.width, target.height),
+            depth,
+        };
+        let bounds = self.surface_atlases.viewport_bounds();
+        let part_quads = self.part_quads(batches, scratch, depth);
+        let mut rest = batches;
+        let mut draw_result = Ok(());
+        while draw_result.is_ok() && !rest.is_empty() {
+            let part;
+            (part, rest) = rest.split_at(self.part_len(rest, scratch, part_quads));
             let mut pass = self.begin_scene_pass(recorder, label, target, load_op, depth);
+            load_op = wgpu::LoadOp::Load;
             let mut tracked = TrackedPass::new(&mut pass, frame.size, bounds);
-            self.effect_renderer
-                .anv_fast_clear
-                .draw_pre_clear(&mut tracked, &pre_clear);
-            self.draw_batches(
+            if part.as_ptr() == batches.as_ptr() {
+                self.effect_renderer
+                    .anv_fast_clear
+                    .draw_pre_clear(&mut tracked, &pre_clear);
+            }
+            draw_result = self.draw_batches(
                 &mut tracked,
                 frame,
-                (batches, segments),
+                (part, segments),
                 PassCmds::from_scratch(scratch),
                 (buffers, &scratch.pending_retained),
-            )
-        };
+            );
+            drop(tracked);
+            drop(pass);
+            recorder.record_pass();
+        }
         self.effect_renderer
             .anv_fast_clear
             .finish_pass(&self.device, &pre_clear);
@@ -477,7 +487,7 @@ impl GpuRenderer {
         }
     }
 
-    fn resolve_retained<'r>(
+    pub(super) fn resolve_retained<'r>(
         &'r self,
         source: RetainedSource,
         pending: &'r [PendingRetained],
