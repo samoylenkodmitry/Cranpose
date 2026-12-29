@@ -233,9 +233,14 @@ impl MediaCache {
     /// eviction order and lookup counters.
     pub fn stored_bytes(&self, uri: &str) -> Option<u64> {
         let key = cache_key(uri);
-        let state = self.inner.state.lock();
-        let stored = &state.entries.get(&key)?.stored;
-        (stored.whole || stored.byte_len > 0).then_some(stored.byte_len)
+        let (whole, bytes) = self
+            .inner
+            .state
+            .lock()
+            .entries
+            .get(&key)
+            .map(|entry| (entry.stored.whole, entry.stored.byte_len))?;
+        (whole || bytes > 0).then_some(bytes)
     }
 
     /// Whether all of `uri` is currently stored in the cache (does not alter hit/miss counters).
