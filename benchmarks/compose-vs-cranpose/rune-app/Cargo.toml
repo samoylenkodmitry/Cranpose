@@ -8,23 +8,10 @@ publish = false
 
 [dependencies]
 # Rune's own renderer on wgpu and Metal: the repository publishes no crate.
-rune = { git = "https://github.com/anomalyco/rune", rev = "5b1deb98847c1707dc22692bd76173be5151e051" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "b82a53b080cc64634bfdc1da59dd4b23e2817211" }
 log = "0.4"
 perf-data = { path = "../perf-data" }
 gif = "0.14.2"
-
-# Rune's workspace patches these crates with its vendored copies; a dependent does not
-# inherit the patches, so the app names the same ones.
-[patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "5b1deb98847c1707dc22692bd76173be5151e051" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "5b1deb98847c1707dc22692bd76173be5151e051" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "5b1deb98847c1707dc22692bd76173be5151e051" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "5b1deb98847c1707dc22692bd76173be5151e051" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "5b1deb98847c1707dc22692bd76173be5151e051" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "5b1deb98847c1707dc22692bd76173be5151e051" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "5b1deb98847c1707dc22692bd76173be5151e051" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "5b1deb98847c1707dc22692bd76173be5151e051" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "5b1deb98847c1707dc22692bd76173be5151e051" }
 
 # Its own workspace, like a real application, built as the Cranpose app is.
 [workspace]

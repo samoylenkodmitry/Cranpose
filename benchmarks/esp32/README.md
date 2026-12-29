@@ -8,7 +8,7 @@ PSRAM, ST7796 panel on SPI), both 320 by 480.
 - The demo screen: a title, a line of text, a bar that sweeps its width back
   and forth over 1.5 s, a counter that changes once a second and a box that
   counts taps. Every frame changes the bar. `apps/esp32-demo` in Cranpose
-  and `lvgl-app` in LVGL 9.3, the most used UI library on ESP32 boards.
+  and `lvgl-app` in LVGL 9.6, the most used UI library on ESP32 boards.
 - The dashboard (`crates/cranpose/tests/support/dashboard.rs`): a ring gauge
   and its percentage, three level bars, a chart of 24 bars under a 32-point
   line, two switches, a slider and a list that scrolls by itself, below a
