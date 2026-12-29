@@ -1,12 +1,10 @@
-use smallvec::SmallVec;
-
 #[cfg(target_arch = "wasm32")]
 use crate::recycled_node::take_once;
 use crate::{
-    Applier, CHILD_LIST_INLINE, ChildList, ChildPlace, Command, Composer, DirtyBubble,
-    MutableState, Node, NodeError, NodeId, OwnedMutableState, ParentAttachMode, ParentFrame,
-    PassCommands, RecyclableShell, debug_scope_label, join_made_children,
-    memory_applier::EmittedNode, recycled_node::emit_recyclable_into_applier, slot::NodeSlotUpdate,
+    Applier, ChildPlace, Command, Composer, DirtyBubble, MutableState, Node, NodeError, NodeId,
+    OwnedMutableState, ParentAttachMode, PassCommands, RecyclableShell, debug_scope_label,
+    join_made_children, memory_applier::EmittedNode, recycled_node::emit_recyclable_into_applier,
+    slot::NodeSlotUpdate,
 };
 
 #[derive(Clone, Copy)]
@@ -175,7 +173,7 @@ impl Composer {
     #[inline]
     fn stale_root_parent_id(&self) -> Option<NodeId> {
         let root = self.core.root.get()?;
-        let top = self.parent_stack().last().map(|frame| frame.id)?;
+        let top = self.parent_stack().top().map(|frame| frame.id)?;
         (top == root).then_some(root)
     }
 
@@ -201,9 +199,9 @@ impl Composer {
     #[inline]
     fn attach_reused_node_impl<N: Node + ?Sized>(&self, id: NodeId, node: &mut N) -> ReusedParent {
         let mut parent_stack = self.parent_stack();
-        if let Some(frame) = parent_stack.last_mut() {
-            let parent_id = frame.id;
-            let synthetic_root = frame.synthetic_root;
+        if let Some(mut top) = parent_stack.top_mut() {
+            let parent_id = top.frame.id;
+            let synthetic_root = top.frame.synthetic_root;
             if parent_id == id {
                 drop(parent_stack);
                 return ReusedParent::Attached(
@@ -214,17 +212,10 @@ impl Composer {
                         .or_else(|| node.parent()),
                 );
             }
-            if frame.attach_mode == ParentAttachMode::Made {
-                frame.attach_mode = ParentAttachMode::DeferredSync;
-            }
-            let attach_mode = frame.attach_mode;
-            let attached_before = frame.previous.get(frame.new_children.len()) == Some(&id);
-            if matches!(attach_mode, ParentAttachMode::DeferredSync) {
-                frame.new_children.push(id);
-            }
+            let joined = top.join_kept_child(id);
             drop(parent_stack);
 
-            if attached_before {
+            if joined.attached_before {
                 debug_assert!(
                     node.parent().is_none_or(|p| p == parent_id),
                     "a parent's previous child must name no other parent"
@@ -232,7 +223,7 @@ impl Composer {
             } else {
                 node.set_parent_for_bubbling(parent_id);
             }
-            if matches!(attach_mode, ParentAttachMode::ImmediateAppend) {
+            if joined.attach_mode == ParentAttachMode::ImmediateAppend {
                 self.queue_command(Command::AttachChild {
                     parent_id,
                     child_id: id,
@@ -383,7 +374,7 @@ impl Composer {
     fn made_parent_hint(&self) -> Option<NodeId> {
         let parent_stack = self.core.parent_stack.borrow();
         parent_stack
-            .last()
+            .top()
             .filter(|frame| frame.attach_mode == ParentAttachMode::Made)
             .map(|frame| frame.id)
     }
@@ -415,12 +406,13 @@ impl Composer {
         let parent_id = if let Some(parent) = emitted.mounted_under {
             let mut parent_stack = self.parent_stack();
             let attached = parent_stack
-                .last_mut()
-                .filter(|frame| frame.id == parent && frame.attach_mode == ParentAttachMode::Made)
-                .map(|frame| {
-                    frame.last_made = Some(id);
-                    frame.new_children.push(id);
-                    frame.id
+                .top_mut()
+                .filter(|top| {
+                    top.frame.id == parent && top.frame.attach_mode == ParentAttachMode::Made
+                })
+                .map(|mut top| {
+                    top.frame.last_made = Some(id);
+                    top.join_made_child(id);
                 });
             drop(parent_stack);
             if attached.is_some() {
@@ -484,13 +476,13 @@ impl Composer {
         let made_parent = {
             let mut parent_stack = self.parent_stack();
             parent_stack
-                .last_mut()
-                .filter(|frame| frame.id != id)
-                .and_then(|frame| {
-                    frame.last_made = Some(id);
-                    (frame.attach_mode == ParentAttachMode::Made).then(|| {
-                        frame.new_children.push(id);
-                        frame.id
+                .top_mut()
+                .filter(|top| top.frame.id != id)
+                .and_then(|mut top| {
+                    top.frame.last_made = Some(id);
+                    (top.frame.attach_mode == ParentAttachMode::Made).then(|| {
+                        top.join_made_child(id);
+                        top.frame.id
                     })
                 })
         };
@@ -644,7 +636,8 @@ impl Composer {
 
     fn attach_to_current_parent(&self, id: NodeId) -> bool {
         let mut parent_stack = self.parent_stack();
-        if let Some(parent_id) = parent_stack.last().map(|frame| frame.id) {
+        if let Some(mut top) = parent_stack.top_mut() {
+            let parent_id = top.frame.id;
             let stale_root_parent = self.core.root.get() == Some(parent_id) && {
                 let mut applier = self.borrow_applier();
                 applier.get_mut(parent_id).is_err()
@@ -653,27 +646,15 @@ impl Composer {
                 parent_stack.pop();
                 self.set_root(None);
             } else {
-                let Some(frame) = parent_stack.last_mut() else {
-                    return false;
-                };
                 if parent_id == id {
                     return true;
                 }
-                // A node the pass did not make joins a frame the pass made:
-                // the frame syncs its children as a kept node's frame does.
-                if frame.attach_mode == ParentAttachMode::Made {
-                    frame.attach_mode = ParentAttachMode::DeferredSync;
-                }
-                let attach_mode = frame.attach_mode;
-                // A child where the parent held it before is already attached
-                // to the parent: its node needs no visit.
-                let attached_before = frame.previous.get(frame.new_children.len()) == Some(&id);
-                if matches!(attach_mode, ParentAttachMode::DeferredSync) {
-                    frame.new_children.push(id);
-                }
+                let joined = top.join_kept_child(id);
                 drop(parent_stack);
 
-                if attached_before {
+                // A child where the parent held it before is already attached
+                // to the parent: its node needs no visit.
+                if joined.attached_before {
                     debug_assert!(
                         self.borrow_applier()
                             .get_mut(id)
@@ -686,7 +667,7 @@ impl Composer {
                         child_node.set_parent_for_bubbling(parent_id);
                     }
                 }
-                if matches!(attach_mode, ParentAttachMode::ImmediateAppend) {
+                if joined.attach_mode == ParentAttachMode::ImmediateAppend {
                     self.queue_command(Command::AttachChild {
                         parent_id,
                         child_id: id,
@@ -734,46 +715,23 @@ impl Composer {
     /// Makes the node `id` the parent of the nodes emitted next. Each call needs a matching
     /// `pop_parent`.
     pub fn push_parent(&self, id: NodeId) {
-        let made = self
-            .parent_stack()
-            .last_mut()
-            .is_some_and(|frame| frame.last_made.take() == Some(id));
+        let mut parent_stack = self.parent_stack();
+        let made = parent_stack
+            .top_mut()
+            .is_some_and(|top| top.frame.last_made.take() == Some(id));
         if made {
-            self.parent_stack().push(ParentFrame {
-                id,
-                previous: SmallVec::new(),
-                new_children: ChildList::new(),
-                attach_mode: ParentAttachMode::Made,
-                synthetic_root: false,
-                last_made: None,
-            });
+            parent_stack.push(id, ParentAttachMode::Made);
             return;
         }
         let in_subcompose = !self.core.subcompose_stack.borrow().is_empty();
-
-        let previous = self.get_node_children(id);
-        let attach_mode = if in_subcompose || !previous.is_empty() {
-            ParentAttachMode::DeferredSync
-        } else {
-            ParentAttachMode::ImmediateAppend
-        };
-        // A pass mostly composes as many children as the node held: a list
-        // past its inline room takes their room at once and does not grow
-        // child by child.
-        let new_children = if previous.len() > CHILD_LIST_INLINE {
-            ChildList::with_capacity(previous.len())
-        } else {
-            ChildList::new()
-        };
-
-        self.parent_stack().push(ParentFrame {
-            id,
-            previous,
-            new_children,
-            attach_mode,
-            synthetic_root: false,
-            last_made: None,
-        });
+        let applier = self.borrow_applier();
+        let mut top = parent_stack.push(id, ParentAttachMode::DeferredSync);
+        if let Ok(node) = applier.get_ref(id) {
+            node.for_each_child(&mut |child| top.hold_child(child));
+        }
+        if !in_subcompose && top.held().is_empty() {
+            top.frame.attach_mode = ParentAttachMode::ImmediateAppend;
+        }
     }
 
     /// Composes nothing under node `id`, which holds children when
@@ -791,48 +749,30 @@ impl Composer {
     /// Closes the parent opened by the matching `push_parent` and sets that node's children to the
     /// nodes emitted since.
     pub fn pop_parent(&self) {
-        let frame_opt = {
-            let mut stack = self.parent_stack();
-            stack.pop()
+        let mut parent_stack = self.parent_stack();
+        let Some(top) = parent_stack.top_mut() else {
+            return;
         };
-        if let Some(frame) = frame_opt {
-            let ParentFrame {
-                id,
-                previous,
-                new_children,
-                attach_mode,
-                synthetic_root: _synthetic_root,
-                last_made: _,
-            } = frame;
-
-            log::trace!(target: "cranpose::compose::parent", "pop_parent: node #{id}");
-            log::trace!(
-                target: "cranpose::compose::parent",
-                "previous children: {previous:?}"
-            );
-            log::trace!(
-                target: "cranpose::compose::parent",
-                "new children: {new_children:?}"
-            );
-            match attach_mode {
-                ParentAttachMode::Made => {
-                    join_made_children(&mut *self.borrow_applier(), id, &new_children);
-                }
-                ParentAttachMode::DeferredSync => {
-                    // Children composed as the parent held them need no sync
-                    // of their list, only the parent's settling. An empty
-                    // list still syncs: it removes what the parent took
-                    // since, as a subcomposition's slot host may.
-                    let kept = !previous.is_empty() && new_children == previous;
-                    let expected_children = (!kept).then_some(new_children);
-                    self.queue_command(Command::SyncChildren {
-                        parent_id: id,
-                        expected_children,
-                    });
-                }
-                ParentAttachMode::ImmediateAppend => {}
+        let (id, held, composed) = (top.frame.id, top.held(), top.composed());
+        log::trace!(
+            target: "cranpose::compose::parent",
+            "pop_parent: node #{id}, held {held:?}, composed {composed:?}"
+        );
+        match top.frame.attach_mode {
+            ParentAttachMode::Made => {
+                join_made_children(&mut *self.borrow_applier(), id, composed);
             }
+            ParentAttachMode::DeferredSync => {
+                // Children composed as the parent held them need no sync
+                // of their list, only the parent's settling. An empty
+                // list still syncs: it removes what the parent took
+                // since, as a subcomposition's slot host may.
+                let kept = !held.is_empty() && composed == held;
+                self.queue_child_sync(id, (!kept).then_some(composed));
+            }
+            ParentAttachMode::ImmediateAppend => {}
         }
+        parent_stack.pop();
     }
 
     pub(crate) fn take_commands(&self) -> PassCommands {

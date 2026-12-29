@@ -1,5 +1,3 @@
-use smallvec::SmallVec;
-
 use crate::{
     Applier, ChildList, ChildPlace, Command, DeferredChildCleanup, DirtyBubble, DisposalBatch,
     NodeError, NodeId, SMALL_CHILD_SYNC_LINEAR_THRESHOLD, build_child_positions,
@@ -230,12 +228,10 @@ pub(crate) fn cleanup_detached_child(
 }
 
 fn collect_current_children(applier: &mut dyn Applier, parent_id: NodeId) -> ChildList {
-    let mut scratch = SmallVec::<[NodeId; 8]>::new();
-    if let Ok(node) = applier.get_mut(parent_id) {
-        node.collect_children_into(&mut scratch);
-    }
     let mut current = ChildList::new();
-    current.extend(scratch);
+    if let Ok(node) = applier.get_mut(parent_id) {
+        node.collect_children_into(&mut current);
+    }
     current
 }
 

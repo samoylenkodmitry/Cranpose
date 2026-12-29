@@ -27,10 +27,10 @@ pub(crate) use command::{
 };
 mod command_queue;
 pub(crate) use command_queue::{
-    ApplyBatchContext, ApplyingCommands, BatchSubtreeMark, CHILD_LIST_INLINE,
-    COMMAND_FLUSH_THRESHOLD, ChildList, CommandQueue, DisposalBatch, PassCommands,
-    SMALL_CHILD_SYNC_LINEAR_THRESHOLD, StagedRetainGuard, StagedRetainScope, StagedRetainSubtree,
-    TeardownAnchorTarget, same_weak_applier_host,
+    ApplyBatchContext, ApplyingCommands, BatchSubtreeMark, COMMAND_FLUSH_THRESHOLD, ChildList,
+    CommandQueue, DisposalBatch, PassCommands, SMALL_CHILD_SYNC_LINEAR_THRESHOLD,
+    StagedRetainGuard, StagedRetainScope, StagedRetainSubtree, TeardownAnchorTarget,
+    same_weak_applier_host,
 };
 #[cfg(test)]
 pub(crate) use command_queue::{CommandTag, SyncChildrenCommand};
@@ -196,7 +196,7 @@ pub use composer::{
     CapturedCompositionContext, ComposableGroup, ComposedScopes, Composer, ParameterChange,
     ScopedBranchGroupGuard, ValueSlotHandle,
 };
-pub(crate) use composer::{ComposerCore, ParentAttachMode, ParentFrame};
+pub(crate) use composer::{ComposerCore, ParentAttachMode};
 #[cfg(any(test, feature = "leak-debug"))]
 pub use composition::CompositionPassDebugStats;
 pub use composition::{Composition, LayoutBudget, ROOT_RENDER_REPLAY_LIMIT};
