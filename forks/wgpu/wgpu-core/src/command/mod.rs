@@ -905,8 +905,11 @@ impl InnerCommandEncoder {
         if !self.raw.sets_aside() {
             return self.close_and_swap();
         }
-        self.close()?;
-        self.take_up();
+        let mut before = self.aside.pop().expect("the pass waits aside");
+        unsafe { self.raw.swap_aside(before.as_mut()) };
+        unsafe { self.raw.end_aside(before.as_mut()) }
+            .map_err(|e| self.device.handle_hal_error(e))?;
+        self.list.push(before);
         Ok(())
     }
 

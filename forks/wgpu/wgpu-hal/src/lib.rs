@@ -1591,6 +1591,25 @@ pub trait CommandEncoder: WasmNotSendSync + fmt::Debug {
         unreachable!("the backend records one command buffer at a time")
     }
 
+    /// Ends the recording into `buffer`, which [`set_aside`] took from this
+    /// `CommandEncoder` and [`swap_aside`] may have exchanged since: it holds
+    /// what [`end_encoding`] would return.
+    ///
+    /// [`set_aside`]: CommandEncoder::set_aside
+    /// [`swap_aside`]: CommandEncoder::swap_aside
+    /// [`end_encoding`]: CommandEncoder::end_encoding
+    ///
+    /// # Safety
+    ///
+    /// - The buffer must not be taken up again.
+    /// - After an error it may only be dropped.
+    unsafe fn end_aside(
+        &mut self,
+        _buffer: &mut <Self::A as Api>::CommandBuffer,
+    ) -> Result<(), DeviceError> {
+        unreachable!("the backend records one command buffer at a time")
+    }
+
     /// Return a fresh [`CommandBuffer`] holding the recorded commands.
     ///
     /// The returned [`CommandBuffer`] holds all the commands recorded
