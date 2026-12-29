@@ -187,6 +187,9 @@ pub(crate) struct PipelineCompiler {
     workers: Option<Arc<Workers>>,
     #[cfg(target_arch = "wasm32")]
     first_frame: std::rc::Rc<FirstFrame>,
+    // Whether a frame that left out no draw showed.
+    #[cfg(target_arch = "wasm32")]
+    showed_picture: std::rc::Rc<std::cell::Cell<bool>>,
     // The builds that run at the end of frames and between them (see
     // `paced`), shared by every handle.
     #[cfg(target_arch = "wasm32")]
@@ -708,9 +711,18 @@ impl PipelineCompiler {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            (!self.first_frame.drawing.get() && !self.frames_wait_for_builds(device))
-                .then_some(CompileLane::Covered)
+            (self.showed_picture.get()
+                && !self.first_frame.drawing.get()
+                && !self.frames_wait_for_builds(device))
+            .then_some(CompileLane::Covered)
         }
+    }
+
+    // A frame that left out no draw showed, so the builds of `spare_lane` hold
+    // up no first picture.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn showed_first_picture(&self) {
+        self.showed_picture.set(true);
     }
 
     // The browser compiles the pipelines created from now on in the

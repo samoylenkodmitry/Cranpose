@@ -1,5 +1,5 @@
 // The runs that record a web app's first screen: the page in headless Chrome
-// at a phone's and a desktop's viewport, on WebGL and on the backend the page
+// at a phone's, a dense desktop's and a plain desktop's viewport, on WebGL and on the backend the page
 // picks itself.
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -24,7 +24,8 @@ async function withTries(name, run) {
 }
 
 // The viewports a first screen is recorded at: a phone's, with its user
-// agent, and a desktop window's.
+// agent, and the windows of a dense desktop screen and of a plain one. An app
+// may draw with other pipelines where a pixel of the page is one of the screen.
 const viewports = ([phone = "", desktop = "", desktopGl = desktop]) => [
     {
         width: 412, height: 915, deviceScaleFactor: 2.625, mobile: true,
@@ -33,6 +34,7 @@ const viewports = ([phone = "", desktop = "", desktopGl = desktop]) => [
         glQuery: phone,
     },
     { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false, query: desktop, glQuery: desktopGl },
+    { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false, query: desktop, glQuery: desktopGl },
 ];
 
 // Serves the built site in SITE and opens SITE/PAGE once for each run, with

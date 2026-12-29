@@ -5,11 +5,17 @@
 //!
 //! The file is UTF-8 text made of fields, each its length in bytes in
 //! decimal, a colon, then its bytes. Its first field is
-//! `cranpose-first-screen-glsl/3/` and the key of the framework shaders it
+//! `cranpose-first-screen-glsl/4/` and the key of the framework shaders it
 //! was written from (`cranpose_ui_graphics::framework_shaders::SOURCES_KEY`),
 //! its second the `id` of the canvas the page drew to, empty where the page
-//! named none or the runs named several, its third the number of programs.
-//! Each program then has its line, `MODULE|VERTEX|FRAGMENT|NAME=VALUE,...`,
+//! named none or the runs named several.
+//!
+//! Then come the programs of the app's own shaders: their number, then for each
+//! one the sizes of the canvases whose first screen draws with it, its vertex
+//! GLSL and its fragment GLSL. The page links them ahead of the app and hands
+//! them over by their text.
+//!
+//! The programs of the framework follow: their number, then for each one its line, `MODULE|VERTEX|FRAGMENT|NAME=VALUE,...`,
 //! then the sizes of the canvases whose first screen draws with it,
 //! `WIDTHxHEIGHT` in logical pixels apart by spaces, empty for one that the page
 //! builds later, then its vertex stage and its fragment stage,
@@ -31,6 +37,9 @@ use crate::Generated;
 /// the size in logical pixels and the `id` of the canvas the run drew to, the name of
 /// a module of `modules`, its entry points and the pipeline's constants. The
 /// size is empty for a program that the run's first screen did not draw with.
+/// A program of the app's own shader has the line `GLSL`, its vertex
+/// GLSL and its fragment GLSL, apart by tabs, in the place of the module and all
+/// after it, with a vertical tab for each end of a line.
 /// `sources_key` is the key of the shaders `modules` holds: a page whose
 /// shaders differ refuses the file.
 pub fn first_screen_glsl(
@@ -38,35 +47,29 @@ pub fn first_screen_glsl(
     sources_key: u64,
     stages: &str,
 ) -> Result<String, String> {
-    let mut listed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    let mut canvases = BTreeSet::new();
-    for line in stages
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        let mut fields = line.splitn(3, '|');
-        let (Some(size), Some(canvas), Some(program)) =
-            (fields.next(), fields.next(), fields.next())
-        else {
-            return Err(format!("not a stage line: {line}"));
-        };
-        let sizes = listed.entry(program).or_default();
-        if !size.is_empty() {
-            sizes.insert(size);
-        }
-        canvases.insert(canvas);
-    }
+    let Listed {
+        framework,
+        own,
+        canvases,
+    } = Listed::read(stages)?;
     let canvas = match canvases.first() {
         Some(canvas) if canvases.len() == 1 => canvas,
         _ => "",
     };
     let mut parsed: BTreeMap<&str, (Module, valid::ModuleInfo)> = BTreeMap::new();
     let mut file = Fields::default();
-    file.text(&format!("cranpose-first-screen-glsl/3/{sources_key}"));
+    file.text(&format!("cranpose-first-screen-glsl/4/{sources_key}"));
     file.text(canvas);
-    file.number(listed.len());
-    for (line, sizes) in listed {
+    file.number(own.len());
+    for (line, sizes) in own {
+        let (vertex, fragment) =
+            own_program(line).ok_or_else(|| format!("not a program's line: {line}"))?;
+        file.sizes(sizes);
+        file.text(&vertex);
+        file.text(&fragment);
+    }
+    file.number(framework.len());
+    for (line, sizes) in framework {
         let [name, vertex, fragment, constants] = line.split('|').collect::<Vec<_>>()[..] else {
             return Err(format!("not a stage line: {line}"));
         };
@@ -83,7 +86,7 @@ pub fn first_screen_glsl(
         let (module, info) = &parsed[name];
         let values = pipeline_constants(constants)?;
         file.text(line);
-        file.text(&sizes.into_iter().collect::<Vec<_>>().join(" "));
+        file.sizes(sizes);
         for (entry, stage) in [
             (vertex, naga::ShaderStage::Vertex),
             (fragment, naga::ShaderStage::Fragment),
@@ -92,6 +95,51 @@ pub fn first_screen_glsl(
         }
     }
     Ok(file.0)
+}
+
+// The programs of a listing, each with the sizes of the canvases whose first
+// screen draws with it, and the canvases.
+#[derive(Default)]
+struct Listed<'a> {
+    framework: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    own: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    canvases: BTreeSet<&'a str>,
+}
+
+impl<'a> Listed<'a> {
+    fn read(stages: &'a str) -> Result<Self, String> {
+        let mut listed = Self::default();
+        for line in stages.lines().filter(|line| !line.trim().is_empty()) {
+            let mut fields = line.splitn(3, '|');
+            let (Some(size), Some(canvas), Some(program)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                return Err(format!("not a stage line: {line}"));
+            };
+            let programs = if program.starts_with(OWN) {
+                &mut listed.own
+            } else {
+                &mut listed.framework
+            };
+            let sizes = programs.entry(program).or_default();
+            if !size.is_empty() {
+                sizes.insert(size);
+            }
+            listed.canvases.insert(canvas);
+        }
+        Ok(listed)
+    }
+}
+
+// What the line of a program of the app's own shader begins with.
+const OWN: &str = "GLSL\t";
+
+// The vertex and the fragment GLSL of a program's line, `GLSL`, the two texts,
+// each after a tab. A vertical tab stands for the end of a line of the GLSL.
+fn own_program(line: &str) -> Option<(String, String)> {
+    let (vertex, fragment) = line.strip_prefix(OWN)?.split_once('\t')?;
+    let text = |glsl: &str| glsl.replace('\u{b}', "\n");
+    Some((text(vertex), text(fragment)))
 }
 
 // The constants a stage line lists, `NAME=VALUE` apart by commas.
@@ -120,6 +168,10 @@ impl Fields {
         self.0.push_str(&text.len().to_string());
         self.0.push(':');
         self.0.push_str(text);
+    }
+
+    fn sizes(&mut self, sizes: BTreeSet<&str>) {
+        self.text(&sizes.into_iter().collect::<Vec<_>>().join(" "));
     }
 
     fn number(&mut self, number: impl ToString + Copy) {

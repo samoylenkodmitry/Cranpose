@@ -79,14 +79,17 @@ function firstScreen(bytes) {
         skip(2 * number() + 1);
         return glsl;
     };
-    if (!text().startsWith("cranpose-first-screen-glsl/3/")) return { canvas: "", programs: [] };
+    if (!text().startsWith("cranpose-first-screen-glsl/4/")) return { canvas: "", programs: [] };
     const canvas = text();
+    const sizes = () => text().split(" ").filter(Boolean);
+    const own = [];
+    for (let count = number(); count > 0; count--) own.push({ sizes: sizes(), stages: [text(), text()] });
     const programs = [];
     for (let count = number(); count > 0; count--) {
         skip(1);
-        programs.push({ sizes: text().split(" ").filter(Boolean), stages: [stage(), stage()] });
+        programs.push({ sizes: sizes(), stages: [stage(), stage()] });
     }
-    return { canvas, programs };
+    return { canvas, programs: [...programs, ...own] };
 }
 function linkFirstScreen(bytes) {
     const { canvas: id, programs } = firstScreen(bytes);
@@ -109,7 +112,7 @@ function linkFirstScreen(bytes) {
     const gl = canvas.getContext("webgl2", { antialias: false, depth: true, stencil: true });
     if (!gl) return;
     linked = gl;
-    canvas.addEventListener("webglcontextlost", firstScreenBuilt, { once: true });
+    canvas.addEventListener("webglcontextlost", firstScreenDrawn, { once: true });
     for (const name of ["KHR_parallel_shader_compile", "EXT_disjoint_timer_query_webgl2", "WEBGL_lose_context"]) gl.getExtension(name);
     const adapter = gl.getExtension("WEBGL_debug_renderer_info");
     const read = [gl.VERSION, gl.SHADING_LANGUAGE_VERSION, adapter?.UNMASKED_VENDOR_WEBGL, adapter?.UNMASKED_RENDERER_WEBGL];
@@ -135,10 +138,12 @@ function linkFirstScreen(bytes) {
     }
 }
 export function firstScreenBuilt() {
-    if (!linked) return;
-    linked.linkedPrograms?.forEach((program) => linked.deleteProgram(program));
-    delete linked.linkedPrograms;
-    delete linked.getParameter;
+    if (linked) delete linked.getParameter;
+}
+export function firstScreenDrawn() {
+    firstScreenBuilt();
+    linked?.linkedPrograms?.forEach((program) => linked.deleteProgram(program));
+    if (linked) delete linked.linkedPrograms;
     linked = null;
 }
 function preloadedWebGpu() {
@@ -286,9 +291,16 @@ extern "C" {
     #[wasm_bindgen(js_name = firstScreenGlsl)]
     fn fetched(force: bool) -> wasm_bindgen::JsValue;
 
-    // Deletes the programs the snippet linked and no pipeline took.
+    // Ends the snippet's answers to the reads of the app's start, once the app
+    // built the framework's pipelines of its first screen.
     #[wasm_bindgen(js_name = firstScreenBuilt)]
-    fn drop_linked_programs();
+    pub(super) fn built();
+
+    // Deletes the programs the snippet linked and no pipeline took, once the
+    // first picture showed. The app builds the pipelines of its own shaders as it
+    // draws that one.
+    #[wasm_bindgen(js_name = firstScreenDrawn)]
+    pub(super) fn drawn();
 
     // Recorded first-screen pipeline bytes embedded into the snippet after build.
     #[wasm_bindgen(js_name = firstScreenPipelines)]
@@ -323,11 +335,6 @@ pub(super) async fn take() {
     if let Err(error) = cranpose_render_wgpu::use_first_screen_glsl(file) {
         log::warn!("[first-screen-glsl] {error}");
     }
-}
-
-// Ends the snippet's part in the first screen, once its pipelines are built.
-pub(super) fn built() {
-    drop_linked_programs();
 }
 
 // The snippet's single WebGPU adapter request promise.
