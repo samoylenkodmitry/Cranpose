@@ -810,3 +810,115 @@ fn a_scrolled_page_builds_only_the_texts_that_come_on_screen() {
         }
     }
 }
+
+#[composable]
+fn ReachCutScrollProbe(offset_y: MutableState<f32>) {
+    let y = offset_y.get();
+    Box(
+        Modifier::empty()
+            .size_points(FRAME_WIDTH as f32, FRAME_HEIGHT as f32)
+            .background(PAGE),
+        BoxSpec::default(),
+        move || {
+            Box(
+                Modifier::empty()
+                    .absolute_offset(10.0, 20.0)
+                    .size_points(200.0, 80.0)
+                    .clip_to_bounds(),
+                BoxSpec::default(),
+                move || {
+                    for (index, label) in ["762", "004", "613", "854"].into_iter().enumerate() {
+                        Text(
+                            label.to_string(),
+                            Modifier::empty()
+                                .absolute_offset(index as f32 * 16.0, y)
+                                .size_points(4.0, 3.0),
+                            TextStyle::from_span_style(SpanStyle {
+                                color: Some(INK),
+                                font_size: TextUnit::Sp(2.6),
+                                ..Default::default()
+                            }),
+                        );
+                    }
+                },
+            );
+        },
+    );
+}
+
+fn reach_cut_scroll_frames(offsets: &[f32]) -> Option<Vec<(CapturedFrame, RenderStatsSnapshot)>> {
+    let (_lock, renderer) = match support::headless_renderer_parts() {
+        Ok(parts) => parts,
+        Err(err) => {
+            eprintln!("skipping reach-cut scroll test because headless WGPU init failed: {err}");
+            return None;
+        }
+    };
+    let initial = offsets[0];
+    let holder: Rc<RefCell<Option<MutableState<f32>>>> = Rc::new(RefCell::new(None));
+    let holder_for_app = Rc::clone(&holder);
+    let mut shell = AppShell::new_with_size_and_density(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        move || {
+            let state = cranpose_core::rememberMutableStateOf(|| initial);
+            *holder_for_app.borrow_mut() = Some(state);
+            ReachCutScrollProbe(state);
+        },
+        (FRAME_WIDTH, FRAME_HEIGHT),
+        (FRAME_WIDTH as f32, FRAME_HEIGHT as f32),
+        1.0,
+    );
+    let mut out = Vec::with_capacity(offsets.len());
+    for &y in offsets {
+        if let Some(state) = *holder.borrow() {
+            state.set(y);
+        }
+        shell.update();
+        let frame = shell
+            .renderer()
+            .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+            .expect("reach-cut frame capture should succeed");
+        let stats = shell
+            .renderer()
+            .last_frame_stats()
+            .expect("reach-cut frame stats should exist");
+        out.push((frame, stats));
+    }
+    Some(out)
+}
+
+#[test]
+fn reach_cut_text_scrolls_and_clips_matching_fresh_frames() {
+    // 1) Start inside the clip (reach-only cut cached), 2) move inside clip
+    // (shifted reach-cut fast path), 3) hold still (exact reach-cut hit),
+    // 4) move to the bottom clip edge (clip cuts tighter than reach),
+    // 5) move back inside clip (re-caches reach-only cut), 6) move again.
+    let offsets = [16.0, 32.0, 32.0, 79.0, 24.0, 44.0];
+    let Some(frames) = reach_cut_scroll_frames(&offsets) else {
+        return;
+    };
+    for (step, (&y, (frame, stats))) in offsets.iter().zip(&frames).enumerate() {
+        let fresh = reach_cut_scroll_frames(&[y]).expect("headless WGPU init failed mid-suite");
+        assert_eq!(
+            frame.pixels, fresh[0].0.pixels,
+            "step {step} at y={y} must match a fresh render pixel-for-pixel"
+        );
+        if step > 0 {
+            assert_eq!(
+                stats.text_glyph_runs_collected, 0,
+                "step {step} at y={y} must reuse cached text runs instead of re-collecting"
+            );
+        }
+    }
+    assert!(
+        frames[1].1.text_item_shifted_hits >= 4,
+        "moving inside the clip must hit shifted cache: {:?}",
+        frames[1].1
+    );
+    assert!(
+        frames[2].1.text_item_exact_hits >= 4,
+        "holding still after a shifted reach-cut must hit exact cache: {:?}",
+        frames[2].1
+    );
+}

@@ -47,6 +47,7 @@ struct SharedRun<'a> {
     text_draw: &'a TextDraw,
     logical: Rect,
     raster_rect: Rect,
+    reach: Rect,
     bounds: GlyphRunBounds,
     scissor: super::TargetRect,
     // The edges that cut it: see [`glyph_cut_edges`].
@@ -475,7 +476,7 @@ impl TextResources {
         self.item_cache.sync_atlas(self.glyph_atlas.generation());
         match self
             .item_cache
-            .lookup(text_draw, logical.0, viewport, root_scale)
+            .lookup(text_draw, logical.0, &viewport, root_scale)
         {
             TextItemHit::Exact(exact) => {
                 upload.stats.record_text_item_exact_hit();
@@ -494,7 +495,7 @@ impl TextResources {
                     (&mut self.item_cache, slot),
                     &self.glyph_atlas,
                     (text_draw, logical),
-                    (viewport, root_scale),
+                    (&viewport, root_scale),
                     GlyphEmitOut {
                         instances: glyph_instances,
                         cmds: glyph_cmds,
@@ -639,6 +640,7 @@ impl TextResources {
             text_draw,
             logical,
             raster_rect,
+            reach,
             bounds,
             scissor,
             edges,
@@ -779,6 +781,7 @@ impl TextResources {
             text_draw,
             logical,
             raster_rect,
+            reach,
             bounds,
             scissor,
             edges,
@@ -840,7 +843,7 @@ impl TextResources {
         match slot {
             Some(slot) => emit_clipped_or_turned_from_slot(
                 (&mut self.item_cache, slot, [0.0, 0.0]),
-                (text_draw, logical, cut),
+                (text_draw, logical, reach, cut),
                 space,
                 out,
             ),
