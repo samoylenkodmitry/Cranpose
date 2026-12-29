@@ -263,7 +263,8 @@ fn a_film_over_the_limit_plays_and_a_download_of_it_stays_whole() {
     let media = cache.open_media(FILM, 64 * PART, PART);
     let mut network = Network::of(&media);
     for part in 0..64 {
-        media.read_at(part * PART, &mut [0; 16], NOW).ok();
+        // The reader stands at this part now.
+        is_missing(&media, part * PART);
         while network.bring_next().is_some() {}
         assert_eq!(
             read(&media, part * PART, 1024),
