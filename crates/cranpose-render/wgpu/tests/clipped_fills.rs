@@ -204,3 +204,182 @@ fn a_rect_clip_leaves_the_draws_of_a_list_joined() {
         draws(GraphicsLayer::default())
     );
 }
+
+const SOLID_CACHE_W: u32 = 200;
+const SOLID_CACHE_H: u32 = 120;
+
+#[support::page::composable]
+fn ClippedSolid(outer: [f32; 4], inner: [f32; 4], color: Color, radius: f32, alpha: f32) {
+    use support::page::*;
+    let mut modifier = rect_modifier(outer);
+    if alpha < 1.0 {
+        modifier = modifier.graphics_layer(move || GraphicsLayer {
+            alpha,
+            ..GraphicsLayer::default()
+        });
+    }
+    if radius > 0.0 {
+        modifier = modifier.rounded_corners(radius);
+    }
+    Box(modifier.clip_to_bounds(), BoxSpec::default(), move || {
+        Box(
+            rect_modifier(inner).background(color),
+            BoxSpec::default(),
+            || {},
+        );
+    });
+}
+
+#[support::page::composable]
+fn AlternatingSolidFillScene() {
+    use support::page::*;
+    const BG: Color = Color(0.08, 0.08, 0.12, 1.0);
+    const GREEN: Color = Color(0.1, 0.85, 0.2, 1.0);
+    const BLUE: Color = Color(0.1, 0.3, 0.95, 1.0);
+    const YELLOW: Color = Color(0.95, 0.9, 0.1, 1.0);
+    const MAGENTA: Color = Color(0.95, 0.1, 0.85, 1.0);
+    const CYAN: Color = Color(0.1, 0.9, 0.95, 1.0);
+    const RED: Color = Color(0.95, 0.1, 0.1, 1.0);
+
+    FramePage(SOLID_CACHE_W, SOLID_CACHE_H, BG, || {
+        Box(
+            rect_modifier([4.0, 4.0, 16.0, 12.0]).background(RED),
+            BoxSpec::default(),
+            || {},
+        );
+        // Alternating rect clips A -> B -> A with fractional origins.
+        ClippedSolid(
+            [28.3, 4.7, 32.0, 32.0],
+            [0.0, 0.0, 56.0, 56.0],
+            GREEN,
+            0.0,
+            1.0,
+        );
+        ClippedSolid(
+            [76.6, 4.2, 32.0, 32.0],
+            [0.0, 0.0, 56.0, 56.0],
+            BLUE,
+            0.0,
+            1.0,
+        );
+        ClippedSolid(
+            [28.3, 4.7, 32.0, 32.0],
+            [8.0, 8.0, 16.0, 16.0],
+            YELLOW,
+            0.0,
+            1.0,
+        );
+        // Distinct rounded clip radii beside each other.
+        ClippedSolid(
+            [28.0, 52.0, 36.0, 36.0],
+            [0.0, 0.0, 56.0, 56.0],
+            MAGENTA,
+            12.0,
+            1.0,
+        );
+        ClippedSolid(
+            [76.0, 52.0, 36.0, 36.0],
+            [0.0, 0.0, 56.0, 56.0],
+            CYAN,
+            3.0,
+            1.0,
+        );
+        // Translucent layer inside a clip must not alias unpainted cache.
+        ClippedSolid(
+            [124.0, 4.0, 36.0, 36.0],
+            [0.0, 0.0, 56.0, 56.0],
+            RED,
+            0.0,
+            0.5,
+        );
+        // Large opaque solid fill occluding an earlier large solid fill.
+        Box(
+            rect_modifier([120.0, 48.0, 72.0, 64.0]).background(GREEN),
+            BoxSpec::default(),
+            || {},
+        );
+        Box(
+            rect_modifier([128.0, 56.0, 56.0, 48.0]).background(BLUE),
+            BoxSpec::default(),
+            || {},
+        );
+    });
+}
+
+#[test]
+fn alternating_clipped_rounded_and_alpha_solid_fills_stay_distinct() {
+    let Some((frame, _)) =
+        support::warm_app_frame(AlternatingSolidFillScene, SOLID_CACHE_W, SOLID_CACHE_H)
+    else {
+        return;
+    };
+    let px = |x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * SOLID_CACHE_W + x) * 4) as usize;
+        [
+            frame.pixels[i],
+            frame.pixels[i + 1],
+            frame.pixels[i + 2],
+            frame.pixels[i + 3],
+        ]
+    };
+    // Clip A keeps green border and yellow center, clips overflow at x=66.
+    assert!(
+        px(32, 8)[1] > 180 && px(32, 8)[0] < 60,
+        "clip A border stays green: {:?}",
+        px(32, 8)
+    );
+    assert!(
+        px(44, 20)[0] > 200 && px(44, 20)[1] > 180 && px(44, 20)[2] < 60,
+        "clip A center shows yellow: {:?}",
+        px(44, 20)
+    );
+    assert!(
+        px(66, 20)[0] < 40 && px(66, 20)[1] < 40,
+        "clip A overflow is clipped: {:?}",
+        px(66, 20)
+    );
+    // Clip B keeps blue inside and clips overflow at x=114.
+    assert!(
+        px(90, 20)[2] > 200 && px(90, 20)[1] < 100,
+        "clip B interior is blue: {:?}",
+        px(90, 20)
+    );
+    assert!(
+        px(114, 20)[2] < 50,
+        "clip B overflow is clipped: {:?}",
+        px(114, 20)
+    );
+    // Rounded clip radius 12 leaves corner (30, 54) at background, radius 3 fills (78, 54) cyan.
+    assert!(
+        px(30, 54)[0] < 40 && px(30, 54)[2] < 50,
+        "radius 12 corner stays background: {:?}",
+        px(30, 54)
+    );
+    assert!(
+        px(46, 70)[0] > 200 && px(46, 70)[2] > 180,
+        "radius 12 center is magenta: {:?}",
+        px(46, 70)
+    );
+    assert!(
+        px(79, 55)[1] > 180 && px(79, 55)[2] > 200,
+        "radius 3 corner stays cyan: {:?}",
+        px(79, 55)
+    );
+    // Alpha 0.5 red over dark background blends to ~130 R (neither opaque ~242 nor background ~20).
+    let alpha_px = px(140, 20);
+    assert!(
+        (80..190).contains(&alpha_px[0]),
+        "alpha 0.5 fill blends instead of hitting opaque cache: {alpha_px:?}"
+    );
+    // Large occluding blue fill hides green center while green rim remains.
+    assert!(
+        px(124, 52)[1] > 180 && px(124, 52)[2] < 80,
+        "outer large fill rim stays green: {:?}",
+        px(124, 52)
+    );
+    assert!(
+        px(150, 80)[2] > 200 && px(150, 80)[1] < 100,
+        "inner large fill occludes center: {:?}",
+        px(150, 80)
+    );
+}

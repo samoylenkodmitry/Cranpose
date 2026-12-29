@@ -236,9 +236,11 @@ impl SolidFillDraw {
         )
     }
 
-    #[inline(never)]
-    pub(crate) fn shape_record(&self) -> ShapeRecord {
-        let (body, curve) = self.gpu_shape();
+    #[inline]
+    pub(crate) fn shape_record_from(
+        body: &ShapeRecordBody,
+        curve: &ShapeRecordCurve,
+    ) -> ShapeRecord {
         ShapeRecord {
             rect: body.rect,
             radii: curve.radii,
@@ -251,6 +253,12 @@ impl SolidFillDraw {
             arc_band: [0.0; 4],
             arc_normalized: curve.arc_normalized,
         }
+    }
+
+    #[inline(never)]
+    pub(crate) fn shape_record(&self) -> ShapeRecord {
+        let (body, curve) = self.gpu_shape();
+        Self::shape_record_from(&body, &curve)
     }
 }
 

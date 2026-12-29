@@ -136,8 +136,12 @@ fn vertex_shading_requires_an_aligned_placement_and_viewport_without_turns() {
                     ViewportSnap::of(viewport.offset),
                 );
                 let vertex = snapped && offset[0].fract() == 0.0 && turns == ShapeTurns::None;
-                assert_eq!(key.variant.solid, vertex, "{snapped} {offset:?} {turns:?}");
-                assert_eq!(key.variant.dither, vertex);
+                assert_eq!(
+                    key.variant.solid(),
+                    vertex,
+                    "{snapped} {offset:?} {turns:?}"
+                );
+                assert_eq!(key.variant.dither(), vertex);
                 if !vertex {
                     assert_eq!(
                         key.variant.entries(true),

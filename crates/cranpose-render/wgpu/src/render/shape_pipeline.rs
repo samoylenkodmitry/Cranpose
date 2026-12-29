@@ -57,19 +57,30 @@ pub(crate) enum RunTier {
     Either = 2,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct ShapeVariant {
-    kinds: u8,
-    brush: Option<u8>,
-    solid: bool,
-    /// How its records meet their placements' clips. Under a rounded clip
-    /// fills, strokes and slices drawn flat have entry points of their own,
-    /// the rest the general.
-    clip: SegmentClip,
-    interior: bool,
-    dither: bool,
-    ablation: ShapeAblation,
+const VARIANT_NO_BRUSH: u32 = 0xff;
+const VARIANT_BRUSH_SHIFT: u32 = 8;
+const VARIANT_SOLID_BIT: u32 = 1 << 16;
+const VARIANT_CLIP_SHIFT: u32 = 17;
+const VARIANT_CLIP_MASK: u32 = 0b11 << VARIANT_CLIP_SHIFT;
+const VARIANT_INTERIOR_BIT: u32 = 1 << 19;
+const VARIANT_DITHER_BIT: u32 = 1 << 20;
+const VARIANT_ABLATE_MATERIAL_BIT: u32 = 1 << 21;
+const VARIANT_ABLATE_FILL_BIT: u32 = 1 << 22;
+const VARIANT_ABLATE_MASK: u32 = VARIANT_ABLATE_MATERIAL_BIT | VARIANT_ABLATE_FILL_BIT;
+
+#[derive(Clone, Copy)]
+pub(crate) struct ShapeVariantParts {
+    pub(crate) kinds: u8,
+    pub(crate) brush: Option<u8>,
+    pub(crate) solid: bool,
+    pub(crate) clip: SegmentClip,
+    pub(crate) interior: bool,
+    pub(crate) dither: bool,
+    pub(crate) ablation: ShapeAblation,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ShapeVariant(u32);
 
 // The entry points of a variant that draws fills alone, flat and under no
 // clip that its fragments test: a solid brush, and a gradient between two
@@ -104,9 +115,94 @@ fn variant_kinds(kinds: u8) -> u8 {
 }
 
 impl ShapeVariant {
+    #[inline]
+    pub(crate) const fn from_parts(parts: ShapeVariantParts) -> Self {
+        let brush = match parts.brush {
+            Some(brush) => brush as u32,
+            None => VARIANT_NO_BRUSH,
+        };
+        let clip = match parts.clip {
+            SegmentClip::Untested => 0,
+            SegmentClip::Tested => 1,
+            SegmentClip::Rounded => 2,
+        };
+        Self(
+            (parts.kinds as u32)
+                | (brush << VARIANT_BRUSH_SHIFT)
+                | ((parts.solid as u32) << 16)
+                | (clip << VARIANT_CLIP_SHIFT)
+                | ((parts.interior as u32) << 19)
+                | ((parts.dither as u32) << 20)
+                | ((parts.ablation.material as u32) << 21)
+                | ((parts.ablation.fill as u32) << 22),
+        )
+    }
+
+    #[inline]
+    pub(super) fn brush(self) -> Option<u8> {
+        let raw = self.0.to_le_bytes()[1];
+        (u32::from(raw) != VARIANT_NO_BRUSH).then_some(raw)
+    }
+
+    #[inline]
+    pub(super) fn solid(self) -> bool {
+        self.0 & VARIANT_SOLID_BIT != 0
+    }
+
+    #[inline]
+    pub(super) fn clip(self) -> SegmentClip {
+        match (self.0 & VARIANT_CLIP_MASK) >> VARIANT_CLIP_SHIFT {
+            0 => SegmentClip::Untested,
+            1 => SegmentClip::Tested,
+            _ => SegmentClip::Rounded,
+        }
+    }
+
+    #[inline]
+    pub(super) fn interior(self) -> bool {
+        self.0 & VARIANT_INTERIOR_BIT != 0
+    }
+
+    #[inline]
+    pub(super) fn dither(self) -> bool {
+        self.0 & VARIANT_DITHER_BIT != 0
+    }
+
+    #[inline]
+    pub(super) fn ablation(self) -> ShapeAblation {
+        ShapeAblation {
+            material: self.0 & VARIANT_ABLATE_MATERIAL_BIT != 0,
+            fill: self.0 & VARIANT_ABLATE_FILL_BIT != 0,
+        }
+    }
+
+    #[inline]
+    const fn with_clip(self, clip: SegmentClip) -> Self {
+        let bits = match clip {
+            SegmentClip::Untested => 0,
+            SegmentClip::Tested => 1,
+            SegmentClip::Rounded => 2,
+        };
+        Self((self.0 & !VARIANT_CLIP_MASK) | (bits << VARIANT_CLIP_SHIFT))
+    }
+
+    #[inline]
+    const fn with_ablation(self, ablation: ShapeAblation) -> Self {
+        Self(
+            (self.0 & !VARIANT_ABLATE_MASK)
+                | ((ablation.material as u32) << 21)
+                | ((ablation.fill as u32) << 22),
+        )
+    }
+
+    #[inline]
+    const fn with_kinds(self, kinds: u8) -> Self {
+        Self((self.0 & !0xff) | (kinds as u32))
+    }
+
     /// Every kind but slices of path fills, which only a segment holding
     /// them compiles in.
-    const GENERAL: Self = Self {
+    const GENERAL: Self = Self::from_parts(ShapeVariantParts {
         kinds: ALL_SHAPE_KINDS & !TRAPEZOID_KIND,
         brush: None,
         solid: false,
@@ -117,7 +213,7 @@ impl ShapeVariant {
             material: false,
             fill: false,
         },
-    };
+    });
 
     /// The variant `segment` draws with. `vertex_gradients` says a rect
     /// fill may take its gradient from its vertices here; a segment of
@@ -135,16 +231,15 @@ impl ShapeVariant {
         (flat, vertex_gradients): (bool, bool),
     ) -> Self {
         if !shape_variants_enabled() {
-            return Self {
-                kinds: if segment.kinds == TRAPEZOID_KIND {
-                    TRAPEZOID_KIND
-                } else {
-                    Self::GENERAL.kinds
-                },
-                ablation,
-                ..Self::GENERAL
-            }
-            .clipped_by(clip);
+            let kinds = if segment.kinds == TRAPEZOID_KIND {
+                TRAPEZOID_KIND
+            } else {
+                Self::GENERAL.kinds()
+            };
+            return Self::GENERAL
+                .with_kinds(kinds)
+                .with_ablation(ablation)
+                .clipped_by(clip);
         }
         let vertex_gradients = if segment.kinds == TRAPEZOID_KIND {
             flat
@@ -152,7 +247,7 @@ impl ShapeVariant {
             vertex_gradients
         };
         let gradient = segment.gradient || (segment.vertex_gradient && !vertex_gradients);
-        Self {
+        Self::from_parts(ShapeVariantParts {
             kinds: variant_kinds(segment.kinds),
             brush: gradient
                 .then(|| segment.uniform_brush())
@@ -167,13 +262,14 @@ impl ShapeVariant {
                 && !(laid && segment.occluders && !segment.bare_interiors),
             dither: segment.vertex_gradient && vertex_gradients,
             ablation,
-        }
+        })
     }
 
     /// The one kind the variant draws, as the shader's packed kind names
     /// it: a slice of a path fill is a line record.
     fn kind(self) -> Option<u8> {
-        (self.kinds.count_ones() == 1).then(|| match self.kinds.trailing_zeros() {
+        let kinds = self.kinds();
+        (kinds.count_ones() == 1).then(|| match kinds.trailing_zeros() {
             FRAGMENT_KIND_TRAPEZOID => FRAGMENT_KIND_LINE as u8,
             kind => kind as u8,
         })
@@ -182,13 +278,13 @@ impl ShapeVariant {
     // Whether every record that the variant draws takes its colour from
     // flat values and the fragment position alone: a solid brush, undithered.
     pub(crate) fn shades_flat(self) -> bool {
-        self.solid && !self.dither
+        self.solid() && !self.dither()
     }
 
     /// The vertex and fragment entry points of this variant, for records
     /// drawn `flat` (none of them turned).
     fn entries(self, flat: bool) -> (&'static str, &'static str) {
-        if self.solid
+        if self.solid()
             && flat
             && let Some(entries) = self.flat_entries()
         {
@@ -196,16 +292,16 @@ impl ShapeVariant {
         }
         let fill = self.kind().map(u32::from) == Some(FRAGMENT_KIND_FILL);
         if self.draws_paths() {
-            if self.rounded() || !self.solid {
+            if self.rounded() || !self.solid() {
                 ("vs_side", "fs_main")
             } else {
                 ("vs_side_solid", "fs_solid")
             }
         } else if self.rounded() {
             ("vs_record", "fs_main")
-        } else if self.solid {
+        } else if self.solid() {
             ("vs_record_solid", "fs_solid")
-        } else if fill && !self.ablation.material {
+        } else if fill && !self.ablation().material {
             ("vs_record_gradient_fill", "fs_gradient_fill")
         } else {
             ("vs_record", "fs_main")
@@ -215,7 +311,7 @@ impl ShapeVariant {
     // The entry points that draw only solid records of one kind, none of them
     // turned, if this variant's kind has them.
     fn flat_entries(self) -> Option<(&'static str, &'static str)> {
-        let dither = usize::from(self.dither);
+        let dither = usize::from(self.dither());
         if self.draws_paths() {
             return Some(if self.rounded() {
                 ("vs_side_rounded_slice", "fs_rounded_slice")
@@ -224,13 +320,13 @@ impl ShapeVariant {
             });
         }
         match self.kind().map(u32::from) {
-            Some(FRAGMENT_KIND_FILL) if self.clip == SegmentClip::Untested => {
+            Some(FRAGMENT_KIND_FILL) if self.clip() == SegmentClip::Untested => {
                 Some(FLAT_FILL_ENTRIES[dither])
             }
-            Some(FRAGMENT_KIND_FILL) if !self.dither => {
+            Some(FRAGMENT_KIND_FILL) if !self.dither() => {
                 Some(("vs_record_rounded_fill", "fs_rounded_fill"))
             }
-            Some(FRAGMENT_KIND_STROKE) if self.rounded() && !self.dither => {
+            Some(FRAGMENT_KIND_STROKE) if self.rounded() && !self.dither() => {
                 Some(("vs_record_rounded_stroke", "fs_rounded_stroke"))
             }
             _ => None,
@@ -238,29 +334,25 @@ impl ShapeVariant {
     }
 
     fn general(self) -> Self {
-        Self {
-            kinds: (ALL_SHAPE_KINDS & !LINE_KINDS) | (self.kinds & LINE_KINDS),
-            ablation: self.ablation,
-            ..Self::GENERAL
-        }
-        .clipped_by(self.clip)
+        Self::GENERAL
+            .with_kinds((ALL_SHAPE_KINDS & !LINE_KINDS) | (self.kinds() & LINE_KINDS))
+            .with_ablation(self.ablation())
+            .clipped_by(self.clip())
     }
 
     /// The general variant with every kind, lines and path slices too.
     fn universal(self) -> Self {
-        Self {
-            kinds: ALL_SHAPE_KINDS,
-            ablation: self.ablation,
-            ..Self::GENERAL
-        }
-        .clipped_by(self.clip)
+        Self::GENERAL
+            .with_kinds(ALL_SHAPE_KINDS)
+            .with_ablation(self.ablation())
+            .clipped_by(self.clip())
     }
 
     /// The variant, keeping the rounded clip `clip` names: the general
     /// variant tests every rect clip, but no fallback may drop a rounding.
-    fn clipped_by(self, clip: SegmentClip) -> Self {
-        if clip == SegmentClip::Rounded {
-            Self { clip, ..self }
+    const fn clipped_by(self, clip: SegmentClip) -> Self {
+        if matches!(clip, SegmentClip::Rounded) {
+            self.with_clip(clip)
         } else {
             self
         }
@@ -269,29 +361,24 @@ impl ShapeVariant {
     // Whether it draws path fills alone, each slice from the two sides around
     // it. The variants that draw them among other kinds read records.
     pub(crate) fn draws_paths(self) -> bool {
-        self.kinds == TRAPEZOID_KIND
+        self.kinds() == TRAPEZOID_KIND
     }
 
     // The kinds of shapes it draws, one bit each.
-    pub(crate) fn kinds(self) -> u8 {
-        self.kinds
+    #[inline]
+    pub(crate) const fn kinds(self) -> u8 {
+        self.0.to_le_bytes()[0]
     }
 
     fn rounded(self) -> bool {
-        self.clip == SegmentClip::Rounded
+        self.clip() == SegmentClip::Rounded
     }
 
     fn joined(self) -> Self {
-        if self.solid {
-            Self {
-                dither: true,
-                ..self
-            }
+        if self.solid() {
+            Self(self.0 | VARIANT_DITHER_BIT)
         } else {
-            Self {
-                interior: true,
-                ..self
-            }
+            Self(self.0 | VARIANT_INTERIOR_BIT)
         }
     }
 }
@@ -316,6 +403,22 @@ impl SegmentClip {
             Self::Tested
         } else {
             Self::Untested
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShapeVariants {
+    Enabled,
+    Disabled,
+}
+
+impl ShapeVariants {
+    pub(crate) fn current() -> Self {
+        if shape_variants_enabled() {
+            Self::Enabled
+        } else {
+            Self::Disabled
         }
     }
 }
@@ -394,9 +497,9 @@ impl ShapeTurns {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ShapePipelineKey {
+    pub(crate) variant: ShapeVariant,
     pub(crate) blend_mode: BlendMode,
     pub(crate) tier: RunTier,
-    pub(crate) variant: ShapeVariant,
     pub(crate) turns: ShapeTurns,
     pub(crate) depth: ShapeDepth,
 }
@@ -405,9 +508,7 @@ impl ShapePipelineKey {
     // The flat solid rect fill of a pass without a depth buffer, which every
     // screen draws, a launch's first frames included.
     pub(crate) const SOLID_RECT: Self = Self {
-        blend_mode: BlendMode::SrcOver,
-        tier: RunTier::Arena,
-        variant: ShapeVariant {
+        variant: ShapeVariant::from_parts(ShapeVariantParts {
             kinds: 1 << FRAGMENT_KIND_FILL,
             brush: None,
             solid: true,
@@ -418,22 +519,24 @@ impl ShapePipelineKey {
                 material: false,
                 fill: false,
             },
-        },
+        }),
+        blend_mode: BlendMode::SrcOver,
+        tier: RunTier::Arena,
         turns: ShapeTurns::None,
         depth: ShapeDepth::Off,
     };
 
-    pub(crate) fn may_draw_segment(&self, segment: &RecordSegment) -> bool {
+    pub(crate) fn may_draw_segment(self, segment: &RecordSegment) -> bool {
         if supported_blend_mode(segment.blend) != self.blend_mode {
             return false;
         }
-        if (variant_kinds(segment.kinds) & self.variant.kinds) == 0 {
+        if (variant_kinds(segment.kinds) & self.variant.kinds()) == 0 {
             return false;
         }
-        if self.variant.solid && segment.gradient {
+        if self.variant.solid() && segment.gradient {
             return false;
         }
-        if !self.variant.solid && !segment.gradient && !segment.vertex_gradient {
+        if !self.variant.solid() && !segment.gradient && !segment.vertex_gradient {
             return false;
         }
         true
@@ -458,10 +561,11 @@ impl ShapePipelineKey {
     /// every variant shares one pipeline per tier and turns: one compile,
     /// and draws of different variants lay their interiors down together.
     pub(crate) fn interior(self) -> Option<Self> {
+        let ablation = self.variant.ablation();
         (self.depth == ShapeDepth::Tested
             && self.blend_mode == BlendMode::SrcOver
-            && !self.variant.ablation.material
-            && !self.variant.ablation.fill)
+            && !ablation.material
+            && !ablation.fill)
             .then_some(Self {
                 variant: ShapeVariant::GENERAL,
                 depth: ShapeDepth::Interior,
@@ -515,15 +619,14 @@ impl ShapePipelineKey {
         if self.depth == ShapeDepth::Interior {
             return [None, None];
         }
-        let with_clip = |clip| Self {
-            variant: ShapeVariant {
-                clip,
-                interior: self.variant.interior && clip != SegmentClip::Rounded,
-                ..self.variant
-            },
-            ..self
+        let with_clip = |clip| {
+            let mut variant = self.variant.with_clip(clip);
+            if clip == SegmentClip::Rounded {
+                variant = ShapeVariant(variant.0 & !VARIANT_INTERIOR_BIT);
+            }
+            Self { variant, ..self }
         };
-        match self.variant.clip {
+        match self.variant.clip() {
             SegmentClip::Untested => [
                 Some(with_clip(SegmentClip::Tested)),
                 Some(with_clip(SegmentClip::Rounded)),
@@ -541,10 +644,12 @@ impl ShapePipelineKey {
             depth,
             ..
         } = self;
-        let draws_strokes = variant.kinds & (1 << FRAGMENT_KIND_STROKE) != 0;
-        let draws_arcs = variant.kinds & (1 << FRAGMENT_KIND_ARC) != 0;
-        let draws_segments = variant.kinds & (1 << FRAGMENT_KIND_LINE) != 0;
-        let draws_trapezoids = variant.kinds & (1 << FRAGMENT_KIND_TRAPEZOID) != 0;
+        let kinds = variant.kinds();
+        let ablation = variant.ablation();
+        let draws_strokes = kinds & (1 << FRAGMENT_KIND_STROKE) != 0;
+        let draws_arcs = kinds & (1 << FRAGMENT_KIND_ARC) != 0;
+        let draws_segments = kinds & (1 << FRAGMENT_KIND_LINE) != 0;
+        let draws_trapezoids = kinds & (1 << FRAGMENT_KIND_TRAPEZOID) != 0;
         let draws_lines = draws_segments || draws_trapezoids;
         let draws_bands = mode.storage && (draws_arcs || draws_strokes);
         let constants = [
@@ -555,18 +660,18 @@ impl ShapePipelineKey {
             ("DRAWS_TRAPEZOIDS", f64::from(u8::from(draws_trapezoids))),
             ("DRAWS_LINES", f64::from(u8::from(draws_lines))),
             ("DRAWS_BANDS", f64::from(u8::from(draws_bands))),
-            ("BRUSH_KIND_FIXED", variant.brush.map_or(-1.0, f64::from)),
-            ("SHAPE_SOLID", f64::from(u8::from(variant.solid))),
+            ("BRUSH_KIND_FIXED", variant.brush().map_or(-1.0, f64::from)),
+            ("SHAPE_SOLID", f64::from(u8::from(variant.solid()))),
             (
                 "SHAPE_CLIPPED",
-                f64::from(u8::from(variant.clip != SegmentClip::Untested)),
+                f64::from(u8::from(variant.clip() != SegmentClip::Untested)),
             ),
             ("SHAPE_ROUNDED_CLIP", f64::from(u8::from(variant.rounded()))),
             (
                 "SHAPE_INTERIOR",
-                f64::from(u8::from(variant.interior && !variant.rounded())),
+                f64::from(u8::from(variant.interior() && !variant.rounded())),
             ),
-            ("SHAPE_DITHER", f64::from(u8::from(variant.dither))),
+            ("SHAPE_DITHER", f64::from(u8::from(variant.dither()))),
             ("SHAPE_TURNS", turns.constant()),
             ("SHAPE_TIER", f64::from(tier as u8)),
             ("SHAPE_BANDS", f64::from(u8::from(mode.storage))),
@@ -574,8 +679,8 @@ impl ShapePipelineKey {
                 "SHAPE_TRIG_FILLED",
                 f64::from(u8::from(mode.trig_fill.is_some())),
             ),
-            ("SHAPE_FLAT", f64::from(u8::from(variant.ablation.material))),
-            ("SHAPE_DISCARD", f64::from(u8::from(variant.ablation.fill))),
+            ("SHAPE_FLAT", f64::from(u8::from(ablation.material))),
+            ("SHAPE_DISCARD", f64::from(u8::from(ablation.fill))),
         ];
         let (vertex_entry, fragment_entry) = if depth == ShapeDepth::Interior {
             ("vs_record_interior", "fs_interior")
@@ -597,19 +702,22 @@ impl ShapePipelineKey {
         turns: ShapeTurns,
         (depth, clip): (PassDepth, SegmentClip),
     ) -> Self {
-        let variant = if shape_variants_enabled() {
-            ShapeVariant {
-                clip,
-                ..Self::SOLID_RECT.variant
-            }
-        } else {
-            ShapeVariant::GENERAL.clipped_by(clip)
+        Self::of_solid_fill_in(ablation, ShapeVariants::current(), turns, (depth, clip))
+    }
+
+    #[inline]
+    pub(crate) fn of_solid_fill_in(
+        ablation: ShapeAblation,
+        variants: ShapeVariants,
+        turns: ShapeTurns,
+        (depth, clip): (PassDepth, SegmentClip),
+    ) -> Self {
+        let base = match variants {
+            ShapeVariants::Enabled => Self::SOLID_RECT.variant.with_clip(clip),
+            ShapeVariants::Disabled => ShapeVariant::GENERAL.clipped_by(clip),
         };
         Self {
-            variant: ShapeVariant {
-                ablation,
-                ..variant
-            },
+            variant: base.with_ablation(ablation),
             turns,
             depth: ShapeDepth::of(depth),
             ..Self::SOLID_RECT

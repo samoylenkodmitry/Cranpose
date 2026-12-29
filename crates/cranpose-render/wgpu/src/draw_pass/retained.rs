@@ -604,7 +604,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             ShapeItem::Solid(solid) => renderer.run_store.append_arena_solid(
                 open,
                 solid,
-                (space.scale, turn, run.shift, depth_skip),
+                (space.scale, &turn, run.shift, depth_skip),
                 ShapePipelineKey::of_solid_fill(ablation, turns, (depth, segment_clip)),
                 (&mut self.pipelines, &mut || {
                     self.unpainted.oldest_draw(reach)

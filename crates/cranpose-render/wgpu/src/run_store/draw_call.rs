@@ -129,6 +129,18 @@ impl RunDrawCall {
         Paints::Anew
     }
 
+    // Whether a single non-occluding solid fill record appended right after
+    // this draw can extend it directly without joining older draws or
+    // demanding a new pipeline.
+    #[inline]
+    pub(super) fn can_absorb_small_solid(&self, key: ShapePipelineKey, records_start: u32) -> bool {
+        self.records.end == records_start
+            && self.key == key
+            && self.arc_trig == ArcTrig::Written
+            && (self.band_class == 0 || self.band_class == record_frame::FRAME_CLASS)
+            && self.older_kinds & key.variant.kinds() == 0
+    }
+
     // Whether `segment` may join the draw out of order: it draws with the
     // same pipeline over the same strip, or over a quad the strip holds.
     #[inline]
