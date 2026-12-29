@@ -43,7 +43,8 @@ the Vulkan memory allocator, the GL point size, the GL state tracker,
 the web surface usages, the boxed GL copy commands, the Vulkan command pools
 that give a burst's memory back, the GL shaders without the branches their
 constants decide, the GL program status read only on failure, the GLSL
-templates, the GL link reads, the WebGL extensions, the GL varying minimum,
+templates, the GL programs of an app's own shaders told to a recording run, the
+GL link reads, the WebGL extensions, the GL varying minimum,
 the presentable image identities (with weak-referenced non-volatile Metal
 drawable tracking), the Metal multi-draws without indirect command buffers,
 the WebGL frames drawn into the canvas, the GL bindings a

@@ -174,6 +174,8 @@ fn build_deferred(job: Job, device: &wgpu::Device) {
 pub(super) struct FirstFrame {
     pub(super) drawing: std::cell::Cell<bool>,
     pub(super) held: std::cell::RefCell<Vec<Job>>,
+    // Whether the first frame that leaves out no draw is still to show.
+    pub(super) awaits_picture: std::cell::Cell<bool>,
 }
 
 #[cfg(target_arch = "wasm32")]

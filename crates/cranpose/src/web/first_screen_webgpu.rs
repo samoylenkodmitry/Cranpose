@@ -5,8 +5,9 @@
 // `first_screen_webgpu.json` beside its wasm (`record_first_screen_webgpu.js`,
 // which cranpose-build reads from this crate). The snippet asks for the
 // adapter and the device as the browser loads the wasm-bindgen glue, and
-// creates the pipelines of the screen recorded at the logical size nearest the
-// canvas's. The app then asks for its own: `navigator.gpu`, the adapter and
+// creates the pipelines of the screen recorded at the logical size and the
+// density nearest the canvas's: an app can smooth its edges with other
+// pipelines on a plain screen. The app then asks for its own: `navigator.gpu`, the adapter and
 // the device answer those calls with the objects already made where the
 // descriptors are equal (`makes`), and pass on any other call. So the app
 // draws on the one device that the page opened. A page whose first screen
@@ -14,11 +15,13 @@
 // and no more. The snippet asks for the features and the limits that the app
 // asked for in the recording run, as far as this adapter has them.
 //
-// The calls answer until the app has asked for its first screen
-// (`asked_for_first_screen`) or has started without WebGPU (`Answers`). The app
-// asks for the recorded one while they do (`answers`): its own records outlast
-// an update and can name another screen. The page then holds none of its
-// objects, and destroys a device that the app did not take.
+// The calls answer until the first picture shows (`drawn`), as the app creates
+// the pipelines of its own shaders while it draws that one. They end with the
+// app's start where that took no device from the page (`Answers`). The app asks
+// for the recorded screen of the framework (`answers`) until it asked for its
+// first screen (`asked_for_first_screen`): its own records outlast an update and
+// can name another screen. The page then holds none of its objects, and destroys
+// a device that the app did not take.
 // The page drops a device that has less than the app asks for, or that was
 // lost before the app took it. The app then gets a fresh adapter, as one that
 // gave a device gives no other.
@@ -32,8 +35,9 @@
 // page's document (`cranpose_first_screen_code::request_early`) asks for the
 // file ahead of the snippet where that key holds nothing. An adapter
 // request before the wasm made the first frame 29 ms later on a Mate 20 X,
-// whose Chrome has `navigator.gpu` and no adapter (`first_screen_glsl`): on
-// Android the page starts nothing until an earlier start found WebGPU.
+// whose Chrome has `navigator.gpu` and no adapter (`first_screen_glsl`). Chrome
+// gives an adapter on Android from version 12 on: before that version the page
+// starts nothing until an earlier start found WebGPU.
 //
 // A page may hold a wrapper around the browser's WebGPU objects, so the page
 // asks the functions that they have, not those of the browser's prototypes, and
@@ -58,12 +62,15 @@ function leftWebGpu() {
     try { if (sessionStorage.getItem(flag) === "1") return true; } catch (_) {}
     return history.state?.[flag] === "1";
 }
-function startsOnWebGpu() {
+async function startsOnWebGpu() {
     if (!__cranposeFirstScreenWebGpu || globalThis.__cranposeRecordFirstScreen || typeof document === "undefined" || !navigator.gpu) return false;
     if (["gl", "cpu"].includes(new URLSearchParams(location.search).get("backend")) || leftWebGpu()) return false;
     if ((globalThis.__cranposeGpuProbe?.webgpu ?? "ok") !== "ok" || stored(COMPILED_KEY) === __cranposeFirstScreenWebGpu.build) return false;
     const found = stored("cranpose_webgpu_probe_v1");
-    return /Android/.test(navigator.userAgent) ? found === `${navigator.userAgent}\nok` : found !== `${navigator.userAgent}\nnull`;
+    if (found === `${navigator.userAgent}\nnull`) return false;
+    if (!/Android/.test(navigator.userAgent) || found === `${navigator.userAgent}\nok`) return true;
+    const system = await navigator.userAgentData?.getHighEntropyValues(["platformVersion"]);
+    return parseInt(system?.platformVersion) >= 12;
 }
 export function firstScreenOver() {
     answers = false;
@@ -134,7 +141,7 @@ function makes(device, create, name, key) {
 function nearest({ canvas: id, screens }) {
     const box = document.getElementById(id)?.getBoundingClientRect() ?? { width: innerWidth, height: innerHeight };
     const away = (drawn, side) => Math.abs(Math.log(drawn / Math.max(1, side)));
-    const distance = ({ width, height }) => away(width, box.width) + away(height, box.height);
+    const distance = ({ width, height, density }) => away(width, box.width) + away(height, box.height) + Math.abs(Math.log(density / devicePixelRatio));
     return screens.reduce((best, screen) => (distance(screen) < distance(best) ? screen : best));
 }
 function compile(device, file) {
@@ -158,17 +165,24 @@ function compile(device, file) {
         });
     })).then(() => {});
 }
-if (startsOnWebGpu()) {
+startsOnWebGpu().then(async (starts) => {
+    if (!starts || !putBack) return;
     const read = fetch(new URL("../../first_screen_webgpu.json", import.meta.url)).then((response) => response.json());
-    Promise.all([read, open()])
-        .then(([file, device]) => { if (device && putBack && !taken) compile(device, file); })
-        .catch((error) => console.warn("[first-screen-webgpu] " + error));
-}
+    const [file, device] = await Promise.all([read, open()]);
+    if (device && putBack && !taken) compile(device, file);
+}).catch((error) => console.warn("[first-screen-webgpu] " + error));
 export function firstScreenAnswers() {
     return answers && taken;
 }
-export function firstScreenAsked() {
+export function firstScreenShown() {
+    globalThis.__cranposeFirstScreenRecorder?.showed();
     firstScreenOver();
+}
+export function firstScreenStarted() {
+    if (!taken) firstScreenOver();
+}
+export function firstScreenAsked() {
+    answers = false;
     if (!__cranposeFirstScreenWebGpu) return;
     compiled.then(() => {
         try { localStorage.setItem(COMPILED_KEY, __cranposeFirstScreenWebGpu.build); } catch (_) {}
@@ -181,21 +195,31 @@ extern "C" {
     #[wasm_bindgen(js_name = firstScreenAnswers)]
     pub(super) fn answers() -> bool;
 
-    // Ends the page's answers, once the app asked for its first screen's
-    // pipelines.
+    // Tells the page that the app asked for the framework's pipelines of its first
+    // screen.
     #[wasm_bindgen(js_name = firstScreenAsked)]
     pub(super) fn asked_for_first_screen();
 
+    // Ends the page's answers, once the first picture showed. A recording run
+    // ends its record then.
+    #[wasm_bindgen(js_name = firstScreenShown)]
+    pub(super) fn drawn();
+
+    // Ends the page's answers where the app's start on WebGPU failed.
     #[wasm_bindgen(js_name = firstScreenOver)]
-    fn answer_no_more();
+    pub(super) fn failed();
+
+    // Ends the page's answers where the app started without the page's device.
+    #[wasm_bindgen(js_name = firstScreenStarted)]
+    fn started();
 }
 
-// The page's answers during the start of the app. They end with it, also when
-// the app starts without WebGPU or fails.
+// The page's answers during the start of the app. They end with it when the app
+// took no device from the page.
 pub(super) struct Answers;
 
 impl Drop for Answers {
     fn drop(&mut self) {
-        answer_no_more();
+        started();
     }
 }

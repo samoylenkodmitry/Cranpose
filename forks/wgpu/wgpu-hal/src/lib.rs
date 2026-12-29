@@ -266,7 +266,7 @@ pub mod vulkan;
 pub mod auxil;
 mod glsl_template;
 pub use glsl_template::{
-    GlslBlock, GlslMacro, GlslMacroKind, GlslTemplate, GlslTexture, kept_wgsl,
+    GlslBlock, GlslMacro, GlslMacroKind, GlslTemplate, GlslTexture, OWN_PROGRAMS, kept_wgsl,
 };
 
 /// Progress of reading pending GL program links.
