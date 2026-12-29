@@ -22,7 +22,7 @@ use item::{Item, ShapeItem};
 mod held_draws;
 use held_draws::{GlyphLane, HeldCmds, HeldDraws, ShapeLane};
 mod held_run;
-use held_run::HeldRun;
+use held_run::{HeldLayer, HeldRun};
 mod tracked_pass;
 pub(crate) use tracked_pass::TrackedPass;
 mod op_items;
@@ -76,6 +76,8 @@ struct PassPrep<'a, 's, C> {
     held: HeldDraws,
     // The runs held behind the held glyphs and images, drawn after them.
     held_runs: Vec<HeldRun<'s>>,
+    // The layers held over all of them.
+    held_layers: Vec<HeldLayer<'s>>,
     /// Whether the pass has a depth buffer its opaque interiors fill first.
     depth: PassDepth,
     /// Whether the pass's flat and turned segments alternate often enough
@@ -124,6 +126,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             chunk: None,
             held: std::mem::take(&mut scratch.held),
             held_runs: Vec::new(),
+            held_layers: Vec::new(),
             depth,
             mixed_turns,
             overlay_glyphs: None,
@@ -454,8 +457,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     continue;
                 }
                 Item::Composite(composite) => {
-                    let held = self.prepare_composite_lane(renderer, composite, run, scratch);
-                    self.composite_item(renderer, (composite, held), run, scratch)?;
+                    self.composite_item(renderer, composite, run, scratch)?;
                 }
                 Item::RetainedChunk(chunk_ref) => {
                     self.replay_retained_chunk(renderer, chunk_ref, run, scratch)?;
@@ -552,10 +554,13 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let held = self.held.take();
         let behind = held.behind;
         self.push_held(renderer, binding, held, open_base, scratch);
-        if behind {
-            return self.draw_behind(renderer, binding, scratch);
-        }
-        open_base.filter(|_| self.depth.is_on())
+        let place = if behind {
+            self.draw_behind(renderer, binding, scratch)
+        } else {
+            open_base.filter(|_| self.depth.is_on())
+        };
+        self.draw_layers(renderer, place, scratch);
+        place
     }
 
     // Draws the open chunk's paint so far and returns the place of the next
@@ -709,6 +714,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             self.draw_behind(renderer, binding, scratch);
             self.close_chunk(renderer, binding);
         }
+        self.draw_layers(renderer, None, scratch);
     }
 
     // How an arena run's clip applies: rect clips become paint scissors and

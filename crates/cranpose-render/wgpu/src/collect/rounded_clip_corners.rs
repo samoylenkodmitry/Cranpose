@@ -451,6 +451,10 @@ fn bounds_stay_clear(
         });
     }
     let effect = graphics.render_effect.as_ref();
+    // A child cut to its bounds draws nothing past them but its effects. Its
+    // own surface would move the cut with its snap.
+    let cut = child.visual_clip_rect().is_some() && !child.needs_surface();
+    let slack = if cut { 0.0 } else { slack };
     let padding = slack + effect.map_or(0.0, RenderEffect::output_padding);
     stays_clear(
         placement.bounds_for_rect(expand_rect(child.local_bounds(), padding)),

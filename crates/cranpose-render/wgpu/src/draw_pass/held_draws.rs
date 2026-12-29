@@ -216,9 +216,9 @@ pub(super) enum GlyphLane {
 /// the backgrounds around them into draws of their own. The held draws
 /// lie in lanes, drawn in this order after the chunk's shapes so far: glyphs
 /// and images in front, then the shapes behind them, then glyphs behind
-/// those. An item joins the first lane of its kind that no later lane holds
-/// a draw it overlaps; one that fits none draws everything held first, so
-/// nothing is reordered past a pixel it shares. The glyphs in front draw
+/// those, then layers over all of it. An item joins the first lane of its
+/// kind that no later lane holds a draw it overlaps; one that fits none draws
+/// everything held first, so nothing is reordered past a pixel it shares. The glyphs in front draw
 /// before the images, so an image may lie over held glyphs and a text that
 /// lies over a held image goes behind the shapes.
 #[derive(Default)]
@@ -234,6 +234,7 @@ pub(crate) struct HeldDraws {
     front: LaneCells,
     shapes: LaneCells,
     glyphs: LaneCells,
+    layers: LaneCells,
     used_this_frame: bool,
     idle_frames: u64,
 }
@@ -272,6 +273,7 @@ impl HeldDraws {
             && !self.has_non_plain_front
             && !self.full()
             && !self.has_behind()
+            && self.layers.is_empty()
             && self.image_bounds.is_empty())
         .then_some(cmds.start)
     }
@@ -317,24 +319,31 @@ impl HeldDraws {
         }
     }
 
+    // Holds a layer's composite that touches `reach` over everything held.
+    pub(super) fn hold_layer(&mut self, reach: TargetRect) {
+        self.used_this_frame = true;
+        self.layers.mark(reach);
+        self.held += 1;
+    }
+
     /// Whether nothing is held.
     pub(super) fn is_empty(&self) -> bool {
-        self.front.is_empty() && self.shapes.is_empty() && self.glyphs.is_empty()
+        self.front.is_empty() && !self.has_behind() && self.layers.is_empty()
     }
 
     /// Whether a draw touching `rect` would cover a held draw.
     pub(super) fn overlaps(&self, rect: TargetRect) -> bool {
-        self.front.overlaps(rect) || self.shapes.overlaps(rect) || self.glyphs.overlaps(rect)
+        self.front.overlaps(rect) || self.overlaps_behind(rect)
     }
 
     // Where a run of shapes that can reach `reach` goes. It goes behind the
-    // held draws it overlaps unless it overlaps held glyphs that draw after
-    // its lane.
+    // held draws it overlaps unless it overlaps held glyphs or layers that
+    // draw after its lane.
     pub(super) fn place_shapes(&self, reach: Option<TargetRect>) -> ShapeLane {
         let Some(reach) = reach.filter(|reach| self.overlaps(*reach)) else {
             return ShapeLane::Chunk;
         };
-        if self.full() || self.glyphs.overlaps(reach) {
+        if self.full() || self.glyphs.overlaps(reach) || self.layers.overlaps(reach) {
             ShapeLane::Flush
         } else {
             ShapeLane::Behind(reach)
@@ -345,7 +354,7 @@ impl HeldDraws {
     // overlap held images or shapes, or glyphs behind those, and the text
     // can wait there; else after everything held is drawn.
     pub(super) fn place_glyphs(&self, cmds: &[GlyphDrawCmd]) -> GlyphLane {
-        if self.full() {
+        if self.full() || cmds.iter().any(|cmd| self.layers.overlaps(cmd.bounds())) {
             return GlyphLane::Flush;
         }
         let behind = cmds.iter().any(|cmd| {
@@ -361,7 +370,7 @@ impl HeldDraws {
 
     // Whether a draw touching `rect` overlaps one held behind the images.
     pub(super) fn overlaps_behind(&self, rect: TargetRect) -> bool {
-        self.shapes.overlaps(rect) || self.glyphs.overlaps(rect)
+        self.shapes.overlaps(rect) || self.glyphs.overlaps(rect) || self.layers.overlaps(rect)
     }
 
     /// Whether glyphs touching `rect` would cover a held image.
@@ -393,6 +402,7 @@ impl HeldDraws {
         self.front.clear();
         self.shapes.clear();
         self.glyphs.clear();
+        self.layers.clear();
         HeldCmds {
             glyphs: self.cmds.take(),
             images: self.images.take(),
@@ -412,6 +422,7 @@ impl HeldDraws {
             self.front.release_storage();
             self.shapes.release_storage();
             self.glyphs.release_storage();
+            self.layers.release_storage();
             self.idle_frames = 0;
         }
     }
