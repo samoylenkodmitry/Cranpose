@@ -108,11 +108,13 @@ fn queue_glyph(renderer: &mut GpuRenderer, key: u64, x: f32, commands: &mut Vec<
         width: 8.0,
         height: 8.0,
     };
+    let instances = run.span.instances();
     commands.push(GlyphDrawCmd::retained(
         (
             run,
+            instances,
             TextResources::retained_glyph_viewport(viewport, raster),
-            true,
+            GlyphQuads::Aligned,
         ),
         (0, 0, 8, 8),
         renderer

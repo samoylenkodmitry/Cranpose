@@ -338,7 +338,7 @@ pub(super) enum SharedGlyphScissor {
     Clipped(GlyphExtent, TargetRect),
 }
 
-fn push_shared_glyph_cmd(
+pub(super) fn push_shared_glyph_cmd(
     atlas: &TextGlyphAtlas,
     (range, kind): (std::ops::Range<usize>, GlyphQuads),
     (scissor, bounds): (Option<TargetRect>, TargetRect),

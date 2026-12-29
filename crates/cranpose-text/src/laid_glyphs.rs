@@ -46,6 +46,7 @@ impl Glyphs {
         }
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn all(&self) -> RunGlyphs<'_> {
         match self {
             Self::Inline {
@@ -275,19 +276,14 @@ impl<'a> RunGlyphs<'a> {
         let (Self::Packed(a), Self::Packed(b)) = (self, other) else {
             return false;
         };
-        if a.len() != b.len() {
-            return false;
-        }
-        for i in 0..a.len() {
-            if ((a[i].compact.0 ^ b[i].compact.0) & 0x7FFF_FFFF) != 0
-                || i64::from(a[i].cluster) - i64::from(b[i].cluster) != cluster_shift
-            {
-                return false;
-            }
-        }
-        true
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(x, y)| {
+                ((x.compact.0 ^ y.compact.0) & 0x7FFF_FFFF) == 0
+                    && i64::from(x.cluster) - i64::from(y.cluster) == cluster_shift
+            })
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn slice(self, range: Range<usize>) -> Self {
         match self {
             Self::Inline { glyphs, clusters } => Self::Inline {
@@ -435,6 +431,7 @@ impl LaidGlyphs {
         self.all().slice(range)
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn all(&self) -> RunGlyphs<'_> {
         self.glyphs().all()
     }

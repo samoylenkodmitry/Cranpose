@@ -11,6 +11,7 @@ pub mod feed;
 pub mod flings;
 pub mod gauntlet;
 pub mod heavy;
+pub mod labels;
 pub mod layers;
 pub mod paragraph;
 pub mod particles;
