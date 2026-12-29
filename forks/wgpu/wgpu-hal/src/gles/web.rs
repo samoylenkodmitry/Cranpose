@@ -7,12 +7,13 @@ use wgpu_sync::RwLock;
 use super::TextureFormatDesc;
 
 /// Whether adapters made from now on ask only for the extensions `glow`
-/// uses or that name the adapter; see [`ask_only_for_used_extensions`].
+/// or this backend uses or that name the adapter; see
+/// [`ask_only_for_used_extensions`].
 static ONLY_USED_EXTENSIONS: AtomicBool = AtomicBool::new(false);
 
 /// Makes the adapters made from now on ask the browser only for the WebGL
-/// extensions `glow` uses or that name the adapter, and report capabilities
-/// for those alone: no float render targets, anisotropic filtering,
+/// extensions `glow` or this backend uses or that name the adapter, and report
+/// capabilities for those alone: no float render targets, anisotropic filtering,
 /// per-target blending, sample shading, compressed or 16-bit normalized
 /// formats or multiview. WebGL enables an extension when the page asks for
 /// it, and each ask can wait for the browser's GPU process: Chrome on a Mali
@@ -23,7 +24,7 @@ pub fn ask_only_for_used_extensions() {
 }
 
 /// The extensions an adapter made after [`ask_only_for_used_extensions`]
-/// enables: the ones `glow` itself uses or that name the adapter.
+/// enables: the ones `glow` or this backend uses or that name the adapter.
 fn enables_extension(name: &str) -> bool {
     matches!(
         name,
@@ -31,6 +32,7 @@ fn enables_extension(name: &str) -> bool {
             | "WEBGL_lose_context"
             | "KHR_parallel_shader_compile"
             | "EXT_disjoint_timer_query_webgl2"
+            | "WEBGL_provoking_vertex"
     )
 }
 
@@ -42,6 +44,7 @@ fn enables_extension(name: &str) -> bool {
 /// alone; then they are deleted and the prototype's answer again. A context
 /// that refuses the properties is wrapped as `glow` wraps it.
 fn glow_context(webgl2_context: &web_sys::WebGl2RenderingContext) -> glow::Context {
+    take_flat_values_from_first_vertex(webgl2_context);
     if !ONLY_USED_EXTENSIONS.load(Ordering::Relaxed) {
         return glow::Context::from_webgl2_context(webgl2_context.clone());
     }
@@ -70,6 +73,20 @@ fn glow_context(webgl2_context: &web_sys::WebGl2RenderingContext) -> glow::Conte
         let _ = js_sys::Reflect::delete_property(context, &JsValue::from_str(property));
     }
     gl.unwrap_or_else(|| glow::Context::from_webgl2_context(webgl2_context.clone()))
+}
+
+/// Gives a primitive the flat values of its first vertex, as WebGPU does, where
+/// the browser offers the choice. WebGL takes the last vertex's. Metal and
+/// Direct3D take the first one's, so on them the browser writes the indices of
+/// each such draw anew or runs a geometry shader.
+fn take_flat_values_from_first_vertex(webgl2_context: &web_sys::WebGl2RenderingContext) {
+    const FIRST_VERTEX_CONVENTION: u32 = 0x8E4D;
+    let Ok(Some(extension)) = webgl2_context.get_extension("WEBGL_provoking_vertex") else {
+        return;
+    };
+    if let Some(set) = bound_method(&extension, "provokingVertexWEBGL") {
+        let _ = set.call1(&extension, &JsValue::from(FIRST_VERTEX_CONVENTION));
+    }
 }
 
 /// `target`'s method `name`, bound to `target`.

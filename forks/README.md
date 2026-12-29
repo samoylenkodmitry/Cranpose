@@ -336,10 +336,10 @@ them, and asking for all took 16-24 ms of every start, before the page
 could build a program. After `wgpu_hal::gles::ask_only_for_used_extensions`,
 which Cranpose's web launcher calls, the device gives the context its own
 `getSupportedExtensions` and `getExtension` while `glow` wraps it. They
-answer only for the extensions `glow` uses or that name the adapter
-(`WEBGL_debug_renderer_info`, `WEBGL_lose_context`,
-`KHR_parallel_shader_compile`, `EXT_disjoint_timer_query_webgl2`), and the
-device deletes them after, so the prototype's methods answer again. Such an
+answer only for the extensions `glow` or the device uses or that name the
+adapter (`WEBGL_debug_renderer_info`, `WEBGL_lose_context`,
+`KHR_parallel_shader_compile`, `EXT_disjoint_timer_query_webgl2`,
+`WEBGL_provoking_vertex`), and the device deletes them after, so the prototype's methods answer again. Such an
 adapter reports capabilities for those extensions alone: float render
 targets, anisotropic filtering, per-target blending, sample shading,
 compressed and 16-bit normalized formats and multiview are off on WebGL,
@@ -347,6 +347,15 @@ and Cranpose's renderer uses none of them. Without the call an adapter asks
 for every extension, as upstream's does, so other users of the fork, such
 as a game engine making its own device, keep them all. On the Mate the
 page's extension asks went from 12-24 ms to under 2 ms.
+
+### WebGL takes flat values from the first vertex
+
+WebGPU gives a primitive the flat values of its first vertex and WebGL those
+of its last one. Metal and Direct3D 11 know the first one alone, so a browser
+on them writes the indices of each draw with flat values anew, or runs a
+geometry shader. The device sets the first vertex through
+`WEBGL_provoking_vertex` where the browser offers it. In Chrome on an M3 Pro
+the GPU process of the gauntlet took 0.159 cores in place of 0.168.
 
 ### WebGL takes programs the page linked ahead
 

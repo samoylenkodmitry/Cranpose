@@ -116,7 +116,7 @@ function linkFirstScreen({ canvas: id, programs }) {
     if (!gl) return;
     linked = gl;
     canvas.addEventListener("webglcontextlost", firstScreenDrawn, { once: true });
-    for (const name of ["KHR_parallel_shader_compile", "EXT_disjoint_timer_query_webgl2", "WEBGL_lose_context"]) gl.getExtension(name);
+    for (const name of ["KHR_parallel_shader_compile", "EXT_disjoint_timer_query_webgl2", "WEBGL_lose_context", "WEBGL_provoking_vertex"]) gl.getExtension(name);
     const adapter = gl.getExtension("WEBGL_debug_renderer_info");
     const read = [gl.VERSION, gl.SHADING_LANGUAGE_VERSION, adapter?.UNMASKED_VENDOR_WEBGL, adapter?.UNMASKED_RENDERER_WEBGL];
     const known = new Map(read.filter(Boolean).map((name) => [name, gl.getParameter(name)]));
