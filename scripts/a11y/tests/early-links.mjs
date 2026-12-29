@@ -8,7 +8,9 @@
 // the module takes the document's answer about the adapter. An app on
 // WebGPU asks for its own adapter after that answer. After no answer, a wrong
 // one or a late one to the document's request for the programs the page starts
-// as without it.
+// as without it. A window that changes its height after the page linked its
+// programs ahead, as the toolbar of a phone's browser makes it, gets a canvas of
+// its new size, and the app does not wait for the links to size it.
 import assert from "node:assert/strict";
 import { GPU_FLAGS, launchChrome } from "../chrome.mjs";
 import { LATE_ANSWER, NO_ANSWER, WRONG_ANSWER, pageRequests } from "../page-requests.mjs";
@@ -18,6 +20,7 @@ assert.ok(url && output, "pass the URL of the page and an output directory");
 
 const PROGRAMS = "first_screen_glsl.txt";
 const PIPELINES = "first_screen_webgpu.json";
+const MODULE = "_bg.wasm";
 const DOCUMENT = new URL(url).pathname;
 
 const { cdp, close } = await launchChrome(["--window-size=1000,800", ...GPU_FLAGS], output);
@@ -59,6 +62,50 @@ async function start({ on: [platform, platformVersion], gpu, later = false, quer
     return { questions: await cdp.evaluate("window.__questions ?? []"), programs: askers(PROGRAMS), pipelines: askers(PIPELINES), drawsOn };
 }
 
+// Keeps whether a page linked programs, and the sizes that its canvas took after
+// that and before the app read the outcome of a link.
+const WATCHED_SIZES = `
+    window.__linked = false;
+    window.__waited = [];
+    let read = false;
+    const { linkProgram, getProgramParameter, LINK_STATUS } = WebGL2RenderingContext.prototype;
+    WebGL2RenderingContext.prototype.linkProgram = function(program) {
+        window.__linked = true;
+        return linkProgram.call(this, program);
+    };
+    WebGL2RenderingContext.prototype.getProgramParameter = function(program, name) {
+        read ||= name === LINK_STATUS;
+        return getProgramParameter.call(this, program, name);
+    };
+    for (const side of ["width", "height"]) {
+        const own = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, side);
+        Object.defineProperty(HTMLCanvasElement.prototype, side, {
+            ...own,
+            set(size) {
+                if (window.__linked && !read && this[side] !== size) window.__waited.push([side, size]);
+                own.set.call(this, size);
+            },
+        });
+    }
+`;
+
+// The window loses the height of a toolbar while the page, whose programs link
+// already, still waits for its module.
+async function startUnderToolbar() {
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: watched("no WebGPU") + WATCHED_SIZES });
+    const metrics = height => cdp.send("Emulation.setDeviceMetricsOverride", { width: 412, height, deviceScaleFactor: 2.625, mobile: false });
+    await metrics(860);
+    await Promise.all([
+        openWith({ [MODULE]: [LATE_ANSWER] }),
+        cdp.until("window.__linked === true").then(() => metrics(804)),
+    ]);
+    await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    return cdp.evaluate(`(() => {
+        const { width, height } = document.querySelector("canvas");
+        return { size: [width, height], waited: window.__waited };
+    })()`);
+}
+
 const ANDROID = ["Android", "10.0.0"];
 const NEWER_ANDROID = ["Android", "13.0.0"];
 const DESKTOP = ["Linux", "6.17.0"];
@@ -85,6 +132,8 @@ try {
         assert.deepEqual(await start(browser), { questions, programs, pipelines, drawsOn }, name);
         console.log(`ok   (early-links) ${name}`);
     }
+    assert.deepEqual(await startUnderToolbar(), { size: [1082, 2111], waited: [] }, "a toolbar after the links");
+    console.log("ok   (early-links) a toolbar after the links");
 } catch (error) {
     console.error(cdp.logs.join("\n").slice(0, 4000));
     throw error;

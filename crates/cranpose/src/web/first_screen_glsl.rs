@@ -140,6 +140,9 @@ function linkFirstScreen({ canvas: id, programs }) {
         gl.linkedPrograms.set(stages.join(""), program);
     }
 }
+export function firstScreenLinks() {
+    return linked !== null;
+}
 export function firstScreenBuilt() {
     if (linked) delete linked.getParameter;
 }
@@ -305,6 +308,10 @@ extern "C" {
     // `undefined` where the page started none.
     #[wasm_bindgen(js_name = firstScreenGlsl)]
     fn fetched(force: bool) -> wasm_bindgen::JsValue;
+
+    // Whether the snippet made the canvas's context and links programs on it.
+    #[wasm_bindgen(js_name = firstScreenLinks)]
+    pub(super) fn links() -> bool;
 
     // Ends the snippet's answers to the reads of the app's start, once the app
     // built the framework's pipelines of its first screen.

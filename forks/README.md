@@ -549,6 +549,14 @@ holds `Rgba8Unorm`, the surface's one format: the sRGB formats, whose
 present converted the colors in one more pass, and `Rgba16Float` went with
 the texture.
 
+The canvas takes the size of a new configuration as the next frame begins. A
+new size makes the browser wait for every command sent before it, and so for
+every program that a page linked ahead. The toolbar of a phone's Chrome moves
+10 ms after some pages linked theirs. The app then found another height than its
+page had, and the wait held its page thread for 260 to 320 ms in 8 of 20 first
+starts on a Mate 20 X. A resized window also keeps its last picture until the
+next one is drawn.
+
 On a Mate 20 X (Chrome 156, WebGL) the gauntlet's GPU ran 17-24% fewer
 cycles a second, wrote about 700 MB a second less to memory and settled at
 277-332 MHz against 332-415 MHz, with its frames pixel-identical. Board
