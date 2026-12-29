@@ -187,9 +187,10 @@ impl PartFile {
 
     // Removes what the disk has. The next write begins a new file.
     pub(in crate::player) fn discard(&self) {
-        let mut open = self.open.lock();
-        *open = None;
-        remove_both(&self.path);
+        self.locked(|open| {
+            *open = None;
+            remove_both(&self.path);
+        });
     }
 
     // Lets go of the files, which somebody removed.
@@ -211,12 +212,18 @@ impl PartFile {
     }
 
     fn with_open<T>(&self, work: impl FnOnce(&mut OpenFile) -> io::Result<T>) -> io::Result<T> {
-        let mut open = self.open.lock();
-        let file = match &mut *open {
-            Some(file) => file,
-            None => open.insert(OpenFile::at(&self.path, self.grid)?),
-        };
-        work(file)
+        self.locked(|open| {
+            let file = match open {
+                Some(file) => file,
+                None => open.insert(OpenFile::at(&self.path, self.grid)?),
+            };
+            work(file)
+        })
+    }
+
+    // Nobody opens or removes the files during `work`.
+    fn locked<T>(&self, work: impl FnOnce(&mut Option<OpenFile>) -> T) -> T {
+        work(&mut self.open.lock())
     }
 }
 

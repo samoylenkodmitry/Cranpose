@@ -228,6 +228,7 @@ impl Shared {
                 .0;
         }
         state.cursors.advance(offset, len as u64);
+        drop(state);
         Ok(len)
     }
 

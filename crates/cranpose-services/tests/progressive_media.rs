@@ -19,6 +19,10 @@ fn film(size: u64) -> Vec<u8> {
     (0..size).map(|at| (at * 31 % 251) as u8).collect()
 }
 
+fn index(offset: u64) -> usize {
+    usize::try_from(offset).expect("an offset in memory")
+}
+
 /// A network that has the film and notes which parts it brought.
 struct Network {
     film: Vec<u8>,
@@ -36,8 +40,8 @@ impl Network {
     }
 
     fn bring(&mut self, part: u64) {
-        let start = (part * PART) as usize;
-        let end = (start + PART as usize).min(self.film.len());
+        let start = index(part * PART);
+        let end = index((part + 1) * PART).min(self.film.len());
         self.demand
             .deliver(part, self.film[start..end].to_vec())
             .expect("a part of the right length");
@@ -54,7 +58,7 @@ impl Network {
         let deadline = Instant::now() + Duration::from_secs(20);
         while self.demand.size().is_some() && Instant::now() < deadline {
             if self.bring_next().is_none() {
-                std::thread::sleep(Duration::from_millis(1));
+                std::thread::yield_now();
                 if self.demand.next_part(|_| false).is_none() {
                     return;
                 }
@@ -67,7 +71,7 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !done() {
         assert!(Instant::now() < deadline, "{what} did not happen");
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::yield_now();
     }
 }
 
@@ -259,11 +263,11 @@ fn a_film_over_the_limit_plays_and_a_download_of_it_stays_whole() {
     let media = cache.open_media(FILM, 64 * PART, PART);
     let mut network = Network::of(&media);
     for part in 0..64 {
-        let _ = media.read_at(part * PART, &mut [0; 16], NOW);
+        media.read_at(part * PART, &mut [0; 16], NOW).ok();
         while network.bring_next().is_some() {}
         assert_eq!(
             read(&media, part * PART, 1024),
-            film(64 * PART)[(part * PART) as usize..][..1024]
+            film(64 * PART)[index(part * PART)..][..1024]
         );
     }
     until("the disk takes ten parts", || {
