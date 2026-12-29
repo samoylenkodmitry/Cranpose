@@ -1,4 +1,5 @@
-// Media3-aligned Play / Pause / Seek / Speed / Mute transport bar and the seek bar shared by both the Video Wall and the TikTok-style Reels gallery.
+// Media3-aligned Play / Pause / Seek / Speed / Mute transport bar and the seek bar shared by both
+// the Video Wall and the TikTok-style Reels gallery.
 
 use std::time::Duration;
 
