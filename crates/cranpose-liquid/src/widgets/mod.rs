@@ -99,8 +99,8 @@ pub use content_unavailable_view::LiquidContentUnavailableView;
 pub use context_menu::{LiquidContextMenu, LiquidContextMenuWithPreview};
 pub use control_group::{LiquidControlGroup, LiquidControlGroupScope};
 pub use date_picker::{
-    CalendarDate, LiquidDatePicker, LiquidDatePickerState, days_in_month,
-    rememberLiquidDatePickerState,
+    CalendarDate, LiquidDatePicker, LiquidDatePickerState, LiquidDatePickerWithDayContent,
+    days_in_month, rememberLiquidDatePickerState,
 };
 pub use disclosure_group::LiquidDisclosureGroup;
 pub use gauge::LiquidGauge;
