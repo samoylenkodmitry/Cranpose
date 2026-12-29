@@ -118,10 +118,24 @@ impl AdapterContext {
         &self.glow_context
     }
 
+    /// The programs the page linked before this backend started, by their
+    /// stages' texts one after the other: the `Map` in the context's
+    /// `linkedPrograms`, where the page left one.
+    fn linked_programs(&self) -> Option<js_sys::Map> {
+        let context: &js_sys::Object = self.webgl2_context.as_ref();
+        js_sys::Reflect::get(context, &JsValue::from_str("linkedPrograms"))
+            .ok()?
+            .dyn_into()
+            .ok()
+    }
+
+    /// How many of the page's linked programs no pipeline took yet.
+    pub(super) fn programs_linked_ahead(&self) -> u32 {
+        self.linked_programs().map_or(0, |programs| programs.size())
+    }
+
     /// Takes the program the page linked of `stages` before this backend
-    /// started: the `Map` in the context's `linkedPrograms`, where the page
-    /// left one, holds such programs by their stages' texts one after the
-    /// other. The page linked it on this context, so the browser's GPU
+    /// started. The page linked it on this context, so the browser's GPU
     /// process compiled it while the page still read its WebAssembly. GLSL
     /// ES 3.00 writes the location of every vertex input and fragment output
     /// in the text, so the page binds none before its link.
@@ -129,11 +143,7 @@ impl AdapterContext {
         &self,
         stages: impl Iterator<Item = &'a str>,
     ) -> Option<glow::Program> {
-        let context: &js_sys::Object = self.webgl2_context.as_ref();
-        let programs = js_sys::Reflect::get(context, &JsValue::from_str("linkedPrograms"))
-            .ok()?
-            .dyn_into::<js_sys::Map>()
-            .ok()?;
+        let programs = self.linked_programs()?;
         let key = JsValue::from_str(&stages.collect::<String>());
         let program = programs.get(&key);
         if program.is_undefined() {
@@ -143,6 +153,7 @@ impl AdapterContext {
         // `glow` names only the programs that its own `create_program` made,
         // so the context's `createProgram` answers that one call with this
         // program.
+        let context: &js_sys::Object = self.webgl2_context.as_ref();
         let answer = js_sys::Map::new();
         answer.set(&JsValue::UNDEFINED, &program);
         let create_program = JsValue::from_str("createProgram");

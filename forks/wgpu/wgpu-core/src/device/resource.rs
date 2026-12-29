@@ -3120,6 +3120,16 @@ impl Device {
         }
     }
 
+    /// How many GL programs that the page linked ahead no pipeline took yet.
+    /// See `hal::gles::Device::programs_linked_ahead`.
+    pub fn programs_linked_ahead(&self) -> u32 {
+        #[cfg(gles)]
+        if let Some(device) = self.raw().as_any().downcast_ref::<hal::gles::Device>() {
+            return device.programs_linked_ahead();
+        }
+        0
+    }
+
     /// Whether the GL context supports non-blocking link completion checks
     /// (`KHR_parallel_shader_compile`).
     pub fn has_parallel_shader_compile(&self) -> bool {

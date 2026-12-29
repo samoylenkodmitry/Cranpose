@@ -314,6 +314,11 @@ impl CoreDevice {
         self.wgpu_device.defer_program_links();
     }
 
+    /// How many GL programs that the page linked ahead no pipeline took yet.
+    pub fn programs_linked_ahead(&self) -> u32 {
+        self.wgpu_device.programs_linked_ahead()
+    }
+
     /// Whether the GL context supports non-blocking link completion checks.
     pub fn has_parallel_shader_compile(&self) -> bool {
         self.wgpu_device.has_parallel_shader_compile()
