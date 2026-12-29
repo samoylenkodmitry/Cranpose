@@ -74,7 +74,8 @@ tickets across deferred render passes, makes template modules, allocates
 on first `BufferUsages::INDIRECT` buffer, skips empty `PendingWrites` buffer
 transit encoders on `Metal` and `Noop`, reuses one open `Metal` / `Noop`
 command buffer across adjacent passes when no pre-pass clear or query work is
-due (and opens queue submit `Transit` buffers lazily only for zero-fills), uses
+due (and opens queue submit `Transit` buffers lazily only for zero-fills, none
+for the present state of a window's texture), uses
 unretained `Metal` command buffers
 (retaining HAL-created blit views and residency sets on `CommandBuffer`), lets
 render pipelines drop their shader modules on every `wgpu-core` backend (`Vulkan` / `Metal` / `Dx12` / `Gl` / `Noop`), hands presented images back as they presented (and

@@ -1920,7 +1920,7 @@ impl Queue {
                     let ends_surfaces =
                         taken == command_buffers.len() && !used_surface_textures.is_empty();
                     baked.encoder.take_up();
-                    if !depth_slice_discards.is_empty() || ends_surfaces {
+                    if !depth_slice_discards.is_empty() || (ends_surfaces && needs_barriers) {
                         if let Err(e) = baked
                             .encoder
                             .open_transit(self.device.instance_flags)
@@ -1938,18 +1938,21 @@ impl Queue {
                                 CommandEncoderError::Clear(e),
                             ));
                         }
-
-                        if ends_surfaces {
-                            let texture_barriers = trackers
-                                .textures
-                                .set_from_usage_scope_and_drain_transitions(
-                                    &used_surface_textures,
-                                    &submission.snatch_guard,
-                                )
-                                .collect::<Vec<_>>();
+                    }
+                    if ends_surfaces {
+                        let transitions = trackers
+                            .textures
+                            .set_from_usage_scope_and_drain_transitions(
+                                &used_surface_textures,
+                                &submission.snatch_guard,
+                            );
+                        if needs_barriers {
+                            let texture_barriers = transitions.collect::<Vec<_>>();
                             unsafe {
                                 baked.encoder.raw.transition_textures(&texture_barriers);
                             };
+                        } else {
+                            transitions.for_each(drop);
                         }
                     }
                     if let Err(e) = baked.encoder.close_if_open() {
