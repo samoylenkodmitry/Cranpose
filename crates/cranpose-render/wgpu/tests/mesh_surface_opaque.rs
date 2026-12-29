@@ -27,7 +27,7 @@ const FRAME: Size = Size {
 const FOCAL_LENGTH: f32 = 600.0;
 const EYE_Z: f32 = -600.0;
 // The panels stand side by side on `z = 0`, where a unit is a pixel.
-const PANEL: f32 = 60.0;
+const PANEL: f32 = 50.0;
 const RED: [f32; 3] = [1.0, 0.0, 0.0];
 const GREEN: [f32; 3] = [0.0, 1.0, 0.0];
 
@@ -57,16 +57,13 @@ thread_local! {
     static ALPHA: RefCell<Option<MutableState<f32>>> = const { RefCell::new(None) };
 }
 
-fn shaded(shader: &'static str, color: [f32; 3]) -> Material {
+fn shaded(shader: &'static str, color: [f32; 3]) -> Shaded {
     static SHADERS: [OnceLock<Arc<str>>; 3] = [const { OnceLock::new() }; 3];
     let place = [KEEPS, FADES, CUTS].iter().position(|&own| own == shader);
     let source = &SHADERS[place.expect("one of the shaders")];
     let mut params = [0.0; Shaded::PARAMS];
     params[..3].copy_from_slice(&color);
-    Material::Shaded(Shaded::new(
-        Arc::clone(source.get_or_init(|| Arc::from(shader))),
-        params,
-    ))
+    Shaded::new(Arc::clone(source.get_or_init(|| Arc::from(shader))), params)
 }
 
 #[composable(no_skip)]
@@ -103,7 +100,7 @@ fn Panel(
 }
 
 fn panel_at(place: usize) -> Vec3 {
-    Vec3::new(place as f32 * 75.0 - 150.0, 0.0, 0.0)
+    Vec3::new(place as f32 * 62.0 - 155.0, 0.0, 0.0)
 }
 
 // Red panels before a green wall. The first one lies nearer than another red
@@ -133,7 +130,7 @@ fn PanelScene() {
     });
     Box(scene, BoxSpec::default(), move || {
         let side = (PANEL, PANEL);
-        let red = |shader| (Arc::clone(&sheet), shaded(shader, RED));
+        let red = |shader| (Arc::clone(&sheet), Material::Shaded(shaded(shader, RED)));
         let clear = Color(1.0, 1.0, 1.0, 0.5);
         Panel(red(KEEPS), (panel_at(0), side), (None, || 1.0));
         Panel(red(KEEPS), (panel_at(1), side), (Some(clear), || 1.0));
@@ -144,7 +141,13 @@ fn PanelScene() {
         );
         Panel(red(FADES), (panel_at(3), side), (None, || 1.0));
         Panel(red(CUTS), (panel_at(4), side), (None, || 1.0));
-        let wall = (Arc::clone(&sheet), shaded(KEEPS, GREEN));
+        let stated = Material::Shaded(shaded(FADES, RED).opaque());
+        Panel(
+            (Arc::clone(&sheet), stated),
+            (panel_at(5), side),
+            (None, || 1.0),
+        );
+        let wall = (Arc::clone(&sheet), Material::Shaded(shaded(KEEPS, GREEN)));
         Panel(
             wall,
             (Vec3::new(0.0, 0.0, 300.0), (2000.0, 1500.0)),
@@ -214,15 +217,22 @@ fn a_shaded_surface_shows_what_lies_behind_it_where_it_is_not_opaque() {
         let cut = middle(4).0;
         assert_color(
             &frame,
-            (cut - 15.0, 0.0),
+            (cut - 12.0, 0.0),
             [255, 0],
             "the half that is not cut",
         );
         assert_color(
             &frame,
-            (cut + 15.0, 0.0),
+            (cut + 12.0, 0.0),
             [0, 255],
             "the wall shows in the cut half",
+        );
+
+        assert_color(
+            &frame,
+            middle(5),
+            [128, 0],
+            "a surface stated to be opaque does not blend",
         );
 
         let alpha = ALPHA.with(|slot| slot.borrow().expect("the scene composed"));

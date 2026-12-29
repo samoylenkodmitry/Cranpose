@@ -790,10 +790,13 @@ impl PreparedSurface<'_> {
         self.shaded.as_ref()?;
         let index = self.shaded_index?;
         let own = renderer.scene_shaded_pipeline(index, (variant, samples))?;
-        let opaque = self
-            .held
-            .hides_all()
-            .then(|| renderer.scene_shaded_opaque_pipeline(index, (variant, samples)));
+        let opaque = self.held.hides_all().then(|| {
+            let stated = matches!(
+                &self.held.mesh().surface.material,
+                Material::Shaded(shaded) if shaded.opaque
+            );
+            renderer.scene_shaded_opaque_pipeline((index, stated), (variant, samples))
+        });
         Some(opaque.flatten().unwrap_or(own))
     }
 
