@@ -222,8 +222,10 @@ impl Shared {
                 let losses = state.losses;
                 drop(state);
                 let read = self.file.read(offset, out);
-                if let Err(error) = &read {
-                    self.lose(part, error);
+                if let Err(error) = &read
+                    && self.cache.lose(self, losses)
+                {
+                    log::warn!("media cache: cannot read part {part}: {error}");
                 }
                 state = self.lock();
                 // A file that went away meanwhile gives holes in place of its parts.
@@ -248,16 +250,6 @@ impl Shared {
         state.cursors.advance(offset, len as u64);
         drop(state);
         Ok(len)
-    }
-
-    // The disk does not give a part back, so the network brings the stored parts again.
-    fn lose(&self, part: u64, error: &io::Error) {
-        if !self.lock().stored.contains(part) {
-            return;
-        }
-        log::warn!("media cache: cannot read part {part}: {error}");
-        let lost = self.forget_stored();
-        self.cache.release(self, lost);
     }
 
     fn deliver(self: &Arc<Self>, part: u64, bytes: Arc<[u8]>) {
@@ -336,16 +328,19 @@ impl Shared {
         })
     }
 
-    // Removes the parts on the disk and returns their bytes. Whoever reads the item goes on with
-    // the parts that come again.
-    pub(super) fn forget_stored(&self) -> u64 {
+    // How often the stored parts went away.
+    pub(super) fn losses(&self) -> u64 {
+        self.lock().losses
+    }
+
+    // Removes the parts on the disk. Whoever reads the item goes on with the parts that come
+    // again. The cache calls it under its lock, so it counts the bytes of the same parts.
+    pub(super) fn forget_stored(&self) {
         self.file.discard();
         let mut state = self.lock();
-        let lost = state.stored.bytes();
         state.stored = PartSet::empty(self.grid);
         state.whole = false;
         state.losses += 1;
-        lost
     }
 
     // Tells the readers that the file is whole, if it still is.
