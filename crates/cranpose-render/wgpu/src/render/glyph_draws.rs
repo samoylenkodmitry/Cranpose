@@ -466,6 +466,7 @@ enum GlyphDrawSource {
     },
     Retained {
         run: Rc<CachedGpuTextGlyphRun>,
+        instances: std::ops::Range<u32>,
         viewport: RunViewport,
         aligned: bool,
     },
@@ -500,14 +501,17 @@ pub(crate) struct GlyphDraw<'a> {
     pub(crate) step: GlyphDrawStep<'a>,
 }
 
+pub(crate) struct RetainedGlyphStep<'a> {
+    pub(crate) run: &'a CachedGpuTextGlyphRun,
+    pub(crate) instances: std::ops::Range<u32>,
+    pub(crate) viewport: RunViewport,
+    aligned: bool,
+}
+
 pub(crate) enum GlyphDrawStep<'a> {
     /// A stretch of the shared instances of one kind.
     Shared(std::ops::Range<u32>, GlyphQuads),
-    Retained {
-        run: &'a CachedGpuTextGlyphRun,
-        viewport: RunViewport,
-        aligned: bool,
-    },
+    Retained(RetainedGlyphStep<'a>),
 }
 
 impl GlyphDrawStep<'_> {
@@ -516,8 +520,8 @@ impl GlyphDrawStep<'_> {
     pub(super) fn quads(&self) -> GlyphQuads {
         match *self {
             Self::Shared(_, quads) => quads,
-            Self::Retained { aligned: true, .. } => GlyphQuads::Aligned,
-            Self::Retained { .. } => GlyphQuads::Plain,
+            Self::Retained(RetainedGlyphStep { aligned: true, .. }) => GlyphQuads::Aligned,
+            Self::Retained(_) => GlyphQuads::Plain,
         }
     }
 }
@@ -544,13 +548,15 @@ impl<'a> Iterator for GlyphDraws<'a> {
         let step = match &first.source {
             GlyphDrawSource::Retained {
                 run,
+                instances,
                 viewport,
                 aligned,
-            } => GlyphDrawStep::Retained {
+            } => GlyphDrawStep::Retained(RetainedGlyphStep {
                 run,
+                instances: instances.clone(),
                 viewport: *viewport,
                 aligned: *aligned,
-            },
+            }),
             GlyphDrawSource::Shared {
                 instance_start,
                 instance_count,
@@ -739,10 +745,25 @@ impl GlyphDrawCmd {
         scissor: (u32, u32, u32, u32),
         atlas: Rc<Owned<wgpu::BindGroup>>,
     ) -> Self {
+        let instances = run.span.instances();
+        Self::retained_range((run, instances, viewport, aligned), scissor, atlas)
+    }
+
+    pub(super) fn retained_range(
+        (run, instances, viewport, aligned): (
+            Rc<CachedGpuTextGlyphRun>,
+            std::ops::Range<u32>,
+            ViewportUniformParams,
+            bool,
+        ),
+        scissor: (u32, u32, u32, u32),
+        atlas: Rc<Owned<wgpu::BindGroup>>,
+    ) -> Self {
         Self {
             atlas,
             source: GlyphDrawSource::Retained {
                 run,
+                instances,
                 viewport: RunViewport::Unplaced(viewport),
                 aligned,
             },

@@ -448,6 +448,7 @@ impl TextDraw {
     }
 
     // Hashes the colors of the glyphs: `color` and the paint over it.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn hash_glyph_paint<H: Hasher>(&self, state: &mut H) {
         self.color().render_hash().hash(state);
         self.layer_paint().hash(state);

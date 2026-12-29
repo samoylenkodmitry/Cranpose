@@ -9,7 +9,8 @@
 //! of this very module MODULE stays as it is.
 //!
 //! `cranpose-first-screen-code order MODULE` puts the functions of MODULE that
-//! are alike next to each other, so it compresses better.
+//! are alike next to each other, so it compresses better. A release build
+//! can use `order --strip-names MODULE` to omit debug names from the download.
 //!
 //! `cranpose-first-screen-code early [--per-build] [--cpu CPU_MODULE] DOCUMENT
 //! MODULE [LINKS [PIPELINES]]` makes the page DOCUMENT ask for MODULE, a file in
@@ -30,7 +31,7 @@ use std::{fs, io, path::Path, process::ExitCode, time::Instant};
 
 use cranpose_first_screen_code::{
     Error, FileNames, FirstScreenFiles, Moved, PageModules, mark_blocks, move_branches,
-    order_functions, request_early,
+    order_for_download, order_functions, request_early,
 };
 
 fn main() -> ExitCode {
@@ -38,7 +39,8 @@ fn main() -> ExitCode {
     let done = match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["mark", module, marked] => mark(module, marked),
         ["move", module, marks] => move_unrun(module, marks),
-        ["order", module] => order(module),
+        ["order", module] => order(module, order_functions),
+        ["order", "--strip-names", module] => order(module, order_for_download),
         ["early", ref page @ ..] => match Page::from_arguments(page) {
             Some(page) => early(&page),
             None => return usage(),
@@ -56,7 +58,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: cranpose-first-screen-code mark MODULE MARKED | move MODULE MARKS | order MODULE | early [--per-build] [--cpu CPU_MODULE] DOCUMENT MODULE [LINKS [PIPELINES]]"
+        "usage: cranpose-first-screen-code mark MODULE MARKED | move MODULE MARKS | order [--strip-names] MODULE | early [--per-build] [--cpu CPU_MODULE] DOCUMENT MODULE [LINKS [PIPELINES]]"
     );
     ExitCode::from(2)
 }
@@ -137,9 +139,9 @@ fn move_unrun(module: &str, marks: &str) -> Done {
     }
 }
 
-fn order(module: &str) -> Done {
+fn order(module: &str, arrange: fn(&[u8]) -> Result<Vec<u8>, Error>) -> Done {
     let start = Instant::now();
-    match order_functions(&named(module, fs::read(module))?) {
+    match arrange(&named(module, fs::read(module))?) {
         Ok(ordered) => {
             named(module, fs::write(module, ordered))?;
             let took = start.elapsed().as_secs_f32();

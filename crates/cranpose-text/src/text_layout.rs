@@ -775,6 +775,28 @@ impl TextLayout {
         self.body.glyph_runs(line)
     }
 
+    /// Compact visual fingerprint of `line` (horizontal placement, width,
+    /// stretch, and text length), independent of vertical baseline.
+    #[inline]
+    pub fn line_fingerprint(&self, line: usize) -> u64 {
+        self.body.line_fingerprint(line)
+    }
+
+    /// Whether `line` in this layout places the exact same glyphs, advances,
+    /// offsets, typefaces, sizes, horizontal coordinates, and spacing as
+    /// `other_line` in `other`, apart from vertical baseline position.
+    #[inline]
+    pub fn line_matches_glyphs(&self, line: usize, other: &Self, other_line: usize) -> bool {
+        self.body.line_matches_glyphs(line, &other.body, other_line)
+    }
+
+    /// Whether every glyph's ink stays within its line's vertical band and
+    /// carries no per-glyph positioning offsets.
+    #[inline]
+    pub fn glyphs_stay_within_lines(&self) -> bool {
+        !may_ink_past_lines(&self.body, self.body.ink_reach())
+    }
+
     /// The box of the character at `offset`, across its line: Compose's
     /// `getBoundingBox`. A zero-width box at the caret for an offset with no
     /// character, such as the end of the text.

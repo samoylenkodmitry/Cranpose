@@ -56,6 +56,7 @@ impl<'a, D: DrawAtlasGlyphs> DrawGlyphs<'a> for SolidText<'_, D> {
 fn place_plain_solid_text(
     request: TextRasterRequest<'_>,
     hinting: FontHinting,
+    lines: std::ops::Range<usize>,
     to: &mut impl DrawAtlasGlyphs,
 ) -> bool {
     let Some(paint) = SolidPaint::of(&request.style.span_style, &request, hinting) else {
@@ -64,7 +65,7 @@ fn place_plain_solid_text(
     if paint.color.3 <= 0.0 {
         return true;
     }
-    place_single_paint_glyphs(request.layout, &paint, request.scale, SolidText(to));
+    place_single_paint_glyphs(request.layout, &paint, request.scale, lines, SolidText(to));
     true
 }
 
@@ -89,17 +90,34 @@ pub fn draw_plain_solid_text(
     {
         return false;
     }
-    place_plain_solid_text(request, hinting, to)
+    place_plain_solid_text(request, hinting, 0..request.layout.line_count(), to)
 }
 
 /// Gives `to` each glyph of `request`, its mask hinted as `hinting` says.
 /// Returns false, giving it none, for a text that cannot draw from an atlas:
 /// one in motion, with a gradient, a shadow or a stroke, or in a color font
 /// whose colors the build draws.
+#[inline]
 #[must_use]
 pub fn draw_solid_text(
     request: TextRasterRequest<'_>,
     hinting: FontHinting,
+    to: &mut impl DrawAtlasGlyphs,
+) -> bool {
+    draw_solid_text_lines(request, hinting, 0..request.layout.line_count(), to)
+}
+
+/// Gives `to` each glyph of `lines` from `request`, its mask hinted as
+/// `hinting` says. Returns `false`, giving it none, for a partial line range
+/// of a spanned text or a text that cannot draw from an atlas: one in motion,
+/// with a gradient, a shadow or a stroke, or in a color font whose colors the
+/// build draws.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[must_use]
+pub fn draw_solid_text_lines(
+    request: TextRasterRequest<'_>,
+    hinting: FontHinting,
+    lines: std::ops::Range<usize>,
     to: &mut impl DrawAtlasGlyphs,
 ) -> bool {
     if request.is_degenerate() {
@@ -111,8 +129,14 @@ pub fn draw_solid_text(
     {
         return false;
     }
+    let line_count = request.layout.line_count();
+    let end = lines.end.min(line_count);
+    let start = lines.start.min(end);
     if request.text.is_plain() {
-        return place_plain_solid_text(request, hinting, to);
+        return place_plain_solid_text(request, hinting, start..end, to);
+    }
+    if start != 0 || end != line_count {
+        return false;
     }
     draw_solid_spanned_text(request, hinting, to)
 }
@@ -159,8 +183,9 @@ fn draw_solid_spanned_text(
             None => solid = false,
         },
     );
-    if solid {
-        place_glyphs(request.layout, &paints, request.scale, ColdSolidText(to));
+    if !solid {
+        return false;
     }
-    solid
+    place_glyphs(request.layout, &paints, request.scale, ColdSolidText(to));
+    true
 }
