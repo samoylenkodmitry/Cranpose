@@ -957,6 +957,16 @@ bench page they took 11,943 bytes of wasm. The fork maps the features
 wgpu 30 did, with `shader-primitive-index` read as `primitive-index`. A
 compile-time check keeps the table equal to `ALLOWED_ON_WEB_BACKEND`.
 
+### An encoder shares its first error
+
+An encoder keeps the first error of its commands for `finish` to report, and
+its command buffer keeps the same error for the submission. A pass hands its
+own error to its encoder when it ends. Upstream's copies the error in each of
+these places, and a copy of `CommandEncoderError` can clone every error type of
+wgpu-core. The fork moves the error out of the pass and shares it from the
+encoder on (`EncoderError`), so no error type is cloned. The page of one text
+is 14.6 KB smaller.
+
 ### Ray tracing sits behind the `ray-tracing` feature
 
 wgpu 31 encodes ray tracing passes, and `encode_commands` reaches them and

@@ -25,7 +25,7 @@ mod composed_scopes;
 pub(crate) mod detach;
 mod movable;
 mod movable_owners;
-mod parent_frame;
+mod parent_stack;
 mod pass;
 mod runtime_state;
 mod scope_frame;
@@ -37,8 +37,8 @@ pub use composed_scopes::ComposedScopes;
 use movable::GroupEntry;
 pub(crate) use movable::{MovableLookup, PendingMovable, enable_movable_hooks, movable_retain_key};
 use movable_owners::{DroppedMovable, MovableOwners};
-use parent_frame::{InitialParentFrame, push_root_frame};
-pub(crate) use parent_frame::{ParentAttachMode, ParentFrame};
+use parent_stack::InitialParentFrame;
+pub(crate) use parent_stack::{LentChildren, ParentAttachMode, ParentStack};
 use pass::SlotHostPassGuard;
 pub(crate) use runtime_state::ComposerRuntimeState;
 pub(crate) use scope_frame::ScopeFrame;
@@ -112,7 +112,7 @@ fn reparent_restored_scopes(
 #[derive(Default)]
 pub(crate) struct ComposerStacks {
     slot_hosts: Vec<Rc<SlotsHost>>,
-    parent_stack: Vec<ParentFrame>,
+    parent_stack: ParentStack,
     scope_stack: Vec<ScopeFrame>,
 }
 
@@ -153,7 +153,7 @@ fn recycle_composer_stacks(mut stacks: ComposerStacks) {
         return;
     }
     slot_hosts.clear();
-    parent_stack.clear();
+    parent_stack.spare();
     scope_stack.clear();
     crate::thread_state::try_runtimes(|state| {
         let mut spare = state.spare_composer_stacks.borrow_mut();
@@ -172,7 +172,7 @@ pub(crate) struct ComposerCore {
     slot_hosts: value_slots::SlotHostStack,
     pub(crate) applier: Rc<dyn ApplierHost>,
     pub(crate) runtime: RuntimeHandle,
-    pub(crate) parent_stack: RefCell<Vec<ParentFrame>>,
+    pub(crate) parent_stack: RefCell<ParentStack>,
     pub(crate) subcompose_stack: RefCell<SubcomposeStack>,
     pub(crate) root: Cell<Option<NodeId>>,
     pub(crate) commands: RefCell<PassCommands>,
@@ -267,7 +267,7 @@ impl ComposerCore {
             mut parent_stack,
             scope_stack,
         } = spare_composer_stacks();
-        push_root_frame(&mut parent_stack, root, initial_parent_frame);
+        parent_stack.restart(root, initial_parent_frame);
         Self {
             branch_folds: Rc::clone(&shared_state.branch_folds),
             shared_state,
@@ -353,9 +353,9 @@ impl ComposerCore {
         *applier = parts.applier;
         *runtime = parts.runtime;
         slot_hosts.clear_mut();
-        let parent_stack = parent_stack.get_mut();
-        parent_stack.clear();
-        push_root_frame(parent_stack, parts.root, parts.initial_parent_frame);
+        parent_stack
+            .get_mut()
+            .restart(parts.root, parts.initial_parent_frame);
         subcompose_stack.get_mut().clear();
         root.set(parts.root);
         let commands = commands.get_mut();
@@ -619,14 +619,14 @@ impl Composer {
         self.core.slot_hosts.active_cloned(&self.core.slots)
     }
 
-    pub(crate) fn parent_stack(&self) -> RefMut<'_, Vec<ParentFrame>> {
+    pub(crate) fn parent_stack(&self) -> RefMut<'_, ParentStack> {
         self.core.parent_stack.borrow_mut()
     }
 
     pub(crate) fn current_parent_hint(&self) -> Option<NodeId> {
         let stack = self.core.parent_stack.borrow();
         let stack_hint = stack
-            .last()
+            .top()
             .and_then(|frame| (!frame.synthetic_root).then_some(frame.id));
         stack_hint.or_else(|| self.core.recompose_parent_hint.get())
     }
@@ -640,8 +640,18 @@ impl Composer {
     }
 
     pub(crate) fn queue_command(&self, command: Command) {
+        self.queue_with(|commands| commands.push(command));
+    }
+
+    // Queues that `parent_id` holds the children `expected` from now on, or
+    // keeps those it held, at `None`.
+    pub(crate) fn queue_child_sync(&self, parent_id: NodeId, expected: Option<&[NodeId]>) {
+        self.queue_with(|commands| commands.push_child_sync(parent_id, expected));
+    }
+
+    fn queue_with(&self, push: impl FnOnce(&mut CommandQueue)) {
         let mut commands = self.commands_mut();
-        commands.push(command);
+        push(&mut commands);
         if commands.len() >= COMMAND_FLUSH_THRESHOLD {
             self.core.flush_due.set(true);
         }

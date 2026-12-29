@@ -108,6 +108,24 @@ impl ArenaGeneration {
         self.bindings = bindings;
     }
 
+    // The bytes staged for `table` up to `offset`, with room for `len` more.
+    // A list that outgrows its block and holds a quarter of what the buffer
+    // takes gets the room of the whole buffer: `clear` keeps a list of that
+    // size.
+    fn staged_at(&mut self, table: usize, offset: u64, len: usize) -> &mut Vec<u8> {
+        let staged = &mut self.staged[table];
+        let offset = offset as usize;
+        if staged.capacity() < offset + len {
+            let room = usize::try_from(self.capacities[table]).unwrap_or(0);
+            if staged.len() >= room / 4 {
+                staged.reserve_exact(room.max(offset + len) - staged.len());
+            }
+        }
+        staged.resize(offset, 0);
+        staged.reserve(len);
+        staged
+    }
+
     // Places what `table`'s buffer takes of `tables` at `offset`: staged for
     // the frame's copy, or written where the buffer is mapped.
     pub(super) fn write(
@@ -121,9 +139,7 @@ impl ArenaGeneration {
         self.cursors[table] = offset + len as u64;
         match upload {
             UploadMode::Copied => {
-                let staged = &mut self.staged[table];
-                staged.resize(offset as usize, 0);
-                staged.reserve(len);
+                let staged = self.staged_at(table, offset, len);
                 parts.for_each(|part| staged.extend_from_slice(part));
                 FrameCommandStats::default()
             }
@@ -148,10 +164,7 @@ impl ArenaGeneration {
         }
         match upload {
             UploadMode::Copied => {
-                let staged = &mut self.staged[table];
-                let offset_usize = usize::try_from(offset).expect("arena offset fits usize");
-                staged.resize(offset_usize, 0);
-                staged.reserve(len);
+                let staged = self.staged_at(table, offset, len);
                 for part in parts {
                     if !part.is_empty() {
                         staged.extend_from_slice(part);

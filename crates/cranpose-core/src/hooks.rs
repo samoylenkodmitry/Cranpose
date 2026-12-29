@@ -336,24 +336,21 @@ pub fn derivedStateOf<T: 'static + Clone + PartialEq>(
                     // it read; the next change runs the new closure, which
                     // can hold values the old one did not.
                     Some(derived) if restarted_for(composer, &derived) => {
-                        derived.set_compute(Rc::new(compute));
+                        derived.set_compute(compute);
                         if let Some(scope) = &derivation {
                             scope.keep_reads();
                         }
                         (derived, false)
                     }
                     Some(derived) => {
-                        derived.set_compute(Rc::new(compute));
+                        derived.set_compute(compute);
                         derived.recompute();
                         (derived, false)
                     }
-                    None => {
-                        let compute = Rc::new(compute);
-                        (
-                            DerivedState::new(runtime, compute, derivation.as_ref()),
-                            true,
-                        )
-                    }
+                    None => (
+                        DerivedState::new(runtime, compute, derivation.as_ref()),
+                        true,
+                    ),
                 };
                 let state = derived.state();
                 // A scope keeps the callback its first composition gave

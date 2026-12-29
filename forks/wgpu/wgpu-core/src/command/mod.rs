@@ -120,7 +120,7 @@ use wgt::error::{ErrorType, WebGpuError};
 use thiserror::Error;
 
 pub(crate) struct EncoderErrorState {
-    error: CommandEncoderError,
+    error: EncoderError,
 
     #[cfg(feature = "trace")]
     trace_commands: Option<Vec<Command<PointerReferences>>>,
@@ -135,7 +135,7 @@ pub(crate) struct EncoderErrorState {
 /// these cases there may be commands that could be saved to the trace, but if
 /// the application is that confused about using encoders, it's not clear
 /// whether it's worth the effort to try and preserve the commands.
-fn make_error_state<E: Into<CommandEncoderError>>(error: E) -> CommandEncoderStatus {
+fn make_error_state<E: Into<EncoderError>>(error: E) -> CommandEncoderStatus {
     CommandEncoderStatus::Error(EncoderErrorState {
         error: error.into(),
 
@@ -205,7 +205,7 @@ impl CommandEncoderStatus {
     }
 
     /// Ends the recording and returns its commands, for another encoder.
-    fn take_commands(&mut self) -> Result<Vec<Command<ArcReferences>>, CommandEncoderError> {
+    fn take_commands(&mut self) -> Result<Vec<Command<ArcReferences>>, EncoderError> {
         match self {
             Self::Recording {
                 inner,
@@ -226,7 +226,7 @@ impl CommandEncoderStatus {
     }
 
     /// Records `first` ahead of the commands recorded so far.
-    fn insert_first(&mut self, first: Result<Vec<Command<ArcReferences>>, CommandEncoderError>) {
+    fn insert_first(&mut self, first: Result<Vec<Command<ArcReferences>>, EncoderError>) {
         match (self, first) {
             (
                 Self::Recording {
@@ -294,7 +294,7 @@ impl CommandEncoderStatus {
             }
             // Encoder is ended. Invalidate the encoder, do not record anything,
             // and return an immediate validation error.
-            Self::Finished(_) => Err(self.invalidate(EncoderStateError::Ended)),
+            Self::Finished(_) => Err(self.refuse(EncoderStateError::Ended)),
             Self::Consumed => Err(EncoderStateError::Ended),
             // Encoder is already invalid. Do not record anything, but do not
             // return an immediate validation error.
@@ -317,7 +317,7 @@ impl CommandEncoderStatus {
     /// [ves]: https://www.w3.org/TR/webgpu/#abstract-opdef-validate-the-encoder-state
     fn with_buffer<
         F: FnOnce(&mut CommandBufferMutable) -> Result<(), E>,
-        E: Clone + Into<CommandEncoderError>,
+        E: Into<EncoderError>,
     >(
         &mut self,
         api: EncodingApi,
@@ -340,7 +340,7 @@ impl CommandEncoderStatus {
             }
             // Encoder is ended. Invalidate the encoder, do not record anything,
             // and return an immediate validation error.
-            Self::Finished(_) => Err(self.invalidate(EncoderStateError::Ended)),
+            Self::Finished(_) => Err(self.refuse(EncoderStateError::Ended)),
             Self::Consumed => Err(EncoderStateError::Ended),
             // Encoder is already invalid. Do not record anything, but do not
             // return an immediate validation error.
@@ -390,7 +390,7 @@ impl CommandEncoderStatus {
                 *locked = true;
                 Ok(())
             }
-            Self::Recording { .. } => Err(self.invalidate(EncoderStateError::Locked)),
+            Self::Recording { .. } => Err(self.refuse(EncoderStateError::Locked)),
             Self::Finished(_) | Self::Consumed => {
                 // Attempting to open a pass on a finished encoder raises a
                 // validation error but does not invalidate the encoder. This is
@@ -415,7 +415,7 @@ impl CommandEncoderStatus {
                 *locked = false;
                 Ok(())
             }
-            Self::Recording { .. } => Err(self.invalidate(EncoderStateError::Unlocked)),
+            Self::Recording { .. } => Err(self.refuse(EncoderStateError::Unlocked)),
             Self::Finished(_) | Self::Consumed => Err(EncoderStateError::Ended),
             Self::Error(_) => {
                 // Encoder is already invalid. The error will be reported by
@@ -463,13 +463,24 @@ impl CommandEncoderStatus {
     ///
     /// Since we do not track the state of an invalid encoder, it is not
     /// necessary to unlock an encoder that has been invalidated.
+    fn invalidate(&mut self, err: impl Into<EncoderError>) {
+        self.invalidate_with(err.into());
+    }
+
+    /// Invalidates the encoder with a state error, and returns that error to be
+    /// raised at once.
+    fn refuse(&mut self, err: EncoderStateError) -> EncoderStateError {
+        self.invalidate(err.clone());
+        err
+    }
+
     fn release_anv_clear_tickets(&mut self) {
         if let Self::Recording { inner: data, .. } | Self::Finished(data) = self {
             data.release_anv_clear_tickets();
         }
     }
 
-    fn invalidate<E: Clone + Into<CommandEncoderError>>(&mut self, err: E) -> E {
+    fn invalidate_with(&mut self, error: EncoderError) {
         self.release_anv_clear_tickets();
         #[cfg(feature = "trace")]
         let trace_commands = match self {
@@ -485,14 +496,12 @@ impl CommandEncoderStatus {
             _ => None,
         };
 
-        let enc_err = err.clone().into();
-        api_log!("Invalidating command encoder: {enc_err:?}");
+        api_log!("Invalidating command encoder: {error:?}");
         *self = Self::Error(EncoderErrorState {
-            error: enc_err,
+            error,
             #[cfg(feature = "trace")]
             trace_commands,
         });
-        err
     }
 }
 
@@ -519,7 +528,7 @@ impl<'a> RecordingGuard<'a> {
 
     fn record<
         F: FnOnce(&mut CommandBufferMutable) -> Result<(), E>,
-        E: Clone + Into<CommandEncoderError>,
+        E: Into<EncoderError>,
     >(
         mut self,
         f: F,
@@ -1602,7 +1611,7 @@ impl CommandEncoder {
     fn finish_inner(
         self: &Arc<Self>,
         desc: &wgt::CommandBufferDescriptor<Label>,
-    ) -> (Arc<CommandBuffer>, Option<CommandEncoderError>) {
+    ) -> (Arc<CommandBuffer>, Option<EncoderError>) {
         profiling::scope!("CommandEncoder::finish");
 
         let status = self.data.lock().finish();
@@ -1612,7 +1621,7 @@ impl CommandEncoder {
                 match Self::encode_commands(&self.device, &mut cmd_buf_data) {
                     Ok(()) => Ok(cmd_buf_data),
                     Err(error) => Err(EncoderErrorState {
-                        error,
+                        error: error.into(),
                         #[cfg(feature = "trace")]
                         trace_commands: mem::take(&mut cmd_buf_data.trace_commands),
                     }),
@@ -1642,7 +1651,7 @@ impl CommandEncoder {
                     });
                 }
 
-                if error.is_destroyed_error() {
+                if error.0.is_destroyed_error() {
                     // Errors related to destroyed resources are not reported until the
                     // command buffer is submitted.
                     (make_error_state(error), None)
@@ -1711,7 +1720,7 @@ impl CommandBuffer {
     pub(crate) fn validate_for_submission<E>(
         &self,
         validate: impl FnOnce(&mut CommandBufferMutable) -> Result<(), E>,
-    ) -> Result<Result<(), E>, CommandEncoderError> {
+    ) -> Result<Result<(), E>, EncoderError> {
         use CommandEncoderStatus as St;
         let mut status = self.data.lock();
         match &mut *status {
@@ -1851,8 +1860,8 @@ impl<C: Clone, E: Clone> BasePass<C, E> {
     /// `parent` member of the `ComputePass` or `RenderPass` containing the pass
     /// is taken.
     fn take(&mut self) -> Result<BasePass<C, Infallible>, E> {
-        match self.error.as_ref() {
-            Some(err) => Err(err.clone()),
+        match self.error.take() {
+            Some(err) => Err(err),
             None => Ok(BasePass {
                 label: self.label.clone(),
                 error: None,
@@ -2048,6 +2057,30 @@ impl From<InvalidOrDestroyedResourceError> for CommandEncoderError {
             InvalidOrDestroyedResourceError::InvalidResource(e) => Self::InvalidResource(e),
             InvalidOrDestroyedResourceError::DestroyedResource(e) => Self::DestroyedResource(e),
         }
+    }
+}
+
+/// The first error of an encoder. The encoder's `finish` reports it, and the
+/// submission of its command buffer reports it again.
+#[derive(Clone, Debug, Error)]
+#[error(transparent)]
+pub struct EncoderError(Arc<CommandEncoderError>);
+
+impl EncoderError {
+    fn new(error: CommandEncoderError) -> Self {
+        Self(Arc::new(error))
+    }
+}
+
+impl<E: Into<CommandEncoderError>> From<E> for EncoderError {
+    fn from(error: E) -> Self {
+        Self::new(error.into())
+    }
+}
+
+impl WebGpuError for EncoderError {
+    fn webgpu_error_type(&self) -> ErrorType {
+        self.0.webgpu_error_type()
     }
 }
 
