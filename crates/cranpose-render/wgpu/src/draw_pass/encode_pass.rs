@@ -405,6 +405,9 @@ impl GpuRenderer {
         scratch.arena_draws = prep.arena_draws;
         scratch.meshes = prep.meshes;
         scratch.pipelines = prep.pipelines;
+        // The draws held at the miss point into the glyph commands of this
+        // pass, which the next one starts empty.
+        prep.held.take();
         scratch.held = prep.held;
         scratch.unpainted = prep.unpainted.into_room();
         prep.batches.clear();
