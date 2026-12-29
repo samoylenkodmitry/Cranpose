@@ -210,8 +210,10 @@ impl GlassShadow {
 /// scene-build time (no recomposition per frame).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct GlassDynamics {
-    /// Uses a global color transfer and a white blurred contact light in place of touch glow.
-    pub contact_lighting: bool,
+    /// How strong the white light at the finger is, from 0 to 1. Above 0 the
+    /// touch lights the whole surface and the place under the finger, in place
+    /// of the touch glow.
+    pub contact_light: f32,
     /// Per-frame source mapping. Layered surfaces use this to animate the backdrop
     /// and material independently of the opaque resting fill.
     pub refraction: Option<GlassRefraction>,
@@ -1588,7 +1590,7 @@ impl ResolvedGlass {
         }
         shader.set_float(
             cranpose_ui_graphics::GLASS_CONTACT_LIGHT_UNIFORM,
-            f32::from(dynamics.contact_lighting),
+            dynamics.contact_light.clamp(0.0, 1.0),
         );
         if let Some(black) = self.tint_transmission.filter(|value| value.is_finite()) {
             shader.set_float2(
@@ -1671,8 +1673,7 @@ impl LiquidModifierExt for Modifier {
     ) -> Modifier {
         let colors = crate::theme::liquid_colors();
         let options = cranpose_services::local_accessibility_options().current();
-        let touch = glass.touch;
-        let touched = (touch != GlassTouch::Still).then(|| rememberTouchedGlass());
+        let touched = (glass.touch == GlassTouch::Lift).then(|| rememberTouchedGlass());
         let resolved = if options.reduce_transparency {
             glass.resolve(&colors).without_transparency(&colors)
         } else {
@@ -1682,7 +1683,6 @@ impl LiquidModifierExt for Modifier {
 
         let mut modifier = self;
         if let Some(touched) = &touched
-            && touch == GlassTouch::Lift
             && !options.reduce_motion
         {
             let touched = Rc::clone(touched);
@@ -1812,7 +1812,7 @@ fn cached_glass_layers<T: Clone>(
 fn glass_dynamics_match(a: &GlassDynamics, b: &GlassDynamics) -> bool {
     let bits = |d: &GlassDynamics| {
         let GlassDynamics {
-            contact_lighting,
+            contact_light,
             refraction,
             shadow,
             ring_shadow,
@@ -1831,7 +1831,7 @@ fn glass_dynamics_match(a: &GlassDynamics, b: &GlassDynamics) -> bool {
         } = d;
         (
             (
-                *contact_lighting,
+                contact_light.to_bits(),
                 ring_shadow.map(|(ring, width)| (shadow_bits(ring), width.to_bits())),
                 tint_crossfade.map(|(Color(r, g, b, a), p)| [r, g, b, a, p].map(f32::to_bits)),
             ),
