@@ -272,16 +272,20 @@ impl<'a> RunGlyphs<'a> {
         if cluster_shift == 0 {
             return self == other;
         }
-        match (self, other) {
-            (Self::Packed(a), Self::Packed(b)) => {
-                a.len() == b.len()
-                    && a.iter().zip(b.iter()).all(|(ga, gb)| {
-                        ((ga.compact.0 ^ gb.compact.0) & 0x7FFF_FFFF) == 0
-                            && i64::from(ga.cluster) - i64::from(gb.cluster) == cluster_shift
-                    })
-            }
-            _ => false,
+        let (Self::Packed(a), Self::Packed(b)) = (self, other) else {
+            return false;
+        };
+        if a.len() != b.len() {
+            return false;
         }
+        for i in 0..a.len() {
+            if ((a[i].compact.0 ^ b[i].compact.0) & 0x7FFF_FFFF) != 0
+                || i64::from(a[i].cluster) - i64::from(b[i].cluster) != cluster_shift
+            {
+                return false;
+            }
+        }
+        true
     }
 
     fn slice(self, range: Range<usize>) -> Self {
@@ -426,6 +430,7 @@ impl LaidGlyphs {
     }
 
     // The glyphs of `range`.
+    #[inline]
     pub(crate) fn run(&self, range: Range<usize>) -> RunGlyphs<'_> {
         self.all().slice(range)
     }

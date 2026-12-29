@@ -1273,7 +1273,7 @@ impl GpuRenderer {
                     pass.draw(0..GLYPH_QUAD_CORNERS, instances);
                 }
                 GlyphDrawStep::Retained(step) => {
-                    let Some(retained_slot) = step.viewport.placed_slot() else {
+                    let RunViewport::Placed(retained_slot) = step.viewport else {
                         return Err("a retained glyph run drawn outside a placed batch".to_string());
                     };
                     shared_bound = None;
@@ -1389,7 +1389,7 @@ mod plain_glyph_chunks;
 mod stage_telemetry;
 pub(crate) use glyph_draws::{
     GlyphDrawCmd, GlyphDrawStep, GlyphDraws, GlyphInstances, GlyphKind, GlyphQuads, GlyphQuadsSet,
-    SharedGlyphs, defer_retained_glyph_runs, group_glyph_kinds,
+    RunViewport, SharedGlyphs, defer_retained_glyph_runs, group_glyph_kinds,
 };
 pub(crate) use glyph_instance::GlyphInstance;
 #[cfg(not(target_arch = "wasm32"))]

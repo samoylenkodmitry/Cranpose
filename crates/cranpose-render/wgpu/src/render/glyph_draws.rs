@@ -468,43 +468,19 @@ enum GlyphDrawSource {
         run: Rc<CachedGpuTextGlyphRun>,
         instances: std::ops::Range<u32>,
         viewport: RunViewport,
+        aligned: bool,
     },
 }
 
 // The viewport uniform a retained run draws under. Its depth is the depth
 // of the glyph batch the run lands in, as for the batch's shared quads, so
 // the opaque interiors laid down before the batch's place cannot hide it.
-// Carries `aligned` inside its alignment padding so `GlyphDrawCmd` keeps its
-// size unchanged.
 #[derive(Clone, Copy)]
 pub(crate) enum RunViewport {
     // The viewport the run's quads sit in, before its batch is placed.
-    Unplaced {
-        params: ViewportUniformParams,
-        aligned: bool,
-    },
+    Unplaced(ViewportUniformParams),
     // The slot claimed for it at its batch's place.
-    Placed {
-        slot: usize,
-        aligned: bool,
-    },
-}
-
-impl RunViewport {
-    #[inline]
-    fn aligned(self) -> bool {
-        match self {
-            Self::Unplaced { aligned, .. } | Self::Placed { aligned, .. } => aligned,
-        }
-    }
-
-    #[inline]
-    pub(super) fn placed_slot(self) -> Option<usize> {
-        match self {
-            Self::Placed { slot, .. } => Some(slot),
-            Self::Unplaced { .. } => None,
-        }
-    }
+    Placed(usize),
 }
 
 #[derive(Clone)]
@@ -529,6 +505,7 @@ pub(crate) struct RetainedGlyphStep<'a> {
     pub(crate) run: &'a CachedGpuTextGlyphRun,
     pub(crate) instances: std::ops::Range<u32>,
     pub(crate) viewport: RunViewport,
+    aligned: bool,
 }
 
 pub(crate) enum GlyphDrawStep<'a> {
@@ -543,9 +520,7 @@ impl GlyphDrawStep<'_> {
     pub(super) fn quads(&self) -> GlyphQuads {
         match *self {
             Self::Shared(_, quads) => quads,
-            Self::Retained(RetainedGlyphStep { viewport, .. }) if viewport.aligned() => {
-                GlyphQuads::Aligned
-            }
+            Self::Retained(RetainedGlyphStep { aligned: true, .. }) => GlyphQuads::Aligned,
             Self::Retained(_) => GlyphQuads::Plain,
         }
     }
@@ -575,10 +550,12 @@ impl<'a> Iterator for GlyphDraws<'a> {
                 run,
                 instances,
                 viewport,
+                aligned,
             } => GlyphDrawStep::Retained(RetainedGlyphStep {
                 run,
                 instances: instances.clone(),
                 viewport: *viewport,
+                aligned: *aligned,
             }),
             GlyphDrawSource::Shared {
                 instance_start,
@@ -738,8 +715,8 @@ impl GlyphDrawCmd {
     pub(super) fn quads(&self) -> GlyphQuads {
         match &self.source {
             GlyphDrawSource::Shared { quads, .. } => *quads,
-            GlyphDrawSource::Retained { viewport, .. } if viewport.aligned() => GlyphQuads::Aligned,
-            GlyphDrawSource::Retained { .. } => GlyphQuads::Plain,
+            GlyphDrawSource::Retained { aligned: true, .. } => GlyphQuads::Aligned,
+            GlyphDrawSource::Retained { aligned: false, .. } => GlyphQuads::Plain,
         }
     }
 
@@ -787,10 +764,8 @@ impl GlyphDrawCmd {
             source: GlyphDrawSource::Retained {
                 run,
                 instances,
-                viewport: RunViewport::Unplaced {
-                    params: viewport,
-                    aligned,
-                },
+                viewport: RunViewport::Unplaced(viewport),
+                aligned,
             },
             scissor: Some(scissor),
             bounds: scissor,
@@ -806,7 +781,7 @@ impl GlyphDrawCmd {
         pipelines: &RendererPipelines,
     ) {
         if let GlyphDrawSource::Retained { viewport, .. } = &mut self.source
-            && let RunViewport::Unplaced { params, aligned } = *viewport
+            && let RunViewport::Unplaced(params) = *viewport
         {
             let params = match depth_base {
                 Some(depth_base) => ViewportUniformParams {
@@ -815,10 +790,7 @@ impl GlyphDrawCmd {
                 },
                 None => params,
             };
-            *viewport = RunViewport::Placed {
-                slot: uniforms.claim_viewport(pipelines, params),
-                aligned,
-            };
+            *viewport = RunViewport::Placed(uniforms.claim_viewport(pipelines, params));
         }
     }
 

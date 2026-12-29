@@ -471,6 +471,28 @@ impl LayoutBody {
         )
     }
 
+    // Compact visual fingerprint of `line` (horizontal placement, text length,
+    // run widths, glyph counts, and space counts), ignoring vertical baseline
+    // so shifted suffixes still match across consecutive frames.
+    pub(crate) fn line_fingerprint(&self, line: usize) -> u64 {
+        if line >= self.lines.len() {
+            return 0;
+        }
+        let l = self.line(line);
+        let runs = self.line_runs(line);
+        let mut h = u64::from(l.left.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ u64::from(l.width.to_bits()).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+            ^ (l.text.range().len() as u64).wrapping_mul(0x94D0_49BB_1331_11EB)
+            ^ (runs.len() as u64);
+        for r in runs.iter() {
+            h = h.rotate_left(13)
+                ^ u64::from(r.width.to_bits())
+                ^ (r.glyphs.range().len() as u64)
+                ^ u64::from(r.spaces).rotate_left(24);
+        }
+        h
+    }
+
     // Whether `line` in `self` and `other_line` in `other` place identical
     // glyphs, advances, offsets, typefaces, sizes, horizontal geometry, and
     // spacing, apart from vertical baseline position.
@@ -498,16 +520,21 @@ impl LayoutBody {
         if a_runs.len() != b_runs.len() {
             return false;
         }
-        a_runs.iter().zip(b_runs.iter()).all(|(ra, rb)| {
+        for i in 0..a_runs.len() {
+            let (ra, rb) = (&a_runs[i], &b_runs[i]);
             let ga = ra.glyphs.range();
             let gb = rb.glyphs.range();
-            run_matches_geometry(ra, rb)
-                && ga.len() == gb.len()
-                && self.glyphs.run(ga).matches_visual(
+            if !run_matches_geometry(ra, rb)
+                || ga.len() != gb.len()
+                || !self.glyphs.run(ga).matches_visual(
                     other.glyphs.run(gb),
                     ra.text.start() as i64 - rb.text.start() as i64,
                 )
-        })
+            {
+                return false;
+            }
+        }
+        true
     }
 
     #[inline]
