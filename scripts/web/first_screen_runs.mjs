@@ -26,7 +26,8 @@ async function withTries(name, run) {
 // The viewports a first screen is recorded at: a phone's, with its user
 // agent, and a desktop's window on a dense screen and on a plain one. An app may
 // smooth its edges with other pipelines on a plain screen. The density of 1.5 is
-// nearest to those from 1 to 1.7.
+// nearest to those from 1 to 1.7. Each run has a size of its own: the app and the
+// page's script pick the framework's pipelines by size alone.
 const viewports = ([phone = "", desktop = "", desktopGl = desktop]) => [
     {
         width: 412, height: 915, deviceScaleFactor: 2.625, mobile: true,
@@ -35,7 +36,7 @@ const viewports = ([phone = "", desktop = "", desktopGl = desktop]) => [
         glQuery: phone,
     },
     { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false, query: desktop, glQuery: desktopGl },
-    { width: 1280, height: 800, deviceScaleFactor: 1.5, mobile: false, query: desktop, glQuery: desktopGl },
+    { width: 1366, height: 768, deviceScaleFactor: 1.5, mobile: false, query: desktop, glQuery: desktopGl },
 ];
 
 // Serves the built site in SITE and opens SITE/PAGE once for each run, with
