@@ -156,12 +156,14 @@ impl GpuRenderer {
         if !stated && !kept.preserves_alpha() {
             return None;
         }
+        let compiler = self.effect_renderer.compiler();
         kept.pipeline(variant as usize, samples).if_ready(
             (
                 &self.pipelines.recorder,
-                &self.pipelines.compiler,
+                compiler,
                 self.pipelines.adapter_backend,
             ),
+            compiler.spare_lane(&self.device)?,
             || {
                 crate::scene_pass::shaded_pipeline_job(
                     &self.device,

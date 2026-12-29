@@ -263,17 +263,24 @@ impl PipelineCompiler {
         }
     }
 
-    // How many builds run beside the page's frames at once. None where one
-    // holds the browser's GPU process: a fence behind each paces those. Until
-    // a WebGPU browser compiles in the background, each holds the page.
-    fn builds_at_once(&self, device: &wgpu::Device) -> Option<usize> {
-        let holds_page = self.is_webgpu && !self.compiling_in_background.get();
-        if holds_page || device.serializes_background_compiles() {
-            Some(1)
-        } else if self.is_webgpu || device.has_parallel_shader_compile() {
-            Some(MAX_PARALLEL_BUILDS)
+    // Whether the page's frames wait for a build: on WebGL without parallel
+    // compile, and until a WebGPU browser compiles in the background.
+    pub(super) fn build_holds_page(&self, device: &wgpu::Device) -> bool {
+        if self.is_webgpu {
+            !self.compiling_in_background.get()
         } else {
-            None
+            !device.has_parallel_shader_compile()
+        }
+    }
+
+    // How many builds run beside the page's frames at once. None where one
+    // holds the browser's GPU process: a fence behind each paces those.
+    fn builds_at_once(&self, device: &wgpu::Device) -> Option<usize> {
+        let holds_page = self.build_holds_page(device);
+        if self.is_webgpu && (holds_page || device.serializes_background_compiles()) {
+            Some(1)
+        } else {
+            (!holds_page).then_some(MAX_PARALLEL_BUILDS)
         }
     }
 

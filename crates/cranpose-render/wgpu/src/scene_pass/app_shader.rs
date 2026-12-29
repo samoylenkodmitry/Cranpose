@@ -147,29 +147,31 @@ impl ShaderPipeline {
     }
 
     // The pipeline once built, for a draw that looks the same without it. No
-    // frame waits for a missing one, which is queued behind all others.
+    // frame waits for a missing one, which is queued on `lane`.
     pub(crate) fn if_ready<J>(
         &self,
         (recorder, compiler, backend): (&PipelineRecorder, &PipelineCompiler, wgpu::Backend),
+        lane: CompileLane,
         job: impl FnOnce() -> J,
     ) -> Option<&wgpu::RenderPipeline>
     where
         J: FnOnce() -> Option<wgpu::RenderPipeline> + CompilerSend + 'static,
     {
         use crate::pipeline_compiler::QueueState;
-        let built = self.resource.get().or_else(|| {
-            match compiler.warm_queue_state(self.queued_epoch.get()) {
-                QueueState::BuildInline => Some(self.resource.for_draw(recorder, backend, job())),
-                QueueState::InFlight => None,
-                QueueState::Enqueue => {
-                    let assigned =
-                        self.resource
-                            .queue(compiler, CompileLane::WarmUp, backend, job());
-                    self.queued_epoch.set(assigned);
-                    None
-                }
-            }
-        });
+        let built =
+            self.resource
+                .get()
+                .or_else(|| match compiler.queue_state(self.queued_epoch.get()) {
+                    QueueState::BuildInline => {
+                        Some(self.resource.for_draw(recorder, backend, job()))
+                    }
+                    QueueState::InFlight => None,
+                    QueueState::Enqueue => {
+                        let assigned = self.resource.queue(compiler, lane, backend, job());
+                        self.queued_epoch.set(assigned);
+                        None
+                    }
+                });
         built?.as_ref().filter(|pipeline| {
             !compiler.holds_pipeline(self.resource.slot_addr()) && pipeline.is_ready()
         })
