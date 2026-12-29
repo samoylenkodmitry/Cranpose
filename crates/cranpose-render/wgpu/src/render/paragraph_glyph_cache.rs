@@ -37,6 +37,7 @@ use crate::{glyph_run_arena::GlyphRunArena, gpu_stats::FrameStats, scene::TextDr
 
 const MAX_RETAINED_PARAGRAPHS: usize = 8;
 const SEEN_MULTILINE_SLOTS: usize = 256;
+const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
 
 struct RetainedParagraph {
     node_id: NodeId,
@@ -137,7 +138,7 @@ pub(super) enum ParagraphEmitOutcome {
 }
 
 pub(super) struct ParagraphGlyphCache {
-    seen_multiline: Option<RecentHashes<4>>,
+    seen_multiline: RecentHashes<4>,
     entries: [Option<RetainedParagraph>; MAX_RETAINED_PARAGRAPHS],
     matches: Vec<u8>,
 }
@@ -183,7 +184,7 @@ impl ParagraphGlyphCache {
     pub(super) fn new() -> Self {
         const EMPTY: Option<RetainedParagraph> = None;
         Self {
-            seen_multiline: None,
+            seen_multiline: RecentHashes::new(SEEN_MULTILINE_SLOTS),
             entries: [EMPTY; MAX_RETAINED_PARAGRAPHS],
             matches: Vec::new(),
         }
@@ -193,12 +194,6 @@ impl ParagraphGlyphCache {
         for slot in &mut self.entries {
             *slot = None;
         }
-    }
-
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
-    fn seen_mut(&mut self) -> &mut RecentHashes<4> {
-        self.seen_multiline
-            .get_or_insert_with(|| RecentHashes::new(SEEN_MULTILINE_SLOTS))
     }
 
     fn probe_admits(
@@ -212,21 +207,23 @@ impl ParagraphGlyphCache {
         if count == 0 {
             return false;
         }
-        let samples = [0, count / 2, count - 1];
         let prev_tag = mix64(frame.wrapping_sub(1));
         let curr_tag = mix64(frame);
         let node_paint = mix64(node_id.0 as u64) ^ paint_hash.rotate_left(17);
-        let seen = self.seen_mut();
         let mut hits = 0u8;
-        for (slot, &line) in samples.iter().enumerate() {
+        for slot in 0..3usize {
+            let line = match slot {
+                0 => 0,
+                1 => count / 2,
+                _ => count - 1,
+            };
             let base = node_paint ^ mix64(layout.line_fingerprint(line) ^ (slot as u64));
-            if seen.contains(base ^ prev_tag) {
+            if self.seen_multiline.contains(base ^ prev_tag) {
                 hits += 1;
             }
-            seen.put(base ^ curr_tag);
+            self.seen_multiline.put(base ^ curr_tag);
         }
-        let need = if count <= 2 { 1 } else { 2 };
-        hits >= need
+        hits >= if count <= 2 { 1 } else { 2 }
     }
 
     pub(super) fn begin_frame(&mut self, frame: u64, atlas_generation: u64, evacuating: &[u64]) {
@@ -255,8 +252,7 @@ impl ParagraphGlyphCache {
             || node_id.0 >= MAX_INDEXED_NODE_ID
             || self
                 .seen_multiline
-                .as_ref()
-                .is_some_and(|s| s.contains(cooldown_tag(node_id, stage.frame >> 5)))
+                .contains(cooldown_tag(node_id, stage.frame >> 5))
         {
             return ParagraphEmitOutcome::Fallback;
         }
@@ -318,9 +314,9 @@ impl ParagraphGlyphCache {
             if !ever_matched {
                 self.entries[i] = None;
                 let epoch = stage.frame >> 5;
-                let seen = self.seen_mut();
-                seen.put(cooldown_tag(node_id, epoch));
-                seen.put(cooldown_tag(node_id, epoch.wrapping_add(1)));
+                self.seen_multiline.put(cooldown_tag(node_id, epoch));
+                self.seen_multiline
+                    .put(cooldown_tag(node_id, epoch.wrapping_add(1)));
                 return ParagraphEmitOutcome::Fallback;
             }
         }
@@ -589,12 +585,12 @@ fn emit_changed_lines(
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn mix64(x: u64) -> u64 {
-    let x = x.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    (x ^ (x >> 32)).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+    let x = x.wrapping_mul(MIX);
+    (x ^ (x >> 32)).wrapping_mul(MIX)
 }
 
 fn cooldown_tag(node_id: NodeId, epoch: u64) -> u64 {
-    mix64((node_id.0 as u64) ^ 0xA5A5_5A5A_D3C3_B2A1) ^ mix64(epoch ^ 0x517C_C1B7_2722_0A95)
+    mix64((node_id.0 as u64) ^ 1) ^ mix64(epoch ^ 2)
 }
 
 fn paragraph_paint_hash(text_draw: &TextDraw, text_scale: f32, atlas_generation: u64) -> u64 {

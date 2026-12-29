@@ -775,8 +775,8 @@ impl TextLayout {
         self.body.glyph_runs(line)
     }
 
-    /// Compact visual fingerprint of `line` (horizontal placement, run widths,
-    /// glyph counts, and space counts), independent of vertical baseline.
+    /// Compact visual fingerprint of `line` (horizontal placement, width,
+    /// stretch, and text length), independent of vertical baseline.
     #[inline]
     pub fn line_fingerprint(&self, line: usize) -> u64 {
         self.body.line_fingerprint(line)

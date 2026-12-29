@@ -471,26 +471,17 @@ impl LayoutBody {
         )
     }
 
-    // Compact visual fingerprint of `line` (horizontal placement, text length,
-    // run widths, glyph counts, and space counts), ignoring vertical baseline
-    // so shifted suffixes still match across consecutive frames.
+    // Compact visual fingerprint of `line` (horizontal placement, width,
+    // stretch, and text byte length), ignoring vertical baseline so shifted
+    // suffixes still match across consecutive frames.
     pub(crate) fn line_fingerprint(&self, line: usize) -> u64 {
         if line >= self.lines.len() {
             return 0;
         }
         let l = self.line(line);
-        let runs = self.line_runs(line);
-        let mut h = u64::from(l.left.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            ^ u64::from(l.width.to_bits()).wrapping_mul(0xBF58_476D_1CE4_E5B9)
-            ^ (l.text.range().len() as u64).wrapping_mul(0x94D0_49BB_1331_11EB)
-            ^ (runs.len() as u64);
-        for r in runs.iter() {
-            h = h.rotate_left(13)
-                ^ u64::from(r.width.to_bits())
-                ^ (r.glyphs.range().len() as u64)
-                ^ u64::from(r.spaces).rotate_left(24);
-        }
-        h
+        let a = u64::from(l.left.to_bits()) | (u64::from(l.width.to_bits()) << 32);
+        let b = u64::from(l.stretch.to_bits()) | ((l.text.range().len() as u64) << 32);
+        a.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ b.rotate_left(17)
     }
 
     // Whether `line` in `self` and `other_line` in `other` place identical
