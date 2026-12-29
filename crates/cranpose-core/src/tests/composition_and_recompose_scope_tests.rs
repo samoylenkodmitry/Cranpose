@@ -3495,7 +3495,7 @@ fn subcompose_slot_root_level_scopes_keep_container_parent_hint() {
         !scopes.is_empty(),
         "subcompose_slot must record scopes for later scoped recomposition"
     );
-    for scope in &scopes {
+    for scope in scopes.iter() {
         assert_eq!(
             scope.parent_hint(),
             Some(container_id),
@@ -3523,14 +3523,14 @@ fn secondary_host_reset_deactivates_all_owned_scopes() {
         })
         .expect("subcompose secondary host");
     assert!(!scopes.is_empty());
-    for scope in &scopes {
+    for scope in scopes.iter() {
         assert!(scope.is_active());
         scope.invalidate();
     }
 
     secondary_host.reset().expect("reset secondary host");
 
-    for scope in &scopes {
+    for scope in scopes.iter() {
         assert!(
             !scope.is_active(),
             "host reset must deactivate scopes that survive through queued references",

@@ -171,6 +171,7 @@ pub(crate) struct RuntimeThreadState {
     pub(crate) current_composer: RefCell<Option<Rc<ComposerCore>>>,
     pub(crate) spare_commands: RefCell<Vec<PassCommands>>,
     pub(crate) spare_composer_stacks: RefCell<Vec<crate::composer::ComposerStacks>>,
+    pub(crate) spare_composed_scopes: RefCell<Vec<Vec<crate::RecomposeScope>>>,
     // Slot writer states between passes, which the hosts on the thread
     // share: a state per host would hold as much for each item of a lazy
     // list as for the root. Up to two spare states chain via `next_spare`.
@@ -220,6 +221,7 @@ impl RuntimeThreadState {
             current_composer: RefCell::new(None),
             spare_commands: RefCell::new(Vec::new()),
             spare_composer_stacks: RefCell::new(Vec::new()),
+            spare_composed_scopes: RefCell::new(Vec::new()),
             spare_write_states: Cell::new(None),
             spare_tails: crate::slot::SpareTails::new(),
             bridges: RefCell::new(fixed_hash_map()),
@@ -264,6 +266,7 @@ impl RuntimeThreadState {
             current_composer,
             spare_commands,
             spare_composer_stacks,
+            spare_composed_scopes,
             spare_write_states,
             spare_tails,
             bridges,
@@ -300,6 +303,7 @@ impl RuntimeThreadState {
         swap_values(current_composer, &other.current_composer);
         swap_values(spare_commands, &other.spare_commands);
         swap_values(spare_composer_stacks, &other.spare_composer_stacks);
+        swap_values(spare_composed_scopes, &other.spare_composed_scopes);
         spare_write_states.swap(&other.spare_write_states);
         spare_tails.swap(&other.spare_tails);
         swap_values(bridges, &other.bridges);
