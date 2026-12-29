@@ -353525,6 +353525,538 @@
      }
     }
    }
+  },
+  {
+   "file": "runs/2026-12-29-browser-009708f39-EVR-AL00-\u00b7-Chrome-159.json",
+   "kind": "browser",
+   "started_at": "2026-12-29T08:30:35+00:00",
+   "device": "EVR-AL00 \u00b7 Chrome 159",
+   "main": "009708f39578b22607f64e2c5f88caef7f421d3f",
+   "release": null,
+   "subjects": [
+    {
+     "name": "cranpose",
+     "label": "Cranpose 0.35.0 main 009708f39",
+     "source": "benchmarks/compose-vs-cranpose/cranpose-app/src/screens/gauntlet.rs"
+    },
+    {
+     "name": "compose",
+     "label": "Compose Multiplatform 1.13.0",
+     "source": "benchmarks/compose-vs-cranpose/shared-compose/dev/perfcompare/compose/Gauntlet.kt"
+    },
+    {
+     "name": "flutter",
+     "label": "Flutter 3.51.0-1.0.pre-69",
+     "source": "benchmarks/compose-vs-cranpose/flutter-app/lib/main.dart"
+    },
+    {
+     "name": "egui",
+     "label": "egui 0.38.0",
+     "source": "benchmarks/compose-vs-cranpose/egui-app/src/lib.rs"
+    },
+    {
+     "name": "slint",
+     "label": "Slint 1.19.1",
+     "source": "benchmarks/compose-vs-cranpose/slint-app/ui/gauntlet.slint"
+    },
+    {
+     "name": "iced",
+     "label": "iced 0.14.0",
+     "source": "benchmarks/compose-vs-cranpose/iced-app/src/lib.rs"
+    },
+    {
+     "name": "dioxus",
+     "label": "Dioxus 0.7.10",
+     "source": "benchmarks/compose-vs-cranpose/dioxus-app/src/main.rs"
+    },
+    {
+     "name": "avalonia",
+     "label": "Avalonia 12.2.1",
+     "source": "benchmarks/compose-vs-cranpose/avalonia-app/Gauntlet.cs"
+    },
+    {
+     "name": "web",
+     "label": "Web Chrome 159.0.8154.112",
+     "source": "benchmarks/compose-vs-cranpose/web-app/src/gauntlet.ts"
+    }
+   ],
+   "duration_s": 1263,
+   "protocol": {
+    "run_s": 10.0,
+    "starts": [
+     "first",
+     "second"
+    ],
+    "rounds": 1,
+    "present_clock": 2,
+    "written_back": true,
+    "first_frame_reader": 5,
+    "page_files": "gzip"
+   },
+   "scenarios": {
+    "gauntlet": {
+     "legs": 16,
+     "app_bytes": {
+      "cranpose": 11393733,
+      "compose": 13011309,
+      "flutter": 43625762,
+      "egui": 4814353,
+      "slint": 5517676,
+      "iced": 9534162,
+      "dioxus": 2032026,
+      "avalonia": 53191278,
+      "web": 1335508
+     },
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose": {
+         "fps": 50.1,
+         "first_frame_s": 1.6874971620272845,
+         "cpu_ms_per_frame": 50.89820359281437,
+         "cpu_mcycles_per_frame": 75.55870338519964,
+         "cpu_cores": 2.5197628458509618,
+         "janky_pct": 1.0,
+         "ram_mb": 407.6796875,
+         "gpu_ram_mb": 78.01171875,
+         "cpu_mhz": 1637.0666666666668,
+         "gpu_mhz": 235.6
+        },
+        "compose": {
+         "fps": 4.6,
+         "first_frame_s": 2.8249565299483947,
+         "cpu_ms_per_frame": 488.04347826086956,
+         "cpu_mcycles_per_frame": 1080.0414087332588,
+         "cpu_cores": 2.222772277232847,
+         "janky_pct": 97.77777777777777,
+         "ram_mb": 688.30859375,
+         "gpu_ram_mb": 129.21484375,
+         "cpu_mhz": 2588.0,
+         "gpu_mhz": 148.2
+        },
+        "flutter": {
+         "fps": 19.2,
+         "first_frame_s": 2.8523742289980873,
+         "cpu_ms_per_frame": 154.89583333333334,
+         "cpu_mcycles_per_frame": 343.8458936815601,
+         "cpu_cores": 2.9474727453018903,
+         "janky_pct": 96.33507853403141,
+         "ram_mb": 588.6796875,
+         "gpu_ram_mb": 102.35546875,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 139.0
+        },
+        "egui": {
+         "fps": 48.2,
+         "first_frame_s": 1.507126305019483,
+         "cpu_ms_per_frame": 52.904564315352694,
+         "cpu_mcycles_per_frame": 88.70321341095176,
+         "cpu_cores": 2.534791252485676,
+         "janky_pct": 6.860706860706861,
+         "ram_mb": 398.3779296875,
+         "gpu_ram_mb": 84.4609375,
+         "cpu_mhz": 1809.2857142857142,
+         "gpu_mhz": 257.2857142857143
+        },
+        "slint": {
+         "fps": 7.1,
+         "first_frame_s": 3.7983736890018918,
+         "cpu_ms_per_frame": 302.11267605633805,
+         "cpu_mcycles_per_frame": 497.28987853190546,
+         "cpu_cores": 2.115384615393844,
+         "janky_pct": 97.14285714285714,
+         "ram_mb": 444.6416015625,
+         "gpu_ram_mb": 96.125,
+         "cpu_mhz": 2132.9333333333334,
+         "gpu_mhz": 185.0
+        },
+        "iced": {},
+        "dioxus": {
+         "fps": 19.5,
+         "first_frame_s": 3.6422142980154604,
+         "cpu_ms_per_frame": 136.30769230769232,
+         "cpu_mcycles_per_frame": 242.85462149547715,
+         "cpu_cores": 2.6238894373137,
+         "janky_pct": 77.83505154639175,
+         "ram_mb": 321.7998046875,
+         "gpu_ram_mb": 96.32421875,
+         "cpu_mhz": 2067.4666666666667,
+         "gpu_mhz": 194.2
+        },
+        "avalonia": {
+         "fps": 2.7,
+         "first_frame_s": 4.632750748016406,
+         "cpu_ms_per_frame": 870.7407407407408,
+         "cpu_mcycles_per_frame": 1865.94858647006,
+         "cpu_cores": 2.327722772269179,
+         "janky_pct": 96.15384615384616,
+         "ram_mb": 608.255859375,
+         "gpu_ram_mb": 123.890625,
+         "cpu_mhz": 2474.3333333333335,
+         "gpu_mhz": 212.6
+        },
+        "web": {
+         "fps": 28.9,
+         "first_frame_s": 1.539317929011304,
+         "cpu_ms_per_frame": 111.55709342560554,
+         "cpu_mcycles_per_frame": 189.9509910466486,
+         "cpu_cores": 3.1763546797956694,
+         "janky_pct": 62.5,
+         "ram_mb": 495.3046875,
+         "gpu_ram_mb": 118.1796875,
+         "cpu_mhz": 1883.4666666666667,
+         "gpu_mhz": 208.0
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "iced": "the page failed: PERF error Uncaught RuntimeError: unreachable (PERF console.error: %cERROR%c /Users/dmitriisamoilenko/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/wgpu-hal-27.0.4/src/gles/device.rs:201%c \tShader compilation failed: 0:165: S0032: no default precision defined for variable 've"
+       },
+       "disturbed": [],
+       "confirmed": []
+      },
+      "second": {
+       "summary": {
+        "cranpose": {
+         "fps": 53.0,
+         "first_frame_s": 1.2256190339685418,
+         "cpu_ms_per_frame": 44.16981132075472,
+         "cpu_mcycles_per_frame": 60.521525251291976,
+         "cpu_cores": 2.315529179033862,
+         "janky_pct": 0.1890359168241966,
+         "ram_mb": 401.0302734375,
+         "gpu_ram_mb": 87.5546875,
+         "cpu_mhz": 1580.5714285714287,
+         "gpu_mhz": 257.2857142857143
+        },
+        "compose": {
+         "fps": 5.3,
+         "first_frame_s": 1.7880304839927703,
+         "cpu_ms_per_frame": 370.9433962264151,
+         "cpu_mcycles_per_frame": 685.261142361526,
+         "cpu_cores": 1.942687747036467,
+         "janky_pct": 96.15384615384616,
+         "ram_mb": 651.79296875,
+         "gpu_ram_mb": 128.4765625,
+         "cpu_mhz": 1900.1333333333332,
+         "gpu_mhz": 166.6
+        },
+        "flutter": {
+         "fps": 24.0,
+         "first_frame_s": 2.0399809969821945,
+         "cpu_ms_per_frame": 117.95833333333333,
+         "cpu_mcycles_per_frame": 261.2015719962849,
+         "cpu_cores": 2.8029702970361643,
+         "janky_pct": 90.7949790794979,
+         "ram_mb": 697.791015625,
+         "gpu_ram_mb": 103.8046875,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 226.4
+        },
+        "egui": {
+         "fps": 50.3,
+         "first_frame_s": 1.1546820319490507,
+         "cpu_ms_per_frame": 44.87077534791253,
+         "cpu_mcycles_per_frame": 71.25048427260272,
+         "cpu_cores": 2.2258382643095134,
+         "janky_pct": 6.573705179282869,
+         "ram_mb": 407.6728515625,
+         "gpu_ram_mb": 81.4453125,
+         "cpu_mhz": 1669.7142857142858,
+         "gpu_mhz": 272.0714285714286
+        },
+        "slint": {
+         "fps": 9.4,
+         "first_frame_s": 1.6485325410030782,
+         "cpu_ms_per_frame": 245.53191489361703,
+         "cpu_mcycles_per_frame": 402.06345812653774,
+         "cpu_cores": 2.2761341222848324,
+         "janky_pct": 98.9247311827957,
+         "ram_mb": 431.2724609375,
+         "gpu_ram_mb": 95.421875,
+         "cpu_mhz": 1976.3333333333333,
+         "gpu_mhz": 240.2
+        },
+        "iced": {},
+        "dioxus": {
+         "fps": 28.8,
+         "first_frame_s": 1.5636861689854413,
+         "cpu_ms_per_frame": 103.75,
+         "cpu_mcycles_per_frame": 220.34458206410977,
+         "cpu_cores": 2.9584158415909783,
+         "janky_pct": 71.0801393728223,
+         "ram_mb": 667.615234375,
+         "gpu_ram_mb": 90.63671875,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 231.0
+        },
+        "avalonia": {
+         "fps": 5.0,
+         "first_frame_s": 2.947025746048894,
+         "cpu_ms_per_frame": 393.2,
+         "cpu_mcycles_per_frame": 891.3056442893986,
+         "cpu_cores": 1.9465346534586156,
+         "janky_pct": 100.0,
+         "ram_mb": 662.2001953125,
+         "gpu_ram_mb": 124.23828125,
+         "cpu_mhz": 2557.2666666666664,
+         "gpu_mhz": 212.6
+        },
+        "web": {
+         "fps": 36.9,
+         "first_frame_s": 1.1977674060035497,
+         "cpu_ms_per_frame": 87.3170731707317,
+         "cpu_mcycles_per_frame": 180.23952331958344,
+         "cpu_cores": 3.183794466404627,
+         "janky_pct": 42.93478260869565,
+         "ram_mb": 510.75,
+         "gpu_ram_mb": 110.515625,
+         "cpu_mhz": 2593.0666666666666,
+         "gpu_mhz": 240.2
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "iced": "the page failed: PERF error Uncaught RuntimeError: unreachable (PERF console.error: %cERROR%c /Users/dmitriisamoilenko/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/wgpu-hal-27.0.4/src/gles/device.rs:201%c \tShader compilation failed: 0:165: S0032: no default precision defined for variable 've"
+       },
+       "disturbed": [],
+       "confirmed": []
+      }
+     }
+    },
+    "gauntlet-tier-10": {
+     "legs": 16,
+     "app_bytes": {
+      "cranpose": 11393733,
+      "compose": 13011309,
+      "flutter": 43625762,
+      "egui": 4814353,
+      "slint": 5517676,
+      "iced": 9534162,
+      "dioxus": 2032026,
+      "avalonia": 53191278,
+      "web": 1335508
+     },
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose": {
+         "fps": 50.1,
+         "first_frame_s": 1.6578299020184204,
+         "cpu_ms_per_frame": 55.94810379241517,
+         "cpu_mcycles_per_frame": 91.82057604221784,
+         "cpu_cores": 2.769762845851077,
+         "janky_pct": 0.8,
+         "ram_mb": 425.2060546875,
+         "gpu_ram_mb": 105.33984375,
+         "cpu_mhz": 1815.5714285714287,
+         "gpu_mhz": 277.0
+        },
+        "compose": {
+         "fps": 2.9,
+         "first_frame_s": 3.78724187501939,
+         "cpu_ms_per_frame": 772.4137931034483,
+         "cpu_mcycles_per_frame": 1668.8957054843406,
+         "cpu_cores": 2.2178217821705486,
+         "janky_pct": 92.85714285714286,
+         "ram_mb": 766.345703125,
+         "gpu_ram_mb": 125.0703125,
+         "cpu_mhz": 2432.3333333333335,
+         "gpu_mhz": 166.6
+        },
+        "flutter": {
+         "fps": 9.1,
+         "first_frame_s": 4.873268423019908,
+         "cpu_ms_per_frame": 283.0769230769231,
+         "cpu_mcycles_per_frame": 620.8411871778436,
+         "cpu_cores": 2.5504950494961314,
+         "janky_pct": 100.0,
+         "ram_mb": 312.9970703125,
+         "gpu_ram_mb": 102.56640625,
+         "cpu_mhz": 2524.0,
+         "gpu_mhz": 148.2
+        },
+        "egui": {
+         "fps": 37.1,
+         "first_frame_s": 2.317868408979848,
+         "cpu_ms_per_frame": 66.17250673854447,
+         "cpu_mcycles_per_frame": 116.58283680788152,
+         "cpu_cores": 2.442786069654571,
+         "janky_pct": 22.972972972972972,
+         "ram_mb": 440.4384765625,
+         "gpu_ram_mb": 88.98828125,
+         "cpu_mhz": 2048.214285714286,
+         "gpu_mhz": 252.35714285714286
+        },
+        "slint": {
+         "fps": 5.4,
+         "first_frame_s": 3.2154220339725725,
+         "cpu_ms_per_frame": 422.5925925925926,
+         "cpu_mcycles_per_frame": 740.612411928591,
+         "cpu_cores": 2.275174476577155,
+         "janky_pct": 100.0,
+         "ram_mb": 463.59375,
+         "gpu_ram_mb": 92.71484375,
+         "cpu_mhz": 2023.642857142857,
+         "gpu_mhz": 183.35714285714286
+        },
+        "iced": {},
+        "dioxus": {
+         "fps": 13.6,
+         "first_frame_s": 2.1752725379774347,
+         "cpu_ms_per_frame": 206.76470588235293,
+         "cpu_mcycles_per_frame": 376.16766432597774,
+         "cpu_cores": 2.778656126483492,
+         "janky_pct": 97.77777777777777,
+         "ram_mb": 721.052734375,
+         "gpu_ram_mb": 100.90234375,
+         "cpu_mhz": 2070.8,
+         "gpu_mhz": 221.8
+        },
+        "avalonia": {
+         "fps": 2.0,
+         "first_frame_s": 5.215483462030534,
+         "cpu_ms_per_frame": 1148.0,
+         "cpu_mcycles_per_frame": 2510.1687048994027,
+         "cpu_cores": 2.2732673267379138,
+         "janky_pct": 94.73684210526316,
+         "ram_mb": 679.2529296875,
+         "gpu_ram_mb": 122.61328125,
+         "cpu_mhz": 2504.2666666666664,
+         "gpu_mhz": 208.0
+        },
+        "web": {
+         "fps": 19.3,
+         "first_frame_s": 2.5831495900056325,
+         "cpu_ms_per_frame": 144.24870466321244,
+         "cpu_mcycles_per_frame": 252.36231403461989,
+         "cpu_cores": 2.750988142277933,
+         "janky_pct": 84.375,
+         "ram_mb": 334.919921875,
+         "gpu_ram_mb": 110.34375,
+         "cpu_mhz": 2037.5333333333333,
+         "gpu_mhz": 198.8
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "iced": "the page failed: PERF error Uncaught RuntimeError: unreachable (PERF console.error: %cERROR%c /Users/dmitriisamoilenko/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/wgpu-hal-27.0.4/src/gles/device.rs:201%c \tShader compilation failed: 0:165: S0032: no default precision defined for variable 've"
+       },
+       "disturbed": [],
+       "confirmed": []
+      },
+      "second": {
+       "summary": {
+        "cranpose": {
+         "fps": 52.6,
+         "first_frame_s": 1.2829090660088696,
+         "cpu_ms_per_frame": 49.372623574144484,
+         "cpu_mcycles_per_frame": 77.78645683843524,
+         "cpu_cores": 2.5662055335832585,
+         "janky_pct": 0.5714285714285714,
+         "ram_mb": 435.6826171875,
+         "gpu_ram_mb": 117.01953125,
+         "cpu_mhz": 1763.0,
+         "gpu_mhz": 277.0
+        },
+        "compose": {
+         "fps": 3.4,
+         "first_frame_s": 1.9796798909665085,
+         "cpu_ms_per_frame": 581.7647058823529,
+         "cpu_mcycles_per_frame": 1081.6003531603449,
+         "cpu_cores": 1.9526159921017678,
+         "janky_pct": 96.96969696969697,
+         "ram_mb": 710.10546875,
+         "gpu_ram_mb": 111.14453125,
+         "cpu_mhz": 1916.0,
+         "gpu_mhz": 175.8
+        },
+        "flutter": {
+         "fps": 14.4,
+         "first_frame_s": 2.159704876015894,
+         "cpu_ms_per_frame": 197.77777777777777,
+         "cpu_mcycles_per_frame": 445.64455191700443,
+         "cpu_cores": 2.819801980188269,
+         "janky_pct": 99.3006993006993,
+         "ram_mb": 1054.158203125,
+         "gpu_ram_mb": 105.66015625,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 198.8
+        },
+        "egui": {
+         "fps": 44.6,
+         "first_frame_s": 1.2094975620275363,
+         "cpu_ms_per_frame": 50.15695067264574,
+         "cpu_mcycles_per_frame": 88.14287254918499,
+         "cpu_cores": 2.2170465807674153,
+         "janky_pct": 16.179775280898877,
+         "ram_mb": 429.568359375,
+         "gpu_ram_mb": 90.1171875,
+         "cpu_mhz": 2037.0714285714287,
+         "gpu_mhz": 286.7857142857143
+        },
+        "slint": {
+         "fps": 6.8,
+         "first_frame_s": 1.7460933840484358,
+         "cpu_ms_per_frame": 307.3529411764706,
+         "cpu_mcycles_per_frame": 547.2418434021314,
+         "cpu_cores": 2.0713577799749205,
+         "janky_pct": 100.0,
+         "ram_mb": 457.4775390625,
+         "gpu_ram_mb": 95.01171875,
+         "cpu_mhz": 2181.785714285714,
+         "gpu_mhz": 183.35714285714286
+        },
+        "iced": {},
+        "dioxus": {
+         "fps": 17.7,
+         "first_frame_s": 1.6681089900084771,
+         "cpu_ms_per_frame": 161.6949152542373,
+         "cpu_mcycles_per_frame": 350.66608291680507,
+         "cpu_cores": 2.833663366326835,
+         "janky_pct": 97.72727272727273,
+         "ram_mb": 827.224609375,
+         "gpu_ram_mb": 96.12109375,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 254.0
+        },
+        "avalonia": {
+         "fps": 3.5,
+         "first_frame_s": 3.27488814300159,
+         "cpu_ms_per_frame": 600.2857142857143,
+         "cpu_mcycles_per_frame": 1330.7709826431158,
+         "cpu_cores": 2.0801980197947874,
+         "janky_pct": 100.0,
+         "ram_mb": 682.44140625,
+         "gpu_ram_mb": 126.16796875,
+         "cpu_mhz": 2588.0,
+         "gpu_mhz": 240.2
+        },
+        "web": {
+         "fps": 29.3,
+         "first_frame_s": 1.2461240609991364,
+         "cpu_ms_per_frame": 102.38907849829351,
+         "cpu_mcycles_per_frame": 218.17208395358358,
+         "cpu_cores": 2.991026919233941,
+         "janky_pct": 58.56164383561644,
+         "ram_mb": 713.328125,
+         "gpu_ram_mb": 363.6875,
+         "cpu_mhz": 2547.3571428571427,
+         "gpu_mhz": 266.07142857142856
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "iced": "the page failed: PERF error Uncaught RuntimeError: unreachable (PERF console.error: %cERROR%c /Users/dmitriisamoilenko/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/wgpu-hal-27.0.4/src/gles/device.rs:201%c \tShader compilation failed: 0:165: S0032: no default precision defined for variable 've"
+       },
+       "disturbed": [],
+       "confirmed": []
+      }
+     }
+    }
+   }
   }
  ]
 }
