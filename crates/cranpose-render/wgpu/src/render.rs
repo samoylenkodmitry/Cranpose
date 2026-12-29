@@ -335,7 +335,7 @@ pub(crate) struct GpuRenderer {
     renderer_epoch: u64,
     #[cfg(not(target_arch = "wasm32"))]
     display_format: wgpu::TextureFormat,
-    composition_target: Option<CompositionTarget>,
+    composition_target: crate::idle_pool::IdlePool<CompositionTarget>,
     output_converter: OutputConverter,
     screenshot_converter: OutputConverter,
     pub(crate) pipelines: RendererPipelines,
@@ -505,7 +505,7 @@ impl GpuRenderer {
             renderer_epoch: init.renderer_epoch,
             #[cfg(not(target_arch = "wasm32"))]
             display_format,
-            composition_target: None,
+            composition_target: crate::idle_pool::IdlePool::default(),
             output_converter,
             screenshot_converter,
             pipelines: RendererPipelines {
@@ -650,7 +650,7 @@ impl GpuRenderer {
     }
 
     fn take_composition_target(&mut self, width: u32, height: u32) -> CompositionTarget {
-        if let Some(target) = self.composition_target.take()
+        if let Some(target) = self.composition_target.take(|_| true)
             && target.target.width == width
             && target.target.height == height
         {
@@ -759,9 +759,7 @@ impl GpuRenderer {
         self.pipelines
             .compiler
             .finish_frame(frame_guard, outcome.as_ref().ok());
-        if let Some(composition) = frame_root.into_composition() {
-            self.composition_target = Some(composition);
-        }
+        self.keep_composition_target(frame_root.into_composition());
         let after_graph = render_start.map(|_| Instant::now());
         if self.effect_renderer.take_skipped_draw() {
             self.pipelines.note_skipped_composite(&self.frame_stats);

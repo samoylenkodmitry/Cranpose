@@ -312,8 +312,8 @@ fn Paths() {
 #[composable]
 fn Pane(color: Color, turn: f32) {
     let mesh = Arc::new(Mesh::plane());
-    let size = Vec3::new(200.0, 200.0, 1.0);
-    let place = Mat4::scaling(size)
+    let place = Mat4::translation(Vec3::new(-0.5, -0.5, 0.0))
+        .then(&Mat4::scaling(Vec3::new(200.0, 200.0, 1.0)))
         .then(&Mat4::rotation_y(turn))
         .then(&Mat4::translation(Vec3::new(150.0, 150.0, 0.0)));
     let pane = Modifier::empty()

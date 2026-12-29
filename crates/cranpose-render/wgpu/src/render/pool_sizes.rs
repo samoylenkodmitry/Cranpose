@@ -15,13 +15,13 @@ impl GpuRenderer {
                 .retained_offscreen_count()
                 .saturating_add(executor.retained_texture_count())
                 .saturating_add(self.surface_atlases.len())
-                .saturating_add(usize::from(self.composition_target.is_some())) as u32,
+                .saturating_add(self.composition_target.len()) as u32,
         );
         self.frame_stats.offscreen_pool_bytes.set(
             (self.effect_renderer.retained_offscreen_bytes() as u64)
                 .saturating_add(executor.retained_texture_bytes())
                 .saturating_add(self.surface_atlases.bytes())
-                .saturating_add(self.composition_target.as_ref().map_or(0, |target| {
+                .saturating_add(self.composition_target.iter().next().map_or(0, |target| {
                     u64::from(target.target.width)
                         .saturating_mul(u64::from(target.target.height))
                         .saturating_mul(COMPOSITION_BYTES_PER_PIXEL)
