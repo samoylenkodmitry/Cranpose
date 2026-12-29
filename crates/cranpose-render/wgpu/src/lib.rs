@@ -549,35 +549,31 @@ impl WgpuRenderer {
         images: u32,
         kept: bool,
     ) -> Result<PresentOutcome, WgpuRendererError> {
-        let result = self.render_frame(
-            texture,
-            view,
-            texture.width(),
-            texture.height(),
-            frame::ImageContent::Numbered(frame::PresentedImage {
-                index,
-                kept,
-                images,
-            }),
-        );
-        self.end_frame(&result);
-        result
+        let image = wgpu::SurfaceImage {
+            index,
+            kept,
+            images,
+            ..Default::default()
+        };
+        self.render_surface_image_for_tests(texture, view, Some(image))
     }
 
-    /// Draws an image the way a surface that hands out its images cleared,
-    /// as a WebGPU canvas does, has it drawn.
+    /// Draws `image` of a surface the way the present runtime does; `None`
+    /// is an image of a surface that hands out its images cleared, as a
+    /// WebGPU canvas does.
     #[doc(hidden)]
-    pub fn render_cleared_image_for_tests(
+    pub fn render_surface_image_for_tests(
         &mut self,
         texture: &wgpu::Texture,
         view: &wgpu::TextureView,
+        image: Option<wgpu::SurfaceImage>,
     ) -> Result<PresentOutcome, WgpuRendererError> {
         let result = self.render_frame(
             texture,
             view,
             texture.width(),
             texture.height(),
-            frame::ImageContent::Cleared,
+            image.map_or(frame::ImageContent::Cleared, frame::ImageContent::Numbered),
         );
         self.end_frame(&result);
         result

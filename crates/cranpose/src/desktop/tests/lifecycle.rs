@@ -59,6 +59,28 @@ fn focus_occlusion_and_minimizing_move_the_window_lifecycle() {
     );
 }
 
+// The system may drop the pictures of a hidden window, so its surface forgets
+// them as it shows again. A window that shows for the first time keeps them:
+// the frame drawn before then stays the only whole one.
+#[test]
+fn only_a_window_that_was_hidden_shows_again() {
+    let mut presence = WindowPresence::shown(PRIMARY);
+    let events = [
+        (PRIMARY, false, false),
+        (PRIMARY, true, false),
+        (SECONDARY, false, false),
+        (PRIMARY, false, true),
+        (PRIMARY, false, false),
+    ];
+    for (step, (window, occluded, again)) in events.into_iter().enumerate() {
+        assert_eq!(
+            presence.observe(window, &WindowEvent::Occluded(occluded)),
+            again,
+            "event {step}"
+        );
+    }
+}
+
 #[test]
 fn moving_focus_between_the_apps_own_windows_keeps_it_resumed() {
     let mut presence = WindowPresence::shown(PRIMARY);

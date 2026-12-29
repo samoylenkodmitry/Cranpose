@@ -3242,6 +3242,8 @@ impl dispatch::SurfaceInterface for CoreSurface {
                 image: image.map(|image| crate::SurfaceImage {
                     index: image.index,
                     kept: image.kept,
+                    copy_of: image.copy_of,
+                    copies: image.copies,
                     images: image.images,
                 }),
             }

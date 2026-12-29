@@ -20,7 +20,9 @@ impl WindowPresence {
         }
     }
 
-    pub(crate) fn observe(&mut self, window: WindowId, event: &WindowEvent) {
+    // Follows `event` of `window`. True when it shows the primary window
+    // again after it was hidden.
+    pub(crate) fn observe(&mut self, window: WindowId, event: &WindowEvent) -> bool {
         let primary = window == self.primary;
         match event {
             WindowEvent::Focused(true) if !self.focused.contains(&window) => {
@@ -29,12 +31,12 @@ impl WindowPresence {
             WindowEvent::Focused(false) | WindowEvent::Destroyed => {
                 self.focused.retain(|focused| *focused != window);
             }
-            WindowEvent::Occluded(occluded) if primary => self.occluded = *occluded,
             WindowEvent::SurfaceResized(size) if primary => {
                 self.minimized = size.width == 0 || size.height == 0;
             }
             _ => {}
         }
+        primary && shown_again(&mut self.occluded, event)
     }
 
     pub(crate) fn settled(&mut self) -> Option<LifecycleState> {
@@ -50,6 +52,16 @@ impl WindowPresence {
     pub(crate) fn presentable(&self) -> bool {
         !self.occluded && !self.minimized
     }
+}
+
+// Follows in `occluded` whether `event` hides its window. True when it shows
+// the window again after it was hidden: the system may have dropped its
+// pictures meanwhile. A window that shows for the first time dropped none.
+pub(crate) fn shown_again(occluded: &mut bool, event: &WindowEvent) -> bool {
+    let WindowEvent::Occluded(now) = event else {
+        return false;
+    };
+    std::mem::replace(occluded, *now) && !*now
 }
 
 #[cfg(test)]

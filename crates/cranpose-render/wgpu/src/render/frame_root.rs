@@ -202,10 +202,10 @@ impl GpuRenderer {
         packet: &FramePacket,
         surface_epoch: u64,
     ) -> FrameRoot {
-        if let ImageContent::Numbered(_) = output.image {
+        if let ImageContent::Numbered(image) = output.image {
             self.damage
                 .swapchain
-                .begin(surface_epoch, &mut self.damage.pool);
+                .begin((surface_epoch, image), &mut self.damage.pool);
         }
         if let (OutputMode::Display, Some(view), Some(texture)) =
             (output.mode, output.view, output.texture)

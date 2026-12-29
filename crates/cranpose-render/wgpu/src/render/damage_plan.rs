@@ -10,8 +10,8 @@ use super::{
 use crate::{
     frame::{
         ClearedImages, Damage, DamageRects, DamageRectsPool, FrameDamages, FrameWindow, Held,
-        ImageContent, OwnSake, OwnedRects, PresentedImage, Repaint, Since, StandInPixels,
-        SwapchainHistory, keeps_copy, whole_when_lighter,
+        ImageContent, OwnSake, OwnedRects, Repaint, Since, StandInPixels, SwapchainHistory,
+        keeps_copy, whole_when_lighter,
     },
     frame_packet::{CancelReason, FramePacket, HeldWindow, RenderReturns},
     gpu_stats::{FrameDamage, FrameStats},
@@ -171,16 +171,16 @@ pub(super) enum Keeper {
     // The renderer's composition target, copied whole into `image` when it
     // takes the frame for a swapchain image.
     Composition {
-        image: Option<PresentedImage>,
+        image: Option<wgpu::SurfaceImage>,
     },
     /// A swapchain image.
-    Image(PresentedImage),
+    Image(wgpu::SurfaceImage),
     // The frame drawn last into an image whose pixels the renderer does not
     // know: one that comes cleared, or `image` of a swapchain; `keeping`
     // when the composition target takes a copy of this frame to keep.
     Cleared {
         keeping: bool,
-        image: Option<PresentedImage>,
+        image: Option<wgpu::SurfaceImage>,
     },
 }
 

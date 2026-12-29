@@ -80,7 +80,7 @@ impl Image {
     // Draws the image as a window's that comes cleared for each frame.
     fn draw_in_window(&self, renderer: &mut WgpuRenderer) {
         support::draw_settled(renderer, |renderer| {
-            renderer.render_cleared_image_for_tests(&self.texture, &self.view)
+            renderer.render_surface_image_for_tests(&self.texture, &self.view, None)
         })
         .expect("the frame is presented");
     }
