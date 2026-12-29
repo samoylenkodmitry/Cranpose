@@ -307,10 +307,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         stages: &mut super::ResolveStages<'scene>,
         (first_z, scene): (usize, Arc<SceneDraw>),
     ) -> Result<(), String> {
+        // Draws that wait for the page share their pass with those above a scene that
+        // draws in a texture of its own
+        let apart = stages.is_empty() && pass.draws_apart(&scene, first_z);
         self.run_stages(pass, stages)?;
         // A scene that averages its samples into a blank page replaces the page's clear
-        let into_page = pass.resolves_into_page(&scene, first_z);
-        if !into_page {
+        let into_page = !apart && pass.resolves_into_page(&scene, first_z);
+        if !into_page && !apart {
             self.flush_page(pass, first_z)?;
             self.start_page(pass)?;
         }
