@@ -11,9 +11,7 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{
-    NodeId, collections::recent_hashes::RecentHashes, hash::default as default_hash,
-};
+use cranpose_core::{NodeId, hash::default as default_hash};
 use cranpose_render_common::{
     glyph_mask::GlyphMaskCache, glyph_reach::InkSpread, text_atlas::draw_solid_text_lines,
 };
@@ -36,17 +34,44 @@ use super::{
 use crate::{glyph_run_arena::GlyphRunArena, gpu_stats::FrameStats, scene::TextDraw};
 
 const MAX_RETAINED_PARAGRAPHS: usize = 8;
-const SEEN_MULTILINE_SLOTS: usize = 256;
+const PROBE_SLOTS: usize = 256;
+const EMPTY_PROBE_NODE: u32 = u32::MAX;
+const MISMATCH_COOLDOWN_INITIAL: u16 = 32;
+const MISMATCH_COOLDOWN_MAX: u16 = 256;
 
 struct RetainedParagraph {
     node_id: NodeId,
     paint_hash: u64,
     atlas_generation: u64,
     last_frame: u64,
+    matched_once: bool,
     run: Rc<CachedGpuTextGlyphRun>,
     quad_ends: Vec<u32>,
     layout: TextLayout,
 }
+
+#[derive(Clone, Copy)]
+struct ParagraphProbe {
+    node_id: u32,
+    paint_hash: u64,
+    first_hash: u32,
+    mid_hash: u32,
+    last_hash: u32,
+    cooldown_until: u32,
+    cooldown_span: u16,
+    has_sample: u8,
+}
+
+const EMPTY_PROBE: ParagraphProbe = ParagraphProbe {
+    node_id: EMPTY_PROBE_NODE,
+    paint_hash: 0,
+    first_hash: 0,
+    mid_hash: 0,
+    last_hash: 0,
+    cooldown_until: 0,
+    cooldown_span: 0,
+    has_sample: 0,
+};
 
 #[derive(Clone, Copy)]
 struct ShiftedSuffix {
@@ -80,7 +105,7 @@ pub(super) enum GlyphLineWrite {
     Unsupported,
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(super) fn write_glyph_lines_once(
     (text_draw, raster_rect, text_scale): (&TextDraw, Rect, f32),
     lines: Range<usize>,
@@ -135,8 +160,8 @@ pub(super) enum ParagraphEmitOutcome {
 }
 
 pub(super) struct ParagraphGlyphCache {
-    seen_multiline: RecentHashes<4>,
     entries: [Option<RetainedParagraph>; MAX_RETAINED_PARAGRAPHS],
+    probes: Vec<ParagraphProbe>,
     matches: Vec<u8>,
 }
 
@@ -181,8 +206,8 @@ impl ParagraphGlyphCache {
     pub(super) fn new() -> Self {
         const EMPTY: Option<RetainedParagraph> = None;
         Self {
-            seen_multiline: RecentHashes::new(SEEN_MULTILINE_SLOTS),
             entries: [EMPTY; MAX_RETAINED_PARAGRAPHS],
+            probes: Vec::new(),
             matches: Vec::new(),
         }
     }
@@ -191,6 +216,95 @@ impl ParagraphGlyphCache {
         for slot in &mut self.entries {
             *slot = None;
         }
+    }
+
+    fn in_cooldown(&self, id32: u32, frame32: u32) -> bool {
+        self.probes
+            .get(probe_slot(id32))
+            .is_some_and(|p| p.node_id == id32 && frame32 < p.cooldown_until)
+    }
+
+    fn clear_cooldown(&mut self, id32: u32) {
+        if let Some(p) = self.probes.get_mut(probe_slot(id32))
+            && p.node_id == id32
+        {
+            p.cooldown_until = 0;
+            p.cooldown_span = 0;
+        }
+    }
+
+    fn probe_admits(&mut self, id32: u32, paint_hash: u64, text_draw: &TextDraw) -> bool {
+        if self.probes.is_empty() {
+            self.probes.resize(PROBE_SLOTS, EMPTY_PROBE);
+        }
+        let slot = probe_slot(id32);
+        let prev = self.probes[slot];
+        if prev.node_id != id32 {
+            let sample = sample_line_hashes(text_draw);
+            self.probes[slot] = ParagraphProbe {
+                node_id: id32,
+                paint_hash,
+                first_hash: sample[0],
+                mid_hash: sample[1],
+                last_hash: sample[2],
+                cooldown_until: 0,
+                cooldown_span: 0,
+                has_sample: 1,
+            };
+            return false;
+        }
+        if prev.paint_hash != paint_hash {
+            self.probes[slot].paint_hash = paint_hash;
+            self.probes[slot].has_sample = 0;
+            return false;
+        }
+        let sample = sample_line_hashes(text_draw);
+        let admitted = if prev.has_sample != 0 {
+            let hits = u8::from(sample[0] == prev.first_hash)
+                + u8::from(sample[1] == prev.mid_hash)
+                + u8::from(sample[2] == prev.last_hash);
+            let need = if text_draw.layout.line_count() <= 2 {
+                1
+            } else {
+                2
+            };
+            hits >= need
+        } else {
+            false
+        };
+        let p = &mut self.probes[slot];
+        p.first_hash = sample[0];
+        p.mid_hash = sample[1];
+        p.last_hash = sample[2];
+        p.has_sample = 1;
+        admitted
+    }
+
+    fn record_mismatch_cooldown(&mut self, id32: u32, frame32: u32) {
+        if self.probes.is_empty() {
+            self.probes.resize(PROBE_SLOTS, EMPTY_PROBE);
+        }
+        let slot = probe_slot(id32);
+        let prev_span = if self.probes[slot].node_id == id32 {
+            self.probes[slot].cooldown_span
+        } else {
+            0
+        };
+        let span = if prev_span == 0 {
+            MISMATCH_COOLDOWN_INITIAL
+        } else {
+            prev_span.saturating_mul(2).min(MISMATCH_COOLDOWN_MAX)
+        };
+        self.probes[slot] = ParagraphProbe {
+            node_id: id32,
+            paint_hash: 0,
+            first_hash: 0,
+            mid_hash: 0,
+            last_hash: 0,
+            cooldown_until: frame32.saturating_add(u32::from(span)),
+            cooldown_span: span,
+            has_sample: 0,
+        };
     }
 
     pub(super) fn begin_frame(&mut self, frame: u64, atlas_generation: u64, evacuating: &[u64]) {
@@ -214,9 +328,13 @@ impl ParagraphGlyphCache {
         upload: &mut FrameUploads<'_>,
     ) -> ParagraphEmitOutcome {
         let text_draw = input.text_draw;
-        if !text_draw.string().span_styles().is_empty()
-            || text_draw.node_id.0 >= MAX_INDEXED_NODE_ID
-        {
+        let node_id = text_draw.node_id;
+        if !text_draw.string().span_styles().is_empty() || node_id.0 >= MAX_INDEXED_NODE_ID {
+            return ParagraphEmitOutcome::Fallback;
+        }
+        let id32 = u32::try_from(node_id.0).unwrap_or(EMPTY_PROBE_NODE);
+        let frame32 = u32::try_from(stage.frame).unwrap_or(u32::MAX);
+        if self.in_cooldown(id32, frame32) {
             return ParagraphEmitOutcome::Fallback;
         }
         let origin = [input.raster_rect.x, input.raster_rect.y];
@@ -233,7 +351,6 @@ impl ParagraphGlyphCache {
         else {
             return ParagraphEmitOutcome::Emitted;
         };
-        let node_id = text_draw.node_id;
         let mut idx = None;
         for (i, slot) in self.entries.iter().enumerate() {
             if let Some(entry) = slot.as_ref()
@@ -243,32 +360,42 @@ impl ParagraphGlyphCache {
                 break;
             }
         }
-        if idx.is_none() {
-            let node_hash = (node_id.0 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            if !self.seen_multiline.contains(node_hash) {
-                self.seen_multiline.put(node_hash);
-                return ParagraphEmitOutcome::Fallback;
-            }
-        }
         let paint_hash =
             paragraph_paint_hash(text_draw, input.text_scale, stage.atlas.generation());
+        if idx.is_none() && !self.probe_admits(id32, paint_hash, text_draw) {
+            return ParagraphEmitOutcome::Fallback;
+        }
         let text = (text_draw, input.raster_rect, input.text_scale);
         let draw = (kind, scissor, input.viewport);
-        if let Some(i) = idx
-            && let Some(entry) = self.entries[i].as_mut()
-            && entry.paint_hash == paint_hash
-        {
-            entry.last_frame = stage.frame;
-            let (matched, suffix) = self.match_lines(i, text_draw, input.text_scale);
-            if matched > 0 && matched * 2 >= text_draw.layout.line_count() {
-                return self.emit_matched_plan(
-                    (i, suffix),
-                    text,
-                    draw,
-                    stage,
-                    (glyph_instances, glyph_cmds),
-                    upload,
-                );
+        if let Some(i) = idx {
+            let (same_paint, ever_matched) = match self.entries[i].as_mut() {
+                Some(entry) => {
+                    entry.last_frame = stage.frame;
+                    (entry.paint_hash == paint_hash, entry.matched_once)
+                }
+                None => (false, true),
+            };
+            if same_paint {
+                let (matched, suffix) = self.match_lines(i, text_draw, input.text_scale);
+                if matched > 0 && matched * 2 >= text_draw.layout.line_count() {
+                    if let Some(entry) = self.entries[i].as_mut() {
+                        entry.matched_once = true;
+                    }
+                    self.clear_cooldown(id32);
+                    return self.emit_matched_plan(
+                        (i, suffix),
+                        text,
+                        draw,
+                        stage,
+                        (glyph_instances, glyph_cmds),
+                        upload,
+                    );
+                }
+            }
+            if !ever_matched {
+                self.entries[i] = None;
+                self.record_mismatch_cooldown(id32, frame32);
+                return ParagraphEmitOutcome::Fallback;
             }
         }
         self.replace_entry((idx, paint_hash), text, draw, stage, glyph_cmds, upload)
@@ -283,6 +410,13 @@ impl ParagraphGlyphCache {
         glyph_cmds: &mut GlyphCmdSink<'_>,
         upload: &mut FrameUploads<'_>,
     ) -> ParagraphEmitOutcome {
+        let slot = match idx {
+            Some(i) => i,
+            None => match pick_eviction_slot(&self.entries, stage.frame) {
+                Some(i) => i,
+                None => return ParagraphEmitOutcome::Fallback,
+            },
+        };
         let (text_draw, raster_rect, text_scale) = text;
         let lines = 0..text_draw.layout.line_count();
         let mut quad_ends = Vec::with_capacity(lines.len());
@@ -320,6 +454,7 @@ impl ParagraphGlyphCache {
             paint_hash,
             atlas_generation,
             last_frame: stage.frame,
+            matched_once: false,
             run: Rc::new(CachedGpuTextGlyphRun {
                 span,
                 atlas_generation,
@@ -341,10 +476,6 @@ impl ParagraphGlyphCache {
             stage.atlas,
             &mut local_sink,
         );
-        let slot = match idx {
-            Some(i) => i,
-            None => pick_eviction_slot(&self.entries),
-        };
         self.entries[slot] = Some(entry);
         ParagraphEmitOutcome::Emitted
     }
@@ -530,6 +661,40 @@ fn emit_changed_lines(
     }
 }
 
+fn probe_slot(id32: u32) -> usize {
+    let top = u64::from(id32)
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .to_be_bytes()[0];
+    usize::from(top)
+}
+
+fn line_fingerprint(layout: &TextLayout, text: &str, line: usize) -> u32 {
+    let mut state = default_hash::new();
+    layout.line_left(line).to_bits().hash(&mut state);
+    layout.line_right(line).to_bits().hash(&mut state);
+    let start = layout.line_start(line);
+    let end = layout.line_end(line);
+    if let Some(slice) = text.get(start..end) {
+        slice.hash(&mut state);
+    }
+    let bytes = state.finish().to_le_bytes();
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+fn sample_line_hashes(text_draw: &TextDraw) -> [u32; 3] {
+    let layout = &text_draw.layout;
+    let count = layout.line_count();
+    if count == 0 {
+        return [0; 3];
+    }
+    let text = text_draw.string().text();
+    [
+        line_fingerprint(layout, text, 0),
+        line_fingerprint(layout, text, count / 2),
+        line_fingerprint(layout, text, count - 1),
+    ]
+}
+
 fn paragraph_paint_hash(text_draw: &TextDraw, text_scale: f32, atlas_generation: u64) -> u64 {
     let mut state = default_hash::new();
     atlas_generation.hash(&mut state);
@@ -540,19 +705,22 @@ fn paragraph_paint_hash(text_draw: &TextDraw, text_scale: f32, atlas_generation:
     state.finish()
 }
 
-fn pick_eviction_slot(entries: &[Option<RetainedParagraph>; MAX_RETAINED_PARAGRAPHS]) -> usize {
+fn pick_eviction_slot(
+    entries: &[Option<RetainedParagraph>; MAX_RETAINED_PARAGRAPHS],
+    frame: u64,
+) -> Option<usize> {
     let mut oldest = 0;
     let mut oldest_frame = u64::MAX;
     for (i, slot) in entries.iter().enumerate() {
         let Some(entry) = slot.as_ref() else {
-            return i;
+            return Some(i);
         };
         if entry.last_frame < oldest_frame {
             oldest_frame = entry.last_frame;
             oldest = i;
         }
     }
-    oldest
+    (frame.saturating_sub(oldest_frame) > 1).then_some(oldest)
 }
 
 fn vis_y_bounds(scissor: TargetRect, offset_y: f32, origin_y: f32) -> (f32, f32) {

@@ -119,8 +119,7 @@ fn make_lines(count: usize, edit: Option<(usize, &str)>) -> String {
         .join("\n")
 }
 
-fn render_paragraph_pixels(renderer: &mut GpuRenderer, draw: &TextDraw) -> Vec<u8> {
-    let scene = WrittenLayer::of(|scene| scene.push_text(draw.clone()));
+fn render_scene_pixels(renderer: &mut GpuRenderer, scene: &WrittenLayer) -> (Vec<u8>, u64, u64) {
     let target = crate::offscreen::create_2d_texture(
         &renderer.device,
         renderer.pipelines.composition_format,
@@ -133,35 +132,45 @@ fn render_paragraph_pixels(renderer: &mut GpuRenderer, draw: &TextDraw) -> Vec<u
     renderer.viewport_uniforms.begin_frame();
     renderer.run_store.begin_frame(false);
     renderer.text.begin_text_glyph_run_frame();
+    renderer.frame_stats.reset();
     let segments = [PassSegment::plain(scene.view(), [0.0, 0.0], 1.0)];
     let (device, queue) = (Arc::clone(&renderer.device), Arc::clone(&renderer.queue));
     let mut pass_scratch = crate::draw_pass::PassScratch::default();
     let mut executor = WgpuFrameGraphExecutor::new();
-    let execution = executor.execute_single_recorded_pass(&device, &queue, None, |recorder| {
-        renderer.encode_pass(
-            (recorder, &mut pass_scratch),
-            PassTarget {
-                view: &view,
-                width: TARGET_W,
-                height: TARGET_H,
-            },
-            (&segments, SegmentLayout::Stacked),
-            wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-            "Paragraph glyph cache test",
-        )?;
-        renderer.stage_frame_uploads(recorder);
-        renderer.viewport_uniforms.uploads.finish_frame();
-        renderer.run_store.finish_frame();
-        Ok(())
-    });
-    execution.expect("encode paragraph frame");
+    let execution = executor
+        .execute_single_recorded_pass(&device, &queue, None, |recorder| {
+            renderer.encode_pass(
+                (recorder, &mut pass_scratch),
+                PassTarget {
+                    view: &view,
+                    width: TARGET_W,
+                    height: TARGET_H,
+                },
+                (&segments, SegmentLayout::Stacked),
+                wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                "Paragraph glyph cache test",
+            )?;
+            renderer.stage_frame_uploads(recorder);
+            renderer.viewport_uniforms.uploads.finish_frame();
+            renderer.run_store.finish_frame();
+            Ok(())
+        })
+        .expect("encode paragraph frame");
+    let staged_uploads = renderer.frame_stats.snapshot().upload_bytes;
+    renderer.frame_stats.record_command_stats(execution.stats);
+    let total_uploads = execution.stats.upload_bytes;
     let pixels = crate::frame_graph::read_test_texture(&renderer.device, &renderer.queue, &target);
     assert_eq!(
         renderer.device_error_count(),
         0,
         "GPU paragraph render must report zero device errors"
     );
-    pixels
+    (pixels, total_uploads, staged_uploads)
+}
+
+fn render_paragraph_pixels(renderer: &mut GpuRenderer, draw: &TextDraw) -> Vec<u8> {
+    let scene = WrittenLayer::of(|scene| scene.push_text(draw.clone()));
+    render_scene_pixels(renderer, &scene).0
 }
 
 // Renders `draw` through the plain uncached shared-quad path: `usize::MAX`
@@ -272,6 +281,11 @@ fn streaming_growth_rebuilds_and_reuses_prefix_matching_plain_pixels() {
     let node = NodeId(44);
     let (mut streamed, _) = h.warm_twelve_lines(node, rect, &style);
 
+    // One matching edit marks the retained entry active before streaming past 2x.
+    let active = format!("{streamed} tick");
+    let draw_active = paragraph_draw(node, &active, rect, Color::WHITE, style.clone(), None);
+    h.assert_matches_plain(&draw_active, "streaming match before growth");
+
     for extra in 12..25 {
         streamed.push_str(&format!("\nstream line {extra:02} payload tokens here now"));
     }
@@ -376,5 +390,200 @@ fn color_change_atlas_reset_and_justified_expansion_invalidate_and_match_plain_p
             None,
         );
         h.assert_matches_plain(&draw, &format!("justified paragraph {label}"));
+    }
+}
+
+fn assert_cools_down_to_shared(h: &mut ParagraphHarness, label: &str, step: u32, draw: TextDraw) {
+    let scene = WrittenLayer::of(|s| s.push_text(draw.clone()));
+    let mut plain_draw = draw;
+    plain_draw.node_id = NodeId(usize::MAX);
+    let plain_scene = WrittenLayer::of(|s| s.push_text(plain_draw));
+    h.plain_ref.text.glyph_gpu_run_cache.clear();
+    let (expected_px, expected_total, expected_staged) =
+        render_scene_pixels(&mut h.plain_ref, &plain_scene);
+    let (actual_px, actual_total, actual_staged) = render_scene_pixels(&mut h.cached, &scene);
+    assert_eq!(
+        actual_px, expected_px,
+        "{label} frame {step} pixels match plain"
+    );
+    if step >= 3 {
+        assert_eq!(
+            actual_total, expected_total,
+            "{label} frame {step} cools down to plain shared total upload bytes"
+        );
+        assert_eq!(
+            actual_staged, expected_staged,
+            "{label} frame {step} performs zero retained arena uploads"
+        );
+    }
+}
+
+#[test]
+fn animating_color_and_width_fall_back_to_shared_uploads_and_match_plain_pixels() {
+    let (_lock, mut h) = ParagraphHarness::new();
+    let rect = default_rect();
+    let style = paragraph_style(TextAlign::Start, Some(16.0));
+
+    // A paragraph whose color changes every frame never matches its retained
+    // entry, drops it on mismatch, and cools down onto the plain shared path
+    // with the exact same GPU uploads and pixels as plain rendering.
+    let color_node = NodeId(60);
+    let body = make_lines(12, None);
+    for step in 0..8u32 {
+        let shade = 0.2 + (step as f32) * 0.1;
+        let color = Color(shade, 1.0 - shade * 0.5, 0.5, 1.0);
+        let draw = paragraph_draw(color_node, &body, rect, color, style.clone(), None);
+        assert_cools_down_to_shared(&mut h, "animating color", step, draw);
+    }
+    let color_after = paragraph_draw(
+        color_node,
+        &body,
+        rect,
+        Color(0.95, 0.35, 0.5, 1.0),
+        style.clone(),
+        None,
+    );
+    let (shared_c, retained_c) = collect_glyph_counts(&mut h.cached, &color_after, rect);
+    assert_eq!(
+        retained_c, 0,
+        "cooled-down animating color paragraph must emit zero retained draws"
+    );
+    assert!(
+        shared_c >= 256,
+        "cooled-down animating color paragraph must draw on plain shared quads"
+    );
+
+    // A paragraph whose wrap width changes every frame breaks all its lines
+    // each frame, drops its unmatched entry, and cools down onto shared quads.
+    let width_node = NodeId(61);
+    let prose = "alpha beta gamma delta epsilon zeta ".repeat(14);
+    for step in 0..8u32 {
+        let width_rect = Rect {
+            width: 120.0 + (step as f32) * 35.0,
+            ..rect
+        };
+        let draw = paragraph_draw(
+            width_node,
+            &prose,
+            width_rect,
+            Color::WHITE,
+            style.clone(),
+            None,
+        );
+        assert_cools_down_to_shared(&mut h, "animating width", step, draw);
+    }
+    let width_after_rect = Rect {
+        width: 145.0,
+        ..rect
+    };
+    let width_after = paragraph_draw(
+        width_node,
+        &prose,
+        width_after_rect,
+        Color::WHITE,
+        style.clone(),
+        None,
+    );
+    let (shared_w, retained_w) =
+        collect_glyph_counts(&mut h.cached, &width_after, width_after_rect);
+    assert_eq!(
+        retained_w, 0,
+        "cooled-down animating width paragraph must emit zero retained draws"
+    );
+    assert!(
+        shared_w >= 256,
+        "cooled-down animating width paragraph must draw on plain shared quads"
+    );
+
+    // A paragraph admitted into a retained slot that then animates color
+    // before ever matching drops its entry and cools down to plain shared quads.
+    let late_node = NodeId(62);
+    h.warm_twelve_lines(late_node, rect, &style);
+    for step in 0..6u32 {
+        let color = Color(0.15 + (step as f32) * 0.12, 0.5, 0.8, 1.0);
+        let draw = paragraph_draw(late_node, &body, rect, color, style.clone(), None);
+        assert_cools_down_to_shared(&mut h, "late animating color", step + 2, draw);
+    }
+    let late_after = paragraph_draw(
+        late_node,
+        &body,
+        rect,
+        Color(0.92, 0.5, 0.8, 1.0),
+        style,
+        None,
+    );
+    let (shared_l, retained_l) = collect_glyph_counts(&mut h.cached, &late_after, rect);
+    assert_eq!(
+        retained_l, 0,
+        "dropped unmatched entry must stay cooled down on shared quads"
+    );
+    assert!(
+        shared_l >= 256,
+        "dropped unmatched entry must draw on plain shared quads"
+    );
+}
+
+#[test]
+fn more_than_eight_changing_paragraphs_fall_back_without_thrashing_slots() {
+    let (_lock, mut h) = ParagraphHarness::new();
+    let style = paragraph_style(TextAlign::Start, Some(14.0));
+    let count = 10usize;
+    let rect_for = |i: usize| Rect {
+        x: 4.0,
+        y: 4.0 + (i as f32) * 40.0,
+        width: 300.0,
+        height: 36.0,
+    };
+
+    for step in 0..6u32 {
+        let mut draws: Vec<TextDraw> = (0..count)
+            .map(|i| {
+                let text = make_lines(12, Some((2, &format!("line 02 node {i} tick {step} word"))));
+                paragraph_draw(
+                    NodeId(70 + i),
+                    &text,
+                    rect_for(i),
+                    Color::WHITE,
+                    style.clone(),
+                    None,
+                )
+            })
+            .collect();
+        assert!(
+            draws[0].layout.glyph_count() >= 256,
+            "each changing paragraph must exceed retained quad threshold"
+        );
+        if step % 2 == 1 {
+            draws.reverse();
+        }
+        let cached_scene = WrittenLayer::of(|s| {
+            for draw in &draws {
+                s.push_text(draw.clone());
+            }
+        });
+        let plain_scene = WrittenLayer::of(|s| {
+            for draw in &draws {
+                let mut plain = draw.clone();
+                plain.node_id = NodeId(usize::MAX);
+                s.push_text(plain);
+            }
+        });
+        h.plain_ref.text.glyph_gpu_run_cache.clear();
+        let (expected_px, expected_total, _) = render_scene_pixels(&mut h.plain_ref, &plain_scene);
+        let (actual_px, actual_total, _) = render_scene_pixels(&mut h.cached, &cached_scene);
+        assert_eq!(
+            actual_px, expected_px,
+            "10 changing paragraphs frame {step} pixels match plain"
+        );
+        if step >= 2 {
+            // Slots 0..8 retain their 11 unchanged lines while 8..10 stay on
+            // the shared path without evicting slots written in this or the
+            // prior frame, keeping uploads under half the plain uncached cost.
+            assert!(
+                actual_total * 2 < expected_total,
+                "frame {step}: 8 retained + 2 shared fallback ({actual_total} B) must stay under \
+                 half of plain uncached ({expected_total} B) without slot thrashing"
+            );
+        }
     }
 }

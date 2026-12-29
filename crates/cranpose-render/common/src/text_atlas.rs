@@ -112,6 +112,7 @@ pub fn draw_solid_text(
 /// of a spanned text or a text that cannot draw from an atlas: one in motion,
 /// with a gradient, a shadow or a stroke, or in a color font whose colors the
 /// build draws.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
 #[must_use]
 pub fn draw_solid_text_lines(
     request: TextRasterRequest<'_>,
