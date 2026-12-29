@@ -63,27 +63,28 @@ async function start({ on: [platform, platformVersion], gpu, later = false, quer
 }
 
 // Says that a page linked a program, and keeps the sizes that its canvas took
-// after that and before the app read the outcome of a link.
+// after that and before the app's renderer was ready to draw.
 const LINKED = "the page links its programs";
 const WATCHED_SIZES = `
     window.__waited = [];
-    let linked = false, read = false;
-    const { linkProgram, getProgramParameter, LINK_STATUS } = WebGL2RenderingContext.prototype;
+    let linked = false, ready = false;
+    const { linkProgram } = WebGL2RenderingContext.prototype;
     WebGL2RenderingContext.prototype.linkProgram = function(program) {
         if (!linked) console.log("${LINKED}");
         linked = true;
         return linkProgram.call(this, program);
     };
-    WebGL2RenderingContext.prototype.getProgramParameter = function(program, name) {
-        read ||= name === LINK_STATUS;
-        return getProgramParameter.call(this, program, name);
+    const { info } = console;
+    console.info = (...line) => {
+        ready ||= line.join(" ").includes("renderer ready");
+        info(...line);
     };
     for (const side of ["width", "height"]) {
         const own = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, side);
         Object.defineProperty(HTMLCanvasElement.prototype, side, {
             ...own,
             set(size) {
-                if (linked && !read && this[side] !== size) window.__waited.push([side, size]);
+                if (linked && !ready && this[side] !== size) window.__waited.push([side, size]);
                 own.set.call(this, size);
             },
         });
