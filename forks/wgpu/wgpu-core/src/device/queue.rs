@@ -23,7 +23,7 @@ use crate::{
     command::{
         validate_linear_texture_data, validate_texture_buffer_copy,
         validate_texture_copy_dst_format, validate_texture_copy_range, ClearError,
-        CommandAllocator, CommandBuffer, CommandEncoder, CommandEncoderError, CopyRange, CopySide,
+        CommandAllocator, CommandBuffer, CommandEncoder, CommandEncoderError, CopyRange, CopySide, EncoderError,
         TransferError,
     },
     device::{DeviceError, QueueDescriptor, WaitIdleError},
@@ -761,7 +761,7 @@ pub enum QueueSubmitError {
     #[error(transparent)]
     InvalidResource(#[from] InvalidResourceError),
     #[error(transparent)]
-    CommandEncoder(#[from] CommandEncoderError),
+    CommandEncoder(#[from] EncoderError),
     #[error(transparent)]
     ValidateAsActionsError(#[from] crate::ray_tracing::ValidateAsActionsError),
 }
@@ -1876,7 +1876,7 @@ impl Queue {
                         Ok(discards) => discards,
                         Err(e) => {
                             break 'error Err(QueueSubmitError::CommandEncoder(
-                                CommandEncoderError::Clear(e),
+                                CommandEncoderError::Clear(e).into(),
                             ));
                         }
                     };
@@ -1935,7 +1935,7 @@ impl Queue {
                             &submission.snatch_guard,
                         ) {
                             break 'error Err(QueueSubmitError::CommandEncoder(
-                                CommandEncoderError::Clear(e),
+                                CommandEncoderError::Clear(e).into(),
                             ));
                         }
                     }
