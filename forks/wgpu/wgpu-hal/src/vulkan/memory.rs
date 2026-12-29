@@ -343,7 +343,7 @@ impl MemoryAllocator {
             MemoryResource::Buffer(buffer) => vk::MemoryDedicatedAllocateInfo::default().buffer(buffer),
             MemoryResource::Image(image) => vk::MemoryDedicatedAllocateInfo::default().image(image),
         };
-        if size >= self.dedicated_bytes {
+        if !shared && size >= self.dedicated_bytes {
             info = info.push_next(&mut dedicated);
         }
         // SAFETY: the size is not zero and the type is one of the device's.
