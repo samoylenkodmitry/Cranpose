@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 
-use cranpose_core::collections::map::HashMap;
+use crate::thread_state::LazySlot;
 
 pub(crate) mod device_motion;
 pub(crate) mod haptics;
@@ -15,11 +15,21 @@ pub(crate) mod notifier;
 pub(crate) mod share_sheet;
 
 // What these parts keep between two calls, on the page's one thread.
-#[derive(Default)]
 pub(crate) struct PageState {
     pub(crate) media_browser: RefCell<Option<media::Browser>>,
-    pub(crate) active_notifications: RefCell<HashMap<String, notifier::ActiveNotification>>,
+    // `notifier::ActiveNotifications`
+    pub(crate) active_notifications: LazySlot,
     pub(crate) device_motion: RefCell<Option<device_motion::Listener>>,
+}
+
+impl PageState {
+    pub(crate) const fn new() -> Self {
+        Self {
+            media_browser: RefCell::new(None),
+            active_notifications: LazySlot::new(),
+            device_motion: RefCell::new(None),
+        }
+    }
 }
 
 fn navigator() -> Option<web_sys::Navigator> {
