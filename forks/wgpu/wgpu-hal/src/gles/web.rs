@@ -406,6 +406,31 @@ enum Canvas {
     Offscreen(web_sys::OffscreenCanvas),
 }
 
+impl Canvas {
+    /// Another size gives the canvas a new, empty drawing buffer and waits for
+    /// the GPU process to run every command sent before it.
+    fn resize(&self, extent: wgt::Extent3d) {
+        match self {
+            Self::Canvas(canvas) => {
+                if canvas.width() != extent.width {
+                    canvas.set_width(extent.width);
+                }
+                if canvas.height() != extent.height {
+                    canvas.set_height(extent.height);
+                }
+            }
+            Self::Offscreen(canvas) => {
+                if canvas.width() != extent.width {
+                    canvas.set_width(extent.width);
+                }
+                if canvas.height() != extent.height {
+                    canvas.set_height(extent.height);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Swapchain {
     pub(crate) extent: wgt::Extent3d,
@@ -438,21 +463,13 @@ impl crate::Surface for Surface {
         device: &super::Device,
         config: &crate::SurfaceConfiguration,
     ) -> Result<(), crate::SurfaceError> {
-        match self.canvas {
-            Canvas::Canvas(ref canvas) => {
-                canvas.set_width(config.extent.width);
-                canvas.set_height(config.extent.height);
-                if let Ok(style) = js_sys::Reflect::get(canvas, &JsValue::from_str("style")) {
-                    let _ = js_sys::Reflect::set(
-                        &style,
-                        &JsValue::from_str("scale"),
-                        &JsValue::from_str("1 -1"),
-                    );
-                }
-            }
-            Canvas::Offscreen(ref canvas) => {
-                canvas.set_width(config.extent.width);
-                canvas.set_height(config.extent.height);
+        if let Canvas::Canvas(ref canvas) = self.canvas {
+            if let Ok(style) = js_sys::Reflect::get(canvas, &JsValue::from_str("style")) {
+                let _ = js_sys::Reflect::set(
+                    &style,
+                    &JsValue::from_str("scale"),
+                    &JsValue::from_str("1 -1"),
+                );
             }
         }
         *self.swapchain.write() = Some(Swapchain {
@@ -474,6 +491,7 @@ impl crate::Surface for Surface {
     ) -> Result<crate::AcquiredSurfaceTexture<super::Api>, crate::SurfaceError> {
         let swapchain = self.swapchain.read();
         let sc = swapchain.as_ref().unwrap();
+        self.canvas.resize(sc.extent);
         let texture = super::Texture {
             inner: super::TextureInner::DefaultRenderbuffer,
             drop_guard: None,

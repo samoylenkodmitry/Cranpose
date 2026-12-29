@@ -220,7 +220,7 @@ wasm_page() {
     rm -rf "$here/$app/pkg" "$here/browser-dist/$name/pkg"
     (cd "$here/$app" && env -u CARGO_TARGET_DIR wasm-pack build --target web --release "$@")
     cp "$here/$app/index.html" "$here/browser-dist/$name/index.html"
-    ditto "$here/$app/pkg" "$here/browser-dist/$name/pkg"
+    copy "$here/$app/pkg" "$here/browser-dist/$name/pkg"
 }
 
 # Cranpose's page, built as every Cranpose web app's release is: built once,
@@ -494,7 +494,7 @@ browser)
     # The page, with the Roboto files its style names.
     build web-browser browser-dist/web web-app shared-ts -- \
         attempt web bash -c "cd '$here/web-app' && npm ci --ignore-scripts --no-audit --no-fund && npx tsc -p tsconfig.json && rm -rf '$dist/web' && mkdir -p '$dist/web/fonts' && cp -R www/. '$dist/web/' && cp '$here/fonts/'*.ttf '$dist/web/fonts/'"
-    ditto "$dist" "$out"
+    copy "$dist" "$out"
     python3 "$here/versions.py" write "$out/versions.json" --platform browser
     ;;
 cranpose-page)
