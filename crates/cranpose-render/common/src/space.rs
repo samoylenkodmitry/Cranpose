@@ -258,15 +258,14 @@ impl<'a> Walker<'a> for SpaceTree<'a> {
 
     fn surface(&mut self, layer: LayerOnMeshes<'a, '_>, cell: usize) -> usize {
         let index = self.surfaces.len();
-        for (mesh, surface) in layer.surfaces.iter().enumerate() {
-            self.surfaces.push(Placed {
-                layer: layer.layer,
-                surface: surface.placed_by(layer.frame),
-                mesh,
-                cell,
-                content: layer.content,
-            });
-        }
+        let surfaces = layer.surfaces.iter().enumerate();
+        self.surfaces.extend(surfaces.map(|(mesh, surface)| Placed {
+            layer: layer.layer,
+            surface: surface.placed_by(layer.frame),
+            mesh,
+            cell,
+            content: layer.content,
+        }));
         index
     }
 }

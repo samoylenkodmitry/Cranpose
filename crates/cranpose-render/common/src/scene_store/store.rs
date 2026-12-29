@@ -495,9 +495,8 @@ impl SceneStore {
         self.journal.clear(self.update);
     }
 
-    // Makes room for `records` records past the rows free to take, so a
-    // build that makes them moves none of the record arrays to a larger
-    // block on the way.
+    // Makes room for `records` records past the rows free to take, so a build
+    // that makes them moves no record array to a larger block on the way.
     pub(crate) fn reserve_records(&mut self, records: usize, nodes: usize) {
         let more = records.saturating_sub(self.free_rows.len());
         self.tree.reserve_exact(more);
@@ -507,6 +506,7 @@ impl SceneStore {
         self.facts.reserve_rows(self.tree.len() + more);
         self.node_records.reserve(nodes);
         self.items.reserve_items(nodes);
+        self.owned_leaves.reserve(nodes.saturating_sub(records));
     }
 
     /// Makes a record from `seed`, changed in the update in progress, with no

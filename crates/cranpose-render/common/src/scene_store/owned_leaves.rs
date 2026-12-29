@@ -234,6 +234,12 @@ pub(super) enum SpanGeneration {
 }
 
 impl OwnedLeaves {
+    // Makes room for the nodes of a fresh scene that get no record of their
+    // own.
+    pub(super) fn reserve(&mut self, leaves: usize) {
+        self.pool.reserve_items(leaves);
+    }
+
     #[inline]
     pub(super) fn slice(&self, parent: RecordId) -> &[OwnedLeaf] {
         match self.rows.get(parent.index()) {
