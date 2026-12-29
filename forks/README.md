@@ -534,14 +534,13 @@ A WebGL surface drew each frame into a texture of its own, and present
 blitted it to the canvas upside down: every frame read and wrote the whole
 canvas once more. In the fork a surface draws straight into its canvas's
 drawing buffer, and present does nothing. The buffer holds the frame upside
-down, as every GL target does, so the surface flips an
-`HtmlCanvasElement` with the CSS `scale` property, which the browser's
-compositor applies as it shows the canvas. The page that shows an
-`OffscreenCanvas` flips that canvas itself. Cranpose reads pointer
-positions from `clientX` and `clientY` against the canvas's rect, which the
-flip does not change. A pass into the canvas leaves `drawBuffers` alone,
-which WebGL refuses on the default framebuffer. The surface can be copied
-from and to within a frame
+down, as every GL target does, so the surface flips an `HtmlCanvasElement`
+with the CSS `scale` property, which the browser's compositor applies as it
+shows the canvas. The page that shows an `OffscreenCanvas` flips that
+canvas itself. Cranpose reads pointer positions from `clientX` and
+`clientY` against the canvas's rect, which the flip does not change. A pass
+into the canvas leaves `drawBuffers` alone, which WebGL refuses on the
+default framebuffer. The surface can be copied from and to within a frame
 (`copyTexSubImage2D` and `blitFramebuffer`), but not sampled, so a frame
 whose backdrop reads the page draws into a texture and converts it into the
 canvas, as it would without sampling. The browser hands the canvas back
