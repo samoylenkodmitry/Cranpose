@@ -507,6 +507,7 @@ impl SceneStore {
         self.facts.reserve_rows(self.tree.len() + more);
         self.node_records.reserve(nodes);
         self.items.reserve_items(nodes);
+        self.owned_leaves.reserve(nodes.saturating_sub(records));
     }
 
     /// Makes a record from `seed`, changed in the update in progress, with no
