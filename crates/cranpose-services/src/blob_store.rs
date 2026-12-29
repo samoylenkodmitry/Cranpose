@@ -48,6 +48,14 @@ pub trait BlobStore: Send + Sync {
     /// Reads the blob at `(namespace, key)`, returning `Ok(None)` if absent.
     fn read(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>, BlobStoreError>;
 
+    /// Returns the payload length without reading the blob. A missing key gives
+    /// `Ok(None)`. Stores without size metadata return [`BlobStoreError::Unavailable`].
+    fn stored_bytes(&self, namespace: &str, key: &str) -> Result<Option<u64>, BlobStoreError> {
+        validate_segment(namespace)?;
+        validate_segment(key)?;
+        Err(BlobStoreError::Unavailable)
+    }
+
     /// Atomically writes `data` under `(namespace, key)`. The blob survives a
     /// power loss once this returns, so a file store waits for the disk.
     fn write(&self, namespace: &str, key: &str, data: &[u8]) -> Result<(), BlobStoreError>;

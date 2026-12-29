@@ -198,6 +198,10 @@ fn a_download_after_a_playback_brings_only_what_is_missing() {
     });
     let again = cache(directory.path());
     assert!(!again.contains(FILM), "a file with gaps is not there yet");
+    assert_eq!(
+        again.stored_bytes(FILM),
+        Some(brought.iter().map(|&i| PART.min(size - i * PART)).sum())
+    );
     let media = again.open_media(FILM, size, PART);
     assert_eq!(
         read(&media, 1500 * PART, 5000),
@@ -396,7 +400,9 @@ fn a_cleared_cache_does_not_stop_a_player() {
     until("the parts reach the disk", || {
         cache.stats().total_bytes == media.loaded_bytes()
     });
+    assert_eq!(cache.stored_bytes(FILM), Some(media.loaded_bytes()));
     cache.clear();
+    assert_eq!(cache.stored_bytes(FILM), None);
     assert_eq!(files(directory.path()), Vec::<String>::new());
     assert_eq!(cache.stats().total_bytes, 0);
     assert!(is_missing(&media, 0));
