@@ -48,13 +48,16 @@ struct CachedSnap {
 
 // Per-pass cache of clip reach bounds and snap-anchor deltas so consecutive
 // runs inside the same clipped or scrolled container skip repeated clip
-// `ulp`/slack math and `f64` snap-delta rounding. Zero-sized on wasm32 to
-// keep the one-text web bundle under its gzip budget.
+// `ulp`/slack math and `f64` snap-delta rounding. A second slot is probed only
+// inside the out-of-line miss paths so alternating clips/snaps avoid recomputing
+// without adding instructions to the primary hit path.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(super) struct ReachCache {
     clip: Option<CachedClipReach>,
+    prev_clip: Option<CachedClipReach>,
     last_snap: Option<CachedSnap>,
+    prev_snap: Option<CachedSnap>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -89,7 +92,15 @@ impl ReachCache {
         scale: f32,
         scale_bits: u32,
     ) -> cranpose_ui_graphics::Point {
+        if let Some(cached) = self.prev_snap
+            && cached.origin == key
+            && cached.scale == scale_bits
+        {
+            std::mem::swap(&mut self.last_snap, &mut self.prev_snap);
+            return cached.delta;
+        }
         let delta = snap_delta_for_anchor(crate::scene::SnapAnchor::rigid(origin), scale);
+        self.prev_snap = self.last_snap;
         self.last_snap = Some(CachedSnap {
             origin: key,
             scale: scale_bits,
@@ -130,6 +141,14 @@ impl ReachCache {
         [across, down]: [f32; 2],
         offset_bits: [u32; 2],
     ) -> [f32; 4] {
+        if let Some(cached) = self.prev_clip
+            && cached.clip == clip_bits
+            && cached.scale == scale_bits
+            && cached.offset == offset_bits
+        {
+            std::mem::swap(&mut self.clip, &mut self.prev_clip);
+            return cached.bounds;
+        }
         let axis = |start: f32, length: f32, offset: f32| {
             let (low, high) = (start * scale, (start + length) * scale);
             let largest = at_least(low.abs(), high.abs()) + offset.abs();
@@ -139,6 +158,7 @@ impl ReachCache {
         let (fx, lx) = axis(clip.x, clip.width, across);
         let (fy, ly) = axis(clip.y, clip.height, down);
         let bounds = [fx, fy, lx, ly];
+        self.prev_clip = self.clip;
         self.clip = Some(CachedClipReach {
             clip: clip_bits,
             scale: scale_bits,
@@ -202,10 +222,65 @@ impl<'a, 's, 'r> RunReach<'a, 's, 'r> {
         }
     }
 
+    // Single-frame fused native reach: keeps `ReachCache`, 4-wide edge math,
+    // 1/16 snapping, clip clamping, and bounded pixel conversion in one frame
+    // without extra call/return overhead.
     #[cfg(not(target_arch = "wasm32"))]
     #[inline(never)]
     fn work_out_cached(&mut self, cache: &mut ReachCache) -> Option<TargetRect> {
-        let reach = shape_reach(self.draw, self.bounds, self.run, Clipping::Clipped, cache);
+        let scale = self.run.segment.scale;
+        let viewport = &self.run.viewport;
+        if !viewport.transform.is_identity() || !self.draw.holds_only_rects() {
+            let reach = wide_reach(self.bounds, scale, self.run);
+            self.reach = Some(reach);
+            return reach;
+        }
+        let placement = self.draw.placement();
+        let [across, down] = viewport.offset;
+        let delta = cache.snap_delta(placement, scale);
+        let clip_bounds = cache.clip_bounds(placement, scale, [across, down]);
+        let shapes = self.draw.bounds();
+        let edges = [
+            shapes.x + delta.x,
+            shapes.y + delta.y,
+            shapes.x + shapes.width + delta.x,
+            shapes.y + shapes.height + delta.y,
+        ];
+        let moved_x = placement.offset.x.abs() + delta.x.abs();
+        let moved_y = placement.offset.y.abs() + delta.y.abs();
+        let err_x = ROUNDING_ULPS
+            * ulp((at_least(edges[0].abs(), edges[2].abs()) + moved_x) * scale + 2.0 * across.abs());
+        let err_y = ROUNDING_ULPS
+            * ulp((at_least(edges[1].abs(), edges[3].abs()) + moved_y) * scale + 2.0 * down.abs());
+        let mut dev = [
+            edges[0] * scale,
+            edges[1] * scale,
+            edges[2] * scale,
+            edges[3] * scale,
+        ];
+        if placement.has_snap_anchor() {
+            dev = canonicalize_four([
+                dev[0] - err_x,
+                dev[1] - err_y,
+                dev[2] + err_x,
+                dev[3] + err_y,
+            ]);
+        }
+        let mut first_x = dev[0] - across + LEAST_COVERAGE - err_x;
+        let mut first_y = dev[1] - down + LEAST_COVERAGE - err_y;
+        let mut last_x = dev[2] - across - LEAST_COVERAGE + err_x;
+        let mut last_y = dev[3] - down - LEAST_COVERAGE + err_y;
+        if let Some([cfx, cfy, clx, cly]) = clip_bounds {
+            first_x = at_least(cfx, first_x);
+            first_y = at_least(cfy, first_y);
+            last_x = at_most(clx, last_x);
+            last_y = at_most(cly, last_y);
+        }
+        let reach = pixel_rect(
+            [first_x, first_y, last_x, last_y],
+            viewport.width,
+            viewport.height,
+        );
         self.reach = Some(reach);
         reach
     }
@@ -220,15 +295,7 @@ pub(super) fn unclipped_reach(
     bounds: Rect,
     run: &SegmentRun<'_, '_>,
 ) -> Option<TargetRect> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        shape_reach(draw, bounds, run, Clipping::Unclipped)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let mut cache = ReachCache::default();
-        shape_reach(draw, bounds, run, Clipping::Unclipped, &mut cache)
-    }
+    shape_reach(draw, bounds, run, Clipping::Unclipped)
 }
 
 // The target pixels the records of `draw` can colour, drawn as `run` places
@@ -249,19 +316,13 @@ pub(super) fn unclipped_reach(
 // body to keep the web module under its size limit.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Clipping {
+    #[cfg(target_arch = "wasm32")]
     Clipped,
     Unclipped,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SnapMode {
-    Unsnapped,
-    Snapped,
-}
-
-#[cfg(target_arch = "wasm32")]
-#[inline(never)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
 fn shape_reach(
     draw: ShapeItem<'_>,
     bounds: Rect,
@@ -279,7 +340,13 @@ fn shape_reach(
         .snap_anchor()
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
     let shapes = draw.bounds();
+    #[cfg(target_arch = "wasm32")]
     let clip = placement.clip().filter(|_| clipping == Clipping::Clipped);
+    #[cfg(not(target_arch = "wasm32"))]
+    let clip: Option<Rect> = {
+        let Clipping::Unclipped = clipping;
+        None
+    };
     let [across, down] = viewport.offset;
     let (x, width) = AxisReach {
         edges: [shapes.x + delta.x, shapes.x + shapes.width + delta.x],
@@ -302,102 +369,6 @@ fn shape_reach(
     Some((x, y, width, height))
 }
 
-#[cfg(target_arch = "wasm32")]
-struct AxisReach {
-    edges: [f32; 2],
-    moved: f32,
-    clip: Option<[f32; 2]>,
-    snapped: bool,
-    scale: f32,
-    offset: f32,
-}
-
-#[cfg(target_arch = "wasm32")]
-impl AxisReach {
-    #[inline]
-    fn pixels(self, size: u32) -> Option<(u32, u32)> {
-        let Self {
-            edges: [low, high],
-            moved,
-            clip,
-            snapped,
-            scale,
-            offset,
-        } = self;
-        let largest = at_least(low.abs(), high.abs()) + moved;
-        let error = ROUNDING_ULPS * ulp(largest * scale + 2.0 * offset.abs());
-        let (low, high) = (low * scale, high * scale);
-        let (low, high) = if snapped {
-            (
-                canonicalize_device_coordinate(low - error),
-                canonicalize_device_coordinate(high + error),
-            )
-        } else {
-            (low, high)
-        };
-        let mut first = low - offset + LEAST_COVERAGE - error;
-        let mut last = high - offset - LEAST_COVERAGE + error;
-        if let Some([low, high]) = clip {
-            let (low, high) = (low * scale, high * scale);
-            let largest = at_least(low.abs(), high.abs()) + offset.abs();
-            let slack = CLIP_SLACK + ROUNDING_ULPS * ulp(largest);
-            first = at_least(low - offset - slack, first);
-            last = at_most(high - offset + slack, last);
-        }
-        let first = whole::to_i32(first).max(0).unsigned_abs();
-        let end = whole::to_i32(at_most(last + 1.0, whole::WHOLE_FROM));
-        let end = end.max(0).unsigned_abs().min(size);
-        (first < end).then(|| (first, end - first))
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[inline]
-fn shape_reach(
-    draw: ShapeItem<'_>,
-    bounds: Rect,
-    run: &SegmentRun<'_, '_>,
-    clipping: Clipping,
-    cache: &mut ReachCache,
-) -> Option<TargetRect> {
-    let scale = run.segment.scale;
-    let viewport = &run.viewport;
-    if !viewport.transform.is_identity() || !draw.holds_only_rects() {
-        return wide_reach(bounds, scale, run);
-    }
-    let placement = draw.placement();
-    let snap = if placement.has_snap_anchor() {
-        SnapMode::Snapped
-    } else {
-        SnapMode::Unsnapped
-    };
-    let offset = viewport.offset;
-    let delta = cache.snap_delta(placement, scale);
-    let clip_bounds = if clipping == Clipping::Clipped {
-        cache.clip_bounds(placement, scale, offset)
-    } else {
-        None
-    };
-    let shapes = draw.bounds();
-    let edges = [
-        shapes.x + delta.x,
-        shapes.y + delta.y,
-        shapes.x + shapes.width + delta.x,
-        shapes.y + shapes.height + delta.y,
-    ];
-    let moved = [
-        placement.offset.x.abs() + delta.x.abs(),
-        placement.offset.y.abs() + delta.y.abs(),
-    ];
-    rect_reach(
-        edges,
-        moved,
-        clip_bounds,
-        snap,
-        (scale, offset, [viewport.width, viewport.height]),
-    )
-}
-
 #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
 #[inline]
 pub(super) fn plain_solid_reach(
@@ -406,64 +377,26 @@ pub(super) fn plain_solid_reach(
     scale: f32,
     viewport: &crate::render::ViewportUniformParams,
 ) -> Option<TargetRect> {
-    rect_reach(
-        [
-            shapes.x,
-            shapes.y,
-            shapes.x + shapes.width,
-            shapes.y + shapes.height,
-        ],
-        [moved.x.abs(), moved.y.abs()],
-        None,
-        SnapMode::Unsnapped,
-        (scale, viewport.offset, [viewport.width, viewport.height]),
-    )
-}
-
-// `edges` is `[x0, y0, x1, y1]`; `clip_bounds` is `[cfx, cfy, clx, cly]`.
-#[cfg(not(target_arch = "wasm32"))]
-#[inline]
-fn rect_reach(
-    edges: [f32; 4],
-    [moved_x, moved_y]: [f32; 2],
-    clip_bounds: Option<[f32; 4]>,
-    snap: SnapMode,
-    (scale, [across, down], [width, height]): (f32, [f32; 2], [u32; 2]),
-) -> Option<TargetRect> {
-    // The shape stage works a rect's centre and half size out of both its
-    // edges, so the larger one bounds the rounding of each.
-    let largest_x = at_least(edges[0].abs(), edges[2].abs()) + moved_x;
-    let largest_y = at_least(edges[1].abs(), edges[3].abs()) + moved_y;
-    let err_x = ROUNDING_ULPS * ulp(largest_x * scale + 2.0 * across.abs());
-    let err_y = ROUNDING_ULPS * ulp(largest_y * scale + 2.0 * down.abs());
-    let mut dev = [
-        edges[0] * scale,
-        edges[1] * scale,
-        edges[2] * scale,
-        edges[3] * scale,
-    ];
-    // Near a tie of the snap, `error` further out rounds to the neighbour
-    // outward.
-    if snap == SnapMode::Snapped {
-        dev = canonicalize_four([
-            dev[0] - err_x,
-            dev[1] - err_y,
-            dev[2] + err_x,
-            dev[3] + err_y,
-        ]);
+    let [across, down] = viewport.offset;
+    let (x, width) = AxisReach {
+        edges: [shapes.x, shapes.x + shapes.width],
+        moved: moved.x.abs(),
+        clip: None,
+        snapped: false,
+        scale,
+        offset: across,
     }
-    let mut first_x = dev[0] - across + LEAST_COVERAGE - err_x;
-    let mut first_y = dev[1] - down + LEAST_COVERAGE - err_y;
-    let mut last_x = dev[2] - across - LEAST_COVERAGE + err_x;
-    let mut last_y = dev[3] - down - LEAST_COVERAGE + err_y;
-    if let Some([cfx, cfy, clx, cly]) = clip_bounds {
-        // In this order a clip edge that is lost cuts nothing.
-        first_x = at_least(cfx, first_x);
-        first_y = at_least(cfy, first_y);
-        last_x = at_most(clx, last_x);
-        last_y = at_most(cly, last_y);
+    .pixels(viewport.width)?;
+    let (y, height) = AxisReach {
+        edges: [shapes.y, shapes.y + shapes.height],
+        moved: moved.y.abs(),
+        clip: None,
+        snapped: false,
+        scale,
+        offset: down,
     }
-    pixel_rect([first_x, first_y, last_x, last_y], width, height)
+    .pixels(viewport.height)?;
+    Some((x, y, width, height))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -568,6 +501,67 @@ fn wide_reach(bounds: Rect, scale: f32, run: &SegmentRun<'_, '_>) -> Option<Targ
         return Some((0, 0, run.viewport.width, run.viewport.height));
     }
     scissor_rect_for_rect(wide, scale, run.viewport)
+}
+
+// What the reach of a run's rects works out along one axis.
+struct AxisReach {
+    // The low and the high edge of the shapes, in logical units.
+    edges: [f32; 2],
+    // How far the shape stage moves a coordinate of a record to its place.
+    moved: f32,
+    // The low and the high edge of the clip that cuts the reach.
+    clip: Option<[f32; 2]>,
+    snapped: bool,
+    scale: f32,
+    // Where the target's origin sits in the scene's device space.
+    offset: f32,
+}
+
+impl AxisReach {
+    // The first of the target's `size` pixels that the run reaches and how
+    // many; `None` for none.
+    #[inline]
+    fn pixels(self, size: u32) -> Option<(u32, u32)> {
+        let Self {
+            edges: [low, high],
+            moved,
+            clip,
+            snapped,
+            scale,
+            offset,
+        } = self;
+        // The shape stage works a rect's centre and half size out of both its
+        // edges, so the larger one bounds the rounding of each.
+        let largest = at_least(low.abs(), high.abs()) + moved;
+        let error = ROUNDING_ULPS * ulp(largest * scale + 2.0 * offset.abs());
+        // Near a tie of the snap, `error` further out rounds to the neighbour
+        // outward.
+        let (low, high) = (low * scale, high * scale);
+        let (low, high) = if snapped {
+            (
+                canonicalize_device_coordinate(low - error),
+                canonicalize_device_coordinate(high + error),
+            )
+        } else {
+            (low, high)
+        };
+        let mut first = low - offset + LEAST_COVERAGE - error;
+        let mut last = high - offset - LEAST_COVERAGE + error;
+        if let Some([low, high]) = clip {
+            let (low, high) = (low * scale, high * scale);
+            let largest = at_least(low.abs(), high.abs()) + offset.abs();
+            let slack = CLIP_SLACK + ROUNDING_ULPS * ulp(largest);
+            // In this order a clip edge that is lost cuts nothing.
+            first = at_least(low - offset - slack, first);
+            last = at_most(high - offset + slack, last);
+        }
+        // The pixels that hold `first` and `last`. A coordinate that is lost
+        // counts as the target's own edge.
+        let first = whole::to_i32(first).max(0).unsigned_abs();
+        let end = whole::to_i32(at_most(last + 1.0, whole::WHOLE_FROM));
+        let end = end.max(0).unsigned_abs().min(size);
+        (first < end).then(|| (first, end - first))
+    }
 }
 
 // The distance from `value` to the next larger `f32` in magnitude. Its bits
