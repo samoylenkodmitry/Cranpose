@@ -176,10 +176,12 @@ fi
 
 # 5. Every commit on a remote. Pushes made by URL leave the remote-tracking
 #    refs stale, so fetch first unless told not to. The fetch writes no
-#    FETCH_HEAD: stale_worktrees.py reads FETCH_HEAD as a sign of use.
+#    FETCH_HEAD: stale_worktrees.py reads FETCH_HEAD as a sign of use. It starts
+#    no maintenance: that works on in the background, in the worktree, and the
+#    next call would take it for a process that uses the worktree.
 if [ "$fetch" -eq 1 ]; then
     for remote in $(git -C "$path" remote); do
-        git -C "$path" fetch --quiet --prune --no-write-fetch-head "$remote" 2>/dev/null \
+        git -C "$path" fetch --quiet --prune --no-write-fetch-head --no-auto-maintenance "$remote" 2>/dev/null \
             || echo "worktree_done.sh: could not fetch $remote; judging by its last known refs" >&2
     done
 fi
