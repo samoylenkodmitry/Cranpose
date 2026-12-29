@@ -20,10 +20,11 @@ use cranpose_ui::{
 
 use crate::support;
 
-const FRAME: Size = Size {
-    width: 400.0,
-    height: 300.0,
-};
+const WIDTH: u16 = 400;
+const HEIGHT: u16 = 300;
+// The row of pixels through the middle of each panel, and one beside them.
+const PANELS: u16 = HEIGHT / 2;
+const BESIDE: u16 = 250;
 const FOCAL_LENGTH: f32 = 600.0;
 const EYE_Z: f32 = -600.0;
 // The panels stand side by side on `z = 0`, where a unit is a pixel.
@@ -99,8 +100,14 @@ fn Panel(
     Box(surface, BoxSpec::default(), || {});
 }
 
-fn panel_at(place: usize) -> Vec3 {
-    Vec3::new(place as f32 * 62.0 - 155.0, 0.0, 0.0)
+// The column of pixels through the middle of a panel.
+fn panel_column(place: u16) -> u16 {
+    place * 62 + 45
+}
+
+fn panel_at(place: u16) -> Vec3 {
+    let x = f32::from(panel_column(place)) - f32::from(WIDTH / 2);
+    Vec3::new(x, 0.0, 0.0)
 }
 
 // Red panels before a green wall. The first one lies nearer than another red
@@ -111,7 +118,8 @@ fn PanelScene() {
     let sheet = sheet.with(Arc::clone);
     let fading = rememberMutableStateOf(|| 1.0);
     ALPHA.with(|slot| *slot.borrow_mut() = Some(fading));
-    let page = Modifier::empty().size(FRAME).background(Color::BLACK);
+    let size = Size::new(f32::from(WIDTH), f32::from(HEIGHT));
+    let page = Modifier::empty().size(size).background(Color::BLACK);
     let scene = page.scene3d(|| Scene3d {
         camera: Camera::look_at(
             Vec3::new(0.0, 0.0, EYE_Z),
@@ -161,13 +169,12 @@ fn PanelScene() {
     });
 }
 
-fn color_at(frame: &CapturedFrame, (x, y): (f32, f32)) -> [u8; 2] {
-    let (column, row) = (x + FRAME.width / 2.0, y + FRAME.height / 2.0);
-    let index = (row as usize * frame.width as usize + column as usize) * 4;
+fn color_at(frame: &CapturedFrame, (column, row): (u16, u16)) -> [u8; 2] {
+    let index = (usize::from(row) * usize::from(WIDTH) + usize::from(column)) * 4;
     [frame.pixels[index], frame.pixels[index + 1]]
 }
 
-fn assert_color(frame: &CapturedFrame, at: (f32, f32), expected: [u8; 2], what: &str) {
+fn assert_color(frame: &CapturedFrame, at: (u16, u16), expected: [u8; 2], what: &str) {
     let color = color_at(frame, at);
     let near = |channel: usize| color[channel].abs_diff(expected[channel]) <= 2;
     assert!(near(0) && near(1), "{what}: {color:?}, not {expected:?}");
@@ -180,7 +187,7 @@ fn a_shaded_surface_shows_what_lies_behind_it_where_it_is_not_opaque() {
     for (samples, light) in modes.into_iter().flatten() {
         SAMPLES.with(|cell| cell.set(samples));
         LIGHT.with(|cell| cell.set(light));
-        let (width, height) = (FRAME.width as u32, FRAME.height as u32);
+        let (width, height) = (u32::from(WIDTH), u32::from(HEIGHT));
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let Some((_lock, mut shell)) =
             support::app_shell_for(PanelScene, width, height, format, |_| {})
@@ -188,10 +195,10 @@ fn a_shaded_surface_shows_what_lies_behind_it_where_it_is_not_opaque() {
             return;
         };
         let (frame, _) = support::warm_shell_frame(&mut shell, width, height);
-        let middle = |place: usize| (panel_at(place).x, 0.0);
+        let middle = |place| (panel_column(place), PANELS);
         assert_color(
             &frame,
-            (0.0, 100.0),
+            (WIDTH / 2, BESIDE),
             [0, 255],
             "the wall hides the farther one",
         );
@@ -217,13 +224,13 @@ fn a_shaded_surface_shows_what_lies_behind_it_where_it_is_not_opaque() {
         let cut = middle(4).0;
         assert_color(
             &frame,
-            (cut - 12.0, 0.0),
+            (cut - 12, PANELS),
             [255, 0],
             "the half that is not cut",
         );
         assert_color(
             &frame,
-            (cut + 12.0, 0.0),
+            (cut + 12, PANELS),
             [0, 255],
             "the wall shows in the cut half",
         );
