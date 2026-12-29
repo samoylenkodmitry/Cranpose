@@ -475,17 +475,29 @@ impl LayoutBody {
     // glyphs, advances, offsets, typefaces, sizes, horizontal geometry, and
     // spacing, apart from vertical baseline position.
     pub(crate) fn line_matches_glyphs(&self, line: usize, other: &Self, other_line: usize) -> bool {
-        if line >= self.lines.len() || other_line >= other.lines.len() {
+        if line >= self.lines.len()
+            || other_line >= other.lines.len()
+            || self.glyphs.has_offsets()
+            || other.glyphs.has_offsets()
+            || self.faces() != other.faces()
+        {
             return false;
         }
         let a = self.line(line);
         let b = other.line(other_line);
-        if a.left != b.left
-            || a.width != b.width
-            || a.stretch != b.stretch
-            || a.level != b.level
-            || a.flags.is_ellipsized() != b.flags.is_ellipsized()
-        {
+        if (
+            a.left.to_bits(),
+            a.width.to_bits(),
+            a.stretch.to_bits(),
+            a.level,
+            a.flags.is_ellipsized(),
+        ) != (
+            b.left.to_bits(),
+            b.width.to_bits(),
+            b.stretch.to_bits(),
+            b.level,
+            b.flags.is_ellipsized(),
+        ) {
             return false;
         }
         let a_runs = self.line_runs(line);
@@ -493,15 +505,11 @@ impl LayoutBody {
         if a_runs.len() != b_runs.len() {
             return false;
         }
-        let a_faces = self.faces();
-        let b_faces = other.faces();
         a_runs.iter().zip(b_runs.iter()).all(|(ra, rb)| {
             let ga = ra.glyphs.range();
             let gb = rb.glyphs.range();
             run_matches_geometry(ra, rb)
                 && ga.len() == gb.len()
-                && a_faces.get(widen(ra.face)) == b_faces.get(widen(rb.face))
-                && self.glyphs.offsets(ga.clone()) == other.glyphs.offsets(gb.clone())
                 && self.glyphs.run(ga).matches_visual(
                     other.glyphs.run(gb),
                     ra.text.start() as i64 - rb.text.start() as i64,
@@ -828,13 +836,27 @@ fn align_fraction(align: TextAlign, level: BidiLevel) -> f32 {
 }
 
 fn run_matches_geometry(ra: &LineRun, rb: &LineRun) -> bool {
-    ra.size == rb.size
-        && ra.spacing == rb.spacing
-        && ra.word_spacing == rb.word_spacing
-        && ra.spaces == rb.spaces
-        && ra.baseline_shift == rb.baseline_shift
-        && ra.level == rb.level
-        && ra.x == rb.x
-        && ra.width == rb.width
-        && ra.shift == rb.shift
+    (
+        ra.face,
+        ra.size.to_bits(),
+        ra.spacing.to_bits(),
+        ra.word_spacing.to_bits(),
+        ra.spaces,
+        ra.baseline_shift.to_bits(),
+        ra.level,
+        ra.x.to_bits(),
+        ra.width.to_bits(),
+        ra.shift.to_bits(),
+    ) == (
+        rb.face,
+        rb.size.to_bits(),
+        rb.spacing.to_bits(),
+        rb.word_spacing.to_bits(),
+        rb.spaces,
+        rb.baseline_shift.to_bits(),
+        rb.level,
+        rb.x.to_bits(),
+        rb.width.to_bits(),
+        rb.shift.to_bits(),
+    )
 }

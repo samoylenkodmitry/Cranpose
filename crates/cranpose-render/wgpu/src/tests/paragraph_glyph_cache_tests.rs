@@ -15,23 +15,18 @@ const TARGET_W: u32 = 320;
 const TARGET_H: u32 = 448;
 
 struct ParagraphHarness {
-    _lock: std::sync::MutexGuard<'static, ()>,
     cached: GpuRenderer,
     plain_ref: GpuRenderer,
 }
 
 impl ParagraphHarness {
-    fn new() -> Self {
-        let (_lock, device, queue) = crate::frame_graph::upload_test_device();
+    fn new() -> (std::sync::MutexGuard<'static, ()>, Self) {
+        let (lock, device, queue) = crate::frame_graph::upload_test_device();
         let device = Arc::new(device);
         let queue = Arc::new(queue);
         let cached = make_renderer(&device, &queue, 0);
         let plain_ref = make_renderer(&device, &queue, 1);
-        Self {
-            _lock,
-            cached,
-            plain_ref,
-        }
+        (lock, Self { cached, plain_ref })
     }
 
     fn assert_matches_plain(&mut self, draw: &TextDraw, label: &str) {
@@ -213,7 +208,7 @@ fn collect_glyph_counts(renderer: &mut GpuRenderer, draw: &TextDraw, rect: Rect)
 
 #[test]
 fn middle_edit_and_line_insertion_reuse_retained_lines_and_match_plain_pixels() {
-    let mut h = ParagraphHarness::new();
+    let (_lock, mut h) = ParagraphHarness::new();
     let rect = default_rect();
     let style = paragraph_style(TextAlign::Start, Some(16.0));
     let node = NodeId(42);
@@ -271,7 +266,7 @@ fn middle_edit_and_line_insertion_reuse_retained_lines_and_match_plain_pixels() 
 
 #[test]
 fn streaming_growth_rebuilds_and_reuses_prefix_matching_plain_pixels() {
-    let mut h = ParagraphHarness::new();
+    let (_lock, mut h) = ParagraphHarness::new();
     let rect = default_rect();
     let style = paragraph_style(TextAlign::Start, Some(16.0));
     let node = NodeId(44);
@@ -302,11 +297,11 @@ fn streaming_growth_rebuilds_and_reuses_prefix_matching_plain_pixels() {
 
 #[test]
 fn clipped_offscreen_and_visible_edits_cull_and_match_plain_pixels() {
-    let mut h = ParagraphHarness::new();
+    let (_lock, mut h) = ParagraphHarness::new();
     let rect = default_rect();
     let style = paragraph_style(TextAlign::Start, Some(16.0));
     let node = NodeId(45);
-    let _ = h.warm_twelve_lines(node, rect, &style);
+    h.warm_twelve_lines(node, rect, &style);
 
     let top_clip = Some(Rect {
         x: 0.0,
@@ -337,11 +332,11 @@ fn clipped_offscreen_and_visible_edits_cull_and_match_plain_pixels() {
 
 #[test]
 fn color_change_atlas_reset_and_justified_expansion_invalidate_and_match_plain_pixels() {
-    let mut h = ParagraphHarness::new();
+    let (_lock, mut h) = ParagraphHarness::new();
     let rect = default_rect();
     let style = paragraph_style(TextAlign::Start, Some(16.0));
     let node = NodeId(46);
-    let _ = h.warm_twelve_lines(node, rect, &style);
+    h.warm_twelve_lines(node, rect, &style);
 
     let text_edit = make_lines(12, Some((5, "line 05 alpha COLORED gamma delta")));
     let draw_colored = paragraph_draw(

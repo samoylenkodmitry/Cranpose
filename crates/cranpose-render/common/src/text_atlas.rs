@@ -93,40 +93,30 @@ pub fn draw_plain_solid_text(
     place_plain_solid_text(request, hinting, 0..request.layout.line_count(), to)
 }
 
-/// Gives `to` each glyph of `lines` from plain (unspanned) `request`, its mask
-/// hinted as `hinting` says. Returns `false`, giving it none, for a spanned
-/// text or one that cannot draw from an atlas: in motion, with a gradient, a
-/// shadow or a stroke, or in a color font whose colors the build draws.
-#[must_use]
-pub fn draw_plain_solid_text_lines(
-    request: TextRasterRequest<'_>,
-    hinting: FontHinting,
-    lines: std::ops::Range<usize>,
-    to: &mut impl DrawAtlasGlyphs,
-) -> bool {
-    if request.is_degenerate() {
-        return true;
-    }
-    if !request.text.is_plain()
-        || request.motion() != TextMotion::Static
-        || (cfg!(feature = "color-glyphs")
-            && request.layout.typefaces().iter().any(Typeface::is_color))
-    {
-        return false;
-    }
-    let end = lines.end.min(request.layout.line_count());
-    let start = lines.start.min(end);
-    place_plain_solid_text(request, hinting, start..end, to)
-}
-
 /// Gives `to` each glyph of `request`, its mask hinted as `hinting` says.
 /// Returns false, giving it none, for a text that cannot draw from an atlas:
 /// one in motion, with a gradient, a shadow or a stroke, or in a color font
 /// whose colors the build draws.
+#[inline]
 #[must_use]
 pub fn draw_solid_text(
     request: TextRasterRequest<'_>,
     hinting: FontHinting,
+    to: &mut impl DrawAtlasGlyphs,
+) -> bool {
+    draw_solid_text_lines(request, hinting, 0..request.layout.line_count(), to)
+}
+
+/// Gives `to` each glyph of `lines` from `request`, its mask hinted as
+/// `hinting` says. Returns `false`, giving it none, for a partial line range
+/// of a spanned text or a text that cannot draw from an atlas: one in motion,
+/// with a gradient, a shadow or a stroke, or in a color font whose colors the
+/// build draws.
+#[must_use]
+pub fn draw_solid_text_lines(
+    request: TextRasterRequest<'_>,
+    hinting: FontHinting,
+    lines: std::ops::Range<usize>,
     to: &mut impl DrawAtlasGlyphs,
 ) -> bool {
     if request.is_degenerate() {
@@ -138,8 +128,14 @@ pub fn draw_solid_text(
     {
         return false;
     }
+    let line_count = request.layout.line_count();
+    let end = lines.end.min(line_count);
+    let start = lines.start.min(end);
     if request.text.is_plain() {
-        return place_plain_solid_text(request, hinting, 0..request.layout.line_count(), to);
+        return place_plain_solid_text(request, hinting, start..end, to);
+    }
+    if start != 0 || end != line_count {
+        return false;
     }
     draw_solid_spanned_text(request, hinting, to)
 }
