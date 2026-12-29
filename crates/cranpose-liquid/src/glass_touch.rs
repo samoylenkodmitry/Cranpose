@@ -1,5 +1,5 @@
-//! How a glass answers a finger, or a pointer that rests on it: it lights up
-//! around the finger, grows richer in color and leans after it.
+//! How a glass answers a finger, or a pointer that rests on it: it swells,
+//! lights up around the finger and leans after it.
 
 use std::{
     cell::{Cell, RefCell},
@@ -18,31 +18,32 @@ use cranpose_macros::composable;
 use cranpose_ui::{Modifier, PointerEvent, PointerEventKind};
 use cranpose_ui_graphics::{GraphicsLayer, Point, Size};
 
-use crate::{material::GlassDynamics, motion::Press};
+use crate::{material::GlassDynamics, motion::Press, thread_state, touch_answer::TouchAnswer};
 
-/// How a glass answers a touch by itself, as the interactive glass of iOS does.
+/// How a glass answers a touch by itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GlassTouch {
     /// It stays as it is.
     #[default]
     Still,
-    /// It turns brighter and richer in color around the finger and follows it.
-    /// For bars, cards and bubbles, which keep their place.
-    Glow,
-    /// It glows, swells and leans after the finger. For buttons.
+    /// It swells, lights up around the finger and leans after it, as the
+    /// interactive glass of iOS does. A button swells most, a tall card least.
+    /// Of a glass on another glass only the upper one answers.
     Lift,
 }
 
 // How far a press reaches past the glass before it ends, in dp, as a button of
 // iOS keeps its press.
 const REACH: f32 = 70.0;
-// A press inside a list shows this late, so a scroll that starts on the glass
-// does not light it.
-const LIST_DELAY_MS: u64 = 80;
+// A press inside a list lights the glass this late and swells it later still,
+// so a scroll that starts on the glass does not move it.
+const LIST_LIGHT_DELAY_MS: u64 = 80;
+const LIST_LIFT_DELAY_MS: u64 = 150;
 const HOVER_LIGHT: f32 = 0.35;
 // The light of a tap that lifts before its press showed.
 const TAP_LIGHT: f32 = 0.8;
-const MOST_GROWTH: f32 = 0.2;
+// How far the light follows a finger past the edge, in dp.
+const LIGHT_REACH: f32 = 16.0;
 
 // The springs of a surface under one finger. Measured on the buttons of iOS.
 pub(crate) struct Contact {
@@ -73,18 +74,18 @@ impl Contact {
     }
 
     pub(crate) fn pressed(&self, press: Press, time: Option<u64>) {
-        self.pressed_after(press, 0, time);
+        self.pressed_after(press, 0, 0, time);
     }
 
-    fn pressed_after(&self, press: Press, delay_ms: u64, time: Option<u64>) {
+    fn pressed_after(&self, press: Press, light_ms: u64, lift_ms: u64, time: Option<u64>) {
         let down = press.is_down();
         let geometry = if down {
-            spring(0.65, 625.0).with_delay(28 + delay_ms)
+            spring(0.65, 625.0).with_delay(28 + lift_ms)
         } else {
             spring(0.38, 250.0)
         };
         self.target(0, f32::from(down), geometry, time);
-        self.lit(f32::from(down), delay_ms, time);
+        self.lit(f32::from(down), light_ms, time);
         if !down {
             self.moved(0.0, 0.0, time);
         }
@@ -122,32 +123,6 @@ impl Contact {
     }
 }
 
-// The layer of a surface of `size` that grew by `growth` of itself at a full
-// `lift` and leans after a finger `x`, `y` away from its press.
-pub(crate) fn leaning(size: Size, growth: f32, lift: f32, (x, y): (f32, f32)) -> GraphicsLayer {
-    let scale = 1.0 + growth * lift;
-    let distance = x.hypot(y);
-    let strain = 0.025 * (distance / 60.0).min(1.0).powi(2) * lift;
-    let direction = if distance > 0.0 {
-        (x / distance, y / distance)
-    } else {
-        (0.0, 0.0)
-    };
-    let axial = strain * (direction.0 * direction.0 - direction.1 * direction.1);
-    GraphicsLayer {
-        scale_x: scale * (1.0 + axial),
-        scale_y: scale * (1.0 - axial),
-        translation_x: size.width * scale * strain * direction.0,
-        translation_y: size.height * scale * strain * direction.1,
-        ..Default::default()
-    }
-}
-
-// The growth of a surface `width` wide, as a share of it.
-pub(crate) fn growth_of(width: f32) -> f32 {
-    if width > 0.0 { 16.0 / width } else { 0.0 }
-}
-
 // What one glass knows of the pointers over it. It holds no springs until the
 // first one comes, because most glass on a screen is never touched.
 pub(crate) struct TouchedGlass {
@@ -182,22 +157,29 @@ impl TouchedGlass {
         };
         let [lift, _, x, y] = contact.states().map(|state| state.get());
         let size = self.size.get();
-        leaning(size, growth_of(size.width).min(MOST_GROWTH), lift, (x, y))
+        TouchAnswer::of(size).layer(size, lift, (x, y))
     }
 
     // `dynamics` with the light of the finger.
-    pub(crate) fn light_up(&self, dynamics: GlassDynamics) -> GlassDynamics {
+    pub(crate) fn light_up(&self, mut dynamics: GlassDynamics) -> GlassDynamics {
         let Some(contact) = self.contact.get() else {
             return dynamics;
         };
         let [_, light, x, y] = contact.states().map(|state| state.get());
+        if light <= 0.0 {
+            return dynamics;
+        }
         let size = self.size.get();
         let start = contact.began(size);
-        dynamics.touched_up(
-            light,
-            Some((start.x + x, start.y + y)),
-            (size.width * 0.5, size.height * 0.5),
-        )
+        let answer = TouchAnswer::of(size);
+        dynamics.contact_light = answer.spot;
+        dynamics.touch_radius_dp = Some(answer.radius);
+        dynamics.touch = Some((
+            (start.x + x).clamp(-LIGHT_REACH, size.width + LIGHT_REACH),
+            (start.y + y).clamp(-LIGHT_REACH, size.height + LIGHT_REACH),
+            light.min(1.0) * answer.glow,
+        ));
+        dynamics
     }
 
     pub(crate) fn watch(self: &Rc<Self>, modifier: Modifier) -> Modifier {
@@ -216,7 +198,7 @@ impl TouchedGlass {
         contact
     }
 
-    fn see(&self, event: &PointerEvent) {
+    fn see(self: &Rc<Self>, event: &PointerEvent) {
         // A scroll that takes the gesture consumes a move after this glass saw it.
         let taken = self
             .last
@@ -254,16 +236,32 @@ impl TouchedGlass {
         contact.lit(HOVER_LIGHT, 0, event.animation_time_nanos);
     }
 
-    fn press(&self, event: &PointerEvent) {
-        if self.finger.get().is_some() || event.is_consumed() {
+    fn press(self: &Rc<Self>, event: &PointerEvent) {
+        if self.finger.get().is_some() || event.is_consumed() || !self.claims(event) {
             return;
         }
         self.finger.set(Some((event.id, event.travelled_to())));
         let contact = self.springs();
         self.start_at(&contact, event);
         let in_list = event.in_scrollable_container() && event.source.is_touch_like();
-        let delay = if in_list { LIST_DELAY_MS } else { 0 };
-        contact.pressed_after(Press::Down, delay, event.animation_time_nanos);
+        let (light, lift) = if in_list {
+            (LIST_LIGHT_DELAY_MS, LIST_LIFT_DELAY_MS)
+        } else {
+            (0, 0)
+        };
+        contact.pressed_after(Press::Down, light, lift, event.animation_time_nanos);
+    }
+
+    // Whether no glass above this one answers the press already.
+    fn claims(self: &Rc<Self>, event: &PointerEvent) -> bool {
+        thread_state::with(|state| {
+            let mut touched = state.touched_glass.borrow_mut();
+            let taken = touched.upgrade().is_some_and(|glass| glass.holds(event));
+            if !taken {
+                *touched = Rc::downgrade(self);
+            }
+            !taken
+        })
     }
 
     fn start_at(&self, contact: &Contact, event: &PointerEvent) {

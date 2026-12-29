@@ -44,8 +44,8 @@ fn smoothed_capsule_distance(position: vec2<f32>, half_size: vec2<f32>, smoothin
     let gradient = q * vec2<f32>(clamp((x + span) / max(2.0 * span, 0.001), 0.0, 1.0), 1.0) / q_length;
     return (q_length - h.y) / max(length(gradient), 0.001);
 }
-fn floating_contact_light(rgb: vec3<f32>, distance: f32, radius: f32, strength: f32) -> vec3<f32> {
+fn floating_contact_light(rgb: vec3<f32>, distance: f32, radius: f32, strength: f32, spot: f32) -> vec3<f32> {
     let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
     let global = clamp((rgb - vec3<f32>(luma)) * 1.2 + vec3<f32>(luma + 0.05), vec3<f32>(0.0), vec3<f32>(1.0));
-    return mix(mix(rgb, global, strength), vec3<f32>(1.0), blurred_disk(distance, radius) * strength);
+    return mix(mix(rgb, global, strength), vec3<f32>(1.0), blurred_disk(distance, radius) * strength * spot);
 }
