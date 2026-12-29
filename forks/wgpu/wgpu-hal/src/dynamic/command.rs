@@ -31,6 +31,12 @@ pub trait DynCommandEncoder: DynResource + core::fmt::Debug {
     /// Dynamic version of [CommandEncoder::take_up]
     unsafe fn take_up(&mut self, buffer: Box<dyn DynCommandBuffer>);
 
+    /// Dynamic version of [CommandEncoder::swap_aside]
+    unsafe fn swap_aside(&mut self, buffer: &mut dyn DynCommandBuffer);
+
+    /// Dynamic version of [CommandEncoder::end_aside]
+    unsafe fn end_aside(&mut self, buffer: &mut dyn DynCommandBuffer) -> Result<(), DeviceError>;
+
     /// Dynamic version of [CommandEncoder::end_encoding]
     unsafe fn end_encoding(&mut self) -> Result<Box<dyn DynCommandBuffer>, DeviceError>;
 
@@ -307,6 +313,16 @@ pub trait DynCommandEncoder: DynResource + core::fmt::Debug {
     );
 }
 
+/// The command buffer of the backend of `C` that `buffer` is.
+fn own_buffer<C: CommandEncoder>(
+    buffer: &mut dyn DynCommandBuffer,
+) -> &mut <C::A as Api>::CommandBuffer {
+    buffer
+        .as_any_mut()
+        .downcast_mut()
+        .expect("the command buffer is of another backend")
+}
+
 impl<C: CommandEncoder + DynResource> DynCommandEncoder for C {
     unsafe fn begin_encoding(&mut self, label: Label) -> Result<(), DeviceError> {
         unsafe { C::begin_encoding(self, label) }
@@ -327,6 +343,14 @@ impl<C: CommandEncoder + DynResource> DynCommandEncoder for C {
 
     unsafe fn take_up(&mut self, buffer: Box<dyn DynCommandBuffer>) {
         unsafe { C::take_up(self, buffer.unbox()) }
+    }
+
+    unsafe fn swap_aside(&mut self, buffer: &mut dyn DynCommandBuffer) {
+        unsafe { C::swap_aside(self, own_buffer::<C>(buffer)) }
+    }
+
+    unsafe fn end_aside(&mut self, buffer: &mut dyn DynCommandBuffer) -> Result<(), DeviceError> {
+        unsafe { C::end_aside(self, own_buffer::<C>(buffer)) }
     }
 
     unsafe fn end_encoding(&mut self) -> Result<Box<dyn DynCommandBuffer>, DeviceError> {

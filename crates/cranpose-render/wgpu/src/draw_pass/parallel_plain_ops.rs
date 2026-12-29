@@ -71,7 +71,8 @@ struct PieceSpan {
 
 // Per-worker buffers pre-allocated on the calling thread before spawning
 // scoped workers, so worker threads perform zero heap allocations (preventing
-// per-thread allocator arenas from retaining resident RSS after join).
+// per-thread allocator arenas from retaining resident RSS after join). They
+// hold `most_pieces` pieces of a scene of short texts without growing.
 struct WorkerArena {
     bodies: Vec<ShapeRecordBody>,
     curves: Vec<ShapeRecordCurve>,
@@ -84,8 +85,8 @@ struct WorkerArena {
 }
 
 impl WorkerArena {
-    fn preallocated(pieces_per_worker: usize, draw_texts: Texts) -> Self {
-        let ops_est = pieces_per_worker * PIECE_OPS;
+    fn preallocated(most_pieces: usize, draw_texts: Texts) -> Self {
+        let ops_est = most_pieces * PIECE_OPS;
         let solid_cap = ops_est / 2;
         let quad_cap = if draw_texts == Texts::Drawn {
             ops_est * 2
@@ -96,10 +97,10 @@ impl WorkerArena {
             bodies: Vec::with_capacity(solid_cap),
             curves: Vec::with_capacity(solid_cap),
             quads: Vec::with_capacity(quad_cap),
-            glyph_cmds: Vec::with_capacity(pieces_per_worker * 4),
-            steps: Vec::with_capacity(pieces_per_worker * 4),
+            glyph_cmds: Vec::with_capacity(most_pieces * 4),
+            steps: Vec::with_capacity(most_pieces * 4),
             held_cells: LaneCells::default(),
-            produced: Vec::with_capacity(pieces_per_worker + 8),
+            produced: Vec::with_capacity(most_pieces),
             used_slots: [0u64; GLYPH_TABLE_SLOTS_WORDS],
         }
     }
@@ -362,11 +363,11 @@ fn compile_piece(
 fn run_worker_loop(
     shared: WorkerShared<'_>,
     worker_index: usize,
-    num_pieces: usize,
+    (num_pieces, most_pieces): (usize, usize),
     next_piece: &AtomicUsize,
     arena: &mut WorkerArena,
 ) {
-    loop {
+    for _ in 0..most_pieces {
         let piece_index = next_piece.fetch_add(1, Ordering::Relaxed);
         if piece_index >= num_pieces || shared.given_back.is_too_many() {
             break;
@@ -383,11 +384,14 @@ fn run_pieces_in_parallel(
     num_pieces: usize,
     threads: usize,
 ) -> CompiledWorkers {
-    let pieces_per_worker = num_pieces.div_ceil(threads);
+    // A worker faster than the others takes up to half its share more.
+    let share = num_pieces.div_ceil(threads);
+    let most_pieces = share + share.div_ceil(2);
     let mut arenas: Vec<WorkerArena> = (0..threads)
-        .map(|_| WorkerArena::preallocated(pieces_per_worker, shared.draw_texts))
+        .map(|_| WorkerArena::preallocated(most_pieces, shared.draw_texts))
         .collect();
     let next_piece = AtomicUsize::new(0);
+    let pieces = (num_pieces, most_pieces);
 
     std::thread::scope(|scope| {
         let (first, rest) = arenas.split_first_mut().expect("threads >= 2");
@@ -395,10 +399,10 @@ fn run_pieces_in_parallel(
             let worker_index = offset + 1;
             let next_piece = &next_piece;
             scope.spawn(move || {
-                run_worker_loop(shared, worker_index, num_pieces, next_piece, arena);
+                run_worker_loop(shared, worker_index, pieces, next_piece, arena);
             });
         }
-        run_worker_loop(shared, 0, num_pieces, &next_piece, first);
+        run_worker_loop(shared, 0, pieces, &next_piece, first);
     });
 
     collect_compiled_workers(arenas, num_pieces)

@@ -123,7 +123,7 @@ pub(crate) use buffer::{
     BufferBindGroupState, BufferTracker, BufferUsageScope, DeviceBufferTracker,
 };
 use metadata::{ResourceMetadata, ResourceMetadataProvider};
-pub(crate) use stateless::StatelessTracker;
+pub(crate) use stateless::{FrameTracker, StatelessTracker};
 pub(crate) use texture::{
     DeviceTextureTracker, TextureTracker, TextureTrackerSetSingle, TextureUsageScope,
     TextureViewBindGroupState,
@@ -652,7 +652,7 @@ pub(crate) struct Tracker {
 
     pub blas_s: BlasTracker,
     pub tlas_s: StatelessTracker<resource::Tlas>,
-    pub views: StatelessTracker<resource::TextureView>,
+    pub views: FrameTracker<resource::TextureView>,
 
     /// Contains all bind groups that were passed in any call to
     /// `set_bind_group` on the encoder.
@@ -662,10 +662,10 @@ pub(crate) struct Tracker {
     /// the pipeline (e.g. because the pipeline does not use the bound slot, or
     /// because the bind group was replaced by a subsequent call to
     /// `set_bind_group`).
-    pub bind_groups: StatelessTracker<binding_model::BindGroup>,
+    pub bind_groups: FrameTracker<binding_model::BindGroup>,
 
     pub compute_pipelines: StatelessTracker<pipeline::ComputePipeline>,
-    pub render_pipelines: StatelessTracker<pipeline::RenderPipeline>,
+    pub render_pipelines: FrameTracker<pipeline::RenderPipeline>,
     pub ray_tracing_pipelines: StatelessTracker<ray_tracing_pipeline::RayTracingPipeline>,
     pub bundles: StatelessTracker<command::RenderBundle>,
     pub query_sets: QuerySetTracker,
@@ -681,10 +681,10 @@ impl Tracker {
             textures: TextureTracker::new(ordered_texture_usages),
             blas_s: BlasTracker::new(),
             tlas_s: StatelessTracker::new(),
-            views: StatelessTracker::new(),
-            bind_groups: StatelessTracker::new(),
+            views: FrameTracker::new(),
+            bind_groups: FrameTracker::new(),
             compute_pipelines: StatelessTracker::new(),
-            render_pipelines: StatelessTracker::new(),
+            render_pipelines: FrameTracker::new(),
             ray_tracing_pipelines: StatelessTracker::new(),
             bundles: StatelessTracker::new(),
             query_sets: QuerySetTracker::new(),

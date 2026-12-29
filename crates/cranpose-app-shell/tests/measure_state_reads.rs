@@ -167,6 +167,9 @@ enum Shape {
     Leaf,
     // The leaf reads its width state while its switch says so.
     Switched,
+    // A leaf that reads the width state while its switch says so, and one
+    // that always reads it, whose node the tests read.
+    Pair,
     // A parent takes the leaf's intrinsic width, which reads the state.
     Parent,
 }
@@ -180,13 +183,20 @@ fn MeasuredScreen(shape: Shape, captured: Captured, measures: Measures) {
             width,
             measures: measures.clone(),
         };
-        let node = match shape {
-            Shape::Leaf => Layout(Modifier::empty(), leaf(LeafWidth::State(width)), || {}),
-            Shape::Switched => Layout(
+        let switched = || {
+            Layout(
                 Modifier::empty(),
                 leaf(LeafWidth::Switched { reads_width, width }),
                 || {},
-            ),
+            )
+        };
+        let node = match shape {
+            Shape::Leaf => Layout(Modifier::empty(), leaf(LeafWidth::State(width)), || {}),
+            Shape::Switched => switched(),
+            Shape::Pair => {
+                switched();
+                Layout(Modifier::empty(), leaf(LeafWidth::State(width)), || {})
+            }
             Shape::Parent => {
                 let child = leaf(LeafWidth::Given(width));
                 Layout(Modifier::empty(), AsWideAsChild, move || {
@@ -255,6 +265,27 @@ fn a_measure_that_stops_reading_a_state_is_not_measured_again_for_it() {
     screen.reads_width.set(true);
     shell.update();
     assert_eq!(width_of(&mut shell, screen.node), Some(70.0));
+}
+
+#[test]
+fn a_state_measures_only_the_layouts_whose_last_measure_read_it() {
+    let measures = Measures::default();
+    let (mut shell, screen) = screen(Shape::Pair, &measures);
+    let mut value = 40.0;
+    for (reads_width, readers) in [(true, 2), (false, 1), (false, 1), (true, 2), (true, 2)] {
+        screen.reads_width.set(reads_width);
+        shell.update();
+        let before = measures.0.get();
+        value += 10.0;
+        screen.width.set(value);
+        shell.update();
+        assert_eq!(
+            measures.0.get() - before,
+            readers,
+            "measures for the width {value}, with a switch of {reads_width}"
+        );
+        assert_eq!(width_of(&mut shell, screen.node), Some(value));
+    }
 }
 
 #[test]

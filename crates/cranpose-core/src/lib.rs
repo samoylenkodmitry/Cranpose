@@ -193,8 +193,8 @@ pub use callbacks::{
 };
 pub use composer::{
     __branch_group_scope_advance, __branch_group_scope_deferred, BranchGroupGuard,
-    CapturedCompositionContext, ComposableGroup, Composer, ParameterChange, ScopedBranchGroupGuard,
-    ValueSlotHandle,
+    CapturedCompositionContext, ComposableGroup, ComposedScopes, Composer, ParameterChange,
+    ScopedBranchGroupGuard, ValueSlotHandle,
 };
 pub(crate) use composer::{ComposerCore, ParentAttachMode, ParentFrame};
 #[cfg(any(test, feature = "leak-debug"))]

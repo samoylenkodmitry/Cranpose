@@ -82,6 +82,15 @@ impl super::Texture {
 }
 
 impl super::CommandEncoder {
+    unsafe fn end_recording(&self, raw: vk::CommandBuffer) -> Result<(), crate::DeviceError> {
+        fn map_err(err: vk::Result) -> crate::DeviceError {
+            // We don't use VK_KHR_video_encode_queue
+            // VK_ERROR_INVALID_VIDEO_STD_PARAMETERS_KHR
+            super::map_host_device_oom_err(err)
+        }
+        unsafe { self.device.raw.end_command_buffer(raw) }.map_err(map_err)
+    }
+
     fn ray_tracing_pipeline_functions(&self) -> &ash::khr::ray_tracing_pipeline::Device {
         self.device
             .extension_fns
@@ -409,15 +418,26 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.texture_stages_widened = buffer.texture_stages_widened;
     }
 
+    unsafe fn swap_aside(&mut self, buffer: &mut super::CommandBuffer) {
+        assert_ne!(self.active, vk::CommandBuffer::null());
+        mem::swap(&mut self.active, &mut buffer.raw);
+        mem::swap(
+            &mut self.texture_stages_widened,
+            &mut buffer.texture_stages_widened,
+        );
+    }
+
+    unsafe fn end_aside(
+        &mut self,
+        buffer: &mut super::CommandBuffer,
+    ) -> Result<(), crate::DeviceError> {
+        unsafe { self.end_recording(buffer.raw) }
+    }
+
     unsafe fn end_encoding(&mut self) -> Result<super::CommandBuffer, crate::DeviceError> {
         let raw = self.active;
         self.active = vk::CommandBuffer::null();
-        unsafe { self.device.raw.end_command_buffer(raw) }.map_err(map_err)?;
-        fn map_err(err: vk::Result) -> crate::DeviceError {
-            // We don't use VK_KHR_video_encode_queue
-            // VK_ERROR_INVALID_VIDEO_STD_PARAMETERS_KHR
-            super::map_host_device_oom_err(err)
-        }
+        unsafe { self.end_recording(raw) }?;
         Ok(super::CommandBuffer {
             raw,
             texture_stages_widened: self.texture_stages_widened,

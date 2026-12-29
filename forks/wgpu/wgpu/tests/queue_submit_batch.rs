@@ -72,6 +72,22 @@ fn patterned(device: &wgpu::Device) -> wgpu::Buffer {
     buffer
 }
 
+fn filled(device: &wgpu::Device, value: u8) -> wgpu::Buffer {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("filled buffer"),
+        size: SIZE,
+        usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: true,
+    });
+    buffer
+        .slice(..)
+        .get_mapped_range_mut()
+        .expect("the buffer is mapped at creation")
+        .copy_from_slice(&[value; SIZE as usize]);
+    buffer.unmap();
+    buffer
+}
+
 /// The bytes `buffer` holds once the queue's work is done.
 fn contents(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
     let slice = buffer.slice(..);
@@ -242,23 +258,39 @@ fn the_commands_an_encoder_takes_run_ahead_of_its_own() {
     let mut ahead = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     ahead.clear_buffer(&passed_on, 0, None);
     ahead.copy_buffer_to_buffer(&passed_on, 0, &last, 0, SIZE);
-    let source = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("the bytes that the encoder ahead copies"),
-        size: SIZE,
-        usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: true,
-    });
-    source
-        .slice(..)
-        .get_mapped_range_mut()
-        .expect("the buffer is mapped at creation")
-        .copy_from_slice(&[1; SIZE as usize]);
-    source.unmap();
+    let source = filled(&device, 1);
     ahead.copy_buffer_to_buffer(&source, 0, &passed_on, 0, SIZE);
     assert!(encoder.record_first(ahead).is_none(), "wgpu-core merges the encoders");
     assert_eq!(submit(&device, &queue, [encoder.finish()]), None);
     assert_eq!(contents(&device, &last), [1; SIZE as usize]);
     assert_eq!(contents(&device, &first), [0; SIZE as usize]);
+}
+
+#[test]
+fn an_encoder_runs_the_commands_it_takes_later_ahead_of_those_it_took() {
+    const STEP: u64 = 4;
+    let (device, queue, _) = noop_device();
+    let target = patterned(&device);
+    // The step writes its number over all but the places of the steps before
+    // it, so each place shows the last step that ran there.
+    let step = |number: u8| {
+        let source = filled(&device, number);
+        let start = u64::from(number) * STEP;
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_buffer_to_buffer(&source, 0, &target, start, SIZE - start);
+        encoder
+    };
+    let mut taker = step(3);
+    let mut ahead = step(2);
+    assert!(ahead.record_first(step(1)).is_none());
+    assert!(taker.record_first(ahead).is_none());
+    assert!(taker.record_first(step(0)).is_none());
+    assert_eq!(submit(&device, &queue, [taker.finish()]), None);
+    let shown = contents(&device, &target);
+    let expected: [u8; SIZE as usize] =
+        core::array::from_fn(|place| u8::try_from(place / STEP as usize).unwrap_or(3).min(3));
+    assert_eq!(shown, expected);
 }
 
 #[test]

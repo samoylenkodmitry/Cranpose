@@ -21,6 +21,7 @@ use crate::{
 
 mod below_group;
 mod composable_group;
+mod composed_scopes;
 pub(crate) mod detach;
 mod movable;
 mod movable_owners;
@@ -32,6 +33,7 @@ mod subcompose_slot;
 mod subcompose_stack;
 mod value_slots;
 pub use composable_group::{ComposableGroup, ParameterChange};
+pub use composed_scopes::ComposedScopes;
 use movable::GroupEntry;
 pub(crate) use movable::{MovableLookup, PendingMovable, enable_movable_hooks, movable_retain_key};
 use movable_owners::{DroppedMovable, MovableOwners};
@@ -41,7 +43,9 @@ use pass::SlotHostPassGuard;
 pub(crate) use runtime_state::ComposerRuntimeState;
 pub(crate) use scope_frame::ScopeFrame;
 use subcompose_slot::{SubcomposeSite, subcompose_measure_slot, subcompose_slot_at};
-use subcompose_stack::{SubcomposeFrame, SubcomposeStack};
+use subcompose_stack::{
+    SubcomposeFrame, SubcomposeStack, SubcomposeStackGuard, take_subcompose_frame,
+};
 pub use value_slots::ValueSlotHandle;
 
 fn slots_storage_key(host: &SlotsHost) -> usize {
@@ -233,29 +237,6 @@ impl CapturedCompositionContext {
             .map_or(0, |inner| {
                 RecomposeScope { inner }.owner_chain_deactivation_epoch()
             })
-    }
-}
-
-fn take_subcompose_frame(core: &ComposerCore, operation: &str) -> SubcomposeFrame {
-    match core.subcompose_stack.borrow_mut().pop() {
-        Some(frame) => frame,
-        None => {
-            log::error!("subcompose stack underflow while finishing {operation}");
-            SubcomposeFrame::default()
-        }
-    }
-}
-
-struct SubcomposeStackGuard {
-    core: Rc<ComposerCore>,
-    leaked: bool,
-}
-
-impl Drop for SubcomposeStackGuard {
-    fn drop(&mut self) {
-        if !self.leaked {
-            self.core.subcompose_stack.borrow_mut().pop();
-        }
     }
 }
 
@@ -1119,7 +1100,7 @@ impl Composer {
         slots: &Rc<SlotsHost>,
         root: Option<NodeId>,
         f: impl FnOnce(&Self) -> R,
-    ) -> Result<(R, Vec<RecomposeScope>), NodeError> {
+    ) -> Result<(R, ComposedScopes), NodeError> {
         let context = self.capture_composition_context();
         self.subcompose_slot_with_context(slots, root, &context, f)
     }
@@ -1133,7 +1114,7 @@ impl Composer {
         root: Option<NodeId>,
         context: &CapturedCompositionContext,
         f: impl FnOnce(&Self) -> R,
-    ) -> Result<(R, Vec<RecomposeScope>), NodeError> {
+    ) -> Result<(R, ComposedScopes), NodeError> {
         subcompose_slot_at(
             self.subcompose_site(),
             || Rc::clone(&self.core.shared_state),
@@ -1155,7 +1136,7 @@ impl Composer {
         root: NodeId,
         context: &CapturedCompositionContext,
         f: impl FnOnce(&Self) -> R,
-    ) -> Result<(R, Vec<RecomposeScope>), NodeError> {
+    ) -> Result<(R, ComposedScopes), NodeError> {
         subcompose_measure_slot(applier, runtime, slots.as_rc(), root, context, f)
     }
 

@@ -377,8 +377,9 @@ once it recorded them. It then holds two encoders, the copies' and the passes'.
 Each finished encoder is a command buffer of the driver, with a pool, a begin,
 an end and a barrier buffer of its own at the submission. `wgpu-core` encodes
 an encoder's commands when it finishes, so
-`CommandEncoder::record_first` moves the commands of another encoder ahead of
-its own and the frame needs one command buffer. WebGPU in a browser cannot do
+`CommandEncoder::record_first` takes the commands of another encoder to run
+ahead of its own and the frame needs one command buffer. The two lists stay
+apart, so taking them moves no command. WebGPU in a browser cannot do
 this and gives the encoder back.
 
 ### GL programs are read when a submission first needs one
@@ -607,12 +608,13 @@ more, `(wgpu internal) Finalize`. A frame of N passes recorded 2N + 3 raw
 command buffers. Each costs a driver a begin, an end and the setup of its whole
 state: Mesa's Intel driver runs about 29,000 instructions and writes 18 KB for
 one. Vulkan lets a pool record several command buffers at once. So the hal
-encoder has `set_aside` and `take_up`: the command buffer before a pass stays
-open while the pass records, takes the pass's transitions at its end, and the
-pass's own takes the commands after it up to the end of the submission. The
-same frame records N + 2. A pass with a compute pass or a query's resolve
-beside it ends its command buffer as before. A backend whose
-`CommandEncoder::sets_aside` is false, DX12 among them, keeps the old order.
+encoder has `set_aside`, `take_up`, `swap_aside` and `end_aside`: the command
+buffer before a pass stays open while the pass records, takes the pass's
+transitions at its end, and the pass's own takes the commands after it up to the
+end of the submission. The same frame records N + 2. A pass with a compute pass
+or a query's resolve beside it ends its command buffer as before. A backend
+whose `CommandEncoder::sets_aside` is false, DX12 among them, keeps the old
+order.
 
 ### WebGPU pipelines compile in the background
 

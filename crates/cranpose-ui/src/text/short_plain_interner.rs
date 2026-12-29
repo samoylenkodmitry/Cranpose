@@ -24,10 +24,10 @@ impl Tag {
 }
 
 // Two short plain strings that initial text nodes share, each beside the tag
-// at its place in `tags`. A bucket holds a string from its second sight on
-// and keeps the tag of the last one seen once: a screen of thousands of
-// different labels leaves tags alone behind, and a look past the strings of
-// others reads none of them.
+// at its place in `tags`. A free place takes any string. A full bucket takes
+// one at its second sight and keeps the tag of the last one seen once: a
+// screen of thousands of different labels leaves two strings a bucket behind
+// at most, and a look past the strings of others reads none of them.
 #[derive(Debug, Default)]
 struct InternBucket {
     held: [Option<Arc<RenderString>>; 2],
@@ -42,6 +42,10 @@ impl InternBucket {
             let shared = held.as_ref().filter(|_| its_tag == Some(tag))?;
             (shared.text() == text).then_some(shared)
         })
+    }
+
+    fn is_full(&self) -> bool {
+        self.held.iter().all(Option::is_some)
     }
 
     // Whether this is the second sight in a row of a string with `tag`.
@@ -151,7 +155,7 @@ impl ShortPlainInterner {
             return AnnotatedString::from(Arc::clone(shared));
         }
         let created = create(hashed);
-        if !bucket.seen_twice(tag) {
+        if bucket.is_full() && !bucket.seen_twice(tag) {
             return created;
         }
         bucket.hold(tag, Arc::clone(created.render_string()));
