@@ -1,6 +1,4 @@
-use super::{
-    DEVICE_MEMORY_BLOCK_BYTES, device_descriptor, mobile_device_limits, mobile_memory_hints,
-};
+use super::mobile_device_limits;
 
 #[test]
 fn uniform_binding_size_follows_adapter_up_to_desktop_default() {
@@ -53,26 +51,4 @@ fn storage_limits_never_exceed_adapter() {
     assert_eq!(limits.max_storage_buffers_per_shader_stage, 0);
     assert_eq!(limits.max_storage_textures_per_shader_stage, 0);
     assert_eq!(limits.max_dynamic_storage_buffers_per_pipeline_layout, 0);
-}
-
-#[test]
-fn gpu_memory_comes_in_fixed_size_blocks() {
-    let wgpu::MemoryHints::Manual {
-        suballocated_device_memory_block_size,
-    } = mobile_memory_hints()
-    else {
-        panic!("hints fix the block size");
-    };
-    assert_eq!(
-        suballocated_device_memory_block_size,
-        DEVICE_MEMORY_BLOCK_BYTES..DEVICE_MEMORY_BLOCK_BYTES,
-        "blocks do not grow past the first"
-    );
-
-    let desc = device_descriptor(
-        "Test Device",
-        wgpu::Features::empty(),
-        wgpu::Limits::default(),
-    );
-    assert_eq!(desc.memory_hints, mobile_memory_hints());
 }

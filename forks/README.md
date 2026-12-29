@@ -39,7 +39,7 @@ to justify the fork; each one is offered upstream.
 Upstream: <https://github.com/gfx-rs/wgpu>, commit
 `c1581b33f57e9fa48a2fa9dcaa2f7d367abd4951` (`wgpu` 31.0.1). The forked
 crates start at 31.0.1. `cranpose-wgpu-hal` carries the catch-up barrier,
-the dedicated Vulkan allocations, the GL point size, the GL state tracker,
+the Vulkan memory allocator, the GL point size, the GL state tracker,
 the web surface usages, the boxed GL copy commands, the Vulkan command pools
 that give a burst's memory back, the GL shaders without the branches their
 constants decide, the GL program status read only on failure, the GLSL
@@ -57,7 +57,7 @@ file-descriptor-backed temp archive reads and recovery without an in-RAM
 copy, and none on a device that names no GPU architecture: the iOS
 simulator's and a macOS virtual machine's paravirtual GPU), whether a
 pipeline cache holds pipelines not yet read out (Metal's archive adds, Vulkan's
-data size), one Vulkan memory allocator, naga IR shared through `Arc` and,
+data size), naga IR shared through `Arc` and,
 on Linux, the hardware Vulkan drivers loaded directly beside a software
 driver (skipping known PCI vendor libraries absent from
 `/sys/bus/pci/devices`) below. `wgpu_hal::vulkan::Device::has_anv_fast_clear_bug`,
@@ -164,27 +164,30 @@ views. These implementations omit the Vulkan create-info and raw format fields.
 The smaller output lets the linker remove ash's large enum-name formatters.
 Commit `aea67c5d8` records an ARM64 benchmark-library reduction of 85,872 bytes.
 
-### Large Vulkan resources take dedicated allocations
+### Vulkan memory comes from an allocator of the fork's own
 
-`gpu-allocator` gives a resource memory of its own only when the resource
-is larger than a memory block; a smaller one takes a range of a shared
-block. With Cranpose's mobile memory hints a block of host-visible memory
-is 4 MiB, and every memory type of a Mali GPU is host-visible. Small
-textures and tables of other lifetimes stay scattered through every
-shared block, so its free space splits into small ranges. On a Huawei
-Mate 20 X (Mali-G76) at gauntlet tier 12, a block with 2.9 MiB free held no
-free 512 KiB range, and each frame ring buffer of 0.8 to 1.4 MiB and each
-512 KiB glyph chunk the renderer opened after the first frames took a new
-4 MiB block. The GL memory Android reports for the process stays at the
-allocator's peak.
+Upstream's Vulkan device takes its memory from `gpu-allocator`, whose blocks
+hold 4 MiB or more, and gives a resource memory of its own only when the
+resource is larger than a block. Every memory type of a Mali GPU is visible to
+the CPU, and a frame there holds resources of many lifetimes: their free space
+splits into small ranges, so a block with 2.9 MiB free held no free 512 KiB
+range, and the GL memory Android reports for the process stays at the
+allocator's peak. wgpu 31 also gives resources flagged
+`MemoryFlags::TRANSIENT` a second allocator with blocks of its own.
 
-The fork's Vulkan device gives a buffer or texture whose memory takes at
-least an eighth of the smallest configured block a dedicated allocation
-(`VkMemoryDedicatedAllocateInfo`, core since Vulkan 1.1; a Vulkan 1.0
-device keeps upstream's behaviour). With the mobile hints that is 512 KiB
-and up; with wgpu's default `Performance` hints it is 8 MiB and up. On the
-Mate the allocator's peak over three launches was 40.3 to 41.6 MiB, against
-42.4 to 46.4 MiB before.
+`vulkan/memory.rs` sends every resource to one allocator. A resource from an
+eighth of the first block on, and from 256 KiB at least, gets a dedicated
+allocation (`VkMemoryDedicatedAllocateInfo`, core since Vulkan 1.1; a Vulkan
+1.0 device shares its blocks). The others share blocks that start at the
+smallest configured size, 1 MiB at the least and half of it for memory that
+the CPU sees, and grow to a sixteenth of what the memory type already holds.
+One empty block of each type stays for buffers that come and go. An image in a
+shared block takes whole pages of `bufferImageGranularity`.
+
+On a Huawei Mate 20 X (Mali-G76) at gauntlet tier 12 the blocks hold 23.8 MB
+for 23.1 MB of resources, against 26.7 MB with blocks of 4 MiB, and the lowest
+of 72 readings of the GL memory is 30.7 MB against 33.6. The DirectX 12
+backend keeps `gpu-allocator`; Vulkan builds no longer hold the crate.
 
 ### GL programs write the point size only to draw points
 
@@ -881,17 +884,6 @@ Cranpose issues no multi-draws. The fork clears the lowering's capability
 in `AdapterShared::new`, as upstream does under `STRICT_WEBGPU_COMPLIANCE`:
 a device opens without the probe, a pipeline compiles one state, and a
 multi-draw takes the per-draw loop wgpu 30 took.
-
-### Vulkan sub-allocates every resource from one allocator
-
-wgpu 31's Vulkan device gives resources flagged `MemoryFlags::TRANSIENT`
-(staging and scratch buffers) and compacted acceleration structures a second
-`gpu-allocator` with blocks of a quarter of the smallest configured size.
-gpu-allocator keeps the last block of each memory type, so those blocks stay
-beside the free space of the general allocator's blocks. On a Mate 20 X the
-GPU memory Android reports rose by 4.1 MB in 7 of 8 paired runs. The fork
-sends every allocation to one allocator, as wgpu 30 did; `MemoryAllocation`
-is gpu-allocator's `Allocation` again.
 
 ### Linux loads the hardware Vulkan drivers directly beside a software driver
 

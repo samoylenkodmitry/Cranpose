@@ -444,3 +444,59 @@ fn oversized_frame_buffers_reclaim_after_startup_spike() {
         );
     }
 }
+
+// Metal keeps its own blocks and reports none.
+#[test]
+fn small_resources_reserve_little_beside_their_own_bytes() {
+    const MB: u64 = 1024 * 1024;
+
+    let _lock = support::gpu_test_lock();
+    let adapter = support::device::headless_adapter(wgpu::Backends::all()).expect("GPU required");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        memory_hints: wgpu::MemoryHints::Manual {
+            suballocated_device_memory_block_size: MB..8 * MB,
+        },
+        ..Default::default()
+    }))
+    .expect("a device opens");
+    if adapter.get_info().backend != wgpu::Backend::Vulkan {
+        return;
+    }
+    let report = || {
+        device
+            .generate_allocator_report()
+            .expect("Vulkan reports its blocks")
+    };
+    let idle = report().total_allocated_bytes;
+    let buffers: Vec<_> = (0..35)
+        .map(|_| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("small"),
+                size: 100 * 1024,
+                usage: wgpu::BufferUsages::VERTEX,
+                mapped_at_creation: false,
+            })
+        })
+        .collect();
+    let held = report();
+    let small = held.total_allocated_bytes - idle;
+    assert!(small >= 35 * 100 * 1024, "every buffer has memory: {small}");
+    assert!(
+        held.total_reserved_bytes <= held.total_allocated_bytes + 2 * MB,
+        "{} bytes reserved for {}",
+        held.total_reserved_bytes,
+        held.total_allocated_bytes
+    );
+
+    drop(buffers);
+    // The queue holds a new buffer until it has cleared the padding behind it.
+    queue.submit([]);
+    let _poll = device.poll(wgpu::PollType::wait_indefinitely());
+    let freed = report();
+    assert_eq!(freed.total_allocated_bytes, idle);
+    assert!(
+        freed.total_reserved_bytes <= idle + 2 * MB,
+        "empty blocks go back to the driver: {} bytes stay reserved for {idle}",
+        freed.total_reserved_bytes
+    );
+}

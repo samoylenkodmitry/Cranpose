@@ -12,7 +12,12 @@ use ash::{ext, vk};
 use hashbrown::hash_map::Entry;
 use wgpu_sync::{Mutex, RwLock};
 
-use super::{conv, descriptor::DescriptorCounts, RawTlasInstance};
+use super::{
+    conv,
+    descriptor::DescriptorCounts,
+    memory::{MemoryLocation, MemoryRequest, MemoryResource},
+    RawTlasInstance,
+};
 use crate::TlasInstance;
 
 impl super::DeviceShared {
@@ -1010,16 +1015,13 @@ impl super::Device {
     /// If so, returns `Err(crate::DeviceError::OutOfMemory)`. If not, returns
     /// `Ok(())`.
     ///
-    /// The prediction quality depends on accurately selecting the heap that
-    /// [`gpu_allocator`] will use for the allocation, and is subject to
-    /// deteriorate if the logic in [`gpu_allocator`] changes.
+    /// The heap is the one that [`super::memory::MemoryAllocators`] takes the
+    /// allocation from.
     fn error_if_would_oom_on_resource_allocation(
         &self,
-        location: gpu_allocator::MemoryLocation,
+        location: MemoryLocation,
         requirements: &vk::MemoryRequirements,
     ) -> Result<(), crate::DeviceError> {
-        use gpu_allocator::MemoryLocation;
-
         let Some(threshold) = self
             .shared
             .instance
@@ -1033,47 +1035,16 @@ impl super::Device {
             return Ok(());
         };
 
-        let preferred_flags = match location {
-            MemoryLocation::GpuOnly => vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            MemoryLocation::CpuToGpu => {
-                vk::MemoryPropertyFlags::HOST_VISIBLE
-                    | vk::MemoryPropertyFlags::HOST_COHERENT
-                    | vk::MemoryPropertyFlags::DEVICE_LOCAL
-            }
-            MemoryLocation::GpuToCpu => {
-                vk::MemoryPropertyFlags::HOST_VISIBLE
-                    | vk::MemoryPropertyFlags::HOST_COHERENT
-                    | vk::MemoryPropertyFlags::HOST_CACHED
-            }
-            MemoryLocation::Unknown => vk::MemoryPropertyFlags::empty(),
-        };
-
-        let mut selected_heap = memory_properties
-            .types()
-            .iter()
-            .enumerate()
-            .find(|(i, ty)| {
-                (1 << i) & requirements.memory_type_bits != 0
-                    && ty.property_flags.contains(preferred_flags)
-            });
-
-        if selected_heap.is_none() {
-            let required_flags = match location {
-                MemoryLocation::GpuOnly => vk::MemoryPropertyFlags::DEVICE_LOCAL,
-                MemoryLocation::CpuToGpu | MemoryLocation::GpuToCpu => {
-                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
-                }
-                MemoryLocation::Unknown => vk::MemoryPropertyFlags::empty(),
-            };
-            selected_heap = memory_properties
+        let selected_heap = location.property_flags().into_iter().find_map(|flags| {
+            memory_properties
                 .types()
                 .iter()
                 .enumerate()
                 .find(|(i, ty)| {
                     (1 << i) & requirements.memory_type_bits != 0
-                        && ty.property_flags.contains(required_flags)
-                });
-        }
+                        && ty.property_flags.contains(flags)
+                })
+        });
 
         if let Some((_, ty)) = selected_heap {
             let i = ty.heap_index as usize;
@@ -1115,21 +1086,6 @@ impl super::Device {
         };
         (result == vk::Result::SUCCESS).then_some(size)
     }
-
-    /// `dedicated` for a resource whose memory takes `size` bytes or more of
-    /// [`super::Device::dedicated_allocation_bytes`], a range of a shared
-    /// block otherwise.
-    fn allocation_scheme(
-        &self,
-        size: u64,
-        dedicated: gpu_allocator::vulkan::AllocationScheme,
-    ) -> gpu_allocator::vulkan::AllocationScheme {
-        if size >= self.dedicated_allocation_bytes {
-            dedicated
-        } else {
-            gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged
-        }
-    }
 }
 
 impl crate::Device for super::Device {
@@ -1167,10 +1123,10 @@ impl crate::Device for super::Device {
         let is_cpu_write = desc.usage.contains(wgt::BufferUses::MAP_WRITE);
 
         let location = match (is_cpu_read, is_cpu_write) {
-            (true, true) => gpu_allocator::MemoryLocation::CpuToGpu,
-            (true, false) => gpu_allocator::MemoryLocation::GpuToCpu,
-            (false, true) => gpu_allocator::MemoryLocation::CpuToGpu,
-            (false, false) => gpu_allocator::MemoryLocation::GpuOnly,
+            (true, true) => MemoryLocation::CpuToGpu,
+            (true, false) => MemoryLocation::GpuToCpu,
+            (false, true) => MemoryLocation::CpuToGpu,
+            (false, false) => MemoryLocation::GpuOnly,
         };
 
         self.error_if_would_oom_on_resource_allocation(location, &requirements)
@@ -1201,18 +1157,14 @@ impl crate::Device for super::Device {
 
         let allocation = self
             .mem_allocator
-            .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
+            .allocate(&MemoryRequest {
                 name,
                 requirements: vk::MemoryRequirements {
                     memory_type_bits: requirements.memory_type_bits & self.valid_ash_memory_types,
                     ..requirements
                 },
                 location,
-                linear: true, // Buffers are always linear
-                allocation_scheme: self.allocation_scheme(
-                    requirements.size,
-                    gpu_allocator::vulkan::AllocationScheme::DedicatedBuffer(raw),
-                ),
+                resource: MemoryResource::Buffer(raw),
             })
             .inspect_err(|_| {
                 unsafe { self.shared.raw.destroy_buffer(raw, None) };
@@ -1253,10 +1205,7 @@ impl crate::Device for super::Device {
                 self.counters.buffer_memory.sub(allocation.size() as isize);
                 match allocation {
                     super::BufferMemoryBacking::Managed(allocation) => {
-                        let result = self.mem_allocator.free(allocation);
-                        if let Err(err) = result {
-                            log::warn!("Failed to free buffer allocation: {err}");
-                        }
+                        self.mem_allocator.free(allocation);
                     }
                     super::BufferMemoryBacking::VulkanMemory { memory, .. } => unsafe {
                         self.shared.raw.free_memory(memory, None);
@@ -1309,7 +1258,7 @@ impl crate::Device for super::Device {
     unsafe fn unmap_buffer(&self, buffer: &super::Buffer) {
         match buffer.ownership {
             super::BufferOwnership::Managed(_) => {
-                // gpu-allocator maps the buffer when allocated and unmaps it when free'd
+                // A block of memory is mapped for as long as it lives
             }
             super::BufferOwnership::RawHandle | super::BufferOwnership::External(_) => {
                 crate::hal_usage_error("tried to unmap external buffer")
@@ -1355,7 +1304,7 @@ impl crate::Device for super::Device {
         let image = self.create_image_without_memory(desc, None)?;
 
         self.error_if_would_oom_on_resource_allocation(
-            gpu_allocator::MemoryLocation::GpuOnly,
+            MemoryLocation::GpuOnly,
             &image.requirements,
         )
         .inspect_err(|_| {
@@ -1366,19 +1315,15 @@ impl crate::Device for super::Device {
 
         let allocation = self
             .mem_allocator
-            .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
+            .allocate(&MemoryRequest {
                 name,
                 requirements: vk::MemoryRequirements {
                     memory_type_bits: image.requirements.memory_type_bits
                         & self.valid_ash_memory_types,
                     ..image.requirements
                 },
-                location: gpu_allocator::MemoryLocation::GpuOnly,
-                linear: false,
-                allocation_scheme: self.allocation_scheme(
-                    image.requirements.size,
-                    gpu_allocator::vulkan::AllocationScheme::DedicatedImage(image.raw),
-                ),
+                location: MemoryLocation::GpuOnly,
+                resource: MemoryResource::Image(image.raw),
             })
             .inspect_err(|_| {
                 unsafe { self.shared.raw.destroy_image(image.raw, None) };
@@ -1415,10 +1360,7 @@ impl crate::Device for super::Device {
         match texture.memory {
             super::TextureMemory::Allocation(allocation) => {
                 self.counters.texture_memory.sub(allocation.size() as isize);
-                let result = self.mem_allocator.free(allocation);
-                if let Err(err) = result {
-                    log::warn!("Failed to free texture allocation: {err}");
-                }
+                self.mem_allocator.free(allocation);
             }
             super::TextureMemory::Dedicated(memory) => unsafe {
                 self.shared.raw.free_memory(memory, None);
@@ -2832,7 +2774,7 @@ impl crate::Device for super::Device {
         // size and allocation policy may vary; this is an approximate
         // check only.
         self.error_if_would_oom_on_resource_allocation(
-            gpu_allocator::MemoryLocation::GpuToCpu,
+            MemoryLocation::GpuToCpu,
             &vk::MemoryRequirements {
                 size: desc.count as u64 * 256,
                 alignment: 256,
@@ -3183,7 +3125,7 @@ impl crate::Device for super::Device {
             let requirements = self.shared.raw.get_buffer_memory_requirements(raw_buffer);
 
             self.error_if_would_oom_on_resource_allocation(
-                gpu_allocator::MemoryLocation::GpuOnly,
+                MemoryLocation::GpuOnly,
                 &requirements,
             )
             .inspect_err(|_| {
@@ -3196,12 +3138,11 @@ impl crate::Device for super::Device {
 
             let allocation = self
                 .mem_allocator
-                .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
+                .allocate(&MemoryRequest {
                     name,
                     requirements,
-                    location: gpu_allocator::MemoryLocation::GpuOnly,
-                    linear: true, // Buffers are always linear
-                    allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+                    location: MemoryLocation::GpuOnly,
+                    resource: MemoryResource::Buffer(raw_buffer),
                 })
                 .inspect_err(|_| {
                     self.shared.raw.destroy_buffer(raw_buffer, None);
@@ -3286,10 +3227,7 @@ impl crate::Device for super::Device {
             self.shared
                 .raw
                 .destroy_buffer(acceleration_structure.buffer, None);
-            let result = self.mem_allocator.free(acceleration_structure.allocation);
-            if let Err(err) = result {
-                log::warn!("Failed to free buffer acceleration structure: {err}");
-            }
+            self.mem_allocator.free(acceleration_structure.allocation);
             if let Some(query) = acceleration_structure.compacted_size_query {
                 self.shared.raw.destroy_query_pool(query, None)
             }

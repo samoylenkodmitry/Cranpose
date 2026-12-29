@@ -425,7 +425,7 @@ pub enum DeviceError {
     Unexpected,
 }
 
-#[cfg(any(dx12, vulkan))]
+#[cfg(dx12)]
 impl From<gpu_allocator::AllocationError> for DeviceError {
     fn from(result: gpu_allocator::AllocationError) -> Self {
         match result {
@@ -464,7 +464,7 @@ impl From<gpu_allocator::AllocationError> for DeviceError {
 // the dx12 backend, we should instead add getters to gpu_allocator::AllocationSizes
 // and remove this type.
 // https://github.com/Traverse-Research/gpu-allocator/issues/295
-#[cfg_attr(not(any(dx12, vulkan)), expect(dead_code))]
+#[cfg(dx12)]
 #[derive(Clone, Copy)]
 pub(crate) struct AllocationSizes {
     pub(crate) min_device_memblock_size: u64,
@@ -473,8 +473,8 @@ pub(crate) struct AllocationSizes {
     pub(crate) max_host_memblock_size: u64,
 }
 
+#[cfg(dx12)]
 impl AllocationSizes {
-    #[allow(dead_code, reason = "may be unused on some platforms")]
     pub(crate) fn from_memory_hints(memory_hints: &wgt::MemoryHints) -> Self {
         // TODO: the allocator's configuration should take hardware capability into
         // account.
@@ -515,7 +515,7 @@ impl AllocationSizes {
     }
 }
 
-#[cfg(any(dx12, vulkan))]
+#[cfg(dx12)]
 impl From<AllocationSizes> for gpu_allocator::AllocationSizes {
     fn from(value: AllocationSizes) -> gpu_allocator::AllocationSizes {
         gpu_allocator::AllocationSizes::new(
