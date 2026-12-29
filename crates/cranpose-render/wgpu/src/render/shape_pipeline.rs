@@ -526,7 +526,7 @@ impl ShapePipelineKey {
         depth: ShapeDepth::Off,
     };
 
-    pub(crate) fn may_draw_segment(&self, segment: &RecordSegment) -> bool {
+    pub(crate) fn may_draw_segment(self, segment: &RecordSegment) -> bool {
         if supported_blend_mode(segment.blend) != self.blend_mode {
             return false;
         }
