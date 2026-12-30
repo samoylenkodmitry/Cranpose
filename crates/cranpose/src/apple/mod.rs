@@ -54,6 +54,8 @@ pub(crate) mod device_auth_codes;
 pub(crate) mod device_motion;
 #[cfg(feature = "location")]
 pub(crate) mod location;
+#[cfg(all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"))]
+pub(crate) mod media_route;
 #[cfg(any(
     all(
         feature = "media-backend",

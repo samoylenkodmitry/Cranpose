@@ -32,4 +32,5 @@ pub(super) fn register(capabilities: &AppCapabilities) {
 
     super::bundled_assets::register();
     super::clipboard::register();
+    super::media_route::register();
 }

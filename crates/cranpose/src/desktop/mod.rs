@@ -40,6 +40,7 @@ pub(crate) mod macos_power;
 mod macos_presence;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_window;
+pub(crate) mod media_route;
 #[cfg(all(
     feature = "desktop-menus",
     any(

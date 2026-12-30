@@ -107,6 +107,10 @@ mod loss_drill;
 pub(crate) mod media;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod media_captures;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod media_route;
+#[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
+pub(crate) mod media_route_wire;
 #[cfg(all(
     any(feature = "media-backend", feature = "video"),
     target_os = "android"
