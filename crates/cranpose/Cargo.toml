@@ -200,6 +200,8 @@ audio = [
 image-loading = ["cranpose-services/image-loading"]
 # Pure-Rust Lottie JSON and gzipped Telegram `.tgs` vector animations.
 lottie = ["cranpose-ui/lottie"]
+# Pure-Rust QR code encoding and live camera frame scanning (`cranpose_services::qr`).
+qr = ["cranpose-services/qr"]
 # Adds the desktop output device (cpal) so sound works while developing on
 # macOS, Windows or Linux. Linux builds need the ALSA development headers.
 audio-desktop = ["audio", "cranpose-audio/cpal-backend"]
