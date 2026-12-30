@@ -25,6 +25,8 @@ pub(crate) mod lifecycle;
 #[cfg(all(feature = "screen-capture-desktop", target_os = "linux"))]
 mod linux_screen_capture;
 #[cfg(target_os = "macos")]
+mod macos_badge;
+#[cfg(target_os = "macos")]
 pub(crate) mod macos_clipboard;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_cursor;
@@ -50,6 +52,7 @@ pub(crate) mod menus;
 mod native_window_show;
 mod platform_services;
 pub(crate) mod power;
+pub(crate) mod screen_privacy;
 mod screens;
 mod text_input;
 #[cfg(all(

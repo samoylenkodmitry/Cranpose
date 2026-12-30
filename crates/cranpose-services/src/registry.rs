@@ -136,6 +136,7 @@ pub(crate) struct TestServiceGuard {
 #[cfg(test)]
 impl Drop for TestServiceGuard {
     fn drop(&mut self) {
+        crate::app_badge::clear_platform_app_badge();
         crate::audio::clear_platform_audio();
         crate::camera::clear_platform_camera();
         crate::clipboard::clear_platform_clipboard_service();
@@ -149,6 +150,7 @@ impl Drop for TestServiceGuard {
         crate::network_status::clear_platform_network_monitor();
         crate::notifier::clear_platform_notifier();
         crate::purchases::clear_platform_purchases();
+        crate::screen_privacy::clear_platform_screen_privacy();
         crate::video_decoder::set_platform_decoder_capabilities(None);
     }
 }

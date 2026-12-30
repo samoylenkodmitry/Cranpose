@@ -6,8 +6,9 @@ use std::{
 
 use cranpose_platform_android::SurfaceBorder;
 use cranpose_services::{
-    DayOfWeek, HostController, PlatformDirectories, SystemBarIcons, set_application_id,
-    set_host_controller,
+    DayOfWeek, HostController, PlatformDirectories, ScreenPrivacyBackend, ScreenshotEvent,
+    SystemBarIcons, publish_screenshot_event, set_application_id, set_host_controller,
+    set_platform_screen_privacy,
 };
 use jni::{
     Env, EnvUnowned, jni_sig, jni_str,
@@ -402,6 +403,24 @@ pub(crate) fn internal_data_path() -> Option<PathBuf> {
         .map(|dirs| dirs.data.clone())
 }
 
+impl ScreenPrivacyBackend for AndroidHost {
+    fn set_capture_protected(&self, protected: bool) {
+        self.call_activity(
+            jni_str!("cranposeSetScreenCaptureProtected"),
+            jni_sig!("(Z)V"),
+            &[protected.into()],
+        );
+    }
+
+    fn supports_capture_protection(&self) -> bool {
+        true
+    }
+
+    fn supports_screenshot_detection(&self) -> bool {
+        true
+    }
+}
+
 /// Gives the process host the activity `app` runs.
 pub(crate) fn install_activity(app: android_activity::AndroidApp) {
     let Some(process) = PROCESS_HOST.get() else {
@@ -410,12 +429,22 @@ pub(crate) fn install_activity(app: android_activity::AndroidApp) {
     };
     #[cfg(any(feature = "media-backend", feature = "video"))]
     super::media_session::set_activity(app.clone());
-    set_host_controller(Arc::new(AndroidHost {
+    let host = Arc::new(AndroidHost {
         activity: Some(app),
         ..process.clone()
-    }));
+    });
+    set_host_controller(Arc::clone(&host) as cranpose_services::HostControllerRef);
+    set_platform_screen_privacy(host);
     #[cfg(feature = "video")]
     crate::install_player();
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeOnScreenshotCaptured(
+    _env: EnvUnowned<'_>,
+    _class: jni::objects::JClass<'_>,
+) {
+    publish_screenshot_event(ScreenshotEvent::now());
 }
 
 #[unsafe(no_mangle)]

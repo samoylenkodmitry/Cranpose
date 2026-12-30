@@ -6,6 +6,7 @@ use cranpose_core::{Composition, MemoryApplier, location_key};
 
 pub mod accessibility_options;
 pub mod accessibility_state;
+pub mod app_badge;
 pub mod app_info;
 pub mod app_update;
 pub mod async_io;
@@ -73,6 +74,7 @@ pub mod push;
 mod registry;
 mod retain;
 pub mod screen_capture;
+pub mod screen_privacy;
 pub mod screens;
 pub mod share_sheet;
 pub mod sockets;
@@ -100,6 +102,10 @@ pub use accessibility_options::{
 pub use accessibility_state::{
     AccessibilityState, ProvideAccessibilityState, local_accessibility_state,
     platform_accessibility_state, set_platform_accessibility_state,
+};
+pub use app_badge::{
+    AppBadgeBackend, AppBadgeBackendRef, AppBadgeCount, app_badge_count, app_badge_supported,
+    clear_app_badge, clear_platform_app_badge, set_app_badge_count, set_platform_app_badge,
 };
 pub use app_info::{
     AppInfo, AppInfoRef, app_info, build_version, clear_platform_app_info, set_platform_app_info,
@@ -418,6 +424,13 @@ pub use screen_capture::{
     screen_capture_changes, screen_capture_state, screen_capture_supported,
     set_platform_screen_capture, start_screen_capture_recording, stop_screen_capture_recording,
     take_screen_capture_screenshot,
+};
+pub use screen_privacy::{
+    ProtectScreenCapture, ScreenPrivacyBackend, ScreenPrivacyBackendRef, ScreenProtectionLease,
+    ScreenshotEvent, ScreenshotObserver, acquire_screen_protection, clear_platform_screen_privacy,
+    is_screen_capture_protected, observe_screenshots, publish_screenshot_event,
+    rememberScreenshotEvents, screen_capture_protection_supported, screenshot_detection_supported,
+    set_platform_screen_privacy,
 };
 pub use screens::{
     Screen, ScreenId, Screens, clear_platform_screens, screens, set_platform_screens,

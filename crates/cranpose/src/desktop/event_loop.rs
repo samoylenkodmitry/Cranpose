@@ -1297,6 +1297,31 @@ impl App {
             }
     }
 
+    fn create_primary_window(
+        &self,
+        event_loop: &dyn ActiveEventLoop,
+        initial_width: u32,
+        initial_height: u32,
+    ) -> Result<Arc<dyn Window>, LaunchError> {
+        let window: Arc<dyn Window> = event_loop
+            .create_window(with_application_icon(
+                WindowAttributes::default()
+                    .with_title(self.settings.window_title.clone())
+                    .with_surface_size(LogicalSize::new(
+                        initial_width as f64,
+                        initial_height as f64,
+                    ))
+                    .with_visible(false),
+                self.settings.window_icon.as_ref(),
+            ))
+            .map_err(LaunchError::WindowCreate)?
+            .into();
+        if cranpose_services::is_screen_capture_protected() {
+            window.set_content_protected(true);
+        }
+        Ok(window)
+    }
+
     fn primary_visible(&self) -> bool {
         self.primary_shown
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -1311,6 +1336,14 @@ impl App {
         {
             let _ =
                 window.request_surface_size(LogicalSize::new(width as f64, height as f64).into());
+        }
+        if let Some(protected) = super::screen_privacy::take_pending_protection() {
+            if let Some(window) = self.window.as_ref() {
+                window.set_content_protected(protected);
+            }
+            for native in self.native_windows.values() {
+                native.window.set_content_protected(protected);
+            }
         }
         let registry = Rc::clone(&self.native_window_registry);
         if let Some(app) = &mut self.app {
@@ -1550,6 +1583,9 @@ impl App {
             .create_window(attributes)
             .map_err(LaunchError::WindowCreate)?
             .into();
+        if cranpose_services::is_screen_capture_protected() {
+            window.set_content_protected(true);
+        }
         super::window_level::apply_on_creation(platform_probe, &window, options.level);
         if !headless && options.visible {
             show_created(platform_probe, &window, options.level, takes_focus.into());
@@ -4214,19 +4250,10 @@ impl ApplicationHandler for App {
         let initial_height = self.settings.initial_height;
         let headless = self.settings.headless;
 
-        let window: Arc<dyn Window> = match event_loop.create_window(with_application_icon(
-            WindowAttributes::default()
-                .with_title(self.settings.window_title.clone())
-                .with_surface_size(LogicalSize::new(
-                    initial_width as f64,
-                    initial_height as f64,
-                ))
-                .with_visible(false),
-            self.settings.window_icon.as_ref(),
-        )) {
-            Ok(window) => window.into(),
+        let window = match self.create_primary_window(event_loop, initial_width, initial_height) {
+            Ok(window) => window,
             Err(error) => {
-                self.abort_launch(event_loop, LaunchError::WindowCreate(error));
+                self.abort_launch(event_loop, error);
                 return;
             }
         };
@@ -4880,6 +4907,8 @@ fn try_run_boxed(mut settings: AppSettings, content: Box<dyn FnMut()>) -> Result
 
     let surface_wake = event_proxy.clone();
     super::host_surface::install(move || surface_wake.wake_up());
+    let privacy_wake = event_proxy.clone();
+    super::screen_privacy::install(move || privacy_wake.wake_up());
 
     super::platform_services::register(&settings.capabilities);
 

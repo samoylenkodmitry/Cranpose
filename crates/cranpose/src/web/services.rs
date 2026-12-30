@@ -10,9 +10,9 @@ use std::{
 };
 
 use cranpose_services::{
-    Connectivity, DeviceInfo, DragAndDropBackend, DragAndDropCapabilities, Metering,
-    NetworkMonitor, NetworkStatus, set_platform_device_info, set_platform_drag_and_drop,
-    set_platform_network_monitor,
+    AppBadgeBackend, Connectivity, DeviceInfo, DragAndDropBackend, DragAndDropCapabilities,
+    Metering, NetworkMonitor, NetworkStatus, set_platform_app_badge, set_platform_device_info,
+    set_platform_drag_and_drop, set_platform_network_monitor,
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
@@ -24,7 +24,39 @@ pub(crate) fn register() {
     super::power::register();
     super::clipboard::register_service();
     set_platform_drag_and_drop(Arc::new(WebDragAndDrop));
+    set_platform_app_badge(Arc::new(WebAppBadge));
     register_network_monitor();
+}
+
+struct WebAppBadge;
+
+impl AppBadgeBackend for WebAppBadge {
+    fn set_count(&self, count: u32) {
+        let Some(navigator) = navigator() else {
+            return;
+        };
+        if count == 0 {
+            if let Ok(clear) =
+                js_sys::Reflect::get(navigator.as_ref(), &JsValue::from_str("clearAppBadge"))
+                && let Ok(func) = clear.dyn_into::<js_sys::Function>()
+            {
+                let _ = func.call0(navigator.as_ref());
+            }
+        } else if let Ok(set) =
+            js_sys::Reflect::get(navigator.as_ref(), &JsValue::from_str("setAppBadge"))
+            && let Ok(func) = set.dyn_into::<js_sys::Function>()
+        {
+            let _ = func.call1(navigator.as_ref(), &JsValue::from_f64(f64::from(count)));
+        }
+    }
+
+    fn supports_badge(&self) -> bool {
+        navigator()
+            .and_then(|nav| {
+                js_sys::Reflect::get(nav.as_ref(), &JsValue::from_str("setAppBadge")).ok()
+            })
+            .is_some_and(|val| val.is_function())
+    }
 }
 
 struct WebDragAndDrop;
