@@ -175,8 +175,9 @@ pub use clipboard::{
     rich_clipboard_supported, set_platform_clipboard_service, write_clipboard,
 };
 pub use clock::{
-    ClockProvider, ClockProviderRef, clear_platform_clock, monotonic_nanos, set_platform_clock,
-    unix_time_ms, unix_time_secs,
+    ClockProvider, ClockProviderRef, LocalTimeResolution, clear_platform_clock, format_utc_offset,
+    local_utc_offset_secs, local_utc_offset_secs_now, monotonic_nanos, resolve_local_time,
+    set_platform_clock, unix_time_ms, unix_time_secs, utc_to_local_secs,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use content::{
