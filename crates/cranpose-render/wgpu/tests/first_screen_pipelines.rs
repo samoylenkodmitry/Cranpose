@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use cranpose_render_common::graph::{LayerNode, ProjectiveTransform, RenderNode};
-use cranpose_render_wgpu::pipelines_created;
+use cranpose_render_wgpu::{CompileHoldGuard, pipelines_created, pipelines_created_off_frame};
 use cranpose_ui_graphics::{
     Brush, Color, CompositingStrategy, CornerRadii, DrawPrimitive, DrawScope, DrawScopeDefault,
     DrawStyle, GraphicsLayer, LayerShape, Path, Point, Rect, RoundedCornerShape, Size, Stroke,
@@ -99,6 +99,19 @@ fn first_frame_after_at(records: &[u8], viewport: (u32, u32)) -> (u64, Vec<u8>) 
     let built = pipelines_created();
     let frame = support::capture_graph(&mut renderer, &screen(), WIDTH, HEIGHT);
     (pipelines_created() - built, frame.pixels)
+}
+
+// A frame that draws everything may still ask for pipelines that draw the same
+// picture faster, and a later frame draws with those.
+fn draw_until_nothing_new(renderer: &mut support::LockedRenderer, graph: &LayerNode) {
+    loop {
+        let built = pipelines_created_off_frame();
+        support::capture_graph_settled(renderer, graph, WIDTH, HEIGHT);
+        support::wait_for_background_compiler_idle();
+        if pipelines_created_off_frame() == built {
+            return;
+        }
+    }
 }
 
 #[test]
@@ -222,6 +235,38 @@ fn a_recorded_first_screen_lasts_until_it_draws_with_nothing_new() {
         first_frame_after(&records).0,
         0,
         "a launch builds the late part ahead of its first frame"
+    );
+}
+
+// A computer without a GPU may take longer for one frame than a first screen
+// lasts. A run that records it waits for what that frame left out.
+#[test]
+fn a_recorded_first_screen_outlasts_a_slow_frame_that_left_draws_out() {
+    const SLOW_FRAME: Duration = Duration::from_secs(5);
+    let _lock = support::gpu_test_lock();
+    let _cache = support::TempCacheToggle::new("slow-recording-run.bin");
+    let Ok(mut recorded) = support::LockedRenderer::beside_locked_compiling_in_background() else {
+        return;
+    };
+    let clock = cranpose_render_wgpu::pipeline_disk_cache::FirstScreenClock::install();
+    recorded.settle_first_screen();
+    let hold = CompileHoldGuard::install();
+    support::capture_graph(&mut recorded, &screen(), WIDTH, HEIGHT);
+    clock.advance(SLOW_FRAME);
+    assert!(
+        recorded.first_screen_pipelines().is_none(),
+        "the first screen ends although its frame left draws out"
+    );
+    drop(hold);
+    draw_until_nothing_new(&mut recorded, &screen());
+    clock.advance(SLOW_FRAME);
+    let records = recorded
+        .first_screen_pipelines()
+        .expect("a frame that draws everything lets the first screen end");
+    assert_eq!(
+        first_frame_after(&records).0,
+        0,
+        "a launch builds what the slow frame left out ahead of its first frame"
     );
 }
 

@@ -43,6 +43,9 @@ pub(crate) struct PacedLanding {
     #[cfg(target_arch = "wasm32")]
     awaited: std::cell::Cell<bool>,
     moving_frames: std::cell::Cell<u32>,
+    // Whether the page records its first screen for later launches. Nobody sees
+    // it move, so a demanded build waits for no still frame.
+    recording: std::cell::Cell<bool>,
     // Whether the last build linked its programs although the page still held
     // some that it linked ahead.
     #[cfg(target_arch = "wasm32")]
@@ -104,10 +107,19 @@ impl PacedLanding {
         self.moving_frames.set(0);
     }
 
+    pub(crate) fn begin_recording(&self) {
+        self.recording.set(true);
+    }
+
     // Notes the end of a frame whose scene moved: whether `demanded` builds
     // have waited `MOVING_FRAMES_PER_BUILD` such frames, so the next runs.
     pub(crate) fn waited_out(&self, demanded: bool) -> bool {
-        self.waited_out_after(demanded, MOVING_FRAMES_PER_BUILD)
+        let every = if self.recording.get() {
+            1
+        } else {
+            MOVING_FRAMES_PER_BUILD
+        };
+        self.waited_out_after(demanded, every)
     }
 
     #[cfg(target_arch = "wasm32")]
