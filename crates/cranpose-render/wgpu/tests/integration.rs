@@ -144,6 +144,7 @@ mod raster_cache;
 mod record_path_goldens;
 mod recorded_paths;
 mod render_contract;
+mod repeated_images;
 mod retained_full_repaint;
 mod retained_full_repaint_cases;
 mod retained_full_repaint_isolation;
