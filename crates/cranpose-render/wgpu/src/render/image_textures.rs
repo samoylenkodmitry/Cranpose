@@ -38,11 +38,14 @@ impl ImageTextures {
         }
     }
 
-    fn get(&mut self, id: u64) -> Option<&CachedImageTexture> {
-        let frame = self.frame;
+    // The binding of the kept image `id`.
+    fn kept(&mut self, id: u64, sampling: ImageSampling) -> Option<ImageBinding> {
         let entry = self.cache.get_mut(&id)?;
-        entry.last_used_frame = frame;
-        Some(entry)
+        let last_used = std::mem::replace(&mut entry.last_used_frame, self.frame);
+        Some(ImageBinding {
+            repeats: last_used == self.frame,
+            ..entry.bind_groups.binding(sampling)
+        })
     }
 
     // Keeps `texture` for image `id`, then evicts the least recently drawn
@@ -145,8 +148,8 @@ impl ImageTextures {
         if image.format() == cranpose_ui_graphics::ImagePixelFormat::External {
             return self.external_binding(image, sampling, upload);
         }
-        if let Some(cached) = self.get(image.id()) {
-            return Ok(cached.bind_groups.binding(sampling));
+        if let Some(kept) = self.kept(image.id(), sampling) {
+            return Ok(kept);
         }
 
         let size = wgpu::Extent3d {

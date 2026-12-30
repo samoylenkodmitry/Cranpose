@@ -1132,63 +1132,40 @@ impl GpuRenderer {
         pass: &mut TrackedPass<'_, '_>,
         image_slot: &ImageSlot,
         uniform_slot: usize,
-        cmds: &[ImageDrawCmd],
-        (blend_mode, depth): (BlendMode, PassDepth),
+        (cmds, range): (&[ImageDrawCmd], std::ops::Range<usize>),
+        (blend_mode, frame): (BlendMode, PassFrame),
         bound: Option<(u32, u32, u32, u32)>,
     ) -> Result<(), String> {
-        if cmds.is_empty() {
+        if range.is_empty() {
             return Ok(());
         }
         self.frame_stats.bump_images();
-        self.frame_stats.add_draw_calls(cmds.len() as u32);
         let mut bound_pipeline = None;
         self.viewport_uniforms.bind(pass, uniform_slot)?;
         pass.set_index_buffer(image_slot.indices.slice(), wgpu::IndexFormat::Uint32);
         pass.set_vertex_buffer(0, image_slot.vertices.slice());
-        let mut clips_bound = false;
-        for cmd in cmds {
-            let Some((x, y, width, height)) = bounded_scissor(cmd.scissor, bound) else {
-                continue;
-            };
+        if let Some(clips) = &image_slot.clips {
+            pass.set_vertex_buffer(1, clips.slice());
+        }
+        for run in image_runs(cmds, range, frame, bound) {
+            let (x, y, width, height) = run.scissor;
             pass.set_scissor_rect(x, y, width, height);
-            let variant = ImageVariant {
-                depth,
-                alpha_mask: cmd.image.alpha_mask,
-                rounded: cmd.clip.is_some(),
-            };
-            if bound_pipeline != Some(variant) {
+            if bound_pipeline != Some(run.variant) {
                 match self
                     .pipelines
-                    .image_pipeline(&self.frame_stats, blend_mode, variant)
+                    .image_pipeline(&self.frame_stats, blend_mode, run.variant)
                 {
                     FixedDraw::Own(pipeline) => pass.set_pipeline(pipeline),
                     FixedDraw::Instant(stand_in) => {
-                        stand_in.bind(pass, variant.texels());
+                        stand_in.bind(pass, run.variant.texels());
                     }
                     FixedDraw::LeftOut => continue,
                 }
-                bound_pipeline = Some(variant);
+                bound_pipeline = Some(run.variant);
             }
-            pass.set_bind_group(1, &cmd.image.bind_group, &[]);
-            let instance = match cmd.clip {
-                Some(clip) => {
-                    if !clips_bound {
-                        let clips = image_slot
-                            .clips
-                            .as_ref()
-                            .ok_or_else(|| "rounded image without clip instances".to_string())?;
-                        pass.set_vertex_buffer(1, clips.slice());
-                        clips_bound = true;
-                    }
-                    clip
-                }
-                None => 0,
-            };
-            pass.draw_indexed(
-                cmd.index_start..(cmd.index_start + 6),
-                0,
-                instance..instance + 1,
-            );
+            pass.set_bind_group(1, run.bind_group, &[]);
+            self.frame_stats.add_draw_calls(1);
+            pass.draw_indexed(run.indices, 0, 0..1);
         }
         Ok(())
     }
@@ -1469,7 +1446,7 @@ use glyph_draws::{
 };
 use glyph_instance::{GLYPH_QUAD_CORNERS, TurnedGlyph};
 use image_draws::{
-    ImageBindGroups, ImageBinding, ImageVariant, create_image_pipeline, sampling_under,
+    ImageBindGroups, ImageBinding, ImageVariant, create_image_pipeline, image_runs, sampling_under,
 };
 #[cfg(test)]
 pub(crate) use shape_pipeline::ShapeVariant;

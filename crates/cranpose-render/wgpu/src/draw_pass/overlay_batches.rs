@@ -107,11 +107,14 @@ impl<C: FrameCommandRecorder> PassPrep<'_, '_, C> {
         if let Some(cmds) = held.glyphs {
             self.push_glyphs(renderer, binding, cmds, base, scratch);
         }
-        if let Some((cmds, viewport)) = held.images {
+        if let Some(images) = held.images {
+            if images.apart {
+                scratch.images.group_textures(images.cmds.clone());
+            }
             self.push_images(
                 renderer,
-                (binding, viewport),
-                cmds,
+                (binding, images.viewport),
+                images.cmds,
                 (BlendMode::SrcOver, base),
             );
         }
