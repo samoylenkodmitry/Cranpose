@@ -80,7 +80,7 @@ impl AppIconBackend for AppleAppIcon {
         {
             (*guard).clone_from(&target);
         }
-        run_on_main_thread(move |mtm| platform::apply(mtm, target));
+        run_on_main_thread(move |mtm| platform::apply(mtm, target.as_deref()));
         Ok(platform::OUTCOME)
     }
 }
@@ -139,12 +139,13 @@ mod platform {
         Ok(icon.map(str::to_owned))
     }
 
-    pub(super) fn apply(mtm: MainThreadMarker, target: Option<String>) {
+    pub(super) fn apply(mtm: MainThreadMarker, target: Option<&str>) {
         let app = UIApplication::sharedApplication(mtm);
-        let ns_name = target.as_deref().map(NSString::from_str);
+        let ns_name = target.map(NSString::from_str);
+        let owned = target.map(str::to_owned);
         let completion = RcBlock::new(move |error: *mut NSError| {
             if error.is_null() {
-                publish_app_icon_state(target.clone());
+                publish_app_icon_state(owned.clone());
             } else {
                 log::warn!("cranpose: iOS alternate app icon switch returned an error");
             }
@@ -252,9 +253,9 @@ mod platform {
         None
     }
 
-    pub(super) fn apply(mtm: MainThreadMarker, target: Option<String>) {
+    pub(super) fn apply(mtm: MainThreadMarker, target: Option<&str>) {
         let app = NSApplication::sharedApplication(mtm);
-        match target.as_deref() {
+        match target {
             None => {
                 // SAFETY: called on the main thread (proven by `mtm`) to reset
                 // the Dock icon to the bundle's primary application icon.
