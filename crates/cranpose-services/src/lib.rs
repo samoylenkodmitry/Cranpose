@@ -38,6 +38,7 @@ pub mod haptics;
 pub mod heart_rate;
 #[cfg(not(target_arch = "wasm32"))]
 mod helper_process;
+pub mod home_shortcut;
 pub mod host;
 pub mod host_messages;
 mod host_source;
@@ -269,6 +270,11 @@ pub use heart_rate::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use helper_process::windowless_command;
+pub use home_shortcut::{
+    HomeShortcutBackend, HomeShortcutBackendRef, HomeShortcutError, HomeShortcutOutcome,
+    HomeShortcutRequest, clear_platform_home_shortcut, home_shortcut_supported, pin_home_shortcut,
+    set_platform_home_shortcut,
+};
 pub use host::{
     DEFAULT_DURABLE_SAVE_DEADLINE, DurableSaveEffect, DurableSaveError, DurableSaveOutcome,
     DurableSaveRegistration, HostController, HostControllerRef, LifecycleEvent, LifecycleObserver,

@@ -82,6 +82,10 @@ mod hardware_buffer_image;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod heart_rate;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod home_shortcut;
+#[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
+pub(crate) mod home_shortcut_wire;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod host;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod host_text_input;

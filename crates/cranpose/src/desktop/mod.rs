@@ -17,6 +17,7 @@ pub(crate) mod drag_and_drop;
 pub(crate) mod event_loop;
 mod event_loop_builder;
 mod frame_wake;
+pub(crate) mod home_shortcut;
 pub(crate) mod host_surface;
 pub(crate) mod incoming;
 pub(crate) mod input;
