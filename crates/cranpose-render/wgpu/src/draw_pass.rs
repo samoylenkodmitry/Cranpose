@@ -719,9 +719,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     fn arena_clip(&mut self, reach: &mut RunReach<'_, 's, '_>) -> ArenaClip {
         let (draw, run) = (reach.draw, reach.run);
         let placement = draw.placement();
-        let clip = self
-            .clip_scissor
-            .arena(placement, run.segment.scale, &run.viewport);
+        let clip_scissor = &mut self.clip_scissor;
+        let clip = || clip_scissor.arena(placement, run.segment.scale, &run.viewport);
         let Some(slot) = run.slot else {
             let paint = ArenaClip::unslotted_paint(placement, clip);
             let hold = if paint.is_some_and(|scissor| self.clip_holds_run(draw, run, scissor)) {
@@ -731,19 +730,22 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             };
             return ArenaClip::from_unslotted(placement, paint, hold, run.binding.scissor);
         };
-        let paint = clip.filter(|_| placement.clip_rounded());
         #[cfg(not(target_arch = "wasm32"))]
         let reach = reach.cached(&mut self.reach_cache);
         #[cfg(target_arch = "wasm32")]
         let reach = reach.get();
-        let reach = reach.and_then(|reach| match clip {
+        let past = reach.filter(|&reach| !target_rect_within(reach, slot));
+        let rounded = placement.clip_rounded();
+        let clip = (rounded || past.is_some()).then(clip).flatten();
+        let past = past.and_then(|reach| match clip {
             Some(clip) => intersect_target_rects(reach, clip),
             None => Some(reach),
         });
+        let paint = clip.filter(|_| rounded);
         ArenaClip {
             paint,
             tested: crate::render::SegmentClip::of(placement, paint.is_some()),
-            chunk: reach
+            chunk: past
                 .is_some_and(|reach| !target_rect_within(reach, slot))
                 .then_some(slot),
         }
