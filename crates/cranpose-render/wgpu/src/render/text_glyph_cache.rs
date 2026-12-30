@@ -539,22 +539,20 @@ pub(super) fn text_draw_scissor(
     scissor_rect_for_layer(draw_rect, text_draw.clip(), root_scale, *viewport)
 }
 
-// Rounds one non-negative device coordinate matching `whole::round` (and
-// `whole::round(canonicalize_device_coordinate(v))` when snapped to 1/16 px):
-// for `0 <= v < 2^18`, `v * 16` is exact below `2^22`, so rounding `v * 16`
-// to `q` and computing `(q + 8) >> 4` is bit-exact without float-to-int
-// saturation guards or a second rounding pass.
+// Rounds the device coordinate of a text as `whole::round` does, on the 1/16
+// pixel grid first when it is `snapped`. Only a coordinate from 0 to 2^18 has a
+// result: `value * 16` is exact below 2^22, which makes the rounding of the
+// whole pixel one shift. The one test leaves out negative values and values that
+// are not numbers.
 #[cfg_attr(not(target_arch = "wasm32"), inline)]
 fn try_round_origin_axis(value: f32, snapped: bool) -> Option<i32> {
+    const LIMIT_BITS: u32 = 262_144.0_f32.to_bits();
+    if value.to_bits() >= LIMIT_BITS {
+        return None;
+    }
     if snapped {
-        const MAX_SNAPPED_BITS: u32 = 262_144.0_f32.to_bits();
-        if value.to_bits() < MAX_SNAPPED_BITS {
-            return whole::try_round_to_i32_fast(
-                value * crate::geometry::DEVICE_SNAP_SUBPIXEL_STEPS,
-            )
-            .map(|q| (q + 8) >> 4);
-        }
-        None
+        whole::try_round_to_i32_fast(value * crate::geometry::DEVICE_SNAP_SUBPIXEL_STEPS)
+            .map(|steps| (steps + 8) >> 4)
     } else {
         whole::try_round_to_i32_fast(value)
     }
