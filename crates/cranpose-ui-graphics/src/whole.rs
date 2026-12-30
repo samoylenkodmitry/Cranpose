@@ -123,24 +123,39 @@ pub fn round_bounded(value: f32) -> f32 {
 )]
 #[inline(always)]
 pub fn round_to_i32(value: f32) -> i32 {
+    if let Some(whole) = try_round_to_i32_fast(value) {
+        return whole;
+    }
+    round_to_i32_slow(value)
+}
+
+/// Fast-path [`round_to_i32`] without calling the cold fallback: returns
+/// `Some` for every input on targets with hardware rounding and for
+/// non-negative values below `2^22` elsewhere, and `None` otherwise so hot
+/// loops can bail out without spilling registers for a cold call.
+#[inline]
+pub fn try_round_to_i32_fast(value: f32) -> Option<i32> {
     if ROUNDS_HALVES_IN_HARDWARE {
-        return to_i32(value.round());
+        return Some(to_i32(value.round()));
     }
     if ROUNDS_IN_HARDWARE {
-        return to_i32(value + HALF_DOWN.copysign(value));
+        return Some(to_i32(value + HALF_DOWN.copysign(value)));
     }
     // Non-negative values below 2^22 fit in the 2^23 mantissa grid without
     // saturating float-to-int conversions; one unsigned bit test rejects
-    // negative, infinite, NaN and large inputs.
+    // negative, infinite, NaN and large inputs. `magic = value + WHOLE_FROM`
+    // rounds to nearest even; `magic - (WHOLE_FROM - 0.5)` equals `near + 0.5`
+    // exactly by Sterbenz's lemma, so `value >= half_up` is true solely for
+    // even halves `2k + 0.5`, lifting them away from zero.
     const MAX_FAST_BITS: u32 = 4_194_304.0_f32.to_bits();
+    const WHOLE_FROM_LESS_HALF: f32 = WHOLE_FROM - 0.5;
     if value.to_bits() < MAX_FAST_BITS {
-        let up = value + HALF_DOWN;
-        let magic = up + WHOLE_FROM;
-        let near = magic - WHOLE_FROM;
+        let magic = value + WHOLE_FROM;
+        let half_up = magic - WHOLE_FROM_LESS_HALF;
         let whole = (magic.to_bits() - WHOLE_FROM.to_bits()) as i32;
-        return whole - i32::from(near > up);
+        return Some(whole + i32::from(value >= half_up));
     }
-    round_to_i32_slow(value)
+    None
 }
 
 #[cold]

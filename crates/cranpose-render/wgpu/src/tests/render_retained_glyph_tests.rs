@@ -910,7 +910,7 @@ fn runs_under_different_clips_each_keep_their_own_pixels() {
 
 // Where the atlas of `renderer` holds the filled square of the embedded font
 // at `size` pixels per em, put there now; `None` when the atlas is full.
-fn placed_square(renderer: &mut GpuRenderer, size: f32) -> Option<GlyphAtlasEntry> {
+fn placed_square(renderer: &mut GpuRenderer, size: f32) -> Option<[u16; 2]> {
     let typeface = default_typeface().expect("the embedded font");
     let glyph = typeface.glyph('\u{25A0}').expect("a filled square");
     let key = GlyphStyleKey {
@@ -930,7 +930,7 @@ fn placed_square(renderer: &mut GpuRenderer, size: f32) -> Option<GlyphAtlasEntr
             glyph_mask_cache,
             &mut renderer.frame_stats,
         )
-        .map(|place| place.entry)
+        .map(|place| place.size)
 }
 
 #[test]
@@ -1438,23 +1438,24 @@ fn glyph_table_mru_style_luminance_and_clear_reset_invariants() {
         Color(0.0, 0.0, 0.0, 0.4),
         Color(1.0, 1.0, 1.0, 1.0),
         Color(0.4, 0.6, 0.2, 0.8),
-        Color(0.0, 0.0, 0.0, 1.0),
+        Color(0.5_f32.next_down() / 255.0, 0.5 / 255.0, 1.2, 1.0),
+        Color(-0.01, f32::NAN, 0.5, 1.0),
     ];
     for color in colors {
         assert_eq!(
-            glyph_atlas.luminance(color),
+            TextLuminance::of_srgb(GlyphColor::of(color).rgb()),
             TextLuminance::of_color(color),
-            "MRU luminance cache must match TextLuminance::of_color for {color:?}"
+            "GlyphColor sRGB luminance must match TextLuminance::of_color for {color:?}"
         );
     }
 
     let key_a = GlyphStyleKey {
         masks: GlyphMaskKey::of(&typeface, GlyphId(0), 16.0, GlyphRaster::default()),
-        luminance: glyph_atlas.luminance(Color::WHITE),
+        luminance: TextLuminance::of_color(Color::WHITE),
     };
     let key_b = GlyphStyleKey {
         masks: GlyphMaskKey::of(&typeface, GlyphId(0), 20.0, GlyphRaster::default()),
-        luminance: glyph_atlas.luminance(Color::BLACK),
+        luminance: TextLuminance::of_color(Color::BLACK),
     };
     let style_a = glyph_atlas.style(key_a);
     assert_eq!(
@@ -1478,23 +1479,37 @@ fn glyph_table_mru_style_luminance_and_clear_reset_invariants() {
             &mut renderer.frame_stats,
         )
         .expect("glyph places in atlas");
-    assert!(placed.entry.width > 0, "placed glyph has non-zero width");
+    assert!(placed.size[0] > 0, "placed glyph has non-zero width");
     assert!(
         glyph_atlas.recent_place(style_a, glyph).is_some(),
         "placed glyph hits table slot within the same frame"
     );
 
-    // Frame reset must clear both style list and MRU style so the next frame
-    // assigns a fresh style id and misses stale table slots.
+    // Below LRU eviction pressure, begin_frame keeps the direct-mapped table warm.
     glyph_atlas.begin_frame();
-    let style_a_next = glyph_atlas.style(key_a);
-    assert_ne!(
-        style_a_next, style_a,
-        "begin_frame must clear mru_style and allocate a fresh GlyphStyle"
+    assert_eq!(
+        glyph_atlas.style(key_a),
+        style_a,
+        "begin_frame keeps style warm while atlas entries stay below eviction pressure"
     );
     assert!(
+        glyph_atlas.recent_place(style_a, glyph).is_some(),
+        "warm table keeps cached glyph place across frames"
+    );
+
+    // Atlas reset discards the old table and starts fresh.
+    glyph_atlas.reset(
+        &renderer.pipelines.device,
+        &renderer.pipelines.image_bind_group_layout,
+        GlyphSamplers {
+            nearest: &renderer.pipelines.image_nearest_sampler,
+            linear: &renderer.pipelines.image_linear_sampler,
+        },
+    );
+    let style_a_next = glyph_atlas.style(key_a);
+    assert!(
         glyph_atlas.recent_place(style_a_next, glyph).is_none(),
-        "fresh frame style misses stale pre-clear table slot"
+        "fresh atlas after reset has empty table slots"
     );
 }
 

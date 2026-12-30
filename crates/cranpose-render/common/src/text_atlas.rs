@@ -1,14 +1,14 @@
 //! A laid-out text's glyphs for a renderer that draws solid glyphs from an
 //! atlas of their masks.
 
-use cranpose_text::{FontHinting, GlyphId, Typeface};
+use cranpose_text::{FontHinting, GlyphId, PlainRunGlyphs, Typeface};
 use cranpose_ui::{Color, text::TextMotion};
 
 use crate::{
     glyph_mask::GlyphMaskKey,
     text_glyphs::{
-        DrawGlyphs, SolidPaint, SpanPaints, place_glyphs, place_single_paint_glyphs,
-        visit_span_styles,
+        DrawGlyphs, SolidPaint, SpanPaints, draw_plain_run_default, place_glyphs,
+        place_single_paint_glyphs, visit_span_styles,
     },
     text_raster::TextRasterRequest,
 };
@@ -26,6 +26,23 @@ pub trait DrawAtlasGlyphs {
     /// Draws `glyph` of `typeface` with its origin at `at`, whole device
     /// pixels from the text's top left corner. The glyph may cover no pixel.
     fn draw(&mut self, style: &Self::Style, typeface: &Typeface, glyph: GlyphId, at: (i32, i32));
+
+    /// Draws plain horizontal `glyphs` of `typeface` whose baseline sits at `y`
+    /// whole device pixels from the text's top left corner, scaled by `scale`.
+    /// Returns `true` if drawn, or `false` to fall back to per-glyph drawing.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn draw_plain_run(
+        &mut self,
+        style: &Self::Style,
+        typeface: &Typeface,
+        glyphs: PlainRunGlyphs<'_>,
+        scale: f32,
+        y: i32,
+    ) -> bool {
+        draw_plain_run_default(glyphs, scale, y, |glyph, at| {
+            self.draw(style, typeface, glyph, at);
+        })
+    }
 }
 
 struct SolidText<'d, D>(&'d mut D);
@@ -49,6 +66,18 @@ impl<'a, D: DrawAtlasGlyphs> DrawGlyphs<'a> for SolidText<'_, D> {
     #[inline]
     fn draw(&mut self, style: &D::Style, typeface: &'a Typeface, glyph: GlyphId, at: (i32, i32)) {
         self.0.draw(style, typeface, glyph, at);
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn draw_plain_run(
+        &mut self,
+        style: &D::Style,
+        typeface: &'a Typeface,
+        glyphs: PlainRunGlyphs<'a>,
+        scale: f32,
+        y: i32,
+    ) -> bool {
+        self.0.draw_plain_run(style, typeface, glyphs, scale, y)
     }
 }
 

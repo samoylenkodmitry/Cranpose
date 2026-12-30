@@ -21,7 +21,6 @@ use super::{
     ViewportUniformParams, draw_rect_is_visible_in_viewport,
     glyph_atlas::TextGlyphAtlas,
     glyph_cut_edges,
-    glyph_instance::AtlasTexels,
     glyph_writer::GlyphWriter,
     log_text_atlas_fallback,
     paragraph_glyph_cache::{ParagraphDrawInput, ParagraphGlyphCache, emit_changing_paragraph},
@@ -180,7 +179,6 @@ impl TextResources {
     pub(crate) fn glyph_table_snapshot(&self) -> super::glyph_snapshot::GlyphTableSnapshot<'_> {
         super::glyph_snapshot::GlyphTableSnapshot {
             table: self.glyph_atlas.table(),
-            atlas_texels: AtlasTexels::of_atlas(self.glyph_atlas.size()),
             hinting: self.glyph_mask_cache.static_hinting(),
         }
     }
@@ -304,9 +302,7 @@ impl TextResources {
         let hinting = self.glyph_mask_cache.static_hinting();
         let mut emptied_largest = false;
         for _ in 0..2 {
-            let atlas_texels = AtlasTexels::of_atlas(self.glyph_atlas.size());
             let mut writer = GlyphWriter {
-                atlas_texels,
                 atlas: &mut self.glyph_atlas,
                 masks: &mut self.glyph_mask_cache,
                 stats: upload.stats,

@@ -753,6 +753,7 @@ impl GlyphDrawCmd {
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(super) fn push_retained(
         cmds: &mut Vec<Self>,
         (run, instances, quads): (Rc<CachedGpuTextGlyphRun>, std::ops::Range<u32>, GlyphQuads),

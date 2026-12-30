@@ -282,6 +282,19 @@ pub struct GlyphRun<'a> {
     pub(crate) baseline: f32,
 }
 
+/// A plain horizontal glyph run (no per-glyph positioning offsets or extra
+/// spacing), ready to place along one baseline.
+pub struct PlainGlyphRun<'a> {
+    /// The typeface the glyphs come from.
+    pub typeface: &'a Typeface,
+    /// The font size in pixels.
+    pub size: f32,
+    /// Where the run's baseline sits, from the layout's top edge.
+    pub baseline: f32,
+    /// Pull iterator of `(GlyphId, x)` pairs left to right.
+    pub glyphs: crate::PlainRunGlyphs<'a>,
+}
+
 /// A glyph placed in a layout.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PositionedGlyph {
@@ -296,46 +309,7 @@ pub struct PositionedGlyph {
     pub offset: usize,
 }
 
-// The pen along a run without offsets or spacing.
-struct PlainPen {
-    // Where the cluster starts whose glyphs the pen places.
-    x: f32,
-    y: f32,
-    // Pixels a design unit.
-    scale: f32,
-    // That cluster, where its next glyph goes and its width so far.
-    cluster: Option<(u32, f32, f32)>,
-}
-
-impl PlainPen {
-    #[inline]
-    fn place(&mut self, id: GlyphId, advance_units: i32, cluster: u32) -> PositionedGlyph {
-        let step = font_units(advance_units) * self.scale;
-        let x = match &mut self.cluster {
-            Some((placed, next, width)) if *placed == cluster => {
-                let at = *next;
-                *next = at + step;
-                *width += step;
-                at
-            }
-            slot => {
-                if let Some((_, _, width)) = *slot {
-                    self.x += width;
-                }
-                *slot = Some((cluster, self.x + step, step));
-                self.x
-            }
-        };
-        PositionedGlyph {
-            id,
-            x,
-            y: self.y,
-            offset: usize::try_from(cluster).unwrap_or(usize::MAX),
-        }
-    }
-}
-
-impl GlyphRun<'_> {
+impl<'a> GlyphRun<'a> {
     /// Each glyph with the position of its origin in the layout, left to
     /// right.
     pub fn positions(&self) -> impl Iterator<Item = PositionedGlyph> + '_ {
@@ -370,31 +344,31 @@ impl GlyphRun<'_> {
     /// right.
     #[inline]
     pub fn for_each_position(&self, mut visit: impl FnMut(PositionedGlyph)) {
-        let run = &self.run;
-        if self.offsets.is_some() || run.spacing != 0.0 || run.word_spacing != 0.0 {
+        let Some(mut plain) = self.plain_glyphs() else {
             self.for_each_positioned_slow(&mut visit);
             return;
-        }
-        let mut pen = PlainPen {
-            x: self.pen,
-            y: self.baseline - run.baseline_shift,
-            scale: run.scale(self.typeface),
-            cluster: None,
         };
-        match self.glyphs {
-            RunGlyphs::Inline { glyphs, clusters } => {
-                for (glyph, &cluster) in glyphs.iter().zip(clusters.iter()) {
-                    let cluster = u32::from(cluster);
-                    visit(pen.place(glyph.id(), glyph.advance_units(), cluster));
-                }
-            }
-            RunGlyphs::Packed(glyphs) => {
-                for glyph in glyphs {
-                    visit(pen.place(glyph.id(), glyph.advance_units(), glyph.cluster()));
-                }
-            }
-            RunGlyphs::Full(_) => self.for_each_positioned_slow(&mut visit),
+        let y = self.baseline - self.run.baseline_shift;
+        while let Some((id, x, cluster)) = plain.next_with_cluster() {
+            visit(PositionedGlyph {
+                id,
+                x,
+                y,
+                offset: usize::try_from(cluster).unwrap_or(usize::MAX),
+            });
         }
+    }
+
+    /// Pull iterator of `(GlyphId, x)` pairs left to right when the run carries
+    /// no per-glyph offsets or extra spacing, or `None` when callers must fall
+    /// back to [`Self::for_each_position`].
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn plain_glyphs(&self) -> Option<crate::PlainRunGlyphs<'a>> {
+        let run = &self.run;
+        if self.offsets.is_some() || run.spacing != 0.0 || run.word_spacing != 0.0 {
+            return None;
+        }
+        self.glyphs.plain_glyphs(self.pen, run.scale(self.typeface))
     }
 
     // One copy for all callers: runs with offsets or spacing are rare.
@@ -773,6 +747,13 @@ impl TextLayout {
     /// The glyph runs of `line`, left to right.
     pub fn glyph_runs(&self, line: usize) -> impl Iterator<Item = GlyphRun<'_>> + '_ {
         self.body.glyph_runs(line)
+    }
+
+    /// The sole plain horizontal run when the layout is a compact single-line,
+    /// single-face paragraph without per-glyph offsets.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn single_plain_run(&self) -> Option<PlainGlyphRun<'_>> {
+        self.body.single_plain_run()
     }
 
     /// Compact visual fingerprint of `line` (horizontal placement, width,
