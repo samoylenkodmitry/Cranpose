@@ -144,6 +144,22 @@ impl HostController for AndroidHost {
         }
     }
 
+    fn local_utc_offset_secs(&self, unix_secs: i64) -> Option<i32> {
+        let offset = self.context.with_env(|env, _| {
+            read_local_utc_offset_secs(env, unix_secs).map_err(|error| {
+                clear_pending_android_jni_exception(env);
+                error.to_string()
+            })
+        });
+        match offset {
+            Ok(secs) => Some(secs),
+            Err(error) => {
+                log::warn!("could not read Android's local UTC offset: {error}");
+                None
+            }
+        }
+    }
+
     fn durable_save_deadline(&self) -> std::time::Duration {
         std::time::Duration::from_secs(2)
     }
@@ -168,6 +184,27 @@ fn read_first_day_of_week(env: &mut Env<'_>) -> jni::errors::Result<i32> {
         &[],
     )?
     .i()
+}
+
+fn read_local_utc_offset_secs(env: &mut Env<'_>, unix_secs: i64) -> jni::errors::Result<i32> {
+    let class = env.find_class(jni_str!("android/icu/util/TimeZone"))?;
+    let tz = env
+        .call_static_method(
+            class,
+            jni_str!("getDefault"),
+            jni_sig!("()Landroid/icu/util/TimeZone;"),
+            &[],
+        )?
+        .l()?;
+    let offset_ms = env
+        .call_method(
+            &tz,
+            jni_str!("getOffset"),
+            jni_sig!("(J)I"),
+            &[JValue::Long(unix_secs.saturating_mul(1000))],
+        )?
+        .i()?;
+    Ok(offset_ms / 1000)
 }
 
 fn locale_list_tags(env: &mut Env<'_>, locales: &JObject<'_>) -> jni::errors::Result<String> {
