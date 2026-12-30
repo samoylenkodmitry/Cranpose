@@ -286,11 +286,7 @@ fn build_short_ascii_entry(
     };
     let advances = AdvanceScale::of_parts(req.size, grid, req.advances, typeface);
     #[cfg(feature = "whole-advances")]
-    let rounding = ShortRounding::of(
-        (req.size, grid, req.advances),
-        (shaper.font_at(face_index), typeface),
-        advances,
-    );
+    let rounding = ShortRounding::of((req.size, grid, req.advances), typeface, advances);
     let extent = FontExtent::NONE.holding(font_extent(typeface, advances.of_line()), 0.0);
     let line_pixels = LineBoxInputs::of(req.paragraph, extent, asked, grid).pixels();
     let advance = line_pixels.height / grid;
