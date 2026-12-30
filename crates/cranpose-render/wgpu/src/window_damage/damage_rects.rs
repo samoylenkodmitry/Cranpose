@@ -646,10 +646,19 @@ impl Merge<'_> {
                 continue;
             }
             loop {
+                // A list with room takes a rect that is close to none of its
+                // rects as it is. Only a full one needs the pixels that the
+                // rect adds to each of them.
+                let full =
+                    self.partners.is_some() || usize::from(self.held.len) == MAX_DAMAGE_RECTS;
+                let reach = MergeReach::of(rect);
                 let mut nearest: Option<(u8, f32)> = None;
                 let mut close: Option<(u8, f32)> = None;
                 let mut shared = None;
                 for (at, part) in (0u8..).zip(self.held.as_slice()) {
+                    if !full && !reach.meets(*part) {
+                        continue;
+                    }
                     if shares_pixels(*part, rect) {
                         shared = Some(at);
                         break;
@@ -660,7 +669,7 @@ impl Merge<'_> {
                         nearest = Some((at, more));
                     }
                     if more < RECT_COST
-                        && axis_gap(*part, rect) <= MAX_MERGE_GAP
+                        && reach.meets(*part)
                         && close.is_none_or(|(_, least)| more < least)
                         && !self.union_overlaps_other(at, part.union(rect))
                     {
@@ -885,24 +894,30 @@ fn subtract_rect(subject: DeviceRect, (ix0, iy0, ix1, iy1): (f32, f32, f32, f32)
     out
 }
 
-// The larger of the horizontal and vertical pixel gaps between non-overlapping
-// finite rects `a` and `b`.
-fn axis_gap(a: DeviceRect, b: DeviceRect) -> f32 {
-    let gap_x = if a.x + a.width < b.x {
-        b.x - (a.x + a.width)
-    } else if b.x + b.width < a.x {
-        a.x - (b.x + b.width)
-    } else {
-        0.0
-    };
-    let gap_y = if a.y + a.height < b.y {
-        b.y - (a.y + a.height)
-    } else if b.y + b.height < a.y {
-        a.y - (b.y + b.height)
-    } else {
-        0.0
-    };
-    if gap_x > gap_y { gap_x } else { gap_y }
+// The pixels up to `MAX_MERGE_GAP` around a rect: a rect that meets them is
+// close enough to merge.
+struct MergeReach {
+    min: [f32; 2],
+    max: [f32; 2],
+}
+
+impl MergeReach {
+    fn of(rect: DeviceRect) -> Self {
+        Self {
+            min: [rect.x - MAX_MERGE_GAP, rect.y - MAX_MERGE_GAP],
+            max: [
+                rect.x + rect.width + MAX_MERGE_GAP,
+                rect.y + rect.height + MAX_MERGE_GAP,
+            ],
+        }
+    }
+
+    fn meets(&self, rect: DeviceRect) -> bool {
+        rect.x <= self.max[0]
+            && rect.y <= self.max[1]
+            && self.min[0] <= rect.x + rect.width
+            && self.min[1] <= rect.y + rect.height
+    }
 }
 
 // Whether `a` and `b` share a pixel: both hold one at least, as whole
