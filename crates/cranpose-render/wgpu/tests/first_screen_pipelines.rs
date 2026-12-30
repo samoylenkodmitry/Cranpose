@@ -101,16 +101,20 @@ fn first_frame_after_at(records: &[u8], viewport: (u32, u32)) -> (u64, Vec<u8>) 
     (pipelines_created() - built, frame.pixels)
 }
 
-// A frame that draws everything may still ask for pipelines that draw the same
-// picture faster, and a later frame draws with those.
+// Draws `graph` until two frames in a row ask for no further pipeline. A frame
+// that draws everything may still ask for some that draw the same picture
+// faster. The frame that finds them built lets the next one draw with them.
 fn draw_until_nothing_new(renderer: &mut support::LockedRenderer, graph: &LayerNode) {
-    loop {
+    let mut quiet_frames = 0;
+    while quiet_frames < 2 {
         let built = pipelines_created_off_frame();
         support::capture_graph_settled(renderer, graph, WIDTH, HEIGHT);
         support::wait_for_background_compiler_idle();
-        if pipelines_created_off_frame() == built {
-            return;
-        }
+        quiet_frames = if pipelines_created_off_frame() == built {
+            quiet_frames + 1
+        } else {
+            0
+        };
     }
 }
 
