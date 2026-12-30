@@ -1123,6 +1123,10 @@ keeps these lists in place, with room for what a frame holds:
 
 `DynCommandEncoder::reset_all` takes an iterator in place of a `Vec`.
 
+A `RenderPass` keeps its colour targets in the list of the finished command,
+which holds one in place. An array for eight targets took 584 of the 928 bytes
+that each step from `RenderPass::new` to the caller copies.
+
 ### A frame of several command buffers is one submission
 
 `Queue::present` submits a barrier of its own when the surface's texture is
