@@ -8,7 +8,11 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
-use jni::{EnvUnowned, jni_sig, jni_str, objects::JClass, sys::jint};
+use jni::{
+    EnvUnowned, jni_sig, jni_str,
+    objects::{JClass, JValueOwned},
+    sys::jint,
+};
 
 use super::{
     jni::{clear_pending_android_jni_exception, with_android_activity_env},
@@ -54,7 +58,7 @@ impl AndroidPlayerDisplay {
                     jni_sig!("()Z"),
                     &[],
                 )
-                .and_then(|value| value.z());
+                .and_then(JValueOwned::z);
             match result {
                 Ok(flag) => Ok(flag),
                 Err(error) => {
@@ -98,7 +102,7 @@ impl PlayerDisplayController for AndroidPlayerDisplay {
                     jni_sig!("(I)Z"),
                     &[code.into()],
                 )
-                .and_then(|value| value.z());
+                .and_then(JValueOwned::z);
             match result {
                 Ok(flag) => Ok(flag),
                 Err(error) => {

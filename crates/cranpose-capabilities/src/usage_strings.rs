@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeMap,
-    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
 };
@@ -46,7 +45,10 @@ pub fn apple_usage_strings(
             let mut text = String::new();
             for (key, id) in &keyed {
                 if let Some(translation) = messages.get(*id) {
-                    let _ = writeln!(text, "\"{key}\" = \"{}\";", escape_strings(translation));
+                    text.push_str(&format!(
+                        "\"{key}\" = \"{}\";\n",
+                        escape_strings(translation)
+                    ));
                 }
             }
             (!text.is_empty()).then_some((tag, text))
