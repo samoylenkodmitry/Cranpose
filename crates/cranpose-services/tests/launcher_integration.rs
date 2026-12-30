@@ -326,3 +326,30 @@ fn file_export_checks_access_after_destination_selection() {
     assert_eq!(pollster::block_on(saving), Ok(true));
     assert_eq!(std::fs::read(target).expect("saved file"), b"attachment");
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cancelling_the_export_chooser_does_not_consume_permission() {
+    use cranpose_services::{SaveDocumentRequest, rememberExportFileLauncher};
+
+    clear_platform_file_picker();
+    clear_launcher_state();
+    set_platform_file_picker(Rc::new(RecreatingPicker::default()));
+    let delivered = Rc::new(std::cell::Cell::new(None));
+    let seen = Rc::clone(&delivered);
+    let composition = render(move || {
+        let result = Rc::clone(&seen);
+        let launcher = rememberExportFileLauncher("test.cancel_export", move |response| {
+            result.set(Some(response.expect("cancelled export")));
+        });
+        launcher.launch_if(
+            "unopened".into(),
+            SaveDocumentRequest::new("attachment", "application/octet-stream"),
+            || panic!("cancelling the chooser must not ask for permission"),
+        );
+    });
+    composition.runtime_handle().drain_ui();
+    assert_eq!(delivered.get(), Some(false));
+    clear_platform_file_picker();
+    clear_launcher_state();
+}
