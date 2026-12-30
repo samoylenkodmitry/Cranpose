@@ -244,7 +244,7 @@ impl ParagraphGlyphCache {
         let Some(scissor) =
             input
                 .scissor
-                .resolve(text_draw, input.reach, input.viewport, input.root_scale)
+                .resolve(text_draw, input.reach, &input.viewport, input.root_scale)
         else {
             return ParagraphEmitOutcome::Emitted;
         };

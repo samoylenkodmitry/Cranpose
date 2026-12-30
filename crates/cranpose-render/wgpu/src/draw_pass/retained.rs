@@ -686,11 +686,10 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         debug_assert!(run.slot.is_none(), "retained spans have no atlas slot");
         let glyph_start = scratch.glyph_cmds.len();
         let instance_start = scratch.glyph_instances.plain.len();
-        let viewport = self.text_viewport(renderer, run);
         let mut parts = renderer.draw_parts();
         let drew_glyphs = parts.text.append_retained_text_glyph_draws(
             (text, geometry),
-            (viewport, self.depth),
+            (&run.viewport, self.depth),
             run.segment.scale,
             &mut scratch.glyph_instances,
             &mut scratch.glyph_cmds,

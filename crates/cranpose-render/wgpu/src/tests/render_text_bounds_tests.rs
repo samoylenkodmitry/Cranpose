@@ -196,7 +196,7 @@ fn a_text_its_clip_leaves_whole_is_cut_at_its_own_scissor() {
         }),
     ] {
         assert_eq!(
-            glyph_cut_edges(clip, (7, 5, 40, 20), viewport, 1.0),
+            glyph_cut_edges(clip, (7, 5, 40, 20), &viewport, 1.0),
             Some([10.0, 10.0, 50.0, 30.0])
         );
     }
@@ -214,7 +214,7 @@ fn an_unturned_text_is_cut_at_its_scissor_s_pixel_edges() {
         glyph_cut_edges(
             Some(clip),
             (7, 5, 40, 13),
-            cut_viewport(SegmentTransform::Identity),
+            &cut_viewport(SegmentTransform::Identity),
             1.0
         ),
         Some([10.0, 10.0, 50.0, 23.0]),
@@ -232,7 +232,7 @@ fn a_turned_text_is_cut_at_its_clip_before_the_turn() {
     };
     let turn = SegmentTransform::affine([0.0, -1.0, 1.0, 0.0], [0.0, 0.0]).expect("a quarter turn");
     assert_eq!(
-        glyph_cut_edges(Some(clip), (0, 0, 1, 1), cut_viewport(turn), 2.0),
+        glyph_cut_edges(Some(clip), (0, 0, 1, 1), &cut_viewport(turn), 2.0),
         Some(glyph_clip_edges(clip, 2.0))
     );
 }

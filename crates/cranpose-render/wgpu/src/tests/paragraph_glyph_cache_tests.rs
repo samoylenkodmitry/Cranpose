@@ -201,7 +201,7 @@ fn collect_glyph_counts(renderer: &mut GpuRenderer, draw: &TextDraw, rect: Rect)
     assert!(
         parts.text.append_text_glyph_draws(
             (draw, (rect, 1.0)),
-            (vp, PassDepth::Off),
+            (&vp, PassDepth::Off),
             1.0,
             &mut instances,
             &mut sink,

@@ -150,7 +150,7 @@ impl GlyphTableSnapshot<'_> {
         }
         // The reach goes past the ink, so a text that fills its clip reaches
         // over it: the glyphs written below tell whether the clip cuts any.
-        let scissor = if reach_within_viewport_and_clip(text_draw, reach, viewport, root_scale) {
+        let scissor = if reach_within_viewport_and_clip(text_draw, reach, &viewport, root_scale) {
             None
         } else {
             let shown = shown_part(text_draw, reach, (viewport, root_scale));
@@ -218,7 +218,7 @@ fn shown_part(
     reach: Rect,
     (viewport, root_scale): (ViewportUniformParams, f32),
 ) -> Option<TargetRect> {
-    text_draw_scissor(text_draw, reach, root_scale, viewport)
+    text_draw_scissor(text_draw, reach, root_scale, &viewport)
 }
 
 // Leaves of the glyphs in `quads` from `start` on, which cover `bounds` at
@@ -233,7 +233,7 @@ fn cut_to_clip(
     (quads, start): (&mut Vec<GlyphInstance>, usize),
 ) -> Option<TargetRect> {
     let clip = text_draw.clip();
-    let edges = glyph_cut_edges(clip, scissor, viewport, root_scale);
+    let edges = glyph_cut_edges(clip, scissor, &viewport, root_scale);
     let covered = bounds.at([raster_rect.x, raster_rect.y]);
     if within_edges(covered, edges)
         && bounds.within_viewport(raster_rect, clip, viewport, root_scale)
