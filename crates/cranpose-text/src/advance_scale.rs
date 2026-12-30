@@ -211,7 +211,7 @@ impl ShortRounding {
     ) -> Option<Self> {
         let measured = measured_size_parts(advances, grid, size)?;
         let per_unit =
-            (i64::from(whole::to_i32(measured)) << PER_UNIT) / i64::from(font.units_per_em());
+            (i64::from(whole::to_i32(measured)) << PER_UNIT) / i64::from(typeface.units_per_em());
         let per_pixel = f32::from(1_u16 << PER_PIXEL) / (scale.scale * grid);
         let per_pixel = i64::from(whole::to_i32(whole::round(per_pixel)));
         Some(Self {
