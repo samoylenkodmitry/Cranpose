@@ -3,15 +3,15 @@
 # fell. Move a lint to `[workspace.lints]` in Cargo.toml once its count is zero.
 
 [lints]
-"clippy::cast_possible_truncation" = 937
+"clippy::cast_possible_truncation" = 935
 "clippy::cast_sign_loss" = 499
 "clippy::disallowed_methods" = 155
 "clippy::float_cmp" = 137
 "clippy::fn_params_excessive_bools" = 5
 "clippy::inline_always" = 46
 "clippy::iter_over_hash_type" = 28
-"clippy::let_underscore_must_use" = 235
-"clippy::let_underscore_untyped" = 633
+"clippy::let_underscore_must_use" = 232
+"clippy::let_underscore_untyped" = 630
 "clippy::missing_assert_message" = 175
 "clippy::needless_pass_by_value" = 149
 "clippy::ref_option" = 15
