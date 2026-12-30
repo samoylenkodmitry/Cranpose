@@ -1076,6 +1076,7 @@ fn glass_corners_follow_the_grouped_card_at_each_density() {
                 .collect::<Vec<_>>();
             out.push((scale, card, refs));
         }
+        drop(renderer);
         out
     };
     for (scale, card, refs) in captures {
