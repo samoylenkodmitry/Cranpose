@@ -39,12 +39,10 @@ static HAS_REPORTED: AtomicBool = AtomicBool::new(false);
 /// If a count was already set before registration, the backend receives it
 /// immediately.
 pub fn set_platform_app_badge(backend: AppBadgeBackendRef) {
-    let reported = HAS_REPORTED.load(Ordering::Acquire);
-    let count = CURRENT_COUNT.load(Ordering::Acquire);
-    BACKEND.set(Arc::clone(&backend));
-    if reported {
-        backend.set_count(count);
+    if HAS_REPORTED.load(Ordering::Acquire) {
+        backend.set_count(CURRENT_COUNT.load(Ordering::Acquire));
     }
+    BACKEND.set(backend);
 }
 
 /// Removes any registered application-badge backend (tests and teardown).
