@@ -136,7 +136,7 @@ cranpose-ui-layout = { path = "crates/cranpose-ui-layout", version = "0.35.0" }
 cranpose-xr = { path = "crates/cranpose-xr", version = "0.35.0" }
 
 cursor-icon = "1.2"
-unicode-segmentation = "1.13.3"
+unicode-segmentation = "1.14.0"
 web-time = "1.1"
 
 # Rules that AGENTS.md states as prose, enforced by the compiler instead.

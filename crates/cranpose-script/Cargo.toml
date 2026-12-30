@@ -33,7 +33,7 @@ cranpose-macros = { workspace = true }
 cranpose-text = { workspace = true }
 cranpose-ui = { workspace = true }
 cranpose-ui-graphics = { workspace = true }
-thiserror = "2.0.21"
+thiserror = "2.0.27"
 web-time = { workspace = true }
 
 [dev-dependencies]

@@ -4,7 +4,7 @@ use cranpose_ui::ImageBitmap;
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,
-    event_loop::{EventLoop, run_on_demand::EventLoopExtRunOnDemand},
+    event_loop::EventLoop,
     platform::x11::EventLoopBuilderExtX11,
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
     window::WindowAttributes,
@@ -107,7 +107,11 @@ fn a_custom_cursor_shows_again_after_the_window_showed_another() {
         .build()
         .expect("X11 event loop");
     let mut app = HoverBack::default();
-    event_loop.run_app_on_demand(&mut app).expect("event loop");
+    event_loop
+        .run_on_demand_ext()
+        .expect("run on demand")
+        .run_app_on_demand(&mut app)
+        .expect("event loop");
 
     assert_eq!(
         app.shown,
