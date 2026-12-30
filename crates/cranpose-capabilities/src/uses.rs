@@ -43,6 +43,14 @@ impl Use {
         }
     }
 
+    /// Reading the device's address book, with what the person is told.
+    pub const fn contacts(reason: &'static str) -> Self {
+        Self {
+            service: Service::Contacts,
+            reason: Some(reason),
+        }
+    }
+
     /// Notifications the person sees.
     pub const fn notifications() -> Self {
         Self {

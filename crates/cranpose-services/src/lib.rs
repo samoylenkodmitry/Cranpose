@@ -51,6 +51,7 @@ mod inbox;
 pub mod incoming_share;
 pub mod launch_args;
 pub mod launcher;
+pub mod location;
 pub mod media;
 pub mod media_captures;
 mod media_source;
@@ -312,6 +313,13 @@ pub use launcher::{
     SaveDocumentLauncher, WritableFolderLauncher, clear_launcher_state, rememberExportFileLauncher,
     rememberOpenFileLauncher, rememberOpenFilesLauncher, rememberOpenFolderLauncher,
     rememberSaveDocumentLauncher, rememberWritableFolderLauncher,
+};
+pub use location::{
+    LocationAccuracy, LocationError, LocationFix, LocationPermission, LocationProvider,
+    LocationProviderRef, LocationReader, LocationReading, LocationStatus, clear_platform_location,
+    location, location_available, location_permission, observe_location, publish_location,
+    publish_location_permission, rememberLocation, request_location_permission,
+    set_platform_location,
 };
 pub use media::{
     AudioFocus, ClippingConfiguration, DUCKED_GAIN, EqualizerBand, EqualizerSettings, MediaArtwork,

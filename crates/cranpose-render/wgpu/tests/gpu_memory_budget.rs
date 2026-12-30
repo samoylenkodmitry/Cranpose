@@ -454,7 +454,7 @@ fn small_resources_reserve_little_beside_their_own_bytes() {
     let adapter = support::device::headless_adapter(wgpu::Backends::all()).expect("GPU required");
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         memory_hints: wgpu::MemoryHints::Manual {
-            suballocated_device_memory_block_size: MB..8 * MB,
+            suballocated_device_memory_block_size: MB..4 * MB,
         },
         ..Default::default()
     }))

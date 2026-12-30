@@ -9,6 +9,7 @@ use crate::thread_state::LazySlot;
 
 pub(crate) mod device_motion;
 pub(crate) mod haptics;
+pub(crate) mod location;
 pub(crate) mod media;
 pub mod media_element;
 pub(crate) mod notifier;
@@ -20,6 +21,7 @@ pub(crate) struct PageState {
     // `notifier::ActiveNotifications`
     pub(crate) active_notifications: LazySlot,
     pub(crate) device_motion: RefCell<Option<device_motion::Listener>>,
+    pub(crate) location: RefCell<Option<location::Watcher>>,
 }
 
 impl PageState {
@@ -28,6 +30,7 @@ impl PageState {
             media_browser: RefCell::new(None),
             active_notifications: LazySlot::new(),
             device_motion: RefCell::new(None),
+            location: RefCell::new(None),
         }
     }
 }

@@ -142,7 +142,10 @@ impl Service {
             | Self::ScreenCapture
             | Self::MediaCaptures => capture::of(self).permissions,
             Self::Microphone => &["android.permission.RECORD_AUDIO"],
-            Self::Location => &["android.permission.ACCESS_COARSE_LOCATION"],
+            Self::Location => &[
+                "android.permission.ACCESS_COARSE_LOCATION",
+                "android.permission.ACCESS_FINE_LOCATION",
+            ],
             Self::Contacts => &["android.permission.READ_CONTACTS"],
             Self::Notifications => &["android.permission.POST_NOTIFICATIONS"],
             Self::Background => &[

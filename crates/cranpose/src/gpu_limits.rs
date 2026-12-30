@@ -1,13 +1,12 @@
-// The sizes of the device memory blocks that small resources share, from the
-// first block to the largest. Memory that the CPU sees, which is all memory of
-// a mobile GPU, comes in blocks of half the size. The default `Performance`
-// preset reserves 128 MB of device memory and 64 MB of host memory up front.
+// The sizes of the memory blocks that small resources share, from the first
+// block to the largest. The default `Performance` preset reserves 64 MB of each
+// memory type at its first use.
 #[cfg(target_os = "android")]
-const DEVICE_MEMORY_BLOCK_BYTES: core::ops::Range<u64> = 1024 * 1024..8 * 1024 * 1024;
+const MEMORY_BLOCK_BYTES: core::ops::Range<u64> = 512 * 1024..4 * 1024 * 1024;
 // Mesa cuts each allocation of up to 1 MB from a slab of up to 8 MB that no
 // other size shares, so a desktop's blocks are larger.
 #[cfg(not(target_os = "android"))]
-const DEVICE_MEMORY_BLOCK_BYTES: core::ops::Range<u64> = 4 * 1024 * 1024..8 * 1024 * 1024;
+const MEMORY_BLOCK_BYTES: core::ops::Range<u64> = 2 * 1024 * 1024..8 * 1024 * 1024;
 
 pub(crate) fn device_descriptor(
     label: &str,
@@ -19,7 +18,7 @@ pub(crate) fn device_descriptor(
         required_features,
         required_limits,
         memory_hints: wgpu::MemoryHints::Manual {
-            suballocated_device_memory_block_size: DEVICE_MEMORY_BLOCK_BYTES,
+            suballocated_device_memory_block_size: MEMORY_BLOCK_BYTES,
         },
         ..Default::default()
     }

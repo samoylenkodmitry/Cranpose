@@ -40,6 +40,8 @@ pub(crate) mod device_auth_codes;
     )
 ))]
 pub(crate) mod device_motion;
+#[cfg(feature = "location")]
+pub(crate) mod location;
 #[cfg(any(
     all(
         feature = "media-backend",

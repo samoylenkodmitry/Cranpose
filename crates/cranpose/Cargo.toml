@@ -320,6 +320,11 @@ device-motion = ["dep:objc2-core-motion"]
 # Android reads the declared `Use::contacts` service without it, and elsewhere
 # it compiles away.
 contacts = ["dep:objc2-contacts", "dep:objc2", "dep:objc2-foundation", "dep:block2", "dep:dispatch2"]
+# Geographic location on iOS, macOS and watchOS through Core Location, behind
+# `cranpose_services::location`. Off by default because it links CoreLocation.
+# Android reads the declared `Use::location` service without it, web uses
+# `navigator.geolocation`, and elsewhere it compiles away.
+location = ["dep:objc2-core-location", "dep:objc2", "dep:objc2-foundation", "dep:dispatch2"]
 # Messages and streams between an iPhone app and the same app on its Apple
 # Watch through WatchConnectivity, behind `cranpose_services::wearable`. On
 # Android the Gradle service "wearable" brings the Wear OS link instead.
@@ -616,6 +621,13 @@ objc2-contacts = { version = "0.3.2", default-features = false, optional = true,
     "CNLabeledValue",
     "CNPhoneNumber",
 ] }
+# Geographic location (`apple::location`), under `location`.
+objc2-core-location = { version = "0.3.2", default-features = false, optional = true, features = [
+    "std",
+    "CLLocation",
+    "CLLocationManager",
+    "CLLocationManagerDelegate",
+] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 # The decoded pictures that `PlayerSurface` draws (`apple::nv12_converter`): the IOSurface
@@ -647,7 +659,7 @@ accesskit_macos = "0.27.3"
 # The collection types below that are the camera's (`camera-desktop`): this
 # entry is not optional, so the classes it names are listed here rather than
 # added by the feature.
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSAttributedString", "NSBundle", "NSDictionary", "NSEnumerator", "NSError", "NSLocale", "NSNotification", "NSObject", "NSGeometry", "NSProcessInfo", "NSString", "NSURL", "NSUserDefaults", "NSValue", "NSData"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSAttributedString", "NSBundle", "NSDate", "NSDictionary", "NSEnumerator", "NSError", "NSLocale", "NSNotification", "NSObject", "NSGeometry", "NSProcessInfo", "NSString", "NSURL", "NSUserDefaults", "NSValue", "NSData"] }
 # The Mac's battery from IOKit's power sources (`macos_power`).
 objc2-io-kit = { version = "0.3", default-features = false, optional = true, features = [
     "std",
@@ -772,6 +784,7 @@ objc2-foundation = { version = "0.3", default-features = false, optional = true,
     "NSArray",
     "NSAttributedString",
     "NSData",
+    "NSDate",
     "NSDictionary",
     "NSEnumerator",
     "NSError",
