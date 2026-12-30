@@ -9,24 +9,20 @@ import json
 from pathlib import Path
 import secrets
 import subprocess
+import sys
 import tempfile
 
 from android_robot_device import locked_device
 
 
-def build_player():
-    build = subprocess.run([
+def build_and_run(serial):
+    runner = [sys.executable, "-B", str(Path(__file__).resolve()), serial, "--binary"]
+    subprocess.run([
         "cargo", "ndk", "--platform", "24", "-t", "arm64-v8a",
         "test", "--locked", "-p", "cranpose", "--no-default-features",
-        "--features", "android,renderer-wgpu,media,video",
-        "--test", "android_player", "--no-run", "--message-format=json-render-diagnostics",
-    ], stdout=subprocess.PIPE, text=True, check=True)
-    for line in build.stdout.splitlines():
-        event = json.loads(line)
-        if (event.get("target", {}).get("name") == "android_player"
-                and event.get("executable")):
-            return Path(event["executable"])
-    raise RuntimeError("Cargo did not report the Android player test executable")
+        "--features", "android,renderer-wgpu,media,video", "--test", "android_player",
+        "--config", "target.aarch64-linux-android.runner=" + json.dumps(runner),
+    ], check=True)
 
 
 def exercise(device, binary, clip):
@@ -47,8 +43,11 @@ def exercise(device, binary, clip):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("serial", help="Android arm64 test device")
+    parser.add_argument("--binary", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    binary = build_player()
+    if not args.binary:
+        build_and_run(args.serial)
+        return
     with tempfile.TemporaryDirectory() as work:
         clip = Path(work) / "motion.mp4"
         subprocess.run([
@@ -56,7 +55,7 @@ def main():
             "-t", "16", "-an", "-c:v", "libx264", "-movflags", "+faststart", str(clip),
         ], check=True)
         with locked_device(args.serial) as device:
-            exercise(device, binary, clip)
+            exercise(device, args.binary, clip)
 
 
 if __name__ == "__main__":
