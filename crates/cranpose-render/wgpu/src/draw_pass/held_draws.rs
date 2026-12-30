@@ -3,116 +3,166 @@ use std::num::NonZeroU32;
 use crate::{
     idle_pool::IDLE_FRAMES,
     render::{GlyphDrawCmd, TargetRect, ViewportUniformParams},
-    scissor::{target_rect_union, target_rects_overlap},
 };
 
-/// Most glyph and image draws held back at once; past this they draw, so a
-/// long stretch of shapes checks each against a bounded list.
+// Most glyph and image draws held back at once; past this they draw, so a
+// long stretch of shapes checks each against a bounded list.
 const MAX_HELD_DRAWS: usize = 256;
 
-/// Log2 of the side, in target pixels, of the cells [`HeldDraws`] marks.
-const HELD_CELL_SHIFT: u32 = 6;
-
-// Cells to a band: one for each bit of a band's mask of columns.
+// Log2 of the height of one sub-row (16 px) and one band/column (64 px).
+// Four 16 px sub-rows make one 64 px band, sharing its 64-bit column mask
+// in the same cache line as `narrow` and `wide`, so vertically separated
+// labels in one band reject before chasing any column's entry chain.
+const SUB_ROW_SHIFT: u32 = 4;
+const BAND_SHIFT: u32 = 6;
 const BAND_CELLS: u32 = u64::BITS;
 
-// The cells `rect` touches: its rows, and the first and the last of its
-// columns, where columns past the 63rd count as that one. An empty side counts
-// as one pixel: `target_rects_overlap` lets a rect that thin overlap one it lies
-// inside, and the pixel it stands on is in that one too.
+// Held draws at most this many columns wide are chained in each column they
+// touch; wider ones sit once in each band's list of wide draws.
+const CHAINED_COLUMNS: u32 = 8;
+
+// Target-pixel rect stored as inclusive-exclusive `[x0, y0, x1, y1]` so
+// overlap tests need no additions and evaluate branch-free with `&`.
+type RectEdges = [u32; 4];
+
+const EMPTY_EDGES: RectEdges = [u32::MAX, u32::MAX, 0, 0];
+
 #[inline]
-fn held_cells(rect: TargetRect) -> (std::ops::Range<usize>, (u32, u32)) {
-    let (x, y, width, height) = rect;
-    let last = |from: u32, length: u32| from.saturating_add(length.max(1) - 1) >> HELD_CELL_SHIFT;
-    let column = |cell: u32| cell.min(BAND_CELLS - 1);
-    (
-        (y >> HELD_CELL_SHIFT) as usize..last(y, height) as usize + 1,
-        (column(x >> HELD_CELL_SHIFT), column(last(x, width))),
-    )
+fn edges_of((x, y, width, height): TargetRect) -> RectEdges {
+    [x, y, x.saturating_add(width), y.saturating_add(height)]
 }
 
-// The bits of the columns from `first` to `last` in a band's mask.
+#[inline]
+fn edges_from_packed(xy: u64, wh: u64) -> RectEdges {
+    let xy = xy.to_le_bytes();
+    let wh = wh.to_le_bytes();
+    let x = u32::from_le_bytes([xy[0], xy[1], xy[2], xy[3]]);
+    let y = u32::from_le_bytes([xy[4], xy[5], xy[6], xy[7]]);
+    let w = u32::from_le_bytes([wh[0], wh[1], wh[2], wh[3]]);
+    let h = u32::from_le_bytes([wh[4], wh[5], wh[6], wh[7]]);
+    [x, y, x.saturating_add(w), y.saturating_add(h)]
+}
+
+#[inline]
+fn edges_union(a: RectEdges, b: RectEdges) -> RectEdges {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
+#[inline]
+fn edges_overlap(a: RectEdges, b: RectEdges) -> bool {
+    (a[0] < b[2]) & (b[0] < a[2]) & (a[1] < b[3]) & (b[1] < a[3])
+}
+
+#[inline]
+fn sub_row_span(rect: RectEdges) -> (usize, usize) {
+    let first = (rect[1] >> SUB_ROW_SHIFT) as usize;
+    let last = (rect[3].saturating_sub(1).max(rect[1]) >> SUB_ROW_SHIFT) as usize;
+    (first, last)
+}
+
+#[inline]
+fn col_span(rect: RectEdges) -> (u32, u32) {
+    let first = (rect[0] >> BAND_SHIFT).min(BAND_CELLS - 1);
+    let last = (rect[2].saturating_sub(1).max(rect[0]) >> BAND_SHIFT).min(BAND_CELLS - 1);
+    (first, last)
+}
+
 #[inline]
 fn column_mask((first, last): (u32, u32)) -> u64 {
     (u64::MAX << first) & (u64::MAX >> (BAND_CELLS - 1 - last))
 }
 
-// The columns set in `mask`, lowest first.
-fn set_columns(mut mask: u64) -> impl Iterator<Item = usize> {
-    std::iter::from_fn(move || {
-        (mask != 0).then(|| {
-            let column = mask.trailing_zeros() as usize;
-            mask &= mask - 1;
-            column
-        })
-    })
+#[inline]
+fn mark_sub_rows(sub_rows: &mut [u64; 4], band: usize, (r0, r1): (usize, usize), mask: u64) {
+    let base = band << 2;
+    let lo = r0.saturating_sub(base) & 3;
+    let hi = (r1 - base).min(3);
+    sub_rows[lo] |= mask;
+    sub_rows[hi] |= mask;
+    if hi - lo > 1 {
+        sub_rows[1] |= mask;
+        sub_rows[2] |= mask;
+    }
 }
 
-// Held draws at most this many cells wide are chained in each cell they
-// touch; wider ones, such as a text line across the window, sit once in each
-// band's list of wide draws.
-const CHAINED_COLUMNS: u32 = 8;
-
-// One band of cell rows of a lane.
+// One 64 px band of a lane, with four 16 px sub-row column masks in the same
+// cache line as `narrow` and `wide`.
+#[repr(C)]
 struct Band {
-    // The cell columns the band's narrow held draws touch, and per column
-    // the last entry of a narrow held draw touching that cell.
+    sub_rows: [u64; 4],
     narrow: u64,
-    heads: [Option<NonZeroU32>; BAND_CELLS as usize],
-    // The cell columns its wide held draws touch, and their pixels.
     wide: u64,
-    wide_draws: Vec<TargetRect>,
+    heads: [Option<NonZeroU32>; BAND_CELLS as usize],
+    wide_draws: Vec<RectEdges>,
 }
 
 impl Default for Band {
     fn default() -> Self {
         Self {
+            sub_rows: [0; 4],
             narrow: 0,
-            heads: [None; BAND_CELLS as usize],
             wide: 0,
+            heads: [None; BAND_CELLS as usize],
             wide_draws: Vec::new(),
         }
     }
 }
 
 // The target pixels one lane of held draws touches.
-#[derive(Default)]
 pub(super) struct LaneCells {
-    union: Option<TargetRect>,
-    // The bands of cell rows, of which the first `used` hold draws. A shape
-    // is checked only against the narrow draws of the cells it touches and
-    // the wide draws of its bands. A list's tickers held a few hundred glyph
-    // draws, and a card grid's held glyphs filled whole bands, which every
-    // background after them was checked against.
+    union: RectEdges,
     bands: Vec<Band>,
     used: usize,
-    // A narrow held draw's pixels once for each cell it touches, with the
-    // entry of the draw before it in that cell, counted from one.
-    entries: Vec<(TargetRect, Option<NonZeroU32>)>,
+    entries: Vec<(RectEdges, Option<NonZeroU32>)>,
+}
+
+impl Default for LaneCells {
+    fn default() -> Self {
+        Self {
+            union: EMPTY_EDGES,
+            bands: Vec::new(),
+            used: 0,
+            entries: Vec::new(),
+        }
+    }
 }
 
 impl LaneCells {
+    #[inline]
     pub(super) fn mark(&mut self, rect: TargetRect) {
-        self.union = Some(
-            self.union
-                .map_or(rect, |union| target_rect_union(union, rect)),
-        );
-        let (rows, columns) = held_cells(rect);
-        if self.bands.len() < rows.end {
-            self.grow(rows.end);
+        self.mark_edges(edges_of(rect));
+    }
+
+    #[inline(never)]
+    fn mark_edges(&mut self, rect: RectEdges) {
+        self.union = edges_union(self.union, rect);
+        let (r0, r1) = sub_row_span(rect);
+        let b0 = r0 >> 2;
+        let b1 = r1 >> 2;
+        let bands_end = b1 + 1;
+        if self.bands.len() < bands_end {
+            self.grow(bands_end);
         }
-        self.used = self.used.max(rows.end);
-        let mask = column_mask(columns);
-        let (first, last) = columns;
+        self.used = self.used.max(bands_end);
+        let cols = col_span(rect);
+        let mask = column_mask(cols);
+        let (first, last) = cols;
         if last - first >= CHAINED_COLUMNS {
-            for band in &mut self.bands[rows] {
+            for (b, band) in (b0..=b1).zip(&mut self.bands[b0..=b1]) {
+                mark_sub_rows(&mut band.sub_rows, b, (r0, r1), mask);
                 band.wide |= mask;
                 band.wide_draws.push(rect);
             }
             return;
         }
         let mut entries = u32::try_from(self.entries.len()).expect("held cell entries fit u32");
-        for band in &mut self.bands[rows] {
+        for (b, band) in (b0..=b1).zip(&mut self.bands[b0..=b1]) {
+            mark_sub_rows(&mut band.sub_rows, b, (r0, r1), mask);
             band.narrow |= mask;
             for head in &mut band.heads[first as usize..=last as usize] {
                 entries += 1;
@@ -124,62 +174,90 @@ impl LaneCells {
 
     #[cold]
     #[inline(never)]
-    fn grow(&mut self, bands: usize) {
-        self.bands.resize_with(bands, Band::default);
+    fn grow(&mut self, bands_end: usize) {
+        self.bands.resize_with(bands_end, Band::default);
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.union.is_none()
+        self.used == 0
     }
 
     // Whether a draw touching `rect` would cover a held draw. Most lanes hold
     // nothing near it.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
     #[inline]
     pub(super) fn overlaps(&self, rect: TargetRect) -> bool {
-        self.union
-            .is_some_and(|union| target_rects_overlap(union, rect))
-            && self.overlaps_in_cells(rect)
+        self.overlaps_edges(edges_of(rect))
     }
 
-    // A held draw that shares a pixel with `rect` shares that pixel's cell.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn overlaps_edges(&self, rect: RectEdges) -> bool {
+        edges_overlap(self.union, rect) && self.overlaps_in_cells(rect)
+    }
+
+    // A held draw that shares a pixel with `rect` shares a 16×64 cell with it.
     #[inline(never)]
-    fn overlaps_in_cells(&self, rect: TargetRect) -> bool {
-        let (rows, columns) = held_cells(rect);
-        let mask = column_mask(columns);
-        let end = rows.end.min(self.used);
-        let start = rows.start.min(end);
-        self.bands[start..end].iter().any(|band| {
-            (band.wide & mask != 0
+    fn overlaps_in_cells(&self, rect: RectEdges) -> bool {
+        let (r0, r1) = sub_row_span(rect);
+        let b0 = r0 >> 2;
+        let bands_end = ((r1 >> 2) + 1).min(self.used);
+        if b0 >= bands_end {
+            return false;
+        }
+        let mask = column_mask(col_span(rect));
+        for (b, band) in (b0..bands_end).zip(&self.bands[b0..bands_end]) {
+            let base = b << 2;
+            let lo = r0.saturating_sub(base) & 3;
+            let hi = (r1 - base).min(3);
+            let mut sub_mask = band.sub_rows[lo] | band.sub_rows[hi];
+            if hi - lo > 1 {
+                sub_mask |= band.sub_rows[1] | band.sub_rows[2];
+            }
+            let col_hits = sub_mask & mask;
+            if col_hits == 0 {
+                continue;
+            }
+            if (band.wide & col_hits) != 0
                 && band
                     .wide_draws
                     .iter()
-                    .any(|held| target_rects_overlap(*held, rect)))
-                || set_columns(band.narrow & mask).any(|column| {
-                    let mut entry = band.heads[column];
-                    while let Some(at) = entry {
-                        let (held, before) = self.entries[at.get() as usize - 1];
-                        if target_rects_overlap(held, rect) {
-                            return true;
-                        }
-                        entry = before;
+                    .any(|&held| edges_overlap(held, rect))
+            {
+                return true;
+            }
+            let mut narrow = band.narrow & col_hits;
+            while narrow != 0 {
+                let column = narrow.trailing_zeros() as usize;
+                narrow &= narrow - 1;
+                let mut entry = band.heads[column];
+                while let Some(at) = entry {
+                    let (held, before) = self.entries[at.get() as usize - 1];
+                    if edges_overlap(held, rect) {
+                        return true;
                     }
-                    false
-                })
-        })
+                    entry = before;
+                }
+            }
+        }
+        false
     }
 
     pub(super) fn clear(&mut self) {
         for band in &mut self.bands[..self.used] {
-            for column in set_columns(band.narrow) {
+            let mut narrow = band.narrow;
+            while narrow != 0 {
+                let column = narrow.trailing_zeros() as usize;
+                narrow &= narrow - 1;
                 band.heads[column] = None;
             }
+            band.sub_rows = [0; 4];
             band.narrow = 0;
             band.wide = 0;
             band.wide_draws.clear();
         }
         self.used = 0;
         self.entries.clear();
-        self.union = None;
+        self.union = EMPTY_EDGES;
     }
 
     fn release_storage(&mut self) {
@@ -188,7 +266,7 @@ impl LaneCells {
         self.used = 0;
         self.entries.clear();
         self.entries.shrink_to_fit();
-        self.union = None;
+        self.union = EMPTY_EDGES;
     }
 }
 
@@ -211,26 +289,26 @@ pub(super) enum GlyphLane {
     Flush,
 }
 
-/// Glyph and src-over image draws held back so the shapes after them keep
-/// filling one arena chunk: the text and avatar of a card no longer split
-/// the backgrounds around them into draws of their own. The held draws
-/// lie in lanes, drawn in this order after the chunk's shapes so far: glyphs
-/// and images in front, then the shapes behind them, then glyphs behind
-/// those. An item joins the first lane of its kind that no later lane holds
-/// a draw it overlaps; one that fits none draws everything held first, so
-/// nothing is reordered past a pixel it shares. The glyphs in front draw
-/// before the images, so an image may lie over held glyphs and a text that
-/// lies over a held image goes behind the shapes.
+// Glyph and src-over image draws held back so the shapes after them keep
+// filling one arena chunk: the text and avatar of a card no longer split
+// the backgrounds around them into draws of their own. The held draws
+// lie in lanes, drawn in this order after the chunk's shapes so far: glyphs
+// and images in front, then the shapes behind them, then glyphs behind
+// those. An item joins the first lane of its kind that no later lane holds
+// a draw it overlaps; one that fits none draws everything held first, so
+// nothing is reordered past a pixel it shares. The glyphs in front draw
+// before the images, so an image may lie over held glyphs and a text that
+// lies over a held image goes behind the shapes.
 #[derive(Default)]
 pub(crate) struct HeldDraws {
     cmds: Option<std::ops::Range<usize>>,
     has_non_plain_front: bool,
-    /// The held image commands and the viewport they draw under.
+    // The held image commands and the viewport they draw under.
     images: Option<(std::ops::Range<usize>, ViewportUniformParams)>,
-    /// How many draws are held.
+    // How many draws are held.
     held: usize,
-    /// The target pixels the held images touch.
-    image_bounds: Vec<TargetRect>,
+    // The target pixels the held images touch.
+    image_bounds: Vec<RectEdges>,
     front: LaneCells,
     shapes: LaneCells,
     glyphs: LaneCells,
@@ -277,15 +355,17 @@ impl HeldDraws {
     }
 
     // Records the bounds of a glyph draw that coalesced directly into the tail
-    // held front command.
-    pub(super) fn hold_merged_front(&mut self, bounds: TargetRect) {
+    // held front command. Packed as two `u64` words to avoid stack-forwarding
+    // stalls across `GlyphCmdSink`.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(super) fn hold_merged_front_packed(&mut self, xy: u64, wh: u64) {
         self.used_this_frame = true;
-        self.front.mark(bounds);
+        self.front.mark_edges(edges_from_packed(xy, wh));
         self.held += 1;
     }
 
-    /// Holds the image command at `cmds`, drawn under `viewport` within
-    /// `bounds`.
+    // Holds the image command at `cmds`, drawn under `viewport` within
+    // `bounds`.
     pub(super) fn hold_image(
         &mut self,
         cmds: std::ops::Range<usize>,
@@ -298,8 +378,9 @@ impl HeldDraws {
             None => cmds,
         };
         self.images = Some((cmds, viewport));
-        self.image_bounds.push(bounds);
-        self.front.mark(bounds);
+        let edges = edges_of(bounds);
+        self.image_bounds.push(edges);
+        self.front.mark_edges(edges);
         self.held += 1;
     }
 
@@ -317,27 +398,37 @@ impl HeldDraws {
         }
     }
 
-    /// Whether nothing is held.
+    // Whether nothing is held.
     pub(super) fn is_empty(&self) -> bool {
         self.front.is_empty() && self.shapes.is_empty() && self.glyphs.is_empty()
     }
 
-    /// Whether a draw touching `rect` would cover a held draw.
+    // Whether a draw touching `rect` would cover a held draw.
     pub(super) fn overlaps(&self, rect: TargetRect) -> bool {
-        self.front.overlaps(rect) || self.shapes.overlaps(rect) || self.glyphs.overlaps(rect)
+        let edges = edges_of(rect);
+        self.front.overlaps_edges(edges)
+            || self.shapes.overlaps_edges(edges)
+            || self.glyphs.overlaps_edges(edges)
     }
 
     // Where a run of shapes that can reach `reach` goes. It goes behind the
     // held draws it overlaps unless it overlaps held glyphs that draw after
     // its lane.
     pub(super) fn place_shapes(&self, reach: Option<TargetRect>) -> ShapeLane {
-        let Some(reach) = reach.filter(|reach| self.overlaps(*reach)) else {
+        let Some(reach) = reach else {
             return ShapeLane::Chunk;
         };
-        if self.full() || self.glyphs.overlaps(reach) {
+        let edges = edges_of(reach);
+        if self.front.overlaps_edges(edges) || self.shapes.overlaps_edges(edges) {
+            if self.full() || self.glyphs.overlaps_edges(edges) {
+                ShapeLane::Flush
+            } else {
+                ShapeLane::Behind(reach)
+            }
+        } else if self.glyphs.overlaps_edges(edges) {
             ShapeLane::Flush
         } else {
-            ShapeLane::Behind(reach)
+            ShapeLane::Chunk
         }
     }
 
@@ -348,10 +439,13 @@ impl HeldDraws {
         if self.full() {
             return GlyphLane::Flush;
         }
-        let behind = cmds.iter().any(|cmd| {
-            let rect = cmd.bounds();
-            self.covers_image(rect) || self.shapes.overlaps(rect) || self.glyphs.overlaps(rect)
-        });
+        let behind = (!self.image_bounds.is_empty() || self.has_behind())
+            && cmds.iter().any(|cmd| {
+                let edges = edges_of(cmd.bounds());
+                self.covers_image_edges(edges)
+                    || self.shapes.overlaps_edges(edges)
+                    || self.glyphs.overlaps_edges(edges)
+            });
         match (behind, cmds.iter().all(GlyphDrawCmd::takes_shared_plain)) {
             (false, _) => GlyphLane::Front,
             (true, true) => GlyphLane::Behind,
@@ -361,17 +455,18 @@ impl HeldDraws {
 
     // Whether a draw touching `rect` overlaps one held behind the images.
     pub(super) fn overlaps_behind(&self, rect: TargetRect) -> bool {
-        self.shapes.overlaps(rect) || self.glyphs.overlaps(rect)
+        let edges = edges_of(rect);
+        self.shapes.overlaps_edges(edges) || self.glyphs.overlaps_edges(edges)
     }
 
-    /// Whether glyphs touching `rect` would cover a held image.
-    pub(super) fn covers_image(&self, rect: TargetRect) -> bool {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn covers_image_edges(&self, rect: RectEdges) -> bool {
         self.image_bounds
             .iter()
-            .any(|held| target_rects_overlap(*held, rect))
+            .any(|&held| edges_overlap(held, rect))
     }
 
-    /// The viewport the held images draw under.
+    // The viewport the held images draw under.
     pub(super) fn image_viewport(&self) -> Option<ViewportUniformParams> {
         self.images.as_ref().map(|(_, viewport)| *viewport)
     }
@@ -417,7 +512,7 @@ impl HeldDraws {
     }
 }
 
-/// The commands [`HeldDraws::take`] hands back to draw.
+// The commands [`HeldDraws::take`] hands back to draw.
 pub(super) struct HeldCmds {
     pub(super) glyphs: Option<std::ops::Range<usize>>,
     pub(super) images: Option<(std::ops::Range<usize>, ViewportUniformParams)>,
