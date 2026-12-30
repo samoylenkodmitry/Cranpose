@@ -6,7 +6,8 @@ use cranpose_liquid::{GlassButtonSpec, liquid_colors, liquid_typography};
 use cranpose_services::Player;
 use cranpose_ui::{
     Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, Text,
-    TextWithOptions, VerticalAlignment, composable, widgets::CircularProgressIndicator,
+    TextWithOptions, VerticalAlignment, composable,
+    widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
 };
 
 use super::{
@@ -31,6 +32,7 @@ pub struct AudioPlayerSpec {
 
 /// A bar with the name of a sound, its time line and its buttons.
 ///
+/// The time moves below the name when both labels cannot fit on one line.
 /// The app gives the ground of the bar with `modifier` and its own buttons with `actions`. The
 /// colors come from the [`LiquidTheme`](cranpose_liquid::LiquidTheme) around the caller.
 #[composable]
@@ -106,11 +108,9 @@ fn Description(spec: AudioPlayerSpec, timeline: PlaybackTimeline, status: Playba
 
 #[composable]
 fn NameAndTime(spec: AudioPlayerSpec, timeline: PlaybackTimeline, status: PlaybackStatus) {
-    Row(
+    FlowRow(
         Modifier::empty().fill_max_width(),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-            .vertical_alignment(VerticalAlignment::CenterVertically),
+        FlowSpec::new().main_axis_spacing(8.0),
         move || {
             let (colors, typography) = (liquid_colors(), liquid_typography());
             let mut name = typography.footnote;
@@ -119,7 +119,7 @@ fn NameAndTime(spec: AudioPlayerSpec, timeline: PlaybackTimeline, status: Playba
                 Some(artist) => format!("{} \u{2014} {artist}", spec.title),
                 None => spec.title.clone(),
             };
-            TextWithOptions(title, Modifier::empty().weight(1.0), name, ONE_LINE);
+            TextWithOptions(title, Modifier::empty(), name, ONE_LINE);
             let mut time = typography.caption1;
             time.span_style.color = Some(colors.secondary_label);
             let label = if status == PlaybackStatus::Failed {

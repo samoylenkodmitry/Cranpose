@@ -234,6 +234,51 @@ fn a_file_without_a_codec_says_so() {
 }
 
 #[test]
+fn audio_time_wraps_below_the_title_only_when_space_runs_out() {
+    let _bars = system_bars();
+    let player = film().player;
+    let mut robot = create_headless_robot_test(320, 480, move || {
+        AudioPlayerBar(
+            player.clone(),
+            Modifier::empty(),
+            AudioPlayerSpec {
+                title: "Sample field recording".into(),
+                artist: Some("River".into()),
+                stated_duration: Some(Duration::from_secs(82)),
+            },
+            || {
+                for action in ["Queue", "Close"] {
+                    Text(
+                        action,
+                        Modifier::empty().size_points(30.0, 30.0),
+                        TextStyle::default(),
+                    );
+                }
+            },
+        );
+    });
+    robot.shell_mut().set_semantics_enabled(true);
+    for (width, scale, wraps) in [(320.0, 1.0, true), (560.0, 1.0, false), (560.0, 1.5, true)] {
+        robot.shell_mut().set_viewport(width, 480.0);
+        robot.shell_mut().set_font_scale(scale);
+        robot.wait_for_idle();
+        let name = find(&mut robot, "Sample field recording — River")
+            .expect("the complete name for screen readers")
+            .target_bounds();
+        let time = find(&mut robot, "0:00 / 1:22")
+            .expect("the time")
+            .target_bounds();
+        if wraps {
+            assert!(time.y >= name.y + name.height, "{name:?} {time:?}");
+            assert!(name.width >= time.width, "{name:?} {time:?}");
+        } else {
+            assert!(time.x >= name.x + name.width, "{name:?} {time:?}");
+            assert!(time.y < name.y + name.height, "{name:?} {time:?}");
+        }
+    }
+}
+
+#[test]
 fn the_next_item_takes_the_place_of_the_playing_one() {
     let _bars = system_bars();
     let film = film();
