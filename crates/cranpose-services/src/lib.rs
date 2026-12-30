@@ -71,6 +71,8 @@ pub mod power;
 pub mod preferences;
 pub mod purchases;
 pub mod push;
+#[cfg(feature = "qr")]
+pub mod qr;
 mod registry;
 mod retain;
 pub mod screen_capture;
@@ -416,6 +418,11 @@ pub use push::{
     PushPayload, PushPlatform, PushProvider, PushProviderRef, PushToken,
     clear_platform_push_provider, clear_push_payloads, observe_push_payloads, publish_push_payload,
     push_provider, push_token, request_push_registration, set_platform_push_provider,
+};
+#[cfg(feature = "qr")]
+pub use qr::{
+    QrCode, QrMatrix, decode_qr_luma, decode_qr_rgb, decode_qr_rgba, rememberCameraQrCodes,
+    scan_camera_frame,
 };
 pub use retain::retain;
 pub use screen_capture::{

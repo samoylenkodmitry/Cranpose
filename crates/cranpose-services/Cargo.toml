@@ -37,6 +37,7 @@ futures-util = { version = "0.3.34", optional = true }
 image = { version = "0.25.10", optional = true, default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 roxmltree = "0.21"
 url = "2.5"
+rqrr = { version = "0.11.0", default-features = false, optional = true }
 
 [features]
 localization = []
@@ -92,6 +93,8 @@ file-picker-web = [
 ]
 # WebCodecs hardware video decoder and zero-copy browser video frames.
 video-web = ["dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
+# Pure-Rust QR code encoding and live camera frame scanning (`qr` module).
+qr = ["dep:rqrr"]
 # Android (SAF) and iOS (UIDocumentPicker) pickers are provided by the cranpose
 # crate's platform backends, which register into `set_platform_file_picker`.
 
