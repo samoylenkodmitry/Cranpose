@@ -740,8 +740,8 @@ impl PipelineCompiler {
         self.compiling_in_background.get()
     }
 
-    /// Builds the pipelines of a page that records its first screen for later
-    /// launches: a scene in motion does not hold them back.
+    // Builds the pipelines of a page that records its first screen for later
+    // launches: a scene in motion does not hold them back.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn begin_recording(&self) {
         self.paced_landing.begin_recording();

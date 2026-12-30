@@ -53,15 +53,15 @@ struct FirstScreen {
     /// Whether each pipeline that it draws with for the first time starts its
     /// span again: a run that records it for other launches may draw it slowly.
     until_settled: bool,
-    /// Whether the last frame drew a placeholder.
+    // Whether the last frame drew a placeholder.
     drew_placeholder: bool,
     over: bool,
 }
 
 impl FirstScreen {
-    /// Whether the first screen ended; once ended it stays so. In a run that
-    /// records it for other launches it outlasts a placeholder, however long the
-    /// next frame takes.
+    // Whether the first screen ended; once ended it stays so. In a run that
+    // records it for other launches it outlasts a placeholder, however long the
+    // next frame takes.
     fn over(&mut self) -> bool {
         let waits = self.until_settled && self.drew_placeholder;
         self.over |= !waits
@@ -71,7 +71,7 @@ impl FirstScreen {
         self.over
     }
 
-    /// Starts its span again, unless it ended.
+    // Starts its span again, unless it ended.
     fn hold(&mut self) {
         if !self.over() {
             self.started = Some(now());
