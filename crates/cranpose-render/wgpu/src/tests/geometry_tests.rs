@@ -350,19 +350,26 @@ fn a_place_snaps_as_two_roundings_in_f64_take_it() {
     let same = |ours: f32, theirs: f32| {
         ours.to_bits() == theirs.to_bits() || (ours.is_nan() && theirs.is_nan())
     };
-    for root_scale in [1.0, 2.0, 1.25, 1.5, 2.625, 3.0] {
+    for root_scale in [0.25, 0.5, 1.0, 2.0, 4.0, 1.25, 1.5, 2.625, 3.0] {
+        let snap_scale = super::SnapScale::of(root_scale);
         for &value in &values {
             let origin = Point::new(value, -value);
             let anchor = crate::scene::SnapAnchor::rigid(origin);
             let moved = snap_delta_for_anchor(anchor, root_scale);
+            let cached = snap_scale.delta(origin);
             let place = snapped_anchor_device_origin(anchor, root_scale);
-            for (origin, moved, place) in
-                [(origin.x, moved.x, place.x), (origin.y, moved.y, place.y)]
-            {
+            for (origin, moved, cached, place) in [
+                (origin.x, moved.x, cached.x, place.x),
+                (origin.y, moved.y, cached.y, place.y),
+            ] {
                 let expected = delta(origin, root_scale);
                 assert!(
                     same(moved, expected),
                     "{origin:e} at scale {root_scale} moves by {moved:?} and not by {expected:?}"
+                );
+                assert!(
+                    same(cached, expected),
+                    "SnapScale {origin:e} at scale {root_scale} moves by {cached:?} and not by {expected:?}"
                 );
                 let expected = snapped(origin, root_scale) as f32;
                 assert!(
@@ -372,4 +379,30 @@ fn a_place_snaps_as_two_roundings_in_f64_take_it() {
             }
         }
     }
+}
+
+#[test]
+fn snap_scale_handles_invalid_and_subnormal_scales() {
+    for bad_scale in [0.0, -0.0, -1.0, -2.0, f32::INFINITY, f32::NAN] {
+        let snap_scale = super::SnapScale::of(bad_scale);
+        assert!(
+            !snap_scale.is_valid(),
+            "non-positive or non-finite scale {bad_scale} must be invalid"
+        );
+        let origin = Point::new(12.3, -4.7);
+        assert_eq!(
+            snap_scale.delta(origin),
+            Point::default(),
+            "invalid scale {bad_scale} must snap with zero delta"
+        );
+    }
+    let subnormal = f32::MIN_POSITIVE / 2.0;
+    let origin = Point::new(12.3, -4.7);
+    let sub_delta = super::SnapScale::of(subnormal).delta(origin);
+    let ref_delta = snap_delta_for_anchor(crate::scene::SnapAnchor::rigid(origin), subnormal);
+    assert!(
+        sub_delta.x.to_bits() == ref_delta.x.to_bits()
+            && sub_delta.y.to_bits() == ref_delta.y.to_bits(),
+        "subnormal scale delta {sub_delta:?} must match reference {ref_delta:?}"
+    );
 }

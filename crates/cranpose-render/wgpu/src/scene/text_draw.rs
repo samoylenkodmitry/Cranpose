@@ -7,7 +7,7 @@ use std::{
 
 use cranpose_core::NodeId;
 use cranpose_render_common::{
-    glyph_reach::{InkSpread, glyph_part},
+    glyph_reach::{InkSpread, glyph_part, glyph_part_edges},
     layer_paint::LayerPaint,
     text_paint::TextPaint,
     text_raster::TextRasterRequest,
@@ -19,6 +19,7 @@ use cranpose_ui::{
 use cranpose_ui_graphics::{Color, GraphicsLayer, Point, Rect, RenderHash};
 
 use super::SnapAnchor;
+use crate::geometry::SnapScale;
 
 // A text's string as its draws carry it, with what drawing a cached glyph
 // run reads of it and of its style on every frame: the present thread then
@@ -363,6 +364,11 @@ impl TextDraw {
     }
 
     #[inline]
+    pub(crate) fn snap_origin(&self) -> Option<Point> {
+        self.has_snap_anchor().then_some(self.snap_origin)
+    }
+
+    #[inline]
     pub(crate) fn snap_anchor(&self) -> Option<SnapAnchor> {
         self.has_snap_anchor().then(|| SnapAnchor {
             origin: self.snap_origin,
@@ -428,6 +434,15 @@ impl TextDraw {
     }
 
     #[inline]
+    pub(crate) fn raster_scale(&self, root_scale: f32) -> Option<f32> {
+        let Some(extra) = self.extra.as_deref() else {
+            return Some(root_scale);
+        };
+        let scaled = extra.scale * root_scale;
+        (scaled.is_finite() && scaled > 0.0).then_some(scaled)
+    }
+
+    #[inline]
     pub(crate) fn spread(&self) -> InkSpread {
         self.extra
             .as_deref()
@@ -476,5 +491,57 @@ impl TextDraw {
     // shadows draw.
     pub(crate) fn glyph_reach(&self, rect: Rect, scale: f32) -> Rect {
         glyph_part(rect, &self.layout, scale, self.spread())
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn logical_geometry(&self, snap: SnapScale) -> Option<(Rect, f32)> {
+        if !self.has_glyphs()
+            || self.rect.width <= 0.0
+            || self.rect.height <= 0.0
+            || !snap.is_valid()
+        {
+            return None;
+        }
+        let text_scale = self.raster_scale(snap.raw())?;
+        let logical_rect = match self.snap_origin() {
+            Some(origin) => {
+                let delta = snap.delta(origin);
+                self.rect.translate(delta.x, delta.y)
+            }
+            None => self.rect,
+        };
+        Some((logical_rect, text_scale))
+    }
+
+    // Logical-space glyph reach box `[x0, y0, x1, y1]` clipped by `self.clip()`,
+    // or `[inf, inf, -inf, -inf]` when empty.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn reach_box(&self, rect: Rect) -> [f32; 4] {
+        let b = glyph_part_edges(
+            rect,
+            &self.layout,
+            self.extra
+                .as_deref()
+                .map(|extra| (extra.scale, extra.spread)),
+        );
+        let b = match self.clip() {
+            Some(clip) => [
+                b[0].max(clip.x),
+                b[1].max(clip.y),
+                b[2].min(clip.x + clip.width),
+                b[3].min(clip.y + clip.height),
+            ],
+            None => b,
+        };
+        if b[2] > b[0] && b[3] > b[1] {
+            b
+        } else {
+            [
+                f32::INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+            ]
+        }
     }
 }

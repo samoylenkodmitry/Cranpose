@@ -3,53 +3,55 @@ use std::ops::Range;
 use cranpose_ui_graphics::Rect;
 
 use super::{
-    PassSegment, PassTarget, op_draw_bounds,
+    PassSegment, PassTarget,
+    op_bounds::{EMPTY_BOX, boxes_overlap, op_cut_bounds, rect_box},
     op_items::{composite_visible, segment_viewport_rect_for_scissor},
     pass_segment::OpsScope,
 };
-use crate::{idle_pool::FrameScratch, scene::DrawOp, scissor::intersect_scissors};
+use crate::{
+    geometry::SnapScale, idle_pool::FrameScratch, scene::DrawOp, scissor::intersect_scissors,
+};
 
-#[cfg(not(target_arch = "wasm32"))]
 const CHUNK_OPS: usize = 32;
-#[cfg(not(target_arch = "wasm32"))]
-const EMPTY_BOX: [f32; 4] = [
-    f32::INFINITY,
-    f32::INFINITY,
-    f32::NEG_INFINITY,
-    f32::NEG_INFINITY,
-];
 
-#[cfg(not(target_arch = "wasm32"))]
 #[inline]
-fn rect_box(rect: Rect) -> [f32; 4] {
-    let x1 = rect.x + rect.width;
-    let y1 = rect.y + rect.height;
-    if x1 > rect.x && y1 > rect.y {
-        [rect.x, rect.y, x1, y1]
-    } else {
-        EMPTY_BOX
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[inline]
-fn boxes_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
-    a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
+fn union_box(union: [f32; 4], item: [f32; 4]) -> [f32; 4] {
+    [
+        if item[0] < union[0] {
+            item[0]
+        } else {
+            union[0]
+        },
+        if item[1] < union[1] {
+            item[1]
+        } else {
+            union[1]
+        },
+        if item[2] > union[2] {
+            item[2]
+        } else {
+            union[2]
+        },
+        if item[3] > union[3] {
+            item[3]
+        } else {
+            union[3]
+        },
+    ]
 }
 
 // The segments of a pass into a page drawn in several parts: each segment
-// cut to each part, with the ops that reach into that part. A pass works
-// out each op's bounds once and groups them into chunk bounds so a part
-// skips untouched spans. The lists live across frames.
+// cut to each part, with the ops that reach into that part and their
+// precomputed snapped item rects. A pass works out each op's bounds once
+// and groups them into chunk bounds so a part skips untouched spans.
+// The lists live across frames.
 #[derive(Default)]
 pub(crate) struct WindowCut {
     ops: FrameScratch<DrawOp>,
-    #[cfg(not(target_arch = "wasm32"))]
+    cut_rects: FrameScratch<[f32; 4]>,
     bounds: FrameScratch<[f32; 4]>,
-    #[cfg(not(target_arch = "wasm32"))]
+    geom: FrameScratch<[f32; 4]>,
     chunks: FrameScratch<[f32; 4]>,
-    #[cfg(target_arch = "wasm32")]
-    bounds: FrameScratch<Option<Rect>>,
     cuts: FrameScratch<Cut>,
 }
 
@@ -62,88 +64,64 @@ struct Cut {
     scissor: (u32, u32, u32, u32),
     ops: Range<usize>,
     first: bool,
-    scope: OpsScope,
+    mixed: bool,
     has_composites: bool,
 }
 
 impl WindowCut {
     pub(crate) fn end_frame(&mut self) {
         self.ops.end_frame();
+        self.cut_rects.end_frame();
         self.bounds.end_frame();
-        #[cfg(not(target_arch = "wasm32"))]
+        self.geom.end_frame();
         self.chunks.end_frame();
         self.cuts.end_frame();
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(always))]
     fn fill_segment_bounds(&mut self, segment: &PassSegment<'_>) {
+        let snap = SnapScale::of(segment.scale);
         self.bounds.clear();
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.chunks.clear();
-            self.bounds.reserve(segment.ops.len());
-            self.chunks.reserve(segment.ops.len().div_ceil(CHUNK_OPS));
-            for chunk in segment.ops.chunks(CHUNK_OPS) {
-                let mut union = EMPTY_BOX;
-                for op in chunk {
-                    let item = op_draw_bounds(segment.scene, *op, segment.scale)
-                        .map_or(EMPTY_BOX, rect_box);
-                    union = [
-                        union[0].min(item[0]),
-                        union[1].min(item[1]),
-                        union[2].max(item[2]),
-                        union[3].max(item[3]),
-                    ];
-                    self.bounds.push(item);
-                }
-                self.chunks.push(union);
+        self.geom.clear();
+        self.chunks.clear();
+        self.bounds.reserve(segment.ops.len());
+        self.geom.reserve(segment.ops.len());
+        self.chunks.reserve(segment.ops.len().div_ceil(CHUNK_OPS));
+        for chunk in segment.ops.chunks(CHUNK_OPS) {
+            let mut union = EMPTY_BOX;
+            for &op in chunk {
+                let (item, geom) = op_cut_bounds(segment.scene, op, snap);
+                union = union_box(union, item);
+                self.bounds.push(item);
+                self.geom.push(geom);
             }
+            self.chunks.push(union);
         }
-        #[cfg(target_arch = "wasm32")]
-        self.bounds.extend(
-            segment
-                .ops
-                .iter()
-                .map(|op| op_draw_bounds(segment.scene, *op, segment.scale)),
-        );
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(always))]
     fn append_part_ops(&mut self, segment: &PassSegment<'_>, rect: Rect) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
+        let rect = rect_box(rect);
+        for (((&union, ops_chunk), bounds_chunk), geom_chunk) in self
+            .chunks
+            .iter()
+            .zip(segment.ops.chunks(CHUNK_OPS))
+            .zip(self.bounds.chunks(CHUNK_OPS))
+            .zip(self.geom.chunks(CHUNK_OPS))
         {
-            let rect = rect_box(rect);
-            for ((&union, ops_chunk), bounds_chunk) in self
-                .chunks
-                .iter()
-                .zip(segment.ops.chunks(CHUNK_OPS))
-                .zip(self.bounds.chunks(CHUNK_OPS))
-            {
-                if !boxes_overlap(union, rect) {
-                    continue;
-                }
-                for (&op, &item) in ops_chunk.iter().zip(bounds_chunk) {
-                    if boxes_overlap(item, rect) {
-                        self.ops.push(op);
-                    }
+            if !boxes_overlap(union, rect) {
+                continue;
+            }
+            for ((&op, &item), &geom) in ops_chunk.iter().zip(bounds_chunk).zip(geom_chunk) {
+                if boxes_overlap(item, rect) {
+                    self.ops.push(op);
+                    self.cut_rects.push(geom);
                 }
             }
-            self.bounds
-                .first()
-                .is_some_and(|&item| boxes_overlap(item, rect))
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let meets = |bounds: &Option<Rect>| {
-                bounds.is_some_and(|bounds| bounds.intersect(rect).is_some())
-            };
-            for (op, bounds) in segment.ops.iter().zip(self.bounds.iter()) {
-                if meets(bounds) {
-                    self.ops.push(*op);
-                }
-            }
-            self.bounds.first().is_some_and(meets)
-        }
+        self.bounds
+            .first()
+            .is_some_and(|&item| boxes_overlap(item, rect))
     }
 
     // Cuts `segments` to each of `parts` in turn, in their order, prepending
@@ -164,6 +142,7 @@ impl WindowCut {
             return;
         }
         self.ops.clear();
+        self.cut_rects.clear();
         self.cuts.clear();
         for (source, segment) in segments.iter().enumerate() {
             self.fill_segment_bounds(segment);
@@ -186,7 +165,7 @@ impl WindowCut {
                     scissor,
                     ops: start..self.ops.len(),
                     first,
-                    scope: scene_kind.cut_scope(&self.ops[start..]),
+                    mixed: scene_kind.is_mixed(&self.ops[start..]),
                     has_composites,
                 });
             }
@@ -204,6 +183,7 @@ impl WindowCut {
         }
         for cut in this.cuts.iter() {
             let segment = &segments[cut.source];
+            let rects = &this.cut_rects[cut.ops.clone()];
             out.push(PassSegment {
                 ops: &this.ops[cut.ops.clone()],
                 composites: if cut.has_composites {
@@ -213,7 +193,11 @@ impl WindowCut {
                 },
                 scissor: Some(cut.scissor),
                 first_run_window: segment.first_run_window.clone().filter(|_| cut.first),
-                ops_scope: cut.scope,
+                ops_scope: if cut.mixed {
+                    OpsScope::CutMixed(rects)
+                } else {
+                    OpsScope::CutPlain(rects)
+                },
                 ..segment.clone()
             });
         }
@@ -239,14 +223,8 @@ impl SceneKind {
         }
     }
 
-    fn cut_scope(self, ops: &[DrawOp]) -> OpsScope {
-        match self {
-            Self::Plain => OpsScope::CutPlain,
-            Self::Mixed if ops.iter().any(|op| op.kind().is_image_or_shadow()) => {
-                OpsScope::CutMixed
-            }
-            Self::Mixed => OpsScope::CutPlain,
-        }
+    fn is_mixed(self, ops: &[DrawOp]) -> bool {
+        self == Self::Mixed && ops.iter().any(|op| op.kind().is_image_or_shadow())
     }
 }
 

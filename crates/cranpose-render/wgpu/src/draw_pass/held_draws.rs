@@ -18,7 +18,7 @@ const BAND_CELLS: u32 = u64::BITS;
 const CHAINED_COLUMNS: u32 = 8;
 
 // Target-pixel rect stored as inclusive-exclusive `[x0, y0, x1, y1]` so
-// overlap tests need no additions and evaluate branch-free with `&`.
+// overlap tests need no additions.
 type RectEdges = [u32; 4];
 
 const EMPTY_EDGES: RectEdges = [u32::MAX, u32::MAX, 0, 0];
@@ -51,7 +51,7 @@ fn edges_union(a: RectEdges, b: RectEdges) -> RectEdges {
 
 #[inline]
 fn edges_overlap(a: RectEdges, b: RectEdges) -> bool {
-    (a[0] < b[2]) & (b[0] < a[2]) & (a[1] < b[3]) & (b[1] < a[3])
+    ((b[0] < a[2]) & (b[1] < a[3])) && ((a[0] < b[2]) & (a[1] < b[3]))
 }
 
 #[inline]
