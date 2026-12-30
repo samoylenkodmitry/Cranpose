@@ -59,6 +59,7 @@ use arrayvec::ArrayVec;
 use ash::{ext, khr, vk};
 use bytemuck::{Pod, Zeroable};
 use hashbrown::HashSet;
+use smallvec::SmallVec;
 use wgpu_sync::{Mutex, RwLock};
 
 use naga::FastHashMap;
@@ -1156,8 +1157,8 @@ impl Queue {
     fn submission(
         &self,
         command_buffers: &[&CommandBuffer],
-    ) -> Result<Vec<vk::CommandBuffer>, crate::DeviceError> {
-        let mut raw = Vec::with_capacity(command_buffers.len() + 1);
+    ) -> Result<SmallVec<[vk::CommandBuffer; 8]>, crate::DeviceError> {
+        let mut raw = SmallVec::with_capacity(command_buffers.len() + 1);
         let mut unwidened_before = false;
         for cmd in command_buffers {
             if !cmd.texture_stages_widened {
@@ -1990,7 +1991,7 @@ impl crate::Queue for Queue {
         let locked_swapchain_semaphores = surface_textures
             .iter()
             .map(|st| st.metadata.get_semaphore_guard())
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[_; 2]>>();
 
         for mut semaphores in locked_swapchain_semaphores {
             semaphores.set_used_fence_value(signal_value);

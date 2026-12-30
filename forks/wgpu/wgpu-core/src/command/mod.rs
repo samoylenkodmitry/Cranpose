@@ -30,12 +30,19 @@ mod timestamp_writes;
 mod transfer;
 mod transition_resources;
 
-use alloc::{borrow::ToOwned as _, boxed::Box, string::String, sync::Arc, vec::Vec};
+use alloc::{
+    borrow::{Cow, ToOwned as _},
+    boxed::Box,
+    string::String,
+    sync::Arc,
+    vec::Vec,
+};
 use core::convert::Infallible;
 use core::mem::{self, ManuallyDrop};
 use core::{ops, panic};
 
 use arrayvec::ArrayVec;
+use smallvec::SmallVec;
 
 #[cfg(feature = "serde")]
 pub(crate) use self::encoder_command::serde_object_reference_struct;
@@ -650,6 +657,10 @@ impl EncodingApi {
 /// and one after it for the few passes of a frame (Cranpose fork).
 const COMMAND_BUFFERS: usize = 8;
 
+/// The room on the stack for the barriers before a pass or a submission
+/// (Cranpose fork).
+pub(crate) const BARRIERS: usize = 4;
+
 /// A raw [`CommandEncoder`][rce], and the raw [`CommandBuffer`][rcb]s built from it.
 ///
 /// Each wgpu-core [`CommandBuffer`] owns an instance of this type, which is
@@ -686,7 +697,7 @@ pub(crate) struct InnerCommandEncoder {
     ///
     /// [CE::ra]: hal::CommandEncoder::reset_all
     /// [`wgpu_hal::CommandEncoder`]: hal::CommandEncoder
-    pub(crate) list: Vec<Box<dyn hal::DynCommandBuffer>>,
+    pub(crate) list: SmallVec<[Box<dyn hal::DynCommandBuffer>; COMMAND_BUFFERS]>,
 
     pub(crate) device: Arc<Device>,
 
@@ -710,7 +721,7 @@ pub(crate) struct InnerCommandEncoder {
     /// in order to detect and reject invalid usage.
     pub(crate) api: EncodingApi,
 
-    pub(crate) label: String,
+    pub(crate) label: Cow<'static, str>,
 }
 
 impl InnerCommandEncoder {
@@ -845,7 +856,7 @@ impl InnerCommandEncoder {
     /// In both cases, returns a reference to the raw encoder.
     fn open_if_closed(&mut self) -> Result<&mut dyn hal::DynCommandEncoder, DeviceError> {
         if !self.is_open {
-            let hal_label = hal_label(Some(self.label.as_str()), self.device.instance_flags);
+            let hal_label = hal_label(Some(&*self.label), self.device.instance_flags);
             unsafe { self.raw.begin_encoding(hal_label) }
                 .map_err(|e| self.device.handle_hal_error(e))?;
             self.is_open = true;
@@ -859,7 +870,7 @@ impl InnerCommandEncoder {
     /// The underlying hal encoder is put in the "recording" state.
     pub(crate) fn open(&mut self) -> Result<&mut dyn hal::DynCommandEncoder, DeviceError> {
         if !self.is_open {
-            let hal_label = hal_label(Some(self.label.as_str()), self.device.instance_flags);
+            let hal_label = hal_label(Some(&*self.label), self.device.instance_flags);
             unsafe { self.raw.begin_encoding(hal_label) }
                 .map_err(|e| self.device.handle_hal_error(e))?;
             self.is_open = true;
@@ -966,7 +977,7 @@ impl Drop for InnerCommandEncoder {
             self.take_up();
         }
         unsafe {
-            self.raw.reset_all(mem::take(&mut self.list));
+            self.raw.reset_all(&mut self.list.drain(..));
         }
         // SAFETY: We are in the Drop impl and we don't use self.raw anymore after this point.
         let raw = unsafe { ManuallyDrop::take(&mut self.raw) };
@@ -1103,12 +1114,12 @@ impl CommandEncoder {
                     inner: Box::new(CommandBufferMutable {
                         encoder: InnerCommandEncoder {
                             raw: ManuallyDrop::new(encoder),
-                            list: Vec::with_capacity(COMMAND_BUFFERS),
+                            list: SmallVec::new(),
                             device: device.clone(),
                             is_open: false,
                             aside: ArrayVec::new(),
                             api: EncodingApi::Undecided,
-                            label: label.to_string(),
+                            label: label.to_string().into(),
                         },
                         trackers: Tracker::new(
                             device.ordered_buffer_usages,
@@ -1261,13 +1272,13 @@ impl CommandEncoder {
         let buffer_barriers = base
             .buffers
             .drain_transitions(snatch_guard)
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[_; BARRIERS]>>();
         let (transitions, textures) = base.textures.drain_transitions(snatch_guard);
         let texture_barriers = transitions
             .into_iter()
             .enumerate()
             .map(|(i, p)| p.into_hal(textures[i].unwrap().raw()))
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[_; BARRIERS]>>();
 
         unsafe {
             raw.transition_buffers(&buffer_barriers);
@@ -1286,12 +1297,12 @@ impl CommandEncoder {
         let buffer_barriers = base
             .buffers
             .set_from_tracker_and_drain_transitions(&head.buffers, snatch_guard)
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[_; BARRIERS]>>();
 
         let texture_barriers = base
             .textures
             .set_from_tracker_and_drain_transitions(&head.textures, snatch_guard)
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[_; BARRIERS]>>();
 
         unsafe {
             raw.transition_buffers(&buffer_barriers);

@@ -41,7 +41,10 @@ pub trait DynCommandEncoder: DynResource + core::fmt::Debug {
     unsafe fn end_encoding(&mut self) -> Result<Box<dyn DynCommandBuffer>, DeviceError>;
 
     /// Dynamic version of [CommandEncoder::reset_all]
-    unsafe fn reset_all(&mut self, command_buffers: Vec<Box<dyn DynCommandBuffer>>);
+    unsafe fn reset_all(
+        &mut self,
+        command_buffers: &mut dyn Iterator<Item = Box<dyn DynCommandBuffer>>,
+    );
 
     /// Dynamic version of [CommandEncoder::transition_buffers]
     unsafe fn transition_buffers(&mut self, barriers: &[BufferBarrier<'_, dyn DynBuffer>]);
@@ -361,8 +364,11 @@ impl<C: CommandEncoder + DynResource> DynCommandEncoder for C {
         })
     }
 
-    unsafe fn reset_all(&mut self, command_buffers: Vec<Box<dyn DynCommandBuffer>>) {
-        unsafe { C::reset_all(self, command_buffers.into_iter().map(|cb| cb.unbox())) }
+    unsafe fn reset_all(
+        &mut self,
+        command_buffers: &mut dyn Iterator<Item = Box<dyn DynCommandBuffer>>,
+    ) {
+        unsafe { C::reset_all(self, command_buffers.map(|cb| cb.unbox())) }
     }
 
     unsafe fn transition_buffers(&mut self, barriers: &[BufferBarrier<'_, dyn DynBuffer>]) {
@@ -519,22 +525,20 @@ impl<C: CommandEncoder + DynResource> DynCommandEncoder for C {
         &mut self,
         desc: &RenderPassDescriptor<dyn DynQuerySet, dyn DynTextureView>,
     ) -> Result<(), DeviceError> {
-        let color_attachments = desc
-            .color_attachments
-            .iter()
-            .map(|attachment| {
-                attachment
-                    .as_ref()
-                    .map(|attachment| attachment.expect_downcast())
-            })
-            .collect::<Vec<_>>();
+        let mut color_attachments = [const { None }; crate::MAX_COLOR_ATTACHMENTS];
+        let color_attachments = &mut color_attachments[..desc.color_attachments.len()];
+        for (attachment, dynamic) in color_attachments.iter_mut().zip(desc.color_attachments) {
+            *attachment = dynamic
+                .as_ref()
+                .map(|attachment| attachment.expect_downcast());
+        }
 
         let desc: RenderPassDescriptor<<C::A as Api>::QuerySet, <C::A as Api>::TextureView> =
             RenderPassDescriptor {
                 label: desc.label,
                 extent: desc.extent,
                 sample_count: desc.sample_count,
-                color_attachments: &color_attachments,
+                color_attachments,
                 depth_stencil_attachment: desc
                     .depth_stencil_attachment
                     .as_ref()

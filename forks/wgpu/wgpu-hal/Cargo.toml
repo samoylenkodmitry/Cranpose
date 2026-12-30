@@ -121,7 +121,6 @@ metal = [
     "dep:objc2-io-surface",
     "objc2-metal/objc2-io-surface",
     "dep:profiling",
-    "dep:smallvec",
     "dep:raw-window-metal",
 ]
 portable-atomic = ["wgpu-sync/portable-atomic"]
@@ -145,7 +144,6 @@ vulkan = [
     "dep:profiling",
     "dep:raw-window-metal",
     "dep:scopeguard",
-    "dep:smallvec",
     "dep:windows",
     "dep:windows-core",
     "windows/Win32",
@@ -241,6 +239,10 @@ default-features = false
 version = "1.2"
 optional = true
 default-features = false
+
+[dependencies.smallvec]
+version = "1.14"
+features = ["union"]
 
 [dependencies.static_assertions]
 version = "1.1"
@@ -365,11 +367,6 @@ optional = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies.renderdoc-sys]
 version = "1"
-optional = true
-
-[target.'cfg(not(target_family = "wasm"))'.dependencies.smallvec]
-version = "1.14"
-features = ["union"]
 optional = true
 
 [target.'cfg(target_os = "linux")'.dependencies.serde_json]

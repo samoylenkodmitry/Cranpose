@@ -6,8 +6,9 @@ use std::sync::Arc;
 use web_time::Instant;
 
 use super::{
-    frame_graph_pass_telemetry_threshold_ms, pass_timing::PassTimer, take_render_pass_labels,
-    take_upload_write_calls,
+    frame_graph_pass_telemetry_threshold_ms,
+    pass_timing::{PassTimer, tool_label},
+    take_render_pass_labels, take_upload_write_calls,
 };
 use crate::draw_cost::DrawClock;
 
@@ -25,7 +26,7 @@ impl FrameCuts {
         clock: &Arc<DrawClock>,
     ) {
         let next = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Frame after a heavy draw's part"),
+            label: tool_label(Some("Frame after a heavy draw's part")),
         });
         let part = std::mem::replace(encoder, next).finish();
         self.0.push((part, Arc::clone(clock)));

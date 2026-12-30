@@ -1102,10 +1102,26 @@ and `Device::maintain` moved it by value between the encoder, the command
 buffer, `BakedCommands`, the list of the submission and the end of the
 submission: 15 copies for each encoder. The fork keeps it in one `Box` from
 the first command until the GPU has run them (`device/encoders_in_flight.rs`).
-A submission of up to two encoders needs no list on the heap, so the count of
-allocations stays the same. The crate `wgpu` has a recursion limit of 256: its
+The crate `wgpu` has a recursion limit of 256: its
 check that `CoreQueue` is `Send` goes through these types, one level more than
 the default allows.
+
+### The short lists of a frame live on the stack
+
+A steady frame of the wall made 96 heap allocations. About 75 of them came
+from lists of a few entries that `wgpu` built and dropped again. The fork
+keeps these lists in place, with room for what a frame holds:
+
+- the command buffers of an encoder and of a submission, and the encoders
+  that the GPU still runs
+- the semaphores of a Vulkan submission, with their values and stages
+- the barriers between passes and at the end of a submission
+- the colour targets of a render pass, and the set of subresources that
+  wgpu's check for overlapping targets fills
+- the dynamic offsets of a bind group, which a pass reads out of its own
+  list of commands
+
+`DynCommandEncoder::reset_all` takes an iterator in place of a `Vec`.
 
 ### A frame of several command buffers is one submission
 

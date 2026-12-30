@@ -66,26 +66,29 @@ impl FirstScreen {
     }
 }
 
+// The time of an installed `FirstScreenClock`.
 #[cfg(feature = "test-support")]
-static CLOCK_OFFSET_MS: AtomicU64 = AtomicU64::new(0);
+static TEST_TIME: Mutex<Option<Instant>> = Mutex::new(None);
 
 #[cfg(feature = "test-support")]
-fn clock_offset() -> Duration {
-    Duration::from_millis(CLOCK_OFFSET_MS.load(Ordering::Acquire))
+fn test_time() -> MutexGuard<'static, Option<Instant>> {
+    TEST_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(feature = "test-support")]
+fn now() -> Instant {
+    test_time().unwrap_or_else(Instant::now)
 }
 
 #[cfg(not(feature = "test-support"))]
-fn clock_offset() -> Duration {
-    Duration::ZERO
-}
-
 fn now() -> Instant {
-    Instant::now() + clock_offset()
+    Instant::now()
 }
 
 /// A test clock for the first screen's recording window: the two seconds
 /// after a renderer's first frame, whose draws the renderer records as its
-/// first screen's. Integration tests advance it instead of waiting.
+/// first screen's. It stands still until a test advances it, so the speed of
+/// the machine does not end a first screen.
 #[cfg(feature = "test-support")]
 pub struct FirstScreenClock {
     _private: (),
@@ -93,23 +96,24 @@ pub struct FirstScreenClock {
 
 #[cfg(feature = "test-support")]
 impl FirstScreenClock {
-    /// Installs a deterministic first-screen clock offset until dropped.
+    /// Stops the first-screen clock at the present until dropped.
     pub fn install() -> Self {
-        CLOCK_OFFSET_MS.store(0, Ordering::Release);
+        *test_time() = Some(Instant::now());
         Self { _private: () }
     }
 
     /// Advances the first-screen recording clock by `delta`.
     pub fn advance(&self, delta: Duration) {
-        let ms = u64::try_from(delta.as_millis()).unwrap_or(u64::MAX);
-        CLOCK_OFFSET_MS.fetch_add(ms, Ordering::AcqRel);
+        if let Some(time) = &mut *test_time() {
+            *time += delta;
+        }
     }
 }
 
 #[cfg(feature = "test-support")]
 impl Drop for FirstScreenClock {
     fn drop(&mut self) {
-        CLOCK_OFFSET_MS.store(0, Ordering::Release);
+        *test_time() = None;
     }
 }
 
@@ -128,9 +132,9 @@ fn logical_pixels(device: u32, scale: f32) -> u32 {
 
 impl PipelineRecorder {
     pub(crate) fn during_demand<T>(&self, build: impl FnOnce() -> T) -> T {
-        let started = Instant::now();
+        let started = now();
         let value = build();
-        self.extend_first_screen(started.elapsed());
+        self.extend_first_screen(now().saturating_duration_since(started));
         value
     }
 

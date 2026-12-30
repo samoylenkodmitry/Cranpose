@@ -314,7 +314,7 @@ fn before_passes_in<'a>(
 ) -> &'a mut wgpu::CommandEncoder {
     before_passes.get_or_insert_with(|| {
         device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Frame Buffer Uploads"),
+            label: super::pass_timing::tool_label(Some("Frame Buffer Uploads")),
         })
     })
 }

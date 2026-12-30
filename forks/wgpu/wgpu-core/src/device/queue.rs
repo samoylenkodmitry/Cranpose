@@ -16,7 +16,7 @@ use wgt::{
 };
 
 use super::{
-    encoders_in_flight::{EncoderInFlight, EncodersInFlight, WritesInFlight},
+    encoders_in_flight::{EncodersInFlight, WritesInFlight},
     life::LifetimeTracker,
     Device,
 };
@@ -631,7 +631,7 @@ impl PendingWrites {
             let mut writes = Box::new(WritesInFlight {
                 encoder: InnerCommandEncoder {
                     raw: ManuallyDrop::new(mem::replace(&mut self.command_encoder, new_encoder)),
-                    list: vec![cmd_buf],
+                    list: SmallVec::from_iter([cmd_buf]),
                     device: device.clone(),
                     is_open: false,
                     aside: ArrayVec::new(),
@@ -1936,7 +1936,7 @@ impl Queue {
 
                     // done
                     baked.shed_submitted();
-                    submission.executions.push(EncoderInFlight::Commands(baked));
+                    submission.executions.commands.push(baked);
                 }
             }
 
@@ -2051,7 +2051,7 @@ impl Queue {
             queue: self,
             command_index_guard,
             snatch_guard,
-            executions: EncodersInFlight::new(),
+            executions: EncodersInFlight::default(),
             surface_textures: FastHashMap::default(),
             index,
         };
@@ -2091,7 +2091,6 @@ impl Queue {
         command_index_guard.active_submission_index = submit_index;
 
         let mut used_surface_textures = track::TextureUsageScope::default();
-        used_surface_textures.set_size(self.device.tracker_indices.textures.size());
         for texture in pending_writes.dst_textures.values() {
             match texture.try_inner(&snatch_guard) {
                 Ok(TextureInner::Native { .. }) => {}
@@ -2099,6 +2098,7 @@ impl Queue {
                     // Compare the Arcs by pointer as Textures don't implement Eq
                     surface_textures.insert(Arc::as_ptr(texture), texture.clone());
 
+                    used_surface_textures.set_size(self.device.tracker_indices.textures.size());
                     unsafe {
                         used_surface_textures
                             .merge_single(texture, None, wgt::TextureUses::PRESENT)
@@ -2122,7 +2122,7 @@ impl Queue {
             let texture_barriers = trackers
                 .textures
                 .set_from_usage_scope_and_drain_transitions(&used_surface_textures, &snatch_guard)
-                .collect::<Vec<_>>();
+                .collect::<SmallVec<[_; crate::command::BARRIERS]>>();
             if !texture_barriers.is_empty() {
                 unsafe {
                     pending_writes
@@ -2132,22 +2132,16 @@ impl Queue {
             }
         }
 
-        match pending_writes.pre_submit(
+        executions.writes = pending_writes.pre_submit(
             &self.device.command_allocator,
             &self.device,
             self,
             &snatch_guard,
-        ) {
-            Ok(Some(writes)) => executions.insert(0, EncoderInFlight::Writes(writes)),
-            Ok(None) => {}
-            Err(e) => return Err(e),
-        }
-        let hal_command_buffers = executions
-            .iter()
-            .flat_map(|e| e.encoder().list.iter().map(|b| b.as_ref()))
-            .collect::<Vec<_>>();
+        )?;
 
         {
+            let hal_command_buffers: SmallVec<[&dyn hal::DynCommandBuffer; 8]> =
+                executions.command_buffers().collect();
             let mut submit_surface_textures =
                 SmallVec::<[&dyn hal::DynSurfaceTexture; 2]>::with_capacity(surface_textures.len());
             for texture in surface_textures.values() {
