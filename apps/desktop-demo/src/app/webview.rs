@@ -72,6 +72,7 @@ pub(crate) fn WebViewTab() {
                         status.set(match event {
                             WebViewEvent::Loaded(url) => format!("Loaded {url}"),
                             WebViewEvent::Failed(message) => format!("WebView: {message}"),
+                            WebViewEvent::Message(payload) => format!("Message: {payload}"),
                         });
                     },
                 );

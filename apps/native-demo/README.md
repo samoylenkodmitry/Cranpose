@@ -80,6 +80,7 @@ WebView(
     |event| match event {
         WebViewEvent::Loaded(url) => println!("Loaded {url}"),
         WebViewEvent::Failed(message) => eprintln!("{message}"),
+        WebViewEvent::Message(payload) => println!("Message {payload}"),
     },
 );
 SendToHost("ready", "true");

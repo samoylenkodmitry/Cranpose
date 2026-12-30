@@ -93,6 +93,26 @@ impl AndroidWebView {
             Ok(())
         })
     }
+    fn call_script_method(
+        &self,
+        method: &jni::strings::JNIStr,
+        script: &str,
+    ) -> Result<(), String> {
+        super::jni::with_android_activity_env(&self.app, |env, activity| {
+            let js = env.new_string(script).map_err(|error| error.to_string())?;
+            env.call_method(
+                &activity,
+                method,
+                jni_sig!("(JLjava/lang/String;)V"),
+                &[self.route.into(), (&js).into()],
+            )
+            .map_err(|error| {
+                super::jni::clear_pending_android_jni_exception(env);
+                error.to_string()
+            })?;
+            Ok(())
+        })
+    }
 }
 
 impl BrowserView for AndroidWebView {
@@ -101,6 +121,9 @@ impl BrowserView for AndroidWebView {
     }
     fn place(&mut self, bounds: Rect) -> Result<(), String> {
         self.update(None, Some(bounds))
+    }
+    fn eval_js(&mut self, script: &str) -> Result<(), String> {
+        self.call_script_method(jni_str!("cranposeEvalWebViewJs"), script)
     }
 }
 
@@ -140,24 +163,33 @@ pub(crate) fn sync<R: cranpose_render_common::Renderer>(
     if host.is_empty() && views.is_empty() {
         return;
     }
-    views.sync(host, shell.layout_tree(), |id, url, bounds, events| {
-        let route = NEXT_ROUTE.fetch_add(1, Ordering::Relaxed);
-        ROUTES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
+    views.sync(
+        host,
+        shell.layout_tree(),
+        |id, url, init_script, bounds, events| {
+            let route = NEXT_ROUTE.fetch_add(1, Ordering::Relaxed);
+            ROUTES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(
+                    route,
+                    Route {
+                        id,
+                        events: events.clone(),
+                        wake: app.create_waker(),
+                    },
+                );
+            let view = AndroidWebView {
+                app: app.clone(),
                 route,
-                Route {
-                    id,
-                    events: events.clone(),
-                    wake: app.create_waker(),
-                },
-            );
-        let view = AndroidWebView {
-            app: app.clone(),
-            route,
-        };
-        view.update(Some(url), Some(bounds))?;
-        Ok(view)
-    });
+            };
+            if let Some(script) = init_script
+                && !script.is_empty()
+            {
+                view.call_script_method(jni_str!("cranposeSetWebViewInitScript"), script)?;
+            }
+            view.update(Some(url), Some(bounds))?;
+            Ok(view)
+        },
+    );
 }

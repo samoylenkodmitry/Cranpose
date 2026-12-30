@@ -556,9 +556,10 @@ pub mod prelude {
         AndroidHostWindowState, rememberAndroidHostWindowState,
     };
     pub use crate::{
-        AndroidOverlayWindowOptions, AppFonts, AppLauncher, AppSettings, WebView, WebViewEvent,
-        WindowConfig, WindowLevel, WindowModifierExt, WindowResizeDirection, WindowState,
-        composition_api::*, rememberWindowState, rememberWindowStateAt,
+        AndroidOverlayWindowOptions, AppFonts, AppLauncher, AppSettings, WebView,
+        WebViewController, WebViewEvent, WebViewWithController, WindowConfig, WindowLevel,
+        WindowModifierExt, WindowResizeDirection, WindowState, composition_api::*,
+        rememberWebViewController, rememberWindowState, rememberWindowStateAt,
     };
     #[cfg(feature = "host-menus")]
     pub use crate::{CheckItem, KeyShortcut, Menu, MenuBar, MenuEntry, MenuItem, Tray, TraySpec};
@@ -901,7 +902,9 @@ pub(crate) fn test_scratch_dir(tag: &str) -> std::path::PathBuf {
     cranpose_core::test_scratch_dir(env!("CARGO_MANIFEST_DIR"), tag)
 }
 mod webview;
-pub use webview::{WebView, WebViewEvent};
+pub use webview::{
+    WebView, WebViewController, WebViewEvent, WebViewWithController, rememberWebViewController,
+};
 
 #[cfg(any(
     all(
