@@ -10,6 +10,7 @@ mod frame;
 mod lifecycle;
 mod playback;
 mod progress;
+mod scrub_preview;
 mod sync;
 mod timeline;
 mod tracks_cues;
