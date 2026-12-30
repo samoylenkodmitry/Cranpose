@@ -454,24 +454,19 @@ fn compose_subcompose_layout(
     let policy_cell =
         cranpose_core::remember(|| Rc::new(RefCell::new(None::<Rc<SubcomposeMeasurePolicy>>)))
             .with(|cell| Rc::clone(cell));
-    let policy_captures_changed = {
-        let mut policy_cell_ref = policy_cell.borrow_mut();
-        let changed = policy_cell_ref
-            .as_ref()
-            .is_none_or(|previous| !Rc::ptr_eq(previous, &current_policy));
-        *policy_cell_ref = Some(current_policy);
-        changed
-    };
-    let policy: Rc<SubcomposeMeasurePolicy> = cranpose_core::remember(move || {
-        let policy_cell = Rc::clone(&policy_cell);
-        let policy: Rc<SubcomposeMeasurePolicy> =
-            Rc::new(
-                move |scope, constraints| match policy_cell.borrow().as_ref().cloned() {
-                    Some(current) => current(scope, constraints),
-                    None => empty_subcompose_measure_result(constraints),
-                },
-            );
-        policy
+    let policy_captures_changed = policy_cell
+        .borrow()
+        .as_ref()
+        .is_none_or(|previous| !Rc::ptr_eq(previous, &current_policy));
+    policy_cell.replace(Some(current_policy));
+    let policy = cranpose_core::remember::<Rc<SubcomposeMeasurePolicy>>(move || {
+        Rc::new(move |scope, constraints| {
+            let current = policy_cell.borrow().clone();
+            match current {
+                Some(current) => current(scope, constraints),
+                None => empty_subcompose_measure_result(constraints),
+            }
+        })
     })
     .with(|policy| Rc::clone(policy));
     let id = cranpose_core::with_current_composer(|composer| {

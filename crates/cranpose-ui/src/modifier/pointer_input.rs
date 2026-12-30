@@ -105,7 +105,8 @@ impl PointerInputTaskRegistry {
     }
 
     pub(crate) fn request_poll(&self, task_id: u64, owner: PointerInputTaskOwner) {
-        if let Some(task) = self.tasks.borrow().get(&task_id).cloned() {
+        let task = self.tasks.borrow().get(&task_id).cloned();
+        if let Some(task) = task {
             task.request_poll(owner, task_id);
         }
     }
