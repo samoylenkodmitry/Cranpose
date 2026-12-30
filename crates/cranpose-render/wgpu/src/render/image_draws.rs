@@ -349,7 +349,7 @@ impl ImageBatch {
         let mut place = 0;
         while repeats > 0 && place < cmds.len() {
             let mut end = place + 1;
-            for at in end..cmds.len() {
+            for at in place + 1..cmds.len() {
                 if cmds[place].joins(&cmds[at]) {
                     cmds.swap(end, at);
                     quads.swap(end, at);
@@ -476,7 +476,7 @@ impl ImageDrawCmd {
 
 // Images in a row that take one draw.
 pub(super) struct ImageRun<'a> {
-    pub(super) quads: Range<u32>,
+    pub(super) indices: Range<u32>,
     pub(super) scissor: TargetRect,
     pub(super) bind_group: &'a wgpu::BindGroup,
     pub(super) variant: ImageVariant,
@@ -501,8 +501,9 @@ pub(super) fn image_runs(
         {
             range.start += 1;
         }
+        let [start, end] = [first, range.start].map(|quad| (quad * QUAD_INDICES) as u32);
         Some(ImageRun {
-            quads: first as u32..range.start as u32,
+            indices: start..end,
             scissor: if cmd.cut {
                 scissor
             } else {
@@ -642,8 +643,10 @@ pub(super) fn tint_for_image(
     }
 }
 
+const QUAD_INDICES: usize = 6;
+
 // The two triangles of an image quad.
-type QuadIndices = [u32; 6];
+type QuadIndices = [u32; QUAD_INDICES];
 
 // Appends an image quad over `device_quad` and its two triangles.
 fn push_image_quad(

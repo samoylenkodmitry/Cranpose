@@ -12,31 +12,29 @@ use crate::support;
 const FRAME_WIDTH: u32 = 240;
 const FRAME_HEIGHT: u32 = 160;
 const PAGE: Color = Color(1.0, 1.0, 1.0, 1.0);
-const COLUMNS: usize = 6;
-const CELLS: usize = 24;
-const CELL: f32 = 36.0;
-const SIDE: f32 = 24.0;
+const COLUMNS: u16 = 6;
+const CELLS: u16 = 24;
+const CELL: u16 = 36;
+const SIDE: u16 = 24;
 const COLOURS: [[u8; 4]; 3] = [[200, 60, 40, 255], [30, 90, 220, 255], [20, 160, 80, 255]];
 
-fn colour_of(cell: usize) -> [u8; 4] {
-    COLOURS[cell % COLOURS.len()]
+fn colour_of(cell: u16) -> [u8; 4] {
+    COLOURS[usize::from(cell) % COLOURS.len()]
 }
 
 /// The first cells are square, so the rounded ones follow images without a
 /// rounded clip.
-fn rounded(cell: usize) -> bool {
+fn rounded(cell: u16) -> bool {
     cell >= CELLS / 2 && cell.is_multiple_of(2)
 }
 
-fn cell_origin(cell: usize) -> [f32; 2] {
-    [
-        6.0 + (cell % COLUMNS) as f32 * CELL,
-        6.0 + (cell / COLUMNS) as f32 * CELL,
-    ]
+fn cell_origin(cell: u16) -> [u16; 2] {
+    [6 + cell % COLUMNS * CELL, 6 + cell / COLUMNS * CELL]
 }
 
 #[composable]
-fn Picture(rect: [f32; 4], rgba: [u8; 4], rounded: bool) {
+fn Picture([x, y, side]: [u16; 3], rgba: [u8; 4], rounded: bool) {
+    let rect = [x, y, side, side].map(f32::from);
     let mut place = rect_modifier(rect);
     if rounded {
         place = place.graphics_layer_value(GraphicsLayer {
@@ -61,7 +59,7 @@ fn GridPage() {
     FramePage(FRAME_WIDTH, FRAME_HEIGHT, PAGE, || {
         for cell in 0..CELLS {
             let [x, y] = cell_origin(cell);
-            Picture([x, y, SIDE, SIDE], colour_of(cell), rounded(cell));
+            Picture([x, y, SIDE], colour_of(cell), rounded(cell));
         }
     });
 }
@@ -71,13 +69,13 @@ fn GridPage() {
 #[composable]
 fn StackPage() {
     FramePage(FRAME_WIDTH, FRAME_HEIGHT, PAGE, || {
-        for (at, colour) in [COLOURS[0], COLOURS[1], COLOURS[0]].into_iter().enumerate() {
-            Picture([20.0 + 20.0 * at as f32, 20.0, 40.0, 40.0], colour, false);
+        for (x, colour) in [(20, COLOURS[0]), (40, COLOURS[1]), (60, COLOURS[0])] {
+            Picture([x, 20, 40], colour, false);
         }
     });
 }
 
-fn capture(page: fn()) -> Option<(impl Fn(f32, f32) -> [u8; 4], u32)> {
+fn capture(page: fn()) -> Option<(impl Fn(u16, u16) -> [u8; 4], u32)> {
     let (_lock, mut shell) = support::app_shell_for(
         page,
         FRAME_WIDTH,
@@ -86,9 +84,9 @@ fn capture(page: fn()) -> Option<(impl Fn(f32, f32) -> [u8; 4], u32)> {
         |_| {},
     )?;
     let (frame, stats) = support::warm_shell_frame(&mut shell, FRAME_WIDTH, FRAME_HEIGHT);
-    let pixel = move |x: f32, y: f32| {
-        let at = ((y as u32 * frame.width + x as u32) * 4) as usize;
-        [0, 1, 2, 3].map(|channel| frame.pixels[at + channel])
+    let pixel = move |x: u16, y: u16| {
+        let at = usize::from(y) * FRAME_WIDTH as usize + usize::from(x);
+        frame.pixels.as_chunks().0[at]
     };
     Some((pixel, stats.draw_calls))
 }
@@ -100,28 +98,21 @@ fn images_of_one_texture_share_a_draw_and_keep_their_pictures() {
     };
     for cell in 0..CELLS {
         let [x, y] = cell_origin(cell);
-        let middle = pixel(x + SIDE / 2.0, y + SIDE / 2.0);
+        let middle = pixel(x + SIDE / 2, y + SIDE / 2);
         assert_eq!(middle, colour_of(cell), "the middle of image {cell}");
         let corner = if rounded(cell) {
             [255; 4]
         } else {
             colour_of(cell)
         };
-        for [right, down] in [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
-            let at = [
-                x + 1.0 + right * (SIDE - 2.0),
-                y + 1.0 + down * (SIDE - 2.0),
-            ];
-            let at = [at[0].min(x + SIDE - 1.0), at[1].min(y + SIDE - 1.0)];
-            assert_eq!(pixel(at[0], at[1]), corner, "image {cell} at {at:?}");
+        for x in [x, x + SIDE - 1] {
+            for y in [y, y + SIDE - 1] {
+                assert_eq!(pixel(x, y), corner, "image {cell} at {x}, {y}");
+            }
         }
     }
     // The page, and each texture with a rounded clip and without one.
-    let most = 1 + 2 * COLOURS.len() as u32;
-    assert!(
-        draws <= most,
-        "{CELLS} images took {draws} draws, not {most}"
-    );
+    assert!(draws <= 1 + 2 * 3, "{CELLS} images took {draws} draws");
 }
 
 #[test]
@@ -129,8 +120,8 @@ fn images_that_overlap_draw_in_their_order() {
     let Some((pixel, _)) = capture(StackPage) else {
         return;
     };
-    assert_eq!(pixel(30.0, 40.0), COLOURS[0], "the first image alone");
-    assert_eq!(pixel(50.0, 40.0), COLOURS[1], "the second over the first");
-    assert_eq!(pixel(70.0, 40.0), COLOURS[0], "the third over the second");
-    assert_eq!(pixel(90.0, 40.0), COLOURS[0], "the third image alone");
+    assert_eq!(pixel(30, 40), COLOURS[0], "the first image alone");
+    assert_eq!(pixel(50, 40), COLOURS[1], "the second over the first");
+    assert_eq!(pixel(70, 40), COLOURS[0], "the third over the second");
+    assert_eq!(pixel(90, 40), COLOURS[0], "the third image alone");
 }

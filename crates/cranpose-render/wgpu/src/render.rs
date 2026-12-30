@@ -1165,7 +1165,7 @@ impl GpuRenderer {
             }
             pass.set_bind_group(1, run.bind_group, &[]);
             self.frame_stats.add_draw_calls(1);
-            pass.draw_indexed(run.quads.start * 6..run.quads.end * 6, 0, 0..1);
+            pass.draw_indexed(run.indices, 0, 0..1);
         }
         Ok(())
     }
