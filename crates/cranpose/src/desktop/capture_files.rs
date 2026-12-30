@@ -22,18 +22,25 @@ pub(crate) fn shot_path() -> Result<PathBuf, String> {
     all(target_os = "linux", feature = "desktop-x11"),
     target_os = "windows"
 ))]
+pub(crate) fn bgrx_to_rgba(bgrx: &[u8]) -> Vec<u8> {
+    bgrx.as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|[blue, green, red, _]| [*red, *green, *blue, u8::MAX])
+        .collect()
+}
+
+#[cfg(any(
+    all(target_os = "linux", feature = "desktop-x11"),
+    target_os = "windows"
+))]
 pub(crate) fn write_bgrx_png(
     path: PathBuf,
     width: u32,
     height: u32,
     bgrx: &[u8],
 ) -> Result<String, String> {
-    let rgba: Vec<u8> = bgrx
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|[blue, green, red, _]| [*red, *green, *blue, u8::MAX])
-        .collect();
+    let rgba = bgrx_to_rgba(bgrx);
     write_rgba_png(path, width, height, &rgba)
 }
 

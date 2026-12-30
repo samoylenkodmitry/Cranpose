@@ -435,11 +435,13 @@ pub use qr::{
 pub use retain::retain;
 pub use screen_capture::{
     ScreenCapture, ScreenCaptureConfig, ScreenCaptureError, ScreenCaptureEvent, ScreenCaptureKind,
-    ScreenCaptureRef, ScreenCaptureState, clear_platform_screen_capture,
-    drain_screen_capture_events, publish_screen_capture_event, rememberScreenCaptureEvents,
-    screen_capture_changes, screen_capture_state, screen_capture_supported,
-    set_platform_screen_capture, start_screen_capture_recording, stop_screen_capture_recording,
-    take_screen_capture_screenshot,
+    ScreenCaptureRef, ScreenCaptureState, ScreenFrame, clear_platform_screen_capture,
+    clear_screen_frame, drain_screen_capture_events, latest_screen_frame,
+    publish_screen_capture_event, publish_screen_frame, rememberScreenCaptureEvents,
+    rememberScreenFrames, screen_capture_changes, screen_capture_state,
+    screen_capture_stream_supported, screen_capture_supported, set_platform_screen_capture,
+    start_screen_capture_recording, start_screen_capture_stream, stop_screen_capture_recording,
+    stop_screen_capture_stream, take_screen_capture_screenshot,
 };
 pub use screen_privacy::{
     ProtectScreenCapture, ScreenPrivacyBackend, ScreenPrivacyBackendRef, ScreenProtectionLease,
