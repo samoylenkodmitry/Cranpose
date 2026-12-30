@@ -349,3 +349,19 @@ fn picture_in_picture_needs_no_permissions_and_emits_service_entry() {
     assert!(json(&pip).contains("{ \"name\": \"picture-in-picture\", \"reason\": null }"));
     assert!(rust_source(&pip).contains("Use::picture_in_picture(),"));
 }
+
+const PASSKEYS: [Use; 1] = [Use::passkeys()];
+
+#[test]
+fn passkeys_needs_no_permissions_and_emits_service_entry() {
+    let pk = Capabilities {
+        uses: &PASSKEYS,
+        demands: &[],
+        opens: &[],
+        links: &[],
+    };
+    assert!(android_permissions(&pk).is_empty());
+    assert!(Service::Passkeys.apple_key().is_none());
+    assert!(json(&pk).contains("{ \"name\": \"passkeys\", \"reason\": null }"));
+    assert!(rust_source(&pk).contains("Use::passkeys(),"));
+}

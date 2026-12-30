@@ -135,6 +135,10 @@ pub(crate) mod notifier;
 pub(crate) mod overlay_window;
 #[cfg(any(test, feature = "renderer-wgpu"))]
 pub(crate) mod panic_hook;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod passkeys;
+#[cfg(any(test, feature = "renderer-wgpu"))]
+pub(crate) mod passkeys_wire;
 #[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
 mod pending;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]

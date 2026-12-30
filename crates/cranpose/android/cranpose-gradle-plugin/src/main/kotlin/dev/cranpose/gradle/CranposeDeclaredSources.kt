@@ -32,6 +32,7 @@ internal val DECLARED_SERVICES: Map<String, DeclaredService> = mapOf(
     "contacts" to DeclaredService(javaSource = "java-contacts"),
     "location" to DeclaredService(javaSource = "java-location"),
     "device-auth" to DeclaredService(javaSource = "java-device-auth"),
+    "passkeys" to DeclaredService(javaSource = "java-passkeys"),
     "device-motion" to DeclaredService(javaSource = "java-device-motion"),
     "network-request" to DeclaredService(javaSource = "java-network-request"),
     "microphone" to DeclaredService(javaSource = "java-microphone"),

@@ -87,6 +87,18 @@ pub(crate) mod now_playing;
     any(target_os = "macos", target_os = "ios")
 ))]
 pub(crate) mod nv12_converter;
+#[cfg(all(
+    feature = "passkeys",
+    any(
+        all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+        all(
+            feature = "desktop-shell",
+            feature = "renderer-wgpu",
+            target_os = "macos"
+        )
+    )
+))]
+pub(crate) mod passkeys;
 #[cfg(all(feature = "video", any(target_os = "macos", target_os = "ios")))]
 pub(crate) mod player;
 #[cfg(all(feature = "video", any(target_os = "macos", target_os = "ios")))]

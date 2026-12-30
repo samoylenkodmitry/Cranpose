@@ -66,6 +66,8 @@ pub mod network_request;
 pub mod network_status;
 pub mod notifier;
 pub mod opened_links;
+pub mod passkeys;
+mod passkeys_wire;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod peer;
 pub mod player;
@@ -387,6 +389,15 @@ pub use notifier::{
 };
 pub use opened_links::{
     clear_opened_links, observe_opened_links, publish_opened_link, rememberOpenedLinks,
+};
+pub use passkeys::{
+    ParsedAssertionOptions, ParsedRegistrationOptions, PasskeyAssertionFuture,
+    PasskeyAssertionResponse, PasskeyAvailability, PasskeyError, PasskeyProvider,
+    PasskeyRegistrationFuture, PasskeyRegistrationResponse, PasskeyRequest, authenticate_passkey,
+    base64url_decode, base64url_encode, finish_passkey_assertion, finish_passkey_registration,
+    parse_assertion_options, parse_assertion_response_json, parse_registration_options,
+    parse_registration_response_json, passkey_availability, register_passkey,
+    rememberPasskeyAvailability, set_platform_passkey_provider,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use peer::{

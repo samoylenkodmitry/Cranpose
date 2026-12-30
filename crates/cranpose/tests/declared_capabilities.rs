@@ -44,6 +44,7 @@ constants!(
     NetworkRequest NETWORK_REQUEST,
     Notifications NOTIFICATIONS,
     Overlay OVERLAY,
+    Passkeys PASSKEYS,
     PhotoLibrary PHOTO_LIBRARY,
     PhotoLibraryAdd PHOTO_LIBRARY_ADD,
     PictureInPicture PICTURE_IN_PICTURE,

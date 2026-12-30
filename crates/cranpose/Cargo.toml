@@ -309,6 +309,16 @@ heart-rate = ["dep:objc2-health-kit"]
 # `NSFaceIDUsageDescription`. Android needs only that declaration, and
 # elsewhere it compiles away.
 device-auth = ["dep:objc2-local-authentication"]
+# Platform WebAuthn passkeys on iOS and macOS through AuthenticationServices,
+# behind `cranpose_services::passkeys`. Off by default because it links
+# AuthenticationServices. Android uses `Use::passkeys()`, web uses
+# `navigator.credentials`, and elsewhere it compiles away.
+passkeys = [
+    "dep:objc2-authentication-services",
+    "dep:objc2",
+    "dep:objc2-foundation",
+    "dep:dispatch2",
+]
 # The rotation of an iPhone from Core Motion, behind
 # `cranpose_services::device_motion`. Off by default because it links
 # CoreMotion. Reading device motion asks the person for nothing and needs no
@@ -633,6 +643,27 @@ objc2-core-location = { version = "0.3.2", default-features = false, optional = 
 ] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+# WebAuthn passkeys (`apple::passkeys`), under `passkeys`.
+objc2-authentication-services = { version = "0.3.2", default-features = false, optional = true, features = [
+    "std",
+    "ASAuthorization",
+    "ASAuthorizationController",
+    "ASAuthorizationCredential",
+    "ASAuthorizationError",
+    "ASAuthorizationPlatformPublicKeyCredentialAssertion",
+    "ASAuthorizationPlatformPublicKeyCredentialAssertionRequest",
+    "ASAuthorizationPlatformPublicKeyCredentialDescriptor",
+    "ASAuthorizationPlatformPublicKeyCredentialProvider",
+    "ASAuthorizationPlatformPublicKeyCredentialRegistration",
+    "ASAuthorizationPlatformPublicKeyCredentialRegistrationRequest",
+    "ASAuthorizationProvider",
+    "ASAuthorizationPublicKeyCredentialAssertion",
+    "ASAuthorizationPublicKeyCredentialDescriptor",
+    "ASAuthorizationPublicKeyCredentialRegistration",
+    "ASAuthorizationRequest",
+    "ASFoundation",
+    "ASPublicKeyCredential",
+] }
 # The decoded pictures that `PlayerSurface` draws (`apple::nv12_converter`): the IOSurface
 # of a picture's planes becomes Metal textures that wgpu samples. The versions wgpu-hal
 # already resolves.

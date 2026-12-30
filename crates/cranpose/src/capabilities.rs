@@ -90,7 +90,7 @@ pub mod backend {
         device_motion::DEVICE_MOTION, heart_rate::HEART_RATE, location::LOCATION,
         media_captures::MEDIA_CAPTURES, microphone::MICROPHONE,
         microphone_standby::MICROPHONE_STANDBY, network_request::NETWORK_REQUEST,
-        screen_capture::SCREEN_CAPTURE, wearable::WEARABLE,
+        passkeys::PASSKEYS, screen_capture::SCREEN_CAPTURE, wearable::WEARABLE,
     };
     #[cfg(any(
         all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
@@ -126,6 +126,18 @@ pub mod backend {
         all(feature = "watchos", target_os = "watchos")
     ))]
     pub use crate::apple::microphone::MICROPHONE;
+    #[cfg(all(
+        feature = "passkeys",
+        any(
+            all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+            all(
+                feature = "desktop-shell",
+                feature = "renderer-wgpu",
+                target_os = "macos"
+            )
+        )
+    ))]
+    pub use crate::apple::passkeys::PASSKEYS;
     #[cfg(all(
         feature = "screen-capture-desktop",
         feature = "desktop-shell",
@@ -186,6 +198,7 @@ mod without_code {
         NETWORK_REQUEST,
         NOTIFICATIONS,
         OVERLAY,
+        PASSKEYS,
         PHOTO_LIBRARY,
         PHOTO_LIBRARY_ADD,
         PICTURE_IN_PICTURE,
