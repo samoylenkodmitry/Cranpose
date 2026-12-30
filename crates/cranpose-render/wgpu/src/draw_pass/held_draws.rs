@@ -244,6 +244,14 @@ pub(super) enum GlyphLane {
     Flush,
 }
 
+// The held image commands and the viewport they draw under.
+pub(super) struct HeldImages {
+    pub(super) cmds: std::ops::Range<usize>,
+    pub(super) viewport: ViewportUniformParams,
+    // Whether no two of the images share a pixel.
+    pub(super) apart: bool,
+}
+
 // Glyph and src-over image draws held back so the shapes after them keep
 // filling one arena chunk: the text and avatar of a card no longer split
 // the backgrounds around them into draws of their own. The held draws
@@ -258,12 +266,11 @@ pub(super) enum GlyphLane {
 pub(crate) struct HeldDraws {
     cmds: Option<std::ops::Range<usize>>,
     has_non_plain_front: bool,
-    // The held image commands and the viewport they draw under.
-    images: Option<(std::ops::Range<usize>, ViewportUniformParams)>,
+    images: Option<HeldImages>,
     // How many draws are held.
     held: usize,
-    // The target pixels the held images touch.
-    image_bounds: Vec<RectEdges>,
+    // The held images alone, which `front` holds too.
+    image_cells: LaneCells,
     front: LaneCells,
     shapes: LaneCells,
     glyphs: LaneCells,
@@ -305,7 +312,7 @@ impl HeldDraws {
             && !self.has_non_plain_front
             && !self.full()
             && !self.has_behind()
-            && self.image_bounds.is_empty())
+            && self.images.is_none())
         .then_some(cmds.start)
     }
 
@@ -328,13 +335,20 @@ impl HeldDraws {
         bounds: TargetRect,
     ) {
         self.used_this_frame = true;
-        let cmds = match self.images.take() {
-            Some((held, _)) => held.start..cmds.end,
-            None => cmds,
-        };
-        self.images = Some((cmds, viewport));
         let edges = edges_of(bounds);
-        self.image_bounds.push(edges);
+        self.images = Some(match self.images.take() {
+            Some(held) => HeldImages {
+                cmds: held.cmds.start..cmds.end,
+                viewport,
+                apart: held.apart && !self.image_cells.overlaps_edges(edges),
+            },
+            None => HeldImages {
+                cmds,
+                viewport,
+                apart: true,
+            },
+        });
+        self.image_cells.mark_edges(edges);
         self.front.mark_edges(edges);
         self.held += 1;
     }
@@ -394,10 +408,10 @@ impl HeldDraws {
         if self.full() {
             return GlyphLane::Flush;
         }
-        let behind = (!self.image_bounds.is_empty() || self.has_behind())
+        let behind = (self.images.is_some() || self.has_behind())
             && cmds.iter().any(|cmd| {
                 let edges = edges_of(cmd.bounds());
-                self.covers_image_edges(edges)
+                self.image_cells.overlaps_edges(edges)
                     || self.shapes.overlaps_edges(edges)
                     || self.glyphs.overlaps_edges(edges)
             });
@@ -414,16 +428,9 @@ impl HeldDraws {
         self.shapes.overlaps_edges(edges) || self.glyphs.overlaps_edges(edges)
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    fn covers_image_edges(&self, rect: RectEdges) -> bool {
-        self.image_bounds
-            .iter()
-            .any(|&held| edges_overlap(held, rect))
-    }
-
     // The viewport the held images draw under.
     pub(super) fn image_viewport(&self) -> Option<ViewportUniformParams> {
-        self.images.as_ref().map(|(_, viewport)| *viewport)
+        self.images.as_ref().map(|images| images.viewport)
     }
 
     pub(super) fn full(&self) -> bool {
@@ -439,7 +446,7 @@ impl HeldDraws {
         let behind = self.has_behind();
         self.held = 0;
         self.has_non_plain_front = false;
-        self.image_bounds.clear();
+        self.image_cells.clear();
         self.front.clear();
         self.shapes.clear();
         self.glyphs.clear();
@@ -457,8 +464,7 @@ impl HeldDraws {
         }
         self.idle_frames = self.idle_frames.saturating_add(1);
         if self.idle_frames > IDLE_FRAMES {
-            self.image_bounds.clear();
-            self.image_bounds.shrink_to_fit();
+            self.image_cells.release_storage();
             self.front.release_storage();
             self.shapes.release_storage();
             self.glyphs.release_storage();
@@ -470,7 +476,7 @@ impl HeldDraws {
 // The commands [`HeldDraws::take`] hands back to draw.
 pub(super) struct HeldCmds {
     pub(super) glyphs: Option<std::ops::Range<usize>>,
-    pub(super) images: Option<(std::ops::Range<usize>, ViewportUniformParams)>,
+    pub(super) images: Option<HeldImages>,
     // Whether runs or glyphs are held behind them.
     pub(super) behind: bool,
 }

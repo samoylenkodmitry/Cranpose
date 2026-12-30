@@ -563,8 +563,8 @@ impl GpuRenderer {
                         pass,
                         slot,
                         *uniform_slot,
-                        &cmds.images[range.clone()],
-                        (*blend_mode, frame.depth),
+                        (cmds.images, range.clone()),
+                        (*blend_mode, frame),
                         *scissor,
                     )?;
                 }

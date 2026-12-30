@@ -483,11 +483,7 @@ impl RendererPipelines {
     ) {
         let mut last = None;
         for cmd in cmds {
-            let variant = ImageVariant {
-                depth,
-                alpha_mask: cmd.image.alpha_mask,
-                rounded: cmd.clip.is_some(),
-            };
+            let variant = cmd.variant(depth);
             if last.replace(variant) == Some(variant) {
                 continue;
             }
