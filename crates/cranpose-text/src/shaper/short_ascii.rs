@@ -1,5 +1,3 @@
-#[cfg(feature = "whole-advances")]
-use harfrust::font::Font;
 use harfrust::{Direction, Feature, Script as ShapingScript, Tag};
 
 use super::{PlanAsk, Shaper, ShapingFace};
@@ -18,12 +16,6 @@ impl Shaper {
     #[inline]
     pub(crate) fn plan_epoch(&self) -> usize {
         self.plan_epoch
-    }
-
-    #[cfg(feature = "whole-advances")]
-    #[inline]
-    pub(crate) fn font_at(&self, face_index: usize) -> &Font {
-        &self.faces[face_index].font
     }
 
     // Resolves or creates the LTR default-feature plain plan for `(typeface,
