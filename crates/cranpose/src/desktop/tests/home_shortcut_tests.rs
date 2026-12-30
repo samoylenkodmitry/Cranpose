@@ -17,11 +17,11 @@ fn formats_platform_shortcut_payloads() {
     let desktop = format_linux_desktop_entry(
         "Wallet Bot",
         "tg://resolve?domain=wallet",
-        Some(Path::new("/tmp/wallet.png")),
+        Some(Path::new("/opt/icons/wallet.png")),
     );
     assert!(desktop.contains("Name=Wallet Bot\n"));
     assert!(desktop.contains("Exec=xdg-open 'tg://resolve?domain=wallet'\n"));
-    assert!(desktop.contains("Icon=/tmp/wallet.png\n"));
+    assert!(desktop.contains("Icon=/opt/icons/wallet.png\n"));
 
     let url = format_windows_url("https://t.me/wallet");
     assert_eq!(url, "[InternetShortcut]\r\nURL=https://t.me/wallet\r\n");

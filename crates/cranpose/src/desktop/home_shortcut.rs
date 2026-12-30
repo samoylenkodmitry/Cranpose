@@ -90,10 +90,20 @@ pub(crate) fn format_windows_url(uri: &str) -> String {
     format!("[InternetShortcut]\r\nURL={uri}\r\n")
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "reads OS user-directory environment variable, not a CRANPOSE_* switch"
+)]
+fn os_dir_env(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
 #[cfg(target_os = "macos")]
 fn write_platform_shortcut(request: &HomeShortcutRequest) -> Result<(), HomeShortcutError> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
+    let home = os_dir_env("HOME")
         .ok_or_else(|| HomeShortcutError::Failed("HOME directory is unset".into()))?;
     let desktop = home.join("Desktop");
     fs::create_dir_all(&desktop)
@@ -106,10 +116,8 @@ fn write_platform_shortcut(request: &HomeShortcutRequest) -> Result<(), HomeShor
 
 #[cfg(target_os = "linux")]
 fn write_platform_shortcut(request: &HomeShortcutRequest) -> Result<(), HomeShortcutError> {
-    let data_home = std::env::var_os("XDG_DATA_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+    let data_home = os_dir_env("XDG_DATA_HOME")
+        .or_else(|| os_dir_env("HOME").map(|home| home.join(".local/share")))
         .ok_or_else(|| HomeShortcutError::Failed("XDG_DATA_HOME and HOME are unset".into()))?;
     let stem = format!("cranpose-shortcut-{}", sanitize_stem(&request.id));
     let icon_path = if let Some(png) = request.icon_png.as_deref() {
@@ -137,8 +145,7 @@ fn write_platform_shortcut(request: &HomeShortcutRequest) -> Result<(), HomeShor
 
 #[cfg(target_os = "windows")]
 fn write_platform_shortcut(request: &HomeShortcutRequest) -> Result<(), HomeShortcutError> {
-    let profile = std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
+    let profile = os_dir_env("USERPROFILE")
         .ok_or_else(|| HomeShortcutError::Failed("USERPROFILE directory is unset".into()))?;
     let desktop = profile.join("Desktop");
     fs::create_dir_all(&desktop)
