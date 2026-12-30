@@ -83,15 +83,17 @@ impl StoredEntry {
     }
 
     #[inline]
-    fn to_entry(&self) -> CachedEntry {
+    fn as_found(&self) -> FoundEntry<'_> {
         match self {
-            Self::Compact { wrap, body } => CachedEntry::Compact {
-                wrap: *wrap,
-                body: body.body().clone(),
-            },
-            Self::Prepared(prepared) => CachedEntry::Prepared(Rc::clone(prepared)),
+            Self::Compact { body, .. } => FoundEntry::Compact(body.body()),
+            Self::Prepared(prepared) => FoundEntry::Prepared(prepared),
         }
     }
+}
+
+enum FoundEntry<'a> {
+    Compact(&'a TextLayoutBody),
+    Prepared(&'a Rc<PreparedTextLayout>),
 }
 
 // Up to two cached layouts of one text at different widths, newest first.
@@ -109,9 +111,9 @@ const _: () = assert!(size_of::<Widths>() <= 24, "Widths stays at most 24 B");
 
 impl Widths {
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    fn find(&self, frame: TextFrame) -> Option<CachedEntry> {
+    fn find_ref(&self, frame: TextFrame) -> Option<FoundEntry<'_>> {
         match self {
-            Self::One(entry) => entry.matches(frame).then(|| entry.to_entry()),
+            Self::One(entry) => entry.matches(frame).then(|| entry.as_found()),
             Self::TwoHeldCompact(pair) => {
                 if frame.max_height.to_bits() != f32::INFINITY.to_bits() {
                     return None;
@@ -119,19 +121,16 @@ impl Widths {
                 let target = (frame.min_width, frame.max_width);
                 pair.iter()
                     .find(|body| body.body().holds_wrap(f32::NAN, target))
-                    .map(|body| CachedEntry::Compact {
-                        wrap: f32::NAN,
-                        body: body.body().clone(),
-                    })
+                    .map(|body| FoundEntry::Compact(body.body()))
             }
             Self::TwoPrepared(pair) => pair
                 .iter()
                 .find(|prepared| prepared.holds(frame))
-                .map(|prepared| CachedEntry::Prepared(Rc::clone(prepared))),
+                .map(FoundEntry::Prepared),
             Self::Two(pair) => pair
                 .iter()
                 .find(|entry| entry.matches(frame))
-                .map(StoredEntry::to_entry),
+                .map(StoredEntry::as_found),
         }
     }
 
@@ -300,11 +299,14 @@ impl LayoutCache {
             return Cached::Missed(Miss::Absent(hash));
         };
         let target = (frame.min_width, frame.max_width);
-        match widths.find(frame) {
+        match widths.find_ref(frame) {
             None => Cached::Missed(Miss::OtherWidths(hash)),
-            Some(CachedEntry::Compact { body, .. }) => {
+            Some(FoundEntry::Compact(body)) => {
+                if body.keeps_aligned_at_indent(align) {
+                    return Cached::Compact(body.clone());
+                }
                 let aligned = body.aligned_at(target, align);
-                if !aligned.ptr_eq(&body) {
+                if !aligned.ptr_eq(body) {
                     let wrap = aligned.wrap_width(target.0, target.1);
                     widths.push_front(StoredEntry::Compact {
                         wrap,
@@ -313,9 +315,9 @@ impl LayoutCache {
                 }
                 Cached::Compact(aligned)
             }
-            Some(CachedEntry::Prepared(held)) => {
+            Some(FoundEntry::Prepared(held)) => {
                 let aligned = held.at_widths(target, align, None);
-                if !Rc::ptr_eq(&aligned, &held) {
+                if !Rc::ptr_eq(&aligned, held) {
                     widths.push_front(StoredEntry::Prepared(Rc::clone(&aligned)));
                 }
                 Cached::Held(aligned)
@@ -347,8 +349,7 @@ impl LayoutCache {
             _ if self.headroom == MemoryHeadroom::Tight => return None,
             CacheAdmission::First | CacheAdmission::Changed | CacheAdmission::Drawn => {
                 let recent_hash = key.mixed_hash();
-                if !self.returning.contains(recent_hash) {
-                    self.returning.put(recent_hash);
+                if !self.returning.seen_or_put(recent_hash) {
                     if admission == CacheAdmission::Drawn
                         && let CachedEntry::Prepared(prepared) = entry
                     {

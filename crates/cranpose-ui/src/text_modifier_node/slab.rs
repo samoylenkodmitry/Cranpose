@@ -193,6 +193,14 @@ mod native {
         }
 
         #[inline]
+        fn try_borrow_slot(
+            &self,
+            slot: u8,
+        ) -> Result<Ref<'_, TextModifierNode>, std::cell::BorrowError> {
+            self.slots[usize::from(slot)].try_borrow()
+        }
+
+        #[inline]
         fn init_slot(
             self: &Rc<Self>,
             slot: u8,
@@ -414,6 +422,13 @@ mod native {
         pub(crate) fn borrow_node(&self) -> Ref<'_, TextModifierNode> {
             self.chunk.borrow_slot(self.slot)
         }
+
+        #[inline]
+        pub(crate) fn try_borrow_node(
+            &self,
+        ) -> Result<Ref<'_, TextModifierNode>, std::cell::BorrowError> {
+            self.chunk.try_borrow_slot(self.slot)
+        }
     }
 
     impl Clone for TextSlabHandle {
@@ -486,6 +501,13 @@ mod without_slab {
 
         #[inline]
         pub(crate) fn borrow_node(&self) -> Ref<'_, TextModifierNode> {
+            match self.0 {}
+        }
+
+        #[inline]
+        pub(crate) fn try_borrow_node(
+            &self,
+        ) -> Result<Ref<'_, TextModifierNode>, std::cell::BorrowError> {
             match self.0 {}
         }
     }

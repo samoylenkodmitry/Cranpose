@@ -303,6 +303,17 @@ fn can_pair_lines_and_runs(lines: &[LayoutLine], runs: &[LineRun]) -> bool {
 }
 
 impl BodyLines {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn from_single(single: SingleLineRun, meta: u16, id: u32) -> Self {
+        Self::Single {
+            cache_refs: AtomicU8::new(0),
+            meta,
+            id,
+            single,
+        }
+    }
+
     #[inline]
     pub(crate) fn increment_cache_refs(&self) {
         body_cache_refs!(self).fetch_add(1, Ordering::Relaxed);
@@ -486,8 +497,14 @@ impl BodyLines {
     pub(crate) fn baselines(&self) -> (f32, f32) {
         match self {
             Self::Single { single, .. } => (single.baseline, single.baseline),
-            _ => (self.baseline(0), self.baseline(self.len() - 1)),
+            _ => self.baselines_non_single(),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn baselines_non_single(&self) -> (f32, f32) {
+        (self.baseline(0), self.baseline(self.len() - 1))
     }
 
     #[inline]

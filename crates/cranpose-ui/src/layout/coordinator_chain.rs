@@ -518,17 +518,22 @@ impl CoordinatorChain {
         self.state.flag(CHAIN_WINDOW_ROOT_BIT)
     }
 
+    #[inline]
+    pub(super) fn may_have_single_leaf(&self) -> bool {
+        let flags = self.state.flags.get();
+        (flags & (CHAIN_USES_CHAIN_BIT | CHAIN_ALL_DIRECT_BIT)) == CHAIN_USES_CHAIN_BIT
+            && self.nodes.may_have_single_leaf()
+    }
+
     // The single layout modifier node of a chain whose layout parts are
     // pass-through up to that leaf node.
     #[inline]
-    pub(super) fn single_leaf_layout_node(
-        &self,
-    ) -> Option<&RefCell<dyn cranpose_foundation::ModifierNode>> {
+    pub(super) fn single_leaf(&self) -> Option<super::coordinator_node::SingleLeaf<'_>> {
         let flags = self.state.flags.get();
         if (flags & (CHAIN_USES_CHAIN_BIT | CHAIN_ALL_DIRECT_BIT)) != CHAIN_USES_CHAIN_BIT {
             return None;
         }
-        self.nodes.single_leaf_layout_node()
+        self.nodes.single_leaf()
     }
 
     #[inline]
@@ -629,7 +634,7 @@ impl CoordinatorChain {
         })
     }
 
-    // Notes the measured size of a chain accepted by `single_leaf_layout_node`,
+    // Notes the measured size of a chain accepted by `single_leaf`,
     // updating coordinator geometry and returning whether any coordinator moved.
     #[inline]
     pub(super) fn note_single_leaf_geometry(&self, prev: (Size, Point), size: Size) -> bool {
@@ -642,9 +647,12 @@ impl CoordinatorChain {
                     self.state.place(&node.accumulated_offset, Point::default());
                 }
             }
-        } else {
-            self.note_measured_geometry(prev, (size, Point::default()), None);
+            return self.take_moved();
         }
+        if prev.1 == Point::default() && self.state.flag(CHAIN_USES_CHAIN_BIT) {
+            return self.state.note_zero_inner_placed();
+        }
+        self.note_measured_geometry(prev, (size, Point::default()), None);
         self.take_moved()
     }
 

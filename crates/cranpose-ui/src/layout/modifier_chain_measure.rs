@@ -296,10 +296,7 @@ impl LayoutBuilderState {
         let prev_geometry = (layout_state.size(), layout_state.content_offset());
         let runtime_state = if !has_children
             && !runtime_state.coordinator_chain.is_window_root()
-            && runtime_state
-                .coordinator_chain
-                .single_leaf_layout_node()
-                .is_some()
+            && runtime_state.coordinator_chain.may_have_single_leaf()
         {
             match self.try_measure_single_leaf(
                 (node_id, parts),
@@ -373,9 +370,25 @@ impl LayoutBuilderState {
         }
         Ok(Some(self.store_measurement(
             (node_id, parts),
+            prev_geometry.1,
             constraints,
             &measurement,
         )))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn measure_single_leaf_node(
+        &self,
+        node_id: NodeId,
+        leaf_node: &std::cell::RefCell<dyn ModifierNode>,
+        constraints: Constraints,
+        hold_request: LeafHoldRequest,
+    ) -> Option<LeafMeasure> {
+        let measure_leaf = ONE_LEAF_MEASURE.get().copied()?;
+        let borrowed = leaf_node.try_borrow().ok()?;
+        let _reading = self.context.measure_reads.reading(node_id);
+        measure_leaf(&*borrowed, constraints, hold_request)
     }
 
     fn try_measure_single_leaf<'a>(
@@ -385,13 +398,7 @@ impl LayoutBuilderState {
         prev_geometry: (Size, Point),
         constraints: Constraints,
     ) -> Result<MeasuredNode, std::cell::Ref<'a, LayoutRuntimeState>> {
-        let Some(measure_leaf) = ONE_LEAF_MEASURE.get().copied() else {
-            return Err(runtime_state);
-        };
-        let Some(leaf_node) = runtime_state.coordinator_chain.single_leaf_layout_node() else {
-            return Err(runtime_state);
-        };
-        let Ok(borrowed) = leaf_node.try_borrow() else {
+        let Some(single_leaf) = runtime_state.coordinator_chain.single_leaf() else {
             return Err(runtime_state);
         };
         let hold_request = match parts.cache().hold_demand(constraints) {
@@ -399,11 +406,18 @@ impl LayoutBuilderState {
             HoldDemand::Once => LeafHoldRequest::IfUnchanged,
             HoldDemand::Retry => LeafHoldRequest::Compute,
         };
-        let leaf = {
-            let _reading = self.context.measure_reads.reading(node_id);
-            measure_leaf(&*borrowed, constraints, hold_request)
+        let leaf = match single_leaf {
+            super::coordinator_node::SingleLeaf::TextSlab(handle) => {
+                let Ok(borrowed) = handle.try_borrow_node() else {
+                    return Err(runtime_state);
+                };
+                let _reading = self.context.measure_reads.reading(node_id);
+                Some(borrowed.measure_text_node_in(Some(&self.context), constraints, hold_request))
+            }
+            super::coordinator_node::SingleLeaf::Node(leaf_node) => {
+                self.measure_single_leaf_node(node_id, leaf_node, constraints, hold_request)
+            }
         };
-        drop(borrowed);
         let Some(leaf) = leaf else {
             return Err(runtime_state);
         };
@@ -417,7 +431,9 @@ impl LayoutBuilderState {
             layout_state.note_geometry_change(node_id, &self.context);
         }
         layout_state.set_size(Some(node_id), leaf.size, &self.context);
-        layout_state.set_content_offset(Some(node_id), Point::default());
+        if prev_geometry.1 != Point::default() {
+            layout_state.set_content_offset(Some(node_id), Point::default());
+        }
         let mut measured = MeasuredNode {
             size: leaf.size,
             offset: Point::default(),
@@ -441,12 +457,15 @@ impl LayoutBuilderState {
     fn store_measurement(
         &self,
         (node_id, parts): (NodeId, &LayoutParts),
+        prev_offset: Point,
         constraints: Constraints,
         measurement: &ModifierChainMeasurement,
     ) -> MeasuredNode {
         let (layout_state, cache) = (parts.layout_state(), parts.cache());
         layout_state.set_size(Some(node_id), measurement.size, &self.context);
-        layout_state.set_content_offset(Some(node_id), measurement.content_offset);
+        if prev_offset != measurement.content_offset {
+            layout_state.set_content_offset(Some(node_id), measurement.content_offset);
+        }
         let mut measured = measurement.measured_node();
         self.complete_lines(node_id, parts, &mut measured);
         cache.store_held_measurement(
@@ -498,16 +517,11 @@ impl LayoutBuilderState {
             ..
         } = parent;
         let _reading = self.context.measure_reads.reading(node_id);
-        let scope = crate::density::DensityMeasureScope::new(chain.density);
-        let child_list = ChildMeasurableList::new(child_states, self, ChildPass::Measure);
-        let children = child_list.measurables(&chain);
         let hold_demand = parent.parts.cache().hold_demand(constraints);
 
         if !chain.uses_chain {
             let mut measurement = self.measure_without_modifier_chain(
                 parent,
-                &scope,
-                children,
                 (chain, constraints, hold_demand),
                 placements,
             );
@@ -523,6 +537,10 @@ impl LayoutBuilderState {
             }
             return measurement;
         }
+
+        let scope = crate::density::DensityMeasureScope::new(chain.density);
+        let child_list = ChildMeasurableList::new(child_states, self, ChildPass::Measure);
+        let children = child_list.measurables(&chain);
 
         if runtime_state.coordinator_chain.is_direct() {
             return self.measure_through_direct_chain(
@@ -731,8 +749,6 @@ impl LayoutBuilderState {
     fn measure_without_modifier_chain(
         self: &Rc<Self>,
         parent: MeasuredParent<'_>,
-        scope: &crate::density::DensityMeasureScope,
-        children: Measurables<'_>,
         (chain, constraints, hold_demand): (ModifierChainInputs, Constraints, HoldDemand),
         placements: &mut Vec<Placement>,
     ) -> ModifierChainMeasurement {
@@ -752,13 +768,17 @@ impl LayoutBuilderState {
                 measured.outcome,
             )
         } else {
+            let scope = crate::density::DensityMeasureScope::new(chain.density);
+            let child_list =
+                ChildMeasurableList::new(parent.child_states, self, ChildPass::Measure);
+            let children = child_list.measurables(&chain);
             let runtime_state = parent.runtime_state;
             let policy = runtime_state.measure_policy();
             let mut hold = None;
             let measurement = if ask_hold == AskHold::Skip {
-                policy.measure_into(scope, children, constraints, placements)
+                policy.measure_into(&scope, children, constraints, placements)
             } else {
-                policy.measure_into_with_hold(scope, children, constraints, placements, &mut hold)
+                policy.measure_into_with_hold(&scope, children, constraints, placements, &mut hold)
             };
             let ignores_child_sizes =
                 policy_ignores_child_sizes(runtime_state, policy, children, constraints);
@@ -918,7 +938,7 @@ fn measure_through_general_chain(
     let local_leaf = !chain.window_root
         && children.is_empty()
         && parent.runtime_state.has_empty_measure_policy()
-        && coordinators.single_leaf_layout_node().is_some();
+        && coordinators.single_leaf().is_some();
     let mut frame = if local_leaf {
         CoordinatorFrame::new_local(policy, scope, children)
     } else {

@@ -31,17 +31,23 @@ impl ReturningTexts {
         }
     }
 
-    // Whether `hash` was put lately.
-    pub(super) fn contains(&self, hash: u64) -> bool {
-        self.hashes.contains(hash)
-    }
-
-    pub(super) fn put(&mut self, hash: u64) {
-        self.puts += 1;
-        if self.puts > self.hashes.slots() / 2 && self.hashes.slots() < self.most {
+    // Whether `hash` was put lately; if not, puts it in one lookup.
+    #[inline]
+    pub(super) fn seen_or_put(&mut self, hash: u64) -> bool {
+        if self.hashes.slots() < self.most && self.puts >= self.hashes.slots() / 2 {
+            if self.hashes.contains(hash) {
+                return true;
+            }
+            self.puts += 1;
             self.grow();
+            self.hashes.put(hash);
+            return false;
         }
-        self.hashes.put(hash);
+        if self.hashes.contains_or_put(hash) {
+            return true;
+        }
+        self.puts += 1;
+        false
     }
 
     // Out of line: a set grows a few times in an app's life.

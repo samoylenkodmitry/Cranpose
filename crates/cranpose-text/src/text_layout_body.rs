@@ -115,7 +115,6 @@ impl TextLayoutBody {
     #[inline]
     pub fn is_single_exact_content(&self, max_width: f32) -> bool {
         self.0.lines.is_single()
-            && self.0.follows_max()
             && self.0.content_width <= max_width
             && self.0.widest <= self.0.content_width
     }
@@ -125,10 +124,14 @@ impl TextLayoutBody {
     /// to infinity, and that has no width overflow under `(max_width, max_width)`.
     #[inline]
     pub fn is_single_exact_max(&self, max_width: f32) -> bool {
-        self.0.lines.is_single()
-            && self.0.follows_max()
-            && self.0.content_width <= max_width
-            && self.0.widest <= max_width
+        self.0.lines.is_single() && self.0.content_width <= max_width && self.0.widest <= max_width
+    }
+
+    /// Whether aligning this body with `align` keeps every line at its current
+    /// indent regardless of width.
+    #[inline]
+    pub fn keeps_aligned_at_indent(&self, align: TextAlign) -> bool {
+        self.0.keeps_aligned_at_indent(align)
     }
 
     /// The width the lines wrap at between `min_width` and `max_width`.
@@ -213,6 +216,9 @@ impl TextLayoutBody {
     /// Returns a body aligned for `target`, sharing this allocation when no
     /// line moves and cloning a fresh body when alignment shifts lines.
     pub fn aligned_at(&self, target: (f32, f32), align: TextAlign) -> Self {
+        if self.0.keeps_aligned_at_indent(align) {
+            return self.clone();
+        }
         let width = self.0.width_between(target.0, target.1);
         if !self.0.lines_move(width, align) {
             return self.clone();

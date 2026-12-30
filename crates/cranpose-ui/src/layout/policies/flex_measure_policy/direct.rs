@@ -1,7 +1,9 @@
 use std::rc::Rc;
 
 use cranpose_core::NodeId;
-use cranpose_ui_layout::{Constraints, ConstraintsHold, FlexParentData, Measurables, Placement};
+use cranpose_ui_layout::{
+    BoundRange, Constraints, ConstraintsHold, FlexParentData, Measurables, Placement,
+};
 
 use super::FlexMeasurePolicy;
 use crate::{
@@ -35,6 +37,11 @@ pub(crate) struct DirectFlexMeasurement {
 
 impl DirectFlexParent<'_> {
     #[inline]
+    fn flex_parent_data_if_present_of(&self, child: &LayoutParts) -> Option<FlexParentData> {
+        ChildMeasurableList::flex_parent_data_if_present_of(self.pass, child)
+    }
+
+    #[inline]
     fn flex_parent_data_of(&self, child: &LayoutParts) -> FlexParentData {
         ChildMeasurableList::flex_parent_data_of(self.pass, child)
     }
@@ -44,9 +51,7 @@ impl DirectFlexParent<'_> {
         let Some(size) = parts.measure_cached(self.pass, ChildPass::Measure, constraints) else {
             return ChildMeasurableList::unmeasured_child(self.pass, parts, ChildPass::Measure);
         };
-        let record = parts.record();
-        record.set_measured_this_pass(true);
-        Placeable::value(size.width, size.height, record.child_id())
+        Placeable::value(size.width, size.height, parts.record().child_id())
             .with_alignment_lines_from(lines_of_node)
     }
 
@@ -59,6 +64,14 @@ impl DirectFlexParent<'_> {
     }
 
     #[inline]
+    fn measured_max_ranges_of(&self, parts: &LayoutParts) -> Option<(BoundRange, BoundRange)> {
+        if !parts.record().measured_this_pass() {
+            return None;
+        }
+        parts.held_max_ranges()
+    }
+
+    #[inline]
     fn is_discarded(&self) -> bool {
         self.pass.has_child_error() || self.parent_parts.cache().revision() != self.start_revision
     }
@@ -66,14 +79,12 @@ impl DirectFlexParent<'_> {
     #[inline]
     fn place_child_parts(&self, child: &LayoutParts, x: f32, y: f32) {
         let record = child.record();
-        let offset = if record.measured_this_pass() {
-            child.cache().held_offset()
-        } else {
-            child.unplace(self.pass.context());
-            None
-        };
-        let Some(offset) = offset else {
-            record.settle(InParent::Nowhere, self.read_mask);
+        let Some(offset) = record
+            .measured_this_pass()
+            .then(|| child.cache().held_offset())
+            .flatten()
+        else {
+            self.place_unmeasured_child(child);
             return;
         };
         let child_id = record.child_id();
@@ -81,8 +92,18 @@ impl DirectFlexParent<'_> {
             x: x + offset.x,
             y: y + offset.y,
         };
-        child.place_at(self.parent_id, child_id, position, 0.0, self.pass.context());
+        child.place_at_zero_z(self.parent_id, child_id, position, self.pass.context());
         record.settle(InParent::Placed, self.read_mask);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn place_unmeasured_child(&self, child: &LayoutParts) {
+        let record = child.record();
+        if !record.measured_this_pass() {
+            child.unplace(self.pass.context());
+        }
+        record.settle(InParent::Nowhere, self.read_mask);
     }
 
     #[inline]
@@ -153,8 +174,17 @@ pub(super) trait FlexSource: Copy {
     }
 
     fn flex_parent_data(self, index: usize) -> FlexParentData;
+    #[inline]
+    fn flex_parent_data_if_present(self, index: usize) -> Option<FlexParentData> {
+        Some(self.flex_parent_data(index))
+    }
     fn measure(self, index: usize, constraints: Constraints) -> Placeable;
     fn measured_hold(self, index: usize) -> Option<(Size, ConstraintsHold)>;
+    #[inline]
+    fn measured_max_ranges(self, index: usize) -> Option<(BoundRange, BoundRange)> {
+        self.measured_hold(index)
+            .map(|(_, hold)| (hold.width.max, hold.height.max))
+    }
 }
 
 impl FlexSource for Measurables<'_> {
@@ -191,6 +221,12 @@ impl<'a, C: DirectFlexChildren<'a>> FlexSource for DirectFlexCursor<'a, C> {
     }
 
     #[inline]
+    fn flex_parent_data_if_present(self, index: usize) -> Option<FlexParentData> {
+        self.direct
+            .flex_parent_data_if_present_of(self.children.child(index))
+    }
+
+    #[inline]
     fn measure(self, index: usize, constraints: Constraints) -> Placeable {
         self.direct
             .measure_child_parts(self.children.child(index), constraints)
@@ -199,6 +235,12 @@ impl<'a, C: DirectFlexChildren<'a>> FlexSource for DirectFlexCursor<'a, C> {
     #[inline]
     fn measured_hold(self, index: usize) -> Option<(Size, ConstraintsHold)> {
         self.direct.measured_hold_of(self.children.child(index))
+    }
+
+    #[inline]
+    fn measured_max_ranges(self, index: usize) -> Option<(BoundRange, BoundRange)> {
+        self.direct
+            .measured_max_ranges_of(self.children.child(index))
     }
 }
 

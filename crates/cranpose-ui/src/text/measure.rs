@@ -89,6 +89,7 @@ pub(crate) struct TextService {
     // The layout bodies of texts that changed: a body whose lines no scene or
     // packet holds any more takes a new text in its storage.
     retired: RefCell<Retired<CachedBody>>,
+    has_retired_bodies: Cell<bool>,
     retired_strings: RefCell<Retired<Arc<RenderString>>>,
     // Short plain strings seen during initial node creation, shared across
     // repeated sibling texts without pinning steady-state dynamic updates.
@@ -107,6 +108,7 @@ impl TextService {
                 TEXT_INTRINSICS_CACHE_CAPACITY,
             )),
             retired: RefCell::new(Retired::new(RETIRED_LAYOUTS)),
+            has_retired_bodies: Cell::new(false),
             retired_strings: RefCell::new(Retired::new(RETIRED_STRINGS)),
             plain_strings: RefCell::new(ShortPlainInterner::new()),
         }
@@ -282,7 +284,9 @@ impl TextService {
 
     // Retires an uncached compact `TextLayoutBody` without retiring its text.
     pub(crate) fn retire_body_only(&self, body: TextLayoutBody) {
-        self.retired.borrow_mut().retire_layout(body);
+        let mut retired = self.retired.borrow_mut();
+        retired.retire_layout(body);
+        self.has_retired_bodies.set(!retired.is_empty());
     }
 
     // Retires an uncached compact `TextLayoutBody` and its replaced string for
@@ -310,9 +314,7 @@ impl TextService {
         match Rc::try_unwrap(layout) {
             Ok(mut free) => {
                 free.take_text();
-                self.retired
-                    .borrow_mut()
-                    .retire_layout(free.layout.into_body());
+                self.retire_body_only(free.layout.into_body());
                 false
             }
             Err(shared) => text.is_some_and(|text| Arc::ptr_eq(&shared.text, text)),
@@ -328,7 +330,7 @@ impl TextService {
         match entry {
             CachedEntry::Compact { body, .. } => {
                 if !body.shares_lines() {
-                    self.retired.borrow_mut().retire_layout(body);
+                    self.retire_body_only(body);
                 }
             }
             CachedEntry::Prepared(layout) => {
@@ -340,9 +342,7 @@ impl TextService {
                     self.retired_strings.borrow_mut().retire_render_string(text);
                 }
                 if !free.layout.shares_lines() {
-                    self.retired
-                        .borrow_mut()
-                        .retire_layout(free.layout.into_body());
+                    self.retire_body_only(free.layout.into_body());
                 }
             }
         }
@@ -390,10 +390,15 @@ impl TextService {
         frame: TextFrame,
         (units, shaped): (TextUnits, Option<&TextLayout>),
     ) -> Option<TextLayout> {
-        if shaped.is_some() {
+        if shaped.is_some() || !self.has_retired_bodies.get() {
             return None;
         }
-        let spare = self.retired.borrow_mut().free_layout()?;
+        let spare = {
+            let mut retired = self.retired.borrow_mut();
+            let spare = retired.free_layout();
+            self.has_retired_bodies.set(!retired.is_empty());
+            spare?
+        };
         let mut layout = TextLayout::from_owned_body(spare);
         self.layout_single_paragraph(text, style, frame, units, SingleLayoutOp::Into(&mut layout));
         Some(layout)
@@ -718,7 +723,11 @@ impl TextService {
         }
         self.layouts.borrow_mut().give_back(aged);
         self.intrinsics.borrow_mut().begin_pass(idle_passes, drop);
-        self.retired.borrow_mut().begin_pass(idle_passes);
+        {
+            let mut retired = self.retired.borrow_mut();
+            retired.begin_pass(idle_passes);
+            self.has_retired_bodies.set(!retired.is_empty());
+        }
         self.retired_strings.borrow_mut().begin_pass(idle_passes);
         self.plain_strings.borrow_mut().begin_pass();
         self.layouter.borrow_mut().begin_pass(headroom);
@@ -729,6 +738,7 @@ impl TextService {
     // rest.
     pub(crate) fn trim(&self) {
         self.retired.borrow_mut().clear();
+        self.has_retired_bodies.set(false);
         self.retired_strings.borrow_mut().clear();
         self.plain_strings.borrow_mut().clear();
         self.layouts.borrow_mut().rest();
@@ -887,24 +897,26 @@ pub(crate) fn prepare_shared(
 }
 
 // Like `prepare_shared`, returning a compact `TextLayoutBody` whenever the
-// frame needs no `PreparedTextLayout` wrapper allocation.
-pub(crate) fn prepare_shared_compact(
+// frame needs no `PreparedTextLayout` wrapper allocation, using an already
+// borrowed `AppContext`.
+pub(crate) fn prepare_shared_compact_in(
+    context: &crate::render_state::AppContext,
     text: &SharedText<'_>,
     frame: TextFrame,
     admission: CacheAdmission,
 ) -> PreparedLayout {
-    crate::render_state::with_text_service_and_host_density(|service, (scale, curve)| {
-        let units = TextUnits {
-            density: Density::with_curve(scale, curve),
-            factor: 1.0,
-        };
-        service.prepare_layout(
-            LayoutSource::Shared { text, shaped: None },
-            frame,
-            (units, admission),
-            LayoutForm::Compact,
-        )
-    })
+    context.text.pay_owed_pass();
+    let (scale, curve) = context.host_density_and_curve();
+    let units = TextUnits {
+        density: Density::with_curve(scale, curve),
+        factor: 1.0,
+    };
+    context.text.prepare_layout(
+        LayoutSource::Shared { text, shaped: None },
+        frame,
+        (units, admission),
+        LayoutForm::Compact,
+    )
 }
 
 /// The byte offset of the caret nearest to the point (`x`, `y`) of `text`

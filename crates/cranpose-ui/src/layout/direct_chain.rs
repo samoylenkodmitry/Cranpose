@@ -145,6 +145,9 @@ pub(super) struct DirectEntry {
     outer: Constraints,
     // What each link inside the outermost one was given.
     between: SmallVec<[Constraints; 3]>,
+    // Cached unpacked forms for `CoordinatorNodes::TwoDirect` so `leave` does
+    // not decode Q16 `DirectPair` twice.
+    pair_links: [(DirectLayoutKind, Words); 2],
     pub(super) inner: Constraints,
     density: f32,
     held: HeldLinks,
@@ -162,6 +165,10 @@ impl DirectEntry {
         let mut entry = Self {
             outer: constraints,
             between: SmallVec::new(),
+            pair_links: [
+                (DirectLayoutKind::Unsupported, [0; PLAIN_WORDS_MAX]),
+                (DirectLayoutKind::Unsupported, [0; PLAIN_WORDS_MAX]),
+            ],
             inner: constraints,
             density,
             held,
@@ -172,13 +179,13 @@ impl DirectEntry {
                 entry.enter(0, *kind, words, chain, leaf);
             }
             CoordinatorNodes::TwoDirect(pair) => {
-                for index in 0..2 {
-                    if index > 0 {
-                        entry.between.push(entry.inner);
-                    }
-                    let (kind, words) = pair.unpack(index);
-                    entry.enter(index, kind, &words, chain, leaf);
-                }
+                let (k0, w0) = pair.unpack(0);
+                entry.pair_links[0] = (k0, w0);
+                entry.enter(0, k0, &w0, chain, leaf);
+                entry.between.push(entry.inner);
+                let (k1, w1) = pair.unpack(1);
+                entry.pair_links[1] = (k1, w1);
+                entry.enter(1, k1, &w1, chain, leaf);
             }
             CoordinatorNodes::Many(slice) => {
                 for (index, node) in slice.iter().enumerate() {
@@ -319,22 +326,11 @@ impl DirectMeasure {
             }
             CoordinatorNodes::TwoDirect(pair) => {
                 let mid = entry.between.first().unwrap_or(&entry.outer);
-                for index in (0..2).rev() {
-                    let (outer, inner_constraints) = if index == 1 {
-                        (mid, inner)
-                    } else {
-                        (&entry.outer, mid)
-                    };
-                    let (kind, words) = pair.unpack(index);
-                    self.leave_link(
-                        (kind, &words),
-                        (outer, inner_constraints),
-                        (entry.held.asks(index), density),
-                    );
-                    if index == 1 {
-                        self.moved |= pair.inner_measured_size().replace(self.size) != self.size;
-                    }
-                }
+                let (k1, ref w1) = entry.pair_links[1];
+                self.leave_link((k1, w1), (mid, inner), (entry.held.asks(1), density));
+                self.moved |= pair.inner_measured_size().replace(self.size) != self.size;
+                let (k0, ref w0) = entry.pair_links[0];
+                self.leave_link((k0, w0), (&entry.outer, mid), (entry.held.asks(0), density));
             }
             CoordinatorNodes::Many(slice) => self.leave_many(slice, entry),
             _ => {}

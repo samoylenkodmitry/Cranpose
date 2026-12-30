@@ -252,6 +252,13 @@ impl LayoutChildMeasureState {
         self.set_flag(FLAG_HAS_MEASURED_CONSTRAINTS, value);
     }
 
+    #[inline]
+    fn mark_measured_this_pass(&self) {
+        self.revision_and_flags.set(
+            self.revision_and_flags.get() | FLAG_HAS_MEASURED_CONSTRAINTS | FLAG_MEASURED_THIS_PASS,
+        );
+    }
+
     // Ends the measure of the parent for the child, which stands at
     // `in_parent` from here on.
     #[inline]
@@ -520,6 +527,21 @@ impl LayoutParts {
         }
     }
 
+    #[inline]
+    pub(in crate::layout) fn place_at_zero_z(
+        &self,
+        parent_id: NodeId,
+        child_id: NodeId,
+        position: Point,
+        context: &AppContext,
+    ) {
+        let layout_state = self.layout_state();
+        layout_state.place(Some(child_id), position, Some(parent_id), context);
+        if layout_state.has_rare() {
+            layout_state.set_z_index(Some(child_id), 0.0);
+        }
+    }
+
     // Counts the child unplaced in this pass: its parent's last measure
     // neither measured nor placed it, so the scene drops what it drew.
     #[inline]
@@ -579,7 +601,7 @@ impl LayoutParts {
         if self.cache().is_clean_for_pass(pass.cache_floor) {
             if pass_kind == ChildPass::Measure {
                 if self.reuse_measurement(constraints) {
-                    self.record().set_has_measured_constraints(true);
+                    self.record().mark_measured_this_pass();
                     return Some(self.seen_size());
                 }
             } else if let Some(cached) = self.cached_measurement(constraints) {
@@ -602,6 +624,7 @@ impl LayoutParts {
         let cache = self.cache();
         let measures = pass_kind == ChildPass::Measure;
         let child_id = record.child_id();
+        let mut stored_direct = false;
         let result = if record.is_layout_node()
             && cache.is_direct_ready()
             && pass.measure_telemetry.is_none()
@@ -612,10 +635,12 @@ impl LayoutParts {
                         pass.cache_epoch,
                         crate::widgets::nodes::IntrinsicCache::Keep,
                     );
+                    stored_direct = true;
                     pass.measure_changed_layout_parts(child_id, self, constraints)
                 }
                 ChildMiss::Dirty if cache.is_plain_empty() => {
                     cache.set_epoch(pass.cache_epoch);
+                    stored_direct = true;
                     pass.measure_changed_layout_parts(child_id, self, constraints)
                 }
                 ChildMiss::Dirty if cache.is_stale_for_pass(pass.cache_floor) => {
@@ -623,6 +648,7 @@ impl LayoutParts {
                         pass.cache_epoch,
                         crate::widgets::nodes::IntrinsicCache::Drop,
                     );
+                    stored_direct = true;
                     pass.measure_changed_layout_parts(child_id, self, constraints)
                 }
                 ChildMiss::Dirty => {
@@ -644,10 +670,14 @@ impl LayoutParts {
         };
         match result {
             Ok(measured) => {
-                if measures && !cache.has_measurement() {
-                    self.store_kept_measurement(constraints);
+                if measures {
+                    if !stored_direct && !cache.has_measurement() {
+                        self.store_kept_measurement(constraints);
+                    }
+                    record.mark_measured_this_pass();
+                } else {
+                    record.set_has_measured_constraints(false);
                 }
-                record.set_has_measured_constraints(measures);
                 Some(measured.size)
             }
             Err(err) => {

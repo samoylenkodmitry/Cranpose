@@ -181,6 +181,20 @@ impl ChainState {
     }
 
     #[inline]
+    pub(super) fn note_zero_inner_placed(&self) -> bool {
+        let flags = self.flags.get();
+        if (flags & CHAIN_INNER_RARE_BIT) != 0 {
+            self.clear_rare_inner_size();
+        }
+        self.flags.set(
+            (flags & !(CHAIN_INNER_RARE_BIT | CHAIN_MOVED_BIT))
+                | CHAIN_INNER_ZERO_BIT
+                | CHAIN_PLACED_BIT,
+        );
+        (flags & CHAIN_MOVED_BIT) != 0
+    }
+
+    #[inline]
     pub(super) fn store_inner_size(&self, outer: Size, content_offset: Point, inner: Size) {
         if same_size_bits(inner, Size::default()) {
             if self.flag(CHAIN_INNER_RARE_BIT) {

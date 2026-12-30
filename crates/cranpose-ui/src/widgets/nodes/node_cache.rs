@@ -200,6 +200,7 @@ impl NodeCache {
     #[inline]
     fn apply_stored_bits(
         &self,
+        current_bits: u32,
         measured: &MeasuredNode,
         ignores_child_sizes: bool,
         hold_bits: u32,
@@ -222,9 +223,8 @@ impl NodeCache {
         } else {
             0
         };
-        self.update_bits(
-            clear,
-            (u32::from(flags) << FLAGS_SHIFT) | hold_bits | offset_bit,
+        self.revision_and_flags.set(
+            (current_bits & !clear) | (u32::from(flags) << FLAGS_SHIFT) | hold_bits | offset_bit,
         );
     }
 
@@ -583,10 +583,11 @@ impl NodeCache {
 
     #[inline]
     pub(crate) fn held_offset(&self) -> Option<Point> {
-        if self.flag(EMPTY_BIT) {
+        let bits = self.revision_and_flags.get();
+        if (bits & (u32::from(EMPTY_BIT) << FLAGS_SHIFT)) != 0 {
             return None;
         }
-        if (self.revision_and_flags.get() & HAS_NONZERO_OFFSET_BIT) == 0 {
+        if (bits & HAS_NONZERO_OFFSET_BIT) == 0 {
             return Some(Point::default());
         }
         Some(self.cold_seen().offset)
@@ -627,17 +628,23 @@ impl NodeCache {
     }
 
     // Writes `measured`, made under `constraints`, over the measurement
-    // before.
+    // before. Returns `true` when written inline without updating flags.
     #[inline]
     fn write(
         &self,
         constraints: Constraints,
         measured: &MeasuredNode,
         hold: Option<ConstraintsHold>,
-    ) {
+    ) -> bool {
         match MeasurementWords::of(constraints, measured, hold.as_ref()) {
-            Some(words) => self.words.set(words),
-            None => self.write_cold(constraints, measured, hold),
+            Some(words) => {
+                self.words.set(words);
+                true
+            }
+            None => {
+                self.write_cold(constraints, measured, hold);
+                false
+            }
         }
     }
 
@@ -826,6 +833,35 @@ impl NodeCache {
         Some((self.seen_size(size), self.hold(size)?))
     }
 
+    // The max-bound hold ranges of the last measurement, without building
+    // the min-bound ranges when a parent only intersects max bounds.
+    #[inline]
+    pub(crate) fn held_max_ranges(
+        &self,
+        size: Size,
+    ) -> Option<(
+        cranpose_ui_layout::BoundRange,
+        cranpose_ui_layout::BoundRange,
+    )> {
+        if !self.flag(HAS_MEASUREMENT_BIT) {
+            return None;
+        }
+        let words = self.words.get();
+        if !words.contents().has(Contents::ANY_HOLD) {
+            return None;
+        }
+        if words.contents().has(Contents::COLD_HOLD) {
+            let hold = self.cold_asked()?.hold?;
+            return Some((hold.width.max, hold.height.max));
+        }
+        let seen = if words.contents().has(Contents::COLD_SEEN) {
+            self.cold_seen().size
+        } else {
+            size
+        };
+        words.max_ranges(seen)
+    }
+
     // Stores `measured` for `constraints`. When the cache holds the same
     // measurement, its hold stays with it, as does whether it ignores its
     // children's sizes. `prev_size` is the node's own size before.
@@ -842,7 +878,7 @@ impl NodeCache {
             return;
         }
         self.write(constraints, &measured, None);
-        self.apply_stored_bits(&measured, false, 0, 0);
+        self.apply_stored_bits(self.revision_and_flags.get(), &measured, false, 0, 0);
     }
 
     // Keeps the measurement the cache holds, with its hold, for
@@ -881,8 +917,13 @@ impl NodeCache {
                 hold_bits |= CONSTRAINTS_MOVE_BIT;
             }
         }
-        self.write(constraints, measured, hold);
+        let current_bits = if self.write(constraints, measured, hold) {
+            bits
+        } else {
+            self.revision_and_flags.get()
+        };
         self.apply_stored_bits(
+            current_bits,
             measured,
             ignores_child_sizes,
             hold_bits,

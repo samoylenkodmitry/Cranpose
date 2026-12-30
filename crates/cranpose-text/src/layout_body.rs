@@ -566,8 +566,116 @@ impl LayoutBody {
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     #[inline]
-    pub(crate) fn set_single_face(&mut self, face: Typeface) {
-        self.first_face = Some(face);
+    pub(crate) fn from_short_ascii(prepared: crate::text_layouter::PreparedShortAscii) -> Self {
+        let hold = prepared.hold;
+        let (hold_bits, hold_extra) = if hold.min.to_bits() == f32::NEG_INFINITY.to_bits()
+            && hold.max.to_bits() == f32::INFINITY.to_bits()
+        {
+            (HOLD_ALL << HOLD_SHIFT, false)
+        } else if hold.min.to_bits() == prepared.widest.to_bits()
+            && hold.max.to_bits() == f32::INFINITY.to_bits()
+        {
+            (HOLD_FROM_WIDEST << HOLD_SHIFT, false)
+        } else {
+            (HOLD_EXTRA << HOLD_SHIFT, true)
+        };
+        let flags = hold_bits
+            | if prepared.follows_max {
+                FLAG_FOLLOWS_MAX
+            } else {
+                0
+            }
+            | if prepared.synthesized.italic {
+                FLAG_SYNTHESIZED_ITALIC
+            } else {
+                0
+            };
+        let ink_bits = match prepared.ink_reach {
+            InkReach::Within => 0,
+            InkReach::Lines => 1,
+            InkReach::Glyphs => 2,
+        };
+        let high = ink_bits
+            | META_HAS_GLYPHS
+            | if prepared.synthesizes {
+                META_SYNTHESIZES
+            } else {
+                0
+            };
+        let meta = u16::from_le_bytes([flags, high]);
+        let mut body = Self {
+            first_face: Some(prepared.typeface),
+            glyphs: prepared.glyphs,
+            lines: BodyLines::from_single(prepared.single, meta, crate::text_layout::next_id()),
+            glyph_reach: Rect::default(),
+            widest: prepared.widest,
+            height: prepared.height,
+            advance: prepared.advance,
+            content_width: prepared.content_width,
+        };
+        if hold_extra {
+            body.lines.extras_mut().hold = Some(hold);
+        }
+        if let Some(bold_size) = prepared.synthesized.bold_size {
+            body.lines.extras_mut().synthesized_bold = Some(bold_size);
+        }
+        let aligned = !matches!(
+            prepared.align,
+            TextAlign::Start | TextAlign::Left | TextAlign::Unspecified
+        );
+        if aligned {
+            body.align_lines(prepared.wrap, prepared.align);
+        }
+        body.finish_short_ascii_reach(
+            prepared.ink_reach,
+            prepared.widest,
+            prepared.band_past_y_h,
+            aligned,
+        );
+        body
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    fn finish_short_ascii_reach(
+        &mut self,
+        ink_reach: InkReach,
+        widest: f32,
+        band_past_y_h: Option<(f32, f32)>,
+        aligned: bool,
+    ) {
+        let lines_rect = |body: &Self| {
+            let (left, width) = if aligned {
+                let (left, right) = body.lines_reach();
+                (left, right - left)
+            } else {
+                (0.0, widest)
+            };
+            Rect {
+                x: left,
+                y: 0.0,
+                width,
+                height: 0.0,
+            }
+        };
+        match ink_reach {
+            InkReach::Within => {
+                self.glyph_reach = lines_rect(self);
+            }
+            InkReach::Lines => {
+                let lines = lines_rect(self);
+                self.glyph_reach = match band_past_y_h {
+                    Some((y, band_height)) => lines.union(Rect {
+                        x: lines.x,
+                        y,
+                        width: lines.width,
+                        height: band_height,
+                    }),
+                    None => lines,
+                };
+            }
+            InkReach::Glyphs => crate::text_layout::update_glyph_reach(self, InkReach::Glyphs),
+        }
     }
 
     pub(crate) fn set_faces(&mut self, faces: SmallOneWord<Typeface>) {
@@ -697,6 +805,17 @@ impl LayoutBody {
     #[inline(never)]
     fn give_back_spilled_room(&mut self) {
         self.lines.give_back_room();
+    }
+
+    // Whether `align` places every line at its indent and the lines are
+    // already positioned at their indent, so aligning at any width is a no-op.
+    #[inline]
+    pub(crate) fn keeps_aligned_at_indent(&self, align: TextAlign) -> bool {
+        self.flags() & (FLAG_RTL | FLAG_LINES_ALIGN_APART | FLAG_OFF_INDENT) == 0
+            && matches!(
+                align,
+                TextAlign::Start | TextAlign::Left | TextAlign::Unspecified
+            )
     }
 
     // Whether `align` places every line at its indent whatever the width:

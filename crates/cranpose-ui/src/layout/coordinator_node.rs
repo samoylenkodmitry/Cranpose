@@ -480,6 +480,11 @@ impl<'a> LinkNodes<'a> {
     }
 }
 
+pub(super) enum SingleLeaf<'a> {
+    TextSlab(&'a TextSlabHandle),
+    Node(&'a RefCell<dyn cranpose_foundation::ModifierNode>),
+}
+
 // The coordinators of a chain, in its order. One coordinator (flattened from
 // `Source`, using `LayoutCells::content_offset` instead of duplicating it) or
 // a compact pair of direct plain modifiers sits inline in 24 B with no heap
@@ -597,12 +602,18 @@ impl CoordinatorNodes {
     }
 
     #[inline]
-    pub(super) fn single_leaf_layout_node(
-        &self,
-    ) -> Option<&RefCell<dyn cranpose_foundation::ModifierNode>> {
+    pub(super) fn may_have_single_leaf(&self) -> bool {
+        matches!(
+            self,
+            Self::OneTextSlab(_) | Self::OneNode { .. } | Self::Many(_)
+        )
+    }
+
+    #[inline]
+    pub(super) fn single_leaf(&self) -> Option<SingleLeaf<'_>> {
         match self {
-            Self::OneNode { node, .. } => Some(node),
-            Self::OneTextSlab(handle) => Some(handle.slot_cell()),
+            Self::OneTextSlab(handle) => Some(SingleLeaf::TextSlab(handle)),
+            Self::OneNode { node, .. } => Some(SingleLeaf::Node(node)),
             Self::Many(nodes) => {
                 let (last, leading) = nodes.split_last()?;
                 let Source::Node { node, .. } = &last.source else {
@@ -611,7 +622,7 @@ impl CoordinatorNodes {
                 leading
                     .iter()
                     .all(|entry| matches!(entry.source, Source::PassThrough(_)))
-                    .then_some(&**node)
+                    .then_some(SingleLeaf::Node(&**node))
             }
             _ => None,
         }

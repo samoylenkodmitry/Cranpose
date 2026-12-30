@@ -1,6 +1,6 @@
 use cranpose_ui_layout::{BoundRange, HeldIntrinsic, IntrinsicKind};
 
-use super::{LayoutStamp, TextBounds, TextModifierNode, intrinsic_width};
+use super::{LayoutStamp, TextBounds, TextModifierNode, cache::StoreMode, intrinsic_width};
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -28,11 +28,11 @@ impl TextModifierNode {
                     if let Some(size) = cache.size_in(bounds, now) {
                         return (size, None);
                     }
-                    self.lay_out(cache, bounds, now);
+                    let measured = self.lay_out(None, cache, bounds, now, StoreMode::Unmeasured);
                     if let Some((size, range)) = cache.find_kept(bounds, now) {
                         return (size, Some(range));
                     }
-                    (cache.latest_size(now).unwrap_or_default(), None)
+                    (measured.size, None)
                 });
                 let height = self.pixel_size(size).height;
                 // `intrinsic_width` maps non-positive widths to `INFINITY`; if

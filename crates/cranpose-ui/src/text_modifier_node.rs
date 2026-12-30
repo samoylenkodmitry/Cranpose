@@ -59,6 +59,8 @@ impl std::fmt::Debug for TextModifierNode {
 mod cache;
 #[path = "text_modifier_node/element.rs"]
 mod element;
+#[path = "text_modifier_node/hold.rs"]
+mod hold;
 #[path = "text_modifier_node/intrinsics.rs"]
 mod intrinsics;
 #[path = "text_modifier_node/packed_state.rs"]
@@ -67,7 +69,10 @@ mod packed_state;
 mod slab;
 #[path = "text_modifier_node/update.rs"]
 mod update;
-use cache::{LayoutStamp, MeasuredEntry, TextBounds, TextLayoutCache};
+use cache::{
+    CachedTextMeasure, HoldLookup, LayoutStamp, MeasuredEntry, StoreMode, TextBounds,
+    TextLayoutCache,
+};
 pub use element::TextModifierElement;
 pub(crate) use element::{RecentTextStyles, shared_text_style};
 use packed_state::{
@@ -319,29 +324,72 @@ impl TextModifierNode {
         }
     }
 
-    // Lays the text out in `bounds`, whose layout the cache holds first then:
-    // inline in `OneBody` when a single compact body suffices, else promoted
-    // into `Many`. Out of line: most asks find a layout held.
+    // Lays the text out in `bounds`, returning its size, alignment lines, and
+    // optional kept width range directly when the compact inline slot is
+    // filled. Out of line: most asks find a layout held.
     #[inline(never)]
-    fn lay_out(&self, cache: &mut TextLayoutCache, bounds: TextBounds, now: LayoutStamp) {
+    fn lay_out(
+        &self,
+        context: Option<&crate::render_state::AppContext>,
+        cache: &mut TextLayoutCache,
+        bounds: TextBounds,
+        now: LayoutStamp,
+        mode: StoreMode,
+    ) -> CachedTextMeasure {
         if let Some(slot) = cache.inline_slot(bounds, now) {
             let rare = cache.rare();
             let text = self.shared_text(cache);
-            match crate::text::measure::prepare_shared_compact(
-                &text,
-                self.frame_with_rare(bounds, rare),
-                self.admission(),
-            ) {
+            let frame = self.frame_with_rare(bounds, rare);
+            let admission = self.admission();
+            let owned;
+            let ctx = match context {
+                Some(ctx) => ctx,
+                None => {
+                    owned = crate::render_state::require_current_app_context("text service access");
+                    &owned
+                }
+            };
+            match crate::text::measure::prepare_shared_compact_in(ctx, &text, frame, admission) {
                 crate::text::measure::PreparedLayout::Compact(body) => {
-                    cache.set_one_body(slot, bounds.widths.1, body);
+                    return cache.set_one_body(slot, bounds, body, mode);
                 }
                 crate::text::measure::PreparedLayout::Prepared(prepared) => {
                     cache.push_front_prepared(bounds.widths.0, now, prepared);
                 }
             }
-            return;
+        } else {
+            self.lay_out_many(cache, bounds, now);
         }
-        self.lay_out_many(cache, bounds, now);
+        Self::finish_many_lay_out(cache, bounds, now, mode)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_many_lay_out(
+        cache: &mut TextLayoutCache,
+        bounds: TextBounds,
+        now: LayoutStamp,
+        mode: StoreMode,
+    ) -> CachedTextMeasure {
+        match mode {
+            StoreMode::Unmeasured => CachedTextMeasure {
+                size: cache.latest_size(now).unwrap_or_default(),
+                alignment_lines: cranpose_ui_layout::AlignmentLines::default(),
+                kept: None,
+            },
+            StoreMode::Measured(lookup) => {
+                let (size, alignment_lines) = cache.measure_latest();
+                let kept = match lookup {
+                    HoldLookup::Find => cache.find_kept(bounds, now),
+                    HoldLookup::Skip => None,
+                };
+                CachedTextMeasure {
+                    size,
+                    alignment_lines,
+                    kept,
+                }
+            }
+        }
     }
 
     #[cold]
@@ -382,25 +430,19 @@ impl TextModifierNode {
     }
 
     #[inline]
-    fn measure_cached_layout(&self, bounds: TextBounds, lookup: HoldLookup) -> CachedTextMeasure {
-        let now = LayoutStamp::now();
+    fn measure_cached_layout(
+        &self,
+        context: Option<&crate::render_state::AppContext>,
+        bounds: TextBounds,
+        lookup: HoldLookup,
+    ) -> CachedTextMeasure {
+        let now = context.map_or_else(LayoutStamp::now, LayoutStamp::of_context);
         let align = self.style.paragraph_style.text_align;
         self.with_cache_mut(|cache| {
-            let (size, alignment_lines) =
-                if let Some(measured) = cache.measure_in(bounds, now, align) {
-                    measured
-                } else {
-                    self.lay_out(cache, bounds, now);
-                    cache.measure_latest()
-                };
-            let kept = match lookup {
-                HoldLookup::Find => cache.find_kept(bounds, now),
-                HoldLookup::Skip => None,
-            };
-            CachedTextMeasure {
-                size,
-                alignment_lines,
-                kept,
+            if let Some(measured) = cache.measure_in_cached(bounds, now, align, lookup) {
+                measured
+            } else {
+                self.lay_out(context, cache, bounds, now, StoreMode::Measured(lookup))
             }
         })
     }
@@ -410,27 +452,47 @@ impl TextModifierNode {
         constraints: Constraints,
         hold: LeafHoldRequest,
     ) -> LeafMeasure {
+        self.measure_text_node_in(None, constraints, hold)
+    }
+
+    pub(crate) fn measure_text_node_in(
+        &self,
+        context: Option<&crate::render_state::AppContext>,
+        constraints: Constraints,
+        hold: LeafHoldRequest,
+    ) -> LeafMeasure {
         let lookup = match hold {
             LeafHoldRequest::Skip => HoldLookup::Skip,
-            LeafHoldRequest::IfUnchanged => {
-                if self.take_changed() {
-                    HoldLookup::Skip
-                } else {
-                    HoldLookup::Find
-                }
-            }
+            LeafHoldRequest::IfUnchanged if self.take_changed() => HoldLookup::Skip,
+            LeafHoldRequest::IfUnchanged => HoldLookup::Find,
             LeafHoldRequest::Compute => {
                 let _: bool = self.take_changed();
                 HoldLookup::Find
             }
         };
         let bounds = self.bounds(constraints);
-        let measured = self.measure_cached_layout(bounds, lookup);
+        let measured = self.measure_cached_layout(context, bounds, lookup);
         let density_px = self.density_px();
-        let size = fit_text_size(measured.size, constraints, density_px);
-        let hold = measured
-            .kept
-            .and_then(|kept| text_constraints_hold(constraints, bounds, size, kept, density_px));
+        let (width, ceiled_w) = hold::fit_text_axis(
+            measured.size.width,
+            constraints.min_width,
+            constraints.max_width,
+            density_px,
+        );
+        let (height, ceiled_h) = hold::fit_text_axis(
+            measured.size.height,
+            constraints.min_height,
+            constraints.max_height,
+            density_px,
+        );
+        let size = Size { width, height };
+        let hold = measured.kept.and_then(|kept| {
+            let ceiled = (
+                ceiled_w.filter(|_| kept.0.width.to_bits() == measured.size.width.to_bits()),
+                ceiled_h.filter(|_| kept.0.height.to_bits() == measured.size.height.to_bits()),
+            );
+            hold::text_constraints_hold(constraints, bounds, size, kept, density_px, ceiled)
+        });
         LeafMeasure {
             size,
             alignment_lines: measured.alignment_lines,
@@ -493,9 +555,17 @@ impl TextModifierNode {
             return false;
         };
         let align = self.style.paragraph_style.text_align;
-        if cache.measure_in(bounds, now, align).is_none() {
-            self.lay_out(cache, bounds, now);
-            cache.mark_latest_measured();
+        if cache
+            .measure_in_cached(bounds, now, align, HoldLookup::Skip)
+            .is_none()
+        {
+            let _: CachedTextMeasure = self.lay_out(
+                None,
+                cache,
+                bounds,
+                now,
+                StoreMode::Measured(HoldLookup::Skip),
+            );
         }
         true
     }
@@ -736,8 +806,8 @@ impl TextModifierNode {
             if let Some(size) = cache.size_in(bounds, now) {
                 return size;
             }
-            self.lay_out(cache, bounds, now);
-            cache.latest_size(now).unwrap_or_default()
+            self.lay_out(None, cache, bounds, now, StoreMode::Unmeasured)
+                .size
         })
     }
 
@@ -745,80 +815,6 @@ impl TextModifierNode {
         self.pixel_size(self.measure_text_content((0.0, intrinsic_width(width))))
             .height
     }
-}
-
-struct CachedTextMeasure {
-    size: Size,
-    alignment_lines: cranpose_ui_layout::AlignmentLines,
-    kept: Option<(Size, cranpose_ui_layout::BoundRange)>,
-}
-
-#[inline]
-fn fit_text_size(text_size: Size, constraints: Constraints, density_px: f32) -> Size {
-    // A length at the max or past it stays there however it rounds up.
-    let fit = |text: f32, min: f32, max: f32| {
-        if text >= max {
-            max
-        } else {
-            cranpose_ui_layout::ceil_to_grid(text, density_px).clamp(min, max)
-        }
-    };
-    Size {
-        width: fit(
-            text_size.width,
-            constraints.min_width,
-            constraints.max_width,
-        ),
-        height: fit(
-            text_size.height,
-            constraints.min_height,
-            constraints.max_height,
-        ),
-    }
-}
-
-fn text_constraints_hold(
-    constraints: Constraints,
-    bounds: TextBounds,
-    size: Size,
-    (text_size, max_widths): (Size, cranpose_ui_layout::BoundRange),
-    density_px: f32,
-) -> Option<cranpose_ui_layout::ConstraintsHold> {
-    // Constraints that neither end the measured size cut leave the text
-    // its own; at an end of theirs the size may be cut.
-    let own = |size: f32, text: f32, (min, max): (f32, f32)| {
-        (min < size && size < max)
-            || size.to_bits() == cranpose_ui_layout::ceil_to_grid(text, density_px).to_bits()
-    };
-    if !own(size.width, text_size.width, bounds.widths)
-        || !own(
-            size.height,
-            text_size.height,
-            (constraints.min_height, constraints.max_height),
-        )
-    {
-        return None;
-    }
-    let mut height = cranpose_ui_layout::AxisHold::sized(size.height);
-    // A text that scales down fits the max height it was given.
-    if bounds.max_height.is_finite() {
-        height.max = height
-            .max
-            .intersect(cranpose_ui_layout::BoundRange::exactly(bounds.max_height))?;
-    }
-    Some(cranpose_ui_layout::ConstraintsHold {
-        width: cranpose_ui_layout::AxisHold {
-            min: cranpose_ui_layout::BoundRange::exactly(constraints.min_width),
-            max: cranpose_ui_layout::BoundRange::from(size.width).intersect(max_widths)?,
-        },
-        height,
-    })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HoldLookup {
-    Skip,
-    Find,
 }
 
 impl Drop for TextModifierNode {
@@ -887,7 +883,14 @@ impl LayoutModifierNode for TextModifierNode {
         }
         let bounds = self.bounds(constraints);
         let kept = self.cached_widths(bounds)?;
-        text_constraints_hold(constraints, bounds, size, kept, self.density_px())
+        hold::text_constraints_hold(
+            constraints,
+            bounds,
+            size,
+            kept,
+            self.density_px(),
+            (None, None),
+        )
     }
 
     fn measure(

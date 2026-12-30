@@ -71,7 +71,7 @@ impl LayoutCells {
     }
 
     #[inline]
-    fn has_rare(&self) -> bool {
+    pub(crate) fn has_rare(&self) -> bool {
         (self.state.get() & STATE_RARE_CELLS_BIT) != 0
     }
 
@@ -291,6 +291,15 @@ impl LayoutCells {
         context: &AppContext,
     ) {
         let current = self.state.get();
+        if current == 0 {
+            self.position.set(position);
+            self.state.set(STATE_PLACED_BIT);
+            if let Some(id) = node_id {
+                context.semantics_layout.record(id);
+                self.note_geometry_change(id, context);
+            }
+            return;
+        }
         let was_placed = (current & STATE_PLACED_BIT) != 0;
         // A node the running pass cleared while it was placed changes
         // nothing the scene draws by being placed again, and its clear

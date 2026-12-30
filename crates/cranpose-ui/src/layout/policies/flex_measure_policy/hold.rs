@@ -1,7 +1,9 @@
 use cranpose_ui_layout::{Axis, AxisHold, BoundRange, Constraints, ConstraintsHold};
 
 use super::{FlexMeasurePolicy, direct::FlexSource};
-use crate::layout::policies::empty_measure_policy::empty_layout_hold;
+use crate::layout::policies::{
+    empty_measure_policy::empty_layout_hold, spare_flex_lists::FlexMeasuredChild,
+};
 
 // The parent main-axis max range over which a held child keeps its size
 // after `fixed_space` taken by the children before it, with `spacing`
@@ -26,11 +28,111 @@ fn child_main_range(
         .intersect(BoundRange::from(fixed_space + child_main + spacing))
 }
 
+struct HoldAccum {
+    main: BoundRange,
+    cross: BoundRange,
+    fixed_space: f32,
+}
+
+impl HoldAccum {
+    fn new() -> Self {
+        Self {
+            main: BoundRange::ANY,
+            cross: BoundRange::ANY,
+            fixed_space: 0.0,
+        }
+    }
+
+    fn step(
+        &mut self,
+        axis: Axis,
+        (max_w, max_h): (BoundRange, BoundRange),
+        (max_main, child_main): (f32, f32),
+        (spacing, spacing_after): (f32, f32),
+    ) -> bool {
+        let (main_max, cross_max) = match axis {
+            Axis::Horizontal => (max_w, max_h),
+            Axis::Vertical => (max_h, max_w),
+        };
+        let Some(range) = child_main_range(
+            main_max,
+            max_main,
+            self.fixed_space,
+            child_main,
+            spacing_after,
+        ) else {
+            return false;
+        };
+        let Some(main) = self.main.intersect(range) else {
+            return false;
+        };
+        let Some(cross) = self.cross.intersect(cross_max) else {
+            return false;
+        };
+        self.main = main;
+        self.cross = cross;
+        self.fixed_space += child_main + spacing;
+        true
+    }
+
+    fn finish(
+        self,
+        policy: &FlexMeasurePolicy,
+        size: crate::modifier::Size,
+    ) -> Option<ConstraintsHold> {
+        let size_main = policy.get_main_axis_size(size.width, size.height);
+        let size_cross = policy.get_cross_axis_size(size.width, size.height);
+        let main = AxisHold {
+            min: BoundRange::up_to(size_main),
+            max: self.main.intersect(BoundRange::from(size_main))?,
+        };
+        let cross = AxisHold {
+            min: BoundRange::up_to(size_cross),
+            max: self.cross.intersect(BoundRange::from(size_cross))?,
+        };
+        Some(match policy.axis {
+            Axis::Horizontal => ConstraintsHold {
+                width: main,
+                height: cross,
+            },
+            Axis::Vertical => ConstraintsHold {
+                width: cross,
+                height: main,
+            },
+        })
+    }
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "flex measurement hold lives in hold.rs"
 )]
 impl FlexMeasurePolicy {
+    pub(super) fn measure_hold_for_unweighted<S: FlexSource>(
+        &self,
+        measurables: S,
+        children: &[FlexMeasuredChild],
+        max_main: f32,
+        spacing: f32,
+        size: crate::modifier::Size,
+    ) -> Option<ConstraintsHold> {
+        let mut accum = HoldAccum::new();
+        let last = children.len().saturating_sub(1);
+        for (index, child) in children.iter().enumerate() {
+            let max_ranges = measurables.measured_max_ranges(index)?;
+            let spacing_after = if index < last { spacing } else { 0.0 };
+            if !accum.step(
+                self.axis,
+                max_ranges,
+                (max_main, child.main),
+                (spacing, spacing_after),
+            ) {
+                return None;
+            }
+        }
+        accum.finish(self, size)
+    }
+
     pub(super) fn measure_hold_for<S: FlexSource>(
         &self,
         measurables: S,
@@ -42,31 +144,26 @@ impl FlexMeasurePolicy {
         }
         let (_, max_main, _, _) = self.get_axis_constraints(constraints);
         let spacing = self.spacing();
-        let mut main = BoundRange::ANY;
-        let mut cross = BoundRange::ANY;
-        let mut fixed_space = 0.0_f32;
+        let mut accum = HoldAccum::new();
         let mut total_main = 0.0_f32;
         let mut cross_size = 0.0_f32;
         let count = measurables.len();
+        let last = count.saturating_sub(1);
         for index in 0..count {
             if measurables.flex_parent_data(index).has_weight() {
                 return None;
             }
             let (child, hold) = measurables.measured_hold(index)?;
-            let (main_hold, cross_hold) = match self.axis {
-                Axis::Horizontal => (hold.width, hold.height),
-                Axis::Vertical => (hold.height, hold.width),
-            };
             let child_main = self.get_main_axis_size(child.width, child.height);
-            main = main.intersect(child_main_range(
-                main_hold.max,
-                max_main,
-                fixed_space,
-                child_main,
-                spacing,
-            )?)?;
-            cross = cross.intersect(cross_hold.max)?;
-            fixed_space += child_main + spacing;
+            let spacing_after = if index < last { spacing } else { 0.0 };
+            if !accum.step(
+                self.axis,
+                (hold.width.max, hold.height.max),
+                (max_main, child_main),
+                (spacing, spacing_after),
+            ) {
+                return None;
+            }
             total_main += child_main;
             cross_size = cross_size.max(self.get_cross_axis_size(child.width, child.height));
         }
@@ -74,26 +171,17 @@ impl FlexMeasurePolicy {
         let size_main = self.get_main_axis_size(size.width, size.height);
         let size_cross = self.get_cross_axis_size(size.width, size.height);
         // Bounds that cut or stretched the layout size it from themselves.
-        if size_main != total_main || size_cross != cross_size {
+        let actual = crate::modifier::Size {
+            width: size_main,
+            height: size_cross,
+        };
+        let natural = crate::modifier::Size {
+            width: total_main,
+            height: cross_size,
+        };
+        if actual != natural {
             return None;
         }
-        let main = AxisHold {
-            min: BoundRange::up_to(size_main),
-            max: main.intersect(BoundRange::from(size_main))?,
-        };
-        let cross = AxisHold {
-            min: BoundRange::up_to(size_cross),
-            max: cross.intersect(BoundRange::from(size_cross))?,
-        };
-        Some(match self.axis {
-            Axis::Horizontal => ConstraintsHold {
-                width: main,
-                height: cross,
-            },
-            Axis::Vertical => ConstraintsHold {
-                width: cross,
-                height: main,
-            },
-        })
+        accum.finish(self, size)
     }
 }
