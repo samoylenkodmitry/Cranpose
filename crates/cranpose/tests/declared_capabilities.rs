@@ -51,6 +51,7 @@ constants!(
     PictureInPicture PICTURE_IN_PICTURE,
     PlaneTracking PLANE_TRACKING,
     ScreenCapture SCREEN_CAPTURE,
+    SpeechRecognition SPEECH_RECOGNITION,
     Update UPDATE,
     Wearable WEARABLE,
 );

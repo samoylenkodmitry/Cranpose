@@ -384,3 +384,35 @@ fn call_ui_declares_manage_own_calls_and_emits_service_entry() {
     assert!(json(&call_ui).contains("{ \"name\": \"call-ui\", \"reason\": null }"));
     assert!(rust_source(&call_ui).contains("Use::call_ui(),"));
 }
+
+const SPEECH: [Use; 1] = [Use::speech_recognition(
+    "Dictates search queries and messages.",
+)];
+
+#[test]
+fn speech_recognition_declares_record_audio_and_apple_usage_description() {
+    let speech = Capabilities {
+        uses: &SPEECH,
+        demands: &[],
+        opens: &[],
+        links: &[],
+    };
+    assert_eq!(
+        android_permissions(&speech),
+        vec!["android.permission.RECORD_AUDIO"]
+    );
+    assert_eq!(
+        Service::SpeechRecognition.apple_key(),
+        Some("NSSpeechRecognitionUsageDescription")
+    );
+    let usage = apple_usage(&speech);
+    assert!(
+        usage.contains(
+            "\t<key>NSSpeechRecognitionUsageDescription</key>\n\t<string>Dictates search queries and messages.</string>"
+        ),
+        "{usage}"
+    );
+    assert!(json(&speech).contains("\"speech-recognition\""));
+    assert!(rust_source(&speech).contains("Use::speech_recognition(\"Dictates search"));
+    assert!(!apple_usage(&NONE).contains("NSSpeechRecognitionUsageDescription"));
+}

@@ -131,6 +131,7 @@ ignores:
   - crates/cranpose/src/apple/network.rs
   - crates/cranpose/src/apple/passkeys.rs
   - crates/cranpose/src/apple/screen_capture.rs
+  - crates/cranpose/src/apple/speech.rs
   - crates/cranpose/src/apple/now_playing.rs
   - crates/cranpose/src/android/media_session.rs
   - crates/cranpose/src/android/player_display.rs

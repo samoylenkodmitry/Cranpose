@@ -15,6 +15,7 @@ pub mod media_element;
 pub(crate) mod notifier;
 pub(crate) mod passkeys;
 pub(crate) mod share_sheet;
+pub(crate) mod speech;
 
 // What these parts keep between two calls, on the page's one thread.
 pub(crate) struct PageState {

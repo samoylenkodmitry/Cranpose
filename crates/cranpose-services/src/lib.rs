@@ -85,6 +85,7 @@ pub mod screen_privacy;
 pub mod screens;
 pub mod share_sheet;
 pub mod sockets;
+pub mod speech;
 #[cfg(feature = "storage-space")]
 pub mod storage;
 pub mod system_bars;
@@ -490,6 +491,13 @@ pub use sockets::{
     DnsLookup, DnsLookupHandle, SocketError, SocketProvider, SocketProviderRef, TcpConnection,
     TcpStreamHandle, UdpSocket, UdpSocketHandle, clear_platform_sockets, set_platform_sockets,
     sockets,
+};
+pub use speech::{
+    SpeechAvailability, SpeechBackend, SpeechBackendRef, SpeechError, SpeechEvent, SpeechObserver,
+    SpeechOnDevicePreference, SpeechPartialMode, SpeechRequest, cancel_speech_recognition,
+    clear_platform_speech, drain_speech_events, observe_speech_events, publish_speech_event,
+    rememberSpeechEvents, set_platform_speech, speech_availability, speech_supported,
+    start_speech_recognition, stop_speech_recognition,
 };
 #[cfg(feature = "storage-space")]
 pub use storage::{StorageSpace, StorageSpaceRef, available_storage, set_platform_storage_space};

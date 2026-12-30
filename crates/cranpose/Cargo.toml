@@ -329,6 +329,21 @@ call-ui = [
     "dep:block2",
     "dep:dispatch2",
 ]
+# Speech-to-text dictation via Apple's Speech framework on iOS/macOS and WinRT
+# SpeechRecognizer on Windows, behind `cranpose_services::speech`. Off by
+# default because Apple builds link Speech.framework and AVFAudio. Android uses
+# `Use::speech_recognition(...)`, web uses the browser Web Speech API lazily,
+# and elsewhere it compiles away.
+speech = [
+    "dep:objc2-speech",
+    "dep:objc2-avf-audio",
+    "dep:objc2",
+    "dep:objc2-foundation",
+    "dep:block2",
+    "dep:dispatch2",
+    "windows?/Media_SpeechRecognition",
+    "windows?/Globalization",
+]
 # The rotation of an iPhone from Core Motion, behind
 # `cranpose_services::device_motion`. Off by default because it links
 # CoreMotion. Reading device motion asks the person for nothing and needs no
@@ -694,6 +709,18 @@ objc2-call-kit = { version = "0.3.2", default-features = false, optional = true,
     "block2",
     "dispatch2",
 ] }
+# Speech recognition (`apple::speech`), under `speech`.
+objc2-speech = { version = "0.3.2", default-features = false, optional = true, features = [
+    "std",
+    "block2",
+    "objc2-avf-audio",
+    "SFSpeechRecognizer",
+    "SFSpeechRecognitionRequest",
+    "SFSpeechRecognitionResult",
+    "SFSpeechRecognitionTask",
+    "SFSpeechRecognitionTaskHint",
+    "SFTranscription",
+] }
 # The decoded pictures that `PlayerSurface` draws (`apple::nv12_converter`): the IOSurface
 # of a picture's planes becomes Metal textures that wgpu samples. The versions wgpu-hal
 # already resolves.
@@ -784,6 +811,17 @@ objc2-quartz-core = { version = "0.3", default-features = false, optional = true
 objc2 = { version = "0.6", optional = true }
 block2 = { version = "0.6", optional = true }
 dispatch2 = { version = "0.3", optional = true }
+objc2-avf-audio = { version = "0.3.2", default-features = false, optional = true, features = [
+    "std",
+    "block2",
+    "AVAudioBuffer",
+    "AVAudioEngine",
+    "AVAudioFormat",
+    "AVAudioIONode",
+    "AVAudioNode",
+    "AVAudioTime",
+    "AVAudioTypes",
+] }
 objc2-av-foundation = { version = "0.3", default-features = false, optional = true, features = [
     "dispatch2",
     "std",
@@ -1018,9 +1056,16 @@ objc2-user-notifications = { version = "0.3", default-features = false, optional
 objc2-avf-audio = { version = "0.3.2", default-features = false, optional = true, features = [
     "std",
     "block2",
+    "AVAudioBuffer",
+    "AVAudioEngine",
+    "AVAudioFormat",
+    "AVAudioIONode",
+    "AVAudioNode",
     "AVAudioSession",
     "AVAudioSessionRoute",
     "AVAudioSessionTypes",
+    "AVAudioTime",
+    "AVAudioTypes",
 ] }
 # The unified system log, which `log` records go to (`apple_mobile`).
 oslog = { version = "0.2", default-features = false, optional = true }

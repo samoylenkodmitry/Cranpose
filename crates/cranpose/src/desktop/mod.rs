@@ -71,6 +71,8 @@ pub(crate) mod windows_menu;
 pub(crate) mod windows_network;
 #[cfg(all(feature = "screen-capture-desktop", target_os = "windows"))]
 mod windows_screen_capture;
+#[cfg(all(feature = "speech", target_os = "windows"))]
+mod windows_speech;
 mod x11_window_client;
 
 pub use event_loop::*;

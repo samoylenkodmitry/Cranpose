@@ -9,12 +9,10 @@
 //!   fallback so callers fall back to their in-app call overlay with zero
 //!   platform `#[cfg]` branches.
 
-use std::sync::{
-    Arc, Mutex, OnceLock, PoisonError,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use cranpose_core::{EventStream, rememberEventStream};
+use portable_atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
 const MAX_PENDING_EVENTS: usize = 16;
