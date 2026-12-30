@@ -374,11 +374,10 @@ pub(super) fn parse_posix_tz_offset(spec: &str, unix_secs: i64) -> Option<i32> {
 ))]
 fn skip_tz_name(input: &str) -> Option<&str> {
     if let Some(after_lt) = input.strip_prefix('<') {
-        let end = after_lt.find('>')?;
-        return Some(&after_lt[end + 1..]);
+        return after_lt.split_once('>').map(|(_, rest)| rest);
     }
-    let len = input.bytes().take_while(u8::is_ascii_alphabetic).count();
-    (len >= 3).then(|| &input[len..])
+    let rest = input.trim_start_matches(|letter: char| letter.is_ascii_alphabetic());
+    (input.len() - rest.len() >= 3).then_some(rest)
 }
 
 #[cfg(any(
@@ -415,11 +414,8 @@ fn parse_posix_offset(input: &str) -> Option<(i32, &str)> {
 ))]
 fn parse_uint_prefix(input: &str) -> Option<(i32, &str)> {
     let digits = input.bytes().take_while(u8::is_ascii_digit).count();
-    if digits == 0 {
-        return None;
-    }
-    let value = input[..digits].parse::<i32>().ok()?;
-    Some((value, &input[digits..]))
+    let (digits, rest) = input.split_at(digits);
+    Some((digits.parse::<i32>().ok()?, rest))
 }
 
 #[cfg(any(
