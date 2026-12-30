@@ -439,13 +439,35 @@ impl ExportFileLauncher {
     /// Presents the chooser for the file at `path`. A second call while one
     /// is in front or copying is ignored.
     pub fn launch(&self, path: std::path::PathBuf, request: SaveDocumentRequest) {
+        self.start(move |picker| picker.export_file(path, request));
+    }
+
+    /// Checks current permission just before copying the source or presenting
+    /// it directly to a native chooser. A revoked export reports `Ok(false)`.
+    pub fn launch_if(
+        &self,
+        path: std::path::PathBuf,
+        request: SaveDocumentRequest,
+        check: impl FnOnce() -> bool + 'static,
+    ) {
+        self.start(move |picker| {
+            picker.export_file_if(path, request, crate::file_picker::ExportCheck::new(check))
+        });
+    }
+
+    fn start(
+        &self,
+        export: impl FnOnce(
+            &dyn crate::file_picker::FilePicker,
+        ) -> crate::file_picker::PickerFuture<LauncherResult<bool>>,
+    ) {
         if !self.core.begin() {
             return;
         }
         let core = Rc::clone(&self.core);
         let done = Rc::clone(&self.core);
         let on_result = Rc::clone(&self.on_result);
-        let future = core.picker.export_file(path, request);
+        let future = export(core.picker.as_ref());
         core.spawn(async move {
             let result = future.await;
             done.end();

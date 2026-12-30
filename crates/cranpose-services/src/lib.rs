@@ -232,9 +232,9 @@ pub use entropy::{
 };
 pub use external_surface::ExternalSurface;
 pub use file_picker::{
-    FileFilter, FilePicker, FilePickerError, FilePickerOptions, FilePickerRef, PickerFuture,
-    ProvideFilePicker, RecoveredPick, SaveDocumentRequest, clear_platform_file_picker,
-    default_file_picker, local_file_picker, set_platform_file_picker,
+    ExportCheck, FileFilter, FilePicker, FilePickerError, FilePickerOptions, FilePickerRef,
+    PickerFuture, ProvideFilePicker, RecoveredPick, SaveDocumentRequest,
+    clear_platform_file_picker, default_file_picker, local_file_picker, set_platform_file_picker,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use github_release_updater::GitHubAppUpdater;
