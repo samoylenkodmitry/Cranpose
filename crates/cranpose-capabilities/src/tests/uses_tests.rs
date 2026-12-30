@@ -365,3 +365,22 @@ fn passkeys_needs_no_permissions_and_emits_service_entry() {
     assert!(json(&pk).contains("{ \"name\": \"passkeys\", \"reason\": null }"));
     assert!(rust_source(&pk).contains("Use::passkeys(),"));
 }
+
+const CALL_UI: [Use; 1] = [Use::call_ui()];
+
+#[test]
+fn call_ui_declares_manage_own_calls_and_emits_service_entry() {
+    let call_ui = Capabilities {
+        uses: &CALL_UI,
+        demands: &[],
+        opens: &[],
+        links: &[],
+    };
+    assert_eq!(
+        android_permissions(&call_ui),
+        vec!["android.permission.MANAGE_OWN_CALLS"]
+    );
+    assert!(Service::CallUi.apple_key().is_none());
+    assert!(json(&call_ui).contains("{ \"name\": \"call-ui\", \"reason\": null }"));
+    assert!(rust_source(&call_ui).contains("Use::call_ui(),"));
+}

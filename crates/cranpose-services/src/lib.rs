@@ -15,6 +15,7 @@ pub mod background;
 pub mod blob_store;
 pub mod browser_history;
 pub mod bundled_assets;
+pub mod call_ui;
 pub mod camera;
 pub mod clipboard;
 pub mod clock;
@@ -162,6 +163,13 @@ pub use bundled_assets::{
 pub use bundled_assets::{
     BundledAssetError, BundledAssetReader, BundledAssets, BundledAssetsRef, StreamingAssetReader,
     bundled_assets, clear_platform_bundled_assets, set_platform_bundled_assets,
+};
+pub use call_ui::{
+    CallMuteState, CallUiBackend, CallUiBackendRef, CallUiDescriptor, CallUiEndReason, CallUiError,
+    CallUiEvent, CallUiMedia, CallUiObserver, call_ui_supported, drain_call_ui_events,
+    observe_call_ui_events, publish_call_ui_event, rememberCallUiEvents, report_call_connected,
+    report_call_ended, report_incoming_call, report_outgoing_call, set_call_ui_muted,
+    set_platform_call_ui,
 };
 pub use camera::{
     Camera, CameraError, CameraFrame, CameraLens, CameraLenses, CameraObserver, CameraRef,

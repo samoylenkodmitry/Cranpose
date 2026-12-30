@@ -319,6 +319,16 @@ passkeys = [
     "dep:objc2-foundation",
     "dep:dispatch2",
 ]
+# Native incoming and active VoIP call UI on iOS and macOS through CallKit,
+# behind `cranpose_services::call_ui`. Off by default because it links CallKit.
+# Android uses `Use::call_ui()`, and elsewhere it compiles away.
+call-ui = [
+    "dep:objc2-call-kit",
+    "dep:objc2",
+    "dep:objc2-foundation",
+    "dep:block2",
+    "dep:dispatch2",
+]
 # The rotation of an iPhone from Core Motion, behind
 # `cranpose_services::device_motion`. Off by default because it links
 # CoreMotion. Reading device motion asks the person for nothing and needs no
@@ -663,6 +673,26 @@ objc2-authentication-services = { version = "0.3.2", default-features = false, o
     "ASAuthorizationRequest",
     "ASFoundation",
     "ASPublicKeyCredential",
+] }
+# Native VoIP call UI (`apple::call_ui`), under `call-ui`.
+objc2-call-kit = { version = "0.3.2", default-features = false, optional = true, features = [
+    "std",
+    "CXAction",
+    "CXAnswerCallAction",
+    "CXBase",
+    "CXCallAction",
+    "CXCallController",
+    "CXCallUpdate",
+    "CXEndCallAction",
+    "CXHandle",
+    "CXProvider",
+    "CXProviderConfiguration",
+    "CXSetHeldCallAction",
+    "CXSetMutedCallAction",
+    "CXStartCallAction",
+    "CXTransaction",
+    "block2",
+    "dispatch2",
 ] }
 # The decoded pictures that `PlayerSurface` draws (`apple::nv12_converter`): the IOSurface
 # of a picture's planes becomes Metal textures that wgpu samples. The versions wgpu-hal

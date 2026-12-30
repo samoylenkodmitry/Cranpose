@@ -284,6 +284,18 @@ impl Use {
         }
     }
 
+    /// Native incoming and active VoIP call UI integration; see
+    /// `cranpose_services::call_ui`. On Android this brings the Telecom
+    /// `ConnectionService` and `Notification.CallStyle` bridge and requires
+    /// `android.permission.MANAGE_OWN_CALLS`; on iOS and macOS enable
+    /// `cranpose`'s `call-ui` feature for CallKit.
+    pub const fn call_ui() -> Self {
+        Self {
+            service: Service::CallUi,
+            reason: None,
+        }
+    }
+
     /// Which service this is.
     pub const fn service(self) -> Service {
         self.service

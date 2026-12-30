@@ -86,12 +86,24 @@ pub mod backend {
     pub use super::without_code::*;
     #[cfg(all(feature = "android", feature = "renderer-wgpu", target_os = "android"))]
     pub use crate::android::{
-        app_update::UPDATE, camera::CAMERA, contacts::CONTACTS, device_auth::DEVICE_AUTH,
-        device_motion::DEVICE_MOTION, heart_rate::HEART_RATE, location::LOCATION,
-        media_captures::MEDIA_CAPTURES, microphone::MICROPHONE,
+        app_update::UPDATE, call_ui::CALL_UI, camera::CAMERA, contacts::CONTACTS,
+        device_auth::DEVICE_AUTH, device_motion::DEVICE_MOTION, heart_rate::HEART_RATE,
+        location::LOCATION, media_captures::MEDIA_CAPTURES, microphone::MICROPHONE,
         microphone_standby::MICROPHONE_STANDBY, network_request::NETWORK_REQUEST,
         passkeys::PASSKEYS, screen_capture::SCREEN_CAPTURE, wearable::WEARABLE,
     };
+    #[cfg(all(
+        feature = "call-ui",
+        any(
+            all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+            all(
+                feature = "desktop-shell",
+                feature = "renderer-wgpu",
+                target_os = "macos"
+            )
+        )
+    ))]
+    pub use crate::apple::call_ui::CALL_UI;
     #[cfg(any(
         all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
         all(
@@ -179,6 +191,7 @@ mod without_code {
         BACKGROUND,
         BILLING,
         BODY_TRACKING,
+        CALL_UI,
         CAMERA,
         CONTACTS,
         CONTROLLER_MODELS,

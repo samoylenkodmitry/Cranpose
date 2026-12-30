@@ -24,6 +24,12 @@ const PASSKEYS: IdentityUse = IdentityUse {
     apple_key: None,
 };
 
+const CALL_UI: IdentityUse = IdentityUse {
+    name: "call-ui",
+    permissions: &["android.permission.MANAGE_OWN_CALLS"],
+    apple_key: None,
+};
+
 const CONTACTS: IdentityUse = IdentityUse {
     name: "contacts",
     permissions: &["android.permission.READ_CONTACTS"],
@@ -42,6 +48,7 @@ const LOCATION: IdentityUse = IdentityUse {
 pub(crate) const fn of(service: Service) -> &'static IdentityUse {
     match service {
         Service::Passkeys => &PASSKEYS,
+        Service::CallUi => &CALL_UI,
         Service::Contacts => &CONTACTS,
         Service::Location => &LOCATION,
         _ => &DEVICE_AUTH,
