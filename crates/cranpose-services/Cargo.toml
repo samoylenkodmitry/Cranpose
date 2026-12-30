@@ -32,6 +32,8 @@ thiserror = "2.0.27"
 web-time.workspace = true
 futures-util = { version = "0.3.34", optional = true }
 # The version the demo apps already decode with.
+# The lock files hold `zune-jpeg`, which decodes JPEG for `image`, at 0.5.15:
+# 0.5.19 adds 100 KB to the web demo's module.
 image = { version = "0.25.10", optional = true, default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 roxmltree = "0.21"
 url = "2.5"
