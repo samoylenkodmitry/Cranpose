@@ -5,7 +5,7 @@ use cranpose_ui_layout::{Measurables, MeasurePolicy, MeasureResult, MeasureScope
 
 use super::{
     controller::{SwipeToDismissController, animate_dismiss, swipe_gesture_modifier},
-    spec::{SwipeDismissDirection, SwipeToDismissSpec},
+    spec::{SwipeDismissDirection, SwipeDismissSide, SwipeToDismissSpec},
 };
 use crate::{
     composable,
@@ -134,6 +134,13 @@ where
     controller
         .threshold_fraction
         .set(spec.threshold_fraction.clamp(f32::EPSILON, 1.0));
+    controller
+        .max_offset_fraction
+        .set(spec.max_offset_fraction.clamp(f32::EPSILON, 1.0));
+    controller
+        .confirm_dismiss
+        .borrow_mut()
+        .clone_from(&spec.confirm_dismiss);
     controller.direction.set(spec.direction);
     controller.edge_width.set(spec.edge_width);
     controller
@@ -250,10 +257,16 @@ fn fling_away(
 ) -> Rc<dyn Fn() -> bool> {
     Rc::new(move || {
         let width = controller.width_px.get();
-        let target = match direction {
-            SwipeDismissDirection::EndToStart => -width,
-            SwipeDismissDirection::StartToEnd | SwipeDismissDirection::Both => width,
+        let (side, target) = match direction {
+            SwipeDismissDirection::EndToStart => (SwipeDismissSide::End, -width),
+            SwipeDismissDirection::StartToEnd | SwipeDismissDirection::Both => {
+                (SwipeDismissSide::Start, width)
+            }
         };
+        let confirm = controller.confirm_dismiss.borrow().clone();
+        if confirm.is_some_and(|check| !check(side)) {
+            return true;
+        }
         animate_dismiss(&controller, target);
         true
     })

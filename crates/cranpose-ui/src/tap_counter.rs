@@ -63,6 +63,10 @@ impl TapCounter {
             count,
         }));
     }
+
+    pub(crate) fn clear(&self) {
+        self.last.set(None);
+    }
 }
 
 fn within_slop(from: Point, to: Point) -> bool {

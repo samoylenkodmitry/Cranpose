@@ -31,6 +31,9 @@ pub enum SwipeDismissDirection {
     EndToStart,
 }
 
+// Boxed confirmation callback invoked when a swipe crosses the dismiss threshold.
+pub(super) type ConfirmDismissFn = Rc<dyn Fn(SwipeDismissSide) -> bool>;
+
 // Boxed background closure, invoked each frame with the current
 // `SwipeDismissSide` so the reveal can follow the swipe direction.
 pub(super) type BackgroundFn = Rc<RefCell<dyn FnMut(SwipeDismissSide)>>;
@@ -41,6 +44,11 @@ pub struct SwipeToDismissSpec {
     /// Fraction of the content width the offset must exceed on release for
     /// the row to dismiss (default `0.5`). Clamped to `(0, 1]`.
     pub threshold_fraction: f32,
+    /// Maximum fraction of the content width the row may be dragged in either
+    /// direction (default `1.0`). Clamped to `(0, 1]`. Lower values (e.g. `0.3`)
+    /// cap displacement for non-destructive swipe actions like swipe-to-reply.
+    pub max_offset_fraction: f32,
+    pub(super) confirm_dismiss: Option<ConfirmDismissFn>,
     pub(super) background: Option<BackgroundFn>,
     /// Identity of the wrapped content (e.g. the row's database id). When a
     /// composition slot is reused for a DIFFERENT item — unkeyed lazy-list
@@ -92,6 +100,8 @@ impl SwipeToDismissSpec {
     pub fn new() -> Self {
         Self {
             threshold_fraction: 0.5,
+            max_offset_fraction: 1.0,
+            confirm_dismiss: None,
             background: None,
             key: None,
             state: None,
@@ -123,6 +133,26 @@ impl SwipeToDismissSpec {
     /// Sets the dismiss threshold as a fraction of the content width.
     pub fn with_threshold_fraction(mut self, fraction: f32) -> Self {
         self.threshold_fraction = fraction;
+        self
+    }
+
+    /// Sets the maximum drag travel as a fraction of the content width.
+    pub fn with_max_offset_fraction(mut self, fraction: f32) -> Self {
+        self.max_offset_fraction = fraction;
+        self
+    }
+
+    /// Sets a confirmation predicate invoked with the triggered [`SwipeDismissSide`]
+    /// when a swipe is released past [`Self::threshold_fraction`], mirroring
+    /// Jetpack Compose's `SwipeToDismissBox` `confirmValueChange`.
+    ///
+    /// Returning `false` runs any side effect in the callback and immediately
+    /// springs the content back to rest without dismissing or collapsing it.
+    pub fn with_confirm_dismiss(
+        mut self,
+        confirm: impl Fn(SwipeDismissSide) -> bool + 'static,
+    ) -> Self {
+        self.confirm_dismiss = Some(Rc::new(confirm));
         self
     }
 

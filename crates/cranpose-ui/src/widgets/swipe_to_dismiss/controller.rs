@@ -12,7 +12,7 @@ use cranpose_foundation::{DRAG_THRESHOLD, PointerId};
 use cranpose_ui_graphics::float::is_finite_positive;
 use portable_atomic::AtomicU64;
 
-use super::spec::{SwipeDismissDirection, SwipeDismissSide};
+use super::spec::{ConfirmDismissFn, SwipeDismissDirection, SwipeDismissSide};
 use crate::modifier::{Modifier, PointerEvent, PointerEventKind};
 
 // Offset (logical px) within which a dismiss animation counts as settled.
@@ -88,6 +88,8 @@ pub(crate) struct SwipeToDismissController {
     phase: Cell<SwipePhase>,
     pub(super) width_px: Cell<f32>,
     pub(super) threshold_fraction: Cell<f32>,
+    pub(super) max_offset_fraction: Cell<f32>,
+    pub(super) confirm_dismiss: RefCell<Option<ConfirmDismissFn>>,
     pub(super) on_dismiss: RefCell<Option<Rc<dyn Fn()>>>,
     pub(super) dismissed: OwnedMutableState<bool>,
     pub(super) node_id: Cell<Option<NodeId>>,
@@ -114,6 +116,8 @@ impl SwipeToDismissController {
             phase: Cell::new(SwipePhase::Idle),
             width_px: Cell::new(f32::NAN),
             threshold_fraction: Cell::new(0.5),
+            max_offset_fraction: Cell::new(1.0),
+            confirm_dismiss: RefCell::new(None),
             on_dismiss: RefCell::new(None),
             node_id: Cell::new(None),
             settle_watcher: RefCell::new(None),
@@ -306,8 +310,17 @@ fn handle_pointer_move(controller: &Rc<SwipeToDismissController>, event: &Pointe
 
 fn apply_drag_offset(controller: &SwipeToDismissController, raw_offset: f32) {
     let width = controller.width_px.get();
+    let max_travel = if is_finite_positive(width) {
+        width
+            * controller
+                .max_offset_fraction
+                .get()
+                .clamp(f32::EPSILON, 1.0)
+    } else {
+        width
+    };
     controller.snap_to(constrain_direction(
-        clamp_offset(raw_offset, width),
+        clamp_offset(raw_offset, max_travel),
         controller.direction.get(),
     ));
 }
@@ -342,7 +355,19 @@ fn settle_release(controller: &Rc<SwipeToDismissController>) {
     let offset = controller.current_offset();
     let width = controller.width_px.get();
     match dismissal_target(offset, width, controller.threshold_fraction.get()) {
-        Some(target) => animate_dismiss(controller, target),
+        Some(target) => {
+            let side = if target >= 0.0 {
+                SwipeDismissSide::Start
+            } else {
+                SwipeDismissSide::End
+            };
+            let confirm = controller.confirm_dismiss.borrow().clone();
+            if confirm.is_some_and(|check| !check(side)) {
+                animate_spring_back(controller);
+            } else {
+                animate_dismiss(controller, target);
+            }
+        }
         None => animate_spring_back(controller),
     }
 }
