@@ -1437,6 +1437,7 @@ mod image_textures;
 pub(crate) use image_textures::ImageTextures;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use image_textures::SharedImageTextures;
+mod glyph_cut;
 mod paragraph_glyph_cache;
 mod text_glyph_cache;
 mod text_image_cache;

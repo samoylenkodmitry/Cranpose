@@ -848,12 +848,12 @@ fn shared_glyphs_inside_their_scissor_draw_unclipped_within_their_bounds() {
         ..viewport(SegmentTransform::Identity)
     };
     assert_eq!(
-        shared_glyph_clip(extent, (0, 0, 8, 8), identity),
+        shared_glyph_clip(extent, (0, 0, 8, 8), &identity),
         (None, (1, 1, 6, 3)),
         "glyphs inside the scissor need none, and draw within their own bounds"
     );
     assert_eq!(
-        shared_glyph_clip(extent, (2, 0, 6, 8), identity),
+        shared_glyph_clip(extent, (2, 0, 6, 8), &identity),
         (Some((2, 0, 6, 8)), (2, 0, 6, 8)),
         "a glyph past the scissor keeps it"
     );
@@ -1031,15 +1031,11 @@ fn append_text_into_sink(
     merge_from: usize,
 ) -> Option<TargetRect> {
     let mut parts = renderer.draw_parts();
-    let mut sink = GlyphCmdSink {
-        cmds,
-        merge_from,
-        merged_bounds: None,
-    };
+    let mut sink = GlyphCmdSink::with_merge_from(cmds, merge_from);
     assert!(
         parts.text.append_text_glyph_draws(
             (draw, (rect, 1.0)),
-            (vp, PassDepth::Off),
+            (&vp, PassDepth::Off),
             1.0,
             instances,
             &mut sink,
@@ -1047,7 +1043,7 @@ fn append_text_into_sink(
         ),
         "text draw succeeds through glyph atlas"
     );
-    sink.merged_bounds
+    sink.merged_bounds()
 }
 
 fn test_viewport_128x32() -> ViewportUniformParams {

@@ -672,24 +672,6 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         }
     }
 
-    // Viewport a text draws its glyphs under, placed at the open chunk's
-    // current depth offset so later records do not touch held text.
-    #[inline]
-    fn text_viewport(
-        &self,
-        renderer: &GpuRenderer,
-        run: &SegmentRun<'s, '_>,
-    ) -> ViewportUniformParams {
-        if !self.depth.is_on() {
-            return run.viewport;
-        }
-        let open = self.chunk.map_or(0, |_| renderer.open_arena_records());
-        ViewportUniformParams {
-            depth_base: self.depth_seq.saturating_add(open) as f32,
-            ..run.viewport
-        }
-    }
-
     /// Reserves the pass-order indices of the records of the run draws in
     /// `draws`, which are instanced from their table's start.
     fn take_depth_range(&mut self, draws: std::ops::Range<usize>) {

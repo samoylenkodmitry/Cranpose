@@ -394,6 +394,16 @@ impl TextDraw {
     }
 
     #[inline]
+    pub(crate) fn is_plain_extra(&self) -> bool {
+        self.extra.is_none()
+    }
+
+    #[inline]
+    pub(crate) fn color_rgba8_bits(&self) -> u32 {
+        u32::from_ne_bytes(self.color_rgba8)
+    }
+
+    #[inline]
     pub(crate) fn color(&self) -> Color {
         if let Some(exact) = self.extra.as_deref().and_then(|e| e.exact_color) {
             return exact;

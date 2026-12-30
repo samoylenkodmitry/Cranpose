@@ -81,7 +81,7 @@ pub(super) fn unclipped_glyph_bounds(covered: [f32; 4], offset: [f32; 2]) -> Tar
 pub(super) fn shared_glyph_clip(
     extent: GlyphExtent,
     scissor: TargetRect,
-    viewport: ViewportUniformParams,
+    viewport: &ViewportUniformParams,
 ) -> (Option<TargetRect>, TargetRect) {
     let GlyphExtent {
         left,
@@ -360,7 +360,7 @@ pub(super) fn glyph_clip_edges(clip: Rect, root_scale: f32) -> [f32; 4] {
 pub(super) fn glyph_cut_edges(
     clip: Option<Rect>,
     scissor: TargetRect,
-    viewport: ViewportUniformParams,
+    viewport: &ViewportUniformParams,
     root_scale: f32,
 ) -> Option<[f32; 4]> {
     if !viewport.transform.is_identity() {
@@ -611,9 +611,19 @@ impl GlyphDrawCmd {
         self.kind() == Some(GlyphKind::Plain)
     }
 
+    #[inline]
+    fn union_bounds(&mut self, bounds: TargetRect) {
+        let left = self.bounds.0.min(bounds.0);
+        let top = self.bounds.1.min(bounds.1);
+        let right = (self.bounds.0 + self.bounds.2).max(bounds.0 + bounds.2);
+        let bottom = (self.bounds.1 + self.bounds.3).max(bounds.1 + bounds.3);
+        self.bounds = (left, top, right - left, bottom - top);
+    }
+
     // Merges a contiguous shared instance range of the same atlas, scissor,
     // and quad pipeline into `self`, extending its instance range and unioning
     // bounds.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn try_merge_shared_range(
         &mut self,
         (range, next_quads): (std::ops::Range<usize>, GlyphQuads),
@@ -630,19 +640,14 @@ impl GlyphDrawCmd {
         };
         let next_start = u32::try_from(range.start).unwrap_or(u32::MAX);
         let next_end = u32::try_from(range.end).unwrap_or(u32::MAX);
-        if *instance_start + *instance_count != next_start
-            || self.quads != next_quads
-            || self.scissor != scissor
-            || !Rc::ptr_eq(&self.atlas, atlas)
-        {
+        let fast_match = (*instance_start + *instance_count == next_start)
+            & (self.quads == next_quads)
+            & Rc::ptr_eq(&self.atlas, atlas);
+        if !fast_match || self.scissor != scissor {
             return false;
         }
         *instance_count += next_end.saturating_sub(next_start);
-        let left = self.bounds.0.min(bounds.0);
-        let top = self.bounds.1.min(bounds.1);
-        let right = (self.bounds.0 + self.bounds.2).max(bounds.0 + bounds.2);
-        let bottom = (self.bounds.1 + self.bounds.3).max(bounds.1 + bounds.3);
-        self.bounds = (left, top, right - left, bottom - top);
+        self.union_bounds(bounds);
         true
     }
 
