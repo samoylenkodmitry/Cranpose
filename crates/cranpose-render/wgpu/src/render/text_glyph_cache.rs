@@ -353,41 +353,6 @@ pub(super) enum SharedGlyphScissor {
     Clipped(GlyphExtent, TargetRect),
 }
 
-#[cfg_attr(
-    not(target_arch = "wasm32"),
-    expect(
-        clippy::inline_always,
-        reason = "hot unclipped aligned merge called on every moving/exact text hit"
-    )
-)]
-#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
-fn push_aligned_unclipped_glyph_cmd(
-    atlas: &TextGlyphAtlas,
-    (start, count): (usize, usize),
-    bounds: TargetRect,
-    out: &mut GlyphCmdSink<'_>,
-) {
-    let atlas_ref = atlas.bind_group_ref(SegmentTransform::Identity);
-    if out.cmds.len() > out.merge_from
-        && let Some(last) = out.cmds.last_mut()
-        && last.try_merge_shared_range(
-            (start..start + count, GlyphQuads::Aligned),
-            None,
-            bounds,
-            atlas_ref,
-        )
-    {
-        out.record_merged(bounds);
-        return;
-    }
-    push_new_shared_glyph_cmd(
-        out.cmds,
-        (start..start + count, GlyphQuads::Aligned),
-        (None, bounds),
-        atlas_ref,
-    );
-}
-
 #[cfg_attr(not(target_arch = "wasm32"), inline)]
 pub(super) fn push_shared_glyph_cmd(
     atlas: &TextGlyphAtlas,
@@ -484,22 +449,13 @@ pub(super) fn emit_exact_text_hit(
                 // its run in the cache, so the list holds copies.
                 extend_moved_glyphs(&mut glyph_instances.plain, instances, moved);
                 let end = glyph_instances.plain.len();
-                if draw.scissor.is_none() && draw.alignment == CachedPlainAlignment::Aligned {
-                    push_aligned_unclipped_glyph_cmd(
-                        atlas,
-                        (start, end - start),
-                        draw.bounds,
-                        glyph_cmds,
-                    );
-                } else {
-                    push_shared_glyph_cmd(
-                        atlas,
-                        (start..end, draw.alignment.quads()),
-                        (draw.scissor, draw.bounds),
-                        &SegmentTransform::Identity,
-                        glyph_cmds,
-                    );
-                }
+                push_shared_glyph_cmd(
+                    atlas,
+                    (start..end, draw.alignment.quads()),
+                    (draw.scissor, draw.bounds),
+                    &SegmentTransform::Identity,
+                    glyph_cmds,
+                );
                 stats.record_text_glyph_atlas_hits(u32::try_from(end - start).unwrap_or(u32::MAX));
             }
         }
@@ -558,8 +514,8 @@ fn try_round_origin_axis(value: f32, snapped: bool) -> Option<i32> {
     }
 }
 
-#[cold]
-#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), cold)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
 fn text_raster_origin_slow(text_draw: &TextDraw, logical: Rect, root_scale: f32) -> [f32; 2] {
     let mut x = logical.x * root_scale;
     let mut y = logical.y * root_scale;
@@ -589,22 +545,6 @@ fn text_raster_origin_fast(
     )
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), inline)]
-fn finish_aligned_plain_cmd(
-    atlas: &TextGlyphAtlas,
-    start: usize,
-    count: usize,
-    bounds: TargetRect,
-    out: &mut GlyphEmitOut<'_, '_>,
-) {
-    if count > 0 {
-        push_aligned_unclipped_glyph_cmd(atlas, (start, count), bounds, out.cmds);
-        if let Some(stats) = &mut out.hit_stats {
-            stats.record_text_glyph_atlas_hits(u32::try_from(count).unwrap_or(u32::MAX));
-        }
-    }
-}
-
 // Emits a cached shared text run at its current placement, skipping run-key
 // hashing, LRU lookups, atlas UV math and color clamping, and updates the
 // entry's latest prepared instances and command so a subsequent equal frame
@@ -630,7 +570,18 @@ pub(super) fn emit_cached_text_run(
         (viewport, root_scale),
         &mut out.instances.plain,
     ) {
-        finish_aligned_plain_cmd(atlas, start, count, bounds, &mut out);
+        if count > 0 {
+            push_shared_glyph_cmd(
+                atlas,
+                (start..start + count, GlyphQuads::Aligned),
+                (None, bounds),
+                &SegmentTransform::Identity,
+                out.cmds,
+            );
+            if let Some(stats) = &mut out.hit_stats {
+                stats.record_text_glyph_atlas_hits(u32::try_from(count).unwrap_or(u32::MAX));
+            }
+        }
         return CachedEmit::Done;
     }
     emit_cached_text_run_slow(
@@ -642,8 +593,8 @@ pub(super) fn emit_cached_text_run(
     )
 }
 
-#[cold]
-#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), cold)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
 fn emit_cached_text_run_slow(
     (item_cache, slot): (&mut TextItemCache, u32),
     atlas: &TextGlyphAtlas,

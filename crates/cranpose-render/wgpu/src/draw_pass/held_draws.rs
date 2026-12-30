@@ -9,11 +9,7 @@ use crate::{
 // long stretch of shapes checks each against a bounded list.
 const MAX_HELD_DRAWS: usize = 256;
 
-// Log2 of the height of one sub-row (16 px) and one band/column (64 px).
-// Four 16 px sub-rows make one 64 px band, sharing its 64-bit column mask
-// in the same cache line as `narrow` and `wide`, so vertically separated
-// labels in one band reject before chasing any column's entry chain.
-const SUB_ROW_SHIFT: u32 = 4;
+// Log2 of the side, in target pixels, of the cells [`HeldDraws`] marks.
 const BAND_SHIFT: u32 = 6;
 const BAND_CELLS: u32 = u64::BITS;
 
@@ -59,17 +55,12 @@ fn edges_overlap(a: RectEdges, b: RectEdges) -> bool {
 }
 
 #[inline]
-fn sub_row_span(rect: RectEdges) -> (usize, usize) {
-    let first = (rect[1] >> SUB_ROW_SHIFT) as usize;
-    let last = (rect[3].saturating_sub(1).max(rect[1]) >> SUB_ROW_SHIFT) as usize;
-    (first, last)
-}
-
-#[inline]
-fn col_span(rect: RectEdges) -> (u32, u32) {
-    let first = (rect[0] >> BAND_SHIFT).min(BAND_CELLS - 1);
-    let last = (rect[2].saturating_sub(1).max(rect[0]) >> BAND_SHIFT).min(BAND_CELLS - 1);
-    (first, last)
+fn edge_cells(rect: RectEdges) -> (std::ops::Range<usize>, (u32, u32)) {
+    let row0 = (rect[1] >> BAND_SHIFT) as usize;
+    let row1 = (rect[3].saturating_sub(1).max(rect[1]) >> BAND_SHIFT) as usize;
+    let col0 = (rect[0] >> BAND_SHIFT).min(BAND_CELLS - 1);
+    let col1 = (rect[2].saturating_sub(1).max(rect[0]) >> BAND_SHIFT).min(BAND_CELLS - 1);
+    (row0..row1 + 1, (col0, col1))
 }
 
 #[inline]
@@ -77,37 +68,20 @@ fn column_mask((first, last): (u32, u32)) -> u64 {
     (u64::MAX << first) & (u64::MAX >> (BAND_CELLS - 1 - last))
 }
 
-#[inline]
-fn mark_sub_rows(sub_rows: &mut [u64; 4], band: usize, (r0, r1): (usize, usize), mask: u64) {
-    let base = band << 2;
-    let lo = r0.saturating_sub(base) & 3;
-    let hi = (r1 - base).min(3);
-    sub_rows[lo] |= mask;
-    sub_rows[hi] |= mask;
-    if hi - lo > 1 {
-        sub_rows[1] |= mask;
-        sub_rows[2] |= mask;
-    }
-}
-
-// One 64 px band of a lane, with four 16 px sub-row column masks in the same
-// cache line as `narrow` and `wide`.
-#[repr(C)]
+// One 64 px band of a lane.
 struct Band {
-    sub_rows: [u64; 4],
     narrow: u64,
-    wide: u64,
     heads: [Option<NonZeroU32>; BAND_CELLS as usize],
+    wide: u64,
     wide_draws: Vec<RectEdges>,
 }
 
 impl Default for Band {
     fn default() -> Self {
         Self {
-            sub_rows: [0; 4],
             narrow: 0,
-            wide: 0,
             heads: [None; BAND_CELLS as usize],
+            wide: 0,
             wide_draws: Vec::new(),
         }
     }
@@ -141,28 +115,22 @@ impl LaneCells {
     #[inline(never)]
     fn mark_edges(&mut self, rect: RectEdges) {
         self.union = edges_union(self.union, rect);
-        let (r0, r1) = sub_row_span(rect);
-        let b0 = r0 >> 2;
-        let b1 = r1 >> 2;
-        let bands_end = b1 + 1;
-        if self.bands.len() < bands_end {
-            self.grow(bands_end);
+        let (rows, cols) = edge_cells(rect);
+        if self.bands.len() < rows.end {
+            self.grow(rows.end);
         }
-        self.used = self.used.max(bands_end);
-        let cols = col_span(rect);
+        self.used = self.used.max(rows.end);
         let mask = column_mask(cols);
         let (first, last) = cols;
         if last - first >= CHAINED_COLUMNS {
-            for (b, band) in (b0..=b1).zip(&mut self.bands[b0..=b1]) {
-                mark_sub_rows(&mut band.sub_rows, b, (r0, r1), mask);
+            for band in &mut self.bands[rows] {
                 band.wide |= mask;
                 band.wide_draws.push(rect);
             }
             return;
         }
         let mut entries = u32::try_from(self.entries.len()).expect("held cell entries fit u32");
-        for (b, band) in (b0..=b1).zip(&mut self.bands[b0..=b1]) {
-            mark_sub_rows(&mut band.sub_rows, b, (r0, r1), mask);
+        for band in &mut self.bands[rows] {
             band.narrow |= mask;
             for head in &mut band.heads[first as usize..=last as usize] {
                 entries += 1;
@@ -195,29 +163,17 @@ impl LaneCells {
         edges_overlap(self.union, rect) && self.overlaps_in_cells(rect)
     }
 
-    // A held draw that shares a pixel with `rect` shares a 16×64 cell with it.
+    // A held draw that shares a pixel with `rect` shares a 64×64 cell with it.
     #[inline(never)]
     fn overlaps_in_cells(&self, rect: RectEdges) -> bool {
-        let (r0, r1) = sub_row_span(rect);
-        let b0 = r0 >> 2;
-        let bands_end = ((r1 >> 2) + 1).min(self.used);
-        if b0 >= bands_end {
+        let (rows, cols) = edge_cells(rect);
+        let end = rows.end.min(self.used);
+        if rows.start >= end {
             return false;
         }
-        let mask = column_mask(col_span(rect));
-        for (b, band) in (b0..bands_end).zip(&self.bands[b0..bands_end]) {
-            let base = b << 2;
-            let lo = r0.saturating_sub(base) & 3;
-            let hi = (r1 - base).min(3);
-            let mut sub_mask = band.sub_rows[lo] | band.sub_rows[hi];
-            if hi - lo > 1 {
-                sub_mask |= band.sub_rows[1] | band.sub_rows[2];
-            }
-            let col_hits = sub_mask & mask;
-            if col_hits == 0 {
-                continue;
-            }
-            if (band.wide & col_hits) != 0
+        let mask = column_mask(cols);
+        for band in &self.bands[rows.start..end] {
+            if (band.wide & mask) != 0
                 && band
                     .wide_draws
                     .iter()
@@ -225,7 +181,7 @@ impl LaneCells {
             {
                 return true;
             }
-            let mut narrow = band.narrow & col_hits;
+            let mut narrow = band.narrow & mask;
             while narrow != 0 {
                 let column = narrow.trailing_zeros() as usize;
                 narrow &= narrow - 1;
@@ -250,7 +206,6 @@ impl LaneCells {
                 narrow &= narrow - 1;
                 band.heads[column] = None;
             }
-            band.sub_rows = [0; 4];
             band.narrow = 0;
             band.wide = 0;
             band.wide_draws.clear();

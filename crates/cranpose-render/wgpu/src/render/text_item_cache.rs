@@ -2,7 +2,6 @@ use cranpose_core::{
     NodeId,
     collections::id_pages::{IdPages, Vacant},
 };
-use cranpose_render_common::layer_paint::LayerPaint;
 use cranpose_ui_graphics::Rect;
 
 use crate::{
@@ -15,9 +14,7 @@ mod keys;
 mod load;
 mod slab_span;
 pub(crate) use keys::{CachedPlainAlignment, ExactPlainDraw, PlainCutKind, extend_moved_glyphs};
-use keys::{
-    ContentKey, ExactKey, ExtraStyle, NO_EXTRA_STYLE, PaintPresence, fast_plain_target_bounds,
-};
+use keys::{ContentKey, ExactKey, ExtraPaint, fast_plain_target_bounds};
 use load::Load;
 use slab_span::{Order, SlabSpan, close_gaps};
 
@@ -27,7 +24,7 @@ use slab_span::{Order, SlabSpan, close_gaps};
 pub(crate) const MAX_EXACT_ORIGIN: f32 = 8_388_608.0;
 
 const NO_ENTRY: u32 = u32::MAX;
-const NO_PAINT: u32 = u32::MAX;
+const NO_EXTRA: u32 = u32::MAX;
 // Bound per-item glyph quad caching so oversized full-screen sweeps (such as
 // 100k+ static text walls on Frame 0) do not bloat CPU RAM with quads that
 // overflow the cache or get evicted on partial-damage frames, while keeping
@@ -90,16 +87,15 @@ enum EntryState {
 struct TextItemEntry {
     // Cache line 0 (bytes 0..64): all fields read on every `lookup()` before
     // checking exact placement, pinned by `#[repr(C)]` so rustc does not move
-    // 1-byte `state`/`paint` onto a trailing cache line.
+    // 1-byte `state`/`has_extra` onto a trailing cache line.
     content: ContentKey,
     last_frame: u64,
     run: SlabSpan,
-    // Reusable slot owned by this entry in `TextItemCache::paints`, kept
-    // across transitions to `LayerPaint::NONE` so toggling alpha never leaks.
-    paint_slot: u32,
-    extra_style_slot: u32,
+    // Reusable slot owned by this entry in `TextItemCache::extras`, kept
+    // across transitions back to plain text so toggling alpha never leaks.
+    extra_slot: u32,
     state: EntryState,
-    paint: PaintPresence,
+    has_extra: bool,
     // Cold/exact fields.
     exact_key: ExactKey,
     exact: Option<ExactDraw>,
@@ -111,6 +107,10 @@ struct TextItemEntry {
 }
 
 impl TextItemEntry {
+    #[inline]
+    fn active_extra_slot(&self) -> Option<u32> {
+        self.has_extra.then_some(self.extra_slot)
+    }
     fn load(&self) -> Load {
         Load {
             entries: 1,
@@ -199,8 +199,7 @@ pub(crate) struct TextItemCache {
     plain: Vec<GlyphInstance>,
     exact_plain: Vec<GlyphInstance>,
     exact_turned: Vec<TurnedGlyph>,
-    paints: Vec<LayerPaint>,
-    extra_styles: Vec<ExtraStyle>,
+    extras: Vec<ExtraPaint>,
     atlas_generation: u64,
     frame: u64,
     seen_entries: u64,
@@ -234,7 +233,7 @@ impl TextItemCache {
     }
 
     pub(crate) fn paint_slots(&self) -> u32 {
-        u32::try_from(self.paints.len()).unwrap_or(u32::MAX)
+        u32::try_from(self.extras.len()).unwrap_or(u32::MAX)
     }
 
     pub(crate) fn begin_frame(&mut self, atlas_generation: u64) {
@@ -271,9 +270,7 @@ impl TextItemCache {
             return;
         }
         let (held, limit) = (self.held(), peak.limit());
-        let texts_fit = self.paints.len() <= limit.entries
-            && self.extra_styles.len() <= limit.entries
-            && held.texts_fit(limit);
+        let texts_fit = self.extras.len() <= limit.entries && held.texts_fit(limit);
         let places_fit = held.places_fit(limit);
         if !texts_fit {
             self.keep_latest_texts(limit.kept());
@@ -333,22 +330,22 @@ impl TextItemCache {
         }
         let (entries, order) = (&mut self.entries, &mut self.order);
         close_gaps(&mut self.plain, entries, order, |entry| &mut entry.run);
-        compact_slot_vec(
-            &mut self.order,
-            &mut self.entries,
-            &mut self.paints,
-            NO_PAINT,
-            |entry| &mut entry.paint_slot,
-        );
-        if !self.extra_styles.is_empty() {
-            compact_slot_vec(
-                &mut self.order,
-                &mut self.entries,
-                &mut self.extra_styles,
-                NO_EXTRA_STYLE,
-                |entry| &mut entry.extra_style_slot,
-            );
+        self.close_extra_gaps();
+    }
+
+    fn close_extra_gaps(&mut self) {
+        self.order.clear();
+        for (owner, entry) in (0u32..).zip(self.entries.iter()) {
+            if entry.extra_slot != NO_EXTRA {
+                self.order.push((entry.extra_slot, owner));
+            }
         }
+        self.order.sort_unstable();
+        for (to, &(slot, owner)) in (0u32..).zip(self.order.iter()) {
+            self.extras.swap(to as usize, slot as usize);
+            self.entries[owner as usize].extra_slot = to;
+        }
+        self.extras.truncate(self.order.len());
     }
 
     // The same for the quads that were cut or turned for a text's last place.
@@ -389,8 +386,7 @@ impl TextItemCache {
         self.plain.clear();
         self.exact_plain.clear();
         self.exact_turned.clear();
-        self.paints.clear();
-        self.extra_styles.clear();
+        self.extras.clear();
     }
 
     // Gives back most of the memory of lists that grew far past `limit`. Each
@@ -400,8 +396,7 @@ impl TextItemCache {
         shrink_past(&mut self.plain, limit.plain);
         shrink_past(&mut self.exact_plain, limit.exact_plain);
         shrink_past(&mut self.exact_turned, limit.exact_turned);
-        shrink_past(&mut self.paints, limit.entries);
-        shrink_past(&mut self.extra_styles, limit.entries);
+        shrink_past(&mut self.extras, limit.entries);
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
@@ -428,8 +423,8 @@ impl TextItemCache {
             || !entry.content.matches(
                 text_draw,
                 root_scale,
-                (entry.paint, entry.paint_slot, entry.extra_style_slot),
-                (&self.paints, &self.extra_styles),
+                entry.active_extra_slot(),
+                &self.extras,
             )
         {
             return TextItemHit::Miss;
@@ -704,11 +699,11 @@ impl TextItemCache {
             entry.content.matches(
                 item.text_draw,
                 item.root_scale,
-                (entry.paint, entry.paint_slot, entry.extra_style_slot),
-                (&self.paints, &self.extra_styles),
+                entry.active_extra_slot(),
+                &self.extras,
             )
         });
-        let style = self.store_style(item.text_draw, existing);
+        let extra = self.store_extra(item.text_draw, existing);
         let content = ContentKey::of(item.text_draw, item.root_scale);
         let (exact_key, exact) = match exact {
             Some(draw) => (
@@ -721,7 +716,7 @@ impl TextItemCache {
             ),
             None => (ExactKey::EMPTY, None),
         };
-        let described = (content, style, exact_key, exact, item);
+        let described = (content, extra, exact_key, exact, item);
         let run = (quads, stored, run_len);
         match existing {
             Some(slot) => self
@@ -732,16 +727,12 @@ impl TextItemCache {
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    fn store_style(
-        &mut self,
-        text_draw: &TextDraw,
-        existing: Option<EntryIndex>,
-    ) -> (PaintPresence, u32, u32) {
-        let prev_paint = existing.map_or(NO_PAINT, |slot| self.entries[slot.0 as usize].paint_slot);
+    fn store_extra(&mut self, text_draw: &TextDraw, existing: Option<EntryIndex>) -> (bool, u32) {
+        let prev = existing.map_or(NO_EXTRA, |slot| self.entries[slot.0 as usize].extra_slot);
         if text_draw.is_plain_extra() {
-            return (PaintPresence::None, prev_paint, NO_EXTRA_STYLE);
+            return (false, prev);
         }
-        self.store_non_plain_style(text_draw, existing, prev_paint)
+        self.store_non_plain_extra(text_draw, prev)
     }
 
     fn try_update_volatile(&mut self, slot: EntryIndex, item: &StoreTextItem<'_>) -> bool {
@@ -755,25 +746,24 @@ impl TextItemCache {
         {
             return false;
         }
-        let (paint, paint_slot, extra_style_slot) = self.store_style(item.text_draw, Some(slot));
+        let (has_extra, extra_slot) = self.store_extra(item.text_draw, Some(slot));
         let entry = &mut self.entries[slot_index];
         if entry.last_frame != self.frame {
             entry.last_frame = self.frame;
             self.seen_entries += 1;
         }
         entry.content = ContentKey::of(item.text_draw, item.root_scale);
-        entry.paint = paint;
-        entry.paint_slot = paint_slot;
-        entry.extra_style_slot = extra_style_slot;
+        entry.has_extra = has_extra;
+        entry.extra_slot = extra_slot;
         true
     }
 
     #[inline]
     fn add_entry(
         &mut self,
-        (content, (paint, paint_slot, extra_style_slot), exact_key, exact, item): (
+        (content, (has_extra, extra_slot), exact_key, exact, item): (
             ContentKey,
-            (PaintPresence, u32, u32),
+            (bool, u32),
             ExactKey,
             Option<ExactDraw>,
             &StoreTextItem<'_>,
@@ -793,9 +783,8 @@ impl TextItemCache {
         self.entries.push(TextItemEntry {
             node: item.text_draw.node_id,
             content,
-            paint,
-            paint_slot,
-            extra_style_slot,
+            extra_slot,
+            has_extra,
             base_origin: item.base_origin,
             run: SlabSpan {
                 start: run_start,
@@ -822,9 +811,9 @@ impl TextItemCache {
         &mut self,
         slot_index: usize,
         same_content: bool,
-        (content, (paint, paint_slot, extra_style_slot), exact_key, exact, item): (
+        (content, (has_extra, extra_slot), exact_key, exact, item): (
             ContentKey,
-            (PaintPresence, u32, u32),
+            (bool, u32),
             ExactKey,
             Option<ExactDraw>,
             &StoreTextItem<'_>,
@@ -861,9 +850,8 @@ impl TextItemCache {
             }
             entry.state = EntryState::Volatile;
             entry.content = content;
-            entry.paint = paint;
-            entry.paint_slot = paint_slot;
-            entry.extra_style_slot = extra_style_slot;
+            entry.has_extra = has_extra;
+            entry.extra_slot = extra_slot;
             entry.run.len = 0;
             entry.exact_plain.len = 0;
             entry.exact_turned.len = 0;
@@ -904,9 +892,8 @@ impl TextItemCache {
         }
         entry.state = EntryState::Fresh;
         entry.content = content;
-        entry.paint = paint;
-        entry.paint_slot = paint_slot;
-        entry.extra_style_slot = extra_style_slot;
+        entry.has_extra = has_extra;
+        entry.extra_slot = extra_slot;
         entry.base_origin = item.base_origin;
         entry.run.len = run_len;
         entry.run_bounds = item.run_bounds;
@@ -917,73 +904,21 @@ impl TextItemCache {
         true
     }
 
-    // Stores non-plain paint and/or exact color/scale in existing slots when
-    // present, preserving `prev_paint` even when paint returns to `NONE`.
-    #[cold]
-    #[inline(never)]
-    fn store_non_plain_style(
-        &mut self,
-        text_draw: &TextDraw,
-        existing: Option<EntryIndex>,
-        prev_paint: u32,
-    ) -> (PaintPresence, u32, u32) {
-        let paint = text_draw.layer_paint();
-        let (paint_slot, paint_presence) = if *paint == LayerPaint::NONE {
-            (prev_paint, PaintPresence::None)
-        } else if prev_paint != NO_PAINT
-            && let Some(kept) = self.paints.get_mut(prev_paint as usize)
+    #[cfg_attr(not(target_arch = "wasm32"), cold)]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(never))]
+    fn store_non_plain_extra(&mut self, text_draw: &TextDraw, prev: u32) -> (bool, u32) {
+        if prev != NO_EXTRA
+            && let Some(kept) = self.extras.get_mut(prev as usize)
         {
-            kept.clone_from(paint);
-            (prev_paint, PaintPresence::Stored)
-        } else if let Ok(slot) = u32::try_from(self.paints.len()) {
-            self.paints.push(paint.clone());
-            (slot, PaintPresence::Stored)
-        } else {
-            (prev_paint, PaintPresence::None)
-        };
-        let extra_style_slot = if !text_draw.has_exact_color_or_scale() {
-            NO_EXTRA_STYLE
-        } else {
-            let prev_extra = existing.map_or(NO_EXTRA_STYLE, |slot| {
-                self.entries[slot.0 as usize].extra_style_slot
-            });
-            let style = ExtraStyle::of(text_draw);
-            if prev_extra != NO_EXTRA_STYLE
-                && let Some(kept) = self.extra_styles.get_mut(prev_extra as usize)
-            {
-                *kept = style;
-                prev_extra
-            } else if let Ok(slot) = u32::try_from(self.extra_styles.len()) {
-                self.extra_styles.push(style);
-                slot
-            } else {
-                NO_EXTRA_STYLE
-            }
-        };
-        (paint_presence, paint_slot, extra_style_slot)
-    }
-}
-
-fn compact_slot_vec<T>(
-    order: &mut Order,
-    entries: &mut [TextItemEntry],
-    items: &mut Vec<T>,
-    sentinel: u32,
-    mut slot_of: impl FnMut(&mut TextItemEntry) -> &mut u32,
-) {
-    order.clear();
-    for (owner, entry) in (0u32..).zip(entries.iter_mut()) {
-        let slot = *slot_of(entry);
-        if slot != sentinel {
-            order.push((slot, owner));
+            kept.update(text_draw);
+            return (true, prev);
         }
+        let Ok(slot) = u32::try_from(self.extras.len()) else {
+            return (false, prev);
+        };
+        self.extras.push(ExtraPaint::of(text_draw));
+        (true, slot)
     }
-    order.sort_unstable();
-    for (to, &(slot, owner)) in (0..).zip(order.iter()) {
-        items.swap(to as usize, slot as usize);
-        *slot_of(&mut entries[owner as usize]) = to;
-    }
-    items.truncate(order.len());
 }
 
 // A push past the capacity doubles it, so a list that holds what is allowed has

@@ -67,32 +67,43 @@ pub(crate) enum PlainCutKind {
 const FLAG_SNAPPED: u8 = 1 << 0;
 const FLAG_HAS_CLIP: u8 = 1 << 1;
 
-pub(super) const NO_EXTRA_STYLE: u32 = u32::MAX;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum PaintPresence {
-    None,
-    Stored,
+fn exact_color_scale(text_draw: &TextDraw) -> ([u32; 4], u32) {
+    let color = text_draw.color();
+    (
+        [
+            color.r().to_bits(),
+            color.g().to_bits(),
+            color.b().to_bits(),
+            color.a().to_bits(),
+        ],
+        text_draw.scale().to_bits(),
+    )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct ExtraStyle {
+pub(super) struct ExtraPaint {
+    paint: LayerPaint,
     color: [u32; 4],
     scale: u32,
 }
 
-impl ExtraStyle {
+impl ExtraPaint {
     pub(super) fn of(text_draw: &TextDraw) -> Self {
-        let color = text_draw.color();
+        let (color, scale) = exact_color_scale(text_draw);
         Self {
-            color: [
-                color.r().to_bits(),
-                color.g().to_bits(),
-                color.b().to_bits(),
-                color.a().to_bits(),
-            ],
-            scale: text_draw.scale().to_bits(),
+            paint: text_draw.layer_paint().clone(),
+            color,
+            scale,
         }
+    }
+
+    pub(super) fn update(&mut self, text_draw: &TextDraw) {
+        self.paint.clone_from(text_draw.layer_paint());
+        (self.color, self.scale) = exact_color_scale(text_draw);
+    }
+
+    pub(super) fn matches(&self, text_draw: &TextDraw) -> bool {
+        (self.color, self.scale) == exact_color_scale(text_draw)
+            && self.paint == *text_draw.layer_paint()
     }
 }
 
@@ -124,8 +135,8 @@ impl ContentKey {
         &self,
         text_draw: &TextDraw,
         root_scale: f32,
-        (paint, paint_slot, extra_style_slot): (PaintPresence, u32, u32),
-        (paints, extra_styles): (&[LayerPaint], &[ExtraStyle]),
+        extra_slot: Option<u32>,
+        extras: &[ExtraPaint],
     ) -> bool {
         if self.text_hash != text_draw.text_render_hash()
             || self.style_hash != text_draw.style_hash
@@ -135,46 +146,14 @@ impl ContentKey {
             return false;
         }
         if text_draw.is_plain_extra() {
-            return paint == PaintPresence::None
-                && extra_style_slot == NO_EXTRA_STYLE
+            return extra_slot.is_none()
                 && self.color_rgba8 == text_draw.color_rgba8_bits()
                 && self.layout_id == text_draw.layout.id();
         }
-        if self.layout_id != text_draw.layout.id() {
-            return false;
-        }
-        self.matches_extra(
-            text_draw,
-            (paint, paint_slot, extra_style_slot),
-            (paints, extra_styles),
-        )
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn matches_extra(
-        &self,
-        text_draw: &TextDraw,
-        (paint, paint_slot, extra_style_slot): (PaintPresence, u32, u32),
-        (paints, extra_styles): (&[LayerPaint], &[ExtraStyle]),
-    ) -> bool {
-        let style_matches = if text_draw.has_exact_color_or_scale() {
-            extra_style_slot != NO_EXTRA_STYLE
-                && extra_styles
-                    .get(extra_style_slot as usize)
-                    .is_some_and(|extra| *extra == ExtraStyle::of(text_draw))
-        } else {
-            extra_style_slot == NO_EXTRA_STYLE && self.color_rgba8 == text_draw.color_rgba8_bits()
-        };
-        if !style_matches {
-            return false;
-        }
-        match paint {
-            PaintPresence::None => *text_draw.layer_paint() == LayerPaint::NONE,
-            PaintPresence::Stored => paints
-                .get(paint_slot as usize)
-                .is_some_and(|held| held == text_draw.layer_paint()),
-        }
+        self.layout_id == text_draw.layout.id()
+            && extra_slot
+                .and_then(|slot| extras.get(slot as usize))
+                .is_some_and(|extra| extra.matches(text_draw))
     }
 }
 
