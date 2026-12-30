@@ -357,6 +357,11 @@ pub use text_menu_session::{
 pub use text_modifier_node::{TextModifierElement, TextModifierNode};
 pub use text_selection_colors::{TextSelectionColors, local_text_selection_colors};
 pub use unhandled_keys::{UnhandledKeyEvents, dispatch_unhandled_key_event};
+#[cfg(feature = "lottie")]
+pub use widgets::lottie::{
+    LottieAnimation, LottieAnimationAtProgress, LottieComposition, LottieError, LottieIterations,
+    LottiePlaybackConfig, rememberLottieComposition,
+};
 pub use widgets::{
     clickable_text::ClickableText,
     inline_text_content::{BasicTextWithInlineContent, InlineTextContent},

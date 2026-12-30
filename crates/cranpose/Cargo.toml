@@ -198,6 +198,8 @@ audio = [
 # thread and cached in memory and on disk. Network images also need an HTTP
 # backend (`cranpose-services` with `http-native` or `web-http`).
 image-loading = ["cranpose-services/image-loading"]
+# Pure-Rust Lottie JSON and gzipped Telegram `.tgs` vector animations.
+lottie = ["cranpose-ui/lottie"]
 # Adds the desktop output device (cpal) so sound works while developing on
 # macOS, Windows or Linux. Linux builds need the ALSA development headers.
 audio-desktop = ["audio", "cranpose-audio/cpal-backend"]

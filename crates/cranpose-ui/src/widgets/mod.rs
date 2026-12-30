@@ -27,6 +27,8 @@ mod laid_caret;
 pub mod layout;
 pub mod lazy_list;
 pub mod linked_text;
+#[cfg(feature = "lottie")]
+pub mod lottie;
 pub mod loupe;
 /// Layout node types that the layout widgets emit.
 pub mod nodes;
@@ -77,6 +79,8 @@ pub use inline_text_content::*;
 pub use layout::*;
 pub use lazy_list::*;
 pub use linked_text::*;
+#[cfg(feature = "lottie")]
+pub use lottie::*;
 pub use loupe::*;
 pub use nodes::*;
 pub use padding_values::*;
