@@ -3,25 +3,24 @@
 
 use std::sync::Arc;
 
-use cranpose_services::{
-    PasskeyAssertionResponse, PasskeyAvailability, PasskeyError, PasskeyProvider,
-    PasskeyRegistrationResponse, PasskeyRequest, base64url_encode, finish_passkey_assertion,
-    finish_passkey_registration, parse_assertion_options, parse_registration_options,
-    set_platform_passkey_provider,
-};
 use js_sys::{Array, ArrayBuffer, Function, Object, Promise, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
-pub(crate) fn register() {
-    set_platform_passkey_provider(Some(Arc::new(WebPasskeys)));
+use crate::{
+    PasskeyAssertionResponse, PasskeyAvailability, PasskeyError, PasskeyProvider,
+    PasskeyRegistrationResponse, PasskeyRequest, base64url_encode, finish_passkey_assertion,
+    finish_passkey_registration, parse_assertion_options, parse_registration_options,
+};
+
+pub(crate) fn provider() -> Option<Arc<dyn PasskeyProvider>> {
+    Some(Arc::new(WebPasskeys))
 }
 
 struct WebPasskeys;
 
 fn credentials_container() -> Option<JsValue> {
-    let window = web_sys::window()?;
-    let navigator = window.navigator();
+    let navigator = super::navigator()?;
     let creds = Reflect::get(navigator.as_ref(), &JsValue::from_str("credentials")).ok()?;
     if creds.is_null() || creds.is_undefined() {
         return None;

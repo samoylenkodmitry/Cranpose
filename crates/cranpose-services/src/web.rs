@@ -13,6 +13,7 @@ pub(crate) mod location;
 pub(crate) mod media;
 pub mod media_element;
 pub(crate) mod notifier;
+pub(crate) mod passkeys;
 pub(crate) mod share_sheet;
 
 // What these parts keep between two calls, on the page's one thread.

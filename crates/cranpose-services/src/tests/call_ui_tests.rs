@@ -119,7 +119,7 @@ fn reports_call_lifecycle_and_replays_pending_lock_screen_events() {
 
     // Clear any stale buffered events, then publish before attaching observer
     // (simulates answering from lock screen while app wakes).
-    let _ = drain_call_ui_events();
+    drop(drain_call_ui_events());
     publish_call_ui_event(CallUiEvent::Answer(1001));
 
     let received = Arc::new(Mutex::new(Vec::new()));

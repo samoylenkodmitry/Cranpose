@@ -2,7 +2,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
-    task::{Context, Poll, Wake, Waker},
+    task::{Context, Poll, Waker},
 };
 
 use super::*;
@@ -10,14 +10,8 @@ use crate::{LifecycleState, dispatch_lifecycle_state};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-struct NoopWake;
-impl Wake for NoopWake {
-    fn wake(self: Arc<Self>) {}
-}
-
 fn poll_once<F: Future + Unpin>(future: &mut F) -> Poll<F::Output> {
-    let waker = Waker::from(Arc::new(NoopWake));
-    let mut cx = Context::from_waker(&waker);
+    let mut cx = Context::from_waker(Waker::noop());
     Pin::new(future).poll(&mut cx)
 }
 
