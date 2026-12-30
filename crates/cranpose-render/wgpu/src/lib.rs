@@ -790,7 +790,7 @@ impl WgpuRenderer {
     /// renderer that does not draw on the calling thread.
     pub fn settle_first_screen(&self) {
         if let Some(renderer) = self.sync_gpu_renderer() {
-            renderer.pipelines.recorder.settle_first_screen();
+            renderer.pipelines.settle_first_screen();
         }
     }
 
