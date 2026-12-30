@@ -20,7 +20,7 @@ pub(crate) struct SnapshotState {
     pub(crate) write_observer: RefCell<Option<WriteObserver>>,
     #[expect(clippy::type_complexity, reason = "modified states by id")]
     pub(crate) modified: RefCell<HashMap<ObjectId, (Rc<dyn StateObject>, SnapshotId)>>,
-    on_dispose: RefCell<Option<Box<dyn FnOnce()>>>,
+    on_dispose: Cell<Option<Box<dyn FnOnce()>>>,
     runtime_tracking: RuntimeTracking,
     pending_children: RefCell<HashSet<SnapshotId>>,
 }
@@ -79,7 +79,7 @@ impl SnapshotState {
             read_observer: RefCell::new(read_observer),
             write_observer: RefCell::new(write_observer),
             modified: RefCell::new(HashMap::default()),
-            on_dispose: RefCell::new(None),
+            on_dispose: Cell::new(None),
             runtime_tracking,
             pending_children: RefCell::new(HashSet::default()),
         }
@@ -119,7 +119,8 @@ impl SnapshotState {
     }
 
     pub(crate) fn record_read(&self, state: &dyn StateObject) {
-        if let Some(observer) = self.read_observer.borrow().as_ref() {
+        let observer = self.read_observer.borrow().clone();
+        if let Some(observer) = observer {
             observer(state);
         }
     }
@@ -127,26 +128,32 @@ impl SnapshotState {
     pub(crate) fn record_write(&self, state: Rc<dyn StateObject>, writer_id: SnapshotId) {
         let state_id = state.object_id();
 
-        let mut modified = self.modified.borrow_mut();
-
-        match modified.entry(state_id) {
-            std::collections::hash_map::Entry::Vacant(e) => {
-                if let Some(observer) = self.write_observer.borrow().as_ref() {
-                    observer(&*state);
+        let observer = {
+            let mut modified = self.modified.borrow_mut();
+            match modified.entry(state_id) {
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    entry.insert((state, writer_id));
+                    return;
                 }
-                e.insert((state, writer_id));
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let Some(observer) = self.write_observer.borrow().clone() else {
+                        entry.insert((state, writer_id));
+                        return;
+                    };
+                    // A nested write must see the first write before the observer runs.
+                    entry.insert((Rc::clone(&state), writer_id));
+                    observer
+                }
             }
-            std::collections::hash_map::Entry::Occupied(mut e) => {
-                e.insert((state, writer_id));
-            }
-        }
+        };
+        observer(&*state);
     }
 
     pub(crate) fn dispose(&self) {
         if !self.disposed.replace(true) {
             let pin_handle = self.pin_handle.get();
             snapshot_pinning::release_pinning(pin_handle);
-            if let Some(cb) = self.on_dispose.borrow_mut().take() {
+            if let Some(cb) = self.on_dispose.take() {
                 cb();
             }
             if self.runtime_tracking == RuntimeTracking::Tracked {
@@ -175,6 +182,6 @@ impl SnapshotState {
     where
         F: FnOnce() + 'static,
     {
-        *self.on_dispose.borrow_mut() = Some(Box::new(f));
+        self.on_dispose.set(Some(Box::new(f)));
     }
 }

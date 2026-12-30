@@ -290,18 +290,23 @@ impl Composer {
     // Gives the group opened last, which waits for its body to make its
     // scope, the function that recomposes the scope it makes.
     pub(super) fn set_deferred_recompose_fn(&self, body: fn(&Self)) {
-        if let Some(ScopeFrame::Deferred(deferred)) = self.scope_stack().last_mut() {
-            match &deferred.made {
-                Some(scope) => scope.set_recompose_fn(body),
-                None => {
-                    deferred.recompose = Some(body);
-                    #[cfg(feature = "inspection")]
-                    {
-                        deferred.source = Some(crate::source_trace::current_source_trace());
-                    }
+        let scope = {
+            let mut stack = self.scope_stack();
+            let Some(ScopeFrame::Deferred(deferred)) = stack.last_mut() else {
+                return;
+            };
+            let Some(scope) = &deferred.made else {
+                deferred.recompose = Some(body);
+                #[cfg(feature = "inspection")]
+                {
+                    deferred.source = Some(crate::source_trace::current_source_trace());
                 }
-            }
-        }
+                return;
+            };
+            // Dropping the old closure can re-enter the composer and change its stack.
+            scope.clone()
+        };
+        scope.set_recompose_fn(body);
     }
 
     // The scope the body of the group that closes now made, with the group.

@@ -233,6 +233,20 @@ struct ChangedContent(PausableContent);
 
 type ContentFn<T> = Box<dyn FnMut(T)>;
 
+// A composition may unwind or install new content while its old body runs.
+struct RunningContent<'a, T> {
+    slot: &'a RefCell<Option<ContentFn<T>>>,
+    body: Option<ContentFn<T>>,
+}
+
+impl<T> Drop for RunningContent<'_, T> {
+    fn drop(&mut self) {
+        if self.slot.borrow().is_none() {
+            self.slot.replace(self.body.take());
+        }
+    }
+}
+
 struct ContentState<T> {
     runtime: RuntimeHandle,
     /// Leaving content first, the current content last, on top.
@@ -642,7 +656,7 @@ fn animated_content<T, F>(
         StateHandle(Rc::new(ContentState::<T>::new(runtime)))
     })
     .with(StateHandle::clone);
-    *state.0.content.borrow_mut() = Some(Box::new(content));
+    state.0.content.replace(Some(Box::new(content)));
     let changed = state
         .0
         .sync(&target_state, seek.as_ref(), transition_spec, same);
@@ -762,7 +776,12 @@ fn compose_entry<T: Clone + PartialEq + 'static>(
     });
     Box(entry, BoxSpec::new(), move || {
         let compose = || {
-            if let Some(content) = state.0.content.borrow_mut().as_mut() {
+            let slot = &state.0.content;
+            let mut running = RunningContent {
+                slot,
+                body: slot.take(),
+            };
+            if let Some(content) = running.body.as_mut() {
                 content(value.clone());
             }
         };
