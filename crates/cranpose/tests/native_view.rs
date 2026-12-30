@@ -65,6 +65,81 @@ fn shared_webview_preserves_identity_and_delivers_page_events() {
 }
 
 #[test]
+fn webview_controller_buffers_eval_js_preserves_init_script_and_receives_messages() {
+    use std::cell::RefCell;
+
+    use cranpose::{WebViewController, WebViewEvent, WebViewWithController};
+
+    let host = NativeViewHost::default();
+    let content_host = host.clone();
+    let controller = WebViewController::new();
+    // Script queued before the WebView mounts is buffered and delivered in FIFO order on bind.
+    controller.eval_js("window.beforeMount = true;");
+    let content_controller = controller.clone();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let content_events = Rc::clone(&events);
+
+    let mut shell = AppShell::new_with_size(
+        PixelsRenderer::new(),
+        default_root_key(),
+        move || {
+            let events = Rc::clone(&content_events);
+            let ctrl = content_controller.clone();
+            content_host.provide(|| {
+                WebViewWithController(
+                    "https://miniapp.example.org",
+                    &ctrl,
+                    "window.TelegramWebviewProxy = { postEvent: (e, d) => window.cranpose.postMessage(e + ':' + d) };",
+                    Modifier::empty().size_points(280.0, 200.0),
+                    move |event| {
+                        events.borrow_mut().push(event);
+                    },
+                );
+            });
+        },
+        (320, 240),
+        (320.0, 240.0),
+    );
+
+    let slots = host.layout(shell.layout_tree());
+    assert_eq!(slots.len(), 1);
+    let id = slots[0].id;
+    assert_eq!(
+        host.init_script(id).as_deref(),
+        Some(
+            "window.TelegramWebviewProxy = { postEvent: (e, d) => window.cranpose.postMessage(e + ':' + d) };"
+        )
+    );
+
+    controller.eval_js("window.Telegram.WebView.receiveEvent('theme_changed', {});");
+
+    let mut drained = Vec::new();
+    host.drain_commands(id, |script| drained.push(script.to_owned()));
+    assert_eq!(
+        drained,
+        vec![
+            "window.beforeMount = true;".to_owned(),
+            "window.Telegram.WebView.receiveEvent('theme_changed', {});".to_owned(),
+        ]
+    );
+    let mut second_drain = Vec::new();
+    host.drain_commands(id, |script| second_drain.push(script.to_owned()));
+    assert!(second_drain.is_empty());
+
+    assert!(host.dispatch(id, "message:{\"eventType\":\"web_app_ready\"}"));
+    assert_eq!(
+        *events.borrow(),
+        [WebViewEvent::Message(
+            "{\"eventType\":\"web_app_ready\"}".into()
+        )]
+    );
+
+    drop(shell);
+    controller.eval_js("window.afterUnmount = true;");
+    assert!(!host.dispatch(id, "message:stale"));
+}
+
+#[test]
 fn native_slots_follow_layout_updates_events_and_disposal() {
     let host = NativeViewHost::default();
     let content_host = host.clone();

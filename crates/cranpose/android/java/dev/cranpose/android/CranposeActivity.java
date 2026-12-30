@@ -3836,5 +3836,13 @@ public class CranposeActivity extends NativeActivity {
         cranposeWebViews.update(id, url, placed, x, y, width, height);
     }
 
+    public void cranposeSetWebViewInitScript(long id, String script) {
+        cranposeWebViews.setInitScript(id, script);
+    }
+
+    public void cranposeEvalWebViewJs(long id, String script) {
+        cranposeWebViews.evalJs(id, script);
+    }
+
     public void cranposeRemoveWebView(long id) { cranposeWebViews.remove(id); }
 }
