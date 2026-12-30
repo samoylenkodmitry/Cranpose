@@ -29,6 +29,7 @@ internal val DECLARED_SERVICES: Map<String, DeclaredService> = mapOf(
         receivers = listOf("dev.cranpose.android.CranposeAppUpdate"),
     ),
     "heart-rate" to DeclaredService(javaSource = "java-heart-rate"),
+    "contacts" to DeclaredService(javaSource = "java-contacts"),
     "device-auth" to DeclaredService(javaSource = "java-device-auth"),
     "device-motion" to DeclaredService(javaSource = "java-device-motion"),
     "network-request" to DeclaredService(javaSource = "java-network-request"),

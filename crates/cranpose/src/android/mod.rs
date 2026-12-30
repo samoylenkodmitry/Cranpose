@@ -21,6 +21,8 @@ pub(crate) mod camera;
 pub(crate) mod clipboard;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 mod configuration;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod contacts;
 #[cfg(any(
     test,
     all(feature = "video", feature = "renderer-wgpu", target_os = "android")

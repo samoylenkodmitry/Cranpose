@@ -33,6 +33,8 @@ pub enum Service {
     Microphone,
     /// Where the device is.
     Location,
+    /// Reading the device's address book.
+    Contacts,
     /// Notifications the person sees.
     Notifications,
     /// Work that carries on with the application off screen.
@@ -103,6 +105,7 @@ impl Service {
             | Self::MediaCaptures => capture::of(self).name,
             Self::Microphone => "microphone",
             Self::Location => "location",
+            Self::Contacts => "contacts",
             Self::Notifications => "notifications",
             Self::Background => "background",
             Self::Media => "media",
@@ -140,6 +143,7 @@ impl Service {
             | Self::MediaCaptures => capture::of(self).permissions,
             Self::Microphone => &["android.permission.RECORD_AUDIO"],
             Self::Location => &["android.permission.ACCESS_COARSE_LOCATION"],
+            Self::Contacts => &["android.permission.READ_CONTACTS"],
             Self::Notifications => &["android.permission.POST_NOTIFICATIONS"],
             Self::Background => &[
                 "android.permission.FOREGROUND_SERVICE",
@@ -218,6 +222,7 @@ impl Service {
             Self::PhotoLibraryAdd => Some("NSPhotoLibraryAddUsageDescription"),
             Self::Microphone => Some("NSMicrophoneUsageDescription"),
             Self::Location => Some("NSLocationWhenInUseUsageDescription"),
+            Self::Contacts => Some("NSContactsUsageDescription"),
             Self::HeartRate => Some("NSHealthShareUsageDescription"),
             // Face ID shows it the first time; Touch ID and the passcode
             // need no sentence.

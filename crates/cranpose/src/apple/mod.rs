@@ -13,6 +13,8 @@ pub(crate) mod audio_session;
     )
 ))]
 pub(crate) mod camera;
+#[cfg(feature = "contacts")]
+pub(crate) mod contacts;
 #[cfg(all(
     feature = "device-auth",
     feature = "ios",

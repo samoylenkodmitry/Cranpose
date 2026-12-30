@@ -19,6 +19,7 @@ pub mod camera;
 pub mod clipboard;
 pub mod clock;
 mod composition_locals;
+pub mod contacts;
 pub mod content;
 mod webdav;
 pub use webdav::WebDavFolder;
@@ -180,6 +181,13 @@ pub use clock::{
     ClockProvider, ClockProviderRef, LocalTimeResolution, clear_platform_clock, format_utc_offset,
     local_utc_offset_secs, local_utc_offset_secs_now, monotonic_nanos, resolve_local_time,
     set_platform_clock, unix_time_ms, unix_time_secs, utc_to_local_secs,
+};
+pub use contacts::{
+    ContactsError, ContactsPermission, ContactsProvider, ContactsProviderRef, ContactsReader,
+    ContactsSnapshot, ContactsStatus, ContactsWatch, DeviceContact, clear_platform_contacts,
+    contacts_available, contacts_permission, contacts_snapshot, observe_contacts, publish_contacts,
+    publish_contacts_permission, refresh_contacts, rememberDeviceContacts,
+    request_contacts_permission, set_platform_contacts,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use content::{

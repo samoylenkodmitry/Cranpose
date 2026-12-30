@@ -315,6 +315,11 @@ device-auth = ["dep:objc2-local-authentication"]
 # Info.plist entry. Android needs only `cranpose_capabilities::Use::device_motion`
 # in the build script, and elsewhere it compiles away.
 device-motion = ["dep:objc2-core-motion"]
+# Device address-book reading on iOS, macOS and watchOS through Contacts, behind
+# `cranpose_services::contacts`. Off by default because it links Contacts.
+# Android reads the declared `Use::contacts` service without it, and elsewhere
+# it compiles away.
+contacts = ["dep:objc2-contacts", "dep:objc2", "dep:objc2-foundation", "dep:block2", "dep:dispatch2"]
 # Messages and streams between an iPhone app and the same app on its Apple
 # Watch through WatchConnectivity, behind `cranpose_services::wearable`. On
 # Android the Gradle service "wearable" brings the Wear OS link instead.
@@ -600,6 +605,17 @@ wgpu = { workspace = true, optional = true, features = [
 # Raw Mach task-info bindings used by `process_info.rs` for resident memory
 # and process memory limits because Darwin has no `/proc`.
 mach2 = "0.8.1"
+# Device address book (`apple::contacts`), under `contacts`.
+objc2-contacts = { version = "0.3.2", default-features = false, optional = true, features = [
+    "std",
+    "block2",
+    "CNContact",
+    "CNContactFetchRequest",
+    "CNContactStore",
+    "CNFetchRequest",
+    "CNLabeledValue",
+    "CNPhoneNumber",
+] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 # The decoded pictures that `PlayerSurface` draws (`apple::nv12_converter`): the IOSurface
