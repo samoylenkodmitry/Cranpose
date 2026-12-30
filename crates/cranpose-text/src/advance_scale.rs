@@ -206,7 +206,7 @@ pub(crate) struct ShortRounding {
 impl ShortRounding {
     pub(crate) fn of(
         (size, grid, advances): (f32, f32, AdvanceRounding),
-        (font, typeface): (&Font, &Typeface),
+        typeface: &Typeface,
         scale: AdvanceScale,
     ) -> Option<Self> {
         let measured = measured_size_parts(advances, grid, size)?;
