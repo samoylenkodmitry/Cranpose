@@ -51,22 +51,6 @@ enum Moment {
     Predicted,
 }
 
-// What the prediction of a frame's damage tells the frame's walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Prediction {
-    // The target knows no damage to place the changes over: the walk works
-    // the areas out.
-    Unknown,
-    // The frame changes most of the window, or an area it cannot place:
-    // the walk takes every record.
-    Whole,
-    // Every predicted area already fits inside `TargetState::begun()`, so no
-    // copy of the damage list was needed.
-    Begun,
-    // The caller's scratch list holds the widened predicted areas.
-    Scratch,
-}
-
 // What of a record a change reaches.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Scope {
@@ -343,64 +327,30 @@ impl TargetState {
         (known && !self.whole).then_some(self.damage_rects())
     }
 
-    // Predicts the frame's damage when each change lands at the frame before's
-    // origins. Avoids copying `begun` when every predicted area already lies
-    // inside `begun`; otherwise copies `begun` into `scratch` once and adds
-    // the escaping areas.
-    pub(crate) fn predict_damage(
-        &mut self,
-        store: &SceneStore,
-        scratch: &mut DamageRects,
-    ) -> Prediction {
-        let Some(setting) = self.setting else {
-            return Prediction::Unknown;
+    // Writes into `part` the frame's damage when each change lands at the
+    // frame before's origins; `false` when that is most of the window, or
+    // when an area has no place yet.
+    pub(crate) fn predict_damage(&mut self, store: &SceneStore, part: &mut DamageRects) -> bool {
+        let (Some(setting), Some(begun)) = (self.setting, self.begun()) else {
+            return false;
         };
-        if self.begun().is_none() {
-            return Prediction::Unknown;
-        }
         let viewport = setting.viewport;
-        let window_limit = crate::frame::FULL_SHARE * (viewport.0 as f32) * (viewport.1 as f32);
-        if self.damage_rects().pixels() > window_limit || !culls(viewport) {
-            return Prediction::Whole;
+        let limit = crate::frame::FULL_SHARE * (viewport.0 as f32) * (viewport.1 as f32);
+        if begun.pixels() > limit || !culls(viewport) {
+            return false;
         }
+        part.assign(begun);
         let grid = PixelGrid::of(setting);
-        let mut indices = 0..self.changed.len();
-        let mut first_escaped = None;
-        for at in &mut indices {
+        let mut run = part.run();
+        for at in 0..self.changed.len() {
             let change = self.changed[at];
             match self.own_area(store, change, Moment::Predicted, grid) {
-                Area::Drawn(pixels) | Area::Composite(pixels) => {
-                    let rect = pixels.rect().snap_out();
-                    if !self.damage_rects().covers_rect(rect) {
-                        first_escaped = Some(rect);
-                        break;
-                    }
-                }
+                Area::Drawn(pixels) | Area::Composite(pixels) => run.add(pixels.rect()),
                 Area::Hidden => {}
-                Area::Unknown => return Prediction::Whole,
+                Area::Unknown => return false,
             }
         }
-        let Some(first) = first_escaped else {
-            return Prediction::Begun;
-        };
-        scratch.assign(self.damage_rects());
-        let mut run = scratch.run();
-        run.add(first);
-        for at in indices {
-            let change = self.changed[at];
-            match self.own_area(store, change, Moment::Predicted, grid) {
-                Area::Drawn(pixels) | Area::Composite(pixels) => {
-                    run.add(pixels.rect().snap_out());
-                }
-                Area::Hidden => {}
-                Area::Unknown => return Prediction::Whole,
-            }
-        }
-        if scratch.pixels() > window_limit {
-            Prediction::Whole
-        } else {
-            Prediction::Scratch
-        }
+        part.pixels() <= limit
     }
 
     // What a walk of the frame leaves out of `region` of the records of

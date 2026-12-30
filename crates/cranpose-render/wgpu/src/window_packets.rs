@@ -36,42 +36,15 @@ impl WindowPackets {
         self.last.map(|(frame, _)| frame)
     }
 
-    // Writes into `region` the damages since the oldest packet the window's
-    // targets hold, the parts they draw again at `landings` and the rects of
-    // `begun`: a region a window walk may cull to. `false` when one of the
-    // damages is not a part of the window.
-    pub(crate) fn cull_region(
-        &self,
-        begun: [&DamageRects; 2],
-        landings: Option<u64>,
-        region: &mut DamageRects,
-    ) -> bool {
-        let Some(last) = self.last() else {
-            return false;
-        };
-        if !self.held_since(last, landings, region) {
-            return false;
-        }
-        for rects in begun {
-            region.add_all(rects);
-        }
-        true
-    }
-
-    // Writes into `region` the damages from `at` back to the oldest packet
+    // Writes into `region` the damages from `head` back to the oldest packet
     // the window's targets hold and, once the count of landings moved past
     // `landings`, the parts they drew with stand-ins, which a frame draws
     // again then; `false` when one of those is not a part of the window. The
     // renderer refuses a culled packet when a landing it counted first makes
     // it draw more.
-    fn held_since(&self, at: u64, landings: Option<u64>, region: &mut DamageRects) -> bool {
-        self.held_since_with(at, None, landings, region)
-    }
-
-    fn held_since_with(
+    fn held_since(
         &self,
-        at: u64,
-        head: Option<&HeadDamage<'_>>,
+        head: &HeadDamage<'_>,
         landings: Option<u64>,
         region: &mut DamageRects,
     ) -> bool {
@@ -80,7 +53,7 @@ impl WindowPackets {
         };
         if self
             .damages
-            .union_back_with(at, head, held.oldest, region)
+            .union_back_with(head.frame, Some(head), held.oldest, region)
             .is_err()
         {
             return false;
@@ -162,7 +135,7 @@ impl WindowPackets {
             pool.give_packet(carried);
             ok
         } else {
-            self.held_since_with(head.frame, Some(head), landings, region)
+            self.held_since(head, landings, region)
         }
     }
 
@@ -183,7 +156,7 @@ impl WindowPackets {
             since: packet.since,
             part,
         };
-        self.held_since_with(next, Some(&head), landings, region)
+        self.held_since(&head, landings, region)
     }
 
     // Notes the window packet `frame` built with `damage`, drawing `draws`.

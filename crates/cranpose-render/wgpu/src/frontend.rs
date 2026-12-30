@@ -25,7 +25,7 @@ use crate::{
     retained_pass::RetainedCatalog,
     scene::Scene,
     scenes::{FrameScenes, LayerIndex, RoomRetention, SceneView, room},
-    target_state::{Prediction, ShownRecord, ShownSink, ShownWrite, TargetSetting, TargetState},
+    target_state::{ShownRecord, ShownSink, ShownWrite, TargetSetting, TargetState},
     window_packets::{PacketDraws, WindowPackets},
 };
 
@@ -286,13 +286,7 @@ impl RendererFrontend {
         }
         self.scene.root_layer()?;
         let mut scenes = self.spare_scenes.pop().unwrap_or_default();
-        // The region starts from the areas the targets drew the changed
-        // records in, which their ends add the new areas to.
-        let mut cull = if window {
-            self.take_cull_region()
-        } else {
-            None
-        };
+        let mut cull = (window && self.may_cull()).then(|| self.damage_pool.take());
         let mut overlay_damage = Damage::Full;
         let overlay = self.collect_overlays(root_scale, purpose, &mut overlay_damage, &mut scenes);
         let mut damage = PacketDamage::WHOLE;
@@ -358,20 +352,6 @@ impl RendererFrontend {
             }
         }
         Some(packet)
-    }
-
-    fn take_cull_region(&mut self) -> Option<Arc<OwnedRects>> {
-        let mut region = self.damage_pool.take();
-        if self.cull_region(
-            Arc::get_mut(&mut region)
-                .expect("cull buffer is uniquely owned")
-                .rects_mut(),
-        ) {
-            Some(region)
-        } else {
-            self.damage_pool.give(region);
-            None
-        }
     }
 
     // The overlays' scene for a frame at `root_scale` for `purpose`; writes
@@ -441,10 +421,10 @@ impl RendererFrontend {
     // The scene's root scene for a frame of `viewport` at `root_scale` for
     // `purpose`, over `overlay` that changes `overlay_damage`. Writes into
     // `damage` what a window frame changes against the packet before. A
-    // window walk culls the root to `cull`, which the frame widens by what
-    // the next image repaints, or drops. A culled walk an image repaints
-    // past is taken again over what it repaints once, and then over every
-    // record.
+    // window walk culls the root to `cull`, which takes what the next image
+    // repaints as the target predicts it, or is dropped. A culled walk an
+    // image repaints past is taken again over what it repaints once, and
+    // then over every record.
     fn collect_scene(
         &mut self,
         (width, height, root_scale): (u32, u32, f32),
@@ -458,7 +438,7 @@ impl RendererFrontend {
         damage.since = self.since();
         let next = self.frame_sequence.wrapping_add(1);
         if let Some(region) = cull.as_mut()
-            && !self.widen_by_predicted_repaint(
+            && !self.predict_repaint(
                 Arc::get_mut(region)
                     .expect("cull buffer is uniquely owned")
                     .rects_mut(),
@@ -514,7 +494,13 @@ impl RendererFrontend {
             let Some(region) = cull.as_mut() else {
                 break root;
             };
-            let repainted = !(overlay_backdrops || view.contains_backdrop())
+            let backdrops = overlay_backdrops || view.contains_backdrop();
+            // The frame changed what the target predicted: the walk culled to
+            // what the next image repaints for that.
+            if !(again || backdrops) && damage.damage.is_part(&self.predict_scratch) {
+                break root;
+            }
+            let repainted = !backdrops
                 && self.window.repaint(
                     next,
                     damage,
@@ -629,13 +615,13 @@ impl RendererFrontend {
         }
     }
 
-    // Widens `region`, which a window walk culls to, by what the next image
-    // repaints when the frame changes what the target predicts, so the walk
-    // takes in the repaint without walking again; `false`, a walk of every
-    // record, when the frame changes most of the window or that image
-    // repaints whole. Out of line: a window's first frame culls nothing.
+    // Writes into `region`, which a window walk culls to, what the next image
+    // repaints when the frame changes what the target predicts, kept in
+    // `predict_scratch`; `false`, a walk of every record, when the frame
+    // changes most of the window or that image repaints whole. Out of line: a
+    // window's first frame culls nothing.
     #[inline(never)]
-    fn widen_by_predicted_repaint(
+    fn predict_repaint(
         &mut self,
         region: &mut DamageRects,
         next: u64,
@@ -643,67 +629,32 @@ impl RendererFrontend {
         overlay_damage: &Damage,
         viewport: (u32, u32),
     ) -> bool {
-        let prediction = self
-            .target
-            .predict_damage(self.scene.store(), &mut self.predict_scratch);
-        let predicted_in_scratch = match prediction {
-            Prediction::Unknown => return true,
-            Prediction::Whole => return false,
-            Prediction::Begun => false,
-            Prediction::Scratch => true,
+        let Damage::Part(overlay) = overlay_damage else {
+            return false;
         };
-        let mut repaint = DamageRects::default();
-        let repainted = match overlay_damage {
-            Damage::Full | Damage::Skipped => return false,
-            Damage::Part(more) if more.is_empty() => {
-                let part = if predicted_in_scratch {
-                    &self.predict_scratch
-                } else {
-                    self.target.begun().expect("begun holds predicted areas")
-                };
-                let head = crate::frame::HeadDamage {
-                    frame: next,
-                    since,
-                    part,
-                };
-                self.window.repaint_rects(
-                    &head,
-                    viewport,
-                    self.landings,
-                    &mut repaint,
-                    &mut self.damage_pool,
-                )
-            }
-            Damage::Part(more) => {
-                if !predicted_in_scratch && let Some(begun) = self.target.begun() {
-                    self.predict_scratch.assign(begun);
-                }
-                if let Some(more) = more.as_rects() {
-                    self.predict_scratch.add_all(more);
-                }
-                let limit = crate::frame::FULL_SHARE * (viewport.0 as f32) * (viewport.1 as f32);
-                if self.predict_scratch.pixels() > limit {
-                    return false;
-                }
-                let head = crate::frame::HeadDamage {
-                    frame: next,
-                    since,
-                    part: &self.predict_scratch,
-                };
-                self.window.repaint_rects(
-                    &head,
-                    viewport,
-                    self.landings,
-                    &mut repaint,
-                    &mut self.damage_pool,
-                )
-            }
-        };
-        if !repainted {
+        let part = &mut self.predict_scratch;
+        if !self.target.predict_damage(self.scene.store(), part) {
             return false;
         }
-        region.add_all(&repaint);
-        true
+        if let Some(overlay) = overlay.as_rects() {
+            part.add_all(overlay);
+            let limit = crate::frame::FULL_SHARE * (viewport.0 as f32) * (viewport.1 as f32);
+            if part.pixels() > limit {
+                return false;
+            }
+        }
+        let head = crate::frame::HeadDamage {
+            frame: next,
+            since,
+            part,
+        };
+        self.window.repaint_rects(
+            &head,
+            viewport,
+            self.landings,
+            region,
+            &mut self.damage_pool,
+        )
     }
 
     // Gives back at rest the room the kept scenes took, the room of the
@@ -738,20 +689,13 @@ impl RendererFrontend {
         }
     }
 
-    // Writes into `region` the region a window walk may cull to: the damages
-    // since the oldest packet the window's targets hold, and the areas the
-    // targets drew the changed records in; `false` when the walk takes every
-    // record.
-    fn cull_region(&mut self, region: &mut DamageRects) -> bool {
-        if std::mem::take(&mut self.uncull_next) || self.backdrops {
-            return false;
-        }
-        let (Some(target), Some(overlay)) = (self.target.begun(), self.overlay_target.begun())
-        else {
-            return false;
-        };
-        self.window
-            .cull_region([target, overlay], self.landings, region)
+    // Whether a window walk may leave records out: the targets hold the areas
+    // they drew the changed records in, and no backdrop reads the rest.
+    fn may_cull(&mut self) -> bool {
+        !std::mem::take(&mut self.uncull_next)
+            && !self.backdrops
+            && self.target.begun().is_some()
+            && self.overlay_target.begun().is_some()
     }
 
     // The last window packet, when the targets knew what the images held

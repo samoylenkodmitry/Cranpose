@@ -637,78 +637,86 @@ impl Merge<'_> {
     // nearest, or two held rects.
     #[inline(never)]
     fn add(&mut self, rect: DeviceRect) {
+        let rect = rect.snap_out();
+        if self.held.holds(rect) {
+            return;
+        }
         let mut pending = PendingRects::new();
-        pending.push(rect.snap_out());
+        self.place(rect, &mut pending);
+        while let Some(piece) = pending.pop() {
+            if !self.held.holds(piece) {
+                self.place(piece, &mut pending);
+            }
+        }
+    }
+
+    // Merges `rect`, which no held rect holds, into the held rects. The pieces
+    // an overlap cuts off wait in `pending`.
+    fn place(&mut self, mut rect: DeviceRect, pending: &mut PendingRects) {
         // The pixels `rect` adds to the bounds of each held rect, by index.
         let mut added = [0.0; MAX_DAMAGE_RECTS];
-        'next: while let Some(mut rect) = pending.pop() {
-            if self.held.holds(rect) {
-                continue;
+        loop {
+            // A list with room takes a rect that is close to none of its
+            // rects as it is. Only a full one needs the pixels that the
+            // rect adds to each of them.
+            let full = self.partners.is_some() || usize::from(self.held.len) == MAX_DAMAGE_RECTS;
+            let reach = MergeReach::of(rect);
+            let mut nearest: Option<(u8, f32)> = None;
+            let mut close: Option<(u8, f32)> = None;
+            let mut shared = None;
+            for (at, part) in (0u8..).zip(self.held.as_slice()) {
+                if !full && !reach.meets(*part) {
+                    continue;
+                }
+                if shares_pixels(*part, rect) {
+                    shared = Some(at);
+                    break;
+                }
+                let more = added_pixels(*part, rect);
+                added[usize::from(at)] = more;
+                if nearest.is_none_or(|(_, least)| more < least) {
+                    nearest = Some((at, more));
+                }
+                if more < RECT_COST
+                    && reach.meets(*part)
+                    && close.is_none_or(|(_, least)| more < least)
+                    && !self.union_overlaps_other(at, part.union(rect))
+                {
+                    close = Some((at, more));
+                }
             }
-            loop {
-                // A list with room takes a rect that is close to none of its
-                // rects as it is. Only a full one needs the pixels that the
-                // rect adds to each of them.
-                let full =
-                    self.partners.is_some() || usize::from(self.held.len) == MAX_DAMAGE_RECTS;
-                let reach = MergeReach::of(rect);
-                let mut nearest: Option<(u8, f32)> = None;
-                let mut close: Option<(u8, f32)> = None;
-                let mut shared = None;
-                for (at, part) in (0u8..).zip(self.held.as_slice()) {
-                    if !full && !reach.meets(*part) {
+            if let Some(at) = shared {
+                match self.resolve_overlap(at, rect, &mut added, pending) {
+                    OverlapStep::Covered => return,
+                    OverlapStep::Continue(next) => {
+                        rect = next;
                         continue;
                     }
-                    if shares_pixels(*part, rect) {
-                        shared = Some(at);
-                        break;
-                    }
-                    let more = added_pixels(*part, rect);
-                    added[usize::from(at)] = more;
-                    if nearest.is_none_or(|(_, least)| more < least) {
-                        nearest = Some((at, more));
-                    }
-                    if more < RECT_COST
-                        && reach.meets(*part)
-                        && close.is_none_or(|(_, least)| more < least)
-                        && !self.union_overlaps_other(at, part.union(rect))
-                    {
-                        close = Some((at, more));
-                    }
                 }
-                if let Some(at) = shared {
-                    match self.resolve_overlap(at, rect, &mut added, &mut pending) {
-                        OverlapStep::Covered => continue 'next,
-                        OverlapStep::Continue(next) => {
-                            rect = next;
-                            continue;
-                        }
-                    }
-                }
-                if let Some((near, _)) = close {
-                    rect = rect.union(self.take(near, &mut added));
-                    continue;
-                }
-                let Some((near, near_added)) = nearest else {
-                    self.push(rect, &added);
-                    continue 'next;
-                };
-                if usize::from(self.held.len) < MAX_DAMAGE_RECTS {
-                    self.push(rect, &added);
-                    continue 'next;
-                }
-                let (first, second, pair_added) = self.cheapest_pair();
-                if near_added <= pair_added {
-                    rect = rect.union(self.take(near, &mut added));
-                    continue;
-                }
-                let merged =
-                    self.held.rects[usize::from(first)].union(self.held.rects[usize::from(second)]);
-                self.take(first.max(second), &mut added);
-                self.take(first.min(second), &mut added);
-                self.push(rect, &added);
-                rect = merged;
             }
+            if let Some((near, _)) = close {
+                rect = rect.union(self.take(near, &mut added));
+                continue;
+            }
+            let Some((near, near_added)) = nearest else {
+                self.push(rect, &added);
+                return;
+            };
+            if usize::from(self.held.len) < MAX_DAMAGE_RECTS {
+                self.push(rect, &added);
+                return;
+            }
+            let (first, second, pair_added) = self.cheapest_pair();
+            if near_added <= pair_added {
+                rect = rect.union(self.take(near, &mut added));
+                continue;
+            }
+            let merged =
+                self.held.rects[usize::from(first)].union(self.held.rects[usize::from(second)]);
+            self.take(first.max(second), &mut added);
+            self.take(first.min(second), &mut added);
+            self.push(rect, &added);
+            rect = merged;
         }
     }
 

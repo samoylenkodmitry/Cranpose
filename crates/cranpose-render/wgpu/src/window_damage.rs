@@ -98,6 +98,11 @@ impl Damage {
         matches!(self, Self::Part(rects) if rects.is_empty())
     }
 
+    // Whether the damage holds the rects of `part`, in their order.
+    pub(crate) fn is_part(&self, part: &DamageRects) -> bool {
+        matches!(self, Self::Part(rects) if rects.as_slice() == part.as_slice())
+    }
+
     // Takes in the pixels `other` changes too, in a window of `viewport`.
     pub(crate) fn add(&mut self, other: &Self, viewport: (u32, u32), pool: &mut DamageRectsPool) {
         match (&mut *self, other) {
