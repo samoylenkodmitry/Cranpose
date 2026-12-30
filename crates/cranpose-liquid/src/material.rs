@@ -19,9 +19,9 @@ use cranpose_ui_graphics::{
     GLASS_PHYSICAL_REFRACTION_DEPTH_UNIFORM, GLASS_REFRACTION_CURVE_UNIFORM,
     GLASS_REFRACTION_MODE_UNIFORM, GLASS_RESTING_EDGE_SHARPNESS_UNIFORM,
     GLASS_RESTING_TINT_UNIFORM, GLASS_SPECULAR_HIGHLIGHT_UNIFORM, GLASS_TOUCH_RADIUS_UNIFORM,
-    GLASS_TRANSMISSION_REFRACTION_UNIFORM, GraphicsLayer, LayerShape, PlaceholderShape, Rect,
-    RenderEffect, RoundedCornerShape, RuntimeShader, TileMode, liquid_glass_placeholder,
-    liquid_glass_runtime_effect, set_glass_optical_projection, specialize_liquid_glass,
+    GLASS_TRANSMISSION_REFRACTION_UNIFORM, GraphicsLayer, PlaceholderShape, Rect, RenderEffect,
+    RuntimeShader, TileMode, liquid_glass_placeholder, liquid_glass_runtime_effect,
+    set_glass_optical_projection, specialize_liquid_glass,
 };
 
 use crate::{
@@ -47,53 +47,10 @@ pub fn glass_light_direction() -> (f32, f32) {
     crate::thread_state::with(|state| state.glass_light_return.get())
 }
 
-const CAPSULE_CLIP_RADIUS: f32 = 1.0e6;
-
-const CAPSULE_SHADER_RADIUS: f32 = -1.0;
+mod shape;
+pub use shape::LiquidShape;
 
 const WCKSRD_OPTICAL_BLUR_RADIUS_PX: f32 = 2.0;
-
-/// The shape of a glass element (also its clip and shadow shape).
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub enum LiquidShape {
-    /// A pill: corner radius follows the smaller half-extent.
-    #[default]
-    Capsule,
-    /// Rounded rectangle with the radius in dp.
-    RoundedRect(f32),
-    /// A circle (capsule of a square node).
-    Circle,
-}
-
-impl LiquidShape {
-    /// The clip shape handed to the graphics layer.
-    pub fn clip_shape(&self) -> RoundedCornerShape {
-        match self {
-            Self::Capsule | Self::Circle => RoundedCornerShape::uniform(CAPSULE_CLIP_RADIUS),
-            Self::RoundedRect(radius) => RoundedCornerShape::uniform(*radius),
-        }
-    }
-
-    /// The layer shape (clip + shadow geometry).
-    pub fn layer_shape(&self) -> LayerShape {
-        LayerShape::Rounded(self.clip_shape())
-    }
-
-    fn shader_radius_px(&self, density: f32) -> f32 {
-        match self {
-            Self::Capsule | Self::Circle => CAPSULE_SHADER_RADIUS,
-            Self::RoundedRect(radius) => radius * density,
-        }
-    }
-
-    /// The corner radius in dp, the largest one making a capsule.
-    fn radius_dp(&self) -> f32 {
-        match self {
-            Self::Capsule | Self::Circle => f32::MAX,
-            Self::RoundedRect(radius) => *radius,
-        }
-    }
-}
 
 /// Material variant, mirroring SwiftUI's `.regular` / `.clear` glass, plus
 /// the interactive lens.
@@ -1398,7 +1355,7 @@ impl ResolvedGlass {
             set_morph_uniforms(&mut shader, morph, activity);
         } else {
             shader.set_float2(0, 0.0, 0.0);
-            shader.set_float(6, self.shape.shader_radius_px(density));
+            self.shape.set_shader_corners(&mut shader, density);
         }
         let projection = dynamics.projection();
         set_glass_optical_projection(&mut shader, projection);

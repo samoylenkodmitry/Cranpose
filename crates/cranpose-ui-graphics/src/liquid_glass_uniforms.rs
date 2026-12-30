@@ -132,3 +132,9 @@ pub const GLASS_ACTIVITY_UNIFORM: usize = 111;
 pub const GLASS_RESTING_TINT_UNIFORM: usize = 113;
 /// Uniform slot of the ambient light return direction (x at 122, y at 123).
 pub const GLASS_LIGHT_DIRECTION_UNIFORM: usize = 122;
+
+/// In cover mode the layer supplies its own center and size. Those four slots
+/// hold the corner radii in pixels, clockwise from the top left. All zeroes
+/// preserve the single radius in slot 6. A positioned glass uses slots 2..6
+/// for its center and size instead.
+pub const GLASS_COVER_CORNERS_UNIFORM: usize = 2;

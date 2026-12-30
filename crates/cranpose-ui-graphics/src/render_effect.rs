@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use arrayvec::ArrayVec;
 
 use crate::{
-    Color, FrameworkShader, Rect,
+    Color, FrameworkShader, Rect, RoundedCornerShape,
     app_wgsl::enable_app_wgsl,
     runtime_shader_source::{
         cached_shader_source, cached_shared_shader_source_hash, runtime_shader_overrides_hash,
@@ -596,6 +596,14 @@ impl RuntimeShader {
         self.placeholder
     }
 
+    /// Fractional bounds and individual corner radii for a shaped placeholder.
+    pub fn placeholder_outline(&self) -> Option<(Rect, RoundedCornerShape)> {
+        let shape = self.placeholder()?.shape?;
+        let corners = crate::liquid_glass::cover_corners(self)
+            .unwrap_or_else(|| RoundedCornerShape::uniform(shape.corner_radius));
+        Some((shape.bounds, corners))
+    }
+
     /// Declares the low-frequency copies of its source the shader reads
     /// through the reserved substrate region slots, in slot order. Only a
     /// batched shader packed with its stage is handed them; a shader
@@ -729,14 +737,23 @@ pub enum RenderEffect {
 }
 
 impl RenderEffect {
-    /// What the effect draws while its pipelines compile: the placeholder
-    /// of the shader that draws last, if it has one.
-    pub fn placeholder(&self) -> Option<ShaderPlaceholder> {
+    fn final_shader(&self) -> Option<&RuntimeShader> {
         match self {
-            Self::Shader { shader } => shader.placeholder(),
-            Self::Chain { second, .. } => second.placeholder(),
+            Self::Shader { shader } => Some(shader),
+            Self::Chain { second, .. } => second.final_shader(),
             _ => None,
         }
+    }
+
+    /// What the effect draws while its pipelines compile.
+    pub fn placeholder(&self) -> Option<ShaderPlaceholder> {
+        self.final_shader()?.placeholder()
+    }
+
+    /// Fractional bounds and individual corner radii in layer units.
+    /// A placeholder without an outline uses the layer's own shape.
+    pub fn placeholder_outline(&self) -> Option<(Rect, RoundedCornerShape)> {
+        self.final_shader()?.placeholder_outline()
     }
 
     /// Create a blur effect with equal radius in both directions.

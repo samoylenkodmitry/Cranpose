@@ -8,8 +8,8 @@
 
 pub use crate::liquid_glass_uniforms::*;
 use crate::{
-    Color, PlaceholderShape, Rect, RenderEffect, RuntimeShader, ShaderPlaceholder, SubstrateSpec,
-    runtime_shader_registry::LIQUID_GLASS,
+    Color, PlaceholderShape, Rect, RenderEffect, RoundedCornerShape, RuntimeShader,
+    ShaderPlaceholder, SubstrateSpec, runtime_shader_registry::LIQUID_GLASS,
 };
 
 /// One pipeline-overridable flag of `liquid_glass.wgsl` and the uniform
@@ -225,7 +225,31 @@ pub const LIQUID_GLASS_SPECIALIZATIONS: &[LiquidGlassSpecialization] = &[
                 && slot(u, GLASS_TINT_CROSSFADE_UNIFORM) <= 0.0
         },
     },
+    LiquidGlassSpecialization {
+        flag: "GLASS_SEPARATE_CORNERS_OFF",
+        // Positioned glass still needs the same four slots for its geometry.
+        slots: &[],
+        inactive: |u| cover_radii(u).is_none(),
+    },
 ];
+
+fn cover_radii(uniforms: &[f32]) -> Option<[f32; 4]> {
+    if slot(uniforms, 0) > 0.0 && slot(uniforms, 1) > 0.0 {
+        return None;
+    }
+    let radii = std::array::from_fn(|i| slot(uniforms, GLASS_COVER_CORNERS_UNIFORM + i));
+    radii.iter().any(|&r| r > 0.0).then_some(radii)
+}
+
+pub(crate) fn cover_corners(shader: &RuntimeShader) -> Option<RoundedCornerShape> {
+    if !crate::is_liquid_glass_shader(shader) {
+        return None;
+    }
+    let u = shader.uniforms();
+    let density = slot(u, GLASS_EFFECT_DENSITY_UNIFORM).max(f32::EPSILON);
+    let [tl, tr, br, bl] = cover_radii(u)?.map(|r| r / density);
+    Some(RoundedCornerShape::new(tl, tr, br, bl))
+}
 
 const _: () = assert!(
     LIQUID_GLASS_SPECIALIZATIONS.len() <= 64,
@@ -286,6 +310,7 @@ const MASK_READS: u64 = LENS
         "GLASS_PARTIAL_ACTIVITY_OFF",
         "GLASS_CAPSULE_SMOOTHING_OFF",
         "GLASS_TAIL_OFF",
+        "GLASS_SEPARATE_CORNERS_OFF",
     ]);
 
 /// The inset shadow's presence, the last of its eight slots.

@@ -1,4 +1,4 @@
-use cranpose_ui_graphics::GLASS_OPTICAL_PROJECTION_UNIFORM;
+use cranpose_ui_graphics::{GLASS_OPTICAL_PROJECTION_UNIFORM, LayerShape};
 
 use super::*;
 use crate::GlassDeformation;

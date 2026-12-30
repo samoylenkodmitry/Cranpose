@@ -12,6 +12,16 @@ pub struct CornerRadii {
 }
 
 impl CornerRadii {
+    /// Returns the radii in clockwise order from the top left.
+    pub const fn clockwise(self) -> [f32; 4] {
+        [
+            self.top_left,
+            self.top_right,
+            self.bottom_right,
+            self.bottom_left,
+        ]
+    }
+
     /// Creates radii with the same value on all four corners.
     pub const fn uniform(radius: f32) -> Self {
         Self {

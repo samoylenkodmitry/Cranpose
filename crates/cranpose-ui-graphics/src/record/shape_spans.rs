@@ -9,7 +9,7 @@ use super::{
     RECORD_KIND_ROUND_RECT, RecordLane, RecordSegment, RecordTables, ShapeRecorder,
     band_interior_area, fill_interior_area,
     materialize::{segment_shapes, visit_shapes},
-    pack_flags, radii_row, record_coverage, rect_row,
+    pack_flags, record_coverage, rect_row,
 };
 use crate::{
     BlendMode, Color, CornerRadii, DrawPrimitive, Rect, ShapeRecordBody, ShapeRecordCurve,
@@ -43,7 +43,7 @@ impl ShapeRecorder {
             arc_geometry: [0.0; 4],
         };
         let curve = ShapeRecordCurve {
-            radii: radii.map_or([0.0; 4], radii_row),
+            radii: radii.map_or([0.0; 4], CornerRadii::clockwise),
             arc_normalized: [0.0; 4],
         };
         (body, curve)
@@ -91,7 +91,7 @@ impl ShapeRecorder {
         !translucent
             && width * height >= OCCLUDER_MIN_AREA
             && radii.is_none_or(|radii| {
-                fill_interior_area(width, height, radii_row(radii)) >= OCCLUDER_MIN_AREA
+                fill_interior_area(width, height, radii.clockwise()) >= OCCLUDER_MIN_AREA
             })
     }
 

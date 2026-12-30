@@ -115,6 +115,7 @@ override GLASS_CAPSULE_SMOOTHING_OFF: bool = false;
 override GLASS_TINT_TRANSMISSION_OFF: bool = false;
 // A popover's tail (uniform 84 is its reach); every other material leaves it out.
 override GLASS_TAIL_OFF: bool = false;
+override GLASS_SEPARATE_CORNERS_OFF: bool = false;
 // The interior guard: every rim term (meniscus, bevel, border line,
 // specular, the opposite-wall reflection) is a product with a band weight
 // that is exactly zero deeper inside the shape than `rim_reach`, so a
@@ -1004,6 +1005,15 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     let tex_size = extent + extent * spread;
     let coord = uv * tex_size - (effect_rect.xy + (effect_rect.xy + center) * spread);
     var corner_radius = get_float(6u) * s;
+    if !GLASS_SEPARATE_CORNERS_OFF & cover_mode {
+        let radii = get_vec4(2u);
+        if any(radii > vec4<f32>(0.0)) {
+            let top = select(radii.x, radii.y, coord.x >= center.x);
+            let bottom = select(radii.w, radii.z, coord.x >= center.x);
+            let radius = select(top, bottom, coord.y >= center.y);
+            corner_radius = clamp(radius * s, 0.0, 0.5 * min(rect_size.x, rect_size.y));
+        }
+    }
     if corner_radius < 0.0 {
         // Capsule sentinel: the radius follows the smaller half-extent.
         corner_radius = 0.5 * min(rect_size.x, rect_size.y);
