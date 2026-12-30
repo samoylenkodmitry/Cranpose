@@ -51,8 +51,6 @@ mod ascii;
 mod short_ascii;
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-pub(crate) use short_ascii::PreparedShortAscii;
-#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub use short_ascii::ShortPlainAsciiRequest;
 
 /// Lays paragraphs out. Keeps its itemizer, shaper, line breaker and scratch

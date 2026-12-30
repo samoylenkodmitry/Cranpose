@@ -178,8 +178,8 @@ impl TextModifierNode {
     }
 
     #[inline]
-    fn overflow_with_rare(&self, rare: Option<&RareTextOptions>) -> crate::text::TextOverflow {
-        match (self.flags() & FLAG_OVERFLOW_MASK) >> FLAG_OVERFLOW_SHIFT {
+    fn overflow_from_flags(flags: u8, rare: Option<&RareTextOptions>) -> crate::text::TextOverflow {
+        match (flags & FLAG_OVERFLOW_MASK) >> FLAG_OVERFLOW_SHIFT {
             OVERFLOW_CLIP => crate::text::TextOverflow::Clip,
             OVERFLOW_ELLIPSIS => crate::text::TextOverflow::Ellipsis,
             OVERFLOW_VISIBLE => crate::text::TextOverflow::Visible,
@@ -189,6 +189,11 @@ impl TextModifierNode {
                 min_font_size_sp: rare.map_or(1.0, |rare| rare.scale_down_min_sp),
             },
         }
+    }
+
+    #[inline]
+    fn overflow_with_rare(&self, rare: Option<&RareTextOptions>) -> crate::text::TextOverflow {
+        Self::overflow_from_flags(self.flags(), rare)
     }
 
     #[inline]
@@ -211,13 +216,18 @@ impl TextModifierNode {
     }
 
     #[inline]
-    fn options_with_rare(&self, rare: Option<&RareTextOptions>) -> TextLayoutOptions {
+    fn options_from_flags(&self, flags: u8, rare: Option<&RareTextOptions>) -> TextLayoutOptions {
         TextLayoutOptions {
-            overflow: self.overflow_with_rare(rare),
+            overflow: Self::overflow_from_flags(flags, rare),
             soft_wrap: self.soft_wrap(),
             max_lines: self.max_lines_with_rare(rare),
             min_lines: self.min_lines_with_rare(rare),
         }
+    }
+
+    #[inline]
+    fn options_with_rare(&self, rare: Option<&RareTextOptions>) -> TextLayoutOptions {
+        self.options_from_flags(self.flags(), rare)
     }
 
     #[inline]
@@ -339,8 +349,14 @@ impl TextModifierNode {
         if let Some(slot) = cache.inline_slot(bounds, now) {
             let rare = cache.rare();
             let text = self.shared_text(cache);
-            let frame = self.frame_with_rare(bounds, rare);
-            let admission = self.admission();
+            let flags = self.flags();
+            let frame = crate::text::text_frame::TextFrame {
+                min_width: bounds.widths.0,
+                max_width: bounds.widths.1,
+                max_height: bounds.max_height,
+                options: self.options_from_flags(flags, rare),
+            };
+            let admission = decode_admission(flags);
             let owned;
             let ctx = match context {
                 Some(ctx) => ctx,
@@ -461,45 +477,30 @@ impl TextModifierNode {
         constraints: Constraints,
         hold: LeafHoldRequest,
     ) -> LeafMeasure {
+        let [flags, density_id] = self.density_and_flags.get().to_le_bytes();
         let lookup = match hold {
             LeafHoldRequest::Skip => HoldLookup::Skip,
-            LeafHoldRequest::IfUnchanged if self.take_changed() => HoldLookup::Skip,
-            LeafHoldRequest::IfUnchanged => HoldLookup::Find,
-            LeafHoldRequest::Compute => {
-                let _: bool = self.take_changed();
-                HoldLookup::Find
+            LeafHoldRequest::IfUnchanged | LeafHoldRequest::Compute => {
+                let changed = (flags & FLAG_CHANGED) != 0;
+                if changed {
+                    self.density_and_flags
+                        .set(u16::from_le_bytes([flags & !FLAG_CHANGED, density_id]));
+                }
+                if changed && matches!(hold, LeafHoldRequest::IfUnchanged) {
+                    HoldLookup::Skip
+                } else {
+                    HoldLookup::Find
+                }
             }
         };
-        let bounds = self.bounds(constraints);
+        let bounds = hold::bounds_from_flags(flags, constraints);
         let measured = self.measure_cached_layout(context, bounds, lookup);
-        let density_px = self.density_px();
-        let (width, ceiled_w) = hold::fit_text_axis(
-            measured.size.width,
-            constraints.min_width,
-            constraints.max_width,
-            density_px,
-        );
-        let (height, ceiled_h) = hold::fit_text_axis(
-            measured.size.height,
-            constraints.min_height,
-            constraints.max_height,
-            density_px,
-        );
-        let size = Size { width, height };
-        let hold = measured
-            .kept
-            .map_or(crate::widgets::nodes::MeasuredHold::None, |kept| {
-                let ceiled = (
-                    ceiled_w.filter(|_| kept.0.width.to_bits() == measured.size.width.to_bits()),
-                    ceiled_h.filter(|_| kept.0.height.to_bits() == measured.size.height.to_bits()),
-                );
-                hold::text_measured_hold(constraints, bounds, size, kept, density_px, ceiled)
-            });
-        LeafMeasure {
-            size,
-            alignment_lines: measured.alignment_lines,
-            hold,
-        }
+        let density_px = if density_id == DENSITY_ID_RARE {
+            self.density_px()
+        } else {
+            density_by_id(u16::from(density_id)).density()
+        };
+        hold::finish_text_measure(measured, constraints, bounds, density_px)
     }
 
     // Returns the text drawn for `rect` without allocating an
@@ -763,15 +764,7 @@ impl TextModifierNode {
     // `finalConstraints` read the min and the max width, and a text that
     // scales down fits the max height.
     fn bounds(&self, constraints: Constraints) -> TextBounds {
-        let max_height = if self.is_scale_down() && is_finite_positive(constraints.max_height) {
-            constraints.max_height
-        } else {
-            f32::INFINITY
-        };
-        TextBounds {
-            widths: (constraints.min_width.max(0.0), constraints.max_width),
-            max_height,
-        }
+        hold::bounds_from_flags(self.flags(), constraints)
     }
 
     /// Returns the plain text of the node.
@@ -885,15 +878,8 @@ impl LayoutModifierNode for TextModifierNode {
         }
         let bounds = self.bounds(constraints);
         let kept = self.cached_widths(bounds)?;
-        hold::text_measured_hold(
-            constraints,
-            bounds,
-            size,
-            kept,
-            self.density_px(),
-            (None, None),
-        )
-        .to_constraints_hold(constraints, size)
+        hold::text_measured_hold_general(constraints, bounds, size, kept, self.density_px())
+            .to_constraints_hold(constraints, size)
     }
 
     fn measure(

@@ -1,61 +1,100 @@
 use cranpose_foundation::{Constraints, Size};
+use cranpose_ui_graphics::float::is_finite_positive;
 use cranpose_ui_layout::{AxisHold, BoundRange, ConstraintsHold, ceil_to_grid};
 
-use super::TextBounds;
-use crate::widgets::nodes::MeasuredHold;
+use super::{
+    CachedTextMeasure, TextBounds,
+    packed_state::{FLAG_OVERFLOW_MASK, FLAG_OVERFLOW_SHIFT, OVERFLOW_SCALE_DOWN},
+};
+use crate::{layout::modifier_chain_measure::LeafMeasure, widgets::nodes::MeasuredHold};
 
 #[inline]
-pub(super) fn fit_text_axis(text: f32, min: f32, max: f32, density_px: f32) -> (f32, Option<f32>) {
+pub(super) fn bounds_from_flags(flags: u8, constraints: Constraints) -> TextBounds {
+    let is_scale_down =
+        ((flags & FLAG_OVERFLOW_MASK) >> FLAG_OVERFLOW_SHIFT) == OVERFLOW_SCALE_DOWN;
+    let max_height = if is_scale_down && is_finite_positive(constraints.max_height) {
+        constraints.max_height
+    } else {
+        f32::INFINITY
+    };
+    TextBounds {
+        widths: (constraints.min_width.max(0.0), constraints.max_width),
+        max_height,
+    }
+}
+
+#[inline]
+fn fit_axis(text: f32, min: f32, max: f32, density_px: f32) -> (f32, bool) {
     // A length strictly past `max` clamps to `max` and can never equal its own
     // ceiled grid size (`ceil(text) >= text > max`).
     if text > max {
-        (max, None)
+        (max, false)
     } else {
         let ceiled = ceil_to_grid(text, density_px);
-        (ceiled.clamp(min, max), Some(ceiled))
+        if ceiled < min {
+            (min, false)
+        } else if ceiled > max {
+            (max, false)
+        } else {
+            (ceiled, !ceiled.is_nan())
+        }
+    }
+}
+
+#[inline]
+pub(super) fn finish_text_measure(
+    measured: CachedTextMeasure,
+    constraints: Constraints,
+    bounds: TextBounds,
+    density_px: f32,
+) -> LeafMeasure {
+    let (width, own_w) = fit_axis(
+        measured.size.width,
+        constraints.min_width,
+        constraints.max_width,
+        density_px,
+    );
+    let (height, own_h) = fit_axis(
+        measured.size.height,
+        constraints.min_height,
+        constraints.max_height,
+        density_px,
+    );
+    let size = Size { width, height };
+    let hold = match measured.kept {
+        None => MeasuredHold::None,
+        Some((text_size, max_widths))
+            if text_size.width.to_bits() == measured.size.width.to_bits()
+                && text_size.height.to_bits() == measured.size.height.to_bits() =>
+        {
+            if !own_w || !own_h {
+                MeasuredHold::None
+            } else if !bounds.max_height.is_finite()
+                && max_widths.low <= size.width
+                && max_widths.high.to_bits() == f32::INFINITY.to_bits()
+            {
+                MeasuredHold::WidthAtKeyHeightSized
+            } else {
+                build_general_hold(constraints, bounds, size, max_widths)
+            }
+        }
+        Some(kept) => text_measured_hold_general(constraints, bounds, size, kept, density_px),
+    };
+    LeafMeasure {
+        size,
+        alignment_lines: measured.alignment_lines,
+        hold,
     }
 }
 
 #[cold]
 #[inline(never)]
-fn matches_ceiled_grid(size: f32, text: f32, density_px: f32) -> bool {
-    size.to_bits() == ceil_to_grid(text, density_px).to_bits()
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), inline)]
-pub(super) fn text_measured_hold(
+fn build_general_hold(
     constraints: Constraints,
     bounds: TextBounds,
     size: Size,
-    (text_size, max_widths): (Size, BoundRange),
-    density_px: f32,
-    (ceiled_w, ceiled_h): (Option<f32>, Option<f32>),
+    max_widths: BoundRange,
 ) -> MeasuredHold {
-    // Constraints that neither end the measured size cut leave the text
-    // its own; at an end of theirs the size may be cut.
-    let own = |size: f32, text: f32, ceiled: Option<f32>, (min, max): (f32, f32)| match ceiled {
-        Some(ceiled) => size.to_bits() == ceiled.to_bits() || (min < size && size < max),
-        None => {
-            text <= max
-                && ((min < size && size < max) || matches_ceiled_grid(size, text, density_px))
-        }
-    };
-    if !own(size.width, text_size.width, ceiled_w, bounds.widths)
-        || !own(
-            size.height,
-            text_size.height,
-            ceiled_h,
-            (constraints.min_height, constraints.max_height),
-        )
-    {
-        return MeasuredHold::None;
-    }
-    if !bounds.max_height.is_finite()
-        && max_widths.low <= size.width
-        && max_widths.high.to_bits() == f32::INFINITY.to_bits()
-    {
-        return MeasuredHold::WidthAtKeyHeightSized;
-    }
     let mut height = AxisHold::sized(size.height);
     // A text that scales down fits the max height it was given.
     if bounds.max_height.is_finite() {
@@ -77,4 +116,36 @@ pub(super) fn text_measured_hold(
         },
         alone: false,
     }
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn text_measured_hold_general(
+    constraints: Constraints,
+    bounds: TextBounds,
+    size: Size,
+    (text_size, max_widths): (Size, BoundRange),
+    density_px: f32,
+) -> MeasuredHold {
+    let own = |size: f32, text: f32, (min, max): (f32, f32)| {
+        text <= max
+            && ((min < size && size < max)
+                || size.to_bits() == ceil_to_grid(text, density_px).to_bits())
+    };
+    if !own(size.width, text_size.width, bounds.widths)
+        || !own(
+            size.height,
+            text_size.height,
+            (constraints.min_height, constraints.max_height),
+        )
+    {
+        return MeasuredHold::None;
+    }
+    if !bounds.max_height.is_finite()
+        && max_widths.low <= size.width
+        && max_widths.high.to_bits() == f32::INFINITY.to_bits()
+    {
+        return MeasuredHold::WidthAtKeyHeightSized;
+    }
+    build_general_hold(constraints, bounds, size, max_widths)
 }

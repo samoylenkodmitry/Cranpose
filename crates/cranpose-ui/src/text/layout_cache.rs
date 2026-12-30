@@ -114,6 +114,15 @@ impl Widths {
     fn find_ref(&self, frame: TextFrame) -> Option<FoundEntry<'_>> {
         match self {
             Self::One(entry) => entry.matches(frame).then(|| entry.as_found()),
+            _ => self.find_ref_two(frame),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn find_ref_two(&self, frame: TextFrame) -> Option<FoundEntry<'_>> {
+        match self {
+            Self::One(entry) => entry.matches(frame).then(|| entry.as_found()),
             Self::TwoHeldCompact(pair) => {
                 if frame.max_height.to_bits() != f32::INFINITY.to_bits() {
                     return None;

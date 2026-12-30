@@ -56,6 +56,7 @@ pub fn ceil_to_px(value: f32, density: f32) -> f32 {
 }
 
 /// [`ceil_to_px`] at a density known to be finite and positive.
+#[inline]
 pub fn ceil_to_grid(value: f32, density: f32) -> f32 {
     if density.to_bits() == UNIT_DENSITY_BITS {
         return whole::ceil(value);

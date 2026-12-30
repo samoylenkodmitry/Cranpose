@@ -31,6 +31,14 @@ use crate::{
 #[path = "shaper/short_ascii.rs"]
 mod short_ascii;
 
+#[cfg(all(
+    feature = "whole-advances",
+    not(any(target_arch = "wasm32", target_os = "espidf"))
+))]
+pub(crate) use short_ascii::{IDENTITY_CLUSTERS, ShortShapedAscii};
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+pub(crate) use short_ascii::{ShortAsciiPacker, ShortPackedAscii};
+
 /// Shapes items with HarfRust. Keeps, for each typeface instance it met, the
 /// shaping font and its shape plans, the words it shaped where the font lets
 /// words shape apart, and one glyph buffer for every call.

@@ -26,10 +26,16 @@ impl TextKey {
         options: TextLayoutOptions,
         units: TextUnits,
     ) -> Option<Self> {
-        Self::of_render_string(text.render_string(), style_hash, options, units)
+        Self::of_normalized_render_string(
+            text.render_string(),
+            style_hash,
+            options.normalized(),
+            units,
+        )
     }
 
-    pub(super) fn of_render_string(
+    #[inline]
+    pub(super) fn of_normalized_render_string(
         content: &RenderString,
         style_hash: u64,
         options: TextLayoutOptions,
@@ -38,7 +44,7 @@ impl TextKey {
         (content.string_annotations().is_empty() && content.links().is_empty()).then(|| Self {
             text_hash: content.render_hash(),
             style_hash,
-            options: options.normalized(),
+            options,
             units: (
                 units.density.density().to_bits(),
                 units.density.font_scale_curve().fingerprint(),

@@ -501,6 +501,16 @@ impl BodyLines {
         }
     }
 
+    // Whether this holds an inline `Single` line together with its first and
+    // last baselines in one discriminant match.
+    #[inline]
+    pub(crate) fn single_and_baselines(&self) -> (bool, (f32, f32)) {
+        match self {
+            Self::Single { single, .. } => (true, (single.baseline, single.baseline)),
+            _ => (false, self.baselines_non_single()),
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn baselines_non_single(&self) -> (f32, f32) {

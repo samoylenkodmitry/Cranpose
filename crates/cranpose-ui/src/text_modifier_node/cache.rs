@@ -28,6 +28,7 @@ pub(super) enum StoreMode {
     Measured(HoldLookup),
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct CachedTextMeasure {
     pub(super) size: Size,
     pub(super) alignment_lines: AlignmentLines,
@@ -68,7 +69,13 @@ fn measure_one_body_cached(
     {
         *max_width = bounds.widths.1;
         let fixed_bit = if fixed { BODY_FLAG_FIXED_WIDTH } else { 0 };
-        let shape = exact_shape_flags(body, fixed_bit, bounds.widths.1);
+        let shape = if fixed && body.is_single_exact_max(bounds.widths.1) {
+            BODY_FLAG_EXACT_MAX
+        } else if !fixed && body.is_single_exact_content(bounds.widths.1) {
+            BODY_FLAG_EXACT_CONTENT
+        } else {
+            0
+        };
         *flags = (*flags & !(BODY_FLAG_FIXED_WIDTH | BODY_EXACT_MASK))
             | fixed_bit
             | shape
@@ -116,21 +123,6 @@ pub(super) struct InlineBody {
     pub(super) stamp: LayoutStamp,
     measured: Measured,
     pub(super) body: TextLayoutBody,
-}
-
-#[inline]
-fn exact_shape_flags(body: &TextLayoutBody, flags: u8, max_width: f32) -> u8 {
-    if (flags & BODY_FLAG_FIXED_WIDTH) != 0 {
-        if body.is_single_exact_max(max_width) {
-            BODY_FLAG_EXACT_MAX
-        } else {
-            0
-        }
-    } else if body.is_single_exact_content(max_width) {
-        BODY_FLAG_EXACT_CONTENT
-    } else {
-        0
-    }
 }
 
 #[inline]
@@ -809,8 +801,8 @@ impl TextLayoutCache {
     }
 
     // Stores `body` inline in `OneBody`, computing its size, alignment lines,
-    // and optional kept width range in one pass without re-matching the cache
-    // or invoking drop glue on an `Empty`/`Unlaid` slot.
+    // and optional kept width range in a single body deref without re-matching
+    // the cache or invoking drop glue on an `Empty`/`Unlaid` slot.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(super) fn set_one_body(
         &mut self,
@@ -824,11 +816,38 @@ impl TextLayoutCache {
             StoreMode::Unmeasured => (0, HoldLookup::Skip),
             StoreMode::Measured(lookup) => (BODY_FLAG_MEASURED, lookup),
         };
-        let flags = slot.flags | exact_shape_flags(&body, slot.flags, max_width) | measured_bit;
-        let measured = CachedTextMeasure {
-            size: compact_size_fast(&body, flags, max_width),
-            alignment_lines: compact_alignment_lines(&body),
-            kept: kept_if_requested(&body, flags, max_width, bounds, lookup),
+        let summary = body.compact_summary();
+        let alignment_lines =
+            AlignmentLines::new(Some(summary.baselines.0), Some(summary.baselines.1));
+        let fixed = (slot.flags & BODY_FLAG_FIXED_WIDTH) != 0;
+        let exact = if summary.is_single && summary.content_width <= max_width {
+            if !fixed && summary.widest <= summary.content_width {
+                Some((BODY_FLAG_EXACT_CONTENT, summary.content_width))
+            } else if fixed && summary.widest <= max_width {
+                Some((BODY_FLAG_EXACT_MAX, max_width))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let (flags, size, kept) = if let Some((exact_bit, width)) = exact {
+            let size = Size::new(width, summary.height);
+            let kept = (lookup == HoldLookup::Find).then_some((
+                size,
+                BoundRange {
+                    low: width,
+                    high: f32::INFINITY,
+                },
+            ));
+            (slot.flags | exact_bit | measured_bit, size, kept)
+        } else {
+            let flags = slot.flags | measured_bit;
+            (
+                flags,
+                compact_size(&body, compact_widths(flags, max_width)),
+                kept_if_requested(&body, flags, max_width, bounds, lookup),
+            )
         };
         let next = Self::OneBody {
             flags,
@@ -840,7 +859,11 @@ impl TextLayoutCache {
         if matches!(prev, Self::Empty | Self::Unlaid { .. }) {
             std::mem::forget(prev);
         }
-        measured
+        CachedTextMeasure {
+            size,
+            alignment_lines,
+            kept,
+        }
     }
 
     // Takes out a live `OneBody` matching `now` so a cold caller can promote

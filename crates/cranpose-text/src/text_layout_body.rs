@@ -6,6 +6,21 @@ use crate::{
     text_layout::{TextLayout, align_body_in_place},
 };
 
+/// Metrics and single-line status of a [`TextLayoutBody`] read in one pass.
+#[derive(Clone, Copy, Debug)]
+pub struct CompactLayoutSummary {
+    /// The paragraph's intrinsic content width.
+    pub content_width: f32,
+    /// The widest laid-out line width.
+    pub widest: f32,
+    /// The height of all lines.
+    pub height: f32,
+    /// The first and last line baselines.
+    pub baselines: (f32, f32),
+    /// Whether the body holds an inline single line.
+    pub is_single: bool,
+}
+
 /// The shared lines, glyphs, and identity of a laid-out paragraph in a single
 /// pointer (`8 B`).
 ///
@@ -109,6 +124,20 @@ impl TextLayoutBody {
         self.0.content_width
     }
 
+    /// Reads intrinsic metrics, single-line status, and baselines in one deref.
+    #[inline]
+    pub fn compact_summary(&self) -> CompactLayoutSummary {
+        let body = &*self.0;
+        let (is_single, baselines) = body.lines.single_and_baselines();
+        CompactLayoutSummary {
+            content_width: body.content_width,
+            widest: body.widest,
+            height: body.height,
+            baselines,
+            is_single,
+        }
+    }
+
     /// Whether this body is a single-line paragraph whose wrap width and
     /// measured width both equal `content_width` without width overflow under
     /// `(0.0, max_width)`.
@@ -164,6 +193,9 @@ impl TextLayoutBody {
     /// lines between `target`.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn holds_wrap(&self, current_wrap: f32, target: (f32, f32)) -> bool {
+        if self.0.holds_all_finite_wrap(target.0) {
+            return true;
+        }
         let target_wrap = self.0.wrap_width(target.0, target.1);
         self.0.holds_wrap(current_wrap, target_wrap)
     }
