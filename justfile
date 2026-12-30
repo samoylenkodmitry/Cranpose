@@ -414,6 +414,7 @@ clippy-robot:
 #
 # One ABI of each pointer width: no Android source asks for x86.
 clippy-android:
+    python3 scripts/ci/check_android_call_ui.py
     cargo ndk --platform 24 -t arm64-v8a -t armeabi-v7a clippy -p desktop-app-platform --lib --no-default-features --features android,renderer-wgpu -- -D warnings -A clippy::missing_const_for_thread_local
     cargo clippy --target aarch64-linux-android -p cranpose --no-default-features --features android -- -D warnings -A clippy::missing_const_for_thread_local
     cargo ndk --platform 24 -t arm64-v8a clippy -p cranpose --no-default-features --features android,renderer-wgpu,media,video -- -D warnings -A clippy::missing_const_for_thread_local

@@ -305,7 +305,7 @@ public final class CranposeCallUi {
         Uri address = Uri.fromParts("sip", record.handle.isEmpty() ? record.displayName : record.handle, null);
         try {
             tm.placeCall(address, extras);
-        } catch (SecurityException | RuntimeException e) {
+        } catch (RuntimeException e) {
             Log.w(TAG, "placeCall fallback to CallStyle: " + e.getMessage());
         }
     }
@@ -440,7 +440,7 @@ public final class CranposeCallUi {
 
         try {
             nm.notify(notificationId(record.callId), builder.build());
-        } catch (SecurityException | RuntimeException e) {
+        } catch (RuntimeException e) {
             Log.w(TAG, "call notification skipped: " + e.getMessage());
         }
     }
