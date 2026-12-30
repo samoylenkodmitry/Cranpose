@@ -53,16 +53,29 @@ struct FirstScreen {
     /// Whether each pipeline that it draws with for the first time starts its
     /// span again: a run that records it for other launches may draw it slowly.
     until_settled: bool,
+    /// Whether the last frame drew a placeholder.
+    drew_placeholder: bool,
     over: bool,
 }
 
 impl FirstScreen {
-    /// Whether the first screen ended; once ended it stays so.
+    /// Whether the first screen ended; once ended it stays so. In a run that
+    /// records it for other launches it outlasts a placeholder, however long the
+    /// next frame takes.
     fn over(&mut self) -> bool {
-        self.over |= self
-            .started
-            .is_some_and(|started| now().saturating_duration_since(started) > FIRST_SCREEN_SPAN);
+        let waits = self.until_settled && self.drew_placeholder;
+        self.over |= !waits
+            && self.started.is_some_and(|started| {
+                now().saturating_duration_since(started) > FIRST_SCREEN_SPAN
+            });
         self.over
+    }
+
+    /// Starts its span again, unless it ended.
+    fn hold(&mut self) {
+        if !self.over() {
+            self.started = Some(now());
+        }
     }
 }
 
@@ -144,8 +157,11 @@ impl PipelineRecorder {
     pub(crate) fn begin_frame(&self, (width, height): (u32, u32), scale: f32) {
         let mut first_screen = self.first_screen();
         if first_screen.started.is_none() {
-            first_screen.started = Some(now());
             first_screen.viewport = (logical_pixels(width, scale), logical_pixels(height, scale));
+            first_screen.started = Some(now());
+        } else if first_screen.drew_placeholder {
+            first_screen.hold();
+            first_screen.drew_placeholder = false;
         }
     }
 
@@ -153,9 +169,8 @@ impl PipelineRecorder {
     /// pipelines it waits for draw the first screen once they land.
     pub(crate) fn hold_first_screen(&self) {
         let mut first_screen = self.first_screen();
-        if !first_screen.over() {
-            first_screen.started = Some(now());
-        }
+        first_screen.hold();
+        first_screen.drew_placeholder = true;
     }
 
     /// Keeps the first screen open until no pipeline joined it for its span.
@@ -211,8 +226,11 @@ impl PipelineRecorder {
 
     // Counts a pipeline that a draw noted for the first time.
     fn drew_another(&self, first_screen: bool) {
-        if first_screen && self.first_screen().until_settled {
-            self.hold_first_screen();
+        if first_screen {
+            let mut screen = self.first_screen();
+            if screen.until_settled {
+                screen.hold();
+            }
         }
         self.changed();
     }
