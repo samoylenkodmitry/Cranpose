@@ -8,8 +8,8 @@ use std::{
 
 use cranpose_render_common::{graph::quad_bounds, raster_cache::LayerRasterCacheKey};
 use cranpose_ui_graphics::{
-    BlendMode, Color, FrontPolygon, MAX_SUBSTRATES, Point, Rect, RenderEffect, RuntimeShader,
-    ShaderPlaceholder, SubstrateSpec, TileMode, expand_rect, whole,
+    BlendMode, Color, FrontPolygon, MAX_SUBSTRATES, Point, Rect, RenderEffect, RoundedCornerShape,
+    RuntimeShader, SubstrateSpec, TileMode, expand_rect, whole,
 };
 
 use crate::{
@@ -677,27 +677,23 @@ impl ThroughEffect<'_> {
     }
 }
 
-/// The rounded mask of `placeholder`'s shape over a layer at `layer`, drawn
-/// at `scale`; none when it fills the layer's own shape.
+// The mask keeps the placeholder within the final outline during compilation.
 fn placeholder_mask(
-    placeholder: ShaderPlaceholder,
+    outline: Option<(Rect, RoundedCornerShape)>,
     layer: DeviceRect,
     scale: f32,
 ) -> Option<RoundedCompositeMask> {
-    let shape = placeholder.shape?;
-    let (width, height) = (
-        shape.bounds.width * layer.width,
-        shape.bounds.height * layer.height,
-    );
-    let radius = (shape.corner_radius * scale).clamp(0.0, 0.5 * width.min(height));
+    let (bounds, corners) = outline?;
+    let (width, height) = (bounds.width * layer.width, bounds.height * layer.height);
+    let radii = corners.radii().clockwise();
     Some(RoundedCompositeMask {
         rect: [
-            layer.x + shape.bounds.x * layer.width,
-            layer.y + shape.bounds.y * layer.height,
+            layer.x + bounds.x * layer.width,
+            layer.y + bounds.y * layer.height,
             width,
             height,
         ],
-        radii: [radius; 4],
+        radii: radii.map(|r| (r * scale).clamp(0.0, 0.5 * width.min(height))),
     })
 }
 
@@ -711,9 +707,8 @@ fn clip_to_placeholder(
     layer: DeviceRect,
     scale: f32,
 ) {
-    if let Some(mask) = waiting
-        .and_then(RenderEffect::placeholder)
-        .and_then(|placeholder| placeholder_mask(placeholder, layer, scale))
+    if let Some(mask) =
+        waiting.and_then(|effect| placeholder_mask(effect.placeholder_outline(), layer, scale))
         && let ResolvedCompositeKind::Blit { rounded_mask, .. } = &mut composite.kind
     {
         *rounded_mask = Some(mask);
@@ -1810,14 +1805,17 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         scale: f32,
     ) -> Option<ResolvedComposite> {
         let placeholder = item.effect.placeholder()?;
-        Some(self.placeholder_fill(
-            placeholder.color,
-            item.z,
-            item.layer_rect,
-            item.support.unwrap_or(item.visible),
-            item.alpha,
-            placeholder_mask(placeholder, item.layer_rect, scale).or(item.rounded_mask),
-        ))
+        Some(
+            self.placeholder_fill(
+                placeholder.color,
+                item.z,
+                item.layer_rect,
+                item.support.unwrap_or(item.visible),
+                item.alpha,
+                placeholder_mask(item.effect.placeholder_outline(), item.layer_rect, scale)
+                    .or(item.rounded_mask),
+            ),
+        )
     }
 
     /// The placeholder of `effect` over a child at `layer` that draws nothing
@@ -1834,7 +1832,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     ) -> Option<ResolvedComposite> {
         let placeholder = effect.placeholder()?;
         uniform_scale_translation(child.transform)?;
-        let mask = placeholder_mask(placeholder, layer, scale)
+        let mask = placeholder_mask(effect.placeholder_outline(), layer, scale)
             .or_else(|| grid_rounded_mask(child, snap, scale));
         Some(self.placeholder_fill(
             placeholder.color,

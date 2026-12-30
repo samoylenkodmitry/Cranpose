@@ -1031,3 +1031,59 @@ fn changing_glass_modes_keeps_specialized_and_general_pixels_equal() {
         );
     }
 }
+
+#[test]
+fn glass_corners_follow_the_grouped_card_at_each_density() {
+    use cranpose_liquid::{Glass, GlassDynamics, LiquidColors, LiquidShape};
+    let mut renderer = support::headless_renderer().expect("corner capture");
+    for scale in [1_u32, 2] {
+        renderer.set_root_scale(scale as f32);
+        let mut capture = |shape| {
+            let mut root = striped_surface(true, true);
+            let Some(RenderNode::Layer(layer)) = root.children.last_mut() else {
+                panic!("missing glass layer")
+            };
+            layer.graphics_layer.backdrop_effect = Some(
+                Glass::regular()
+                    .no_clip()
+                    .shadow(false)
+                    .shape(shape)
+                    .backdrop_effect(
+                        &LiquidColors::dark(Color::BLACK),
+                        scale as f32,
+                        GlassDynamics::default(),
+                    ),
+            );
+            renderer.scene_mut().describe(&root);
+            renderer
+                .capture_frame(160 * scale, 96 * scale)
+                .expect("frame")
+        };
+        let card = capture(LiquidShape::Corners(
+            cranpose_ui_graphics::RoundedCornerShape::new(4.0, 16.0, 24.0, 10.0),
+        ));
+        for (x, y, radius) in [
+            (8, 16, 4.0),
+            (120, 16, 16.0),
+            (120, 48, 24.0),
+            (8, 48, 10.0),
+        ] {
+            let reference = capture(LiquidShape::RoundedRect(radius));
+            let mut worst = 0;
+            for row in y * scale..(y + 32) * scale {
+                let first = ((row * card.width + x * scale) * 4) as usize;
+                let range = first..first + 32 * scale as usize * 4;
+                for (actual, expected) in card.pixels[range.clone()]
+                    .iter()
+                    .zip(&reference.pixels[range])
+                {
+                    worst = worst.max(actual.abs_diff(*expected));
+                }
+            }
+            assert!(
+                worst <= 1,
+                "scale {scale} corner {x},{y} radius {radius}: pixel error {worst}"
+            );
+        }
+    }
+}
