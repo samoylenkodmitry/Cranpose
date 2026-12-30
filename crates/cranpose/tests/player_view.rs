@@ -221,6 +221,133 @@ fn the_buttons_the_picture_and_the_keys_drive_the_video() {
     }
 }
 
+fn double_tap(robot: &mut Robot, x: f32, y: f32) {
+    robot.click_at(x, y);
+    pass(robot, 2);
+    robot.click_at(x, y);
+    pass(robot, 2);
+}
+
+fn assert_seek_near(actual: Duration, expected: Duration) {
+    assert!(
+        actual.abs_diff(expected) < Duration::from_millis(500),
+        "expected seek near {expected:?}, got {actual:?}"
+    );
+}
+
+#[test]
+fn double_tapping_picture_edges_and_arrow_keys_seek_the_video() {
+    let _bars = system_bars();
+    let film = film();
+    let mut robot = video(&film);
+    film.arrive();
+    film.sink.notify_rendered_first_frame();
+    pass(&mut robot, 30);
+    assert!(film.player.play_when_ready());
+
+    double_tap(&mut robot, 60.0, 300.0);
+    let seeks = film.seeks();
+    assert_eq!(seeks.len(), 1);
+    assert_seek_near(seeks[0], Duration::from_secs(10));
+    assert!(film.player.play_when_ready(), "edge seek keeps playing");
+    assert!(robot.find_by_text("-10s").exists());
+
+    pass(&mut robot, 50);
+    assert!(
+        !robot.find_by_text("-10s").exists(),
+        "the seek badge clears after its pause"
+    );
+
+    double_tap(&mut robot, 340.0, 300.0);
+    let seeks = film.seeks();
+    assert_eq!(seeks.len(), 2);
+    assert_seek_near(seeks[1], Duration::from_secs(20));
+    assert!(robot.find_by_text("+10s").exists());
+
+    double_tap(&mut robot, 340.0, 300.0);
+    let seeks = film.seeks();
+    assert_eq!(seeks.len(), 3);
+    assert_seek_near(seeks[2], Duration::from_secs(30));
+    assert!(robot.find_by_text("+20s").exists());
+
+    robot
+        .shell_mut()
+        .on_key_event(&KeyEvent::key_down(Key::J, "j"));
+    pass(&mut robot, 2);
+    let seeks = film.seeks();
+    assert_eq!(seeks.len(), 4);
+    assert_seek_near(seeks[3], Duration::from_secs(20));
+    assert!(robot.find_by_text("-10s").exists());
+
+    robot
+        .shell_mut()
+        .on_key_event(&KeyEvent::key_down(Key::L, "l"));
+    pass(&mut robot, 2);
+    let seeks = film.seeks();
+    assert_eq!(seeks.len(), 5);
+    assert_seek_near(seeks[4], Duration::from_secs(30));
+    assert!(robot.find_by_text("+10s").exists());
+
+    // Focus the picture via Tab and verify arrow keys seek while focused on it.
+    robot
+        .shell_mut()
+        .on_key_event(&KeyEvent::key_down(Key::Tab, "Tab"));
+    pass(&mut robot, 2);
+    robot
+        .shell_mut()
+        .on_key_event(&KeyEvent::key_down(Key::DirectionLeft, "ArrowLeft"));
+    pass(&mut robot, 2);
+    let seeks = film.seeks();
+    assert_eq!(seeks.len(), 6);
+    assert_seek_near(seeks[5], Duration::from_secs(20));
+
+    robot
+        .shell_mut()
+        .on_key_event(&KeyEvent::key_down(Key::DirectionRight, "ArrowRight"));
+    pass(&mut robot, 2);
+    let seeks = film.seeks();
+    assert_eq!(seeks.len(), 7);
+    assert_seek_near(seeks[6], Duration::from_secs(30));
+
+    pass(&mut robot, 30);
+    double_tap(&mut robot, 200.0, 300.0);
+    pass(&mut robot, 5);
+    assert!(!film.player.play_when_ready(), "center double tap pauses");
+}
+
+#[test]
+fn pinch_zoom_scales_the_video_and_double_tap_or_reset_pill_restores_it() {
+    let _bars = system_bars();
+    let film = film();
+    let mut robot = video(&film);
+    film.arrive();
+    film.sink.notify_rendered_first_frame();
+    pass(&mut robot, 30);
+    assert!(find(&mut robot, "Reset zoom").is_none());
+
+    robot.mouse_move(200.0, 300.0);
+    assert!(robot.shell_mut().pointer_zoomed(2.0));
+    pass(&mut robot, 5);
+    assert!(find(&mut robot, "Reset zoom").is_some());
+    assert!(robot.find_by_text("2.0\u{d7}").exists());
+
+    // Double-tapping while zoomed resets zoom without seeking or pausing.
+    double_tap(&mut robot, 60.0, 300.0);
+    pass(&mut robot, 30);
+    assert!(find(&mut robot, "Reset zoom").is_none());
+    assert!(film.seeks().is_empty(), "zoom reset must not seek");
+    assert!(film.player.play_when_ready(), "zoom reset must not pause");
+
+    // Zoom in again and reset through the top-end glass pill.
+    robot.mouse_move(200.0, 300.0);
+    assert!(robot.shell_mut().pointer_zoomed(1.8));
+    pass(&mut robot, 5);
+    assert!(robot.find_by_text("1.8\u{d7}").exists());
+    tap(&mut robot, "Reset zoom");
+    assert!(find(&mut robot, "Reset zoom").is_none());
+    assert!(film.player.play_when_ready(), "reset pill must not pause");
+}
+
 #[test]
 fn a_file_without_a_codec_says_so() {
     let _bars = system_bars();
