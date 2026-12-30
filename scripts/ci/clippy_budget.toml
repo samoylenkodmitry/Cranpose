@@ -23,7 +23,7 @@
 "clippy::wildcard_imports" = 33
 
 [linux_offset]
-"clippy::cast_possible_truncation" = 17
+"clippy::cast_possible_truncation" = 16
 "clippy::cast_sign_loss" = 9
 "clippy::disallowed_methods" = 4
 "clippy::float_cmp" = 1
@@ -32,4 +32,5 @@
 "clippy::missing_assert_message" = 7
 "clippy::needless_pass_by_value" = 2
 "clippy::significant_drop_tightening" = 2
+"clippy::too_many_lines" = -1
 "clippy::trivially_copy_pass_by_ref" = 1
