@@ -74,11 +74,10 @@ static ACTIVE_PROTECTION_LEASES: AtomicUsize = AtomicUsize::new(0);
 /// immediately informed so protection applies without waiting for another
 /// transition.
 pub fn set_platform_screen_privacy(backend: ScreenPrivacyBackendRef) {
-    let active = is_screen_capture_protected();
-    BACKEND.set(Arc::clone(&backend));
-    if active {
+    if is_screen_capture_protected() {
         backend.set_capture_protected(true);
     }
+    BACKEND.set(backend);
 }
 
 /// Removes any registered screen-privacy backend (tests and teardown).
@@ -198,8 +197,10 @@ pub struct ScreenshotObserver {
 
 impl Drop for ScreenshotObserver {
     fn drop(&mut self) {
-        let mut guard = registry().lock().unwrap_or_else(PoisonError::into_inner);
-        guard.remove(self.id);
+        registry()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(self.id);
     }
 }
 
@@ -212,8 +213,11 @@ pub fn observe_screenshots(
     observer: impl Fn(ScreenshotEvent) + Send + Sync + 'static,
 ) -> ScreenshotObserver {
     let id = NEXT_OBSERVER_ID.next();
-    let mut guard = registry().lock().unwrap_or_else(PoisonError::into_inner);
-    guard.observe(id, Arc::new(observer));
+    let observer: Observer = Arc::new(observer);
+    registry()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .observe(id, observer);
     ScreenshotObserver { id }
 }
 

@@ -1341,6 +1341,10 @@ impl App {
             if let Some(window) = self.window.as_ref() {
                 window.set_content_protected(protected);
             }
+            #[expect(
+                clippy::iter_over_hash_type,
+                reason = "order does not affect applying content protection to open windows"
+            )]
             for native in self.native_windows.values() {
                 native.window.set_content_protected(protected);
             }
