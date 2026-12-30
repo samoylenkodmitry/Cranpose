@@ -1023,6 +1023,7 @@ dependencies = [
  "atspi-common",
  "block2 0.6.2",
  "console_error_panic_hook",
+ "coroflow",
  "cranpose-animation",
  "cranpose-app-shell",
  "cranpose-audio",
