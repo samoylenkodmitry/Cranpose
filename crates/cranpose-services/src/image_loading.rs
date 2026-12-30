@@ -463,7 +463,11 @@ fn decode_queue() -> &'static std::sync::mpsc::Sender<DecodeJob> {
             let started = std::thread::Builder::new()
                 .name(format!("cranpose-image-{index}"))
                 .spawn(move || {
-                    while let Ok(job) = lock(&receiver).recv() {
+                    loop {
+                        // A slow read must leave the queue free for the other decoders.
+                        let Ok(job) = lock(&receiver).recv() else {
+                            return;
+                        };
                         job();
                     }
                 });

@@ -103,8 +103,11 @@ impl Served {
         };
         if !matches!(before, Phase::Unwanted) {
             lock(&self.reader).deactivation.deactivate_accessibility();
-        } else if let Some(update) = lock(&self.reader).activation.request_initial_tree() {
-            self.tree().update(self.id, || update);
+        } else {
+            let update = lock(&self.reader).activation.request_initial_tree();
+            if let Some(update) = update {
+                self.tree().update(self.id, || update);
+            }
         }
     }
 }
