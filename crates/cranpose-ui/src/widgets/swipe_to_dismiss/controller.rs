@@ -283,12 +283,26 @@ fn handle_pointer_move(controller: &Rc<SwipeToDismissController>, event: &Pointe
             let total_dy = event.global_position.y - down_y;
             match decide_axis(total_dx, total_dy, DRAG_THRESHOLD) {
                 SwipeAxisDecision::Horizontal => {
-                    controller.phase.set(SwipePhase::Dragging {
-                        down_x,
-                        start_offset,
-                    });
-                    apply_drag_offset(controller, start_offset + total_dx);
-                    event.consume();
+                    let disallowed = controller.edge_width.get().is_none()
+                        && match controller.direction.get() {
+                            SwipeDismissDirection::StartToEnd => {
+                                total_dx < 0.0 && start_offset <= 0.0
+                            }
+                            SwipeDismissDirection::EndToStart => {
+                                total_dx > 0.0 && start_offset >= 0.0
+                            }
+                            SwipeDismissDirection::Both => false,
+                        };
+                    if disallowed {
+                        controller.phase.set(SwipePhase::LockedOut);
+                    } else {
+                        controller.phase.set(SwipePhase::Dragging {
+                            down_x,
+                            start_offset,
+                        });
+                        apply_drag_offset(controller, start_offset + total_dx);
+                        event.consume();
+                    }
                 }
                 SwipeAxisDecision::Vertical => controller.phase.set(SwipePhase::LockedOut),
                 SwipeAxisDecision::Undecided => {}
