@@ -463,7 +463,11 @@ fn decode_queue() -> &'static std::sync::mpsc::Sender<DecodeJob> {
             let started = std::thread::Builder::new()
                 .name(format!("cranpose-image-{index}"))
                 .spawn(move || {
-                    while let Ok(job) = lock(&receiver).recv() {
+                    loop {
+                        // Ends the lock before the job starts: the other
+                        // threads take their jobs under it.
+                        let job = lock(&receiver).recv();
+                        let Ok(job) = job else { break };
                         job();
                     }
                 });

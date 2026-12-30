@@ -217,6 +217,31 @@ fn bytes_the_app_holds_decode_without_the_network() {
 }
 
 #[test]
+fn a_small_image_does_not_wait_for_a_large_one() {
+    if std::thread::available_parallelism().map_or(1, std::num::NonZero::get) < 2 {
+        return;
+    }
+    let loader = loader(None);
+    let mut sheet = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageLuma8(image::GrayImage::new(6000, 6000))
+        .write_to(&mut sheet, image::ImageFormat::Png)
+        .expect("a PNG");
+    let large = ImageRequest::bytes("asset:sheet", sheet.into_inner()).max_size(20, 20);
+    let small = ImageRequest::bytes("asset:badge", png(8, 8));
+    let large = std::pin::pin!(loader.load(client(), &large));
+    let small = std::pin::pin!(loader.load(client(), &small));
+    match pollster::block_on(futures_util::future::select(large, small)) {
+        futures_util::future::Either::Right((small, large)) => {
+            small.expect("the small image decodes");
+            pollster::block_on(large).expect("the large image decodes");
+        }
+        futures_util::future::Either::Left(_) => {
+            panic!("the small image waited for the large one")
+        }
+    }
+}
+
+#[test]
 fn a_composable_sees_loading_then_the_image() {
     let server = Server::start();
     let url = server.url("/photo.png");

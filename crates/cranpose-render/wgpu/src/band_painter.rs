@@ -148,10 +148,12 @@ impl Look {
 impl Wake for Look {
     // The GPU may be done with a band.
     fn wake(self: Arc<Self>) {
-        if let Some(turns) = &mut *self.turns() {
-            turns.looks = false;
-            crate::apple_pool::drain_after(|| turns.look(&self));
-        }
+        crate::apple_pool::drain_after(|| {
+            if let Some(turns) = &mut *self.turns() {
+                turns.looks = false;
+                turns.look(&self);
+            }
+        });
     }
 }
 

@@ -552,7 +552,7 @@ impl LazyListPolicyInputs {
         (
             Rc::new(
                 move |scope: &mut SubcomposeMeasureScopeImpl<'_>, constraints: Constraints| {
-                    let content = inputs.content.borrow();
+                    let content = inputs.content.borrow().clone();
                     inputs.with_context(&keyboard, |context| {
                         measure_lazy_list_internal(
                             scope,
@@ -567,7 +567,7 @@ impl LazyListPolicyInputs {
             ),
             Rc::new(
                 move |scope: &mut RetainedMeasureScope<'_>, constraints: Constraints| {
-                    let content = retained_inputs.content.borrow();
+                    let content = retained_inputs.content.borrow().clone();
                     retained_inputs.with_context(&retained_keyboard, |context| {
                         retained::measure_lazy_list_retained(
                             scope,
