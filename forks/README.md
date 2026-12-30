@@ -80,7 +80,8 @@ for the present state of a window's texture), uses
 unretained `Metal` command buffers
 (retaining HAL-created blit views and residency sets on `CommandBuffer`), lets
 render pipelines drop their shader modules on every `wgpu-core` backend (`Vulkan` / `Metal` / `Dx12` / `Gl` / `Noop`), hands presented images back as they presented (and
-forgets them on occlusion or request), encodes a buffer copy without a heap
+forgets them on occlusion or request), sorts the entries of a bind group and
+other short lists with one small sort, encodes a buffer copy without a heap
 list, records each render pass into the emptied command list of an earlier one,
 validates each submitted command buffer where it lies, presents a frame of
 several command buffers without a second submission, sizes an encoder's

@@ -21,6 +21,7 @@
 use super::{range::RangedStates, PendingTransition, PendingTransitionList};
 use crate::{
     resource::{RawResourceAccess, Texture, TextureInner, TextureView, Trackable},
+    short_sort::sort_short,
     snatch::SnatchGuard,
     track::{
         skip_barrier, ResourceMetadata, ResourceMetadataProvider, ResourceUsageCompatibilityError,
@@ -184,8 +185,7 @@ impl TextureViewBindGroupState {
     /// When this list of states is merged into a tracker, the memory
     /// accesses will be in a constant ascending order.
     pub(crate) fn optimize(&mut self) {
-        self.views
-            .sort_unstable_by_key(|(view, _)| view.parent.tracker_index());
+        sort_short(&mut self.views, |(view, _)| view.parent.tracker_index());
     }
 
     /// Adds the given resource with the given state.
