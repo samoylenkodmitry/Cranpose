@@ -753,3 +753,47 @@ fn a_reader_dismisses_the_row_through_the_platform_dismiss() {
         "on_dismiss fires once, as a swipe does"
     );
 }
+
+#[test]
+fn confirm_dismiss_false_reports_side_caps_travel_and_springs_back_without_dismissing() {
+    use std::cell::RefCell;
+
+    let mut harness = Harness::new(300.0, 0.2);
+    harness.controller.max_offset_fraction.set(0.3);
+    let sides: Rc<RefCell<Vec<SwipeDismissSide>>> = Rc::new(RefCell::new(Vec::new()));
+    let sides_cb = Rc::clone(&sides);
+    *harness.controller.confirm_dismiss.borrow_mut() = Some(Rc::new(move |side| {
+        sides_cb.borrow_mut().push(side);
+        false
+    }));
+
+    // Swipe right past threshold (0.2 * 300 = 60), capped at 0.3 * 300 = 90.
+    harness.send(&down(20.0, 20.0));
+    harness.send(&move_to(200.0, 20.0));
+    assert!(
+        (harness.state().offset() - 90.0).abs() < 0.01,
+        "drag travel must clamp at max_offset_fraction * width"
+    );
+    harness.send(&up(200.0, 20.0));
+    harness.pump_frames(120);
+
+    assert_eq!(sides.borrow().as_slice(), &[SwipeDismissSide::Start]);
+    assert!(!harness.state().is_dismissed());
+    assert_eq!(harness.dismiss_count.get(), 0);
+    assert!(harness.state().offset().abs() < 1.0);
+
+    // Swipe left immediately after springs back cleanly and reports End.
+    harness.send(&down(240.0, 20.0));
+    harness.send(&move_to(40.0, 20.0));
+    assert!((harness.state().offset() + 90.0).abs() < 0.01);
+    harness.send(&up(40.0, 20.0));
+    harness.pump_frames(120);
+
+    assert_eq!(
+        sides.borrow().as_slice(),
+        &[SwipeDismissSide::Start, SwipeDismissSide::End]
+    );
+    assert!(!harness.state().is_dismissed());
+    assert_eq!(harness.dismiss_count.get(), 0);
+    assert!(harness.state().offset().abs() < 1.0);
+}

@@ -17,6 +17,7 @@ pub(crate) use rare_chain_state::RareChainStates;
 mod clickable;
 mod const_modifier;
 pub(crate) mod coordinator_rect;
+mod double_click;
 mod drag_and_drop;
 mod draw_cache;
 mod element_match;
