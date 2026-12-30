@@ -77,6 +77,10 @@ pub trait Node: Any {
         self.mark_needs_measure();
         true
     }
+    /// Binds freshly mounted `children` on a newly created parent right after
+    /// [`Node::join_made_children`] returned `true`, with shared access to the
+    /// owning [`MemoryApplier`](crate::MemoryApplier).
+    fn bind_joined_made_children(&self, _children: &[NodeId], _applier: &crate::MemoryApplier) {}
     /// Whether the node adds and drops its children itself, as a
     /// subcomposition host does with its slot hosts: the child sync a
     /// composition pass ends with then leaves its list alone. The default

@@ -726,6 +726,11 @@ impl LayoutNode {
         self.modifier_chain.parent_data()
     }
 
+    #[inline]
+    pub(crate) fn has_rare_modifier_state(&self) -> bool {
+        self.modifier_chain.has_rare_state()
+    }
+
     /// Returns the union of the capabilities of all nodes in the modifier chain.
     pub fn modifier_capabilities(&self) -> NodeCapabilities {
         self.modifier_chain.capabilities()

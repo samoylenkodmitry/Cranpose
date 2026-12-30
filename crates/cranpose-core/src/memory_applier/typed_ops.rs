@@ -431,6 +431,34 @@ impl MemoryApplier {
         (fresh_id, 0)
     }
 
+    #[cold]
+    #[inline(never)]
+    fn cold_node_ref_with_generation(&self, id: NodeId) -> Option<(&dyn Node, u32)> {
+        if let Some((slot, generation)) = self.state.stable_index.slot_and_generation(id) {
+            return self
+                .state
+                .slabs
+                .node_ref(slot)
+                .map(|node| (node, generation));
+        }
+        self.high_id_node_with_generation(id).ok()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn cold_node_mut_with_generation(&mut self, id: NodeId) -> Option<(&mut dyn Node, u32)> {
+        if let Some((slot, generation)) = self.state.stable_index.slot_and_generation(id) {
+            return self
+                .state
+                .slabs
+                .node_mut(slot)
+                .map(|node| (node, generation));
+        }
+        let slot = self.state.high_ids.get_mut(&id)?;
+        let generation = slot.generation;
+        slot.node.as_deref_mut().map(|node| (node, generation))
+    }
+
     /// Borrows the live node `id` directly as `N`, skipping trait-object downcasting when `N` is
     /// stored in a typed slab.
     #[inline(never)]
@@ -445,12 +473,10 @@ impl MemoryApplier {
 
     #[cold]
     #[inline(never)]
-    fn typed_ref_slow<N: Node + 'static>(&self, id: NodeId) -> Option<&N> {
-        if let Some(slot) = self.state.stable_index.slot(id) {
-            return self.state.slabs.typed_ref::<N>(slot);
-        }
-        self.high_id_typed_ref_with_generation::<N>(id)
-            .map(|(node, _)| node)
+    pub(super) fn typed_ref_slow<N: Node + 'static>(&self, id: NodeId) -> Option<&N> {
+        let (node, _) = self.cold_node_ref_with_generation(id)?;
+        let node: &dyn Any = node;
+        node.downcast_ref::<N>()
     }
 
     /// Borrows the live node `id` directly as `N` together with its stable-id generation,
@@ -474,14 +500,9 @@ impl MemoryApplier {
         &self,
         id: NodeId,
     ) -> Option<(&N, u32)> {
-        if let Some((slot, generation)) = self.state.stable_index.slot_and_generation(id) {
-            return self
-                .state
-                .slabs
-                .typed_ref::<N>(slot)
-                .map(|node| (node, generation));
-        }
-        self.high_id_typed_ref_with_generation(id)
+        let (node, generation) = self.cold_node_ref_with_generation(id)?;
+        let node: &dyn Any = node;
+        node.downcast_ref::<N>().map(|typed| (typed, generation))
     }
 
     /// Reads live nodes of type `N` with the type check of their slab kept, for a run of reads
@@ -510,10 +531,9 @@ impl MemoryApplier {
     #[cold]
     #[inline(never)]
     fn typed_mut_slow<N: Node + 'static>(&mut self, id: NodeId) -> Option<&mut N> {
-        if let Some(slot) = self.state.stable_index.slot(id) {
-            return self.state.slabs.typed_mut::<N>(slot);
-        }
-        self.high_id_typed_mut(id)
+        let (node, _) = self.cold_node_mut_with_generation(id)?;
+        let node: &mut dyn Any = node;
+        node.downcast_mut::<N>()
     }
 
     /// Mutably borrows the live node `id` directly as `N` together with its stable-id generation.
@@ -541,37 +561,9 @@ impl MemoryApplier {
         &mut self,
         id: NodeId,
     ) -> Option<(&mut N, u32)> {
-        if let Some((slot, generation)) = self.state.stable_index.slot_and_generation(id) {
-            return self
-                .state
-                .slabs
-                .typed_mut::<N>(slot)
-                .map(|node| (node, generation));
-        }
-        let slot = self.state.high_ids.get_mut(&id)?;
-        let generation = slot.generation;
-        let node: &mut dyn Any = slot.node.as_deref_mut()?;
+        let (node, generation) = self.cold_node_mut_with_generation(id)?;
+        let node: &mut dyn Any = node;
         node.downcast_mut::<N>().map(|typed| (typed, generation))
-    }
-
-    // `typed_ref_with_generation` of an id with no dense slot, out of line: ids
-    // past `HIGH_ID_THRESHOLD` are rare.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn high_id_typed_ref_with_generation<N: Node + 'static>(
-        &self,
-        id: NodeId,
-    ) -> Option<(&N, u32)> {
-        let (node, generation) = self.high_id_node_with_generation(id).ok()?;
-        let node: &dyn Any = node;
-        node.downcast_ref::<N>().map(|typed| (typed, generation))
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn high_id_typed_mut<N: Node + 'static>(&mut self, id: NodeId) -> Option<&mut N> {
-        let node: &mut dyn Any = self.high_id_node_mut(id).ok()?;
-        node.downcast_mut::<N>()
     }
 
     /// Lends the node `id` as a concrete `N` on the stack while `read` accesses both the node and

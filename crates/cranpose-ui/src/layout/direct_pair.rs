@@ -354,6 +354,30 @@ impl DirectPair {
         })
     }
 
+    pub(in crate::layout) fn try_from_fixed_size_and_padding(
+        padding_index: u8,
+        (width, height): (f32, f32),
+        (pad_h, pad_v): (f32, f32),
+    ) -> Option<Self> {
+        let half0 = PackedHalf {
+            meta: KIND_FIXED_SIZE,
+            words: [width.to_bits(), height.to_bits()],
+        };
+        let (h_bits, v_bits) = (pad_h.to_bits(), pad_v.to_bits());
+        let half1 = if h_bits == v_bits {
+            PackedHalf {
+                meta: KIND_UNIFORM_PADDING | (1 << FLAG_SHIFT),
+                words: [h_bits, 0],
+            }
+        } else {
+            PackedHalf {
+                meta: KIND_SYMMETRIC_PADDING | (1 << FLAG_SHIFT),
+                words: [h_bits, v_bits],
+            }
+        };
+        Self::from_halves(0, usize::from(padding_index), half0, half1)
+    }
+
     pub(in crate::layout) fn try_from_prepared(
         first: (usize, DirectLayoutKind, &[u32; PLAIN_WORDS_MAX]),
         second: (usize, DirectLayoutKind, &[u32; PLAIN_WORDS_MAX]),

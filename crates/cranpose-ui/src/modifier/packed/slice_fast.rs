@@ -1,7 +1,7 @@
 // Fast slice extraction directly from packed chain words for common
 // single-background chains (both sRGB8 and full-f32 colors).
 
-use super::{BackgroundEncoding, Color, OP_BITS, OP_MASK, SUB_BITS, Tag, WORD_LEN};
+use super::{BackgroundEncoding, Color, OP_BITS, OP_MASK, Packed, SUB_BITS, Tag, WORD_LEN};
 
 const BG_SRGB8_CODE: u32 = Tag::Background.code(BackgroundEncoding::Srgb8 as u8);
 const BG_FULL_CODE: u32 = Tag::Background.code(BackgroundEncoding::Full as u8);
@@ -67,13 +67,35 @@ const fn has_background_op(ops_bits: u32) -> bool {
         || ((ops_bits >> (3 * OP_BITS + SUB_BITS)) & 0xF) == BG_TAG
 }
 
-// Precomputes byte 3 of `words[7]` once when a packed chain is stored.
-pub(super) fn single_bg_tag_for_packed(words: &[u32; 7], mut ops_bits: u32) -> u8 {
+#[inline]
+fn fast_single_bg_tag(words: &[u32; 7], ops_bits: u32) -> Option<u8> {
     if ops_bits == BG_SRGB8_CODE {
-        return RADIUS_TAG_NONE;
+        return Some(RADIUS_TAG_NONE);
     }
     if ops_bits == BG_FULL_CODE {
-        return (1 << 2) | RADIUS_TAG_NONE;
+        return Some((1 << 2) | RADIUS_TAG_NONE);
+    }
+    const LOW3_MASK: u32 = (1 << (3 * OP_BITS)) - 1;
+    if (ops_bits & LOW3_MASK) == SIZE_BG_CORNER {
+        let tail = ops_bits >> (3 * OP_BITS);
+        if tail == 0
+            || tail == Packed::CODE_PADDING_UNIFORM
+            || tail == Packed::CODE_PADDING_SYMMETRIC
+        {
+            return Some(if f32::from_bits(words[3]).is_nan() {
+                0
+            } else {
+                encode_bg_tag(false, 2, 3, 1)
+            });
+        }
+    }
+    None
+}
+
+// Precomputes byte 3 of `words[7]` once when a packed chain is stored.
+pub(super) fn single_bg_tag_for_packed(words: &[u32; 7], mut ops_bits: u32) -> u8 {
+    if let Some(tag) = fast_single_bg_tag(words, ops_bits) {
+        return tag;
     }
     if ops_bits <= OP_MASK || !has_background_op(ops_bits) {
         return 0;
@@ -198,4 +220,46 @@ pub(crate) fn decode_bg_radius(words: &[u32; 8]) -> Option<f32> {
 #[inline]
 pub(crate) const fn decode_bg_ordinal(words: &[u32; 8]) -> usize {
     (words[7] >> 30) as usize
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FixedSizeLayout {
+    pub width: f32,
+    pub height: f32,
+    pub padding: Option<(std::num::NonZeroU8, f32, f32)>,
+}
+
+const SIZE_BG_CORNER: u32 =
+    Packed::CODE_SIZE_EXACT | (BG_SRGB8_CODE << OP_BITS) | (CORNER_UNIFORM_CODE << (2 * OP_BITS));
+
+#[inline]
+pub(super) fn fixed_size_or_padding_layout(
+    words: &[u32; 7],
+    ops_bits: u32,
+) -> Option<FixedSizeLayout> {
+    const SIZE_PAD_UNIFORM: u32 =
+        Packed::CODE_SIZE_EXACT | (Packed::CODE_PADDING_UNIFORM << OP_BITS);
+    const SIZE_PAD_SYMMETRIC: u32 =
+        Packed::CODE_SIZE_EXACT | (Packed::CODE_PADDING_SYMMETRIC << OP_BITS);
+    const SIZE_BG_CORNER_PAD_U: u32 =
+        SIZE_BG_CORNER | (Packed::CODE_PADDING_UNIFORM << (3 * OP_BITS));
+    const SIZE_BG_CORNER_PAD_S: u32 =
+        SIZE_BG_CORNER | (Packed::CODE_PADDING_SYMMETRIC << (3 * OP_BITS));
+    const PAD_1: std::num::NonZeroU8 = std::num::NonZeroU8::MIN;
+    const PAD_3: std::num::NonZeroU8 = std::num::NonZeroU8::new(3).expect("non-zero padding index");
+
+    let padding = match ops_bits {
+        Packed::CODE_SIZE_EXACT | SIZE_BG_CORNER => None,
+        SIZE_PAD_UNIFORM => Some((PAD_1, words[2], words[2])),
+        SIZE_PAD_SYMMETRIC => Some((PAD_1, words[2], words[3])),
+        SIZE_BG_CORNER_PAD_U => Some((PAD_3, words[4], words[4])),
+        SIZE_BG_CORNER_PAD_S => Some((PAD_3, words[4], words[5])),
+        _ => return None,
+    }
+    .map(|(index, h, v)| (index, f32::from_bits(h), f32::from_bits(v)));
+    Some(FixedSizeLayout {
+        width: f32::from_bits(words[0]),
+        height: f32::from_bits(words[1]),
+        padding,
+    })
 }

@@ -209,6 +209,21 @@ impl LayoutRuntimeState {
         NextLayoutChild::End
     }
 
+    #[inline]
+    pub(crate) fn bind_fresh_made_children(
+        &mut self,
+        parent_id: cranpose_core::NodeId,
+        children: &[cranpose_core::NodeId],
+        applier: &cranpose_core::MemoryApplier,
+    ) -> bool {
+        super::layout_child_measure_state::bind_fresh_made_children(
+            &mut self.children,
+            parent_id,
+            children,
+            applier,
+        )
+    }
+
     pub(super) fn sync_node(&mut self, node: &LayoutNode) {
         self.coordinator_chain.sync(node);
     }

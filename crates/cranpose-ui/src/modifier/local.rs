@@ -344,6 +344,7 @@ impl ModifierLocalProviderElement {
         T: 'static,
         F: Fn() -> T + 'static,
     {
+        register_sync();
         let erased = Rc::new(move || -> Box<dyn Any> { Box::new(factory()) });
         Self {
             token: key.into_token(),
@@ -405,6 +406,7 @@ impl ModifierLocalConsumerElement {
     where
         F: for<'a> Fn(&mut ModifierLocalReadScope<'a>) + 'static,
     {
+        register_sync();
         Self {
             callback: Rc::new(callback),
         }
@@ -541,8 +543,22 @@ pub struct ModifierLocalManager {
     consumers: HashMap<usize, ConsumerState>,
 }
 
+fn register_sync() {
+    super::rare_chain_state::register_sync_modifier_locals(sync_chain_modifier_locals);
+}
+
+fn sync_chain_modifier_locals(
+    slot: &mut Option<std::num::NonZeroU32>,
+    chain: &ModifierNodeChain,
+    resolver: &mut ModifierLocalAncestorResolver<'_>,
+) -> ModifierInvalidations {
+    let locals = super::rare_chain_state::get_or_init_modifier_locals(slot);
+    locals.borrow_mut().sync(chain, resolver)
+}
+
 impl ModifierLocalManager {
     pub fn new() -> Self {
+        register_sync();
         Self::default()
     }
 

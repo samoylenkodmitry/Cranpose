@@ -9,7 +9,7 @@ use super::{CoordinatorNodes, DirectLayoutKind, DirectPair, Found};
 use crate::{
     modifier::{
         Point,
-        packed::{Packed, PackedOp},
+        packed::{FixedSizeLayout, Packed, PackedOp},
     },
     text_modifier_node::TextSlabHandle,
 };
@@ -19,11 +19,61 @@ fn encode_words<E: PlainElement>(element: &E, dst: &mut [u32; PLAIN_WORDS_MAX]) 
     element.to_words(&mut dst[..E::WORDS]);
 }
 
+fn try_build_fixed_size_nodes(fast: FixedSizeLayout, density: f32) -> Option<CoordinatorNodes> {
+    use cranpose_ui_layout::round_to_grid;
+
+    if !cranpose_ui_graphics::float::is_finite_positive(density) {
+        return None;
+    }
+    let w_px = round_to_grid(fast.width, density);
+    let h_px = if fast.height.to_bits() == fast.width.to_bits() {
+        w_px
+    } else {
+        round_to_grid(fast.height, density)
+    };
+    if !w_px.is_finite() || !h_px.is_finite() {
+        return None;
+    }
+    let (w_px, h_px) = (w_px.max(0.0), h_px.max(0.0));
+    match fast.padding {
+        None => {
+            // Bounds (0b1111) | ENFORCE_INCOMING (1<<4) | PREPARED (1<<5) |
+            // FIXED_WIDTH (1<<6) | FIXED_HEIGHT (1<<7).
+            const FIXED_SIZE_FLAGS: u32 = 0xFF;
+            let (wb, hb) = (w_px.to_bits(), h_px.to_bits());
+            Some(CoordinatorNodes::OneDirect {
+                index: 0,
+                kind: DirectLayoutKind::Size,
+                words: [wb, wb, hb, hb, FIXED_SIZE_FLAGS],
+            })
+        }
+        Some((padding_index, pad_h, pad_v)) => {
+            let ph_px = round_to_grid(pad_h, density);
+            let pv_px = if pad_v.to_bits() == pad_h.to_bits() {
+                ph_px
+            } else {
+                round_to_grid(pad_v, density)
+            };
+            let pair = DirectPair::try_from_fixed_size_and_padding(
+                padding_index.get(),
+                (w_px, h_px),
+                (ph_px, pv_px),
+            )?;
+            Some(CoordinatorNodes::TwoDirect(pair))
+        }
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(in crate::layout) fn try_build_packed_nodes(
     packed: Packed,
     at: PrepareAt,
 ) -> Option<(CoordinatorNodes, Point)> {
+    if let Some(fast) = packed.fixed_size_or_padding_layout()
+        && let Some(nodes) = try_build_fixed_size_nodes(fast, at.density)
+    {
+        return Some((nodes, Point::default()));
+    }
     let mut slots: [(u16, DirectLayoutKind, [u32; PLAIN_WORDS_MAX]); 2] = [
         (0, DirectLayoutKind::Unsupported, [0; PLAIN_WORDS_MAX]),
         (0, DirectLayoutKind::Unsupported, [0; PLAIN_WORDS_MAX]),

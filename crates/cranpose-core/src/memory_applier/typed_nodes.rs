@@ -34,7 +34,7 @@ impl<'a, N: Node + 'static> TypedNodes<'a, N> {
                 return None;
             }
         }
-        self.slow_node(id)
+        applier.typed_ref_slow::<N>(id)
     }
 
     /// The live node `id` as an `N` together with its stable-id generation;
@@ -52,45 +52,6 @@ impl<'a, N: Node + 'static> TypedNodes<'a, N> {
                 return None;
             }
         }
-        self.node_with_generation_slow(id)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn slow_node(&self, id: NodeId) -> Option<&'a N> {
-        let applier = self.applier;
-        if let Some(slot) = applier.state.stable_index.slot(id) {
-            if let Some((kept, slab)) = self.slab
-                && slot.slab_byte() == kept
-            {
-                return slab.slot_ref(slot.index());
-            }
-            if slot.is_boxed() {
-                return applier.state.slabs.boxed_typed_ref::<N>(slot);
-            }
-            return None;
-        }
-        applier
-            .high_id_typed_ref_with_generation::<N>(id)
-            .map(|(node, _)| node)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn node_with_generation_slow(&self, id: NodeId) -> Option<(&'a N, u32)> {
-        let applier = self.applier;
-        if let Some((slot, generation)) = applier.state.stable_index.slot_and_generation(id) {
-            let node = if let Some((kept, slab)) = self.slab
-                && slot.slab_byte() == kept
-            {
-                slab.slot_ref(slot.index())
-            } else if slot.is_boxed() {
-                applier.state.slabs.boxed_typed_ref::<N>(slot)
-            } else {
-                None
-            }?;
-            return Some((node, generation));
-        }
-        applier.high_id_typed_ref_with_generation::<N>(id)
+        applier.typed_ref_with_generation_slow::<N>(id)
     }
 }

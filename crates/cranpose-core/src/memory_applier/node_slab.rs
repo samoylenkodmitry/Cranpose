@@ -557,18 +557,23 @@ impl Default for NodeSlabs {
 }
 
 impl NodeSlabs {
+    fn other_slab_id_for(&self, target: TypeId) -> Option<u8> {
+        self.other_types
+            .iter()
+            .position(|&ty| ty == target)
+            .and_then(|index| u8::try_from(index + 1).ok())
+    }
+
     #[inline]
     pub(crate) fn slab_id_for<N: Node + 'static>(&self) -> Option<u8> {
         let target = TypeId::of::<N>();
         if self.primary_type == Some(target) {
             return Some(0);
         }
-        self.other_types
-            .iter()
-            .position(|&ty| ty == target)
-            .map(|index| u8::try_from(index + 1).expect("slab count fits u8"))
+        self.other_slab_id_for(target)
     }
 
+    #[inline]
     pub(crate) fn slab_mut_or_create<N: Node + 'static>(
         &mut self,
         tier: SlabTier,
@@ -577,7 +582,16 @@ impl NodeSlabs {
             let primary: &mut dyn Any = &mut *self.primary;
             return primary.downcast_mut::<TypedSlab<N>>().map(|slab| (0, slab));
         }
-        let id = match self.slab_id_for::<N>() {
+        self.slab_mut_or_create_slow::<N>(tier)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn slab_mut_or_create_slow<N: Node + 'static>(
+        &mut self,
+        tier: SlabTier,
+    ) -> Option<(u8, &mut TypedSlab<N>)> {
+        let id = match self.other_slab_id_for(TypeId::of::<N>()) {
             Some(id) => id,
             None => self.create_slab::<N>(tier)?,
         };
@@ -586,8 +600,7 @@ impl NodeSlabs {
         } else {
             &mut *self.other_slabs[usize::from(id - 1)]
         };
-        let slab = slab.downcast_mut::<TypedSlab<N>>().expect("matched TypeId");
-        Some((id, slab))
+        Some((id, slab.downcast_mut::<TypedSlab<N>>()?))
     }
 
     #[cold]
@@ -615,12 +628,6 @@ impl NodeSlabs {
     #[inline]
     pub(crate) fn primary_mut(&mut self) -> &mut dyn ErasedNodeSlab {
         &mut *self.primary
-    }
-
-    #[inline]
-    pub(crate) fn primary_typed_mut<N: Node + 'static>(&mut self) -> Option<&mut TypedSlab<N>> {
-        let slab: &mut dyn Any = &mut *self.primary;
-        slab.downcast_mut::<TypedSlab<N>>()
     }
 
     #[inline]
@@ -747,50 +754,6 @@ impl NodeSlabs {
             return None;
         }
         self.boxed.get_mut(slot.index() as usize)?.as_deref_mut()
-    }
-
-    #[inline]
-    pub(crate) fn typed_ref<N: Node + 'static>(&self, slot: DenseSlot) -> Option<&N> {
-        if let Some(slab) = self.slab_ref::<N>(slot.slab_byte()) {
-            return slab.slot_ref(slot.index());
-        }
-        self.boxed_typed_ref(slot)
-    }
-
-    #[inline]
-    pub(crate) fn typed_mut<N: Node + 'static>(&mut self, slot: DenseSlot) -> Option<&mut N> {
-        let slab_byte = slot.slab_byte();
-        if slab_byte == 0 {
-            return self.primary_typed_mut::<N>()?.slot_mut(slot.index());
-        }
-        let other_index = usize::from(slab_byte - 1);
-        if other_index < self.other_slabs.len() {
-            let slab: &mut dyn Any = &mut *self.other_slabs[other_index];
-            return slab.downcast_mut::<TypedSlab<N>>()?.slot_mut(slot.index());
-        }
-        self.boxed_typed_mut(slot)
-    }
-
-    // `typed_ref` of an empty, lent or boxed slot, out of line: emitted nodes
-    // live in typed slabs.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn boxed_typed_ref<N: Node + 'static>(&self, slot: DenseSlot) -> Option<&N> {
-        if !slot.is_boxed() {
-            return None;
-        }
-        let node: &dyn Any = self.boxed.get(slot.index() as usize)?.as_deref()?;
-        node.downcast_ref::<N>()
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn boxed_typed_mut<N: Node + 'static>(&mut self, slot: DenseSlot) -> Option<&mut N> {
-        if !slot.is_boxed() {
-            return None;
-        }
-        let node: &mut dyn Any = self.boxed.get_mut(slot.index() as usize)?.as_deref_mut()?;
-        node.downcast_mut::<N>()
     }
 
     pub(crate) fn remove_into_boxed(&mut self, slot: DenseSlot) -> Option<Box<dyn Node>> {

@@ -9,8 +9,8 @@ use cranpose_ui_layout::IntrinsicSize;
 use super::{Color, EdgeInsets, RoundedCornerShape, elements::ModifierElements};
 mod slice_fast;
 pub(crate) use slice_fast::{
-    bg_is_full, decode_bg_color, decode_bg_ordinal, decode_bg_radius, decode_bg_srgb,
-    has_single_background,
+    FixedSizeLayout, bg_is_full, decode_bg_color, decode_bg_ordinal, decode_bg_radius,
+    decode_bg_srgb, has_single_background,
 };
 
 use crate::modifier_nodes::{
@@ -923,6 +923,11 @@ impl Packed {
             | Tag::Intrinsic => f(index, PackedSliceOp::OtherLayout),
             Tag::Weight | Tag::Alignment => {}
         });
+    }
+
+    #[inline]
+    pub(crate) fn fixed_size_or_padding_layout(&self) -> Option<FixedSizeLayout> {
+        slice_fast::fixed_size_or_padding_layout(&self.words, self.meta())
     }
 
     #[inline]
