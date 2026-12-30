@@ -660,6 +660,7 @@ objc2-app-kit = { version = "0.3", default-features = false, optional = true, fe
     "NSApplication",
     "NSBitmapImageRep",
     "NSCursor",
+    "NSDockTile",
     "NSEvent",
     "NSGraphics",
     "NSImage",

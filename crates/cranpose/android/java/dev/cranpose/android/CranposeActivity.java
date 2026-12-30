@@ -108,6 +108,8 @@ public class CranposeActivity extends NativeActivity {
     private boolean cranposeDragHovers;
     private static native void nativeOnTrimMemory(int level);
     private static native void nativeOnPermissionsResult(String results);
+    private static native void nativeOnScreenshotCaptured();
+    private Object cranposeScreenCaptureCallback;
 
     /** Callback registered by an optional declared service that needs the result Intent. */
     public interface ServiceActivityResultHandler {
@@ -145,6 +147,15 @@ public class CranposeActivity extends NativeActivity {
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             } else {
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        });
+    }
+    public void cranposeSetScreenCaptureProtected(boolean enabled) {
+        runOnUiThread(() -> {
+            if (enabled) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
             }
         });
     }
@@ -2816,6 +2827,7 @@ public class CranposeActivity extends NativeActivity {
 
     @Override
     protected void onPause() {
+        unregisterCranposeScreenCaptureCallback();
         cranposeWebViews.setVisible(false);
         cranposePaused = true;
         if (cranposeBackgroundActive) {
@@ -2838,8 +2850,35 @@ public class CranposeActivity extends NativeActivity {
         cranposePaused = false;
         cranposeEverResumed = true;
         resumeCranposeCamera();
+        registerCranposeScreenCaptureCallback();
         cranposeBackgroundServiceHandler.removeCallbacks(cranposeBackgroundServiceAsk);
         CranposeBackgroundService.stop(this);
+    }
+
+    private void registerCranposeScreenCaptureCallback() {
+        if (Build.VERSION.SDK_INT < 34 || cranposeScreenCaptureCallback != null) {
+            return;
+        }
+        try {
+            Activity.ScreenCaptureCallback callback =
+                    () -> nativeOnScreenshotCaptured();
+            registerScreenCaptureCallback(getMainExecutor(), callback);
+            cranposeScreenCaptureCallback = callback;
+        } catch (SecurityException ignored) {
+            // App manifest does not declare DETECT_SCREEN_CAPTURE.
+        }
+    }
+
+    private void unregisterCranposeScreenCaptureCallback() {
+        if (Build.VERSION.SDK_INT < 34 || cranposeScreenCaptureCallback == null) {
+            return;
+        }
+        try {
+            unregisterScreenCaptureCallback(
+                    (Activity.ScreenCaptureCallback) cranposeScreenCaptureCallback);
+        } catch (IllegalStateException | SecurityException ignored) {
+        }
+        cranposeScreenCaptureCallback = null;
     }
 
     private static final java.util.concurrent.atomic.AtomicBoolean cranposeTrimHookInstalled =

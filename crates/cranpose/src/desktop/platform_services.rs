@@ -25,6 +25,9 @@ pub(super) fn register(capabilities: &AppCapabilities) {
     #[cfg(target_os = "windows")]
     super::windows_network::register();
 
+    #[cfg(target_os = "macos")]
+    super::macos_badge::register();
+
     super::bundled_assets::register();
     super::clipboard::register();
 }

@@ -3,15 +3,21 @@
 use std::sync::{Arc, OnceLock};
 
 use cranpose_services::{
-    HostController, MemoryPressure, PlatformDirectories, SystemBarIcons, publish_memory_pressure,
-    set_application_id, set_host_controller, system_bar_icons,
+    AppBadgeBackend, HostController, MemoryPressure, PlatformDirectories, ScreenPrivacyBackend,
+    ScreenshotEvent, SystemBarIcons, publish_memory_pressure, publish_screenshot_event,
+    set_application_id, set_host_controller, set_platform_app_badge, set_platform_screen_privacy,
+    system_bar_icons,
 };
 use dispatch2::DispatchQueue;
 use objc2::{AnyThread, MainThreadMarker, define_class, msg_send, rc::Retained, sel};
 use objc2_foundation::{
     NSBundle, NSNotification, NSNotificationCenter, NSNotificationName, NSObject, NSObjectProtocol,
 };
-use objc2_ui_kit::{UIApplication, UIApplicationDidReceiveMemoryWarningNotification};
+use objc2_ui_kit::{
+    UIApplication, UIApplicationDidReceiveMemoryWarningNotification,
+    UIApplicationUserDidTakeScreenshotNotification,
+};
+use objc2_user_notifications::UNUserNotificationCenter;
 use winit::{
     platform::ios::{StatusBarStyle, WindowExtIOS},
     window::Window,
@@ -104,6 +110,11 @@ define_class!(
         fn did_receive_memory_warning(&self, _notification: &NSNotification) {
             publish_memory_pressure(MemoryPressure::Critical);
         }
+
+        #[unsafe(method(userDidTakeScreenshot:))]
+        fn user_did_take_screenshot(&self, _notification: &NSNotification) {
+            publish_screenshot_event(ScreenshotEvent::now());
+        }
     }
 );
 
@@ -111,8 +122,8 @@ struct SendObserver {
     _observer: Retained<MemoryWarningObserver>,
 }
 
-// SAFETY: This observer holds no ivars under `AnyThread`. Its selector only
-// invokes thread-safe `publish_memory_pressure`.
+// SAFETY: This observer holds no ivars under `AnyThread`. Its selectors only
+// invoke thread-safe service publishers.
 unsafe impl Send for SendObserver {}
 // SAFETY: Shared references never mutate state inside this observer.
 unsafe impl Sync for SendObserver {}
@@ -122,7 +133,12 @@ fn memory_warning_notification_name() -> &'static NSNotificationName {
     unsafe { UIApplicationDidReceiveMemoryWarningNotification }
 }
 
-// Registers one process-wide observer for UIKit memory warnings.
+fn screenshot_notification_name() -> &'static NSNotificationName {
+    // SAFETY: UIKit exposes this notification name as an immutable global.
+    unsafe { UIApplicationUserDidTakeScreenshotNotification }
+}
+
+// Registers one process-wide observer for UIKit memory warnings and screenshots.
 fn register_memory_warning_observer() {
     static OBSERVER: OnceLock<SendObserver> = OnceLock::new();
     let _: &SendObserver = OBSERVER.get_or_init(|| {
@@ -133,12 +149,19 @@ fn register_memory_warning_observer() {
             unsafe { msg_send![super(allocated), init] };
         let center = NSNotificationCenter::defaultCenter();
         let name = memory_warning_notification_name();
+        let screenshot_name = screenshot_notification_name();
         // SAFETY: `OBSERVER` retains `observer` for the full process lifetime.
         unsafe {
             center.addObserver_selector_name_object(
                 &observer,
                 sel!(didReceiveMemoryWarning:),
                 Some(name),
+                None,
+            );
+            center.addObserver_selector_name_object(
+                &observer,
+                sel!(userDidTakeScreenshot:),
+                Some(screenshot_name),
                 None,
             );
         }
@@ -148,6 +171,30 @@ fn register_memory_warning_observer() {
     });
 }
 
+struct IosScreenPrivacy;
+
+impl ScreenPrivacyBackend for IosScreenPrivacy {
+    fn set_capture_protected(&self, _protected: bool) {}
+
+    fn supports_capture_protection(&self) -> bool {
+        false
+    }
+
+    fn supports_screenshot_detection(&self) -> bool {
+        true
+    }
+}
+
+struct IosAppBadge;
+
+impl AppBadgeBackend for IosAppBadge {
+    fn set_count(&self, count: u32) {
+        let badge = isize::try_from(count).unwrap_or(isize::MAX);
+        UNUserNotificationCenter::currentNotificationCenter()
+            .setBadgeCount_withCompletionHandler(badge, None);
+    }
+}
+
 pub(crate) fn register() {
     if let Some(identifier) = bundle_identifier()
         && let Err(error) = set_application_id(&identifier)
@@ -155,6 +202,8 @@ pub(crate) fn register() {
         log::warn!("cranpose: the iOS bundle identifier is not a usable application id: {error}");
     }
     set_host_controller(Arc::new(IosHost));
+    set_platform_screen_privacy(Arc::new(IosScreenPrivacy));
+    set_platform_app_badge(Arc::new(IosAppBadge));
     register_memory_warning_observer();
     crate::pipeline_cache_file::publish();
     #[cfg(feature = "video")]
