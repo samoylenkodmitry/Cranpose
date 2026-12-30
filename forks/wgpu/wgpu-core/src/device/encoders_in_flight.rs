@@ -12,20 +12,19 @@ use crate::{
     FastHashMap,
 };
 
-/// The encoders of a submission: most have one, and one more with the writes
-/// made on the queue.
-pub(crate) type EncodersInFlight = SmallVec<[EncoderInFlight; 2]>;
-
 /// A series of raw [`CommandBuffer`]s that have been submitted to a
-/// queue, and the [`wgpu_hal::CommandEncoder`] that built them.
+/// queue, and the [`wgpu_hal::CommandEncoder`]s that built them, in the order
+/// in which the GPU runs them.
 ///
 /// [`CommandBuffer`]: hal::Api::CommandBuffer
 /// [`wgpu_hal::CommandEncoder`]: hal::CommandEncoder
-pub(crate) enum EncoderInFlight {
-    /// The user's encoder, in the block that it recorded into.
-    Commands(Box<CommandBufferMutable>),
+#[derive(Default)]
+pub(crate) struct EncodersInFlight {
     /// The encoder of the writes made on the queue.
-    Writes(Box<WritesInFlight>),
+    pub(crate) writes: Option<Box<WritesInFlight>>,
+    /// The user's encoders, each in the block that it recorded into. Most
+    /// submissions have one.
+    pub(crate) commands: SmallVec<[Box<CommandBufferMutable>; 2]>,
 }
 
 /// The encoder that `PendingWrites` recorded into and the resources that it
@@ -40,30 +39,31 @@ pub(crate) struct WritesInFlight {
     pub(crate) _shader_binding_data: Vec<Arc<ShaderBindingData>>,
 }
 
-impl EncoderInFlight {
-    pub(crate) fn encoder(&self) -> &InnerCommandEncoder {
-        match self {
-            Self::Commands(commands) => &commands.encoder,
-            Self::Writes(writes) => &writes.encoder,
-        }
+impl EncodersInFlight {
+    pub(crate) fn command_buffers(&self) -> impl Iterator<Item = &dyn hal::DynCommandBuffer> {
+        let writes = self.writes.iter().map(|writes| &writes.encoder);
+        let commands = self.commands.iter().map(|commands| &commands.encoder);
+        writes
+            .chain(commands)
+            .flat_map(|encoder| encoder.list.iter().map(|buffer| buffer.as_ref()))
     }
 
-    pub(crate) fn temp_resources_mut(&mut self) -> &mut Vec<TempResource> {
-        match self {
-            Self::Commands(commands) => &mut commands.temp_resources,
-            Self::Writes(writes) => &mut writes.temp_resources,
-        }
+    /// The temporary resources of the encoder that runs last.
+    pub(crate) fn temp_resources_mut(&mut self) -> Option<&mut Vec<TempResource>> {
+        let writes = &mut self.writes;
+        self.commands
+            .last_mut()
+            .map(|commands| &mut commands.temp_resources)
+            .or_else(|| writes.as_mut().map(|writes| &mut writes.temp_resources))
     }
 
     /// Whether the user's commands or the queue's writes use a resource.
     pub(crate) fn uses(
         &self,
-        commands: impl FnOnce(&Tracker) -> bool,
+        commands: impl Fn(&Tracker) -> bool,
         writes: impl FnOnce(&WritesInFlight) -> bool,
     ) -> bool {
-        match self {
-            Self::Commands(held) => commands(&held.trackers),
-            Self::Writes(held) => writes(held),
-        }
+        self.writes.as_deref().is_some_and(writes)
+            || self.commands.iter().any(|held| commands(&held.trackers))
     }
 }

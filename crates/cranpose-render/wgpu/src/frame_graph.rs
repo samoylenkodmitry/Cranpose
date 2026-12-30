@@ -385,7 +385,9 @@ impl WgpuFrameGraphExecutor {
         device: &wgpu::Device,
         label: Option<&'static str>,
     ) -> wgpu::CommandEncoder {
-        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label })
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: pass_timing::tool_label(label),
+        })
     }
 }
 

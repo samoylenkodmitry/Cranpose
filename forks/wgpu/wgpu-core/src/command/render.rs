@@ -1,4 +1,4 @@
-use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, sync::Arc};
 use core::{convert::Infallible, fmt, mem, num::NonZeroU32, ops::Range, str};
 use smallvec::SmallVec;
 
@@ -675,7 +675,7 @@ impl VertexState {
     }
 }
 
-struct State<'scope, 'snatch_guard, 'cmd_enc, 'info> {
+struct State<'scope, 'snatch_guard, 'cmd_enc, 'offsets, 'info> {
     pipeline_flags: PipelineFlags,
     blend_constant: OptionalState,
     stencil_reference: u32,
@@ -685,13 +685,13 @@ struct State<'scope, 'snatch_guard, 'cmd_enc, 'info> {
 
     info: &'info RenderPassInfo,
 
-    pass: pass::PassState<'scope, 'snatch_guard, 'cmd_enc>,
+    pass: pass::PassState<'scope, 'snatch_guard, 'cmd_enc, 'offsets>,
 
     active_occlusion_query: Option<(Arc<QuerySet>, u32)>,
     active_pipeline_statistics_query: Option<(Arc<QuerySet>, u32)>,
 }
 
-impl<'scope, 'snatch_guard, 'cmd_enc, 'info> State<'scope, 'snatch_guard, 'cmd_enc, 'info> {
+impl State<'_, '_, '_, '_, '_> {
     fn is_ready(&self, family: DrawCommandFamily) -> Result<(), DrawError> {
         if let Some(pipeline) = self.pipeline.as_ref() {
             self.pass
@@ -1184,6 +1184,10 @@ impl TextureView {
 const MAX_TOTAL_ATTACHMENTS: usize = hal::MAX_COLOR_ATTACHMENTS + hal::MAX_COLOR_ATTACHMENTS + 1;
 type AttachmentDataVec<T> = ArrayVec<T, MAX_TOTAL_ATTACHMENTS>;
 
+/// The mip level and layer of each texture that a pass draws into: one or two
+/// for most passes (Cranpose fork).
+type SubresourceSet = SmallVec<[(crate::track::TrackerIndex, u32, u32); 4]>;
+
 #[derive(Default)]
 struct RenderPassInfo {
     context: RenderPassContext,
@@ -1539,7 +1543,7 @@ impl RenderPassInfo {
             });
         }
 
-        let mut attachment_set = crate::FastHashSet::default();
+        let mut attachment_set = SubresourceSet::new();
 
         let mut color_attachments_hal =
             ArrayVec::<Option<hal::ColorAttachment<_>>, { hal::MAX_COLOR_ATTACHMENTS }>::new();
@@ -1610,17 +1614,16 @@ impl RenderPassInfo {
             .map_err(RenderPassErrorInner::ColorAttachment)?;
 
             fn check_attachment_overlap(
-                attachment_set: &mut crate::FastHashSet<(crate::track::TrackerIndex, u32, u32)>,
+                attachment_set: &mut SubresourceSet,
                 view: &TextureView,
                 depth_slice: Option<u32>,
             ) -> Result<(), ColorAttachmentError> {
                 let mut insert = |slice| {
                     let mip_level = view.desc.range.base_mip_level;
-                    if attachment_set.insert((
-                        view.parent.tracking_data.tracker_index(),
-                        mip_level,
-                        slice,
-                    )) {
+                    let subresource =
+                        (view.parent.tracking_data.tracker_index(), mip_level, slice);
+                    if !attachment_set.contains(&subresource) {
+                        attachment_set.push(subresource);
                         Ok(())
                     } else {
                         Err(ColorAttachmentError::SubresourceOverlap {
@@ -2510,7 +2513,6 @@ pub(super) fn encode_render_pass(
                 scope: device.new_usage_scope(),
                 binder: Binder::new(),
 
-                temp_offsets: Vec::new(),
                 dynamic_offset_count: 0,
 
                 string_offset: 0,
@@ -2804,14 +2806,6 @@ pub(super) fn encode_render_pass(
             }
         }
 
-        device.pass_lists.give_back(
-            PassList {
-                commands: mem::take(&mut base.commands),
-                dynamic_offsets: mem::take(&mut base.dynamic_offsets),
-            },
-            command_count,
-        );
-
         if *state.pass.base.debug_scope_depth > 0 {
             Err(
                 RenderPassErrorInner::DebugGroupError(DebugGroupError::MissingPop)
@@ -2835,6 +2829,14 @@ pub(super) fn encode_render_pass(
         let pending_discard_init_fixups = state.pass.pending_discard_init_fixups;
         let pass_raw_encoder = state.pass.base.raw_encoder;
         let pass_snatch_guard = state.pass.base.snatch_guard;
+
+        device.pass_lists.give_back(
+            PassList {
+                commands: mem::take(&mut base.commands),
+                dynamic_offsets: mem::take(&mut base.dynamic_offsets),
+            },
+            command_count,
+        );
 
         info.finish(
             device,

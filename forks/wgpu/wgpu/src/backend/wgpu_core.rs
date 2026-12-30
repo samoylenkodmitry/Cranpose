@@ -2319,7 +2319,7 @@ impl dispatch::CommandEncoderInterface for CoreCommandEncoder {
                         store_op: at.ops.store,
                     })
             })
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[_; 2]>>();
 
         let depth_stencil = desc.depth_stencil_attachment.as_ref().map(|dsa| {
             wgc::command::RenderPassDepthStencilAttachment {

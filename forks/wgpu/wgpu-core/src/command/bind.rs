@@ -1,4 +1,4 @@
-use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, sync::Arc};
 
 use thiserror::Error;
 
@@ -153,27 +153,27 @@ pub enum BinderError {
 }
 
 #[derive(Debug, Default)]
-struct EntryPayload {
+struct EntryPayload<'offsets> {
     group: Option<Arc<BindGroup>>,
-    dynamic_offsets: Vec<wgt::DynamicOffset>,
+    /// Borrowed from the pass's or the bundle's list of offsets.
+    dynamic_offsets: &'offsets [wgt::DynamicOffset],
 }
 
-impl EntryPayload {
+impl EntryPayload<'_> {
     fn reset(&mut self) {
-        self.group = None;
-        self.dynamic_offsets.clear();
+        *self = Self::default();
     }
 }
 
 #[derive(Debug)]
-pub(super) struct Binder {
+pub(super) struct Binder<'offsets> {
     pub(super) pipeline_layout: Option<Arc<PipelineLayout>>,
-    payloads: [EntryPayload; hal::MAX_BIND_GROUPS],
+    payloads: [EntryPayload<'offsets>; hal::MAX_BIND_GROUPS],
     /// Index of the first bind group that needs to be rebound.
     rebind_start: usize,
 }
 
-impl Binder {
+impl<'offsets> Binder<'offsets> {
     pub(super) fn new() -> Self {
         Self {
             pipeline_layout: None,
@@ -201,7 +201,7 @@ impl Binder {
     /// layout it expects.
     fn active_slots(
         &self,
-    ) -> impl Iterator<Item = (usize, &EntryPayload, &Arc<BindGroup>, &Arc<BindGroupLayout>)> + '_
+    ) -> impl Iterator<Item = (usize, &EntryPayload<'offsets>, &Arc<BindGroup>, &Arc<BindGroupLayout>)> + '_
     {
         self.payloads
             .iter()
@@ -254,16 +254,16 @@ impl Binder {
         true
     }
 
-    pub(super) fn assign_group<'a>(
-        &'a mut self,
+    pub(super) fn assign_group(
+        &mut self,
         index: usize,
         bind_group: &Arc<BindGroup>,
-        offsets: &[wgt::DynamicOffset],
+        dynamic_offsets: &'offsets [wgt::DynamicOffset],
     ) {
-        let payload = &mut self.payloads[index];
-        payload.group = Some(bind_group.clone());
-        payload.dynamic_offsets.clear();
-        payload.dynamic_offsets.extend_from_slice(offsets);
+        self.payloads[index] = EntryPayload {
+            group: Some(bind_group.clone()),
+            dynamic_offsets,
+        };
 
         self.update_rebind_start_index(index);
     }
@@ -285,7 +285,7 @@ impl Binder {
             .filter(move |&(index, _, group, expected)| {
                 index >= start && expected.is_equal(&group.layout)
             })
-            .map(|(index, payload, group, _)| (index, group, payload.dynamic_offsets.as_slice()))
+            .map(|(index, payload, group, _)| (index, group, payload.dynamic_offsets))
     }
 
     pub(super) fn last_assigned_index(&self) -> Option<usize> {
