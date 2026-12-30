@@ -20,11 +20,11 @@ name: Rust
 #   - `dylint (linux)`: the type-aware lints of lints/
 #   - `tests (linux)`: workspace nextest, doctests, release cranpose-core
 #   - `clippy (Mac, iOS, Android, Windows)`: the code that Linux clippy does not see
-#   - `wasm build (cpu)`: what a page of one text downloads. On main and with the
-#     `ci-full` label it also builds the release CPU fallback web demo and checks
-#     its size budget and feature floor. That build takes two thirds of the job,
-#     and it failed in none of 170 jobs in 72 hours up to 2026-12-23. The page
-#     failed in 19.
+#   - `wasm build (cpu)`: what a page of one text downloads. On main, with the
+#     `ci-full` label and with a change of `Cargo.lock` it also builds the release
+#     CPU fallback web demo and checks its size budget and feature floor. That
+#     build takes two thirds of the job, and it failed in none of 170 jobs in 72
+#     hours up to 2026-12-23. The page failed in 19.
 # The other five run there with the `ci-full` label. In 60 hours up to
 # 2026-12-23 the first three of them failed on none of 248 pull request jobs,
 # and the checks in Chrome on 3 of 40:
@@ -616,6 +616,12 @@ jobs:
           scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
           cargo install wasm-pack --version 0.15.0 --locked
           wasm-opt --version || echo "no system binaryen; wasm-pack supplies its own"
+
+      # Another version of one crate can add 100 KB to the demo.
+      - name: Take the web demo along when the lock file changes
+        if: github.event_name == 'pull_request'
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: git diff --quiet HEAD^1 HEAD -- Cargo.lock || echo "WITH_WEB_DEMO=true" >> "$GITHUB_ENV"
 
       - name: Build CPU fallback web demo
         if: ${{ env.WITH_WEB_DEMO == 'true' && !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
