@@ -5,7 +5,7 @@ use cranpose_foundation::{
     Constraints, InvalidationKind, Measurable, ModifierNodeContext, NodeCapabilities, PlainElement,
     PlainIntrinsic, PlainLayout, PlainLayoutFns, PrepareAt, Size,
 };
-use cranpose_ui_graphics::float::is_finite_positive;
+use cranpose_ui_graphics::float::{at_least, at_most, is_finite_positive, within};
 
 // Which of a size element's bounds a slot of its values holds, and the bit
 // of its flags that says the slot holds a bound.
@@ -286,6 +286,48 @@ impl SizeElement {
         target: Constraints,
     ) -> Constraints {
         if self.enforce_incoming() {
+            if constraints.min_width <= constraints.max_width
+                && constraints.min_height <= constraints.max_height
+            {
+                if (self.flags & (PREPARED | FIXED_WIDTH | FIXED_HEIGHT))
+                    == (PREPARED | FIXED_WIDTH | FIXED_HEIGHT)
+                {
+                    let width = within(
+                        target.min_width,
+                        constraints.min_width,
+                        constraints.max_width,
+                    );
+                    let height = within(
+                        target.min_height,
+                        constraints.min_height,
+                        constraints.max_height,
+                    );
+                    return Constraints {
+                        min_width: width,
+                        max_width: width,
+                        min_height: height,
+                        max_height: height,
+                    };
+                }
+                return Constraints {
+                    min_width: at_most(
+                        at_least(target.min_width, constraints.min_width),
+                        constraints.max_width,
+                    ),
+                    max_width: at_least(
+                        at_most(target.max_width, constraints.max_width),
+                        constraints.min_width,
+                    ),
+                    min_height: at_most(
+                        at_least(target.min_height, constraints.min_height),
+                        constraints.max_height,
+                    ),
+                    max_height: at_least(
+                        at_most(target.max_height, constraints.max_height),
+                        constraints.min_height,
+                    ),
+                };
+            }
             Constraints {
                 min_width: target
                     .min_width

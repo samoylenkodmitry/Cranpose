@@ -26,7 +26,7 @@ pub fn at_most(value: f32, ceiling: f32) -> f32 {
 /// `value.clamp(low, high)` for bounds that are not NaN with
 /// `low <= high`: a NaN `value` stays NaN, as `f32::clamp` keeps it.
 #[inline(always)]
-pub(crate) fn within(value: f32, low: f32, high: f32) -> f32 {
+pub fn within(value: f32, low: f32, high: f32) -> f32 {
     if value < low {
         low
     } else if value > high {

@@ -29,8 +29,13 @@ use crate::{
     widgets::nodes::{HoldDemand, LayoutNode, LayoutParts, MeasuredHold},
 };
 
-pub(crate) type DirectFlexMeasureFn =
-    fn(&FlexMeasurePolicy, &DirectFlexParent<'_>, Constraints, AskHold) -> DirectFlexMeasurement;
+pub(crate) type DirectFlexMeasureFn = fn(
+    &FlexMeasurePolicy,
+    &DirectFlexParent<'_>,
+    Constraints,
+    AskHold,
+    &mut MeasuredHold,
+) -> DirectFlexMeasurement;
 
 // Populated once a `FlexMeasurePolicy` is constructed on the UI thread,
 // keeping a static link edge to direct flex layout out of binaries (such as
@@ -374,7 +379,7 @@ impl LayoutBuilderState {
         cache.store_held_measurement(
             constraints,
             &measured,
-            measurement.hold,
+            &measurement.hold,
             measurement.ignores_child_sizes,
         );
         self.mark_invalidations(node_id, measurement.invalidations);
@@ -544,6 +549,7 @@ impl LayoutBuilderState {
         constraints: Constraints,
         ask_hold: AskHold,
         carry: ReadIntrinsicsCarry,
+        out_hold: &mut MeasuredHold,
     ) -> Option<DirectFlexMeasurement> {
         let measure_flex = parent.direct_flex?;
         let flex = parent.runtime_state.flex_measure_policy()?;
@@ -556,7 +562,7 @@ impl LayoutBuilderState {
             start_revision,
             read_mask: carry.flag_mask(),
         };
-        Some(measure_flex(flex, &direct, constraints, ask_hold))
+        Some(measure_flex(flex, &direct, constraints, ask_hold, out_hold))
     }
 
     fn measure_through_direct_chain(
@@ -583,28 +589,33 @@ impl LayoutBuilderState {
             pass: self,
         };
         let entry = coordinators.enter_direct(constraints, density, initial_held, &leaf);
-        let (inner_size, alignment_lines, hold, ignores_child_sizes, outcome) = if let Some(
-            measured,
-        ) = self
-            .try_measure_direct_flex(
+        let mut hold = MeasuredHold::None;
+        let (inner_size, alignment_lines, ignores_child_sizes, outcome) = if let Some(measured) =
+            self.try_measure_direct_flex(
                 parent,
                 entry.inner,
                 entry.asks_policy_hold(),
                 entry.read_intrinsics_carry(),
+                &mut hold,
             ) {
             (
                 measured.size,
                 AlignmentLines::default(),
-                measured.hold,
                 false,
                 measured.outcome,
             )
         } else {
-            let mut hold = None;
+            let mut policy_hold = None;
             // Asked once: only the node of a text answers with no hold at first,
             // and a direct chain has none.
             let inner = if entry.asks_policy_hold() == AskHold::Compute {
-                policy.measure_into_with_hold(scope, children, entry.inner, placements, &mut hold)
+                policy.measure_into_with_hold(
+                    scope,
+                    children,
+                    entry.inner,
+                    placements,
+                    &mut policy_hold,
+                )
             } else {
                 policy.measure_into(scope, children, entry.inner, placements)
             };
@@ -615,10 +626,10 @@ impl LayoutBuilderState {
                 ChildPlacements::new(placements),
                 entry.read_intrinsics_carry(),
             );
+            hold = MeasuredHold::from_option(policy_hold);
             (
                 inner.size,
                 inner.alignment_lines,
-                MeasuredHold::from_option(hold),
                 ignores_child_sizes,
                 outcome,
             )
@@ -661,13 +672,18 @@ impl LayoutBuilderState {
         } else {
             AskHold::Compute
         };
-        let (size, alignment_lines, hold, ignores_child_sizes, outcome) = if let Some(measured) =
-            self.try_measure_direct_flex(parent, constraints, ask_hold, ReadIntrinsicsCarry::Fresh)
-        {
+        let mut hold = MeasuredHold::None;
+        let (size, alignment_lines, ignores_child_sizes, outcome) = if let Some(measured) = self
+            .try_measure_direct_flex(
+                parent,
+                constraints,
+                ask_hold,
+                ReadIntrinsicsCarry::Fresh,
+                &mut hold,
+            ) {
             (
                 measured.size,
                 AlignmentLines::default(),
-                measured.hold,
                 false,
                 measured.outcome,
             )
@@ -678,11 +694,17 @@ impl LayoutBuilderState {
             let children = child_list.measurables(&chain);
             let runtime_state = parent.runtime_state;
             let policy = runtime_state.measure_policy();
-            let mut hold = None;
+            let mut policy_hold = None;
             let measurement = if ask_hold == AskHold::Skip {
                 policy.measure_into(&scope, children, constraints, placements)
             } else {
-                policy.measure_into_with_hold(&scope, children, constraints, placements, &mut hold)
+                policy.measure_into_with_hold(
+                    &scope,
+                    children,
+                    constraints,
+                    placements,
+                    &mut policy_hold,
+                )
             };
             let ignores_child_sizes =
                 policy_ignores_child_sizes(runtime_state, policy, children, constraints);
@@ -691,10 +713,10 @@ impl LayoutBuilderState {
                 ChildPlacements::new(placements),
                 ReadIntrinsicsCarry::Fresh,
             );
+            hold = MeasuredHold::from_option(policy_hold);
             (
                 measurement.size,
                 measurement.alignment_lines,
-                MeasuredHold::from_option(hold),
                 ignores_child_sizes,
                 outcome,
             )

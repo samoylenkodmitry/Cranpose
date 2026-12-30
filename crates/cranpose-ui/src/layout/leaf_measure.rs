@@ -131,6 +131,6 @@ pub(super) fn try_measure_leaf<'a>(
     pass.complete_lines(node_id, parts, &mut measured);
     parts
         .cache()
-        .store_held_measurement(constraints, &measured, hold, false);
+        .store_held_measurement(constraints, &measured, &hold, false);
     Ok(measured)
 }

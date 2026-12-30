@@ -34,12 +34,12 @@ impl MeasuredHold {
     }
 
     #[inline]
-    pub(crate) fn is_some(self) -> bool {
+    pub(crate) fn is_some(&self) -> bool {
         !matches!(self, Self::None)
     }
 
     #[inline]
-    pub(crate) fn alone(self) -> bool {
+    pub(crate) fn alone(&self) -> bool {
         matches!(self, Self::SizedAlone | Self::General { alone: true, .. })
     }
 
@@ -121,21 +121,26 @@ impl Key {
     // `None` for an axis with another minimum than zero and its maximum.
     #[inline]
     pub(super) fn of(constraints: Constraints) -> Option<Self> {
-        let is_open = |min: f32| min.to_bits() == 0;
-        let is_fixed = |min: f32, max: f32| min.to_bits() == max.to_bits();
-        let mut fixed = 0;
-        if !is_open(constraints.min_width) {
-            if !is_fixed(constraints.min_width, constraints.max_width) {
-                return None;
+        let min_w = constraints.min_width.to_bits();
+        let min_h = constraints.min_height.to_bits();
+        let fixed = if (min_w | min_h) == 0 {
+            0
+        } else {
+            let mut fixed = 0;
+            if min_w != 0 {
+                if min_w != constraints.max_width.to_bits() {
+                    return None;
+                }
+                fixed |= FIXED_WIDTH;
             }
-            fixed |= FIXED_WIDTH;
-        }
-        if !is_open(constraints.min_height) {
-            if !is_fixed(constraints.min_height, constraints.max_height) {
-                return None;
+            if min_h != 0 {
+                if min_h != constraints.max_height.to_bits() {
+                    return None;
+                }
+                fixed |= FIXED_HEIGHT;
             }
-            fixed |= FIXED_HEIGHT;
-        }
+            fixed
+        };
         Some(Self {
             width: constraints.max_width,
             height: constraints.max_height,
@@ -455,6 +460,7 @@ impl Contents {
     // offset and the baselines.
     pub(super) const COLD_SEEN: Self = Self(1 << 5);
     pub(super) const COLD_ASKED: Self = Self(Self::COLD_KEY.0 | Self::COLD_HOLD.0);
+    pub(super) const COLD_MAX_RANGE: Self = Self(Self::COLD_HOLD.0 | Self::COLD_SEEN.0);
     pub(super) const COLD: Self = Self(Self::COLD_ASKED.0 | Self::COLD_SEEN.0);
     pub(super) const ANY_HOLD: Self = Self(Self::HOLD.0 | Self::COLD_HOLD.0);
 
@@ -512,7 +518,7 @@ impl MeasurementWords {
     pub(super) fn of_measured(
         constraints: Constraints,
         measured: &MeasuredNode,
-        hold: MeasuredHold,
+        hold: &MeasuredHold,
     ) -> Option<Self> {
         let key = Key::of(constraints)?;
         let mut words = Self::of_key(key);
@@ -528,12 +534,23 @@ impl MeasurementWords {
                 words.set_hold(AxisForm::SIZED_AT_KEY, AxisForm::SIZED);
             }
             MeasuredHold::General { hold, .. } => {
-                if !words.hold_for(axes(constraints), &hold, measured.size) {
+                if !words.hold_for_general(constraints, hold, measured.size) {
                     return None;
                 }
             }
         }
         Some(words)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn hold_for_general(
+        &mut self,
+        constraints: Constraints,
+        hold: &ConstraintsHold,
+        size: Size,
+    ) -> bool {
+        self.hold_for(axes(constraints), hold, size)
     }
 
     // The words of `measured` and the parts of it that they have no form for.
@@ -563,7 +580,7 @@ impl MeasurementWords {
     #[inline]
     fn see(&mut self, measured: &MeasuredNode) -> bool {
         let Point { x, y } = measured.offset;
-        if x.to_bits() != 0 || y.to_bits() != 0 || measured.own_size != OwnSize::AsSeen {
+        if (x.to_bits() | y.to_bits()) != 0 || measured.own_size != OwnSize::AsSeen {
             return false;
         }
         let lines = measured.alignment_lines;
@@ -699,6 +716,11 @@ impl MeasurementWords {
             width: self.width.sized_hold(key.width(), size.width),
             height: self.height.sized_hold(key.height(), size.height),
         })
+    }
+
+    #[inline]
+    pub(super) fn are_sized_forms(self) -> bool {
+        AxisForm::are_sized(self.width, self.height)
     }
 
     #[inline]

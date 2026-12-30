@@ -1,3 +1,4 @@
+use cranpose_ui_graphics::float::at_least;
 use cranpose_ui_layout::{Axis, AxisHold, BoundRange, Constraints, ConstraintsHold};
 
 use super::{FlexMeasurePolicy, direct::FlexSource};
@@ -10,7 +11,23 @@ use crate::{
 
 // The parent main-axis max range over which a held child keeps its size
 // after `fixed_space` taken by the children before it, with `spacing`
-// still fitting after it.
+// still fitting after it, when `max_main` is finite.
+#[inline]
+fn child_main_range_bounded(
+    child_max: BoundRange,
+    max_main: f32,
+    fixed_space: f32,
+    child_main: f32,
+    spacing: f32,
+) -> Option<BoundRange> {
+    if at_least(max_main - fixed_space, 0.0) - child_main < spacing {
+        return None;
+    }
+    child_max
+        .outset(fixed_space)
+        .intersect(BoundRange::from(fixed_space + child_main + spacing))
+}
+
 #[inline]
 fn child_main_range(
     child_max: BoundRange,
@@ -24,12 +41,7 @@ fn child_main_range(
             .contains(f32::INFINITY)
             .then_some(BoundRange::exactly(f32::INFINITY));
     }
-    if (max_main - fixed_space).max(0.0) - child_main < spacing {
-        return None;
-    }
-    child_max
-        .outset(fixed_space)
-        .intersect(BoundRange::from(fixed_space + child_main + spacing))
+    child_main_range_bounded(child_max, max_main, fixed_space, child_main, spacing)
 }
 
 struct HoldAccum {
@@ -122,6 +134,16 @@ impl HoldAccum {
         {
             return MeasuredHold::Sized;
         }
+        self.finish_general(policy, size)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_general(
+        self,
+        policy: &FlexMeasurePolicy,
+        size: crate::modifier::Size,
+    ) -> MeasuredHold {
         MeasuredHold::from_option(self.finish(policy, size))
     }
 }
@@ -139,6 +161,7 @@ impl FlexMeasurePolicy {
         spacing: f32,
         size: crate::modifier::Size,
     ) -> MeasuredHold {
+        let main_bounded = max_main.is_finite();
         let mut accum = HoldAccum::new();
         let last = children.len().saturating_sub(1);
         for (index, child) in children.iter().enumerate() {
@@ -146,13 +169,35 @@ impl FlexMeasurePolicy {
                 return MeasuredHold::None;
             };
             let spacing_after = if index < last { spacing } else { 0.0 };
-            if !accum.step(
-                self.axis,
-                max_ranges,
-                (max_main, child.main),
-                (spacing, spacing_after),
-            ) {
+            let (main_max, cross_max) = match self.axis {
+                Axis::Horizontal => max_ranges,
+                Axis::Vertical => (max_ranges.1, max_ranges.0),
+            };
+            let Some(range) = (if main_bounded {
+                child_main_range_bounded(
+                    main_max,
+                    max_main,
+                    accum.fixed_space,
+                    child.main,
+                    spacing_after,
+                )
+            } else {
+                main_max
+                    .contains(f32::INFINITY)
+                    .then_some(BoundRange::exactly(f32::INFINITY))
+            }) else {
                 return MeasuredHold::None;
+            };
+            let Some(main) = accum.main.intersect(range) else {
+                return MeasuredHold::None;
+            };
+            let Some(cross) = accum.cross.intersect(cross_max) else {
+                return MeasuredHold::None;
+            };
+            accum.main = main;
+            accum.cross = cross;
+            if index < last {
+                accum.fixed_space += child.main + spacing;
             }
         }
         accum.finish_measured(self, size)

@@ -51,6 +51,17 @@ pub fn floor(value: f32) -> f32 {
     if ROUNDS_IN_HARDWARE {
         return value.floor();
     }
+    if value.to_bits() < WHOLE_FROM.to_bits() {
+        let near = (value + WHOLE_FROM) - WHOLE_FROM;
+        let over = if near > value { 1.0 } else { 0.0 };
+        return near - over;
+    }
+    floor_slow(value)
+}
+
+#[cold]
+#[inline(never)]
+fn floor_slow(value: f32) -> f32 {
     match split(value) {
         Some((whole, fraction)) if fraction < 0.0 => whole - 1.0,
         Some((whole, _)) => whole.copysign(value),
@@ -64,6 +75,17 @@ pub fn ceil(value: f32) -> f32 {
     if ROUNDS_IN_HARDWARE {
         return value.ceil();
     }
+    if value.to_bits() < WHOLE_FROM.to_bits() {
+        let near = (value + WHOLE_FROM) - WHOLE_FROM;
+        let under = if near < value { 1.0 } else { 0.0 };
+        return near + under;
+    }
+    ceil_slow(value)
+}
+
+#[cold]
+#[inline(never)]
+fn ceil_slow(value: f32) -> f32 {
     match split(value) {
         Some((whole, fraction)) if fraction > 0.0 => whole + 1.0,
         Some((whole, _)) => whole.copysign(value),
@@ -74,17 +96,27 @@ pub fn ceil(value: f32) -> f32 {
 /// `value.round()`: halves away from zero.
 #[inline(always)]
 pub fn round(value: f32) -> f32 {
-    // The float below a half: a half itself would lift 0.49999997 to one.
-    const HALF: f32 = 0.5_f32.next_down();
     if ROUNDS_HALVES_IN_HARDWARE {
         return value.round();
     }
     if ROUNDS_IN_HARDWARE {
-        return (value + HALF.copysign(value)).trunc();
+        return (value + HALF_DOWN.copysign(value)).trunc();
     }
+    if value.to_bits() < WHOLE_FROM.to_bits() {
+        let up = value + HALF_DOWN;
+        let near = (up + WHOLE_FROM) - WHOLE_FROM;
+        let over = if near > up { 1.0 } else { 0.0 };
+        return near - over;
+    }
+    round_slow(value)
+}
+
+#[cold]
+#[inline(never)]
+fn round_slow(value: f32) -> f32 {
     let size = value.abs();
     if size < WHOLE_FROM {
-        (to_i32(size + HALF) as f32).copysign(value)
+        (to_i32(size + HALF_DOWN) as f32).copysign(value)
     } else {
         value
     }
@@ -171,6 +203,15 @@ pub fn is_whole(value: f32) -> bool {
     if ROUNDS_IN_HARDWARE {
         return value.fract() == 0.0;
     }
+    if value.to_bits() < WHOLE_FROM.to_bits() {
+        return ((value + WHOLE_FROM) - WHOLE_FROM).to_bits() == value.to_bits();
+    }
+    is_whole_slow(value)
+}
+
+#[cold]
+#[inline(never)]
+fn is_whole_slow(value: f32) -> bool {
     match split(value) {
         Some((_, fraction)) => fraction == 0.0,
         None => value.abs() < f32::INFINITY,

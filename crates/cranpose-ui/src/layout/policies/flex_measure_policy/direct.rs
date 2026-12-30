@@ -31,7 +31,6 @@ pub(crate) struct DirectFlexParent<'a> {
 
 pub(crate) struct DirectFlexMeasurement {
     pub(in crate::layout) size: Size,
-    pub(in crate::layout) hold: MeasuredHold,
     pub(in crate::layout) outcome: Outcome,
 }
 
@@ -61,18 +60,24 @@ impl DirectFlexParent<'_> {
         parts: &Rc<LayoutParts>,
         constraints: Constraints,
     ) -> (NodeId, Size) {
-        let Some(size) = parts.measure_cached(self.pass, ChildPass::Measure, constraints) else {
-            let placeable =
-                ChildMeasurableList::unmeasured_child(self.pass, parts, ChildPass::Measure);
-            return (
-                placeable.node_id(),
-                Size {
-                    width: placeable.width(),
-                    height: placeable.height(),
-                },
-            );
-        };
-        (NodeId::default(), size)
+        if let Some(size) = parts.measure_cached(self.pass, ChildPass::Measure, constraints) {
+            (NodeId::default(), size)
+        } else {
+            self.unmeasured_child_size(parts)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn unmeasured_child_size(&self, parts: &Rc<LayoutParts>) -> (NodeId, Size) {
+        let placeable = ChildMeasurableList::unmeasured_child(self.pass, parts, ChildPass::Measure);
+        (
+            placeable.node_id(),
+            Size {
+                width: placeable.width(),
+                height: placeable.height(),
+            },
+        )
     }
 
     #[inline]
@@ -175,7 +180,8 @@ impl<'a> DirectFlexChildren<'a> for [&'a Rc<LayoutParts>; 2] {
 
     #[inline]
     fn child(&self, index: usize) -> &'a Rc<LayoutParts> {
-        self[index]
+        debug_assert!(index < 2, "two-child flex index out of range");
+        if index == 0 { self[0] } else { self[1] }
     }
 }
 
@@ -321,7 +327,11 @@ impl<'a, C: DirectFlexChildren<'a>> PlacementSink for DirectFlexCursor<'a, C> {
     #[inline]
     fn reserve(&mut self, _len: usize) {}
 
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "keeps index bounds elimination at the placement loop and shares place_child_parts"
+    )]
+    #[inline(always)]
     fn place(&mut self, index: usize, _node_id: NodeId, x: f32, y: f32) {
         self.direct
             .place_child_parts(self.children.child(index), x, y);
@@ -348,9 +358,9 @@ impl FlexMeasurePolicy {
         direct: &DirectFlexParent<'_>,
         constraints: Constraints,
         ask_hold: AskHold,
+        out_hold: &mut MeasuredHold,
     ) -> DirectFlexMeasurement {
-        let mut hold = MeasuredHold::None;
-        let hold_slot = (ask_hold == AskHold::Compute).then_some(&mut hold);
+        let hold_slot = (ask_hold == AskHold::Compute).then_some(out_hold);
         #[cfg(target_os = "espidf")]
         let (measurement, outcome) = {
             let mut cursor = DirectFlexCursor {
@@ -376,7 +386,6 @@ impl FlexMeasurePolicy {
         };
         DirectFlexMeasurement {
             size: measurement.size,
-            hold,
             outcome,
         }
     }

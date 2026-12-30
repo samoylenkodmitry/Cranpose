@@ -678,15 +678,14 @@ impl CoordinatorChain {
             && constraints.min_width <= constraints.max_width
             && constraints.min_height <= constraints.max_height
         {
+            use cranpose_ui_graphics::float::within;
             let size = Size {
-                width: target
-                    .width
-                    .max(constraints.min_width)
-                    .min(constraints.max_width),
-                height: target
-                    .height
-                    .max(constraints.min_height)
-                    .min(constraints.max_height),
+                width: within(target.width, constraints.min_width, constraints.max_width),
+                height: within(
+                    target.height,
+                    constraints.min_height,
+                    constraints.max_height,
+                ),
             };
             let hold = if ask_hold && size == target {
                 MeasuredHold::SizedAlone

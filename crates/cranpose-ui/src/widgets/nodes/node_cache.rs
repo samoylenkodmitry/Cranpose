@@ -4,7 +4,7 @@ use std::cell::Cell;
 #[cfg(target_pointer_width = "64")]
 use std::num::NonZeroU32;
 
-use cranpose_ui_layout::{AlignmentLines, Constraints, ConstraintsHold};
+use cranpose_ui_layout::{AlignmentLines, BoundRange, Constraints, ConstraintsHold};
 
 #[cfg(not(target_pointer_width = "64"))]
 use super::cold_measurement::ColdMeasurement;
@@ -193,7 +193,7 @@ impl NodeCache {
     fn apply_stored_bits(
         &self,
         current_bits: u32,
-        measured: &MeasuredNode,
+        offset_nonzero: bool,
         ignores_child_sizes: bool,
         hold_bits: u32,
         extra_clear: u32,
@@ -210,7 +210,7 @@ impl NodeCache {
             } else {
                 0
             };
-        let offset_bit = if measured.offset.x.to_bits() != 0 || measured.offset.y.to_bits() != 0 {
+        let offset_bit = if offset_nonzero {
             HAS_NONZERO_OFFSET_BIT
         } else {
             0
@@ -605,7 +605,7 @@ impl NodeCache {
             self.write(
                 self.last_constraints(),
                 &measured,
-                MeasuredHold::from_option(self.hold(size)),
+                &MeasuredHold::from_option(self.hold(size)),
             );
         }
     }
@@ -625,7 +625,7 @@ impl NodeCache {
 
     // Writes `measured`, made under `constraints`, over the measurement
     // before.
-    fn write(&self, constraints: Constraints, measured: &MeasuredNode, hold: MeasuredHold) {
+    fn write(&self, constraints: Constraints, measured: &MeasuredNode, hold: &MeasuredHold) {
         if let Some(words) = MeasurementWords::of_measured(constraints, measured, hold) {
             self.words.set(words);
         } else {
@@ -639,7 +639,7 @@ impl NodeCache {
         &self,
         constraints: Constraints,
         measured: &MeasuredNode,
-        hold: MeasuredHold,
+        hold: &MeasuredHold,
     ) {
         self.write_cold(
             constraints,
@@ -797,7 +797,7 @@ impl NodeCache {
             self.write(
                 constraints,
                 &measured,
-                MeasuredHold::from_option(self.hold(size)),
+                &MeasuredHold::from_option(self.hold(size)),
             );
         }
     }
@@ -840,20 +840,28 @@ impl NodeCache {
     // The max-bound hold ranges of the last measurement, without building
     // the min-bound ranges when a parent only intersects max bounds.
     #[inline]
-    pub(crate) fn held_max_ranges(
-        &self,
-        size: Size,
-    ) -> Option<(
-        cranpose_ui_layout::BoundRange,
-        cranpose_ui_layout::BoundRange,
-    )> {
+    pub(crate) fn held_max_ranges(&self, size: Size) -> Option<(BoundRange, BoundRange)> {
         if !self.flag(HAS_MEASUREMENT_BIT) {
             return None;
         }
         let words = self.words.get();
-        if !words.contents().has(Contents::ANY_HOLD) {
+        let contents = words.contents();
+        if !contents.has(Contents::ANY_HOLD) {
             return None;
         }
+        if !contents.has(Contents::COLD_MAX_RANGE) && words.are_sized_forms() {
+            return Some((BoundRange::from(size.width), BoundRange::from(size.height)));
+        }
+        self.held_max_ranges_cold(words, size)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn held_max_ranges_cold(
+        &self,
+        words: MeasurementWords,
+        size: Size,
+    ) -> Option<(BoundRange, BoundRange)> {
         if words.contents().has(Contents::COLD_HOLD) {
             let hold = self.cold_asked()?.hold?;
             return Some((hold.width.max, hold.height.max));
@@ -881,8 +889,9 @@ impl NodeCache {
             }
             return;
         }
-        self.write(constraints, &measured, MeasuredHold::None);
-        self.apply_stored_bits(self.revision_and_flags.get(), &measured, false, 0, 0);
+        self.write(constraints, &measured, &MeasuredHold::None);
+        let offset_nonzero = (measured.offset.x.to_bits() | measured.offset.y.to_bits()) != 0;
+        self.apply_stored_bits(self.revision_and_flags.get(), offset_nonzero, false, 0, 0);
     }
 
     // Keeps the measurement the cache holds, with its hold, for
@@ -894,7 +903,7 @@ impl NodeCache {
                 self.move_key(constraints, size);
             }
         } else if self.flag(EMPTY_BIT) {
-            self.write(constraints, &MeasuredNode::default(), MeasuredHold::None);
+            self.write(constraints, &MeasuredNode::default(), &MeasuredHold::None);
         }
     }
 
@@ -904,7 +913,7 @@ impl NodeCache {
         &self,
         constraints: Constraints,
         measured: &MeasuredNode,
-        hold: MeasuredHold,
+        hold: &MeasuredHold,
         ignores_child_sizes: bool,
     ) {
         let alone = hold.alone();
@@ -922,17 +931,20 @@ impl NodeCache {
                 hold_bits |= CONSTRAINTS_MOVE_BIT;
             }
         }
-        let current_bits =
+        let (current_bits, offset_nonzero) =
             if let Some(words) = MeasurementWords::of_measured(constraints, measured, hold) {
                 self.words.set(words);
-                bits
+                (bits, false)
             } else {
                 self.write_measured_cold(constraints, measured, hold);
-                self.revision_and_flags.get()
+                (
+                    self.revision_and_flags.get(),
+                    (measured.offset.x.to_bits() | measured.offset.y.to_bits()) != 0,
+                )
             };
         self.apply_stored_bits(
             current_bits,
-            measured,
+            offset_nonzero,
             ignores_child_sizes,
             hold_bits,
             ANY_DIRT_BITS_SHIFTED,
@@ -943,7 +955,7 @@ impl NodeCache {
     // true: that came from less.
     #[cold]
     #[inline(never)]
-    fn stays_held(&self, constraints: Constraints, hold: MeasuredHold, size: Size) -> bool {
+    fn stays_held(&self, constraints: Constraints, hold: &MeasuredHold, size: Size) -> bool {
         let hold = hold.to_constraints_hold(constraints, size);
         self.hold(size)
             .is_none_or(|old| hold.is_some_and(|hold| covers(hold, old)))
