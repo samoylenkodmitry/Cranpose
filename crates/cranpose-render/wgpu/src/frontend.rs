@@ -103,6 +103,16 @@ pub(crate) struct RendererFrontend {
     pub(crate) pending_background_work: Cell<bool>,
 }
 
+// How a culled walk holds what the next image repaints.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CulledWalk {
+    Whole,
+    // The image repaints past the walk's region.
+    Short,
+    // What the image repaints is no known part of the window.
+    Unknown,
+}
+
 #[derive(Clone, Copy)]
 enum RootShownMode {
     None,
@@ -494,26 +504,16 @@ impl RendererFrontend {
             let Some(region) = cull.as_mut() else {
                 break root;
             };
-            let backdrops = overlay_backdrops || view.contains_backdrop();
-            // The frame changed what the target predicted: the walk culled to
-            // what the next image repaints for that.
-            if !(again || backdrops) && damage.damage.is_part(&self.predict_scratch) {
-                break root;
-            }
-            let repainted = !backdrops
-                && self.window.repaint(
-                    next,
-                    damage,
-                    viewport,
-                    self.landings,
-                    &mut repaint,
-                    &mut self.damage_pool,
-                );
-            if repainted && region.covers(&repaint) {
+            let walked = if overlay_backdrops || view.contains_backdrop() {
+                CulledWalk::Unknown
+            } else {
+                self.culled_walk((next, viewport, again), damage, region, &mut repaint)
+            };
+            if walked == CulledWalk::Whole {
                 break root;
             }
             scenes.restore();
-            if repainted && !again {
+            if walked == CulledWalk::Short && !again {
                 Self::grow_cull(region, &repaint);
             } else {
                 Self::drop_cull(&mut self.damage_pool, cull);
@@ -525,6 +525,35 @@ impl RendererFrontend {
             self.backdrops = window && (overlay_backdrops || scenes.view(root).contains_backdrop());
         }
         root
+    }
+
+    // How a walk culled to `region` holds what the next image repaints for
+    // the packet `next`, which changes `damage` in a window of `viewport`.
+    // Writes into `repaint` what the image repaints when the frame changed
+    // something else than the target predicted.
+    fn culled_walk(
+        &mut self,
+        (next, viewport, again): (u64, (u32, u32), bool),
+        damage: &PacketDamage,
+        region: &DamageRects,
+        repaint: &mut DamageRects,
+    ) -> CulledWalk {
+        if !again && damage.damage.is_part(&self.predict_scratch) {
+            CulledWalk::Whole
+        } else if !self.window.repaint(
+            next,
+            damage,
+            viewport,
+            self.landings,
+            repaint,
+            &mut self.damage_pool,
+        ) {
+            CulledWalk::Unknown
+        } else if region.covers(repaint) {
+            CulledWalk::Whole
+        } else {
+            CulledWalk::Short
+        }
     }
 
     fn trim_root_shown(&mut self) {
