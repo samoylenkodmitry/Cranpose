@@ -3,7 +3,7 @@
 //! lazily on first call so pages that do not dictate link zero code from this
 //! module.
 
-use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use js_sys::{Array, Function, Reflect};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -13,16 +13,13 @@ use crate::speech::{
     publish_speech_event,
 };
 
-struct WebSpeechSession {
-    recognizer: JsValue,
+const ACTIVE_GLOBAL_KEY: &str = "__cranpose_active_speech_recognition";
+
+struct SessionClosures {
     _on_start: Closure<dyn FnMut()>,
     _on_result: Closure<dyn FnMut(JsValue)>,
     _on_error: Closure<dyn FnMut(JsValue)>,
-    _on_end: Closure<dyn FnMut()>,
 }
-
-#[derive(Default)]
-struct ActiveSpeech(Option<WebSpeechSession>);
 
 pub(crate) fn backend() -> Option<SpeechBackendRef> {
     recognition_constructor()?;
@@ -45,6 +42,26 @@ fn set_prop(target: &JsValue, key: &str, value: &JsValue) {
     let _ = Reflect::set(target, &JsValue::from_str(key), value);
 }
 
+fn active_recognizer() -> Option<JsValue> {
+    let value = Reflect::get(&js_sys::global(), &JsValue::from_str(ACTIVE_GLOBAL_KEY)).ok()?;
+    (!value.is_null() && !value.is_undefined()).then_some(value)
+}
+
+fn store_active_recognizer(recognizer: Option<&JsValue>) {
+    let value = recognizer.cloned().unwrap_or(JsValue::UNDEFINED);
+    let _ = Reflect::set(
+        &js_sys::global(),
+        &JsValue::from_str(ACTIVE_GLOBAL_KEY),
+        &value,
+    );
+}
+
+fn clear_handlers(recognizer: &JsValue) {
+    for prop in ["onstart", "onresult", "onerror", "onend"] {
+        set_prop(recognizer, prop, &JsValue::NULL);
+    }
+}
+
 fn call_method(target: &JsValue, name: &str) -> Result<(), SpeechError> {
     let func = Reflect::get(target, &JsValue::from_str(name))
         .ok()
@@ -53,16 +70,6 @@ fn call_method(target: &JsValue, name: &str) -> Result<(), SpeechError> {
     func.call0(target)
         .map(|_| ())
         .map_err(|err| SpeechError::Failed(format!("Web Speech {name} failed: {err:?}")))
-}
-
-fn take_active() -> Option<WebSpeechSession> {
-    crate::thread_state::with(|state| {
-        state
-            .page
-            .speech
-            .with_mut_if_init(|slot: &mut ActiveSpeech| slot.0.take())
-            .flatten()
-    })
 }
 
 fn map_web_error(code: &str) -> Option<SpeechError> {
@@ -158,8 +165,9 @@ impl SpeechBackend for WebSpeech {
 
     fn start(&self, request: &SpeechRequest) -> Result<(), SpeechError> {
         let ctor = recognition_constructor().ok_or(SpeechError::Unsupported)?;
-        if let Some(prev) = take_active() {
-            let _ = call_method(&prev.recognizer, "abort");
+        if let Some(prev) = active_recognizer() {
+            store_active_recognizer(None);
+            let _ = call_method(&prev, "abort");
         }
         let recognizer = Reflect::construct(&ctor, &Array::new())
             .map_err(|err| SpeechError::Failed(format!("SpeechRecognition init: {err:?}")))?;
@@ -189,49 +197,49 @@ impl SpeechBackend for WebSpeech {
                 publish_speech_event(SpeechEvent::Error(err));
             }
         }) as Box<dyn FnMut(JsValue)>);
-        let on_end = Closure::wrap(Box::new(|| {
-            let _ = take_active();
-            publish_speech_event(SpeechEvent::Ended);
-        }) as Box<dyn FnMut()>);
 
         set_prop(&recognizer, "onstart", on_start.as_ref());
         set_prop(&recognizer, "onresult", on_result.as_ref());
         set_prop(&recognizer, "onerror", on_error.as_ref());
-        set_prop(&recognizer, "onend", on_end.as_ref());
 
-        call_method(&recognizer, "start")?;
-
-        crate::thread_state::with(|state| {
-            state.page.speech.with_mut(|slot: &mut ActiveSpeech| {
-                slot.0 = Some(WebSpeechSession {
-                    recognizer,
-                    _on_start: on_start,
-                    _on_result: on_result,
-                    _on_error: on_error,
-                    _on_end: on_end,
-                });
-            });
+        let closures = Rc::new(RefCell::new(Some(SessionClosures {
+            _on_start: on_start,
+            _on_result: on_result,
+            _on_error: on_error,
+        })));
+        let closures_for_end = Rc::clone(&closures);
+        let rec_for_end = recognizer.clone();
+        let on_end = Closure::once_into_js(move || {
+            clear_handlers(&rec_for_end);
+            if active_recognizer().is_some_and(|cur| cur == rec_for_end) {
+                store_active_recognizer(None);
+            }
+            drop(closures_for_end.borrow_mut().take());
+            publish_speech_event(SpeechEvent::Ended);
         });
+        set_prop(&recognizer, "onend", &on_end);
+
+        store_active_recognizer(Some(&recognizer));
+        if let Err(err) = call_method(&recognizer, "start") {
+            clear_handlers(&recognizer);
+            store_active_recognizer(None);
+            drop(closures.borrow_mut().take());
+            return Err(err);
+        }
         Ok(())
     }
 
     fn stop(&self) -> Result<(), SpeechError> {
-        let recognizer = crate::thread_state::with(|state| {
-            state
-                .page
-                .speech
-                .with(|slot: &ActiveSpeech| slot.0.as_ref().map(|s| s.recognizer.clone()))
-                .flatten()
-        });
-        if let Some(recognizer) = recognizer {
+        if let Some(recognizer) = active_recognizer() {
             call_method(&recognizer, "stop")?;
         }
         Ok(())
     }
 
     fn cancel(&self) {
-        if let Some(session) = take_active() {
-            let _ = call_method(&session.recognizer, "abort");
+        if let Some(recognizer) = active_recognizer() {
+            store_active_recognizer(None);
+            let _ = call_method(&recognizer, "abort");
         }
     }
 }

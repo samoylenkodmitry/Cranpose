@@ -24,8 +24,6 @@ pub(crate) struct PageState {
     pub(crate) active_notifications: LazySlot,
     pub(crate) device_motion: RefCell<Option<device_motion::Listener>>,
     pub(crate) location: RefCell<Option<location::Watcher>>,
-    // `speech::ActiveSpeech`
-    pub(crate) speech: LazySlot,
 }
 
 impl PageState {
@@ -35,7 +33,6 @@ impl PageState {
             active_notifications: LazySlot::new(),
             device_motion: RefCell::new(None),
             location: RefCell::new(None),
-            speech: LazySlot::new(),
         }
     }
 }
