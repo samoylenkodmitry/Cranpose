@@ -627,9 +627,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             return true;
         }
         let placement = draw.placement();
-        let scissor = self
-            .clip_scissor
-            .arena(placement, run.segment.scale, &run.viewport);
+        let clip_scissor = &mut self.clip_scissor;
+        let scissor = || clip_scissor.arena(placement, run.segment.scale, &run.viewport);
         let clip = ArenaClip::unslotted(placement, scissor, run.binding.scissor);
         let (paint_clip, segment_clip) = (clip.paint, clip.tested);
         debug_assert!(
