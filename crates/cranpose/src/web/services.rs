@@ -25,6 +25,7 @@ pub(crate) fn register() {
     super::clipboard::register_service();
     set_platform_drag_and_drop(Arc::new(WebDragAndDrop));
     set_platform_app_badge(Arc::new(WebAppBadge));
+    super::passkeys::register();
     #[cfg(feature = "video")]
     register_player_display();
     register_network_monitor();

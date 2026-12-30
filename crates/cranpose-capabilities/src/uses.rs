@@ -273,6 +273,17 @@ impl Use {
         }
     }
 
+    /// Platform passkeys (WebAuthn / FIDO2) for passwordless registration and
+    /// sign-in; see `cranpose_services::passkeys`. On Android this brings the
+    /// framework Credential Manager helper class; on iOS and macOS enable
+    /// `cranpose`'s `passkeys` feature.
+    pub const fn passkeys() -> Self {
+        Self {
+            service: Service::Passkeys,
+            reason: None,
+        }
+    }
+
     /// Which service this is.
     pub const fn service(self) -> Service {
         self.service

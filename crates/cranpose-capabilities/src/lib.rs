@@ -12,6 +12,7 @@ use std::{
 
 mod capture;
 mod demand;
+mod identity;
 mod network;
 mod tracking;
 mod usage_strings;
@@ -95,6 +96,8 @@ pub enum Service {
     MediaCaptures,
     /// Floating Picture-in-Picture window presentation.
     PictureInPicture,
+    /// Platform passkey (WebAuthn / FIDO2) creation and sign-in sheets.
+    Passkeys,
 }
 
 impl Service {
@@ -107,8 +110,9 @@ impl Service {
             | Self::ScreenCapture
             | Self::MediaCaptures => capture::of(self).name,
             Self::Microphone => "microphone",
-            Self::Location => "location",
-            Self::Contacts => "contacts",
+            Self::Location | Self::Contacts | Self::DeviceAuth | Self::Passkeys => {
+                identity::of(self).name
+            }
             Self::Notifications => "notifications",
             Self::Background => "background",
             Self::Media => "media",
@@ -121,7 +125,6 @@ impl Service {
             Self::HeartRate => "heart-rate",
             Self::MicrophoneStandby => "microphone-standby",
             Self::Wearable => "wearable",
-            Self::DeviceAuth => "device-auth",
             Self::DeviceMotion => "device-motion",
             Self::HandTracking
             | Self::BodyTracking
@@ -146,11 +149,9 @@ impl Service {
             | Self::ScreenCapture
             | Self::MediaCaptures => capture::of(self).permissions,
             Self::Microphone => &["android.permission.RECORD_AUDIO"],
-            Self::Location => &[
-                "android.permission.ACCESS_COARSE_LOCATION",
-                "android.permission.ACCESS_FINE_LOCATION",
-            ],
-            Self::Contacts => &["android.permission.READ_CONTACTS"],
+            Self::Location | Self::Contacts | Self::DeviceAuth | Self::Passkeys => {
+                identity::of(self).permissions
+            }
             Self::Notifications => &["android.permission.POST_NOTIFICATIONS"],
             Self::Background => &[
                 "android.permission.FOREGROUND_SERVICE",
@@ -178,9 +179,6 @@ impl Service {
             // The Data Layer runs through Google Play services and asks for
             // nothing.
             Self::Wearable => &[],
-            // Android 9 and older ask with the screen lock alone, which
-            // needs no permission.
-            Self::DeviceAuth => &["android.permission.USE_BIOMETRIC"],
             // Android 12 caps a sensor at 200 Hz for an application without
             // it. The permission is a normal one: the system grants it at
             // install and asks nobody. Reading the rotation needs no other.
@@ -229,12 +227,10 @@ impl Service {
             Self::PhotoLibrary | Self::MediaCaptures => Some("NSPhotoLibraryUsageDescription"),
             Self::PhotoLibraryAdd => Some("NSPhotoLibraryAddUsageDescription"),
             Self::Microphone => Some("NSMicrophoneUsageDescription"),
-            Self::Location => Some("NSLocationWhenInUseUsageDescription"),
-            Self::Contacts => Some("NSContactsUsageDescription"),
+            Self::Location | Self::Contacts | Self::DeviceAuth | Self::Passkeys => {
+                identity::of(self).apple_key
+            }
             Self::HeartRate => Some("NSHealthShareUsageDescription"),
-            // Face ID shows it the first time; Touch ID and the passcode
-            // need no sentence.
-            Self::DeviceAuth => Some("NSFaceIDUsageDescription"),
             _ => None,
         }
     }
