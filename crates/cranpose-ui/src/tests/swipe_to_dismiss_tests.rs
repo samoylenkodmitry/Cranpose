@@ -797,3 +797,42 @@ fn confirm_dismiss_false_reports_side_caps_travel_and_springs_back_without_dismi
     assert_eq!(harness.dismiss_count.get(), 0);
     assert!(harness.state().offset().abs() < 1.0);
 }
+
+#[test]
+fn disallowed_horizontal_direction_leaves_events_unconsumed_for_ancestors() {
+    // StartToEnd must leave leftward drags unconsumed (e.g. for an enclosing HorizontalPager).
+    let start_only = Harness::new(300.0, 0.3);
+    start_only
+        .controller
+        .direction
+        .set(SwipeDismissDirection::StartToEnd);
+    start_only.send(&down(220.0, 20.0));
+    let left_move = move_to(160.0, 20.0);
+    start_only.send(&left_move);
+    assert!(
+        !left_move.is_consumed(),
+        "StartToEnd must not consume a leftward drag"
+    );
+    assert_eq!(start_only.offset(), 0.0);
+    let left_up = up(160.0, 20.0);
+    start_only.send(&left_up);
+    assert!(!left_up.is_consumed());
+
+    // EndToStart must leave rightward drags unconsumed.
+    let end_only = Harness::new(300.0, 0.3);
+    end_only
+        .controller
+        .direction
+        .set(SwipeDismissDirection::EndToStart);
+    end_only.send(&down(60.0, 20.0));
+    let right_move = move_to(140.0, 20.0);
+    end_only.send(&right_move);
+    assert!(
+        !right_move.is_consumed(),
+        "EndToStart must not consume a rightward drag"
+    );
+    assert_eq!(end_only.offset(), 0.0);
+    let right_up = up(140.0, 20.0);
+    end_only.send(&right_up);
+    assert!(!right_up.is_consumed());
+}
