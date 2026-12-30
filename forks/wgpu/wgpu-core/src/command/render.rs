@@ -275,8 +275,7 @@ pub struct ResolvedRenderPassDescriptor<'a> {
 struct ArcRenderPassDescriptor<'a> {
     pub label: &'a Label<'a>,
     /// The color attachments of the render pass.
-    pub color_attachments:
-        ArrayVec<Option<RenderPassColorAttachment>, { hal::MAX_COLOR_ATTACHMENTS }>,
+    pub color_attachments: ColorAttachments,
     /// The depth and stencil attachment of the render pass, if any.
     pub depth_stencil_attachment:
         Option<ResolvedRenderPassDepthStencilAttachment<Arc<TextureView>>>,
@@ -310,7 +309,7 @@ pub struct RenderPass {
 
     device: Arc<Device>,
 
-    color_attachments: ArrayVec<Option<RenderPassColorAttachment>, { hal::MAX_COLOR_ATTACHMENTS }>,
+    color_attachments: ColorAttachments,
     depth_stencil_attachment: Option<ResolvedRenderPassDepthStencilAttachment<Arc<TextureView>>>,
     timestamp_writes: Option<PassTimestampWrites>,
     occlusion_query_set: Option<Arc<QuerySet>>,
@@ -372,7 +371,7 @@ impl RenderPass {
             base: BasePass::new_invalid(label, err),
             device: parent.device().clone(),
             parent: Some(parent),
-            color_attachments: ArrayVec::new(),
+            color_attachments: ColorAttachments::new(),
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -1841,7 +1840,6 @@ impl RenderPassInfo {
             device.raw().activate_anv_pass_clear_ticket(None);
         }
         begin_result?;
-        drop(color_attachments_hal); // Drop, so we can consume `color_attachments` for the tracker.
 
         // Can't borrow the tracker more than once, so have to add to the tracker after the `begin_render_pass` hal call.
         if let Some(tw) = timestamp_writes.take() {
@@ -1954,10 +1952,10 @@ fn check_transient_attachment_ops<V>(load_op: LoadOp<V>, store_op: StoreOp) -> b
 }
 
 impl CommandEncoder {
-    fn begin_render_pass_inner(
+    pub fn begin_render_pass(
         self: &Arc<Self>,
         desc: ResolvedRenderPassDescriptor<'_>,
-    ) -> (RenderPass, Option<CommandEncoderError>) {
+    ) -> RenderPass {
         use EncoderStateError as SErr;
 
         fn fill_arc_desc(
@@ -2221,17 +2219,16 @@ impl CommandEncoder {
                 let mut arc_desc = ArcRenderPassDescriptor {
                     label: &label,
                     timestamp_writes: None,
-                    color_attachments: ArrayVec::new(),
+                    color_attachments: ColorAttachments::new(),
                     depth_stencil_attachment: None,
                     occlusion_query_set: None,
                     multiview_mask: None,
                 };
                 match fill_arc_desc(desc, &mut arc_desc, &self.device) {
-                    Ok(()) => (RenderPass::new(self.clone(), arc_desc), None),
-                    Err(err) => (
-                        RenderPass::new_invalid(self.clone(), &label, err.map_pass_err(scope)),
-                        None,
-                    ),
+                    Ok(()) => RenderPass::new(self.clone(), arc_desc),
+                    Err(err) => {
+                        RenderPass::new_invalid(self.clone(), &label, err.map_pass_err(scope))
+                    }
                 }
             }
             Err(err @ SErr::Locked) => {
@@ -2240,23 +2237,18 @@ impl CommandEncoder {
                 // error.
                 cmd_buf_data.invalidate(err.clone());
                 drop(cmd_buf_data);
-                (
-                    RenderPass::new_invalid(self.clone(), &desc.label, err.map_pass_err(scope)),
-                    None,
-                )
+                RenderPass::new_invalid(self.clone(), &desc.label, err.map_pass_err(scope))
             }
             Err(err @ (SErr::Ended | SErr::Submitted)) => {
                 // Attempting to open a new pass after the encode has ended
                 // generates an immediate validation error.
                 drop(cmd_buf_data);
-                (
-                    RenderPass::new_invalid(
-                        self.clone(),
-                        &desc.label,
-                        err.clone().map_pass_err(scope),
-                    ),
-                    Some(err.into()),
-                )
+                self.device.handle_error(
+                    CommandEncoderError::from(err.clone()),
+                    desc.label.as_deref(),
+                    "CommandEncoder::begin_render_pass",
+                );
+                RenderPass::new_invalid(self.clone(), &desc.label, err.map_pass_err(scope))
             }
             Err(err @ SErr::Invalid) => {
                 // Passes can be opened even on an invalid encoder. Such passes
@@ -2265,27 +2257,12 @@ impl CommandEncoder {
                 // commands that will ultimately be discarded, we open an
                 // invalid pass to save that work.
                 drop(cmd_buf_data);
-                (
-                    RenderPass::new_invalid(self.clone(), &desc.label, err.map_pass_err(scope)),
-                    None,
-                )
+                RenderPass::new_invalid(self.clone(), &desc.label, err.map_pass_err(scope))
             }
             Err(SErr::Unlocked) => {
                 unreachable!("lock_encoder cannot fail due to the encoder being unlocked")
             }
         }
-    }
-
-    pub fn begin_render_pass(
-        self: &Arc<Self>,
-        desc: ResolvedRenderPassDescriptor<'_>,
-    ) -> RenderPass {
-        let (pass, err) = self.begin_render_pass_inner(desc);
-        if let Some(err) = err {
-            self.device
-                .handle_error(err, pass.label(), "CommandEncoder::begin_render_pass");
-        }
-        pass
     }
 }
 
@@ -2321,7 +2298,7 @@ impl RenderPass {
         cmd_buf_data.push_with(|| -> Result<_, RenderPassError> {
             Ok(ArcCommand::RunRenderPass {
                 pass: base?,
-                color_attachments: SmallVec::from(self.color_attachments.as_slice()),
+                color_attachments: mem::take(&mut self.color_attachments),
                 depth_stencil_attachment: self.depth_stencil_attachment.take(),
                 timestamp_writes: self.timestamp_writes.take(),
                 occlusion_query_set: self.occlusion_query_set.take(),

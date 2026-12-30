@@ -19,6 +19,7 @@ pub mod camera;
 pub mod clipboard;
 pub mod clock;
 mod composition_locals;
+pub mod contacts;
 pub mod content;
 mod webdav;
 pub use webdav::WebDavFolder;
@@ -182,6 +183,13 @@ pub use clock::{
     local_utc_offset_secs, local_utc_offset_secs_now, monotonic_nanos, resolve_local_time,
     set_platform_clock, unix_time_ms, unix_time_secs, utc_to_local_secs,
 };
+pub use contacts::{
+    ContactsError, ContactsPermission, ContactsProvider, ContactsProviderRef, ContactsReader,
+    ContactsSnapshot, ContactsStatus, ContactsWatch, DeviceContact, clear_platform_contacts,
+    contacts_available, contacts_permission, contacts_snapshot, observe_contacts, publish_contacts,
+    publish_contacts_permission, refresh_contacts, rememberDeviceContacts,
+    request_contacts_permission, set_platform_contacts,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use content::{
     BlockingSink, FileContent, FileFolder, FileSink, copy_content, file_content, file_folder,
@@ -232,9 +240,9 @@ pub use entropy::{
 };
 pub use external_surface::ExternalSurface;
 pub use file_picker::{
-    FileFilter, FilePicker, FilePickerError, FilePickerOptions, FilePickerRef, PickerFuture,
-    ProvideFilePicker, RecoveredPick, SaveDocumentRequest, clear_platform_file_picker,
-    default_file_picker, local_file_picker, set_platform_file_picker,
+    ExportCheck, FileFilter, FilePicker, FilePickerError, FilePickerOptions, FilePickerRef,
+    PickerFuture, ProvideFilePicker, RecoveredPick, SaveDocumentRequest,
+    clear_platform_file_picker, default_file_picker, local_file_picker, set_platform_file_picker,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use github_release_updater::GitHubAppUpdater;
@@ -435,11 +443,13 @@ pub use qr::{
 pub use retain::retain;
 pub use screen_capture::{
     ScreenCapture, ScreenCaptureConfig, ScreenCaptureError, ScreenCaptureEvent, ScreenCaptureKind,
-    ScreenCaptureRef, ScreenCaptureState, clear_platform_screen_capture,
-    drain_screen_capture_events, publish_screen_capture_event, rememberScreenCaptureEvents,
-    screen_capture_changes, screen_capture_state, screen_capture_supported,
-    set_platform_screen_capture, start_screen_capture_recording, stop_screen_capture_recording,
-    take_screen_capture_screenshot,
+    ScreenCaptureRef, ScreenCaptureState, ScreenFrame, clear_platform_screen_capture,
+    clear_screen_frame, drain_screen_capture_events, latest_screen_frame,
+    publish_screen_capture_event, publish_screen_frame, rememberScreenCaptureEvents,
+    rememberScreenFrames, screen_capture_changes, screen_capture_state,
+    screen_capture_stream_supported, screen_capture_supported, set_platform_screen_capture,
+    start_screen_capture_recording, start_screen_capture_stream, stop_screen_capture_recording,
+    stop_screen_capture_stream, take_screen_capture_screenshot,
 };
 pub use screen_privacy::{
     ProtectScreenCapture, ScreenPrivacyBackend, ScreenPrivacyBackendRef, ScreenProtectionLease,

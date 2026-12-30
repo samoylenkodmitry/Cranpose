@@ -315,6 +315,11 @@ device-auth = ["dep:objc2-local-authentication"]
 # Info.plist entry. Android needs only `cranpose_capabilities::Use::device_motion`
 # in the build script, and elsewhere it compiles away.
 device-motion = ["dep:objc2-core-motion"]
+# Device address-book reading on iOS, macOS and watchOS through Contacts, behind
+# `cranpose_services::contacts`. Off by default because it links Contacts.
+# Android reads the declared `Use::contacts` service without it, and elsewhere
+# it compiles away.
+contacts = ["dep:objc2-contacts", "dep:objc2", "dep:objc2-foundation", "dep:block2", "dep:dispatch2"]
 # Geographic location on iOS, macOS and watchOS through Core Location, behind
 # `cranpose_services::location`. Off by default because it links CoreLocation.
 # Android reads the declared `Use::location` service without it, web uses
@@ -549,6 +554,9 @@ wgpu = { workspace = true, optional = true, features = [
     "vulkan",
 ] }
 
+[target.'cfg(target_os = "android")'.dev-dependencies]
+coroflow.workspace = true
+
 [target.'cfg(all(target_os = "linux", not(target_arch = "wasm32")))'.dependencies]
 cranpose-render-wgpu = { workspace = true, optional = true, features = ["font-hinting"] }
 # What the nodes of a window are to AT-SPI (`desktop::atspi`).
@@ -605,6 +613,17 @@ wgpu = { workspace = true, optional = true, features = [
 # Raw Mach task-info bindings used by `process_info.rs` for resident memory
 # and process memory limits because Darwin has no `/proc`.
 mach2 = "0.8.1"
+# Device address book (`apple::contacts`), under `contacts`.
+objc2-contacts = { version = "0.3.2", default-features = false, optional = true, features = [
+    "std",
+    "block2",
+    "CNContact",
+    "CNContactFetchRequest",
+    "CNContactStore",
+    "CNFetchRequest",
+    "CNLabeledValue",
+    "CNPhoneNumber",
+] }
 # Geographic location (`apple::location`), under `location`.
 objc2-core-location = { version = "0.3.2", default-features = false, optional = true, features = [
     "std",

@@ -7,10 +7,10 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(feature = "desktop-x11")]
-use super::capture_files::write_bgrx_png;
+use super::capture_files::bgrx_to_rgba;
 use super::{
     capture_files::{shot_path, write_rgba_png},
-    threaded_capture::{self, Region},
+    threaded_capture::{self, FrameGrabber, Region},
 };
 use crate::dbus::{BusAddress, BusError, Connection, Destination, Dict, Variant, decode::Received};
 
@@ -18,7 +18,15 @@ const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 
 pub(crate) fn register() {
-    threaded_capture::register(shoot);
+    #[cfg(feature = "desktop-x11")]
+    let grab: Option<FrameGrabber> = if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        Some(x11_rgba)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "desktop-x11"))]
+    let grab: Option<FrameGrabber> = None;
+    threaded_capture::register(shoot, grab);
 }
 
 fn shoot(region: Region) -> Result<String, String> {
@@ -39,6 +47,12 @@ fn shoot(region: Region) -> Result<String, String> {
 // green and red when the server sends the least significant byte first.
 #[cfg(feature = "desktop-x11")]
 fn x11(region: Region) -> Result<String, String> {
+    let (width, height, rgba) = x11_rgba(region)?;
+    write_rgba_png(shot_path()?, width, height, &rgba)
+}
+
+#[cfg(feature = "desktop-x11")]
+fn x11_rgba(region: Region) -> Result<(u32, u32, Vec<u8>), String> {
     use x11rb::{connection::Connection, protocol::xproto::ImageOrder};
 
     let (connection, screen) =
@@ -66,7 +80,7 @@ fn x11(region: Region) -> Result<String, String> {
     if !matches!(reply.depth, 24 | 32) || !four_bytes {
         return Err(format!("the X screen has depth {}", reply.depth));
     }
-    write_bgrx_png(shot_path()?, inside.width, inside.height, &reply.data)
+    Ok((inside.width, inside.height, bgrx_to_rgba(&reply.data)))
 }
 
 #[cfg(feature = "desktop-x11")]

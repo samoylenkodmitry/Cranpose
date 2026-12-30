@@ -86,10 +86,11 @@ pub mod backend {
     pub use super::without_code::*;
     #[cfg(all(feature = "android", feature = "renderer-wgpu", target_os = "android"))]
     pub use crate::android::{
-        app_update::UPDATE, camera::CAMERA, device_auth::DEVICE_AUTH, device_motion::DEVICE_MOTION,
-        heart_rate::HEART_RATE, location::LOCATION, media_captures::MEDIA_CAPTURES,
-        microphone::MICROPHONE, microphone_standby::MICROPHONE_STANDBY,
-        network_request::NETWORK_REQUEST, screen_capture::SCREEN_CAPTURE, wearable::WEARABLE,
+        app_update::UPDATE, camera::CAMERA, contacts::CONTACTS, device_auth::DEVICE_AUTH,
+        device_motion::DEVICE_MOTION, heart_rate::HEART_RATE, location::LOCATION,
+        media_captures::MEDIA_CAPTURES, microphone::MICROPHONE,
+        microphone_standby::MICROPHONE_STANDBY, network_request::NETWORK_REQUEST,
+        screen_capture::SCREEN_CAPTURE, wearable::WEARABLE,
     };
     #[cfg(any(
         all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
@@ -101,6 +102,8 @@ pub mod backend {
         )
     ))]
     pub use crate::apple::camera::CAMERA;
+    #[cfg(all(feature = "contacts", target_vendor = "apple"))]
+    pub use crate::apple::contacts::CONTACTS;
     #[cfg(all(
         feature = "device-auth",
         feature = "ios",
@@ -165,6 +168,7 @@ mod without_code {
         BILLING,
         BODY_TRACKING,
         CAMERA,
+        CONTACTS,
         CONTROLLER_MODELS,
         DEVICE_AUTH,
         DEVICE_MOTION,
