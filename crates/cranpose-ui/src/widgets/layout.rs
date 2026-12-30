@@ -359,7 +359,9 @@ fn fill_layout_node(
         Emitted::MadeReadingLocals
     } else {
         #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-        node.sync_fresh_coordinator_chain();
+        if node.cache().modifier_dirty() {
+            node.sync_fresh_coordinator_chain();
+        }
         Emitted::Made
     }
 }

@@ -2,7 +2,7 @@
 //! locals, through which a modifier chain resolves the locals its ancestors
 //! provide.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::OnceLock};
 
 use cranpose_core::{
     NodeId,
@@ -14,9 +14,21 @@ use cranpose_core::{
 use cranpose_foundation::NodeCapabilities;
 
 use super::LayoutNode;
-use crate::modifier::{
-    ModifierLocalSource, ModifierLocalToken, ModifierLocalsHandle, ResolvedModifierLocal,
-};
+use crate::modifier::{ModifierLocalToken, ModifierLocalsHandle, ResolvedModifierLocal};
+
+pub(crate) trait ModifierLocalsTable {
+    fn insert(&mut self, id: NodeId, locals: ModifierLocalsHandle);
+    fn remove_is_empty(&mut self, id: NodeId) -> bool;
+    fn resolve(&self, id: NodeId, token: &ModifierLocalToken) -> Option<ResolvedModifierLocal>;
+}
+
+type NewLocalsTableFn = fn() -> Box<dyn ModifierLocalsTable>;
+
+static NEW_LOCALS_TABLE: OnceLock<NewLocalsTableFn> = OnceLock::new();
+
+pub(crate) fn register_locals_table_factory(factory: NewLocalsTableFn) {
+    NEW_LOCALS_TABLE.get_or_init(|| factory);
+}
 
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -87,7 +99,7 @@ impl Vacant for RegisteredParent {
 pub(crate) struct LayoutNodeRegistryState {
     parents: RefCell<IdPages<RegisteredParent, 256, 32>>,
     overflow_parents: RefCell<HashMap<NodeId, NodeId>>,
-    locals: RefCell<HashMap<NodeId, ModifierLocalsHandle>>,
+    locals: RefCell<Option<Box<dyn ModifierLocalsTable>>>,
     has_locals: std::cell::Cell<bool>,
     has_overflow_parents: std::cell::Cell<bool>,
 }
@@ -97,7 +109,7 @@ impl LayoutNodeRegistryState {
         Self {
             parents: RefCell::default(),
             overflow_parents: RefCell::default(),
-            locals: RefCell::default(),
+            locals: RefCell::new(None),
             has_locals: std::cell::Cell::new(false),
             has_overflow_parents: std::cell::Cell::new(false),
         }
@@ -134,12 +146,26 @@ impl LayoutNodeRegistryState {
         }
     }
 
-    pub(crate) fn register(&self, id: NodeId, node: &LayoutNode) {
-        let encoded = self.encode_parent(id, node.parent());
+    fn store_parent(&self, id: NodeId, parent: Option<NodeId>) {
+        let encoded = self.encode_parent(id, parent);
         self.parents.borrow_mut().insert_held(id.0, encoded);
+    }
+
+    pub(crate) fn register(&self, id: NodeId, node: &LayoutNode) {
+        self.store_parent(id, node.parent());
         let capabilities = node.modifier_child_capabilities();
         if self.has_locals.get() || capabilities.contains(NodeCapabilities::MODIFIER_LOCALS) {
             self.keep_locals(id, capabilities, node.modifier_locals_handle());
+        }
+    }
+
+    // Registers a freshly made node under `parent` whose chain holds no
+    // modifier locals, skipping re-reading `node.parent()` and capabilities.
+    #[inline]
+    pub(crate) fn register_made_plain(&self, id: NodeId, parent: NodeId) {
+        self.store_parent(id, Some(parent));
+        if self.has_locals.get() {
+            self.keep_locals(id, NodeCapabilities::empty(), None);
         }
     }
 
@@ -152,8 +178,9 @@ impl LayoutNodeRegistryState {
         }
         if self.has_locals.get() {
             let mut kept = self.locals.borrow_mut();
-            kept.remove(&id);
-            if kept.is_empty() {
+            if let Some(table) = kept.as_deref_mut()
+                && table.remove_is_empty(id)
+            {
                 self.has_locals.set(false);
             }
         }
@@ -170,13 +197,17 @@ impl LayoutNodeRegistryState {
             modifier_locals.filter(|_| capabilities.contains(NodeCapabilities::MODIFIER_LOCALS));
         match held {
             Some(locals) => {
-                self.locals.borrow_mut().insert(id, locals);
-                self.has_locals.set(true);
+                if let Some(factory) = NEW_LOCALS_TABLE.get() {
+                    let mut kept = self.locals.borrow_mut();
+                    kept.get_or_insert_with(factory).insert(id, locals);
+                    self.has_locals.set(true);
+                }
             }
             None if self.has_locals.get() => {
                 let mut kept = self.locals.borrow_mut();
-                kept.remove(&id);
-                if kept.is_empty() {
+                if let Some(table) = kept.as_deref_mut()
+                    && table.remove_is_empty(id)
+                {
                     self.has_locals.set(false);
                 }
             }
@@ -225,10 +256,11 @@ impl LayoutNodeRegistryState {
         }
         let mut current = start;
         while let Some(node) = current {
-            let locals = self.locals.borrow().get(&node).cloned();
-            let resolved = locals
-                .and_then(|locals| locals.borrow().resolve(token))
-                .map(|value| value.with_source(ModifierLocalSource::Ancestor));
+            let resolved = self
+                .locals
+                .borrow()
+                .as_deref()
+                .and_then(|table| table.resolve(node, token));
             if resolved.is_some() {
                 return resolved;
             }

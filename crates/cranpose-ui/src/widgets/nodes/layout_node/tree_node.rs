@@ -64,13 +64,46 @@ impl LayoutNode {
         self.clear_bubbling_parent_only();
         let context =
             crate::render_state::require_current_app_context("layout node registry access");
-        let invalidations = self.take_node_id_with_context(id, &context, MountInvalidations::Made);
+        if self.id.get().is_none() {
+            let is_plain = !self.modifier_chain.chain().has_node_entries()
+                && !self.modifier_chain.has_rare_state();
+            if is_plain || self.modifier_chain.attach_made_single_text_node() {
+                self.id.set(Some(id));
+                self.owner_context_id.set(Some(context.id()));
+                context.layout_node_registry.register_made_plain(id, parent);
+                if is_plain {
+                    let caps = self.modifier_capabilities();
+                    debug_assert!(
+                        !caps.intersects(
+                            NodeCapabilities::MODIFIER_LOCALS | NodeCapabilities::SEMANTICS
+                        ),
+                        "packed-only chain carries no modifier locals or semantics"
+                    );
+                    if caps.intersects(NodeCapabilities::DRAW) {
+                        self.set_flag(super::FLAG_SLICES_STALE, true);
+                    }
+                    self.modifier_chain.attach_made_without_nodes();
+                } else {
+                    self.set_flag(super::FLAG_SLICES_STALE, true);
+                    context.note_render_invalidation();
+                    context.modal_nodes.note_mounted(id);
+                }
+                return;
+            }
+        }
+        self.mount_under_made_parent_slow(id, &context);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn mount_under_made_parent_slow(&mut self, id: NodeId, context: &AppContext) {
+        let invalidations = self.take_node_id_with_context(id, context, MountInvalidations::Made);
         debug_assert!(
             self.modifier_chain.chain().is_attached(),
             "mount_under_made_parent leaves the modifier chain attached"
         );
         if !invalidations.is_empty() {
-            self.dispatch_made_node_invalidations(&context, &invalidations);
+            self.dispatch_made_node_invalidations(context, &invalidations);
         }
         if self
             .modifier_capabilities()
@@ -111,13 +144,6 @@ impl LayoutNode {
                 .intersects(NodeCapabilities::DRAW)
         {
             self.set_flag(super::FLAG_SLICES_STALE, true);
-        }
-        if matches!(mode, MountInvalidations::Made)
-            && previous.is_none()
-            && self.modifier_chain.attach_made_single_text_node()
-        {
-            context.note_render_invalidation();
-            return ModifierInvalidations::new();
         }
         self.modifier_chain
             .move_to_node_on_mount(previous, id, mode)

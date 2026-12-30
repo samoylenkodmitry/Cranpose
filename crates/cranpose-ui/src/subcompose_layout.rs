@@ -523,6 +523,7 @@ impl SubcomposeLayoutNode {
     }
 
     fn from_inner(inner: Rc<RefCell<SubcomposeLayoutNodeInner>>, modifier: Modifier) -> Self {
+        crate::layout::subcompose_measure::register();
         let mut node = Self {
             inner,
             modifier_chain: ModifierChainHandle::detached(crate::LayoutDirection::Ltr),
@@ -538,13 +539,9 @@ impl SubcomposeLayoutNode {
         };
         let (invalidations, _) = node.set_modifier_collect(modifier);
         node.dispatch_modifier_invalidations(&invalidations, NodeCapabilities::empty());
-        node.note_host_to_the_composition_that_made_it();
-        node
-    }
-
-    fn note_host_to_the_composition_that_made_it(&self) {
-        let host = self.inner.borrow().slots.clone();
+        let host = node.inner.borrow().slots.clone();
         cranpose_core::note_nested_slots_host(&host);
+        node
     }
 
     /// Creates a SubcomposeLayoutNode with ContentTypeReusePolicy.

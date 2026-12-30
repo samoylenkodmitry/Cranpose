@@ -65,7 +65,7 @@ impl TextSource {
 
 // The most bytes past its text that an owned string keeps in its room once a
 // text shows it: what `format!` and `to_string` leave past a short number.
-const SPARE_ROOM_KEPT: usize = 8;
+pub(crate) const SPARE_ROOM_KEPT: usize = 8;
 
 #[derive(Clone, Copy)]
 enum PlainTextMode {
@@ -170,25 +170,15 @@ impl StaticText {
     ) -> crate::text::AnnotatedString {
         match self {
             Self::Owned(mut text) => {
-                // Skip `shrink_to_fit` when `plain_string_initial` will copy a
-                // short ASCII string into inline `CompactString` and drop `text`.
-                #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-                let copied_inline = matches!((context, mode), (Some(_), PlainTextMode::Initial))
-                    && !text.is_empty()
-                    && text.len() <= crate::text::SHORT_PLAIN_MAX_BYTES
-                    && text.is_ascii()
-                    && !text.as_bytes().contains(&0);
-                #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
-                let copied_inline = false;
-                if !copied_inline && text.capacity() - text.len() > SPARE_ROOM_KEPT {
+                if let (Some(context), PlainTextMode::Initial) = (context, mode) {
+                    return context.text.plain_string_initial(text);
+                }
+                if text.capacity() - text.len() > SPARE_ROOM_KEPT {
                     text.shrink_to_fit();
                 }
-                match (context, mode) {
-                    (Some(context), PlainTextMode::Initial) => {
-                        context.text.plain_string_initial(text)
-                    }
-                    (Some(context), PlainTextMode::Updated) => context.text.plain_string(text),
-                    (None, _) => crate::text::AnnotatedString::new(text),
+                match context {
+                    Some(context) => context.text.plain_string(text),
+                    None => crate::text::AnnotatedString::new(text),
                 }
             }
             Self::Borrowed(text) => match (context, mode) {

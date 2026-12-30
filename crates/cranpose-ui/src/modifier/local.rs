@@ -543,8 +543,37 @@ pub struct ModifierLocalManager {
     consumers: HashMap<usize, ConsumerState>,
 }
 
+impl crate::widgets::nodes::ModifierLocalsTable
+    for HashMap<cranpose_core::NodeId, super::ModifierLocalsHandle>
+{
+    fn insert(&mut self, id: cranpose_core::NodeId, locals: super::ModifierLocalsHandle) {
+        Self::insert(self, id, locals);
+    }
+
+    fn remove_is_empty(&mut self, id: cranpose_core::NodeId) -> bool {
+        Self::remove(self, &id);
+        self.is_empty()
+    }
+
+    fn resolve(
+        &self,
+        id: cranpose_core::NodeId,
+        token: &ModifierLocalToken,
+    ) -> Option<ResolvedModifierLocal> {
+        self.get(&id)?
+            .borrow()
+            .resolve(token)
+            .map(|value| value.with_source(ModifierLocalSource::Ancestor))
+    }
+}
+
+fn new_locals_table() -> Box<dyn crate::widgets::nodes::ModifierLocalsTable> {
+    Box::new(HashMap::<cranpose_core::NodeId, super::ModifierLocalsHandle>::default())
+}
+
 fn register_sync() {
     super::rare_chain_state::register_sync_modifier_locals(sync_chain_modifier_locals);
+    crate::widgets::nodes::register_locals_table_factory(new_locals_table);
 }
 
 fn sync_chain_modifier_locals(

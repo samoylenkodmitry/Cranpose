@@ -575,9 +575,10 @@ impl ModifierChainHandle {
         density: crate::density::Density,
         density_id: u16,
     ) -> Option<crate::text_modifier_node::TextSlabHandle> {
-        if !self.can_init_fresh_chain() {
-            return None;
-        }
+        debug_assert!(
+            self.can_init_fresh_chain(),
+            "init_fresh_text_node requires caller to verify can_init_fresh_chain"
+        );
         let caps = NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS;
         #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
         {
@@ -608,6 +609,14 @@ impl ModifierChainHandle {
             }
             None
         }
+    }
+
+    #[inline]
+    pub(crate) fn attach_made_without_nodes(&mut self) {
+        if self.revision.is_none() {
+            self.revision = Some(NonZeroU32::MIN);
+        }
+        self.chain.mark_attached_without_nodes();
     }
 
     pub(crate) fn attach_made_single_text_node(&mut self) -> bool {
