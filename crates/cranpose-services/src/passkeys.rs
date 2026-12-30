@@ -238,14 +238,18 @@ fn complete_prompt_error(kind: PendingKind, error: PasskeyError) {
     }
 }
 
+fn provider() -> Option<Arc<dyn PasskeyProvider>> {
+    #[cfg(all(target_arch = "wasm32", feature = "web-services"))]
+    PLATFORM.adopt(crate::web::passkeys::provider);
+    PLATFORM.get()
+}
+
 /// Reports whether the device and build can present passkey sheets. Never
 /// prompts.
 pub fn passkey_availability() -> PasskeyAvailability {
-    PLATFORM
-        .get()
-        .map_or(PasskeyAvailability::Unsupported, |provider| {
-            provider.availability()
-        })
+    provider().map_or(PasskeyAvailability::Unsupported, |provider| {
+        provider.availability()
+    })
 }
 
 /// Starts a WebAuthn passkey registration prompt using standard
@@ -255,7 +259,7 @@ pub fn passkey_availability() -> PasskeyAvailability {
 /// immediately with [`PasskeyError::Busy`]. If the application is not currently
 /// in [`LifecycleState::Resumed`], the prompt waits until foreground return.
 pub fn register_passkey(options_json: &str) -> PasskeyRegistrationFuture {
-    if PLATFORM.get().is_none() {
+    if provider().is_none() {
         return PasskeyRegistrationFuture::ready(Err(PasskeyError::Unsupported));
     }
     if let Err(err) = validate_options_json(options_json) {
@@ -283,7 +287,7 @@ pub fn register_passkey(options_json: &str) -> PasskeyRegistrationFuture {
 /// immediately with [`PasskeyError::Busy`]. If the application is not currently
 /// in [`LifecycleState::Resumed`], the prompt waits until foreground return.
 pub fn authenticate_passkey(options_json: &str) -> PasskeyAssertionFuture {
-    if PLATFORM.get().is_none() {
+    if provider().is_none() {
         return PasskeyAssertionFuture::ready(Err(PasskeyError::Unsupported));
     }
     if let Err(err) = validate_options_json(options_json) {
@@ -326,7 +330,7 @@ enum Ceremony {
 fn show_waiting() {
     let waiting = {
         let mut open = OPEN.lock();
-        match open.as_mut() {
+        let taken = match open.as_mut() {
             Some(prompt) if prompt.waiting_options.is_some() && prompt_future_dropped(prompt) => {
                 *open = None;
                 None
@@ -336,18 +340,21 @@ fn show_waiting() {
                     PendingKind::Registration(_) => Ceremony::Registration,
                     PendingKind::Assertion(_) => Ceremony::Assertion,
                 };
-                prompt
-                    .waiting_options
-                    .take()
-                    .map(|options| (prompt.request, ceremony, options))
+                let request = prompt.request;
+                let options = prompt.waiting_options.take();
+                Some((request, ceremony, options))
             }
             None => None,
-        }
+        };
+        drop(open);
+        taken.and_then(|(request, ceremony, options)| {
+            options.map(|options| (request, ceremony, options))
+        })
     };
     let Some((request, ceremony, options)) = waiting else {
         return;
     };
-    match (PLATFORM.get(), ceremony) {
+    match (provider(), ceremony) {
         (Some(provider), Ceremony::Registration) => provider.register(request, &options),
         (Some(provider), Ceremony::Assertion) => provider.authenticate(request, &options),
         (None, Ceremony::Registration) => {

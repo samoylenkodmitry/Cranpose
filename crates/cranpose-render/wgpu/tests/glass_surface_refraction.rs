@@ -1035,40 +1035,51 @@ fn changing_glass_modes_keeps_specialized_and_general_pixels_equal() {
 #[test]
 fn glass_corners_follow_the_grouped_card_at_each_density() {
     use cranpose_liquid::{Glass, GlassDynamics, LiquidColors, LiquidShape};
-    let mut renderer = support::headless_renderer().expect("corner capture");
-    for scale in [1_u32, 2] {
-        renderer.set_root_scale(scale as f32);
-        let mut capture = |shape| {
-            let mut root = striped_surface(true, true);
-            let Some(RenderNode::Layer(layer)) = root.children.last_mut() else {
-                panic!("missing glass layer")
+    let corners = [
+        (8_u32, 16_u32, 4.0_f32),
+        (120, 16, 16.0),
+        (120, 48, 24.0),
+        (8, 48, 10.0),
+    ];
+    let captures: Vec<_> = {
+        let mut renderer = support::headless_renderer().expect("corner capture");
+        let mut out = Vec::new();
+        for scale in [1_u32, 2] {
+            renderer.set_root_scale(scale as f32);
+            let mut capture = |shape| {
+                let mut root = striped_surface(true, true);
+                let Some(RenderNode::Layer(layer)) = root.children.last_mut() else {
+                    panic!("missing glass layer")
+                };
+                layer.graphics_layer.backdrop_effect = Some(
+                    Glass::regular()
+                        .no_clip()
+                        .shadow(false)
+                        .shape(shape)
+                        .backdrop_effect(
+                            &LiquidColors::dark(Color::BLACK),
+                            scale as f32,
+                            GlassDynamics::default(),
+                        ),
+                );
+                renderer.scene_mut().describe(&root);
+                renderer
+                    .capture_frame(160 * scale, 96 * scale)
+                    .expect("frame")
             };
-            layer.graphics_layer.backdrop_effect = Some(
-                Glass::regular()
-                    .no_clip()
-                    .shadow(false)
-                    .shape(shape)
-                    .backdrop_effect(
-                        &LiquidColors::dark(Color::BLACK),
-                        scale as f32,
-                        GlassDynamics::default(),
-                    ),
-            );
-            renderer.scene_mut().describe(&root);
-            renderer
-                .capture_frame(160 * scale, 96 * scale)
-                .expect("frame")
-        };
-        let card = capture(LiquidShape::Corners(
-            cranpose_ui_graphics::RoundedCornerShape::new(4.0, 16.0, 24.0, 10.0),
-        ));
-        for (x, y, radius) in [
-            (8, 16, 4.0),
-            (120, 16, 16.0),
-            (120, 48, 24.0),
-            (8, 48, 10.0),
-        ] {
-            let reference = capture(LiquidShape::RoundedRect(radius));
+            let card = capture(LiquidShape::Corners(
+                cranpose_ui_graphics::RoundedCornerShape::new(4.0, 16.0, 24.0, 10.0),
+            ));
+            let refs = corners
+                .iter()
+                .map(|&(x, y, radius)| (x, y, radius, capture(LiquidShape::RoundedRect(radius))))
+                .collect::<Vec<_>>();
+            out.push((scale, card, refs));
+        }
+        out
+    };
+    for (scale, card, refs) in captures {
+        for (x, y, radius, reference) in refs {
             let mut worst = 0;
             for row in y * scale..(y + 32) * scale {
                 let first = ((row * card.width + x * scale) * 4) as usize;

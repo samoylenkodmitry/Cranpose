@@ -40,7 +40,10 @@ impl LiquidShape {
             Self::RoundedRect(radius) => radius * density,
             Self::Corners(corners) => {
                 let [tl, tr, br, bl] = corners.radii().clockwise().map(|r| r.max(0.0) * density);
-                if tl != tr || tr != br || br != bl {
+                if tl.to_bits() != tr.to_bits()
+                    || tr.to_bits() != br.to_bits()
+                    || br.to_bits() != bl.to_bits()
+                {
                     shader.set_float4(GLASS_COVER_CORNERS_UNIFORM, tl, tr, br, bl);
                 }
                 // The renderer bounds the flat interior with one conservative radius.

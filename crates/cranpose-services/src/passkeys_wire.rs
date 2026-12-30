@@ -81,14 +81,13 @@ pub fn base64url_decode(input: &str) -> Result<Vec<u8>, PasskeyError> {
     }
     let mut out = Vec::with_capacity((values.len() * 3) / 4);
     for chunk in values.chunks(4) {
-        let v0 = u32::from(chunk[0]);
-        let v1 = u32::from(chunk[1]);
-        out.push(((v0 << 2) | (v1 >> 4)) as u8);
+        let v0 = chunk[0];
+        let v1 = chunk[1];
+        out.push((v0 << 2) | (v1 >> 4));
         if let Some(&v2) = chunk.get(2) {
-            let v2 = u32::from(v2);
-            out.push((((v1 & 0x0F) << 4) | (v2 >> 2)) as u8);
+            out.push(((v1 & 0x0F) << 4) | (v2 >> 2));
             if let Some(&v3) = chunk.get(3) {
-                out.push((((v2 & 0x03) << 6) | u32::from(v3)) as u8);
+                out.push(((v2 & 0x03) << 6) | v3);
             }
         }
     }
