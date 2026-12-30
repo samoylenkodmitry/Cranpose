@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use cranpose_render_common::graph::{LayerNode, ProjectiveTransform, RenderNode};
-use cranpose_render_wgpu::{CompileHoldGuard, pipelines_created};
+use cranpose_render_wgpu::{CompileHoldGuard, pipelines_created, pipelines_created_off_frame};
 use cranpose_ui_graphics::{
     Brush, Color, CompositingStrategy, CornerRadii, DrawPrimitive, DrawScope, DrawScopeDefault,
     DrawStyle, GraphicsLayer, LayerShape, Path, Point, Rect, RoundedCornerShape, Size, Stroke,
@@ -99,6 +99,19 @@ fn first_frame_after_at(records: &[u8], viewport: (u32, u32)) -> (u64, Vec<u8>) 
     let built = pipelines_created();
     let frame = support::capture_graph(&mut renderer, &screen(), WIDTH, HEIGHT);
     (pipelines_created() - built, frame.pixels)
+}
+
+// A frame that draws everything may still ask for pipelines that draw the same
+// picture faster, and a later frame draws with those.
+fn draw_until_nothing_new(renderer: &mut support::LockedRenderer, graph: &LayerNode) {
+    loop {
+        let built = pipelines_created_off_frame();
+        support::capture_graph_settled(renderer, graph, WIDTH, HEIGHT);
+        support::wait_for_background_compiler_idle();
+        if pipelines_created_off_frame() == built {
+            return;
+        }
+    }
 }
 
 #[test]
@@ -245,7 +258,7 @@ fn a_recorded_first_screen_outlasts_a_slow_frame_that_left_draws_out() {
         "the first screen ends although its frame left draws out"
     );
     drop(hold);
-    support::capture_graph_settled(&mut recorded, &screen(), WIDTH, HEIGHT);
+    draw_until_nothing_new(&mut recorded, &screen());
     clock.advance(SLOW_FRAME);
     let records = recorded
         .first_screen_pipelines()
