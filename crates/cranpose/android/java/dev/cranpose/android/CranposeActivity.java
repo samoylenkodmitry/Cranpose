@@ -109,6 +109,7 @@ public class CranposeActivity extends NativeActivity {
     private static native void nativeOnTrimMemory(int level);
     private static native void nativeOnPermissionsResult(String results);
     private static native void nativeOnScreenshotCaptured();
+    private static native void nativeOnPlayerDisplayModeChanged(int mode);
     private Object cranposeScreenCaptureCallback;
 
     /** Callback registered by an optional declared service that needs the result Intent. */
@@ -160,6 +161,94 @@ public class CranposeActivity extends NativeActivity {
         });
     }
     public void cranposeMoveToBackground() { moveTaskToBack(true); }
+
+    private static final int DISPLAY_MODE_NORMAL = 0;
+    private static final int DISPLAY_MODE_FULLSCREEN = 1;
+    private static final int DISPLAY_MODE_PICTURE_IN_PICTURE = 2;
+
+    /** Reports whether this device and manifest allow Picture-in-Picture mode. */
+    public boolean cranposeSupportsPictureInPicture() {
+        if (Build.VERSION.SDK_INT < 26) {
+            return false;
+        }
+        if (!getPackageManager().hasSystemFeature(
+                android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            return false;
+        }
+        try {
+            android.content.pm.ActivityInfo info =
+                    getPackageManager().getActivityInfo(getComponentName(), 0);
+            return (info.flags
+                    & android.content.pm.ActivityInfo.FLAG_SUPPORTS_PICTURE_IN_PICTURE) != 0;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** Transitions system chrome or enters Picture-in-Picture for player display modes. */
+    public boolean cranposeRequestPlayerDisplayMode(int mode) {
+        if (mode == DISPLAY_MODE_PICTURE_IN_PICTURE) {
+            if (Build.VERSION.SDK_INT < 26 || !cranposeSupportsPictureInPicture()) {
+                return false;
+            }
+            runOnUiThread(() -> {
+                try {
+                    android.app.PictureInPictureParams params =
+                            new android.app.PictureInPictureParams.Builder()
+                                    .setAspectRatio(new android.util.Rational(16, 9))
+                                    .build();
+                    enterPictureInPictureMode(params);
+                } catch (Exception error) {
+                    android.util.Log.w("cranpose", "enterPictureInPictureMode failed", error);
+                    nativeOnPlayerDisplayModeChanged(DISPLAY_MODE_NORMAL);
+                }
+            });
+            return true;
+        }
+        if (mode == DISPLAY_MODE_FULLSCREEN || mode == DISPLAY_MODE_NORMAL) {
+            final boolean immersive = mode == DISPLAY_MODE_FULLSCREEN;
+            runOnUiThread(() -> applyPlayerFullscreen(immersive));
+            return true;
+        }
+        return false;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyPlayerFullscreen(boolean immersive) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller == null) {
+                return;
+            }
+            if (immersive) {
+                controller.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                controller.hide(WindowInsets.Type.systemBars());
+            } else {
+                controller.show(WindowInsets.Type.systemBars());
+            }
+        } else {
+            View decor = getWindow().getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            int mask = View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            decor.setSystemUiVisibility(immersive ? (flags | mask) : (flags & ~mask));
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(
+            boolean isInPictureInPictureMode, android.content.res.Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        try {
+            nativeOnPlayerDisplayModeChanged(
+                    isInPictureInPictureMode
+                            ? DISPLAY_MODE_PICTURE_IN_PICTURE
+                            : DISPLAY_MODE_NORMAL);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
 
     // The bar appearance flags the theme gave this window, restored for
     // SystemBarIcons::FollowSystem; read before the first change.

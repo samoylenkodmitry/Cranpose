@@ -188,6 +188,7 @@ mod without_code {
         OVERLAY,
         PHOTO_LIBRARY,
         PHOTO_LIBRARY_ADD,
+        PICTURE_IN_PICTURE,
         PLANE_TRACKING,
         SCREEN_CAPTURE,
         UPDATE,

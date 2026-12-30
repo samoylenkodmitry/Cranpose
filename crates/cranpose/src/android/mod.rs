@@ -149,6 +149,8 @@ mod pipeline_cache;
 pub(crate) mod pipeline_update;
 #[cfg(all(feature = "video", target_os = "android"))]
 pub(crate) mod player;
+#[cfg(all(feature = "video", feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod player_display;
 #[cfg(all(feature = "video", target_os = "android"))]
 mod player_extractor;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]

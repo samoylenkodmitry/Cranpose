@@ -97,6 +97,8 @@ pub(crate) fn register(app: android_activity::AndroidApp, capabilities: &AppCapa
     set_platform_power_monitor(Arc::new(AndroidPowerMonitor { app: app.clone() }));
     set_platform_background_activity(Arc::new(AndroidBackgroundActivity { app: app.clone() }));
     set_platform_bundled_assets(Arc::new(AndroidBundledAssets { app: app.clone() }));
+    #[cfg(feature = "video")]
+    super::player_display::register(app.clone());
     capabilities.start(super::process::Moment::Activity(&app));
     #[cfg(feature = "media-backend")]
     super::media::register(app.clone());
