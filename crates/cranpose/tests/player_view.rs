@@ -111,6 +111,10 @@ fn tap(robot: &mut Robot, label: &str) {
 }
 
 fn video(film: &Film) -> Robot {
+    video_with_preview(film, false)
+}
+
+fn video_with_preview(film: &Film, preview: bool) -> Robot {
     let player = film.player.clone();
     screen(move || {
         PlayMedia(
@@ -123,7 +127,7 @@ fn video(film: &Film) -> Robot {
             Modifier::empty().fill_max_size(),
             VideoPlayerSpec {
                 stated_duration: Some(Duration::from_secs(99)),
-                ..VideoPlayerSpec::new("The film")
+                ..VideoPlayerSpec::new("The film").with_scrub_preview(preview)
             },
             || {
                 Text("Poster", Modifier::empty(), TextStyle::default());
@@ -178,6 +182,7 @@ fn a_finger_on_the_time_line_seeks_one_time_when_it_lets_go() {
     }
     assert!(robot.find_by_text("1:15 / 1:40").exists(), "the held place");
     assert!(film.seeks().is_empty(), "a held place loads nothing");
+    assert!(find(&mut robot, "Video preview").is_none());
     robot.mouse_up();
     pass(&mut robot, 30);
     let seeks = film.seeks();
@@ -515,4 +520,53 @@ fn a_closed_player_lets_go_of_its_item() {
         factory.forget_sink();
         assert_eq!(kept.strong_count(), 0, "the closed player keeps its item");
     }
+}
+
+#[test]
+fn a_scrub_preview_lives_for_one_drag_and_leaves_the_film_in_place() {
+    use std::sync::atomic::Ordering;
+    let _bars = system_bars();
+    let previews = TestFactory::new();
+    let film = film();
+    let mut robot = video_with_preview(&film, true);
+    film.arrive();
+    pass(&mut robot, 30);
+    assert!(find(&mut robot, "Video preview").is_none());
+    let line = find(&mut robot, "Position")
+        .expect("slider")
+        .target_bounds();
+    let y = line.y + line.height / 2.0;
+    let previous = cranpose::platform_player_factory();
+    cranpose::set_platform_player_factory(Arc::clone(&previews) as Arc<dyn PlayerBackendFactory>);
+    robot.mouse_move(line.x + line.width * 0.25, y);
+    robot.mouse_down();
+    pass(&mut robot, 10);
+    if let Some(factory) = previous {
+        cranpose::set_platform_player_factory(factory);
+    } else {
+        cranpose::clear_platform_player_factory();
+    }
+    let before = find(&mut robot, "Video preview")
+        .expect("left preview")
+        .target_bounds();
+    robot.mouse_move(line.x + line.width * 0.95, y);
+    pass(&mut robot, 10);
+    let after = find(&mut robot, "Video preview")
+        .expect("right preview")
+        .target_bounds();
+    assert!(before.x < after.x && after.x + after.width <= 400.0);
+    assert!(after.y + after.height <= line.y);
+    assert_eq!(previews.live.load(Ordering::Acquire), 1);
+    assert!(film.seeks().is_empty());
+    previews
+        .sink()
+        .report_error(PlayerError::Decoder("no second decoder".into()));
+    pass(&mut robot, 10);
+    assert!(find(&mut robot, "Video preview").is_none());
+    assert!(film.player.player_error().is_none());
+    robot.mouse_up();
+    pass(&mut robot, 30);
+    assert_eq!(film.seeks().len(), 1);
+    assert!(find(&mut robot, "Video preview").is_none());
+    assert!(previews.released.load(Ordering::Acquire));
 }
