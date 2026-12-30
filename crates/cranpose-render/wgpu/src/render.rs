@@ -7,7 +7,7 @@ use std::{
 };
 
 use cranpose_render_common::scene_store::SceneVersion;
-use cranpose_ui_graphics::{BlendMode, Rect, float::is_finite_positive, whole};
+use cranpose_ui_graphics::{BlendMode, Rect, whole};
 use web_time::Instant;
 
 use crate::{
@@ -24,7 +24,7 @@ use crate::{
         BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, UploadAllocatorSpec, UploadMode,
     },
     frame_packet::{CancelReason, FramePacket, PresentOutcome, RenderReturns},
-    geometry::{anchored_device_rect, canonicalize_device_coordinate, snap_delta_for_anchor},
+    geometry::{SnapScale, anchored_device_rect, canonicalize_device_coordinate},
     gpu_stats::{self, gpu_stats_enabled},
     layer_cache::LayerCache,
     lazy_resource::Pending,
@@ -145,28 +145,12 @@ pub(crate) fn hash_text_gradient_phase_for_cache<H: Hasher>(
 
 /// Where a text draws in the scene, snapped, and the scale its glyphs
 /// raster at; `None` for a text that draws nothing.
+#[inline]
 pub(crate) fn text_logical_geometry_for_draw(
     text_draw: &TextDraw,
     root_scale: f32,
 ) -> Option<(Rect, f32)> {
-    if !text_draw.has_glyphs()
-        || text_draw.rect.width <= 0.0
-        || text_draw.rect.height <= 0.0
-        || !is_finite_positive(root_scale)
-    {
-        return None;
-    }
-
-    let text_scale = text_draw.scale() * root_scale;
-    if !is_finite_positive(text_scale) {
-        return None;
-    }
-
-    let snap_delta = text_draw
-        .snap_anchor()
-        .map_or_default(|anchor| snap_delta_for_anchor(anchor, root_scale));
-    let logical_rect = text_draw.rect.translate(snap_delta.x, snap_delta.y);
-    Some((logical_rect, text_scale))
+    text_draw.logical_geometry(SnapScale::of(root_scale))
 }
 
 pub(crate) fn text_raster_geometry_for_draw(
@@ -230,15 +214,17 @@ pub(crate) fn image_draw_bounds(image: &ImageDraw, root_scale: f32) -> Option<Re
 
 /// The logical geometry of `text` (see [`text_logical_geometry_for_draw`])
 /// when it draws any pixel inside `viewport_rect`.
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
 pub(crate) fn text_draw_geometry_in_rect(
     text: &TextDraw,
     viewport_rect: Rect,
     root_scale: f32,
 ) -> Option<(Rect, f32)> {
-    text_logical_geometry_for_draw(text, root_scale).filter(|(logical_rect, _)| {
-        text_reach_bounds(text, *logical_rect)
-            .is_some_and(|bounds| bounds.intersect(viewport_rect).is_some())
-    })
+    crate::draw_pass::text_draw_geometry_in_box(
+        text,
+        crate::draw_pass::rect_box(viewport_rect),
+        SnapScale::of(root_scale),
+    )
 }
 
 /// The vertex entry point of every fullscreen strip.

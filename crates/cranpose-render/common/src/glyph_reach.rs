@@ -64,6 +64,11 @@ impl InkSpread {
         }
     }
 
+    #[inline]
+    fn is_zero(self) -> bool {
+        self.around == 0.0 && self.skew == 0.0
+    }
+
     // `outlines`, a box around glyph outlines in units of `rect` at `scale`
     // a layout pixel, grown by how far the glyphs put ink past them: the
     // spread on every side, and across, the slant over the box's height.
@@ -109,14 +114,53 @@ fn stroke_width(style: &SpanStyle) -> f32 {
 /// text's glyphs and their shadows in this part.
 #[inline]
 pub fn glyph_part(rect: Rect, layout: &TextLayout, scale: f32, spread: InkSpread) -> Rect {
-    let reach = reach_from_corner((rect, layout, scale), spread);
-    let left = whole::floor(reach.x);
+    let (left, top, right, bottom) = scaled_part_from_corner((rect, layout, scale), spread);
     Rect {
         x: rect.x + left,
-        y: rect.y + reach.y,
-        width: whole::ceil(reach.x + reach.width) - left,
-        height: reach.height,
+        y: rect.y + top,
+        width: right - left,
+        height: bottom - top,
     }
+}
+
+/// The `[x0, y0, x1, y1]` logical edges of [`glyph_part`], in the same units as
+/// `rect`. When `extra` is `None` or has unit scale and zero spread, skips the
+/// scale multiplies and spread expansion.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+pub fn glyph_part_edges(
+    rect: Rect,
+    layout: &TextLayout,
+    extra: Option<(f32, InkSpread)>,
+) -> [f32; 4] {
+    let (left, top, right, bottom) = match extra {
+        Some((scale, spread)) if scale.to_bits() != 1.0_f32.to_bits() || !spread.is_zero() => {
+            scaled_part_from_corner((rect, layout, scale), spread)
+        }
+        _ => {
+            let ink = layout.glyph_reach();
+            let left = whole::floor(ink.x);
+            let right = whole::ceil(ink.x + ink.width);
+            let bottom = (ink.y + ink.height).max(rect.height);
+            (left, ink.y, right, bottom)
+        }
+    };
+    [rect.x + left, rect.y + top, rect.x + right, rect.y + bottom]
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn scaled_part_from_corner(
+    (rect, layout, scale): (Rect, &TextLayout, f32),
+    spread: InkSpread,
+) -> (f32, f32, f32, f32) {
+    let reach = reach_from_corner((rect, layout, scale), spread);
+    let left = whole::floor(reach.x);
+    (
+        left,
+        reach.y,
+        whole::ceil(reach.x + reach.width),
+        reach.y + reach.height,
+    )
 }
 
 // The box around `rect` and the ink the glyphs of `layout`, drawn from its

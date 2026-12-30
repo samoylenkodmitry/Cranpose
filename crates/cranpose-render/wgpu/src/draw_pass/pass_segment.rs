@@ -37,13 +37,25 @@ impl FirstRun {
 }
 
 // Whether `ops` holds the segment's whole op list, or the ops `WindowCut`
-// already filtered to `scissor` (and whether any kept op is an image or shadow).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum OpsScope {
+// already filtered to `scissor` together with their precomputed item rects
+// (and whether any kept op is an image or shadow).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum OpsScope<'a> {
     #[default]
     Whole,
-    CutPlain,
-    CutMixed,
+    CutPlain(&'a [[f32; 4]]),
+    CutMixed(&'a [[f32; 4]]),
+}
+
+impl OpsScope<'_> {
+    #[inline]
+    pub(crate) fn slice(self, range: Range<usize>) -> Self {
+        match self {
+            Self::Whole => Self::Whole,
+            Self::CutPlain(rects) => Self::CutPlain(&rects[range]),
+            Self::CutMixed(rects) => Self::CutMixed(&rects[range]),
+        }
+    }
 }
 
 /// One scene's contribution to a pass: its ops in z order, the composites
@@ -62,7 +74,7 @@ pub(crate) struct PassSegment<'a> {
     pub(crate) first_run_window: Option<FirstRun>,
     pub(crate) transform: SegmentTransform,
     pub(crate) scale: f32,
-    pub(crate) ops_scope: OpsScope,
+    pub(crate) ops_scope: OpsScope<'a>,
 }
 
 impl<'a> PassSegment<'a> {

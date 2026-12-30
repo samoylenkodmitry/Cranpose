@@ -195,14 +195,70 @@ pub(crate) fn snapped_anchor_device_origin(anchor: SnapAnchor, root_scale: f32) 
     Point::new(x, y)
 }
 
-pub(crate) fn snap_delta_for_anchor(anchor: SnapAnchor, root_scale: f32) -> Point {
-    if !is_finite_positive(root_scale) {
-        return Point::default();
+// Precomputed segment scale for repeated snap-delta calculations.
+// For exact power-of-two IEEE-754 scales (`1.0`, `2.0`, `4.0`, `0.5`, ...),
+// `inv = 1.0 / scale` is exact so `place * inv` matches `place / scale`
+// bit-for-bit without a floating-point division per op. Keeping the struct
+// 16 bytes lets SysV/AAPCS pass it in two float registers without stack spills.
+#[derive(Clone, Copy)]
+pub(crate) struct SnapScale {
+    scale: f64,
+    inv: f64,
+}
+
+impl SnapScale {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn of(root_scale: f32) -> Self {
+        if !is_finite_positive(root_scale) {
+            return Self {
+                scale: 0.0,
+                inv: 0.0,
+            };
+        }
+        let scale = f64::from(root_scale);
+        let bits = root_scale.to_bits();
+        let exponent = (bits >> 23) & 0xff;
+        let inv = if (bits & 0x007f_ffff) == 0 && exponent != 0 && exponent < 0xff {
+            1.0 / scale
+        } else {
+            0.0
+        };
+        Self { scale, inv }
     }
-    let root_scale = f64::from(root_scale);
-    let [x, y] = snapped_place(anchor.origin, root_scale);
-    let delta = |place: f64, origin: f32| (place / root_scale - f64::from(origin)) as f32;
-    Point::new(delta(x, anchor.origin.x), delta(y, anchor.origin.y))
+
+    #[inline]
+    pub(crate) fn is_valid(self) -> bool {
+        self.scale != 0.0
+    }
+
+    #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "scale came from a finite positive f32 via f64::from, or 0.0 when invalid"
+    )]
+    pub(crate) fn raw(self) -> f32 {
+        self.scale as f32
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn delta(self, origin: Point) -> Point {
+        if self.scale == 0.0 {
+            return Point::default();
+        }
+        let [x, y] = snapped_place(origin, self.scale);
+        let (lx, ly) = if self.inv != 0.0 {
+            (x * self.inv, y * self.inv)
+        } else {
+            (x / self.scale, y / self.scale)
+        };
+        let axis = |snapped: f64, coord: f32| (snapped - f64::from(coord)) as f32;
+        Point::new(axis(lx, origin.x), axis(ly, origin.y))
+    }
+}
+
+#[inline]
+pub(crate) fn snap_delta_for_anchor(anchor: SnapAnchor, root_scale: f32) -> Point {
+    SnapScale::of(root_scale).delta(anchor.origin)
 }
 
 fn quad_is_axis_aligned_rect(quad: [[f32; 2]; 4]) -> bool {

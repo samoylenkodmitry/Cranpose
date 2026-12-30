@@ -60,7 +60,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 viewport_rect,
             } in members
             {
-                let Some(&op) = segment.ops.get(op_index) else {
+                let Some(op) = segment.ops.get(op_index) else {
                     continue;
                 };
                 let run = SegmentRun::member(segment, self.viewport_of(segment), binding, turns);

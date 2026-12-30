@@ -687,3 +687,72 @@ fn reach_cache_matches_uncached_across_alternating_clips_scales_and_snaps() {
         assert_cached_reach_matches(&mut cache, &written, rect, idx, placement, scale, offset);
     }
 }
+
+#[test]
+fn rect_box_overlap_matches_rect_intersect_for_non_finite_rects() {
+    let viewport = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 200.0,
+        height: 100.0,
+    };
+    let viewport_box = rect_box(viewport);
+    let cases = [
+        Rect {
+            x: 2.0,
+            y: f32::NEG_INFINITY,
+            width: 188.0,
+            height: f32::INFINITY,
+        },
+        Rect {
+            x: f32::INFINITY,
+            y: 10.0,
+            width: f32::NEG_INFINITY,
+            height: 20.0,
+        },
+        Rect {
+            x: f32::NEG_INFINITY,
+            y: 10.0,
+            width: 4.0,
+            height: 20.0,
+        },
+        Rect {
+            x: f32::INFINITY,
+            y: 10.0,
+            width: 4.0,
+            height: 20.0,
+        },
+        Rect {
+            x: f32::NAN,
+            y: 10.0,
+            width: 20.0,
+            height: 20.0,
+        },
+        Rect {
+            x: 10.0,
+            y: 10.0,
+            width: f32::NAN,
+            height: 20.0,
+        },
+        Rect {
+            x: 10.0,
+            y: 10.0,
+            width: 0.0,
+            height: 20.0,
+        },
+        Rect {
+            x: 10.0,
+            y: 10.0,
+            width: -5.0,
+            height: 20.0,
+        },
+    ];
+    for candidate in cases {
+        let box_hit = op_bounds::boxes_overlap(rect_box(candidate), viewport_box);
+        let rect_hit = candidate.intersect(viewport).is_some();
+        assert_eq!(
+            box_hit, rect_hit,
+            "rect_box overlap must match Rect::intersect for {candidate:?}"
+        );
+    }
+}
