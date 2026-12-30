@@ -14,10 +14,11 @@
 
 use std::sync::{
     Arc, Mutex, OnceLock, PoisonError,
-    atomic::{AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicUsize, Ordering},
 };
 
 use cranpose_core::{ProcessIds, State, rememberEventStream};
+use portable_atomic::AtomicU64;
 use thiserror::Error;
 
 use crate::registry::ServiceRegistry;

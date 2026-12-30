@@ -16,12 +16,10 @@
 //!   [`SpeechAvailability::Unsupported`] and returns
 //!   [`SpeechError::Unsupported`] cleanly.
 
-use std::sync::{
-    Arc, Mutex, OnceLock, PoisonError,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use cranpose_core::{EventStream, rememberEventStream};
+use portable_atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
 use crate::registry::ServiceRegistry;

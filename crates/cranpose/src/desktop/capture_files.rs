@@ -30,9 +30,12 @@ pub(crate) fn bgrx_to_rgba(bgrx: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-#[cfg(any(
-    all(target_os = "linux", feature = "desktop-x11"),
-    target_os = "windows"
+#[cfg(all(
+    test,
+    any(
+        all(target_os = "linux", feature = "desktop-x11"),
+        target_os = "windows"
+    )
 ))]
 pub(crate) fn write_bgrx_png(
     path: PathBuf,
