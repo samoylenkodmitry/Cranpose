@@ -549,6 +549,9 @@ wgpu = { workspace = true, optional = true, features = [
     "vulkan",
 ] }
 
+[target.'cfg(target_os = "android")'.dev-dependencies]
+coroflow.workspace = true
+
 [target.'cfg(all(target_os = "linux", not(target_arch = "wasm32")))'.dependencies]
 cranpose-render-wgpu = { workspace = true, optional = true, features = ["font-hinting"] }
 # What the nodes of a window are to AT-SPI (`desktop::atspi`).
