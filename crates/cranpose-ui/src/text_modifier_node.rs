@@ -486,13 +486,15 @@ impl TextModifierNode {
             density_px,
         );
         let size = Size { width, height };
-        let hold = measured.kept.and_then(|kept| {
-            let ceiled = (
-                ceiled_w.filter(|_| kept.0.width.to_bits() == measured.size.width.to_bits()),
-                ceiled_h.filter(|_| kept.0.height.to_bits() == measured.size.height.to_bits()),
-            );
-            hold::text_constraints_hold(constraints, bounds, size, kept, density_px, ceiled)
-        });
+        let hold = measured
+            .kept
+            .map_or(crate::widgets::nodes::MeasuredHold::None, |kept| {
+                let ceiled = (
+                    ceiled_w.filter(|_| kept.0.width.to_bits() == measured.size.width.to_bits()),
+                    ceiled_h.filter(|_| kept.0.height.to_bits() == measured.size.height.to_bits()),
+                );
+                hold::text_measured_hold(constraints, bounds, size, kept, density_px, ceiled)
+            });
         LeafMeasure {
             size,
             alignment_lines: measured.alignment_lines,
@@ -883,7 +885,7 @@ impl LayoutModifierNode for TextModifierNode {
         }
         let bounds = self.bounds(constraints);
         let kept = self.cached_widths(bounds)?;
-        hold::text_constraints_hold(
+        hold::text_measured_hold(
             constraints,
             bounds,
             size,
@@ -891,6 +893,7 @@ impl LayoutModifierNode for TextModifierNode {
             self.density_px(),
             (None, None),
         )
+        .to_constraints_hold(constraints, size)
     }
 
     fn measure(

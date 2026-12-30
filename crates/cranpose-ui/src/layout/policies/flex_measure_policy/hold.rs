@@ -1,13 +1,17 @@
 use cranpose_ui_layout::{Axis, AxisHold, BoundRange, Constraints, ConstraintsHold};
 
 use super::{FlexMeasurePolicy, direct::FlexSource};
-use crate::layout::policies::{
-    empty_measure_policy::empty_layout_hold, spare_flex_lists::FlexMeasuredChild,
+use crate::{
+    layout::policies::{
+        empty_measure_policy::empty_layout_hold, spare_flex_lists::FlexMeasuredChild,
+    },
+    widgets::nodes::MeasuredHold,
 };
 
 // The parent main-axis max range over which a held child keeps its size
 // after `fixed_space` taken by the children before it, with `spacing`
 // still fitting after it.
+#[inline]
 fn child_main_range(
     child_max: BoundRange,
     max_main: f32,
@@ -43,6 +47,7 @@ impl HoldAccum {
         }
     }
 
+    #[inline]
     fn step(
         &mut self,
         axis: Axis,
@@ -101,6 +106,24 @@ impl HoldAccum {
             },
         })
     }
+
+    #[inline]
+    fn finish_measured(
+        self,
+        policy: &FlexMeasurePolicy,
+        size: crate::modifier::Size,
+    ) -> MeasuredHold {
+        let size_main = policy.get_main_axis_size(size.width, size.height);
+        let size_cross = policy.get_cross_axis_size(size.width, size.height);
+        if self.main.low <= size_main
+            && self.main.high.to_bits() == f32::INFINITY.to_bits()
+            && self.cross.low <= size_cross
+            && self.cross.high.to_bits() == f32::INFINITY.to_bits()
+        {
+            return MeasuredHold::Sized;
+        }
+        MeasuredHold::from_option(self.finish(policy, size))
+    }
 }
 
 #[expect(
@@ -115,11 +138,13 @@ impl FlexMeasurePolicy {
         max_main: f32,
         spacing: f32,
         size: crate::modifier::Size,
-    ) -> Option<ConstraintsHold> {
+    ) -> MeasuredHold {
         let mut accum = HoldAccum::new();
         let last = children.len().saturating_sub(1);
         for (index, child) in children.iter().enumerate() {
-            let max_ranges = measurables.measured_max_ranges(index)?;
+            let Some(max_ranges) = measurables.measured_max_ranges(index) else {
+                return MeasuredHold::None;
+            };
             let spacing_after = if index < last { spacing } else { 0.0 };
             if !accum.step(
                 self.axis,
@@ -127,10 +152,10 @@ impl FlexMeasurePolicy {
                 (max_main, child.main),
                 (spacing, spacing_after),
             ) {
-                return None;
+                return MeasuredHold::None;
             }
         }
-        accum.finish(self, size)
+        accum.finish_measured(self, size)
     }
 
     pub(super) fn measure_hold_for<S: FlexSource>(

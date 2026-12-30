@@ -136,6 +136,26 @@ impl SizeElement {
         self.flags & ((1 << min) | (1 << max)) == 0
     }
 
+    // Exact prepared fixed size when all four bounds are set as equal pairs
+    // and incoming constraints are enforced.
+    #[inline]
+    pub(crate) fn fixed_prepared_size(words: &[u32]) -> Option<Size> {
+        const FIXED_PREPARED: u32 =
+            0b1111 | ENFORCE_INCOMING | PREPARED | FIXED_WIDTH | FIXED_HEIGHT;
+        if let [w0, w1, h0, h1, flags, ..] = *words
+            && flags == FIXED_PREPARED
+            && w0 == w1
+            && h0 == h1
+        {
+            Some(Size {
+                width: f32::from_bits(w0),
+                height: f32::from_bits(h0),
+            })
+        } else {
+            None
+        }
+    }
+
     // Whether `measure_hold` reads nothing of what the content holds for.
     #[inline]
     pub(crate) fn holds_alone(&self) -> bool {

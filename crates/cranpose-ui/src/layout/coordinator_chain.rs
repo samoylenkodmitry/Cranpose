@@ -27,6 +27,12 @@ use crate::{
     widgets::nodes::{IntrinsicKind, MeasuredHold},
 };
 
+pub(super) struct ZeroSizeLeafMeasure {
+    pub(super) size: Size,
+    pub(super) inner_size: Option<Size>,
+    pub(super) hold: MeasuredHold,
+}
+
 pub(super) trait SubcomposeCoordinatorLeaf {
     fn measure_leaf(&self, constraints: Constraints) -> Size;
 }
@@ -486,9 +492,11 @@ impl CoordinatorChain {
                 wrapped = cranpose_ui_layout::WrappedHold { size, hold };
             }
         }
-        MeasuredHold {
-            hold: wrapped.hold,
-            alone: fixed.is_some(),
+        let hold = MeasuredHold::from_option(wrapped.hold);
+        if fixed.is_some() {
+            hold.with_alone()
+        } else {
+            hold
         }
     }
 
@@ -516,13 +524,6 @@ impl CoordinatorChain {
     #[inline]
     pub(super) fn is_window_root(&self) -> bool {
         self.state.flag(CHAIN_WINDOW_ROOT_BIT)
-    }
-
-    #[inline]
-    pub(super) fn may_have_single_leaf(&self) -> bool {
-        let flags = self.state.flags.get();
-        (flags & (CHAIN_USES_CHAIN_BIT | CHAIN_ALL_DIRECT_BIT)) == CHAIN_USES_CHAIN_BIT
-            && self.nodes.may_have_single_leaf()
     }
 
     // The single layout modifier node of a chain whose layout parts are
@@ -632,6 +633,127 @@ impl CoordinatorChain {
         self.nodes.with_link(|nodes| {
             CoordinatorLink::new(&self.state, nodes, frame).intrinsic_range_from(kind)
         })
+    }
+
+    #[inline]
+    pub(super) fn try_measure_zero_size_leaf(
+        &self,
+        constraints: Constraints,
+        hold_demand: crate::widgets::nodes::HoldDemand,
+    ) -> Option<ZeroSizeLeafMeasure> {
+        use super::{coordinator_node::DirectLayoutKind, policies::empty_layout_hold};
+        use crate::{modifier_nodes::SizeElement, widgets::nodes::HoldDemand};
+
+        let flags = self.state.flags.get();
+        if (flags & CHAIN_HAS_OFFSET_BIT) != 0 {
+            return None;
+        }
+        let ask_hold = hold_demand != HoldDemand::Skip;
+        if (flags & CHAIN_USES_CHAIN_BIT) == 0 {
+            let (width, height) = constraints.constrain(0.0, 0.0);
+            let size = Size { width, height };
+            let hold = MeasuredHold::from_option(
+                ask_hold
+                    .then(|| empty_layout_hold(constraints, size))
+                    .flatten(),
+            );
+            return Some(ZeroSizeLeafMeasure {
+                size,
+                inner_size: None,
+                hold,
+            });
+        }
+        if (flags & CHAIN_ALL_DIRECT_BIT) == 0 {
+            return None;
+        }
+        let CoordinatorNodes::OneDirect {
+            kind: DirectLayoutKind::Size,
+            words,
+            ..
+        } = &self.nodes
+        else {
+            return None;
+        };
+        if let Some(target) = SizeElement::fixed_prepared_size(words)
+            && constraints.min_width <= constraints.max_width
+            && constraints.min_height <= constraints.max_height
+        {
+            let size = Size {
+                width: target
+                    .width
+                    .max(constraints.min_width)
+                    .min(constraints.max_width),
+                height: target
+                    .height
+                    .max(constraints.min_height)
+                    .min(constraints.max_height),
+            };
+            let hold = if ask_hold && size == target {
+                MeasuredHold::SizedAlone
+            } else {
+                MeasuredHold::None
+            };
+            return Some(ZeroSizeLeafMeasure {
+                size,
+                inner_size: Some(size),
+                hold,
+            });
+        }
+        Some(self.measure_zero_size_element(words, constraints, ask_hold))
+    }
+
+    fn measure_zero_size_element(
+        &self,
+        words: &[u32],
+        constraints: Constraints,
+        ask_hold: bool,
+    ) -> ZeroSizeLeafMeasure {
+        use cranpose_foundation::{PlainElement, PlainLayout};
+
+        use super::policies::empty_layout_hold;
+        use crate::modifier_nodes::SizeElement;
+
+        let element = SizeElement::from_words(words);
+        let inner = element.inner_constraints_prepared(constraints);
+        let (iw, ih) = inner.constrain(0.0, 0.0);
+        let inner_size = Size {
+            width: iw,
+            height: ih,
+        };
+        let size = element.place_size_prepared(inner, inner_size);
+        let hold = if ask_hold {
+            let alone = element.holds_alone();
+            let policy_hold = (!alone)
+                .then(|| empty_layout_hold(inner, inner_size))
+                .flatten();
+            let hold = if policy_hold.is_none() && !alone {
+                None
+            } else {
+                let density = crate::density::density_by_id(self.state.density_id).density();
+                element.measure_hold(
+                    density,
+                    constraints,
+                    size,
+                    cranpose_ui_layout::WrappedHold {
+                        size: inner_size,
+                        hold: policy_hold,
+                    },
+                )
+            };
+            let measured = MeasuredHold::from_option(hold);
+            if alone {
+                measured.with_alone()
+            } else {
+                measured
+            }
+        } else {
+            MeasuredHold::None
+        };
+        ZeroSizeLeafMeasure {
+            size,
+            inner_size: Some(inner_size),
+            hold,
+        }
     }
 
     // Notes the measured size of a chain accepted by `single_leaf`,

@@ -602,14 +602,6 @@ impl CoordinatorNodes {
     }
 
     #[inline]
-    pub(super) fn may_have_single_leaf(&self) -> bool {
-        matches!(
-            self,
-            Self::OneTextSlab(_) | Self::OneNode { .. } | Self::Many(_)
-        )
-    }
-
-    #[inline]
     pub(super) fn single_leaf(&self) -> Option<SingleLeaf<'_>> {
         match self {
             Self::OneTextSlab(handle) => Some(SingleLeaf::TextSlab(handle)),

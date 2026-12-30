@@ -1,13 +1,14 @@
 //! The measure of a layout node through its modifier chain and measure
 //! policy.
 
-use std::{rc::Rc, sync::OnceLock};
+use std::rc::Rc;
 
 use cranpose_core::{Applier, NodeError, NodeId};
-use cranpose_foundation::ModifierNode;
-use cranpose_ui_layout::{
-    AlignmentLines, Constraints, ConstraintsHold, MeasurableList, Measurables, Placement,
-};
+use cranpose_ui_layout::{AlignmentLines, Constraints, MeasurableList, Measurables, Placement};
+
+#[path = "leaf_measure.rs"]
+mod leaf_measure;
+pub(crate) use leaf_measure::{LeafHoldRequest, LeafMeasure, register_one_leaf_measure};
 
 use super::{
     CacheQuery, LayoutBuilderState, LayoutNodeContext, LayoutNodeVisit, LayoutRuntimeState,
@@ -27,35 +28,6 @@ use crate::{
     modifier::{Point, Size},
     widgets::nodes::{HoldDemand, LayoutNode, LayoutParts, MeasuredHold},
 };
-
-// How much work a registered single-node leaf measure performs to build a
-// `ConstraintsHold`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LeafHoldRequest {
-    Skip,
-    IfUnchanged,
-    Compute,
-}
-
-// Output of a self-contained single-node leaf measure that replaces policy +
-// coordinator traversal when registered.
-pub(crate) struct LeafMeasure {
-    pub(crate) size: Size,
-    pub(crate) alignment_lines: AlignmentLines,
-    pub(crate) hold: Option<ConstraintsHold>,
-}
-
-type OneLeafMeasureFn = fn(&dyn ModifierNode, Constraints, LeafHoldRequest) -> Option<LeafMeasure>;
-
-// Populated once a leaf provider (such as `TextModifierNode`) is instantiated,
-// keeping a static link edge out of binaries that construct none.
-static ONE_LEAF_MEASURE: OnceLock<OneLeafMeasureFn> = OnceLock::new();
-
-pub(crate) fn register_one_leaf_measure(measure: OneLeafMeasureFn) {
-    if ONE_LEAF_MEASURE.get().is_none() {
-        ONE_LEAF_MEASURE.get_or_init(|| measure);
-    }
-}
 
 pub(crate) type DirectFlexMeasureFn =
     fn(&FlexMeasurePolicy, &DirectFlexParent<'_>, Constraints, AskHold) -> DirectFlexMeasurement;
@@ -248,7 +220,32 @@ impl LayoutBuilderState {
         parts: &Rc<LayoutParts>,
         constraints: Constraints,
     ) -> Result<MeasuredNode, NodeError> {
-        match self.run_layout_parts_measure(node_id, parts, constraints)? {
+        let runtime_state = parts.runtime_state().borrow();
+        let prev_geometry = {
+            let layout_state = parts.layout_state();
+            (layout_state.size(), layout_state.content_offset())
+        };
+        let runtime_state =
+            if !runtime_state.has_children() && !runtime_state.coordinator_chain.is_window_root() {
+                match leaf_measure::try_measure_leaf(
+                    self,
+                    (node_id, parts),
+                    runtime_state,
+                    prev_geometry,
+                    constraints,
+                ) {
+                    Ok(measured) => return Ok(measured),
+                    Err(runtime_state) => runtime_state,
+                }
+            } else {
+                runtime_state
+            };
+        match self.run_layout_parts_measure(
+            (node_id, parts),
+            runtime_state,
+            prev_geometry,
+            constraints,
+        )? {
             Some(measured) => Ok(measured),
             None => self.retry_invalidated_layout_node(node_id, constraints, Rc::clone(parts)),
         }
@@ -280,36 +277,19 @@ impl LayoutBuilderState {
         self.measure_node(node_id, constraints, CacheQuery::Reuse)
     }
 
-    // Measures the node through its modifier chain and measure policy with one
-    // borrow of `parts.runtime_state()` and stores the measurement in `parts`.
-    // `None` when the measure of a child invalidated the node.
-    #[inline]
+    // Measures a non-leaf or non-fast-path node with one borrow of
+    // `parts.runtime_state()` and stores the measurement in `parts`.
+    // Out of line so fast-path leaf nodes avoid this stack frame.
+    #[inline(never)]
     fn run_layout_parts_measure(
         self: &Rc<Self>,
-        node_id: NodeId,
-        parts: &Rc<LayoutParts>,
+        (node_id, parts): (NodeId, &Rc<LayoutParts>),
+        runtime_state: std::cell::Ref<'_, LayoutRuntimeState>,
+        prev_geometry: (Size, Point),
         constraints: Constraints,
     ) -> Result<Option<MeasuredNode>, NodeError> {
-        let runtime_state = parts.runtime_state().borrow();
         let has_children = runtime_state.has_children();
         let layout_state = parts.layout_state();
-        let prev_geometry = (layout_state.size(), layout_state.content_offset());
-        let runtime_state = if !has_children
-            && !runtime_state.coordinator_chain.is_window_root()
-            && runtime_state.coordinator_chain.may_have_single_leaf()
-        {
-            match self.try_measure_single_leaf(
-                (node_id, parts),
-                runtime_state,
-                prev_geometry,
-                constraints,
-            ) {
-                Ok(measured) => return Ok(Some(measured)),
-                Err(runtime_state) => runtime_state,
-            }
-        } else {
-            runtime_state
-        };
         let chain = runtime_state.coordinator_chain.cached_inputs();
         let child_states = if has_children {
             runtime_state.child_states()
@@ -374,83 +354,6 @@ impl LayoutBuilderState {
             constraints,
             &measurement,
         )))
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn measure_single_leaf_node(
-        &self,
-        node_id: NodeId,
-        leaf_node: &std::cell::RefCell<dyn ModifierNode>,
-        constraints: Constraints,
-        hold_request: LeafHoldRequest,
-    ) -> Option<LeafMeasure> {
-        let measure_leaf = ONE_LEAF_MEASURE.get().copied()?;
-        let borrowed = leaf_node.try_borrow().ok()?;
-        let _reading = self.context.measure_reads.reading(node_id);
-        measure_leaf(&*borrowed, constraints, hold_request)
-    }
-
-    fn try_measure_single_leaf<'a>(
-        &self,
-        (node_id, parts): (NodeId, &LayoutParts),
-        runtime_state: std::cell::Ref<'a, LayoutRuntimeState>,
-        prev_geometry: (Size, Point),
-        constraints: Constraints,
-    ) -> Result<MeasuredNode, std::cell::Ref<'a, LayoutRuntimeState>> {
-        let Some(single_leaf) = runtime_state.coordinator_chain.single_leaf() else {
-            return Err(runtime_state);
-        };
-        let hold_request = match parts.cache().hold_demand(constraints) {
-            HoldDemand::Skip => LeafHoldRequest::Skip,
-            HoldDemand::Once => LeafHoldRequest::IfUnchanged,
-            HoldDemand::Retry => LeafHoldRequest::Compute,
-        };
-        let leaf = match single_leaf {
-            super::coordinator_node::SingleLeaf::TextSlab(handle) => {
-                let Ok(borrowed) = handle.try_borrow_node() else {
-                    return Err(runtime_state);
-                };
-                let _reading = self.context.measure_reads.reading(node_id);
-                Some(borrowed.measure_text_node_in(Some(&self.context), constraints, hold_request))
-            }
-            super::coordinator_node::SingleLeaf::Node(leaf_node) => {
-                self.measure_single_leaf_node(node_id, leaf_node, constraints, hold_request)
-            }
-        };
-        let Some(leaf) = leaf else {
-            return Err(runtime_state);
-        };
-        let moved_coordinators = runtime_state
-            .coordinator_chain
-            .note_single_leaf_geometry(prev_geometry, leaf.size);
-        drop(runtime_state);
-        let layout_state = parts.layout_state();
-        layout_state.set_places_children_with_z_index(false);
-        if moved_coordinators && prev_geometry.0 == leaf.size {
-            layout_state.note_geometry_change(node_id, &self.context);
-        }
-        layout_state.set_size(Some(node_id), leaf.size, &self.context);
-        if prev_geometry.1 != Point::default() {
-            layout_state.set_content_offset(Some(node_id), Point::default());
-        }
-        let mut measured = MeasuredNode {
-            size: leaf.size,
-            offset: Point::default(),
-            alignment_lines: leaf.alignment_lines,
-            own_size: OwnSize::AsSeen,
-        };
-        self.complete_lines(node_id, parts, &mut measured);
-        parts.cache().store_held_measurement(
-            constraints,
-            &measured,
-            MeasuredHold {
-                hold: leaf.hold,
-                alone: false,
-            },
-            false,
-        );
-        Ok(measured)
     }
 
     #[inline]
@@ -715,7 +618,7 @@ impl LayoutBuilderState {
             (
                 inner.size,
                 inner.alignment_lines,
-                hold,
+                MeasuredHold::from_option(hold),
                 ignores_child_sizes,
                 outcome,
             )
@@ -736,9 +639,10 @@ impl LayoutBuilderState {
             },
             offset: chain.offset,
             own_size: OwnSize::AsSeen,
-            hold: MeasuredHold {
-                hold: measure.hold,
-                alone: entry.is_alone(),
+            hold: if entry.is_alone() {
+                measure.hold.with_alone()
+            } else {
+                measure.hold
             },
             ignores_child_sizes,
             invalidations: 0,
@@ -790,7 +694,7 @@ impl LayoutBuilderState {
             (
                 measurement.size,
                 measurement.alignment_lines,
-                hold,
+                MeasuredHold::from_option(hold),
                 ignores_child_sizes,
                 outcome,
             )
@@ -803,7 +707,7 @@ impl LayoutBuilderState {
             content_offset: Point::default(),
             offset: chain.offset,
             own_size: OwnSize::AsSeen,
-            hold: MeasuredHold { hold, alone: false },
+            hold,
             ignores_child_sizes,
             invalidations: 0,
             outcome,
@@ -982,9 +886,7 @@ fn measure_through_general_chain(
                     size,
                     prev_geometry,
                 );
-                if held.hold.is_some()
-                    || !std::mem::take(&mut first)
-                    || hold_demand != HoldDemand::Retry
+                if held.is_some() || !std::mem::take(&mut first) || hold_demand != HoldDemand::Retry
                 {
                     break held;
                 }

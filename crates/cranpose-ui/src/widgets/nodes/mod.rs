@@ -21,8 +21,9 @@ pub(crate) use layout_node_registry::LayoutNodeRegistryState;
 pub(crate) use layout_parts::LayoutParts;
 pub use layout_state::LayoutState;
 pub(crate) use layout_state::{ChildPlacement, PlacementPass};
+pub(crate) use measurement_words::MeasuredHold;
 pub(crate) use node_cache::{
-    HoldDemand, HoldUse, IntrinsicCache, KeptOrLeaf, MeasuredHold, NodeCache, WatchedHold,
+    HoldDemand, HoldUse, IntrinsicCache, KeptOrLeaf, NodeCache, WatchedHold,
 };
 pub(crate) use node_children::NodeChildren;
 pub use node_children::{ChildIdIter, ChildIds};

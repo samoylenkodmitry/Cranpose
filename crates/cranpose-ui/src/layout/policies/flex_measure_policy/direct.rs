@@ -17,7 +17,7 @@ use crate::{
         modifier_chain_measure::Outcome,
     },
     modifier::{Point, Size},
-    widgets::nodes::LayoutParts,
+    widgets::nodes::{LayoutParts, MeasuredHold},
 };
 
 pub(crate) struct DirectFlexParent<'a> {
@@ -31,7 +31,7 @@ pub(crate) struct DirectFlexParent<'a> {
 
 pub(crate) struct DirectFlexMeasurement {
     pub(in crate::layout) size: Size,
-    pub(in crate::layout) hold: Option<ConstraintsHold>,
+    pub(in crate::layout) hold: MeasuredHold,
     pub(in crate::layout) outcome: Outcome,
 }
 
@@ -53,6 +53,26 @@ impl DirectFlexParent<'_> {
         };
         Placeable::value(size.width, size.height, parts.record().child_id())
             .with_alignment_lines_from(lines_of_node)
+    }
+
+    #[inline]
+    fn measure_child_size(
+        &self,
+        parts: &Rc<LayoutParts>,
+        constraints: Constraints,
+    ) -> (NodeId, Size) {
+        let Some(size) = parts.measure_cached(self.pass, ChildPass::Measure, constraints) else {
+            let placeable =
+                ChildMeasurableList::unmeasured_child(self.pass, parts, ChildPass::Measure);
+            return (
+                placeable.node_id(),
+                Size {
+                    width: placeable.width(),
+                    height: placeable.height(),
+                },
+            );
+        };
+        (NodeId::default(), size)
     }
 
     #[inline]
@@ -179,6 +199,17 @@ pub(super) trait FlexSource: Copy {
         Some(self.flex_parent_data(index))
     }
     fn measure(self, index: usize, constraints: Constraints) -> Placeable;
+    #[inline]
+    fn measure_size(self, index: usize, constraints: Constraints) -> (NodeId, Size) {
+        let placeable = self.measure(index, constraints);
+        (
+            placeable.node_id(),
+            Size {
+                width: placeable.width(),
+                height: placeable.height(),
+            },
+        )
+    }
     fn measured_hold(self, index: usize) -> Option<(Size, ConstraintsHold)>;
     #[inline]
     fn measured_max_ranges(self, index: usize) -> Option<(BoundRange, BoundRange)> {
@@ -230,6 +261,12 @@ impl<'a, C: DirectFlexChildren<'a>> FlexSource for DirectFlexCursor<'a, C> {
     fn measure(self, index: usize, constraints: Constraints) -> Placeable {
         self.direct
             .measure_child_parts(self.children.child(index), constraints)
+    }
+
+    #[inline]
+    fn measure_size(self, index: usize, constraints: Constraints) -> (NodeId, Size) {
+        self.direct
+            .measure_child_size(self.children.child(index), constraints)
     }
 
     #[inline]
@@ -312,7 +349,7 @@ impl FlexMeasurePolicy {
         constraints: Constraints,
         ask_hold: AskHold,
     ) -> DirectFlexMeasurement {
-        let mut hold = None;
+        let mut hold = MeasuredHold::None;
         let hold_slot = (ask_hold == AskHold::Compute).then_some(&mut hold);
         #[cfg(target_os = "espidf")]
         let (measurement, outcome) = {
