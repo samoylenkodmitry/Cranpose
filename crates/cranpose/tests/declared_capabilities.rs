@@ -26,6 +26,7 @@ constants!(
     Billing BILLING,
     BodyTracking BODY_TRACKING,
     Camera CAMERA,
+    Contacts CONTACTS,
     ControllerModels CONTROLLER_MODELS,
     DeviceAuth DEVICE_AUTH,
     DeviceMotion DEVICE_MOTION,
