@@ -10,8 +10,9 @@ use std::{
 
 use cranpose_testing::create_headless_robot_test;
 use cranpose_ui::{
-    Axis, Box, BoxSpec, Column, ColumnSpec, Modifier, NestedScroll, NestedScrollConnection,
-    NestedScrollSource, ScrollState, Size,
+    Axis, Box, BoxSpec, Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
+    Modifier, NestedScroll, NestedScrollConnection, NestedScrollSource, ScrollState, Size,
+    rememberLazyListState,
 };
 
 /// Takes `pre` of every move before the column, everything the column
@@ -199,5 +200,75 @@ fn a_jump_from_the_container_during_a_fling_stops_the_fling() {
     assert!(
         !screen.scroll.is_scroll_in_progress(),
         "nothing moves the column"
+    );
+}
+
+#[test]
+fn short_lazy_column_forwards_downward_pull_and_release_to_nested_scroll() {
+    let container = Rc::new(Container {
+        post: true,
+        fling: true,
+        ..Container::default()
+    });
+    let pre_fling_seen = Rc::new(Cell::new(false));
+    struct ShortPull {
+        inner: Rc<Container>,
+        released: Rc<Cell<bool>>,
+    }
+    impl NestedScrollConnection for ShortPull {
+        fn on_post_scroll(
+            &self,
+            axis: Axis,
+            consumed: f32,
+            available: f32,
+            source: NestedScrollSource,
+        ) -> f32 {
+            if axis != Axis::Vertical || available <= 0.0 {
+                return 0.0;
+            }
+            self.inner.on_post_scroll(axis, consumed, available, source)
+        }
+
+        fn on_pre_fling(&self, axis: Axis, velocity: f32) -> f32 {
+            if axis == Axis::Vertical && self.inner.took_after.get() > 0.0 {
+                self.released.set(true);
+            }
+            self.inner.on_pre_fling(axis, velocity)
+        }
+    }
+    let conn: Rc<dyn NestedScrollConnection> = Rc::new(ShortPull {
+        inner: Rc::clone(&container),
+        released: Rc::clone(&pre_fling_seen),
+    });
+    let mut robot = create_headless_robot_test(200, 400, move || {
+        let list = rememberLazyListState();
+        NestedScroll(Rc::clone(&conn), move || {
+            LazyColumn(
+                Modifier::empty().fill_max_size(),
+                list,
+                LazyColumnSpec::default(),
+                |scope| {
+                    scope.items(LazyItems::new(2), |_| {
+                        Box(
+                            Modifier::empty().size(Size::new(200.0, 40.0)),
+                            BoxSpec::default(),
+                            || {},
+                        );
+                    });
+                },
+            );
+        });
+    });
+
+    // Dragging down on a 2-item list (80dp inside 400dp viewport) still reaches NestedScroll.
+    robot.drag(100.0, 60.0, 100.0, 200.0);
+    let took = container.took_after.get();
+    assert!(
+        took > 60.0,
+        "short LazyColumn must still forward downward pull to NestedScroll: {took}"
+    );
+    assert!(
+        pre_fling_seen.get(),
+        "short LazyColumn must invoke on_pre_fling when the pull releases"
     );
 }

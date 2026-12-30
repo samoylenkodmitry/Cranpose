@@ -236,11 +236,15 @@ impl ScrollGestureDetector {
         let overscroll = self.overscroll.clone();
         let target_consumed = Cell::new(0.0);
         let before_overscroll = overscroll.offset();
-        overscroll.apply_to_scroll(delta, |delta| {
-            let consumed = self.scroll_target.apply_delta(delta);
-            target_consumed.set(consumed);
-            consumed
-        });
+        if self.scroll_target.can_overscroll() {
+            overscroll.apply_to_scroll(delta, |delta| {
+                let consumed = self.scroll_target.apply_delta(delta);
+                target_consumed.set(consumed);
+                consumed
+            });
+        } else {
+            target_consumed.set(self.scroll_target.apply_delta(delta));
+        }
         self.scroll_target.invalidate();
         let consumed = target_consumed.get().abs() > 0.001
             || (overscroll.offset() - before_overscroll).abs() > 0.001;
@@ -285,8 +289,11 @@ impl ScrollGestureDetector {
 
         self.motion_context.activate_for_current_frame();
         let overscroll = self.overscroll.clone();
-        let consumed =
-            overscroll.apply_to_scroll(delta, |delta| self.scroll_target.apply_wheel_delta(delta));
+        let consumed = if self.scroll_target.can_overscroll() {
+            overscroll.apply_to_scroll(delta, |delta| self.scroll_target.apply_wheel_delta(delta))
+        } else {
+            self.scroll_target.apply_wheel_delta(delta)
+        };
         let overscroll_active = self.overscroll.offset().abs() > 0.001;
         if consumed.abs() > 0.001 {
             self.scroll_target.invalidate();
