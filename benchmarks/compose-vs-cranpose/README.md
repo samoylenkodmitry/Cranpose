@@ -594,10 +594,10 @@ programs, which DevTools' cache clearing and `pm trim-caches` leave. The
 pages are served cacheable, so a second start reads its files, and Chrome the
 code it compiled from them, from the browser's cache, as a site's second visit
 does. Each leg records the app's frame rate and CPU per frame, its
-PSS and the part of it GPU buffers hold (GL and EGL mtrack), and the mean
-clocks of the big cores and the GPU. `--install DIR` first installs each app's
-`APP.apk` from DIR and compiles every app's Java with `speed`, as the Compose
-app's best case.
+PSS and the part of it GPU buffers hold (GL and EGL mtrack), each the mean of
+six readings, and the mean clocks of the big cores and the GPU. `--install DIR`
+first installs each app's `APP.apk` from DIR and compiles every app's Java with
+`speed`, as the Compose app's best case.
 
 ```bash
 python3 benchmarks/compose-vs-cranpose/frameworks.py --serial SERIAL --output OUTPUT
@@ -771,7 +771,11 @@ the launch command. The report reads:
   for GPU load. The clock files are the Kirin 980's. Elsewhere only the GPU
   clock is read, from the Mali node `/sys/class/misc/mali0/device/cur_freq`
   (the Pixel 9 Pro's, in kHz), each sample.
-- **Also:** `dumpsys meminfo` after the window, and `gfxinfo` for Compose only
+- **Memory:** the mean of six `dumpsys meminfo` readings after the window, while
+  the app still draws. The Mali driver counts a screen image (9 MB on the Mate)
+  as the app's only while the GPU works on it, so a single reading of one app
+  jumps between two values.
+- **Also:** `gfxinfo` for Compose only
   (HWUI does not see Cranpose's Vulkan surface).
 
 Each scenario runs A B A B, then B A B A. With no cooling pauses, heat and any

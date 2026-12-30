@@ -26,12 +26,21 @@ type CorrectionTable = [u8; 256];
 pub struct TextLuminance(u8);
 
 impl TextLuminance {
-    /// The class of text drawn in `color`; alpha does not affect it.
-    pub fn of_color(color: Color) -> Self {
-        let channel = |value: f32| u32::from(unit_to_u8(value));
-        let luminance =
-            (channel(color.0) * 54 + channel(color.1) * 183 + channel(color.2) * 19) >> 8;
+    /// The class of text drawn in 8-bit sRGB channels `[r, g, b]`.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn of_srgb([r, g, b]: [u8; 3]) -> Self {
+        let luminance = (u32::from(r) * 54 + u32::from(g) * 183 + u32::from(b) * 19) >> 8;
         Self((luminance >> (8 - LUMINANCE_BITS)) as u8)
+    }
+
+    /// The class of text drawn in `color`; alpha does not affect it.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn of_color(color: Color) -> Self {
+        Self::of_srgb([
+            unit_to_u8(color.0),
+            unit_to_u8(color.1),
+            unit_to_u8(color.2),
+        ])
     }
 
     /// The class of text painted with `brush`. Skia corrects text a shader

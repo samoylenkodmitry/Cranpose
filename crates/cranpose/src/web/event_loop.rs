@@ -295,8 +295,6 @@ fn make_reshape(ctx: ReshapeContext) -> ReshapeFn {
         if unchanged && requested.is_none() {
             return;
         }
-        canvas.set_width(buffer_width);
-        canvas.set_height(buffer_height);
         {
             let mut app_mut = app.borrow_mut();
             match &target {
@@ -315,6 +313,8 @@ fn make_reshape(ctx: ReshapeContext) -> ReshapeFn {
                 }
                 #[cfg(feature = "renderer-pixels")]
                 WebReshapeTarget::Pixels(presenter) => {
+                    canvas.set_width(buffer_width);
+                    canvas.set_height(buffer_height);
                     presenter.resize(buffer_width, buffer_height, render_scale as f32);
                 }
             }

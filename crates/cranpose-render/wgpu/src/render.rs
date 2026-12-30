@@ -335,7 +335,7 @@ pub(crate) struct GpuRenderer {
     renderer_epoch: u64,
     #[cfg(not(target_arch = "wasm32"))]
     display_format: wgpu::TextureFormat,
-    composition_target: Option<CompositionTarget>,
+    composition_target: crate::idle_pool::IdlePool<CompositionTarget>,
     output_converter: OutputConverter,
     screenshot_converter: OutputConverter,
     pub(crate) pipelines: RendererPipelines,
@@ -505,7 +505,7 @@ impl GpuRenderer {
             renderer_epoch: init.renderer_epoch,
             #[cfg(not(target_arch = "wasm32"))]
             display_format,
-            composition_target: None,
+            composition_target: crate::idle_pool::IdlePool::default(),
             output_converter,
             screenshot_converter,
             pipelines: RendererPipelines {
@@ -650,7 +650,7 @@ impl GpuRenderer {
     }
 
     fn take_composition_target(&mut self, width: u32, height: u32) -> CompositionTarget {
-        if let Some(target) = self.composition_target.take()
+        if let Some(target) = self.composition_target.take(|_| true)
             && target.target.width == width
             && target.target.height == height
         {
@@ -759,9 +759,7 @@ impl GpuRenderer {
         self.pipelines
             .compiler
             .finish_frame(frame_guard, outcome.as_ref().ok());
-        if let Some(composition) = frame_root.into_composition() {
-            self.composition_target = Some(composition);
-        }
+        self.keep_composition_target(frame_root.into_composition());
         let after_graph = render_start.map(|_| Instant::now());
         if self.effect_renderer.take_skipped_draw() {
             self.pipelines.note_skipped_composite(&self.frame_stats);
@@ -1272,18 +1270,18 @@ impl GpuRenderer {
                     }
                     pass.draw(0..GLYPH_QUAD_CORNERS, instances);
                 }
-                GlyphDrawStep::Retained { run, viewport, .. } => {
-                    let RunViewport::Placed(retained_slot) = viewport else {
+                GlyphDrawStep::Retained(step) => {
+                    let RunViewport::Placed(retained_slot) = step.viewport else {
                         return Err("a retained glyph run drawn outside a placed batch".to_string());
                     };
                     shared_bound = None;
                     self.viewport_uniforms.bind(pass, retained_slot)?;
-                    let instances = run.span.instance_buffer();
-                    if bound_run_instances != Some(instances) {
-                        pass.set_vertex_buffer(0, instances.slice(..));
-                        bound_run_instances = Some(instances);
+                    let buf = step.run.span.instance_buffer();
+                    if bound_run_instances != Some(buf) {
+                        pass.set_vertex_buffer(0, buf.slice(..));
+                        bound_run_instances = Some(buf);
                     }
-                    pass.draw(0..GLYPH_QUAD_CORNERS, run.span.instances());
+                    pass.draw(0..GLYPH_QUAD_CORNERS, step.instances);
                 }
             }
         }
@@ -1439,6 +1437,8 @@ mod image_textures;
 pub(crate) use image_textures::ImageTextures;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use image_textures::SharedImageTextures;
+mod glyph_cut;
+mod paragraph_glyph_cache;
 mod text_glyph_cache;
 mod text_image_cache;
 mod text_item_cache;
@@ -1497,12 +1497,11 @@ use text_glyph_cache::{
 };
 
 #[cfg(test)]
+#[path = "tests/frame_clear_tests.rs"]
+mod frame_clear_tests;
+#[cfg(test)]
 #[path = "tests/render_retained_glyph_tests.rs"]
 mod retained_glyph_tests;
 #[cfg(test)]
 #[path = "tests/render_text_bounds_tests.rs"]
 mod text_bounds_tests;
-
-#[cfg(test)]
-#[path = "tests/frame_clear_tests.rs"]
-mod frame_clear_tests;

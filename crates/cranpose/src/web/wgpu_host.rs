@@ -57,13 +57,13 @@ pub(super) async fn start(
     let instance = wgpu::Instance::new(descriptor);
 
     let (buffer_width, buffer_height) = metrics.buffer;
-    // Sized before its context exists, the canvas gets its drawing buffer
-    // at this size; sized after, WebGL makes it again, and waits for every
-    // program the page's snippet links (`first_screen_glsl`).
-    if canvas.width() != buffer_width {
+    // Sized before its context exists, the canvas gets its drawing buffer at
+    // this size. A canvas whose context links the page's first programs already
+    // keeps its size until the first frame begins: another one waits for every
+    // link before it, and the browser may still move its toolbar, and so the
+    // height of the page, after the snippet sized the canvas.
+    if !super::first_screen_glsl::links() {
         canvas.set_width(buffer_width);
-    }
-    if canvas.height() != buffer_height {
         canvas.set_height(buffer_height);
     }
     let surface = instance

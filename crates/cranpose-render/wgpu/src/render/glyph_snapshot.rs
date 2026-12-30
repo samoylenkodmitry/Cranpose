@@ -3,14 +3,14 @@ use cranpose_render_common::{
     text_atlas::{DrawAtlasGlyphs, draw_plain_solid_text},
     text_mask_gamma::TextLuminance,
 };
-use cranpose_text::{FontHinting, GlyphId, Typeface};
+use cranpose_text::{FontHinting, GlyphId, PlainRunGlyphs, Typeface};
 use cranpose_ui_graphics::{Color, Rect};
 
 use super::{
     GlyphInstance, GlyphQuads, GlyphRunBounds, RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TargetRect,
     ViewportUniformParams, glyph_cut_edges,
     glyph_draws::unclipped_glyph_bounds,
-    glyph_instance::{AtlasTexels, GlyphColor},
+    glyph_instance::GlyphColor,
     glyph_table::{GLYPH_TABLE_SLOTS_WORDS, GlyphStyle, GlyphStyleKey, GlyphTable},
     text_glyph_cache::{
         RunCut, cut_run_in_place, reach_within_viewport_and_clip, text_draw_scissor, within_edges,
@@ -25,7 +25,6 @@ use crate::scene::TextDraw;
 #[derive(Clone, Copy)]
 pub(crate) struct GlyphTableSnapshot<'a> {
     pub(super) table: &'a GlyphTable,
-    pub(super) atlas_texels: AtlasTexels,
     pub(super) hinting: FontHinting,
 }
 
@@ -49,28 +48,11 @@ struct SnapshotStyle {
 
 struct SnapshotGlyphWriter<'a> {
     table: &'a GlyphTable,
-    atlas_texels: AtlasTexels,
     quads: &'a mut Vec<GlyphInstance>,
     used_slots: &'a mut [u64; GLYPH_TABLE_SLOTS_WORDS],
     origin: [f32; 2],
     bounds: GlyphRunBounds,
-    mru_luminance: Option<([u32; 3], TextLuminance)>,
     missed: bool,
-}
-
-impl SnapshotGlyphWriter<'_> {
-    #[inline]
-    fn luminance(&mut self, color: Color) -> TextLuminance {
-        let rgb = [color.0.to_bits(), color.1.to_bits(), color.2.to_bits()];
-        if let Some((held, luminance)) = self.mru_luminance
-            && held == rgb
-        {
-            return luminance;
-        }
-        let luminance = TextLuminance::of_color(color);
-        self.mru_luminance = Some((rgb, luminance));
-        luminance
-    }
 }
 
 impl DrawAtlasGlyphs for SnapshotGlyphWriter<'_> {
@@ -78,18 +60,16 @@ impl DrawAtlasGlyphs for SnapshotGlyphWriter<'_> {
 
     #[inline]
     fn style(&mut self, masks: GlyphMaskKey, color: Color) -> SnapshotStyle {
+        let color = GlyphColor::of(color);
         let key = GlyphStyleKey {
             masks,
-            luminance: self.luminance(color),
+            luminance: TextLuminance::of_srgb(color.rgb()),
         };
         let number = self.table.lookup_style(key);
         if number.is_none() {
             self.missed = true;
         }
-        SnapshotStyle {
-            number,
-            color: GlyphColor::of(color),
-        }
+        SnapshotStyle { number, color }
     }
 
     #[inline]
@@ -112,12 +92,40 @@ impl DrawAtlasGlyphs for SnapshotGlyphWriter<'_> {
             return;
         };
         self.used_slots[slot_index >> 6] |= 1u64 << (slot_index & 63);
-        if let Some((pos, quad)) =
-            place.to_quad([at.0, at.1], self.origin, self.atlas_texels, style.color)
-        {
-            self.bounds.add(pos, place.ink);
-            self.quads.push(quad);
+        if !place.is_empty() {
+            let (min, max) = place.ink_box([at.0, at.1]);
+            self.bounds.add_box(min, max);
+            self.quads
+                .push(place.instance([at.0, at.1], self.origin, style.color));
         }
+    }
+
+    #[inline]
+    fn draw_plain_run(
+        &mut self,
+        style: &SnapshotStyle,
+        _typeface: &Typeface,
+        glyphs: PlainRunGlyphs<'_>,
+        scale: f32,
+        y: i32,
+    ) -> bool {
+        if self.missed || style.color.is_transparent() {
+            return true;
+        }
+        let Some(number) = style.number else {
+            self.missed = true;
+            return true;
+        };
+        if !self.table.try_write_plain_run(
+            (number, style.color),
+            (glyphs, scale, y),
+            self.origin,
+            (self.quads, &mut self.bounds),
+            |index| self.used_slots[index >> 6] |= 1u64 << (index & 63),
+        ) {
+            self.missed = true;
+        }
+        true
     }
 }
 
@@ -142,7 +150,7 @@ impl GlyphTableSnapshot<'_> {
         }
         // The reach goes past the ink, so a text that fills its clip reaches
         // over it: the glyphs written below tell whether the clip cuts any.
-        let scissor = if reach_within_viewport_and_clip(text_draw, reach, viewport, root_scale) {
+        let scissor = if reach_within_viewport_and_clip(text_draw, reach, &viewport, root_scale) {
             None
         } else {
             let shown = shown_part(text_draw, reach, (viewport, root_scale));
@@ -155,12 +163,10 @@ impl GlyphTableSnapshot<'_> {
         let start = quads.len();
         let mut writer = SnapshotGlyphWriter {
             table: self.table,
-            atlas_texels: self.atlas_texels,
             quads,
             used_slots,
             origin,
             bounds: GlyphRunBounds::EMPTY,
-            mru_luminance: None,
             missed: false,
         };
         let request = text_draw.raster_request(raster_rect, text_scale);
@@ -212,7 +218,7 @@ fn shown_part(
     reach: Rect,
     (viewport, root_scale): (ViewportUniformParams, f32),
 ) -> Option<TargetRect> {
-    text_draw_scissor(text_draw, reach, root_scale, viewport)
+    text_draw_scissor(text_draw, reach, root_scale, &viewport)
 }
 
 // Leaves of the glyphs in `quads` from `start` on, which cover `bounds` at
@@ -227,7 +233,7 @@ fn cut_to_clip(
     (quads, start): (&mut Vec<GlyphInstance>, usize),
 ) -> Option<TargetRect> {
     let clip = text_draw.clip();
-    let edges = glyph_cut_edges(clip, scissor, viewport, root_scale);
+    let edges = glyph_cut_edges(clip, scissor, &viewport, root_scale);
     let covered = bounds.at([raster_rect.x, raster_rect.y]);
     if within_edges(covered, edges)
         && bounds.within_viewport(raster_rect, clip, viewport, root_scale)

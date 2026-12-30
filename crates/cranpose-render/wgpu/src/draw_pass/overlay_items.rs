@@ -247,7 +247,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         self.finish_tail_glyph_batch(run.binding, scratch);
         let glyph_start = scratch.glyph_cmds.len();
         let instance_start = scratch.glyph_instances.plain.len();
-        let viewport = self.text_viewport(renderer, run);
+        let viewport = &run.viewport;
         let merge_from = if run.slot.is_none() && viewport.transform.is_identity() {
             self.held
                 .front_merge_start(glyph_start)
@@ -265,8 +265,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             &mut sink,
             &mut parts.upload,
         );
-        if let Some(bounds) = sink.merged_bounds {
-            self.held.hold_merged_front(bounds);
+        if let Some((xy, wh)) = sink.merged_packed() {
+            self.held.hold_merged_front_packed(xy, wh);
             return Ok(());
         }
         scratch.place_glyphs((instance_start, glyph_start), run);

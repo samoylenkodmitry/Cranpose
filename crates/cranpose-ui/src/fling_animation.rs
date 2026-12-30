@@ -44,7 +44,6 @@ fn schedule_next_frame<F, G>(
     };
     let state_for_closure = Rc::clone(&state);
     let frame_clock_for_closure = frame_clock.clone();
-    let on_end = RefCell::new(Some(on_end));
 
     let registration = frame_clock.with_frame_nanos(move |frame_time_nanos| {
         let Some((delta, is_finished)) = state_for_closure
@@ -77,16 +76,14 @@ fn schedule_next_frame<F, G>(
         }
 
         if !is_finished && !boundary_hit {
-            if let Some(on_end_fn) = on_end.borrow_mut().take() {
-                schedule_next_frame(
-                    Rc::clone(&state_for_closure),
-                    frame_clock_for_closure.clone(),
-                    on_scroll,
-                    on_end_fn,
-                );
-            }
-        } else if let Some(end_fn) = on_end.borrow_mut().take() {
-            end_fn();
+            schedule_next_frame(
+                state_for_closure,
+                frame_clock_for_closure,
+                on_scroll,
+                on_end,
+            );
+        } else {
+            on_end();
         }
     });
 
@@ -482,7 +479,6 @@ fn schedule_next_settle_frame<F, G>(
     };
     let state_for_closure = Rc::clone(&state);
     let frame_clock_for_closure = frame_clock.clone();
-    let on_end = RefCell::new(Some(on_end));
 
     let registration = frame_clock.with_frame_nanos(move |frame_time_nanos| {
         let Some((delta, is_finished)) = state_for_closure
@@ -517,16 +513,14 @@ fn schedule_next_settle_frame<F, G>(
         }
 
         if !is_finished && !boundary_hit {
-            if let Some(on_end_fn) = on_end.borrow_mut().take() {
-                schedule_next_settle_frame(
-                    Rc::clone(&state_for_closure),
-                    frame_clock_for_closure.clone(),
-                    on_scroll,
-                    on_end_fn,
-                );
-            }
-        } else if let Some(end_fn) = on_end.borrow_mut().take() {
-            end_fn(SettleEnd {
+            schedule_next_settle_frame(
+                state_for_closure,
+                frame_clock_for_closure,
+                on_scroll,
+                on_end,
+            );
+        } else {
+            on_end(SettleEnd {
                 velocity,
                 hit_boundary: boundary_hit,
             });

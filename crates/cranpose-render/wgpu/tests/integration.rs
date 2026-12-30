@@ -36,6 +36,7 @@ mod clipped_text_batching;
 mod coalesced_render_passes;
 mod compile_rules;
 mod conditional_overlay_cache;
+mod covered_draws;
 mod device_error_survival;
 mod device_limits;
 mod dialog_capsules;

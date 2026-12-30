@@ -536,9 +536,7 @@ impl GpuRenderer {
         if let Some(plan) = plan {
             plan.recycle(&mut self.damage.pool);
         }
-        if let Some(composition) = frame_root.into_composition() {
-            self.composition_target = Some(composition);
-        }
+        self.keep_composition_target(frame_root.into_composition());
         Self::cancel_packet(packet, CancelReason::NeedsWhole, returns);
     }
 
@@ -594,7 +592,8 @@ impl GpuRenderer {
 
     fn presented_keeps_stand_ins(&self) -> bool {
         self.composition_target
-            .as_ref()
+            .iter()
+            .next()
             .and_then(|target| target.kept.as_ref())
             .is_some_and(Held::keeps_stand_ins)
             || self.damage.swapchain.presented_keeps_stand_ins()
@@ -684,7 +683,8 @@ impl GpuRenderer {
         let keepers = Keepers {
             composition: self
                 .composition_target
-                .as_mut()
+                .iter_mut()
+                .next()
                 .map(|target| &mut target.kept),
             swapchain: &mut self.damage.swapchain,
             cleared: &mut self.damage.cleared,
@@ -701,7 +701,7 @@ impl GpuRenderer {
         if !self.damage.cleared.copied {
             return;
         }
-        match self.composition_target.take() {
+        match self.composition_target.take(|_| true) {
             Some(mut composition) => self
                 .damage
                 .cleared
@@ -716,7 +716,7 @@ impl GpuRenderer {
     #[cfg(target_arch = "wasm32")]
     pub(super) fn invalidate_kept_damage(&mut self) {
         self.release_kept_copy();
-        if let Some(composition) = self.composition_target.as_mut() {
+        for composition in self.composition_target.iter_mut() {
             self.damage.pool.give_held(composition.kept.take());
         }
         self.damage.pool.give_held(self.damage.cleared.kept.take());
@@ -727,7 +727,7 @@ impl GpuRenderer {
     // warns of memory pressure.
     pub(crate) fn release_idle_memory(&mut self, all: bool) {
         self.release_kept_copy();
-        self.composition_target = None;
+        self.composition_target.clear();
         self.deferred_offscreen_releases.clear();
         self.effect_renderer.clear_offscreen_pool();
         self.surface_atlases.clear();

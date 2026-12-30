@@ -452,6 +452,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return Ok(());
         }
         let below = target.drawn_below(first_z);
+        if pass.page.texture.is_webgl_canvas() {
+            // The canvas can be copied and not sampled, so nothing may wait to draw on it.
+            self.flush_page(pass, below)?;
+            self.reuse_drawn(pass);
+        }
         let copy = self.capture(pass, below, backdrop, "Scene Glass Backdrop")?;
         self.encode_steps(
             (pass, target, shadow),
@@ -502,7 +507,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
         let mut drew = 0_u8;
         let depth = target.depth_for_pass(|| self.renderer.depth_targets.note_host_written());
-        let resolved = self.scene_resolved(target);
+        let own = self.scene_texture(target);
         let samples = target.samples;
         let renderer = &*self.renderer;
         let soft_plans = if shadow.uses_prepass() {
@@ -526,7 +531,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 &effects.effect_linear_sampler,
             )
         });
-        let colour = target.colour(resolved.as_deref());
+        let colour = target.colour(own.as_deref());
         let mut render_pass = self
             .recorder
             .begin_scene_pass("Scene Surfaces", colour, depth);
@@ -556,7 +561,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
         drop(render_pass);
         self.recorder.record_pass();
-        pass.pending.extend(target.composite(resolved));
+        pass.pending.extend(target.composite(own));
         Some(drew)
     }
 

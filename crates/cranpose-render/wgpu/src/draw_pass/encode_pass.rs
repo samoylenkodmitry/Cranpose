@@ -264,23 +264,24 @@ impl GpuRenderer {
         while draw_result.is_ok() && !rest.is_empty() {
             let part;
             (part, rest) = rest.split_at(self.part_len(rest, scratch, part_quads));
-            let mut pass = self.begin_scene_pass(recorder, label, target, load_op, depth);
-            load_op = wgpu::LoadOp::Load;
-            let mut tracked = TrackedPass::new(&mut pass, frame.size, bounds);
-            if part.as_ptr() == batches.as_ptr() {
-                self.effect_renderer
-                    .anv_fast_clear
-                    .draw_pre_clear(&mut tracked, &pre_clear);
+            {
+                // The block ends the pass where it lies: `drop` would move it first.
+                let mut pass = self.begin_scene_pass(recorder, label, target, load_op, depth);
+                let mut tracked = TrackedPass::new(&mut pass, frame.size, bounds);
+                if part.as_ptr() == batches.as_ptr() {
+                    self.effect_renderer
+                        .anv_fast_clear
+                        .draw_pre_clear(&mut tracked, &pre_clear);
+                }
+                draw_result = self.draw_batches(
+                    &mut tracked,
+                    frame,
+                    (part, segments),
+                    PassCmds::from_scratch(scratch),
+                    (buffers, &scratch.pending_retained),
+                );
             }
-            draw_result = self.draw_batches(
-                &mut tracked,
-                frame,
-                (part, segments),
-                PassCmds::from_scratch(scratch),
-                (buffers, &scratch.pending_retained),
-            );
-            drop(tracked);
-            drop(pass);
+            load_op = wgpu::LoadOp::Load;
             recorder.record_pass();
         }
         self.effect_renderer

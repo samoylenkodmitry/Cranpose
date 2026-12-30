@@ -323,6 +323,9 @@ impl PipelineLanding {
         renderer.set_atlas_viewport_bounds(Some(target.atlas_viewport_bounds));
         renderer.init_gpu(target.target.clone());
         renderer.begin_first_picture();
+        if self.recording.get() {
+            renderer.settle_first_screen();
+        }
     }
 
     // Hands the landing the device that replaced a lost one. The first

@@ -6,7 +6,8 @@ use cranpose_ui_graphics::{Rect, whole};
 use super::PlainGlyphChunks;
 use super::{
     CachedGpuTextGlyphRun, GlyphInstance, RendererPipelines, TargetRect, TurnedGlyph,
-    ViewportUniformParams, ViewportUniforms, confined_scissor,
+    ViewportUniformParams, ViewportUniforms, confined_scissor, glyph_atlas::TextGlyphAtlas,
+    text_resources::TextResources,
 };
 use crate::{
     frame_graph::{BufferUpload, UploadAllocatorSpec},
@@ -80,7 +81,7 @@ pub(super) fn unclipped_glyph_bounds(covered: [f32; 4], offset: [f32; 2]) -> Tar
 pub(super) fn shared_glyph_clip(
     extent: GlyphExtent,
     scissor: TargetRect,
-    viewport: ViewportUniformParams,
+    viewport: &ViewportUniformParams,
 ) -> (Option<TargetRect>, TargetRect) {
     let GlyphExtent {
         left,
@@ -359,7 +360,7 @@ pub(super) fn glyph_clip_edges(clip: Rect, root_scale: f32) -> [f32; 4] {
 pub(super) fn glyph_cut_edges(
     clip: Option<Rect>,
     scissor: TargetRect,
-    viewport: ViewportUniformParams,
+    viewport: &ViewportUniformParams,
     root_scale: f32,
 ) -> Option<[f32; 4]> {
     if !viewport.transform.is_identity() {
@@ -462,12 +463,11 @@ enum GlyphDrawSource {
     Shared {
         instance_start: u32,
         instance_count: u32,
-        quads: GlyphQuads,
     },
     Retained {
         run: Rc<CachedGpuTextGlyphRun>,
+        instances: std::ops::Range<u32>,
         viewport: RunViewport,
-        aligned: bool,
     },
 }
 
@@ -491,6 +491,9 @@ pub(crate) struct GlyphDrawCmd {
     scissor: Option<(u32, u32, u32, u32)>,
     /// Target pixels the draw can touch, for ordering it against others.
     bounds: (u32, u32, u32, u32),
+    // The quad pipeline the draw selects; kept in the trailing alignment
+    // padding so `GlyphDrawCmd` does not grow for retained slice ranges.
+    quads: GlyphQuads,
 }
 
 /// One draw of a glyph batch: a stretch of shared quads, or a retained run.
@@ -500,14 +503,17 @@ pub(crate) struct GlyphDraw<'a> {
     pub(crate) step: GlyphDrawStep<'a>,
 }
 
+pub(crate) struct RetainedGlyphStep<'a> {
+    pub(crate) run: &'a CachedGpuTextGlyphRun,
+    pub(crate) instances: std::ops::Range<u32>,
+    pub(crate) viewport: RunViewport,
+    quads: GlyphQuads,
+}
+
 pub(crate) enum GlyphDrawStep<'a> {
     /// A stretch of the shared instances of one kind.
     Shared(std::ops::Range<u32>, GlyphQuads),
-    Retained {
-        run: &'a CachedGpuTextGlyphRun,
-        viewport: RunViewport,
-        aligned: bool,
-    },
+    Retained(RetainedGlyphStep<'a>),
 }
 
 impl GlyphDrawStep<'_> {
@@ -515,9 +521,7 @@ impl GlyphDrawStep<'_> {
     // pixels.
     pub(super) fn quads(&self) -> GlyphQuads {
         match *self {
-            Self::Shared(_, quads) => quads,
-            Self::Retained { aligned: true, .. } => GlyphQuads::Aligned,
-            Self::Retained { .. } => GlyphQuads::Plain,
+            Self::Shared(_, quads) | Self::Retained(RetainedGlyphStep { quads, .. }) => quads,
         }
     }
 }
@@ -544,17 +548,17 @@ impl<'a> Iterator for GlyphDraws<'a> {
         let step = match &first.source {
             GlyphDrawSource::Retained {
                 run,
+                instances,
                 viewport,
-                aligned,
-            } => GlyphDrawStep::Retained {
+            } => GlyphDrawStep::Retained(RetainedGlyphStep {
                 run,
+                instances: instances.clone(),
                 viewport: *viewport,
-                aligned: *aligned,
-            },
+                quads: first.quads,
+            }),
             GlyphDrawSource::Shared {
                 instance_start,
                 instance_count,
-                quads,
             } => {
                 let mut end = instance_start + instance_count;
                 while let Some((next, rest)) = self.cmds.split_first() {
@@ -562,9 +566,8 @@ impl<'a> Iterator for GlyphDraws<'a> {
                         GlyphDrawSource::Shared {
                             instance_start,
                             instance_count,
-                            quads: next_quads,
                         } if instance_start == end
-                            && next_quads == *quads
+                            && next.quads == first.quads
                             && next.scissor == first.scissor
                             && Rc::ptr_eq(&next.atlas, &first.atlas) =>
                         {
@@ -574,7 +577,7 @@ impl<'a> Iterator for GlyphDraws<'a> {
                         _ => break,
                     }
                 }
-                GlyphDrawStep::Shared(*instance_start..end, *quads)
+                GlyphDrawStep::Shared(*instance_start..end, first.quads)
             }
         };
         Some(GlyphDraw {
@@ -608,9 +611,19 @@ impl GlyphDrawCmd {
         self.kind() == Some(GlyphKind::Plain)
     }
 
+    #[inline]
+    fn union_bounds(&mut self, bounds: TargetRect) {
+        let left = self.bounds.0.min(bounds.0);
+        let top = self.bounds.1.min(bounds.1);
+        let right = (self.bounds.0 + self.bounds.2).max(bounds.0 + bounds.2);
+        let bottom = (self.bounds.1 + self.bounds.3).max(bounds.1 + bounds.3);
+        self.bounds = (left, top, right - left, bottom - top);
+    }
+
     // Merges a contiguous shared instance range of the same atlas, scissor,
     // and quad pipeline into `self`, extending its instance range and unioning
     // bounds.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn try_merge_shared_range(
         &mut self,
         (range, next_quads): (std::ops::Range<usize>, GlyphQuads),
@@ -621,26 +634,20 @@ impl GlyphDrawCmd {
         let GlyphDrawSource::Shared {
             instance_start,
             instance_count,
-            quads,
         } = &mut self.source
         else {
             return false;
         };
         let next_start = u32::try_from(range.start).unwrap_or(u32::MAX);
         let next_end = u32::try_from(range.end).unwrap_or(u32::MAX);
-        if *instance_start + *instance_count != next_start
-            || *quads != next_quads
-            || self.scissor != scissor
-            || !Rc::ptr_eq(&self.atlas, atlas)
-        {
+        let fast_match = (*instance_start + *instance_count == next_start)
+            & (self.quads == next_quads)
+            & Rc::ptr_eq(&self.atlas, atlas);
+        if !fast_match || self.scissor != scissor {
             return false;
         }
         *instance_count += next_end.saturating_sub(next_start);
-        let left = self.bounds.0.min(bounds.0);
-        let top = self.bounds.1.min(bounds.1);
-        let right = (self.bounds.0 + self.bounds.2).max(bounds.0 + bounds.2);
-        let bottom = (self.bounds.1 + self.bounds.3).max(bounds.1 + bounds.3);
-        self.bounds = (left, top, right - left, bottom - top);
+        self.union_bounds(bounds);
         true
     }
 
@@ -650,7 +657,6 @@ impl GlyphDrawCmd {
         let GlyphDrawSource::Shared {
             instance_start,
             instance_count,
-            quads,
         } = next.source
         else {
             return false;
@@ -659,7 +665,7 @@ impl GlyphDrawCmd {
             return false;
         };
         self.try_merge_shared_range(
-            (instance_start as usize..end as usize, quads),
+            (instance_start as usize..end as usize, next.quads),
             next.scissor,
             next.bounds,
             &next.atlas,
@@ -692,11 +698,8 @@ impl GlyphDrawCmd {
     // Moves the plain quads the draw reads, which start at or after `from`,
     // to start at `to` instead. Turned quads and retained runs stay.
     pub(crate) fn move_quads(&mut self, from: usize, to: usize) {
-        if let GlyphDrawSource::Shared {
-            instance_start,
-            quads: GlyphQuads::Plain | GlyphQuads::Aligned,
-            ..
-        } = &mut self.source
+        if matches!(self.quads, GlyphQuads::Plain | GlyphQuads::Aligned)
+            && let GlyphDrawSource::Shared { instance_start, .. } = &mut self.source
         {
             let moved = (*instance_start as usize)
                 .saturating_sub(from)
@@ -706,12 +709,9 @@ impl GlyphDrawCmd {
     }
 
     /// The quads the command draws, which pick its pipeline.
+    #[inline]
     pub(super) fn quads(&self) -> GlyphQuads {
-        match &self.source {
-            GlyphDrawSource::Shared { quads, .. } => *quads,
-            GlyphDrawSource::Retained { aligned: true, .. } => GlyphQuads::Aligned,
-            GlyphDrawSource::Retained { aligned: false, .. } => GlyphQuads::Plain,
-        }
+        self.quads
     }
 
     pub(crate) fn shared(
@@ -727,15 +727,20 @@ impl GlyphDrawCmd {
             source: GlyphDrawSource::Shared {
                 instance_start: start,
                 instance_count: end.saturating_sub(start),
-                quads,
             },
             scissor,
             bounds,
+            quads,
         }
     }
 
     pub(super) fn retained(
-        (run, viewport, aligned): (Rc<CachedGpuTextGlyphRun>, ViewportUniformParams, bool),
+        (run, instances, viewport, quads): (
+            Rc<CachedGpuTextGlyphRun>,
+            std::ops::Range<u32>,
+            ViewportUniformParams,
+            GlyphQuads,
+        ),
         scissor: (u32, u32, u32, u32),
         atlas: Rc<Owned<wgpu::BindGroup>>,
     ) -> Self {
@@ -743,12 +748,29 @@ impl GlyphDrawCmd {
             atlas,
             source: GlyphDrawSource::Retained {
                 run,
+                instances,
                 viewport: RunViewport::Unplaced(viewport),
-                aligned,
             },
             scissor: Some(scissor),
             bounds: scissor,
+            quads,
         }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(super) fn push_retained(
+        cmds: &mut Vec<Self>,
+        (run, instances, quads): (Rc<CachedGpuTextGlyphRun>, std::ops::Range<u32>, GlyphQuads),
+        (viewport, source_rect, scissor): (ViewportUniformParams, Rect, TargetRect),
+        atlas: &TextGlyphAtlas,
+    ) {
+        let viewport_at_run = TextResources::retained_glyph_viewport(viewport, source_rect);
+        cmds.push(Self::retained(
+            (run, instances, viewport_at_run, quads),
+            scissor,
+            atlas.bind_group(viewport.transform),
+        ));
     }
 
     // Claims the viewport slot of a retained run in a glyph batch placed at
@@ -782,7 +804,7 @@ impl GlyphDrawCmd {
     // which draws on its own.
     fn kind(&self) -> Option<GlyphKind> {
         match self.source {
-            GlyphDrawSource::Shared { quads, .. } => Some(quads.kind()),
+            GlyphDrawSource::Shared { .. } => Some(self.quads.kind()),
             GlyphDrawSource::Retained { .. } => None,
         }
     }

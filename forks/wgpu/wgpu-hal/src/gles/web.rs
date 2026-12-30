@@ -118,10 +118,24 @@ impl AdapterContext {
         &self.glow_context
     }
 
+    /// The programs the page linked before this backend started, by their
+    /// stages' texts one after the other: the `Map` in the context's
+    /// `linkedPrograms`, where the page left one.
+    fn linked_programs(&self) -> Option<js_sys::Map> {
+        let context: &js_sys::Object = self.webgl2_context.as_ref();
+        js_sys::Reflect::get(context, &JsValue::from_str("linkedPrograms"))
+            .ok()?
+            .dyn_into()
+            .ok()
+    }
+
+    /// How many of the page's linked programs no pipeline took yet.
+    pub(super) fn programs_linked_ahead(&self) -> u32 {
+        self.linked_programs().map_or(0, |programs| programs.size())
+    }
+
     /// Takes the program the page linked of `stages` before this backend
-    /// started: the `Map` in the context's `linkedPrograms`, where the page
-    /// left one, holds such programs by their stages' texts one after the
-    /// other. The page linked it on this context, so the browser's GPU
+    /// started. The page linked it on this context, so the browser's GPU
     /// process compiled it while the page still read its WebAssembly. GLSL
     /// ES 3.00 writes the location of every vertex input and fragment output
     /// in the text, so the page binds none before its link.
@@ -129,11 +143,7 @@ impl AdapterContext {
         &self,
         stages: impl Iterator<Item = &'a str>,
     ) -> Option<glow::Program> {
-        let context: &js_sys::Object = self.webgl2_context.as_ref();
-        let programs = js_sys::Reflect::get(context, &JsValue::from_str("linkedPrograms"))
-            .ok()?
-            .dyn_into::<js_sys::Map>()
-            .ok()?;
+        let programs = self.linked_programs()?;
         let key = JsValue::from_str(&stages.collect::<String>());
         let program = programs.get(&key);
         if program.is_undefined() {
@@ -143,6 +153,7 @@ impl AdapterContext {
         // `glow` names only the programs that its own `create_program` made,
         // so the context's `createProgram` answers that one call with this
         // program.
+        let context: &js_sys::Object = self.webgl2_context.as_ref();
         let answer = js_sys::Map::new();
         answer.set(&JsValue::UNDEFINED, &program);
         let create_program = JsValue::from_str("createProgram");
@@ -226,11 +237,12 @@ impl Instance {
         })
     }
 
-    /// The canvas's own buffers, which frames draw into, need no
-    /// multisampling, and depth and stencil for the passes that use them.
+    /// The canvas's own buffers, which frames draw into, take no multisampling
+    /// and no depth or stencil: Chrome allocates both, whether a pass uses
+    /// them or not.
     fn create_context_options() -> js_sys::Object {
         let context_options = js_sys::Object::new();
-        for (option, value) in [("antialias", false), ("depth", true), ("stencil", true)] {
+        for (option, value) in [("antialias", false), ("depth", false), ("stencil", false)] {
             js_sys::Reflect::set(&context_options, &option.into(), &JsValue::from_bool(value))
                 .expect("Cannot create context options");
         }
@@ -360,11 +372,9 @@ impl super::Device {
 /// the page that shows an `OffscreenCanvas` flips it. A pointer position
 /// read from the canvas through `offsetX` and `offsetY` flips with it;
 /// `clientX` and `clientY` against the canvas's bounding rect do not. The
-/// canvas has depth and stencil buffers, which a pass drawing into it uses in
-/// place of its own depth attachment, cleared as that attachment asks; the
-/// canvas has one of each, so passes that draw into it share them. The
-/// canvas can be copied from and to within a frame, but not sampled, and its
-/// one format is `Rgba8Unorm`.
+/// canvas has no depth and no stencil, and a pass into it with such an
+/// attachment panics. The canvas can be copied from and to within a frame, but
+/// not sampled, and its one format is `Rgba8Unorm`.
 #[derive(Debug)]
 pub struct Surface {
     canvas: Canvas,
@@ -393,6 +403,31 @@ unsafe impl Send for Surface {}
 enum Canvas {
     Canvas(web_sys::HtmlCanvasElement),
     Offscreen(web_sys::OffscreenCanvas),
+}
+
+impl Canvas {
+    /// Another size gives the canvas a new, empty drawing buffer and waits for
+    /// the GPU process to run every command sent before it.
+    fn resize(&self, extent: wgt::Extent3d) {
+        match self {
+            Self::Canvas(canvas) => {
+                if canvas.width() != extent.width {
+                    canvas.set_width(extent.width);
+                }
+                if canvas.height() != extent.height {
+                    canvas.set_height(extent.height);
+                }
+            }
+            Self::Offscreen(canvas) => {
+                if canvas.width() != extent.width {
+                    canvas.set_width(extent.width);
+                }
+                if canvas.height() != extent.height {
+                    canvas.set_height(extent.height);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -427,21 +462,13 @@ impl crate::Surface for Surface {
         device: &super::Device,
         config: &crate::SurfaceConfiguration,
     ) -> Result<(), crate::SurfaceError> {
-        match self.canvas {
-            Canvas::Canvas(ref canvas) => {
-                canvas.set_width(config.extent.width);
-                canvas.set_height(config.extent.height);
-                if let Ok(style) = js_sys::Reflect::get(canvas, &JsValue::from_str("style")) {
-                    let _ = js_sys::Reflect::set(
-                        &style,
-                        &JsValue::from_str("scale"),
-                        &JsValue::from_str("1 -1"),
-                    );
-                }
-            }
-            Canvas::Offscreen(ref canvas) => {
-                canvas.set_width(config.extent.width);
-                canvas.set_height(config.extent.height);
+        if let Canvas::Canvas(ref canvas) = self.canvas {
+            if let Ok(style) = js_sys::Reflect::get(canvas, &JsValue::from_str("style")) {
+                let _ = js_sys::Reflect::set(
+                    &style,
+                    &JsValue::from_str("scale"),
+                    &JsValue::from_str("1 -1"),
+                );
             }
         }
         *self.swapchain.write() = Some(Swapchain {
@@ -463,6 +490,7 @@ impl crate::Surface for Surface {
     ) -> Result<crate::AcquiredSurfaceTexture<super::Api>, crate::SurfaceError> {
         let swapchain = self.swapchain.read();
         let sc = swapchain.as_ref().unwrap();
+        self.canvas.resize(sc.extent);
         let texture = super::Texture {
             inner: super::TextureInner::DefaultRenderbuffer,
             drop_guard: None,

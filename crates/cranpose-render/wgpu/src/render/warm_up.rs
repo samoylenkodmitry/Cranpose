@@ -283,6 +283,7 @@ impl RendererPipelines {
         !self.compiler.holds_pipeline(plain.slot_addr()) && plain.built().is_some()
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn retained_glyph_quads(
         &self,
         depth: PassDepth,

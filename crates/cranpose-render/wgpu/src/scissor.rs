@@ -97,8 +97,9 @@ pub(crate) fn target_rect_union(a: TargetRect, b: TargetRect) -> TargetRect {
     (left, top, right - left, bottom - top)
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
 pub(crate) fn target_rects_overlap(a: TargetRect, b: TargetRect) -> bool {
-    a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+    (a.0 < b.0 + b.2) & (b.0 < a.0 + a.2) & (a.1 < b.1 + b.3) & (b.1 < a.1 + a.3)
 }
 
 pub(crate) fn scaled_scissor(

@@ -394,6 +394,16 @@ impl TextDraw {
     }
 
     #[inline]
+    pub(crate) fn is_plain_extra(&self) -> bool {
+        self.extra.is_none()
+    }
+
+    #[inline]
+    pub(crate) fn color_rgba8_bits(&self) -> u32 {
+        u32::from_ne_bytes(self.color_rgba8)
+    }
+
+    #[inline]
     pub(crate) fn color(&self) -> Color {
         if let Some(exact) = self.extra.as_deref().and_then(|e| e.exact_color) {
             return exact;
@@ -448,6 +458,14 @@ impl TextDraw {
     }
 
     // Hashes the colors of the glyphs: `color` and the paint over it.
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        expect(
+            clippy::inline_always,
+            reason = "two-field paint hash shared by hot text cache key and cold paragraph cache"
+        )
+    )]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
     pub(crate) fn hash_glyph_paint<H: Hasher>(&self, state: &mut H) {
         self.color().render_hash().hash(state);
         self.layer_paint().hash(state);

@@ -275,6 +275,18 @@ impl Device {
         }
     }
 
+    /// How many programs that the page linked on the WebGL context of this
+    /// `Device` before it was made no pipeline took yet. A pipeline made of
+    /// such a program starts no link, so the browser's GPU process holds no
+    /// frame for it. 0 on other backends.
+    pub fn programs_linked_ahead(&self) -> u32 {
+        #[cfg(wgpu_core)]
+        if let Some(device) = self.inner.as_core_opt() {
+            return device.programs_linked_ahead();
+        }
+        0
+    }
+
     /// Whether this device has not been lost or destroyed.
     ///
     /// Reads `wgpu-core`'s validity flag without locking or polling, so callers

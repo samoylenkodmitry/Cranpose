@@ -105,7 +105,7 @@ enum Job {
 /// byte-bounded in-memory LRU store resolving to in-memory [`MediaItem`]s.
 ///
 /// [`open_media`](Self::open_media) keeps an item that arrives by parts. The other calls see such
-/// an item once it is whole.
+/// an item once it is whole, except that [`Self::stored_bytes`] also counts partial files.
 #[derive(Clone)]
 pub struct MediaCache {
     inner: Arc<CacheInner>,
@@ -226,6 +226,21 @@ impl MediaCache {
         self.inner.state.lock().insert(key, Entry::new(stored));
         self.make_room(0);
         Ok(())
+    }
+
+    /// Returns the cached payload bytes of `uri`, including saved parts of a
+    /// download. An absent or cleared item gives `None`. This query preserves
+    /// eviction order and lookup counters.
+    pub fn stored_bytes(&self, uri: &str) -> Option<u64> {
+        let key = cache_key(uri);
+        let (whole, bytes) = self
+            .inner
+            .state
+            .lock()
+            .entries
+            .get(&key)
+            .map(|entry| (entry.stored.whole, entry.stored.byte_len))?;
+        (whole || bytes > 0).then_some(bytes)
     }
 
     /// Whether all of `uri` is currently stored in the cache (does not alter hit/miss counters).

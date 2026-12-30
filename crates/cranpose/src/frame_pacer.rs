@@ -122,7 +122,13 @@ const MISS_WINDOW: usize = 64;
 /// retrying, sent the feed unpaced for up to a minute at a time.
 const BUFFERED_MISSES_TO_RISE: usize = 8;
 
-/// How long the loop first stays a level up before trying the level below,
+/// How long two frames stay queued after a launch before one is tried. Each
+/// frame that one queued would have shown late starts this again. The second
+/// queued frame shows every frame a refresh later, and the gauntlet on a Mate
+/// 20 X has the time for one from the first second on.
+const LAUNCH_HOLD_NS: i64 = 2_000_000_000;
+
+/// How long the loop stays a level up after the level below missed a vsync,
 /// and the longest that grows to when the level below keeps failing soon.
 const FIRST_HOLD_NS: i64 = 4_000_000_000;
 const LONGEST_HOLD_NS: i64 = 64_000_000_000;
@@ -299,7 +305,7 @@ impl Default for FramePacer {
             margins: Vec::with_capacity(ROOM_WINDOW),
             below: Level::Shallow,
             stage: None,
-            holds_ns: [FIRST_HOLD_NS; 2],
+            holds_ns: [LAUNCH_HOLD_NS, FIRST_HOLD_NS],
             failed: [false; 2],
             idle_until_ns: None,
         }
@@ -501,11 +507,11 @@ impl FramePacer {
             Level::Shallow | Level::Early | Level::Buffered => &mut self.holds_ns[0],
             Level::Unpaced => &mut self.holds_ns[1],
         };
-        if now_ns - stage.since_ns >= STABLE_LEVEL_NS {
-            *hold = FIRST_HOLD_NS;
-        } else if retried_soon {
-            *hold = (*hold * 4).min(LONGEST_HOLD_NS);
-        }
+        *hold = if retried_soon {
+            (*hold * 4).min(LONGEST_HOLD_NS)
+        } else {
+            FIRST_HOLD_NS
+        };
         let until_ns = now_ns + *hold;
         self.enter(above, now_ns, Some(until_ns));
     }

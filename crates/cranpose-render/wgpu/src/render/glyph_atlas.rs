@@ -4,10 +4,9 @@ use cranpose_core::collections::bounded_lru::BoundedLruCache;
 use cranpose_render_common::{
     glyph_mask::{GlyphMask, GlyphMaskCache},
     scene_store::SceneVersion,
-    text_mask_gamma::TextLuminance,
 };
 use cranpose_text::{GlyphId, Typeface};
-use cranpose_ui_graphics::{BlendMode, Color};
+use cranpose_ui_graphics::BlendMode;
 
 use super::{
     GlyphInstance, GlyphQuads, PassDepth, TurnedGlyph, blend_state_for_mode,
@@ -147,6 +146,7 @@ pub(super) struct TextGlyphAtlas {
     table: GlyphTable,
     generation: u64,
     size: u32,
+    atlas_texels: AtlasTexels,
     max_size: u32,
     cursor_x: u32,
     cursor_y: u32,
@@ -183,6 +183,7 @@ impl TextGlyphAtlas {
             table: GlyphTable::default(),
             generation: 0,
             size,
+            atlas_texels: AtlasTexels::of_atlas(size),
             max_size,
             cursor_x: TEXT_GLYPH_ATLAS_PADDING,
             cursor_y: TEXT_GLYPH_ATLAS_PADDING,
@@ -339,18 +340,12 @@ impl TextGlyphAtlas {
         self.table.style(key)
     }
 
-    #[inline]
-    pub(super) fn luminance(&mut self, color: Color) -> TextLuminance {
-        self.table.luminance(color)
-    }
-
     // The place of `glyph` in `style`, when this frame looked it up lately.
     #[inline]
     pub(super) fn recent_place(&self, style: GlyphStyle, glyph: GlyphId) -> Option<GlyphPlace> {
         self.table.place(style, glyph)
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
     #[inline]
     pub(super) fn table(&self) -> &GlyphTable {
         &self.table
@@ -394,7 +389,7 @@ impl TextGlyphAtlas {
                     Some(entry) => *entry,
                     None => self.place_mask(key, mask, frame_stats)?,
                 };
-                GlyphPlace::of(mask, entry)?
+                GlyphPlace::of(mask, entry, self.atlas_texels)?
             }
             None => GlyphPlace::default(),
         };
@@ -402,10 +397,12 @@ impl TextGlyphAtlas {
         Some(place)
     }
 
-    // Starts a frame: its first look for each glyph moves the glyph up the
-    // recency orders again.
+    // Starts a frame: keeps the direct-mapped table warm while `entries` is
+    // well below eviction pressure, clearing only once recency refresh matters.
     pub(super) fn begin_frame(&mut self) {
-        self.table.clear();
+        if self.entries.len() >= MAX_TEXT_GLYPH_ATLAS_ITEMS / 2 {
+            self.table.clear();
+        }
     }
 
     fn allocate(&mut self, width: u32, height: u32) -> Option<GlyphAtlasEntry> {

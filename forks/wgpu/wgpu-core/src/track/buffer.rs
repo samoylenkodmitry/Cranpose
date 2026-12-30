@@ -15,6 +15,7 @@ use wgt::{strict_assert, strict_assert_eq, BufferUses};
 use super::{PendingTransition, TrackerIndex};
 use crate::{
     resource::{Buffer, Trackable},
+    short_sort::sort_short,
     snatch::SnatchGuard,
     track::{
         skip_barrier, ResourceMetadata, ResourceMetadataProvider, ResourceUsageCompatibilityError,
@@ -53,8 +54,7 @@ impl BufferBindGroupState {
     /// When this list of states is merged into a tracker, the memory
     /// accesses will be in a constant ascending order.
     pub(crate) fn optimize(&mut self) {
-        self.buffers
-            .sort_unstable_by_key(|(b, _)| b.tracker_index());
+        sort_short(&mut self.buffers, |(b, _)| b.tracker_index());
     }
 
     /// Returns an iterator over the tracked buffers. May contain duplicates.

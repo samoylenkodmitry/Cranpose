@@ -154,9 +154,9 @@ fn candidate(scene: SceneView<'_>, op: DrawOp) -> Option<Candidate<'_>> {
         }
         DrawOpKind::SolidFill(index) => {
             let fill = scene.solid_fill(index);
-            if fill.placement.paints()
+            if fill.fill.radius().is_some()
+                || fill.placement.paints()
                 || fill.placement.clip_rounded()
-                || fill.fill.radius().is_some()
             {
                 return None;
             }
@@ -499,6 +499,18 @@ pub(crate) fn solid_surface_fill(
     covers.then(|| candidate.record.color.map(unorm8_byte))
 }
 
+// Whether `op` starts with a shape that can be `covered` device pixels wide and
+// tall at `scale`. This reads the bounds of a draw alone and leaves most of them
+// out. Snapping moves an edge by less than half a pixel.
+fn may_cover(scene: SceneView<'_>, op: DrawOp, covered: Rect, scale: f32) -> bool {
+    let bounds = match op.kind() {
+        DrawOpKind::Run(index) => scene.run(index).bounds,
+        DrawOpKind::SolidFill(index) => scene.solid_fill(index).fill.rect(),
+        _ => return false,
+    };
+    bounds.width * scale + 1.0 >= covered.width && bounds.height * scale + 1.0 >= covered.height
+}
+
 fn opaque_solid_rect(scene: SceneView<'_>, op: DrawOp, scale: f32) -> Option<Edges> {
     let candidate = candidate(scene, op)?;
     if candidate.brush.is_some() || !is_opaque(&candidate) {
@@ -508,17 +520,16 @@ fn opaque_solid_rect(scene: SceneView<'_>, op: DrawOp, scale: f32) -> Option<Edg
 }
 
 // Pushes onto `rects` the whole-pixel opaque solid rectangles drawn strictly
-// above `min_z`.
+// above `min_z`. A scene's draws lie in the order of their z.
 pub(crate) fn opaque_solid_rects(
     scene: SceneView<'_>,
     min_z: usize,
     scale: f32,
     rects: &mut Vec<(usize, DeviceRect)>,
 ) {
-    for op in scene.draw_ops() {
-        if op.z_index() > min_z
-            && let Some(edges) = opaque_solid_rect(scene, *op, scale)
-        {
+    let ops = scene.draw_ops();
+    for op in &ops[ops.partition_point(|op| op.z_index() <= min_z)..] {
+        if let Some(edges) = opaque_solid_rect(scene, *op, scale) {
             let rect = edges.rect();
             rects.push((
                 op.z_index(),
@@ -547,6 +558,7 @@ pub(crate) fn opaque_cover_z(scene: SceneView<'_>, cover: Rect, scale: f32) -> u
         .draw_ops()
         .iter()
         .rev()
+        .filter(|op| may_cover(scene, **op, cover, scale))
         .find_map(|op| {
             let edges = opaque_solid_rect(scene, *op, scale)?;
             let covers = edges.left <= cover.x

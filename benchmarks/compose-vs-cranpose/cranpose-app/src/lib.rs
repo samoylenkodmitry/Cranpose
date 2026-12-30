@@ -39,6 +39,8 @@ pub enum Scenario {
     Charts,
     Counters,
     Article,
+    Paragraph,
+    Labels,
     Flings,
     Workspace,
     Gauntlet,
@@ -49,7 +51,7 @@ pub enum Scenario {
 impl Scenario {
     // Each scenario with the name that a launch gives and the title of its
     // screen.
-    const ALL: [(Self, &'static str, &'static str); 22] = [
+    const ALL: [(Self, &'static str, &'static str); 24] = [
         (Self::Feed, "feed", "Cranpose · feed"),
         (Self::Ticker, "ticker", "Cranpose · ticker"),
         (Self::Particles, "particles", "Cranpose · particles"),
@@ -71,6 +73,8 @@ impl Scenario {
         (Self::Charts, "charts", "Cranpose · charts"),
         (Self::Counters, "counters", "Cranpose · counters"),
         (Self::Article, "article", "Cranpose · article"),
+        (Self::Paragraph, "paragraph", "Cranpose · paragraph"),
+        (Self::Labels, "labels", "Cranpose · labels"),
         (Self::Flings, "flings", "Cranpose · flings"),
         (Self::Workspace, "workspace", "Cranpose · trading workspace"),
         // Both apps title it alike: the two pictures are compared.
@@ -191,6 +195,7 @@ struct Launch {
     chips: usize,
     charts: screens::charts::ChartsLoad,
     article: screens::article::ArticleLoad,
+    paragraph: screens::paragraph::ParagraphLoad,
     flings: screens::flings::FlingLoad,
     workspace: screens::workspace::WorkspaceMode,
     gauntlet: screens::gauntlet::GauntletLoad,
@@ -238,6 +243,10 @@ impl Launch {
                 glyphs: count("glyphs", 400),
                 scale: args.float("ui").unwrap_or(0.5),
                 speed: args.float("speed").unwrap_or(600.0),
+            },
+            paragraph: screens::paragraph::ParagraphLoad {
+                words: count("words", 1800),
+                size_sp: args.float("size").unwrap_or(10.0),
             },
             flings: screens::flings::FlingLoad {
                 kind: screens::flings::FlingKind::from_name(args.string("mode").unwrap_or("grid")),
@@ -320,6 +329,38 @@ fn ScenarioScreen(launch: Launch) {
         Scenario::Layers => {
             screens::layers::LayersScreen(launch.opaque, launch.tile_columns, launch.tile_rows);
         }
+        Scenario::Blurs
+        | Scenario::BlurShader
+        | Scenario::BackdropHit
+        | Scenario::BackdropMiss
+        | Scenario::Shadows
+        | Scenario::Borders => EffectScenarioScreen(launch),
+        Scenario::Grid | Scenario::GridLayer => {
+            let layered = launch.scenario == Scenario::GridLayer;
+            screens::heavy::GridScreen(layered, launch.rows, launch.columns);
+        }
+        Scenario::Deep | Scenario::DeepLayer => {
+            let layered = launch.scenario == Scenario::DeepLayer;
+            screens::heavy::DeepScreen(layered, launch.depth, launch.chips);
+        }
+        Scenario::Charts => screens::charts::ChartsScreen(launch.charts),
+        Scenario::Counters => {
+            screens::counters::CountersScreen(launch.tile_columns, launch.tile_rows);
+        }
+        Scenario::Article => screens::article::ArticleScreen(launch.article),
+        Scenario::Paragraph => screens::paragraph::ParagraphScreen(launch.paragraph),
+        Scenario::Labels => screens::labels::LabelsScreen(launch.rows, launch.columns),
+        Scenario::Flings => screens::flings::FlingsScreen(launch.flings),
+        Scenario::Workspace => screens::workspace::WorkspaceFrame(launch.workspace, launch.still),
+        Scenario::Gauntlet => screens::gauntlet::GauntletScreen(launch.gauntlet),
+        Scenario::Wall => screens::wall::WallScreen(launch.wall),
+        Scenario::Patchwork => screens::patchwork::PatchworkScreen(launch.patchwork),
+    }
+}
+
+#[composable]
+fn EffectScenarioScreen(launch: Launch) {
+    match launch.scenario {
         Scenario::Blurs => {
             screens::blurs::BlursScreen(launch.tile_columns, launch.tile_rows);
         }
@@ -336,24 +377,7 @@ fn ScenarioScreen(launch: Launch) {
         Scenario::Borders => {
             screens::borders::BordersScreen(launch.tile_columns, launch.tile_rows, launch.depth);
         }
-        Scenario::Grid | Scenario::GridLayer => {
-            let layered = launch.scenario == Scenario::GridLayer;
-            screens::heavy::GridScreen(layered, launch.rows, launch.columns);
-        }
-        Scenario::Deep | Scenario::DeepLayer => {
-            let layered = launch.scenario == Scenario::DeepLayer;
-            screens::heavy::DeepScreen(layered, launch.depth, launch.chips);
-        }
-        Scenario::Charts => screens::charts::ChartsScreen(launch.charts),
-        Scenario::Counters => {
-            screens::counters::CountersScreen(launch.tile_columns, launch.tile_rows);
-        }
-        Scenario::Article => screens::article::ArticleScreen(launch.article),
-        Scenario::Flings => screens::flings::FlingsScreen(launch.flings),
-        Scenario::Workspace => screens::workspace::WorkspaceFrame(launch.workspace, launch.still),
-        Scenario::Gauntlet => screens::gauntlet::GauntletScreen(launch.gauntlet),
-        Scenario::Wall => screens::wall::WallScreen(launch.wall),
-        Scenario::Patchwork => screens::patchwork::PatchworkScreen(launch.patchwork),
+        _ => {}
     }
 }
 

@@ -6,7 +6,9 @@ use crate::geometry::SegmentTransform;
 fn whole_ink(glyphs: &[([i32; 2], [u16; 2])]) -> GlyphRunBounds {
     let mut bounds = GlyphRunBounds::EMPTY;
     for &(at, [width, height]) in glyphs {
-        bounds.add(at, [0, 0, width, height]);
+        if width > 0 && height > 0 {
+            bounds.add_box(at, [at[0] + i32::from(width), at[1] + i32::from(height)]);
+        }
     }
     bounds
 }
@@ -79,4 +81,50 @@ fn a_run_lies_within_a_viewport_only_while_every_glyph_does() {
 fn an_empty_run_never_skips_the_per_glyph_test() {
     let view = viewport(100, 50, SegmentTransform::Identity);
     assert!(!GlyphRunBounds::EMPTY.within_viewport(at(10.0, 10.0), None, view, 1.0));
+}
+
+#[test]
+fn fast_raster_origin_matches_canonical_round_at_boundaries() {
+    let mut values = vec![
+        -0.0_f32,
+        0.0,
+        0.46875_f32.next_down(),
+        0.46875,
+        0.46875_f32.next_up(),
+        0.5_f32.next_down(),
+        0.5,
+        0.5_f32.next_up(),
+        1.46875_f32.next_down(),
+        1.46875,
+        1.46875_f32.next_up(),
+        262_144.0_f32 - 0.03125,
+        262_144.0_f32.next_down(),
+        262_144.0,
+        -1.5,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ];
+    for step in 0..=256 {
+        let v = step as f32 / 64.0;
+        values.push(v.next_down());
+        values.push(v);
+        values.push(v.next_up());
+    }
+    for v in values {
+        for snapped in [false, true] {
+            let expected = whole::round(if snapped {
+                canonicalize_device_coordinate(v)
+            } else {
+                v
+            });
+            if let Some(fast) = try_round_origin_axis(v, snapped) {
+                assert_eq!(
+                    (fast as f32).to_bits(),
+                    expected.to_bits(),
+                    "fast origin mismatch for v={v:?} snapped={snapped}"
+                );
+            }
+        }
+    }
 }

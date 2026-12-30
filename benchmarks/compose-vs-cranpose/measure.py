@@ -635,6 +635,19 @@ def meminfo(device, package):
     return result
 
 
+# How many readings of a running app's memory a run takes. The kernel's Mali
+# driver counts a screen image as the app's only while the GPU works on it, so
+# one reading of one app says 33 or 42 MB by the instant at which it falls.
+MEMORY_READINGS = 6
+
+
+def mean_memory(readings):
+    """The mean of each row over several `meminfo` readings; a row that a
+    reading lacks held nothing then."""
+    rows = {row for reading in readings for row in reading}
+    return {row: sum(reading.get(row, 0) for reading in readings) / len(readings) for row in rows}
+
+
 def memory_mb(memory):
     """What `meminfo` read, in MB: the app's PSS, and the part of it the GPU's
     buffers hold (GL and EGL mtrack)."""
@@ -1230,7 +1243,7 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
         **clock_summary(freqs),
         **mali_clock_summary(freqs, mali_khz),
         thermal=thermal_summary(thermal_series(output)),
-        memory=target.memory(device, pids),
+        memory=mean_memory([target.memory(device, pids) for _ in range(MEMORY_READINGS)]),
     )
     run['throttled'] = (min(run['cap_pct'].values(), default=100.0) < 100.0
                         or any(value['max'] > 0 for name, value in run['thermal'].items()

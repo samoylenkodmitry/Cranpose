@@ -209,6 +209,42 @@ fn a_missing_image_fails_with_its_read_error() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_slow_file_does_not_block_an_independent_image() {
+    use rustix::fs::{CWD, Mode, mkfifoat};
+
+    if std::thread::available_parallelism().is_ok_and(|n| n.get() > 1) {
+        let dir = tempfile::tempdir().expect("image directory");
+        let path = dir.path().join("waiting.png");
+        mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).expect("image stream");
+        let loader = loader(None);
+        let slow = ImageRequest::new(path.to_str().expect("image path"));
+        let reading = loader.load(client(), &slow);
+        let first = std::thread::spawn(move || pollster::block_on(reading).map(|b| b.width()));
+        // Opening the writer waits for the first decode to start reading.
+        let mut stream = std::fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("writer");
+        let ready = ImageRequest::bytes("ready", png(8, 8));
+        let second = loader.load(client(), &ready);
+        let (sent, received) = std::sync::mpsc::channel();
+        let next = std::thread::spawn(move || {
+            sent.send(pollster::block_on(second).map(|b| b.width()))
+                .expect("result");
+        });
+        let independent = received.recv_timeout(Duration::from_secs(3));
+        stream.write_all(&png(12, 8)).expect("write image");
+        drop(stream);
+        next.join().expect("second request");
+        let width = first.join().expect("first request").expect("file image");
+        assert_eq!(width, 12, "the file loaded after the stream closed");
+        let ready = independent.expect("the ready image must finish before the file closes");
+        assert_eq!(ready.expect("ready image"), 8, "the other image loaded");
+    }
+}
+
 #[test]
 fn bytes_the_app_holds_decode_without_the_network() {
     let request = ImageRequest::bytes("asset:icon", png(8, 8));

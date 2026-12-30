@@ -80,7 +80,8 @@ for the present state of a window's texture), uses
 unretained `Metal` command buffers
 (retaining HAL-created blit views and residency sets on `CommandBuffer`), lets
 render pipelines drop their shader modules on every `wgpu-core` backend (`Vulkan` / `Metal` / `Dx12` / `Gl` / `Noop`), hands presented images back as they presented (and
-forgets them on occlusion or request), encodes a buffer copy without a heap
+forgets them on occlusion or request), sorts the entries of a bind group and
+other short lists with one small sort, encodes a buffer copy without a heap
 list, records each render pass into the emptied command list of an earlier one,
 validates each submitted command buffer where it lies, presents a frame of
 several command buffers without a second submission, sizes an encoder's
@@ -367,7 +368,9 @@ after the other. The device takes a program with the same texts out of that
 map instead of compiling and linking its own, and reads its link and sets its
 bindings as it does for its own. `glow` names only the programs that its own
 `create_program` made, so the context's `createProgram` answers that one call
-with the page's program. Upstream has no such way in.
+with the page's program. `Device::programs_linked_ahead` tells how many of them
+no pipeline took yet: a pipeline of such a program starts no link, so a scene in
+motion builds it without a wait for a still frame. Upstream has no such way in.
 
 ### GL pipelines share a program by its GLSL
 
@@ -519,10 +522,11 @@ backdrop, sample it; otherwise it draws into a texture of the viewport's
 size and converts that into the image in one more full-screen pass. The
 fork reports the copies and sampling for both.
 
-A WebGL canvas took the default depth buffer (8.1 MiB at 1080 x 1975),
-which no draw used while the GL backend rendered into its surface texture.
-The frames now draw into the canvas (next section), and its depth and
-stencil buffers serve the passes that draw there.
+A WebGL canvas asks for no depth and no stencil. Chrome allocates both
+(8.1 MiB at 1080 x 1975), whether a pass uses them or not. A pass that draws
+into the canvas (next section) with a depth or stencil attachment panics.
+Cranpose draws a 3D scene in a texture with depth of its own and lays that
+over the page.
 
 ### WebGL frames draw into the canvas
 
@@ -530,16 +534,13 @@ A WebGL surface drew each frame into a texture of its own, and present
 blitted it to the canvas upside down: every frame read and wrote the whole
 canvas once more. In the fork a surface draws straight into its canvas's
 drawing buffer, and present does nothing. The buffer holds the frame upside
-down, as every GL target does, so the surface flips an
-`HtmlCanvasElement` with the CSS `scale` property, which the browser's
-compositor applies as it shows the canvas. The page that shows an
-`OffscreenCanvas` flips that canvas itself. Cranpose reads pointer
-positions from `clientX` and `clientY` against the canvas's rect, which the
-flip does not change. The canvas has depth and stencil, which a pass
-drawing into it uses in place of its own depth attachment (Cranpose's depth
-passes clear it at the start and drop it at the end). A pass into the
-canvas leaves `drawBuffers` alone, which WebGL refuses on the default
-framebuffer. The surface can be copied from and to within a frame
+down, as every GL target does, so the surface flips an `HtmlCanvasElement`
+with the CSS `scale` property, which the browser's compositor applies as it
+shows the canvas. The page that shows an `OffscreenCanvas` flips that
+canvas itself. Cranpose reads pointer positions from `clientX` and
+`clientY` against the canvas's rect, which the flip does not change. A pass
+into the canvas leaves `drawBuffers` alone, which WebGL refuses on the
+default framebuffer. The surface can be copied from and to within a frame
 (`copyTexSubImage2D` and `blitFramebuffer`), but not sampled, so a frame
 whose backdrop reads the page draws into a texture and converts it into the
 canvas, as it would without sampling. The browser hands the canvas back
@@ -548,6 +549,14 @@ Cranpose draws whole frames, as for a WebGPU canvas. The canvas's buffer
 holds `Rgba8Unorm`, the surface's one format: the sRGB formats, whose
 present converted the colors in one more pass, and `Rgba16Float` went with
 the texture.
+
+The canvas takes the size of a new configuration as the next frame begins. A
+new size makes the browser wait for every command sent before it, and so for
+every program that a page linked ahead. The toolbar of a phone's Chrome moves
+10 ms after some pages linked theirs. The app then found another height than its
+page had, and the wait held its page thread for 260 to 320 ms in 8 of 20 first
+starts on a Mate 20 X. A resized window also keeps its last picture until the
+next one is drawn.
 
 On a Mate 20 X (Chrome 156, WebGL) the gauntlet's GPU ran 17-24% fewer
 cycles a second, wrote about 700 MB a second less to memory and settled at
@@ -1070,8 +1079,8 @@ bytes more than wgpu 30 did.
 
 The fork validates each finished buffer under its lock, where it lies, and
 marks it claimed by the submission. The processing loop then takes each
-claimed buffer once, at its place in the batch, and turns it into
-`BakedCommands` there. The submission builds no list of the batch. A buffer
+claimed buffer once, at its place in the batch. The submission builds no
+list of the batch. A buffer
 that appears twice in one batch reports `Submitted` at its second place, as
 upstream does. A batch with an invalid buffer still fails whole. Every
 buffer of it ends submitted, none of it runs and the device stays.
@@ -1085,6 +1094,18 @@ takes each buffer while it holds `Device::trackers`, so the ranks also let
 The steady-frame ledger's `ticker-present` scenario copied 265,607 bytes
 per steady frame before the patch and 256,391 after it, with one `malloc`
 call less. On wgpu 30 it copied 259,581.
+
+### An encoder's state stays in one block
+
+`CommandBufferMutable` is 1.8 KB. `CommandEncoder::finish`, `Queue::submit`
+and `Device::maintain` moved it by value between the encoder, the command
+buffer, `BakedCommands`, the list of the submission and the end of the
+submission: 15 copies for each encoder. The fork keeps it in one `Box` from
+the first command until the GPU has run them (`device/encoders_in_flight.rs`).
+A submission of up to two encoders needs no list on the heap, so the count of
+allocations stays the same. The crate `wgpu` has a recursion limit of 256: its
+check that `CoreQueue` is `Send` goes through these types, one level more than
+the default allows.
 
 ### A frame of several command buffers is one submission
 

@@ -696,9 +696,8 @@ impl App {
     }
 
     fn abort_launch(&self, event_loop: &dyn ActiveEventLoop, error: LaunchError) {
-        let mut slot = self.launch_error.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(error);
+        if self.launch_error.borrow().is_none() {
+            self.launch_error.replace(Some(error));
         }
         event_loop.exit();
     }
