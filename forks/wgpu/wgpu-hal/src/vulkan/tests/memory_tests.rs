@@ -139,7 +139,7 @@ impl Driver {
 
 fn small_blocks() -> wgt::MemoryHints {
     wgt::MemoryHints::Manual {
-        suballocated_device_memory_block_size: MB..8 * MB,
+        suballocated_device_memory_block_size: 512 * KB..4 * MB,
     }
 }
 

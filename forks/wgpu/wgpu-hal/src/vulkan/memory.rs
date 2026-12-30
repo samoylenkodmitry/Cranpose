@@ -15,12 +15,11 @@ use wgpu_sync::Mutex;
 
 use self::block::{next_block_size, TakenRanges};
 
-/// The sizes of the blocks that resources share, from the first block of a
-/// memory type to the largest, and from where a resource gets its own.
+/// The sizes of the blocks that resources share, and from where a resource
+/// gets its own.
 pub(super) struct BlockSizes {
-    /// Of memory that the CPU sees, which is all memory of a mobile GPU.
-    host: Range<u64>,
-    device: Range<u64>,
+    /// From the first block of a memory type to the largest.
+    shared: Range<u64>,
     dedicated: u64,
 }
 
@@ -37,25 +36,23 @@ impl BlockSizes {
     pub(super) fn new(hints: &wgt::MemoryHints, dedicated: bool) -> Self {
         const MB: u64 = 1024 * 1024;
 
-        let device = match hints {
-            wgt::MemoryHints::Performance => 128 * MB..256 * MB,
-            wgt::MemoryHints::MemoryUsage => 8 * MB..64 * MB,
+        let shared = match hints {
+            wgt::MemoryHints::Performance => 64 * MB..256 * MB,
+            wgt::MemoryHints::MemoryUsage => 4 * MB..64 * MB,
             wgt::MemoryHints::Manual {
                 suballocated_device_memory_block_size: sizes,
             } => {
-                let start = sizes.start.clamp(MB, 256 * MB);
+                let start = sizes.start.clamp(MB / 2, 256 * MB);
                 start..sizes.end.clamp(start, 256 * MB)
             }
         };
-        let host = device.start / 2..device.end / 2;
         Self {
             dedicated: if dedicated {
-                host.start / 2
+                shared.start / 2
             } else {
                 u64::MAX
             },
-            host,
-            device,
+            shared,
         }
     }
 }
@@ -194,18 +191,12 @@ impl MemoryAllocator {
             .map(|memory_type| {
                 let properties = memory_type.property_flags;
                 let heap_size = heaps[memory_type.heap_index as usize].size;
-                let Range { start, end } =
-                    if properties.contains(vk::MemoryPropertyFlags::HOST_VISIBLE) {
-                        sizes.host.clone()
-                    } else {
-                        sizes.device.clone()
-                    };
                 // A small heap has room for several blocks too.
                 let largest = heap_size / 8;
                 MemoryType {
                     properties,
                     heap_size,
-                    block_sizes: start.min(largest)..end.min(largest),
+                    block_sizes: sizes.shared.start.min(largest)..sizes.shared.end.min(largest),
                     blocks: Vec::new(),
                 }
             })
