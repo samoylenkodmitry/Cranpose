@@ -245,8 +245,7 @@ fn a_recorded_first_screen_outlasts_a_slow_frame_that_left_draws_out() {
         "the first screen ends although its frame left draws out"
     );
     drop(hold);
-    support::wait_for_background_compiler_idle();
-    support::capture_graph(&mut recorded, &screen(), WIDTH, HEIGHT);
+    support::capture_graph_settled(&mut recorded, &screen(), WIDTH, HEIGHT);
     clock.advance(SLOW_FRAME);
     let records = recorded
         .first_screen_pipelines()
