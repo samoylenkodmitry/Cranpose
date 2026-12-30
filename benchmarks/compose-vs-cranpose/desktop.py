@@ -403,15 +403,20 @@ def memory(pids, stage):
     """What the app's processes hold in memory, as macOS counts a process's
     footprint, and the part of it that is the GPU's: Metal's buffers and
     textures (`IOAccelerator`) and the surfaces the window server composites
-    (`IOSurface`)."""
+    (`IOSurface`). `memory_parts` names each category of a megabyte and more
+    with its regions: a window image more or less is a region of `IOSurface`."""
     out = stage / 'footprint.json'
     targets = [part for pid in sorted(pids) for part in ('-p', str(pid))]
     subprocess.run(['footprint', '-f', 'bytes', '-j', str(out), *targets], capture_output=True,
                    check=True, timeout=60)
     report = json.loads(out.read_text())
-    graphics = sum(values['dirty'] + values['swapped'] for category, values in report['summary'].items()
+    held = {category: values['dirty'] + values['swapped'] for category, values in report['summary'].items()}
+    graphics = sum(size for category, size in held.items()
                    if category.startswith(('IOAccelerator', 'IOSurface')) or '(graphics)' in category)
-    return {'ram_mb': round(report['total footprint'] / MB, 1), 'gpu_ram_mb': round(graphics / MB, 1)}
+    parts = {category: {'mb': round(size / MB, 1), 'regions': report['summary'][category]['regions']}
+             for category, size in sorted(held.items(), key=lambda part: -part[1]) if size >= MB}
+    return {'ram_mb': round(report['total footprint'] / MB, 1), 'gpu_ram_mb': round(graphics / MB, 1),
+            'memory_parts': parts}
 
 
 class Clocks:

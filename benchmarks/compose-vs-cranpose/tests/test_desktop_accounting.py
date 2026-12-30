@@ -834,5 +834,34 @@ class FreshInstallTest(unittest.TestCase):
         self.assertEqual(desktop.last_words([]), ', logged nothing')
 
 
+FOOTPRINT = """#!/bin/sh
+while [ "$1" != -j ]; do shift; done
+cat > "$2" <<'JSON'
+{"total footprint": 209715200, "summary": {
+  "IOSurface": {"dirty": 50380800, "swapped": 0, "regions": 3},
+  "IOAccelerator (graphics)": {"dirty": 1048576, "swapped": 1048576, "regions": 9},
+  "Malloc Tiny": {"dirty": 104857600, "swapped": 0, "regions": 40},
+  "page table": {"dirty": 344544, "swapped": 0, "regions": 1}}}
+JSON
+"""
+
+
+class MemoryPartsTest(unittest.TestCase):
+    def test_a_run_names_the_parts_of_its_memory_largest_first_and_leaves_out_the_small_ones(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage = Path(folder)
+            tool = stage / 'footprint'
+            tool.write_text(FOOTPRINT)
+            tool.chmod(0o755)
+            with patch.dict(os.environ, {'PATH': f'{stage}{os.pathsep}{os.environ["PATH"]}'}):
+                held = desktop.memory({7}, stage)
+        self.assertEqual((held['ram_mb'], held['gpu_ram_mb']), (200.0, 50.0))
+        self.assertEqual(list(held['memory_parts'].items()), [
+            ('Malloc Tiny', {'mb': 100.0, 'regions': 40}),
+            ('IOSurface', {'mb': 48.0, 'regions': 3}),
+            ('IOAccelerator (graphics)', {'mb': 2.0, 'regions': 9}),
+        ])
+
+
 if __name__ == '__main__':
     unittest.main()
