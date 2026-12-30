@@ -101,7 +101,7 @@ impl DesktopPlayerDisplay {
         {
             self.applied = PlayerDisplayMode::Normal;
             if let Some(size) = self.saved_normal_size.take() {
-                let _ = window.request_surface_size(size.into());
+                let _applied = window.request_surface_size(size.into());
             }
             publish_player_display_mode(PlayerDisplayMode::Normal);
         }
@@ -168,12 +168,12 @@ fn apply_window_transition(window: &dyn Window, transition: DesktopWindowTransit
         });
         match transition.target_size {
             Some(TargetSize::PipLogical) => {
-                let _ = window.request_surface_size(
+                let _applied = window.request_surface_size(
                     LogicalSize::new(PIP_LOGICAL_WIDTH, PIP_LOGICAL_HEIGHT).into(),
                 );
             }
             Some(TargetSize::Physical(size)) => {
-                let _ = window.request_surface_size(size.into());
+                let _applied = window.request_surface_size(size.into());
             }
             None => {}
         }

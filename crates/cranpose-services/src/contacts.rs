@@ -233,8 +233,11 @@ fn publish_snapshot(snapshot: ContactsSnapshot) {
         .iter()
         .map(|(_, cb)| Arc::clone(cb))
         .collect();
-    for cb in list {
-        cb(snapshot.clone());
+    if let Some((last, rest)) = list.split_last() {
+        for cb in rest {
+            cb(snapshot.clone());
+        }
+        last(snapshot);
     }
 }
 
