@@ -3,6 +3,18 @@
     all(feature = "watchos", target_os = "watchos")
 ))]
 pub(crate) mod audio_session;
+#[cfg(all(
+    feature = "call-ui",
+    any(
+        all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+        all(
+            feature = "desktop-shell",
+            feature = "renderer-wgpu",
+            target_os = "macos"
+        )
+    )
+))]
+pub(crate) mod call_ui;
 #[cfg(any(
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(

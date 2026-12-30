@@ -25,6 +25,7 @@ constants!(
     Background BACKGROUND,
     Billing BILLING,
     BodyTracking BODY_TRACKING,
+    CallUi CALL_UI,
     Camera CAMERA,
     Contacts CONTACTS,
     ControllerModels CONTROLLER_MODELS,

@@ -98,6 +98,9 @@ pub enum Service {
     PictureInPicture,
     /// Platform passkey (WebAuthn / FIDO2) creation and sign-in sheets.
     Passkeys,
+    /// Native incoming and active VoIP call screen integration (Apple CallKit,
+    /// Android Telecom `ConnectionService` and `Notification.CallStyle`).
+    CallUi,
 }
 
 impl Service {
@@ -110,7 +113,7 @@ impl Service {
             | Self::ScreenCapture
             | Self::MediaCaptures => capture::of(self).name,
             Self::Microphone => "microphone",
-            Self::Location | Self::Contacts | Self::DeviceAuth | Self::Passkeys => {
+            Self::Location | Self::Contacts | Self::DeviceAuth | Self::Passkeys | Self::CallUi => {
                 identity::of(self).name
             }
             Self::Notifications => "notifications",
@@ -149,7 +152,7 @@ impl Service {
             | Self::ScreenCapture
             | Self::MediaCaptures => capture::of(self).permissions,
             Self::Microphone => &["android.permission.RECORD_AUDIO"],
-            Self::Location | Self::Contacts | Self::DeviceAuth | Self::Passkeys => {
+            Self::Location | Self::Contacts | Self::DeviceAuth | Self::Passkeys | Self::CallUi => {
                 identity::of(self).permissions
             }
             Self::Notifications => &["android.permission.POST_NOTIFICATIONS"],
@@ -227,7 +230,7 @@ impl Service {
             Self::PhotoLibrary | Self::MediaCaptures => Some("NSPhotoLibraryUsageDescription"),
             Self::PhotoLibraryAdd => Some("NSPhotoLibraryAddUsageDescription"),
             Self::Microphone => Some("NSMicrophoneUsageDescription"),
-            Self::Location | Self::Contacts | Self::DeviceAuth | Self::Passkeys => {
+            Self::Location | Self::Contacts | Self::DeviceAuth | Self::Passkeys | Self::CallUi => {
                 identity::of(self).apple_key
             }
             Self::HeartRate => Some("NSHealthShareUsageDescription"),
