@@ -45,6 +45,7 @@ constants!(
     Overlay OVERLAY,
     PhotoLibrary PHOTO_LIBRARY,
     PhotoLibraryAdd PHOTO_LIBRARY_ADD,
+    PictureInPicture PICTURE_IN_PICTURE,
     PlaneTracking PLANE_TRACKING,
     ScreenCapture SCREEN_CAPTURE,
     Update UPDATE,

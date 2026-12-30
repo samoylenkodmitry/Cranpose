@@ -333,3 +333,19 @@ fn an_application_that_declares_no_controller_models_names_no_render_model_featu
     let manifest = android_manifest(&NONE);
     assert!(!manifest.contains("RENDER_MODEL"), "{manifest}");
 }
+
+const PIP: [Use; 1] = [Use::picture_in_picture()];
+
+#[test]
+fn picture_in_picture_needs_no_permissions_and_emits_service_entry() {
+    let pip = Capabilities {
+        uses: &PIP,
+        demands: &[],
+        opens: &[],
+        links: &[],
+    };
+    assert!(android_permissions(&pip).is_empty());
+    assert!(Service::PictureInPicture.apple_key().is_none());
+    assert!(json(&pip).contains("{ \"name\": \"picture-in-picture\", \"reason\": null }"));
+    assert!(rust_source(&pip).contains("Use::picture_in_picture(),"));
+}

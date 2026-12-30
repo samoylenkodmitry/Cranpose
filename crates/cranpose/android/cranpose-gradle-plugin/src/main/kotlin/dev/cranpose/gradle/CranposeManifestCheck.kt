@@ -351,6 +351,20 @@ abstract class CranposeManifestCheck : DefaultTask() {
                 "the merged manifest has no $CRANPOSE_ACTIVITY to offer for ${offered.joinToString()}"
             )
 
+    private fun declarePictureInPicture(document: org.w3c.dom.Document, services: List<String>) {
+        if ("picture-in-picture" !in services) {
+            return
+        }
+        cranposeActivity(document, listOf("picture-in-picture")).apply {
+            setAttributeNS(ANDROID_NAMESPACE, "android:supportsPictureInPicture", "true")
+            setAttributeNS(ANDROID_NAMESPACE, "android:resizeableActivity", "true")
+        }
+        logger.lifecycle(
+            "cranpose: Picture-in-Picture enabled on $CRANPOSE_ACTIVITY from this " +
+                "application's own declaration"
+        )
+    }
+
     private fun declareReceivers(document: org.w3c.dom.Document, services: List<String>) {
         val receivers = services.flatMap { service ->
             DECLARED_SERVICES[service]?.receivers.orEmpty()
@@ -493,6 +507,7 @@ abstract class CranposeManifestCheck : DefaultTask() {
 
         offerOpening(document, rust.opens)
         offerLinks(document, rust.links)
+        declarePictureInPicture(document, rust.services)
         declareReceivers(document, rust.services)
         declareServices(document, rust.services)
 

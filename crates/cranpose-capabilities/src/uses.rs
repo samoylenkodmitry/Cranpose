@@ -255,6 +255,16 @@ impl Use {
         }
     }
 
+    /// Floating Picture-in-Picture presentation when the host supports it; see
+    /// `cranpose::request_player_display_mode`. On Android this enables
+    /// `android:supportsPictureInPicture` on `CranposeActivity`.
+    pub const fn picture_in_picture() -> Self {
+        Self {
+            service: Service::PictureInPicture,
+            reason: None,
+        }
+    }
+
     /// Which service this is.
     pub const fn service(self) -> Service {
         self.service

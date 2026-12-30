@@ -90,6 +90,8 @@ pub enum Service {
     ScreenCapture,
     /// Reading the device's system screenshot and screen-recording library.
     MediaCaptures,
+    /// Floating Picture-in-Picture window presentation.
+    PictureInPicture,
 }
 
 impl Service {
@@ -106,6 +108,7 @@ impl Service {
             Self::Notifications => "notifications",
             Self::Background => "background",
             Self::Media => "media",
+            Self::PictureInPicture => "picture-in-picture",
             Self::Billing => "billing",
             Self::Overlay => "overlay",
             Self::Haptics => "haptics",
@@ -152,6 +155,7 @@ impl Service {
                 "android.permission.FOREGROUND_SERVICE",
                 "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
             ],
+            Self::PictureInPicture => &[],
             Self::Billing => &["com.android.vending.BILLING"],
             Self::Overlay => &["android.permission.SYSTEM_ALERT_WINDOW"],
             Self::Haptics => &["android.permission.VIBRATE"],

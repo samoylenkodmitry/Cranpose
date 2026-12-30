@@ -51,6 +51,8 @@ pub(crate) mod macos_window;
 pub(crate) mod menus;
 mod native_window_show;
 mod platform_services;
+#[cfg(feature = "video")]
+mod player_display;
 pub(crate) mod power;
 pub(crate) mod screen_privacy;
 mod screens;
