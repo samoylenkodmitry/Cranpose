@@ -255,7 +255,10 @@ pub fn LottieAnimation(
             let mut last_nanos: Option<u64> = None;
             let mut completed_loops = 0u32;
             loop {
-                let now = clock.next_frame().await;
+                let now = match config.iterations {
+                    LottieIterations::Forever => clock.next_perpetual_frame().await,
+                    LottieIterations::Finite(_) => clock.next_frame().await,
+                };
                 let dt_secs = match last_nanos {
                     Some(prev) => now.saturating_sub(prev) as f32 * 1e-9,
                     None => 0.0,

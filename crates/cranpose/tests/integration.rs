@@ -1,3 +1,4 @@
+mod combined_clickable_and_lottie;
 mod declared_capabilities;
 #[cfg(feature = "framebuffer")]
 mod framebuffer;
