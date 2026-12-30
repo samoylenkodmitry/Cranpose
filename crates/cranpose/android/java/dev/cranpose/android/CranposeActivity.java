@@ -165,6 +165,8 @@ public class CranposeActivity extends NativeActivity {
     private static final int DISPLAY_MODE_NORMAL = 0;
     private static final int DISPLAY_MODE_FULLSCREEN = 1;
     private static final int DISPLAY_MODE_PICTURE_IN_PICTURE = 2;
+    private static final String ANDROID_XML_NS = "http://schemas.android.com/apk/res/android";
+    private Boolean cachedManifestSupportsPip;
 
     /** Reports whether this device and manifest allow Picture-in-Picture mode. */
     public boolean cranposeSupportsPictureInPicture() {
@@ -175,14 +177,37 @@ public class CranposeActivity extends NativeActivity {
                 android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             return false;
         }
-        try {
-            android.content.pm.ActivityInfo info =
-                    getPackageManager().getActivityInfo(getComponentName(), 0);
-            return (info.flags
-                    & android.content.pm.ActivityInfo.FLAG_SUPPORTS_PICTURE_IN_PICTURE) != 0;
+        if (cachedManifestSupportsPip == null) {
+            cachedManifestSupportsPip = manifestDeclaresPictureInPicture();
+        }
+        return cachedManifestSupportsPip;
+    }
+
+    private boolean manifestDeclaresPictureInPicture() {
+        String fullClass = getComponentName().getClassName();
+        String localClass = getLocalClassName();
+        String simpleSuffix = "." + getClass().getSimpleName();
+        try (android.content.res.XmlResourceParser parser =
+                getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+            int event = parser.getEventType();
+            while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                if (event == org.xmlpull.v1.XmlPullParser.START_TAG
+                        && "activity".equals(parser.getName())) {
+                    String name = parser.getAttributeValue(ANDROID_XML_NS, "name");
+                    if (name != null
+                            && (name.equals(fullClass)
+                                    || name.equals(localClass)
+                                    || name.endsWith(simpleSuffix))) {
+                        return parser.getAttributeBooleanValue(
+                                ANDROID_XML_NS, "supportsPictureInPicture", false);
+                    }
+                }
+                event = parser.next();
+            }
         } catch (Exception ignored) {
             return false;
         }
+        return false;
     }
 
     /** Transitions system chrome or enters Picture-in-Picture for player display modes. */
