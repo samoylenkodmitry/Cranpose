@@ -6,7 +6,8 @@
 //! asked.
 
 use cranpose_services::{
-    publish_heart_rate_permission, publish_media_captures_permission, publish_microphone_permission,
+    publish_heart_rate_permission, publish_location_permission, publish_media_captures_permission,
+    publish_microphone_permission,
 };
 use jni::{
     EnvUnowned, Outcome,
@@ -14,8 +15,8 @@ use jni::{
 };
 
 use super::{
-    heart_rate::HEART_RATE_PERMISSIONS, media_captures::MEDIA_CAPTURES_PERMISSIONS,
-    microphone::MICROPHONE_PERMISSION,
+    heart_rate::HEART_RATE_PERMISSIONS, location::LOCATION_PERMISSIONS,
+    media_captures::MEDIA_CAPTURES_PERMISSIONS, microphone::MICROPHONE_PERMISSION,
 };
 
 #[doc(hidden)]
@@ -34,6 +35,9 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     if let Some(granted) = answer(&results, &HEART_RATE_PERMISSIONS) {
         publish_heart_rate_permission(granted);
     }
+    if let Some(granted) = any_granted(&results, &LOCATION_PERMISSIONS) {
+        publish_location_permission(granted);
+    }
     if answer(&results, &["android.permission.POST_NOTIFICATIONS"]).is_some() {
         cranpose_services::publish_notification_permission();
     }
@@ -51,6 +55,24 @@ fn answer(results: &str, permissions: &[&str]) -> Option<bool> {
         let (name, granted) = line.split_once('\t')?;
         permissions.contains(&name).then_some(granted == "1")
     })
+}
+
+/// Combined answer when any permission in a group (e.g. fine or coarse location) grants access.
+fn any_granted(results: &str, permissions: &[&str]) -> Option<bool> {
+    let mut matched = false;
+    let mut allowed = false;
+    for line in results.lines() {
+        let Some((name, granted)) = line.split_once('\t') else {
+            continue;
+        };
+        if permissions.contains(&name) {
+            matched = true;
+            if granted == "1" {
+                allowed = true;
+            }
+        }
+    }
+    matched.then_some(allowed)
 }
 
 #[cfg(test)]
