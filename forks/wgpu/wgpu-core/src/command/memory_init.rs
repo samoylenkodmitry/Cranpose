@@ -10,6 +10,7 @@ use crate::{
     device::{Device, DeviceError},
     init_tracker::*,
     resource::{ParentDevice, RawResourceAccess, Texture, Trackable},
+    short_sort::sort_short,
     snatch::SnatchGuard,
     track::{DeviceTracker, TextureTracker},
     FastHashMap,
@@ -293,7 +294,7 @@ impl CommandBufferMutable {
 
         for (buffer, mut ranges) in uninitialized_ranges_per_buffer.into_values() {
             // Collapse touching ranges.
-            ranges.sort_by_key(|r| r.start);
+            sort_short(&mut ranges, |r| r.start);
             for i in (1..ranges.len()).rev() {
                 // The memory init tracker made sure of this!
                 assert!(ranges[i - 1].end <= ranges[i].start);

@@ -406,15 +406,31 @@ impl TextFieldState {
             return false;
         };
 
-        let mut buffer = self.value.read(|current| {
+        let mut buffer = self.edit_buffer();
+        f(&mut buffer);
+        self.commit(guard, buffer, transformation);
+        true
+    }
+
+    fn edit_buffer(&self) -> TextFieldBuffer {
+        self.value.read(|current| {
             let mut text = String::with_capacity(current.text.len() + EDIT_HEADROOM_BYTES);
             text.push_str(&current.text);
             let mut buffer = TextFieldBuffer::with_selection(text, current.selection);
             buffer.set_composition(current.composition);
             buffer
-        });
+        })
+    }
 
-        f(&mut buffer);
+    // What follows the caller's part of an edit. Every caller of `edit` would
+    // hold a copy of it there.
+    fn commit(
+        &self,
+        guard: EditGuard<'_>,
+        mut buffer: TextFieldBuffer,
+        transformation: Option<&InputTransformation>,
+    ) {
+        let inner = guard.inner;
         if let Some(transformation) = transformation {
             self.value.read(|current| {
                 if buffer.text() != current.text {
@@ -427,7 +443,7 @@ impl TextFieldState {
             .value
             .read(|current| EditChange::between(current, &buffer))
         else {
-            return true;
+            return;
         };
 
         // Undo history records text changes, as Compose's does. A move of the
@@ -475,7 +491,6 @@ impl TextFieldState {
                 }
             }
         }
-        true
     }
 
     /// Flushes any pending undo snapshot to the undo stack.
