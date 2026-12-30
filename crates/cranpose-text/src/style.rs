@@ -468,6 +468,22 @@ pub struct PlainTextStyleKey {
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+impl PlainTextStyleKey {
+    /// Whether `style` is a plain style with the exact fields of `self`.
+    #[inline]
+    pub fn matches_style(&self, style: &TextStyle) -> bool {
+        style.span_style.color == self.color
+            && style.span_style.font_size == self.font_size
+            && style.span_style.font_weight == self.font_weight
+            && style.span_style.font_style == self.font_style
+            && style.paragraph_style.line_height == self.line_height
+            && style.paragraph_style.text_align == self.text_align
+            && span_is_plain_for_key(&style.span_style)
+            && paragraph_is_plain_for_key(&style.paragraph_style)
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 #[inline]
 fn span_is_plain_for_key(span: &SpanStyle) -> bool {
     let SpanStyle {
@@ -491,19 +507,19 @@ fn span_is_plain_for_key(span: &SpanStyle) -> bool {
         draw_style,
     } = span;
     brush.is_none()
-        && alpha.is_none()
-        && font_synthesis.is_none()
-        && font_family.is_none()
-        && font_feature_settings.is_none()
-        && *letter_spacing == TextUnit::Unspecified
-        && baseline_shift.is_none()
-        && text_geometric_transform.is_none()
-        && locale_list.is_none()
-        && background.is_none()
-        && text_decoration.is_none()
-        && shadow.is_none()
-        && platform_style.is_none()
-        && draw_style.is_none()
+        & alpha.is_none()
+        & font_synthesis.is_none()
+        & font_family.is_none()
+        & font_feature_settings.is_none()
+        & matches!(*letter_spacing, TextUnit::Unspecified)
+        & baseline_shift.is_none()
+        & text_geometric_transform.is_none()
+        & locale_list.is_none()
+        & background.is_none()
+        & text_decoration.is_none()
+        & shadow.is_none()
+        & platform_style.is_none()
+        & draw_style.is_none()
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
@@ -520,13 +536,13 @@ fn paragraph_is_plain_for_key(paragraph: &ParagraphStyle) -> bool {
         hyphens,
         text_motion,
     } = paragraph;
-    *text_direction == TextDirection::Unspecified
-        && text_indent.is_none()
-        && platform_style.is_none()
-        && line_height_style.is_none()
-        && *line_break == LineBreak::UNSPECIFIED
-        && *hyphens == Hyphens::Unspecified
-        && text_motion.is_none()
+    (*text_direction == TextDirection::Unspecified)
+        & text_indent.is_none()
+        & platform_style.is_none()
+        & line_height_style.is_none()
+        & (*line_break == LineBreak::UNSPECIFIED)
+        & (*hyphens == Hyphens::Unspecified)
+        & text_motion.is_none()
 }
 
 impl TextStyle {

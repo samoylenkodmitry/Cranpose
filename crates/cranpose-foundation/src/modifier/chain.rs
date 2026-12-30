@@ -310,6 +310,16 @@ impl ModifierNodeChain {
         });
     }
 
+    /// Stores a 32-byte packed pure-plain chain into an empty detached chain
+    /// without constructing an invalidation context or dropping old entries.
+    pub fn init_fresh_packed(
+        &mut self,
+        codec: &'static PackedChainCodec,
+        words: [u32; PACKED_CHAIN_WORDS],
+    ) -> bool {
+        packed::init_fresh_packed(self, codec, words)
+    }
+
     /// Stores a 32-byte packed pure-plain chain inline with no heap allocation,
     /// requesting only the invalidations that differ from the previous chain.
     pub fn update_from_packed(

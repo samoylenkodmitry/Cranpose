@@ -63,16 +63,15 @@ impl Composer {
         insert_node: impl FnOnce(S, &mut dyn Applier, Option<NodeId>) -> (EmittedNode, R),
         on_reuse: impl FnOnce(S, &mut N) -> R,
     ) -> (NodeId, R) {
-        let missed_state =
-            match self.with_slot_session_mut(|slots| slots.peek_node_for_emit(source, 0)) {
-                Some(found) => {
-                    match self.try_reuse_emitted_node::<N, S, R>(source, found, state, on_reuse) {
-                        Ok(reused) => return reused,
-                        Err(state) => state,
-                    }
+        let missed_state = match self.peek_node_for_emit(source, 0) {
+            Some(found) => {
+                match self.try_reuse_emitted_node::<N, S, R>(source, found, state, on_reuse) {
+                    Ok(reused) => return reused,
+                    Err(state) => state,
                 }
-                None => state,
-            };
+            }
+            None => state,
+        };
         self.emit_new_node::<N, R>(source, |applier, mount_parent| {
             insert_node(missed_state, applier, mount_parent)
         })
@@ -769,7 +768,9 @@ impl Composer {
         );
         match top.frame.attach_mode {
             ParentAttachMode::Made => {
-                join_made_children(&mut *self.borrow_applier(), id, composed);
+                if !composed.is_empty() {
+                    join_made_children(&mut *self.borrow_applier(), id, composed);
+                }
             }
             ParentAttachMode::DeferredSync => {
                 // Children composed as the parent held them need no sync

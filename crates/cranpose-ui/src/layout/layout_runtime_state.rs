@@ -214,6 +214,35 @@ impl LayoutRuntimeState {
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(crate) fn sync_fresh_empty(&mut self, revision: u32, density_id: u16) -> bool {
+        self.coordinator_chain
+            .sync_fresh_empty(revision, density_id)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(crate) fn sync_fresh_text_slab(
+        &mut self,
+        handle: crate::text_modifier_node::TextSlabHandle,
+        revision: u32,
+        density_id: u16,
+    ) -> bool {
+        self.coordinator_chain
+            .sync_fresh_text_slab(handle, revision, density_id)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(crate) fn sync_fresh_packed(
+        &mut self,
+        packed: crate::modifier::packed::Packed,
+        direction: crate::LayoutDirection,
+        revision: u32,
+        density_id: u16,
+    ) -> bool {
+        self.coordinator_chain
+            .sync_fresh_packed(packed, direction, revision, density_id)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     pub(crate) fn sync_fresh_chain(
         &mut self,
         chain_handle: &crate::modifier::ModifierChainHandle,

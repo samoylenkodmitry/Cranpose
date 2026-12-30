@@ -203,7 +203,7 @@ pub(crate) fn intern_density(density: Density) -> u16 {
 }
 
 #[inline]
-pub(crate) fn common_density_id(density: &Density) -> Option<u16> {
+fn common_density_id(density: &Density) -> Option<u16> {
     if !density.font_scale.is_default() {
         return None;
     }

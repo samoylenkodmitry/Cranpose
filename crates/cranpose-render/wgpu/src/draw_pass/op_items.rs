@@ -50,7 +50,7 @@ impl<'a> OpCulling<'a> {
         match self {
             Self::Whole => text_draw_geometry_in_box(text, viewport_box, snap),
             Self::Cut(rects) => {
-                let rect = rects.get(op_index).copied()?;
+                let rect = rects[op_index];
                 let root_scale = snap.raw();
                 let text_scale = if text.is_plain_extra() {
                     root_scale
@@ -73,7 +73,7 @@ impl<'a> OpCulling<'a> {
         match self {
             Self::Whole => run_draw_bounds_scaled(run, snap)
                 .filter(|&bounds| boxes_overlap(rect_box(bounds), viewport_box)),
-            Self::Cut(rects) => rects.get(op_index).copied().map(rect_from_array),
+            Self::Cut(rects) => Some(rect_from_array(rects[op_index])),
         }
     }
 
@@ -88,7 +88,7 @@ impl<'a> OpCulling<'a> {
         match self {
             Self::Whole => solid_fill_draw_bounds_scaled(fill, snap)
                 .filter(|&bounds| boxes_overlap(rect_box(bounds), viewport_box)),
-            Self::Cut(rects) => rects.get(op_index).copied().map(rect_from_array),
+            Self::Cut(rects) => Some(rect_from_array(rects[op_index])),
         }
     }
 

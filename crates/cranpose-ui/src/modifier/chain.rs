@@ -545,12 +545,38 @@ impl ModifierChainHandle {
         self.with_rare(false, |rare| !rare.pending_invalidations.is_empty())
     }
 
-    pub(crate) fn can_init_fresh_text_node(&self) -> bool {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn ensure_fresh_revision(&mut self) -> u32 {
+        self.revision.get_or_insert(NonZeroU32::MIN).get()
+    }
+
+    pub(crate) fn can_init_fresh_chain(&self) -> bool {
         !cfg!(feature = "inspection")
             && self.chain.is_empty()
             && !self.chain.is_attached()
             && self.rare.is_none()
+            && self.revision.is_none()
             && !modifier_debug_enabled()
+    }
+
+    pub(crate) fn init_fresh_packed(&mut self, packed: Packed) -> bool {
+        if !self.can_init_fresh_chain() {
+            return false;
+        }
+        let words = packed.to_chain_words();
+        if !self.chain.init_fresh_packed(&PACKED_CHAIN_CODEC, words) {
+            return false;
+        }
+        self.revision = Some(NonZeroU32::MIN);
+        if self
+            .chain
+            .capabilities()
+            .contains(NodeCapabilities::PARENT_DATA)
+        {
+            self.resolve();
+        }
+        true
     }
 
     pub(crate) fn init_fresh_text_node(
@@ -559,31 +585,41 @@ impl ModifierChainHandle {
         style: crate::text::SharedTextStyle,
         options: crate::text::TextLayoutOptions,
         density: crate::density::Density,
-    ) -> bool {
-        if !self.can_init_fresh_text_node() {
-            return false;
+        density_id: u16,
+    ) -> Option<crate::text_modifier_node::TextSlabHandle> {
+        if !self.can_init_fresh_chain() {
+            return None;
         }
         let caps = NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS;
         #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-        let initialized = {
-            let slab =
-                crate::text_modifier_node::alloc_slab_text_node(text, style, options, density);
-            self.chain
+        {
+            let (slab, handle) = crate::text_modifier_node::alloc_slab_text_node_with_handle(
+                text, style, options, density, density_id,
+            );
+            if !self
+                .chain
                 .init_single_slab_node::<TextModifierElement>(caps, slab)
-        };
-        #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
-        let initialized = self
-            .chain
-            .init_single_node_with::<TextModifierElement>(caps, |weak| {
-                crate::text_modifier_node::TextModifierNode::with_self_handle(
-                    text, style, options, density, weak,
-                )
-            });
-        if !initialized {
-            return false;
+            {
+                return None;
+            }
+            self.revision = Some(NonZeroU32::MIN);
+            Some(handle)
         }
-        self.bump_revision();
-        true
+        #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
+        {
+            let _ = density_id;
+            if self
+                .chain
+                .init_single_node_with::<TextModifierElement>(caps, |weak| {
+                    crate::text_modifier_node::TextModifierNode::with_self_handle(
+                        text, style, options, density, weak,
+                    )
+                })
+            {
+                self.revision = Some(NonZeroU32::MIN);
+            }
+            None
+        }
     }
 
     pub(crate) fn attach_made_single_text_node(&mut self) -> bool {
@@ -594,7 +630,9 @@ impl ModifierChainHandle {
         {
             return false;
         }
-        self.bump_revision();
+        if self.revision.is_none() {
+            self.revision = Some(NonZeroU32::MIN);
+        }
         true
     }
 
@@ -606,7 +644,9 @@ impl ModifierChainHandle {
     ) -> ModifierInvalidations {
         if previous.is_none() && !self.chain.has_node_entries() && !self.has_pending_invalidations()
         {
-            self.bump_revision();
+            if self.revision.is_none() {
+                self.revision = Some(NonZeroU32::MIN);
+            }
             self.chain.mark_attached_without_nodes();
             return ModifierInvalidations::new();
         }
