@@ -15,6 +15,7 @@ pub mod media_element;
 pub(crate) mod notifier;
 pub(crate) mod passkeys;
 pub(crate) mod share_sheet;
+pub(crate) mod speech;
 
 // What these parts keep between two calls, on the page's one thread.
 pub(crate) struct PageState {
@@ -23,6 +24,8 @@ pub(crate) struct PageState {
     pub(crate) active_notifications: LazySlot,
     pub(crate) device_motion: RefCell<Option<device_motion::Listener>>,
     pub(crate) location: RefCell<Option<location::Watcher>>,
+    // `speech::ActiveSpeech`
+    pub(crate) speech: LazySlot,
 }
 
 impl PageState {
@@ -32,6 +35,7 @@ impl PageState {
             active_notifications: LazySlot::new(),
             device_motion: RefCell::new(None),
             location: RefCell::new(None),
+            speech: LazySlot::new(),
         }
     }
 }

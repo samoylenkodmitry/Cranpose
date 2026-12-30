@@ -101,6 +101,10 @@ pub enum Service {
     /// Native incoming and active VoIP call screen integration (Apple CallKit,
     /// Android Telecom `ConnectionService` and `Notification.CallStyle`).
     CallUi,
+    /// Converting spoken audio from the microphone into text via the platform's
+    /// speech recognizer (Apple `Speech`, Android `SpeechRecognizer`, Windows
+    /// WinRT `SpeechRecognizer`, and the browser Web Speech API).
+    SpeechRecognition,
 }
 
 impl Service {
@@ -111,7 +115,8 @@ impl Service {
             | Self::PhotoLibrary
             | Self::PhotoLibraryAdd
             | Self::ScreenCapture
-            | Self::MediaCaptures => capture::of(self).name,
+            | Self::MediaCaptures
+            | Self::SpeechRecognition => capture::of(self).name,
             Self::Microphone => "microphone",
             Self::Location | Self::Contacts | Self::DeviceAuth | Self::Passkeys | Self::CallUi => {
                 identity::of(self).name
@@ -150,7 +155,8 @@ impl Service {
             | Self::PhotoLibrary
             | Self::PhotoLibraryAdd
             | Self::ScreenCapture
-            | Self::MediaCaptures => capture::of(self).permissions,
+            | Self::MediaCaptures
+            | Self::SpeechRecognition => capture::of(self).permissions,
             Self::Microphone => &["android.permission.RECORD_AUDIO"],
             Self::Location | Self::Contacts | Self::DeviceAuth | Self::Passkeys | Self::CallUi => {
                 identity::of(self).permissions
@@ -230,6 +236,7 @@ impl Service {
             Self::PhotoLibrary | Self::MediaCaptures => Some("NSPhotoLibraryUsageDescription"),
             Self::PhotoLibraryAdd => Some("NSPhotoLibraryAddUsageDescription"),
             Self::Microphone => Some("NSMicrophoneUsageDescription"),
+            Self::SpeechRecognition => Some("NSSpeechRecognitionUsageDescription"),
             Self::Location | Self::Contacts | Self::DeviceAuth | Self::Passkeys | Self::CallUi => {
                 identity::of(self).apple_key
             }

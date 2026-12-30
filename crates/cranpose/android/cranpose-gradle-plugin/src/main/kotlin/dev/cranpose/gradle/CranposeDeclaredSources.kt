@@ -54,6 +54,10 @@ internal val DECLARED_SERVICES: Map<String, DeclaredService> = mapOf(
         manifest = "manifests/screen-capture.xml",
     ),
     "media-captures" to DeclaredService(javaSource = "java-media-captures"),
+    "speech-recognition" to DeclaredService(
+        javaSource = "java-speech",
+        manifest = "manifests/speech-recognition.xml",
+    ),
 )
 
 /**

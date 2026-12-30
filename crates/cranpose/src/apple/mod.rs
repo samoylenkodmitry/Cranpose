@@ -126,6 +126,18 @@ mod player_source;
     target_os = "macos"
 ))]
 pub(crate) mod screen_capture;
+#[cfg(all(
+    feature = "speech",
+    any(
+        all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+        all(
+            feature = "desktop-shell",
+            feature = "renderer-wgpu",
+            target_os = "macos"
+        )
+    )
+))]
+pub(crate) mod speech;
 #[cfg(any(
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(

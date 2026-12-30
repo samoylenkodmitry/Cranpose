@@ -190,6 +190,10 @@ pub(crate) mod services;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 mod shell_creation;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod speech;
+#[cfg(any(test, feature = "renderer-wgpu"))]
+pub(crate) mod speech_wire;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod surface;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 mod surface_border;

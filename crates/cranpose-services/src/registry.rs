@@ -151,6 +151,7 @@ impl Drop for TestServiceGuard {
         crate::notifier::clear_platform_notifier();
         crate::purchases::clear_platform_purchases();
         crate::screen_privacy::clear_platform_screen_privacy();
+        crate::speech::clear_platform_speech();
         crate::video_decoder::set_platform_decoder_capabilities(None);
     }
 }

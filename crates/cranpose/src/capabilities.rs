@@ -90,7 +90,8 @@ pub mod backend {
         device_auth::DEVICE_AUTH, device_motion::DEVICE_MOTION, heart_rate::HEART_RATE,
         location::LOCATION, media_captures::MEDIA_CAPTURES, microphone::MICROPHONE,
         microphone_standby::MICROPHONE_STANDBY, network_request::NETWORK_REQUEST,
-        passkeys::PASSKEYS, screen_capture::SCREEN_CAPTURE, wearable::WEARABLE,
+        passkeys::PASSKEYS, screen_capture::SCREEN_CAPTURE, speech::SPEECH_RECOGNITION,
+        wearable::WEARABLE,
     };
     #[cfg(all(
         feature = "call-ui",
@@ -158,6 +159,18 @@ pub mod backend {
     ))]
     pub use crate::apple::screen_capture::SCREEN_CAPTURE;
     #[cfg(all(
+        feature = "speech",
+        any(
+            all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+            all(
+                feature = "desktop-shell",
+                feature = "renderer-wgpu",
+                target_os = "macos"
+            )
+        )
+    ))]
+    pub use crate::apple::speech::SPEECH_RECOGNITION;
+    #[cfg(all(
         feature = "wearable",
         any(
             all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
@@ -217,6 +230,7 @@ mod without_code {
         PICTURE_IN_PICTURE,
         PLANE_TRACKING,
         SCREEN_CAPTURE,
+        SPEECH_RECOGNITION,
         UPDATE,
         WEARABLE,
     );

@@ -296,6 +296,20 @@ impl Use {
         }
     }
 
+    /// Speech-to-text dictation via the operating system's speech recognizer,
+    /// with what the person is told before Apple's speech-recognition prompt;
+    /// see `cranpose_services::speech`. On Android this brings the
+    /// `SpeechRecognizer` bridge, `RECORD_AUDIO`, and the `RecognitionService`
+    /// package-visibility query; on Apple platforms declare
+    /// `Use::microphone(...)` alongside this and enable `cranpose`'s `speech`
+    /// feature.
+    pub const fn speech_recognition(reason: &'static str) -> Self {
+        Self {
+            service: Service::SpeechRecognition,
+            reason: Some(reason),
+        }
+    }
+
     /// Which service this is.
     pub const fn service(self) -> Service {
         self.service

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Package-visibility declaration so Android 11+ (API 30+) lets
+    `SpeechRecognizer.isRecognitionAvailable` discover the system speech
+    recognition service. Added only when the build script declares
+    `Use::speech_recognition(...)`.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+</manifest>
