@@ -9,6 +9,7 @@ use cranpose_services::{
 
 #[derive(Default)]
 struct RecreatingPicker {
+    destination: Option<std::path::PathBuf>,
     recovered: RefCell<Vec<RecoveredPick>>,
     launches: std::cell::Cell<usize>,
 }
@@ -27,6 +28,18 @@ impl FilePicker for RecreatingPicker {
         _options: FilePickerOptions,
     ) -> PickerFuture<Result<Option<ContentFolderRef>, FilePickerError>> {
         Box::pin(async { Ok(None) })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_document(
+        &self,
+        _request: cranpose_services::SaveDocumentRequest,
+    ) -> PickerFuture<Result<Option<cranpose_services::ContentSinkRef>, FilePickerError>> {
+        let path = self.destination.clone();
+        Box::pin(async move {
+            let Some(path) = path else { return Ok(None) };
+            Ok(Some(cranpose_services::FileSink::create(path)?.handle()))
+        })
     }
 
     fn take_recovered_pick(&self) -> Option<RecoveredPick> {
@@ -282,4 +295,34 @@ fn a_launcher_held_in_a_thread_local_touched_first_drops_at_thread_exit() {
     })
     .join()
     .expect("thread exit drops the held launcher without a panic");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn file_export_checks_access_after_destination_selection() {
+    use cranpose_services::SaveDocumentRequest;
+    let dir = tempfile::tempdir().expect("export directory");
+    let source = dir.path().join("source");
+    let target = dir.path().join("target");
+    std::fs::write(&source, b"attachment").expect("source file");
+    std::fs::write(&target, b"existing").expect("destination file");
+    let picker = RecreatingPicker {
+        destination: Some(target.clone()),
+        ..Default::default()
+    };
+    let request = || SaveDocumentRequest::new("target", "application/octet-stream");
+    let allowed = Rc::new(std::cell::Cell::new(true));
+    let check = || {
+        let current = Rc::clone(&allowed);
+        cranpose_services::ExportCheck::new(move || current.get())
+    };
+    let saving = picker.export_file_if(source.clone(), request(), check());
+    allowed.set(false);
+    assert_eq!(pollster::block_on(saving), Ok(false));
+    assert_eq!(std::fs::read(&target).expect("untouched file"), b"existing");
+
+    let saving = picker.export_file_if(source, request(), check());
+    allowed.set(true);
+    assert_eq!(pollster::block_on(saving), Ok(true));
+    assert_eq!(std::fs::read(target).expect("saved file"), b"attachment");
 }
