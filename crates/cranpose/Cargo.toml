@@ -1313,6 +1313,12 @@ required-features = ["desktop-x11", "renderer-wgpu"]
 harness = false
 
 [[test]]
+name = "x11_compose_table"
+path = "tests/x11_compose_table.rs"
+required-features = ["desktop-x11", "renderer-wgpu"]
+harness = false
+
+[[test]]
 name = "x11_held_button"
 path = "tests/x11_held_button.rs"
 required-features = ["desktop-x11", "renderer-wgpu"]
