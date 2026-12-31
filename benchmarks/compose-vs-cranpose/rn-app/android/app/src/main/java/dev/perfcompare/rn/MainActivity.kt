@@ -5,7 +5,6 @@ import android.util.Log
 import android.view.ViewTreeObserver
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
-import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
 import com.facebook.react.defaults.DefaultReactActivityDelegate
 
 const val TAG = "PerfCompare"
@@ -18,7 +17,7 @@ class MainActivity : ReactActivity() {
     override fun getMainComponentName(): String = "PerfRn"
 
     override fun createReactActivityDelegate(): ReactActivityDelegate =
-        object : DefaultReactActivityDelegate(this, mainComponentName, fabricEnabled) {
+        object : DefaultReactActivityDelegate(this, mainComponentName) {
             override fun getLaunchOptions() = Bundle().apply {
                 putInt("tier", intent.getIntExtra("tier", 5))
                 putInt("freeze", intent.getIntExtra("freeze", 0))
