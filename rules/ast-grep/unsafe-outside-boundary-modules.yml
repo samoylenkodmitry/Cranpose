@@ -118,6 +118,7 @@ ignores:
   - crates/cranpose/src/android/writable_folder.rs
   - crates/cranpose/src/android/ycbcr_converter.rs
   - crates/cranpose/src/android/ycbcr_pipeline.rs
+  - crates/cranpose/src/apple/app_icon.rs
   - crates/cranpose/src/apple/audio_session.rs
   - crates/cranpose/src/apple/call_ui.rs
   - crates/cranpose/src/apple/camera.rs

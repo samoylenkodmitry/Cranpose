@@ -12,6 +12,10 @@ mod activity_window_layout;
 #[cfg(all(target_os = "android", target_arch = "arm"))]
 mod aeabi_memory;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod app_icon;
+#[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
+pub(crate) mod app_icon_wire;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod app_info;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod app_update;
@@ -81,6 +85,10 @@ mod hardware_buffer_extensions;
 mod hardware_buffer_image;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod heart_rate;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod home_shortcut;
+#[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
+pub(crate) mod home_shortcut_wire;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod host;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]

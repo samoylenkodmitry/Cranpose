@@ -8,13 +8,13 @@
 //! [`show_media_route_picker`] to open the native route switcher sheet, or call
 //! [`select_media_route`] to switch directly when supported by the platform.
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::Arc;
 
 use cranpose_core::{State, rememberEventStream};
-use portable_atomic::{AtomicU64, Ordering};
+use parking_lot::Mutex;
 use thiserror::Error;
 
-use crate::registry::ServiceRegistry;
+use crate::registry::{ObserverHub, ServiceRegistry};
 
 /// High-level category of a media output destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -108,51 +108,14 @@ pub trait MediaRouteBackend: Send + Sync {
 /// Shared handle to a [`MediaRouteBackend`].
 pub type MediaRouteBackendRef = Arc<dyn MediaRouteBackend>;
 
-type RouteObserverFn = Arc<dyn Fn(MediaRouteState) + Send + Sync>;
-
-#[derive(Default)]
-struct MediaRouteHub {
-    observers: Vec<(u64, RouteObserverFn)>,
-    override_state: Option<MediaRouteState>,
-}
-
 static BACKEND: ServiceRegistry<dyn MediaRouteBackend> = ServiceRegistry::new();
-static HUB: OnceLock<Mutex<MediaRouteHub>> = OnceLock::new();
-static NEXT_OBSERVER_ID: AtomicU64 = AtomicU64::new(1);
-
-fn lock_hub() -> std::sync::MutexGuard<'static, MediaRouteHub> {
-    HUB.get_or_init(|| Mutex::new(MediaRouteHub::default()))
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
+static OBSERVERS: ObserverHub<MediaRouteState> = ObserverHub::new();
+static OVERRIDE_STATE: Mutex<Option<MediaRouteState>> = Mutex::new(None);
 
 fn backend() -> Option<MediaRouteBackendRef> {
     #[cfg(all(target_arch = "wasm32", feature = "web-services"))]
     BACKEND.adopt(crate::web::media_route::backend);
     BACKEND.get()
-}
-
-fn snapshot_observers() -> Vec<RouteObserverFn> {
-    let Some(hub) = HUB.get() else {
-        return Vec::new();
-    };
-    hub.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .observers
-        .iter()
-        .map(|(_, observer)| Arc::clone(observer))
-        .collect()
-}
-
-fn notify_observers() {
-    let observers = snapshot_observers();
-    if observers.is_empty() {
-        return;
-    }
-    let state = media_route_state();
-    for observer in observers {
-        observer(state.clone());
-    }
 }
 
 /// Keeps an [`observe_media_routes`] subscription alive until dropped.
@@ -162,42 +125,29 @@ pub struct MediaRouteObserver {
 
 impl Drop for MediaRouteObserver {
     fn drop(&mut self) {
-        if let Some(hub) = HUB.get() {
-            hub.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .observers
-                .retain(|(id, _)| *id != self.id);
-        }
+        OBSERVERS.unsubscribe(self.id);
     }
 }
 
 /// Installs the platform media-route backend, replacing any previous one.
 pub fn set_platform_media_route(backend: MediaRouteBackendRef) {
-    lock_hub().override_state = None;
+    *OVERRIDE_STATE.lock() = None;
     BACKEND.set(backend);
-    notify_observers();
+    OBSERVERS.notify(media_route_state);
 }
 
 /// Removes any registered media-route backend (tests and teardown).
 pub fn clear_platform_media_route() {
     BACKEND.clear();
-    if let Some(hub) = HUB.get() {
-        let mut guard = hub.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.observers.clear();
-        guard.override_state = None;
-    }
+    OBSERVERS.clear();
+    *OVERRIDE_STATE.lock() = None;
 }
 
 /// Current [`MediaRouteState`] snapshot.
 #[must_use]
 pub fn media_route_state() -> MediaRouteState {
-    if let Some(hub) = HUB.get()
-        && let Some(state) = &hub
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .override_state
-    {
-        return state.clone();
+    if let Some(state) = OVERRIDE_STATE.lock().clone() {
+        return state;
     }
     backend().map_or_else(MediaRouteState::default, |b| b.current_state())
 }
@@ -233,8 +183,8 @@ pub fn select_media_route(route_id: &str) -> Result<(), MediaRouteError> {
 
 /// Publishes an updated [`MediaRouteState`] reported asynchronously by the OS.
 pub fn publish_media_route_state(state: MediaRouteState) {
-    lock_hub().override_state = Some(state);
-    notify_observers();
+    *OVERRIDE_STATE.lock() = Some(state);
+    OBSERVERS.notify(media_route_state);
 }
 
 /// Registers `observer` for [`MediaRouteState`] updates. Composables should
@@ -242,9 +192,9 @@ pub fn publish_media_route_state(state: MediaRouteState) {
 pub fn observe_media_routes(
     observer: impl Fn(MediaRouteState) + Send + Sync + 'static,
 ) -> MediaRouteObserver {
-    let id = NEXT_OBSERVER_ID.fetch_add(1, Ordering::Relaxed);
-    lock_hub().observers.push((id, Arc::new(observer)));
-    MediaRouteObserver { id }
+    MediaRouteObserver {
+        id: OBSERVERS.subscribe(observer),
+    }
 }
 
 /// Observes [`MediaRouteState`] reactively inside composition.

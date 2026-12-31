@@ -225,6 +225,8 @@ pub(crate) fn register() {
     set_platform_screen_privacy(Arc::new(IosScreenPrivacy));
     set_platform_app_badge(Arc::new(IosAppBadge));
     #[cfg(feature = "renderer-wgpu")]
+    crate::apple::app_icon::register();
+    #[cfg(feature = "renderer-wgpu")]
     crate::apple::media_route::register();
     #[cfg(feature = "video")]
     crate::set_platform_player_display_controller(Arc::new(IosPlayerDisplayController));

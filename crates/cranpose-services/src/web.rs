@@ -7,6 +7,7 @@ use std::cell::RefCell;
 
 use crate::thread_state::LazySlot;
 
+pub(crate) mod app_icon;
 pub(crate) mod device_motion;
 pub(crate) mod haptics;
 pub(crate) mod location;

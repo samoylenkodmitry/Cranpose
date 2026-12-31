@@ -1,5 +1,14 @@
 #[cfg(any(
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+    all(
+        feature = "desktop-shell",
+        feature = "renderer-wgpu",
+        target_os = "macos"
+    )
+))]
+pub(crate) mod app_icon;
+#[cfg(any(
+    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(feature = "watchos", target_os = "watchos")
 ))]
 pub(crate) mod audio_session;
