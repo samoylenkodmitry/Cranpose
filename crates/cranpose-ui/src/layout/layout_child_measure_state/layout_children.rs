@@ -651,7 +651,14 @@ fn fill_fresh_made_vec(
     nodes: &mut TypedNodes<'_, LayoutNode>,
     out: &mut Vec<Rc<LayoutParts>>,
 ) -> bool {
+    let all_fresh = children
+        .iter()
+        .all(|&child_id| nodes.get(child_id).is_some_and(is_fresh_plain_child));
+    if !all_fresh {
+        return false;
+    }
     out.reserve_exact(children.len());
+    // A child that stands twice in the list is bound at its second place.
     for &child_id in children {
         let Some(node) = nodes.get(child_id) else {
             rollback_fresh_made(out);
