@@ -354,7 +354,15 @@ device-motion = ["dep:objc2-core-motion"]
 # `cranpose_services::contacts`. Off by default because it links Contacts.
 # Android reads the declared `Use::contacts` service without it, and elsewhere
 # it compiles away.
-contacts = ["dep:objc2-contacts", "dep:objc2", "dep:objc2-foundation", "dep:block2", "dep:dispatch2"]
+contacts = [
+    "dep:objc2-contacts",
+    "dep:objc2",
+    "objc2-foundation/NSNotification",
+    "objc2-foundation/NSOperation",
+    "objc2-foundation/block2",
+    "dep:block2",
+    "dep:dispatch2",
+]
 # Geographic location on iOS, macOS and watchOS through Core Location, behind
 # `cranpose_services::location`. Off by default because it links CoreLocation.
 # Android reads the declared `Use::location` service without it, web uses
