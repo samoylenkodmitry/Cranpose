@@ -8,6 +8,8 @@ mod direct;
 mod hold;
 mod intrinsics;
 mod place;
+#[cfg(not(target_os = "espidf"))]
+mod two_plain;
 mod weight_shares;
 
 pub(in crate::layout) use direct::{DirectFlexMeasurement, DirectFlexParent};

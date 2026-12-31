@@ -86,6 +86,7 @@ impl<'a> ChildMeasurableList<'a> {
         record
     }
 
+    #[cfg(not(target_os = "espidf"))]
     #[inline]
     pub(in crate::layout) fn has_no_flex_parent_data(child: &LayoutParts) -> bool {
         (child.record().flags_word() & (FLAG_HAS_FLEX_DATA | FLAG_PARENT_DATA_DIRTY)) == 0

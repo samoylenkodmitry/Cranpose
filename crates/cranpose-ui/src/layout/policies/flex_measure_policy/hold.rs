@@ -153,6 +153,7 @@ impl HoldAccum {
     reason = "flex measurement hold lives in hold.rs"
 )]
 impl FlexMeasurePolicy {
+    #[cfg(not(target_os = "espidf"))]
     #[cold]
     #[inline(never)]
     pub(super) fn measure_hold_for_two(

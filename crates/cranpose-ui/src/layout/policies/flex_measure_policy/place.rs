@@ -46,21 +46,6 @@ pub(super) fn snapped_cross_offset_scaled(
     }
 }
 
-#[cold]
-#[inline(never)]
-pub(super) fn unsnapped_cross_offset(
-    alignment: CrossAxisAlignment,
-    child_cross: f32,
-    container_cross: f32,
-) -> f32 {
-    let available = container_cross - child_cross;
-    match alignment {
-        CrossAxisAlignment::Start => 0.0,
-        CrossAxisAlignment::Center => available * 0.5,
-        CrossAxisAlignment::End => available,
-    }
-}
-
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "flex child placement lives in place.rs"
