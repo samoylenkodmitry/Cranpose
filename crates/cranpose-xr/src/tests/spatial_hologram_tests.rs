@@ -189,7 +189,7 @@ fn gem_bench(enabled: bool) -> Bench {
             let [x, y, _, height] = CONTROL;
             let source = rememberMutableInteractionSource();
             let hovered = source.collectIsHoveredAsState().get();
-            cranpose_core::SideEffect(move || controls.checked.set(hovered));
+            SideEffect(move || controls.checked.set(hovered));
             crate::SpatialGem(
                 move || controls.clicks.set(controls.clicks.get_non_reactive() + 1),
                 Modifier::empty().offset(x, y).size_points(height, height),
