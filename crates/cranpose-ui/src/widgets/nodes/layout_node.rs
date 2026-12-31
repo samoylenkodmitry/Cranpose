@@ -190,7 +190,8 @@ impl LayoutNode {
 
     // Allocates fresh layout parts out of line so `LayoutNode::fresh` stays
     // small enough to construct directly in its slab slot with no stack copy.
-    #[inline(never)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn new_parts(
         measure_policy: crate::widgets::held_policy::StoredMeasurePolicy,
     ) -> Rc<LayoutParts> {

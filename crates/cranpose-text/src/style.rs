@@ -519,7 +519,11 @@ fn text_unit_has_nan(unit: TextUnit) -> bool {
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 impl PlainTextStyleKey {
     /// Whether `style` is a plain style with the exact fields of `self`.
-    #[inline]
+    #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "inlines plain style equality directly into shared_text_style_owned hint hit"
+    )]
     pub fn matches_style(&self, style: &TextStyle) -> bool {
         same_opt_color_non_nan(self.color, style.span_style.color)
             && same_text_unit_non_nan(self.font_size, style.span_style.font_size)
@@ -533,7 +537,11 @@ impl PlainTextStyleKey {
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-#[inline]
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "inlines plain-field predicate into PlainTextStyleKey::matches_style"
+)]
 fn span_is_plain_for_key(span: &SpanStyle) -> bool {
     let SpanStyle {
         color: _,
@@ -572,7 +580,11 @@ fn span_is_plain_for_key(span: &SpanStyle) -> bool {
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-#[inline]
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "inlines plain-field predicate into PlainTextStyleKey::matches_style"
+)]
 fn paragraph_is_plain_for_key(paragraph: &ParagraphStyle) -> bool {
     let ParagraphStyle {
         text_align: _,

@@ -417,12 +417,23 @@ impl NodeRecord {
             child_groups_before < NODE_RECORD_CHILD_GROUPS_SPILL,
             "active_inline requires an inline child_groups_before count"
         );
-        if id.0 >= u32::MAX as usize {
-            panic_node_record_id_overflow();
-        }
+        let parent_id = match parent_id {
+            Some(parent) => {
+                if (id.0 | parent.0) >= u32::MAX as usize {
+                    panic_node_record_id_overflow();
+                }
+                PackedNodeId::from_bounded_u32(parent.0 as u32)
+            }
+            None => {
+                if id.0 >= u32::MAX as usize {
+                    panic_node_record_id_overflow();
+                }
+                PackedNodeId::NONE
+            }
+        };
         Self {
             id: id.0 as u32,
-            parent_id: PackedNodeId::from_live(parent_id),
+            parent_id,
             generation,
             child_groups_and_lifecycle: child_groups_before,
             source_id,

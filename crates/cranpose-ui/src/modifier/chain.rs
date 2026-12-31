@@ -539,6 +539,7 @@ impl ModifierChainHandle {
         self.revision.get_or_insert(NonZeroU32::MIN).get()
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn can_init_fresh_chain(&self) -> bool {
         !cfg!(feature = "inspection")
             && self.chain.is_empty()
@@ -619,6 +620,7 @@ impl ModifierChainHandle {
         self.chain.mark_attached_without_nodes();
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn attach_made_single_text_node(&mut self) -> bool {
         if self.rare.is_some()
             || !self

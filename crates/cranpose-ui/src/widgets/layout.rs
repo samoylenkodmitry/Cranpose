@@ -423,9 +423,11 @@ fn fill_pooled_node(
     node.fill_pooled(policy.held(), *environment);
 }
 
-// Fills the shell that an emit made into its layout node. Out of line, so the
-// update of a node that is there already stays in line where an emit runs it.
-#[inline(never)]
+// Fills the shell that an emit made into its layout node. Inlined into
+// `emit_new_recyclable` (already out of line from reuse) on native targets so
+// `RecyclableShell::Fresh` constant-folds the pooled branch away.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn fill_layout_node(
     node: &mut LayoutNode,
     shell: cranpose_core::RecyclableShell,

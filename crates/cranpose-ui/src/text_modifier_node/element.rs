@@ -90,6 +90,7 @@ pub(crate) struct RecentTextStyle {
     style: SharedTextStyle,
 }
 
+#[cold]
 #[inline(never)]
 fn styles_equal(a: &TextStyle, b: &TextStyle) -> bool {
     a == b
@@ -174,6 +175,8 @@ impl RecentTextStyles {
             .map(|(kept, _)| kept)
     }
 
+    #[cold]
+    #[inline(never)]
     fn lookup_or_insert(&mut self, settings: u32, style: &TextStyle) -> SharedTextStyle {
         let bucket = Self::bucket(settings);
         let slot = self.hint[bucket];

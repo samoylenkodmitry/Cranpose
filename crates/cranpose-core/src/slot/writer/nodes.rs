@@ -251,6 +251,7 @@ impl SlotWriteSession<'_> {
     // Records a newly emitted node at the end of the open group, returning
     // `None` when inserted (8 B register return with no `sret`) and `Some`
     // only on rare replacement or reuse.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn record_new_node_with_parent(
         &mut self,
         id: NodeId,

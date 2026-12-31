@@ -60,6 +60,13 @@ impl PackedNodeId {
         }
     }
 
+    // Packs a live id already proven strictly below `u32::MAX`.
+    #[inline]
+    pub(crate) const fn from_bounded_u32(raw: u32) -> Self {
+        debug_assert!(raw < NONE, "bounded packed node id must be below u32::MAX");
+        Self(raw)
+    }
+
     /// The id, `None` for no node.
     #[inline]
     pub fn get(self) -> Option<NodeId> {
