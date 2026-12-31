@@ -418,9 +418,9 @@ fn apply_modifier_fill_slow(modifier: &Modifier, node: &mut LayoutNode) {
 fn fill_pooled_node(
     node: &mut LayoutNode,
     policy: &dyn PolicyUpdate,
-    environment: &LayoutEnvironment,
+    environment: LayoutEnvironment,
 ) {
-    node.fill_pooled(policy.held(), *environment);
+    node.fill_pooled(policy.held(), environment);
 }
 
 // Fills the shell that an emit made into its layout node. Inlined into
@@ -433,7 +433,7 @@ fn fill_layout_node(
     shell: cranpose_core::RecyclableShell,
     modifier: &mut dyn NodeModifier,
     policy: &dyn PolicyUpdate,
-    environment: &LayoutEnvironment,
+    environment: LayoutEnvironment,
 ) -> Emitted {
     if shell == cranpose_core::RecyclableShell::Pooled {
         fill_pooled_node(node, policy, environment);
@@ -469,11 +469,11 @@ fn emit_layout_node(
     let (id, emitted) = composer.emit_recyclable_node_with(
         &mut args,
         |args| LayoutNode::fresh(args.1.held(), args.2),
-        |args, node: &mut LayoutNode, shell| fill_layout_node(node, shell, args.0, args.1, &args.2),
+        |args, node: &mut LayoutNode, shell| fill_layout_node(node, shell, args.0, args.1, args.2),
         |args, node: &mut LayoutNode| {
             args.0.set_on(node);
             args.1.update(node);
-            node.set_environment(&args.2);
+            node.set_environment(args.2);
             if node.children_is_empty() {
                 Emitted::KeptEmpty
             } else {
@@ -505,7 +505,7 @@ fn finish_made_reading_locals(
     if let Err(err) = composer.with_node_mut(id, |node: &mut LayoutNode| {
         modifier.set_on(node);
         policy.update(node);
-        node.set_environment(&environment);
+        node.set_environment(environment);
     }) {
         debug_assert!(false, "failed to update Layout node: {err}");
     }

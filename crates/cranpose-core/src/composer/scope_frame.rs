@@ -307,13 +307,13 @@ impl Composer {
         let scope = deferred.made.clone();
         drop(stack);
         if let Some(scope) = scope {
-            Self::set_made_recompose_fn(scope, body);
+            Self::set_made_recompose_fn(&scope, body);
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn set_made_recompose_fn(scope: RecomposeScope, body: fn(&Self)) {
+    fn set_made_recompose_fn(scope: &RecomposeScope, body: fn(&Self)) {
         scope.set_recompose_fn(body);
     }
 

@@ -498,7 +498,7 @@ impl LayoutNode {
     // Takes the grid and the layout direction that the composition provides, and
     // measures again if one of them changed.
     #[inline]
-    pub(crate) fn set_environment(&mut self, environment: &LayoutEnvironment) {
+    pub(crate) fn set_environment(&mut self, environment: LayoutEnvironment) {
         self.take_environment(environment.density_id, environment.direction);
     }
 

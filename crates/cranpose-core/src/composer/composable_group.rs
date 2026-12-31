@@ -130,7 +130,7 @@ impl ComposableGroup<'_> {
 
     #[cold]
     #[inline(never)]
-    fn finish_pass_on_drop(&self, pass: SlotHostPassGuard) {
+    fn finish_pass_on_drop(&self, pass: &SlotHostPassGuard) {
         if self.completed
             && let Err(err) = self.composer.finish_slot_host_pass(&pass.host)
         {
@@ -192,7 +192,7 @@ impl Drop for ComposableGroup<'_> {
         }
         self.composer.leave_below(self.below);
         if let Some(pass) = self.pass.take() {
-            self.finish_pass_on_drop(pass);
+            self.finish_pass_on_drop(&pass);
         }
     }
 }
@@ -458,7 +458,7 @@ impl Composer {
             self.leave_below(below);
             return;
         }
-        self.close_deferred_root_group_slow(body, below, made_by_body);
+        self.close_deferred_root_group_slow(body, below, made_by_body.as_ref());
     }
 
     #[cold]
@@ -467,10 +467,10 @@ impl Composer {
         &self,
         body: Body,
         below: BelowGroup,
-        made_by_body: Option<(crate::slot::ActiveGroupId, RecomposeScope)>,
+        made_by_body: Option<&(crate::slot::ActiveGroupId, RecomposeScope)>,
     ) {
         let host = &self.core.slots;
-        let scope = made_by_body.as_ref().map(|(_, scope)| scope);
+        let scope = made_by_body.map(|(_, scope)| scope);
         if let Some(scope) = scope {
             scope.mark_composed_once();
             scope.end_reads(BodyRun::from(matches!(body, Body::Runs)));
@@ -478,7 +478,7 @@ impl Composer {
         if matches!(body, Body::Skipped) {
             self.close_skipped_group_in_active_pass(host, scope);
         } else {
-            let store = made_by_body.as_ref().map(|(group, scope)| {
+            let store = made_by_body.map(|(group, scope)| {
                 scope.set_slots_host(host);
                 (*group, scope)
             });
