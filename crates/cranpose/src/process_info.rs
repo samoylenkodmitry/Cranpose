@@ -14,6 +14,10 @@ use cranpose_services::{DeviceInfo, DeviceInfoRef, device_info, set_platform_dev
 pub(crate) fn install() {
     let inner = device_info();
     set_platform_device_info(Rc::new(ProcessDeviceInfo { inner }));
+    #[cfg(feature = "renderer-wgpu")]
+    cranpose_render_wgpu::set_heap_release(|| {
+        release_free_memory();
+    });
 }
 
 struct ProcessDeviceInfo {
@@ -356,7 +360,50 @@ fn release_free_memory() -> bool {
     {
         crate::android_symbols::purge_free_memory()
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: gives the free pages of every arena back under the arena's
+        // own lock. No block that a caller holds moves or ends.
+        unsafe { libc::malloc_trim(0) };
+        true
+    }
+    #[cfg(any(target_os = "ios", target_os = "macos", target_os = "watchos"))]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: a null zone stands for all zones and a goal of zero for as
+        // much as they have. The call gives back free pages alone.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+        true
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+
+        // `HEAP_OPTIMIZE_RESOURCES_INFORMATION`: its version and no flags.
+        let request: [u32; 2] = [1, 0];
+        // SAFETY: the size is that of the live `request`, which the call reads.
+        // No heap given stands for all heaps of the process, which give back
+        // the pages of their caches alone.
+        unsafe {
+            HeapSetInformation(
+                None,
+                HeapOptimizeResources,
+                Some(std::ptr::from_ref(&request).cast()),
+                size_of_val(&request),
+            )
+        }
+        .is_ok()
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        all(target_os = "linux", target_env = "gnu"),
+        target_os = "ios",
+        target_os = "macos",
+        target_os = "watchos",
+        target_os = "windows"
+    )))]
     {
         false
     }
