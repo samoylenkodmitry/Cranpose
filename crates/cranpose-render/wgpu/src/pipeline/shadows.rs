@@ -133,8 +133,9 @@ fn filled_box(primitive: &DrawPrimitive) -> Option<(Rect, &Brush, CornerRadii)> 
     }
 }
 
-// A fill of `rect` and of `reach` around it, painted as `rect` alone is. The blur of an inner shadow then finds the fill whole wherever the
-// shadow shows, and only the cut-out's edge ramps.
+// A fill of `rect` and of `reach` around it, painted as `rect` alone is. The
+// blur of an inner shadow then finds the fill whole wherever the shadow shows,
+// and only the cut-out's edge ramps.
 fn fill_around(rect: Rect, brush: &Brush, reach: f32) -> DrawPrimitive {
     let around = Rect {
         x: rect.x - reach,
