@@ -7,6 +7,7 @@ use cranpose_core::MutableState;
 use cranpose_foundation::text::{
     InputTransformation, TextFieldBuffer, TextFieldLineLimits, TextFieldState,
 };
+use cranpose_text::CaretReader;
 use cranpose_ui_graphics::{Point, Rect, WindowCoordinates};
 
 use crate::{
@@ -595,6 +596,7 @@ fn build_caret_geometry(
         let mut start_line = 0usize;
         let mut end_line = 0usize;
         let mut char_idx = 0usize;
+        let mut carets = CaretReader::new(layout);
 
         let mut visit = |source_offset: usize| {
             let shown_offset = presentation.to_shown(source_offset);
@@ -608,7 +610,7 @@ fn build_caret_geometry(
                 }
                 caret_line += 1;
             }
-            caret_xs.push(base_x + layout.horizontal_position_on_line(caret_line, shown_offset));
+            caret_xs.push(base_x + carets.horizontal_position_on_line(caret_line, shown_offset));
             caret_lines.push(caret_line);
 
             while start_line < line_count && shown_offset >= line_ranges[start_line].0 {
