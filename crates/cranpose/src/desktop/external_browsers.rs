@@ -180,10 +180,7 @@ pub(crate) fn expand_linux_exec_tokens(exec_line: &str, uri: &str) -> Vec<String
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use std::{
-        path::{Path, PathBuf},
-        process::Command,
-    };
+    use std::{path::PathBuf, process::Command};
 
     use cranpose_services::UriHandlerError;
 
