@@ -8,28 +8,30 @@ use cranpose_ui_graphics::{
     Brush, Color, CornerRadii, DrawScope, DrawStyle, Path, Point, Rect, Size, Stroke, TileMode,
 };
 
-/// The side of the picture.
+// The side of the picture.
 pub(crate) const SIDE: u32 = 64;
 
-/// The size of the node, which fills the picture at a scale of 1.
+// The size of the node, which fills the picture at a scale of 1.
 pub(crate) const SIZE: Size = Size {
     width: SIDE as f32,
     height: SIDE as f32,
 };
 
-/// Draws one shape inside the scope with a brush.
+// Draws one shape inside the scope with a brush.
 type Draw = fn(&mut dyn DrawScope, Brush);
 
-/// The grey level, from 0 to 1, of a gradient at a point of a scope.
+// The grey level, from 0 to 1, of a gradient at a point of a scope.
 type Level = fn(Point, Size) -> f32;
 
-/// A scope that draws.
+// Runs a draw in a scope inside the one it gets.
+type Within = fn(&mut dyn DrawScope, &mut dyn FnMut(&mut dyn DrawScope));
+
+// A scope that draws.
 #[derive(Clone, Copy)]
 pub(crate) struct Place {
     name: &'static str,
-    /// Runs a draw in it.
-    within: fn(&mut dyn DrawScope, &mut dyn FnMut(&mut dyn DrawScope)),
-    /// A point of the node's scope in its coordinates.
+    within: Within,
+    // A point of the node's scope in its coordinates.
     point: fn(Point) -> Point,
     size: Size,
 }
@@ -42,7 +44,7 @@ const AREA: Rect = Rect {
 };
 const CENTER: Point = Point { x: 27.0, y: 23.0 };
 
-/// The whole scope and every kind of shape inside it.
+// The whole scope and every kind of shape inside it.
 const DRAWS: [(&str, Draw); 12] = [
     ("scope", |scope, brush| scope.draw_rect(brush)),
     ("rect", |scope, brush| scope.draw_rect_at(AREA, brush)),
@@ -94,7 +96,7 @@ fn triangle() -> Path {
     path
 }
 
-/// The node's own scope, and one in each kind of step.
+// The node's own scope, and one in each kind of step.
 pub(crate) const PLACES: [Place; 5] = [
     Place {
         name: "in the node's scope",
@@ -135,7 +137,7 @@ pub(crate) const PLACES: [Place; 5] = [
     },
 ];
 
-/// The gradients, some of whose points name the far edge of the scope.
+// The gradients, some of whose points name the far edge of the scope.
 fn brushes() -> [(&'static str, Brush, Level); 9] {
     let ramp = || vec![Color::BLACK, Color::WHITE];
     [
@@ -195,7 +197,7 @@ fn brushes() -> [(&'static str, Brush, Level); 9] {
     ]
 }
 
-/// A shape with its brush over an opaque black scope.
+// A shape with its brush over an opaque black scope.
 #[derive(Clone)]
 pub(crate) struct Case {
     place: Place,
@@ -204,16 +206,16 @@ pub(crate) struct Case {
 }
 
 impl Case {
-    /// Records the shape where its scope lies in the node's.
+    // Records the shape where its scope lies in the node's.
     pub(crate) fn record(&self, scope: &mut dyn DrawScope) {
         scope.draw_rect(Brush::solid(Color::BLACK));
         (self.place.within)(scope, &mut |scope| (self.draw)(scope, self.brush.clone()));
     }
 }
 
-/// Checks the shapes and gradients in each of `places` with `picture`, which
-/// gives the red level of each pixel of a [`SIDE`] by [`SIDE`] picture.
-/// `node_point` tells which point of the node a point of the picture shows.
+// Checks the shapes and gradients in each of `places` with `picture`, which
+// gives the red level of each pixel of a [`SIDE`] by [`SIDE`] picture.
+// `node_point` tells which point of the node a point of the picture shows.
 pub(crate) fn check_all(
     places: &[Place],
     tolerance: f32,
