@@ -59,6 +59,10 @@ pub(crate) mod editor_info_wire;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod event_loop;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod external_browsers;
+#[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
+pub(crate) mod external_browsers_wire;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod file_picker;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod finish;
