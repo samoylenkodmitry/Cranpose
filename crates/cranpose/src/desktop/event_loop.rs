@@ -4848,8 +4848,7 @@ pub fn try_run(settings: AppSettings, content: impl FnMut() + 'static) -> Result
 
 #[allow(unused_mut, reason = "only some platforms change the settings")]
 fn try_run_boxed(mut settings: AppSettings, content: Box<dyn FnMut()>) -> Result<(), LaunchError> {
-    crate::application_id::register(settings.application_id.as_deref());
-    super::event_loop_builder::prepare_process();
+    super::event_loop_builder::prepare_process(settings.application_id.as_deref());
 
     let requirements = settings.gpu_requirements;
     let gpu_start = GpuStart::open(move |adapter| request_primary_device(adapter, requirements));
