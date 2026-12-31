@@ -310,6 +310,22 @@ impl NodeChildren {
         }
     }
 
+    #[inline]
+    pub(crate) fn set_fresh_from_slice(&mut self, children: &[NodeId]) {
+        if matches!(self, Self::Empty) {
+            let next = match children {
+                [] => return,
+                &[a] => Self::One(pack_child(a)),
+                &[a, b] => Self::Two([pack_child(a), pack_child(b)]),
+                &[a, b, c] => Self::Three([pack_child(a), pack_child(b), pack_child(c)]),
+                many => Self::Many(Box::new(many.iter().copied().map(pack_child).collect())),
+            };
+            std::mem::forget(std::mem::replace(self, next));
+            return;
+        }
+        self.replace_from_slice(children);
+    }
+
     pub(crate) fn replace_from_slice(&mut self, children: &[NodeId]) {
         if let Self::Many(ids) = self {
             ids.clear();

@@ -863,6 +863,21 @@ impl Composer {
     /// Closes the parent opened by the matching `push_parent` and sets that node's children to the
     /// nodes emitted since.
     pub fn pop_parent(&self) {
+        self.pop_parent_with(|memory, id, composed| {
+            memory.join_made_children(id, composed);
+        });
+    }
+
+    /// Closes the parent opened by the matching `push_parent` for a known node
+    /// type `N`, joining freshly made children directly into its typed slab.
+    pub fn pop_parent_typed<N: Node + 'static>(&self) {
+        self.pop_parent_with(|memory, id, composed| {
+            memory.join_made_children_typed::<N>(id, composed);
+        });
+    }
+
+    #[inline]
+    fn pop_parent_with(&self, join_made: impl FnOnce(&mut MemoryApplier, NodeId, &[NodeId])) {
         let mut parent_stack = self.parent_stack();
         let Some(top) = parent_stack.top_mut() else {
             return;
@@ -870,35 +885,39 @@ impl Composer {
         let id = top.frame.id;
         let composed = top.composed();
         if log::log_enabled!(target: "cranpose::compose::parent", log::Level::Trace) {
-            let held = top.held();
-            log::trace!(
-                target: "cranpose::compose::parent",
-                "pop_parent: node #{id}, held {held:?}, composed {composed:?}"
-            );
+            self.trace_pop_parent(id, top.held(), composed);
         }
         match top.frame.attach_mode {
-            ParentAttachMode::Made => {
-                if !composed.is_empty() {
-                    if let Some(memory_host) = self.core.memory_applier.as_deref() {
-                        memory_host.borrow_typed().join_made_children(id, composed);
-                    } else {
-                        join_made_children(&mut *self.borrow_applier(), id, composed);
-                    }
+            ParentAttachMode::Made if !composed.is_empty() => {
+                if let Some(memory_host) = self.core.memory_applier.as_deref() {
+                    join_made(&mut memory_host.borrow_typed(), id, composed);
+                } else {
+                    join_made_children(&mut *self.borrow_applier(), id, composed);
                 }
             }
             ParentAttachMode::DeferredSync => {
-                // Children composed as the parent held them need no sync
-                // of their list, only the parent's settling. An empty
-                // list still syncs: it removes what the parent took
-                // since, as a subcomposition's slot host may.
-                let held = top.held();
-                let kept = !held.is_empty() && composed == held;
-                self.queue_child_sync(id, (!kept).then_some(composed));
+                self.pop_deferred_parent(id, top.held(), composed);
             }
-            ParentAttachMode::ImmediateAppend => {}
+            ParentAttachMode::Made | ParentAttachMode::ImmediateAppend => {}
         }
         parent_stack.pop();
         self.core.made_parent.set(parent_stack.top_made_parent());
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn trace_pop_parent(&self, id: NodeId, held: &[NodeId], composed: &[NodeId]) {
+        log::trace!(
+            target: "cranpose::compose::parent",
+            "pop_parent: node #{id}, held {held:?}, composed {composed:?}"
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn pop_deferred_parent(&self, id: NodeId, held: &[NodeId], composed: &[NodeId]) {
+        let kept = !held.is_empty() && composed == held;
+        self.queue_child_sync(id, (!kept).then_some(composed));
     }
 
     pub(crate) fn take_commands(&self) -> PassCommands {

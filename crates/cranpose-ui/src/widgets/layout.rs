@@ -215,7 +215,7 @@ fn compose_layout_node(
         } else {
             compose_children_under_locals(composer, id, provided, content);
         }
-        composer.pop_parent();
+        composer.pop_parent_typed::<LayoutNode>();
         id
     });
     if modifier.is_trivial_to_drop() {

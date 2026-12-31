@@ -143,8 +143,10 @@ impl StaticText {
     // as long as the text shows it, so a room with more than
     // `SPARE_ROOM_KEPT` bytes past the text gives the rest back first.
     fn into_annotated_with(self, mode: PlainTextMode) -> crate::text::AnnotatedString {
-        let context = crate::render_state::current_app_context();
-        self.into_annotated_in(mode, context.as_deref())
+        crate::thread_state::with(|state| {
+            let stack = state.app_context_stack.borrow();
+            self.into_annotated_in(mode, stack.last().map(Rc::as_ref))
+        })
     }
 
     pub(crate) fn into_annotated_in_updated(
@@ -311,19 +313,16 @@ impl IntoTextSource for DynamicTextSource {
     }
 }
 
-// The style and options a text lays out with: the style in the locale in
-// force, where the app localizes, and the options normalized.
-fn text_layout_inputs(
-    style: SharedTextStyle,
-    options: TextLayoutOptions,
-) -> (SharedTextStyle, TextLayoutOptions) {
+// The style in the locale in force, where the app localizes.
+fn localize_text_style(style: SharedTextStyle) -> SharedTextStyle {
     #[cfg(feature = "localization")]
     let style = crate::localization::apply_shared_text_locale(style);
-    (style, options.normalized())
+    style
 }
 
-// Composes a text widget: a fixed text outside a selection container
-// composes in its caller's group; any other in a group of its own.
+// Composes a text widget with already-normalized `options`: a fixed text
+// outside a selection container composes in its caller's group; any other in a
+// group of its own.
 #[track_caller]
 fn compose_text<S>(
     text: S,
@@ -459,7 +458,7 @@ impl NodeModifier for TextNodeModifier {
 mod static_text {
     use cranpose_core::NodeId;
 
-    use super::{StaticText, TextNodeModifier, text_layout_inputs};
+    use super::{StaticText, TextNodeModifier, localize_text_style};
     use crate::{
         modifier::Modifier,
         text::{SharedTextStyle, TextLayoutOptions},
@@ -484,7 +483,7 @@ mod static_text {
             line!(),
             env!("CARGO_MANIFEST_DIR"),
         );
-        let (style, options) = text_layout_inputs(style, options);
+        let style = localize_text_style(style);
         let environment = LayoutEnvironment::current();
         compose_empty_layout(
             TextNodeModifier {
@@ -506,7 +505,7 @@ mod static_text {
 mod text_group {
     use cranpose_core::NodeId;
 
-    use super::{IntoTextSource, StaticText, TextNodeModifier, text_layout_inputs};
+    use super::{IntoTextSource, StaticText, TextNodeModifier, localize_text_style};
     use crate::{
         composable,
         modifier::Modifier,
@@ -539,7 +538,7 @@ mod text_group {
         style: SharedTextStyle,
         options: TextLayoutOptions,
     ) -> NodeId {
-        let (style, options) = text_layout_inputs(style, options);
+        let style = localize_text_style(style);
         let environment = LayoutEnvironment::current();
         let modifier = match crate::widgets::selection_container::current_selection_registrar() {
             Some(registrar) => {
@@ -576,7 +575,12 @@ pub fn BasicTextWithOptions<S>(
 where
     S: IntoTextSource + Clone + PartialEq + 'static,
 {
-    compose_text(text, modifier, shared_text_style(&style), options)
+    compose_text(
+        text,
+        modifier,
+        shared_text_style(&style),
+        options.normalized(),
+    )
 }
 
 /// Displays `text` in `style` with the given overflow, wrapping and line limits. Compose's
@@ -608,7 +612,8 @@ where
             soft_wrap,
             max_lines,
             min_lines,
-        },
+        }
+        .normalized(),
     )
 }
 
@@ -667,7 +672,7 @@ where
         value,
         modifier,
         shared_text_style(&style),
-        TextLayoutOptions::from(TextOptions::default()),
+        TextLayoutOptions::default(),
     )
 }
 

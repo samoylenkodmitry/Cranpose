@@ -228,7 +228,7 @@ impl Node for LayoutNode {
     }
 
     fn join_made_children(&mut self, children: &[NodeId]) -> bool {
-        self.children.replace_from_slice(children);
+        self.children.set_fresh_from_slice(children);
         let cache = self.parts.cache();
         if !cache.is_plain_empty() {
             self.parts.clear_cache();

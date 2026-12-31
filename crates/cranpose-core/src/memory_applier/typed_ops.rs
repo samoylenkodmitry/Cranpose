@@ -601,6 +601,41 @@ impl MemoryApplier {
         node.downcast_mut::<N>().map(|typed| (typed, generation))
     }
 
+    pub(crate) fn join_made_children_typed<N: Node + 'static>(
+        &mut self,
+        parent_id: NodeId,
+        children: &[NodeId],
+    ) -> bool {
+        if let Some(index) = self
+            .state
+            .stable_index
+            .low_slot(parent_id)
+            .and_then(DenseSlot::primary_index)
+            && let Some(slab) = self
+                .state
+                .slabs
+                .primary_any_mut()
+                .downcast_mut::<TypedSlab<N>>()
+            && let Some(parent) = slab.slot_mut(index)
+        {
+            if !parent.join_made_children(children) {
+                return false;
+            }
+            if let Some(parent) = self
+                .state
+                .slabs
+                .primary_any_ref()
+                .downcast_ref::<TypedSlab<N>>()
+                .and_then(|slab| slab.slot_ref(index))
+            {
+                parent.bind_joined_made_children(children, self);
+            }
+            self.record_structural_change(parent_id);
+            return true;
+        }
+        <Self as Applier>::join_made_children(self, parent_id, children)
+    }
+
     /// Lends the node `id` as a concrete `N` on the stack while `read` accesses both the node and
     /// the rest of the applier, avoiding heap allocation for slab-stored nodes.
     pub fn with_lent_typed<N: Node + 'static, R>(

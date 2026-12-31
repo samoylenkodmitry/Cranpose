@@ -12,6 +12,7 @@ impl Applier for MemoryApplier {
         Some(self)
     }
 
+    #[inline]
     fn record_structural_change(&mut self, parent_id: NodeId) {
         if self.state.structural_change_parents.last() != Some(&parent_id) {
             self.state.structural_change_parents.push(parent_id);

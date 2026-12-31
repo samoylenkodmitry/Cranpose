@@ -10,12 +10,22 @@ pub struct TypedNodes<'a, N: Node + 'static> {
 }
 
 impl<'a, N: Node + 'static> TypedNodes<'a, N> {
+    #[inline]
     pub(super) fn new(applier: &'a MemoryApplier) -> Self {
-        let slab = applier
+        let slab = if let Some(primary) = applier
             .state
             .slabs
-            .slab_id_for::<N>()
-            .and_then(|id| applier.state.slabs.slab_ref::<N>(id).map(|slab| (id, slab)));
+            .primary_any_ref()
+            .downcast_ref::<TypedSlab<N>>()
+        {
+            Some((0, primary))
+        } else {
+            applier
+                .state
+                .slabs
+                .slab_id_for::<N>()
+                .and_then(|id| applier.state.slabs.slab_ref::<N>(id).map(|slab| (id, slab)))
+        };
         Self { applier, slab }
     }
 

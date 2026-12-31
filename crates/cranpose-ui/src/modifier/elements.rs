@@ -176,28 +176,29 @@ impl Modifier {
     }
 
     #[inline(never)]
-    pub(super) fn push_raw_words<const N: usize>(mut self, code: u32, words: [u32; N]) -> Self {
-        match &mut self.kind {
-            ModifierKind::Empty => {
-                let prev = std::mem::replace(
-                    &mut self.kind,
-                    ModifierKind::Packed(Packed::from_small_words(code, words)),
-                );
-                if matches!(prev, ModifierKind::Empty) {
-                    std::mem::forget(prev);
-                }
-                return self;
-            }
-            ModifierKind::Packed(packed) => {
+    pub(super) fn push_raw_words<const N: usize>(self, code: u32, words: [u32; N]) -> Self {
+        match self.kind {
+            ModifierKind::Empty => Self {
+                kind: ModifierKind::Packed(Packed::from_small_words(code, words)),
+            },
+            ModifierKind::Packed(mut packed) => {
                 if packed.try_push_small(code, words) {
-                    return self;
+                    Self {
+                        kind: ModifierKind::Packed(packed),
+                    }
+                } else {
+                    Self {
+                        kind: ModifierKind::Packed(packed),
+                    }
+                    .then(Self {
+                        kind: ModifierKind::Packed(Packed::from_small_words(code, words)),
+                    })
                 }
             }
-            ModifierKind::Shared(_) | ModifierKind::Many(_) => {}
+            kind => Self { kind }.then(Self {
+                kind: ModifierKind::Packed(Packed::from_small_words(code, words)),
+            }),
         }
-        self.then(Self {
-            kind: ModifierKind::Packed(Packed::from_small_words(code, words)),
-        })
     }
 
     #[inline]
