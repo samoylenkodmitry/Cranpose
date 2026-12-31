@@ -99,6 +99,10 @@ class ProcessTest(unittest.TestCase):
     def test_the_browser_comes_first_and_its_zygote_is_left_out(self):
         self.assertEqual(every_process('com.android.chrome', self.LISTING), ['1250 1302 1311'])
 
+    def test_another_browser_with_the_same_prefix_is_left_out(self):
+        listing = self.LISTING + '1401 com.android.chrome.beta\n1402 com.android.chrome.beta:renderer\n'
+        self.assertEqual(every_process('com.android.chrome', listing), ['1250 1302 1311'])
+
     def test_helpers_without_the_browser_are_not_its_processes_yet(self):
         listing = '\n'.join(line for line in self.LISTING.splitlines() if not line.endswith('chrome'))
         self.assertEqual(every_process('com.android.chrome', listing), [])
