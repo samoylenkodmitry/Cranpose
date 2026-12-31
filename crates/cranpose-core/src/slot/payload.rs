@@ -71,20 +71,6 @@ pub(crate) fn payload_make<T: 'static>(
     }
 }
 
-// Stores a payload value made once from `init` in its per-type slab,
-// avoiding a per-slot `Box<T>` heap allocation.
-pub(crate) fn payload_make_slab<T: 'static>(
-    init: impl FnOnce() -> T,
-) -> impl FnMut(&mut PayloadSlabs) -> PayloadValue {
-    let mut init = Some(init);
-    move |slabs| {
-        let Some(init) = init.take() else {
-            payload_init_reused();
-        };
-        slabs.insert_typed(init())
-    }
-}
-
 // Stores an `Owned<T>` payload directly as `Rc<dyn Any>` in the non-generic
 // owned pool, avoiding an outer `Box<Owned<T>>` allocation.
 pub(crate) fn payload_make_owned<T: 'static>(

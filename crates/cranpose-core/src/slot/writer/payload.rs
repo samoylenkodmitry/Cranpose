@@ -32,7 +32,7 @@ impl SlotWriteSession<'_> {
         (
             slot,
             record_index,
-            self.table.value_at_mut_known(slot, record_index),
+            self.table.value_at_mut(slot, record_index),
         )
     }
 

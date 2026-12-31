@@ -3,9 +3,7 @@ use std::marker::PhantomData;
 use super::Composer;
 use crate::{
     Key, Owned,
-    slot::{
-        PayloadInit, PayloadKind, ValueSlotId, payload_make, payload_make_owned, payload_make_slab,
-    },
+    slot::{PayloadInit, PayloadKind, ValueSlotId, payload_make, payload_make_owned},
 };
 
 /// A typed reference to a value stored in a slot, made by `Composer::use_value_slot`. It is valid
@@ -122,22 +120,6 @@ impl Composer {
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,
     ) -> (ValueSlotId, Option<usize>) {
-        if !self.core.slot_hosts.has_stacked() {
-            return self
-                .core
-                .slots
-                .with_write_session(|slots| slots.value_slot_with_kind_dyn(kind, init));
-        }
-        self.locate_value_slot_stacked(kind, init)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn locate_value_slot_stacked(
-        &self,
-        kind: PayloadKind,
-        init: &mut PayloadInit<'_>,
-    ) -> (ValueSlotId, Option<usize>) {
         self.with_slot_session_mut(|slots| slots.value_slot_with_kind_dyn(kind, init))
     }
 
@@ -190,7 +172,7 @@ impl Composer {
         source: Key,
         init: impl FnOnce() -> T,
     ) -> ValueSlotHandle<'_, T> {
-        let mut make = payload_make_slab(init);
+        let mut make = payload_make(init);
         let mut init = PayloadInit::new::<T>(source, &mut make);
         let (slot, record) = self.locate_value_slot(PayloadKind::Param, &mut init);
         ValueSlotHandle::new(slot, record)
@@ -227,7 +209,7 @@ impl Composer {
         init: impl FnOnce() -> T,
         update: impl FnOnce(&mut T) -> R,
     ) -> (ValueSlotHandle<'_, T>, R) {
-        let mut make = payload_make_slab(init);
+        let mut make = payload_make(init);
         let mut init = PayloadInit::new::<T>(source, &mut make);
         self.with_slot_session_mut(|slots| {
             let (slot, record, value) = slots.value_slot_and_value(kind, &mut init);
@@ -241,7 +223,7 @@ impl Composer {
         &self,
         init: impl FnOnce() -> T,
     ) -> ValueSlotHandle<'_, T> {
-        let mut make = payload_make_slab(init);
+        let mut make = payload_make(init);
         let mut init = PayloadInit::new::<T>(crate::caller_location_key(), &mut make);
         let (slot, record) = self.locate_value_slot(PayloadKind::Return, &mut init);
         ValueSlotHandle::new(slot, record)

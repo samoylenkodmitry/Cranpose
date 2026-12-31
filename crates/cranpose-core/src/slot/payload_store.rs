@@ -4,13 +4,13 @@ use std::any::Any;
 #[cfg(any(test, debug_assertions))]
 use super::SlotInvariantError;
 use super::{
-    DeferredDrop, DetachedOwned, GroupRecord, PayloadAnchor, PayloadRecord, PayloadSlabs,
-    PayloadType, PayloadValue, checked_usize_to_u32,
+    DeferredDrop, DetachedOwned, GroupRecord, PayloadRecord, PayloadSlabs, PayloadValue,
+    checked_usize_to_u32,
     chunked_slots::ChunkedSlots,
     runs::{RunEntry, RunList},
 };
 #[cfg(test)]
-use super::{PayloadInit, PayloadKind};
+use super::{PayloadAnchor, PayloadInit, PayloadKind, PayloadType};
 use crate::collections::growth_slack::GrowthSlack;
 
 // A payload's name: where its record lies in the slots.
@@ -185,7 +185,7 @@ impl PayloadStore {
     ) -> Option<&'a T> {
         match &record.value {
             PayloadValue::Boxed(value) => value.downcast_ref::<T>(),
-            PayloadValue::Pooled(raw) => self.slabs.typed_ref::<T>(*raw),
+            PayloadValue::Owned(_) => None,
         }
     }
 
@@ -195,41 +195,12 @@ impl PayloadStore {
         record: &PayloadRecord,
     ) -> Option<crate::Owned<T>> {
         match &record.value {
-            PayloadValue::Pooled(raw) => self
+            PayloadValue::Owned(slot) => self
                 .slabs
-                .owned(*raw)
+                .owned(*slot)
                 .and_then(crate::Owned::<T>::from_any_rc),
             PayloadValue::Boxed(value) => value.downcast_ref::<crate::Owned<T>>().cloned(),
         }
-    }
-
-    #[inline]
-    pub(in crate::slot) fn value_ref<T: 'static>(
-        &self,
-        place: usize,
-    ) -> Option<Result<&T, (PayloadAnchor, &'static PayloadType)>> {
-        let record = self.get(place)?;
-        let resolved = match &record.value {
-            PayloadValue::Pooled(raw) => self.slabs.typed_ref::<T>(*raw),
-            PayloadValue::Boxed(value) => value.downcast_ref::<T>(),
-        };
-        Some(resolved.ok_or_else(|| (record.anchor(), record.payload_type)))
-    }
-
-    #[inline]
-    pub(in crate::slot) fn value_mut<T: 'static>(
-        &mut self,
-        place: usize,
-    ) -> Option<Result<&mut T, (PayloadAnchor, &'static PayloadType)>> {
-        let slot = *self.names.get(place)?;
-        let record = self.slots.slot_mut(slot as usize)?.as_mut()?;
-        let anchor = record.anchor();
-        let payload_type = record.payload_type;
-        let resolved = match &mut record.value {
-            PayloadValue::Pooled(raw) => self.slabs.typed_mut::<T>(*raw),
-            PayloadValue::Boxed(value) => value.downcast_mut::<T>(),
-        };
-        Some(resolved.ok_or((anchor, payload_type)))
     }
 
     #[cfg(test)]
@@ -238,7 +209,12 @@ impl PayloadStore {
         &self,
         index: usize,
     ) -> Option<Result<&T, (PayloadAnchor, &'static PayloadType)>> {
-        self.value_ref::<T>(index)
+        let record = self.get(index)?;
+        let resolved = match &record.value {
+            PayloadValue::Boxed(value) => value.downcast_ref::<T>(),
+            PayloadValue::Owned(_) => None,
+        };
+        Some(resolved.ok_or_else(|| (record.anchor(), record.payload_type)))
     }
 
     #[cfg(test)]
@@ -262,10 +238,10 @@ impl PayloadStore {
         record.set_kind(kind);
         match old_value {
             PayloadValue::Boxed(value) => value,
-            PayloadValue::Pooled(raw) => self
+            PayloadValue::Owned(slot) => self
                 .slabs
-                .take_detached(raw)
-                .expect("replaced pooled payload slot must exist"),
+                .take_detached(slot)
+                .expect("replaced owned payload slot must exist"),
         }
     }
 
@@ -292,9 +268,9 @@ impl PayloadStore {
                 let old = std::mem::replace(&mut payload.value, replacement);
                 match old {
                     PayloadValue::Boxed(value) => drops.push(DeferredDrop::payload(value)),
-                    PayloadValue::Pooled(raw) => {
-                        if let Some(drop) = slabs.take_drop(raw) {
-                            drops.push(drop);
+                    PayloadValue::Owned(owned_slot) => {
+                        if let Some(rc) = slabs.take_owned(owned_slot) {
+                            drops.push(DeferredDrop::owned(rc));
                         }
                     }
                 }
@@ -324,9 +300,9 @@ impl PayloadStore {
             };
             match payload.value {
                 PayloadValue::Boxed(value) => drops.push(DeferredDrop::payload(value)),
-                PayloadValue::Pooled(raw) => {
-                    if let Some(drop) = slabs.take_drop(raw) {
-                        drops.push(drop);
+                PayloadValue::Owned(owned_slot) => {
+                    if let Some(rc) = slabs.take_owned(owned_slot) {
+                        drops.push(DeferredDrop::owned(rc));
                     }
                 }
             }
@@ -436,11 +412,11 @@ impl PayloadStore {
             log::error!("payload store ignored removal of vacant slot {slot}");
             return None;
         };
-        if let PayloadValue::Pooled(raw) = payload.value {
-            if let Some(boxed) = slabs.take_detached(raw) {
+        if let PayloadValue::Owned(owned_slot) = payload.value {
+            if let Some(boxed) = slabs.take_detached(owned_slot) {
                 payload.value = PayloadValue::Boxed(boxed);
             } else {
-                log::error!("payload store missing pooled slot during vacate");
+                log::error!("payload store missing owned slot during vacate");
                 payload.value = PayloadValue::Boxed(Box::new(()));
             }
         }
@@ -519,6 +495,5 @@ impl GrowthSlack for PayloadStore {
     fn trim_growth_slack(&mut self) {
         self.names.trim_growth_slack();
         self.slots.trim_growth_slack();
-        self.slabs.trim_growth_slack();
     }
 }

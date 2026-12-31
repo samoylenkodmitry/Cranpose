@@ -216,15 +216,22 @@ impl SlotTable {
 
     // Non-generic lookups keep per-type monomorphizations down to the downcast alone.
     #[inline]
-    fn value_record_index(&self, slot: ValueSlotId, record: Option<usize>) -> usize {
-        self.recorded_index(slot, record)
-            .unwrap_or_else(|| self.anchored_value_record_index(slot))
+    fn value_record(&self, slot: ValueSlotId, record: Option<usize>) -> &PayloadRecord {
+        let index = self
+            .recorded_index(slot, record)
+            .unwrap_or_else(|| self.anchored_value_record_index(slot));
+        match self.payloads.get(index) {
+            Some(payload) => payload,
+            None => fail_inactive_anchor(slot),
+        }
     }
 
     #[inline]
-    fn value_record(&self, slot: ValueSlotId, record: Option<usize>) -> &PayloadRecord {
-        let index = self.value_record_index(slot, record);
-        match self.payloads.get(index) {
+    fn value_record_mut(&mut self, slot: ValueSlotId, record: Option<usize>) -> &mut PayloadRecord {
+        let index = self
+            .recorded_index(slot, record)
+            .unwrap_or_else(|| self.anchored_value_record_index(slot));
+        match self.payloads.get_mut(index) {
             Some(payload) => payload,
             None => fail_inactive_anchor(slot),
         }
@@ -249,14 +256,17 @@ impl SlotTable {
 
     #[inline]
     pub(crate) fn value_at<T: 'static>(&self, slot: ValueSlotId, record: Option<usize>) -> &T {
-        let index = self.value_record_index(slot, record);
-        match self.payloads.value_ref::<T>(index) {
-            Some(Ok(typed)) => typed,
-            Some(Err((anchor, payload_type))) => {
-                fail_type_mismatch(&anchor, &payload_type, std::any::type_name::<T>())
-            }
-            None => fail_inactive_anchor(slot),
+        let payload = self.value_record(slot, record);
+        if let super::super::PayloadValue::Boxed(value) = &payload.value
+            && let Some(typed) = value.downcast_ref::<T>()
+        {
+            return typed;
         }
+        fail_type_mismatch(
+            &payload.anchor(),
+            &payload.payload_type,
+            std::any::type_name::<T>(),
+        )
     }
 
     #[inline]
@@ -265,41 +275,18 @@ impl SlotTable {
         slot: ValueSlotId,
         record: Option<usize>,
     ) -> &mut T {
-        let index = self.value_record_index(slot, record);
-        self.value_at_mut_by_index(slot, index)
-    }
-
-    // Read path when the caller just resolved `record` for `slot` on `self`.
-    #[inline]
-    pub(crate) fn value_at_mut_known<T: 'static>(
-        &mut self,
-        slot: ValueSlotId,
-        record: Option<usize>,
-    ) -> &mut T {
-        let index = match record {
-            Some(index) => {
-                #[cfg(any(test, debug_assertions))]
-                debug_assert_eq!(
-                    self.recorded_index(slot, Some(index)),
-                    Some(index),
-                    "known value slot record index must match active payload anchor"
-                );
-                index
-            }
-            None => self.anchored_value_record_index(slot),
-        };
-        self.value_at_mut_by_index(slot, index)
-    }
-
-    #[inline]
-    fn value_at_mut_by_index<T: 'static>(&mut self, slot: ValueSlotId, index: usize) -> &mut T {
-        match self.payloads.value_mut::<T>(index) {
-            Some(Ok(typed)) => typed,
-            Some(Err((anchor, payload_type))) => {
-                fail_type_mismatch(&anchor, &payload_type, std::any::type_name::<T>())
-            }
-            None => fail_inactive_anchor(slot),
+        let payload = self.value_record_mut(slot, record);
+        let payload_anchor = payload.anchor();
+        if let super::super::PayloadValue::Boxed(value) = &mut payload.value
+            && let Some(typed) = value.downcast_mut::<T>()
+        {
+            return typed;
         }
+        fail_type_mismatch(
+            &payload_anchor,
+            &payload.payload_type,
+            std::any::type_name::<T>(),
+        )
     }
 
     #[cfg(test)]
