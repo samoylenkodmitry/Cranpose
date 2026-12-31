@@ -40,7 +40,8 @@ def matching_layers(pattern, listing):
 
 
 def every_process(package, listing):
-    program = re.search(r"""ps -A -o PID,NAME \| awk -v package="\$PKG" '(.*?)'""", SOURCE, re.S).group(1)
+    program = re.search(r"""^app_pids\(\) .*?ps -A -o PID,NAME \| awk -v package="\$PKG" '(.*?)'""",
+                        SOURCE, re.S | re.M).group(1)
     return run_awk(program, 'package', package, listing)
 
 
