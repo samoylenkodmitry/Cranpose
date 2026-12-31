@@ -5,7 +5,6 @@ use cranpose_foundation::{
     ModifierNodeContext, NodeCapabilities, NodeState, SemanticsConfiguration, SemanticsNode, Size,
     WeakNodeHandle,
 };
-use cranpose_ui_graphics::float::is_finite_positive;
 
 use crate::{
     density::{Density, density_by_id},
@@ -342,6 +341,7 @@ impl TextModifierNode {
         &self,
         context: Option<&crate::render_state::AppContext>,
         cache: &mut TextLayoutCache,
+        flags: u8,
         bounds: TextBounds,
         now: LayoutStamp,
         mode: StoreMode,
@@ -349,7 +349,6 @@ impl TextModifierNode {
         if let Some(slot) = cache.inline_slot(bounds, now) {
             let rare = cache.rare();
             let text = self.shared_text(cache);
-            let flags = self.flags();
             let frame = crate::text::text_frame::TextFrame {
                 min_width: bounds.widths.0,
                 max_width: bounds.widths.1,
@@ -391,13 +390,14 @@ impl TextModifierNode {
             StoreMode::Unmeasured => CachedTextMeasure {
                 size: cache.latest_size(now).unwrap_or_default(),
                 alignment_lines: cranpose_ui_layout::AlignmentLines::default(),
-                kept: None,
+                kept: hold::KeptMeasure::None,
             },
             StoreMode::Measured(lookup) => {
                 let (size, alignment_lines) = cache.measure_latest();
-                let kept = match lookup {
-                    HoldLookup::Find => cache.find_kept(bounds, now),
-                    HoldLookup::Skip => None,
+                let kept = if lookup == HoldLookup::Find {
+                    hold::kept_from_found(size, cache.find_kept(bounds, now))
+                } else {
+                    hold::KeptMeasure::None
                 };
                 CachedTextMeasure {
                     size,
@@ -439,26 +439,38 @@ impl TextModifierNode {
         self.with_cache(|cache| cache.find_kept(bounds, now))
     }
 
-    // The widest word of the text: see `crate::text::measure::min_intrinsic_text_width`.
-    fn min_intrinsic_text_width(&self) -> f32 {
-        let annotated = self.annotated_text();
-        crate::text::measure::min_intrinsic_text_width(&annotated, &self.style)
-    }
-
     #[inline]
     fn measure_cached_layout(
         &self,
         context: Option<&crate::render_state::AppContext>,
+        flags: u8,
         bounds: TextBounds,
         lookup: HoldLookup,
     ) -> CachedTextMeasure {
         let now = context.map_or_else(LayoutStamp::now, LayoutStamp::of_context);
-        let align = self.style.paragraph_style.text_align;
         self.with_cache_mut(|cache| {
+            if matches!(*cache, TextLayoutCache::Empty) {
+                return self.lay_out(
+                    context,
+                    cache,
+                    flags,
+                    bounds,
+                    now,
+                    StoreMode::Measured(lookup),
+                );
+            }
+            let align = self.style.paragraph_style.text_align;
             if let Some(measured) = cache.measure_in_cached(bounds, now, align, lookup) {
                 measured
             } else {
-                self.lay_out(context, cache, bounds, now, StoreMode::Measured(lookup))
+                self.lay_out(
+                    context,
+                    cache,
+                    flags,
+                    bounds,
+                    now,
+                    StoreMode::Measured(lookup),
+                )
             }
         })
     }
@@ -479,14 +491,15 @@ impl TextModifierNode {
         hold: LeafHoldRequest,
         out_hold: &mut crate::widgets::nodes::MeasuredHold,
     ) -> LeafMeasure {
-        let [flags, density_id] = self.density_and_flags.get().to_le_bytes();
+        let [mut flags, density_id] = self.density_and_flags.get().to_le_bytes();
         let lookup = match hold {
             LeafHoldRequest::Skip => HoldLookup::Skip,
             LeafHoldRequest::IfUnchanged | LeafHoldRequest::Compute => {
                 let changed = (flags & FLAG_CHANGED) != 0;
                 if changed {
+                    flags &= !FLAG_CHANGED;
                     self.density_and_flags
-                        .set(u16::from_le_bytes([flags & !FLAG_CHANGED, density_id]));
+                        .set(u16::from_le_bytes([flags, density_id]));
                 }
                 if changed && matches!(hold, LeafHoldRequest::IfUnchanged) {
                     HoldLookup::Skip
@@ -496,7 +509,7 @@ impl TextModifierNode {
             }
         };
         let bounds = hold::bounds_from_flags(flags, constraints);
-        let measured = self.measure_cached_layout(context, bounds, lookup);
+        let measured = self.measure_cached_layout(context, flags, bounds, lookup);
         let density_px = if density_id == DENSITY_ID_RARE {
             self.density_px()
         } else {
@@ -567,6 +580,7 @@ impl TextModifierNode {
             let _: CachedTextMeasure = self.lay_out(
                 None,
                 cache,
+                self.flags(),
                 bounds,
                 now,
                 StoreMode::Measured(HoldLookup::Skip),
@@ -796,22 +810,6 @@ impl TextModifierNode {
             self.options_with_rare(None)
         }
     }
-
-    fn measure_text_content(&self, widths: (f32, f32)) -> Size {
-        let (bounds, now) = (TextBounds::between(widths), LayoutStamp::now());
-        self.with_cache_mut(|cache| {
-            if let Some(size) = cache.size_in(bounds, now) {
-                return size;
-            }
-            self.lay_out(None, cache, bounds, now, StoreMode::Unmeasured)
-                .size
-        })
-    }
-
-    fn intrinsic_height(&self, width: f32) -> f32 {
-        self.pixel_size(self.measure_text_content((0.0, intrinsic_width(width))))
-            .height
-    }
 }
 
 impl Drop for TextModifierNode {
@@ -943,16 +941,6 @@ fn measure_text_node_leaf(
     node.as_any()
         .downcast_ref::<TextModifierNode>()
         .map(|text| text.measure_text_node(constraints, hold, out_hold))
-}
-
-// The max width an intrinsic height is asked at; a width that is not positive
-// and finite is no limit.
-fn intrinsic_width(width: f32) -> f32 {
-    if is_finite_positive(width) {
-        width
-    } else {
-        f32::INFINITY
-    }
 }
 
 impl DrawModifierNode for TextModifierNode {}

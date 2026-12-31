@@ -1,6 +1,9 @@
+use std::cell::RefCell;
+
 use cranpose_text::{
-    AdvanceRounding, FontFamily, FontRequest, FontStyle, FontWeight, RenderString,
-    ShortPlainAsciiRequest, TextMotion, TextUnit,
+    AdvanceRounding, FontFamily, FontFamilyResolver, FontRequest, FontStyle, FontWeight,
+    RenderString, ShortPlainAsciiRequest, TextLayout, TextLayoutBody, TextLayouter, TextMotion,
+    TextUnit,
 };
 use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, float::is_finite_positive};
 
@@ -77,4 +80,55 @@ pub(super) fn with_request<R>(
         options: frame.options,
     };
     f(&req)
+}
+
+#[inline]
+pub(super) fn try_layout_compact(
+    layouter: &RefCell<TextLayouter>,
+    fonts: &RefCell<FontFamilyResolver>,
+    (text, style): (&RenderString, &TextStyle),
+    frame: TextFrame,
+    (units, static_advances): (TextUnits, AdvanceRounding),
+) -> Option<(f32, TextLayoutBody)> {
+    with_request(text, style, frame, units, static_advances, |req| {
+        let fonts = fonts.borrow();
+        layouter
+            .borrow_mut()
+            .try_layout_short_plain_ascii_body(req, &fonts)
+    })
+}
+
+#[inline]
+pub(super) fn try_layout_new(
+    layouter: &RefCell<TextLayouter>,
+    fonts: &RefCell<FontFamilyResolver>,
+    (text, style): (&RenderString, &TextStyle),
+    frame: TextFrame,
+    (units, static_advances): (TextUnits, AdvanceRounding),
+) -> Option<TextLayout> {
+    with_request(text, style, frame, units, static_advances, |req| {
+        let fonts = fonts.borrow();
+        layouter
+            .borrow_mut()
+            .try_layout_short_plain_ascii(req, &fonts)
+    })
+}
+
+#[inline]
+pub(super) fn try_layout_into(
+    layouter: &RefCell<TextLayouter>,
+    fonts: &RefCell<FontFamilyResolver>,
+    (text, style): (&RenderString, &TextStyle),
+    frame: TextFrame,
+    (units, static_advances): (TextUnits, AdvanceRounding),
+    layout: &mut TextLayout,
+) -> bool {
+    with_request(text, style, frame, units, static_advances, |req| {
+        let fonts = fonts.borrow();
+        layouter
+            .borrow_mut()
+            .try_layout_short_plain_ascii_into(req, &fonts, layout)
+            .then_some(())
+    })
+    .is_some()
 }

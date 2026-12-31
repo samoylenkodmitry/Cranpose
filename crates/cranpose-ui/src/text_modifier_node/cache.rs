@@ -4,7 +4,10 @@ use cranpose_text::{RenderString, TextAlign, TextLayout, TextLayoutBody};
 use cranpose_ui_layout::{AlignmentLines, BoundRange};
 use smallvec::{SmallVec, smallvec};
 
-use super::RareTextOptions;
+use super::{
+    RareTextOptions,
+    hold::{KeptMeasure, compact_kept_size_and_widths, kept_from_found, kept_if_requested},
+};
 use crate::{
     modifier::Size,
     text::{AnnotatedString, PreparedTextLayout},
@@ -12,8 +15,8 @@ use crate::{
 
 const BODY_FLAG_FIXED_WIDTH: u8 = 1 << 0;
 pub(super) const BODY_FLAG_MEASURED: u8 = 1 << 1;
-const BODY_FLAG_EXACT_CONTENT: u8 = 1 << 2;
-const BODY_FLAG_EXACT_MAX: u8 = 1 << 3;
+pub(super) const BODY_FLAG_EXACT_CONTENT: u8 = 1 << 2;
+pub(super) const BODY_FLAG_EXACT_MAX: u8 = 1 << 3;
 const BODY_EXACT_MASK: u8 = BODY_FLAG_EXACT_CONTENT | BODY_FLAG_EXACT_MAX;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,20 +35,7 @@ pub(super) enum StoreMode {
 pub(super) struct CachedTextMeasure {
     pub(super) size: Size,
     pub(super) alignment_lines: AlignmentLines,
-    pub(super) kept: Option<(Size, BoundRange)>,
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), inline)]
-fn kept_if_requested(
-    body: &TextLayoutBody,
-    flags: u8,
-    max_width: f32,
-    bounds: TextBounds,
-    lookup: HoldLookup,
-) -> Option<(Size, BoundRange)> {
-    (lookup == HoldLookup::Find)
-        .then(|| compact_kept_size_and_widths(body, flags, max_width, bounds))
-        .flatten()
+    pub(super) kept: KeptMeasure,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), inline)]
@@ -60,9 +50,10 @@ fn measure_one_body_cached(
         && current.1.to_bits() == bounds.widths.1.to_bits()
     {
         *flags |= BODY_FLAG_MEASURED;
+        let size = compact_size_fast(body, *flags, *max_width);
         (
-            compact_size_fast(body, *flags, *max_width),
-            kept_if_requested(body, *flags, *max_width, bounds, lookup),
+            size,
+            kept_if_requested(body, *flags, *max_width, bounds, lookup, size),
         )
     } else if let Some(fixed) = inline_kind(bounds.widths)
         && let Some(width) = body.try_realign(current, bounds.widths, align)
@@ -80,16 +71,21 @@ fn measure_one_body_cached(
             | fixed_bit
             | shape
             | BODY_FLAG_MEASURED;
+        let size = Size::new(width, body.height());
         (
-            Size::new(width, body.height()),
-            kept_if_requested(body, *flags, *max_width, bounds, lookup),
+            size,
+            kept_if_requested(body, *flags, *max_width, bounds, lookup, size),
         )
     } else {
         let (size, max_widths) = compact_kept_size_and_widths(body, *flags, *max_width, bounds)?;
         *flags |= BODY_FLAG_MEASURED;
         (
             size,
-            (lookup == HoldLookup::Find).then_some((size, max_widths)),
+            if lookup == HoldLookup::Find {
+                KeptMeasure::SameSize(max_widths)
+            } else {
+                KeptMeasure::None
+            },
         )
     };
     Some(CachedTextMeasure {
@@ -159,49 +155,6 @@ fn compact_size_fast(body: &TextLayoutBody, flags: u8, max_width: f32) -> Size {
     } else {
         compact_size(body, compact_widths(flags, max_width))
     }
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), inline)]
-fn compact_kept_size_and_widths(
-    body: &TextLayoutBody,
-    flags: u8,
-    max_width: f32,
-    bounds: TextBounds,
-) -> Option<(Size, BoundRange)> {
-    if bounds.max_height.to_bits() != f32::INFINITY.to_bits() {
-        return None;
-    }
-    if (flags & BODY_FLAG_EXACT_CONTENT) != 0 {
-        if bounds.widths.0.to_bits() != 0 {
-            return None;
-        }
-        let width = body.content_width();
-        return (bounds.widths.1 >= width)
-            .then_some((Size::new(width, body.height()), BoundRange::from(width)));
-    }
-    if (flags & BODY_FLAG_EXACT_MAX) != 0 {
-        return (bounds.widths.0.to_bits() == max_width.to_bits() && bounds.widths.1 >= max_width)
-            .then_some((
-                Size::new(max_width, body.height()),
-                BoundRange::from(max_width),
-            ));
-    }
-    let (min_width, max_width) = compact_widths(flags, max_width);
-    if bounds.widths.0.to_bits() != min_width.to_bits() {
-        return None;
-    }
-    let (width, (low, high)) = body.kept_width_range((min_width, max_width));
-    let max_widths = if max_width < width {
-        BoundRange::exactly(max_width)
-    } else {
-        BoundRange {
-            low: low.max(width),
-            high,
-        }
-    };
-    max_widths
-        .contains(bounds.widths.1)
-        .then_some((Size::new(width.min(max_width), body.height()), max_widths))
 }
 
 #[inline]
@@ -714,9 +667,11 @@ impl TextLayoutCache {
             Self::Many(kept_layouts) => {
                 let layout = kept_layouts.measure_in(bounds, now)?;
                 let (size, alignment_lines) = (layout.size(), layout.alignment_lines());
-                let kept = (lookup == HoldLookup::Find)
-                    .then(|| kept_layouts.find_kept(bounds, now))
-                    .flatten();
+                let kept = if lookup == HoldLookup::Find {
+                    kept_from_found(size, kept_layouts.find_kept(bounds, now))
+                } else {
+                    KeptMeasure::None
+                };
                 Some(CachedTextMeasure {
                     size,
                     alignment_lines,
@@ -833,20 +788,19 @@ impl TextLayoutCache {
         };
         let (flags, size, kept) = if let Some((exact_bit, width)) = exact {
             let size = Size::new(width, summary.height);
-            let kept = (lookup == HoldLookup::Find).then_some((
-                size,
-                BoundRange {
-                    low: width,
-                    high: f32::INFINITY,
-                },
-            ));
+            let kept = if lookup == HoldLookup::Find {
+                KeptMeasure::ExactFromSelf
+            } else {
+                KeptMeasure::None
+            };
             (slot.flags | exact_bit | measured_bit, size, kept)
         } else {
             let flags = slot.flags | measured_bit;
+            let size = compact_size(&body, compact_widths(flags, max_width));
             (
                 flags,
-                compact_size(&body, compact_widths(flags, max_width)),
-                kept_if_requested(&body, flags, max_width, bounds, lookup),
+                size,
+                kept_if_requested(&body, flags, max_width, bounds, lookup, size),
             )
         };
         let next = Self::OneBody {

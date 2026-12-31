@@ -88,6 +88,12 @@ impl Drop for CachedBody {
 }
 
 impl TextLayoutBody {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn from_arc(body: Arc<LayoutBody>) -> Self {
+        Self(body)
+    }
+
     #[inline]
     pub(crate) fn strong_count(&self) -> usize {
         Arc::strong_count(&self.0)

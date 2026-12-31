@@ -188,8 +188,8 @@ impl TextService {
         let missed = match cached {
             Some((_, Cached::Compact(body))) => return PreparedLayout::Compact(body),
             Some((_, Cached::Held(prepared))) => return PreparedLayout::Prepared(prepared),
-            Some((key, Cached::Missed(miss))) => Some((key, miss)),
-            None => None,
+            Some((key, Cached::Missed(Some(miss)))) => Some((key, miss)),
+            Some((_, Cached::Missed(None))) | None => None,
         };
         self.prepare_missed(source, frame, (units, admission), missed, form)
     }
@@ -218,19 +218,18 @@ impl TextService {
             && render.paragraph_styles().is_empty()
             && render.placeholders().is_empty()
         {
-            let layout = self.layout_single_or_retired(
+            let (wrap, body) = self.layout_single_compact_or_retired(
                 render,
                 source.style(),
                 frame,
                 (units, source.shaped()),
             );
-            let (wrap, body) = layout.into_body_with_wrap();
-            let entry = CachedEntry::Compact { wrap, body };
-            self.keep_missed_entry(missed, &entry, admission);
-            let CachedEntry::Compact { body, .. } = entry else {
-                unreachable!("compact path builds CachedEntry::Compact");
+            let Some((key, miss)) = missed else {
+                return PreparedLayout::Compact(body);
             };
-            return PreparedLayout::Compact(body);
+            let entry = CachedEntry::Compact { wrap, body };
+            self.keep_missed_entry(key, miss, &entry);
+            return entry.into_prepared_layout();
         }
         self.prepare_missed_general(source, frame, (units, admission), missed, form)
     }
@@ -264,12 +263,19 @@ impl TextService {
                             frame,
                             (units, source.shaped()),
                         )
+                    } else if source.shaped().is_none()
+                        && self.has_retired_bodies.get()
+                        && let Some(layout) =
+                            self.lay_out_retired_body(render, source.style(), frame, units)
+                    {
+                        layout
                     } else {
-                        self.layout_single_or_retired(
+                        self.layout_single_paragraph_new(
                             render,
                             source.style(),
                             frame,
-                            (units, source.shaped()),
+                            units,
+                            source.shaped(),
                         )
                     };
                 if Self::is_compact_frame(form, admission, frame) {
@@ -284,44 +290,52 @@ impl TextService {
                     )))
                 }
             };
-        self.keep_missed_entry(missed, &entry, admission);
-        match entry {
-            CachedEntry::Compact { body, .. } => PreparedLayout::Compact(body),
-            CachedEntry::Prepared(prepared) => PreparedLayout::Prepared(prepared),
+        if let Some((key, miss)) = missed {
+            self.keep_missed_entry(key, miss, &entry);
         }
+        entry.into_prepared_layout()
     }
 
     #[inline]
-    fn layout_single_or_retired(
+    fn layout_single_compact_or_retired(
         &self,
         render: &RenderString,
         style: &TextStyle,
         frame: TextFrame,
         (units, shaped): (TextUnits, Option<&TextLayout>),
-    ) -> TextLayout {
+    ) -> (f32, TextLayoutBody) {
         if shaped.is_none()
             && self.has_retired_bodies.get()
             && let Some(layout) = self.lay_out_retired_body(render, style, frame, units)
         {
-            return layout;
+            return layout.into_body_with_wrap();
         }
-        self.layout_single_paragraph_new(render, style, frame, units, shaped)
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        if shaped.is_none()
+            && let Some(compact) = super::short_ascii::try_layout_compact(
+                &self.layouter,
+                &self.fonts,
+                (render, style),
+                frame,
+                (units, self.static_advances.get()),
+            )
+        {
+            return compact;
+        }
+        self.layout_single_paragraph_general(
+            render,
+            style,
+            frame,
+            units,
+            SingleLayoutOp::New(shaped),
+        )
+        .expect("SingleLayoutOp::New returns a layout")
+        .into_body_with_wrap()
     }
 
-    #[inline]
-    fn keep_missed_entry(
-        &self,
-        missed: Option<(TextKey, Miss)>,
-        entry: &CachedEntry,
-        admission: CacheAdmission,
-    ) {
-        let Some((key, miss)) = missed else {
-            return;
-        };
-        let evicted = self
-            .layouts
-            .borrow_mut()
-            .keep(key, entry, (miss, admission));
+    #[inline(never)]
+    fn keep_missed_entry(&self, key: TextKey, miss: Miss, entry: &CachedEntry) {
+        let evicted = self.layouts.borrow_mut().keep(key, entry, miss);
         if let Some(evicted) = evicted {
             self.retire_evicted(evicted);
         }
@@ -450,21 +464,14 @@ impl TextService {
         };
         let mut layout = TextLayout::from_owned_body(spare);
         #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-        let hit_short = super::short_ascii::with_request(
-            text,
-            style,
+        let hit_short = super::short_ascii::try_layout_into(
+            &self.layouter,
+            &self.fonts,
+            (text, style),
             frame,
-            units,
-            self.static_advances.get(),
-            |req| {
-                let fonts = self.fonts.borrow();
-                self.layouter
-                    .borrow_mut()
-                    .try_layout_short_plain_ascii_into(req, &fonts, &mut layout)
-                    .then_some(())
-            },
-        )
-        .is_some();
+            (units, self.static_advances.get()),
+            &mut layout,
+        );
         #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
         let hit_short = false;
         if !hit_short {
@@ -567,18 +574,12 @@ impl TextService {
     ) -> TextLayout {
         #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
         if shaped.is_none()
-            && let Some(layout) = super::short_ascii::with_request(
-                text,
-                style,
+            && let Some(layout) = super::short_ascii::try_layout_new(
+                &self.layouter,
+                &self.fonts,
+                (text, style),
                 frame,
-                units,
-                self.static_advances.get(),
-                |req| {
-                    let fonts = self.fonts.borrow();
-                    self.layouter
-                        .borrow_mut()
-                        .try_layout_short_plain_ascii(req, &fonts)
-                },
+                (units, self.static_advances.get()),
             )
         {
             return layout;

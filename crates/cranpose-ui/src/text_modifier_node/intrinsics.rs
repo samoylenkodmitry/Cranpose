@@ -1,12 +1,53 @@
+use cranpose_foundation::Size;
+use cranpose_ui_graphics::float::is_finite_positive;
 use cranpose_ui_layout::{BoundRange, HeldIntrinsic, IntrinsicKind};
 
-use super::{LayoutStamp, TextBounds, TextModifierNode, cache::StoreMode, intrinsic_width};
+use super::{LayoutStamp, TextBounds, TextModifierNode, cache::StoreMode};
+
+// The max width an intrinsic height is asked at; a width that is not positive
+// and finite is no limit.
+fn intrinsic_width(width: f32) -> f32 {
+    if is_finite_positive(width) {
+        width
+    } else {
+        f32::INFINITY
+    }
+}
 
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "intrinsic range lookup lives in its own submodule"
 )]
 impl TextModifierNode {
+    // The widest word of the text: see `crate::text::measure::min_intrinsic_text_width`.
+    pub(super) fn min_intrinsic_text_width(&self) -> f32 {
+        let annotated = self.annotated_text();
+        crate::text::measure::min_intrinsic_text_width(&annotated, &self.style)
+    }
+
+    pub(super) fn measure_text_content(&self, widths: (f32, f32)) -> Size {
+        let (bounds, now) = (TextBounds::between(widths), LayoutStamp::now());
+        self.with_cache_mut(|cache| {
+            if let Some(size) = cache.size_in(bounds, now) {
+                return size;
+            }
+            self.lay_out(
+                None,
+                cache,
+                self.flags(),
+                bounds,
+                now,
+                StoreMode::Unmeasured,
+            )
+            .size
+        })
+    }
+
+    pub(super) fn intrinsic_height(&self, width: f32) -> f32 {
+        self.pixel_size(self.measure_text_content((0.0, intrinsic_width(width))))
+            .height
+    }
+
     pub(super) fn intrinsic_size_range(&self, kind: IntrinsicKind) -> HeldIntrinsic {
         match kind {
             IntrinsicKind::MinWidth(_) => HeldIntrinsic::any(cranpose_ui_layout::ceil_to_grid(
@@ -28,7 +69,14 @@ impl TextModifierNode {
                     if let Some(size) = cache.size_in(bounds, now) {
                         return (size, None);
                     }
-                    let measured = self.lay_out(None, cache, bounds, now, StoreMode::Unmeasured);
+                    let measured = self.lay_out(
+                        None,
+                        cache,
+                        self.flags(),
+                        bounds,
+                        now,
+                        StoreMode::Unmeasured,
+                    );
                     if let Some((size, range)) = cache.find_kept(bounds, now) {
                         return (size, Some(range));
                     }

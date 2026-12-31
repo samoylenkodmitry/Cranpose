@@ -26,6 +26,16 @@ pub(super) enum CachedEntry {
     Prepared(Rc<PreparedTextLayout>),
 }
 
+impl CachedEntry {
+    #[inline]
+    pub(super) fn into_prepared_layout(self) -> super::layout_source::PreparedLayout {
+        match self {
+            Self::Compact { body, .. } => super::layout_source::PreparedLayout::Compact(body),
+            Self::Prepared(prepared) => super::layout_source::PreparedLayout::Prepared(prepared),
+        }
+    }
+}
+
 // One layout entry retained inside `LayoutCache` with RAII cache-ref tracking.
 #[derive(Clone)]
 enum StoredEntry {
@@ -221,16 +231,20 @@ pub(super) enum Cached {
     Compact(TextLayoutBody),
     // A full prepared layout that breaks into the same lines, aligned to the frame.
     Held(Rc<PreparedTextLayout>),
-    Missed(Miss),
+    // No matching layout was held; `Some(miss)` indicates that `keep` should
+    // store the newly built layout, while `None` skips the second cache borrow.
+    Missed(Option<Miss>),
 }
 
-// What the cache holds of a text it holds no layout of for a frame, along with
-// `kept`'s hash of the key so inserting after a miss hashes once.
+// How `keep` should store a layout built after a cache miss.
 #[derive(Clone, Copy)]
 pub(super) enum Miss {
     // Layouts at other widths, which a new one joins.
     OtherWidths(KeyHash),
-    Absent(KeyHash),
+    // Insert as the first layout for this key in `kept`.
+    InsertAbsent(KeyHash),
+    // Draw-scope text not yet seen again: keep only in `drawn`.
+    DrawnUnreturned,
 }
 
 // How the cache keeps a layout it missed.
@@ -305,11 +319,11 @@ impl LayoutCache {
         }
         let hash = self.kept.hash_key(&key);
         let Some(widths) = self.kept.find_mut_hashed(hash, &key) else {
-            return Cached::Missed(Miss::Absent(hash));
+            return Cached::Missed(self.plan_absent_miss(hash, key, admission));
         };
         let target = (frame.min_width, frame.max_width);
         match widths.find_ref(frame) {
-            None => Cached::Missed(Miss::OtherWidths(hash)),
+            None => Cached::Missed(Some(Miss::OtherWidths(hash))),
             Some(FoundEntry::Compact(body)) => {
                 if body.keeps_aligned_at_indent(align) {
                     return Cached::Compact(body.clone());
@@ -334,41 +348,59 @@ impl LayoutCache {
         }
     }
 
-    // Puts `entry`, laid out for `key` after `miss`, beside the layouts
-    // of `key` at other widths, or keeps it as `admission` says when the
-    // cache held none. Returns any layout a full cache let go for it when
-    // the cache alone held that layout.
+    // Decides during the initial `cached` borrow whether an absent key will be
+    // retained after layout, updating `returning` immediately so one-shot
+    // misses skip the second `LayoutCache` borrow altogether.
+    #[inline]
+    fn plan_absent_miss(
+        &mut self,
+        hash: KeyHash,
+        key: TextKey,
+        admission: CacheAdmission,
+    ) -> Option<Miss> {
+        match admission {
+            CacheAdmission::First if self.kept.len() < self.kept.capacity() => {
+                Some(Miss::InsertAbsent(hash))
+            }
+            _ if self.headroom == MemoryHeadroom::Tight => None,
+            CacheAdmission::First | CacheAdmission::Changed => self
+                .returning
+                .seen_or_put(key.mixed_hash())
+                .then_some(Miss::InsertAbsent(hash)),
+            CacheAdmission::Drawn => {
+                if self.returning.seen_or_put(key.mixed_hash()) {
+                    Some(Miss::InsertAbsent(hash))
+                } else {
+                    Some(Miss::DrawnUnreturned)
+                }
+            }
+        }
+    }
+
+    // Puts `entry`, laid out for `key` after `miss`, into the slot planned by
+    // `cached`. Returns any layout a full cache let go for it when the cache
+    // alone held that layout.
     pub(super) fn keep(
         &mut self,
         key: TextKey,
         entry: &CachedEntry,
-        (miss, admission): (Miss, CacheAdmission),
+        miss: Miss,
     ) -> Option<CachedEntry> {
-        let hash = match miss {
+        match miss {
             Miss::OtherWidths(hash) => {
                 if let Some(widths) = self.kept.find_mut_hashed(hash, &key) {
                     widths.push_front(StoredEntry::from_entry(entry));
                 }
-                return None;
+                None
             }
-            Miss::Absent(hash) => hash,
-        };
-        match admission {
-            CacheAdmission::First if self.kept.len() < self.kept.capacity() => {}
-            _ if self.headroom == MemoryHeadroom::Tight => return None,
-            CacheAdmission::First | CacheAdmission::Changed | CacheAdmission::Drawn => {
-                let recent_hash = key.mixed_hash();
-                if !self.returning.seen_or_put(recent_hash) {
-                    if admission == CacheAdmission::Drawn
-                        && let CachedEntry::Prepared(prepared) = entry
-                    {
-                        self.drawn.push(key, Rc::clone(prepared));
-                    }
-                    return None;
+            Miss::InsertAbsent(hash) => self.keep_first(hash, key, entry),
+            Miss::DrawnUnreturned => {
+                if let CachedEntry::Prepared(prepared) = entry {
+                    self.drawn.push(key, Rc::clone(prepared));
                 }
+                None
             }
         }
-        self.keep_first(hash, key, entry)
     }
 
     // Keeps `entry` as the one layout of `key`; returns the layout a full

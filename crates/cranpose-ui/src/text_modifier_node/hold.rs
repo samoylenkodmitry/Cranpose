@@ -1,12 +1,101 @@
 use cranpose_foundation::{Constraints, Size};
+use cranpose_text::TextLayoutBody;
 use cranpose_ui_graphics::float::is_finite_positive;
 use cranpose_ui_layout::{AxisHold, BoundRange, ConstraintsHold, ceil_to_grid};
 
 use super::{
     CachedTextMeasure, TextBounds,
+    cache::{BODY_FLAG_EXACT_CONTENT, BODY_FLAG_EXACT_MAX, HoldLookup, compact_widths},
     packed_state::{FLAG_OVERFLOW_MASK, FLAG_OVERFLOW_SHIFT, OVERFLOW_SCALE_DOWN},
 };
 use crate::{layout::modifier_chain_measure::LeafMeasure, widgets::nodes::MeasuredHold};
+
+// Compact representation of the width range over which a measured text layout
+// keeps its lines and size.
+#[derive(Clone, Copy)]
+pub(super) enum KeptMeasure {
+    None,
+    // Measured size equals text size, height is unconstrained, and kept max
+    // widths span `[measured.size.width, +inf)`.
+    ExactFromSelf,
+    SameSize(BoundRange),
+    DifferentSize(Size, BoundRange),
+}
+
+#[inline]
+pub(super) fn kept_from_found(size: Size, found: Option<(Size, BoundRange)>) -> KeptMeasure {
+    match found {
+        None => KeptMeasure::None,
+        Some((text_size, max_widths))
+            if text_size.width.to_bits() == size.width.to_bits()
+                && text_size.height.to_bits() == size.height.to_bits() =>
+        {
+            KeptMeasure::SameSize(max_widths)
+        }
+        Some((text_size, max_widths)) => KeptMeasure::DifferentSize(text_size, max_widths),
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+pub(super) fn compact_kept_size_and_widths(
+    body: &TextLayoutBody,
+    flags: u8,
+    max_width: f32,
+    bounds: TextBounds,
+) -> Option<(Size, BoundRange)> {
+    if bounds.max_height.to_bits() != f32::INFINITY.to_bits() {
+        return None;
+    }
+    if (flags & BODY_FLAG_EXACT_CONTENT) != 0 {
+        if bounds.widths.0.to_bits() != 0 {
+            return None;
+        }
+        let width = body.content_width();
+        return (bounds.widths.1 >= width)
+            .then_some((Size::new(width, body.height()), BoundRange::from(width)));
+    }
+    if (flags & BODY_FLAG_EXACT_MAX) != 0 {
+        return (bounds.widths.0.to_bits() == max_width.to_bits() && bounds.widths.1 >= max_width)
+            .then_some((
+                Size::new(max_width, body.height()),
+                BoundRange::from(max_width),
+            ));
+    }
+    let (min_width, max_width) = compact_widths(flags, max_width);
+    if bounds.widths.0.to_bits() != min_width.to_bits() {
+        return None;
+    }
+    let (width, (low, high)) = body.kept_width_range((min_width, max_width));
+    let max_widths = if max_width < width {
+        BoundRange::exactly(max_width)
+    } else {
+        BoundRange {
+            low: low.max(width),
+            high,
+        }
+    };
+    max_widths
+        .contains(bounds.widths.1)
+        .then_some((Size::new(width.min(max_width), body.height()), max_widths))
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+pub(super) fn kept_if_requested(
+    body: &TextLayoutBody,
+    flags: u8,
+    max_width: f32,
+    bounds: TextBounds,
+    lookup: HoldLookup,
+    size: Size,
+) -> KeptMeasure {
+    if lookup != HoldLookup::Find {
+        return KeptMeasure::None;
+    }
+    kept_from_found(
+        size,
+        compact_kept_size_and_widths(body, flags, max_width, bounds),
+    )
+}
 
 #[inline]
 pub(super) fn bounds_from_flags(flags: u8, constraints: Constraints) -> TextBounds {
@@ -63,11 +152,15 @@ pub(super) fn finish_text_measure(
     );
     let size = Size { width, height };
     *out_hold = match measured.kept {
-        None => MeasuredHold::None,
-        Some((text_size, max_widths))
-            if text_size.width.to_bits() == measured.size.width.to_bits()
-                && text_size.height.to_bits() == measured.size.height.to_bits() =>
-        {
+        KeptMeasure::None => MeasuredHold::None,
+        KeptMeasure::ExactFromSelf => {
+            if own_w && own_h && measured.size.width <= size.width {
+                MeasuredHold::WidthAtKeyHeightSized
+            } else {
+                MeasuredHold::None
+            }
+        }
+        KeptMeasure::SameSize(max_widths) => {
             if !own_w || !own_h {
                 MeasuredHold::None
             } else if !bounds.max_height.is_finite()
@@ -79,7 +172,13 @@ pub(super) fn finish_text_measure(
                 build_general_hold(constraints, bounds, size, max_widths)
             }
         }
-        Some(kept) => text_measured_hold_general(constraints, bounds, size, kept, density_px),
+        KeptMeasure::DifferentSize(text_size, max_widths) => text_measured_hold_general(
+            constraints,
+            bounds,
+            size,
+            (text_size, max_widths),
+            density_px,
+        ),
     };
     LeafMeasure {
         size,

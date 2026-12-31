@@ -32,6 +32,7 @@ use crate::{
     style::{LineHeightStyle, ParagraphStyle},
     synthesized_style::SynthesizedStyle,
     text_layout::{TextLayout, WidthRange},
+    text_layout_body::TextLayoutBody,
     typeface::Typeface,
 };
 #[cfg(feature = "whole-advances")]
@@ -250,6 +251,41 @@ impl ShortAsciiCache {
         self.slots[0] = Some(slot);
         0
     }
+
+    #[inline]
+    fn resolve_entry(
+        &mut self,
+        shaper: &mut crate::shaper::Shaper,
+        req: &ShortPlainAsciiRequest<'_>,
+        resolver: &FontFamilyResolver,
+        (asked, grid): (f32, f32),
+        script: Script,
+    ) -> Option<&ShortAsciiEntry> {
+        let resolver_id = resolver.id();
+        let asked_bits = canonical_bits(asked);
+        let grid_bits = grid.to_bits();
+        let (sizes, attrs) = pack_key_words(req, asked_bits, grid_bits, script);
+        let slot_index = match self.find_slot(resolver_id, sizes, attrs, req) {
+            Some(index) => index,
+            None => {
+                let state = build_short_ascii_entry(shaper, req, resolver, (asked, grid), script);
+                let key = ShortAsciiKey::new(sizes, attrs, req);
+                self.insert(ShortAsciiSlot { key, state })
+            }
+        };
+        let slot = self.slots[slot_index].as_mut()?;
+        let ShortAsciiState::Ready(entry) = &mut slot.state else {
+            return None;
+        };
+        if entry.shaper_epoch != shaper.plan_epoch() {
+            let (epoch, face_index, plain_index) =
+                shaper.plain_ltr_plan(&entry.typeface, req.font.weight, req.font.style, script)?;
+            entry.shaper_epoch = epoch;
+            entry.face_index = face_index;
+            entry.plain_index = plain_index;
+        }
+        Some(entry)
+    }
 }
 
 struct BuiltShortAscii {
@@ -290,11 +326,13 @@ fn validate_short_ascii(req: &ShortPlainAsciiRequest<'_>) -> Option<Script> {
         return None;
     }
     let mut has_letter = false;
+    let mut invalid = false;
     for &byte in bytes {
-        if byte.wrapping_sub(b' ') > (b'~' - b' ') {
-            return None;
-        }
+        invalid |= byte.wrapping_sub(b' ') > (b'~' - b' ');
         has_letter |= (byte | 0x20).wrapping_sub(b'a') < 26;
+    }
+    if invalid {
+        return None;
     }
     if req.paragraph.text_direction == TextDirection::ContentOrRtl && !has_letter {
         return None;
@@ -447,6 +485,67 @@ fn encode_hold_bits(hold: WidthRange, widest: f32) -> (u8, Option<WidthRange>) {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn resolve_ellipsis_hold(
+    options: TextLayoutOptions,
+    widest: f32,
+    fitting: f32,
+    fit_slack: Option<f32>,
+) -> Option<(u8, Option<WidthRange>)> {
+    let options = options.normalized();
+    let ellipsis = ellipsis_at(&options);
+    if (options.soft_wrap || ellipsis.is_some()) && widest > fitting {
+        return None;
+    }
+    let mut hold = fitting_hold(&options, widest);
+    if ellipsis.is_some() {
+        hold.narrow(widest, f32::INFINITY);
+    }
+    let hold = fit_slack.map_or(hold, |slack| hold.less(slack));
+    Some(encode_hold_bits(hold, widest))
+}
+
+#[inline]
+fn short_ascii_wrap_and_hold(
+    req: &ShortPlainAsciiRequest<'_>,
+    entry: &ShortAsciiEntry,
+    widest: f32,
+    content_width: f32,
+) -> Option<(f32, u8, Option<WidthRange>, bool)> {
+    let is_ellipsis = req.options.overflow.is_ellipsis();
+    let follows_max = req.options.soft_wrap || is_ellipsis;
+    if !follows_max {
+        let wrap = at_least(content_width, req.min_width);
+        return Some((wrap, SHORT_HOLD_ALL_BITS, None, false));
+    }
+    let wrap = if req.min_width >= req.max_width {
+        req.max_width
+    } else {
+        within(content_width, req.min_width, req.max_width)
+    };
+    let fitting = entry.fit_slack.map_or(wrap, |slack| wrap + slack);
+    let (bits, extra) = if !is_ellipsis {
+        if widest > fitting {
+            return None;
+        }
+        match entry.fit_slack {
+            None => (SHORT_HOLD_FROM_WIDEST_BITS, None),
+            Some(slack) => encode_hold_bits(
+                WidthRange {
+                    min: widest,
+                    max: f32::INFINITY,
+                }
+                .less(slack),
+                widest,
+            ),
+        }
+    } else {
+        resolve_ellipsis_hold(req.options, widest, fitting, entry.fit_slack)?
+    };
+    Some((wrap, bits, extra, true))
+}
+
 #[inline]
 fn build_short_ascii_body(
     req: &ShortPlainAsciiRequest<'_>,
@@ -460,30 +559,8 @@ fn build_short_ascii_body(
     } else {
         whole::ceil(adjusted * entry.grid) / entry.grid
     };
-    let options = req.options.normalized();
-    let follows_max = options.soft_wrap || options.overflow.is_ellipsis();
-    let (wrap, hold_bits, hold_extra) = if !follows_max {
-        let wrap = at_least(content_width, req.min_width);
-        (wrap, SHORT_HOLD_ALL_BITS, None)
-    } else {
-        let wrap = if req.min_width >= req.max_width {
-            req.max_width
-        } else {
-            within(content_width, req.min_width, req.max_width)
-        };
-        let fitting = entry.fit_slack.map_or(wrap, |slack| wrap + slack);
-        let ellipsis = ellipsis_at(&options);
-        if (options.soft_wrap || ellipsis.is_some()) && widest > fitting {
-            return None;
-        }
-        let mut hold = fitting_hold(&options, widest);
-        if ellipsis.is_some() {
-            hold.narrow(widest, f32::INFINITY);
-        }
-        let hold = entry.fit_slack.map_or(hold, |slack| hold.less(slack));
-        let (bits, extra) = encode_hold_bits(hold, widest);
-        (wrap, bits, extra)
-    };
+    let (wrap, hold_bits, hold_extra, follows_max) =
+        short_ascii_wrap_and_hold(req, entry, widest, content_width)?;
     let did_overflow_width = widest > wrap || wrap > req.max_width;
     let flags = entry.base_flags
         | hold_bits
@@ -553,49 +630,11 @@ fn build_short_ascii_body(
 )]
 impl TextLayouter {
     #[inline]
-    fn resolve_short_ascii_slot(
+    fn shape_short_plain_ascii(
         &mut self,
         req: &ShortPlainAsciiRequest<'_>,
         resolver: &FontFamilyResolver,
-        (asked, grid): (f32, f32),
-        script: Script,
-    ) -> Option<usize> {
-        let resolver_id = resolver.id();
-        let asked_bits = canonical_bits(asked);
-        let grid_bits = grid.to_bits();
-        let (sizes, attrs) = pack_key_words(req, asked_bits, grid_bits, script);
-        let slot_index = match self.short_ascii.find_slot(resolver_id, sizes, attrs, req) {
-            Some(index) => index,
-            None => {
-                let state =
-                    build_short_ascii_entry(&mut self.shaper, req, resolver, (asked, grid), script);
-                let key = ShortAsciiKey::new(sizes, attrs, req);
-                self.short_ascii.insert(ShortAsciiSlot { key, state })
-            }
-        };
-        let slot = self.short_ascii.slots[slot_index].as_mut()?;
-        let ShortAsciiState::Ready(entry) = &mut slot.state else {
-            return None;
-        };
-        if entry.shaper_epoch != self.shaper.plan_epoch() {
-            let (epoch, face_index, plain_index) = self.shaper.plain_ltr_plan(
-                &entry.typeface,
-                req.font.weight,
-                req.font.style,
-                script,
-            )?;
-            entry.shaper_epoch = epoch;
-            entry.face_index = face_index;
-            entry.plain_index = plain_index;
-        }
-        Some(slot_index)
-    }
-
-    fn prepare_short_plain_ascii(
-        &mut self,
-        req: &ShortPlainAsciiRequest<'_>,
-        resolver: &FontFamilyResolver,
-    ) -> Option<BuiltShortAscii> {
+    ) -> Option<(&ShortAsciiEntry, ShortPackedAscii)> {
         let script = validate_short_ascii(req)?;
         let grid = pixel_grid(req.grid);
         let asked = if req.paragraph.line_height.is_unspecified() {
@@ -603,11 +642,12 @@ impl TextLayouter {
         } else {
             req.line_height.unwrap_or(f32::NAN)
         };
-        let slot_index = self.resolve_short_ascii_slot(req, resolver, (asked, grid), script)?;
-        let ShortAsciiState::Ready(entry) = &self.short_ascii.slots[slot_index].as_ref()?.state
-        else {
-            return None;
-        };
+        let Self {
+            short_ascii,
+            shaper,
+            ..
+        } = self;
+        let entry = short_ascii.resolve_entry(shaper, req, resolver, (asked, grid), script)?;
         let bytes = req.text.as_bytes();
         let ascii_mask = entry.ascii_mask;
         if ascii_mask != u128::MAX
@@ -619,14 +659,14 @@ impl TextLayouter {
         }
         #[cfg(feature = "whole-advances")]
         let packed = if let Some(rounding) = entry.rounding {
-            let shaped = self.shaper.shape_short_ascii(
+            let shaped = shaper.shape_short_ascii(
                 (entry.face_index, entry.plain_index),
                 &entry.typeface,
                 bytes,
             )?;
             pack_rounded_glyphs(rounding, entry.advances.scale, &shaped)?
         } else {
-            self.shaper.shape_short_ascii_packed(
+            shaper.shape_short_ascii_packed(
                 (entry.face_index, entry.plain_index),
                 &entry.typeface,
                 bytes,
@@ -634,13 +674,39 @@ impl TextLayouter {
             )?
         };
         #[cfg(not(feature = "whole-advances"))]
-        let packed = self.shaper.shape_short_ascii_packed(
+        let packed = shaper.shape_short_ascii_packed(
             (entry.face_index, entry.plain_index),
             &entry.typeface,
             bytes,
             entry.advances.scale,
         )?;
+        Some((entry, packed))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn prepare_short_plain_ascii(
+        &mut self,
+        req: &ShortPlainAsciiRequest<'_>,
+        resolver: &FontFamilyResolver,
+    ) -> Option<BuiltShortAscii> {
+        let (entry, packed) = self.shape_short_plain_ascii(req, resolver)?;
         build_short_ascii_body(req, entry, packed)
+    }
+
+    /// Lays out a short (1..=6 byte) plain printable ASCII paragraph that fits
+    /// on one line directly into a `(wrap, TextLayoutBody)` pair, skipping
+    /// intermediate `TextLayout` construction. Returns `None` when the general
+    /// [`TextLayouter::layout`] path is needed.
+    #[inline(never)]
+    pub fn try_layout_short_plain_ascii_body(
+        &mut self,
+        req: &ShortPlainAsciiRequest<'_>,
+        resolver: &FontFamilyResolver,
+    ) -> Option<(f32, TextLayoutBody)> {
+        let (entry, packed) = self.shape_short_plain_ascii(req, resolver)?;
+        let built = build_short_ascii_body(req, entry, packed)?;
+        Some((built.wrap, TextLayoutBody::from_arc(Arc::new(built.body))))
     }
 
     /// Lays out a short (1..=6 byte) plain printable ASCII paragraph that fits
@@ -652,15 +718,8 @@ impl TextLayouter {
         req: &ShortPlainAsciiRequest<'_>,
         resolver: &FontFamilyResolver,
     ) -> Option<TextLayout> {
-        let built = self.prepare_short_plain_ascii(req, resolver)?;
-        Some(TextLayout {
-            body: Arc::new(built.body),
-            width: built.wrap,
-            wrap: built.wrap,
-            did_overflow_width: built.did_overflow_width,
-            synthesizes: built.synthesizes,
-            has_glyphs: true,
-        })
+        let (_, body) = self.try_layout_short_plain_ascii_body(req, resolver)?;
+        Some(body.to_layout((req.min_width, req.max_width)))
     }
 
     /// Like [`TextLayouter::try_layout_short_plain_ascii`], refilling `layout`
