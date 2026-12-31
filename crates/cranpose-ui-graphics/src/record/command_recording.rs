@@ -819,37 +819,52 @@ impl LineRun<'_, '_> {
         let brush = *brush;
         // The segment's own values come after the first row's interning,
         // so they are not held across its calls.
-        let mut line = LineGeometry::new(start, end, Stroke { cap, ..self.stroke });
-        let mut frame = line.frame();
-        // The brush keeps the box of the whole segment.
-        let whole = line.end_bounds();
-        let mut ends = whole;
+        let line = LineGeometry::new(start, end, Stroke { cap, ..self.stroke });
+        let frame = line.frame();
         if frame.is_far() {
-            let scope = self.recorder.in_open_group(self.recorder.scope());
-            let Some(near) = line.near_part(scope) else {
-                return;
-            };
-            line = near;
-            frame = near.frame();
-            ends = near.end_bounds();
+            self.push_far(&line);
+            return;
         }
+        let ends = line.end_bounds();
         let flags = self.flags | ((cap as u32) << CAP_SHIFT);
         let width = self.stroke.width;
         let shapes = &mut *self.recorder.shapes;
         shapes.include_bounds(line.bounds_around(ends, &frame));
         run.push(
             shapes,
-            || line_body(&line, whole, brush, width, flags),
+            || line_body(&line, ends, brush, width, flags),
             || line_curve(&frame),
         );
+    }
+
+    // Records the part of a far segment that lies near the scope, outside the
+    // run of rows: the next segment starts another.
+    #[cold]
+    #[inline(never)]
+    fn push_far(&mut self, line: &LineGeometry) {
+        self.close_run();
+        let scope = self.recorder.in_open_group(self.recorder.scope());
+        if let Some(near) = line.near_part(scope) {
+            let stroke = Stroke {
+                cap: line.cap,
+                ..self.stroke
+            };
+            self.recorder
+                .shapes
+                .push_line(&near, self.brush, stroke, self.blend);
+        }
+    }
+
+    fn close_run(&mut self) {
+        if let Some((_, run)) = self.run.take() {
+            run.close(&mut *self.recorder.shapes);
+        }
     }
 }
 
 // The run adds the rows it appended to its segment once, as the stroke ends.
 impl Drop for LineRun<'_, '_> {
     fn drop(&mut self) {
-        if let Some((_, run)) = self.run.take() {
-            run.close(&mut *self.recorder.shapes);
-        }
+        self.close_run();
     }
 }
