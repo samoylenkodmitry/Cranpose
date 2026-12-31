@@ -52,7 +52,7 @@ pub(crate) use lifecycle::{DeferredDrop, SlotLifecycleCoordinator};
 pub(crate) use movable::{
     MOVABLE_PLACEHOLDER_STATIC_KEY, MOVABLE_STATIC_KEY, MovableAttachment, MovableIndex,
 };
-pub(crate) use payload::{PayloadInit, payload_make, payload_make_owned};
+pub(crate) use payload::{PayloadInit, payload_make, payload_make_owned, payload_make_slab};
 #[cfg(any(test, debug_assertions))]
 pub(crate) use payload_anchors::PayloadAnchorLifecycle;
 pub(crate) use payload_anchors::PayloadAnchorRegistry;
