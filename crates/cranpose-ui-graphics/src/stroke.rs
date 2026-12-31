@@ -549,6 +549,15 @@ pub struct LineFrame {
     pub half_length: f32,
 }
 
+impl LineFrame {
+    // Whether the segment is so long that an `f32` no longer holds its middle
+    // to 1/64 of a unit, from which a renderer measures it.
+    #[inline]
+    pub(crate) fn is_far(&self) -> bool {
+        self.half_length > FAR / 2.0
+    }
+}
+
 impl LineGeometry {
     /// The segment from `start` to `end` stroked with `stroke`.
     pub fn new(start: Point, end: Point, stroke: Stroke) -> Self {
@@ -599,18 +608,11 @@ impl LineGeometry {
         }
     }
 
-    // Whether the segment is so long that an `f32` no longer holds its middle
-    // to 1/64 of a unit, from which a renderer measures it.
-    pub(crate) fn is_far(&self) -> bool {
-        let delta = self.end - self.start;
-        at_least(delta.x.abs(), delta.y.abs()) > FAR
-    }
-
-    // The part of the segment within `FAR` of `rect`; `None` where it stays
-    // outside. An end inside stays as it is.
+    // The part of the segment within `FAR` of `rect`, itself unless its `frame`
+    // is far; `None` where it stays outside. An end inside stays as it is.
     #[inline(never)]
-    pub(crate) fn near_part(&self, rect: Rect) -> Option<Self> {
-        if !self.is_far() {
+    pub(crate) fn near_part(&self, frame: &LineFrame, rect: Rect) -> Option<Self> {
+        if !frame.is_far() {
             return Some(*self);
         }
         let mut ends = [self.start, self.end].map(|end| [f64::from(end.x), f64::from(end.y)]);

@@ -820,18 +820,19 @@ impl LineRun<'_, '_> {
         // The segment's own values come after the first row's interning,
         // so they are not held across its calls.
         let mut line = LineGeometry::new(start, end, Stroke { cap, ..self.stroke });
+        let mut frame = line.frame();
         // The brush keeps the box of the whole segment.
         let whole = line.end_bounds();
         let mut ends = whole;
-        if line.is_far() {
-            let Some(near) = line.near_part(self.recorder.in_open_group(self.recorder.scope()))
-            else {
+        if frame.is_far() {
+            let scope = self.recorder.in_open_group(self.recorder.scope());
+            let Some(near) = line.near_part(&frame, scope) else {
                 return;
             };
             line = near;
-            ends = line.end_bounds();
+            frame = near.frame();
+            ends = near.end_bounds();
         }
-        let frame = line.frame();
         let flags = self.flags | ((cap as u32) << CAP_SHIFT);
         let width = self.stroke.width;
         let shapes = &mut *self.recorder.shapes;
