@@ -49,6 +49,7 @@ pub(crate) struct ThreadCells {
     /// ([`crate::set_idle_prefetch_passes`]).
     pub(crate) idle_prefetch_passes: Cell<bool>,
     pub(crate) active_app_context_id: Cell<u16>,
+    pub(crate) active_density_id: Cell<u16>,
     pub(crate) active_density_bits: Cell<u32>,
     pub(crate) active_font_scale_curve: Cell<crate::font_scale::FontScaleCurve>,
     pub(crate) active_text_stamp: Cell<u32>,
@@ -73,7 +74,9 @@ impl ThreadCells {
             keyboard_focus_visible: Cell::new(false),
             clean_slot_skips: Cell::new(0),
             retained_measures: Cell::new(0),
-            last_modifier_revision: Cell::new(0),
+            // Reserve revision `1` (`NonZeroU32::MIN`) for freshly filled chains
+            // so `next_revision()` starts at `2` and never collides with it.
+            last_modifier_revision: Cell::new(1),
             modal_counting_contexts: Cell::new(0),
             z_index_nodes: Cell::new(0),
             z_order_reasons: Cell::new(0),
@@ -81,6 +84,7 @@ impl ThreadCells {
             last_unhandled_key_handler_id: Cell::new(0),
             idle_prefetch_passes: Cell::new(false),
             active_app_context_id: Cell::new(0),
+            active_density_id: Cell::new(crate::density::DEFAULT_DENSITY_ID),
             active_density_bits: Cell::new(1.0_f32.to_bits()),
             active_font_scale_curve: Cell::new(crate::font_scale::FontScaleCurve::linear(1.0)),
             active_text_stamp: Cell::new(0),

@@ -36,6 +36,17 @@ impl<T: 'static> ValueSlotHandle<'_, T> {
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl Composer {
+    #[inline]
+    pub(crate) fn peek_node_for_emit(
+        &self,
+        source: Key,
+        skip: usize,
+    ) -> Option<crate::slot::FoundNodeRecord> {
+        self.core.slot_hosts.with_active(&self.core.slots, |host| {
+            host.peek_node_for_emit(source, skip)
+        })
+    }
+
     // Inlined into each caller: a copy of its own per closure would repeat
     // the borrows around the closure's body.
     #[inline(always)]
@@ -43,11 +54,19 @@ impl Composer {
         &self,
         f: impl FnOnce(&mut crate::slot::SlotWriteSession<'_>) -> R,
     ) -> R {
-        self.core.slot_hosts.with_active(&self.core.slots, |host| {
-            let mut inner = host.borrow_inner_mut();
-            let mut session = inner.write_session();
-            f(&mut session)
-        })
+        self.core
+            .slot_hosts
+            .with_active(&self.core.slots, |host| host.with_write_session(f))
+    }
+
+    #[inline]
+    pub(crate) fn with_group_slot_session_mut<R>(
+        &self,
+        f: impl FnOnce(&mut crate::slot::SlotWriteSession<'_>) -> R,
+    ) -> R {
+        self.core
+            .slot_hosts
+            .with_active(&self.core.slots, |host| host.with_group_write_session(f))
     }
 
     // The value slot that `init` names, found under one borrow for every

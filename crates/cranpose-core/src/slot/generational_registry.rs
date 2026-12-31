@@ -117,6 +117,17 @@ impl<S: RegistryState> GenerationalRegistryStorage<S> {
             .saturating_sub(self.active_count + self.detached_count)
     }
 
+    #[inline]
+    pub(crate) fn insert_fresh_active(&mut self, id: usize, generation: u32, state: S) {
+        debug_assert!(
+            state.is_active(),
+            "insert_fresh_active requires active state"
+        );
+        let previous = self.insert_slot(id, generation, state);
+        debug_assert!(previous.is_none(), "fresh anchor slot must be vacant");
+        self.active_count += 1;
+    }
+
     pub(crate) fn set_state(&mut self, id: usize, generation: u32, state: S) -> Option<S> {
         if let Some(slot) = self.slot(id)
             && slot.generation != generation

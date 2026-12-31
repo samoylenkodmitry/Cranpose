@@ -651,6 +651,16 @@ impl CoordinatorNodes {
         matches!(self, Self::Empty)
     }
 
+    // Replaces an expected-empty slot without emitting inline drop glue on the
+    // hot path; any non-empty previous value drops out of line.
+    #[inline]
+    pub(super) fn replace_empty(&mut self, nodes: Self) {
+        match std::mem::replace(self, nodes) {
+            Self::Empty => {}
+            prev => drop_non_empty_nodes(prev),
+        }
+    }
+
     #[inline]
     pub(super) fn clear(&mut self) {
         if !self.is_empty() {
@@ -658,6 +668,7 @@ impl CoordinatorNodes {
         }
     }
 
+    #[inline]
     pub(super) fn has_offset(&self) -> bool {
         match self {
             Self::OneDirect {
@@ -700,6 +711,7 @@ impl CoordinatorNodes {
 
     // Whether `direct_chain` measures the chain: it knows each link, and none
     // is a required size, which alone of them breaks its constraints.
+    #[inline]
     pub(super) fn all_direct(&self) -> bool {
         match self {
             Self::Empty | Self::TwoDirect(_) | Self::OnePassThrough(_) => true,
@@ -969,3 +981,7 @@ fn read_changed_slice(
         }
     }
 }
+
+#[cold]
+#[inline(never)]
+fn drop_non_empty_nodes(_nodes: CoordinatorNodes) {}

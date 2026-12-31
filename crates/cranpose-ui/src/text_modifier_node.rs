@@ -79,7 +79,7 @@ use packed_state::{
 };
 pub(crate) use slab::{TextChunk, TextPreparedLayoutHandle, TextSlabHandle};
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-pub(crate) use slab::{TextNodeSlab, alloc_slab_text_node};
+pub(crate) use slab::{TextNodeSlab, alloc_slab_text_node_with_handle};
 
 impl TextModifierNode {
     #[inline]
@@ -594,25 +594,8 @@ impl TextModifierNode {
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     #[inline]
-    pub(super) fn init_in_empty_slot(
-        &mut self,
-        text: AnnotatedString,
-        style: SharedTextStyle,
-        options: TextLayoutOptions,
-        density: Density,
-    ) {
+    pub(super) fn register_leaf_measure() {
         register_one_leaf_measure(measure_text_node_leaf);
-        let packed = pack_text_state(text, options.normalized(), density);
-        let initial_flags = encode_source_bits(CacheAdmission::First, packed.overflow_kind);
-        self.text = packed.content;
-        self.style = style;
-        if let Some(rare) = packed.rare {
-            self.cache.set(TextLayoutCache::from_rare(Some(rare)));
-        }
-        self.density_and_flags
-            .set(u16::from_le_bytes([initial_flags, packed.density_id]));
-        self.max_lines = packed.max_lines;
-        self.min_lines_and_wrap = packed.min_lines_and_wrap;
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]

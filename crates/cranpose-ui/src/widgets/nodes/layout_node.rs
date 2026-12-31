@@ -249,10 +249,9 @@ impl LayoutNode {
         environment: LayoutEnvironment,
     ) -> Self {
         let parts = Self::new_parts(measure_policy);
-        let density_id = crate::density::intern_density(environment.density);
         Self::without_modifier_with_chain(
             parts,
-            density_id,
+            environment.density_id,
             false,
             ModifierChainHandle::detached_unrevised(environment.direction),
         )
@@ -294,7 +293,7 @@ impl LayoutNode {
         if let Err(measure_policy) = LayoutParts::refill(parts, measure_policy) {
             *parts = Self::new_parts(measure_policy);
         }
-        *density_id = crate::density::intern_density(environment.density);
+        *density_id = environment.density_id;
         flags.set(FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW);
         modifier_chain.reset_for_fill(environment.direction);
         #[cfg(feature = "inspection")]
@@ -313,10 +312,9 @@ impl LayoutNode {
         if is_virtual {
             parts.cache().mark_children_dirty();
         }
-        let density_id = crate::density::intern_density(environment.density);
         let mut node = Self::without_modifier_with_chain(
             parts,
-            density_id,
+            environment.density_id,
             is_virtual,
             ModifierChainHandle::detached(environment.direction),
         );
@@ -497,20 +495,10 @@ impl LayoutNode {
     }
 
     // Takes the grid and the layout direction that the composition provides, and
-    // measures again if one of them changed. Only a scale outside the common
-    // ones makes a call, so a node of any other saves no register for one.
+    // measures again if one of them changed.
     #[inline]
     pub(crate) fn set_environment(&mut self, environment: &LayoutEnvironment) {
-        match crate::density::common_density_id(&environment.density) {
-            Some(density_id) => self.take_environment(density_id, environment.direction),
-            None => self.set_uncommon_environment(environment),
-        }
-    }
-
-    #[inline(never)]
-    fn set_uncommon_environment(&mut self, environment: &LayoutEnvironment) {
-        let density_id = crate::density::intern_density(environment.density);
-        self.take_environment(density_id, environment.direction);
+        self.take_environment(environment.density_id, environment.direction);
     }
 
     #[inline]

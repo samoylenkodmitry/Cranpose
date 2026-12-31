@@ -310,25 +310,23 @@ impl NodeChildren {
         }
     }
 
-    pub(crate) fn extend_from_slice(&mut self, children: &[NodeId]) {
-        if children.is_empty() {
-            return;
-        }
+    pub(crate) fn replace_from_slice(&mut self, children: &[NodeId]) {
         if let Self::Many(ids) = self {
+            ids.clear();
             ids.reserve(children.len());
             ids.extend(children.iter().copied().map(pack_child));
             return;
         }
-        let total = self.len() + children.len();
-        if total > 3 {
-            let mut vec = Vec::with_capacity(total);
-            vec.extend_from_slice(self.as_raw());
-            vec.extend(children.iter().copied().map(pack_child));
-            *self = Self::Many(Box::new(vec));
-            return;
-        }
-        for &child in children {
-            self.push(child);
+        let next = match children {
+            [] => Self::Empty,
+            &[a] => Self::One(pack_child(a)),
+            &[a, b] => Self::Two([pack_child(a), pack_child(b)]),
+            &[a, b, c] => Self::Three([pack_child(a), pack_child(b), pack_child(c)]),
+            many => Self::Many(Box::new(many.iter().copied().map(pack_child).collect())),
+        };
+        match std::mem::replace(self, next) {
+            Self::Empty | Self::One(_) | Self::Two(_) | Self::Three(_) => {}
+            Self::Many(ids) => drop(ids),
         }
     }
 

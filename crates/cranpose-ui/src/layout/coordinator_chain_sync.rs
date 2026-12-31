@@ -28,6 +28,83 @@ use crate::{
 )]
 impl CoordinatorChain {
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    fn finish_fresh_sync(
+        &mut self,
+        revision: u32,
+        density_id: u16,
+        offset: Point,
+        uses_chain: bool,
+    ) {
+        self.state.trailing_pass_through = 0;
+        self.state.set_synced(
+            revision,
+            density_id,
+            ModifierChainInputs {
+                density: crate::density::Density::DEFAULT,
+                window_root: false,
+                offset,
+                uses_chain,
+            },
+        );
+        self.state.enable_flag(CHAIN_MOVED_BIT);
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(in crate::layout) fn sync_fresh_empty(&mut self, revision: u32, density_id: u16) -> bool {
+        if !self.nodes.is_empty() {
+            return false;
+        }
+        self.state.clear_flag(CHAIN_ALL_DIRECT_BIT);
+        self.state.clear_flag(CHAIN_HAS_OFFSET_BIT);
+        self.finish_fresh_sync(revision, density_id, Point::default(), false);
+        true
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(in crate::layout) fn sync_fresh_text_slab(
+        &mut self,
+        handle: crate::text_modifier_node::TextSlabHandle,
+        revision: u32,
+        density_id: u16,
+    ) -> bool {
+        if !self.nodes.is_empty() {
+            return false;
+        }
+        self.nodes
+            .replace_empty(CoordinatorNodes::OneTextSlab(handle));
+        self.state.clear_flag(CHAIN_ALL_DIRECT_BIT);
+        self.state.clear_flag(CHAIN_HAS_OFFSET_BIT);
+        self.finish_fresh_sync(revision, density_id, Point::default(), true);
+        true
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(in crate::layout) fn sync_fresh_packed(
+        &mut self,
+        packed: crate::modifier::packed::Packed,
+        direction: crate::LayoutDirection,
+        revision: u32,
+        density_id: u16,
+    ) -> bool {
+        if !self.nodes.is_empty() {
+            return false;
+        }
+        let at = PrepareAt {
+            density: crate::density::density_by_id(density_id).density(),
+            direction,
+        };
+        let Some((nodes, offset)) = try_build_packed_nodes(packed, at) else {
+            return false;
+        };
+        let uses_chain = !nodes.is_empty();
+        self.nodes.replace_empty(nodes);
+        self.sync_node_flags();
+        self.finish_fresh_sync(revision, density_id, offset, uses_chain);
+        true
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     pub(in crate::layout) fn sync_fresh(
         &mut self,
         chain_handle: &crate::modifier::ModifierChainHandle,
@@ -181,7 +258,7 @@ impl CoordinatorChain {
             let Some((nodes, offset)) = try_build_packed_nodes(packed, at) else {
                 return false;
             };
-            self.nodes = nodes;
+            self.nodes.replace_empty(nodes);
             self.state.trailing_pass_through = 0;
             inputs.offset = offset;
             inputs.uses_chain = !self.nodes.is_empty();
@@ -196,10 +273,10 @@ impl CoordinatorChain {
             && let Some(node) = chain.get_node_rc(0)
         {
             if node.borrow().as_layout_node().is_some() {
-                self.nodes = CoordinatorNodes::OneNode {
+                self.nodes.replace_empty(CoordinatorNodes::OneNode {
                     index: 0,
                     node: Rc::clone(node),
-                };
+                });
                 self.state.trailing_pass_through = 0;
                 inputs.uses_chain = true;
             } else {

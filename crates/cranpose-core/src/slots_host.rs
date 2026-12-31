@@ -20,6 +20,7 @@ pub struct SlotsHost {
     pub(crate) inner: RefCell<SlotsHostInner>,
     pub(super) has_parked_disposals: Cell<bool>,
     pub(super) has_deferred_compaction: Cell<bool>,
+    top_group_has_old_nodes: Cell<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -193,6 +194,7 @@ impl SlotsHost {
             }),
             has_parked_disposals: Cell::new(false),
             has_deferred_compaction: Cell::new(false),
+            top_group_has_old_nodes: Cell::new(false),
         }
     }
 
@@ -586,6 +588,7 @@ impl SlotsHost {
             None => pass_state.insert(spare_write_state(folds)),
         };
         state.reset_for_pass(mode);
+        self.top_group_has_old_nodes.set(false);
         *active_pass = Some(
             NonZeroUsize::new(table.storage_capacity().saturating_add(1))
                 .unwrap_or(NonZeroUsize::MIN),
@@ -603,6 +606,7 @@ impl SlotsHost {
     ) -> (Vec<slot::DetachedSubtree>, Vec<slot::PendingNodeDisposal>) {
         let mut inner = self.inner.borrow_mut();
         inner.active_pass = None;
+        self.top_group_has_old_nodes.set(false);
         let SlotsHostInner {
             table,
             lifecycle,
@@ -617,10 +621,40 @@ impl SlotsHost {
         }
     }
 
-    pub(crate) fn borrow_inner_mut(&self) -> RefMut<'_, SlotsHostInner> {
-        self.inner.borrow_mut()
+    #[inline]
+    pub(crate) fn peek_node_for_emit(
+        &self,
+        source: crate::Key,
+        skip_matches: usize,
+    ) -> Option<slot::FoundNodeRecord> {
+        if !self.top_group_has_old_nodes.get() {
+            debug_assert!(
+                !self
+                    .inner
+                    .borrow()
+                    .pass_state
+                    .as_ref()
+                    .is_some_and(|state| state.top_group_has_old_nodes()),
+                "a write session that opens or closes a group notes its old nodes"
+            );
+            return None;
+        }
+        self.peek_node_for_emit_slow(source, skip_matches)
     }
 
+    #[cold]
+    #[inline(never)]
+    fn peek_node_for_emit_slow(
+        &self,
+        source: crate::Key,
+        skip_matches: usize,
+    ) -> Option<slot::FoundNodeRecord> {
+        let mut inner = self.inner.borrow_mut();
+        let mut session = inner.write_session();
+        session.peek_node_for_emit(source, skip_matches)
+    }
+
+    #[inline]
     pub(crate) fn with_write_session<R>(
         &self,
         f: impl FnOnce(&mut slot::SlotWriteSession<'_>) -> R,
@@ -628,6 +662,19 @@ impl SlotsHost {
         let mut inner = self.inner.borrow_mut();
         let mut session = inner.write_session();
         f(&mut session)
+    }
+
+    #[inline]
+    pub(crate) fn with_group_write_session<R>(
+        &self,
+        f: impl FnOnce(&mut slot::SlotWriteSession<'_>) -> R,
+    ) -> R {
+        self.with_write_session(|session| {
+            let result = f(session);
+            self.top_group_has_old_nodes
+                .set(session.top_group_has_old_nodes());
+            result
+        })
     }
 
     pub(crate) fn with_table_and_lifecycle_mut<R>(
@@ -654,8 +701,6 @@ impl SlotsHost {
             return Ok(FinishedSlotPass::default());
         };
 
-        state.flush_payload_location_refreshes(table);
-
         #[cfg(any(test, debug_assertions))]
         {
             table.write_session(lifecycle, state).settle_insert_run();
@@ -674,6 +719,7 @@ impl SlotsHost {
         };
 
         *active_pass = None;
+        self.top_group_has_old_nodes.set(false);
         let mut flags = 0_u8;
         if state.request_compaction {
             flags |= SlotPassOutcome::COMPACTED;
