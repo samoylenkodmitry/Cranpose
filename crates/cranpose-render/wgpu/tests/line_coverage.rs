@@ -8,8 +8,8 @@ use cranpose_render_common::{
     graph::{DrawRunNode, LayerNode, PrimitivePhase, ProjectiveTransform, RenderNode},
 };
 use cranpose_ui_graphics::{
-    Brush, Color, DrawPrimitive, DrawScope, DrawScopeDefault, GraphicsLayer, LineGeometry, Point,
-    Rect, Size, Stroke, StrokeCap, StrokeJoin,
+    Brush, Color, DrawPrimitive, DrawScope, DrawScopeDefault, DrawStyle, GraphicsLayer,
+    LineGeometry, Path, Point, Rect, Size, Stroke, StrokeCap, StrokeJoin,
 };
 
 use crate::{shared_test_support, support};
@@ -187,6 +187,121 @@ fn a_gpu_line_covers_each_pixel_as_its_geometry_says() {
             case,
             line,
         );
+    }
+}
+
+#[test]
+fn a_line_to_a_far_end_covers_the_pixels_of_its_near_part() {
+    let mut renderer = match support::headless_renderer_unencoded() {
+        Ok(renderer) => renderer,
+        Err(err) => {
+            eprintln!("skipping line coverage: headless WGPU init failed: {err}");
+            return;
+        }
+    };
+    let near = 4.0 * FRAME as f32;
+    for far in [1.0e6, 1.0e9, 1.0e18, 1.0e38] {
+        for (case, start, end, shown) in [
+            (
+                "down from inside",
+                Point::new(24.25, 6.5),
+                Point::new(24.25, far),
+                [Point::new(24.25, 6.5), Point::new(24.25, near)],
+            ),
+            (
+                "up into the frame",
+                Point::new(9.5, -far),
+                Point::new(9.5, 30.0),
+                [Point::new(9.5, -near), Point::new(9.5, 30.0)],
+            ),
+            (
+                "across from side to side",
+                Point::new(-far, 12.5),
+                Point::new(far, 12.5),
+                [Point::new(-near, 12.5), Point::new(near, 12.5)],
+            ),
+            (
+                "along the diagonal",
+                Point::new(8.0, 8.0),
+                Point::new(far, far),
+                [Point::new(8.0, 8.0), Point::new(near, near)],
+            ),
+        ] {
+            let stroke = stroke(3.0, StrokeCap::Square);
+            let line = LineGeometry::new(shown[0], shown[1], stroke);
+            let case = format!("{case} by {far:e}");
+            let graph = recorded(start, end, stroke);
+            check(&mut renderer, "recorded", &graph, &case, line);
+        }
+    }
+}
+
+// The red of each pixel of what `draw` records over black.
+fn picture(
+    renderer: &mut support::LockedRenderer,
+    draw: impl FnOnce(&mut dyn DrawScope),
+) -> Vec<u8> {
+    let mut recording = cranpose_ui_graphics::CommandRecording::default();
+    let mut scope = DrawScopeDefault::new(Size::new(FRAME as f32, FRAME as f32), &mut recording);
+    scope.draw_rect(Brush::solid(Color::BLACK));
+    draw(&mut scope);
+    renderer
+        .scene_mut()
+        .describe(&frame_of(vec![RenderNode::DrawRun(DrawRunNode::new(
+            PrimitivePhase::BeforeChildren,
+            scope.into_primitives(),
+        ))]));
+    let captured = renderer
+        .capture_frame_with_scale(FRAME, FRAME, 1.0)
+        .unwrap_or_else(|err| panic!("capture failed: {err:?}"));
+    captured.pixels.iter().copied().step_by(4).collect()
+}
+
+#[test]
+fn a_stroke_goes_on_past_its_far_segments() {
+    let mut renderer = match support::headless_renderer_unencoded() {
+        Ok(renderer) => renderer,
+        Err(err) => {
+            eprintln!("skipping line coverage: headless WGPU init failed: {err}");
+            return;
+        }
+    };
+    let stroke = Stroke {
+        width: 4.0,
+        cap: StrokeCap::Round,
+        join: StrokeJoin::Round,
+    };
+    let corners = |far: f32| {
+        [
+            Point::new(8.5, 6.0),
+            Point::new(14.0, 20.0),
+            Point::new(14.0, far),
+            Point::new(30.0, far),
+            Point::new(30.0, 24.0),
+            Point::new(41.0, 9.5),
+        ]
+    };
+    let mut stroked = |far: f32| {
+        picture(&mut renderer, |scope| {
+            let mut path = Path::new();
+            let [first, rest @ ..] = corners(far);
+            path.move_to(first);
+            rest.into_iter().for_each(|corner| path.line_to(corner));
+            scope.draw_path(&path, Brush::solid(Color::WHITE), DrawStyle::Stroke(stroke));
+        })
+    };
+    let expected = stroked(4.0 * FRAME as f32);
+    assert!(expected.iter().filter(|&&red| red == 255).count() > 200);
+    for far in [1.0e6, 1.0e12, 1.0e30] {
+        let drawn = stroked(far);
+        for (pixel, (drawn, expected)) in drawn.iter().zip(&expected).enumerate() {
+            assert!(
+                (i32::from(*drawn) - i32::from(*expected)).abs() <= TOLERANCE,
+                "by {far:e}: pixel ({}, {}) is {drawn}, not {expected}",
+                pixel % FRAME as usize,
+                pixel / FRAME as usize
+            );
+        }
     }
 }
 

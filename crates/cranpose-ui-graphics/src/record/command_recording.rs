@@ -471,9 +471,13 @@ impl<'a> CommandRecorder<'a> {
         Self { scope, ..self }
     }
 
+    fn scope(&self) -> Rect {
+        Rect::from_size(self.scope)
+    }
+
     // The scope, and a screen's width around it.
     pub(crate) fn around_scope(&self) -> Rect {
-        inflate_rect(Rect::from_size(self.scope), 1024.0)
+        inflate_rect(self.scope(), 1024.0)
     }
 
     // The groups open now, outermost first.
@@ -497,12 +501,18 @@ impl<'a> CommandRecorder<'a> {
         Size::new(shown(Point::new(1.0, 0.0)), shown(Point::new(0.0, 1.0)))
     }
 
-    // Where a far coordinate still counts: `around_scope`, out to whole pixels
-    // of the group opened last. Empty where the groups scale all to nothing.
+    // Where a far coordinate still counts: `around_scope`, as the group opened
+    // last has it.
     pub(crate) fn near(&self) -> Rect {
-        let near = self.open_groups().fold(self.around_scope(), |near, group| {
-            group.rect_from_parent(near)
-        });
+        self.in_open_group(self.around_scope())
+    }
+
+    // `rect` of the scope, in the coordinates of the group opened last and
+    // out to its whole pixels. Empty where the groups scale all to nothing.
+    fn in_open_group(&self, rect: Rect) -> Rect {
+        let near = self
+            .open_groups()
+            .fold(rect, |near, group| group.rect_from_parent(near));
         let (x, y) = (near.x.floor(), near.y.floor());
         let width = (near.x + near.width).ceil() - x;
         let height = (near.y + near.height).ceil() - y;
@@ -807,6 +817,10 @@ impl LineRun<'_, '_> {
         // so they are not held across its calls.
         let line = LineGeometry::new(start, end, Stroke { cap, ..self.stroke });
         let frame = line.frame();
+        if frame.is_far() {
+            self.push_far(start, end, cap);
+            return;
+        }
         let ends = line.end_bounds();
         let flags = self.flags | ((cap as u32) << CAP_SHIFT);
         let width = self.stroke.width;
@@ -818,13 +832,32 @@ impl LineRun<'_, '_> {
             || line_curve(&frame),
         );
     }
+
+    // Records the part of a far segment that lies near the scope, outside the
+    // run of rows: the next segment starts another.
+    #[cold]
+    #[inline(never)]
+    fn push_far(&mut self, start: Point, end: Point, cap: StrokeCap) {
+        self.close_run();
+        let stroke = Stroke { cap, ..self.stroke };
+        let scope = self.recorder.in_open_group(self.recorder.scope());
+        if let Some(near) = LineGeometry::new(start, end, stroke).near_part(scope) {
+            self.recorder
+                .shapes
+                .push_line(&near, self.brush, stroke, self.blend);
+        }
+    }
+
+    fn close_run(&mut self) {
+        if let Some((_, run)) = self.run.take() {
+            run.close(&mut *self.recorder.shapes);
+        }
+    }
 }
 
 // The run adds the rows it appended to its segment once, as the stroke ends.
 impl Drop for LineRun<'_, '_> {
     fn drop(&mut self) {
-        if let Some((_, run)) = self.run.take() {
-            run.close(&mut *self.recorder.shapes);
-        }
+        self.close_run();
     }
 }
