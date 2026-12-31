@@ -389,7 +389,7 @@ abstract class CranposeManifestCheck : DefaultTask() {
     }
 
     /**
-     * Adds the components of each declared service's manifest, such as the
+     * Adds package visibility queries and components, such as the
      * foreground service `Use::background()` needs, unless the merged manifest
      * has them already.
      */
@@ -410,7 +410,9 @@ abstract class CranposeManifestCheck : DefaultTask() {
             .newDocumentBuilder()
         val added = mutableListOf<String>()
         for (fragment in fragments) {
-            val source = builder.parse(fragment).getElementsByTagName("application").item(0) as? Element
+            val contribution = builder.parse(fragment)
+            document.mergeServiceQueries(contribution)
+            val source = contribution.getElementsByTagName("application").item(0) as? Element
                 ?: continue
             for (at in 0 until source.childNodes.length) {
                 val component = source.childNodes.item(at) as? Element ?: continue
