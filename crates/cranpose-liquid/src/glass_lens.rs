@@ -9,6 +9,22 @@ use cranpose_ui_graphics::{
 /// colours and mirrors what lies under the other side. Lamps in the corners leave crescents of
 /// light there. The lens takes the place of every other refraction, highlight and contour of the
 /// material; the tint, the tone and the shadow stay.
+///
+/// ```
+/// use cranpose_liquid::{Glass, GlassLens};
+///
+/// let drop = Glass {
+///     lens: Some(GlassLens {
+///         width_dp: 9.0,
+///         thickness_dp: 15.0,
+///         bulge: 0.5,
+///         shine: 1.0,
+///         calm: 0.4,
+///     }),
+///     ..Glass::clear()
+/// };
+/// assert!(drop.lens.is_some());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassLens {
     /// How far the curved edge reaches into the glass in dp. Zero, a negative or a nonfinite value

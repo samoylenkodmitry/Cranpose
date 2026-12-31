@@ -53,15 +53,31 @@ fn OtherSeedPage() {
     DropPage(Some(LENS), 0.7, None);
 }
 
+// A finger above the glass, `along` of the way from its left to its right end.
 #[composable]
-fn FingerPage() {
+fn FingerAt(along: f32) {
     let [left, top, width, _] = NODE;
     let lean = GlassLean {
-        finger: (left + width / 2.0, top - 20.0),
+        finger: (left + width * along, top - 20.0),
         strength: 1.0,
         press: 1.0,
     };
     DropPage(Some(LENS), 0.2, Some(lean));
+}
+
+#[composable]
+fn FingerPage() {
+    FingerAt(0.5);
+}
+
+#[composable]
+fn LeftFingerPage() {
+    FingerAt(0.0);
+}
+
+#[composable]
+fn RightFingerPage() {
+    FingerAt(1.0);
 }
 
 #[test]
@@ -90,6 +106,26 @@ fn a_seed_and_a_finger_change_a_drop() {
         let changed = changes(&drop, &other);
         assert!(changed.len() > 100, "{} pixels changed", changed.len());
     }
+}
+
+#[test]
+fn a_drop_turns_its_light_to_the_side_of_the_finger() {
+    let Some((left, right)) = capture_both(LeftFingerPage, RightFingerPage) else {
+        return;
+    };
+    let middle = NODE[0] + NODE[2] / 2.0;
+    let (mut on_left, mut on_right) = (0, 0);
+    for (x, _, brighter) in changes(&left, &right) {
+        if x < middle {
+            on_left += brighter;
+        } else {
+            on_right += brighter;
+        }
+    }
+    assert!(
+        on_left < 0 && on_right > 0,
+        "a finger that goes right takes the light along: {on_left} left, {on_right} right"
+    );
 }
 
 #[test]

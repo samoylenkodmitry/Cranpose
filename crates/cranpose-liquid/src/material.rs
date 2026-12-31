@@ -1445,7 +1445,6 @@ impl ResolvedGlass {
         shader.set_float(18, 1.0 + (saturation - 1.0) * activity);
         shader.set_float(20, self.lift * activity);
         shader.set_float(21, 0.5 * activity);
-        shader.set_float2(22, 0.0, 1.0);
         shader.set_float(24, 1.0 + (self.contrast - 1.0) * activity);
         shader.set_float(28, self.rim_style * activity);
         let (wcksrd_blur_radius, gaussian_blur_radius) =
