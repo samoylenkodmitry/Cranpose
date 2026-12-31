@@ -164,11 +164,28 @@ impl Modifier {
         Self { kind }
     }
 
+    #[inline]
+    pub(crate) fn has_provided_locals(&self) -> bool {
+        matches!(self.kind, ModifierKind::Shared(_) | ModifierKind::Many(_))
+    }
+
+    #[inline]
+    pub(crate) fn is_trivial_to_drop(&self) -> bool {
+        const { assert!(!std::mem::needs_drop::<Packed>(), "Packed has no drop glue") };
+        matches!(self.kind, ModifierKind::Empty | ModifierKind::Packed(_))
+    }
+
     #[inline(never)]
     pub(super) fn push_raw_words<const N: usize>(mut self, code: u32, words: [u32; N]) -> Self {
         match &mut self.kind {
             ModifierKind::Empty => {
-                self.kind = ModifierKind::Packed(Packed::from_small_words(code, words));
+                let prev = std::mem::replace(
+                    &mut self.kind,
+                    ModifierKind::Packed(Packed::from_small_words(code, words)),
+                );
+                if matches!(prev, ModifierKind::Empty) {
+                    std::mem::forget(prev);
+                }
                 return self;
             }
             ModifierKind::Packed(packed) => {

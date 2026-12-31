@@ -200,8 +200,12 @@ fn compose_layout_node(
 ) -> NodeId {
     // One composer lookup for the node and its children's bracket: each
     // lookup reads a thread-local.
-    cranpose_core::with_current_composer(|composer| {
-        let provided = modifier.provided_composition_locals();
+    let id = cranpose_core::with_current_composer(|composer| {
+        let provided = if modifier.has_provided_locals() {
+            modifier.provided_composition_locals()
+        } else {
+            Vec::new()
+        };
         let (id, _) = emit_layout_node(composer, &mut modifier, policy, environment);
         composer.push_parent(id);
         if provided.is_empty() {
@@ -211,7 +215,11 @@ fn compose_layout_node(
         }
         composer.pop_parent();
         id
-    })
+    });
+    if modifier.is_trivial_to_drop() {
+        std::mem::forget(modifier);
+    }
+    id
 }
 
 // A layout node with no children, compiled once for each kind of modifier.
@@ -220,8 +228,12 @@ pub(crate) fn compose_empty_layout(
     mut modifier: impl NodeModifier,
     environment: LayoutEnvironment,
 ) -> NodeId {
-    cranpose_core::with_current_composer(|composer| {
-        let provided = modifier.provided_locals();
+    let id = cranpose_core::with_current_composer(|composer| {
+        let provided = if modifier.has_provided_locals() {
+            modifier.provided_locals()
+        } else {
+            Vec::new()
+        };
         let (id, held) = emit_layout_node(
             composer,
             &mut modifier,
@@ -241,7 +253,11 @@ pub(crate) fn compose_empty_layout(
             composer.pop_parent();
         }
         id
-    })
+    });
+    if modifier.is_trivial_to_drop() {
+        std::mem::forget(modifier);
+    }
+    id
 }
 
 // The steps of emitting a layout node that know its policy's type;
@@ -293,6 +309,10 @@ pub(crate) enum ModifierApply {
 }
 
 pub(crate) trait NodeModifier {
+    // Whether the modifier may provide composition locals.
+    fn has_provided_locals(&self) -> bool;
+    // Whether dropping this modifier after filling requires no destructor work.
+    fn is_trivial_to_drop(&self) -> bool;
     // The composition locals the modifier provides.
     fn provided_locals(&self) -> Vec<cranpose_core::ProvidedValue>;
     // Syncs this modifier onto a newly filled layout node.
@@ -303,6 +323,16 @@ pub(crate) trait NodeModifier {
 }
 
 impl NodeModifier for Modifier {
+    #[inline]
+    fn has_provided_locals(&self) -> bool {
+        Self::has_provided_locals(self)
+    }
+
+    #[inline]
+    fn is_trivial_to_drop(&self) -> bool {
+        Self::is_trivial_to_drop(self)
+    }
+
     fn provided_locals(&self) -> Vec<cranpose_core::ProvidedValue> {
         self.provided_composition_locals()
     }

@@ -124,19 +124,35 @@ const U8_CHANNEL_BITS: [u32; 256] = {
     table
 };
 
+const fn max_u32(a: u32, b: u32) -> u32 {
+    if a > b { a } else { b }
+}
+
 impl PackedColor {
     #[inline]
     pub(crate) const fn from_color(color: Color) -> Self {
         let Color(r, g, b, a) = color;
-        let (Some(rb), Some(gb), Some(bb), Some(ab)) =
-            (u8_channel(r), u8_channel(g), u8_channel(b), u8_channel(a))
-        else {
+        let (r_bits, g_bits, b_bits, a_bits) = (r.to_bits(), g.to_bits(), b.to_bits(), a.to_bits());
+        let max_bits = max_u32(max_u32(r_bits, g_bits), max_u32(b_bits, a_bits));
+        if max_bits > 1.0_f32.to_bits() {
             return Self::Full(color);
-        };
-        if U8_CHANNEL_BITS[rb as usize] == r.to_bits()
-            && U8_CHANNEL_BITS[gb as usize] == g.to_bits()
-            && U8_CHANNEL_BITS[bb as usize] == b.to_bits()
-            && U8_CHANNEL_BITS[ab as usize] == a.to_bits()
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "each channel is finite and in +0.0..=1.0, so channel * 255.0 + 0.5 lies in 0.5..=255.5"
+        )]
+        let (rb, gb, bb, ab) = (
+            (r * 255.0 + 0.5) as u8,
+            (g * 255.0 + 0.5) as u8,
+            (b * 255.0 + 0.5) as u8,
+            (a * 255.0 + 0.5) as u8,
+        );
+        if ((U8_CHANNEL_BITS[rb as usize] ^ r_bits)
+            | (U8_CHANNEL_BITS[gb as usize] ^ g_bits)
+            | (U8_CHANNEL_BITS[bb as usize] ^ b_bits)
+            | (U8_CHANNEL_BITS[ab as usize] ^ a_bits))
+            == 0
         {
             Self::Srgb8([rb, gb, bb, ab])
         } else {
@@ -395,18 +411,6 @@ fn decode_padding_element(sub: u8, words: &[u32; 5]) -> PaddingElement {
         ),
     };
     PaddingElement::new(EdgeInsets::from_components(left, top, right, bottom))
-}
-
-const fn u8_channel(channel: f32) -> Option<u8> {
-    if !(channel >= 0.0 && channel <= 1.0) {
-        return None;
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "channel is finite and in 0.0..=1.0, so channel * 255.0 + 0.5 lies in 0.5..=255.5"
-    )]
-    Some((channel * 255.0 + 0.5) as u8)
 }
 
 const fn encode_background(color: Color, out: &mut [u32; 5]) -> (u32, usize) {

@@ -587,7 +587,7 @@ impl ModifierChainHandle {
             );
             if !self
                 .chain
-                .init_single_slab_node::<TextModifierElement>(caps, slab)
+                .init_prepared_single_slab_node::<TextModifierElement>(caps, slab)
             {
                 return None;
             }

@@ -655,9 +655,11 @@ impl CoordinatorNodes {
     // hot path; any non-empty previous value drops out of line.
     #[inline]
     pub(super) fn replace_empty(&mut self, nodes: Self) {
-        match std::mem::replace(self, nodes) {
-            Self::Empty => {}
-            prev => drop_non_empty_nodes(prev),
+        let prev = std::mem::replace(self, nodes);
+        if matches!(prev, Self::Empty) {
+            std::mem::forget(prev);
+        } else {
+            drop_non_empty_nodes(prev);
         }
     }
 

@@ -400,6 +400,33 @@ impl TextNodeModifier {
 }
 
 impl NodeModifier for TextNodeModifier {
+    #[inline]
+    fn has_provided_locals(&self) -> bool {
+        self.modifier.has_provided_locals()
+    }
+
+    #[inline]
+    fn is_trivial_to_drop(&self) -> bool {
+        const {
+            assert!(
+                !std::mem::needs_drop::<TextLayoutOptions>(),
+                "TextLayoutOptions has no drop glue"
+            );
+            assert!(
+                !std::mem::needs_drop::<Density>(),
+                "Density has no drop glue"
+            );
+        }
+        let Self {
+            modifier,
+            text,
+            style,
+            options: _,
+            density: _,
+        } = self;
+        modifier.is_trivial_to_drop() && matches!(text, StaticText::Borrowed(_)) && style.is_none()
+    }
+
     fn provided_locals(&self) -> Vec<cranpose_core::ProvidedValue> {
         self.modifier.provided_composition_locals()
     }

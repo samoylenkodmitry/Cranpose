@@ -52,7 +52,9 @@ mod native {
         sync::Arc,
     };
 
-    use cranpose_foundation::{DelegatableNode, ModifierNode, SlabChunk, SlabNode, WeakNodeHandle};
+    use cranpose_foundation::{
+        DelegatableNode, ModifierNode, NodeCapabilities, SlabChunk, SlabNode, WeakNodeHandle,
+    };
 
     use super::TextModifierNode;
     use crate::{
@@ -208,9 +210,13 @@ mod native {
             let idx = usize::from(slot);
             self.live.set(self.live.get() + 1);
             self.refs[idx].set(2);
-            self.slots[idx]
-                .borrow_mut()
-                .init_in_empty_slot(text, style, options, density, density_id);
+            {
+                let mut node = self.slots[idx].borrow_mut();
+                node.init_in_empty_slot(text, style, options, density, density_id);
+                node.node_state().set_capabilities(
+                    NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS,
+                );
+            }
             let slab = SlabNode::new(Rc::clone(&self) as Rc<dyn SlabChunk>, slot);
             (slab, TextSlabHandle { chunk: self, slot })
         }
@@ -337,14 +343,16 @@ mod native {
         }
 
         #[inline]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "CHUNK_LEN is asserted <= 256 so idx < CHUNK_LEN fits u8"
+        )]
         fn reserve_slot(&mut self) -> (Rc<TextChunk>, u8) {
             if let Some(active) = &self.active {
                 let idx = active.cursor.get();
-                if usize::from(idx) < CHUNK_LEN
-                    && let Ok(slot) = u8::try_from(idx)
-                {
+                if usize::from(idx) < CHUNK_LEN {
                     active.cursor.set(idx + 1);
-                    return (Rc::clone(active), slot);
+                    return (Rc::clone(active), idx as u8);
                 }
             }
             self.reserve_slot_slow()

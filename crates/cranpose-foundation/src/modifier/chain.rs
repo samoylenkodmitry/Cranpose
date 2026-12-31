@@ -283,6 +283,16 @@ impl ModifierNodeChain {
         in_place::init_single_slab_node::<E>(self, capabilities, slab)
     }
 
+    /// Like [`Self::init_single_slab_node`] when the caller already set
+    /// `capabilities` on the slab node's [`crate::NodeState`].
+    pub fn init_prepared_single_slab_node<E: ModifierNodeElement>(
+        &mut self,
+        capabilities: NodeCapabilities,
+        slab: SlabNode,
+    ) -> bool {
+        in_place::init_prepared_single_slab_node::<E>(self, capabilities, slab)
+    }
+
     /// Returns the slab handle when this chain holds a single slab-backed node.
     #[inline]
     pub fn single_slab_node(&self) -> Option<&SlabNode> {
