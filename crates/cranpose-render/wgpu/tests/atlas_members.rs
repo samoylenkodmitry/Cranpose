@@ -215,7 +215,10 @@ fn compare_cards(content: Content) {
         all_stats.pipelines_settled(),
         "the measured frame drew with stand-in pipelines: {all_stats:?}"
     );
-    assert_eq!(all_stats.isolated_layer_renders, CARDS as u32);
+    assert_eq!(
+        all_stats.isolated_layer_renders, CARDS as u32,
+        "each card needs a separate layer in the atlas"
+    );
     for index in 0..CARDS {
         let mut shown = [false; CARDS];
         shown[index] = true;
@@ -224,7 +227,10 @@ fn compare_cards(content: Content) {
             shown,
             content,
         );
-        assert_eq!(alone_stats.isolated_layer_renders, 1);
+        assert_eq!(
+            alone_stats.isolated_layer_renders, 1,
+            "the reference frame must isolate only card {index}"
+        );
         assert!(
             all_stats.shape_passes <= alone_stats.shape_passes
                 && all_stats.text_passes <= alone_stats.text_passes,

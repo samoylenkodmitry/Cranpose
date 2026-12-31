@@ -209,7 +209,7 @@ fn record_prepared_blit(
             sample_mode: options.sample_mode,
             depth: None,
         },
-        options
+        &options
             .dest_viewport
             .expect("test destination")
             .pixels(options.scissor),

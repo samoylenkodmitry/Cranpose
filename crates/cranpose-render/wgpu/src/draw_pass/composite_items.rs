@@ -150,7 +150,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 };
                 let (fx, dev) = (&mut renderer.effect_renderer, &renderer.device);
                 let to = (&mut *self.recorder, &mut *scratch.layers);
-                let prepared = fx.prepare_composite_draw(to, dev, self.load_op, &item, pixels);
+                let prepared = fx.prepare_composite_draw(to, dev, self.load_op, &item, &pixels);
                 let stand_in = fx.composite_stand_in(dev, &prepared);
                 let (inst, layer) = (
                     &mut scratch.instant,

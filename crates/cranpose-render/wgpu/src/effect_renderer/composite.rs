@@ -64,7 +64,7 @@ impl EffectRenderer {
         device: &wgpu::Device,
         load_op: wgpu::LoadOp<wgpu::Color>,
         item: &CompositeBatchItem<'_>,
-        pixels: super::blit_dest::BlitPixels,
+        pixels: &super::blit_dest::BlitPixels,
     ) -> PreparedCompositeDraw {
         let (variant, layer) = self.blit_of(device, item, pixels.reach);
         self.prefetch_blit(CompileLane::WarmUp, device, item.blend_mode, variant);
