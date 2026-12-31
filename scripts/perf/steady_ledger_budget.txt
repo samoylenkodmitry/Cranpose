@@ -340,7 +340,7 @@
 # The 95 by 40 grids fill the retired layout pool. Only the text cache
 # resizes twice in 60 frames. Repeated bindings must not grow a tracker.
 # The 129 by 64 grid returns enough buffers to grow the mapping list twice
-# per frame. Both runs on samarch-1 peaked at 24,463 calls after reuse.
+# per frame. The mean includes the layer sort's temporary buffer.
 wall-t20         malloc                       2.00       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -709,7 +709,7 @@ atlas-dense-present live                    -0.22       0.00
 atlas-dense-present copied                9237946          0
 atlas-dense-present realloc_bytes            6827          0
 atlas-dense-present peak_malloc           5373.00       6.00
-atlas-pressure-present malloc            24447.75       0.00
+atlas-pressure-present malloc            24448.75       0.00
 atlas-pressure-present realloc               3.03       0.00
 atlas-pressure-present live                 -0.28       0.00
 atlas-pressure-present copied            24199069          0
