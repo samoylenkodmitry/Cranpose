@@ -12,7 +12,7 @@ use crate::{
     bidi_level::BidiLevel,
     glyph_id::GlyphId,
     glyph_ink::{InkReach, find_ink_past_lines, may_ink_past_lines, outline_box_cached},
-    index_range::{IndexRange, widen},
+    index_range::{IndexRange, narrow, widen},
     laid_glyphs::RunGlyphs,
     layout_body::LayoutBody,
     line_flags::LineFlags,
@@ -163,7 +163,7 @@ impl LineRun {
     }
 
     // The right edge from the line's left edge.
-    fn right(&self) -> f32 {
+    pub(crate) fn right(&self) -> f32 {
         self.left() + self.width + self.word_spacing * f32::from(self.spaces)
     }
 
@@ -696,6 +696,21 @@ impl TextLayout {
 
     fn position_on_line(&self, line_index: usize, offset: usize, direction: CaretDirection) -> f32 {
         let line = self.body.line(line_index);
+        match self.run_at_caret(line_index, offset, direction) {
+            Some(run) => line.left + self.caret_in_run(&run, offset),
+            None if line.level.is_rtl() => line.right(),
+            None => line.left,
+        }
+    }
+
+    // The run that a caret at `offset` stands in or beside; `None` on a line
+    // with no run there.
+    pub(crate) fn run_at_caret(
+        &self,
+        line_index: usize,
+        offset: usize,
+        direction: CaretDirection,
+    ) -> Option<LineRun> {
         let runs = self.body.line_runs(line_index);
         let after = runs
             .iter()
@@ -703,24 +718,29 @@ impl TextLayout {
         let before = runs
             .iter()
             .find(|run| run.text.start() < offset && offset <= run.text.end());
-        let run = match (before, after) {
+        match (before, after) {
             (Some(before), Some(after)) if before.level != after.level => {
-                if (before.level == line.level) == (direction == CaretDirection::Primary) {
-                    before
+                let level = self.body.line(line_index).level;
+                if (before.level == level) == (direction == CaretDirection::Primary) {
+                    Some(*before)
                 } else {
-                    after
+                    Some(*after)
                 }
             }
-            (_, Some(run)) | (Some(run), None) => run,
-            (None, None) => {
-                return if line.level.is_rtl() {
-                    line.right()
-                } else {
-                    line.left
-                };
-            }
-        };
-        line.left + self.caret_in_run(run, offset)
+            (_, Some(run)) | (Some(run), None) => Some(*run),
+            (None, None) => None,
+        }
+    }
+
+    // Where the text of each cluster of `run` starts and its width, left to
+    // right.
+    pub(crate) fn cluster_widths<'a>(
+        &'a self,
+        run: &'a LineRun,
+    ) -> impl Iterator<Item = (u32, f32)> + 'a {
+        let (glyphs, face) = self.body.run_glyphs(run);
+        run.clusters(glyphs, face)
+            .map(|cluster| (narrow(cluster.offset), cluster.width))
     }
 
     /// The offset of the caret nearest to the point `x`, `y`.

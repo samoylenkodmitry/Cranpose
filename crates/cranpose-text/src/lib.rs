@@ -10,6 +10,7 @@ pub mod bidi_level;
 mod body_lines;
 mod break_finder;
 mod break_leads;
+mod caret_reader;
 mod cluster_widths;
 mod coverage;
 /// Text decorations (underline, line through) and text shadows.
@@ -112,6 +113,7 @@ pub use annotated_string::{
     SpanBoundaries, StringAnnotation,
 };
 pub use bidi_level::BidiLevel;
+pub use caret_reader::CaretReader;
 pub use decoration::{Shadow, TextDecoration};
 pub use font::{
     FileBackedFontFamily, FontFamily, FontFile, FontStyle, FontSynthesis, FontWeight,
