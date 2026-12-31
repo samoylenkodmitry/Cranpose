@@ -169,29 +169,25 @@ impl PlainChars {
             return CachedShortAscii::Miss;
         };
         let slots = &*self.slots;
-        let first_packed = slots[usize::from(first & 0x7F)];
-        if ((first_packed >> 32) & TAG_MASK) != (TAG_BASE | u64::from(first)) {
+        let mut prev_slot = usize::from(first & 0x7F);
+        let mut prev_packed = slots[prev_slot];
+        if ((prev_packed >> 32) & TAG_MASK) != (TAG_BASE | u64::from(first)) {
             return CachedShortAscii::Miss;
         }
-        let Some(mut prev) = NonZeroU64::new(first_packed).map(PlainChar) else {
-            return CachedShortAscii::Miss;
-        };
-        let mut inked_bits = first_packed & INKS_OUT;
-        let mut prev_adv = i32::from(prev.advance());
+        let mut inked_bits = prev_packed & INKS_OUT;
+        let mut prev_adv = i32::from(low_bits(prev_packed).cast_signed());
         let mut prev_unsafe = 0u32;
         let mut packer = ShortAsciiPacker::new(scale);
         for (index, &byte) in rest.iter().enumerate() {
-            let packed = slots[usize::from(byte & 0x7F)];
+            let cur_slot = usize::from(byte & 0x7F);
+            let packed = slots[cur_slot];
             if ((packed >> 32) & TAG_MASK) != (TAG_BASE | u64::from(byte)) {
                 return CachedShortAscii::Miss;
             }
-            let Some(cur) = NonZeroU64::new(packed).map(PlainChar) else {
-                return CachedShortAscii::Miss;
-            };
             inked_bits |= packed & INKS_OUT;
             let mut next_unsafe = 0u32;
-            if prev.pairs() {
-                match self.pair(prev, cur) {
+            if (prev_packed & PAIRS) != 0 {
+                match self.pair_slots(prev_slot, cur_slot) {
                     Some(PairFit::Kern(0)) => {}
                     Some(PairFit::Kern(kern)) => {
                         prev_adv += kern;
@@ -201,12 +197,18 @@ impl PlainChars {
                     None => return CachedShortAscii::Miss,
                 }
             }
-            packer.push(index, prev.glyph(), prev_adv, prev_unsafe);
-            prev = cur;
-            prev_adv = i32::from(cur.advance());
+            packer.push(index, low_bits(prev_packed >> 16), prev_adv, prev_unsafe);
+            prev_slot = cur_slot;
+            prev_packed = packed;
+            prev_adv = i32::from(low_bits(packed).cast_signed());
             prev_unsafe = next_unsafe;
         }
-        packer.push(rest.len(), prev.glyph(), prev_adv, prev_unsafe);
+        packer.push(
+            rest.len(),
+            low_bits(prev_packed >> 16),
+            prev_adv,
+            prev_unsafe,
+        );
         match packer.finish(len) {
             Some(mut packed) => {
                 packed.inks_out = inked_bits != 0;
@@ -279,8 +281,13 @@ impl PlainChars {
     // the pair before.
     #[inline]
     pub(crate) fn pair(&self, first: PlainChar, second: PlainChar) -> Option<PairFit> {
-        let row = usize::from(self.row_of[first.slot()]).checked_sub(1)?;
-        match self.rows.get(row)?[second.slot()] {
+        self.pair_slots(first.slot(), second.slot())
+    }
+
+    #[inline]
+    fn pair_slots(&self, first_slot: usize, second_slot: usize) -> Option<PairFit> {
+        let row = usize::from(self.row_of[first_slot]).checked_sub(1)?;
+        match self.rows.get(row)?[second_slot] {
             UNREAD => None,
             JOINS => Some(PairFit::Joins),
             UNKERNED => Some(PairFit::Kern(0)),

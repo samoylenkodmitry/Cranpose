@@ -246,11 +246,8 @@ impl LayoutBuilderState {
         if let Some(err) = measure_error.borrow_mut().take() {
             return Err(err);
         }
-        let mut measure = DirectMeasure::of_policy(
-            result.size,
-            result.alignment_lines,
-            crate::widgets::nodes::MeasuredHold::None,
-        );
+        let mut hold = crate::widgets::nodes::MeasuredHold::None;
+        let mut measure = DirectMeasure::of_policy(result.size, result.alignment_lines, &mut hold);
         measure.center_on(entry.inner, density);
         let (content_offset, moved_coordinators) = {
             let runtime_state = parts.runtime_state().borrow();

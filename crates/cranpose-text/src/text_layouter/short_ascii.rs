@@ -1,6 +1,10 @@
 use std::sync::Arc;
 
-use cranpose_ui_graphics::{Rect, float::is_finite_positive, whole};
+use cranpose_ui_graphics::{
+    Rect,
+    float::{at_least, is_finite_positive, within},
+    whole,
+};
 
 use super::TextLayouter;
 use crate::{
@@ -459,12 +463,13 @@ fn build_short_ascii_body(
     let options = req.options.normalized();
     let follows_max = options.soft_wrap || options.overflow.is_ellipsis();
     let (wrap, hold_bits, hold_extra) = if !follows_max {
-        (content_width.max(req.min_width), SHORT_HOLD_ALL_BITS, None)
+        let wrap = at_least(content_width, req.min_width);
+        (wrap, SHORT_HOLD_ALL_BITS, None)
     } else {
         let wrap = if req.min_width >= req.max_width {
             req.max_width
         } else {
-            content_width.max(req.min_width).min(req.max_width)
+            within(content_width, req.min_width, req.max_width)
         };
         let fitting = entry.fit_slack.map_or(wrap, |slack| wrap + slack);
         let ellipsis = ellipsis_at(&options);

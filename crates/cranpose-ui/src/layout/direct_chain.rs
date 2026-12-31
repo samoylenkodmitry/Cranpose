@@ -2,6 +2,8 @@
 //! this module knows: constraints on the way in, then size, content offset,
 //! alignment lines and hold on the way out, each link once a way.
 
+use std::rc::Rc;
+
 use cranpose_foundation::{PLAIN_WORDS_MAX, PlainElement, PlainLayout};
 use cranpose_ui_layout::{
     AlignmentLines, Constraints, HeldIntrinsic, Measurables, MeasurePolicy, WrappedHold,
@@ -9,11 +11,12 @@ use cranpose_ui_layout::{
 use smallvec::SmallVec;
 
 use super::{
-    LayoutBuilderState,
+    LayoutBuilderState, ModifierChainInputs,
     apparent_size::Centered,
     coordinator_chain::CoordinatorChain,
     coordinator_node::{CoordinatorNodes, DirectLayoutKind, Source},
-    layout_child_measure_state::ReadIntrinsicsCarry,
+    layout_child_measurable::ChildMeasurableList,
+    layout_child_measure_state::{ChildPass, ChildStates, ReadIntrinsicsCarry},
 };
 use crate::{
     modifier::{Point, Size},
@@ -87,21 +90,30 @@ impl HeldLinks {
 pub(super) enum DirectIntrinsicLeaf<'a> {
     Policy {
         policy: &'a dyn MeasurePolicy,
-        measurables: Measurables<'a>,
+        child_states: ChildStates<'a>,
+        chain_inputs: ModifierChainInputs,
         cache: &'a NodeCache,
-        pass: &'a LayoutBuilderState,
+        pass: &'a Rc<LayoutBuilderState>,
     },
     Zero,
 }
 
-impl DirectIntrinsicLeaf<'_> {
+#[derive(Clone, Copy)]
+pub(super) enum ResolvedIntrinsicLeaf<'a> {
+    Policy {
+        policy: &'a dyn MeasurePolicy,
+        measurables: Measurables<'a>,
+    },
+    Zero,
+}
+
+impl ResolvedIntrinsicLeaf<'_> {
     #[inline]
     pub(super) fn intrinsic_range(self, kind: IntrinsicKind) -> HeldIntrinsic {
         match self {
             Self::Policy {
                 policy,
                 measurables,
-                ..
             } => policy.intrinsic_range(measurables, kind),
             Self::Zero => HeldIntrinsic::any(0.0),
         }
@@ -117,14 +129,26 @@ fn enter_intrinsic_link(
     carry: &mut ReadIntrinsicsCarry,
 ) -> Constraints {
     IntrinsicSizeElement::from_words(words).inner_constraints(outer, &mut |kind| match *leaf {
-        DirectIntrinsicLeaf::Policy { cache, pass, .. } => {
+        DirectIntrinsicLeaf::Policy {
+            policy,
+            child_states,
+            chain_inputs,
+            cache,
+            pass,
+        } => {
             let clean = !cache.has_any_dirt();
             if clean && let Some(hit) = cache.inner_intrinsic_range(next_index, kind) {
                 *carry = ReadIntrinsicsCarry::KeepPrevious;
                 return hit.size;
             }
+            let child_list = ChildMeasurableList::new(child_states, pass, ChildPass::Measure);
+            let measurables = child_list.measurables(&chain_inputs);
+            let resolved = ResolvedIntrinsicLeaf::Policy {
+                policy,
+                measurables,
+            };
             let seen = pass.context.measure_reads.seen();
-            let held = chain.intrinsic_range_from_index(next_index, leaf, kind);
+            let held = chain.intrinsic_range_from_index(next_index, &resolved, kind);
             if clean && !pass.child_error.is_set() && pass.context.measure_reads.seen() == seen {
                 cache.store_inner_intrinsic_range(next_index, kind, held);
             }
@@ -132,7 +156,7 @@ fn enter_intrinsic_link(
         }
         DirectIntrinsicLeaf::Zero => {
             chain
-                .intrinsic_range_from_index(next_index, leaf, kind)
+                .intrinsic_range_from_index(next_index, &ResolvedIntrinsicLeaf::Zero, kind)
                 .size
         }
     })
@@ -190,20 +214,31 @@ impl DirectEntry {
                 };
             }
             CoordinatorNodes::Many(slice) => {
-                let mut between = SmallVec::new();
-                for (index, node) in slice.iter().enumerate() {
-                    if index > 0 {
-                        between.push(entry.inner);
-                    }
-                    if let Source::Direct { kind, words, .. } = &node.source {
-                        entry.enter(index, *kind, words, chain, leaf);
-                    }
-                }
-                entry.links = DirectLinks::Many(between);
+                entry.enter_many(slice, chain, leaf);
             }
             _ => {}
         }
         entry
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn enter_many(
+        &mut self,
+        slice: &[super::coordinator_node::CoordinatorNode],
+        chain: &CoordinatorChain,
+        leaf: &DirectIntrinsicLeaf<'_>,
+    ) {
+        let mut between = SmallVec::new();
+        for (index, node) in slice.iter().enumerate() {
+            if index > 0 {
+                between.push(self.inner);
+            }
+            if let Source::Direct { kind, words, .. } = &node.source {
+                self.enter(index, *kind, words, chain, leaf);
+            }
+        }
+        self.links = DirectLinks::Many(between);
     }
 
     #[inline]
@@ -282,22 +317,22 @@ impl DirectEntry {
 
 // What the measure policy measured inside a direct chain and, once the links
 // have let it out, what the chain measured.
-pub(super) struct DirectMeasure {
+pub(super) struct DirectMeasure<'a> {
     pub(super) size: Size,
     // Where the content of the innermost link left so far stands.
     pub(super) content_offset: Point,
     pub(super) alignment_lines: AlignmentLines,
-    pub(super) hold: MeasuredHold,
+    pub(super) hold: &'a mut MeasuredHold,
     // Whether a link inside the outermost one got another size or offset.
     pub(super) moved: bool,
 }
 
-impl DirectMeasure {
+impl<'a> DirectMeasure<'a> {
     #[inline]
     pub(super) fn of_policy(
         size: Size,
         alignment_lines: AlignmentLines,
-        hold: MeasuredHold,
+        hold: &'a mut MeasuredHold,
     ) -> Self {
         Self {
             size,
@@ -414,7 +449,7 @@ impl DirectMeasure {
             }
             DirectLayoutKind::IntrinsicSize => {
                 if asked == AskHold::Compute {
-                    self.hold = MeasuredHold::None;
+                    *self.hold = MeasuredHold::None;
                 }
             }
             DirectLayoutKind::PassThrough | DirectLayoutKind::Unsupported => {}
@@ -441,7 +476,7 @@ impl DirectMeasure {
             };
             let size = Size { width, height };
             if asked == AskHold::Compute {
-                self.hold = if size == target {
+                *self.hold = if size == target {
                     MeasuredHold::SizedAlone
                 } else {
                     MeasuredHold::None
@@ -479,7 +514,7 @@ impl DirectMeasure {
                     "direct chain link skipped a non-None measure_hold"
                 );
             } else {
-                self.hold =
+                *self.hold =
                     MeasuredHold::from_option(element.measure_hold(density, *outer, size, wrapped));
             }
         }

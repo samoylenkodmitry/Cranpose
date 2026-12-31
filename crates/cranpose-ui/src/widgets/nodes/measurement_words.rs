@@ -52,6 +52,15 @@ impl MeasuredHold {
         }
     }
 
+    #[inline]
+    pub(crate) fn mark_alone(&mut self) {
+        match self {
+            Self::Sized => *self = Self::SizedAlone,
+            Self::General { alone, .. } => *alone = true,
+            _ => {}
+        }
+    }
+
     pub(crate) fn to_constraints_hold(
         self,
         constraints: Constraints,

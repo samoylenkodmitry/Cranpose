@@ -20,7 +20,9 @@ use super::{
     },
     coordinator_node::{CoordinatorNodes, LinkNodes, LinkSource},
     core::{Measurable, Placeable},
-    direct_chain::{DirectEntry, DirectIntrinsicLeaf, DirectMeasure, HeldLinks},
+    direct_chain::{
+        DirectEntry, DirectIntrinsicLeaf, DirectMeasure, HeldLinks, ResolvedIntrinsicLeaf,
+    },
 };
 use crate::{
     modifier::{Point, Rect as GeometryRect, Size},
@@ -557,7 +559,7 @@ impl CoordinatorChain {
     // Lets what the measure policy measured out through the links of
     // `entry`.
     #[inline]
-    pub(super) fn exit_direct(&self, entry: &DirectEntry, measure: &mut DirectMeasure) {
+    pub(super) fn exit_direct(&self, entry: &DirectEntry, measure: &mut DirectMeasure<'_>) {
         measure.leave(&self.nodes, entry);
         if measure.moved {
             self.state.enable_flag(CHAIN_MOVED_BIT);
@@ -567,7 +569,7 @@ impl CoordinatorChain {
     pub(super) fn intrinsic_range_from_index(
         &self,
         start_index: usize,
-        leaf: &DirectIntrinsicLeaf<'_>,
+        leaf: &ResolvedIntrinsicLeaf<'_>,
         kind: IntrinsicKind,
     ) -> HeldIntrinsic {
         let len = match &self.nodes {
@@ -587,7 +589,7 @@ impl CoordinatorChain {
     fn intrinsic_range_from_index_nested(
         &self,
         start_index: usize,
-        leaf: &DirectIntrinsicLeaf<'_>,
+        leaf: &ResolvedIntrinsicLeaf<'_>,
         kind: IntrinsicKind,
     ) -> HeldIntrinsic {
         static EMPTY_POLICY: super::policies::EmptyMeasurePolicy =
@@ -595,12 +597,11 @@ impl CoordinatorChain {
         let density = crate::density::density_by_id(self.state.density_id);
         let scope = crate::density::DensityMeasureScope::new(density);
         let frame = match *leaf {
-            DirectIntrinsicLeaf::Policy {
+            ResolvedIntrinsicLeaf::Policy {
                 policy,
                 measurables,
-                ..
             } => CoordinatorFrame::new_local(policy, &scope, measurables),
-            DirectIntrinsicLeaf::Zero => {
+            ResolvedIntrinsicLeaf::Zero => {
                 CoordinatorFrame::new_local(&EMPTY_POLICY, &scope, Measurables::empty())
             }
         };
@@ -770,7 +771,7 @@ impl CoordinatorChain {
             }
             return self.take_moved();
         }
-        if prev.1 == Point::default() && self.state.flag(CHAIN_USES_CHAIN_BIT) {
+        if (prev.1.x.to_bits() | prev.1.y.to_bits()) == 0 && self.state.flag(CHAIN_USES_CHAIN_BIT) {
             return self.state.note_zero_inner_placed();
         }
         self.note_measured_geometry(prev, (size, Point::default()), None);

@@ -207,26 +207,33 @@ impl LayoutCells {
     #[inline]
     pub(crate) fn set_size(&self, node_id: Option<NodeId>, size: Size, context: &AppContext) {
         if self.size.get() != size {
+            self.size.set(size);
             if let Some(id) = node_id {
                 self.note_geometry_change(id, context);
+                context.semantics_layout.record(id);
             }
-            self.size.set(size);
-            self.note_semantics_change(node_id);
         }
     }
 
+    #[inline]
     pub(crate) fn set_places_children_with_z_index(&self, places: bool) {
         let current = self.state.get();
         let was = (current & STATE_Z_INDEX_PLACER_BIT) != 0;
         if was != places {
-            let next = if places {
-                current | STATE_Z_INDEX_PLACER_BIT
-            } else {
-                current & !STATE_Z_INDEX_PLACER_BIT
-            };
-            self.state.set(next);
-            count_z_index_placer(places);
+            self.update_places_children_with_z_index(current, places);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn update_places_children_with_z_index(&self, current: u32, places: bool) {
+        let next = if places {
+            current | STATE_Z_INDEX_PLACER_BIT
+        } else {
+            current & !STATE_Z_INDEX_PLACER_BIT
+        };
+        self.state.set(next);
+        count_z_index_placer(places);
     }
 
     // Makes the cells those of a node layout has not reached yet.

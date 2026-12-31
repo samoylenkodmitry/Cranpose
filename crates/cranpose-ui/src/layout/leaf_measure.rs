@@ -119,7 +119,7 @@ pub(super) fn try_measure_leaf<'a>(
         layout_state.note_geometry_change(node_id, &pass.context);
     }
     layout_state.set_size(Some(node_id), size, &pass.context);
-    if prev_geometry.1 != Point::default() {
+    if (prev_geometry.1.x.to_bits() | prev_geometry.1.y.to_bits()) != 0 {
         layout_state.set_content_offset(Some(node_id), Point::default());
     }
     let mut measured = MeasuredNode {
