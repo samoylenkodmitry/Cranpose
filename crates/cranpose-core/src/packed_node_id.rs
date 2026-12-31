@@ -47,6 +47,19 @@ impl PackedNodeId {
         }
     }
 
+    #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the branch bounds id.0 below u32::MAX"
+    )]
+    pub(crate) fn from_live_some(id: NodeId) -> Self {
+        if id.0 < NONE as usize {
+            Self(id.0 as u32)
+        } else {
+            panic_packed_node_id_overflow()
+        }
+    }
+
     /// The id, `None` for no node.
     #[inline]
     pub fn get(self) -> Option<NodeId> {

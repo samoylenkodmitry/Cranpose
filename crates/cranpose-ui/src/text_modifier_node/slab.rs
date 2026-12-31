@@ -57,10 +57,7 @@ mod native {
     };
 
     use super::TextModifierNode;
-    use crate::{
-        density::Density,
-        text::{AnnotatedString, RenderString, SharedTextStyle, TextLayoutOptions},
-    };
+    use crate::text::{AnnotatedString, RenderString, SharedTextStyle, TextLayoutOptions};
 
     #[cfg(target_pointer_width = "64")]
     const CHUNK_LEN: usize = 256;
@@ -204,7 +201,6 @@ mod native {
             text: AnnotatedString,
             style: SharedTextStyle,
             options: TextLayoutOptions,
-            density: Density,
             density_id: u16,
         ) -> (SlabNode, TextSlabHandle) {
             let idx = usize::from(slot);
@@ -212,7 +208,7 @@ mod native {
             self.refs[idx].set(2);
             {
                 let mut node = self.slots[idx].borrow_mut();
-                node.init_in_empty_slot(text, style, options, density, density_id);
+                node.init_in_empty_slot(text, style, options, density_id);
                 node.node_state().set_capabilities(
                     NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS,
                 );
@@ -400,12 +396,11 @@ mod native {
         text: AnnotatedString,
         style: SharedTextStyle,
         options: TextLayoutOptions,
-        density: Density,
         density_id: u16,
     ) -> (SlabNode, TextSlabHandle) {
         let (chunk, slot) =
             crate::thread_state::with(|state| state.text_node_slab.borrow_mut().reserve_slot());
-        chunk.init_slot_with_handle(slot, text, style, options, density, density_id)
+        chunk.init_slot_with_handle(slot, text, style, options, density_id)
     }
 
     pub(crate) struct TextSlabHandle {

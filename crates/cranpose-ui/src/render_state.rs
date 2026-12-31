@@ -560,15 +560,8 @@ pub(crate) fn enter_app_context_by_id<R>(id: AppContextId, f: impl FnOnce() -> R
 }
 
 pub(crate) fn current_app_context() -> Option<Rc<AppContext>> {
-    crate::thread_state::try_with(|state| {
-        if let Some(last) = state.app_context_stack.borrow().last()
-            && let Some(context) = last.upgrade()
-        {
-            return Some(context);
-        }
-        display_scale::prune_app_context_stack(state)
-    })
-    .flatten()
+    crate::thread_state::try_with(|state| state.app_context_stack.borrow().last().cloned())
+        .flatten()
 }
 
 #[doc(hidden)]
@@ -576,9 +569,11 @@ pub fn has_current_app_context() -> bool {
     current_app_context().is_some()
 }
 
+pub(crate) use display_scale::require_current_app_context_without_scope;
+
 pub(crate) fn require_current_app_context(operation: &str) -> Rc<AppContext> {
     display_scale::active_app_context_fast()
-        .unwrap_or_else(|| display_scale::require_current_app_context_without_scope(operation))
+        .unwrap_or_else(|| require_current_app_context_without_scope(operation))
 }
 
 fn with_render_state<R>(f: impl FnOnce(&RenderState) -> R) -> R {

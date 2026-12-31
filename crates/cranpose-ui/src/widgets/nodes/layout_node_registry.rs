@@ -54,14 +54,23 @@ impl RegisteredParent {
     const OVERFLOW: Self = Self(u32::MAX);
 
     #[inline]
+    fn of_node(id: NodeId) -> Option<Self> {
+        if id.0 < (Self::OVERFLOW.0 - 2) as usize {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "id.0 is bounded below u32::MAX - 2"
+            )]
+            Some(Self((id.0 as u32) + 2))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
     fn of(parent: Option<NodeId>) -> Option<Self> {
         match parent {
             None => Some(Self::ROOT),
-            Some(id) => u32::try_from(id.0)
-                .ok()
-                .and_then(|raw| raw.checked_add(2))
-                .filter(|&encoded| encoded != Self::OVERFLOW.0)
-                .map(Self),
+            Some(id) => Self::of_node(id),
         }
     }
 
@@ -163,7 +172,13 @@ impl LayoutNodeRegistryState {
     // modifier locals, skipping re-reading `node.parent()` and capabilities.
     #[inline]
     pub(crate) fn register_made_plain(&self, id: NodeId, parent: NodeId) {
-        self.store_parent(id, Some(parent));
+        if !self.has_overflow_parents.get()
+            && let Some(encoded) = RegisteredParent::of_node(parent)
+        {
+            self.parents.borrow_mut().insert_held(id.0, encoded);
+        } else {
+            self.store_parent(id, Some(parent));
+        }
         if self.has_locals.get() {
             self.keep_locals(id, NodeCapabilities::empty(), None);
         }

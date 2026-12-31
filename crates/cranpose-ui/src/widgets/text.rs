@@ -10,7 +10,6 @@ use std::{rc::Rc, sync::Arc};
 use cranpose_core::{MutableState, NodeId, State};
 
 use crate::{
-    density::Density,
     modifier::Modifier,
     text::{SharedTextStyle, TextLayoutOptions, TextOptions, TextOverflow, TextStyle},
     text_modifier_node::{TextModifierElement, shared_text_style},
@@ -355,7 +354,7 @@ struct TextNodeModifier {
     text: StaticText,
     style: Option<SharedTextStyle>,
     options: TextLayoutOptions,
-    density: Density,
+    density_id: u16,
 }
 
 impl TextNodeModifier {
@@ -365,7 +364,7 @@ impl TextNodeModifier {
             std::mem::take(&mut self.text).into_annotated_initial(),
             self.style.take().unwrap_or_default(),
             self.options,
-            self.density,
+            crate::density::density_by_id(self.density_id),
         )
     }
 
@@ -379,7 +378,7 @@ impl TextNodeModifier {
         let style = self.style.as_ref()?;
         let text = &mut self.text;
         let options = self.options;
-        let density = self.density;
+        let density = crate::density::density_by_id(self.density_id);
         node.with_text_node_after(&self.modifier, |text_node| {
             let same_look = text_node.looks(style, options, density);
             if same_look && text_node.reads(text) {
@@ -412,17 +411,13 @@ impl NodeModifier for TextNodeModifier {
                 !std::mem::needs_drop::<TextLayoutOptions>(),
                 "TextLayoutOptions has no drop glue"
             );
-            assert!(
-                !std::mem::needs_drop::<Density>(),
-                "Density has no drop glue"
-            );
         }
         let Self {
             modifier,
             text,
             style,
             options: _,
-            density: _,
+            density_id: _,
         } = self;
         modifier.is_trivial_to_drop() && matches!(text, StaticText::Borrowed(_)) && style.is_none()
     }
@@ -438,8 +433,7 @@ impl NodeModifier for TextNodeModifier {
         {
             let text = std::mem::take(&mut self.text).into_annotated_initial();
             let options = self.options;
-            let density = self.density;
-            node.fill_fresh_text_node(text, style, options, density);
+            node.fill_fresh_text_node(text, style, options);
             return;
         }
         let mut element = Some(self.take_element());
@@ -498,7 +492,7 @@ mod static_text {
                 text,
                 style: Some(style),
                 options,
-                density: environment.density,
+                density_id: environment.density_id,
             },
             environment,
         )
@@ -559,7 +553,7 @@ mod text_group {
                 text: StaticText::Annotated(text),
                 style: Some(style),
                 options,
-                density: environment.density,
+                density_id: environment.density_id,
             },
             environment,
         )

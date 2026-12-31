@@ -60,17 +60,16 @@ impl LayoutNode {
     // it made takes them: the registry entry holds the parent from the
     // start, and the node joins the parent's children with no update of it.
     fn mount_under_made_parent(&mut self, parent: NodeId, id: NodeId) {
-        self.parent.set(Some(parent));
-        self.clear_bubbling_parent_only();
-        let context =
-            crate::render_state::require_current_app_context("layout node registry access");
-        if self.id.get().is_none() {
+        self.parent.set_some(parent);
+        if self.id.is_none() {
             let is_plain = !self.modifier_chain.chain().has_node_entries()
                 && !self.modifier_chain.has_rare_state();
             if is_plain || self.modifier_chain.attach_made_single_text_node() {
-                self.id.set(Some(id));
-                self.owner_context_id.set(Some(context.id()));
-                context.layout_node_registry.register_made_plain(id, parent);
+                debug_assert!(
+                    !self.is_bubbling_parent_only(),
+                    "fresh layout node starts with bubbling_parent_only cleared"
+                );
+                self.id.set_some(id);
                 if is_plain {
                     let caps = self.modifier_capabilities();
                     debug_assert!(
@@ -85,12 +84,28 @@ impl LayoutNode {
                     self.modifier_chain.attach_made_without_nodes();
                 } else {
                     self.set_flag(super::FLAG_SLICES_STALE, true);
-                    context.note_render_invalidation();
-                    context.modal_nodes.note_mounted(id);
                 }
+                let owner = crate::thread_state::with(|state| {
+                    let stack = state.app_context_stack.borrow();
+                    let Some(context) = stack.last() else {
+                        crate::render_state::require_current_app_context_without_scope(
+                            "layout node registry access",
+                        );
+                    };
+                    context.layout_node_registry.register_made_plain(id, parent);
+                    if !is_plain {
+                        context.note_render_invalidation();
+                        context.modal_nodes.note_mounted(id);
+                    }
+                    context.id()
+                });
+                self.owner_context_id.set(Some(owner));
                 return;
             }
         }
+        self.clear_bubbling_parent_only();
+        let context =
+            crate::render_state::require_current_app_context("layout node registry access");
         self.mount_under_made_parent_slow(id, &context);
     }
 

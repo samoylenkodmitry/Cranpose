@@ -182,12 +182,11 @@ impl LayoutNode {
         text: crate::text::AnnotatedString,
         style: crate::text::SharedTextStyle,
         options: crate::text::TextLayoutOptions,
-        density: crate::density::Density,
     ) {
         let density_id = self.density_id;
         let handle = self
             .modifier_chain
-            .init_fresh_text_node(text, style, options, density, density_id);
+            .init_fresh_text_node(text, style, options, density_id);
         self.mark_modifier_slices_dirty();
         #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
         if let Some(handle) = handle {

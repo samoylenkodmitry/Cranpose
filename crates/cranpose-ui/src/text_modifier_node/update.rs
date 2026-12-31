@@ -28,10 +28,9 @@ impl TextModifierNode {
         text: AnnotatedString,
         style: SharedTextStyle,
         options: TextLayoutOptions,
-        density: Density,
         density_id: u16,
     ) {
-        let packed = pack_text_state_with_density_id(text, options, density, density_id);
+        let packed = pack_text_state_with_density_id(text, options, density_id);
         let initial_flags = encode_source_bits(CacheAdmission::First, packed.overflow_kind);
         self.text = packed.content;
         self.style = style;

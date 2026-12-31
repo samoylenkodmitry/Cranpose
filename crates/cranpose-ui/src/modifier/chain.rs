@@ -572,7 +572,6 @@ impl ModifierChainHandle {
         text: crate::text::AnnotatedString,
         style: crate::text::SharedTextStyle,
         options: crate::text::TextLayoutOptions,
-        density: crate::density::Density,
         density_id: u16,
     ) -> Option<crate::text_modifier_node::TextSlabHandle> {
         debug_assert!(
@@ -583,7 +582,7 @@ impl ModifierChainHandle {
         #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
         {
             let (slab, handle) = crate::text_modifier_node::alloc_slab_text_node_with_handle(
-                text, style, options, density, density_id,
+                text, style, options, density_id,
             );
             if !self
                 .chain
@@ -596,7 +595,7 @@ impl ModifierChainHandle {
         }
         #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
         {
-            let _ = density_id;
+            let density = crate::density::density_by_id(density_id);
             if self
                 .chain
                 .init_single_node_with::<TextModifierElement>(caps, |weak| {

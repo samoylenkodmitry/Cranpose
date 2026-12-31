@@ -36,10 +36,15 @@ pub(crate) fn caller_modifier_changed(modifier: &Modifier) -> bool {
 /// composition local up.
 #[derive(Clone, Copy)]
 pub(crate) struct LayoutEnvironment {
-    pub(crate) density: crate::density::Density,
-    pub(crate) direction: crate::layout_direction::LayoutDirection,
+    density_px: f32,
     pub(crate) density_id: u16,
+    pub(crate) direction: crate::layout_direction::LayoutDirection,
 }
+
+const _: () = assert!(
+    size_of::<LayoutEnvironment>() == 8,
+    "LayoutEnvironment fits in one 64-bit register"
+);
 
 impl Default for LayoutEnvironment {
     fn default() -> Self {
@@ -49,44 +54,46 @@ impl Default for LayoutEnvironment {
 
 impl LayoutEnvironment {
     pub(crate) const DEFAULT: Self = Self {
-        density: crate::density::Density::DEFAULT,
-        direction: crate::layout_direction::LayoutDirection::Ltr,
+        density_px: 1.0,
         density_id: crate::density::DEFAULT_DENSITY_ID,
+        direction: crate::layout_direction::LayoutDirection::Ltr,
     };
+
+    #[inline]
+    pub(crate) const fn from_parts(
+        density_px: f32,
+        density_id: u16,
+        direction: crate::layout_direction::LayoutDirection,
+    ) -> Self {
+        Self {
+            density_px,
+            density_id,
+            direction,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn density_px(self) -> f32 {
+        self.density_px
+    }
 
     // The density and layout direction in force here, read from the thread's
     // active scale/local-stack cache when no provider overrides them.
+    #[inline(never)]
     pub(crate) fn current() -> Self {
         if let Some((stack_id, static_epoch)) = cranpose_core::current_local_stack_stamp() {
-            if stack_id == 0 {
-                return crate::thread_state::cells(|cells| {
-                    let (density, density_id) = if cells.active_app_context_id.get() != 0 {
-                        (
-                            crate::density::Density::with_curve(
-                                f32::from_bits(cells.active_density_bits.get()),
-                                cells.active_font_scale_curve.get(),
-                            ),
-                            cells.active_density_id.get(),
-                        )
-                    } else {
-                        let density = crate::density::Density::from_host();
-                        (density, crate::density::intern_density(density))
-                    };
-                    Self {
-                        density,
-                        direction: crate::layout_direction::LayoutDirection::Ltr,
-                        density_id,
-                    }
-                });
-            }
-            let cached = crate::thread_state::cells(|cells| {
-                (cells.cached_layout_env_stack_id.get() == stack_id
+            let hit = crate::thread_state::cells(|cells| {
+                if cells.cached_layout_env_stack_id.get() == stack_id
                     && cells.cached_layout_env_static_epoch.get() == static_epoch
-                    && cells.cached_layout_env_host_epoch.get()
-                        == cells.active_host_scale_epoch.get())
-                .then(|| cells.cached_layout_env.get())
+                {
+                    return Some(cells.cached_layout_env.get());
+                }
+                if stack_id == 0 && cells.active_app_context_id.get() != 0 {
+                    return Some(cells.active_default_layout_env.get());
+                }
+                None
             });
-            if let Some(env) = cached {
+            if let Some(env) = hit {
                 return env;
             }
             return Self::current_provided(stack_id, static_epoch);
@@ -104,7 +111,6 @@ impl LayoutEnvironment {
                 if cells.active_host_scale_epoch.get() == host_epoch {
                     cells.cached_layout_env_stack_id.set(stack_id);
                     cells.cached_layout_env_static_epoch.set(static_epoch);
-                    cells.cached_layout_env_host_epoch.set(host_epoch);
                     cells.cached_layout_env.set(env);
                 }
             });
@@ -133,11 +139,7 @@ impl LayoutEnvironment {
                 let (direction, dir_ok) = composer.read_static_composition_local_cached(direction);
                 let density_id = crate::density::intern_density(density);
                 (
-                    Self {
-                        density,
-                        direction,
-                        density_id,
-                    },
+                    Self::from_parts(density.density(), density_id, direction),
                     d_ok && dir_ok,
                 )
             })
