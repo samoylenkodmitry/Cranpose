@@ -7,7 +7,7 @@ use std::f32::consts::{PI, TAU};
 
 use crate::{
     PathContour, Point, Stroke, StrokeCap, StrokeJoin,
-    float::{at_most, is_finite_positive},
+    float::{at_least, at_most, is_finite_positive},
     vector_path::FLATTEN_TOLERANCE,
     whole::to_i32,
 };
@@ -317,7 +317,8 @@ pub(crate) struct Turn {
     denom: f32,
     // From the point between the segments to the corner of their edges.
     miter: Point,
-    // Whether the inner corner lies on both segments.
+    // Whether the inner corner lies on both segments, and the inner end of
+    // each beside the other: past a shorter one, one corner cuts a wedge off.
     inner_fits: bool,
 }
 
@@ -335,7 +336,8 @@ impl Turn {
                 (prev.across.x + next.across.x) * inv_denom,
                 (prev.across.y + next.across.y) * inv_denom,
             ),
-            inner_fits: half * cross.abs() * inv_denom <= at_most(prev.length, next.length),
+            inner_fits: half * cross.abs() * at_least(inv_denom, 1.0)
+                <= at_most(prev.length, next.length),
         }
     }
 
@@ -430,12 +432,13 @@ fn push_corner(
     }
 
     // On the inner side, use the exact miter intersection when it stays
-    // within both adjacent segments; otherwise bevel across the corner.
+    // within both adjacent segments. Otherwise each segment ends at the point
+    // between them: a straight way across the corner turns against the fill
+    // and leaves a hole where one segment is the only one to cover it.
     if inner_fits && let Some(m) = outer_m {
         inner.push(pivot - m);
     } else {
-        inner.push(pivot - outer_a0);
-        inner.push(pivot - outer_a1);
+        inner.extend([pivot - outer_a0, pivot, pivot - outer_a1]);
     }
 }
 
