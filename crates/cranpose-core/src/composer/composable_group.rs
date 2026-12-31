@@ -215,7 +215,7 @@ impl Composer {
         seed: crate::slot::GroupKeySeed,
         parent_node: Option<NodeId>,
     ) -> GroupStart<crate::slot::ActiveGroupId> {
-        host.with_write_session(|slots| {
+        host.with_group_write_session(|slots| {
             let key = slots.reserve_group_key(seed);
             slots.begin_group(key, None, parent_node)
         })
@@ -247,7 +247,7 @@ impl Composer {
         let restored = staged
             .or_else(|| self.core.shared_state.take_retained(host, retain_key, key))
             .map(Box::new);
-        host.with_write_session(|slots| slots.begin_group(key, restored, parent_node))
+        host.with_group_write_session(|slots| slots.begin_group(key, restored, parent_node))
     }
 
     #[inline]
@@ -284,7 +284,7 @@ impl Composer {
             placeholder_for,
         } = self.resolve_movable_group_entry(host, key, lookup);
         let started =
-            host.with_write_session(|slots| slots.begin_group(key, restored, parent_node));
+            host.with_group_write_session(|slots| slots.begin_group(key, restored, parent_node));
         (started, placeholder_for)
     }
 
@@ -385,7 +385,7 @@ impl Composer {
         scope: Option<&RecomposeScope>,
         store: Option<(crate::slot::ActiveGroupId, &RecomposeScope)>,
     ) {
-        let result = host.with_write_session(|slots| {
+        let result = host.with_group_write_session(|slots| {
             let result = slots.finish_group_body_changes();
             if let Some((group, made)) = store {
                 slots.set_group_scope(group, made.clone());
@@ -407,7 +407,9 @@ impl Composer {
     ) {
         // Attaching a node reaches the parent stack and the applier, never
         // the slot table the session holds.
-        host.with_write_session(|slots| slots.skip_and_end_group(|id| self.attach_to_parent(id)));
+        host.with_group_write_session(|slots| {
+            slots.skip_and_end_group(|id| self.attach_to_parent(id));
+        });
         self.pop_closed_scope();
         self.settle_closed_group(scope);
     }

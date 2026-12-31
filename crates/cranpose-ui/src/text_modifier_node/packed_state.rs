@@ -58,12 +58,16 @@ pub(super) struct PackedTextState {
 }
 
 #[inline]
-pub(super) fn encode_density_id(density: Density) -> (u8, bool) {
-    let id = intern_density(density);
+pub(super) fn encode_known_density_id(id: u16) -> (u8, bool) {
     match u8::try_from(id) {
         Ok(small) if small != DENSITY_ID_RARE => (small, false),
         _ => (DENSITY_ID_RARE, true),
     }
+}
+
+#[inline]
+pub(super) fn encode_density_id(density: Density) -> (u8, bool) {
+    encode_known_density_id(intern_density(density))
 }
 
 #[inline]
@@ -122,11 +126,11 @@ fn box_rare_text_options(
     })
 }
 
-#[inline]
-pub(super) fn pack_text_state(
+pub(super) fn pack_text_state_with_density_id(
     text: AnnotatedString,
     options: TextLayoutOptions,
     density: Density,
+    known_density_id: u16,
 ) -> PackedTextState {
     let (overflow_kind, scale_down) = encode_overflow(options.overflow);
     let max_lines_u32 = u32::try_from(options.max_lines).unwrap_or(u32::MAX);
@@ -143,13 +147,13 @@ pub(super) fn pack_text_state(
     } else {
         MIN_LINES_RARE
     };
-    let (density_id, density_is_rare) = encode_density_id(density);
-    let has_handlers = text.has_clickable_links();
-    let (content, annotated_with_handlers) = if has_handlers {
+    let (density_id, density_is_rare) = encode_known_density_id(known_density_id);
+    let (content, annotated_with_handlers) = if text.has_clickable_links() {
         (Arc::clone(text.render_string()), Some(text))
     } else {
         (text.into_render_string(), None)
     };
+    let has_handlers = annotated_with_handlers.is_some();
     let rare = (scale_down.is_some()
         || max_inline == MAX_LINES_RARE
         || min_inline == MIN_LINES_RARE
@@ -172,4 +176,13 @@ pub(super) fn pack_text_state(
         min_lines_and_wrap: encode_min_lines_and_wrap(min_inline, options.soft_wrap),
         rare,
     }
+}
+
+#[inline]
+pub(super) fn pack_text_state(
+    text: AnnotatedString,
+    options: TextLayoutOptions,
+    density: Density,
+) -> PackedTextState {
+    pack_text_state_with_density_id(text, options, density, intern_density(density))
 }

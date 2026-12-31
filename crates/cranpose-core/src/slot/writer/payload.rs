@@ -9,13 +9,6 @@ use crate::{Key, Owned};
 const RECOVERY_VALUE_SLOT_STATIC_KEY: Key = Key(u64::MAX);
 
 impl SlotWriteSession<'_> {
-    pub(in crate::slot) fn flush_payload_location_refreshes(&mut self) {
-        self.table.flush_payload_location_refreshes(self.state);
-        #[cfg(any(test, debug_assertions))]
-        self.state
-            .debug_assert_no_pending_payload_location_refreshes("payload location flush");
-    }
-
     #[cfg(test)]
     pub(crate) fn value_slot_with_kind<T: 'static>(
         &mut self,
@@ -138,17 +131,13 @@ impl SlotWriteSession<'_> {
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,
     ) -> (ValueSlotId, Option<usize>) {
-        let (slot, record_index, location_refresh) = self.table.use_value_payload_at_cursor(
+        let (slot, record_index) = self.table.use_value_payload_at_cursor(
             group_anchor,
             group_index,
             payload_cursor,
             kind,
             init,
         );
-        if let Some(location_refresh) = location_refresh {
-            self.state
-                .note_payload_location_refresh(location_refresh.owner, location_refresh.start);
-        }
         if slot.anchor() == PayloadAnchor::INVALID {
             log::error!(
                 "slot writer returned an invalid value slot after payload allocation failed"

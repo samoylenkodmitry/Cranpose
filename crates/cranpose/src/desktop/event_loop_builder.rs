@@ -2,6 +2,7 @@
 
 use winit::event_loop::EventLoop;
 
+use super::accessibility_options::OptionsSource;
 use crate::ApplicationPresence;
 
 #[cfg_attr(
@@ -45,4 +46,18 @@ pub(crate) fn build_event_loop(
         all(target_os = "windows", feature = "desktop-menus")
     )))]
     EventLoop::builder().build()
+}
+
+// An X11 window's scale is the DPI of the desktop's settings daemon. The daemon
+// multiplies that DPI by the text scale, if the desktop has one.
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "desktop-x11")),
+    expect(unused_variables, reason = "only X11 puts the text scale into the DPI")
+)]
+pub(crate) fn options_source(event_loop: &EventLoop) -> OptionsSource {
+    #[cfg(all(target_os = "linux", feature = "desktop-x11"))]
+    if winit::platform::x11::EventLoopExtX11::is_x11(event_loop) {
+        return OptionsSource::SystemWithoutTextScale;
+    }
+    OptionsSource::System
 }

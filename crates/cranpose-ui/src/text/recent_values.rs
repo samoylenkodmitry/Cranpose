@@ -18,6 +18,11 @@ impl<T, const N: usize> RecentValues<T, N> {
         }
     }
 
+    #[inline]
+    pub(crate) fn get(&self, slot: u8) -> Option<&T> {
+        self.slots.get(usize::from(slot))
+    }
+
     // Where in the order the kept value `matches` accepts is.
     fn position(&self, matches: impl Fn(&T) -> bool) -> Option<usize> {
         self.order[..self.slots.len()]
@@ -25,20 +30,28 @@ impl<T, const N: usize> RecentValues<T, N> {
             .position(|&slot| matches(&self.slots[usize::from(slot)]))
     }
 
-    // The kept value `matches` accepts.
-    pub(crate) fn find(&mut self, matches: impl Fn(&T) -> bool) -> Option<&T> {
+    // The slot whose kept value `matches` accepts.
+    pub(crate) fn find_slot(&mut self, matches: impl Fn(&T) -> bool) -> Option<u8> {
         let index = self.position(matches)?;
-        if index > 0 {
+        let slot = if index > 0 {
             let to = index - 1;
             self.order.swap(index, to);
-            return Some(&self.slots[usize::from(self.order[to])]);
-        }
-        Some(&self.slots[usize::from(self.order[0])])
+            self.order[to]
+        } else {
+            self.order[0]
+        };
+        Some(slot)
+    }
+
+    // The kept value `matches` accepts.
+    pub(crate) fn find(&mut self, matches: impl Fn(&T) -> bool) -> Option<&T> {
+        let slot = self.find_slot(matches)?;
+        Some(&self.slots[usize::from(slot)])
     }
 
     // Keeps `value` first, in the slot of the last kept one when the list is
-    // full.
-    pub(crate) fn keep(&mut self, value: T) -> &T {
+    // full, returning its slot index.
+    pub(crate) fn keep_slot(&mut self, value: T) -> u8 {
         let kept = self.slots.len();
         let slot = if kept < N {
             self.slots.push(value);
@@ -48,9 +61,17 @@ impl<T, const N: usize> RecentValues<T, N> {
             self.slots[slot] = value;
             slot
         };
+        let slot_u8 = u8::try_from(slot).expect("a slot index fits in a byte");
         let moved = self.slots.len() - 1;
         self.order.copy_within(..moved, 1);
-        self.order[0] = u8::try_from(slot).expect("a slot index fits in a byte");
-        &self.slots[slot]
+        self.order[0] = slot_u8;
+        slot_u8
+    }
+
+    // Keeps `value` first, in the slot of the last kept one when the list is
+    // full.
+    pub(crate) fn keep(&mut self, value: T) -> &T {
+        let slot = self.keep_slot(value);
+        &self.slots[usize::from(slot)]
     }
 }

@@ -234,7 +234,6 @@ impl NodeSourceInterner {
         }
     }
 
-    #[inline]
     pub(super) fn lookup(&self, key: Key) -> Option<u16> {
         match self.probe(key) {
             Probe::Found(id) => Some(id),
@@ -245,6 +244,16 @@ impl NodeSourceInterner {
 
     #[inline]
     pub(super) fn intern(&mut self, key: Key) -> u16 {
+        let home = Self::home(key, NEAR_SLOTS);
+        if self.near_keys[home] == key {
+            return self.near_ids[home];
+        }
+        self.intern_slow(key)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn intern_slow(&mut self, key: Key) -> u16 {
         match self.probe(key) {
             Probe::Found(id) => id,
             Probe::Vacant(slot) => self.insert(key, slot),

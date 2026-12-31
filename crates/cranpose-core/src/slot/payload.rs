@@ -1,14 +1,8 @@
 use super::{
     DetachedGroup, GroupRange, PayloadAnchor, PayloadKind, PayloadRecord, PayloadSlabs,
-    PayloadType, PayloadValue, SlotTable, SlotWriteSessionState, ValueSlotId, checked_usize_to_u32,
+    PayloadType, PayloadValue, SlotTable, ValueSlotId, checked_usize_to_u32,
 };
 use crate::{AnchorId, retention::RetentionManager};
-
-#[derive(Clone, Copy)]
-pub(in crate::slot) struct PayloadLocationRefresh {
-    pub(in crate::slot) owner: AnchorId,
-    pub(in crate::slot) start: usize,
-}
 
 pub(crate) struct PayloadInit<'a> {
     payload_type: &'static PayloadType,
@@ -254,7 +248,7 @@ impl SlotTable {
         if refresh_index {
             self.refresh_group_payload_anchor_locations(owner, insert_index);
         } else {
-            self.set_group_payload_anchor_active_location(owner, insert_index);
+            self.payload_anchors.set_active(anchor, owner, insert_index);
         }
         Some(anchor)
     }
@@ -301,7 +295,7 @@ impl SlotTable {
         payload_index: usize,
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,
-    ) -> (ValueSlotId, Option<usize>, Option<PayloadLocationRefresh>) {
+    ) -> (ValueSlotId, Option<usize>) {
         let payload_len = self.group_payload_len_at(group_index);
         let payload_index = if payload_index > payload_len {
             log::error!(
@@ -311,7 +305,6 @@ impl SlotTable {
         } else {
             payload_index
         };
-        let mut location_refresh = None;
 
         let anchor = if payload_index < payload_len {
             if let Some((anchor, record_index)) =
@@ -320,7 +313,6 @@ impl SlotTable {
                 return (
                     ValueSlotId::new_for_table(anchor, self.storage_id()),
                     Some(record_index),
-                    None,
                 );
             } else if let Some(found) =
                 self.find_matching_payload_from(group_index, payload_index + 1, payload_len, init)
@@ -357,42 +349,15 @@ impl SlotTable {
                 return (
                     ValueSlotId::new_for_table(PayloadAnchor::INVALID, self.storage_id()),
                     None,
-                    None,
                 );
             };
-            location_refresh = Some(PayloadLocationRefresh {
-                owner,
-                start: payload_index,
-            });
             anchor
         };
 
         (
             ValueSlotId::new_for_table(anchor, self.storage_id()),
             self.group_payload_absolute_index(group_index, payload_index),
-            location_refresh,
         )
-    }
-
-    fn set_group_payload_anchor_active_location(&mut self, owner: AnchorId, index: usize) {
-        let Some(group_index) = self.active_group_index(owner) else {
-            log::error!(
-                "slot table ignored payload-location activation for stale owner anchor {owner:?}"
-            );
-            return;
-        };
-        let Some(payload_record) = self
-            .group_payload_absolute_index(group_index, index)
-            .and_then(|place| self.payloads.get(place))
-        else {
-            log::error!(
-                "slot table ignored payload-location activation for missing payload index {index} in group index {group_index}"
-            );
-            return;
-        };
-        let payload_anchor = payload_record.anchor();
-        self.payload_anchors
-            .set_active(payload_anchor, owner, index);
     }
 
     pub(in crate::slot) fn refresh_group_payload_anchor_locations(
@@ -423,20 +388,6 @@ impl SlotTable {
         }
         self.diagnostics
             .record_payload_location_refresh(payload_span);
-    }
-
-    pub(in crate::slot) fn flush_payload_location_refreshes(
-        &mut self,
-        state: &mut SlotWriteSessionState,
-    ) {
-        if !state.has_pending_payload_location_refreshes() {
-            return;
-        }
-        for (owner, start) in state.drain_payload_location_refreshes() {
-            self.refresh_group_payload_anchor_locations(owner, start);
-        }
-        #[cfg(any(test, debug_assertions))]
-        state.debug_assert_no_pending_payload_location_refreshes("slot table payload flush");
     }
 
     pub(super) fn refresh_payload_locations_for_group_range(&mut self, group_range: GroupRange) {

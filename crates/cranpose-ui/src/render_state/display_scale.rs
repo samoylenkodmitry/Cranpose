@@ -7,15 +7,42 @@ use super::{
     AppContext, AppContextId, current_app_context, require_current_app_context, with_render_state,
 };
 
+pub(super) fn active_app_context_fast() -> Option<Rc<AppContext>> {
+    crate::thread_state::with(|state| {
+        if let Some(last) = state.app_context_stack.borrow().last()
+            && let Some(context) = last.upgrade()
+        {
+            return Some(context);
+        }
+        prune_app_context_stack(state)
+    })
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn require_current_app_context_without_scope(operation: &str) -> Rc<AppContext> {
+    panic!("{operation} requires an active AppContext")
+}
+
+fn intern_scale_density_id(
+    density_bits: u32,
+    font_scale: crate::font_scale::FontScaleCurve,
+) -> u16 {
+    crate::density::intern_density(crate::density::Density::with_curve(
+        f32::from_bits(density_bits),
+        font_scale,
+    ))
+}
+
 pub(super) fn publish_active_app_context(context: &AppContext) {
+    let density_bits = context.state.density_bits.get();
+    let font_scale = context.state.font_scale.get();
+    let density_id = intern_scale_density_id(density_bits, font_scale);
     crate::thread_state::cells(|cells| {
         cells.active_app_context_id.set(context.id.0.get());
-        cells
-            .active_density_bits
-            .set(context.state.density_bits.get());
-        cells
-            .active_font_scale_curve
-            .set(context.state.font_scale.get());
+        cells.active_density_id.set(density_id);
+        cells.active_density_bits.set(density_bits);
+        cells.active_font_scale_curve.set(font_scale);
         cells.active_text_stamp.set(context.state.text_stamp.get());
         cells
             .active_host_scale_epoch
@@ -26,6 +53,9 @@ pub(super) fn publish_active_app_context(context: &AppContext) {
 fn clear_active_app_context_cells() {
     crate::thread_state::cells(|cells| {
         cells.active_app_context_id.set(0);
+        cells
+            .active_density_id
+            .set(crate::density::DEFAULT_DENSITY_ID);
         cells
             .active_host_scale_epoch
             .set(cells.active_host_scale_epoch.get().wrapping_add(1));
@@ -213,9 +243,13 @@ pub fn set_density(density: f32) {
 fn apply_scale(state: &super::RenderState) {
     state.text_stamp.set(next_text_stamp());
     state.layout_invalidated.set(true);
+    let density_bits = state.density_bits.get();
+    let font_scale = state.font_scale.get();
+    let density_id = intern_scale_density_id(density_bits, font_scale);
     crate::thread_state::cells(|cells| {
-        cells.active_density_bits.set(state.density_bits.get());
-        cells.active_font_scale_curve.set(state.font_scale.get());
+        cells.active_density_id.set(density_id);
+        cells.active_density_bits.set(density_bits);
+        cells.active_font_scale_curve.set(font_scale);
         cells.active_text_stamp.set(state.text_stamp.get());
         cells
             .active_host_scale_epoch

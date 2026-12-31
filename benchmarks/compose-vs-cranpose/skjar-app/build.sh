@@ -47,7 +47,8 @@ if [[ ! -d $skjar/.git ]]; then
     git clone -q https://github.com/overyonder/skjar.git "$skjar"
 fi
 if [[ $(git -C "$skjar" rev-parse HEAD) != "$skjar_rev" ]]; then
-    git -C "$skjar" fetch -q origin
+    # By its hash: a rebased branch no longer holds the pinned commit.
+    git -C "$skjar" fetch -q origin "$skjar_rev"
     git -C "$skjar" checkout -q --detach "$skjar_rev"
 fi
 

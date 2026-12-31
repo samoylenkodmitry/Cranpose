@@ -13,10 +13,6 @@ pub(in crate::slot) enum AncestorSpans {
 }
 
 impl SlotTable {
-    fn allocate_group_anchor(&mut self) -> Option<AnchorId> {
-        self.anchors.try_allocate()
-    }
-
     pub(super) fn allocate_group_generation(&mut self) -> u32 {
         let generation = self.next_group_generation;
         self.next_group_generation = match self.next_group_generation.checked_add(1) {
@@ -78,6 +74,62 @@ impl SlotTable {
             .0
     }
 
+    fn make_group_record(
+        &mut self,
+        parent_anchor: AnchorId,
+        anchor: AnchorId,
+        key: GroupKey,
+        generation: u32,
+        depth: u32,
+    ) -> GroupRecord {
+        let mut record = GroupRecord {
+            static_key: key.static_key,
+            parent_anchor,
+            anchor,
+            scope: None,
+            ordinal: key.ordinal,
+            subtree_len: 1,
+            payload_start: self.payloads.end(),
+            payload_len: 0,
+            node_start: self.nodes.end(),
+            subtree_node_count: 0,
+            generation,
+            depth_and_flags: GroupRecord::pack_depth(depth),
+            node_len_inline: 0,
+        };
+        if key.explicit_key().is_some() {
+            self.explicit_keys.set_group_key(&mut record, key);
+        }
+        record
+    }
+
+    // Appends a brand-new group at the end of `self.groups` when the caller
+    // has already verified the parent index/anchor, checked depth and anchor
+    // capacity, and confirmed no insert run is active.
+    pub(in crate::slot) fn append_fresh_group(
+        &mut self,
+        parent_index: Option<usize>,
+        parent_anchor: AnchorId,
+        key: GroupKey,
+        depth: u32,
+    ) -> Option<(AnchorId, usize, u32)> {
+        let insert_index = self.groups.len();
+        let anchor = self.anchors.try_allocate_active(insert_index)?;
+        let generation = self.allocate_group_generation();
+        let record = self.make_group_record(parent_anchor, anchor, key, generation, depth);
+        self.groups.push(record);
+        self.movables.note_group(key, anchor);
+        if let Some(parent_idx) = parent_index {
+            let group = &mut self.groups[parent_idx];
+            if let Some(next) = group.subtree_len.checked_add(1) {
+                group.subtree_len = next;
+            } else {
+                self.add_group_span_deltas(parent_idx, 1, 0);
+            }
+        }
+        Some((anchor, insert_index, generation))
+    }
+
     // Inserts a new group, updating strict-ancestor `subtree_len` immediately
     // or deferring it to the caller's open frame per `ancestor_spans`. Returns
     // the new anchor and whether the parent frame owes `+1` to its own ancestors.
@@ -114,7 +166,7 @@ impl SlotTable {
         } else {
             (None, 0)
         };
-        let Some(anchor) = self.allocate_group_anchor() else {
+        let Some(anchor) = self.anchors.try_allocate_active(insert_index) else {
             log::error!(
                 "slot table rejected group insertion because group anchor ids are exhausted"
             );
@@ -122,26 +174,8 @@ impl SlotTable {
         };
         let generation = self.allocate_group_generation();
         self.note_run_insert();
-        let mut record = GroupRecord {
-            static_key: key.static_key,
-            parent_anchor,
-            anchor,
-            scope: None,
-            ordinal: key.ordinal,
-            subtree_len: 1,
-            payload_start: self.payloads.end(),
-            payload_len: 0,
-            node_start: self.nodes.end(),
-            subtree_node_count: 0,
-            generation,
-            depth_and_flags: GroupRecord::pack_depth(depth),
-            node_len_inline: 0,
-        };
-        if key.explicit_key().is_some() {
-            self.explicit_keys.set_group_key(&mut record, key);
-        }
+        let record = self.make_group_record(parent_anchor, anchor, key, generation, depth);
         self.groups.insert(insert_index, record);
-        self.anchors.move_active(anchor, insert_index);
         self.note_group_insert(insert_index);
         self.movables.note_group(key, anchor);
         if ancestor_spans == AncestorSpans::DeferToFrame
