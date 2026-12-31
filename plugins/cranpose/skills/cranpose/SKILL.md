@@ -162,6 +162,15 @@ handlers.
 `LiquidSegmentedControl`, `LiquidToggle`, and friends. Reach for those before
 hand-building a glass surface.
 
+## Services
+
+Before adding a dependency or writing a platform integration, look up the task in
+[Services and patterns](https://github.com/samoylenkodmitry/Cranpose/blob/main/docs/services.md).
+It covers files, video, sound, the camera, notifications, location, purchases and
+more, by task. Check the app's pinned Cranpose version and its enabled Cargo
+features. Follow the linked example for state and lifecycle. If a custom
+implementation is needed, explain the missing capability or the limit of the target.
+
 ## Launching
 
 ```rust
@@ -180,9 +189,8 @@ Copy `apps/isolated-demo` from the repository. It is a complete starter that
 depends only on published crates and targets desktop, Android and web. Starting
 from scratch means reinventing the platform entry points it already has.
 
-```toml
-[dependencies]
-cranpose = { version = "0.1", features = ["desktop", "renderer-wgpu"] }
+```sh
+cargo add cranpose --features desktop,renderer-wgpu
 ```
 
 ## Pitfalls

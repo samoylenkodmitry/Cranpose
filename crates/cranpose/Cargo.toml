@@ -1319,6 +1319,12 @@ required-features = ["desktop-x11", "renderer-wgpu"]
 harness = false
 
 [[test]]
+name = "x11_window_scale"
+path = "tests/x11_window_scale.rs"
+required-features = ["desktop-x11", "renderer-wgpu"]
+harness = false
+
+[[test]]
 name = "x11_uncovered_window"
 path = "tests/x11_uncovered_window.rs"
 required-features = ["desktop-x11", "renderer-wgpu"]
@@ -1344,6 +1350,11 @@ required-features = ["watchos"]
 name = "localization"
 path = "examples/localization.rs"
 required-features = ["desktop", "renderer-wgpu", "localization"]
+
+[[example]]
+name = "clip_preview"
+path = "examples/clip_preview/main.rs"
+required-features = ["desktop", "renderer-wgpu", "video"]
 
 [[example]]
 name = "screenshot_overlay"

@@ -20,6 +20,8 @@ main_thread_test!(linux_player_e2e);
 mod support;
 
 #[cfg(target_os = "linux")]
+mod clip_preview;
+#[cfg(target_os = "linux")]
 mod exit_with_player;
 
 #[cfg(target_os = "linux")]
@@ -53,6 +55,7 @@ mod linux {
         capabilities_probe_reports_containers_and_codecs();
         if let Some(ffmpeg) = ffmpeg_binary() {
             local_mp4_renders_to_vulkan_content_frame_with_seek_and_subtitles(&ffmpeg);
+            super::clip_preview::a_finger_on_the_line_moves_the_picture(&ffmpeg);
             let dir = temp_test_dir("source");
             let film = dir.join("film.mp4");
             generate_film(&ffmpeg, &film);

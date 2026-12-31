@@ -138,8 +138,8 @@ const COMMANDS: &[XtaskCommand] = &[
     },
     XtaskCommand {
         name: "platform-contracts",
-        run: |args| workspace_check("platform-contracts", args, platform_contracts),
-        print_usage: print_platform_contracts_usage,
+        run: |args| workspace_check("platform-contracts", args, platform_contracts::check),
+        print_usage: platform_contracts::print_usage,
     },
 ];
 
@@ -158,16 +158,6 @@ fn workspace_check(
 ) -> Result<(), String> {
     no_options(name, args)?;
     check(&workspace_root()?)
-}
-
-fn platform_contracts(root: &Path) -> Result<(), String> {
-    let mut problems = workflow_contracts::problems(root)?;
-    problems.extend(android_contracts::problems(root)?);
-    if problems.is_empty() {
-        println!("platform-contracts: the workflows and the Android sources keep their contracts");
-        return Ok(());
-    }
-    Err(format!("platform-contracts:\n  {}", problems.join("\n  ")))
 }
 
 fn run(args: Vec<String>) -> Result<(), String> {
@@ -403,15 +393,6 @@ fn print_robot_suite_partition_usage() {
          runs, and the reverse. CI splits the suite across those two halves;\n\
          an example dropped from one and not added to the other stops running\n\
          anywhere, in silence.\n"
-    );
-}
-
-fn print_platform_contracts_usage() {
-    eprintln!(
-        "usage: cargo xtask platform-contracts\n\
-         \n\
-         Parses the workflows under .github/workflows and the Android manifests, and\n\
-         reads the Java bridges, for the rules that each guard a past failure."
     );
 }
 
@@ -2904,11 +2885,13 @@ fn wait_for_crates_io(tag_or_version: &str) -> Result<(), String> {
 
 mod android_contracts;
 mod complexity_gate;
+mod docs_contracts;
 mod duplicate_debt;
 mod duplication_gate;
 mod forked_crates;
 mod isolated_demo_versions;
 mod lock_versions;
+mod platform_contracts;
 mod test_layout;
 mod thread_local_budget;
 mod workflow_contracts;

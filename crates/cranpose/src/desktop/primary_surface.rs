@@ -44,6 +44,7 @@ fn surface_resize_action(
 // headless run asks for in place of the window's.
 pub(super) struct PrimarySurface<'a> {
     pub(super) window: &'a Arc<dyn Window>,
+    pub(super) scale_factor: f64,
     pub(super) surface: &'a mut PrimaryPresent,
     pub(super) config: &'a mut wgpu::SurfaceConfiguration,
     pub(super) viewport_override: Option<(f32, f32)>,
@@ -57,12 +58,8 @@ impl PrimarySurface<'_> {
             self.surface.mark_collapsed();
             return;
         }
-        let viewport = viewport_for_surface_size(
-            self.viewport_override,
-            width,
-            height,
-            self.window.scale_factor(),
-        );
+        let viewport =
+            viewport_for_surface_size(self.viewport_override, width, height, self.scale_factor);
         configure_app_surface_size(app, self.surface, self.config, width, height, viewport);
     }
 
@@ -74,12 +71,8 @@ impl PrimarySurface<'_> {
         width: u32,
         height: u32,
     ) {
-        let viewport = viewport_for_surface_size(
-            self.viewport_override,
-            width,
-            height,
-            self.window.scale_factor(),
-        );
+        let viewport =
+            viewport_for_surface_size(self.viewport_override, width, height, self.scale_factor);
         update_app_viewport(app, width, height, viewport);
     }
 

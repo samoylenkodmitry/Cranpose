@@ -11,6 +11,8 @@ pub(crate) mod device;
 pub(crate) mod heavy_page;
 #[path = "support/page_pair.rs"]
 pub(crate) mod page_pair;
+#[path = "support/striped_glass.rs"]
+pub(crate) mod striped_glass;
 
 use std::{
     ops::{Deref, DerefMut},
