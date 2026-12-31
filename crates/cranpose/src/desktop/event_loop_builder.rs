@@ -10,8 +10,10 @@ fn names_x_display() -> bool {
     std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty())
 }
 
-// What the event loop needs of a process that has not started a thread yet.
-pub(crate) fn prepare_process() {
+// Names the application, and sets what the event loop needs of a process that
+// has not started a thread yet. The folders of the application follow its id.
+pub(crate) fn prepare_process(application_id: Option<&str>) {
+    crate::application_id::register(application_id);
     #[cfg(all(target_os = "linux", feature = "desktop-x11"))]
     if names_x_display() {
         super::x11_compose_table::keep();
