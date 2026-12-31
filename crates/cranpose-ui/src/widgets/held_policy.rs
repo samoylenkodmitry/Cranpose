@@ -244,21 +244,9 @@ pub(crate) fn held_policy<P: MeasurePolicy + Clone>(policy: &P) -> StoredMeasure
 }
 
 // Each crate that composes a row, a column or a box instantiates
-// `held_policy` for its policy. These two read the thread's state in this
-// crate alone: read from `held_policy`, the state's initializer took a copy
-// in each such crate, 5 KB of code on an ESP32.
-#[inline]
-fn share_recent(
-    recent: &RefCell<RecentPolicyCache>,
-    matches: impl Fn(&PolicySlot) -> bool,
-    mut make: impl FnMut() -> PolicySlot,
-) -> StoredMeasurePolicy {
-    if let Some(kept) = recent.borrow().find_top(&matches) {
-        return StoredMeasurePolicy(Some(kept));
-    }
-    share_recent_slow(recent, &matches, &mut make)
-}
-
+// `held_policy` for its policy. These read the thread's state in this crate
+// alone: read from `held_policy`, the state's initializer took a copy in each
+// such crate, 5 KB of code on an ESP32.
 #[cold]
 #[inline(never)]
 fn share_recent_slow(
@@ -271,26 +259,58 @@ fn share_recent_slow(
 
 #[inline(never)]
 fn shared_flex(policy: &FlexMeasurePolicy) -> StoredMeasurePolicy {
+    if let Some(Some(kept)) = crate::thread_state::try_with(|state| {
+        let recent = match policy.axis {
+            cranpose_ui_layout::Axis::Horizontal => &state.recent_policies.flex_horizontal,
+            cranpose_ui_layout::Axis::Vertical => &state.recent_policies.flex_vertical,
+        };
+        recent
+            .borrow()
+            .find_top(|slot| matches!(slot, PolicySlot::Flex(f) if f == policy))
+    }) {
+        return StoredMeasurePolicy(Some(kept));
+    }
+    shared_flex_slow(policy)
+}
+
+#[cold]
+#[inline(never)]
+fn shared_flex_slow(policy: &FlexMeasurePolicy) -> StoredMeasurePolicy {
     crate::thread_state::with(|state| {
         let recent = match policy.axis {
             cranpose_ui_layout::Axis::Horizontal => &state.recent_policies.flex_horizontal,
             cranpose_ui_layout::Axis::Vertical => &state.recent_policies.flex_vertical,
         };
-        share_recent(
+        share_recent_slow(
             recent,
-            |slot| matches!(slot, PolicySlot::Flex(f) if f == policy),
-            || PolicySlot::Flex(policy.clone()),
+            &|slot| matches!(slot, PolicySlot::Flex(f) if f == policy),
+            &mut || PolicySlot::Flex(policy.clone()),
         )
     })
 }
 
 #[inline(never)]
 fn shared_box(policy: &BoxMeasurePolicy) -> StoredMeasurePolicy {
+    if let Some(Some(kept)) = crate::thread_state::try_with(|state| {
+        state
+            .recent_policies
+            .boxes
+            .borrow()
+            .find_top(|slot| matches!(slot, PolicySlot::Box(b) if b == policy))
+    }) {
+        return StoredMeasurePolicy(Some(kept));
+    }
+    shared_box_slow(policy)
+}
+
+#[cold]
+#[inline(never)]
+fn shared_box_slow(policy: &BoxMeasurePolicy) -> StoredMeasurePolicy {
     crate::thread_state::with(|state| {
-        share_recent(
+        share_recent_slow(
             &state.recent_policies.boxes,
-            |slot| matches!(slot, PolicySlot::Box(b) if b == policy),
-            || PolicySlot::Box(policy.clone()),
+            &|slot| matches!(slot, PolicySlot::Box(b) if b == policy),
+            &mut || PolicySlot::Box(policy.clone()),
         )
     })
 }

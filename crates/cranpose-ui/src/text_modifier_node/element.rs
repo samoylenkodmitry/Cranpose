@@ -152,6 +152,13 @@ impl RecentTextStyles {
         ((settings ^ (settings >> 16)) & 7) as usize
     }
 
+    #[inline]
+    fn find_hint(&self, settings: u32, style: &TextStyle) -> Option<SharedTextStyle> {
+        let slot = self.hint[Self::bucket(settings)];
+        let kept = self.recent.get(slot)?;
+        kept.matches(settings, style).then(|| kept.style.clone())
+    }
+
     fn lookup_or_insert(&mut self, settings: u32, style: &TextStyle) -> SharedTextStyle {
         let bucket = Self::bucket(settings);
         let slot = self.hint[bucket];
@@ -192,6 +199,17 @@ impl RecentTextStyles {
 // some 300 bytes, which a move would copy at each text composed.
 pub(crate) fn shared_text_style(style: &TextStyle) -> SharedTextStyle {
     let settings = common_settings(&style.span_style);
+    if let Some(Some(kept)) = crate::thread_state::try_with(|state| {
+        state.recent_text_styles.borrow().find_hint(settings, style)
+    }) {
+        return kept;
+    }
+    shared_text_style_slow(settings, style)
+}
+
+#[cold]
+#[inline(never)]
+fn shared_text_style_slow(settings: u32, style: &TextStyle) -> SharedTextStyle {
     crate::thread_state::with(|state| {
         state
             .recent_text_styles

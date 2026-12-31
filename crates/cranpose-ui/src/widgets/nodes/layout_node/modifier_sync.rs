@@ -131,13 +131,10 @@ impl LayoutNode {
         parts: &mut Rc<crate::widgets::nodes::LayoutParts>,
         sync: impl FnOnce(&mut crate::layout::LayoutRuntimeState) -> bool,
     ) {
-        let synced = if let Some(unique) = Rc::get_mut(parts) {
-            sync(unique.runtime_state_mut())
-        } else {
-            sync(&mut parts.runtime_state().borrow_mut())
-        };
-        if synced {
-            parts.cache().clear_modifier_dirty();
+        if let Some(unique) = Rc::get_mut(parts)
+            && sync(unique.runtime_state_mut())
+        {
+            unique.cache().clear_modifier_dirty();
         }
     }
 

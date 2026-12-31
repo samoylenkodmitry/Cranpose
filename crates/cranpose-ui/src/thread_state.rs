@@ -211,6 +211,7 @@ pub(crate) fn with<R>(f: impl FnOnce(&UiThreadState) -> R) -> R {
     cranpose_core::with_or_fresh(&STATE, UiThreadState::new, f)
 }
 
+#[inline]
 pub(crate) fn try_with<R>(f: impl FnOnce(&UiThreadState) -> R) -> Option<R> {
     STATE.try_with(f).ok()
 }

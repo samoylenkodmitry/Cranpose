@@ -85,20 +85,21 @@ impl LayoutNode {
                 } else {
                     self.set_flag(super::FLAG_SLICES_STALE, true);
                 }
-                let owner = crate::thread_state::with(|state| {
+                let Some(owner) = crate::thread_state::try_with(|state| {
                     let stack = state.app_context_stack.borrow();
-                    let Some(context) = stack.last() else {
-                        crate::render_state::require_current_app_context_without_scope(
-                            "layout node registry access",
-                        );
-                    };
+                    let context = stack.last()?;
                     context.layout_node_registry.register_made_plain(id, parent);
                     if !is_plain {
                         context.note_render_invalidation();
                         context.modal_nodes.note_mounted(id);
                     }
-                    context.id()
-                });
+                    Some(context.id())
+                })
+                .flatten() else {
+                    crate::render_state::require_current_app_context_without_scope(
+                        "layout node registry access",
+                    );
+                };
                 self.owner_context_id.set(Some(owner));
                 return;
             }
