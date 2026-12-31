@@ -381,7 +381,11 @@ fn read_value_mut_updates_existing_slot_in_place() {
     });
     harness.finish_pass();
 
-    *harness.table.value_at_mut::<i32>(slot, None) = 77;
+    *harness
+        .table
+        .value_at_mut(slot, None)
+        .downcast_mut::<i32>()
+        .expect("an i32 slot") = 77;
 
     assert_eq!(*harness.table.read_value::<i32>(slot), 77);
 }

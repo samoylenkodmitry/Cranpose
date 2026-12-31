@@ -1,4 +1,4 @@
-use std::marker::PhantomData;
+use std::{any::Any, marker::PhantomData, rc::Rc};
 
 use super::Composer;
 use crate::{
@@ -123,6 +123,52 @@ impl Composer {
         self.with_slot_session_mut(|slots| slots.value_slot_with_kind_dyn(kind, init))
     }
 
+    // The value slot that `init` names, with its value handed to `read`. One
+    // copy serves every value type, like the three functions below.
+    #[inline(never)]
+    fn update_located_slot(
+        &self,
+        kind: PayloadKind,
+        init: &mut PayloadInit<'_>,
+        read: &mut dyn FnMut(&mut dyn Any),
+    ) -> (ValueSlotId, Option<usize>) {
+        self.with_slot_session_mut(|slots| {
+            let (slot, record, value) = slots.value_slot_and_value(kind, init);
+            read(value);
+            (slot, record)
+        })
+    }
+
+    // The `Owned` in the value slot that `init` names.
+    #[inline(never)]
+    fn remembered(&self, kind: PayloadKind, init: &mut PayloadInit<'_>) -> Rc<dyn Any> {
+        self.with_slot_session_mut(|slots| slots.remembered(kind, init))
+    }
+
+    #[inline(never)]
+    fn read_slot_value(
+        &self,
+        slot: ValueSlotId,
+        record: Option<usize>,
+        read: &mut dyn FnMut(&dyn Any),
+    ) {
+        self.core.slot_hosts.with_active(&self.core.slots, |host| {
+            read(host.borrow().value_at(slot, record));
+        });
+    }
+
+    #[inline(never)]
+    fn update_slot_value(
+        &self,
+        slot: ValueSlotId,
+        record: Option<usize>,
+        read: &mut dyn FnMut(&mut dyn Any),
+    ) {
+        self.core.slot_hosts.with_active(&self.core.slots, |host| {
+            read(host.borrow_mut().value_at_mut(slot, record));
+        });
+    }
+
     /// Returns the value `init` made on the first composition at this call site. Later compositions
     /// return the same value until the call site leaves the composition.
     #[track_caller]
@@ -134,7 +180,7 @@ impl Composer {
     pub fn remember_at<T: 'static>(&self, source: Key, init: impl FnOnce() -> T) -> Owned<T> {
         let mut make = payload_make_owned(init);
         let mut init = PayloadInit::new::<Owned<T>>(source, &mut make);
-        self.with_slot_session_mut(|slots| slots.remember_value(PayloadKind::Remember, &mut init))
+        typed_owned(self.remembered(PayloadKind::Remember, &mut init))
     }
 
     #[track_caller]
@@ -146,14 +192,16 @@ impl Composer {
         let source = crate::caller_location_key().scoped(source_salt);
         let mut make = payload_make_owned(init);
         let mut init = PayloadInit::new::<Owned<T>>(source, &mut make);
-        self.with_slot_session_mut(|slots| slots.remember_value(PayloadKind::Internal, &mut init))
+        typed_owned(self.remembered(PayloadKind::Internal, &mut init))
     }
 
     #[track_caller]
     /// The state of the effect written at `site`, in a slot of the current
     /// group: it leaves with the slot, and its drop ends the effect.
     pub(crate) fn remember_effect<T: Default + 'static>(&self, site: Key) -> Owned<T> {
-        self.with_slot_session_mut(|slots| slots.remember_effect::<T>(site))
+        let mut make = payload_make_owned(T::default);
+        let mut init = PayloadInit::new_effect::<T>(site, &mut make);
+        typed_owned(self.remembered(PayloadKind::Effect, &mut init))
     }
 
     /// Reserves the next slot at the call site for a `T` that `init` makes on the first
@@ -211,10 +259,10 @@ impl Composer {
     ) -> (ValueSlotHandle<'_, T>, R) {
         let mut make = payload_make(init);
         let mut init = PayloadInit::new::<T>(source, &mut make);
-        self.with_slot_session_mut(|slots| {
-            let (slot, record, value) = slots.value_slot_and_value(kind, &mut init);
-            (ValueSlotHandle::new(slot, record), update(value))
-        })
+        let ((slot, record), result) = read_once_mut(update, |read| {
+            self.update_located_slot(kind, &mut init, read)
+        });
+        (ValueSlotHandle::new(slot, record), result)
     }
 
     #[doc(hidden)]
@@ -235,11 +283,13 @@ impl Composer {
         handle: ValueSlotHandle<'pass, T>,
         f: impl FnOnce(&T) -> R,
     ) -> R {
-        self.core.slot_hosts.with_active(&self.core.slots, |host| {
-            let table = host.borrow();
-            let value = table.value_at(handle.slot, handle.record);
-            f(value)
-        })
+        let (mut f, mut result) = (Some(f), None);
+        self.read_slot_value(handle.slot, handle.record, &mut |value| {
+            if let (Some(f), Some(value)) = (f.take(), value.downcast_ref::<T>()) {
+                result = Some(f(value));
+            }
+        });
+        result.unwrap_or_else(|| fail_value_type(std::any::type_name::<T>()))
     }
 
     /// Runs `f` with a mutable reference to the value in the slot that `handle` names.
@@ -248,29 +298,53 @@ impl Composer {
         handle: ValueSlotHandle<'pass, T>,
         f: impl FnOnce(&mut T) -> R,
     ) -> R {
-        self.core.slot_hosts.with_active(&self.core.slots, |host| {
-            let mut table = host.borrow_mut();
-            let value = table.value_at_mut(handle.slot, handle.record);
-            f(value)
+        read_once_mut(f, |read| {
+            self.update_slot_value(handle.slot, handle.record, read);
         })
+        .1
     }
+}
+
+// What `find` returns and what `f` made of the `T` that `find` handed to its
+// reader. The typed part alone is copied for each value type.
+#[inline]
+fn read_once_mut<T: 'static, R, F>(
+    f: impl FnOnce(&mut T) -> R,
+    find: impl FnOnce(&mut dyn FnMut(&mut dyn Any)) -> F,
+) -> (F, R) {
+    let (mut f, mut result) = (Some(f), None);
+    let found = find(&mut |value| {
+        if let (Some(f), Some(value)) = (f.take(), value.downcast_mut::<T>()) {
+            result = Some(f(value));
+        }
+    });
+    match result {
+        Some(result) => (found, result),
+        None => fail_value_type(std::any::type_name::<T>()),
+    }
+}
+
+#[inline]
+fn typed_owned<T: 'static>(value: Rc<dyn Any>) -> Owned<T> {
+    Owned::from_any_rc(value).unwrap_or_else(|| fail_value_type(std::any::type_name::<Owned<T>>()))
+}
+
+#[cold]
+#[inline(never)]
+fn fail_value_type(expected: &'static str) -> ! {
+    panic!("a value slot holds another type than {expected}")
 }
 
 pub(super) struct SlotHostStack {
     // True only when the top stacked host differs from `ComposerCore::slots`,
     // so root-host passes avoid borrowing `stack` on every node and group op.
     active_non_default: std::cell::Cell<bool>,
-    stack: std::cell::RefCell<Vec<std::rc::Rc<crate::SlotsHost>>>,
+    stack: std::cell::RefCell<Vec<Rc<crate::SlotsHost>>>,
 }
 
 impl SlotHostStack {
-    pub(super) fn new(
-        stack: Vec<std::rc::Rc<crate::SlotsHost>>,
-        default: &std::rc::Rc<crate::SlotsHost>,
-    ) -> Self {
-        let active_non_default = stack
-            .last()
-            .is_some_and(|top| !std::rc::Rc::ptr_eq(top, default));
+    pub(super) fn new(stack: Vec<Rc<crate::SlotsHost>>, default: &Rc<crate::SlotsHost>) -> Self {
+        let active_non_default = stack.last().is_some_and(|top| !Rc::ptr_eq(top, default));
         Self {
             active_non_default: std::cell::Cell::new(active_non_default),
             stack: std::cell::RefCell::new(stack),
@@ -285,7 +359,7 @@ impl SlotHostStack {
     #[inline]
     pub(super) fn with_active<R>(
         &self,
-        default: &std::rc::Rc<crate::SlotsHost>,
+        default: &Rc<crate::SlotsHost>,
         f: impl FnOnce(&crate::SlotsHost) -> R,
     ) -> R {
         let hosts;
@@ -298,18 +372,15 @@ impl SlotHostStack {
         f(host)
     }
 
-    pub(super) fn active_cloned(
-        &self,
-        default: &std::rc::Rc<crate::SlotsHost>,
-    ) -> std::rc::Rc<crate::SlotsHost> {
+    pub(super) fn active_cloned(&self, default: &Rc<crate::SlotsHost>) -> Rc<crate::SlotsHost> {
         if !self.active_non_default.get() {
-            return std::rc::Rc::clone(default);
+            return Rc::clone(default);
         }
         self.stack
             .borrow()
             .last()
             .cloned()
-            .unwrap_or_else(|| std::rc::Rc::clone(default))
+            .unwrap_or_else(|| Rc::clone(default))
     }
 
     #[cold]
@@ -320,36 +391,25 @@ impl SlotHostStack {
             .iter()
             .rev()
             .find(|host| host.storage_key() == key)
-            .map(std::rc::Rc::downgrade)
+            .map(Rc::downgrade)
     }
 
-    pub(super) fn push(
-        &self,
-        host: std::rc::Rc<crate::SlotsHost>,
-        default: &std::rc::Rc<crate::SlotsHost>,
-    ) {
+    pub(super) fn push(&self, host: Rc<crate::SlotsHost>, default: &Rc<crate::SlotsHost>) {
         let mut stack = self.stack.borrow_mut();
         if let Some(parent) = stack.last()
-            && !std::rc::Rc::ptr_eq(parent, &host)
+            && !Rc::ptr_eq(parent, &host)
         {
             parent.note_nested_host(&host);
         }
-        self.active_non_default
-            .set(!std::rc::Rc::ptr_eq(&host, default));
+        self.active_non_default.set(!Rc::ptr_eq(&host, default));
         stack.push(host);
     }
 
-    pub(super) fn pop(
-        &self,
-        default: &std::rc::Rc<crate::SlotsHost>,
-    ) -> Option<std::rc::Rc<crate::SlotsHost>> {
+    pub(super) fn pop(&self, default: &Rc<crate::SlotsHost>) -> Option<Rc<crate::SlotsHost>> {
         let mut stack = self.stack.borrow_mut();
         let popped = stack.pop();
-        self.active_non_default.set(
-            stack
-                .last()
-                .is_some_and(|top| !std::rc::Rc::ptr_eq(top, default)),
-        );
+        self.active_non_default
+            .set(stack.last().is_some_and(|top| !Rc::ptr_eq(top, default)));
         popped
     }
 
@@ -358,7 +418,7 @@ impl SlotHostStack {
         self.active_non_default.set(false);
     }
 
-    pub(super) fn take_mut(&mut self) -> Vec<std::rc::Rc<crate::SlotsHost>> {
+    pub(super) fn take_mut(&mut self) -> Vec<Rc<crate::SlotsHost>> {
         self.active_non_default.set(false);
         std::mem::take(self.stack.get_mut())
     }

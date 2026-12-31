@@ -1,5 +1,4 @@
-#[cfg(test)]
-use std::any::Any;
+use std::{any::Any, rc::Rc};
 
 #[cfg(any(test, debug_assertions))]
 use super::SlotInvariantError;
@@ -190,16 +189,10 @@ impl PayloadStore {
     }
 
     #[inline]
-    pub(in crate::slot) fn resolve_owned<T: 'static>(
-        &self,
-        record: &PayloadRecord,
-    ) -> Option<crate::Owned<T>> {
-        match &record.value {
-            PayloadValue::Owned(slot) => self
-                .slabs
-                .owned(*slot)
-                .and_then(crate::Owned::<T>::from_any_rc),
-            PayloadValue::Boxed(value) => value.downcast_ref::<crate::Owned<T>>().cloned(),
+    pub(in crate::slot) fn resolve_owned(&self, record: &PayloadRecord) -> Option<&Rc<dyn Any>> {
+        match record.value {
+            PayloadValue::Owned(slot) => self.slabs.owned(slot),
+            PayloadValue::Boxed(_) => None,
         }
     }
 

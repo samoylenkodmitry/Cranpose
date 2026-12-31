@@ -87,10 +87,8 @@ impl Composer {
     pub fn use_state<T: Clone + 'static>(&self, init: impl FnOnce() -> T) -> MutableState<T> {
         let source = crate::caller_location_key();
         let runtime = self.runtime_handle();
-        let state = self.with_slot_session_mut(|slots| {
-            slots.remember(source, || {
-                OwnedMutableState::with_runtime(init(), runtime.clone())
-            })
+        let state = self.remember_at(source, || {
+            OwnedMutableState::with_runtime(init(), runtime.clone())
         });
         state.with(OwnedMutableState::handle)
     }

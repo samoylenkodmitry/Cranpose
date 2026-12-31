@@ -1,10 +1,14 @@
-#[cfg(test)]
-use super::super::payload_make;
+use std::{any::Any, rc::Rc};
+
 use super::super::{
-    GroupKeySeed, PayloadAnchor, PayloadInit, PayloadKind, PayloadRecord, PayloadSlabs,
-    PayloadValue, SlotWriteSession, ValueSlotId, payload_make_owned,
+    GroupKeySeed, PayloadAnchor, PayloadInit, PayloadKind, PayloadRecord, SlotWriteSession,
+    ValueSlotId,
 };
-use crate::{Key, Owned};
+#[cfg(test)]
+use super::super::{payload_make, payload_make_owned};
+use crate::Key;
+#[cfg(test)]
+use crate::Owned;
 
 const RECOVERY_VALUE_SLOT_STATIC_KEY: Key = Key(u64::MAX);
 
@@ -23,11 +27,12 @@ impl SlotWriteSession<'_> {
 
     /// The value slot at the cursor, its payload record's index and its
     /// value, found by one lookup.
-    pub(crate) fn value_slot_and_value<T: 'static>(
+    #[inline]
+    pub(crate) fn value_slot_and_value(
         &mut self,
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,
-    ) -> (ValueSlotId, Option<usize>, &mut T) {
+    ) -> (ValueSlotId, Option<usize>, &mut dyn Any) {
         let (slot, record_index) = self.active_value_slot(kind, init);
         (
             slot,
@@ -37,17 +42,17 @@ impl SlotWriteSession<'_> {
     }
 
     // The remembered value that `init` names.
-    pub(crate) fn remember_value<T: 'static>(
+    #[inline]
+    pub(crate) fn remembered(
         &mut self,
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,
-    ) -> Owned<T> {
+    ) -> Rc<dyn Any> {
         let (slot, record_index) = self.active_value_slot(kind, init);
-        self.table.owned_at::<T>(slot, record_index)
+        Rc::clone(self.table.owned_at(slot, record_index))
     }
 
-    // The lookup of every remember and value read: a copy for each value type
-    // holds only the typed slab/downcast read.
+    // The lookup of every remember and value read.
     #[inline]
     fn active_value_slot(
         &mut self,
@@ -228,6 +233,7 @@ impl SlotWriteSession<'_> {
         slot
     }
 
+    #[cfg(test)]
     pub(crate) fn remember<T: 'static>(
         &mut self,
         source: Key,
@@ -236,17 +242,7 @@ impl SlotWriteSession<'_> {
         self.remember_with_kind(PayloadKind::Remember, source, init)
     }
 
-    pub(crate) fn remember_effect<T: Default + 'static>(&mut self, source: Key) -> Owned<T> {
-        let mut made = false;
-        let mut make = move |slabs: &mut PayloadSlabs| -> PayloadValue {
-            assert!(!made, "payload init must run at most once");
-            made = true;
-            slabs.insert_owned(Owned::new(T::default()).into_any_rc())
-        };
-        let mut init = PayloadInit::new_effect::<T>(source, &mut make);
-        self.remember_value(PayloadKind::Effect, &mut init)
-    }
-
+    #[cfg(test)]
     pub(crate) fn remember_with_kind<T: 'static>(
         &mut self,
         kind: PayloadKind,
@@ -254,6 +250,7 @@ impl SlotWriteSession<'_> {
         init: impl FnOnce() -> T,
     ) -> Owned<T> {
         let mut make = payload_make_owned(init);
-        self.remember_value(kind, &mut PayloadInit::new::<Owned<T>>(source, &mut make))
+        let mut init = PayloadInit::new::<Owned<T>>(source, &mut make);
+        Owned::from_any_rc(self.remembered(kind, &mut init)).expect("the remembered type")
     }
 }

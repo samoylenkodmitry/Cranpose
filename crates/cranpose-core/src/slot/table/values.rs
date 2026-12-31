@@ -1,7 +1,7 @@
-use std::fmt;
+use std::{any::Any, fmt, rc::Rc};
 
 use super::{
-    super::{PayloadRecord, PayloadType, ValueSlotId},
+    super::{PayloadRecord, PayloadValue, ValueSlotId},
     SlotTable,
 };
 use crate::{AnchorId, slot::PayloadAnchor};
@@ -31,10 +31,11 @@ pub(crate) enum ValueSlotError {
         expected: PayloadAnchor,
         actual: PayloadAnchor,
     },
+    #[cfg(test)]
     TypeMismatch {
         anchor: PayloadAnchor,
         expected: &'static str,
-        actual: &'static PayloadType,
+        actual: &'static super::super::PayloadType,
     },
 }
 
@@ -80,6 +81,7 @@ impl fmt::Display for ValueSlotError {
                 f,
                 "value slot anchor mismatch: expected {expected:?}, found {actual:?}"
             ),
+            #[cfg(test)]
             Self::TypeMismatch {
                 anchor,
                 expected,
@@ -212,6 +214,8 @@ impl SlotTable {
     #[cfg(test)]
     pub(crate) fn read_value<T: 'static>(&self, slot: ValueSlotId) -> &T {
         self.value_at(slot, None)
+            .downcast_ref()
+            .expect("the value slot's type")
     }
 
     // Non-generic lookups keep per-type monomorphizations down to the downcast alone.
@@ -237,56 +241,38 @@ impl SlotTable {
         }
     }
 
+    // The `Owned` in the slot, as the pool of owned values holds it.
     #[inline]
-    pub(crate) fn owned_at<T: 'static>(
+    pub(in crate::slot) fn owned_at(
         &self,
         slot: ValueSlotId,
         record: Option<usize>,
-    ) -> crate::Owned<T> {
+    ) -> &Rc<dyn Any> {
         let payload = self.value_record(slot, record);
-        if let Some(owned) = self.payloads.resolve_owned::<T>(payload) {
-            return owned;
+        match self.payloads.resolve_owned(payload) {
+            Some(owned) => owned,
+            None => fail_stored_kind(slot),
         }
-        fail_type_mismatch(
-            &payload.anchor(),
-            &payload.payload_type,
-            std::any::type_name::<crate::Owned<T>>(),
-        )
     }
 
     #[inline]
-    pub(crate) fn value_at<T: 'static>(&self, slot: ValueSlotId, record: Option<usize>) -> &T {
-        let payload = self.value_record(slot, record);
-        if let super::super::PayloadValue::Boxed(value) = &payload.value
-            && let Some(typed) = value.downcast_ref::<T>()
-        {
-            return typed;
+    pub(crate) fn value_at(&self, slot: ValueSlotId, record: Option<usize>) -> &dyn Any {
+        match &self.value_record(slot, record).value {
+            PayloadValue::Boxed(value) => value.as_ref(),
+            PayloadValue::Owned(_) => fail_stored_kind(slot),
         }
-        fail_type_mismatch(
-            &payload.anchor(),
-            &payload.payload_type,
-            std::any::type_name::<T>(),
-        )
     }
 
     #[inline]
-    pub(crate) fn value_at_mut<T: 'static>(
+    pub(crate) fn value_at_mut(
         &mut self,
         slot: ValueSlotId,
         record: Option<usize>,
-    ) -> &mut T {
-        let payload = self.value_record_mut(slot, record);
-        let payload_anchor = payload.anchor();
-        if let super::super::PayloadValue::Boxed(value) = &mut payload.value
-            && let Some(typed) = value.downcast_mut::<T>()
-        {
-            return typed;
+    ) -> &mut dyn Any {
+        match &mut self.value_record_mut(slot, record).value {
+            PayloadValue::Boxed(value) => value.as_mut(),
+            PayloadValue::Owned(_) => fail_stored_kind(slot),
         }
-        fail_type_mismatch(
-            &payload_anchor,
-            &payload.payload_type,
-            std::any::type_name::<T>(),
-        )
     }
 
     #[cfg(test)]
@@ -317,23 +303,12 @@ fn fail_inactive_anchor(slot: ValueSlotId) -> ! {
     .fail()
 }
 
-// One panic site for every value type's mismatch. It takes the record's
-// fields by reference, so a read loads them only when it fails.
+// An `Owned` read as a plain value, or a plain value read as an `Owned`.
 #[cold]
 #[inline(never)]
-#[allow(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "each read passes the fields' addresses and loads nothing: GPU wasm 33 KB smaller"
-)]
-fn fail_type_mismatch(
-    anchor: &PayloadAnchor,
-    actual: &&'static PayloadType,
-    expected: &'static str,
-) -> ! {
-    ValueSlotError::TypeMismatch {
-        anchor: *anchor,
-        expected,
-        actual,
-    }
-    .fail()
+fn fail_stored_kind(slot: ValueSlotId) -> ! {
+    panic!(
+        "value slot {:?} holds the other kind of value",
+        slot.anchor()
+    )
 }

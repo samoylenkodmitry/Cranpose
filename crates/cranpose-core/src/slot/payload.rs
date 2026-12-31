@@ -22,7 +22,7 @@ impl<'a> PayloadInit<'a> {
         }
     }
 
-    pub(in crate::slot) fn new_effect<T: Default + 'static>(
+    pub(crate) fn new_effect<T: Default + 'static>(
         source: crate::Key,
         make: &'a mut dyn FnMut(&mut PayloadSlabs) -> PayloadValue,
     ) -> Self {
