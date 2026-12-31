@@ -320,14 +320,15 @@ fn Chart(time: Time) {
                     let brush = Brush::vertical_gradient(vec![CYAN, BLUE], 0.0, f32::INFINITY);
                     for index in 0..timeline::BARS {
                         let height = size.height * timeline::bar(t, index);
+                        let bar = Rect {
+                            x: index as f32 * (width + gap),
+                            y: size.height - height,
+                            width,
+                            height,
+                        };
                         scope.draw_round_rect_at(
-                            Rect {
-                                x: index as f32 * (width + gap),
-                                y: size.height - height,
-                                width,
-                                height,
-                            },
-                            brush.clone(),
+                            bar,
+                            brush.clone().over(bar),
                             CornerRadii::uniform(2.0),
                         );
                     }

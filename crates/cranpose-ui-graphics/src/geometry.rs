@@ -772,6 +772,9 @@ pub enum ShadowPrimitive {
 /// primitive in scope coordinates, with the origin at the top-left corner of the node, and the
 /// `_blend` forms composite with a given blend mode instead of `SrcOver`.
 ///
+/// A gradient lies in the same coordinates: its points name places of the scope, and an infinite
+/// coordinate the scope's far edge, whatever part of it a shape shows.
+///
 /// Paths draw through methods of `dyn DrawScope`, so an app that draws none carries no code for
 /// them: a function that draws paths takes `&mut dyn DrawScope`, not a generic scope.
 pub trait DrawScope {

@@ -35,9 +35,9 @@ pub struct ShapeDrawParams {
     pub local_rect: Rect,
     /// The shape's rectangle after the full layer transform, as four corners.
     pub quad: [[f32; 2]; 4],
-    /// Layer-resolved at emit time, its points relative to `local_rect`. Solid — effectively every shape of a
-    /// heavy animated frame — is an inline color; only gradients carry a
-    /// cloned [`Brush`].
+    /// Layer-resolved at emit time, its points relative to `local_rect`.
+    /// Solid — effectively every shape of a heavy animated frame — is an
+    /// inline color; only gradients carry a cloned [`Brush`].
     pub brush: ResolvedBrush,
     /// Rounded corners of the shape, or `None` for sharp corners.
     pub shape: Option<RoundedCornerShape>,
@@ -420,6 +420,60 @@ fn trapezoid_shape_params(
     ))
 }
 
+// The shape `primitive` draws, `None` for one that draws nothing or none.
+fn shape_params(primitive: &DrawPrimitive, placement: &ShapePlacement) -> Option<ShapeDrawParams> {
+    match primitive {
+        DrawPrimitive::Rect {
+            rect,
+            brush,
+            stroke,
+        } => rect_shape_params(*rect, brush.in_scope(*rect), *stroke, placement),
+        DrawPrimitive::RoundRect {
+            rect,
+            brush,
+            radii,
+            stroke,
+        } => round_rect_shape_params(*rect, brush.in_scope(*rect), *radii, *stroke, placement),
+        DrawPrimitive::Arc {
+            rect,
+            brush,
+            center,
+            radius,
+            start_angle,
+            sweep_angle,
+            stroke,
+            inner_radius,
+        } => {
+            let (band_inner, band_outer, cap) = arc_band(*radius, *inner_radius, *stroke);
+            let arc = ArcGeometry::new(
+                *center,
+                band_inner,
+                band_outer,
+                *start_angle,
+                *sweep_angle,
+                cap,
+            );
+            arc_shape_params(*rect, brush.in_scope(*rect), arc, placement)
+        }
+        DrawPrimitive::Line {
+            rect,
+            brush,
+            start,
+            end,
+            stroke,
+        } => line_shape_params(brush.in_scope(*rect), *start, *end, *stroke, placement),
+        DrawPrimitive::Trapezoid { brush, trapezoid } => {
+            trapezoid_shape_params(brush, *trapezoid, placement)
+        }
+        DrawPrimitive::Content
+        | DrawPrimitive::Group(_)
+        | DrawPrimitive::Blend { .. }
+        | DrawPrimitive::Image { .. }
+        | DrawPrimitive::Text(_)
+        | DrawPrimitive::Shadow(_) => None,
+    }
+}
+
 /// Lowers `primitive` to shape, image, shadow and text draw calls on `sink`, with the transform
 /// of `layer` applied at `layer_bounds`. `blend_mode` is the mode inherited from an enclosing
 /// blend primitive, and `motion_context_animated` is passed on to every call. Content and group
@@ -454,67 +508,12 @@ pub fn emit_draw_primitive<S: DrawPrimitiveSink>(
             blend_mode.or(Some(*nested)),
             motion_context_animated,
         ),
-        DrawPrimitive::Rect {
-            rect,
-            brush,
-            stroke,
-        } => {
-            if let Some(params) =
-                rect_shape_params(*rect, brush.in_scope(*rect), *stroke, &placement)
-            {
-                sink.push_shape(params);
-            }
-        }
-        DrawPrimitive::RoundRect {
-            rect,
-            brush,
-            radii,
-            stroke,
-        } => {
-            if let Some(params) =
-                round_rect_shape_params(*rect, brush.in_scope(*rect), *radii, *stroke, &placement)
-            {
-                sink.push_shape(params);
-            }
-        }
-        DrawPrimitive::Arc {
-            rect,
-            brush,
-            center,
-            radius,
-            start_angle,
-            sweep_angle,
-            stroke,
-            inner_radius,
-        } => {
-            let (band_inner, band_outer, cap) = arc_band(*radius, *inner_radius, *stroke);
-            let arc = ArcGeometry::new(
-                *center,
-                band_inner,
-                band_outer,
-                *start_angle,
-                *sweep_angle,
-                cap,
-            );
-            if let Some(params) = arc_shape_params(*rect, brush.in_scope(*rect), arc, &placement) {
-                sink.push_shape(params);
-            }
-        }
-        DrawPrimitive::Line {
-            rect,
-            brush,
-            start,
-            end,
-            stroke,
-        } => {
-            if let Some(params) =
-                line_shape_params(brush.in_scope(*rect), *start, *end, *stroke, &placement)
-            {
-                sink.push_shape(params);
-            }
-        }
-        DrawPrimitive::Trapezoid { brush, trapezoid } => {
-            if let Some(params) = trapezoid_shape_params(brush, *trapezoid, &placement) {
+        DrawPrimitive::Rect { .. }
+        | DrawPrimitive::RoundRect { .. }
+        | DrawPrimitive::Arc { .. }
+        | DrawPrimitive::Line { .. }
+        | DrawPrimitive::Trapezoid { .. } => {
+            if let Some(params) = shape_params(primitive, &placement) {
                 sink.push_shape(params);
             }
         }

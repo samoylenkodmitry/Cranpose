@@ -1655,11 +1655,12 @@ pub(crate) fn drop_shadow(rect: Rect, color: Color, blur_radius: f32) -> RenderN
     )
 }
 
+/// `rect` under a brush whose points count from its corner.
 pub(crate) fn brush_rect(rect: Rect, brush: Brush) -> RenderNode {
     draw_node(
         DrawPrimitive::Rect {
             rect,
-            brush,
+            brush: brush.over(rect),
             stroke: None,
         },
         None,
@@ -1769,36 +1770,36 @@ pub(crate) fn record_solid_scene(scope: &mut DrawScopeDefault) {
 
 pub(crate) fn record_mixed_scene(scope: &mut DrawScopeDefault) {
     record_solid_scene(scope);
-    scope.draw_rect_at(
-        Rect {
-            x: 4.0,
-            y: 120.0,
-            width: 8.0,
-            height: 8.0,
-        },
-        Brush::linear_gradient(vec![Color(1.0, 0.0, 0.0, 0.0), Color(0.0, 1.0, 0.0, 0.0)]),
+    let clear = Rect {
+        x: 4.0,
+        y: 120.0,
+        width: 8.0,
+        height: 8.0,
+    };
+    let fading = Brush::linear_gradient(vec![Color(1.0, 0.0, 0.0, 0.0), Color(0.0, 1.0, 0.0, 0.0)]);
+    scope.draw_rect_at(clear, fading.over(clear));
+    let lit = Rect {
+        x: 150.0,
+        y: 40.0,
+        width: 90.0,
+        height: 60.0,
+    };
+    let light = Brush::radial_gradient(
+        vec![Color(0.9, 0.2, 0.2, 1.0), Color(0.1, 0.1, 0.6, 0.2)],
+        Point::new(195.0, 70.0),
+        50.0,
     );
-    scope.draw_rect_at(
-        Rect {
-            x: 150.0,
-            y: 40.0,
-            width: 90.0,
-            height: 60.0,
-        },
-        Brush::radial_gradient(
-            vec![Color(0.9, 0.2, 0.2, 1.0), Color(0.1, 0.1, 0.6, 0.2)],
-            Point::new(195.0, 70.0),
-            50.0,
-        ),
-    );
+    scope.draw_rect_at(lit, light.over(lit));
+    let framed = Rect {
+        x: 60.0,
+        y: 150.0,
+        width: 120.0,
+        height: 50.0,
+    };
+    let ramp = Brush::linear_gradient(vec![Color(0.2, 0.9, 0.3, 1.0), Color(0.9, 0.9, 0.1, 1.0)]);
     scope.draw_rect_at_stroked(
-        Rect {
-            x: 60.0,
-            y: 150.0,
-            width: 120.0,
-            height: 50.0,
-        },
-        Brush::linear_gradient(vec![Color(0.2, 0.9, 0.3, 1.0), Color(0.9, 0.9, 0.1, 1.0)]),
+        framed,
+        ramp.over(framed),
         cranpose_ui_graphics::Stroke {
             width: 4.0,
             ..Default::default()

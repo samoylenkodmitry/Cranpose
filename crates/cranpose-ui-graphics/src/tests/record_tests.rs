@@ -959,17 +959,19 @@ fn only_segment_interiors(record: impl FnOnce(&mut ShapeRecorder)) -> bool {
     segments[0].interiors
 }
 
+fn large_card(recorder: &mut ShapeRecorder) {
+    recorder.push_round_rect(
+        rect(0.0, 0.0, 300.0, 200.0),
+        solid().in_scope(SCOPE),
+        CornerRadii::uniform(16.0),
+        None,
+        BlendMode::SrcOver,
+    );
+}
+
 #[test]
 fn a_card_with_a_large_interior_marks_its_segment() {
-    assert!(only_segment_interiors(|recorder| {
-        recorder.push_round_rect(
-            rect(0.0, 0.0, 300.0, 200.0),
-            solid().in_scope(SCOPE),
-            CornerRadii::uniform(16.0),
-            None,
-            BlendMode::SrcOver,
-        );
-    }));
+    assert!(only_segment_interiors(large_card));
 }
 
 #[test]
@@ -1095,13 +1097,7 @@ fn one_large_interior_marks_the_segment_the_small_shapes_share() {
             None,
             BlendMode::SrcOver,
         );
-        recorder.push_round_rect(
-            rect(0.0, 0.0, 300.0, 200.0),
-            solid().in_scope(SCOPE),
-            CornerRadii::uniform(16.0),
-            None,
-            BlendMode::SrcOver,
-        );
+        large_card(recorder);
     }));
 }
 
