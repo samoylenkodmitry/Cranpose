@@ -282,13 +282,14 @@ fn a_corner_reaches_as_far_as_its_join() {
 }
 
 #[test]
-fn a_stroke_covers_the_line_that_it_follows() {
+fn a_stroke_covers_each_segment_at_its_full_width() {
+    let joins = [StrokeJoin::Miter, StrokeJoin::Round, StrokeJoin::Bevel];
     let mut numbers = Numbers(11);
     let mut sliced = 0;
     for case in 0..240 {
         let points = random_line(5 + 11 * case, &mut numbers);
         let mut stroke = Stroke::new(1.0 + numbers.next() * 16.0);
-        stroke.join = StrokeJoin::Miter;
+        stroke.join = joins[case % joins.len()];
         let slices = stroke_slices(&points, stroke);
         // A stroke that slices do not cover is a picture.
         if slices.is_empty() {
@@ -296,13 +297,17 @@ fn a_stroke_covers_the_line_that_it_follows() {
         }
         sliced += 1;
         for pair in points.windows(2) {
-            for along in [0.1, 0.5, 0.9] {
-                let x = pair[0].0 + (pair[1].0 - pair[0].0) * along;
-                let y = pair[0].1 + (pair[1].1 - pair[0].1) * along;
-                assert!(
-                    slices.iter().any(|slice| holds(slice, x, y)),
-                    "({x}, {y}) of {pair:?} lies outside {stroke:?} of {points:?}"
-                );
+            let (dx, dy) = (pair[1].0 - pair[0].0, pair[1].1 - pair[0].1);
+            let half = stroke.width / 2.0 / dx.hypot(dy);
+            for along in [0.02, 0.5, 0.98] {
+                for across in [-0.98, -0.5, 0.0, 0.5, 0.98] {
+                    let x = pair[0].0 + dx * along - dy * half * across;
+                    let y = pair[0].1 + dy * along + dx * half * across;
+                    assert!(
+                        slices.iter().any(|slice| holds(slice, x, y)),
+                        "({x}, {y}) of {pair:?} lies outside {stroke:?} of {points:?}"
+                    );
+                }
             }
         }
     }
