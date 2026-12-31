@@ -116,6 +116,10 @@ override GLASS_TINT_TRANSMISSION_OFF: bool = false;
 // A popover's tail (uniform 84 is its reach); every other material leaves it out.
 override GLASS_TAIL_OFF: bool = false;
 override GLASS_SEPARATE_CORNERS_OFF: bool = false;
+// The waves on the outline (uniform 12 is their height).
+override GLASS_RIPPLE_OFF: bool = false;
+// The second line inside the rim (uniform 34 is its depth).
+override GLASS_INNER_RIM_OFF: bool = false;
 // The interior guard: every rim term (meniscus, bevel, border line,
 // specular, the opposite-wall reflection) is a product with a band weight
 // that is exactly zero deeper inside the shape than `rim_reach`, so a
@@ -140,6 +144,19 @@ fn glass_refraction_mode() -> f32 {
 fn sd_round_rect(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
     let q = abs(p) - half_size + vec2<f32>(radius);
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+}
+
+// The distance to a rounded rect whose round ends reach `long` along x, as the ends of a drop do.
+fn sd_drop(p: vec2<f32>, half_size: vec2<f32>, radius: f32, long: f32) -> f32 {
+    let q = abs(p) - half_size + vec2<f32>(long, radius);
+    let sides = max(q.x - long, q.y - radius);
+    let away = max(q, vec2<f32>(0.0)) * vec2<f32>(radius / max(long, 0.001), 1.0);
+    let reach = length(away);
+    if reach <= 0.0 {
+        return sides;
+    }
+    let slope = length(away * vec2<f32>(radius / max(long, 0.001), 1.0));
+    return max(sides, (reach - radius) * reach / max(slope, 0.0001));
 }
 
 fn sd_ellipse_approx(p: vec2<f32>, half_size: vec2<f32>) -> f32 {
@@ -669,6 +686,7 @@ fn primary_scene_distance(
     strain_axis: vec2<f32>,
     strain_along: f32,
     strain_across: f32,
+    drop_ends: f32,
 ) -> f32 {
     let strained_p = strain_display_to_local(
         p_a,
@@ -680,13 +698,45 @@ fn primary_scene_distance(
         return smoothed_capsule_distance(strained_p, half_a, smoothing) * min(strain_along, strain_across);
     }
 
-    let rounded_d = sd_round_rect(strained_p, half_a, r_a);
+    var rounded_d = 0.0;
+    if !GLASS_RIPPLE_OFF & (drop_ends > 0.0) {
+        rounded_d = sd_drop(strained_p, half_a, r_a, min(r_a * (1.0 + 0.5 * drop_ends), half_a.x));
+    } else {
+        rounded_d = sd_round_rect(strained_p, half_a, r_a);
+    }
     if GLASS_ELLIPSE_BLEND_OFF {
         return rounded_d * min(strain_along, strain_across);
     }
     let ellipse_d = sd_ellipse_approx(strained_p, half_a);
     return mix(rounded_d, ellipse_d, clamp(select(get_float(110u), 0.0, GLASS_ELLIPSE_BLEND_OFF), 0.0, 1.0))
         * min(strain_along, strain_across);
+}
+
+// Waves on the outline. Lengths are in pixels, `turn` is radians per pixel.
+struct GlassRipple {
+    height: f32,
+    turn: f32,
+    phase: f32,
+    finger: vec2<f32>,
+    press: f32,
+    // How much the glass takes the shape of a drop.
+    drop: f32,
+}
+
+// How far the waves draw the outline in at `position`, from the glass's center. The waves of one
+// edge run both ways, so their crests rise and sink instead of travelling. Each speed is a whole
+// multiple of the phase, so a turn of the phase closes the loop. A pressed glass adds rings around
+// the finger.
+fn ripple_pull(ripple: GlassRipple, half_size: vec2<f32>, position: vec2<f32>) -> f32 {
+    let at = (position + half_size) * ripple.turn;
+    let phase = ripple.phase;
+    let along = sin(at.x + phase) + 0.6 * sin(1.7 * at.x - 2.0 * phase);
+    let down = sin(1.2 * at.y - phase + 2.0) + 0.6 * sin(2.1 * at.y + 2.0 * phase);
+    let rings = ripple.press * cos(2.0 * length(position - ripple.finger) * ripple.turn - 4.0 * phase);
+    let waves = 0.5 + (along + down + 2.0 * rings) / (6.4 + 4.0 * ripple.press);
+    // A drop draws in between its ends.
+    let waist = 1.0 - smoothstep(0.0, 0.68, abs(position.x) / max(half_size.x, 1.0));
+    return ripple.height * mix(waves, waist, 0.45 * ripple.drop);
 }
 
 // Combined scene SDF: the primary shape smooth-unioned with every extra
@@ -713,6 +763,7 @@ struct GlassScene {
     tail_foot: vec2<f32>,
     tail_reach: f32,
     tail_radius: f32,
+    ripple: GlassRipple,
 }
 
 // The direction of a tail's side: across its axis and back along it.
@@ -775,6 +826,7 @@ fn scene_sdf(scene: GlassScene, p_a: vec2<f32>) -> f32 {
         strain_axis,
         strain_along,
         strain_across,
+        scene.ripple.drop,
     );
     if !GLASS_TAIL_OFF & (scene.tail_reach > 0.0) {
         d = with_tail(scene, coord, d);
@@ -809,6 +861,9 @@ fn scene_sdf(scene: GlassScene, p_a: vec2<f32>) -> f32 {
         let align = max(cos(theta - bulge_dir), 0.0);
         let volume_neutral_lobe = align * align * align - 0.21220659;
         d = d - bulge_amp * volume_neutral_lobe;
+    }
+    if !GLASS_RIPPLE_OFF & (scene.ripple.height > 0.0) {
+        d = d + ripple_pull(scene.ripple, half_a, p_a);
     }
     return d;
 }
@@ -1067,9 +1122,18 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     let base_radius = get_float(86u) * s;
     let foot_back = tail_reach - base_radius;
     let foot_across = (base_radius + foot_back * TAIL_SIDE.x + tail_radius * (1.0 - TAIL_SIDE.x)) / TAIL_SIDE.y;
+    // Touch (uniforms 118-119 node-local dp, 120 intensity).
+    let touch_strength = clamp(select(get_float(120u), 0.0, GLASS_TOUCH_OFF), 0.0, 1.0);
+    let touch_px = get_vec2(118u) * select(dp_scale, vec2<f32>(optical_scale), cover_mode);
+    // Ripple (uniform 12 height dp, 13 radians per dp, 10 phase, 87 the shape of a drop).
+    // A thin glass has low waves: they take a sixth of its thinner half at most.
+    let ripple = GlassRipple(
+        min(select(get_float(12u), 0.0, GLASS_RIPPLE_OFF) * optical_scale, min(half_size.x, half_size.y) / 6.0),
+        get_float(13u) / optical_scale, get_float(10u), touch_px - center, touch_strength,
+        select(get_float(87u), 0.0, GLASS_RIPPLE_OFF));
     let scene = GlassScene(center, half_size, corner_radius, shape_count, dp_scale, s,
         glue, wobble_amp, wobble_phase, bulge_amp, bulge_dir, strain_axis, strain_along, strain_across,
-        get_vec2(76u) * dp_scale, get_vec2(78u), vec2<f32>(foot_across, foot_back), tail_reach, tail_radius);
+        get_vec2(76u) * dp_scale, get_vec2(78u), vec2<f32>(foot_across, foot_back), tail_reach, tail_radius, ripple);
     let d = scene_sdf(scene, p);
     let key_fill_height = select(get_float(135u), 0.0, GLASS_KEY_FILL_OFF) * select(max(get_float(99u), 1.0), optical_scale, get_float(141u) > 0.5);
     let key_fill = (GLASS_KEY_FILL_MODE == 1)
@@ -1204,6 +1268,8 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     let edge_reach = max(get_float(131u), 0.0) * optical_scale;
     let specular_height = select(get_float(205u), 0.0, GLASS_CONTOUR_HIGHLIGHT_OFF) * optical_scale;
     let in_specular = specular_height > 0.0 && -d < max(specular_height + 0.5, get_float(210u) * optical_scale);
+    let inner_rim = select(get_float(34u), 0.0, GLASS_INNER_RIM_OFF) * optical_scale;
+    let in_inner_rim = inner_rim > 0.0 && -d < inner_rim * INNER_RIM_REACH;
     let dispersion_strength = clamp(select(get_float(95u), 0.0, GLASS_DISPERSION_OFF), 0.0, 2.0);
     let loupe_mode = select(get_float(80u), 0.0, GLASS_LOUPE_OFF);
     let index_spread = dispersion_strength * 0.22;
@@ -1216,6 +1282,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         || (!GLASS_FOLD_OFF && in_rim)
         || key_fill_lit
         || in_specular
+        || in_inner_rim
         || contour_alpha > 0.0
         || needs_surface_normal
         || (edge_lens && -d < lens_refraction * 1.44)
@@ -1745,15 +1812,11 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     let specular_under = rgb;
     rgb = rgb + (vec3<f32>(1.0) - rgb) * bevel_light;
 
-    // Touch glow (uniforms 118-119 node-local dp, 120 intensity): a pressed
-    // liquid surface concentrates saturation and a soft light in a radial
+    // Touch glow: a pressed liquid surface concentrates saturation and a soft light in a radial
     // gradient UNDER THE FINGER — never a flat surface recolor. Saturation
     // of white is white and the light is a small screen-ish add, so bright
     // backdrops stay safe.
-    let touch_strength = clamp(select(get_float(120u), 0.0, GLASS_TOUCH_OFF), 0.0, 1.0);
     if touch_strength > 0.0 {
-        let touch_scale = select(dp_scale, vec2<f32>(optical_scale), cover_mode);
-        let touch_px = vec2<f32>(get_float(118u), get_float(119u)) * touch_scale;
         let requested_touch_radius = get_float(133u);
         let touch_reach = select(58.0, requested_touch_radius, requested_touch_radius > 0.0) * optical_scale;
         let spot = get_float(204u);
@@ -1836,6 +1899,17 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
             + vec4<f32>(reflected * light_alpha, light_alpha);
     }
 
+    if in_inner_rim {
+        let to_uv = 1.0 / max(half_size * 2.0, vec2<f32>(1.0));
+        let across = outward_normal * to_uv;
+        let along = vec2<f32>(-outward_normal.y, outward_normal.x) * to_uv;
+        let behind = light_behind_rim(map, uv - across * d, along * 5.0 * optical_scale, across * 4.0 * optical_scale);
+        let light = inner_rim_light(specular_under, behind, scene, p, inner_rim, d / inner_rim, outward_normal);
+        rgb = min(rgb * (1.0 - light.a) + light.rgb, vec3<f32>(1.0));
+        let lit = key_fill_output.rgb * (1.0 - light.a) + light.rgb * coverage;
+        key_fill_output = vec4<f32>(min(lit, vec3<f32>(key_fill_output.a)), key_fill_output.a);
+    }
+
     if in_specular {
         let reflection = specular_reflection(d, outward_normal, specular_height, optical_scale);
         let luma = dot(specular_under, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -1899,6 +1973,71 @@ fn light_lobe(normal: vec2<f32>, axis: vec2<f32>, spread: f32) -> f32 {
     let facing = clamp((abs(dot(normal, axis)) - cos(end)) * reach, 0.0, 1.0);
     return level + facing * mix(slope, 1.0 - level, facing);
 }
+// How deep the light of the inner rim reaches, in depths of its line.
+const INNER_RIM_REACH: f32 = 3.2;
+
+// The light of the backdrop around a place on the rim. `along` and `across` are steps in `uv`.
+fn light_behind_rim(map: RegionMap, uv: vec2<f32>, along: vec2<f32>, across: vec2<f32>) -> vec3<f32> {
+    var light = vec3<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        let side = f32(i & 1) * 2.0 - 1.0;
+        let at = uv + along * (f32(i) - 1.5) + across * side;
+        light += textureSampleLevel(input_texture, input_sampler, map_uv(map, clamp(at, vec2<f32>(0.0), vec2<f32>(1.0))), 0.0).rgb;
+    }
+    return light * 0.25;
+}
+
+// The far wall of a drop returns the light. A line inside the rim swells into a bright crescent in
+// each end, the lower ones first, and leaves flecks behind it. It is warm on its outer and cool on
+// its inner side. The waves of the outline move it, so it runs like water. The rim sparkles where
+// the light `behind` it is bright. Lengths are in depths of the line. The result is a premultiplied
+// layer.
+fn inner_rim_light(
+    under: vec3<f32>,
+    behind: vec3<f32>,
+    scene: GlassScene,
+    position: vec2<f32>,
+    unit: f32,
+    depth: f32,
+    normal: vec2<f32>,
+) -> vec4<f32> {
+    var swell = 1.0;
+    if !GLASS_RIPPLE_OFF & (scene.ripple.height > 0.0) {
+        swell = 0.7 + 0.5 * ripple_pull(scene.ripple, scene.half_a, position.yx) / scene.ripple.height;
+    }
+    let at = -depth / swell;
+    let light = vec2<f32>(cos(get_float(74u)), sin(get_float(74u)));
+    let near_end = max(dot(vec2<f32>(abs(normal.x), normal.y), light), 0.0);
+    let far_end = max(dot(vec2<f32>(abs(normal.x), -normal.y), light), 0.0);
+    let ends = pow(near_end, 5.0) + 0.42 * pow(far_end, 8.0);
+    let lit = 0.12 + 0.88 * min(ends, 1.0);
+    let middle = 0.45 + 0.55 * lit;
+    let thick = 0.10 + 0.34 * lit;
+    let line = smoothstep(middle - thick, middle - 0.45 * thick, at) * (1.0 - smoothstep(middle + 0.2 * thick, middle + 1.3 * thick, at));
+    let tone = mix(vec3<f32>(1.0, 0.92, 0.80), vec3<f32>(0.76, 0.92, 1.0), smoothstep(middle - thick, middle + thick, at));
+    let shine = mix(min(under * 1.4 + vec3<f32>(0.3), vec3<f32>(1.0)), tone, 0.3 + 0.65 * lit);
+    let opacity = get_float(35u) * line * lit;
+
+    // Daylight over the whole backdrop leaves the rim as it is.
+    let bright = dot(behind, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let dark = 1.0 - smoothstep(0.55, 0.85, bright);
+    let core = exp2(-6.0 * at * at);
+    let glow = core + 0.36 * exp2(-1.5 * at) * (1.0 - smoothstep(1.0, 2.0, at));
+    let spark = smoothstep(0.04, 0.34, bright);
+    let gold = behind / max(max(behind.r, behind.g), max(behind.b, 0.001));
+    let sparks = mix(gold, vec3<f32>(1.0), 0.7 * core) * glow * spark * spark;
+
+    // Behind the crescents light gathers in broken streaks.
+    let along = dot(position / unit, vec2<f32>(0.42, 0.30));
+    let phase = scene.ripple.phase;
+    let streak = sin(6.0 * at + 2.0 * sin(1.7 * along + phase) + along);
+    let breaks = sin(2.3 * along - phase + 1.6 * sin(1.9 * at + along));
+    let band = smoothstep(middle + 0.8 * thick, middle + 1.6 * thick, at) * (1.0 - smoothstep(1.6, INNER_RIM_REACH, at));
+    let fleck = band * lit * lit * lit * smoothstep(-0.2, 1.0, streak) * smoothstep(-0.3, 0.9, breaks);
+    let flecks = mix(vec3<f32>(1.0, 0.74, 0.40), vec3<f32>(0.42, 0.74, 1.0), smoothstep(-0.4, 0.4, sin(1.3 * along + 2.4 * at))) * fleck * 0.6;
+    return vec4<f32>(shine * opacity + (sparks + flecks) * get_float(75u) * dark, opacity);
+}
+
 fn specular_reflection(d: f32, normal: vec2<f32>, height: f32, scale: f32) -> f32 {
     let axis = vec2<f32>(cos(get_float(206u)), sin(get_float(206u)));
     let sharp_angle = pow(light_lobe(normal, axis, get_float(207u)), get_float(208u));
