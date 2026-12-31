@@ -119,6 +119,37 @@ fn measure_direct_flex_direct_chain(
         "FlexMeasurePolicy keeps constraints"
     );
     let coordinators = &runtime_state.coordinator_chain;
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    if let Some(pair) = coordinators.two_direct()
+        && let Some(fsp) =
+            super::super::direct_chain::FixedSizePaddingEntry::try_enter(pair, constraints)
+    {
+        let measured = measure_flex(flex, direct, fsp.inner, AskHold::Skip, hold);
+        let ask_hold = if hold_demand == HoldDemand::Skip {
+            AskHold::Skip
+        } else {
+            AskHold::Compute
+        };
+        let (outer_size, moved) = fsp.leave(pair, measured.size, ask_hold, hold);
+        if moved {
+            coordinators.mark_moved();
+        }
+        return ModifierChainMeasurement {
+            size: outer_size,
+            seen_size: outer_size,
+            inner_size: Some(measured.size),
+            alignment_lines: AlignmentLines::default(),
+            content_offset: Point {
+                x: fsp.padding - chain.offset.x,
+                y: fsp.padding - chain.offset.y,
+            },
+            offset: chain.offset,
+            own_size: OwnSize::AsSeen,
+            ignores_child_sizes: false,
+            invalidations: 0,
+            outcome: measured.outcome,
+        };
+    }
     let density = chain.density.density();
     let initial_held = if hold_demand == HoldDemand::Skip {
         HeldLinks::None

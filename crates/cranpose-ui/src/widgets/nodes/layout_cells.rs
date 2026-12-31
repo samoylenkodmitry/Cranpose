@@ -349,28 +349,6 @@ impl LayoutCells {
         }
     }
 
-    #[inline]
-    fn place_fast_or(
-        &self,
-        node_id: Option<NodeId>,
-        position: Point,
-        placer: Option<NodeId>,
-        context: &AppContext,
-        existing: fn(&Self, u32, Option<NodeId>, Point, Option<NodeId>, &AppContext),
-    ) {
-        let current = self.state.get();
-        if (current & !STATE_ORDINAL1_FILLS_NODE_BIT) == 0 {
-            self.position.set(position);
-            self.state.set(current | STATE_PLACED_BIT);
-            if let Some(id) = node_id {
-                context.semantics_layout.record(id);
-                self.note_geometry_change(id, context);
-            }
-            return;
-        }
-        existing(self, current, node_id, position, placer, context);
-    }
-
     // Writes the placed position of node `node_id` and marks it placed,
     // self-reporting to the scene phase of `context`, the node's app
     // context, an actual move, and a placement of a node the scene does not
@@ -386,26 +364,38 @@ impl LayoutCells {
         placer: Option<NodeId>,
         context: &AppContext,
     ) {
-        self.place_fast_or(node_id, position, placer, context, Self::place_existing);
+        let current = self.state.get();
+        if (current & !STATE_ORDINAL1_FILLS_NODE_BIT) == 0 {
+            self.position.set(position);
+            self.state.set(current | STATE_PLACED_BIT);
+            if let Some(id) = node_id {
+                context.semantics_layout.record(id);
+                self.note_geometry_change(id, context);
+            }
+            return;
+        }
+        self.place_existing(current, node_id, position, placer, context);
     }
 
-    // Places `node_id` at `position` with z-index 0, skipping the rare-table
-    // check when the state word already shows no rare cells.
+    // Places known child `node_id` under `placer` with z-index 0 without
+    // wrapping or unwrapping `Option<NodeId>` on the fast path.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    pub(crate) fn place_zero_z(
+    pub(crate) fn place_child_zero_z(
         &self,
-        node_id: Option<NodeId>,
+        node_id: NodeId,
         position: Point,
-        placer: Option<NodeId>,
+        placer: NodeId,
         context: &AppContext,
     ) {
-        self.place_fast_or(
-            node_id,
-            position,
-            placer,
-            context,
-            Self::place_existing_zero_z,
-        );
+        let current = self.state.get();
+        if (current & !STATE_ORDINAL1_FILLS_NODE_BIT) == 0 {
+            self.position.set(position);
+            self.state.set(current | STATE_PLACED_BIT);
+            context.semantics_layout.record(node_id);
+            self.note_geometry_change(node_id, context);
+            return;
+        }
+        self.place_existing_zero_z(current, Some(node_id), position, Some(placer), context);
     }
 
     #[cold]

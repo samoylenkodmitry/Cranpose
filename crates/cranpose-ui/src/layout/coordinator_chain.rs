@@ -557,6 +557,21 @@ impl CoordinatorChain {
         DirectEntry::through(self, constraints, density, held, leaf)
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(super) fn two_direct(&self) -> Option<&super::coordinator_node::DirectPair> {
+        match &self.nodes {
+            CoordinatorNodes::TwoDirect(pair) => Some(pair),
+            _ => None,
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(super) fn mark_moved(&self) {
+        self.state.enable_flag(CHAIN_MOVED_BIT);
+    }
+
     // Lets what the measure policy measured out through the links of
     // `entry`.
     #[inline]
@@ -804,16 +819,19 @@ impl CoordinatorChain {
                 ordinal_one_fills,
             };
         }
-        if let CoordinatorNodes::Many(nodes) = &self.nodes {
-            if let (Some(outermost), Some(inner)) = (nodes.first(), inner_size) {
-                self.state.place(&outermost.measured_size, inner);
-            }
-            return MeasuredGeometry {
-                moved: self.take_moved(),
-                ordinal_one_fills: false,
-            };
-        }
-        if let Some(inner) = inner_size
+        self.finish_used_chain_geometry(flags, prev, next, inner_size)
+    }
+
+    #[inline(never)]
+    fn finish_used_chain_geometry(
+        &self,
+        flags: u8,
+        prev: (Size, Point),
+        next: (Size, Point),
+        inner_size: Option<Size>,
+    ) -> MeasuredGeometry {
+        if !matches!(self.nodes, CoordinatorNodes::Many(_))
+            && let Some(inner) = inner_size
             && prev.0 != next.0
         {
             self.state

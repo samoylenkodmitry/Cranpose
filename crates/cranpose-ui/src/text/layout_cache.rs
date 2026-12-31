@@ -79,7 +79,6 @@ impl StoredEntry {
         }
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn matches(&self, frame: TextFrame) -> bool {
         match self {
             Self::Compact { wrap, body } => {
@@ -123,14 +122,19 @@ impl Widths {
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn find_ref(&self, frame: TextFrame) -> Option<FoundEntry<'_>> {
         match self {
-            Self::One(entry) => entry.matches(frame).then(|| entry.as_found()),
-            _ => self.find_ref_two(frame),
+            Self::One(StoredEntry::Compact { wrap, body }) => (frame.max_height.to_bits()
+                == f32::INFINITY.to_bits()
+                && body
+                    .body()
+                    .holds_wrap(*wrap, (frame.min_width, frame.max_width)))
+            .then(|| FoundEntry::Compact(body.body())),
+            _ => self.find_ref_slow(frame),
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn find_ref_two(&self, frame: TextFrame) -> Option<FoundEntry<'_>> {
+    fn find_ref_slow(&self, frame: TextFrame) -> Option<FoundEntry<'_>> {
         match self {
             Self::One(entry) => entry.matches(frame).then(|| entry.as_found()),
             Self::TwoHeldCompact(pair) => {

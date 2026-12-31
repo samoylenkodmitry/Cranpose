@@ -166,21 +166,98 @@ fn enter_intrinsic_link(
     })
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct FixedSizePaddingEntry {
+    pub(super) target: Size,
+    pub(super) between: Size,
+    pub(super) padding: f32,
+    pub(super) inner: Constraints,
+}
+
+impl FixedSizePaddingEntry {
+    #[inline]
+    pub(super) fn try_enter(
+        pair: &super::coordinator_node::DirectPair,
+        constraints: Constraints,
+    ) -> Option<Self> {
+        let (target, padding) = pair.fixed_size_and_uniform_padding()?;
+        if !(constraints.min_width <= constraints.max_width
+            && constraints.min_height <= constraints.max_height
+            && padding >= 0.0
+            && padding.is_finite())
+        {
+            return None;
+        }
+        let width = within(target.width, constraints.min_width, constraints.max_width);
+        let height = within(
+            target.height,
+            constraints.min_height,
+            constraints.max_height,
+        );
+        let pad2 = padding + padding;
+        let inner_w = at_least(width - pad2, 0.0);
+        let inner_h = at_least(height - pad2, 0.0);
+        Some(Self {
+            target,
+            between: Size { width, height },
+            padding,
+            inner: Constraints {
+                min_width: inner_w,
+                max_width: inner_w,
+                min_height: inner_h,
+                max_height: inner_h,
+            },
+        })
+    }
+
+    #[inline]
+    pub(super) fn leave(
+        self,
+        pair: &super::coordinator_node::DirectPair,
+        inner_size: Size,
+        ask_hold: AskHold,
+        out_hold: &mut MeasuredHold,
+    ) -> (Size, bool) {
+        let pad_size = if inner_size.width.is_nan() || inner_size.height.is_nan() {
+            let pad2 = self.padding + self.padding;
+            let tight = Constraints::tight(self.between.width, self.between.height);
+            let (width, height) =
+                tight.constrain(inner_size.width + pad2, inner_size.height + pad2);
+            Size { width, height }
+        } else {
+            self.between
+        };
+        let moved = pair.inner_measured_size().replace(pad_size) != pad_size;
+        let width = if f32::eq(&self.target.width, &self.between.width) {
+            self.target.width
+        } else {
+            pad_size.width
+        };
+        let height = if f32::eq(&self.target.height, &self.between.height) {
+            self.target.height
+        } else {
+            pad_size.height
+        };
+        let outer_size = Size { width, height };
+        if ask_hold == AskHold::Compute {
+            *out_hold = if outer_size == self.target {
+                MeasuredHold::SizedAlone
+            } else {
+                MeasuredHold::None
+            };
+        }
+        (outer_size, moved)
+    }
+}
+
 enum DirectLinks {
     One,
-    FixedSizePadding {
-        target: Size,
-        between: Size,
-        padding: f32,
-    },
+    FixedSizePadding(FixedSizePaddingEntry),
     Two(Constraints),
     Many(Box<[Constraints]>),
 }
 
-const _: () = assert!(
-    size_of::<DirectLinks>() <= 24,
-    "DirectLinks stays at most 24 B"
-);
+const _: () = assert!(size_of::<DirectLinks>() <= 40, "DirectLinks stays compact");
 
 // The constraints of a direct chain, from the node's own to the ones of its
 // measure policy.
@@ -214,35 +291,12 @@ impl DirectEntry {
                 entry.enter(0, *kind, words, chain, leaf);
             }
             CoordinatorNodes::TwoDirect(pair) => {
-                if let Some((target, padding)) = pair.fixed_size_and_uniform_padding()
-                    && constraints.min_width <= constraints.max_width
-                    && constraints.min_height <= constraints.max_height
-                    && padding >= 0.0
-                    && padding.is_finite()
-                {
-                    let width = within(target.width, constraints.min_width, constraints.max_width);
-                    let height = within(
-                        target.height,
-                        constraints.min_height,
-                        constraints.max_height,
-                    );
-                    let pad2 = padding + padding;
-                    let inner_w = at_least(width - pad2, 0.0);
-                    let inner_h = at_least(height - pad2, 0.0);
-                    entry.inner = Constraints {
-                        min_width: inner_w,
-                        max_width: inner_w,
-                        min_height: inner_h,
-                        max_height: inner_h,
-                    };
+                if let Some(fsp) = FixedSizePaddingEntry::try_enter(pair, constraints) {
+                    entry.inner = fsp.inner;
                     if entry.held == HeldLinks::AllAndPolicy {
                         entry.held = HeldLinks::Outer(1);
                     }
-                    entry.links = DirectLinks::FixedSizePadding {
-                        target,
-                        between: Size { width, height },
-                        padding,
-                    };
+                    entry.links = DirectLinks::FixedSizePadding(fsp);
                     return entry;
                 }
                 let (k0, w0) = pair.unpack(0);
@@ -405,43 +459,14 @@ impl<'a> DirectMeasure<'a> {
                 );
             }
             CoordinatorNodes::TwoDirect(pair) => match &entry.links {
-                DirectLinks::FixedSizePadding {
-                    target,
-                    between,
-                    padding,
-                } => {
-                    let pad_size = if self.size.width.is_nan() || self.size.height.is_nan() {
-                        let pad2 = *padding + *padding;
-                        let tight = Constraints::tight(between.width, between.height);
-                        let (width, height) =
-                            tight.constrain(self.size.width + pad2, self.size.height + pad2);
-                        Size { width, height }
-                    } else {
-                        *between
-                    };
+                DirectLinks::FixedSizePadding(fsp) => {
                     self.move_content(Point {
-                        x: *padding,
-                        y: *padding,
+                        x: fsp.padding,
+                        y: fsp.padding,
                     });
-                    self.moved |= pair.inner_measured_size().replace(pad_size) != pad_size;
-                    let width = if f32::eq(&target.width, &between.width) {
-                        target.width
-                    } else {
-                        pad_size.width
-                    };
-                    let height = if f32::eq(&target.height, &between.height) {
-                        target.height
-                    } else {
-                        pad_size.height
-                    };
-                    let outer_size = Size { width, height };
-                    if entry.held.asks(0) == AskHold::Compute {
-                        *self.hold = if outer_size == *target {
-                            MeasuredHold::SizedAlone
-                        } else {
-                            MeasuredHold::None
-                        };
-                    }
+                    let (outer_size, moved) =
+                        fsp.leave(pair, self.size, entry.held.asks(0), self.hold);
+                    self.moved |= moved;
                     self.size = outer_size;
                 }
                 DirectLinks::Two(between) => {

@@ -451,6 +451,15 @@ impl DirectPair {
         if (self.meta[0] & MODE_Q16_BIT) != 0 {
             return true;
         }
+        if (self.meta[1] & KIND_MASK) == KIND_UNIFORM_PADDING {
+            return f32::from_bits(self.half(1).words[0]).is_finite();
+        }
+        self.has_finite_inner_padding()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn has_finite_inner_padding(&self) -> bool {
         let inner = self.half(1).padding_offset();
         inner.x.is_finite() && inner.y.is_finite()
     }

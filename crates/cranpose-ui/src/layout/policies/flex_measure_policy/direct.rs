@@ -562,16 +562,12 @@ impl FlexMeasurePolicy {
                 unsnapped_cross_offset(self.cross_axis_alignment, cr1, container_cross),
             )
         };
-        match self.axis {
-            Axis::Horizontal => {
-                direct.place_child_parts(first, p0_main, p0_cross);
-                direct.place_child_parts(second, p1_main, p1_cross);
-            }
-            Axis::Vertical => {
-                direct.place_child_parts(first, p0_cross, p0_main);
-                direct.place_child_parts(second, p1_cross, p1_main);
-            }
-        }
+        let (p0, p1) = match self.axis {
+            Axis::Horizontal => ((p0_main, p0_cross), (p1_main, p1_cross)),
+            Axis::Vertical => ((p0_cross, p0_main), (p1_cross, p1_main)),
+        };
+        direct.place_child_parts(first, p0.0, p0.1);
+        direct.place_child_parts(second, p1.0, p1.1);
     }
 
     #[cfg(not(target_os = "espidf"))]

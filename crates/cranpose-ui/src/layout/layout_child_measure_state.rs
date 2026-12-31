@@ -558,7 +558,7 @@ impl LayoutParts {
         context: &AppContext,
     ) {
         self.layout_state()
-            .place_zero_z(Some(child_id), position, Some(parent_id), context);
+            .place_child_zero_z(child_id, position, parent_id, context);
     }
 
     // Counts the child unplaced in this pass: its parent's last measure
