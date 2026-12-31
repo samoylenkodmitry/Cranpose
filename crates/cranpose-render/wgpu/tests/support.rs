@@ -1655,7 +1655,7 @@ pub(crate) fn drop_shadow(rect: Rect, color: Color, blur_radius: f32) -> RenderN
     )
 }
 
-/// `rect` under a brush whose points count from its corner.
+// `rect` under a brush whose points count from its corner.
 pub(crate) fn brush_rect(rect: Rect, brush: Brush) -> RenderNode {
     draw_node(
         DrawPrimitive::Rect {
@@ -1799,7 +1799,7 @@ pub(crate) fn record_mixed_scene(scope: &mut DrawScopeDefault) {
     let ramp = Brush::linear_gradient(vec![Color(0.2, 0.9, 0.3, 1.0), Color(0.9, 0.9, 0.1, 1.0)]);
     scope.draw_rect_at_stroked(
         framed,
-        ramp.over(framed),
+        ramp.over(cranpose_ui_graphics::inflate_rect(framed, 2.0)),
         cranpose_ui_graphics::Stroke {
             width: 4.0,
             ..Default::default()

@@ -361,8 +361,8 @@ impl Brush {
         )
     }
 
-    /// Creates a vertical gradient across the full height of the painted area, clamping at both
-    /// ends.
+    /// Creates a vertical gradient across the full height of the scope that draws, clamping at
+    /// both ends.
     pub fn vertical_gradient_default(colors: Vec<Color>) -> Self {
         Self::vertical_gradient_tiled(colors, 0.0, f32::INFINITY, TileMode::Clamp)
     }
@@ -405,8 +405,8 @@ impl Brush {
         )
     }
 
-    /// Creates a horizontal gradient across the full width of the painted area, clamping at both
-    /// ends.
+    /// Creates a horizontal gradient across the full width of the scope that draws, clamping at
+    /// both ends.
     pub fn horizontal_gradient_default(colors: Vec<Color>) -> Self {
         Self::horizontal_gradient_tiled(colors, 0.0, f32::INFINITY, TileMode::Clamp)
     }

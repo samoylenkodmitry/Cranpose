@@ -3,9 +3,9 @@ use crate::{BRUSH_KIND_LINEAR, BrushRecord, GradientStopRecord, TileMode};
 const MIN_STOP_SPAN: f32 = 0.00001;
 const MIN_SQUARED_LENGTH: f32 = 1.0;
 
-/// A linear gradient between two stops: its start, its direction and squared
-/// length, and the stops' positions. `None` for any other brush or a
-/// degenerate one.
+// A linear gradient between two stops: its start, its direction and squared
+// length, and the stops' positions. `None` for any other brush or a
+// degenerate one.
 struct TwoStopLine {
     start: (f32, f32),
     direction: (f32, f32),
@@ -51,10 +51,10 @@ pub(crate) fn spans_quad(
         })
 }
 
-/// Whether a slice of a path fill may take `brush` from its vertices: a
-/// clamped linear gradient between two stops within `0..=1`. Clamping where
-/// the slice lies between the stops then gives exactly the colour the
-/// gradient sampler gives.
+// Whether a slice of a path fill may take `brush` from its vertices: a
+// clamped linear gradient between two stops within `0..=1`. Clamping where
+// the slice lies between the stops then gives exactly the colour the
+// gradient sampler gives.
 pub(crate) fn clamps_between_two_stops(brush: &BrushRecord, stops: &[GradientStopRecord]) -> bool {
     brush.tile_mode == TileMode::Clamp as u32
         && two_stop_line(brush, stops)
