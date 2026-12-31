@@ -477,8 +477,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     continue;
                 }
                 Item::Composite(composite) => {
-                    let held = self.prepare_composite_lane(renderer, composite, run, scratch);
-                    self.composite_item(renderer, (composite, held), run, scratch)?;
+                    self.composite_item(renderer, composite, run, scratch)?;
                 }
                 Item::RetainedChunk(chunk_ref) => {
                     self.replay_retained_chunk(renderer, chunk_ref, run, scratch)?;

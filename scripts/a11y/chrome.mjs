@@ -357,6 +357,9 @@ export async function launchChrome(flags, output, options = {}) {
             // On a Mac Chrome copies its whole app at each start, and a Chrome
             // that a SIGKILL ends leaves the copy behind.
             "--disable-features=MacAppCodeSignClone",
+            // From version 159 on, Chrome gives no WebGL on a machine without a
+            // GPU unless it is asked.
+            "--enable-unsafe-swiftshader",
             // Without these Chrome on a Linux runner waits for a desktop keyring
             // and never loads a page.
             "--password-store=basic",

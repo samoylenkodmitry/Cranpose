@@ -7,7 +7,7 @@ use cranpose_render_wgpu::CapturedFrame;
 use cranpose_ui_graphics::{Brush, Rect, Size};
 
 use super::{
-    page::*,
+    page::{Box, BoxSpec, Color, FramePage, Modifier, composable, rect_modifier},
     page_pair::{PageRun, capture_page_pair},
 };
 

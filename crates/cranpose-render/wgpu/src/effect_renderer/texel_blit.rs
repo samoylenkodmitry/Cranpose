@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     frame_graph::{BufferUpload, FrameCommandRecorder, UploadAllocatorSpec},
-    render::PassDepth,
+    render::{PassDepth, TargetRect},
 };
 
 /// A layer that a pass draws at its nearest texels, an instance of the draw of
@@ -41,7 +41,7 @@ impl TexelLayer {
     // `item`, sampled at its nearest texels, cut to its scissor and its target,
     // or `None` where its edges lie between pixels or texels, where a part of a
     // texture is scaled, or where its clip has square corners.
-    fn of(item: &CompositeBatchItem<'_>) -> Option<Self> {
+    fn of(item: &CompositeBatchItem<'_>, pixels: TargetRect) -> Option<Self> {
         let dest = item.dest_viewport?;
         let (x, y, width, height) = dest.rect;
         let (left, top, columns, rows) = item.source_viewport.unwrap_or((
@@ -66,7 +66,7 @@ impl TexelLayer {
             }
             None => ([0.0; 2], [0.0; 2], [0.0; 4]),
         };
-        let (px, py, across, down) = dest.pixels(item.scissor)?;
+        let (px, py, across, down) = pixels;
         let rect = (px as f32, py as f32, across as f32, down as f32);
         let edges = [rect.0, rect.1, rect.0 + rect.2, rect.1 + rect.3];
         let mut texels = edges;
@@ -106,6 +106,7 @@ impl EffectRenderer {
         &self,
         device: &wgpu::Device,
         item: &CompositeBatchItem<'_>,
+        reach: Option<TargetRect>,
     ) -> (BlitVariant, Option<TexelLayer>) {
         let mask = CompositeMask::rounded(item.rounded_mask.is_some());
         let copy = BlitVariant {
@@ -116,9 +117,9 @@ impl EffectRenderer {
             kind: BlitKind::Placed,
             ..copy
         };
-        let layer = (copy != placed)
-            .then(|| TexelLayer::of(item))
-            .flatten()
+        let layer = reach
+            .filter(|_| copy != placed)
+            .and_then(|pixels| TexelLayer::of(item, pixels))
             .filter(|_| !self.stands_in(device, item.blend_mode, placed, copy));
         (if layer.is_some() { copy } else { placed }, layer)
     }

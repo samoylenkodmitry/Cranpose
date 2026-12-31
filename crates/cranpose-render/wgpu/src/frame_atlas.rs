@@ -41,11 +41,13 @@ pub(super) struct Shelf {
     x: u32,
 }
 
-#[derive(Default)]
 pub(super) struct Atlas {
     width: u32,
     height: u32,
-    items: u32,
+    multiple: bool,
+    // A lower bound on the used width of every shelf before the last.
+    // Earlier shelves only grow, so a narrow member can still fill a gap.
+    prior_fill: u16,
     shelves: Vec<Shelf>,
 }
 
@@ -58,10 +60,10 @@ impl Atlas {
     }
 
     pub(super) fn kept_size(&self, limit: u32) -> (u32, u32) {
-        if self.items <= 1 {
-            (self.width.max(1).min(limit), self.height.max(1).min(limit))
-        } else {
+        if self.multiple {
             self.padded_size(limit)
+        } else {
+            (self.width.max(1).min(limit), self.height.max(1).min(limit))
         }
     }
 
@@ -71,8 +73,14 @@ impl Atlas {
         (shelf_limit, height_limit): (u32, u32),
         (width, height): (u32, u32),
     ) -> Option<AtlasPlacement> {
-        for shelf in &mut self.shelves {
-            if shelf.height >= height && shelf.x + width <= shelf_limit {
+        let last_start = shelf_limit - width;
+        let first = if u32::from(self.prior_fill) > last_start {
+            self.shelves.len() - 1
+        } else {
+            0
+        };
+        for shelf in &mut self.shelves[first..] {
+            if shelf.height >= height && shelf.x <= last_start {
                 let placement = AtlasPlacement {
                     atlas: atlas_index,
                     x: shelf.x,
@@ -80,7 +88,7 @@ impl Atlas {
                 };
                 shelf.x += width;
                 self.width = self.width.max(shelf.x);
-                self.items += 1;
+                self.multiple = true;
                 return Some(placement);
             }
         }
@@ -90,6 +98,10 @@ impl Atlas {
                 x: 0,
                 y: self.height,
             };
+            let filled = self.shelves.last()?.x;
+            self.prior_fill = self
+                .prior_fill
+                .min(u16::try_from(filled).unwrap_or(u16::MAX));
             self.shelves.push(Shelf {
                 y: self.height,
                 height,
@@ -97,7 +109,7 @@ impl Atlas {
             });
             self.height += height;
             self.width = self.width.max(width);
-            self.items += 1;
+            self.multiple = true;
             return Some(placement);
         }
         None
@@ -583,14 +595,16 @@ impl AtlasPacker {
         if let Some(atlas) = self.atlases.get_mut(atlas_index) {
             atlas.width = width;
             atlas.height = height;
-            atlas.items = 1;
+            atlas.multiple = false;
+            atlas.prior_fill = u16::MAX;
             atlas.shelves.clear();
             atlas.shelves.push(shelf);
         } else {
             self.atlases.push(Atlas {
                 width,
                 height,
-                items: 1,
+                multiple: false,
+                prior_fill: u16::MAX,
                 shelves: vec![shelf],
             });
         }

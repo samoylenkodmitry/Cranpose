@@ -570,7 +570,7 @@ wgpu = { workspace = true, optional = true, features = [
 ] }
 
 # The process readings in `process_info`: `getrusage`, `sysconf`, and on the
-# platforms that have them `mallopt` and `os_proc_available_memory`.
+# platforms that have them `mallopt`, `malloc_trim` and `os_proc_available_memory`.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -640,6 +640,7 @@ windows = { version = "0.62", optional = true, features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_JobObjects",
+    "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_SystemInformation",
     "Win32_System_Variant",
@@ -1349,6 +1350,11 @@ required-features = ["watchos"]
 name = "localization"
 path = "examples/localization.rs"
 required-features = ["desktop", "renderer-wgpu", "localization"]
+
+[[example]]
+name = "clip_preview"
+path = "examples/clip_preview/main.rs"
+required-features = ["desktop", "renderer-wgpu", "video"]
 
 [[example]]
 name = "screenshot_overlay"

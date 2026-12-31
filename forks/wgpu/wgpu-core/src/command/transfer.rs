@@ -963,6 +963,8 @@ impl super::CommandEncoder {
             texture.check_valid()?;
             let source_buffer = source.buffer.clone();
             source_buffer.check_is_valid()?;
+            #[cfg(webgl)]
+            copy_buffer_to_texture::link();
             Ok(ArcCommand::CopyBufferToTexture {
                 src: wgt::TexelCopyBufferInfo::<Arc<Buffer>> {
                     buffer: source_buffer,
@@ -1259,6 +1261,7 @@ pub(super) fn copy_buffer_to_buffer(
     Ok(())
 }
 
+#[cfg_attr(webgl, macro_rules_attribute::apply(link_on_record!))]
 #[inline(never)]
 pub(super) fn copy_buffer_to_texture(
     state: &mut EncodingState,

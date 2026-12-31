@@ -225,6 +225,69 @@ impl LaneCells {
     }
 }
 
+// Consecutive labels often share a row. A shape that misses a block's
+// bounds skips all its labels. A hit still needs the exact label bounds.
+struct FrontBlock {
+    union: RectEdges,
+    draws: [RectEdges; 8],
+    len: usize,
+}
+
+// Text-only runs fill the front lane without ever testing it.
+struct FrontDraws {
+    union: RectEdges,
+    blocks: Vec<FrontBlock>,
+}
+
+impl Default for FrontDraws {
+    fn default() -> Self {
+        Self {
+            union: EMPTY_EDGES,
+            blocks: Vec::new(),
+        }
+    }
+}
+
+impl FrontDraws {
+    #[inline]
+    fn mark_edges(&mut self, rect: RectEdges) {
+        self.union = edges_union(self.union, rect);
+        if let Some(block) = self.blocks.last_mut()
+            && block.len < block.draws.len()
+        {
+            block.union = edges_union(block.union, rect);
+            block.draws[block.len] = rect;
+            block.len += 1;
+        } else {
+            self.blocks.push(FrontBlock {
+                union: rect,
+                draws: [rect; 8],
+                len: 1,
+            });
+        }
+    }
+
+    #[inline]
+    fn overlaps_edges(&self, rect: RectEdges) -> bool {
+        edges_overlap(self.union, rect) && self.overlaps_blocks(rect)
+    }
+
+    #[inline(never)]
+    fn overlaps_blocks(&self, rect: RectEdges) -> bool {
+        self.blocks.iter().rev().any(|block| {
+            edges_overlap(block.union, rect)
+                && block.draws[..block.len]
+                    .iter()
+                    .any(|&held| edges_overlap(held, rect))
+        })
+    }
+
+    fn clear(&mut self) {
+        self.blocks.clear();
+        self.union = EMPTY_EDGES;
+    }
+}
+
 // Where a shape goes among the held draws.
 #[derive(Debug, PartialEq)]
 pub(super) enum ShapeLane {
@@ -271,7 +334,7 @@ pub(crate) struct HeldDraws {
     held: usize,
     // The held images alone, which `front` holds too.
     image_cells: LaneCells,
-    front: LaneCells,
+    front: FrontDraws,
     shapes: LaneCells,
     glyphs: LaneCells,
     used_this_frame: bool,
@@ -291,25 +354,26 @@ impl HeldDraws {
             None => cmds,
         });
         for rect in bounds {
-            self.front.mark(rect);
+            self.front.mark_edges(edges_of(rect));
             self.held += 1;
         }
     }
 
-    // Marks that a non-plain glyph command (turned or retained) entered `Front`,
-    // stopping eager front coalescing until flush so `group_glyph_kinds` sees
-    // exact per-command bounds.
+    // Mixed runs need per-command bounds to group turned glyphs at flush.
     pub(super) fn note_non_plain_front(&mut self) {
         self.has_non_plain_front = true;
     }
 
-    // Start of the held front glyph commands when a new plain shared command
-    // may coalesce directly into the tail command in `Front` without reordering
-    // past images, behind-lane draws, non-plain front draws, or `MAX_HELD_DRAWS`.
-    pub(super) fn front_merge_start(&self, cmds_len: usize) -> Option<usize> {
+    // Atlas members are upright. A retained draw earlier in the batch cannot
+    // prevent two adjacent shared draws in those slots from joining.
+    pub(super) fn front_merge_start(
+        &self,
+        cmds_len: usize,
+        slot: Option<&TargetRect>,
+    ) -> Option<usize> {
         let cmds = self.cmds.as_ref()?;
         (cmds.end == cmds_len
-            && !self.has_non_plain_front
+            && (slot.is_some() || !self.has_non_plain_front)
             && !self.full()
             && !self.has_behind()
             && self.images.is_none())
@@ -369,7 +433,7 @@ impl HeldDraws {
 
     // Whether nothing is held.
     pub(super) fn is_empty(&self) -> bool {
-        self.front.is_empty() && self.shapes.is_empty() && self.glyphs.is_empty()
+        self.front.blocks.is_empty() && self.shapes.is_empty() && self.glyphs.is_empty()
     }
 
     // Whether a draw touching `rect` would cover a held draw.
@@ -465,7 +529,7 @@ impl HeldDraws {
         self.idle_frames = self.idle_frames.saturating_add(1);
         if self.idle_frames > IDLE_FRAMES {
             self.image_cells.release_storage();
-            self.front.release_storage();
+            self.front = FrontDraws::default();
             self.shapes.release_storage();
             self.glyphs.release_storage();
             self.idle_frames = 0;

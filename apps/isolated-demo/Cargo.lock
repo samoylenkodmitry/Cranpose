@@ -494,9 +494,9 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "coroflow"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3235dfcbe7ecd1741c43ea8280ef389e4cef5b8488ccfe4debd16ececef024df"
+checksum = "c3cf024ecee0aba029daa283e89fbda81e921dd0fc9a56349ada520cc30ffd74"
 dependencies = [
  "futures-core",
  "log",
@@ -518,9 +518,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df9023f8eacde76d5d109345b3006ea9094db6d2a297ecd25da64aaaf23a0ce4"
+checksum = "4217680181a93d271f40e608b71b0a1496902823228e75578ab600119408ac12"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -584,9 +584,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-animation"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dba017b55117aad7a202dd66c2cbefeddffeafdb3590e8d3e9937433872d022b"
+checksum = "aef321c66e380b39626c0721c18b021cb033ab2ca4ce4cd0d6a9631a181ade6f"
 dependencies = [
  "cranpose-core",
  "cranpose-ui-graphics",
@@ -594,9 +594,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-app-shell"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2ea6c198f396307bcd12177c6bac173e8e109d434ba5e09f0df8678c09ad4c9"
+checksum = "27967148b9f3b761e82155f3b975ab3bc57bd117feb3acf3720660a1c923ca59"
 dependencies = [
  "arboard",
  "cranpose-core",
@@ -612,18 +612,18 @@ dependencies = [
 
 [[package]]
 name = "cranpose-capabilities"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b8fcf5e762b0a2dc0e46b93d9a63711642d22063197e3af7777d2a0af743a97"
+checksum = "ff5402a26de03c51b6e6a0015505f7ffa693019e6619c13fabda0fb077f2ca41"
 dependencies = [
  "fluent-syntax",
 ]
 
 [[package]]
 name = "cranpose-core"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "098fba8d06a78292bcc14f54a72e417196766419577395b50497fa7a96487a23"
+checksum = "7d11f8e9e835270f54649f0bbc83203f38e0cd92d1bbc96093ba2ef168b31b6e"
 dependencies = [
  "dispatch2",
  "event-listener",
@@ -643,9 +643,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-coroflow"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "975562d441e7da6b71b6c1dfb0727b5992ea52fb6acee1f9ea4aa6f4770821b3"
+checksum = "303dcc3699282ecd8c0bc553a9638c8815150a8322fac7cfebb1374b3ae3fcd2"
 dependencies = [
  "coroflow",
  "cranpose-core",
@@ -656,9 +656,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-foundation"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a1a96165d7cbddd556cf4615e4c6eb60314bea8b119a11f58e78f09826ea5bf"
+checksum = "4764ee32f85b8faa9136e23f0fa19cbbb1c1d0b024be5725cb39eb147bd0d637"
 dependencies = [
  "cranpose-core",
  "cranpose-macros",
@@ -672,9 +672,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-gl-templates"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb016c5b0a2f88b0f0b1beb1607c5105f755b1a32ae4e8ef0366536b82497f28"
+checksum = "cb3b6a6d8f93a68fa2d0b88467fdf68a09eb1a822018904b092d032547862dce"
 dependencies = [
  "cranpose-naga",
  "cranpose-shader-passes",
@@ -682,9 +682,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-liquid"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de331043d9afbd74f81a3fb69e273e25d3278197c436fc370c0556b3529b76a7"
+checksum = "1422306e732e9dcaa6330a157bac81f9d3cc94360dc65a79e119fc688faa6b42"
 dependencies = [
  "cranpose-animation",
  "cranpose-core",
@@ -700,9 +700,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-macros"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11c37a2bb4b8ba7e902fdf67d0df82743e0f6585a1b3a44d32338974d67c27aa"
+checksum = "8640388449258b035d98e7886b4a6179b961ff0613ba29ca616fcb464954c67d"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -739,9 +739,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-navigation"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39c0facccf0b1d1b7fc9a9c6b5ecfe9fc3277d2da8cf43daa765301420d66e8c"
+checksum = "03a9da7abfd6831d8c3a292c3132136c73c420e21515604a98fc81dca952ffc6"
 dependencies = [
  "cranpose-animation",
  "cranpose-core",
@@ -752,18 +752,18 @@ dependencies = [
 
 [[package]]
 name = "cranpose-platform-android"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e1dbfff6267fbc1db38984289f55f93fb70b10c4f795b327f4e0dbd4b5f5c78"
+checksum = "03cee74831621bc9f6623b1488f979210580d5bf035386ff0e8de4bcebd7642c"
 dependencies = [
  "cranpose-ui-graphics",
 ]
 
 [[package]]
 name = "cranpose-platform-desktop-winit"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c4d9f313025c545889eb919be2211cdc852ff85eb6d369249c7a320a7deb597"
+checksum = "157bd9a74ae76577bc882685946af7f6ad533f5d7e640c736c7037c3a447d363"
 dependencies = [
  "cranpose-foundation",
  "cranpose-ui-graphics",
@@ -772,9 +772,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-platform-web"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73145c68098dc675e22c5140a85e1e7fb143e9a8dfc3d3c9452787c761a9a26a"
+checksum = "2151060cd464327e2c9e4aa6a4c2c571516610a7a926506d6d297175b76322f7"
 dependencies = [
  "cranpose-foundation",
  "cranpose-ui-graphics",
@@ -782,9 +782,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-render-common"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a604c654092881498ba4d44bf887c59e0a6169aa2683146a0d0447dee8f8c7e6"
+checksum = "d308f2670aa3223de86cc2c51a460ea263c640029fc27cc056699322ca6a8136"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
@@ -801,9 +801,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-render-pixels"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cd5d62500582d1d9aa94093105ce926a242b7d06d19958f23cc143bb506ab1f"
+checksum = "21633c59fe5209a3464f5f672d7fd9854a227e725e1ef8ea1d7645dbe6881fea"
 dependencies = [
  "bytemuck",
  "cranpose-core",
@@ -816,9 +816,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-render-wgpu"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "465d009e134e4d0a8667ac0818e24d2e1f0e3d969459f69cf6f2b88a5ad33501"
+checksum = "9eed012e8f2cc02f83e876e364e0f2060e5e89a873d30cb7472a635d10188c8c"
 dependencies = [
  "bytemuck",
  "cranpose-core",
@@ -842,9 +842,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-runtime-std"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9da5b2fac0b4b0710cbe90de63c92f1360c1889b0ea89ec8a77d50c53a12740"
+checksum = "590892bd7f75f7655a1745b2b3dbff2c87a16fbef8778df9fe43be8eb5e205af"
 dependencies = [
  "cranpose-core",
  "web-time",
@@ -852,9 +852,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-services"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6632463f4c93074de208f6b43be98b6bba2a403899646b4f782e5803fd64c561"
+checksum = "70bf96e7388e1eff076bba9a2df1c7c8467f5cef97a15f0078ecb3ac993139b3"
 dependencies = [
  "cranpose-core",
  "cranpose-macros",
@@ -893,9 +893,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-shader-passes"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "301d87b7c975b601a7cb8e54a5be4a0ebb25103a08e7ce51e35fc0544efc84ee"
+checksum = "c9f49d02d94237c0dca7c4f755e799d50091f62a5c8c00166bcfdbd79a879fb1"
 dependencies = [
  "cranpose-naga",
  "log",
@@ -903,9 +903,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-shader-precompile"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "518c0e2e6f33ca00afe0fb7553018eb379545211975b05208e03587007a2ee60"
+checksum = "79931ca9d0b72c3111339993f365aac101a772351add05dcfaa7c5579c2b5691"
 dependencies = [
  "cranpose-gl-templates",
  "cranpose-naga",
@@ -917,9 +917,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-text"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13155d055a193edbe58a72d3997b6e8000369eed11d961be0f13d548d1535587"
+checksum = "2122b7ea4e9367c84d68bc55f3b2d49c76f8aeb1c3dee1876602b9b51cef075c"
 dependencies = [
  "ab_glyph_rasterizer",
  "compact_str",
@@ -952,9 +952,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-ui"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b0544cfa6afb38f02df2bd29fb2463ca62293ad3bca85c7b02b068172b310db"
+checksum = "fe9b8276b770fdae549645a9485b2f4a84e4d8fd8d0a8c6b538e237b41816c95"
 dependencies = [
  "cranpose-animation",
  "cranpose-core",
@@ -974,9 +974,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-ui-graphics"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e898659a78e1d3bf5dbbf465525af8aa6b04a94bbb89c1fac8e8f9716e3d61d4"
+checksum = "05c4fb2e57fca3c3be86acaeeec10d037ec17787e262c859ed1801f4ebb25e8e"
 dependencies = [
  "arrayvec",
  "bytemuck",
@@ -991,9 +991,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-ui-layout"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "405fe94c17982723c2119d17c3614196d3e5ab8a5c3cea6647f46ea5c6399e5e"
+checksum = "c7ad06af4d366b7f7fc4c79179b18e8116fc1b12c2ae6fc79393f89c8ab56024"
 dependencies = [
  "cranpose-core",
  "cranpose-ui-graphics",
@@ -1001,9 +1001,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu"
-version = "31.0.6"
+version = "31.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edbb6b49bb96a21b80239d45dc332709b71da5002c57fbd0a7698089296fbe1d"
+checksum = "7cd1c7158ded658b455ff32f44c6a37ea3ce6aab892e98e263b0aac217153766"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1031,9 +1031,9 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core"
-version = "31.0.5"
+version = "31.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "777864d368427b0a7e9d27d03aa3b3f4f60632e1f9f3bbe3b6a4db5363f3c855"
+checksum = "b1e333ff9e7d03e77861aab125aa63085e600e34d0b35100ecd2a393da76f8c8"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -1068,54 +1068,54 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core-deps-apple"
-version = "31.0.4"
+version = "31.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95c91a6dc80281a83bf7662c694915e526ce664789e0f960837f8302f51ebfbe"
+checksum = "0b1339ed35cfda1b3c179c93059ac2886bf97e4d69b9eba3564b961bd2d94069"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-emscripten"
-version = "31.0.4"
+version = "31.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1417442ab28d7375687b6ef718e419e18f225940fc4c36d28b27c09f0d1ed735"
+checksum = "0f86d80f155dbf8e4443f2ed26f223a0a70dfc473778601ab63f02c4f7d6c203"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-linux-android-bsd"
-version = "31.0.4"
+version = "31.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5fca2e59129d6da93a09aede077869bb4a1f91057c034d6eda8afebbff97d4a4"
+checksum = "a2943f87c704a361161904dabe8c29914945209b5dcff9ac93452236baa81674"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-wasm"
-version = "31.0.4"
+version = "31.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7db6f10c1d8a39b1fa765cd176c5524e15214831096415cf4e07ed5ff5fee55"
+checksum = "b16b0d58438fdafb5d54351cfdeff55db86559423b2a1b422f9273da57b57a95"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-windows"
-version = "31.0.4"
+version = "31.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6aea8a5d28b12a571d8b71390fc9732c2d832e45ef9c3a486db1571701dc1b6d"
+checksum = "477d39c9d8b5aa2b71d511a3080bd21b23185233ffd08bc9374eaa1587ea3e57"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-hal"
-version = "31.0.4"
+version = "31.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8a4ec0f2808558ca0177c6a310ae3cd649a02cfc1012d7a8593e4af2d3861d1"
+checksum = "7985bd5619bc19cb744dde604b1357692af14735ec8eef418693d6a9b4040a57"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -1548,7 +1548,6 @@ version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51255ea7cfaadb6c5f1528d43e92a82acb2b96c43365989a28b2d44ee38f8795"
 dependencies = [
- "ash",
  "hashbrown 0.16.1",
  "log",
  "presser",
@@ -2226,7 +2225,7 @@ dependencies = [
  "proc-macro-crate",
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -2494,6 +2493,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d87d638e33c06f577498cbcc50491496a3ed4246998a7fbba7ccb98b1e7eab22"
 dependencies = [
  "bitflags",
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
@@ -3954,9 +3954,9 @@ dependencies = [
 
 [[package]]
 name = "winit"
-version = "0.31.0-beta.4"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "453408a9f608e14c92c6c1b5ef0193e1699aee3bfb17b48cc5423c6ec2ae1806"
+checksum = "c4938ff06c0263c48c176c3fae59b423eec860e4b69909748d6edca118208118"
 dependencies = [
  "bitflags",
  "cfg_aliases",
@@ -3981,9 +3981,9 @@ dependencies = [
 
 [[package]]
 name = "winit-android"
-version = "0.31.0-beta.4"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d356e863a4adda4a0309e34a0cafbb9dd57be61cca7c7ae3de95a285938959cd"
+checksum = "f92811aba99b276b4ee7a6c72d22f6ee8b5de205eb4b8d2609c54c3b67f5ea24"
 dependencies = [
  "android-activity",
  "bitflags",
@@ -3997,9 +3997,9 @@ dependencies = [
 
 [[package]]
 name = "winit-appkit"
-version = "0.31.0-beta.4"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd77d5b64db1abaf4ba11d08c1da69695f9c4fdc3ee19a543479872ef79e05c0"
+checksum = "18e314ba9c98d8cea057d594fc207fe3cfd8690e62a12e47882933b4d6de86ff"
 dependencies = [
  "bitflags",
  "block2 0.6.2",
@@ -4020,9 +4020,9 @@ dependencies = [
 
 [[package]]
 name = "winit-common"
-version = "0.31.0-beta.4"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93ef82b1146fc93e6f60755e851152d708ede1f845eb73e8fdefc3192458ccf5"
+checksum = "b41025a5bc0e9ccfbf5914007803522cd5a1d058c64861ef1837d31a406e61ed"
 dependencies = [
  "block2 0.6.2",
  "dpi",
@@ -4039,9 +4039,9 @@ dependencies = [
 
 [[package]]
 name = "winit-core"
-version = "0.31.0-beta.4"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74158ad0526ab0f1e850b89f63a4513f4fee9178ef72b408bfb37f30a429d62e"
+checksum = "e7b3c1dacf3fe98d1f23dee37818240febd024fb2b4e1f25317f5319ed9630bd"
 dependencies = [
  "bitflags",
  "cursor-icon",
@@ -4054,9 +4054,9 @@ dependencies = [
 
 [[package]]
 name = "winit-orbital"
-version = "0.31.0-beta.4"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "321adbc811d8b15f34f6d6ec49afaff4cbc06c3e807e56de8eda6ec9d3466151"
+checksum = "6379f50261b52ac039577455f9438d1499650af09c9d1f3f8aee51b73a61008a"
 dependencies = [
  "bitflags",
  "dpi",
@@ -4071,9 +4071,9 @@ dependencies = [
 
 [[package]]
 name = "winit-uikit"
-version = "0.31.0-beta.4"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed4addb22374bc174e41143c22608ed125590962157bdcb02415377b41ef1b5a"
+checksum = "1554fea33c5d684b4006d2648510e0e28b84fd9ca2bc3f98532d7270f337c88d"
 dependencies = [
  "bitflags",
  "block2 0.6.2",
@@ -4092,9 +4092,9 @@ dependencies = [
 
 [[package]]
 name = "winit-wayland"
-version = "0.31.0-beta.4"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8352b11bc0d223a37bbbdb55d2250949917c313f3ee07a34da7d614d74fce69e"
+checksum = "f83fab1cac59c6d77f7bcbe5f5ec97d89f5bd9fcf3ad6fea1a05edc161a9328d"
 dependencies = [
  "bitflags",
  "calloop",
@@ -4120,9 +4120,9 @@ dependencies = [
 
 [[package]]
 name = "winit-web"
-version = "0.31.0-beta.4"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c38d83a15b854abe625a3db8144ad9a5094899d9a0bc976b4edc4c233197563"
+checksum = "6e4b899cd77c58dcb7045030b88b37f0c6bbae028f85a535a214b7778249d01f"
 dependencies = [
  "atomic-waker",
  "bitflags",
@@ -4143,9 +4143,9 @@ dependencies = [
 
 [[package]]
 name = "winit-win32"
-version = "0.31.0-beta.4"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf3b2326760dad4a8fe721a8c8a40fd4f7efb338ef468f340794ea1efcd5261e"
+checksum = "7c8924ba3b0511fd806238a77b92f01e634f35639f0a60d2077eb3cf588996da"
 dependencies = [
  "bitflags",
  "cursor-icon",
@@ -4162,9 +4162,9 @@ dependencies = [
 
 [[package]]
 name = "winit-x11"
-version = "0.31.0-beta.4"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eee2be0a6dce77b889b6f9040a349e8c2cea6c0c4257f0b61591d7e0d9a6dfaf"
+checksum = "5c013e4f7f2bea71dac0a2267f0540135fd14311dded46c42d72b14a7d784049"
 dependencies = [
  "bitflags",
  "bytemuck",

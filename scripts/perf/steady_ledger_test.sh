@@ -254,22 +254,38 @@ mkdir -p "$jobs_shared/base/cafe/bin" "$jobs_shared/base/tree/src/scripts/ci" "$
 sed -n 's/^readonly BUILD=//p' "$HERE/steady_ledger.sh" > "$jobs_shared/base/cafe/bin/built"
 cat > "$jobs_shared/base/tree/src/scripts/ci/with_host_lock.sh" <<'LOCK'
 #!/usr/bin/env bash
+if [ "$2" != xargs ]; then
+    shift
+    exec "$@"
+fi
 echo "RUN_JOBS mode=$1 held=${CRANPOSE_HOST_LOCK_HELD:-unset}"
+awk '$3 == "count" { print "screen", $4 }'
 exit 3
 LOCK
 chmod +x "$jobs_shared/base/tree/src/scripts/ci/with_host_lock.sh"
 printf '#!/bin/sh\n' > "$work_dir/fake-bin/valgrind"
 chmod +x "$work_dir/fake-bin/valgrind"
+# An older app knows labels and sends an unknown scenario to the feed.
+app="$jobs_shared/base/cafe/bin/base-steady_frames"
+printf '#!/bin/sh\n# present-images labels\n' > "$app"
+chmod +x "$app"
 actual=0
 output=$(env -u CRANPOSE_HOST_LOCK_HELD PATH="$work_dir/fake-bin:$PATH" STEADY_LEDGER_SHARED="$jobs_shared" \
     bash "$HERE/steady_ledger.sh" --dir "$work_dir/jobs-run" --base-tar "$work_dir/none.tar" cafe 2>&1) ||
     actual=$?
 check "valgrind jobs take the host shared lock" 3 "RUN_JOBS mode=--shared held=unset" "$output" "$actual"
+check "a base counts its labels without mistaking the feed for atlas labels" 3 \
+    "^screen labels-dense-present screen labels-present$" \
+    "$(grep -E '^screen (labels.*|atlas-.*)-present$' <<< "$output" | sort | xargs)" "$actual"
+printf '# atlas-labels\n' >> "$app"
 actual=0
 output=$(env CRANPOSE_HOST_LOCK_HELD=shared PATH="$work_dir/fake-bin:$PATH" STEADY_LEDGER_SHARED="$jobs_shared" \
     bash "$HERE/steady_ledger.sh" --dir "$work_dir/jobs-run" --base-tar "$work_dir/none.tar" cafe 2>&1) ||
     actual=$?
 check "valgrind jobs run inside a caller's shared hold" 3 "RUN_JOBS mode=--shared held=shared" "$output" "$actual"
+check "an app with atlas labels measures every grid size" 3 \
+    "^screen atlas-dense-present screen atlas-labels-present screen atlas-pressure-present$" \
+    "$(grep '^screen atlas-' <<< "$output" | sort | xargs)" "$actual"
 
 # Two lanes measure one base at the same time: one of them runs its jobs, the
 # other takes the rows. A run that dies leaves nothing that the next one reads.
