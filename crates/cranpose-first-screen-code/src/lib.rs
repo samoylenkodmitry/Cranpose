@@ -24,6 +24,7 @@ mod function;
 mod live;
 mod mark;
 mod move_branches;
+mod neighbors;
 mod order_functions;
 mod outline;
 mod request_early;
