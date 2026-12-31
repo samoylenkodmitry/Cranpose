@@ -100,129 +100,13 @@ impl Vacant for RegisteredParent {
     }
 }
 
-const MAX_LOW_PARENTS_LEN: usize = 524_288;
-const INITIAL_LOW_PARENTS_CAP: usize = 64;
-const LARGE_LOW_PARENTS_THRESHOLD: usize = 32 * 1024;
-const LARGE_LOW_PARENTS_GROWTH_DIVISOR: usize = 4;
-const MAX_LOW_GAP: usize = 256;
-
-// Flat array for sequential low node ids with `IdPages` fallback for sparse or
-// high ids, keeping sequential registration a single append with no per-page
-// allocation while releasing all capacity when empty.
-#[derive(Default)]
-struct ParentMap {
-    low: Vec<RegisteredParent>,
-    low_occupied: usize,
-    far: IdPages<RegisteredParent, 256, 32>,
-}
-
-impl ParentMap {
-    fn next_low_cap(old_len: usize, needed: usize) -> usize {
-        let mut cap = if old_len < INITIAL_LOW_PARENTS_CAP {
-            INITIAL_LOW_PARENTS_CAP
-        } else if old_len < LARGE_LOW_PARENTS_THRESHOLD {
-            old_len.saturating_mul(2)
-        } else {
-            old_len.saturating_add(
-                (old_len / LARGE_LOW_PARENTS_GROWTH_DIVISOR).max(INITIAL_LOW_PARENTS_CAP),
-            )
-        };
-        if cap < needed {
-            cap = needed;
-        }
-        cap.min(MAX_LOW_PARENTS_LEN)
-    }
-
-    #[inline]
-    fn insert_held(&mut self, id: usize, value: RegisteredParent) {
-        let len = self.low.len();
-        if id == len && len < self.low.capacity() && id < MAX_LOW_PARENTS_LEN {
-            self.low.push(value);
-            self.low_occupied += 1;
-            return;
-        }
-        self.insert_held_slow(id, value);
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn insert_held_slow(&mut self, id: usize, value: RegisteredParent) {
-        if let Some(slot) = self.low.get_mut(id) {
-            if slot.is_vacant() {
-                self.low_occupied += 1;
-            }
-            *slot = value;
-            return;
-        }
-        let len = self.low.len();
-        if id < MAX_LOW_PARENTS_LEN && id < len.saturating_add(MAX_LOW_GAP) {
-            let needed = id + 1;
-            if needed > self.low.capacity() {
-                let target = Self::next_low_cap(len, needed);
-                self.low.reserve_exact(target.saturating_sub(len));
-            }
-            self.low.resize(needed, RegisteredParent::UNREGISTERED);
-            self.low[id] = value;
-            self.low_occupied += 1;
-            return;
-        }
-        self.far.insert_held(id, value);
-    }
-
-    fn remove(&mut self, id: usize) {
-        if let Some(slot) = self.low.get_mut(id) {
-            if !slot.is_vacant() {
-                *slot = RegisteredParent::UNREGISTERED;
-                self.low_occupied -= 1;
-                if self.low_occupied == 0 {
-                    self.low = Vec::new();
-                } else {
-                    while self.low.last().is_some_and(Vacant::is_vacant) {
-                        self.low.pop();
-                    }
-                }
-            }
-            return;
-        }
-        self.far
-            .update(id, |slot| *slot = RegisteredParent::UNREGISTERED);
-    }
-
-    #[inline]
-    fn entry(&self, id: usize) -> Option<&RegisteredParent> {
-        if let Some(slot) = self.low.get(id) {
-            Some(slot)
-        } else {
-            self.far.entry(id)
-        }
-    }
-
-    #[inline]
-    fn entry_mut(&mut self, id: usize) -> Option<&mut RegisteredParent> {
-        if let Some(slot) = self.low.get_mut(id) {
-            Some(slot)
-        } else {
-            self.far.entry_mut(id)
-        }
-    }
-
-    #[cfg(test)]
-    fn occupied(&self) -> usize {
-        self.low_occupied + self.far.occupied()
-    }
-
-    #[cfg(test)]
-    fn capacity(&self) -> usize {
-        self.low.capacity() + self.far.capacity()
-    }
-}
-
 // The parent of each registered node by node id: ids come from a counter,
-// so sequential ids sit in a contiguous low array and sparse or high ids
-// spill into `IdPages`. The modifier locals and rare >32-bit parent ids sit
-// apart.
+// so the pages hold the nodes of a screen side by side. A page of 256 4-byte
+// parents (1 KiB) and a directory of 32 pages keep page allocations low on
+// large screens while halving retained registry memory. The modifier locals
+// and rare >32-bit parent ids sit apart.
 pub(crate) struct LayoutNodeRegistryState {
-    parents: RefCell<ParentMap>,
+    parents: RefCell<IdPages<RegisteredParent, 256, 32>>,
     overflow_parents: RefCell<HashMap<NodeId, NodeId>>,
     locals: RefCell<Option<Box<dyn ModifierLocalsTable>>>,
     has_locals: std::cell::Cell<bool>,
@@ -307,7 +191,9 @@ impl LayoutNodeRegistryState {
     }
 
     fn unregister(&self, id: NodeId) {
-        self.parents.borrow_mut().remove(id.0);
+        self.parents
+            .borrow_mut()
+            .update(id.0, |slot| *slot = RegisteredParent::UNREGISTERED);
         if self.has_overflow_parents.get() {
             self.remove_overflow_parent(id);
         }
