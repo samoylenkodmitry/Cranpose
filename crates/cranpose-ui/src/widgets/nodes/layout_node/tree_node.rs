@@ -1,6 +1,6 @@
 use std::any::TypeId;
 
-use cranpose_core::{Node, NodeId};
+use cranpose_core::{MemoryApplier, Node, NodeId, TypedNodes};
 use cranpose_foundation::{
     InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
 };
@@ -60,17 +60,66 @@ impl LayoutNode {
     // it made takes them: the registry entry holds the parent from the
     // start, and the node joins the parent's children with no update of it.
     fn mount_under_made_parent(&mut self, parent: NodeId, id: NodeId) {
-        self.parent.set(Some(parent));
+        self.parent.set_some(parent);
+        if self.id.is_none() {
+            let is_plain = !self.modifier_chain.chain().has_node_entries()
+                && !self.modifier_chain.has_rare_state();
+            if is_plain || self.modifier_chain.attach_made_single_text_node() {
+                debug_assert!(
+                    !self.is_bubbling_parent_only(),
+                    "fresh layout node starts with bubbling_parent_only cleared"
+                );
+                self.id.set_some(id);
+                if is_plain {
+                    let caps = self.modifier_capabilities();
+                    debug_assert!(
+                        !caps.intersects(
+                            NodeCapabilities::MODIFIER_LOCALS | NodeCapabilities::SEMANTICS
+                        ),
+                        "packed-only chain carries no modifier locals or semantics"
+                    );
+                    if caps.intersects(NodeCapabilities::DRAW) {
+                        self.set_flag(super::FLAG_SLICES_STALE, true);
+                    }
+                    self.modifier_chain.attach_made_without_nodes();
+                } else {
+                    self.set_flag(super::FLAG_SLICES_STALE, true);
+                }
+                let Some(owner) = crate::thread_state::try_with(|state| {
+                    let stack = state.app_context_stack.borrow();
+                    let context = stack.last()?;
+                    context.layout_node_registry.register_made_plain(id, parent);
+                    if !is_plain {
+                        context.note_render_invalidation();
+                        context.modal_nodes.note_mounted(id);
+                    }
+                    Some(context.id())
+                })
+                .flatten() else {
+                    crate::render_state::require_current_app_context_without_scope(
+                        "layout node registry access",
+                    );
+                };
+                self.owner_context_id.set(Some(owner));
+                return;
+            }
+        }
         self.clear_bubbling_parent_only();
         let context =
             crate::render_state::require_current_app_context("layout node registry access");
-        let invalidations = self.take_node_id_with_context(id, &context, MountInvalidations::Made);
+        self.mount_under_made_parent_slow(id, &context);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn mount_under_made_parent_slow(&mut self, id: NodeId, context: &AppContext) {
+        let invalidations = self.take_node_id_with_context(id, context, MountInvalidations::Made);
         debug_assert!(
             self.modifier_chain.chain().is_attached(),
             "mount_under_made_parent leaves the modifier chain attached"
         );
         if !invalidations.is_empty() {
-            self.dispatch_made_node_invalidations(&context, &invalidations);
+            self.dispatch_made_node_invalidations(context, &invalidations);
         }
         if self
             .modifier_capabilities()
@@ -111,13 +160,6 @@ impl LayoutNode {
                 .intersects(NodeCapabilities::DRAW)
         {
             self.set_flag(super::FLAG_SLICES_STALE, true);
-        }
-        if matches!(mode, MountInvalidations::Made)
-            && previous.is_none()
-            && self.modifier_chain.attach_made_single_text_node()
-        {
-            context.note_render_invalidation();
-            return ModifierInvalidations::new();
         }
         self.modifier_chain
             .move_to_node_on_mount(previous, id, mode)
@@ -186,14 +228,46 @@ impl Node for LayoutNode {
         self.note_children_changed();
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn join_made_children(&mut self, children: &[NodeId]) -> bool {
-        self.children.replace_from_slice(children);
-        self.parts.clear_cache();
+        self.children.set_fresh_from_slice(children);
         let cache = self.parts.cache();
+        if !cache.is_plain_empty() {
+            self.parts.clear_cache();
+        }
         cache.mark_children_dirty();
         cache.mark_needs_measure();
         self.note_semantics_layout_change();
         true
+    }
+
+    fn bind_joined_made_children(&self, children: &[NodeId], applier: &MemoryApplier) {
+        let Some(parent_id) = self.id.get() else {
+            return;
+        };
+        let mut nodes = applier.typed_nodes::<Self>();
+        let _: bool = self.bind_joined_made_children_typed(parent_id, children, &mut nodes);
+    }
+
+    fn bind_joined_made_children_typed(
+        &self,
+        parent_id: NodeId,
+        children: &[NodeId],
+        nodes: &mut TypedNodes<'_, Self>,
+    ) -> bool {
+        if children.is_empty() || Node::is_virtual(self) {
+            return true;
+        }
+        let Ok(mut runtime_state) = self.parts.runtime_state().try_borrow_mut() else {
+            return true;
+        };
+        if runtime_state.bind_fresh_made_children_in(parent_id, children, nodes) {
+            let cache = self.parts.cache();
+            cache.mark_has_children();
+            cache.clear_children_dirty();
+            return true;
+        }
+        false
     }
 
     fn collect_children_into(&self, out: &mut SmallVec<[NodeId; 8]>) {

@@ -398,11 +398,19 @@ pub(super) fn init_single_node_with<E: ModifierNodeElement>(
     let node: std::rc::Rc<RefCell<dyn ModifierNode>> = node;
     let mut header = chain.entries.header().clone_meta();
     header.set_capabilities(capabilities);
-    chain.entries = ChainEntries::OneNode {
-        header,
-        element: EntryElement::InNode(held),
-        node,
-    };
+    let old = std::mem::replace(
+        &mut chain.entries,
+        ChainEntries::OneNode {
+            header,
+            element: EntryElement::InNode(held),
+            node,
+        },
+    );
+    if matches!(old, ChainEntries::Empty(_)) {
+        std::mem::forget(old);
+    } else {
+        drop(old);
+    }
     true
 }
 
@@ -410,6 +418,35 @@ pub(super) fn init_single_slab_node<E: ModifierNodeElement>(
     chain: &mut ModifierNodeChain,
     capabilities: NodeCapabilities,
     slab: SlabNode,
+) -> bool {
+    init_single_slab_with::<E>(chain, capabilities, slab, |slab| {
+        slab.cell()
+            .borrow()
+            .node_state()
+            .set_capabilities(capabilities);
+    })
+}
+
+pub(super) fn init_prepared_single_slab_node<E: ModifierNodeElement>(
+    chain: &mut ModifierNodeChain,
+    capabilities: NodeCapabilities,
+    slab: SlabNode,
+) -> bool {
+    init_single_slab_with::<E>(chain, capabilities, slab, |slab| {
+        debug_assert_eq!(
+            slab.cell().borrow().node_state().capabilities(),
+            capabilities,
+            "prepared slab node must already carry its capabilities"
+        );
+    })
+}
+
+#[inline]
+fn init_single_slab_with<E: ModifierNodeElement>(
+    chain: &mut ModifierNodeChain,
+    capabilities: NodeCapabilities,
+    slab: SlabNode,
+    prepare: impl FnOnce(&SlabNode),
 ) -> bool {
     let ChainEntries::Empty(header) = &chain.entries else {
         return false;
@@ -420,25 +457,19 @@ pub(super) fn init_single_slab_node<E: ModifierNodeElement>(
     let Some(held) = NodeHeld::of::<E>() else {
         return false;
     };
-    slab.cell()
-        .borrow()
-        .node_state()
-        .set_capabilities(capabilities);
-    let mut header = header.clone_meta();
+    prepare(&slab);
+    let mut header = chain.entries.header().clone_meta();
     header.set_capabilities(capabilities);
     let old = std::mem::replace(
         &mut chain.entries,
         ChainEntries::OneSlab { header, held, slab },
     );
-    match old {
-        ChainEntries::Empty(_) => {}
-        other => drop(other),
+    if matches!(old, ChainEntries::Empty(_)) {
+        std::mem::forget(old);
+    } else {
+        drop(old);
     }
     true
-}
-
-fn mark_single_leaf_attached(state: &crate::modifier::NodeState) {
-    state.set_attached(true);
 }
 
 pub(super) fn attach_unattached_single_leaf<N: ModifierNode + 'static>(
@@ -449,10 +480,10 @@ pub(super) fn attach_unattached_single_leaf<N: ModifierNode + 'static>(
     }
     let header = match &mut chain.entries {
         ChainEntries::OneSlab { header, slab, .. } => {
-            if !slab.chunk().visit_node_state(
+            if !slab.chunk().attach_node_state(
                 slab.slot(),
                 TypeId::of::<N>(),
-                mark_single_leaf_attached,
+                crate::modifier::SlabAttachToken::new(),
             ) {
                 return false;
             }

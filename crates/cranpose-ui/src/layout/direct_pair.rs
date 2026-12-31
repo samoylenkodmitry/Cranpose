@@ -354,6 +354,37 @@ impl DirectPair {
         })
     }
 
+    #[inline]
+    pub(in crate::layout) fn try_from_fixed_size_and_padding(
+        padding_index: u8,
+        (width, height): (f32, f32),
+        (pad_h, pad_v): (f32, f32),
+    ) -> Option<Self> {
+        let w_q16 = encode_inset_q16(width)?;
+        let h_q16 = if height.to_bits() == width.to_bits() {
+            w_q16
+        } else {
+            encode_inset_q16(height)?
+        };
+        let p0 = u32::from(w_q16) | (u32::from(h_q16) << 16);
+        let ph_q16 = encode_inset_q16(pad_h)?;
+        let (p1, meta1) = if pad_h.to_bits() == pad_v.to_bits() {
+            (u32::from(ph_q16), KIND_UNIFORM_PADDING | (1 << FLAG_SHIFT))
+        } else {
+            let pv_q16 = encode_inset_q16(pad_v)?;
+            (
+                u32::from(ph_q16) | (u32::from(pv_q16) << 16),
+                KIND_SYMMETRIC_PADDING | (1 << FLAG_SHIFT),
+            )
+        };
+        Some(Self {
+            inner_measured_size: Cell::new(Size::default()),
+            values: [p0, p1],
+            indices: [0, padding_index],
+            meta: [KIND_FIXED_SIZE | MODE_Q16_BIT, meta1],
+        })
+    }
+
     pub(in crate::layout) fn try_from_prepared(
         first: (usize, DirectLayoutKind, &[u32; PLAIN_WORDS_MAX]),
         second: (usize, DirectLayoutKind, &[u32; PLAIN_WORDS_MAX]),

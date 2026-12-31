@@ -7,9 +7,10 @@ use smallvec::SmallVec;
 
 use super::{CoordinatorNodes, DirectLayoutKind, DirectPair, Found};
 use crate::{
+    layout::chain_state::{CHAIN_ALL_DIRECT_BIT, CHAIN_HAS_OFFSET_BIT, CHAIN_USES_CHAIN_BIT},
     modifier::{
         Point,
-        packed::{Packed, PackedOp},
+        packed::{FixedSizeLayout, Packed, PackedOp},
     },
     text_modifier_node::TextSlabHandle,
 };
@@ -19,11 +20,84 @@ fn encode_words<E: PlainElement>(element: &E, dst: &mut [u32; PLAIN_WORDS_MAX]) 
     element.to_words(&mut dst[..E::WORDS]);
 }
 
+#[inline]
+fn try_fill_fixed_size_nodes(
+    dst: &mut CoordinatorNodes,
+    fast: FixedSizeLayout,
+    density: f32,
+) -> bool {
+    use cranpose_ui_graphics::float::{at_least, is_finite_positive};
+    use cranpose_ui_layout::round_to_grid;
+
+    if !is_finite_positive(density) {
+        return false;
+    }
+    let w_px = round_to_grid(fast.width, density);
+    let h_px = if fast.height.to_bits() == fast.width.to_bits() {
+        w_px
+    } else {
+        round_to_grid(fast.height, density)
+    };
+    if !w_px.is_finite() || !h_px.is_finite() {
+        return false;
+    }
+    let (w_px, h_px) = (at_least(w_px, 0.0), at_least(h_px, 0.0));
+    match fast.padding {
+        None => {
+            // Bounds (0b1111) | ENFORCE_INCOMING (1<<4) | PREPARED (1<<5) |
+            // FIXED_WIDTH (1<<6) | FIXED_HEIGHT (1<<7).
+            const FIXED_SIZE_FLAGS: u32 = 0xFF;
+            let (wb, hb) = (w_px.to_bits(), h_px.to_bits());
+            dst.replace_empty(CoordinatorNodes::OneDirect {
+                index: 0,
+                kind: DirectLayoutKind::Size,
+                words: [wb, wb, hb, hb, FIXED_SIZE_FLAGS],
+            });
+            true
+        }
+        Some((padding_index, pad_h, pad_v)) => {
+            let ph_px = round_to_grid(pad_h, density);
+            let pv_px = if pad_v.to_bits() == pad_h.to_bits() {
+                ph_px
+            } else {
+                round_to_grid(pad_v, density)
+            };
+            let Some(pair) = DirectPair::try_from_fixed_size_and_padding(
+                padding_index.get(),
+                (w_px, h_px),
+                (ph_px, pv_px),
+            ) else {
+                return false;
+            };
+            dst.replace_empty(CoordinatorNodes::TwoDirect(pair));
+            true
+        }
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(in crate::layout) fn try_build_packed_nodes(
-    packed: Packed,
+    dst: &mut CoordinatorNodes,
+    packed: &Packed,
     at: PrepareAt,
-) -> Option<(CoordinatorNodes, Point)> {
+) -> Option<(u8, Point)> {
+    if let Some(fast) = packed.fixed_size_or_padding_layout()
+        && try_fill_fixed_size_nodes(dst, fast, at.density)
+    {
+        return Some((
+            CHAIN_USES_CHAIN_BIT | CHAIN_ALL_DIRECT_BIT,
+            Point::default(),
+        ));
+    }
+    try_build_packed_nodes_general(dst, packed, at)
+}
+
+#[inline(never)]
+fn try_build_packed_nodes_general(
+    dst: &mut CoordinatorNodes,
+    packed: &Packed,
+    at: PrepareAt,
+) -> Option<(u8, Point)> {
     let mut slots: [(u16, DirectLayoutKind, [u32; PLAIN_WORDS_MAX]); 2] = [
         (0, DirectLayoutKind::Unsupported, [0; PLAIN_WORDS_MAX]),
         (0, DirectLayoutKind::Unsupported, [0; PLAIN_WORDS_MAX]),
@@ -103,12 +177,23 @@ pub(in crate::layout) fn try_build_packed_nodes(
         }
         _ => return None,
     };
-    Some((nodes, offset))
+    let mut extra_flags = 0u8;
+    if !nodes.is_empty() {
+        extra_flags |= CHAIN_USES_CHAIN_BIT;
+    }
+    if nodes.all_direct() {
+        extra_flags |= CHAIN_ALL_DIRECT_BIT;
+    }
+    if nodes.has_offset() {
+        extra_flags |= CHAIN_HAS_OFFSET_BIT;
+    }
+    dst.replace_empty(nodes);
+    Some((extra_flags, offset))
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(in crate::layout) fn collect_packed_layouts(
-    packed: Packed,
+    packed: &Packed,
     at: PrepareAt,
     layouts: &mut SmallVec<[(usize, Found<'_>); 8]>,
     offset_total: &mut Point,

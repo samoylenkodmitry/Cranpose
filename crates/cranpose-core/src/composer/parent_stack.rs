@@ -134,6 +134,47 @@ impl ParentStack {
         self.frames.last()
     }
 
+    #[inline]
+    pub(crate) fn top_made_parent(&self) -> Option<NodeId> {
+        self.frames
+            .last()
+            .filter(|frame| frame.attach_mode == ParentAttachMode::Made)
+            .map(|frame| frame.id)
+    }
+
+    #[inline]
+    pub(crate) fn record_made_child(&mut self, parent: NodeId, id: NodeId) -> bool {
+        if let Some(frame) = self.frames.last_mut()
+            && frame.id == parent
+            && frame.attach_mode == ParentAttachMode::Made
+        {
+            frame.last_made = Some(id);
+            self.children.push(id);
+            return true;
+        }
+        false
+    }
+
+    #[inline]
+    pub(crate) fn try_push_made(&mut self, id: NodeId) -> bool {
+        let made = self
+            .frames
+            .last_mut()
+            .is_some_and(|frame| frame.last_made.take() == Some(id));
+        if made {
+            let composed_start = self.children.len();
+            self.frames.push(ParentFrame {
+                id,
+                held_start: composed_start,
+                composed_start,
+                attach_mode: ParentAttachMode::Made,
+                synthetic_root: false,
+                last_made: None,
+            });
+        }
+        made
+    }
+
     pub(crate) fn top_mut(&mut self) -> Option<TopFrame<'_>> {
         let frame = self.frames.last_mut()?;
         Some(TopFrame {

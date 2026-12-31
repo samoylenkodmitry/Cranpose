@@ -164,20 +164,46 @@ impl Modifier {
         Self { kind }
     }
 
-    #[inline(never)]
-    pub(super) fn push_raw_words<const N: usize>(mut self, code: u32, words: [u32; N]) -> Self {
-        match &mut self.kind {
-            ModifierKind::Empty => {
-                self.kind = ModifierKind::Packed(Packed::from_small_words(code, words));
-                return self;
-            }
-            ModifierKind::Packed(packed) => {
+    #[inline]
+    pub(crate) fn has_provided_locals(&self) -> bool {
+        matches!(self.kind, ModifierKind::Shared(_) | ModifierKind::Many(_))
+    }
+
+    #[inline]
+    pub(crate) fn is_trivial_to_drop(&self) -> bool {
+        const { assert!(!std::mem::needs_drop::<Packed>(), "Packed has no drop glue") };
+        matches!(self.kind, ModifierKind::Empty | ModifierKind::Packed(_))
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(super) fn push_raw_words<const N: usize>(self, code: u32, words: [u32; N]) -> Self {
+        match self.kind {
+            ModifierKind::Empty => Self {
+                kind: ModifierKind::Packed(Packed::from_small_words(code, words)),
+            },
+            ModifierKind::Packed(mut packed) => {
                 if packed.try_push_small(code, words) {
-                    return self;
+                    Self {
+                        kind: ModifierKind::Packed(packed),
+                    }
+                } else {
+                    Self::push_raw_words_spill(
+                        Self {
+                            kind: ModifierKind::Packed(packed),
+                        },
+                        code,
+                        words,
+                    )
                 }
             }
-            ModifierKind::Shared(_) | ModifierKind::Many(_) => {}
+            kind => Self::push_raw_words_spill(Self { kind }, code, words),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_raw_words_spill<const N: usize>(self, code: u32, words: [u32; N]) -> Self {
         self.then(Self {
             kind: ModifierKind::Packed(Packed::from_small_words(code, words)),
         })

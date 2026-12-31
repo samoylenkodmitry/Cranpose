@@ -370,13 +370,16 @@ impl TextService {
             .intern(text, |hashed| self.plain_hashed(hashed))
     }
 
-    pub(crate) fn plain_string_initial(&self, text: String) -> AnnotatedString {
-        if !text.is_empty()
-            && text.len() <= SHORT_PLAIN_MAX_BYTES
-            && text.is_ascii()
-            && !text.as_bytes().contains(&0)
+    pub(crate) fn plain_string_initial(&self, mut text: String) -> AnnotatedString {
+        let bytes = text.as_bytes();
+        if !bytes.is_empty()
+            && bytes.len() <= SHORT_PLAIN_MAX_BYTES
+            && bytes.iter().all(|&b| b.wrapping_sub(1) < 0x7F)
         {
             return self.plain_text_initial(&text);
+        }
+        if text.capacity() - text.len() > crate::widgets::text::SPARE_ROOM_KEPT {
+            text.shrink_to_fit();
         }
         self.plain_string(text)
     }

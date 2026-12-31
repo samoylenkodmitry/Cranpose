@@ -1,8 +1,8 @@
 #[cfg(test)]
 use super::super::payload_make;
 use super::super::{
-    GroupKeySeed, PayloadAnchor, PayloadInit, PayloadKind, PayloadSlabs, PayloadValue,
-    SlotWriteSession, ValueSlotId, payload_make_owned,
+    GroupKeySeed, PayloadAnchor, PayloadInit, PayloadKind, PayloadRecord, PayloadSlabs,
+    PayloadValue, SlotWriteSession, ValueSlotId, payload_make_owned,
 };
 use crate::{Key, Owned};
 
@@ -32,7 +32,7 @@ impl SlotWriteSession<'_> {
         (
             slot,
             record_index,
-            self.table.value_at_mut(slot, record_index),
+            self.table.value_at_mut_known(slot, record_index),
         )
     }
 
@@ -80,22 +80,63 @@ impl SlotWriteSession<'_> {
         // its payloads. This is what the general path below does in that
         // case, reading each record once.
         if let Some(frame) = self.state.group_stack.last_mut()
-            && let Some(group) = self.table.groups.get(frame.group_index)
+            && let Some(group) = self.table.groups.get_mut(frame.group_index)
             && group.anchor == frame.group_anchor
-            && frame.payload_cursor < group.payload_len as usize
         {
-            let record_index = group.payload_start as usize + frame.payload_cursor;
-            let storage_id = self.table.storage_id();
-            if let Some(payload) = self.table.payloads.get_mut(record_index)
-                && init.matches(payload)
+            let cursor = frame.payload_cursor;
+            let len = group.payload_len as usize;
+            if cursor < len {
+                let record_index = group.payload_start as usize + cursor;
+                let storage_id = self.table.storage_id();
+                if let Some(payload) = self.table.payloads.get_mut(record_index)
+                    && init.matches(payload)
+                {
+                    payload.set_kind(kind);
+                    let anchor = payload.anchor();
+                    frame.advance_payload_cursor();
+                    return (
+                        ValueSlotId::new_for_table(anchor, storage_id),
+                        Some(record_index),
+                    );
+                }
+            } else if cursor == len
+                && len < u32::MAX as usize
+                && self.table.payload_anchors.can_allocate()
             {
-                payload.set_kind(kind);
-                let anchor = payload.anchor();
-                frame.advance_payload_cursor();
-                return (
-                    ValueSlotId::new_for_table(anchor, storage_id),
-                    Some(record_index),
-                );
+                let record_index = self.table.payloads.raw_len();
+                let at_end = (len == 0 && record_index < u32::MAX as usize)
+                    || group.payload_start as usize + len == record_index;
+                if at_end {
+                    let value = init.make_value(self.table.payloads.slabs_mut());
+                    if let Some(anchor) = self
+                        .table
+                        .payload_anchors
+                        .try_allocate_active(frame.group_anchor, len)
+                    {
+                        self.table.payloads.push_at_end(PayloadRecord::new(
+                            anchor,
+                            init.payload_type,
+                            init.source,
+                            kind,
+                            value,
+                        ));
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "record_index and len are bounded below u32::MAX above"
+                        )]
+                        {
+                            if len == 0 {
+                                group.payload_start = record_index as u32;
+                            }
+                            group.payload_len = (len as u32) + 1;
+                        }
+                        frame.advance_payload_cursor();
+                        return (
+                            ValueSlotId::new_for_table(anchor, self.table.storage_id()),
+                            Some(record_index),
+                        );
+                    }
+                }
             }
         }
         let Some((group_anchor, group_index, payload_cursor)) = self.live_value_slot_frame() else {

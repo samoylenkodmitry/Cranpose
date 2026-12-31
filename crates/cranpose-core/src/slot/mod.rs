@@ -47,12 +47,12 @@ pub(crate) use detach::{
     PendingNodeDisposal, dispose_fresh_subtree_roots, dispose_pending_node_now,
     dispose_remaining_roots,
 };
-use groups::{DetachedGroup, ExplicitKeyMap, GroupRecord, GroupSideData};
+use groups::{DetachedGroup, ExplicitKeyMap, GroupRecord, GroupSideData, LARGE_NODE_LEN_SENTINEL};
 pub(crate) use lifecycle::{DeferredDrop, SlotLifecycleCoordinator};
 pub(crate) use movable::{
     MOVABLE_PLACEHOLDER_STATIC_KEY, MOVABLE_STATIC_KEY, MovableAttachment, MovableIndex,
 };
-pub(crate) use payload::{PayloadInit, payload_make, payload_make_owned};
+pub(crate) use payload::{PayloadInit, payload_make, payload_make_owned, payload_make_slab};
 #[cfg(any(test, debug_assertions))]
 pub(crate) use payload_anchors::PayloadAnchorLifecycle;
 pub(crate) use payload_anchors::PayloadAnchorRegistry;
@@ -68,7 +68,9 @@ pub(crate) use types::{
     FinishGroupResult, GroupKey, GroupKeySeed, GroupStart, GroupStartKind, NodeLifecycle,
     NodeSlotUpdate, PayloadAnchor, PayloadKind, RootNodeIds, SlotPassMode, ValueSlotId,
 };
-use types::{NodeRecord, PayloadRecord, PayloadType};
+use types::{
+    NODE_RECORD_CHILD_GROUPS_SPILL, NODE_SOURCE_SPILL_ID, NodeRecord, PayloadRecord, PayloadType,
+};
 #[cfg(any(test, debug_assertions))]
 pub(crate) use validate::SlotInvariantError;
 #[cfg(test)]

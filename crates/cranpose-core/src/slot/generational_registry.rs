@@ -123,8 +123,8 @@ impl<S: RegistryState> GenerationalRegistryStorage<S> {
             state.is_active(),
             "insert_fresh_active requires active state"
         );
-        let previous = self.insert_slot(id, generation, state);
-        debug_assert!(previous.is_none(), "fresh anchor slot must be vacant");
+        self.states
+            .insert_fresh(id, GenerationalSlot { generation, state });
         self.active_count += 1;
     }
 

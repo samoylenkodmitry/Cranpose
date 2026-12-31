@@ -7,43 +7,35 @@ use super::{
     AppContext, AppContextId, current_app_context, require_current_app_context, with_render_state,
 };
 
+#[inline]
 pub(super) fn active_app_context_fast() -> Option<Rc<AppContext>> {
-    crate::thread_state::with(|state| {
-        if let Some(last) = state.app_context_stack.borrow().last()
-            && let Some(context) = last.upgrade()
-        {
-            return Some(context);
-        }
-        prune_app_context_stack(state)
-    })
+    crate::thread_state::with(|state| state.app_context_stack.borrow().last().cloned())
 }
 
 #[cold]
 #[inline(never)]
-pub(super) fn require_current_app_context_without_scope(operation: &str) -> Rc<AppContext> {
+pub(crate) fn require_current_app_context_without_scope(operation: &str) -> ! {
     panic!("{operation} requires an active AppContext")
-}
-
-fn intern_scale_density_id(
-    density_bits: u32,
-    font_scale: crate::font_scale::FontScaleCurve,
-) -> u16 {
-    crate::density::intern_density(crate::density::Density::with_curve(
-        f32::from_bits(density_bits),
-        font_scale,
-    ))
 }
 
 pub(super) fn publish_active_app_context(context: &AppContext) {
     let density_bits = context.state.density_bits.get();
     let font_scale = context.state.font_scale.get();
-    let density_id = intern_scale_density_id(density_bits, font_scale);
+    let density = crate::density::Density::with_curve(f32::from_bits(density_bits), font_scale);
+    let density_id = crate::density::intern_density(density);
+    let default_env = crate::widgets::layout::LayoutEnvironment::from_parts(
+        density.density(),
+        density_id,
+        crate::layout_direction::LayoutDirection::Ltr,
+    );
     crate::thread_state::cells(|cells| {
         cells.active_app_context_id.set(context.id.0.get());
         cells.active_density_id.set(density_id);
         cells.active_density_bits.set(density_bits);
         cells.active_font_scale_curve.set(font_scale);
         cells.active_text_stamp.set(context.state.text_stamp.get());
+        cells.active_default_layout_env.set(default_env);
+        cells.cached_layout_env_stack_id.set(u64::MAX);
         cells
             .active_host_scale_epoch
             .set(cells.active_host_scale_epoch.get().wrapping_add(1));
@@ -57,17 +49,17 @@ fn clear_active_app_context_cells() {
             .active_density_id
             .set(crate::density::DEFAULT_DENSITY_ID);
         cells
+            .active_default_layout_env
+            .set(crate::widgets::layout::LayoutEnvironment::DEFAULT);
+        cells.cached_layout_env_stack_id.set(u64::MAX);
+        cells
             .active_host_scale_epoch
             .set(cells.active_host_scale_epoch.get().wrapping_add(1));
     });
 }
 
 pub(super) fn sync_active_app_context(state: &crate::thread_state::UiThreadState) {
-    let top = {
-        let stack = state.app_context_stack.borrow();
-        stack.last().and_then(std::rc::Weak::upgrade)
-    };
-    let live = top.or_else(|| prune_app_context_stack(state));
+    let live = state.app_context_stack.borrow().last().cloned();
     if let Some(context) = live {
         publish_active_app_context(&context);
     } else {
@@ -80,7 +72,7 @@ pub(super) fn push_active_app_context(context: &Rc<AppContext>) {
         state
             .app_context_stack
             .borrow_mut()
-            .push(Rc::downgrade(context));
+            .push(Rc::clone(context));
     });
     publish_active_app_context(context);
 }
@@ -245,12 +237,20 @@ fn apply_scale(state: &super::RenderState) {
     state.layout_invalidated.set(true);
     let density_bits = state.density_bits.get();
     let font_scale = state.font_scale.get();
-    let density_id = intern_scale_density_id(density_bits, font_scale);
+    let density = crate::density::Density::with_curve(f32::from_bits(density_bits), font_scale);
+    let density_id = crate::density::intern_density(density);
+    let default_env = crate::widgets::layout::LayoutEnvironment::from_parts(
+        density.density(),
+        density_id,
+        crate::layout_direction::LayoutDirection::Ltr,
+    );
     crate::thread_state::cells(|cells| {
         cells.active_density_id.set(density_id);
         cells.active_density_bits.set(density_bits);
         cells.active_font_scale_curve.set(font_scale);
         cells.active_text_stamp.set(state.text_stamp.get());
+        cells.active_default_layout_env.set(default_env);
+        cells.cached_layout_env_stack_id.set(u64::MAX);
         cells
             .active_host_scale_epoch
             .set(cells.active_host_scale_epoch.get().wrapping_add(1));
@@ -304,21 +304,6 @@ pub(crate) fn current_host_density() -> Option<(f32, crate::font_scale::FontScal
             context.state.font_scale.get(),
         )
     })
-}
-
-#[cold]
-#[inline(never)]
-pub(super) fn prune_app_context_stack(
-    state: &crate::thread_state::UiThreadState,
-) -> Option<Rc<AppContext>> {
-    let mut stack = state.app_context_stack.borrow_mut();
-    while let Some(context) = stack.last() {
-        if let Some(context) = context.upgrade() {
-            return Some(context);
-        }
-        stack.pop();
-    }
-    None
 }
 
 // The stamp of the fonts, the density and the font scale in force.

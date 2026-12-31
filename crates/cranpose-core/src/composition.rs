@@ -538,7 +538,7 @@ impl<A: Applier + 'static> Composition<A> {
             runtime_handle.clone(),
             self.root,
         );
-        composer.parent_stack().clear();
+        composer.clear_parent_stack();
         let (root, side_effects, requested_root_render, outcome) =
             match composer.install(|composer| {
                 let ((), outcome) = composer.try_with_slot_host_pass(

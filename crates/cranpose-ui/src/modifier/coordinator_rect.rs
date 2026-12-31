@@ -82,17 +82,16 @@ pub(crate) enum CompactCoordinatorRect {
     },
 }
 
+#[inline]
 pub(crate) fn encode_inset_q16(value: f32) -> Option<u16> {
     let bits = value.to_bits();
     if bits == 0 {
         return Some(0);
     }
-    if bits >> 31 != 0 {
-        return None;
-    }
-    let exp = (bits >> 23) & 0xff;
-    // Exact multiples of 2^-4 (0.0625) in [2^-4, 4095.9375] have biased exponent 123..=138.
-    if !(123..=138).contains(&exp) {
+    let exp = bits >> 23;
+    // Non-negative exact multiples of 2^-4 (0.0625) in [2^-4, 4095.9375] have
+    // sign bit 0 and biased exponent 123..=138.
+    if exp.wrapping_sub(123) > 15 {
         return None;
     }
     let sig = (bits & 0x7f_ffff) | 0x80_0000;
@@ -100,7 +99,11 @@ pub(crate) fn encode_inset_q16(value: f32) -> Option<u16> {
     if sig & ((1_u32 << shift) - 1) != 0 {
         return None;
     }
-    u16::try_from(sig >> shift).ok()
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "sig < 2^24 and shift >= 8, so sig >> shift fits in u16"
+    )]
+    Some((sig >> shift) as u16)
 }
 
 #[inline]

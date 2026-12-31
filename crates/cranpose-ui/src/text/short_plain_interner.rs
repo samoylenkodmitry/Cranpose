@@ -36,12 +36,21 @@ struct InternBucket {
 }
 
 impl InternBucket {
+    #[inline]
     fn find(&self, tag: Tag, text: &str) -> Option<&Arc<RenderString>> {
-        let mut held = self.held.iter().zip(self.tags);
-        held.find_map(|(held, its_tag)| {
-            let shared = held.as_ref().filter(|_| its_tag == Some(tag))?;
-            (shared.text() == text).then_some(shared)
-        })
+        if self.tags[0] == Some(tag)
+            && let Some(shared) = &self.held[0]
+            && shared.text() == text
+        {
+            return Some(shared);
+        }
+        if self.tags[1] == Some(tag)
+            && let Some(shared) = &self.held[1]
+            && shared.text() == text
+        {
+            return Some(shared);
+        }
+        None
     }
 
     fn is_full(&self) -> bool {

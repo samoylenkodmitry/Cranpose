@@ -189,7 +189,9 @@ impl NodeSourceInterner {
         reason = "the shift leaves log2(slots) bits, fewer than usize holds"
     )]
     fn home(key: Key, slots: usize) -> usize {
-        (key.0.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (u64::BITS - slots.trailing_zeros())) as usize
+        ((key.0.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (u64::BITS - slots.trailing_zeros()))
+            as usize)
+            & (slots - 1)
     }
 
     #[inline]

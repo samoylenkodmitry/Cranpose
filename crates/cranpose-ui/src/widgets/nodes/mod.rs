@@ -17,7 +17,9 @@ pub use cranpose_ui_layout::IntrinsicKind;
 pub(crate) use layout_cells::LayoutCells;
 pub(crate) use layout_dirt::LayoutDirt;
 pub use layout_node::LayoutNode;
-pub(crate) use layout_node_registry::LayoutNodeRegistryState;
+pub(crate) use layout_node_registry::{
+    LayoutNodeRegistryState, ModifierLocalsTable, register_locals_table_factory,
+};
 pub(crate) use layout_parts::LayoutParts;
 pub use layout_state::LayoutState;
 pub(crate) use layout_state::{ChildPlacement, PlacementPass};

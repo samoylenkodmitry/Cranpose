@@ -35,7 +35,7 @@ mod semantics_details;
 mod semantics_labels;
 mod semantics_tree;
 mod semantics_update;
-mod subcompose_measure;
+pub(crate) mod subcompose_measure;
 mod unplaced_nodes;
 
 use std::{cell::RefCell, mem::size_of, rc::Rc};
@@ -817,7 +817,7 @@ impl LayoutBuilderState {
         f(&mut applier)
     }
 
-    fn measure_subcompose_node(
+    pub(super) fn measure_subcompose_node(
         self: &Rc<Self>,
         node_id: NodeId,
         constraints: Constraints,
@@ -931,7 +931,7 @@ impl LayoutBuilderState {
         if let Some(measured) = self.measure_layout_node(node_id, constraints, query)? {
             return Ok(measured);
         }
-        self.measure_subcompose_node(node_id, constraints)
+        subcompose_measure::measure_if_registered(self, node_id, constraints)
     }
 
     #[inline(never)]

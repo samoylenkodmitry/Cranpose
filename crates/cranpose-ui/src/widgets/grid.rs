@@ -334,7 +334,7 @@ where
     let policy = GridMeasurePolicy {
         config,
         layout_direction: environment.direction,
-        density: environment.density.density(),
+        density: environment.density_px(),
     };
     compose_layout(modifier, &policy, environment, content)
 }

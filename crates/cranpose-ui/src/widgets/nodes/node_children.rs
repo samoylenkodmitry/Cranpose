@@ -5,9 +5,49 @@ use std::{fmt, iter::FusedIterator};
 use cranpose_core::NodeId;
 use smallvec::SmallVec;
 
+#[cold]
+#[inline(never)]
+fn child_id_overflow() -> ! {
+    panic!("child node id exceeds 32-bit packed range")
+}
+
 #[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the branch bounds id.0 to 32-bit u32 range"
+)]
 fn pack_child(id: NodeId) -> u32 {
-    u32::try_from(id.0).expect("child node id exceeds 32-bit packed range")
+    if id.0 <= u32::MAX as usize {
+        id.0 as u32
+    } else {
+        child_id_overflow()
+    }
+}
+
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the combined OR check bounds both ids to 32-bit u32 range"
+)]
+fn pack_two_children(a: NodeId, b: NodeId) -> [u32; 2] {
+    if (a.0 | b.0) <= u32::MAX as usize {
+        [a.0 as u32, b.0 as u32]
+    } else {
+        child_id_overflow()
+    }
+}
+
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the combined OR check bounds all three ids to 32-bit u32 range"
+)]
+fn pack_three_children(a: NodeId, b: NodeId, c: NodeId) -> [u32; 3] {
+    if (a.0 | b.0 | c.0) <= u32::MAX as usize {
+        [a.0 as u32, b.0 as u32, c.0 as u32]
+    } else {
+        child_id_overflow()
+    }
 }
 
 #[inline]
@@ -308,6 +348,36 @@ impl NodeChildren {
             Self::Many(ids) => ids.clear(),
             _ => *self = Self::Empty,
         }
+    }
+
+    #[inline]
+    pub(crate) fn set_fresh_from_slice(&mut self, children: &[NodeId]) {
+        if matches!(self, Self::Empty) {
+            let next = match children {
+                [] => return,
+                &[a] => Self::One(pack_child(a)),
+                &[a, b] => Self::Two(pack_two_children(a, b)),
+                &[a, b, c] => Self::Three(pack_three_children(a, b, c)),
+                _ => {
+                    self.set_fresh_from_slice_slow(children);
+                    return;
+                }
+            };
+            std::mem::forget(std::mem::replace(self, next));
+            return;
+        }
+        self.set_fresh_from_slice_slow(children);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_fresh_from_slice_slow(&mut self, children: &[NodeId]) {
+        if matches!(self, Self::Empty) {
+            let next = Self::Many(Box::new(children.iter().copied().map(pack_child).collect()));
+            std::mem::forget(std::mem::replace(self, next));
+            return;
+        }
+        self.replace_from_slice(children);
     }
 
     pub(crate) fn replace_from_slice(&mut self, children: &[NodeId]) {

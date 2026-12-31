@@ -2,7 +2,7 @@
 //! locals, through which a modifier chain resolves the locals its ancestors
 //! provide.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::OnceLock};
 
 use cranpose_core::{
     NodeId,
@@ -14,9 +14,21 @@ use cranpose_core::{
 use cranpose_foundation::NodeCapabilities;
 
 use super::LayoutNode;
-use crate::modifier::{
-    ModifierLocalSource, ModifierLocalToken, ModifierLocalsHandle, ResolvedModifierLocal,
-};
+use crate::modifier::{ModifierLocalToken, ModifierLocalsHandle, ResolvedModifierLocal};
+
+pub(crate) trait ModifierLocalsTable {
+    fn insert(&mut self, id: NodeId, locals: ModifierLocalsHandle);
+    fn remove_is_empty(&mut self, id: NodeId) -> bool;
+    fn resolve(&self, id: NodeId, token: &ModifierLocalToken) -> Option<ResolvedModifierLocal>;
+}
+
+type NewLocalsTableFn = fn() -> Box<dyn ModifierLocalsTable>;
+
+static NEW_LOCALS_TABLE: OnceLock<NewLocalsTableFn> = OnceLock::new();
+
+pub(crate) fn register_locals_table_factory(factory: NewLocalsTableFn) {
+    NEW_LOCALS_TABLE.get_or_init(|| factory);
+}
 
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,14 +54,23 @@ impl RegisteredParent {
     const OVERFLOW: Self = Self(u32::MAX);
 
     #[inline]
+    fn of_node(id: NodeId) -> Option<Self> {
+        if id.0 < (Self::OVERFLOW.0 - 2) as usize {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "id.0 is bounded below u32::MAX - 2"
+            )]
+            Some(Self((id.0 as u32) + 2))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
     fn of(parent: Option<NodeId>) -> Option<Self> {
         match parent {
             None => Some(Self::ROOT),
-            Some(id) => u32::try_from(id.0)
-                .ok()
-                .and_then(|raw| raw.checked_add(2))
-                .filter(|&encoded| encoded != Self::OVERFLOW.0)
-                .map(Self),
+            Some(id) => Self::of_node(id),
         }
     }
 
@@ -79,15 +100,131 @@ impl Vacant for RegisteredParent {
     }
 }
 
+const MAX_LOW_PARENTS_LEN: usize = 524_288;
+const INITIAL_LOW_PARENTS_CAP: usize = 64;
+const LARGE_LOW_PARENTS_THRESHOLD: usize = 32 * 1024;
+const LARGE_LOW_PARENTS_GROWTH_DIVISOR: usize = 4;
+const MAX_LOW_GAP: usize = 256;
+
+// Flat array for sequential low node ids with `IdPages` fallback for sparse or
+// high ids, keeping sequential registration a single append with no per-page
+// allocation while releasing all capacity when empty.
+#[derive(Default)]
+struct ParentMap {
+    low: Vec<RegisteredParent>,
+    low_occupied: usize,
+    far: IdPages<RegisteredParent, 256, 32>,
+}
+
+impl ParentMap {
+    fn next_low_cap(old_len: usize, needed: usize) -> usize {
+        let mut cap = if old_len < INITIAL_LOW_PARENTS_CAP {
+            INITIAL_LOW_PARENTS_CAP
+        } else if old_len < LARGE_LOW_PARENTS_THRESHOLD {
+            old_len.saturating_mul(2)
+        } else {
+            old_len.saturating_add(
+                (old_len / LARGE_LOW_PARENTS_GROWTH_DIVISOR).max(INITIAL_LOW_PARENTS_CAP),
+            )
+        };
+        if cap < needed {
+            cap = needed;
+        }
+        cap.min(MAX_LOW_PARENTS_LEN)
+    }
+
+    #[inline]
+    fn insert_held(&mut self, id: usize, value: RegisteredParent) {
+        let len = self.low.len();
+        if id == len && len < self.low.capacity() && id < MAX_LOW_PARENTS_LEN {
+            self.low.push(value);
+            self.low_occupied += 1;
+            return;
+        }
+        self.insert_held_slow(id, value);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn insert_held_slow(&mut self, id: usize, value: RegisteredParent) {
+        if let Some(slot) = self.low.get_mut(id) {
+            if slot.is_vacant() {
+                self.low_occupied += 1;
+            }
+            *slot = value;
+            return;
+        }
+        let len = self.low.len();
+        if id < MAX_LOW_PARENTS_LEN && id < len.saturating_add(MAX_LOW_GAP) {
+            let needed = id + 1;
+            if needed > self.low.capacity() {
+                let target = Self::next_low_cap(len, needed);
+                self.low.reserve_exact(target.saturating_sub(len));
+            }
+            self.low.resize(needed, RegisteredParent::UNREGISTERED);
+            self.low[id] = value;
+            self.low_occupied += 1;
+            return;
+        }
+        self.far.insert_held(id, value);
+    }
+
+    fn remove(&mut self, id: usize) {
+        if let Some(slot) = self.low.get_mut(id) {
+            if !slot.is_vacant() {
+                *slot = RegisteredParent::UNREGISTERED;
+                self.low_occupied -= 1;
+                if self.low_occupied == 0 {
+                    self.low = Vec::new();
+                } else {
+                    while self.low.last().is_some_and(Vacant::is_vacant) {
+                        self.low.pop();
+                    }
+                }
+            }
+            return;
+        }
+        self.far
+            .update(id, |slot| *slot = RegisteredParent::UNREGISTERED);
+    }
+
+    #[inline]
+    fn entry(&self, id: usize) -> Option<&RegisteredParent> {
+        if let Some(slot) = self.low.get(id) {
+            Some(slot)
+        } else {
+            self.far.entry(id)
+        }
+    }
+
+    #[inline]
+    fn entry_mut(&mut self, id: usize) -> Option<&mut RegisteredParent> {
+        if let Some(slot) = self.low.get_mut(id) {
+            Some(slot)
+        } else {
+            self.far.entry_mut(id)
+        }
+    }
+
+    #[cfg(test)]
+    fn occupied(&self) -> usize {
+        self.low_occupied + self.far.occupied()
+    }
+
+    #[cfg(test)]
+    fn capacity(&self) -> usize {
+        self.low.capacity() + self.far.capacity()
+    }
+}
+
 // The parent of each registered node by node id: ids come from a counter,
-// so the pages hold the nodes of a screen side by side. A page of 256 4-byte
-// parents (1 KiB) and a directory of 32 pages keep page allocations low on
-// large screens while halving retained registry memory. The modifier locals
-// and rare >32-bit parent ids sit apart.
+// so sequential ids sit in a contiguous low array and sparse or high ids
+// spill into `IdPages`. The modifier locals and rare >32-bit parent ids sit
+// apart.
 pub(crate) struct LayoutNodeRegistryState {
-    parents: RefCell<IdPages<RegisteredParent, 256, 32>>,
+    parents: RefCell<ParentMap>,
     overflow_parents: RefCell<HashMap<NodeId, NodeId>>,
-    locals: RefCell<HashMap<NodeId, ModifierLocalsHandle>>,
+    locals: RefCell<Option<Box<dyn ModifierLocalsTable>>>,
     has_locals: std::cell::Cell<bool>,
     has_overflow_parents: std::cell::Cell<bool>,
 }
@@ -97,7 +234,7 @@ impl LayoutNodeRegistryState {
         Self {
             parents: RefCell::default(),
             overflow_parents: RefCell::default(),
-            locals: RefCell::default(),
+            locals: RefCell::new(None),
             has_locals: std::cell::Cell::new(false),
             has_overflow_parents: std::cell::Cell::new(false),
         }
@@ -134,32 +271,59 @@ impl LayoutNodeRegistryState {
         }
     }
 
-    pub(crate) fn register(&self, id: NodeId, node: &LayoutNode) {
-        let encoded = self.encode_parent(id, node.parent());
+    fn store_parent(&self, id: NodeId, parent: Option<NodeId>) {
+        let encoded = self.encode_parent(id, parent);
         self.parents.borrow_mut().insert_held(id.0, encoded);
+    }
+
+    pub(crate) fn register(&self, id: NodeId, node: &LayoutNode) {
+        self.store_parent(id, node.parent());
         let capabilities = node.modifier_child_capabilities();
         if self.has_locals.get() || capabilities.contains(NodeCapabilities::MODIFIER_LOCALS) {
             self.keep_locals(id, capabilities, node.modifier_locals_handle());
         }
     }
 
+    // Registers a freshly made node under `parent` whose chain holds no
+    // modifier locals, skipping re-reading `node.parent()` and capabilities.
+    #[inline]
+    pub(crate) fn register_made_plain(&self, id: NodeId, parent: NodeId) {
+        if !self.has_overflow_parents.get()
+            && let Some(encoded) = RegisteredParent::of_node(parent)
+        {
+            self.parents.borrow_mut().insert_held(id.0, encoded);
+        } else {
+            self.register_made_plain_overflow(id, parent);
+        }
+        if self.has_locals.get() {
+            self.keep_locals(id, NodeCapabilities::empty(), None);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn register_made_plain_overflow(&self, id: NodeId, parent: NodeId) {
+        self.store_parent(id, Some(parent));
+    }
+
     fn unregister(&self, id: NodeId) {
-        self.parents
-            .borrow_mut()
-            .update(id.0, |slot| *slot = RegisteredParent::UNREGISTERED);
+        self.parents.borrow_mut().remove(id.0);
         if self.has_overflow_parents.get() {
             self.remove_overflow_parent(id);
         }
         if self.has_locals.get() {
             let mut kept = self.locals.borrow_mut();
-            kept.remove(&id);
-            if kept.is_empty() {
+            if let Some(table) = kept.as_deref_mut()
+                && table.remove_is_empty(id)
+            {
                 self.has_locals.set(false);
             }
         }
     }
 
     // Keeps the modifier locals of node `id` while its chain holds some.
+    #[cold]
+    #[inline(never)]
     fn keep_locals(
         &self,
         id: NodeId,
@@ -170,13 +334,17 @@ impl LayoutNodeRegistryState {
             modifier_locals.filter(|_| capabilities.contains(NodeCapabilities::MODIFIER_LOCALS));
         match held {
             Some(locals) => {
-                self.locals.borrow_mut().insert(id, locals);
-                self.has_locals.set(true);
+                if let Some(factory) = NEW_LOCALS_TABLE.get() {
+                    let mut kept = self.locals.borrow_mut();
+                    kept.get_or_insert_with(factory).insert(id, locals);
+                    self.has_locals.set(true);
+                }
             }
             None if self.has_locals.get() => {
                 let mut kept = self.locals.borrow_mut();
-                kept.remove(&id);
-                if kept.is_empty() {
+                if let Some(table) = kept.as_deref_mut()
+                    && table.remove_is_empty(id)
+                {
                     self.has_locals.set(false);
                 }
             }
@@ -225,10 +393,11 @@ impl LayoutNodeRegistryState {
         }
         let mut current = start;
         while let Some(node) = current {
-            let locals = self.locals.borrow().get(&node).cloned();
-            let resolved = locals
-                .and_then(|locals| locals.borrow().resolve(token))
-                .map(|value| value.with_source(ModifierLocalSource::Ancestor));
+            let resolved = self
+                .locals
+                .borrow()
+                .as_deref()
+                .and_then(|table| table.resolve(node, token));
             if resolved.is_some() {
                 return resolved;
             }

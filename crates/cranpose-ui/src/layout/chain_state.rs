@@ -128,7 +128,34 @@ impl ChainState {
             flags &= !CHAIN_INNER_ZERO_BIT;
         }
         self.flags.set(flags);
-        if !inputs.uses_chain {
+        if !inputs.uses_chain && (flags & CHAIN_INNER_RARE_BIT) != 0 {
+            self.clear_rare_inner_size();
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(super) fn set_fresh_synced(&mut self, revision: u32, density_id: u16, extra_flags: u8) {
+        self.revision = if revision == 0 || revision == REVISION_OVERFLOW {
+            REVISION_OVERFLOW
+        } else {
+            revision
+        };
+        self.density_id = density_id;
+        self.trailing_pass_through = 0;
+        let prev = self.flags.get();
+        let clear = CHAIN_WINDOW_ROOT_BIT
+            | CHAIN_USES_CHAIN_BIT
+            | CHAIN_ALL_DIRECT_BIT
+            | CHAIN_HAS_OFFSET_BIT
+            | if (extra_flags & CHAIN_USES_CHAIN_BIT) == 0 {
+                CHAIN_INNER_ZERO_BIT
+            } else {
+                0
+            };
+        let next = (prev & !clear) | extra_flags | CHAIN_MOVED_BIT;
+        self.flags.set(next);
+        if (extra_flags & CHAIN_USES_CHAIN_BIT) == 0 && (next & CHAIN_INNER_RARE_BIT) != 0 {
             self.clear_rare_inner_size();
         }
     }

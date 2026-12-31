@@ -19,7 +19,9 @@ mod parent_data;
 mod placements;
 
 pub(super) use bind::sync_layout_children_into;
-pub(in crate::layout) use layout_children::{ChildPass, ChildStates, LayoutChildren};
+pub(in crate::layout) use layout_children::{
+    ChildPass, ChildStates, LayoutChildren, bind_fresh_made_children_in,
+};
 pub(super) use parent_data::DeferredParentDataDrop;
 use parent_data::{
     flex_parent_data_entry, insert_parent_data_entry, remove_parent_data_entry,
@@ -158,6 +160,11 @@ impl LayoutChildMeasureState {
         let bits = self.revision_and_flags.get();
         self.revision_and_flags
             .set(if value { bits | bit } else { bits & !bit });
+    }
+
+    #[inline]
+    pub(super) fn is_unbound_fresh(&self) -> bool {
+        self.holder.get().is_none() && self.revision_and_flags.get() == FLAG_PARENT_DATA_DIRTY
     }
 
     #[inline]
@@ -443,6 +450,38 @@ impl LayoutChildMeasureState {
     reason = "what a parent does with a child's parts, beside its record"
 )]
 impl LayoutParts {
+    // Binds a freshly created, unbound layout child with no parent data
+    // directly under `holder` during `join_made_children`.
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[cfg_attr(target_arch = "wasm32", inline)]
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        expect(
+            clippy::inline_always,
+            reason = "inlines 3-write child record bind into bind_fresh_child_node"
+        )
+    )]
+    pub(super) fn bind_fresh_layout_child(&self, child_id: NodeId, holder: NodeId) {
+        let record = self.record();
+        debug_assert!(
+            record.is_unbound_fresh(),
+            "bind_fresh_layout_child requires an unbound fresh child record"
+        );
+        record.holder.set_some(holder);
+        record.node_id.set_some(child_id);
+        record
+            .revision_and_flags
+            .set(FLAG_LAYOUT_NODE | self.cache().revision());
+    }
+
+    #[inline]
+    pub(super) fn reset_fresh_unbound(&self) {
+        let record = self.record();
+        record.holder.set(None);
+        record.node_id.set(None);
+        record.revision_and_flags.set(FLAG_PARENT_DATA_DIRTY);
+    }
+
     // Binds the child `child_id`, whose parts these are, for the parent
     // `holder`. A record another parent held leaves that parent first.
     #[inline]

@@ -283,6 +283,17 @@ impl ModifierNodeChain {
         in_place::init_single_slab_node::<E>(self, capabilities, slab)
     }
 
+    /// Like [`Self::init_single_slab_node`] when the caller already set
+    /// `capabilities` on the slab node's [`crate::NodeState`].
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn init_prepared_single_slab_node<E: ModifierNodeElement>(
+        &mut self,
+        capabilities: NodeCapabilities,
+        slab: SlabNode,
+    ) -> bool {
+        in_place::init_prepared_single_slab_node::<E>(self, capabilities, slab)
+    }
+
     /// Returns the slab handle when this chain holds a single slab-backed node.
     #[inline]
     pub fn single_slab_node(&self) -> Option<&SlabNode> {
@@ -295,6 +306,7 @@ impl ModifierNodeChain {
     /// Marks a sole unattached leaf node of type `N` as attached without
     /// traversing delegates or constructing a context, for callers that handle
     /// the node's attach invalidations directly.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn attach_unattached_single_leaf<N: ModifierNode + 'static>(&mut self) -> bool {
         in_place::attach_unattached_single_leaf::<N>(self)
     }

@@ -94,6 +94,7 @@ impl AnchorRegistry {
 
     // Allocates a fresh anchor directly in `Active(group_index)`, avoiding an
     // intermediate `Invalidated` write followed by `move_active`.
+    #[inline]
     pub(super) fn try_allocate_active(&mut self, group_index: usize) -> Option<AnchorId> {
         let anchor = self.allocate_anchor_id()?;
         self.storage.insert_fresh_active(

@@ -38,7 +38,7 @@ pub use semantics_configuration::{SemanticsConfiguration, SemanticsSpec};
 pub use semantics_node::{SemanticsNode, SemanticsReach};
 pub use semantics_scroll_to_index::SemanticsScrollToIndex;
 pub use semantics_sources::SemanticsSources;
-pub use slab::{SingleNodeRef, SlabChunk, SlabNode, SoleChainNode};
+pub use slab::{SingleNodeRef, SlabAttachToken, SlabChunk, SlabNode, SoleChainNode};
 
 /// Identifies which part of the rendering pipeline should be invalidated
 /// after a modifier node changes state.

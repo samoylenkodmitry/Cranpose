@@ -29,10 +29,17 @@ pub(crate) struct MovableIndex {
 }
 
 impl MovableIndex {
+    #[inline]
     pub(in crate::slot) fn note_group(&mut self, key: GroupKey, anchor: AnchorId) {
         if let Some(id) = key.movable_id() {
-            self.anchors.insert(id.0, anchor.to_u64());
+            self.note_movable_group(id, anchor);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn note_movable_group(&mut self, id: Key, anchor: AnchorId) {
+        self.anchors.insert(id.0, anchor.to_u64());
     }
 
     pub(in crate::slot) fn note_detached_groups(&mut self, groups: &[DetachedGroup]) {

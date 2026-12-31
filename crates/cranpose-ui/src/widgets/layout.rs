@@ -36,10 +36,15 @@ pub(crate) fn caller_modifier_changed(modifier: &Modifier) -> bool {
 /// composition local up.
 #[derive(Clone, Copy)]
 pub(crate) struct LayoutEnvironment {
-    pub(crate) density: crate::density::Density,
-    pub(crate) direction: crate::layout_direction::LayoutDirection,
+    density_px: f32,
     pub(crate) density_id: u16,
+    pub(crate) direction: crate::layout_direction::LayoutDirection,
 }
+
+const _: () = assert!(
+    size_of::<LayoutEnvironment>() == 8,
+    "LayoutEnvironment fits in one 64-bit register"
+);
 
 impl Default for LayoutEnvironment {
     fn default() -> Self {
@@ -49,44 +54,46 @@ impl Default for LayoutEnvironment {
 
 impl LayoutEnvironment {
     pub(crate) const DEFAULT: Self = Self {
-        density: crate::density::Density::DEFAULT,
-        direction: crate::layout_direction::LayoutDirection::Ltr,
+        density_px: 1.0,
         density_id: crate::density::DEFAULT_DENSITY_ID,
+        direction: crate::layout_direction::LayoutDirection::Ltr,
     };
+
+    #[inline]
+    pub(crate) const fn from_parts(
+        density_px: f32,
+        density_id: u16,
+        direction: crate::layout_direction::LayoutDirection,
+    ) -> Self {
+        Self {
+            density_px,
+            density_id,
+            direction,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn density_px(self) -> f32 {
+        self.density_px
+    }
 
     // The density and layout direction in force here, read from the thread's
     // active scale/local-stack cache when no provider overrides them.
+    #[inline(never)]
     pub(crate) fn current() -> Self {
         if let Some((stack_id, static_epoch)) = cranpose_core::current_local_stack_stamp() {
-            if stack_id == 0 {
-                return crate::thread_state::cells(|cells| {
-                    let (density, density_id) = if cells.active_app_context_id.get() != 0 {
-                        (
-                            crate::density::Density::with_curve(
-                                f32::from_bits(cells.active_density_bits.get()),
-                                cells.active_font_scale_curve.get(),
-                            ),
-                            cells.active_density_id.get(),
-                        )
-                    } else {
-                        let density = crate::density::Density::from_host();
-                        (density, crate::density::intern_density(density))
-                    };
-                    Self {
-                        density,
-                        direction: crate::layout_direction::LayoutDirection::Ltr,
-                        density_id,
-                    }
-                });
-            }
-            let cached = crate::thread_state::cells(|cells| {
-                (cells.cached_layout_env_stack_id.get() == stack_id
+            let hit = crate::thread_state::cells(|cells| {
+                if cells.cached_layout_env_stack_id.get() == stack_id
                     && cells.cached_layout_env_static_epoch.get() == static_epoch
-                    && cells.cached_layout_env_host_epoch.get()
-                        == cells.active_host_scale_epoch.get())
-                .then(|| cells.cached_layout_env.get())
+                {
+                    return Some(cells.cached_layout_env.get());
+                }
+                if stack_id == 0 && cells.active_app_context_id.get() != 0 {
+                    return Some(cells.active_default_layout_env.get());
+                }
+                None
             });
-            if let Some(env) = cached {
+            if let Some(env) = hit {
                 return env;
             }
             return Self::current_provided(stack_id, static_epoch);
@@ -104,7 +111,6 @@ impl LayoutEnvironment {
                 if cells.active_host_scale_epoch.get() == host_epoch {
                     cells.cached_layout_env_stack_id.set(stack_id);
                     cells.cached_layout_env_static_epoch.set(static_epoch);
-                    cells.cached_layout_env_host_epoch.set(host_epoch);
                     cells.cached_layout_env.set(env);
                 }
             });
@@ -133,11 +139,7 @@ impl LayoutEnvironment {
                 let (direction, dir_ok) = composer.read_static_composition_local_cached(direction);
                 let density_id = crate::density::intern_density(density);
                 (
-                    Self {
-                        density,
-                        direction,
-                        density_id,
-                    },
+                    Self::from_parts(density.density(), density_id, direction),
                     d_ok && dir_ok,
                 )
             })
@@ -198,10 +200,34 @@ fn compose_layout_node(
     environment: LayoutEnvironment,
     content: &mut dyn FnMut(),
 ) -> NodeId {
+    if modifier.has_provided_locals() {
+        return compose_layout_node_with_locals(modifier, policy, environment, content);
+    }
     // One composer lookup for the node and its children's bracket: each
     // lookup reads a thread-local.
+    let id = cranpose_core::with_current_composer(|composer| {
+        let (id, _) = emit_layout_node(composer, &mut modifier, policy, environment);
+        composer.push_parent(id);
+        content();
+        composer.pop_parent_typed::<LayoutNode>();
+        id
+    });
+    if modifier.is_trivial_to_drop() {
+        std::mem::forget(modifier);
+    }
+    id
+}
+
+#[cold]
+#[inline(never)]
+fn compose_layout_node_with_locals(
+    mut modifier: Modifier,
+    policy: &dyn PolicyUpdate,
+    environment: LayoutEnvironment,
+    content: &mut dyn FnMut(),
+) -> NodeId {
+    let provided = modifier.provided_composition_locals();
     cranpose_core::with_current_composer(|composer| {
-        let provided = modifier.provided_composition_locals();
         let (id, _) = emit_layout_node(composer, &mut modifier, policy, environment);
         composer.push_parent(id);
         if provided.is_empty() {
@@ -209,7 +235,7 @@ fn compose_layout_node(
         } else {
             compose_children_under_locals(composer, id, provided, content);
         }
-        composer.pop_parent();
+        composer.pop_parent_typed::<LayoutNode>();
         id
     })
 }
@@ -220,8 +246,38 @@ pub(crate) fn compose_empty_layout(
     mut modifier: impl NodeModifier,
     environment: LayoutEnvironment,
 ) -> NodeId {
+    if modifier.has_provided_locals() {
+        return compose_empty_layout_with_locals(modifier, environment);
+    }
+    let id = cranpose_core::with_current_composer(|composer| {
+        let (id, held) = emit_layout_node(
+            composer,
+            &mut modifier,
+            &crate::layout::policies::EmptyMeasurePolicy,
+            environment,
+        );
+        // A made node has no children to sync. Inside a subcomposition
+        // its empty sync would settle its layout dirt, which its parent's
+        // sync of its new child carries up already.
+        if held != HeldChildren::Made {
+            composer.compose_no_children(id, held == HeldChildren::Some);
+        }
+        id
+    });
+    if modifier.is_trivial_to_drop() {
+        std::mem::forget(modifier);
+    }
+    id
+}
+
+#[cold]
+#[inline(never)]
+fn compose_empty_layout_with_locals(
+    mut modifier: impl NodeModifier,
+    environment: LayoutEnvironment,
+) -> NodeId {
+    let provided = modifier.provided_locals();
     cranpose_core::with_current_composer(|composer| {
-        let provided = modifier.provided_locals();
         let (id, held) = emit_layout_node(
             composer,
             &mut modifier,
@@ -229,9 +285,6 @@ pub(crate) fn compose_empty_layout(
             environment,
         );
         if provided.is_empty() {
-            // A made node has no children to sync. Inside a subcomposition
-            // its empty sync would settle its layout dirt, which its parent's
-            // sync of its new child carries up already.
             if held != HeldChildren::Made {
                 composer.compose_no_children(id, held == HeldChildren::Some);
             }
@@ -293,6 +346,10 @@ pub(crate) enum ModifierApply {
 }
 
 pub(crate) trait NodeModifier {
+    // Whether the modifier may provide composition locals.
+    fn has_provided_locals(&self) -> bool;
+    // Whether dropping this modifier after filling requires no destructor work.
+    fn is_trivial_to_drop(&self) -> bool;
     // The composition locals the modifier provides.
     fn provided_locals(&self) -> Vec<cranpose_core::ProvidedValue>;
     // Syncs this modifier onto a newly filled layout node.
@@ -303,12 +360,24 @@ pub(crate) trait NodeModifier {
 }
 
 impl NodeModifier for Modifier {
+    #[inline]
+    fn has_provided_locals(&self) -> bool {
+        Self::has_provided_locals(self)
+    }
+
+    #[inline]
+    fn is_trivial_to_drop(&self) -> bool {
+        Self::is_trivial_to_drop(self)
+    }
+
     fn provided_locals(&self) -> Vec<cranpose_core::ProvidedValue> {
         self.provided_composition_locals()
     }
 
     fn fill_modifier(&mut self, node: &mut LayoutNode) {
         if self.is_empty() {
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+            node.fill_fresh_empty();
             return;
         }
         if let Some(packed) = self.as_packed()
@@ -316,7 +385,7 @@ impl NodeModifier for Modifier {
         {
             return;
         }
-        node.apply_modifier(self, None, ModifierApply::Fill);
+        apply_modifier_fill_slow(self, node);
     }
 
     fn set_on(&mut self, node: &mut LayoutNode) {
@@ -338,9 +407,27 @@ enum Emitted {
     MadeReadingLocals,
 }
 
-// Fills the shell that an emit made into its layout node. Out of line, so the
-// update of a node that is there already stays in line where an emit runs it.
+#[cold]
 #[inline(never)]
+fn apply_modifier_fill_slow(modifier: &Modifier, node: &mut LayoutNode) {
+    node.apply_modifier(modifier, None, ModifierApply::Fill);
+}
+
+#[cold]
+#[inline(never)]
+fn fill_pooled_node(
+    node: &mut LayoutNode,
+    policy: &dyn PolicyUpdate,
+    environment: &LayoutEnvironment,
+) {
+    node.fill_pooled(policy.held(), *environment);
+}
+
+// Fills the shell that an emit made into its layout node. Inlined into
+// `emit_new_recyclable` (already out of line from reuse) on native targets so
+// `RecyclableShell::Fresh` constant-folds the pooled branch away.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn fill_layout_node(
     node: &mut LayoutNode,
     shell: cranpose_core::RecyclableShell,
@@ -349,7 +436,7 @@ fn fill_layout_node(
     environment: &LayoutEnvironment,
 ) -> Emitted {
     if shell == cranpose_core::RecyclableShell::Pooled {
-        node.fill_pooled(policy.held(), *environment);
+        fill_pooled_node(node, policy, environment);
     }
     modifier.fill_modifier(node);
     if node
@@ -359,7 +446,9 @@ fn fill_layout_node(
         Emitted::MadeReadingLocals
     } else {
         #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-        node.sync_fresh_coordinator_chain();
+        if node.cache().modifier_dirty() {
+            node.sync_fresh_coordinator_chain();
+        }
         Emitted::Made
     }
 }
@@ -397,17 +486,29 @@ fn emit_layout_node(
         Emitted::KeptEmpty => HeldChildren::None,
         Emitted::Made => HeldChildren::Made,
         Emitted::MadeReadingLocals => {
-            if let Err(err) = composer.with_node_mut(id, |node: &mut LayoutNode| {
-                modifier.set_on(node);
-                policy.update(node);
-                node.set_environment(&environment);
-            }) {
-                debug_assert!(false, "failed to update Layout node: {err}");
-            }
+            finish_made_reading_locals(composer, id, modifier, policy, environment);
             HeldChildren::Made
         }
     };
     (id, held)
+}
+
+#[cold]
+#[inline(never)]
+fn finish_made_reading_locals(
+    composer: &cranpose_core::Composer,
+    id: NodeId,
+    modifier: &mut dyn NodeModifier,
+    policy: &dyn PolicyUpdate,
+    environment: LayoutEnvironment,
+) {
+    if let Err(err) = composer.with_node_mut(id, |node: &mut LayoutNode| {
+        modifier.set_on(node);
+        policy.update(node);
+        node.set_environment(&environment);
+    }) {
+        debug_assert!(false, "failed to update Layout node: {err}");
+    }
 }
 
 // The children a node holds when its emit returns.

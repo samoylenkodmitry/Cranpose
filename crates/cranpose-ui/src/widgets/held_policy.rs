@@ -13,12 +13,71 @@ use crate::{
             LeafMeasurePolicy,
         },
     },
-    text::recent_values::RecentValues,
     widgets::image::ImageMeasurePolicy,
 };
 
 // How many recent policies of one kind [`held_policy`] keeps to share.
 const SHARED_POLICIES: usize = 8;
+
+struct RecentPolicyCache {
+    slots: [Option<Rc<PolicySlot>>; SHARED_POLICIES],
+}
+
+impl RecentPolicyCache {
+    const fn new() -> Self {
+        Self {
+            slots: [const { None }; SHARED_POLICIES],
+        }
+    }
+
+    // Checks the top two most-used slots without taking a mutable borrow or
+    // rewriting slot order, keeping hot repeated or alternating pairs
+    // write-free in L1.
+    #[inline]
+    fn find_top(&self, matches: impl Fn(&PolicySlot) -> bool) -> Option<Rc<PolicySlot>> {
+        if let Some(first) = &self.slots[0]
+            && matches(first)
+        {
+            return Some(Rc::clone(first));
+        }
+        if let Some(second) = &self.slots[1]
+            && matches(second)
+        {
+            return Some(Rc::clone(second));
+        }
+        None
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn find_or_insert(
+        &mut self,
+        matches: &dyn Fn(&PolicySlot) -> bool,
+        make: &mut dyn FnMut() -> PolicySlot,
+    ) -> Rc<PolicySlot> {
+        for index in 0..SHARED_POLICIES {
+            let Some(slot) = &self.slots[index] else {
+                break;
+            };
+            if matches(slot) {
+                if index > 1 {
+                    self.slots.swap(index, index - 1);
+                    return Rc::clone(
+                        self.slots[index - 1]
+                            .as_ref()
+                            .expect("matched policy slot is occupied"),
+                    );
+                }
+                return Rc::clone(slot);
+            }
+        }
+        let slot = Rc::new(make());
+        self.slots[SHARED_POLICIES - 1] = None;
+        self.slots.rotate_right(1);
+        self.slots[0] = Some(Rc::clone(&slot));
+        slot
+    }
+}
 
 static EMPTY_MEASURE_POLICY: EmptyMeasurePolicy = EmptyMeasurePolicy;
 
@@ -124,23 +183,23 @@ impl StoredMeasurePolicy {
 // The policies of rows, columns and boxes recently made on a thread, which
 // later nodes with an equal one share.
 pub(crate) struct RecentPolicies {
-    flex_horizontal: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
-    flex_vertical: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
-    boxes: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
-    flow: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
-    leaf: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
-    image: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
+    flex_horizontal: RefCell<RecentPolicyCache>,
+    flex_vertical: RefCell<RecentPolicyCache>,
+    boxes: RefCell<RecentPolicyCache>,
+    flow: RefCell<RecentPolicyCache>,
+    leaf: RefCell<RecentPolicyCache>,
+    image: RefCell<RecentPolicyCache>,
 }
 
 impl RecentPolicies {
     pub(crate) const fn new() -> Self {
         Self {
-            flex_horizontal: RefCell::new(RecentValues::new()),
-            flex_vertical: RefCell::new(RecentValues::new()),
-            boxes: RefCell::new(RecentValues::new()),
-            flow: RefCell::new(RecentValues::new()),
-            leaf: RefCell::new(RecentValues::new()),
-            image: RefCell::new(RecentValues::new()),
+            flex_horizontal: RefCell::new(RecentPolicyCache::new()),
+            flex_vertical: RefCell::new(RecentPolicyCache::new()),
+            boxes: RefCell::new(RecentPolicyCache::new()),
+            flow: RefCell::new(RecentPolicyCache::new()),
+            leaf: RefCell::new(RecentPolicyCache::new()),
+            image: RefCell::new(RecentPolicyCache::new()),
         }
     }
 }
@@ -174,50 +233,84 @@ fn try_shared_policy(any: &dyn Any) -> Option<StoredMeasurePolicy> {
     None
 }
 
+#[cold]
+#[inline(never)]
+fn custom_policy<P: MeasurePolicy + Clone>(policy: &P) -> StoredMeasurePolicy {
+    StoredMeasurePolicy(Some(Rc::new(PolicySlot::Custom(Rc::new(policy.clone())))))
+}
+
 pub(crate) fn held_policy<P: MeasurePolicy + Clone>(policy: &P) -> StoredMeasurePolicy {
-    try_shared_policy(policy).unwrap_or_else(|| {
-        StoredMeasurePolicy(Some(Rc::new(PolicySlot::Custom(Rc::new(policy.clone())))))
-    })
+    try_shared_policy(policy).unwrap_or_else(|| custom_policy(policy))
 }
 
 // Each crate that composes a row, a column or a box instantiates
-// `held_policy` for its policy. These two read the thread's state in this
-// crate alone: read from `held_policy`, the state's initializer took a copy
-// in each such crate, 5 KB of code on an ESP32.
-fn share_recent(
-    recent: &RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
-    matches: impl Fn(&PolicySlot) -> bool,
-    make: impl FnOnce() -> PolicySlot,
+// `held_policy` for its policy. These read the thread's state in this crate
+// alone: read from `held_policy`, the state's initializer took a copy in each
+// such crate, 5 KB of code on an ESP32.
+#[cold]
+#[inline(never)]
+fn share_recent_slow(
+    recent: &RefCell<RecentPolicyCache>,
+    matches: &dyn Fn(&PolicySlot) -> bool,
+    make: &mut dyn FnMut() -> PolicySlot,
 ) -> StoredMeasurePolicy {
-    if let Some(kept) = recent.borrow_mut().find(|kept| matches(kept)).cloned() {
-        return StoredMeasurePolicy(Some(kept));
-    }
-    let slot = Rc::new(make());
-    StoredMeasurePolicy(Some(Rc::clone(recent.borrow_mut().keep(slot))))
+    StoredMeasurePolicy(Some(recent.borrow_mut().find_or_insert(matches, make)))
 }
 
 #[inline(never)]
 fn shared_flex(policy: &FlexMeasurePolicy) -> StoredMeasurePolicy {
+    if let Some(Some(kept)) = crate::thread_state::try_with(|state| {
+        let recent = match policy.axis {
+            cranpose_ui_layout::Axis::Horizontal => &state.recent_policies.flex_horizontal,
+            cranpose_ui_layout::Axis::Vertical => &state.recent_policies.flex_vertical,
+        };
+        recent
+            .borrow()
+            .find_top(|slot| matches!(slot, PolicySlot::Flex(f) if f == policy))
+    }) {
+        return StoredMeasurePolicy(Some(kept));
+    }
+    shared_flex_slow(policy)
+}
+
+#[cold]
+#[inline(never)]
+fn shared_flex_slow(policy: &FlexMeasurePolicy) -> StoredMeasurePolicy {
     crate::thread_state::with(|state| {
         let recent = match policy.axis {
             cranpose_ui_layout::Axis::Horizontal => &state.recent_policies.flex_horizontal,
             cranpose_ui_layout::Axis::Vertical => &state.recent_policies.flex_vertical,
         };
-        share_recent(
+        share_recent_slow(
             recent,
-            |slot| matches!(slot, PolicySlot::Flex(f) if f == policy),
-            || PolicySlot::Flex(policy.clone()),
+            &|slot| matches!(slot, PolicySlot::Flex(f) if f == policy),
+            &mut || PolicySlot::Flex(policy.clone()),
         )
     })
 }
 
 #[inline(never)]
 fn shared_box(policy: &BoxMeasurePolicy) -> StoredMeasurePolicy {
+    if let Some(Some(kept)) = crate::thread_state::try_with(|state| {
+        state
+            .recent_policies
+            .boxes
+            .borrow()
+            .find_top(|slot| matches!(slot, PolicySlot::Box(b) if b == policy))
+    }) {
+        return StoredMeasurePolicy(Some(kept));
+    }
+    shared_box_slow(policy)
+}
+
+#[cold]
+#[inline(never)]
+fn shared_box_slow(policy: &BoxMeasurePolicy) -> StoredMeasurePolicy {
     crate::thread_state::with(|state| {
-        share_recent(
+        share_recent_slow(
             &state.recent_policies.boxes,
-            |slot| matches!(slot, PolicySlot::Box(b) if b == policy),
-            || PolicySlot::Box(policy.clone()),
+            &|slot| matches!(slot, PolicySlot::Box(b) if b == policy),
+            &mut || PolicySlot::Box(policy.clone()),
         )
     })
 }
@@ -225,10 +318,10 @@ fn shared_box(policy: &BoxMeasurePolicy) -> StoredMeasurePolicy {
 #[inline(never)]
 fn shared_flow(policy: &FlowMeasurePolicy) -> StoredMeasurePolicy {
     crate::thread_state::with(|state| {
-        share_recent(
+        share_recent_slow(
             &state.recent_policies.flow,
-            |slot| matches!(slot, PolicySlot::Flow(f) if f == policy),
-            || PolicySlot::Flow(policy.clone()),
+            &|slot| matches!(slot, PolicySlot::Flow(f) if f == policy),
+            &mut || PolicySlot::Flow(policy.clone()),
         )
     })
 }
@@ -236,10 +329,10 @@ fn shared_flow(policy: &FlowMeasurePolicy) -> StoredMeasurePolicy {
 #[inline(never)]
 fn shared_leaf(policy: &LeafMeasurePolicy) -> StoredMeasurePolicy {
     crate::thread_state::with(|state| {
-        share_recent(
+        share_recent_slow(
             &state.recent_policies.leaf,
-            |slot| matches!(slot, PolicySlot::Leaf(l) if l == policy),
-            || PolicySlot::Leaf(policy.clone()),
+            &|slot| matches!(slot, PolicySlot::Leaf(l) if l == policy),
+            &mut || PolicySlot::Leaf(policy.clone()),
         )
     })
 }
@@ -247,10 +340,10 @@ fn shared_leaf(policy: &LeafMeasurePolicy) -> StoredMeasurePolicy {
 #[inline(never)]
 fn shared_image(policy: &ImageMeasurePolicy) -> StoredMeasurePolicy {
     crate::thread_state::with(|state| {
-        share_recent(
+        share_recent_slow(
             &state.recent_policies.image,
-            |slot| matches!(slot, PolicySlot::Image(i) if i == policy),
-            || PolicySlot::Image(policy.clone()),
+            &|slot| matches!(slot, PolicySlot::Image(i) if i == policy),
+            &mut || PolicySlot::Image(policy.clone()),
         )
     })
 }

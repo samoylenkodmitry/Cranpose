@@ -5,8 +5,8 @@ use super::{
 use crate::{AnchorId, retention::RetentionManager};
 
 pub(crate) struct PayloadInit<'a> {
-    payload_type: &'static PayloadType,
-    source: crate::Key,
+    pub(in crate::slot) payload_type: &'static PayloadType,
+    pub(in crate::slot) source: crate::Key,
     make: &'a mut dyn FnMut(&mut PayloadSlabs) -> PayloadValue,
 }
 
@@ -68,6 +68,20 @@ pub(crate) fn payload_make<T: 'static>(
             payload_init_reused();
         };
         PayloadValue::boxed(Box::new(init()))
+    }
+}
+
+// Stores a payload value made once from `init` in its per-type slab,
+// avoiding a per-slot `Box<T>` heap allocation.
+pub(crate) fn payload_make_slab<T: 'static>(
+    init: impl FnOnce() -> T,
+) -> impl FnMut(&mut PayloadSlabs) -> PayloadValue {
+    let mut init = Some(init);
+    move |slabs| {
+        let Some(init) = init.take() else {
+            payload_init_reused();
+        };
+        slabs.insert_typed(init())
     }
 }
 
@@ -233,13 +247,19 @@ impl SlotTable {
         init: &mut PayloadInit<'_>,
         refresh_index: bool,
     ) -> Option<PayloadAnchor> {
-        let Some(anchor) = self.allocate_payload_anchor() else {
+        if !self.payload_anchors.can_allocate() {
             log::error!(
                 "slot table rejected value payload insertion because payload anchor ids are exhausted"
             );
             return None;
-        };
+        }
         let value = init.make_value(self.payloads.slabs_mut());
+        let anchor = if refresh_index {
+            self.allocate_payload_anchor()?
+        } else {
+            self.payload_anchors
+                .try_allocate_active(owner, insert_index)?
+        };
         self.insert_group_payload(
             owner_index,
             insert_index,
@@ -247,8 +267,6 @@ impl SlotTable {
         );
         if refresh_index {
             self.refresh_group_payload_anchor_locations(owner, insert_index);
-        } else {
-            self.payload_anchors.set_active(anchor, owner, insert_index);
         }
         Some(anchor)
     }
