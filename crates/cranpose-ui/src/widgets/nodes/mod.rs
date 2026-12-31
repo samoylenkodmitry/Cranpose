@@ -1,5 +1,5 @@
 mod cold_measurement;
-mod layout_cells;
+pub(crate) mod layout_cells;
 mod layout_dirt;
 mod layout_invalidation_diag;
 pub(crate) mod layout_node;

@@ -11,7 +11,7 @@ use cranpose_ui_layout::{AlignmentLines, Constraints};
 use super::super::{LayoutBuilderState, LayoutRuntimeState, MeasuredNode, OwnSize};
 use crate::{
     modifier::{Point, Size},
-    widgets::nodes::{HoldDemand, LayoutParts, MeasuredHold},
+    widgets::nodes::{HoldDemand, LayoutParts, MeasuredHold, layout_cells::MeasuredGeometryCommit},
 };
 
 // How much work a registered single-node leaf measure performs to build a
@@ -133,19 +133,20 @@ pub(super) fn try_measure_leaf<'a>(
             return Err(runtime_state);
         };
     let layout_state = parts.layout_state();
-    layout_state.set_places_children_with_z_index(false);
-    if moved_coordinators && prev_geometry.0 == size {
-        layout_state.note_geometry_change(node_id, &pass.context);
-    }
-    layout_state.set_size(Some(node_id), size, &pass.context);
     if (prev_geometry.1.x.to_bits() | prev_geometry.1.y.to_bits()) != 0 {
         layout_state.set_content_offset(Some(node_id), Point::default());
     }
-    if ordinal_one_fills {
-        layout_state.mark_ordinal_one_fills_node();
-    } else if prev_geometry.0 == size {
-        layout_state.clear_ordinal_one_fills_node();
-    }
+    layout_state.commit_measured_geometry(
+        node_id,
+        prev_geometry.0,
+        size,
+        MeasuredGeometryCommit {
+            moved: moved_coordinators,
+            ordinal_one_fills,
+            clear_z_placer: true,
+        },
+        &pass.context,
+    );
     let mut measured = MeasuredNode {
         size,
         offset: Point::default(),

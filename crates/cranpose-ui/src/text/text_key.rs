@@ -41,7 +41,9 @@ impl TextKey {
         options: TextLayoutOptions,
         units: TextUnits,
     ) -> Option<Self> {
-        (content.string_annotations().is_empty() && content.links().is_empty()).then(|| Self {
+        let cacheable = content.is_plain_text()
+            || (content.string_annotations().is_empty() && content.links().is_empty());
+        cacheable.then(|| Self {
             text_hash: content.render_hash(),
             style_hash,
             options,

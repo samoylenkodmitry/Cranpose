@@ -352,14 +352,19 @@ impl<'a> NodeSlices<'a> {
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn drawn_text(&self, node_size: Size) -> Option<DrawnText> {
-        let (node_ref, rect): (Ref<'_, TextModifierNode>, Rect) = match self.0 {
-            Slices::Empty | Slices::SingleBackground { .. } => return None,
+        match self.0 {
+            Slices::Empty | Slices::SingleBackground { .. } => None,
             Slices::SingleText {
                 node: SingleNodeRef::Slab(slab),
-            } => (
-                TextChunk::borrow_slot_from_slab(slab)?,
-                Rect::from_size(node_size),
-            ),
+            } => TextChunk::borrow_slot_from_slab(slab)?.drawn_text(Rect::from_size(node_size)),
+            _ => self.drawn_text_non_slab(node_size),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drawn_text_non_slab(&self, node_size: Size) -> Option<DrawnText> {
+        let (node_ref, rect): (Ref<'_, TextModifierNode>, Rect) = match self.0 {
             Slices::SingleText {
                 node: SingleNodeRef::Rc(node),
             } => (borrow_text_from_rc(node)?, Rect::from_size(node_size)),
@@ -374,6 +379,11 @@ impl<'a> NodeSlices<'a> {
                 (borrow_text_from_rc(node)?, rect)
             }
             Slices::Shared(shared) => return shared.drawn_text(node_size),
+            Slices::Empty
+            | Slices::SingleBackground { .. }
+            | Slices::SingleText {
+                node: SingleNodeRef::Slab(_),
+            } => return None,
         };
         node_ref.drawn_text(rect)
     }

@@ -39,7 +39,7 @@ pub(super) fn with_request<R>(
     static_advances: AdvanceRounding,
     f: impl FnOnce(&ShortPlainAsciiRequest<'_>) -> Option<R>,
 ) -> Option<R> {
-    if !text.span_styles().is_empty() || frame.options.min_lines > 1 {
+    if (!text.is_plain_text() && !text.span_styles().is_empty()) || frame.options.min_lines > 1 {
         return None;
     }
     let raw = text.text();

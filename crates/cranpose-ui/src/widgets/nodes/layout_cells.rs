@@ -32,6 +32,15 @@ fn unpack_offset_q16(packed: u32) -> Point {
     Point { x, y }
 }
 
+// Coordinator geometry outcome and optional leaf z-index-placer clear passed
+// into `LayoutCells::commit_measured_geometry`.
+#[derive(Clone, Copy)]
+pub(crate) struct MeasuredGeometryCommit {
+    pub(crate) moved: bool,
+    pub(crate) ordinal_one_fills: bool,
+    pub(crate) clear_z_placer: bool,
+}
+
 // The size a node measured and where its parent placed it.
 // Common non-negative Q16 content offsets with zero z_index stay inline in
 // 24 B; negative/fractional offsets or nonzero z_index spill to the thread's
@@ -136,14 +145,6 @@ impl LayoutCells {
     }
 
     #[inline]
-    pub(crate) fn mark_ordinal_one_fills_node(&self) {
-        let current = self.state.get();
-        if (current & STATE_ORDINAL1_FILLS_NODE_BIT) == 0 {
-            self.state.set(current | STATE_ORDINAL1_FILLS_NODE_BIT);
-        }
-    }
-
-    #[inline]
     pub(crate) fn clear_ordinal_one_fills_node(&self) {
         let current = self.state.get();
         if (current & STATE_ORDINAL1_FILLS_NODE_BIT) != 0 {
@@ -243,6 +244,39 @@ impl LayoutCells {
                 self.note_geometry_change(id, context);
                 context.semantics_layout.record(id);
             }
+        }
+    }
+
+    // Commits the measured size, coordinator geometry flags, and optional leaf
+    // z-index-placer clear in one `state` read and at most one `state` write.
+    #[inline]
+    pub(crate) fn commit_measured_geometry(
+        &self,
+        node_id: NodeId,
+        prev_size: Size,
+        size: Size,
+        commit: MeasuredGeometryCommit,
+        context: &AppContext,
+    ) {
+        let mut current = self.state.get();
+        if commit.clear_z_placer && (current & STATE_Z_INDEX_PLACER_BIT) != 0 {
+            self.update_places_children_with_z_index(current, false);
+            current &= !STATE_Z_INDEX_PLACER_BIT;
+        }
+        let next = if commit.ordinal_one_fills {
+            current | STATE_ORDINAL1_FILLS_NODE_BIT
+        } else {
+            current & !STATE_ORDINAL1_FILLS_NODE_BIT
+        };
+        if next != current {
+            self.state.set(next);
+        }
+        if prev_size != size {
+            self.size.set(size);
+            context.note_geometry_scene_node(node_id);
+            context.semantics_layout.record(node_id);
+        } else if commit.moved {
+            context.note_geometry_scene_node(node_id);
         }
     }
 

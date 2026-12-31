@@ -116,20 +116,30 @@ impl super::AppContext {
     #[inline]
     pub(crate) fn note_geometry_scene_node(&self, node_id: NodeId) {
         if !self.note_geometry_if_suppressed() {
-            self.state.geometry_scene_nodes.borrow_mut().note(node_id);
+            self.note_geometry_scene_node_unsuppressed(node_id);
         }
+    }
+
+    #[inline(never)]
+    fn note_geometry_scene_node_unsuppressed(&self, node_id: NodeId) {
+        self.state.geometry_scene_nodes.borrow_mut().note(node_id);
     }
 
     #[inline]
     pub(crate) fn record_moved_scene_node(&self, node_id: NodeId, placer: Option<NodeId>) {
         if !self.note_geometry_if_suppressed() {
-            self.state
-                .moved_scene_nodes
-                .borrow_mut()
-                .note(MovedSceneNode {
-                    node: node_id,
-                    placer,
-                });
+            self.record_moved_scene_node_unsuppressed(node_id, placer);
         }
+    }
+
+    #[inline(never)]
+    fn record_moved_scene_node_unsuppressed(&self, node_id: NodeId, placer: Option<NodeId>) {
+        self.state
+            .moved_scene_nodes
+            .borrow_mut()
+            .note(MovedSceneNode {
+                node: node_id,
+                placer,
+            });
     }
 }

@@ -307,7 +307,7 @@ impl LayoutCache {
     // or layouts at other widths only, or nothing.
     pub(super) fn cached(
         &mut self,
-        key: TextKey,
+        key: &TextKey,
         frame: TextFrame,
         (style, admission): (&TextStyle, CacheAdmission),
     ) -> Cached {
@@ -317,8 +317,8 @@ impl LayoutCache {
         {
             return Cached::Held(drawn);
         }
-        let hash = self.kept.hash_key(&key);
-        let Some(widths) = self.kept.find_mut_hashed(hash, &key) else {
+        let hash = self.kept.hash_key(key);
+        let Some(widths) = self.kept.find_mut_hashed(hash, key) else {
             return Cached::Missed(self.plan_absent_miss(hash, key, admission));
         };
         let target = (frame.min_width, frame.max_width);
@@ -355,7 +355,7 @@ impl LayoutCache {
     fn plan_absent_miss(
         &mut self,
         hash: KeyHash,
-        key: TextKey,
+        key: &TextKey,
         admission: CacheAdmission,
     ) -> Option<Miss> {
         match admission {
@@ -382,21 +382,21 @@ impl LayoutCache {
     // alone held that layout.
     pub(super) fn keep(
         &mut self,
-        key: TextKey,
+        key: &TextKey,
         entry: &CachedEntry,
         miss: Miss,
     ) -> Option<CachedEntry> {
         match miss {
             Miss::OtherWidths(hash) => {
-                if let Some(widths) = self.kept.find_mut_hashed(hash, &key) {
+                if let Some(widths) = self.kept.find_mut_hashed(hash, key) {
                     widths.push_front(StoredEntry::from_entry(entry));
                 }
                 None
             }
-            Miss::InsertAbsent(hash) => self.keep_first(hash, key, entry),
+            Miss::InsertAbsent(hash) => self.keep_first(hash, *key, entry),
             Miss::DrawnUnreturned => {
                 if let CachedEntry::Prepared(prepared) = entry {
-                    self.drawn.push(key, Rc::clone(prepared));
+                    self.drawn.push(*key, Rc::clone(prepared));
                 }
                 None
             }
@@ -464,11 +464,11 @@ impl DrawnLayouts {
     // `None`, leaving no layout of `key`, when it breaks into other lines.
     fn get(
         &mut self,
-        key: TextKey,
+        key: &TextKey,
         frame: TextFrame,
         align: TextAlign,
     ) -> Option<Rc<PreparedTextLayout>> {
-        let index = self.slots.iter().position(|slot| slot.key == key)?;
+        let index = self.slots.iter().position(|slot| slot.key == *key)?;
         let pass = self.pass;
         let slot = self.slots.get_mut(index)?;
         if !slot.prepared.holds(frame) {

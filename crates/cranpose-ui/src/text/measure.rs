@@ -178,18 +178,19 @@ impl TextService {
             frame.options,
             units,
         );
-        let cached = key.map(|key| {
-            let cached = self
+        let missed = if let Some(key) = key.as_ref() {
+            match self
                 .layouts
                 .borrow_mut()
-                .cached(key, frame, (style, admission));
-            (key, cached)
-        });
-        let missed = match cached {
-            Some((_, Cached::Compact(body))) => return PreparedLayout::Compact(body),
-            Some((_, Cached::Held(prepared))) => return PreparedLayout::Prepared(prepared),
-            Some((key, Cached::Missed(Some(miss)))) => Some((key, miss)),
-            Some((_, Cached::Missed(None))) | None => None,
+                .cached(key, frame, (style, admission))
+            {
+                Cached::Compact(body) => return PreparedLayout::Compact(body),
+                Cached::Held(prepared) => return PreparedLayout::Prepared(prepared),
+                Cached::Missed(Some(miss)) => Some((key, miss)),
+                Cached::Missed(None) => None,
+            }
+        } else {
+            None
         };
         self.prepare_missed(source, frame, (units, admission), missed, form)
     }
@@ -209,14 +210,14 @@ impl TextService {
         source: LayoutSource<'_>,
         frame: TextFrame,
         (units, admission): (TextUnits, CacheAdmission),
-        missed: Option<(TextKey, Miss)>,
+        missed: Option<(&TextKey, Miss)>,
         form: LayoutForm,
     ) -> PreparedLayout {
         let render = source.render_string();
         if Self::is_compact_frame(form, admission, frame)
             && !matches!(frame.options.overflow, TextOverflow::ScaleDown { .. })
-            && render.paragraph_styles().is_empty()
-            && render.placeholders().is_empty()
+            && (render.is_plain_text()
+                || (render.paragraph_styles().is_empty() && render.placeholders().is_empty()))
         {
             let (wrap, body) = self.layout_single_compact_or_retired(
                 render,
@@ -241,7 +242,7 @@ impl TextService {
         source: LayoutSource<'_>,
         frame: TextFrame,
         (units, admission): (TextUnits, CacheAdmission),
-        missed: Option<(TextKey, Miss)>,
+        missed: Option<(&TextKey, Miss)>,
         form: LayoutForm,
     ) -> PreparedLayout {
         let render = source.render_string();
@@ -334,7 +335,7 @@ impl TextService {
     }
 
     #[inline(never)]
-    fn keep_missed_entry(&self, key: TextKey, miss: Miss, entry: &CachedEntry) {
+    fn keep_missed_entry(&self, key: &TextKey, miss: Miss, entry: &CachedEntry) {
         let evicted = self.layouts.borrow_mut().keep(key, entry, miss);
         if let Some(evicted) = evicted {
             self.retire_evicted(evicted);
