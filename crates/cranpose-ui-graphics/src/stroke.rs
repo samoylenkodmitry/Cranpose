@@ -608,12 +608,13 @@ impl LineGeometry {
         }
     }
 
-    // The part of the segment within `FAR` of `rect`, itself unless its `frame`
-    // is far; `None` where it stays outside. An end inside stays as it is.
+    // The part of the segment within `FAR` of `rect` and its frame, from the
+    // segment's own `frame`; `None` where it stays outside. A segment that is
+    // not far stays whole, and an end inside stays as it is.
     #[inline(never)]
-    pub(crate) fn near_part(&self, frame: &LineFrame, rect: Rect) -> Option<Self> {
+    pub(crate) fn near_part(&self, frame: LineFrame, rect: Rect) -> Option<(Self, LineFrame)> {
         if !frame.is_far() {
-            return Some(*self);
+            return Some((*self, frame));
         }
         let mut ends = [self.start, self.end].map(|end| [f64::from(end.x), f64::from(end.y)]);
         for (axis, low, length) in [(0, rect.x, rect.width), (1, rect.y, rect.height)] {
@@ -635,11 +636,12 @@ impl LineGeometry {
             }
         }
         let [start, end] = ends.map(|[x, y]| Point::new(x as f32, y as f32));
-        Some(Self {
+        let near = Self {
             start,
             end,
             ..*self
-        })
+        };
+        Some((near, near.frame()))
     }
 
     /// How far past each end the stroke reaches: half the width for round

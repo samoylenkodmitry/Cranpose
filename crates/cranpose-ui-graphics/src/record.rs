@@ -1051,13 +1051,12 @@ impl ShapeRecorder {
     ) -> Rect {
         let brush = self.intern_brush(brush);
         let mut flags = pack_flags(RECORD_KIND_LINE, Some(stroke), blend, StrokeCap::Butt);
-        let near = line.near_part(&line.frame(), Rect::EMPTY);
-        let whole = line.end_bounds();
-        let line = near.unwrap_or(*line);
+        let (whole, frame) = (line.end_bounds(), line.frame());
+        let near = line.near_part(frame, Rect::EMPTY);
+        let (line, frame) = near.unwrap_or((*line, frame));
         if near.is_none() || line.is_degenerate() {
             flags |= ARC_DEGENERATE_BIT;
         }
-        let frame = line.frame();
         let ends = line.end_bounds();
         let body = line_body(&line, whole, brush, stroke.width, flags);
         let curve = line_curve(&frame);

@@ -826,12 +826,11 @@ impl LineRun<'_, '_> {
         let mut ends = whole;
         if frame.is_far() {
             let scope = self.recorder.in_open_group(self.recorder.scope());
-            let Some(near) = line.near_part(&frame, scope) else {
+            let Some(near) = line.near_part(frame, scope) else {
                 return;
             };
-            line = near;
-            frame = near.frame();
-            ends = near.end_bounds();
+            (line, frame) = near;
+            ends = line.end_bounds();
         }
         let flags = self.flags | ((cap as u32) << CAP_SHIFT);
         let width = self.stroke.width;
