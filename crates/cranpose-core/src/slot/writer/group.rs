@@ -128,6 +128,11 @@ impl SlotTable {
 }
 
 impl SlotWriteSession<'_> {
+    #[inline]
+    pub(crate) fn top_group_has_old_nodes(&self) -> bool {
+        self.state.top_group_has_old_nodes()
+    }
+
     #[inline(always)]
     fn open_started_group(
         &mut self,
@@ -325,7 +330,6 @@ impl SlotWriteSession<'_> {
         }
     }
 
-    #[inline(always)]
     fn resolve_active_child(
         &mut self,
         cursor: ChildCursor,
@@ -371,14 +375,13 @@ impl SlotWriteSession<'_> {
             })
     }
 
-    #[inline(always)]
     fn materialize_group_at_cursor(
         &mut self,
         cursor: ChildCursor,
         key: GroupKey,
-        resolution: ActiveChildResolution,
+        resolution: &ActiveChildResolution,
     ) -> StartedGroup {
-        match resolution {
+        match *resolution {
             ActiveChildResolution::ReuseExpected { anchor } => StartedGroup {
                 anchor,
                 kind: GroupStartKind::Reused,
@@ -423,10 +426,6 @@ impl SlotWriteSession<'_> {
         &mut self,
         scope: &RecomposeScope,
     ) -> Option<ActiveGroupId> {
-        self.flush_payload_location_refreshes();
-        #[cfg(any(test, debug_assertions))]
-        self.state
-            .debug_assert_no_pending_payload_location_refreshes("begin_recompose_at_scope");
         self.settle_insert_run();
         self.table.flush_pending_ancestor_spans(self.state);
         let group = self.table.active_group_for_scope(scope)?;
@@ -458,14 +457,10 @@ impl SlotWriteSession<'_> {
         parent_node: Option<NodeId>,
     ) -> GroupStart<ActiveGroupId> {
         if restored.is_none()
-            && let Some(started) = self.begin_expected_group(&key)
+            && let Some(started) = self.begin_expected_or_append_group(key)
         {
             return started;
         }
-        self.flush_payload_location_refreshes();
-        #[cfg(any(test, debug_assertions))]
-        self.state
-            .debug_assert_no_pending_payload_location_refreshes("begin_group");
         self.discard_stale_group_frames();
         let cursor = ChildCursor::new(
             self.state.current_parent_anchor(),
@@ -484,7 +479,7 @@ impl SlotWriteSession<'_> {
         }
 
         let resolution = resolution.unwrap_or_else(|| self.resolve_active_child(cursor, key));
-        let started = self.materialize_group_at_cursor(cursor, key, resolution);
+        let started = self.materialize_group_at_cursor(cursor, key, &resolution);
         let Some(start) = self.open_started_group(started.anchor, cursor.index(), started.kind)
         else {
             return self.recover_malformed_group_start(key, started.anchor);
@@ -512,55 +507,89 @@ impl SlotWriteSession<'_> {
         }
     }
 
-    /// Opens the group at the writer's cursor when it is the one `key`
-    /// names, as a pass that composes the same content again finds it: the
-    /// open group is where its frame says, the group at the cursor is its
-    /// child with the same key, and no payload locations wait for a refresh.
-    /// This is what the general start does in that case, reading each
-    /// record once. `None` leaves the general start to handle the rest.
-    #[inline(always)]
-    fn begin_expected_group(&mut self, key: &GroupKey) -> Option<GroupStart<ActiveGroupId>> {
+    // Opens the group at the writer's cursor when it matches `key`, or appends
+    // a fresh group directly when the cursor is at the end of the table with no
+    // active insert run (100% of initial composition).
+    fn begin_expected_or_append_group(
+        &mut self,
+        key: GroupKey,
+    ) -> Option<GroupStart<ActiveGroupId>> {
         if self.state.needs_slow_begin_group() {
             return None;
         }
-        let groups = &self.table.groups;
-        let (parent_anchor, cursor, record) = match self.state.group_stack.last() {
+        let groups_len = self.table.groups.len();
+        let (parent_index, parent_anchor, cursor) = match self.state.group_stack.last() {
             Some(frame) => {
-                let parent = groups.get(frame.group_index)?;
+                let parent = self.table.groups.get(frame.group_index)?;
                 if parent.anchor != frame.group_anchor {
                     return None;
                 }
                 let cursor = frame.next_child_index;
-                if cursor >= frame.group_index + parent.subtree_len as usize {
+                let parent_end = frame.group_index + parent.subtree_len as usize;
+                if cursor > parent_end {
                     return None;
                 }
-                (frame.group_anchor, cursor, groups.get(cursor)?)
+                (Some(frame.group_index), frame.group_anchor, cursor)
             }
-            None => {
-                let cursor = self.state.root.next_child_index;
-                (AnchorId::INVALID, cursor, groups.get(cursor)?)
-            }
+            None => (None, AnchorId::INVALID, self.state.root.next_child_index),
         };
-        if record.parent_anchor != parent_anchor
-            || !record.matches_key(key, &self.table.explicit_keys)
+        let (anchor, group_index, generation, payload_len, node_len, scope, kind) = if cursor
+            == groups_len
         {
-            return None;
-        }
-        let anchor = record.anchor;
-        let group = ActiveGroupId::new(cursor, record.generation);
-        let (payload_len, node_len) = (
-            record.payload_len as usize,
-            self.table.group_side.node_len(record) as usize,
-        );
-        let scope = record.scope.clone();
-        self.state.consume_group_key(key);
+            if !self.table.anchors.can_allocate() {
+                return None;
+            }
+            let depth = match parent_index {
+                Some(idx) => self.table.groups[idx].checked_next_depth()?,
+                None => 0,
+            };
+            self.state.consume_group_key(&key);
+            let (anchor, insert_index, generation) =
+                self.table
+                    .append_fresh_group(parent_index, parent_anchor, key, depth)?;
+            if let Some(parent) = self.state.group_stack.last_mut() {
+                parent.pending_ancestor_groups = parent.pending_ancestor_groups.saturating_add(1);
+                self.state.has_pending_ancestor_spans = true;
+            }
+            (
+                anchor,
+                insert_index,
+                generation,
+                0,
+                0,
+                None,
+                GroupStartKind::Inserted,
+            )
+        } else {
+            let record = self.table.groups.get(cursor)?;
+            if record.parent_anchor != parent_anchor
+                || !record.matches_key(&key, &self.table.explicit_keys)
+            {
+                return None;
+            }
+            let anchor = record.anchor;
+            let generation = record.generation;
+            let payload_len = record.payload_len as usize;
+            let node_len = self.table.group_side.node_len(record) as usize;
+            let scope = record.scope.clone();
+            self.state.consume_group_key(&key);
+            (
+                anchor,
+                cursor,
+                generation,
+                payload_len,
+                node_len,
+                scope,
+                GroupStartKind::Reused,
+            )
+        };
         self.state
-            .push_group_frame(anchor, cursor, payload_len, node_len);
+            .push_group_frame(anchor, group_index, payload_len, node_len);
         Some(GroupStart {
-            group,
+            group: ActiveGroupId::new(group_index, generation),
             anchor,
             scope,
-            kind: GroupStartKind::Reused,
+            kind,
         })
     }
 

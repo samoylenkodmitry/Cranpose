@@ -61,10 +61,6 @@ impl SlotWriteSession<'_> {
                 None
             };
         self.table.flush_pending_ancestor_spans(self.state);
-        self.flush_payload_location_refreshes();
-        #[cfg(any(test, debug_assertions))]
-        self.state
-            .debug_assert_no_pending_payload_location_refreshes("finalize_pass");
 
         let root_detached = self.table.root_finish_result(self.state);
         if self.table.has_insert_run() {
@@ -124,7 +120,6 @@ impl super::super::SlotTable {
         state.clear_insert_run();
         self.flush_stale_group_indexes();
         self.flush_pending_ancestor_spans(state);
-        state.flush_payload_location_refreshes(self);
         state.group_stack.clear();
         (dispose_subtrees, direct_nodes)
     }

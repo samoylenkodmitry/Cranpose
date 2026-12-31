@@ -1,11 +1,7 @@
 // Fast slice extraction directly from packed chain words for common
 // single-background chains (both sRGB8 and full-f32 colors).
 
-use cranpose_foundation::NodeCapabilities;
-
-use super::{
-    BackgroundEncoding, Color, OP_BITS, OP_MASK, Packed, SUB_BITS, TAG_TABLE, Tag, WORD_LEN,
-};
+use super::{BackgroundEncoding, Color, OP_BITS, OP_MASK, SUB_BITS, Tag, WORD_LEN};
 
 const BG_SRGB8_CODE: u32 = Tag::Background.code(BackgroundEncoding::Srgb8 as u8);
 const BG_FULL_CODE: u32 = Tag::Background.code(BackgroundEncoding::Full as u8);
@@ -62,6 +58,15 @@ const fn encode_bg_tag(is_full: bool, color_word: u8, radius_word: u8, ordinal: 
     (ordinal << 6) | (color_word << 3) | full_bit | radius_tag
 }
 
+#[inline]
+const fn has_background_op(ops_bits: u32) -> bool {
+    const BG_TAG: u32 = Tag::Background as u32;
+    ((ops_bits >> SUB_BITS) & 0xF) == BG_TAG
+        || ((ops_bits >> (OP_BITS + SUB_BITS)) & 0xF) == BG_TAG
+        || ((ops_bits >> (2 * OP_BITS + SUB_BITS)) & 0xF) == BG_TAG
+        || ((ops_bits >> (3 * OP_BITS + SUB_BITS)) & 0xF) == BG_TAG
+}
+
 // Precomputes byte 3 of `words[7]` once when a packed chain is stored.
 pub(super) fn single_bg_tag_for_packed(words: &[u32; 7], mut ops_bits: u32) -> u8 {
     if ops_bits == BG_SRGB8_CODE {
@@ -70,7 +75,7 @@ pub(super) fn single_bg_tag_for_packed(words: &[u32; 7], mut ops_bits: u32) -> u
     if ops_bits == BG_FULL_CODE {
         return (1 << 2) | RADIUS_TAG_NONE;
     }
-    if !Packed::capabilities_of_meta(ops_bits).intersects(NodeCapabilities::DRAW) {
+    if ops_bits <= OP_MASK || !has_background_op(ops_bits) {
         return 0;
     }
     let mut word_offset = 0u8;
@@ -79,15 +84,23 @@ pub(super) fn single_bg_tag_for_packed(words: &[u32; 7], mut ops_bits: u32) -> u
     let mut bg: Option<(bool, u8, u8)> = None;
     let mut radius_word = BG_NO_RADIUS_U8;
 
+    const TAG_BG: u32 = Tag::Background as u32;
+    const TAG_CORNER: u32 = Tag::Corner as u32;
+    const TAG_CLIP: u32 = Tag::ClipToBounds as u32;
+    const TAG_PADDING: u32 = Tag::Padding as u32;
+    const TAG_WEIGHT: u32 = Tag::Weight as u32;
+    const TAG_ALIGNMENT: u32 = Tag::Alignment as u32;
+    const TAG_OFFSET: u32 = Tag::Offset as u32;
+    const TAG_FRAC_OFFSET: u32 = Tag::FractionalOffset as u32;
+    const TAG_SIZE: u32 = Tag::Size as u32;
+    const TAG_FILL_FULL: u32 = Tag::FillFull as u32;
+    const TAG_FILL_FRAC: u32 = Tag::FillFraction as u32;
+    const TAG_INTRINSIC: u32 = Tag::Intrinsic as u32;
     while ops_bits != 0 {
         let code = ops_bits & OP_MASK;
         ops_bits >>= OP_BITS;
-        let Some(tag) = TAG_TABLE[(code >> SUB_BITS) as usize] else {
-            return 0;
-        };
-
-        match tag {
-            Tag::Background => {
+        match code >> SUB_BITS {
+            TAG_BG => {
                 if bg.is_some() {
                     return 0;
                 }
@@ -96,27 +109,28 @@ pub(super) fn single_bg_tag_for_packed(words: &[u32; 7], mut ops_bits: u32) -> u
                 };
                 bg = Some((is_full, word_offset, layout_ordinal));
             }
-            Tag::Corner => {
+            TAG_CORNER => {
                 let Some(word) = uniform_corner_word(words, code, word_offset) else {
                     return 0;
                 };
                 radius_word = word;
             }
-            Tag::ClipToBounds => return 0,
-            Tag::Padding => {
+            TAG_CLIP => return 0,
+            TAG_PADDING => {
                 if bg.is_none() {
                     return 0;
                 }
                 layout_ordinal += 1;
             }
-            Tag::Weight | Tag::Alignment => {}
-            Tag::Offset | Tag::FractionalOffset => {
+            TAG_WEIGHT | TAG_ALIGNMENT => {}
+            TAG_OFFSET | TAG_FRAC_OFFSET => {
                 has_offset = true;
                 layout_ordinal += 1;
             }
-            Tag::Size | Tag::FillFull | Tag::FillFraction | Tag::Intrinsic => {
+            TAG_SIZE | TAG_FILL_FULL | TAG_FILL_FRAC | TAG_INTRINSIC => {
                 layout_ordinal += 1;
             }
+            _ => return 0,
         }
         word_offset += WORD_LEN[code as usize];
     }

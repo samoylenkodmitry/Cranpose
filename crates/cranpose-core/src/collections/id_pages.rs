@@ -186,8 +186,7 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
     }
 
     /// Stores a non-vacant `value` at `id`, allocating its page if it has none.
-    #[cold]
-    #[inline(never)]
+    #[inline]
     pub fn insert_held(&mut self, id: usize, value: T) {
         debug_assert!(
             !value.is_vacant(),

@@ -577,14 +577,8 @@ pub fn has_current_app_context() -> bool {
 }
 
 pub(crate) fn require_current_app_context(operation: &str) -> Rc<AppContext> {
-    if let Some(context) = current_app_context() {
-        return context;
-    }
-    require_current_app_context_without_scope(operation)
-}
-
-fn require_current_app_context_without_scope(operation: &str) -> Rc<AppContext> {
-    panic!("{operation} requires an active AppContext")
+    display_scale::active_app_context_fast()
+        .unwrap_or_else(|| display_scale::require_current_app_context_without_scope(operation))
 }
 
 fn with_render_state<R>(f: impl FnOnce(&RenderState) -> R) -> R {

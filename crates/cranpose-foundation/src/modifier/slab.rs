@@ -17,6 +17,22 @@ pub trait SlabChunk: Any {
 
     /// Promotes the node at `slot` into a standalone `Rc<RefCell<dyn ModifierNode>>`.
     fn promote_to_rc(&self, slot: u8) -> Rc<RefCell<dyn ModifierNode>>;
+
+    /// Passes the node's [`NodeState`](super::NodeState) at `slot` to `visit`
+    /// when its concrete type matches `node_type`, returning whether it matched.
+    fn visit_node_state(
+        &self,
+        slot: u8,
+        node_type: std::any::TypeId,
+        visit: fn(&super::NodeState),
+    ) -> bool {
+        let borrowed = self.cell(slot).borrow();
+        if borrowed.as_any().type_id() != node_type {
+            return false;
+        }
+        visit(borrowed.node_state());
+        true
+    }
 }
 
 /// Reference-counted handle to one modifier-node slot inside a [`SlabChunk`].

@@ -138,14 +138,14 @@ impl<N: Node + 'static> TypedSlab<N> {
         }
         if let Some(chunk_index) = self.active_chunk
             && chunk_index < self.chunks.len()
+            && let Some(chunk_meta) = self.meta.get_mut(chunk_index)
+            && usize::from(chunk_meta.cursor) < SLAB_CHUNK_LEN
         {
-            let offset = usize::from(self.meta[chunk_index].cursor);
-            if offset < SLAB_CHUNK_LEN {
-                self.meta[chunk_index].cursor += 1;
-                self.meta[chunk_index].occupied += 1;
-                return u32::try_from(chunk_index * SLAB_CHUNK_LEN + offset)
-                    .expect("slab slot overflow");
-            }
+            let offset = usize::from(chunk_meta.cursor);
+            chunk_meta.cursor += 1;
+            chunk_meta.occupied += 1;
+            return u32::try_from(chunk_index * SLAB_CHUNK_LEN + offset)
+                .expect("slab slot overflow");
         }
         self.alloc_fresh_slot_slow()
     }
@@ -569,11 +569,14 @@ impl NodeSlabs {
             .map(|index| u8::try_from(index + 1).expect("slab count fits u8"))
     }
 
-    #[inline]
     pub(crate) fn slab_mut_or_create<N: Node + 'static>(
         &mut self,
         tier: SlabTier,
     ) -> Option<(u8, &mut TypedSlab<N>)> {
+        if self.primary_type == Some(TypeId::of::<N>()) {
+            let primary: &mut dyn Any = &mut *self.primary;
+            return primary.downcast_mut::<TypedSlab<N>>().map(|slab| (0, slab));
+        }
         let id = match self.slab_id_for::<N>() {
             Some(id) => id,
             None => self.create_slab::<N>(tier)?,

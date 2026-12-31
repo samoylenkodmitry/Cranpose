@@ -363,7 +363,7 @@ struct TextNodeModifier {
     modifier: Modifier,
     // The text as the widget has it, until a node takes it.
     text: StaticText,
-    style: SharedTextStyle,
+    style: Option<SharedTextStyle>,
     options: TextLayoutOptions,
     density: Density,
 }
@@ -373,7 +373,7 @@ impl TextNodeModifier {
     fn take_element(&mut self) -> TextModifierElement {
         TextModifierElement::with_shared_style(
             std::mem::take(&mut self.text).into_annotated_initial(),
-            self.style.clone(),
+            self.style.take().unwrap_or_default(),
             self.options,
             self.density,
         )
@@ -386,19 +386,23 @@ impl TextNodeModifier {
     // through the modifier. The node takes the text: the modifier compares
     // it no more.
     fn show_in(&mut self, node: &LayoutNode) -> Option<bool> {
+        let style = self.style.as_ref()?;
+        let text = &mut self.text;
+        let options = self.options;
+        let density = self.density;
         node.with_text_node_after(&self.modifier, |text_node| {
-            let same_look = text_node.looks(&self.style, self.options, self.density);
-            if same_look && text_node.reads(&self.text) {
+            let same_look = text_node.looks(style, options, density);
+            if same_look && text_node.reads(text) {
                 return Some(false);
             }
             if cfg!(feature = "inspection") {
                 return None;
             }
             if same_look {
-                text_node.show_static_text(std::mem::take(&mut self.text), &self.style);
+                text_node.show_static_text(std::mem::take(text), style);
             } else {
-                let shown = std::mem::take(&mut self.text).into_annotated();
-                text_node.show(shown, &self.style, self.options, self.density);
+                let shown = std::mem::take(text).into_annotated();
+                text_node.show(shown, style, options, density);
             }
             Some(true)
         })?
@@ -411,9 +415,11 @@ impl NodeModifier for TextNodeModifier {
     }
 
     fn fill_modifier(&mut self, node: &mut LayoutNode) {
-        if self.modifier.is_empty() && node.can_fill_fresh_text_node() {
+        if self.modifier.is_empty()
+            && node.can_fill_fresh_text_node()
+            && let Some(style) = self.style.take()
+        {
             let text = std::mem::take(&mut self.text).into_annotated_initial();
-            let style = self.style.clone();
             let options = self.options;
             let density = self.density;
             node.fill_fresh_text_node(text, style, options, density);
@@ -473,7 +479,7 @@ mod static_text {
             TextNodeModifier {
                 modifier,
                 text,
-                style,
+                style: Some(style),
                 options,
                 density: environment.density,
             },
@@ -534,7 +540,7 @@ mod text_group {
             TextNodeModifier {
                 modifier,
                 text: StaticText::Annotated(text),
-                style,
+                style: Some(style),
                 options,
                 density: environment.density,
             },

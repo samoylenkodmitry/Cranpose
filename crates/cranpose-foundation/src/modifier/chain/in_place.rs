@@ -411,7 +411,10 @@ pub(super) fn init_single_slab_node<E: ModifierNodeElement>(
     capabilities: NodeCapabilities,
     slab: SlabNode,
 ) -> bool {
-    if !chain.entries.is_empty() || chain.entries.header().attached() {
+    let ChainEntries::Empty(header) = &chain.entries else {
+        return false;
+    };
+    if header.attached() {
         return false;
     }
     let Some(held) = NodeHeld::of::<E>() else {
@@ -421,29 +424,50 @@ pub(super) fn init_single_slab_node<E: ModifierNodeElement>(
         .borrow()
         .node_state()
         .set_capabilities(capabilities);
-    let mut header = chain.entries.header().clone_meta();
+    let mut header = header.clone_meta();
     header.set_capabilities(capabilities);
-    chain.entries = ChainEntries::OneSlab { header, held, slab };
+    let old = std::mem::replace(
+        &mut chain.entries,
+        ChainEntries::OneSlab { header, held, slab },
+    );
+    match old {
+        ChainEntries::Empty(_) => {}
+        other => drop(other),
+    }
     true
+}
+
+fn mark_single_leaf_attached(state: &crate::modifier::NodeState) {
+    state.set_attached(true);
 }
 
 pub(super) fn attach_unattached_single_leaf<N: ModifierNode + 'static>(
     chain: &mut ModifierNodeChain,
 ) -> bool {
-    let (header, cell): (&mut _, &RefCell<dyn ModifierNode>) = match &mut chain.entries {
-        ChainEntries::OneNode { header, node, .. } => (header, node),
-        ChainEntries::OneSlab { header, slab, .. } => (header, slab.cell()),
+    if chain.entries.header().attached() {
+        return false;
+    }
+    let header = match &mut chain.entries {
+        ChainEntries::OneSlab { header, slab, .. } => {
+            if !slab.chunk().visit_node_state(
+                slab.slot(),
+                TypeId::of::<N>(),
+                mark_single_leaf_attached,
+            ) {
+                return false;
+            }
+            header
+        }
+        ChainEntries::OneNode { header, node, .. } => {
+            let borrowed = node.borrow();
+            if !borrowed.as_any().is::<N>() {
+                return false;
+            }
+            borrowed.node_state().set_attached(true);
+            header
+        }
         _ => return false,
     };
-    if header.attached() {
-        return false;
-    }
-    let borrowed = cell.borrow();
-    if !borrowed.as_any().is::<N>() {
-        return false;
-    }
-    borrowed.node_state().set_attached(true);
-    drop(borrowed);
     header.set_attached(true);
     true
 }

@@ -5,7 +5,9 @@ use std::{cell::Ref, fmt};
 
 use cranpose_foundation::NodeHandle;
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-pub(crate) use native::{TextChunk, TextNodeSlab, TextSlabHandle, alloc_slab_text_node};
+pub(crate) use native::{
+    TextChunk, TextNodeSlab, TextSlabHandle, alloc_slab_text_node_with_handle,
+};
 #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
 pub(crate) use without_slab::{TextChunk, TextSlabHandle};
 
@@ -50,7 +52,7 @@ mod native {
         sync::Arc,
     };
 
-    use cranpose_foundation::{ModifierNode, SlabChunk, SlabNode, WeakNodeHandle};
+    use cranpose_foundation::{DelegatableNode, ModifierNode, SlabChunk, SlabNode, WeakNodeHandle};
 
     use super::TextModifierNode;
     use crate::{
@@ -113,6 +115,7 @@ mod native {
 
     impl TextChunk {
         fn new(empty_text: &Arc<RenderString>, empty_style: &SharedTextStyle) -> Rc<Self> {
+            TextModifierNode::register_leaf_measure();
             let mut slots = Vec::with_capacity(CHUNK_LEN);
             for _ in 0..CHUNK_LEN {
                 slots.push(RefCell::new(TextModifierNode::empty_slot(
@@ -193,21 +196,23 @@ mod native {
         }
 
         #[inline]
-        fn init_slot(
-            self: &Rc<Self>,
+        fn init_slot_with_handle(
+            self: Rc<Self>,
             slot: u8,
             text: AnnotatedString,
             style: SharedTextStyle,
             options: TextLayoutOptions,
             density: Density,
-        ) -> SlabNode {
+            density_id: u16,
+        ) -> (SlabNode, TextSlabHandle) {
             let idx = usize::from(slot);
             self.live.set(self.live.get() + 1);
-            self.refs[idx].set(1);
+            self.refs[idx].set(2);
             self.slots[idx]
                 .borrow_mut()
-                .init_in_empty_slot(text, style, options, density);
-            SlabNode::new(Rc::clone(self) as Rc<dyn SlabChunk>, slot)
+                .init_in_empty_slot(text, style, options, density, density_id);
+            let slab = SlabNode::new(Rc::clone(&self) as Rc<dyn SlabChunk>, slot);
+            (slab, TextSlabHandle { chunk: self, slot })
         }
 
         #[inline(never)]
@@ -257,6 +262,20 @@ mod native {
         #[inline]
         fn dec_ref(&self, slot: u8) {
             self.dec_slot_ref(slot);
+        }
+
+        #[inline]
+        fn visit_node_state(
+            &self,
+            slot: u8,
+            node_type: std::any::TypeId,
+            visit: fn(&cranpose_foundation::NodeState),
+        ) -> bool {
+            if node_type != std::any::TypeId::of::<TextModifierNode>() {
+                return false;
+            }
+            visit(self.slots[usize::from(slot)].borrow().node_state());
+            true
         }
 
         #[cold]
@@ -369,15 +388,16 @@ mod native {
     }
 
     #[inline]
-    pub(crate) fn alloc_slab_text_node(
+    pub(crate) fn alloc_slab_text_node_with_handle(
         text: AnnotatedString,
         style: SharedTextStyle,
         options: TextLayoutOptions,
         density: Density,
-    ) -> SlabNode {
+        density_id: u16,
+    ) -> (SlabNode, TextSlabHandle) {
         let (chunk, slot) =
             crate::thread_state::with(|state| state.text_node_slab.borrow_mut().reserve_slot());
-        chunk.init_slot(slot, text, style, options, density)
+        chunk.init_slot_with_handle(slot, text, style, options, density, density_id)
     }
 
     pub(crate) struct TextSlabHandle {
