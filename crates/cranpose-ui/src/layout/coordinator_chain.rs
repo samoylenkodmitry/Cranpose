@@ -29,12 +29,6 @@ use crate::{
     widgets::nodes::{IntrinsicKind, MeasuredHold},
 };
 
-pub(super) struct ZeroSizeLeafMeasure {
-    pub(super) size: Size,
-    pub(super) inner_size: Option<Size>,
-    pub(super) hold: MeasuredHold,
-}
-
 pub(super) trait SubcomposeCoordinatorLeaf {
     fn measure_leaf(&self, constraints: Constraints) -> Size;
 }
@@ -641,7 +635,8 @@ impl CoordinatorChain {
         &self,
         constraints: Constraints,
         hold_demand: crate::widgets::nodes::HoldDemand,
-    ) -> Option<ZeroSizeLeafMeasure> {
+        out_hold: &mut MeasuredHold,
+    ) -> Option<(Size, Option<Size>)> {
         use super::{coordinator_node::DirectLayoutKind, policies::empty_layout_hold};
         use crate::{modifier_nodes::SizeElement, widgets::nodes::HoldDemand};
 
@@ -653,16 +648,12 @@ impl CoordinatorChain {
         if (flags & CHAIN_USES_CHAIN_BIT) == 0 {
             let (width, height) = constraints.constrain(0.0, 0.0);
             let size = Size { width, height };
-            let hold = MeasuredHold::from_option(
+            *out_hold = MeasuredHold::from_option(
                 ask_hold
                     .then(|| empty_layout_hold(constraints, size))
                     .flatten(),
             );
-            return Some(ZeroSizeLeafMeasure {
-                size,
-                inner_size: None,
-                hold,
-            });
+            return Some((size, None));
         }
         if (flags & CHAIN_ALL_DIRECT_BIT) == 0 {
             return None;
@@ -688,18 +679,14 @@ impl CoordinatorChain {
                     constraints.max_height,
                 ),
             };
-            let hold = if ask_hold && size == target {
+            *out_hold = if ask_hold && size == target {
                 MeasuredHold::SizedAlone
             } else {
                 MeasuredHold::None
             };
-            return Some(ZeroSizeLeafMeasure {
-                size,
-                inner_size: Some(size),
-                hold,
-            });
+            return Some((size, Some(size)));
         }
-        Some(self.measure_zero_size_element(words, constraints, ask_hold))
+        Some(self.measure_zero_size_element(words, constraints, ask_hold, out_hold))
     }
 
     fn measure_zero_size_element(
@@ -707,7 +694,8 @@ impl CoordinatorChain {
         words: &[u32],
         constraints: Constraints,
         ask_hold: bool,
-    ) -> ZeroSizeLeafMeasure {
+        out_hold: &mut MeasuredHold,
+    ) -> (Size, Option<Size>) {
         use cranpose_foundation::{PlainElement, PlainLayout};
 
         use super::policies::empty_layout_hold;
@@ -721,7 +709,7 @@ impl CoordinatorChain {
             height: ih,
         };
         let size = element.place_size_prepared(inner, inner_size);
-        let hold = if ask_hold {
+        *out_hold = if ask_hold {
             let alone = element.holds_alone();
             let policy_hold = (!alone)
                 .then(|| empty_layout_hold(inner, inner_size))
@@ -749,11 +737,7 @@ impl CoordinatorChain {
         } else {
             MeasuredHold::None
         };
-        ZeroSizeLeafMeasure {
-            size,
-            inner_size: Some(inner_size),
-            hold,
-        }
+        (size, Some(inner_size))
     }
 
     // Notes the measured size of a chain accepted by `single_leaf`,
@@ -828,6 +812,43 @@ impl CoordinatorChain {
             .flags
             .set((self.state.flags.get() | CHAIN_PLACED_BIT) & !CHAIN_MOVED_BIT);
         moved
+    }
+
+    // Whether `placed_rect(1, node_size, || content_offset)` is guaranteed to
+    // return `Some(Rect::from_size(node_size))`.
+    #[inline]
+    pub(super) fn ordinal_one_fills_node(&self, node_size: Size, content_offset: Point) -> bool {
+        if self.state.revision == 0
+            || !self.state.flag(CHAIN_PLACED_BIT)
+            || self.state.flag(CHAIN_HAS_OFFSET_BIT)
+        {
+            return false;
+        }
+        if !self.state.flag(CHAIN_USES_CHAIN_BIT) {
+            return self.state.trailing_pass_through >= 1;
+        }
+        match &self.nodes {
+            CoordinatorNodes::OneDirect { .. }
+            | CoordinatorNodes::OneNode { .. }
+            | CoordinatorNodes::OneTextSlab(_)
+            | CoordinatorNodes::OnePlainSmall { .. }
+            | CoordinatorNodes::OnePlainLarge { .. }
+            | CoordinatorNodes::OnePassThrough(_) => {
+                if (content_offset.x.to_bits() | content_offset.y.to_bits()) != 0 {
+                    return false;
+                }
+                let inner = self.state.inner_size(node_size, content_offset);
+                inner.width.to_bits() == node_size.width.to_bits()
+                    && inner.height.to_bits() == node_size.height.to_bits()
+            }
+            CoordinatorNodes::TwoDirect(pair) => {
+                let inner_size = pair.inner_measured_size().get();
+                inner_size.width.to_bits() == node_size.width.to_bits()
+                    && inner_size.height.to_bits() == node_size.height.to_bits()
+                    && pair.has_zero_outer_offset()
+            }
+            _ => false,
+        }
     }
 
     // Where the last measure put the coordinator `ordinal`, relative to the

@@ -153,6 +153,34 @@ impl HoldAccum {
     reason = "flex measurement hold lives in hold.rs"
 )]
 impl FlexMeasurePolicy {
+    #[inline]
+    pub(super) fn measure_hold_for_two(
+        &self,
+        ranges: [(BoundRange, BoundRange); 2],
+        main_sizes: [f32; 2],
+        (max_main, spacing): (f32, f32),
+        size: crate::modifier::Size,
+    ) -> MeasuredHold {
+        let mut accum = HoldAccum::new();
+        if !accum.step(
+            self.axis,
+            ranges[0],
+            (max_main, main_sizes[0]),
+            (spacing, spacing),
+        ) {
+            return MeasuredHold::None;
+        }
+        if !accum.step(
+            self.axis,
+            ranges[1],
+            (max_main, main_sizes[1]),
+            (spacing, 0.0),
+        ) {
+            return MeasuredHold::None;
+        }
+        accum.finish_measured(self, size)
+    }
+
     pub(super) fn measure_hold_for_unweighted<S: FlexSource>(
         &self,
         measurables: S,

@@ -24,14 +24,15 @@ pub(crate) enum LeafHoldRequest {
 }
 
 // Output of a self-contained single-node leaf measure that replaces policy +
-// coordinator traversal when registered.
+// coordinator traversal when registered; its hold is written into the caller's
+// `MeasuredHold` slot so the return value stays compact.
 pub(crate) struct LeafMeasure {
     pub(crate) size: Size,
     pub(crate) alignment_lines: AlignmentLines,
-    pub(crate) hold: MeasuredHold,
 }
 
-type OneLeafMeasureFn = fn(&dyn ModifierNode, Constraints, LeafHoldRequest) -> Option<LeafMeasure>;
+type OneLeafMeasureFn =
+    fn(&dyn ModifierNode, Constraints, LeafHoldRequest, &mut MeasuredHold) -> Option<LeafMeasure>;
 
 // Populated once a leaf provider (such as `TextModifierNode`) is instantiated,
 // keeping a static link edge out of binaries that construct none.
@@ -51,11 +52,12 @@ fn measure_single_leaf_node(
     leaf_node: &std::cell::RefCell<dyn ModifierNode>,
     constraints: Constraints,
     hold_request: LeafHoldRequest,
+    out_hold: &mut MeasuredHold,
 ) -> Option<LeafMeasure> {
     let measure_leaf = ONE_LEAF_MEASURE.get().copied()?;
     let borrowed = leaf_node.try_borrow().ok()?;
     let _reading = pass.context.measure_reads.reading(node_id);
-    measure_leaf(&*borrowed, constraints, hold_request)
+    measure_leaf(&*borrowed, constraints, hold_request, out_hold)
 }
 
 #[inline]
@@ -65,54 +67,72 @@ pub(super) fn try_measure_leaf<'a>(
     runtime_state: std::cell::Ref<'a, LayoutRuntimeState>,
     prev_geometry: (Size, Point),
     constraints: Constraints,
-) -> Result<MeasuredNode, std::cell::Ref<'a, LayoutRuntimeState>> {
-    let (size, alignment_lines, hold, moved_coordinators) = if let Some(single_leaf) =
-        runtime_state.coordinator_chain.single_leaf()
-    {
-        let hold_request = match parts.cache().hold_demand(constraints) {
-            HoldDemand::Skip => LeafHoldRequest::Skip,
-            HoldDemand::Once => LeafHoldRequest::IfUnchanged,
-            HoldDemand::Retry => LeafHoldRequest::Compute,
-        };
-        let leaf = match single_leaf {
-            super::super::coordinator_node::SingleLeaf::TextSlab(handle) => {
-                let Ok(borrowed) = handle.try_borrow_node() else {
-                    return Err(runtime_state);
-                };
-                let _reading = pass.context.measure_reads.reading(node_id);
-                Some(borrowed.measure_text_node_in(Some(&pass.context), constraints, hold_request))
-            }
-            super::super::coordinator_node::SingleLeaf::Node(leaf_node) => {
-                measure_single_leaf_node(pass, node_id, leaf_node, constraints, hold_request)
-            }
-        };
-        let Some(leaf) = leaf else {
+) -> Result<Size, std::cell::Ref<'a, LayoutRuntimeState>> {
+    let mut hold = MeasuredHold::None;
+    let (size, alignment_lines, moved_coordinators, ordinal_one_fills) =
+        if let Some(single_leaf) = runtime_state.coordinator_chain.single_leaf() {
+            let hold_request = match parts.cache().hold_demand(constraints) {
+                HoldDemand::Skip => LeafHoldRequest::Skip,
+                HoldDemand::Once => LeafHoldRequest::IfUnchanged,
+                HoldDemand::Retry => LeafHoldRequest::Compute,
+            };
+            let leaf = match single_leaf {
+                super::super::coordinator_node::SingleLeaf::TextSlab(handle) => {
+                    let Ok(borrowed) = handle.try_borrow_node() else {
+                        return Err(runtime_state);
+                    };
+                    let _reading = pass.context.measure_reads.reading(node_id);
+                    Some(borrowed.measure_text_node_in(
+                        Some(&pass.context),
+                        constraints,
+                        hold_request,
+                        &mut hold,
+                    ))
+                }
+                super::super::coordinator_node::SingleLeaf::Node(leaf_node) => {
+                    measure_single_leaf_node(
+                        pass,
+                        node_id,
+                        leaf_node,
+                        constraints,
+                        hold_request,
+                        &mut hold,
+                    )
+                }
+            };
+            let Some(leaf) = leaf else {
+                return Err(runtime_state);
+            };
+            let moved = runtime_state
+                .coordinator_chain
+                .note_single_leaf_geometry(prev_geometry, leaf.size);
+            let ordinal_one_fills = runtime_state
+                .coordinator_chain
+                .ordinal_one_fills_node(leaf.size, Point::default());
+            drop(runtime_state);
+            (leaf.size, leaf.alignment_lines, moved, ordinal_one_fills)
+        } else if runtime_state.measure_policy.is_zero_when_childless() {
+            let hold_demand = parts.cache().hold_demand(constraints);
+            let Some((size, inner_size)) = runtime_state
+                .coordinator_chain
+                .try_measure_zero_size_leaf(constraints, hold_demand, &mut hold)
+            else {
+                return Err(runtime_state);
+            };
+            runtime_state.coordinator_chain.note_measured_geometry(
+                prev_geometry,
+                (size, Point::default()),
+                inner_size,
+            );
+            let moved = runtime_state.take_moved_coordinators();
+            let ordinal_one_fills = runtime_state
+                .coordinator_chain
+                .ordinal_one_fills_node(size, Point::default());
+            drop(runtime_state);
+            (size, AlignmentLines::default(), moved, ordinal_one_fills)
+        } else {
             return Err(runtime_state);
         };
-        let moved = runtime_state
-            .coordinator_chain
-            .note_single_leaf_geometry(prev_geometry, leaf.size);
-        drop(runtime_state);
-        (leaf.size, leaf.alignment_lines, leaf.hold, moved)
-    } else if runtime_state.measure_policy.is_zero_when_childless() {
-        let hold_demand = parts.cache().hold_demand(constraints);
-        let Some(leaf) = runtime_state
-            .coordinator_chain
-            .try_measure_zero_size_leaf(constraints, hold_demand)
-        else {
-            return Err(runtime_state);
-        };
-        runtime_state.coordinator_chain.note_measured_geometry(
-            prev_geometry,
-            (leaf.size, Point::default()),
-            leaf.inner_size,
-        );
-        let moved = runtime_state.take_moved_coordinators();
-        drop(runtime_state);
-        (leaf.size, AlignmentLines::default(), leaf.hold, moved)
-    } else {
-        return Err(runtime_state);
-    };
     let layout_state = parts.layout_state();
     layout_state.set_places_children_with_z_index(false);
     if moved_coordinators && prev_geometry.0 == size {
@@ -121,6 +141,11 @@ pub(super) fn try_measure_leaf<'a>(
     layout_state.set_size(Some(node_id), size, &pass.context);
     if (prev_geometry.1.x.to_bits() | prev_geometry.1.y.to_bits()) != 0 {
         layout_state.set_content_offset(Some(node_id), Point::default());
+    }
+    if ordinal_one_fills {
+        layout_state.mark_ordinal_one_fills_node();
+    } else {
+        layout_state.clear_ordinal_one_fills_node();
     }
     let mut measured = MeasuredNode {
         size,
@@ -132,5 +157,5 @@ pub(super) fn try_measure_leaf<'a>(
     parts
         .cache()
         .store_held_measurement(constraints, &measured, &hold, false);
-    Ok(measured)
+    Ok(size)
 }

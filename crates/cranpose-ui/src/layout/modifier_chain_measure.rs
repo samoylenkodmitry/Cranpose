@@ -217,8 +217,26 @@ impl LayoutBuilderState {
             }
         };
         dropped_parent_data.finish();
-        self.measure_changed_layout_parts(node_id, &parts, constraints)
+        self.measure_changed_layout_parts_node(node_id, &parts, constraints)
             .map(Some)
+    }
+
+    #[inline]
+    pub(super) fn measure_changed_layout_parts_node(
+        self: &Rc<Self>,
+        node_id: NodeId,
+        parts: &Rc<LayoutParts>,
+        constraints: Constraints,
+    ) -> Result<MeasuredNode, NodeError> {
+        let size = self
+            .measure_changed_layout_parts(node_id, parts, constraints)
+            .map_err(|err| *err)?;
+        Ok(parts.held_measurement().unwrap_or_else(|| MeasuredNode {
+            size,
+            offset: Point::default(),
+            alignment_lines: AlignmentLines::default(),
+            own_size: OwnSize::AsSeen,
+        }))
     }
 
     // Measures a layout node that was found changed, again when the measure
@@ -230,7 +248,7 @@ impl LayoutBuilderState {
         node_id: NodeId,
         parts: &Rc<LayoutParts>,
         constraints: Constraints,
-    ) -> Result<MeasuredNode, NodeError> {
+    ) -> Result<Size, Box<NodeError>> {
         let runtime_state = parts.runtime_state().borrow();
         let prev_geometry = {
             let layout_state = parts.layout_state();
@@ -245,7 +263,7 @@ impl LayoutBuilderState {
                     prev_geometry,
                     constraints,
                 ) {
-                    Ok(measured) => return Ok(measured),
+                    Ok(size) => return Ok(size),
                     Err(runtime_state) => runtime_state,
                 }
             } else {
@@ -257,7 +275,7 @@ impl LayoutBuilderState {
             prev_geometry,
             constraints,
         )? {
-            Some(measured) => Ok(measured),
+            Some(size) => Ok(size),
             None => self.retry_invalidated_layout_node(node_id, constraints, Rc::clone(parts)),
         }
     }
@@ -269,23 +287,28 @@ impl LayoutBuilderState {
         node_id: NodeId,
         constraints: Constraints,
         parts: Rc<LayoutParts>,
-    ) -> Result<MeasuredNode, NodeError> {
+    ) -> Result<Size, Box<NodeError>> {
         let Some(prev) = crate::thread_state::cells(|cells| {
             if cells.retrying_invalidated_layout.get() == Some(node_id) {
                 return None;
             }
             Some(cells.retrying_invalidated_layout.replace(Some(node_id)))
         }) else {
-            return Ok(parts.held_measurement().unwrap_or_else(|| {
-                parts
-                    .layout_state()
-                    .set_size(Some(node_id), Size::default(), &self.context);
-                MeasuredNode::default()
-            }));
+            return Ok(parts.held_measurement().map_or_else(
+                || {
+                    parts
+                        .layout_state()
+                        .set_size(Some(node_id), Size::default(), &self.context);
+                    Size::default()
+                },
+                |measured| measured.size,
+            ));
         };
         drop(parts);
         let _guard = RetryInvalidatedGuard { prev };
         self.measure_node(node_id, constraints, CacheQuery::Reuse)
+            .map(|measured| measured.size)
+            .map_err(Box::new)
     }
 
     // Measures a non-leaf or non-fast-path node with one borrow of
@@ -298,7 +321,7 @@ impl LayoutBuilderState {
         runtime_state: std::cell::Ref<'_, LayoutRuntimeState>,
         prev_geometry: (Size, Point),
         constraints: Constraints,
-    ) -> Result<Option<MeasuredNode>, NodeError> {
+    ) -> Result<Option<Size>, Box<NodeError>> {
         let has_children = runtime_state.has_children();
         let layout_state = parts.layout_state();
         let chain = runtime_state.coordinator_chain.cached_inputs();
@@ -341,7 +364,7 @@ impl LayoutBuilderState {
             );
             cleanup.disarm();
             return match self.child_error.take() {
-                Some(err) => Err(err),
+                Some(err) => Err(Box::new(err)),
                 None => Ok(None),
             };
         }
@@ -352,17 +375,26 @@ impl LayoutBuilderState {
             measurement.inner_size,
         );
         let moved_coordinators = runtime_state.take_moved_coordinators();
+        let ordinal_one_fills = runtime_state
+            .coordinator_chain
+            .ordinal_one_fills_node(measurement.size, measurement.content_offset);
         drop(runtime_state);
         if moved_coordinators && prev_geometry.0 == measurement.size {
             layout_state.note_geometry_change(node_id, &self.context);
         }
-        Ok(Some(self.store_measurement(
+        let size = self.store_measurement(
             (node_id, parts),
             prev_geometry.1,
             constraints,
             &measurement,
             &hold,
-        )))
+        );
+        if ordinal_one_fills {
+            layout_state.mark_ordinal_one_fills_node();
+        } else {
+            layout_state.clear_ordinal_one_fills_node();
+        }
+        Ok(Some(size))
     }
 
     #[inline]
@@ -373,7 +405,7 @@ impl LayoutBuilderState {
         constraints: Constraints,
         measurement: &ModifierChainMeasurement,
         hold: &MeasuredHold,
-    ) -> MeasuredNode {
+    ) -> Size {
         let (layout_state, cache) = (parts.layout_state(), parts.cache());
         layout_state.set_size(Some(node_id), measurement.size, &self.context);
         let next_offset = measurement.content_offset;
@@ -395,7 +427,7 @@ impl LayoutBuilderState {
             measurement.ignores_child_sizes,
         );
         self.mark_invalidations(node_id, measurement.invalidations);
-        measured
+        measured.size
     }
 
     #[cold]
@@ -415,6 +447,7 @@ impl LayoutBuilderState {
         child_states.for_each(|child| {
             child.record().clear_pass_flags();
         });
+        parts.layout_state().clear_ordinal_one_fills_node();
         if runtime_state.take_moved_coordinators() {
             parts
                 .layout_state()

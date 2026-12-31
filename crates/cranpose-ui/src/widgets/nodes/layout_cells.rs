@@ -6,8 +6,8 @@ use std::cell::Cell;
 use cranpose_core::NodeId;
 
 use super::layout_state::{
-    ChildPlacement, LayoutState, PLACEMENT_PASS_MASK, STATE_PLACED_BIT, STATE_RARE_CELLS_BIT,
-    STATE_Z_INDEX_PLACER_BIT, count_z_index_placer,
+    ChildPlacement, LayoutState, PLACEMENT_PASS_MASK, STATE_ORDINAL1_FILLS_NODE_BIT,
+    STATE_PLACED_BIT, STATE_RARE_CELLS_BIT, STATE_Z_INDEX_PLACER_BIT, count_z_index_placer,
 };
 use crate::{
     modifier::{
@@ -42,7 +42,9 @@ pub(crate) struct LayoutCells {
     position: Cell<Point>,
     content_offset_q16: Cell<u32>,
     // Bit 31: placed, bit 30: places_children_with_z_index,
-    // bit 29: has rare (offset, z_index) entry, bits 0..29: cleared_in_pass.
+    // bit 29: has rare (offset, z_index) entry,
+    // bit 28: coordinator ordinal 1 fills the node's own stored size,
+    // bits 0..28: cleared_in_pass.
     state: Cell<u32>,
 }
 
@@ -119,7 +121,33 @@ impl LayoutCells {
             position: self.position.get(),
             content_offset: self.content_offset(),
             z_index: self.z_index(),
-            state: self.state.get() & !STATE_RARE_CELLS_BIT,
+            state: self.state.get() & !(STATE_RARE_CELLS_BIT | STATE_ORDINAL1_FILLS_NODE_BIT),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn ordinal_one_fills_size(&self, node_size: Size) -> bool {
+        if (self.state.get() & STATE_ORDINAL1_FILLS_NODE_BIT) == 0 {
+            return false;
+        }
+        let stored = self.size.get();
+        stored.width.to_bits() == node_size.width.to_bits()
+            && stored.height.to_bits() == node_size.height.to_bits()
+    }
+
+    #[inline]
+    pub(crate) fn mark_ordinal_one_fills_node(&self) {
+        let current = self.state.get();
+        if (current & STATE_ORDINAL1_FILLS_NODE_BIT) == 0 {
+            self.state.set(current | STATE_ORDINAL1_FILLS_NODE_BIT);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn clear_ordinal_one_fills_node(&self) {
+        let current = self.state.get();
+        if (current & STATE_ORDINAL1_FILLS_NODE_BIT) != 0 {
+            self.state.set(current & !STATE_ORDINAL1_FILLS_NODE_BIT);
         }
     }
 
@@ -173,6 +201,7 @@ impl LayoutCells {
             if let Some(packed) = pack_offset_q16(offset) {
                 if prev_packed != packed {
                     self.content_offset_q16.set(packed);
+                    self.clear_ordinal_one_fills_node();
                     self.note_semantics_change(node_id);
                 }
                 return;
@@ -191,6 +220,7 @@ impl LayoutCells {
         };
         if prev_offset != offset {
             self.store_offset_and_z(offset, z_index);
+            self.clear_ordinal_one_fills_node();
             self.note_semantics_change(node_id);
         }
     }
@@ -208,6 +238,7 @@ impl LayoutCells {
     pub(crate) fn set_size(&self, node_id: Option<NodeId>, size: Size, context: &AppContext) {
         if self.size.get() != size {
             self.size.set(size);
+            self.clear_ordinal_one_fills_node();
             if let Some(id) = node_id {
                 self.note_geometry_change(id, context);
                 context.semantics_layout.record(id);
@@ -298,9 +329,9 @@ impl LayoutCells {
         context: &AppContext,
     ) {
         let current = self.state.get();
-        if current == 0 {
+        if (current & !STATE_ORDINAL1_FILLS_NODE_BIT) == 0 {
             self.position.set(position);
-            self.state.set(STATE_PLACED_BIT);
+            self.state.set(current | STATE_PLACED_BIT);
             if let Some(id) = node_id {
                 context.semantics_layout.record(id);
                 self.note_geometry_change(id, context);
@@ -346,7 +377,10 @@ impl LayoutCells {
         }
         let pass = context.placement_pass().clear(node_id);
         self.state.set(
-            (current & (STATE_Z_INDEX_PLACER_BIT | STATE_RARE_CELLS_BIT))
+            (current
+                & (STATE_Z_INDEX_PLACER_BIT
+                    | STATE_RARE_CELLS_BIT
+                    | STATE_ORDINAL1_FILLS_NODE_BIT))
                 | (pass & PLACEMENT_PASS_MASK),
         );
         self.note_semantics_change(node_id);

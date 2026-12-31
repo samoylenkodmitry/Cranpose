@@ -199,7 +199,7 @@ impl FlexMeasurePolicy {
         }
     }
 
-    fn make_constraints(
+    pub(super) fn make_constraints(
         &self,
         min_main: f32,
         max_main: f32,
@@ -357,7 +357,7 @@ impl FlexMeasurePolicy {
     }
 
     #[inline]
-    fn resolve_spacing(&self, grid: PixelGrid) -> (f32, f32) {
+    pub(super) fn resolve_spacing(&self, grid: PixelGrid) -> (f32, f32) {
         match self.main_axis_arrangement {
             LinearArrangement::SpacedBy(spacing_dp)
             | LinearArrangement::SpacedByAligned {
@@ -613,7 +613,7 @@ impl FlexMeasurePolicy {
         measurement
     }
 
-    fn resolve_container(
+    pub(super) fn resolve_container(
         &self,
         (min_main, max_main, min_cross, max_cross): (f32, f32, f32, f32),
         (total_main, max_cross_size, before_baseline, after_baseline): (f32, f32, f32, f32),

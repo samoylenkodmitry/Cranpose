@@ -5,10 +5,10 @@
 use std::rc::Rc;
 
 use cranpose_foundation::{PLAIN_WORDS_MAX, PlainElement, PlainLayout};
+use cranpose_ui_graphics::float::{at_least, within};
 use cranpose_ui_layout::{
     AlignmentLines, Constraints, HeldIntrinsic, Measurables, MeasurePolicy, WrappedHold,
 };
-use smallvec::SmallVec;
 
 use super::{
     LayoutBuilderState, ModifierChainInputs,
@@ -164,12 +164,19 @@ fn enter_intrinsic_link(
 
 enum DirectLinks {
     One,
-    Two {
-        between: Constraints,
-        links: [(DirectLayoutKind, Words); 2],
+    FixedSizePadding {
+        target: Size,
+        between: Size,
+        padding: f32,
     },
-    Many(SmallVec<[Constraints; 3]>),
+    Two(Constraints),
+    Many(Box<[Constraints]>),
 }
+
+const _: () = assert!(
+    size_of::<DirectLinks>() <= 24,
+    "DirectLinks stays at most 24 B"
+);
 
 // The constraints of a direct chain, from the node's own to the ones of its
 // measure policy.
@@ -203,15 +210,43 @@ impl DirectEntry {
                 entry.enter(0, *kind, words, chain, leaf);
             }
             CoordinatorNodes::TwoDirect(pair) => {
+                if let Some((target, padding)) = pair.fixed_size_and_uniform_padding()
+                    && constraints.min_width <= constraints.max_width
+                    && constraints.min_height <= constraints.max_height
+                    && padding >= 0.0
+                    && padding.is_finite()
+                {
+                    let width = within(target.width, constraints.min_width, constraints.max_width);
+                    let height = within(
+                        target.height,
+                        constraints.min_height,
+                        constraints.max_height,
+                    );
+                    let pad2 = padding + padding;
+                    let inner_w = at_least(width - pad2, 0.0);
+                    let inner_h = at_least(height - pad2, 0.0);
+                    entry.inner = Constraints {
+                        min_width: inner_w,
+                        max_width: inner_w,
+                        min_height: inner_h,
+                        max_height: inner_h,
+                    };
+                    if entry.held == HeldLinks::AllAndPolicy {
+                        entry.held = HeldLinks::Outer(1);
+                    }
+                    entry.links = DirectLinks::FixedSizePadding {
+                        target,
+                        between: Size { width, height },
+                        padding,
+                    };
+                    return entry;
+                }
                 let (k0, w0) = pair.unpack(0);
                 entry.enter(0, k0, &w0, chain, leaf);
                 let between = entry.inner;
                 let (k1, w1) = pair.unpack(1);
                 entry.enter(1, k1, &w1, chain, leaf);
-                entry.links = DirectLinks::Two {
-                    between,
-                    links: [(k0, w0), (k1, w1)],
-                };
+                entry.links = DirectLinks::Two(between);
             }
             CoordinatorNodes::Many(slice) => {
                 entry.enter_many(slice, chain, leaf);
@@ -229,7 +264,7 @@ impl DirectEntry {
         chain: &CoordinatorChain,
         leaf: &DirectIntrinsicLeaf<'_>,
     ) {
-        let mut between = SmallVec::new();
+        let mut between = Vec::with_capacity(slice.len().saturating_sub(1));
         for (index, node) in slice.iter().enumerate() {
             if index > 0 {
                 between.push(self.inner);
@@ -238,7 +273,7 @@ impl DirectEntry {
                 self.enter(index, *kind, words, chain, leaf);
             }
         }
-        self.links = DirectLinks::Many(between);
+        self.links = DirectLinks::Many(between.into_boxed_slice());
     }
 
     #[inline]
@@ -365,19 +400,59 @@ impl<'a> DirectMeasure<'a> {
                     (entry.held.asks(0), density),
                 );
             }
-            CoordinatorNodes::TwoDirect(pair) => {
-                if let DirectLinks::Two { between, links } = &entry.links {
-                    let (k1, ref w1) = links[1];
-                    self.leave_link((k1, w1), (between, inner), (entry.held.asks(1), density));
+            CoordinatorNodes::TwoDirect(pair) => match &entry.links {
+                DirectLinks::FixedSizePadding {
+                    target,
+                    between,
+                    padding,
+                } => {
+                    let pad_size = if self.size.width.is_nan() || self.size.height.is_nan() {
+                        let pad2 = *padding + *padding;
+                        let tight = Constraints::tight(between.width, between.height);
+                        let (width, height) =
+                            tight.constrain(self.size.width + pad2, self.size.height + pad2);
+                        Size { width, height }
+                    } else {
+                        *between
+                    };
+                    self.move_content(Point {
+                        x: *padding,
+                        y: *padding,
+                    });
+                    self.moved |= pair.inner_measured_size().replace(pad_size) != pad_size;
+                    let width = if f32::eq(&target.width, &between.width) {
+                        target.width
+                    } else {
+                        pad_size.width
+                    };
+                    let height = if f32::eq(&target.height, &between.height) {
+                        target.height
+                    } else {
+                        pad_size.height
+                    };
+                    let outer_size = Size { width, height };
+                    if entry.held.asks(0) == AskHold::Compute {
+                        *self.hold = if outer_size == *target {
+                            MeasuredHold::SizedAlone
+                        } else {
+                            MeasuredHold::None
+                        };
+                    }
+                    self.size = outer_size;
+                }
+                DirectLinks::Two(between) => {
+                    let (k1, w1) = pair.unpack(1);
+                    self.leave_link((k1, &w1), (between, inner), (entry.held.asks(1), density));
                     self.moved |= pair.inner_measured_size().replace(self.size) != self.size;
-                    let (k0, ref w0) = links[0];
+                    let (k0, w0) = pair.unpack(0);
                     self.leave_link(
-                        (k0, w0),
+                        (k0, &w0),
                         (&entry.outer, between),
                         (entry.held.asks(0), density),
                     );
                 }
-            }
+                _ => {}
+            },
             CoordinatorNodes::Many(slice) => self.leave_many(slice, entry),
             _ => {}
         }
@@ -389,7 +464,7 @@ impl<'a> DirectMeasure<'a> {
         entry: &DirectEntry,
     ) {
         let between = match &entry.links {
-            DirectLinks::Many(between) => between.as_slice(),
+            DirectLinks::Many(between) => &**between,
             _ => &[],
         };
         let mut inner = &entry.inner;

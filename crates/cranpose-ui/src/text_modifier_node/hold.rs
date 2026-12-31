@@ -47,6 +47,7 @@ pub(super) fn finish_text_measure(
     constraints: Constraints,
     bounds: TextBounds,
     density_px: f32,
+    out_hold: &mut MeasuredHold,
 ) -> LeafMeasure {
     let (width, own_w) = fit_axis(
         measured.size.width,
@@ -61,7 +62,7 @@ pub(super) fn finish_text_measure(
         density_px,
     );
     let size = Size { width, height };
-    let hold = match measured.kept {
+    *out_hold = match measured.kept {
         None => MeasuredHold::None,
         Some((text_size, max_widths))
             if text_size.width.to_bits() == measured.size.width.to_bits()
@@ -83,7 +84,6 @@ pub(super) fn finish_text_measure(
     LeafMeasure {
         size,
         alignment_lines: measured.alignment_lines,
-        hold,
     }
 }
 

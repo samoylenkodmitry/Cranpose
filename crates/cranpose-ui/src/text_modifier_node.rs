@@ -467,8 +467,9 @@ impl TextModifierNode {
         &self,
         constraints: Constraints,
         hold: LeafHoldRequest,
+        out_hold: &mut crate::widgets::nodes::MeasuredHold,
     ) -> LeafMeasure {
-        self.measure_text_node_in(None, constraints, hold)
+        self.measure_text_node_in(None, constraints, hold, out_hold)
     }
 
     pub(crate) fn measure_text_node_in(
@@ -476,6 +477,7 @@ impl TextModifierNode {
         context: Option<&crate::render_state::AppContext>,
         constraints: Constraints,
         hold: LeafHoldRequest,
+        out_hold: &mut crate::widgets::nodes::MeasuredHold,
     ) -> LeafMeasure {
         let [flags, density_id] = self.density_and_flags.get().to_le_bytes();
         let lookup = match hold {
@@ -500,7 +502,7 @@ impl TextModifierNode {
         } else {
             density_by_id(u16::from(density_id)).density()
         };
-        hold::finish_text_measure(measured, constraints, bounds, density_px)
+        hold::finish_text_measure(measured, constraints, bounds, density_px, out_hold)
     }
 
     // Returns the text drawn for `rect` without allocating an
@@ -888,7 +890,8 @@ impl LayoutModifierNode for TextModifierNode {
         _measurable: &dyn Measurable,
         constraints: Constraints,
     ) -> cranpose_ui_layout::LayoutModifierMeasureResult {
-        let measured = self.measure_text_node(constraints, LeafHoldRequest::Skip);
+        let mut hold = crate::widgets::nodes::MeasuredHold::None;
+        let measured = self.measure_text_node(constraints, LeafHoldRequest::Skip, &mut hold);
 
         cranpose_ui_layout::LayoutModifierMeasureResult::with_size(measured.size)
             .with_alignment_lines(measured.alignment_lines)
@@ -935,10 +938,11 @@ fn measure_text_node_leaf(
     node: &dyn ModifierNode,
     constraints: Constraints,
     hold: LeafHoldRequest,
+    out_hold: &mut crate::widgets::nodes::MeasuredHold,
 ) -> Option<LeafMeasure> {
     node.as_any()
         .downcast_ref::<TextModifierNode>()
-        .map(|text| text.measure_text_node(constraints, hold))
+        .map(|text| text.measure_text_node(constraints, hold, out_hold))
 }
 
 // The max width an intrinsic height is asked at; a width that is not positive

@@ -916,20 +916,10 @@ impl NodeCache {
         hold: &MeasuredHold,
         ignores_child_sizes: bool,
     ) {
-        let alone = hold.alone();
-        let mut hold_bits = if alone { HOLDS_ALONE_BIT } else { 0 };
         let bits = self.revision_and_flags.get();
+        let mut hold_bits = if hold.alone() { HOLDS_ALONE_BIT } else { 0 };
         if bits & (u32::from(EMPTY_BIT) << FLAGS_SHIFT) == 0 {
-            if bits & HOLD_STAYS_BIT != 0 && self.stays_held(constraints, hold, measured.size) {
-                hold_bits |= HOLD_STAYS_BIT;
-            }
-            // Nothing asks whether they move when the hold comes from the
-            // node alone.
-            if !hold.is_some() {
-                hold_bits |= bits & CONSTRAINTS_MOVE_BIT;
-            } else if !alone && !self.same_last_constraints(constraints) {
-                hold_bits |= CONSTRAINTS_MOVE_BIT;
-            }
+            hold_bits |= self.non_empty_hold_bits(bits, constraints, measured.size, hold);
         }
         let (current_bits, offset_nonzero) =
             if let Some(words) = MeasurementWords::of_measured(constraints, measured, hold) {
@@ -949,6 +939,29 @@ impl NodeCache {
             hold_bits,
             ANY_DIRT_BITS_SHIFTED,
         );
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn non_empty_hold_bits(
+        &self,
+        bits: u32,
+        constraints: Constraints,
+        size: Size,
+        hold: &MeasuredHold,
+    ) -> u32 {
+        let mut hold_bits = 0;
+        if bits & HOLD_STAYS_BIT != 0 && self.stays_held(constraints, hold, size) {
+            hold_bits |= HOLD_STAYS_BIT;
+        }
+        // Nothing asks whether they move when the hold comes from the
+        // node alone.
+        if !hold.is_some() {
+            hold_bits |= bits & CONSTRAINTS_MOVE_BIT;
+        } else if !hold.alone() && !self.same_last_constraints(constraints) {
+            hold_bits |= CONSTRAINTS_MOVE_BIT;
+        }
+        hold_bits
     }
 
     // Whether `hold` covers the hold before. It then leaves the parent's

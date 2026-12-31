@@ -33,6 +33,51 @@ pub(super) enum CrossPlacementHint {
     General,
 }
 
+#[inline]
+pub(super) fn snapped_cross_offset(
+    alignment: CrossAxisAlignment,
+    child_cross: f32,
+    (container_cross, container_cross_px): (f32, f32),
+    grid: PixelGrid,
+) -> f32 {
+    match alignment {
+        CrossAxisAlignment::Start => 0.0,
+        CrossAxisAlignment::Center => {
+            if child_cross.to_bits() == container_cross.to_bits() {
+                0.0
+            } else {
+                grid.px_to_dp_snapped(whole::floor(
+                    (container_cross_px - grid.to_px_snapped(child_cross)) * 0.5 + 0.5,
+                ))
+            }
+        }
+        CrossAxisAlignment::End => {
+            if child_cross.to_bits() == container_cross.to_bits() {
+                0.0
+            } else {
+                grid.px_to_dp_snapped(whole::floor(
+                    (container_cross_px - grid.to_px_snapped(child_cross)) + 0.5,
+                ))
+            }
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn unsnapped_cross_offset(
+    alignment: CrossAxisAlignment,
+    child_cross: f32,
+    container_cross: f32,
+) -> f32 {
+    let available = container_cross - child_cross;
+    match alignment {
+        CrossAxisAlignment::Start => 0.0,
+        CrossAxisAlignment::Center => available * 0.5,
+        CrossAxisAlignment::End => available,
+    }
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "flex child placement lives in place.rs"
@@ -71,27 +116,21 @@ impl FlexMeasurePolicy {
             CrossOrigin::Centered {
                 container_cross,
                 container_cross_px,
-            } => {
-                if child.cross.to_bits() == container_cross.to_bits() {
-                    0.0
-                } else {
-                    grid.px_to_dp_snapped(whole::floor(
-                        (container_cross_px - grid.to_px_snapped(child.cross)) * 0.5 + 0.5,
-                    ))
-                }
-            }
+            } => snapped_cross_offset(
+                CrossAxisAlignment::Center,
+                child.cross,
+                (container_cross, container_cross_px),
+                grid,
+            ),
             CrossOrigin::End {
                 container_cross,
                 container_cross_px,
-            } => {
-                if child.cross.to_bits() == container_cross.to_bits() {
-                    0.0
-                } else {
-                    grid.px_to_dp_snapped(whole::floor(
-                        (container_cross_px - grid.to_px_snapped(child.cross)) + 0.5,
-                    ))
-                }
-            }
+            } => snapped_cross_offset(
+                CrossAxisAlignment::End,
+                child.cross,
+                (container_cross, container_cross_px),
+                grid,
+            ),
             CrossOrigin::Aligned(cross_bounds) => {
                 self.push_child_placement((index, child), main_pos, cross_bounds, sink);
                 return;

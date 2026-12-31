@@ -651,9 +651,10 @@ impl LayoutParts {
                     stored_direct = true;
                     pass.measure_changed_layout_parts(child_id, self, constraints)
                 }
-                ChildMiss::Dirty => {
-                    pass.measure_layout_parts(child_id, self, constraints, CacheQuery::Ask)
-                }
+                ChildMiss::Dirty => pass
+                    .measure_layout_parts(child_id, self, constraints, CacheQuery::Ask)
+                    .map(|measured| measured.size)
+                    .map_err(Box::new),
             }
         } else {
             if miss == ChildMiss::Dirty {
@@ -667,9 +668,11 @@ impl LayoutParts {
                 CacheQuery::Ask
             };
             pass.measure_node(child_id, constraints, query)
+                .map(|measured| measured.size)
+                .map_err(Box::new)
         };
         match result {
-            Ok(measured) => {
+            Ok(size) => {
                 if measures {
                     if !stored_direct && !cache.has_measurement() {
                         self.store_kept_measurement(constraints);
@@ -678,13 +681,13 @@ impl LayoutParts {
                 } else {
                     record.set_has_measured_constraints(false);
                 }
-                Some(measured.size)
+                Some(size)
             }
             Err(err) => {
                 if measures {
                     record.set_has_measured_constraints(false);
                 }
-                pass.child_error.record(err);
+                pass.child_error.record(*err);
                 None
             }
         }
