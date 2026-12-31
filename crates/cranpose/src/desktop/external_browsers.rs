@@ -286,18 +286,20 @@ mod platform {
                 if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
                     continue;
                 }
-                let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                let Ok(file_name) = entry.file_name().into_string() else {
                     continue;
                 };
-                if !seen.insert(file_name.to_owned()) {
+                if seen.contains(&file_name) {
                     continue;
                 }
                 let Ok(contents) = fs::read_to_string(&path) else {
+                    seen.insert(file_name);
                     continue;
                 };
-                if let Some(parsed) = parse_linux_desktop_browser(file_name, path, &contents) {
+                if let Some(parsed) = parse_linux_desktop_browser(&file_name, path, &contents) {
                     found.push(parsed);
                 }
+                seen.insert(file_name);
             }
         }
         found.sort_by(|a, b| a.display_name.cmp(&b.display_name));
