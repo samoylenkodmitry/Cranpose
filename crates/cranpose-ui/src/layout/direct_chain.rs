@@ -10,6 +10,7 @@ use cranpose_ui_graphics::float::{at_least, within};
 use cranpose_ui_layout::{
     AlignmentLines, Constraints, HeldIntrinsic, Measurables, MeasurePolicy, WrappedHold,
 };
+use smallvec::SmallVec;
 
 use super::{
     LayoutBuilderState, ModifierChainInputs,
@@ -254,10 +255,11 @@ enum DirectLinks {
     One,
     FixedSizePadding(FixedSizePaddingEntry),
     Two(Constraints),
-    Many(Box<[Constraints]>),
+    // What each link inside the outermost one was given.
+    Many(SmallVec<[Constraints; 3]>),
 }
 
-const _: () = assert!(size_of::<DirectLinks>() <= 40, "DirectLinks stays compact");
+const _: () = assert!(size_of::<DirectLinks>() <= 64, "DirectLinks stays compact");
 
 // The constraints of a direct chain, from the node's own to the ones of its
 // measure policy.
@@ -322,7 +324,7 @@ impl DirectEntry {
         chain: &CoordinatorChain,
         leaf: &DirectIntrinsicLeaf<'_>,
     ) {
-        let mut between = Vec::with_capacity(slice.len().saturating_sub(1));
+        let mut between = SmallVec::new();
         for (index, node) in slice.iter().enumerate() {
             if index > 0 {
                 between.push(self.inner);
@@ -331,7 +333,7 @@ impl DirectEntry {
                 self.enter(index, *kind, words, chain, leaf);
             }
         }
-        self.links = DirectLinks::Many(between.into_boxed_slice());
+        self.links = DirectLinks::Many(between);
     }
 
     #[inline]
@@ -493,7 +495,7 @@ impl<'a> DirectMeasure<'a> {
         entry: &DirectEntry,
     ) {
         let between = match &entry.links {
-            DirectLinks::Many(between) => &**between,
+            DirectLinks::Many(between) => between,
             _ => &[],
         };
         let mut inner = &entry.inner;
