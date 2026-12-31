@@ -209,6 +209,10 @@ fn record_prepared_blit(
             sample_mode: options.sample_mode,
             depth: None,
         },
+        options
+            .dest_viewport
+            .expect("test destination")
+            .pixels(options.scissor),
     );
     let instances = (!layers.is_empty()).then(|| TexelLayer::upload(&layers, recorder, device));
     let mut raw_pass = recorder.begin_color_pass("Blit Test", &target.view, options.load_op);

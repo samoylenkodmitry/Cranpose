@@ -11,14 +11,23 @@ pub(crate) struct BlitDest {
     pub(crate) target: (u32, u32),
 }
 
+pub(crate) struct BlitPixels {
+    pub(crate) reach: Option<TargetRect>,
+    pub(super) scissor: Option<TargetRect>,
+}
+
 impl BlitDest {
-    // The pixels within `scissor` that the blit colours, `None` for none.
-    pub(crate) fn pixels(self, scissor: Option<TargetRect>) -> Option<TargetRect> {
+    // Occlusion, the texel copy and the uniform path use the same pixel edges.
+    pub(crate) fn pixels(self, scissor: Option<TargetRect>) -> BlitPixels {
         let (x, y, width, height) = self.rect;
-        let pixels = quad_pixels([x, y, x + width, y + height], self.target)?;
-        match scissor {
-            Some(scissor) => intersect_target_rects(pixels, scissor),
-            None => Some(pixels),
+        let whole = quad_pixels([x, y, x + width, y + height], self.target);
+        let reach = match (whole, scissor) {
+            (Some(rect), Some(cut)) => intersect_target_rects(rect, cut),
+            _ => whole,
+        };
+        BlitPixels {
+            reach,
+            scissor: scissor.filter(|_| reach.is_none() || reach != whole),
         }
     }
 

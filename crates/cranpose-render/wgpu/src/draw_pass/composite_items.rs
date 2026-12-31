@@ -17,6 +17,13 @@ use crate::{
     scissor::{intersect_scissors, scissor_in_target},
 };
 
+struct CompositeStart {
+    slot: CompositeSlot,
+    dest: BlitDest,
+    scissor: Option<TargetRect>,
+    place: Option<u32>,
+}
+
 // The composites a pass draws among its items: layer surfaces blitted, turned
 // in space or drawn through an app's shader.
 impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
@@ -40,34 +47,14 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         false
     }
 
-    pub(super) fn prepare_composite_lane(
+    fn prepare_composite_lane(
         &mut self,
         renderer: &mut GpuRenderer,
-        composite: &ResolvedComposite,
+        reach: Option<TargetRect>,
         run: &SegmentRun<'s, '_>,
         scratch: &mut PassScratch,
     ) -> Option<u32> {
-        let ResolvedCompositeKind::Blit { blend_mode, .. } = &composite.kind else {
-            return self.draw_held(renderer, run.binding, scratch);
-        };
-        if supported_layer_blend_mode(*blend_mode) != BlendMode::SrcOver {
-            return self.draw_held(renderer, run.binding, scratch);
-        }
-        let offset = run.segment.offset;
-        let own = composite
-            .scissor
-            .and_then(|s| scissor_in_target(s, self.target_size(), offset));
-        let Some(scissor) = intersect_scissors(own, run.segment.scissor)
-            .filter(|_| composite.scissor.is_none() || own.is_some())
-        else {
-            return self.open_place(renderer).filter(|_| self.depth.is_on());
-        };
-        let dest = dest_in_target(composite.dest, offset);
-        let dest = BlitDest {
-            rect: dest,
-            target: self.target_size(),
-        };
-        let Some(reach) = dest.pixels(scissor) else {
+        let Some(reach) = reach else {
             return self.open_place(renderer).filter(|_| self.depth.is_on());
         };
         if self.held.full() || self.held.overlaps(reach) {
@@ -82,25 +69,59 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         }
     }
 
-    pub(super) fn composite_item(
+    fn start_composite(
         &mut self,
         renderer: &mut GpuRenderer,
-        (composite, held): (&'s ResolvedComposite, Option<u32>),
+        composite: &'s ResolvedComposite,
         run: &SegmentRun<'s, '_>,
         scratch: &mut PassScratch,
-    ) -> Result<(), String> {
-        let slot = CompositeSlot::next(scratch, run.segment.composites, composite)?;
+    ) -> Result<Option<CompositeStart>, String> {
         let offset = run.segment.offset;
         let own = composite
             .scissor
             .and_then(|s| scissor_in_target(s, self.target_size(), offset));
+        // Only a source-over blit can pass the draws it misses. Other
+        // composites end the batch even when their clip is empty.
+        let src_over = matches!(&composite.kind, ResolvedCompositeKind::Blit { blend_mode, .. }
+            if supported_layer_blend_mode(*blend_mode) == BlendMode::SrcOver);
+        let mut place = if src_over {
+            None
+        } else {
+            self.draw_held(renderer, run.binding, scratch)
+        };
+        let slot = CompositeSlot::next(scratch, run.segment.composites, composite)?;
         let Some(scissor) = intersect_scissors(own, run.segment.scissor)
             .filter(|_| composite.scissor.is_none() || own.is_some())
         else {
+            return Ok(None);
+        };
+        if !src_over && place.is_none() {
+            place = self.composite_place();
+        }
+        Ok(Some(CompositeStart {
+            slot,
+            dest: BlitDest {
+                rect: dest_in_target(composite.dest, offset),
+                target: self.target_size(),
+            },
+            scissor,
+            place,
+        }))
+    }
+
+    pub(super) fn composite_item(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        composite: &'s ResolvedComposite,
+        run: &SegmentRun<'s, '_>,
+        scratch: &mut PassScratch,
+    ) -> Result<(), String> {
+        let Some(start) = self.start_composite(renderer, composite, run, scratch)? else {
             return Ok(());
         };
-        let dest = dest_in_target(composite.dest, offset);
-        let place = held.or_else(|| self.composite_place());
+        let (slot, scissor, dest) = (start.slot, start.scissor, start.dest);
+        let mut place = start.place;
+        let offset = run.segment.offset;
         match &composite.kind {
             ResolvedCompositeKind::Blit {
                 alpha,
@@ -109,23 +130,27 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 sample_mode,
                 source_viewport,
             } => {
+                let pixels = dest.pixels(scissor);
+                let blend_mode = supported_layer_blend_mode(*blend_mode);
+                if blend_mode == BlendMode::SrcOver {
+                    place = self
+                        .prepare_composite_lane(renderer, pixels.reach, run, scratch)
+                        .or_else(|| self.composite_place());
+                }
                 let item = CompositeBatchItem {
                     source: composite.source.as_ref(),
                     alpha: *alpha,
                     scissor,
                     rounded_mask: mask_in_target(*rounded_mask, offset),
-                    blend_mode: supported_layer_blend_mode(*blend_mode),
-                    dest_viewport: Some(BlitDest {
-                        rect: dest,
-                        target: self.target_size(),
-                    }),
+                    blend_mode,
+                    dest_viewport: Some(dest),
                     source_viewport: *source_viewport,
                     sample_mode: *sample_mode,
                     depth: place.map(crate::render::pass_order_depth),
                 };
                 let (fx, dev) = (&mut renderer.effect_renderer, &renderer.device);
                 let to = (&mut *self.recorder, &mut *scratch.layers);
-                let prepared = fx.prepare_composite_draw(to, dev, self.load_op, &item);
+                let prepared = fx.prepare_composite_draw(to, dev, self.load_op, &item, pixels);
                 let stand_in = fx.composite_stand_in(dev, &prepared);
                 let (inst, layer) = (
                     &mut scratch.instant,
@@ -138,7 +163,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 scratch.has_composite |= pushed;
             }
             ResolvedCompositeKind::Shader { .. } => {
-                let ok = self.shader_item(renderer, (slot, composite), (dest, scissor, offset))?;
+                let ok =
+                    self.shader_item(renderer, (slot, composite), (dest.rect, scissor, offset))?;
                 scratch.has_composite |= ok;
             }
             ResolvedCompositeKind::Projective {
