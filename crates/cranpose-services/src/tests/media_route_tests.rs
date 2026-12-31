@@ -58,13 +58,18 @@ impl MediaRouteBackend for StubMediaRoutes {
 
     fn select_route(&self, route_id: &str) -> Result<(), MediaRouteError> {
         let mut routes = self.routes.lock().unwrap();
-        if !routes.iter().any(|r| r.id == route_id) {
-            return Err(MediaRouteError::NotFound(route_id.to_owned()));
+        let found = routes.iter().any(|r| r.id == route_id);
+        if found {
+            for route in routes.iter_mut() {
+                route.active = route.id == route_id;
+            }
         }
-        for route in routes.iter_mut() {
-            route.active = route.id == route_id;
+        drop(routes);
+        if found {
+            Ok(())
+        } else {
+            Err(MediaRouteError::NotFound(route_id.to_owned()))
         }
-        Ok(())
     }
 }
 

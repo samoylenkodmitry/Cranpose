@@ -31,10 +31,10 @@ pub(crate) fn build_desktop_routes(
         routes.push(MediaRoute {
             id: format!("display-{}", screen.id.get()),
             name: format!(
-                "External Display {} ({}×{})",
+                "External Display {} ({:.0}×{:.0})",
                 idx + 1,
-                screen.width.round() as u32,
-                screen.height.round() as u32,
+                screen.width.max(0.0).round(),
+                screen.height.max(0.0).round(),
             ),
             kind: MediaRouteKind::ExternalDisplay,
             active: false,
