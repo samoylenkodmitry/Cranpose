@@ -145,6 +145,7 @@ impl Drop for TestServiceGuard {
         crate::drag_and_drop::clear_platform_drag_and_drop();
         crate::drag_and_drop::clear_drag_and_drop_events();
         crate::haptics::clear_platform_haptics();
+        crate::home_shortcut::clear_platform_home_shortcut();
         crate::image_picker::clear_platform_image_picker();
         crate::media::clear_platform_media_player();
         crate::network_request::clear_platform_network_requester();
