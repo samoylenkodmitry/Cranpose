@@ -5,6 +5,19 @@ use winit::event_loop::EventLoop;
 use super::accessibility_options::OptionsSource;
 use crate::ApplicationPresence;
 
+#[cfg(all(target_os = "linux", feature = "desktop-x11"))]
+fn names_x_display() -> bool {
+    std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty())
+}
+
+// What the event loop needs of a process that has not started a thread yet.
+pub(crate) fn prepare_process() {
+    #[cfg(all(target_os = "linux", feature = "desktop-x11"))]
+    if names_x_display() {
+        super::x11_compose_table::keep();
+    }
+}
+
 #[cfg_attr(
     not(target_os = "macos"),
     expect(unused_variables, reason = "only macOS has a Dock icon to leave out")
@@ -13,7 +26,7 @@ pub(crate) fn build_event_loop(
     presence: ApplicationPresence,
 ) -> Result<EventLoop, winit::error::EventLoopError> {
     #[cfg(all(target_os = "linux", feature = "desktop-x11"))]
-    if std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty()) {
+    if names_x_display() {
         use winit::platform::x11::EventLoopBuilderExtX11;
 
         match EventLoop::builder().with_x11().build() {
