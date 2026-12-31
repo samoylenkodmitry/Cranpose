@@ -322,7 +322,7 @@ impl<T, F, R> OnValue<T, F, R> {
     }
 
     fn result(self) -> R {
-        self.result.unwrap_or_else(|| fail_value_type())
+        self.result.unwrap_or_else(|| fail_value_type::<T>())
     }
 }
 
@@ -344,13 +344,24 @@ impl<T: 'static, R, F: FnOnce(&mut T) -> R> UpdateValue for OnValue<T, F, R> {
 
 #[inline]
 fn typed_owned<T: 'static>(value: Rc<dyn Any>) -> Owned<T> {
-    Owned::from_any_rc(value).unwrap_or_else(|| fail_value_type())
+    Owned::from_any_rc(value).unwrap_or_else(|| fail_value_type::<Owned<T>>())
+}
+
+// Only a debug build names the type: the names of all value types would stay in
+// a release.
+#[inline]
+fn fail_value_type<T>() -> ! {
+    fail_value(if cfg!(debug_assertions) {
+        std::any::type_name::<T>()
+    } else {
+        "the one asked for"
+    })
 }
 
 #[cold]
 #[inline(never)]
-fn fail_value_type() -> ! {
-    panic!("a value slot holds a value of another type")
+fn fail_value(expected: &'static str) -> ! {
+    panic!("a value slot holds another type than {expected}")
 }
 
 pub(super) struct SlotHostStack {
