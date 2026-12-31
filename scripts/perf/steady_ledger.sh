@@ -193,7 +193,7 @@ readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
 # The bytes --heap-spread moves the heap by: a page, a few pages, and past
 # the bits a hash of a small block's address mixes first.
 readonly HEAP_SHIFTS="0 4096 12288 65536 1048576"
-readonly FORMAT=18
+readonly FORMAT=19
 # BUILD names how this script builds a base; a kept base of another is
 # built again.
 readonly BUILD=3
@@ -328,7 +328,7 @@ needed() {
 # The job lines of one run of SIDE's binaries into runs/RUN; with a third
 # argument, `instructions`, the callgrind runs of an A/B too.
 jobs_of() {
-    local run=$1 side=$2 instructions=${3:-} layout row bin _ kind case_name
+    local run=$1 side=$2 instructions=${3:-} layout row bin _ kind
     mkdir -p "$dir/runs/$run"
     : > "$dir/runs/$run/order"
     for layout in "${LAYOUTS[@]}"; do
@@ -338,10 +338,9 @@ jobs_of() {
         if [[ " $layout " == *" --present-images="* ]] && ! grep -q "present-images" "$dir/bin/$side-$bin" 2>/dev/null; then
             continue
         fi
-        if [[ " $layout " == *" --case="* ]]; then
-            case_name=${layout#* --case=}
-            case_name=${case_name%% *}
-            grep -q "$case_name" "$dir/bin/$side-$bin" 2>/dev/null || continue
+        # An older app runs the feed for an unknown scenario.
+        if [[ $layout =~ [[:space:]]--(scenario|case)=([^[:space:]]+) ]]; then
+            LC_ALL=C grep -Fq -- "${BASH_REMATCH[2]}" "$dir/bin/$side-$bin" 2>/dev/null || continue
         fi
         echo "$row" >> "$dir/runs/$run/order"
         # The longest jobs first, so that they do not end the run alone.
