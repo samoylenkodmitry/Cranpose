@@ -20,6 +20,7 @@ use super::{
     layout_input::{ParagraphSpans, SharedLengths, TextUnits},
     layout_options::{TextLayoutOptions, TextOverflow},
     layout_source::LayoutSource,
+    retired_strings::RetiredStrings,
     scaled_drawing::scaled_drawing,
     short_plain_interner::{SHORT_PLAIN_MAX_BYTES, ShortPlainInterner},
     style::TextStyle,
@@ -90,7 +91,7 @@ pub(crate) struct TextService {
     // packet holds any more takes a new text in its storage.
     retired: RefCell<Retired<CachedBody>>,
     has_retired_bodies: Cell<bool>,
-    retired_strings: RefCell<Retired<Arc<RenderString>>>,
+    retired_strings: RetiredStrings,
     // Short plain strings seen during initial node creation, shared across
     // repeated sibling texts without pinning steady-state dynamic updates.
     plain_strings: RefCell<ShortPlainInterner>,
@@ -109,7 +110,7 @@ impl TextService {
             )),
             retired: RefCell::new(Retired::new(RETIRED_LAYOUTS)),
             has_retired_bodies: Cell::new(false),
-            retired_strings: RefCell::new(Retired::new(RETIRED_STRINGS)),
+            retired_strings: RetiredStrings::new(RETIRED_STRINGS),
             plain_strings: RefCell::new(ShortPlainInterner::new()),
         }
     }
@@ -344,7 +345,7 @@ impl TextService {
 
     // Retires only the replaced string when the cache held no layout.
     pub(crate) fn retire_render(&self, text: Arc<RenderString>) {
-        self.retired_strings.borrow_mut().retire_render_string(text);
+        self.retired_strings.retire(text);
     }
 
     // Retires an uncached compact `TextLayoutBody` without retiring its text.
@@ -364,9 +365,7 @@ impl TextService {
     // Retires a plain string from a dropped `TextModifierNode` whose layout
     // lives in `LayoutCache` (without panicking if already borrowed on teardown).
     pub(crate) fn try_retire_render(&self, text: Arc<RenderString>) {
-        if let Ok(mut strings) = self.retired_strings.try_borrow_mut() {
-            strings.retire_render_string(text);
-        }
+        self.retired_strings.try_retire(text);
     }
 
     // Retires one `Rc<PreparedTextLayout>` from a node's multi-width cache,
@@ -404,7 +403,7 @@ impl TextService {
                 };
                 let mut text = free.take_text();
                 if Arc::get_mut(&mut text).is_some() {
-                    self.retired_strings.borrow_mut().retire_render_string(text);
+                    self.retire_render(text);
                 }
                 if !free.layout.shares_lines() {
                     self.retire_body_only(free.layout.into_body());
@@ -415,17 +414,18 @@ impl TextService {
 
     // A plain string of `text`, in the room of a retired one nothing holds.
     pub(crate) fn plain_text(&self, text: &str) -> AnnotatedString {
-        self.retired_strings.borrow_mut().plain(text)
+        self.retired_strings.plain(text)
     }
 
+    #[inline]
     fn plain_hashed(&self, text: HashedPlainStr<'_>) -> AnnotatedString {
-        self.retired_strings.borrow_mut().plain_hashed(text)
+        self.retired_strings.plain_hashed(text)
     }
 
     // `plain_text` of a string the caller gives up, which keeps its own room
     // when no retired one is free.
     pub(crate) fn plain_string(&self, text: String) -> AnnotatedString {
-        self.retired_strings.borrow_mut().plain_owned(text)
+        self.retired_strings.plain_owned(text)
     }
 
     // Shares short plain strings across initial text nodes that show equal text.
@@ -788,7 +788,7 @@ impl TextService {
             retired.begin_pass(idle_passes);
             self.has_retired_bodies.set(!retired.is_empty());
         }
-        self.retired_strings.borrow_mut().begin_pass(idle_passes);
+        self.retired_strings.begin_pass(idle_passes);
         self.plain_strings.borrow_mut().begin_pass();
         self.layouter.borrow_mut().begin_pass(headroom);
     }
@@ -799,7 +799,7 @@ impl TextService {
     pub(crate) fn trim(&self) {
         self.retired.borrow_mut().clear();
         self.has_retired_bodies.set(false);
-        self.retired_strings.borrow_mut().clear();
+        self.retired_strings.clear();
         self.plain_strings.borrow_mut().clear();
         self.layouts.borrow_mut().rest();
         let mut layouter = self.layouter.borrow_mut();

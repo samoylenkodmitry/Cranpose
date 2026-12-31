@@ -12,6 +12,7 @@ pub mod measure;
 mod measure_queries;
 mod prepared_text_layout;
 pub(crate) mod recent_values;
+mod retired_strings;
 mod returning_texts;
 mod scaled_drawing;
 pub(crate) mod shared_plain_text;

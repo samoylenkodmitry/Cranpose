@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use cranpose_core::NodeId;
 use cranpose_foundation::{PLAIN_WORDS_MAX, PlainElement, PlainLayout};
 use cranpose_ui_graphics::float::{at_least, within};
 use cranpose_ui_layout::{
@@ -89,6 +90,7 @@ impl HeldLinks {
 #[derive(Clone, Copy)]
 pub(super) enum DirectIntrinsicLeaf<'a> {
     Policy {
+        node_id: NodeId,
         policy: &'a dyn MeasurePolicy,
         child_states: &'a ChildStates<'a>,
         chain_inputs: &'a ModifierChainInputs,
@@ -130,12 +132,14 @@ fn enter_intrinsic_link(
 ) -> Constraints {
     IntrinsicSizeElement::from_words(words).inner_constraints(outer, &mut |kind| match *leaf {
         DirectIntrinsicLeaf::Policy {
+            node_id,
             policy,
             child_states,
             chain_inputs,
             cache,
             pass,
         } => {
+            let _reading = pass.context.measure_reads.reading(node_id);
             let clean = !cache.has_any_dirt();
             if clean && let Some(hit) = cache.inner_intrinsic_range(next_index, kind) {
                 *carry = ReadIntrinsicsCarry::KeepPrevious;

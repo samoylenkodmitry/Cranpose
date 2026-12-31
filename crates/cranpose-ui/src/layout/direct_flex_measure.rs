@@ -10,7 +10,6 @@ use cranpose_ui_layout::{AlignmentLines, Constraints};
 use super::{
     super::{
         LayoutBuilderState, LayoutRuntimeState, ModifierChainInputs, OwnSize,
-        apparent_size::AnsweredSizes,
         direct_chain::{AskHold, DirectIntrinsicLeaf, DirectMeasure, HeldLinks},
         layout_child_measure_state::ReadIntrinsicsCarry,
         policies::{DirectFlexParent, FlexMeasurePolicy},
@@ -40,7 +39,7 @@ pub(super) fn run_direct_flex_measure(
         };
         let child_states = runtime_state.child_states();
         let cleanup = PassCleanup(child_states);
-        let _reading = pass.context.measure_reads.reading(node_id);
+        pass.context.measure_reads.note_non_reading(node_id);
         let hold_demand = parts.cache().hold_demand(constraints);
         let direct = DirectFlexParent {
             parent_id: node_id,
@@ -52,8 +51,7 @@ pub(super) fn run_direct_flex_measure(
         };
         let measured = if !chain.uses_chain {
             measure_direct_flex_bare(
-                pass,
-                (&runtime_state, &direct),
+                &direct,
                 (measure_flex, flex),
                 (chain, constraints, hold_demand),
                 &mut hold,
@@ -82,8 +80,7 @@ pub(super) fn run_direct_flex_measure(
 
 #[inline]
 fn measure_direct_flex_bare(
-    pass: &LayoutBuilderState,
-    (runtime_state, direct): (&LayoutRuntimeState, &DirectFlexParent<'_>),
+    direct: &DirectFlexParent<'_>,
     (measure_flex, flex): (DirectFlexMeasureFn, &FlexMeasurePolicy),
     (chain, constraints, hold_demand): (ModifierChainInputs, Constraints, HoldDemand),
     hold: &mut MeasuredHold,
@@ -94,7 +91,7 @@ fn measure_direct_flex_bare(
         AskHold::Compute
     };
     let measured = measure_flex(flex, direct, constraints, ask_hold, hold);
-    let mut measurement = ModifierChainMeasurement {
+    ModifierChainMeasurement {
         size: measured.size,
         seen_size: measured.size,
         inner_size: None,
@@ -105,18 +102,7 @@ fn measure_direct_flex_bare(
         ignores_child_sizes: false,
         invalidations: 0,
         outcome: measured.outcome,
-    };
-    if runtime_state.answered_sizes() == AnsweredSizes::MayBreakThem
-        && let Some(centered) = pass.center_node(
-            direct.parent_id,
-            measurement.size,
-            constraints,
-            chain.density.density(),
-        )
-    {
-        measurement.center(centered, hold);
     }
-    measurement
 }
 
 #[inline]
@@ -127,6 +113,11 @@ fn measure_direct_flex_direct_chain(
     (chain, constraints, hold_demand): (ModifierChainInputs, Constraints, HoldDemand),
     hold: &mut MeasuredHold,
 ) -> ModifierChainMeasurement {
+    debug_assert!(
+        runtime_state.answered_sizes()
+            == super::super::apparent_size::AnsweredSizes::KeepConstraints,
+        "FlexMeasurePolicy keeps constraints"
+    );
     let coordinators = &runtime_state.coordinator_chain;
     let density = chain.density.density();
     let initial_held = if hold_demand == HoldDemand::Skip {
@@ -135,6 +126,7 @@ fn measure_direct_flex_direct_chain(
         HeldLinks::AllAndPolicy
     };
     let leaf = DirectIntrinsicLeaf::Policy {
+        node_id: direct.parent_id,
         policy: runtime_state.measure_policy(),
         child_states: &direct.children,
         chain_inputs: &chain,
@@ -154,9 +146,6 @@ fn measure_direct_flex_direct_chain(
         hold,
     );
     let mut measure = DirectMeasure::of_policy(measured.size, AlignmentLines::default(), hold);
-    if runtime_state.answered_sizes() == AnsweredSizes::MayBreakThem {
-        measure.center_on(entry.inner, density);
-    }
     coordinators.exit_direct(&entry, &mut measure);
     if entry.is_alone() {
         measure.hold.mark_alone();

@@ -734,6 +734,7 @@ impl LayoutBuilderState {
             HeldLinks::AllAndPolicy
         };
         let leaf = DirectIntrinsicLeaf::Policy {
+            node_id: parent.node_id,
             policy,
             child_states: &parent.child_states,
             chain_inputs: &chain,
