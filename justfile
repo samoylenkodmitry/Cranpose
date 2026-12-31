@@ -318,6 +318,9 @@ esp32-qemu-check-esp32: _disk-guard
 esp32-hot-code-check:
     python3 scripts/esp32/hot_code.py --stale 5 --image {{esp32_elf}} --image {{esp32_busy_elf}} {{esp32_hot_code}}/esp32s3.ld {{esp32_hot_code}}/esp32s3.order {{esp32_hot_code}}/esp32.ld {{esp32_hot_code}}/esp32.order
 
+# The boards' firmware checks of the main lane and the nightly.
+esp32-check: esp32-clippy esp32-qemu-check esp32-qemu-check-esp32 esp32-size-budget esp32-hot-code-check
+
 # Shows the demo on QEMU's virtual panel in a window.
 esp32-qemu: esp32-build
     python3 scripts/esp32/qemu_run.py --elf {{esp32_elf}} --partitions {{esp32_demo}}/partitions.csv --window
