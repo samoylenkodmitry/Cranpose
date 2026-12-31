@@ -1041,7 +1041,10 @@ impl ShapeRecorder {
     }
 
     /// Records the segment `line` stroked with `stroke` and returns the
-    /// pixels it can reach. A degenerate segment is kept and draws nothing.
+    /// pixels it can reach. The ends ride in the arc columns, and the unit
+    /// direction and half length the vertex stage orients its quad by in
+    /// the curve column; a degenerate segment is kept, as the app drew it,
+    /// and draws nothing.
     pub fn push_line(
         &mut self,
         line: &LineGeometry,
@@ -1051,14 +1054,12 @@ impl ShapeRecorder {
     ) -> Rect {
         let brush = self.intern_brush(brush);
         let mut flags = pack_flags(RECORD_KIND_LINE, Some(stroke), blend, StrokeCap::Butt);
-        let (whole, frame) = (line.end_bounds(), line.frame());
-        let near = line.near_part(frame, Rect::EMPTY);
-        let (line, frame) = near.unwrap_or((*line, frame));
-        if near.is_none() || line.is_degenerate() {
+        if line.is_degenerate() {
             flags |= ARC_DEGENERATE_BIT;
         }
+        let frame = line.frame();
         let ends = line.end_bounds();
-        let body = line_body(&line, whole, brush, stroke.width, flags);
+        let body = line_body(line, ends, brush, stroke.width, flags);
         let curve = line_curve(&frame);
         // A square end on a slant reaches past half the width, which is
         // all `push_shape` grows the ends' box by.

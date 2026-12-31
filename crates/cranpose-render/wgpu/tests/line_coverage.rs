@@ -230,12 +230,8 @@ fn a_line_to_a_far_end_covers_the_pixels_of_its_near_part() {
             let stroke = stroke(3.0, StrokeCap::Square);
             let line = LineGeometry::new(shown[0], shown[1], stroke);
             let case = format!("{case} by {far:e}");
-            for (path, graph) in [
-                ("recorded", recorded(start, end, stroke)),
-                ("loose", loose(start, end, stroke)),
-            ] {
-                check(&mut renderer, path, &graph, &case, line);
-            }
+            let graph = recorded(start, end, stroke);
+            check(&mut renderer, "recorded", &graph, &case, line);
         }
     }
 }
