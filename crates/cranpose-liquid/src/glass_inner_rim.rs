@@ -2,9 +2,9 @@
 
 use cranpose_ui_graphics::{GLASS_INNER_RIM_GLINT_UNIFORM, GLASS_INNER_RIM_UNIFORM, RuntimeShader};
 
-/// The light that the far wall of a drop returns: a soft line inside the rim, brightest where it
-/// faces the light, and glints where a bright backdrop meets the rim. The line swells with the waves
-/// of a [`GlassRipple`](crate::GlassRipple).
+/// The light that the far wall of a drop returns: a line inside the rim that swells into crescents
+/// where it faces the light, and glints where a bright backdrop meets the rim. The line moves with
+/// the waves of a [`GlassRipple`](crate::GlassRipple).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassInnerRim {
     /// The distance of the line from the edge in dp. Zero, a negative or a nonfinite value turns
@@ -12,7 +12,8 @@ pub struct GlassInnerRim {
     pub depth_dp: f32,
     /// The opacity of the line, from zero to one.
     pub amount: f32,
-    /// The direction of the first light in screen-space radians. The second is opposite.
+    /// The side of the glass with the crescents, in screen-space radians. Its mirror image on the
+    /// left has them too.
     pub angle_radians: f32,
     /// The gain of the light that a bright backdrop adds to the rim. Zero leaves the glints out.
     pub glint: f32,

@@ -30,6 +30,7 @@ fn waves(height_dp: f32, phase: f32) -> Option<GlassRipple> {
         height_dp,
         length_dp: 90.0,
         phase,
+        drop: 0.0,
     })
 }
 
@@ -59,6 +60,12 @@ fn NextTurnPage() {
 }
 
 #[composable]
+fn DropPage() {
+    let ripple = waves(6.0, 1.0).map(|waves| GlassRipple { drop: 1.0, ..waves });
+    GlassPage(ripple, Finger::Away);
+}
+
+#[composable]
 fn TouchedPage() {
     GlassPage(waves(6.0, 1.0), Finger::Down);
 }
@@ -66,7 +73,11 @@ fn TouchedPage() {
 #[test]
 fn the_waves_move_the_outline_and_stay_within_the_shape() {
     let [left, top, width, height] = NODE;
-    for (one, other) in [(PlainPage as fn(), WavyPage as fn()), (WavyPage, LaterPage)] {
+    for (one, other) in [
+        (PlainPage as fn(), WavyPage as fn()),
+        (WavyPage, LaterPage),
+        (WavyPage, DropPage),
+    ] {
         let Some((one, other)) = capture_both(one, other) else {
             return;
         };
@@ -106,6 +117,7 @@ fn wavy_glass_draws_the_same_with_its_own_pipeline_and_the_general_one() {
     for (page, what) in [
         (WavyPage as fn(), "wavy glass"),
         (TouchedPage, "wavy glass under a finger"),
+        (DropPage, "a drop"),
     ] {
         assert_general_pipeline_matches(page, what);
     }

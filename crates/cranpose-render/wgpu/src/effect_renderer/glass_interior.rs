@@ -3,9 +3,9 @@
 // full runtime shader.
 
 use cranpose_ui_graphics::{
-    GLASS_INNER_RIM_UNIFORM, GLASS_OPTICAL_PROJECTION_UNIFORM, GLASS_PANE_BLEND_UNIFORM,
-    GLASS_RIPPLE_UNIFORM, LIQUID_GLASS_SPECIALIZATIONS, RuntimeShader, is_liquid_glass_shader,
-    liquid_glass_flags,
+    GLASS_DROP_UNIFORM, GLASS_INNER_RIM_UNIFORM, GLASS_OPTICAL_PROJECTION_UNIFORM,
+    GLASS_PANE_BLEND_UNIFORM, GLASS_RIPPLE_UNIFORM, LIQUID_GLASS_SPECIALIZATIONS, RuntimeShader,
+    is_liquid_glass_shader, liquid_glass_flags,
 };
 
 use super::{BlurPipelines, ShaderEntry, fullscreen_pipeline_job};
@@ -37,7 +37,7 @@ const CORNER_PULL: f32 = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
 const WOBBLE_PULL: f32 = 0.5 * (1.0 + 0.6 + 0.35);
 const BULGE_PULL: f32 = 1.0 - 0.212_206_6;
 // How deep the light of the inner rim reaches, in depths of its line, as in the shader.
-const INNER_RIM_REACH: f32 = 1.9;
+const INNER_RIM_REACH: f32 = 3.2;
 
 const REQUIRED_INACTIVE_FLAGS: &[&str] = &[
     "GLASS_LOUPE_OFF",
@@ -209,6 +209,25 @@ pub(super) fn frame_strips_around(
 
 fn is_zero(value: f32) -> bool {
     matches!(value.to_bits(), 0 | 0x8000_0000)
+}
+
+// The inset at which the inner rect lies `reach` inside a drop, whose round ends are `stretch` times
+// as long as they are high.
+fn drop_inset(radius: f32, reach: f32, stretch: f32) -> f32 {
+    let depth = radius - reach;
+    if depth <= 0.0 {
+        return reach + 1.0;
+    }
+    let narrow = stretch.recip();
+    let square = narrow * narrow + 1.0;
+    let sum = radius * (narrow + 1.0);
+    let rest = square * depth * depth - (radius * (1.0 - narrow)).powi(2);
+    let corner = if rest > 0.0 {
+        (sum - rest.sqrt()) / square
+    } else {
+        radius * stretch
+    };
+    corner.max(reach) + 1.0
 }
 
 fn round_rect_inset(radius: f32, reach: f32) -> f32 {
@@ -420,6 +439,9 @@ fn flat_interior_rect(
     let ellipse = u[110].clamp(0.0, 1.0);
     let inset = if ellipse > 0.0 {
         ellipse_blend_inset(&geom, ellipse, reach)?
+    } else if u[GLASS_DROP_UNIFORM] > 0.0 {
+        let stretch = 1.0 + 0.5 * u[GLASS_DROP_UNIFORM];
+        drop_inset(geom.corner_radius.clamp(0.0, min_half), reach, stretch)
     } else {
         round_rect_inset(geom.corner_radius.min(min_half), reach)
     };
