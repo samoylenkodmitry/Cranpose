@@ -628,6 +628,15 @@ impl SlotsHost {
         skip_matches: usize,
     ) -> Option<slot::FoundNodeRecord> {
         if !self.top_group_has_old_nodes.get() {
+            debug_assert!(
+                !self
+                    .inner
+                    .borrow()
+                    .pass_state
+                    .as_ref()
+                    .is_some_and(|state| state.top_group_has_old_nodes()),
+                "a write session that opens or closes a group notes its old nodes"
+            );
             return None;
         }
         self.peek_node_for_emit_slow(source, skip_matches)
