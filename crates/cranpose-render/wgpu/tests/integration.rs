@@ -15,6 +15,7 @@ mod anv_fast_clear;
 mod arc_tessellation;
 mod arc_trig_fill;
 mod arena_after_small_frames;
+mod arena_gradient_limits;
 mod atlas_members;
 mod backdrop_atlas_parity;
 mod backdrop_capture_hash;
