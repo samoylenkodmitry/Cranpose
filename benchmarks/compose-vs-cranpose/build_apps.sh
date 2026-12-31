@@ -342,6 +342,13 @@ build() {
     stamp "${paths[@]}" > "$kept.stamp"
 }
 
+# usage: keep_apk APK NAME
+# Hands APK over as NAME.apk. An app that did not build has none, and the
+# phones measure the others.
+keep_apk() {
+    [[ ! -e $here/$1 ]] || cp "$here/$1" "$out/$2.apk"
+}
+
 # A bundle around a Rust app's program, in the app's build folder: the least
 # Launch Services needs to start it. An app that did not build gets none.
 bundled() {
@@ -417,44 +424,44 @@ android)
     build compose-android compose-app/app/build/outputs/apk/release/app-release.apk \
         compose-app shared-compose shared-kotlin -- \
         attempt compose bash -c "cd '$here/compose-app' && ./gradlew --no-daemon -q :app:assembleRelease"
-    cp "$here/compose-app/app/build/outputs/apk/release/app-release.apk" "$out/compose.apk"
+    keep_apk "compose-app/app/build/outputs/apk/release/app-release.apk" compose
     build views views-app/app/build/outputs/apk/release/app-release.apk views-app shared-kotlin -- \
         attempt views bash -c "cd '$here/views-app' && ./gradlew --no-daemon -q :app:assembleRelease"
-    cp "$here/views-app/app/build/outputs/apk/release/app-release.apk" "$out/views.apk"
+    keep_apk "views-app/app/build/outputs/apk/release/app-release.apk" views
     build flutter-android flutter-app/build/app/outputs/flutter-apk/app-release.apk flutter-app -- \
         bash -c "cd '$here/flutter-app' && flutter build apk --release --target-platform android-arm,android-arm64"
-    cp "$here/flutter-app/build/app/outputs/flutter-apk/app-release.apk" "$out/flutter.apk"
+    keep_apk "flutter-app/build/app/outputs/flutter-apk/app-release.apk" flutter
     build rn rn-app/android/app/build/outputs/apk/release/app-release.apk rn-app shared-ts -- \
         attempt rn bash -c "cd '$here/rn-app' && npm ci --ignore-scripts --no-audit --no-fund && cd android && ./gradlew --no-daemon -q :app:assembleRelease"
-    cp "$here/rn-app/android/app/build/outputs/apk/release/app-release.apk" "$out/rn.apk"
+    keep_apk "rn-app/android/app/build/outputs/apk/release/app-release.apk" rn
     # NativeScript signs its release build with a keystore it is handed: the
     # Android debug key, which Gradle signs the React Native build with.
     build nativescript nativescript-app/platforms/android/app/build/outputs/apk/release/app-release.apk \
         nativescript-app shared-ts -- \
         attempt nativescript bash -c "cd '$here/nativescript-app' && npm ci --no-audit --no-fund && npx ns build android --release --gradleArgs=-Pabis=armeabi-v7a,arm64-v8a --key-store-path '$HOME/.android/debug.keystore' --key-store-password android --key-store-alias androiddebugkey --key-store-alias-password android"
-    cp "$here/nativescript-app/platforms/android/app/build/outputs/apk/release/app-release.apk" "$out/nativescript.apk"
+    keep_apk "nativescript-app/platforms/android/app/build/outputs/apk/release/app-release.apk" nativescript
     build lynx lynx-app/app/build/outputs/apk/release/app-release.apk lynx-app shared-ts -- \
         attempt lynx bash -c "cd '$here/lynx-app/page' && npm ci --no-audit --no-fund && npm run build && cd .. && ./gradlew --no-daemon -q :app:assembleRelease"
-    cp "$here/lynx-app/app/build/outputs/apk/release/app-release.apk" "$out/lynx.apk"
+    keep_apk "lynx-app/app/build/outputs/apk/release/app-release.apk" lynx
     build maui maui-app/bin/Release/net10.0-android/publish/dev.perfcompare.maui-Signed.apk \
         maui-app shared-cs -- \
         bash -c "cd '$here/maui-app' && dotnet publish -c Release -f net10.0-android -p:AndroidSdkDirectory='$ANDROID_HOME'"
-    cp "$here/maui-app/bin/Release/net10.0-android/publish/dev.perfcompare.maui-Signed.apk" "$out/maui.apk"
+    keep_apk "maui-app/bin/Release/net10.0-android/publish/dev.perfcompare.maui-Signed.apk" maui
     build avalonia-android avalonia-app/bin/Release/net10.0-android/publish/dev.perfcompare.avalonia-Signed.apk \
         avalonia-app shared-cs -- \
         attempt avalonia bash -c "cd '$here/avalonia-app' && dotnet publish -c Release -f net10.0-android -p:AndroidSdkDirectory='$ANDROID_HOME'"
-    cp "$here/avalonia-app/bin/Release/net10.0-android/publish/dev.perfcompare.avalonia-Signed.apk" "$out/avalonia.apk"
+    keep_apk "avalonia-app/bin/Release/net10.0-android/publish/dev.perfcompare.avalonia-Signed.apk" avalonia
     for app in egui slint; do
         rust_target "$app-app"
         build "$app-android" "$app-app/build/outputs/apk/release/$app-release.apk" "$app-app" perf-data rust-android -- \
             attempt "$app" bash -c "cd '$here/rust-android' && env -u CARGO_TARGET_DIR ./gradlew --no-daemon -q :$app:assembleRelease"
-        cp "$here/$app-app/build/outputs/apk/release/$app-release.apk" "$out/$app.apk"
+        keep_apk "$app-app/build/outputs/apk/release/$app-release.apk" "$app"
     done
     # Capacitor's Android build needs JDK 21.
     jdk21=$(/usr/libexec/java_home -v 21)
     build web-android web-app/android/app/build/outputs/apk/release/app-release.apk web-app shared-ts -- \
         attempt web bash -c "cd '$here/web-app' && npm ci --ignore-scripts --no-audit --no-fund && npm run build && cd android && ./gradlew --no-daemon -q -Dorg.gradle.java.home='$jdk21' :app:assembleRelease"
-    cp "$here/web-app/android/app/build/outputs/apk/release/app-release.apk" "$out/web.apk"
+    keep_apk "web-app/android/app/build/outputs/apk/release/app-release.apk" web
     python3 "$here/versions.py" write "$out/versions.json" --platform android
     ;;
 browser)
