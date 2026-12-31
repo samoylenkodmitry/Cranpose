@@ -3,7 +3,7 @@ use std::{
     mem::size_of,
 };
 
-use super::dense_slot::{BOXED_SLAB, DenseSlot, PooledShell};
+use super::dense_slot::{BOXED_SLAB, DenseSlot, MAX_SLAB_INDEX, PooledShell};
 use crate::{Node, NodeError, NodeId, RecyclePools, stable_index::StableIndex};
 
 #[cfg(target_pointer_width = "32")]
@@ -76,10 +76,24 @@ impl<N: Node + 'static> Default for TypedSlab<N> {
 // copy and no post-call drop check.
 #[inline(never)]
 fn write_empty_slot<N>(slot: &mut Option<N>, init: impl FnOnce() -> N) -> &mut N {
-    if slot.is_none() {
-        *slot = Some(init());
+    slot.get_or_insert_with(init)
+}
+
+struct UnwindClearSlot<'a, N>(&'a mut Option<N>);
+
+impl<N> UnwindClearSlot<'_, N> {
+    #[inline]
+    fn commit(self) {
+        std::mem::forget(self);
     }
-    slot.as_mut().expect("just initialized slot")
+}
+
+impl<N> Drop for UnwindClearSlot<'_, N> {
+    #[cold]
+    #[inline(never)]
+    fn drop(&mut self) {
+        *self.0 = None;
+    }
 }
 
 struct ReservedSlabSlot<'a, N: Node + 'static> {
@@ -122,6 +136,26 @@ impl<N: Node + 'static> TypedSlab<N> {
         init: impl FnOnce(&mut S) -> N,
         after: impl FnOnce(S, &mut N) -> R,
     ) -> (u32, R) {
+        if self.free_slots.is_empty()
+            && let Some(chunk_index) = self.active_chunk
+            && let Some(chunk) = self.chunks.get_mut(chunk_index)
+            && let Some(meta) = self.meta.get_mut(chunk_index)
+            && let offset = usize::from(meta.cursor)
+            && let Some(slot) = chunk.get_mut(offset)
+        {
+            let guard = UnwindClearSlot(slot);
+            let node = write_empty_slot(guard.0, || init(&mut state));
+            let outcome = after(state, node);
+            guard.commit();
+            meta.cursor += 1;
+            meta.occupied += 1;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "alloc_fresh_slot_slow bounds every chunk within MAX_SLAB_INDEX"
+            )]
+            let index = (chunk_index * SLAB_CHUNK_LEN + offset) as u32;
+            return (index, outcome);
+        }
         let index = self.reserve_slot_index();
         let mut guard = ReservedSlabSlot { slab: self, index };
         let node = write_empty_slot(guard.slot_mut(), || init(&mut state));
@@ -174,6 +208,10 @@ impl<N: Node + 'static> TypedSlab<N> {
             return slot_index;
         }
         let index = self.chunks.len();
+        assert!(
+            (index + 1) * SLAB_CHUNK_LEN <= (MAX_SLAB_INDEX as usize) + 1,
+            "slab slot overflow"
+        );
         self.chunks.push(allocated_chunk());
         self.meta.push(ChunkMeta {
             cursor: 1,
@@ -627,6 +665,16 @@ impl NodeSlabs {
 
     #[inline]
     pub(crate) fn primary_mut(&mut self) -> &mut dyn ErasedNodeSlab {
+        &mut *self.primary
+    }
+
+    #[inline]
+    pub(crate) fn primary_any_ref(&self) -> &dyn Any {
+        &*self.primary
+    }
+
+    #[inline]
+    pub(crate) fn primary_any_mut(&mut self) -> &mut dyn Any {
         &mut *self.primary
     }
 

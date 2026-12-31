@@ -232,11 +232,14 @@ impl SlotHostStack {
         default: &std::rc::Rc<crate::SlotsHost>,
         f: impl FnOnce(&crate::SlotsHost) -> R,
     ) -> R {
-        if !self.active.get() {
-            return f(default);
-        }
-        let hosts = self.stack.borrow();
-        f(hosts.last().unwrap_or(default))
+        let hosts;
+        let host: &crate::SlotsHost = if !self.active.get() {
+            default
+        } else {
+            hosts = self.stack.borrow();
+            hosts.last().unwrap_or(default)
+        };
+        f(host)
     }
 
     pub(super) fn active_cloned(

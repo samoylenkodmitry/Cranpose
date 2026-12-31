@@ -99,7 +99,7 @@ impl MemoryApplier {
             }
             outcome
         });
-        let slot = DenseSlot::slab(slab_id, index);
+        let slot = DenseSlot::slab_in_bounds(slab_id, index);
         self.attach_fresh_dense_slot(stable_id, slot, virtuality);
         (
             EmittedNode {
@@ -351,6 +351,7 @@ impl MemoryApplier {
         self.state.recycle_pools.pool_mut(key).note_fresh_creation();
     }
 
+    #[inline]
     pub(super) fn attach_fresh_dense_slot(
         &mut self,
         stable_id: NodeId,
@@ -463,10 +464,18 @@ impl MemoryApplier {
     /// stored in a typed slab.
     #[inline(never)]
     pub fn typed_ref<N: Node + 'static>(&self, id: NodeId) -> Option<&N> {
-        if let Some(slot) = self.state.stable_index.low_slot(id)
-            && let Some(slab) = self.state.slabs.erased_any_ref(slot.slab_byte())
-        {
-            return slab.downcast_ref::<TypedSlab<N>>()?.slot_ref(slot.index());
+        if let Some(slot) = self.state.stable_index.low_slot(id) {
+            if let Some(index) = slot.primary_index() {
+                return self
+                    .state
+                    .slabs
+                    .primary_any_ref()
+                    .downcast_ref::<TypedSlab<N>>()?
+                    .slot_ref(index);
+            }
+            if let Some(slab) = self.state.slabs.erased_any_ref(slot.slab_byte()) {
+                return slab.downcast_ref::<TypedSlab<N>>()?.slot_ref(slot.index());
+            }
         }
         self.typed_ref_slow::<N>(id)
     }
@@ -483,13 +492,22 @@ impl MemoryApplier {
     /// skipping trait-object downcasting when `N` is stored in a typed slab.
     #[inline(never)]
     pub fn typed_ref_with_generation<N: Node + 'static>(&self, id: NodeId) -> Option<(&N, u32)> {
-        if let Some((slot, generation)) = self.state.stable_index.low_slot_and_generation(id)
-            && let Some(slab) = self.state.slabs.erased_any_ref(slot.slab_byte())
-        {
-            return slab
-                .downcast_ref::<TypedSlab<N>>()?
-                .slot_ref(slot.index())
-                .map(|node| (node, generation));
+        if let Some((slot, generation)) = self.state.stable_index.low_slot_and_generation(id) {
+            if let Some(index) = slot.primary_index() {
+                return self
+                    .state
+                    .slabs
+                    .primary_any_ref()
+                    .downcast_ref::<TypedSlab<N>>()?
+                    .slot_ref(index)
+                    .map(|node| (node, generation));
+            }
+            if let Some(slab) = self.state.slabs.erased_any_ref(slot.slab_byte()) {
+                return slab
+                    .downcast_ref::<TypedSlab<N>>()?
+                    .slot_ref(slot.index())
+                    .map(|node| (node, generation));
+            }
         }
         self.typed_ref_with_generation_slow::<N>(id)
     }
@@ -516,14 +534,22 @@ impl MemoryApplier {
     /// `N` is stored in a typed slab.
     #[inline(never)]
     pub fn typed_mut<N: Node + 'static>(&mut self, id: NodeId) -> Option<&mut N> {
-        if let Some(slot) = self.state.stable_index.low_slot(id)
-            && self.state.slabs.has_slab(slot.slab_byte())
-        {
-            return self
-                .state
-                .slabs
-                .slab_mut::<N>(slot.slab_byte())?
-                .slot_mut(slot.index());
+        if let Some(slot) = self.state.stable_index.low_slot(id) {
+            if let Some(index) = slot.primary_index() {
+                return self
+                    .state
+                    .slabs
+                    .primary_any_mut()
+                    .downcast_mut::<TypedSlab<N>>()?
+                    .slot_mut(index);
+            }
+            if self.state.slabs.has_slab(slot.slab_byte()) {
+                return self
+                    .state
+                    .slabs
+                    .slab_mut::<N>(slot.slab_byte())?
+                    .slot_mut(slot.index());
+            }
         }
         self.typed_mut_slow::<N>(id)
     }
@@ -542,15 +568,24 @@ impl MemoryApplier {
         &mut self,
         id: NodeId,
     ) -> Option<(&mut N, u32)> {
-        if let Some((slot, generation)) = self.state.stable_index.low_slot_and_generation(id)
-            && self.state.slabs.has_slab(slot.slab_byte())
-        {
-            return self
-                .state
-                .slabs
-                .slab_mut::<N>(slot.slab_byte())?
-                .slot_mut(slot.index())
-                .map(|node| (node, generation));
+        if let Some((slot, generation)) = self.state.stable_index.low_slot_and_generation(id) {
+            if let Some(index) = slot.primary_index() {
+                return self
+                    .state
+                    .slabs
+                    .primary_any_mut()
+                    .downcast_mut::<TypedSlab<N>>()?
+                    .slot_mut(index)
+                    .map(|node| (node, generation));
+            }
+            if self.state.slabs.has_slab(slot.slab_byte()) {
+                return self
+                    .state
+                    .slabs
+                    .slab_mut::<N>(slot.slab_byte())?
+                    .slot_mut(slot.index())
+                    .map(|node| (node, generation));
+            }
         }
         self.typed_mut_with_generation_slow::<N>(id)
     }

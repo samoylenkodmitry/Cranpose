@@ -8,12 +8,11 @@ use std::{
 use smallvec::SmallVec;
 
 use crate::{
-    Applier, ApplierGuard, ApplierHost, COMMAND_FLUSH_THRESHOLD, Command, CommandQueue,
-    CompositionLocal, ComputedLocalEntry, DirtyBubble, Key, LocalKey, LocalStackSnapshot,
-    LocalStateEntry, MutableState, Node, NodeError, NodeId, PassCommands, ProvidedValue,
-    RecomposeOptions, RecomposeScope, RecomposeScopeInner, RuntimeHandle, ScopeId, SlotId,
-    SlotTable, SlotsHost, SnapshotStateList, SnapshotStateMap, StaticCompositionLocal,
-    SubcomposeState, composer_context,
+    Applier, ApplierHost, COMMAND_FLUSH_THRESHOLD, Command, CommandQueue, CompositionLocal,
+    ComputedLocalEntry, DirtyBubble, Key, LocalKey, LocalStackSnapshot, LocalStateEntry,
+    MutableState, Node, NodeError, NodeId, PassCommands, ProvidedValue, RecomposeOptions,
+    RecomposeScope, RecomposeScopeInner, RuntimeHandle, ScopeId, SlotId, SlotTable, SlotsHost,
+    SnapshotStateList, SnapshotStateMap, StaticCompositionLocal, SubcomposeState, composer_context,
     composition_locals::{entry_value, provided_entry},
     runtime,
     slot::{FinishGroupResult, GroupStartKind, RootNodeIds},
@@ -171,8 +170,10 @@ pub(crate) struct ComposerCore {
     pub(crate) slots: Rc<SlotsHost>,
     slot_hosts: value_slots::SlotHostStack,
     pub(crate) applier: Rc<dyn ApplierHost>,
+    pub(crate) memory_applier: Option<Rc<crate::ConcreteApplierHost<crate::MemoryApplier>>>,
     pub(crate) runtime: RuntimeHandle,
     pub(crate) parent_stack: RefCell<ParentStack>,
+    pub(crate) made_parent: Cell<Option<NodeId>>,
     pub(crate) subcompose_stack: RefCell<SubcomposeStack>,
     pub(crate) root: Cell<Option<NodeId>>,
     pub(crate) commands: RefCell<PassCommands>,
@@ -268,14 +269,17 @@ impl ComposerCore {
             scope_stack,
         } = spare_composer_stacks();
         parent_stack.restart(root, initial_parent_frame);
+        let memory_applier = Rc::clone(&applier).memory_applier_host();
         Self {
             branch_folds: Rc::clone(&shared_state.branch_folds),
             shared_state,
             slots,
             slot_hosts: value_slots::SlotHostStack::new(slot_hosts),
             applier,
+            memory_applier,
             runtime,
             parent_stack: RefCell::new(parent_stack),
+            made_parent: Cell::new(None),
             subcompose_stack: RefCell::default(),
             root: Cell::new(root),
             commands: RefCell::default(),
@@ -322,8 +326,10 @@ impl ComposerCore {
             slots,
             slot_hosts,
             applier,
+            memory_applier,
             runtime,
             parent_stack,
+            made_parent,
             subcompose_stack,
             root,
             commands,
@@ -350,12 +356,16 @@ impl ComposerCore {
             *shared_state = parts.shared_state;
         }
         *slots = parts.slots;
-        *applier = parts.applier;
+        if !Rc::ptr_eq(applier, &parts.applier) {
+            *memory_applier = Rc::clone(&parts.applier).memory_applier_host();
+            *applier = parts.applier;
+        }
         *runtime = parts.runtime;
         slot_hosts.clear_mut();
         parent_stack
             .get_mut()
             .restart(parts.root, parts.initial_parent_frame);
+        made_parent.set(None);
         subcompose_stack.get_mut().clear();
         root.set(parts.root);
         let commands = commands.get_mut();
@@ -385,6 +395,7 @@ impl ComposerCore {
     fn park(&mut self) {
         self.slot_hosts.clear_mut();
         self.parent_stack.get_mut().clear();
+        self.made_parent.set(None);
         self.scope_stack.get_mut().clear();
         self.subcompose_stack.get_mut().clear();
         *self.subcomposition_owner_scope.get_mut() = None;
@@ -619,18 +630,6 @@ impl Composer {
         self.core.slot_hosts.active_cloned(&self.core.slots)
     }
 
-    pub(crate) fn parent_stack(&self) -> RefMut<'_, ParentStack> {
-        self.core.parent_stack.borrow_mut()
-    }
-
-    pub(crate) fn current_parent_hint(&self) -> Option<NodeId> {
-        let stack = self.core.parent_stack.borrow();
-        let stack_hint = stack
-            .top()
-            .and_then(|frame| (!frame.synthetic_root).then_some(frame.id));
-        stack_hint.or_else(|| self.core.recompose_parent_hint.get())
-    }
-
     pub(crate) fn subcompose_stack(&self) -> RefMut<'_, SubcomposeStack> {
         self.core.subcompose_stack.borrow_mut()
     }
@@ -674,10 +673,6 @@ impl Composer {
 
     pub(crate) fn side_effects_mut(&self) -> RefMut<'_, Vec<Box<dyn FnOnce()>>> {
         self.core.side_effects.borrow_mut()
-    }
-
-    pub(crate) fn borrow_applier(&self) -> ApplierGuard<'_, dyn Applier> {
-        self.core.applier.borrow_dyn()
     }
 
     /// Records nodes whose retained subtrees a reused subcompose slot just

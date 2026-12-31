@@ -80,6 +80,25 @@ impl SlotTable {
         nodes_delta: u32,
     ) {
         let group = &mut self.groups[group_index];
+        if let Some(next_len) = group.subtree_len.checked_add(groups_delta)
+            && let Some(next_nodes) = group.subtree_node_count.checked_add(nodes_delta)
+        {
+            group.subtree_len = next_len;
+            group.subtree_node_count = next_nodes;
+            return;
+        }
+        self.add_group_span_deltas_overflow(group_index, groups_delta, nodes_delta);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn add_group_span_deltas_overflow(
+        &mut self,
+        group_index: usize,
+        groups_delta: u32,
+        nodes_delta: u32,
+    ) {
+        let group = &mut self.groups[group_index];
         if groups_delta != 0 {
             group.subtree_len = super::super::checked_u32_delta(
                 group.subtree_len,
@@ -637,7 +656,13 @@ impl SlotWriteSession<'_> {
         } else if self.state.group_stack.is_empty() {
             self.state.has_pending_ancestor_spans = false;
         }
-        let subtree_end = self.group_subtree_end(group_index, "group end cursor advance");
+        let subtree_end = match group_index
+            .checked_add(self.table.groups[group_index].subtree_len as usize)
+            .filter(|&end| end <= self.table.groups.len())
+        {
+            Some(end) => end,
+            None => self.group_subtree_end(group_index, "group end cursor advance"),
+        };
         self.state.advance_parent_after_child(subtree_end);
     }
 

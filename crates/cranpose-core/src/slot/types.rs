@@ -328,7 +328,7 @@ impl PayloadKind {
 }
 
 const NODE_RECORD_DETACHED_BIT: u16 = 1 << 15;
-pub(super) const NODE_RECORD_CHILD_GROUPS_SPILL: u16 = !NODE_RECORD_DETACHED_BIT;
+pub(in crate::slot) const NODE_RECORD_CHILD_GROUPS_SPILL: u16 = !NODE_RECORD_DETACHED_BIT;
 
 #[derive(Clone, Copy)]
 pub(super) struct NodeRecord {
@@ -349,8 +349,9 @@ const _: () = assert!(
     "NodeRecord stays at most 16 B"
 );
 
+pub(in crate::slot) use super::node_source_interner::NODE_SOURCE_SPILL_ID;
 pub(super) use super::node_source_interner::{
-    DetachedNodeSources, NODE_SOURCE_ROOT_ID, NODE_SOURCE_SPILL_ID, NodeSourceInterner,
+    DetachedNodeSources, NODE_SOURCE_ROOT_ID, NodeSourceInterner,
 };
 
 // No node has the largest id: a parent's id packs it as the absence of one.
@@ -397,6 +398,34 @@ impl NodeRecord {
             generation,
             child_groups_and_lifecycle: inline_groups | lifecycle_bit,
             source_id: NODE_SOURCE_ROOT_ID,
+        }
+    }
+
+    #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the branch bounds id.0 below u32::MAX"
+    )]
+    pub(in crate::slot) fn active_inline(
+        id: NodeId,
+        parent_id: Option<NodeId>,
+        generation: u32,
+        child_groups_before: u16,
+        source_id: u16,
+    ) -> Self {
+        debug_assert!(
+            child_groups_before < NODE_RECORD_CHILD_GROUPS_SPILL,
+            "active_inline requires an inline child_groups_before count"
+        );
+        if id.0 >= u32::MAX as usize {
+            panic_node_record_id_overflow();
+        }
+        Self {
+            id: id.0 as u32,
+            parent_id: PackedNodeId::from_live(parent_id),
+            generation,
+            child_groups_and_lifecycle: child_groups_before,
+            source_id,
         }
     }
 
@@ -468,6 +497,12 @@ impl NodeRecord {
             NodeLifecycle::RetainedDetached => preserved | NODE_RECORD_DETACHED_BIT,
         };
     }
+}
+
+#[cold]
+#[inline(never)]
+fn panic_node_record_id_overflow() -> ! {
+    panic!("node id exceeds 32-bit packed range");
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]

@@ -81,6 +81,16 @@ impl<T: RunEntry> RunList<T> {
     }
 
     #[inline]
+    pub(in crate::slot) fn raw_len(&self) -> usize {
+        self.places.len()
+    }
+
+    #[inline]
+    pub(in crate::slot) fn push_at_end(&mut self, entry: T) {
+        self.places.push(entry);
+    }
+
+    #[inline]
     pub(in crate::slot) fn get(&self, place: usize) -> Option<&T> {
         self.places.get(place)
     }
