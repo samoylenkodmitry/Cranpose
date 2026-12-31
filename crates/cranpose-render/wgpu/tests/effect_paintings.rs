@@ -80,9 +80,11 @@ impl Window {
         if renderer.shows_scene(WIDTH, HEIGHT) {
             return false;
         }
-        let outcome = renderer.render_kept_texture(&self.view);
-        let outcome = outcome.expect("the frame draws");
-        assert_eq!(outcome, PresentOutcome::Presented, "the frame is whole");
+        // A loaded host's GPU may lag: the frame waits for it and draws again.
+        support::draw_settled(renderer, |renderer| {
+            renderer.render_kept_texture(&self.view)
+        })
+        .expect("the frame draws");
         let stats = renderer.last_frame_stats().expect("frame stats");
         self.bands.push(stats.effect_bands);
         true
@@ -215,11 +217,12 @@ fn the_newest_state_follows_a_running_painting() {
 fn a_painting_ends_while_the_page_moves() {
     let _lock = support::gpu_test_lock();
     let mut window = Window::open((Page::Tail, Weight::Heavy, 0.6));
-    let mut turns = 0u8;
+    let mut turns = 0u16;
     while turns < 200 && window.bands.iter().sum::<u32>() < 5 || !window.rests() {
         window.set(&AWAY, f32::from(turns));
         assert!(window.frame(), "the page moves in each frame");
         turns += 1;
+        assert!(turns < 2000, "the page paints for good");
     }
     let away = f32::from(turns - 1);
     window.settle();

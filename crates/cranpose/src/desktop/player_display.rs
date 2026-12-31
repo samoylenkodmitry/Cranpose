@@ -4,20 +4,21 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use winit::{
-    dpi::{LogicalSize, PhysicalSize},
+    dpi::PhysicalSize,
     event_loop::EventLoopProxy,
     monitor::Fullscreen,
     window::{Window, WindowLevel as WinitWindowLevel},
 };
 
+use super::requested_size::requested_size;
 use crate::{
     DisplayModeError, PlayerDisplayCapabilities, PlayerDisplayController, PlayerDisplayMode,
     clear_platform_player_display_controller, player_display_mode, publish_player_display_mode,
     set_platform_player_display_controller,
 };
 
-const PIP_LOGICAL_WIDTH: f64 = 400.0;
-const PIP_LOGICAL_HEIGHT: f64 = 240.0;
+const PIP_LOGICAL_WIDTH: f32 = 400.0;
+const PIP_LOGICAL_HEIGHT: f32 = 240.0;
 
 #[derive(Default)]
 struct DisplayShared {
@@ -77,7 +78,7 @@ impl DesktopPlayerDisplay {
         }
     }
 
-    pub(crate) fn about_to_wait(&mut self) {
+    pub(crate) fn about_to_wait(&mut self, scale_factor: f64) {
         let (Some(window), Some(shared)) = (&self.window, &self.shared) else {
             return;
         };
@@ -91,7 +92,7 @@ impl DesktopPlayerDisplay {
             let transition = plan_transition(self.applied, target, current, self.saved_normal_size);
             self.saved_normal_size = transition.saved_normal_size;
             self.applied = target;
-            apply_window_transition(window.as_ref(), transition);
+            apply_window_transition(window.as_ref(), transition, scale_factor);
             return;
         }
         // Reconcile OS-initiated exit from fullscreen (for example Escape or macOS window chrome).
@@ -155,7 +156,11 @@ pub(crate) fn plan_transition(
     }
 }
 
-fn apply_window_transition(window: &dyn Window, transition: DesktopWindowTransition) {
+fn apply_window_transition(
+    window: &dyn Window,
+    transition: DesktopWindowTransition,
+    scale_factor: f64,
+) {
     if transition.fullscreen {
         window.set_window_level(WinitWindowLevel::Normal);
         window.set_fullscreen(Some(Fullscreen::Borderless(None)));
@@ -168,9 +173,12 @@ fn apply_window_transition(window: &dyn Window, transition: DesktopWindowTransit
         });
         match transition.target_size {
             Some(TargetSize::PipLogical) => {
-                let _applied = window.request_surface_size(
-                    LogicalSize::new(PIP_LOGICAL_WIDTH, PIP_LOGICAL_HEIGHT).into(),
-                );
+                let _applied = window.request_surface_size(requested_size(
+                    window,
+                    PIP_LOGICAL_WIDTH,
+                    PIP_LOGICAL_HEIGHT,
+                    scale_factor,
+                ));
             }
             Some(TargetSize::Physical(size)) => {
                 let _applied = window.request_surface_size(size.into());

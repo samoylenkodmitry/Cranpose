@@ -125,6 +125,7 @@ pub(crate) fn take_options_probe(
 impl DesktopAccessibilityBridge {
     pub(crate) fn new(
         window: &dyn Window,
+        scale_factor: f64,
         waker: EventLoopProxy,
         options: super::accessibility_options::OptionsProbe,
     ) -> Self {
@@ -165,7 +166,7 @@ impl DesktopAccessibilityBridge {
             announcement: None,
             announcement_turn: false,
             options,
-            scale_factor: window.scale_factor(),
+            scale_factor,
             window_title: window.title(),
             geometry_changed: true,
         }
@@ -269,13 +270,7 @@ impl DesktopAccessibilityBridge {
     /// a request changed the app, so the window needs a frame.
     pub(crate) fn serve(&mut self, shell: &mut AppShell<WgpuRenderer>, now: Instant) -> bool {
         let mut activated = self.apply_platform_options(shell);
-        for (node_id, canvas_key) in self.drain_clicks() {
-            activated |= shell.accessibility_activate(node_id, canvas_key);
-        }
-        activated |= self.run_custom_actions(shell);
-        activated |= self.run_value_requests(shell);
-        activated |= self.run_scroll_requests(shell);
-        activated |= self.run_focus_requests(shell);
+        activated |= self.run_requests(shell);
         if self.tree_owed.load(Ordering::Relaxed)
             || self
                 .policy
@@ -287,12 +282,25 @@ impl DesktopAccessibilityBridge {
         activated
     }
 
+    // Whether a request changed the app.
+    pub(crate) fn run_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
+        let mut activated = false;
+        for (node_id, canvas_key) in self.drain_clicks() {
+            activated |= shell.accessibility_activate(node_id, canvas_key);
+        }
+        activated |= self.run_custom_actions(shell);
+        activated |= self.run_value_requests(shell);
+        activated |= self.run_scroll_requests(shell);
+        activated |= self.run_focus_requests(shell);
+        activated
+    }
+
     /// When the loop must wake to publish a change the interval held back.
     pub(crate) fn wake_deadline(&self) -> Option<Instant> {
         self.policy.wake_deadline()
     }
 
-    pub(crate) fn drain_clicks(&mut self) -> Vec<(cranpose_core::NodeId, Option<u64>)> {
+    fn drain_clicks(&mut self) -> Vec<(cranpose_core::NodeId, Option<u64>)> {
         let requests =
             std::mem::take(&mut *self.actions.lock().unwrap_or_else(PoisonError::into_inner));
         if !requests.is_empty() {
@@ -370,7 +378,7 @@ impl DesktopAccessibilityBridge {
 
     /// Moves app focus onto the element a screen reader asked for, so the two
     /// agree on what holds focus. Answers whether focus moved.
-    pub(crate) fn run_focus_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
+    fn run_focus_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
         if self.pending_focus.is_empty() {
             return false;
         }
@@ -387,7 +395,7 @@ impl DesktopAccessibilityBridge {
         moved
     }
 
-    pub(crate) fn run_custom_actions(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
+    fn run_custom_actions(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
         if self.pending_custom_actions.is_empty() {
             return false;
         }
@@ -408,7 +416,7 @@ impl DesktopAccessibilityBridge {
 
     /// Pages a scroll container a screen reader asked to move on or back.
     /// Answers whether one moved.
-    pub(crate) fn run_scroll_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
+    fn run_scroll_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
         if self.pending_scrolls.is_empty() {
             return false;
         }
@@ -445,7 +453,7 @@ impl DesktopAccessibilityBridge {
 
     /// Moves the value of an adjustable control a screen reader asked to
     /// change. Answers whether one took the new value.
-    pub(crate) fn run_value_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
+    fn run_value_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
         let mut moved = false;
         for (target, value) in std::mem::take(&mut self.pending_values) {
             let Some(node_id) = self.node_id_for(target) else {

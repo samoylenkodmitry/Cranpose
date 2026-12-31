@@ -24,6 +24,11 @@ impl DesktopWinitPlatform {
         self.scale_factor = factor;
     }
 
+    /// The number of physical pixels per logical pixel.
+    pub fn scale_factor(&self) -> f64 {
+        self.scale_factor
+    }
+
     /// Converts a window position in physical pixels to a point in logical pixels.
     pub fn pointer_position(&self, position: PhysicalPosition<f64>) -> Point {
         Point {
