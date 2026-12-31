@@ -16,6 +16,9 @@ use crate::{
     typeface::Typeface,
 };
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+pub(crate) mod short_ascii;
+
 const FLAG_DID_OVERFLOW_HEIGHT: u8 = 1 << 0;
 const FLAG_RTL: u8 = 1 << 1;
 const FLAG_OFF_INDENT: u8 = 1 << 2;
@@ -34,60 +37,6 @@ const HOLD_EXTRA: u8 = 3;
 const META_INK_MASK: u8 = 0b11;
 const META_SYNTHESIZES: u8 = 1 << 2;
 const META_HAS_GLYPHS: u8 = 1 << 3;
-
-#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-pub(crate) const SHORT_HOLD_ALL_BITS: u8 = HOLD_ALL << HOLD_SHIFT;
-#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-pub(crate) const SHORT_HOLD_FROM_WIDEST_BITS: u8 = HOLD_FROM_WIDEST << HOLD_SHIFT;
-#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-pub(crate) const SHORT_HOLD_EXTRA_BITS: u8 = HOLD_EXTRA << HOLD_SHIFT;
-#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-pub(crate) const SHORT_FOLLOWS_MAX_BIT: u8 = FLAG_FOLLOWS_MAX;
-
-#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-#[derive(Clone, Copy)]
-pub(crate) struct ShortAsciiMetrics {
-    pub(crate) widest: f32,
-    pub(crate) height: f32,
-    pub(crate) advance: f32,
-    pub(crate) content_width: f32,
-    pub(crate) glyph_reach: Rect,
-}
-
-#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-#[derive(Clone, Copy)]
-pub(crate) struct ShortAsciiRare {
-    pub(crate) hold: Option<WidthRange>,
-    pub(crate) synthesized_bold: Option<f32>,
-    pub(crate) align: TextAlign,
-    pub(crate) wrap: f32,
-    pub(crate) ink_reach: InkReach,
-}
-
-#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-pub(crate) fn short_ascii_base_meta(
-    synthesized: SynthesizedStyle,
-    ink_reach: InkReach,
-) -> (u8, u8, u8) {
-    let base_flags = if synthesized.italic {
-        FLAG_SYNTHESIZED_ITALIC
-    } else {
-        0
-    };
-    let ink_bits = match ink_reach {
-        InkReach::Within => 0,
-        InkReach::Lines => 1,
-        InkReach::Glyphs => 2,
-    };
-    let synth_bit = if synthesized != SynthesizedStyle::default() {
-        META_SYNTHESIZES
-    } else {
-        0
-    };
-    let base_high = ink_bits | META_HAS_GLYPHS | synth_bit;
-    let glyph_ink_high = 2 | META_HAS_GLYPHS | synth_bit;
-    (base_flags, base_high, glyph_ink_high)
-}
 
 // What a layout holds at every width it is aligned at.
 #[derive(Clone, Debug)]
@@ -632,7 +581,7 @@ impl LayoutBody {
         glyphs: LaidGlyphs,
         single: crate::single_line_run::SingleLineRun,
         meta: u16,
-        metrics: ShortAsciiMetrics,
+        metrics: short_ascii::ShortAsciiMetrics,
     ) -> Self {
         Self {
             first_face: Some(face),
@@ -647,9 +596,18 @@ impl LayoutBody {
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn refill(&mut self, mut made: Self) {
+        let mut lines = std::mem::take(&mut self.lines);
+        lines.refill(std::mem::take(&mut made.lines), made.line_context());
+        made.lines = lines;
+        *self = made;
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     #[cold]
     #[inline(never)]
-    pub(crate) fn finish_short_ascii_rare(&mut self, rare: ShortAsciiRare) {
+    pub(crate) fn finish_short_ascii_rare(&mut self, rare: short_ascii::ShortAsciiRare) {
         if let Some(hold) = rare.hold {
             self.lines.extras_mut().hold = Some(hold);
         }

@@ -17,8 +17,11 @@ use crate::{
     glyph_ink::InkReach,
     laid_glyphs::INLINE_GLYPHS,
     layout_body::{
-        LayoutBody, SHORT_FOLLOWS_MAX_BIT, SHORT_HOLD_ALL_BITS, SHORT_HOLD_EXTRA_BITS,
-        SHORT_HOLD_FROM_WIDEST_BITS, ShortAsciiMetrics, ShortAsciiRare, short_ascii_base_meta,
+        LayoutBody,
+        short_ascii::{
+            SHORT_FOLLOWS_MAX_BIT, SHORT_HOLD_ALL_BITS, SHORT_HOLD_EXTRA_BITS,
+            SHORT_HOLD_FROM_WIDEST_BITS, ShortAsciiMetrics, ShortAsciiRare, short_ascii_base_meta,
+        },
     },
     layout_input::AdvanceRounding,
     layout_options::TextLayoutOptions,
@@ -782,7 +785,7 @@ impl TextLayouter {
             if body.glyphs.is_packed() {
                 self.spare_glyphs = std::mem::take(&mut body.glyphs);
             }
-            *body = built.body;
+            body.refill(built.body);
             layout.width = built.wrap;
             layout.wrap = built.wrap;
             layout.did_overflow_width = built.did_overflow_width;

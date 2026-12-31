@@ -682,6 +682,30 @@ impl BodyLines {
         };
     }
 
+    // Takes the lines of a body made anew. One line goes into the box that a
+    // used body holds for a few, so texts that change between one line and more
+    // allocate no box again.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn refill(&mut self, made: Self, ctx: SingleLineContext) {
+        self.assert_unshared_cache_refs();
+        if let (
+            Self::Small { small, .. },
+            Self::Single {
+                meta, id, single, ..
+            },
+        ) = (&mut *self, &made)
+        {
+            store_single_small(small, *single, ctx);
+            small.extras = LayoutBodyExtras::default();
+            let (meta, id) = (*meta, *id);
+            self.set_meta(meta);
+            self.set_id(id);
+        } else {
+            *self = made;
+        }
+    }
+
     pub(crate) fn store(&mut self, lines: &[LayoutLine], runs: &[LineRun], ctx: SingleLineContext) {
         self.assert_unshared_cache_refs();
         let extra_faces = self
