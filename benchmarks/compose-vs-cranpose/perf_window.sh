@@ -9,9 +9,8 @@
 # refused ends the script with LAUNCH_FAILED; an app whose processes or layer
 # are not there FIND_S seconds after the start command returned, with
 # NO_PROCESS or NO_LAYER. A slow app runs the whole span as every app does.
-# PROCESSES is `main`, the process named PACKAGE, or `every`, every process
-# whose name starts with PACKAGE but its zygote, the one named PACKAGE first
-# (a browser): the first is the one that must stay alive.
+# PROCESSES selects the main process alone or the main process followed by
+# its PACKAGE:name helpers except the zygote. The main process must stay alive.
 # LAYER is an extended regular expression that a layer's whole name matches;
 # the first layer that matches is measured.
 # At the end, WHOLE lists every process of PACKAGE (named PACKAGE, or
@@ -99,6 +98,17 @@ fi
 clocks() { echo "CLOCKS $(dumpsys gfxinfo com.android.systemui | grep '^Uptime: ')"; }
 CLOCKS=$(clocks)
 
+app_pids() {
+  if [ "$1" = main ]; then
+    pidof "$PKG" | cut -d' ' -f1
+  else
+    ps -A -o PID,NAME | awk -v package="$PKG" '
+      $2 == package { main = $1 }
+      index($2, package ":") == 1 && $2 !~ /_zygote$/ { rest = rest " " $1 }
+      END { if (main) print main rest }'
+  fi
+}
+
 process_cpu() {
   read -r stat 2>/dev/null < /proc/$pid/stat || return
   echo "STAT $stat"
@@ -126,7 +136,7 @@ cpu_window() {
   # The list of running processes can take over 100 ms on a TV. Read
   # the app first, then look for children that started after launch.
   for pid in $known; do process_cpu; done
-  pids=$(ps -A -o PID,NAME | awk -v package="$PKG" '$2 == package || index($2, package ":") == 1 { print $1 }')
+  pids=$(app_pids every)
   for pid in $pids; do
     case " $known " in
       *" $pid "*) continue ;;
@@ -149,16 +159,6 @@ case "$started" in
 esac
 END=$(awk -v launched="$LAUNCHED" -v run="$RUN_S" 'BEGIN { printf "%.2f", launched + run }')
 
-app_pids() {
-  if [ "$PROCESSES" = main ]; then
-    pidof "$PKG" | cut -d' ' -f1
-  else
-    ps -A -o PID,NAME | awk -v package="$PKG" '
-      index($2, package) == 1 && $2 !~ /_zygote$/ { if ($2 == package) main = $1; else rest = rest " " $1 }
-      END { if (main) print main rest }'
-  fi
-}
-
 # Newer Android lists each layer as `RequestedLayerState{name parentId=...}`.
 app_layers() {
   dumpsys SurfaceFlinger --list | awk -v pattern="$LAYER_PATTERN" '
@@ -173,7 +173,7 @@ PIDS=
 LAYERS=
 while :; do
   if [ -z "$PIDS" ]; then
-    PIDS=$(app_pids)
+    PIDS=$(app_pids "$PROCESSES")
     if [ -n "$PIDS" ]; then echo "$PIDS" > "$PIDS_LOG"; fi
   fi
   [ -n "$LAYERS" ] || LAYERS=$(app_layers)
