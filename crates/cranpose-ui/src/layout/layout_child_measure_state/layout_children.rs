@@ -658,7 +658,8 @@ fn fill_fresh_made_vec(
         return false;
     }
     out.reserve_exact(children.len());
-    // A child that stands twice in the list is bound at its second place.
+    // A child that stands twice in the list is no longer fresh at its second
+    // place.
     for &child_id in children {
         let Some(node) = nodes.get(child_id) else {
             rollback_fresh_made(out);
