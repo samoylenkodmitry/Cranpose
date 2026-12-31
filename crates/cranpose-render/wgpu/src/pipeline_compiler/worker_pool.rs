@@ -5,7 +5,8 @@ use std::sync::{
 
 use super::{
     CompileLane, FinishInFlight, Job, Landing, QueueState, Queues, Release, WorkerRole,
-    heap_release::release_heap, note_jobs_queued, note_jobs_skipped,
+    heap_release::{release_heap, releases_heap},
+    note_jobs_queued, note_jobs_skipped,
 };
 use crate::{
     fast_cores::{FramePriority, JobPriority},
@@ -294,30 +295,40 @@ impl Pool {
     // `RELEASE_AFTER_IDLE_FRAMES`th in a row asks the idle threads to let go.
     #[inline]
     pub(super) fn note_frame(&self) {
-        if self.idle_frames.load(Ordering::Relaxed) >= RELEASE_AFTER_IDLE_FRAMES
-            || !self.has_live_worker()
-        {
+        if self.idle_frames.load(Ordering::Relaxed) >= RELEASE_AFTER_IDLE_FRAMES {
             return;
         }
         if self.landing.in_flight() {
             self.idle_frames.store(0, Ordering::Relaxed);
         } else if self.idle_frames.fetch_add(1, Ordering::Relaxed) + 1 == RELEASE_AFTER_IDLE_FRAMES
+            && self.release_when_idle()
         {
-            self.release_when_idle();
+            crate::thread_state::note_frame_needs_start();
         }
     }
 
     // Asks the threads to let go once no job is left: see
     // `RELEASE_AFTER_IDLE_FRAMES`. A job queued after it takes the ask back.
+    // Returns whether a thread has to start for it: a start whose pipelines
+    // all came from a cache has none left to release the heap.
     #[cold]
-    pub(super) fn release_when_idle(&self) {
+    pub(super) fn release_when_idle(&self) -> bool {
         let mut queues = self.queues();
         if queues.closed || queues.release != Release::Unasked {
-            return;
+            return false;
         }
-        queues.release = Release::Asked;
+        let alive = queues.primary_alive || queues.warm_up_alive > 0;
+        let starts = !alive && releases_heap();
+        queues.release = if alive || starts {
+            Release::Asked
+        } else {
+            Release::Done
+        };
+        queues.start_pending |= starts;
+        self.sync_flags(&queues);
         drop(queues);
         self.queued.notify_all();
+        starts
     }
 
     pub(super) fn finish_job(&self) {
@@ -387,7 +398,7 @@ impl Pool {
             return CallerWake::None;
         }
         if !any_alive {
-            if !queues.has_any_job() {
+            if !queues.has_work() {
                 queues.start_pending = false;
                 self.sync_flags(queues);
                 return CallerWake::None;
@@ -436,7 +447,7 @@ impl Pool {
                 self.queued.notify_all();
                 return true;
             }
-            if !queues.has_any_job() {
+            if !queues.has_work() {
                 queues.start_pending = false;
                 self.sync_flags(&queues);
                 drop(queues);

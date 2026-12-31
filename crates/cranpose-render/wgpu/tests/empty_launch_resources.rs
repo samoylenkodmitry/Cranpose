@@ -985,19 +985,9 @@ fn compiled_in_background(tag: &str) -> support::LockedRenderer {
     renderer
 }
 
+// Draws the frames after which an idle compiler lets go.
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-#[test]
-fn an_idle_compiler_lets_go_after_frames_with_no_compile_and_never_after_time_alone() {
-    let _lock = support::gpu_test_lock();
-    let _cache = support::TempCacheToggle::new("idle-frames.bin");
-    let mut renderer = compiled_in_background("idle-frames");
-    let threads = cranpose_render_wgpu::background_compile_threads();
-    support::pause(std::time::Duration::from_millis(2400));
-    assert!(
-        cranpose_render_wgpu::parsed_shaders_held()
-            && cranpose_render_wgpu::background_compile_threads() == threads,
-        "time with no frame releases nothing"
-    );
+fn draw_idle_frames(renderer: &mut support::LockedRenderer) {
     let device = renderer.try_device().expect("GPU device").clone();
     let (texture, view) = support::render_target(
         &device,
@@ -1013,6 +1003,22 @@ fn an_idle_compiler_lets_go_after_frames_with_no_compile_and_never_after_time_al
             "every frame draws"
         );
     }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn an_idle_compiler_lets_go_after_frames_with_no_compile_and_never_after_time_alone() {
+    let _lock = support::gpu_test_lock();
+    let _cache = support::TempCacheToggle::new("idle-frames.bin");
+    let mut renderer = compiled_in_background("idle-frames");
+    let threads = cranpose_render_wgpu::background_compile_threads();
+    support::pause(std::time::Duration::from_millis(2400));
+    assert!(
+        cranpose_render_wgpu::parsed_shaders_held()
+            && cranpose_render_wgpu::background_compile_threads() == threads,
+        "time with no frame releases nothing"
+    );
+    draw_idle_frames(&mut renderer);
     assert!(
         support::compiler_lets_go_within(std::time::Duration::from_secs(2), |left| left <= 1),
         "frames with no compile let the warm-up threads and the parsed modules go"
@@ -1036,27 +1042,38 @@ fn a_resting_renderer_lets_its_idle_compiler_go() {
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+static HEAP_RELEASES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn count_heap_releases() {
+    cranpose_render_wgpu::set_heap_release(|| {
+        HEAP_RELEASES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn heap_releases() -> usize {
+    HEAP_RELEASES.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
 fn the_heap_goes_back_once_after_each_batch_of_compiles() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static RELEASES: AtomicUsize = AtomicUsize::new(0);
-
     let _lock = support::gpu_test_lock();
     let _cache = support::TempCacheToggle::new("heap-release.bin");
-    cranpose_render_wgpu::set_heap_release(|| {
-        RELEASES.fetch_add(1, Ordering::SeqCst);
-    });
+    count_heap_releases();
+    let before = heap_releases();
     let mut batches = Vec::new();
     for (tag, releases) in [("heap-release-1", 1), ("heap-release-2", 2)] {
         let mut renderer = compiled_in_background(tag);
-        assert_eq!(RELEASES.load(Ordering::SeqCst), releases - 1);
+        assert_eq!(heap_releases() - before, releases - 1);
         // The second rest finds nothing new to give back.
         for _ in 0..2 {
             renderer.trim();
             assert!(
                 support::compiler_lets_go_within(std::time::Duration::from_millis(500), |left| {
                     // Each renderer keeps one thread.
-                    left <= releases && RELEASES.load(Ordering::SeqCst) == releases
+                    left <= releases && heap_releases() - before == releases
                 }),
                 "a rest after the compiles gives the heap back once"
             );
@@ -1064,6 +1081,51 @@ fn the_heap_goes_back_once_after_each_batch_of_compiles() {
         }
         batches.push(renderer);
     }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn the_heap_goes_back_once_after_a_start_that_left_no_compiler_thread() {
+    let _lock = support::gpu_test_lock();
+    let _cache = support::TempCacheToggle::new("heap-release-start.bin");
+    count_heap_releases();
+    let device = support::device::HeadlessDevice::request(
+        wgpu::Backends::all(),
+        wgpu::Limits::default(),
+        "heap-release-start",
+    )
+    .expect("GPU required");
+    let started = || {
+        let mut renderer = support::LockedRenderer::on_device_compiling_in_background(&device);
+        support::capture_graph_settled(&mut renderer, &text_page(), WIDTH, HEIGHT);
+        draw_idle_frames(&mut renderer);
+        support::wait_for_background_compiler_idle();
+        draw_idle_frames(&mut renderer);
+        renderer
+    };
+    let wait = std::time::Duration::from_secs(2);
+    let first = started();
+    assert!(
+        support::compiler_lets_go_within(wait, |left| left <= 1),
+        "the first renderer's compiler lets go"
+    );
+    let (threads, before) = (
+        cranpose_render_wgpu::background_compile_threads(),
+        heap_releases(),
+    );
+    // This one finds every pipeline of the first.
+    let mut renderer = started();
+    for _ in 0..2 {
+        assert!(
+            support::compiler_lets_go_within(wait, |left| {
+                left == threads && heap_releases() - before == 1
+            }),
+            "the frames after the start give the heap back once"
+        );
+        draw_idle_frames(&mut renderer);
+        support::pause(std::time::Duration::from_millis(50));
+    }
+    drop(first);
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
