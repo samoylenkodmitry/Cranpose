@@ -586,10 +586,13 @@ fn assert_rest_agrees_and_activity_differs(
     claim: &str,
     rest: &(LayerNode, LayerNode),
     active: &(LayerNode, LayerNode),
+    tolerance: u8,
 ) {
+    let differing_pixels =
+        |a: &[u8], b: &[u8]| support::pixels_differing_beyond(FRAME_WIDTH, a, b, tolerance);
     let resting = capture(renderer, &rest.0, 1.0);
     let other = capture(renderer, &rest.1, 1.0);
-    let differing = support::differing_pixels(FRAME_WIDTH, &resting.pixels, &other.pixels);
+    let differing = differing_pixels(&resting.pixels, &other.pixels);
     assert!(
         differing.is_empty(),
         "{claim}: {}",
@@ -602,7 +605,7 @@ fn assert_rest_agrees_and_activity_differs(
     let active_a = capture(renderer, &active.0, 1.0);
     let active_b = capture(renderer, &active.1, 1.0);
     assert!(
-        !support::differing_pixels(FRAME_WIDTH, &active_a.pixels, &active_b.pixels).is_empty(),
+        !differing_pixels(&active_a.pixels, &active_b.pixels).is_empty(),
         "an active glass runs the block and reads its substrate, so the same comparison must \
          see it"
     );
@@ -633,6 +636,8 @@ fn a_resting_frosted_glass_never_runs_its_adaptive_block() {
             frosted_card(0.42, 0.5, LIQUID_GLASS_WGSL, None),
             frosted_card(0.42, 0.5, &cut, None),
         ),
+        // The two programs compile apart, so a driver may round the same sums another way.
+        1,
     );
 }
 
@@ -657,6 +662,7 @@ fn a_resting_frosted_glass_reads_no_substrate() {
             frosted_card(0.42, 0.5, LIQUID_GLASS_WGSL, None),
             frosted_card(0.42, 0.5, LIQUID_GLASS_WGSL, Some(Vec::new())),
         ),
+        0,
     );
 }
 

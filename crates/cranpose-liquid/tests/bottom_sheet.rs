@@ -16,7 +16,7 @@ use cranpose_testing::{
     robot_assertions::{assert_approx_eq, find_semantics_node},
 };
 use cranpose_ui::{
-    Box, BoxSpec, Brush, Column, ColumnSpec, Key, KeyEvent, LayoutBox, Modifier, Point,
+    Box, BoxSpec, Brush, Color, Column, ColumnSpec, Key, KeyEvent, LayoutBox, Modifier, Point,
     ScrollState, Size, Text, TextStyle, execute_draw_commands,
 };
 use cranpose_ui_graphics::DrawPrimitive;
@@ -557,4 +557,39 @@ fn the_scrim_is_as_dark_at_half_the_window_as_under_a_full_sheet() {
     state(&captured).expand();
     screen.robot.wait_for_motion();
     assert_approx_eq(scrim_alpha(&mut screen), half, 0.001, "a full sheet");
+}
+
+#[test]
+fn a_sheet_with_its_own_surface_wears_it_and_closes_as_the_plain_one_does() {
+    const SURFACE: &str = "own surface";
+    let dismissed = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&dismissed);
+    let mut robot = window(move || {
+        let counted = Rc::clone(&counted);
+        LiquidTheme(LiquidThemeSpec::default(), move || {
+            let counted = Rc::clone(&counted);
+            LiquidModalBottomSheetWithSurface(
+                rememberLiquidSheetState(true),
+                |modifier| modifier.test_tag(SURFACE),
+                Color::BLACK.with_alpha(0.5),
+                move || counted.set(counted.get() + 1),
+                || {
+                    Text("Sheet content", Modifier::empty(), TextStyle::default());
+                },
+            );
+        });
+    });
+    robot.wait_for_motion();
+
+    let surface = robot.find_by_tag(SURFACE).bounds().expect("the surface");
+    let text = robot.find_by_text("Sheet content").center();
+    let text = text.expect("the content");
+    assert!(
+        surface.contains(text.x, text.y),
+        "{surface:?} holds {text:?}"
+    );
+
+    robot.click_at(WIDTH / 2.0, 40.0);
+    robot.wait_for_motion();
+    assert_eq!(dismissed.get(), 1);
 }

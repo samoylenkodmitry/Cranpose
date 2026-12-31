@@ -215,9 +215,9 @@ pub const LIQUID_GLASS_SPECIALIZATIONS: &[LiquidGlassSpecialization] = &[
         inactive: |u| slot(u, GLASS_RIPPLE_UNIFORM) == 0.0,
     },
     LiquidGlassSpecialization {
-        flag: "GLASS_INNER_RIM_OFF",
-        slots: &[GLASS_INNER_RIM_UNIFORM],
-        inactive: |u| slot(u, GLASS_INNER_RIM_UNIFORM) == 0.0,
+        flag: "GLASS_LENS_OFF",
+        slots: &[GLASS_LENS_UNIFORM],
+        inactive: |u| slot(u, GLASS_LENS_UNIFORM) == 0.0,
     },
     LiquidGlassSpecialization {
         flag: "GLASS_INTERIOR_GUARD",

@@ -4,7 +4,7 @@
 
 use std::f32::consts::TAU;
 
-use cranpose_liquid::{Glass, GlassDynamics, GlassRipple};
+use cranpose_liquid::{Glass, GlassDynamics, GlassRipple, GlassSlosh};
 use support::{page::*, striped_glass::*};
 
 use crate::support;
@@ -31,6 +31,8 @@ fn waves(height_dp: f32, phase: f32) -> Option<GlassRipple> {
         length_dp: 90.0,
         phase,
         drop: 0.0,
+        seed: 0.0,
+        slosh: GlassSlosh::default(),
     })
 }
 
@@ -65,6 +67,29 @@ fn DropPage() {
     GlassPage(ripple, Finger::Away);
 }
 
+fn sloshing(offset: (f32, f32), speed: (f32, f32)) -> Option<GlassRipple> {
+    waves(6.0, 1.0).map(|waves| GlassRipple {
+        drop: 1.0,
+        slosh: GlassSlosh { offset, speed },
+        ..waves
+    })
+}
+
+#[composable]
+fn CarriedPage() {
+    GlassPage(sloshing((0.0, 0.8), (0.2, -0.5)), Finger::Away);
+}
+
+#[composable]
+fn CarriedAsidePage() {
+    GlassPage(sloshing((-0.7, 0.0), (0.0, 0.0)), Finger::Away);
+}
+
+#[composable]
+fn FarCarriedPage() {
+    GlassPage(sloshing((40.0, -90.0), (70.0, 30.0)), Finger::Away);
+}
+
 #[composable]
 fn TouchedPage() {
     GlassPage(waves(6.0, 1.0), Finger::Down);
@@ -87,6 +112,27 @@ fn the_waves_move_the_outline_and_stay_within_the_shape() {
             *x < left - 1.0 || *x > left + width || *y < top - 1.0 || *y > top + height
         });
         assert_eq!(outside, None, "the backdrop beside the glass stays");
+    }
+}
+
+#[test]
+fn water_that_is_carried_swells_past_its_shape_by_the_height_of_its_waves_at_most() {
+    let [left, top, width, height] = NODE;
+    // The drop is 6 dp high and a pixel at its edge takes light from the next one.
+    const REACH: f32 = 6.0 + 2.0;
+    for carried in [CarriedPage as fn(), CarriedAsidePage, FarCarriedPage] {
+        let Some((still, carried)) = capture_both(DropPage, carried) else {
+            return;
+        };
+        let moved = changes(&still, &carried);
+        assert!(moved.len() > 400, "{} pixels moved", moved.len());
+        let outside = moved.iter().find(|(x, y, _)| {
+            *x < left - REACH
+                || *x > left + width + REACH
+                || *y < top - REACH
+                || *y > top + height + REACH
+        });
+        assert_eq!(outside, None, "the water stays near its shape");
     }
 }
 
@@ -118,6 +164,7 @@ fn wavy_glass_draws_the_same_with_its_own_pipeline_and_the_general_one() {
         (WavyPage as fn(), "wavy glass"),
         (TouchedPage, "wavy glass under a finger"),
         (DropPage, "a drop"),
+        (CarriedPage, "a drop that is carried"),
     ] {
         assert_general_pipeline_matches(page, what);
     }

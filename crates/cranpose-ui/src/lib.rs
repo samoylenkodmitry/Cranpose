@@ -221,7 +221,8 @@ pub use layout::{
     build_semantics_tree_from_layout_tree,
     core::{
         Alignment, Arrangement, HorizontalAlignment, LayoutData, LinearArrangement, Measurable,
-        MeasurableRef, Measurables, ParentData, Placeable, VerticalAlignment,
+        MeasurableRef, Measurables, MeasurePolicy, MeasureScope, ParentData, Placeable,
+        VerticalAlignment,
     },
     has_placed_content, measure_layout, measure_layout_with_options, placed_content_extent,
     top_modal_from_applier, tree_needs_layout, tree_needs_semantics,
