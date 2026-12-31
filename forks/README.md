@@ -325,9 +325,13 @@ reached two parts that no WebGL page uses.
   of what no WebGL 2 device has (`device/webgl_lacks.rs`): compute shaders,
   indirect draws, timestamps, pipeline statistics, external textures and mesh
   shaders. The compiler decides these checks and drops the code behind them.
-- A command encoder encodes every kind of pass. The end of a compute pass now
-  hands its encoder over, so a page links it when it ends one. An empty
-  compute pass is still no error, and a compute pipeline still is one.
+- The command loop processes every kind of command. A WebGL page links
+  playback of a render bundle when it records one. The same rule covers
+  compute passes, buffer and texture clears, copies from buffers to textures,
+  explicit resource transitions and query results. Each recording entry
+  point supplies its encoder through a typed slot. Trace replay supplies
+  every encoder because it takes commands directly. An empty compute pass
+  remains valid. A compute pipeline still raises an error.
 
 ### GL programs read their shader status only when they fail to link
 

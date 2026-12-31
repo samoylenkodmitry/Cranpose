@@ -33,3 +33,5 @@ absent vibrate
 absent canShare
 # The parser of WGSL, for a page whose application writes a shader:
 absent no definition in scope for identifier
+# A page that records no bundles leaves out their playback code.
+absent when executing bundle
