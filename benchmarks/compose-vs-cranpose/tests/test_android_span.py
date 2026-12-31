@@ -61,6 +61,8 @@ if command[:1] == ['gfxinfo']:
     print('Uptime:', awake, 'Realtime:', booted)
 if command == ['thermalservice'] and 'FIXTURE_HANGS' in os.environ:
     time.sleep(60)
+if command == ['thermalservice'] and 'FIXTURE_THERMAL_S' in os.environ:
+    time.sleep(float(os.environ['FIXTURE_THERMAL_S']))
 if command[:2] == ['SurfaceFlinger', '--list']:
     print(os.environ['FIXTURE_LAYER'])
 elif command[:2] == ['SurfaceFlinger', '--latency']:
@@ -188,6 +190,13 @@ class WholeSpanTest(unittest.TestCase):
         self.assertEqual(len(run['fps_by_second']), int(run_s))
         self.assertLessEqual(max(run['frame_ms']), run_s * 1000)
         self.assert_counts_every_present(run, run_s)
+
+    @patch.dict(os.environ, FIXTURE_THERMAL_S='1.6')
+    def test_a_slow_temperature_read_cannot_extend_the_cpu_window(self):
+        run, output = measured(1.0, 0.25, app=('sh', '-c', 'while :; do :; done'))
+        self.assert_counts_every_present(run, 1.0)
+        self.assertAlmostEqual(measure.measured_span_s(output), 1.0, delta=0.15)
+        self.assertLess(run['cpu_ms_per_frame'] * run['frames'], 1300)
 
     def test_a_leg_tells_its_cpu_time_in_cycles_where_the_kernel_keeps_the_clocks(self):
         # Three quarters of the time at 1 GHz and a quarter at 2 GHz.
