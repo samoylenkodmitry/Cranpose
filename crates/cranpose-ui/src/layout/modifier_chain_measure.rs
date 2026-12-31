@@ -308,12 +308,24 @@ impl LayoutBuilderState {
                 constraints,
             )
         };
-        let runtime_state = match measured {
-            Ok(size) => return Ok(Some(size)),
-            Err(runtime_state) => runtime_state,
-        };
-        // Neither call below runs inside the frame of the other: a tree keeps
-        // the frames of all its nested measures on the stack at once.
+        match measured {
+            Ok(size) => Ok(Some(size)),
+            Err(runtime_state) => {
+                self.measure_non_leaf((node_id, parts), runtime_state, prev_geometry, constraints)
+            }
+        }
+    }
+
+    // Neither measure runs inside the frame of the other: a tree keeps the
+    // frames of all its nested measures on the stack at once.
+    #[inline]
+    fn measure_non_leaf(
+        self: &Rc<Self>,
+        (node_id, parts): (NodeId, &Rc<LayoutParts>),
+        runtime_state: std::cell::Ref<'_, LayoutRuntimeState>,
+        prev_geometry: (Size, Point),
+        constraints: Constraints,
+    ) -> Result<Option<Size>, Box<NodeError>> {
         let chain = runtime_state.coordinator_chain.cached_inputs();
         if runtime_state.has_children()
             && let Some(measure_flex) = direct_flex_measure_fn(&runtime_state, &chain)
