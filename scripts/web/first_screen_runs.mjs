@@ -76,12 +76,7 @@ export async function recordFirstScreens({ site, page, profile, queries = [], se
             return [[viewport, gl], [viewport, own]];
         };
         const record = async (name, viewport, url) => {
-            // The second flag gives Chrome 159 and later a WebGL on a machine
-            // without a GPU.
-            const { cdp, close } = await launchChrome(
-                [`--window-size=${viewport.width},${viewport.height}`, "--enable-unsafe-swiftshader", ...GPU_FLAGS],
-                profile,
-            );
+            const { cdp, close } = await launchChrome([`--window-size=${viewport.width},${viewport.height}`, ...GPU_FLAGS], profile);
             try {
                 const { userAgent, query, glQuery, ...metrics } = viewport;
                 await cdp.send("Emulation.setDeviceMetricsOverride", metrics);
