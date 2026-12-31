@@ -6,9 +6,10 @@ use std::rc::Rc;
 use cranpose_ui_graphics::{BlendMode, Point};
 
 use super::{
-    Beneath, BeneathSegment, CaptureRegion, ChildFrame, ChildLayer, DeviceRect, LayerPass, Page,
-    PageBase, PagePlacement, PendingBackdrop, SurfaceBudget, SurfacePlan, child_surface_bound,
-    composite_coverage, draw_op_z, ensure_sorted_by_key, filtered_ops_in_range,
+    Beneath, BeneathSegment, CaptureRegion, ChildFrame, ChildLayer, DeviceRect, FrameExecutor,
+    LayerPass, Page, PageBase, PagePlacement, PendingBackdrop, SurfaceBudget, SurfacePlan,
+    child_surface_bound, composite_coverage, composite_z, draw_op_z, ensure_sorted_by_key,
+    filtered_ops_in_range,
     page_flush::awaited_page_fill,
     region_offset, shaded_backdrop,
     stage_plan::{StagePlanScratch, stage_has_direct_gradient_blur_atlas},
@@ -20,6 +21,7 @@ use crate::{
         pass_segment::{CompositesSpan, OpsSpan, PassSegmentScratch, PassSegmentSpec},
         segment_draws_anything,
     },
+    frame_graph::FrameCommandRecorder,
     geometry::SegmentTransform,
     scene::DrawOp,
     scenes::{LayerIndex, SceneView},
@@ -159,20 +161,61 @@ pub(super) fn child_needs_page_flush(
     child_pixels.saturating_mul(2) >= page_pixels
 }
 
+// How far around a nested layer its glass reads the page: past the widest blur
+// and the longest bend of the material.
+const NESTED_READ_REACH_DP: f32 = 96.0;
+
+impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
+    // The page that a child at `z` reads through its content, where that is not
+    // the page of its layer alone. A layer over a page of its own sees that one
+    // too, so both go into one picture. A child that is not just moved by
+    // `shift` reads no composite that waits for the page, so they go onto it.
+    pub(super) fn page_beneath_child(
+        &mut self,
+        pass: &mut LayerPass<'_>,
+        z: usize,
+        shown: DeviceRect,
+        shift: Option<Point>,
+    ) -> Result<Option<Page>, String> {
+        if pass.beneath.page.is_some() {
+            let bounds = pass.window().bounds;
+            let around = shown.expand(NESTED_READ_REACH_DP * pass.scale);
+            let rect = around.intersect(bounds).unwrap_or(bounds).snap_out();
+            let texture = self.capture(pass, z + 1, rect, "Page Beneath a Nested Layer")?;
+            return Ok(Some(Page {
+                texture,
+                offset: [rect.x, rect.y],
+                window: None,
+            }));
+        }
+        if shift.is_none() && pass.pending.iter().any(|composite| composite.z_index <= z) {
+            self.flush_page(pass, z + 1)?;
+        }
+        ensure_sorted_by_key(pass.pending, composite_z);
+        Ok(None)
+    }
+}
+
+// What the child reads beneath it: the page of its layer with all that the
+// layer draws up to `z`, or the one picture of both that `beneath_all` holds.
 pub(super) fn beneath_for_child<'a>(
-    (scene, page_ref, scale, base): (SceneView<'a>, &Page, f32, wgpu::LoadOp<wgpu::Color>),
-    (drawn_all, pending_all): (&'a [ResolvedComposite], &'a [ResolvedComposite]),
-    (child, parent_rect): (&ChildLayer, DeviceRect),
+    (scene, own_page, scale, own_base): (SceneView<'a>, &Page, f32, wgpu::LoadOp<wgpu::Color>),
+    (drawn_all, own_pending): (&'a [ResolvedComposite], &'a [ResolvedComposite]),
+    (child, beneath_all): (&ChildLayer, Option<&Page>),
     z: usize,
     shift: Option<Point>,
 ) -> Result<Beneath<'a>, String> {
-    let source = Rc::clone(&page_ref.texture);
-    let origin = page_ref.offset;
+    let (page, base, pending_all) = match beneath_all {
+        Some(page) => (page, wgpu::LoadOp::Load, &[][..]),
+        None => (own_page, own_base, own_pending),
+    };
+    let source = Rc::clone(&page.texture);
+    let origin = page.offset;
     let placement = match shift {
         Some(shift) => PagePlacement::Translated {
             shift: [shift.x, shift.y],
         },
-        None => surface_sources::projected_placement((parent_rect, origin), child, scale)?,
+        None => surface_sources::projected_placement((page.window().bounds, origin), child, scale)?,
     };
     let page = Some(PageBase {
         source,

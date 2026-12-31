@@ -2436,13 +2436,12 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         };
         let beneath = if plan.content_backdrop {
             self.start_page(pass)?;
-            let parent_rect = pass.window().bounds;
-            ensure_sorted_by_key(pass.pending, composite_z);
             let shift = plan.grid_offset.filter(|_| plan.translated);
+            let beneath_all = self.page_beneath_child(pass, z, shown, shift)?;
             capture::beneath_for_child(
                 (pass.layer, &pass.page, pass.scale, pass.beneath.base),
                 (pass.drawn, pass.pending),
-                (child, parent_rect),
+                (child, beneath_all.as_ref()),
                 z,
                 shift,
             )?
