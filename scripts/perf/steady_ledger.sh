@@ -134,7 +134,8 @@ readonly LAYOUTS=(
     "paragraphs-present steady_frames steady_frames::steady_frames --scenario=article --glyphs=200 --rows=60 --present-images=3"
     "paragraph-present steady_frames steady_frames::steady_frames --scenario=paragraph --words=1800 --present-images=3"
     "labels-present steady_frames steady_frames::steady_frames --scenario=labels --rows=60 --cols=20 --present-images=3"
-    "atlas-labels-present steady_frames steady_frames::steady_frames --scenario=atlas-labels --rows=32 --cols=32 --present-images=3"
+    # Six full batches and a short tail expose growth hidden by the last batch.
+    "atlas-labels-present steady_frames steady_frames::steady_frames --scenario=atlas-labels --rows=49 --cols=32 --present-images=3"
     "movable-lazy movable_content movable_content::steady_frames --steady-ledger --case=lazy_movable_scroll"
     "movable-heavy movable_content movable_content::steady_frames --steady-ledger --case=lazy_movable_heavy"
     "movable-context-menu movable_content movable_content::steady_frames --steady-ledger --case=lazy_context_menu_scroll"

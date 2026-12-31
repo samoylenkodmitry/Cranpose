@@ -335,6 +335,8 @@
 # article-present.
 # The labels-present rows come from three runs (--repeats 3) on samarch-1
 # on main abf563984; its live spread follows article-present.
+# The atlas-labels-present limits come from the shared and exclusive counts
+# of the 49 by 32 grid on samarch-1. Its short tail must never regrow commands.
 wall-t20         malloc                       2.00       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -685,6 +687,12 @@ labels-present   live                         0.00       1.20
 labels-present   copied                     178064          7
 labels-present   realloc_bytes                   0          0
 labels-present   peak_malloc               1242.00       1.00
+atlas-labels-present malloc                1621.62       0.10
+atlas-labels-present realloc                  0.00       0.00
+atlas-labels-present live                     0.67       0.10
+atlas-labels-present copied                3815731          0
+atlas-labels-present realloc_bytes               0          0
+atlas-labels-present peak_malloc           1664.00       0.00
 dashboard        malloc                      22.29       0.05
 dashboard        realloc                      0.30       0.20
 dashboard        live                         0.00       0.00

@@ -14,7 +14,11 @@ use crate::{
 
 // The layer's children, backdrops, effects and surface shadows by z, a
 // backdrop first, then a shadow, an effect and a child at one z.
-fn layer_events_into(layer: SceneView<'_>, events: &mut Vec<(usize, Event)>) {
+fn layer_events_into(
+    layer: SceneView<'_>,
+    events: &mut Vec<(usize, Event)>,
+    indices: &mut Vec<usize>,
+) {
     events.clear();
     for (index, child) in layer.children().iter().enumerate() {
         events.push((child.z_index, Event::Child(index)));
@@ -30,15 +34,19 @@ fn layer_events_into(layer: SceneView<'_>, events: &mut Vec<(usize, Event)>) {
             events.push((shadow.z_index, Event::Shadow(index)));
         }
     }
-    events.sort_by_key(|(z, event)| {
+    let key = |&(z, event): &(usize, Event)| {
         let order = match event {
             Event::Backdrop(_) => 0,
             Event::Shadow(_) => 1,
             Event::Effect(_) => 2,
             Event::Child(_) => 3,
         };
-        (*z, order)
+        (z, order)
+    };
+    cranpose_ui_graphics::shared_sort::sort_by_with_scratch(events, indices, |a, b| {
+        key(a).cmp(&key(b))
     });
+    indices.clear();
 }
 
 fn contains_rect(outer: DeviceRect, inner: DeviceRect) -> bool {
@@ -123,8 +131,8 @@ fn child_painted_bounds(
 pub(super) struct OcclusionScratch {
     occluders: Vec<(usize, DeviceRect)>,
     live_readers: Vec<(usize, DeviceRect)>,
-    // The indexes of the hidden events, the highest first.
-    hidden: Vec<usize>,
+    // Sorting finishes before the hidden events need their indices.
+    event_indices: Vec<usize>,
 }
 
 #[expect(clippy::multiple_inherent_impl, reason = "occlusion pass in its file")]
@@ -137,7 +145,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         events: &mut Vec<(usize, Event)>,
     ) {
         let layer = pass.layer;
-        layer_events_into(layer, events);
+        layer_events_into(
+            layer,
+            events,
+            &mut self.renderer.stage_side_scratch.occlusion.event_indices,
+        );
         events.retain(|(z, _)| *z >= cover_z);
         let Some(&(lowest_z, _)) = events.first() else {
             return;
@@ -156,9 +168,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             self.hide_occluded(pass, capture_bounds, events, &mut scratch);
             let mut index = 0;
             events.retain(|_| {
-                let hidden = scratch.hidden.last() == Some(&index);
+                let hidden = scratch.event_indices.last() == Some(&index);
                 if hidden {
-                    scratch.hidden.pop();
+                    scratch.event_indices.pop();
                 }
                 index += 1;
                 !hidden
@@ -166,11 +178,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
         scratch.occluders.clear();
         scratch.live_readers.clear();
-        scratch.hidden.clear();
+        scratch.event_indices.clear();
         self.renderer.stage_side_scratch.occlusion = scratch;
     }
 
-    // Pushes onto `scratch.hidden` the events that draw nothing or that a
+    // Pushes onto `scratch.event_indices` the events that draw nothing or that a
     // later opaque rectangle of `scratch.occluders` covers.
     fn hide_occluded(
         &self,
@@ -195,7 +207,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     let Some(item) =
                         plan_backdrop(backdrop, z, pass.scale, &window, capture_bounds)
                     else {
-                        scratch.hidden.push(index);
+                        scratch.event_indices.push(index);
                         continue;
                     };
                     let painted = item.support.unwrap_or(item.visible);
@@ -207,7 +219,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         reader_barrier_z,
                         &scratch.live_readers,
                     ) {
-                        scratch.hidden.push(index);
+                        scratch.event_indices.push(index);
                     } else {
                         scratch.live_readers.push((z, item.capture_rect.snap_out()));
                     }
@@ -217,7 +229,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     let Some(coverage) =
                         shadow_coverage(shadow, pass.scale, &window, max_texture_dim)
                     else {
-                        scratch.hidden.push(index);
+                        scratch.event_indices.push(index);
                         continue;
                     };
                     if is_rect_occluded(
@@ -228,7 +240,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         reader_barrier_z,
                         &scratch.live_readers,
                     ) {
-                        scratch.hidden.push(index);
+                        scratch.event_indices.push(index);
                     }
                 }
                 Event::Effect(_) => {}
@@ -239,11 +251,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         continue;
                     }
                     if composites_nothing(layer, child) {
-                        scratch.hidden.push(index);
+                        scratch.event_indices.push(index);
                         continue;
                     }
                     match child_painted_bounds(layer, child, pass.scale, &window) {
-                        ChildBounds::Empty => scratch.hidden.push(index),
+                        ChildBounds::Empty => scratch.event_indices.push(index),
                         ChildBounds::Bounded(painted)
                             if is_rect_occluded(
                                 z,
@@ -254,7 +266,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                                 &scratch.live_readers,
                             ) =>
                         {
-                            scratch.hidden.push(index);
+                            scratch.event_indices.push(index);
                         }
                         ChildBounds::Bounded(_) | ChildBounds::Unknown => {}
                     }
