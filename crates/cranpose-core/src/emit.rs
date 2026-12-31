@@ -12,21 +12,6 @@ enum BorrowedApplier<'a> {
     Generic(ApplierGuard<'a, dyn Applier>),
 }
 
-impl BorrowedApplier<'_> {
-    #[inline]
-    fn as_emit_applier(&mut self) -> EmitApplier<'_> {
-        match self {
-            Self::Memory(memory) => EmitApplier::Memory(memory),
-            Self::Generic(applier) => EmitApplier::Generic(&mut **applier),
-        }
-    }
-}
-
-enum EmitApplier<'a> {
-    Memory(&'a mut MemoryApplier),
-    Generic(&'a mut dyn Applier),
-}
-
 #[derive(Clone, Copy)]
 enum ReusedParent {
     Attached(Option<NodeId>),
@@ -116,25 +101,17 @@ impl Composer {
         })
     }
 
-    fn emit_node_with<N: Node + 'static, S, R>(
+    #[inline]
+    fn try_reuse_slot<N: Node + 'static, S, R>(
         &self,
         source: crate::Key,
         state: S,
-        insert_node: impl FnOnce(S, EmitApplier<'_>, Option<NodeId>) -> (EmittedNode, R),
         on_reuse: impl FnOnce(S, &mut N) -> R,
-    ) -> (NodeId, R) {
-        let missed_state = match self.peek_node_for_emit(source, 0) {
-            Some(found) => {
-                match self.try_reuse_emitted_node::<N, S, R>(source, found, state, on_reuse) {
-                    Ok(reused) => return reused,
-                    Err(state) => state,
-                }
-            }
-            None => state,
-        };
-        self.emit_new_node::<N, R>(source, |applier, mount_parent| {
-            insert_node(missed_state, applier, mount_parent)
-        })
+    ) -> Result<(NodeId, R), S> {
+        match self.peek_node_for_emit(source, 0) {
+            Some(found) => self.try_reuse_emitted_node::<N, S, R>(source, found, state, on_reuse),
+            None => Err(state),
+        }
     }
 
     #[inline(never)]
@@ -150,8 +127,8 @@ impl Composer {
             let id = found.id;
             let stale_root = self.stale_root_parent_id();
             let mut applier = self.borrow_applier_fast();
-            let node = match applier.as_emit_applier() {
-                EmitApplier::Memory(memory) => {
+            let node = match &mut applier {
+                BorrowedApplier::Memory(memory) => {
                     if let Some(root_parent) = stale_root
                         && memory.get_ref(root_parent).is_err()
                     {
@@ -163,7 +140,8 @@ impl Composer {
                             (generation == found.generation).then_some(node)
                         })
                 }
-                EmitApplier::Generic(generic) => {
+                BorrowedApplier::Generic(generic) => {
+                    let generic = &mut **generic;
                     if let Some(root_parent) = stale_root
                         && generic.get_ref(root_parent).is_err()
                     {
@@ -447,25 +425,82 @@ impl Composer {
         );
     }
 
-    // Makes the node `make_node` gives and records it at `source`. Out of
-    // line: a composition that reuses its nodes never runs it, and the emit
-    // of every node stays small.
+    #[inline]
+    fn made_parent_for_emit(&self) -> Option<NodeId> {
+        (!log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace))
+            .then(|| self.core.made_parent.get())
+            .flatten()
+    }
+
+    // Makes the node `init` gives and records it at `source`. Out of line: a
+    // composition that reuses its nodes never runs it, and the emit of every
+    // node stays small.
     #[inline(never)]
-    fn emit_new_node<N: Node + 'static, R>(
+    fn emit_new_node<N: Node + 'static>(
         &self,
         source: crate::Key,
-        insert_node: impl FnOnce(EmitApplier<'_>, Option<NodeId>) -> (EmittedNode, R),
+        init: impl FnOnce() -> N,
+    ) -> NodeId {
+        let made_parent = self.made_parent_for_emit();
+        let emitted = if let Some(memory_host) = self.core.memory_applier.as_deref() {
+            memory_host.borrow_typed().create_typed(init, made_parent)
+        } else {
+            self.emit_new_node_generic(init, made_parent)
+        };
+        self.finish_emit_new_node(source, emitted, std::any::type_name::<N>())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn emit_new_node_generic<N: Node + 'static>(
+        &self,
+        init: impl FnOnce() -> N,
+        mount_parent: Option<NodeId>,
+    ) -> EmittedNode {
+        let mut applier = self.borrow_applier();
+        if let Some(memory) = applier.as_memory_applier_mut() {
+            memory.create_typed(init, mount_parent)
+        } else {
+            let id = applier.create(Box::new(init()));
+            EmittedNode {
+                id,
+                generation: applier.node_generation(id),
+                mounted_under: None,
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn emit_new_recyclable<N: Node + 'static, S, R>(
+        &self,
+        source: crate::Key,
+        state: S,
+        init: impl FnOnce(&mut S) -> N,
+        on_new: impl FnOnce(S, &mut N, RecyclableShell) -> R,
     ) -> (NodeId, R) {
-        let made_parent =
-            (!log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace))
-                .then(|| self.core.made_parent.get())
-                .flatten();
-        let (emitted, result) = {
-            let mut applier = self.borrow_applier_fast();
-            insert_node(applier.as_emit_applier(), made_parent)
+        let made_parent = self.made_parent_for_emit();
+        let (emitted, result) = if let Some(memory_host) = self.core.memory_applier.as_deref() {
+            memory_host
+                .borrow_typed()
+                .emit_recyclable_typed(state, init, on_new, made_parent)
+        } else {
+            self.emit_new_recyclable_generic(state, init, on_new, made_parent)
         };
         let id = self.finish_emit_new_node(source, emitted, std::any::type_name::<N>());
         (id, result)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn emit_new_recyclable_generic<N: Node + 'static, S, R>(
+        &self,
+        state: S,
+        init: impl FnOnce(&mut S) -> N,
+        on_new: impl FnOnce(S, &mut N, RecyclableShell) -> R,
+        mount_parent: Option<NodeId>,
+    ) -> (EmittedNode, R) {
+        let mut applier = self.borrow_applier();
+        emit_recyclable_into_applier::<N, S, R>(&mut *applier, mount_parent, state, init, on_new)
     }
 
     #[inline(never)]
@@ -609,30 +644,10 @@ impl Composer {
         source: crate::Key,
         init: impl FnOnce() -> N,
     ) -> NodeId {
-        self.emit_node_with::<N, (), ()>(
-            source,
-            (),
-            |(), applier, mount_parent| {
-                let emitted = match applier {
-                    EmitApplier::Memory(memory) => memory.create_typed(init, mount_parent),
-                    EmitApplier::Generic(applier) => {
-                        if let Some(memory) = applier.as_memory_applier_mut() {
-                            memory.create_typed(init, mount_parent)
-                        } else {
-                            let id = applier.create(Box::new(init()));
-                            EmittedNode {
-                                id,
-                                generation: applier.node_generation(id),
-                                mounted_under: None,
-                            }
-                        }
-                    }
-                };
-                (emitted, ())
-            },
-            noop_on_reuse::<N> as fn((), &mut N),
-        )
-        .0
+        match self.try_reuse_slot::<N, (), ()>(source, (), noop_on_reuse::<N> as fn((), &mut N)) {
+            Ok((id, ())) => id,
+            Err(()) => self.emit_new_node::<N>(source, init),
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -706,23 +721,10 @@ impl Composer {
         on_new: impl FnOnce(S, &mut N, RecyclableShell) -> R,
         on_reuse: impl FnOnce(S, &mut N) -> R,
     ) -> (NodeId, R) {
-        self.emit_node_with::<N, _, R>(
-            source,
-            (state, init, on_new, on_reuse),
-            |(state, init, on_new, _), applier, mount_parent| match applier {
-                EmitApplier::Memory(memory) => {
-                    memory.emit_recyclable_typed(state, init, on_new, mount_parent)
-                }
-                EmitApplier::Generic(applier) => emit_recyclable_into_applier::<N, S, R>(
-                    applier,
-                    mount_parent,
-                    state,
-                    init,
-                    on_new,
-                ),
-            },
-            |(state, _, _, on_reuse), node| on_reuse(state, node),
-        )
+        match self.try_reuse_slot::<N, S, R>(source, state, on_reuse) {
+            Ok(reused) => reused,
+            Err(state) => self.emit_new_recyclable::<N, S, R>(source, state, init, on_new),
+        }
     }
 
     pub(crate) fn attach_to_parent(&self, id: NodeId) {
@@ -884,7 +886,7 @@ impl Composer {
                 if let Some(memory_host) = self.core.memory_applier.as_deref() {
                     join_made(&mut memory_host.borrow_typed(), id, composed);
                 } else {
-                    join_made_children(&mut *self.borrow_applier(), id, composed);
+                    self.pop_parent_untyped(id, composed);
                 }
             }
             ParentAttachMode::DeferredSync => {
@@ -894,6 +896,12 @@ impl Composer {
         }
         parent_stack.pop();
         self.core.made_parent.set(parent_stack.top_made_parent());
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn pop_parent_untyped(&self, id: NodeId, composed: &[NodeId]) {
+        join_made_children(&mut *self.borrow_applier(), id, composed);
     }
 
     #[cold]

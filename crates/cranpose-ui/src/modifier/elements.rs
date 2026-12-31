@@ -187,18 +187,25 @@ impl Modifier {
                         kind: ModifierKind::Packed(packed),
                     }
                 } else {
-                    Self {
-                        kind: ModifierKind::Packed(packed),
-                    }
-                    .then(Self {
-                        kind: ModifierKind::Packed(Packed::from_small_words(code, words)),
-                    })
+                    Self::push_raw_words_spill(
+                        Self {
+                            kind: ModifierKind::Packed(packed),
+                        },
+                        code,
+                        words,
+                    )
                 }
             }
-            kind => Self { kind }.then(Self {
-                kind: ModifierKind::Packed(Packed::from_small_words(code, words)),
-            }),
+            kind => Self::push_raw_words_spill(Self { kind }, code, words),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_raw_words_spill<const N: usize>(self, code: u32, words: [u32; N]) -> Self {
+        self.then(Self {
+            kind: ModifierKind::Packed(Packed::from_small_words(code, words)),
+        })
     }
 
     #[inline]

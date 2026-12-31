@@ -633,6 +633,12 @@ impl MemoryApplier {
             self.record_structural_change(parent_id);
             return true;
         }
+        self.join_made_children_fallback(parent_id, children)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn join_made_children_fallback(&mut self, parent_id: NodeId, children: &[NodeId]) -> bool {
         <Self as Applier>::join_made_children(self, parent_id, children)
     }
 
