@@ -2,7 +2,7 @@
 
 use std::{ops::Index, rc::Rc};
 
-use cranpose_core::{MemoryApplier, NodeId, TypedNodes};
+use cranpose_core::{NodeId, TypedNodes};
 
 use super::{DeferredParentDataDrop, LayoutChildBinding};
 use crate::{
@@ -259,6 +259,7 @@ impl LayoutChildren {
         }
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn fill_fresh_made(
         &mut self,
         parent_id: NodeId,
@@ -660,17 +661,16 @@ fn fill_fresh_made_vec(
 // Binds freshly mounted child `LayoutParts` directly into an empty child list
 // during `join_made_children`, avoiding the layout-time applier sync walk.
 #[inline]
-pub(in crate::layout) fn bind_fresh_made_children(
+pub(in crate::layout) fn bind_fresh_made_children_in(
     slot: &mut LayoutChildren,
     parent_id: NodeId,
     children: &[NodeId],
-    applier: &MemoryApplier,
+    nodes: &mut TypedNodes<'_, LayoutNode>,
 ) -> bool {
     if !slot.is_empty() || children.is_empty() {
         return false;
     }
-    let mut nodes = applier.typed_nodes::<LayoutNode>();
-    slot.fill_fresh_made(parent_id, children, &mut nodes)
+    slot.fill_fresh_made(parent_id, children, nodes)
 }
 
 // Puts `parts`, a child's, at `position`: from further on, where the child

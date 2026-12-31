@@ -606,34 +606,48 @@ impl MemoryApplier {
         parent_id: NodeId,
         children: &[NodeId],
     ) -> bool {
-        if let Some(index) = self
-            .state
-            .stable_index
+        let super::MemoryApplierState {
+            stable_index,
+            slabs,
+            ..
+        } = &mut self.state;
+        if let Some(index) = stable_index
             .low_slot(parent_id)
             .and_then(DenseSlot::primary_index)
-            && let Some(slab) = self
-                .state
-                .slabs
-                .primary_any_mut()
-                .downcast_mut::<TypedSlab<N>>()
+            && let Some(slab) = slabs.primary_any_mut().downcast_mut::<TypedSlab<N>>()
             && let Some(parent) = slab.slot_mut(index)
         {
             if !parent.join_made_children(children) {
                 return false;
             }
-            if let Some(parent) = self
-                .state
-                .slabs
-                .primary_any_ref()
-                .downcast_ref::<TypedSlab<N>>()
-                .and_then(|slab| slab.slot_ref(index))
-            {
-                parent.bind_joined_made_children(children, self);
+            let primary: &TypedSlab<N> = &*slab;
+            let bound = if let Some(parent) = primary.slot_ref(index) {
+                let mut nodes = super::TypedNodes::from_primary(stable_index, primary);
+                parent.bind_joined_made_children_typed(parent_id, children, &mut nodes)
+            } else {
+                true
+            };
+            if !bound {
+                self.bind_joined_made_children_slow::<N>(index, children);
             }
             self.record_structural_change(parent_id);
             return true;
         }
         self.join_made_children_fallback(parent_id, children)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn bind_joined_made_children_slow<N: Node + 'static>(&self, index: u32, children: &[NodeId]) {
+        if let Some(parent) = self
+            .state
+            .slabs
+            .primary_any_ref()
+            .downcast_ref::<TypedSlab<N>>()
+            .and_then(|slab| slab.slot_ref(index))
+        {
+            parent.bind_joined_made_children(children, self);
+        }
     }
 
     #[cold]

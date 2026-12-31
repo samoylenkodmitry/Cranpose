@@ -210,17 +210,17 @@ impl LayoutRuntimeState {
     }
 
     #[inline]
-    pub(crate) fn bind_fresh_made_children(
+    pub(crate) fn bind_fresh_made_children_in(
         &mut self,
         parent_id: cranpose_core::NodeId,
         children: &[cranpose_core::NodeId],
-        applier: &cranpose_core::MemoryApplier,
+        nodes: &mut cranpose_core::TypedNodes<'_, LayoutNode>,
     ) -> bool {
-        super::layout_child_measure_state::bind_fresh_made_children(
+        super::layout_child_measure_state::bind_fresh_made_children_in(
             &mut self.children,
             parent_id,
             children,
-            applier,
+            nodes,
         )
     }
 

@@ -282,6 +282,20 @@ mod native {
             true
         }
 
+        #[inline]
+        fn attach_node_state(
+            &self,
+            slot: u8,
+            node_type: std::any::TypeId,
+            token: cranpose_foundation::SlabAttachToken,
+        ) -> bool {
+            if node_type != std::any::TypeId::of::<TextModifierNode>() {
+                return false;
+            }
+            token.attach(self.slots[usize::from(slot)].borrow().node_state());
+            true
+        }
+
         #[cold]
         #[inline(never)]
         fn promote_to_rc(&self, slot: u8) -> Rc<RefCell<dyn ModifierNode>> {

@@ -20,7 +20,7 @@ mod placements;
 
 pub(super) use bind::sync_layout_children_into;
 pub(in crate::layout) use layout_children::{
-    ChildPass, ChildStates, LayoutChildren, bind_fresh_made_children,
+    ChildPass, ChildStates, LayoutChildren, bind_fresh_made_children_in,
 };
 pub(super) use parent_data::DeferredParentDataDrop;
 use parent_data::{

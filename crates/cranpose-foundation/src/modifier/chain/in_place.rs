@@ -472,10 +472,6 @@ fn init_single_slab_with<E: ModifierNodeElement>(
     true
 }
 
-fn mark_single_leaf_attached(state: &crate::modifier::NodeState) {
-    state.set_attached(true);
-}
-
 pub(super) fn attach_unattached_single_leaf<N: ModifierNode + 'static>(
     chain: &mut ModifierNodeChain,
 ) -> bool {
@@ -484,10 +480,10 @@ pub(super) fn attach_unattached_single_leaf<N: ModifierNode + 'static>(
     }
     let header = match &mut chain.entries {
         ChainEntries::OneSlab { header, slab, .. } => {
-            if !slab.chunk().visit_node_state(
+            if !slab.chunk().attach_node_state(
                 slab.slot(),
                 TypeId::of::<N>(),
-                mark_single_leaf_attached,
+                crate::modifier::SlabAttachToken::new(),
             ) {
                 return false;
             }

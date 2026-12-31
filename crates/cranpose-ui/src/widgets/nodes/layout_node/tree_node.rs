@@ -1,6 +1,6 @@
 use std::any::TypeId;
 
-use cranpose_core::{MemoryApplier, Node, NodeId};
+use cranpose_core::{MemoryApplier, Node, NodeId, TypedNodes};
 use cranpose_foundation::{
     InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
 };
@@ -240,20 +240,32 @@ impl Node for LayoutNode {
     }
 
     fn bind_joined_made_children(&self, children: &[NodeId], applier: &MemoryApplier) {
-        if children.is_empty() || Node::is_virtual(self) {
-            return;
-        }
         let Some(parent_id) = self.id.get() else {
             return;
         };
+        let mut nodes = applier.typed_nodes::<Self>();
+        let _: bool = self.bind_joined_made_children_typed(parent_id, children, &mut nodes);
+    }
+
+    fn bind_joined_made_children_typed(
+        &self,
+        parent_id: NodeId,
+        children: &[NodeId],
+        nodes: &mut TypedNodes<'_, Self>,
+    ) -> bool {
+        if children.is_empty() || Node::is_virtual(self) {
+            return true;
+        }
         let Ok(mut runtime_state) = self.parts.runtime_state().try_borrow_mut() else {
-            return;
+            return true;
         };
-        if runtime_state.bind_fresh_made_children(parent_id, children, applier) {
+        if runtime_state.bind_fresh_made_children_in(parent_id, children, nodes) {
             let cache = self.parts.cache();
             cache.mark_has_children();
             cache.clear_children_dirty();
+            return true;
         }
+        false
     }
 
     fn collect_children_into(&self, out: &mut SmallVec<[NodeId; 8]>) {

@@ -4,6 +4,24 @@ use std::{any::Any, cell::RefCell, fmt, rc::Rc};
 
 use super::ModifierNode;
 
+/// Capability token passed to [`SlabChunk::attach_node_state`] so chunk
+/// implementations can mark a matching node attached without indirect dispatch.
+#[derive(Clone, Copy)]
+pub struct SlabAttachToken(());
+
+impl SlabAttachToken {
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self(())
+    }
+
+    /// Marks `state` attached during single-leaf slab attachment.
+    #[inline]
+    pub fn attach(self, state: &super::NodeState) {
+        state.set_attached(true);
+    }
+}
+
 /// Backing storage for modifier nodes allocated inside a fixed-size slab chunk.
 pub trait SlabChunk: Any {
     /// Returns the modifier-node cell stored at `slot`.
@@ -31,6 +49,22 @@ pub trait SlabChunk: Any {
             return false;
         }
         visit(borrowed.node_state());
+        true
+    }
+
+    /// Marks the node at `slot` attached when its concrete type matches
+    /// `node_type`, returning whether it matched.
+    fn attach_node_state(
+        &self,
+        slot: u8,
+        node_type: std::any::TypeId,
+        token: SlabAttachToken,
+    ) -> bool {
+        let borrowed = self.cell(slot).borrow();
+        if borrowed.as_any().type_id() != node_type {
+            return false;
+        }
+        token.attach(borrowed.node_state());
         true
     }
 }
