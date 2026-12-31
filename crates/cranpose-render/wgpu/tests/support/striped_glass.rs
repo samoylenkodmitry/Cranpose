@@ -27,9 +27,10 @@ pub(crate) fn card(glass: Glass) -> Glass {
 #[composable]
 pub(crate) fn StripedGlassPage(glass: Glass, dynamics: GlassDynamics) {
     LiquidTheme(LiquidThemeSpec::default(), move || {
-        let (glass, dynamics) = (glass.clone(), dynamics.clone());
+        let glass = glass.clone();
         FramePage(FRAME.0, FRAME.1, Color::WHITE, move || {
-            let (glass, dynamics) = (glass.clone(), dynamics.clone());
+            let glass = glass.clone();
+            let dynamics = dynamics.clone();
             Box(
                 Modifier::empty().fill_max_size().draw_behind(|scope| {
                     let Size { width, height } = scope.size();
@@ -70,18 +71,21 @@ pub(crate) fn capture_both(one: fn(), other: fn()) -> Option<(CapturedFrame, Cap
 }
 
 /// The places where two captures differ, in pixels, and by how much the second one is brighter.
-pub(crate) fn changes(one: &CapturedFrame, other: &CapturedFrame) -> Vec<(f32, f32, i32)> {
-    one.pixels
-        .chunks_exact(4)
-        .zip(other.pixels.chunks_exact(4))
+pub(crate) fn changes<'a>(
+    one: &'a CapturedFrame,
+    other: &'a CapturedFrame,
+) -> Vec<(f32, f32, i32)> {
+    let pixels = |frame: &'a CapturedFrame| frame.pixels.as_chunks::<4>().0.iter();
+    pixels(one)
+        .zip(pixels(other))
         .enumerate()
         .filter(|(_, (one, other))| {
             one.iter()
-                .zip(*other)
+                .zip(other.iter())
                 .any(|(one, other)| one.abs_diff(*other) > ROUNDING)
         })
         .map(|(at, (one, other))| {
-            let light = |pixel: &[u8]| pixel.iter().map(|&part| i32::from(part)).sum::<i32>();
+            let light = |pixel: &[u8; 4]| pixel.iter().map(|&part| i32::from(part)).sum::<i32>();
             let (x, y) = (at % FRAME.0 as usize, at / FRAME.0 as usize);
             (x as f32, y as f32, light(other) - light(one))
         })

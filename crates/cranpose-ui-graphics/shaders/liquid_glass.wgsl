@@ -1944,7 +1944,7 @@ fn light_lobe(normal: vec2<f32>, axis: vec2<f32>, spread: f32) -> f32 {
     return level + facing * mix(slope, 1.0 - level, facing);
 }
 // How deep the light of the inner rim reaches, in depths of its line.
-const INNER_RIM_REACH: f32 = 2.4;
+const INNER_RIM_REACH: f32 = 1.9;
 
 // The far wall of a drop returns the light: a line with a sharp outer and a soft inner side, at
 // `depth` -1, and a glow of the bright backdrop between the line and the edge. The waves of the
@@ -1961,15 +1961,15 @@ fn inner_rim_light(
         swell = 0.6 + 0.8 * ripple_pull(scene.ripple, scene.half_a, position.yx) / scene.ripple.height;
     }
     let at = -depth / swell;
-    let line = smoothstep(0.45, 1.0, at) * (1.0 - smoothstep(1.0, 1.7, at));
+    let line = smoothstep(0.55, 0.95, at) * (1.0 - smoothstep(0.95, 1.35, at));
     let facing = dot(normal, vec2<f32>(cos(get_float(74u)), sin(get_float(74u))));
-    let lit = 0.12 + 0.88 * facing * facing * facing * facing;
+    let lit = 0.16 + 0.84 * facing * facing;
     let luma = dot(under, vec3<f32>(0.2126, 0.7152, 0.0722));
     let shine = min(under * 1.4 + vec3<f32>(0.3), vec3<f32>(1.0));
-    let edge = clamp(1.0 + 0.8 * depth, 0.0, 1.0);
+    let edge = clamp(1.0 + depth, 0.0, 1.0);
     // A light on dark water glints. Daylight over the whole backdrop leaves the rim as it is.
     let dark = 1.0 - min(luma, 1.0);
-    let glint = get_float(75u) * edge * edge * dark * dark * smoothstep(0.12, 0.5, luma);
+    let glint = get_float(75u) * (edge * edge + 0.5 * line) * dark * dark * smoothstep(0.05, 0.35, luma);
     let opacity = get_float(35u) * line * lit;
     return vec4<f32>(shine * opacity + under * glint, opacity);
 }

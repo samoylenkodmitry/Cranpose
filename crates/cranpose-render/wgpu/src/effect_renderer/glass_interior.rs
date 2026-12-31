@@ -37,7 +37,7 @@ const CORNER_PULL: f32 = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
 const WOBBLE_PULL: f32 = 0.5 * (1.0 + 0.6 + 0.35);
 const BULGE_PULL: f32 = 1.0 - 0.212_206_6;
 // How deep the light of the inner rim reaches, in depths of its line, as in the shader.
-const INNER_RIM_REACH: f32 = 2.4;
+const INNER_RIM_REACH: f32 = 1.9;
 
 const REQUIRED_INACTIVE_FLAGS: &[&str] = &[
     "GLASS_LOUPE_OFF",

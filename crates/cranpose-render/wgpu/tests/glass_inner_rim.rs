@@ -10,7 +10,7 @@ use crate::support;
 
 const DEPTH: f32 = 5.0;
 // The light ends at this many depths of the line.
-const REACH: f32 = 2.4;
+const REACH: f32 = 1.9;
 const LINE: GlassInnerRim = GlassInnerRim {
     depth_dp: DEPTH,
     amount: 0.8,
