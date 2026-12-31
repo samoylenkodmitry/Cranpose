@@ -36,6 +36,8 @@ impl GeometrySceneNodes {
 
 pub(super) const GEOMETRY_NOTES_SUPPRESSED_BIT: u8 = 1 << 0;
 pub(super) const GEOMETRY_NOTES_NOTED_BIT: u8 = 1 << 1;
+const GEOMETRY_NOTES_SUPPRESSED_AND_NOTED: u8 =
+    GEOMETRY_NOTES_SUPPRESSED_BIT | GEOMETRY_NOTES_NOTED_BIT;
 
 /// Suspends per-node geometry scene note recording while every surface owes a
 /// whole-tree scene build, keeping only a dirty flag for the pass.
@@ -96,15 +98,16 @@ impl super::AppContext {
     #[inline]
     pub(super) fn note_geometry_if_suppressed(&self) -> bool {
         let mode = self.state.geometry_notes_mode.get();
-        if (mode & GEOMETRY_NOTES_SUPPRESSED_BIT) == 0 {
-            return false;
+        if mode == GEOMETRY_NOTES_SUPPRESSED_AND_NOTED {
+            return true;
         }
-        if (mode & GEOMETRY_NOTES_NOTED_BIT) == 0 {
+        if (mode & GEOMETRY_NOTES_SUPPRESSED_BIT) != 0 {
             self.state
                 .geometry_notes_mode
                 .set(mode | GEOMETRY_NOTES_NOTED_BIT);
+            return true;
         }
-        true
+        false
     }
 
     pub(crate) fn record_geometry_scene_node(&self, node_id: NodeId) {

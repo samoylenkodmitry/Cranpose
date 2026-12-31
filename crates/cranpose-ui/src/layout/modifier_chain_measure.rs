@@ -430,21 +430,12 @@ impl LayoutBuilderState {
         hold: &MeasuredHold,
     ) -> Result<Option<Size>, Box<NodeError>> {
         if measurement.outcome == Outcome::Discarded {
-            let child_states = if runtime_state.has_children() {
-                runtime_state.child_states()
-            } else {
-                ChildStates::EMPTY
-            };
-            self.discard_layout_measure(
-                (node_id, parts, &runtime_state),
-                child_states,
+            return self.finish_discarded_measure(
+                (node_id, parts),
+                &runtime_state,
                 prev_geometry,
                 measurement.inner_size,
             );
-            return match self.child_error.take() {
-                Some(err) => Err(Box::new(err)),
-                None => Ok(None),
-            };
         }
         let geometry = runtime_state.coordinator_chain.finish_measured_geometry(
             prev_geometry,
@@ -460,6 +451,50 @@ impl LayoutBuilderState {
             measurement,
             hold,
         )))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_discarded_measure(
+        &self,
+        (node_id, parts): (NodeId, &LayoutParts),
+        runtime_state: &LayoutRuntimeState,
+        prev_geometry: (Size, Point),
+        inner_size: Option<Size>,
+    ) -> Result<Option<Size>, Box<NodeError>> {
+        let child_states = if runtime_state.has_children() {
+            runtime_state.child_states()
+        } else {
+            ChildStates::EMPTY
+        };
+        runtime_state.coordinator_chain.note_measured_geometry(
+            prev_geometry,
+            prev_geometry,
+            inner_size,
+        );
+        child_states.for_each(|child| {
+            child.record().clear_pass_flags();
+        });
+        parts.layout_state().clear_ordinal_one_fills_node();
+        if runtime_state.take_moved_coordinators() {
+            parts
+                .layout_state()
+                .note_geometry_change(node_id, &self.context);
+        }
+        match self.child_error.take() {
+            Some(err) => Err(Box::new(err)),
+            None => Ok(None),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_changed_content_offset(
+        layout_state: &crate::widgets::nodes::LayoutCells,
+        node_id: NodeId,
+        next_offset: Point,
+    ) {
+        layout_state.set_content_offset(Some(node_id), next_offset);
     }
 
     #[inline]
@@ -482,7 +517,7 @@ impl LayoutBuilderState {
             != 0
             && prev_offset != next_offset
         {
-            layout_state.set_content_offset(Some(node_id), next_offset);
+            Self::set_changed_content_offset(layout_state, node_id, next_offset);
         }
         layout_state.commit_measured_geometry(
             node_id,
@@ -505,31 +540,6 @@ impl LayoutBuilderState {
         );
         self.mark_invalidations(node_id, measurement.invalidations);
         measured.size
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn discard_layout_measure(
-        &self,
-        (node_id, parts, runtime_state): (NodeId, &LayoutParts, &LayoutRuntimeState),
-        child_states: ChildStates<'_>,
-        prev_geometry: (Size, Point),
-        inner_size: Option<Size>,
-    ) {
-        runtime_state.coordinator_chain.note_measured_geometry(
-            prev_geometry,
-            prev_geometry,
-            inner_size,
-        );
-        child_states.for_each(|child| {
-            child.record().clear_pass_flags();
-        });
-        parts.layout_state().clear_ordinal_one_fills_node();
-        if runtime_state.take_moved_coordinators() {
-            parts
-                .layout_state()
-                .note_geometry_change(node_id, &self.context);
-        }
     }
 
     fn measure_through_modifier_chain(

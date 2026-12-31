@@ -306,10 +306,14 @@ pub(crate) fn text_layout_stamp() -> u32 {
     crate::thread_state::cells(|cells| {
         (cells.active_app_context_id.get() != 0).then(|| cells.active_text_stamp.get())
     })
-    .unwrap_or_else(|| {
-        let context = require_current_app_context("text layout stamp access");
-        context.state.text_stamp.get()
-    })
+    .unwrap_or_else(text_layout_stamp_slow)
+}
+
+#[cold]
+#[inline(never)]
+fn text_layout_stamp_slow() -> u32 {
+    let context = require_current_app_context("text layout stamp access");
+    context.state.text_stamp.get()
 }
 
 pub(crate) fn with_text_service_and_host_density<R>(
