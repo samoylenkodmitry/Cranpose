@@ -12,7 +12,7 @@ use cranpose_core::{MutableState, NodeId, State};
 use crate::{
     modifier::Modifier,
     text::{SharedTextStyle, TextLayoutOptions, TextOptions, TextOverflow, TextStyle},
-    text_modifier_node::{TextModifierElement, shared_text_style},
+    text_modifier_node::{TextModifierElement, shared_text_style_owned},
     widgets::{
         layout::{ModifierApply, NodeModifier},
         nodes::LayoutNode,
@@ -575,10 +575,6 @@ mod text_group {
 /// Displays `text` in `style` with the given layout `options`. Compose's `BasicText`.
 #[track_caller]
 #[expect(non_snake_case, reason = "names follow Compose's casing")]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Compose's Text takes its style by value; the function shares it without a copy"
-)]
 pub fn BasicTextWithOptions<S>(
     text: S,
     modifier: Modifier,
@@ -591,7 +587,7 @@ where
     compose_text(
         text,
         modifier,
-        shared_text_style(&style),
+        shared_text_style_owned(style),
         options.normalized(),
     )
 }
@@ -600,10 +596,6 @@ where
 /// `BasicText`.
 #[track_caller]
 #[expect(non_snake_case, reason = "names follow Compose's casing")]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Compose's Text takes its style by value; the function shares it without a copy"
-)]
 pub fn BasicText<S>(
     text: S,
     modifier: Modifier,
@@ -619,7 +611,7 @@ where
     compose_text(
         text,
         modifier,
-        shared_text_style(&style),
+        shared_text_style_owned(style),
         TextLayoutOptions {
             overflow,
             soft_wrap,
@@ -633,10 +625,6 @@ where
 /// Displays `value` in `style` with the given text `options`. Compose's `Text`.
 #[track_caller]
 #[expect(non_snake_case, reason = "names follow Compose's casing")]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Compose's Text takes its style by value; the function shares it without a copy"
-)]
 pub fn TextWithOptions<S>(
     value: S,
     modifier: Modifier,
@@ -649,7 +637,7 @@ where
     compose_text(
         value,
         modifier,
-        shared_text_style(&style),
+        shared_text_style_owned(style),
         TextLayoutOptions::from(options),
     )
 }
@@ -673,10 +661,6 @@ where
 /// ```
 #[track_caller]
 #[expect(non_snake_case, reason = "names follow Compose's casing")]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Compose's Text takes its style by value; the function shares it without a copy"
-)]
 pub fn Text<S>(value: S, modifier: Modifier, style: TextStyle) -> NodeId
 where
     S: IntoTextSource + Clone + PartialEq + 'static,
@@ -684,7 +668,7 @@ where
     compose_text(
         value,
         modifier,
-        shared_text_style(&style),
+        shared_text_style_owned(style),
         TextLayoutOptions::default(),
     )
 }

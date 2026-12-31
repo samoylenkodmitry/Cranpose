@@ -91,21 +91,23 @@ pub fn __current_composer() -> Composer {
     })
 }
 
-/// Runs `f` with the current thread's composer core, `None` without one.
-/// The check that no thread has one is inlined where it is asked: a draw
-/// closure's guards run it many times a draw, and a function holding the
-/// lookup too saved its registers before it checked.
+// Returns the installed composer's branch folds without cloning
+// `Rc<ComposerCore>`.
 #[inline]
-pub(crate) fn with_current_core<R>(f: impl FnOnce(&ComposerCore) -> R) -> Option<R> {
+pub(crate) fn installed_branch_folds() -> Option<Rc<crate::slot::BranchFolds>> {
     if !any_composer_installed() {
         return None;
     }
-    with_installed_core(f)
+    installed_branch_folds_slow()
 }
 
-#[inline]
-fn with_installed_core<R>(f: impl FnOnce(&ComposerCore) -> R) -> Option<R> {
-    installed_core().map(|core| f(&core))
+#[inline(never)]
+fn installed_branch_folds_slow() -> Option<Rc<crate::slot::BranchFolds>> {
+    thread_state::try_runtimes(|state| {
+        let borrow = state.current_composer.borrow();
+        Some(Rc::clone(&borrow.as_deref()?.branch_folds))
+    })
+    .flatten()
 }
 
 // The thread's composer core outside the thread state, so the caller's

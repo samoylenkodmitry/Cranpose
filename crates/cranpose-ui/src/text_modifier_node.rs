@@ -956,6 +956,8 @@ impl SemanticsNode for TextModifierNode {
     }
 }
 
+pub(crate) use element::shared_text_style_owned;
+
 #[cfg(test)]
 #[path = "tests/text_modifier_node_tests.rs"]
 mod tests;

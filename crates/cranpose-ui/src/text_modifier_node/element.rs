@@ -32,17 +32,13 @@ pub struct TextModifierElement {
 impl TextModifierElement {
     /// A text laid out on `density`'s device pixel grid, the composition's
     /// [`crate::density::density`] where a `Text` is composed.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "Compose's Text takes its style by value; the function shares it without a copy"
-    )]
     pub fn new(
         text: AnnotatedString,
         style: TextStyle,
         options: TextLayoutOptions,
         density: Density,
     ) -> Self {
-        Self::with_shared_style(text, shared_text_style(&style), options, density)
+        Self::with_shared_style(text, shared_text_style_owned(style), options, density)
     }
 
     // `Self::new` for a style `shared_text_style` already shared.
@@ -153,10 +149,29 @@ impl RecentTextStyles {
     }
 
     #[inline]
-    fn find_hint(&self, settings: u32, style: &TextStyle) -> Option<SharedTextStyle> {
+    fn find_hint_with_plain(
+        &self,
+        settings: u32,
+        style: &TextStyle,
+    ) -> Option<(SharedTextStyle, bool)> {
         let slot = self.hint[Self::bucket(settings)];
         let kept = self.recent.get(slot)?;
-        kept.matches(settings, style).then(|| kept.style.clone())
+        if kept.settings != settings {
+            return None;
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        if let Some(plain) = kept.plain {
+            return plain
+                .matches_style(style)
+                .then(|| (kept.style.clone(), true));
+        }
+        styles_equal(&kept.style, style).then(|| (kept.style.clone(), false))
+    }
+
+    #[inline]
+    fn find_hint(&self, settings: u32, style: &TextStyle) -> Option<SharedTextStyle> {
+        self.find_hint_with_plain(settings, style)
+            .map(|(kept, _)| kept)
     }
 
     fn lookup_or_insert(&mut self, settings: u32, style: &TextStyle) -> SharedTextStyle {
@@ -205,6 +220,81 @@ pub(crate) fn shared_text_style(style: &TextStyle) -> SharedTextStyle {
         return kept;
     }
     shared_text_style_slow(settings, style)
+}
+
+const _: () = assert!(
+    !std::mem::needs_drop::<(
+        cranpose_text::ParagraphStyle,
+        Option<cranpose_ui_graphics::Color>,
+        Option<f32>,
+        TextUnit,
+        Option<cranpose_text::FontWeight>,
+        Option<cranpose_text::FontStyle>,
+        Option<cranpose_text::FontSynthesis>,
+        Option<cranpose_text::BaselineShift>,
+        Option<cranpose_text::TextGeometricTransform>,
+        Option<cranpose_text::TextDecoration>,
+        Option<cranpose_text::Shadow>,
+        Option<cranpose_text::PlatformSpanStyle>,
+        Option<cranpose_text::TextDrawStyle>,
+    )>(),
+    "all remaining TextStyle fields have no drop glue"
+);
+
+#[cfg(debug_assertions)]
+#[inline]
+fn style_is_trivial_to_drop(style: &TextStyle) -> bool {
+    let TextStyle {
+        span_style,
+        paragraph_style: _,
+    } = style;
+    let SpanStyle {
+        color: _,
+        brush,
+        alpha: _,
+        font_size: _,
+        font_weight: _,
+        font_style: _,
+        font_synthesis: _,
+        font_family,
+        font_feature_settings,
+        letter_spacing: _,
+        baseline_shift: _,
+        text_geometric_transform: _,
+        locale_list,
+        background: _,
+        text_decoration: _,
+        shadow: _,
+        platform_style: _,
+        draw_style: _,
+    } = span_style;
+    brush.is_none()
+        && font_family.is_none()
+        && font_feature_settings.is_none()
+        && locale_list.is_none()
+}
+
+// Like `shared_text_style`, taking ownership of `style` so plain-key hits skip
+// `TextStyle` drop glue and generic `Text<S>` entry points carry none.
+pub(crate) fn shared_text_style_owned(style: TextStyle) -> SharedTextStyle {
+    let settings = common_settings(&style.span_style);
+    if let Some(Some((kept, is_plain))) = crate::thread_state::try_with(|state| {
+        state
+            .recent_text_styles
+            .borrow()
+            .find_hint_with_plain(settings, &style)
+    }) {
+        if is_plain {
+            #[cfg(debug_assertions)]
+            debug_assert!(
+                style_is_trivial_to_drop(&style),
+                "PlainTextStyleKey::matches_style guarantees trivial drop"
+            );
+            std::mem::forget(style);
+        }
+        return kept;
+    }
+    shared_text_style_slow(settings, &style)
 }
 
 #[cold]

@@ -395,7 +395,21 @@ impl PayloadStore {
             + self.slabs.heap_bytes()
     }
 
+    #[inline]
     fn occupy(
+        slots: &mut ChunkedSlots<PayloadRecord>,
+        free: &mut Vec<u32>,
+        payload: PayloadRecord,
+    ) -> u32 {
+        if !free.is_empty() {
+            return Self::occupy_free(slots, free, payload);
+        }
+        checked_usize_to_u32(slots.push(Some(payload)), "payload slot")
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn occupy_free(
         slots: &mut ChunkedSlots<PayloadRecord>,
         free: &mut Vec<u32>,
         payload: PayloadRecord,

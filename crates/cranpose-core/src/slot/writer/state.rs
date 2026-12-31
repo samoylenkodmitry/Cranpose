@@ -289,6 +289,7 @@ impl SlotWriteSessionState {
         }
     }
 
+    #[inline]
     pub(in crate::slot) fn push_group_frame(
         &mut self,
         anchor: AnchorId,

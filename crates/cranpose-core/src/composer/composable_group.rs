@@ -13,7 +13,8 @@ use crate::{
 #[doc(hidden)]
 pub struct ComposableGroup<'a> {
     composer: &'a Composer,
-    host: Rc<SlotsHost>,
+    // `None` borrows `&self.composer.core.slots` without cloning its `Rc`.
+    host: Option<Rc<SlotsHost>>,
     // The group's scope when it opened with one; `None` for a group whose
     // body makes its scope when it first needs one.
     scope: Option<RecomposeScope>,
@@ -98,6 +99,7 @@ impl ComposableGroup<'_> {
     /// frame's budget, waits for a later frame. When the body does not run,
     /// the call composes nothing more in the group before closing it.
     /// Compose's `Composer.shouldExecute`.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn should_execute(&self, change: ParameterChange, recompose: fn(&Composer)) -> bool {
         self.set_recompose_fn(recompose);
         match self.body.get() {
@@ -110,6 +112,11 @@ impl ComposableGroup<'_> {
         }
     }
 
+    #[inline]
+    fn host(&self) -> &Rc<SlotsHost> {
+        self.host.as_ref().unwrap_or(&self.composer.core.slots)
+    }
+
     // Closes a group whose first body waits for a later frame: its scope has
     // not composed once and stays invalid until the body runs.
     #[cold]
@@ -117,13 +124,32 @@ impl ComposableGroup<'_> {
     fn close_paused(&self, scope: &RecomposeScope) {
         scope.end_reads(BodyRun::Skipped);
         self.composer
-            .close_group_in_active_pass(&self.host, Some(scope), None);
+            .close_group_in_active_pass(self.host(), Some(scope), None);
         self.composer.hold_paused(scope);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_pass_on_drop(&self, pass: SlotHostPassGuard) {
+        if self.completed
+            && let Err(err) = self.composer.finish_slot_host_pass(&pass.host)
+        {
+            log::error!("slot host pass finalization failed: {err}");
+            self.composer.latch_error(err);
+        }
     }
 
     /// Ends the group after its body composed.
     #[inline]
     pub fn close(mut self) {
+        if self.host.is_none() && self.scope.is_none() && self.pass.is_none() {
+            let composer = self.composer;
+            let below = self.below;
+            let body = self.body.get();
+            std::mem::forget(self);
+            composer.close_deferred_root_group(body, below);
+            return;
+        }
         self.completed = true;
     }
 }
@@ -131,6 +157,7 @@ impl ComposableGroup<'_> {
 impl Drop for ComposableGroup<'_> {
     fn drop(&mut self) {
         let body = self.body.get();
+        let host = self.host();
         match (body, &self.scope) {
             (Body::Paused, Some(scope)) => self.close_paused(scope),
             _ => {
@@ -153,24 +180,19 @@ impl Drop for ComposableGroup<'_> {
                 }
                 if matches!(body, Body::Skipped) {
                     self.composer
-                        .close_skipped_group_in_active_pass(&self.host, scope);
+                        .close_skipped_group_in_active_pass(host, scope);
                 } else {
                     let store = made_by_body.as_ref().map(|(group, scope)| {
-                        scope.set_slots_host(&self.host);
+                        scope.set_slots_host(host);
                         (*group, scope)
                     });
-                    self.composer
-                        .close_group_in_active_pass(&self.host, scope, store);
+                    self.composer.close_group_in_active_pass(host, scope, store);
                 }
             }
         }
         self.composer.leave_below(self.below);
-        if let Some(pass) = self.pass.take()
-            && self.completed
-            && let Err(err) = self.composer.finish_slot_host_pass(&pass.host)
-        {
-            log::error!("slot host pass finalization failed: {err}");
-            self.composer.latch_error(err);
+        if let Some(pass) = self.pass.take() {
+            self.finish_pass_on_drop(pass);
         }
     }
 }
@@ -421,11 +443,64 @@ impl Composer {
         self.maybe_flush_large_commands();
     }
 
+    #[inline(never)]
+    fn close_deferred_root_group(&self, body: Body, below: BelowGroup) {
+        let host = &self.core.slots;
+        let made_by_body = self.scope_made_by_body();
+        if made_by_body.is_none() && !matches!(body, Body::Skipped) {
+            let result = host.with_group_write_session(|slots| {
+                let result = slots.finish_group_body_changes();
+                slots.end_group();
+                result
+            });
+            self.close_finished_group(host, None, result);
+            self.maybe_flush_large_commands();
+            self.leave_below(below);
+            return;
+        }
+        self.close_deferred_root_group_slow(body, below, made_by_body);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn close_deferred_root_group_slow(
+        &self,
+        body: Body,
+        below: BelowGroup,
+        made_by_body: Option<(crate::slot::ActiveGroupId, RecomposeScope)>,
+    ) {
+        let host = &self.core.slots;
+        let scope = made_by_body.as_ref().map(|(_, scope)| scope);
+        if let Some(scope) = scope {
+            scope.mark_composed_once();
+            scope.end_reads(BodyRun::from(matches!(body, Body::Runs)));
+        }
+        if matches!(body, Body::Skipped) {
+            self.close_skipped_group_in_active_pass(host, scope);
+        } else {
+            let store = made_by_body.as_ref().map(|(group, scope)| {
+                scope.set_slots_host(host);
+                (*group, scope)
+            });
+            self.close_group_in_active_pass(host, scope, store);
+        }
+        self.leave_below(below);
+    }
+
     #[inline]
-    fn acquire_pass_host(&self) -> (Rc<SlotsHost>, Option<SlotHostPassGuard>) {
+    fn acquire_pass_host(&self) -> (Option<Rc<SlotsHost>>, Option<SlotHostPassGuard>) {
+        if !self.core.slot_hosts.has_stacked() && self.core.slots.has_active_pass() {
+            return (None, None);
+        }
+        self.acquire_pass_host_slow()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn acquire_pass_host_slow(&self) -> (Option<Rc<SlotsHost>>, Option<SlotHostPassGuard>) {
         let host = self.active_slots_host();
         if host.has_active_pass() {
-            (host, None)
+            (Some(host), None)
         } else {
             drop(host);
             self.start_pass_for_active_host()
@@ -434,16 +509,16 @@ impl Composer {
 
     #[cold]
     #[inline(never)]
-    fn start_pass_for_active_host(&self) -> (Rc<SlotsHost>, Option<SlotHostPassGuard>) {
+    fn start_pass_for_active_host(&self) -> (Option<Rc<SlotsHost>>, Option<SlotHostPassGuard>) {
         let host = self.active_slots_host();
         let pass = self.begin_slot_host_pass(&host, crate::slot::SlotPassMode::Compose);
-        (self.active_slots_host(), Some(pass))
+        (Some(self.active_slots_host()), Some(pass))
     }
 
     #[inline]
     fn finish_open_group(
         &self,
-        host: Rc<SlotsHost>,
+        host: Option<Rc<SlotsHost>>,
         pass: Option<SlotHostPassGuard>,
         scope: Option<RecomposeScope>,
         runs_body: bool,
@@ -467,14 +542,17 @@ impl Composer {
     #[inline(never)]
     fn open_group(&self, key: crate::slot::GroupKeySeed) -> ComposableGroup<'_> {
         let (host, pass) = self.acquire_pass_host();
-        let (scope, below) = self.open_group_in_active_pass(&host, key);
+        let host_ref = host.as_ref().unwrap_or(&self.core.slots);
+        let (scope, below) = self.open_group_in_active_pass(host_ref, key);
         self.finish_open_group(host, pass, scope, true, below)
     }
 
     fn open_movable_group(&self, id: Key, lookup: super::MovableLookup) -> ComposableGroup<'_> {
         super::movable::enable_movable_hooks();
         let (host, pass) = self.acquire_pass_host();
-        let (scope, runs_body, below) = self.open_movable_group_in_active_pass(&host, id, lookup);
+        let host_ref = host.as_ref().unwrap_or(&self.core.slots);
+        let (scope, runs_body, below) =
+            self.open_movable_group_in_active_pass(host_ref, id, lookup);
         self.finish_open_group(host, pass, scope, runs_body, below)
     }
 

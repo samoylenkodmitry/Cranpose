@@ -464,7 +464,7 @@ pub struct ScopedBranchGroupGuard {
     open: std::mem::ManuallyDrop<Option<ScopedBranchGroup>>,
 }
 
-/// The group a [`ScopedBranchGroupGuard`] holds open.
+// The group a [`ScopedBranchGroupGuard`] holds open.
 struct ScopedBranchGroup {
     folds: Rc<crate::slot::BranchFolds>,
     token: crate::slot::FoldToken,
@@ -475,9 +475,9 @@ struct ScopedBranchGroup {
 #[doc(hidden)]
 #[inline]
 pub fn __branch_group_scope_deferred(key: Key) -> ScopedBranchGroupGuard {
-    let open = composer_context::with_current_core(|core| ScopedBranchGroup {
-        token: core.branch_folds.push(key),
-        folds: Rc::clone(&core.branch_folds),
+    let open = composer_context::installed_branch_folds().map(|folds| {
+        let token = folds.push(key);
+        ScopedBranchGroup { folds, token }
     });
     ScopedBranchGroupGuard {
         open: std::mem::ManuallyDrop::new(open),

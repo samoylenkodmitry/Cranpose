@@ -103,19 +103,25 @@ impl PayloadAnchorRegistry {
 
     #[inline]
     fn allocate_anchor_id(&mut self) -> Option<PayloadAnchor> {
+        if self.free_ids.is_empty() && self.next_id <= u32::MAX as usize {
+            let anchor = PayloadAnchor::new(self.next_id, 1);
+            self.next_id = self.next_id.saturating_add(1);
+            return Some(anchor);
+        }
+        self.allocate_anchor_id_slow()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn allocate_anchor_id_slow(&mut self) -> Option<PayloadAnchor> {
         if let Some((id, generation)) = self.pop_free_id() {
             return Some(PayloadAnchor::new(id as usize, generation));
         }
-        if self.next_id > u32::MAX as usize {
-            log::error!(
-                "slot table rejected payload anchor allocation because id counter {} exceeds u32 storage",
-                self.next_id
-            );
-            return None;
-        }
-        let anchor = PayloadAnchor::new(self.next_id, 1);
-        self.next_id = self.next_id.saturating_add(1);
-        Some(anchor)
+        log::error!(
+            "slot table rejected payload anchor allocation because id counter {} exceeds u32 storage",
+            self.next_id
+        );
+        None
     }
 
     pub(super) fn try_allocate(&mut self) -> Option<PayloadAnchor> {
