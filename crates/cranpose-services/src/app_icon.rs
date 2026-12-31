@@ -8,13 +8,13 @@
 //! applied it immediately ([`AppIconOutcome::Applied`]) or is presenting a
 //! system confirmation prompt ([`AppIconOutcome::PendingConfirmation`]).
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::Arc;
 
 use cranpose_core::{State, rememberEventStream};
-use portable_atomic::{AtomicU64, Ordering};
+use parking_lot::Mutex;
 use thiserror::Error;
 
-use crate::registry::ServiceRegistry;
+use crate::registry::{ObserverHub, ServiceRegistry};
 
 /// How the operating system handled an application icon change request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,51 +75,14 @@ pub trait AppIconBackend: Send + Sync {
 /// Shared handle to an [`AppIconBackend`].
 pub type AppIconBackendRef = Arc<dyn AppIconBackend>;
 
-type IconObserverFn = Arc<dyn Fn(AppIconState) + Send + Sync>;
-
-#[derive(Default)]
-struct AppIconHub {
-    observers: Vec<(u64, IconObserverFn)>,
-    override_active: Option<Option<String>>,
-}
-
 static BACKEND: ServiceRegistry<dyn AppIconBackend> = ServiceRegistry::new();
-static HUB: OnceLock<Mutex<AppIconHub>> = OnceLock::new();
-static NEXT_OBSERVER_ID: AtomicU64 = AtomicU64::new(1);
-
-fn lock_hub() -> std::sync::MutexGuard<'static, AppIconHub> {
-    HUB.get_or_init(|| Mutex::new(AppIconHub::default()))
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
+static OBSERVERS: ObserverHub<AppIconState> = ObserverHub::new();
+static OVERRIDE_ACTIVE: Mutex<Option<Option<String>>> = Mutex::new(None);
 
 fn backend() -> Option<AppIconBackendRef> {
     #[cfg(all(target_arch = "wasm32", feature = "web-services"))]
     BACKEND.adopt(crate::web::app_icon::backend);
     BACKEND.get()
-}
-
-fn snapshot_observers() -> Vec<IconObserverFn> {
-    let Some(hub) = HUB.get() else {
-        return Vec::new();
-    };
-    hub.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .observers
-        .iter()
-        .map(|(_, observer)| Arc::clone(observer))
-        .collect()
-}
-
-fn notify_observers() {
-    let observers = snapshot_observers();
-    if observers.is_empty() {
-        return;
-    }
-    let state = app_icon_state();
-    for observer in observers {
-        observer(state.clone());
-    }
 }
 
 /// Keeps an [`observe_app_icon`] subscription alive until dropped.
@@ -129,30 +92,22 @@ pub struct AppIconObserver {
 
 impl Drop for AppIconObserver {
     fn drop(&mut self) {
-        if let Some(hub) = HUB.get() {
-            hub.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .observers
-                .retain(|(id, _)| *id != self.id);
-        }
+        OBSERVERS.unsubscribe(self.id);
     }
 }
 
 /// Installs the platform application-icon backend, replacing any previous one.
 pub fn set_platform_app_icon(backend: AppIconBackendRef) {
-    lock_hub().override_active = None;
+    *OVERRIDE_ACTIVE.lock() = None;
     BACKEND.set(backend);
-    notify_observers();
+    OBSERVERS.notify(app_icon_state);
 }
 
 /// Removes any registered application-icon backend (tests and teardown).
 pub fn clear_platform_app_icon() {
     BACKEND.clear();
-    if let Some(hub) = HUB.get() {
-        let mut guard = hub.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.observers.clear();
-        guard.override_active = None;
-    }
+    OBSERVERS.clear();
+    *OVERRIDE_ACTIVE.lock() = None;
 }
 
 /// Whether the installed platform backend supports switching the app icon.
@@ -167,13 +122,8 @@ pub fn available_app_icons() -> Vec<String> {
 
 /// Active alternate icon name, or `None` when using the primary default icon.
 pub fn active_app_icon() -> Option<String> {
-    if let Some(hub) = HUB.get()
-        && let Some(active) = &hub
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .override_active
-    {
-        return active.clone();
+    if let Some(active) = OVERRIDE_ACTIVE.lock().clone() {
+        return active;
     }
     backend().and_then(|b| b.active_icon())
 }
@@ -219,8 +169,8 @@ pub fn publish_app_icon_state(active: Option<String>) {
     let normalized = active
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty());
-    lock_hub().override_active = Some(normalized);
-    notify_observers();
+    *OVERRIDE_ACTIVE.lock() = Some(normalized);
+    OBSERVERS.notify(app_icon_state);
 }
 
 /// Registers `observer` for [`AppIconState`] updates. Composables should use
@@ -228,9 +178,9 @@ pub fn publish_app_icon_state(active: Option<String>) {
 pub fn observe_app_icon(
     observer: impl Fn(AppIconState) + Send + Sync + 'static,
 ) -> AppIconObserver {
-    let id = NEXT_OBSERVER_ID.fetch_add(1, Ordering::Relaxed);
-    lock_hub().observers.push((id, Arc::new(observer)));
-    AppIconObserver { id }
+    AppIconObserver {
+        id: OBSERVERS.subscribe(observer),
+    }
 }
 
 /// Observes [`AppIconState`] reactively inside composition.

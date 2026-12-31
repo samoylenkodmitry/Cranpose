@@ -13,6 +13,7 @@ pub(crate) mod haptics;
 pub(crate) mod location;
 pub(crate) mod media;
 pub mod media_element;
+pub(crate) mod media_route;
 pub(crate) mod notifier;
 pub(crate) mod passkeys;
 pub(crate) mod share_sheet;

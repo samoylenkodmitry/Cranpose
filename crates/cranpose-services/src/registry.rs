@@ -4,7 +4,54 @@ use std::sync::{
 };
 
 use parking_lot::{Mutex, RwLock};
+use portable_atomic::AtomicU64;
 use web_time::{Duration, Instant};
+
+type StateObserver<T> = Arc<dyn Fn(T) + Send + Sync>;
+
+pub(crate) struct ObserverHub<T> {
+    observers: Mutex<Vec<(u64, StateObserver<T>)>>,
+    next_id: AtomicU64,
+}
+
+impl<T: Clone> ObserverHub<T> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            observers: Mutex::new(Vec::new()),
+            next_id: AtomicU64::new(1),
+        }
+    }
+
+    pub(crate) fn subscribe(&self, observer: impl Fn(T) + Send + Sync + 'static) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.observers.lock().push((id, Arc::new(observer)));
+        id
+    }
+
+    pub(crate) fn unsubscribe(&self, id: u64) {
+        self.observers.lock().retain(|(entry, _)| *entry != id);
+    }
+
+    pub(crate) fn clear(&self) {
+        self.observers.lock().clear();
+    }
+
+    pub(crate) fn notify(&self, snapshot: impl FnOnce() -> T) {
+        let listeners: Vec<StateObserver<T>> = self
+            .observers
+            .lock()
+            .iter()
+            .map(|(_, observer)| Arc::clone(observer))
+            .collect();
+        if listeners.is_empty() {
+            return;
+        }
+        let value = snapshot();
+        for observer in listeners {
+            observer(value.clone());
+        }
+    }
+}
 
 pub(crate) struct ServiceRegistry<T: ?Sized> {
     value: RwLock<Backend<Arc<T>>>,
@@ -148,6 +195,7 @@ impl Drop for TestServiceGuard {
         crate::home_shortcut::clear_platform_home_shortcut();
         crate::image_picker::clear_platform_image_picker();
         crate::media::clear_platform_media_player();
+        crate::media_route::clear_platform_media_route();
         crate::network_request::clear_platform_network_requester();
         crate::network_status::clear_platform_network_monitor();
         crate::notifier::clear_platform_notifier();

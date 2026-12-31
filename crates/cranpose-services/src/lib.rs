@@ -57,6 +57,7 @@ pub mod launcher;
 pub mod location;
 pub mod media;
 pub mod media_captures;
+pub mod media_route;
 mod media_source;
 mod media_uri;
 pub mod memory_pressure;
@@ -371,6 +372,12 @@ pub use media_captures::{
     media_captures_permission, media_captures_permission_changes, open_media_captures_settings,
     publish_media_captures_permission, read_media_capture_chunk, request_media_captures_permission,
     set_platform_media_captures,
+};
+pub use media_route::{
+    MediaRoute, MediaRouteBackend, MediaRouteBackendRef, MediaRouteError, MediaRouteKind,
+    MediaRouteObserver, MediaRouteState, clear_platform_media_route, media_route_picker_supported,
+    media_route_state, observe_media_routes, publish_media_route_state, rememberMediaRouteState,
+    select_media_route, set_platform_media_route, show_media_route_picker,
 };
 pub use memory_pressure::{
     MemoryPressure, MemoryPressureObserver, observe_memory_pressure, publish_memory_pressure,

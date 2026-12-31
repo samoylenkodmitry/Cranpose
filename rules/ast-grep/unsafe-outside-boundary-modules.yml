@@ -123,6 +123,7 @@ ignores:
   - crates/cranpose/src/apple/call_ui.rs
   - crates/cranpose/src/apple/camera.rs
   - crates/cranpose/src/apple/contacts.rs
+  - crates/cranpose/src/apple/media_route.rs
   - crates/cranpose/src/apple/media_source.rs
   - crates/cranpose/src/apple/nv12_converter.rs
   - crates/cranpose/src/apple/microphone.rs
