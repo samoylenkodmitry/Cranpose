@@ -5,6 +5,8 @@ use std::sync::{Arc, atomic::Ordering};
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 mod compile_hold;
 #[cfg(not(target_arch = "wasm32"))]
+mod heap_release;
+#[cfg(not(target_arch = "wasm32"))]
 mod landing;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 mod spawn_failure;
@@ -13,6 +15,8 @@ mod worker_pool;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use compile_hold::{CompileHoldGuard, CompileHoldPoint};
+#[cfg(not(target_arch = "wasm32"))]
+pub use heap_release::set_heap_release;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use landing::Landing;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
@@ -260,7 +264,18 @@ struct Queues {
     // Asked by frames with no compile or by the app's rest: the idle threads
     // let go once no job is left (`worker_pool::RELEASE_AFTER_IDLE_FRAMES`).
     #[cfg(not(target_arch = "wasm32"))]
-    release: bool,
+    release: Release,
+}
+
+// How far the idle compiler threads are with letting go.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Release {
+    #[default]
+    Unasked,
+    Asked,
+    // No warm-up thread is left and the heap's free pages went back.
+    Done,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,7 +294,7 @@ impl Queues {
     fn push(&mut self, lane: CompileLane, job: Job) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.release = false;
+            self.release = Release::Unasked;
         }
         match lane {
             #[cfg(not(target_arch = "wasm32"))]
@@ -326,9 +341,26 @@ impl Queues {
         }
     }
 
+    // Whether the thread that let go under this lock is the one that releases
+    // the heap: the free pages of a warm-up thread come with its end.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn takes_heap_release(&mut self) -> bool {
+        let takes = self.release == Release::Asked && self.warm_up_alive == 0;
+        if takes {
+            self.release = Release::Done;
+        }
+        takes
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn has_any_job(&self) -> bool {
         !self.stand_ins.is_empty() || !self.demanded.is_empty() || !self.warm_up.is_empty()
+    }
+
+    // Whether a thread has something to do: a job or the ask to let go.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_work(&self) -> bool {
+        self.has_any_job() || self.release == Release::Asked
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -845,8 +877,10 @@ impl PipelineCompiler {
     // app rests: warm-up threads exit and parsed shader modules drop.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn release_when_idle(&self) {
-        if let Some(workers) = self.workers.as_ref() {
-            workers.pool.release_when_idle();
+        if let Some(workers) = self.workers.as_ref()
+            && workers.pool.release_when_idle()
+        {
+            workers.pool.start_pending_off_frame();
         }
     }
 
