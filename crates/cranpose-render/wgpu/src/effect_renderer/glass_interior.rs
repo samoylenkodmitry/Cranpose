@@ -3,8 +3,9 @@
 // full runtime shader.
 
 use cranpose_ui_graphics::{
-    GLASS_OPTICAL_PROJECTION_UNIFORM, GLASS_PANE_BLEND_UNIFORM, LIQUID_GLASS_SPECIALIZATIONS,
-    RuntimeShader, is_liquid_glass_shader, liquid_glass_flags,
+    GLASS_INNER_RIM_UNIFORM, GLASS_OPTICAL_PROJECTION_UNIFORM, GLASS_PANE_BLEND_UNIFORM,
+    GLASS_RIPPLE_UNIFORM, LIQUID_GLASS_SPECIALIZATIONS, RuntimeShader, is_liquid_glass_shader,
+    liquid_glass_flags,
 };
 
 use super::{BlurPipelines, ShaderEntry, fullscreen_pipeline_job};
@@ -35,6 +36,8 @@ const CORNER_PULL: f32 = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
 // lobes of a wobble at their peak, and a bulge less its mean.
 const WOBBLE_PULL: f32 = 0.5 * (1.0 + 0.6 + 0.35);
 const BULGE_PULL: f32 = 1.0 - 0.212_206_6;
+// How deep the light of the inner rim reaches, in depths of its line, as in the shader.
+const INNER_RIM_REACH: f32 = 2.4;
 
 const REQUIRED_INACTIVE_FLAGS: &[&str] = &[
     "GLASS_LOUPE_OFF",
@@ -402,13 +405,15 @@ fn flat_interior_rect(
     let geom = glass_geometry(u, eff_w, eff_h)?;
     let key_fill = key_fill_height(u, &geom)?;
     let min_half = geom.half_w.min(geom.half_h);
-    let reach = edge_reach(
-        u,
-        min_half.max(1.0),
-        geom.optical_scale,
-        geom.density,
-        key_fill,
-    ) + (u[32].abs() * WOBBLE_PULL + u[26].abs() * BULGE_PULL) * geom.optical_scale;
+    let reach =
+        edge_reach(
+            u,
+            min_half.max(1.0),
+            geom.optical_scale,
+            geom.density,
+            key_fill,
+        ) + (u[32].abs() * WOBBLE_PULL + u[26].abs() * BULGE_PULL + u[GLASS_RIPPLE_UNIFORM])
+            * geom.optical_scale;
     if !reach.is_finite() {
         return None;
     }
@@ -492,6 +497,7 @@ fn edge_reach(
     if specular_height > 0.0 {
         reach = reach.max((specular_height + 0.5).max(u[210] * optical_scale));
     }
+    reach = reach.max(u[GLASS_INNER_RIM_UNIFORM] * INNER_RIM_REACH * optical_scale);
     if u[147].to_bits() != THREE_BITS && !is_zero(u[142]) {
         let start = u[143] * density;
         let end = u[144] * density;

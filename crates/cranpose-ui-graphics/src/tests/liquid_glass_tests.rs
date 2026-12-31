@@ -48,6 +48,7 @@ fn masks_of_glasses_with_other_optics_share_a_program() {
     for shape in [
         (GLASS_CAPSULE_SMOOTHING_UNIFORM, 0.6),
         (GLASS_TAIL_UNIFORM, 9.0),
+        (GLASS_RIPPLE_UNIFORM, 3.0),
         (GLASS_ACTIVITY_UNIFORM, 0.5),
     ] {
         assert_ne!(program(1.0, &[shape]), plain, "the mask reads {}", shape.0);
