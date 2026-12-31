@@ -89,7 +89,7 @@ impl fmt::Display for ValueSlotError {
             } => write!(
                 f,
                 "value slot {anchor:?} has type {}, not {expected}",
-                (actual.type_name)()
+                actual.type_name()
             ),
         }
     }

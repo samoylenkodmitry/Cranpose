@@ -7,14 +7,11 @@ use crate::{AnchorId, retention::RetentionManager};
 pub(crate) struct PayloadInit<'a> {
     pub(in crate::slot) payload_type: &'static PayloadType,
     pub(in crate::slot) source: crate::Key,
-    make: &'a mut dyn FnMut(&mut PayloadSlabs) -> PayloadValue,
+    make: &'a mut dyn MakePayload,
 }
 
 impl<'a> PayloadInit<'a> {
-    pub(crate) fn new<T: 'static>(
-        source: crate::Key,
-        make: &'a mut dyn FnMut(&mut PayloadSlabs) -> PayloadValue,
-    ) -> Self {
+    pub(crate) fn new<T: 'static>(source: crate::Key, make: &'a mut dyn MakePayload) -> Self {
         Self {
             payload_type: PayloadType::of::<T>(),
             source,
@@ -24,7 +21,7 @@ impl<'a> PayloadInit<'a> {
 
     pub(crate) fn new_effect<T: Default + 'static>(
         source: crate::Key,
-        make: &'a mut dyn FnMut(&mut PayloadSlabs) -> PayloadValue,
+        make: &'a mut dyn MakePayload,
     ) -> Self {
         Self {
             payload_type: PayloadType::effect::<T>(),
@@ -54,35 +51,46 @@ impl<'a> PayloadInit<'a> {
     }
 
     pub(in crate::slot) fn make_value(&mut self, slabs: &mut PayloadSlabs) -> PayloadValue {
-        (self.make)(slabs)
+        self.make.make(slabs)
     }
 }
 
-// Boxes a payload value made once from `init`.
-pub(crate) fn payload_make<T: 'static>(
-    init: impl FnOnce() -> T,
-) -> impl FnMut(&mut PayloadSlabs) -> PayloadValue {
-    let mut init = Some(init);
-    move |_slabs| {
-        let Some(init) = init.take() else {
-            payload_init_reused();
-        };
-        PayloadValue::boxed(Box::new(init()))
+// What makes the first value of a slot. It is no `dyn FnMut`: the table of such
+// a closure names a second function, and a copy of it that nothing calls stays
+// in the app for every remembered type.
+pub(crate) trait MakePayload {
+    fn make(&mut self, slabs: &mut PayloadSlabs) -> PayloadValue;
+}
+
+struct Boxed<F>(Option<F>);
+
+impl<T: 'static, F: FnOnce() -> T> MakePayload for Boxed<F> {
+    fn make(&mut self, _slabs: &mut PayloadSlabs) -> PayloadValue {
+        PayloadValue::boxed(Box::new(taken(&mut self.0)()))
     }
 }
 
-// Stores an `Owned<T>` payload directly as `Rc<dyn Any>` in the non-generic
-// owned pool, avoiding an outer `Box<Owned<T>>` allocation.
-pub(crate) fn payload_make_owned<T: 'static>(
-    init: impl FnOnce() -> T,
-) -> impl FnMut(&mut PayloadSlabs) -> PayloadValue {
-    let mut init = Some(init);
-    move |slabs| {
-        let Some(init) = init.take() else {
-            payload_init_reused();
-        };
-        slabs.insert_owned(crate::Owned::collecting(init).into_any_rc())
+struct Shared<F>(Option<F>);
+
+// An `Owned<T>` stands as `Rc<dyn Any>` in the pool of owned values, so it
+// needs no box around it.
+impl<T: 'static, F: FnOnce() -> T> MakePayload for Shared<F> {
+    fn make(&mut self, slabs: &mut PayloadSlabs) -> PayloadValue {
+        let owned = crate::Owned::collecting(taken(&mut self.0));
+        slabs.insert_owned(owned.into_any_rc())
     }
+}
+
+pub(crate) fn payload_make<T: 'static>(init: impl FnOnce() -> T) -> impl MakePayload {
+    Boxed(Some(init))
+}
+
+pub(crate) fn payload_make_owned<T: 'static>(init: impl FnOnce() -> T) -> impl MakePayload {
+    Shared(Some(init))
+}
+
+fn taken<F>(init: &mut Option<F>) -> F {
+    init.take().unwrap_or_else(|| payload_init_reused())
 }
 
 #[cold]

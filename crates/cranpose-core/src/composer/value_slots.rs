@@ -123,18 +123,18 @@ impl Composer {
         self.with_slot_session_mut(|slots| slots.value_slot_with_kind_dyn(kind, init))
     }
 
-    // The value slot that `init` names, with its value handed to `read`. One
+    // The value slot that `init` names, with its value handed to `update`. One
     // copy serves every value type, like the three functions below.
     #[inline(never)]
     fn update_located_slot(
         &self,
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,
-        read: &mut dyn FnMut(&mut dyn Any),
+        update: &mut dyn UpdateValue,
     ) -> (ValueSlotId, Option<usize>) {
         self.with_slot_session_mut(|slots| {
             let (slot, record, value) = slots.value_slot_and_value(kind, init);
-            read(value);
+            update.update(value);
             (slot, record)
         })
     }
@@ -146,14 +146,9 @@ impl Composer {
     }
 
     #[inline(never)]
-    fn read_slot_value(
-        &self,
-        slot: ValueSlotId,
-        record: Option<usize>,
-        read: &mut dyn FnMut(&dyn Any),
-    ) {
+    fn read_slot_value(&self, slot: ValueSlotId, record: Option<usize>, read: &mut dyn ReadValue) {
         self.core.slot_hosts.with_active(&self.core.slots, |host| {
-            read(host.borrow().value_at(slot, record));
+            read.read(host.borrow().value_at(slot, record));
         });
     }
 
@@ -162,10 +157,10 @@ impl Composer {
         &self,
         slot: ValueSlotId,
         record: Option<usize>,
-        read: &mut dyn FnMut(&mut dyn Any),
+        update: &mut dyn UpdateValue,
     ) {
         self.core.slot_hosts.with_active(&self.core.slots, |host| {
-            read(host.borrow_mut().value_at_mut(slot, record));
+            update.update(host.borrow_mut().value_at_mut(slot, record));
         });
     }
 
@@ -259,10 +254,9 @@ impl Composer {
     ) -> (ValueSlotHandle<'_, T>, R) {
         let mut make = payload_make(init);
         let mut init = PayloadInit::new::<T>(source, &mut make);
-        let ((slot, record), result) = read_once_mut(update, |read| {
-            self.update_located_slot(kind, &mut init, read)
-        });
-        (ValueSlotHandle::new(slot, record), result)
+        let mut update = OnValue::new(update);
+        let (slot, record) = self.update_located_slot(kind, &mut init, &mut update);
+        (ValueSlotHandle::new(slot, record), update.result())
     }
 
     #[doc(hidden)]
@@ -283,13 +277,9 @@ impl Composer {
         handle: ValueSlotHandle<'pass, T>,
         f: impl FnOnce(&T) -> R,
     ) -> R {
-        let (mut f, mut result) = (Some(f), None);
-        self.read_slot_value(handle.slot, handle.record, &mut |value| {
-            if let (Some(f), Some(value)) = (f.take(), value.downcast_ref::<T>()) {
-                result = Some(f(value));
-            }
-        });
-        result.unwrap_or_else(|| fail_value_type(std::any::type_name::<T>()))
+        let mut read = OnValue::new(f);
+        self.read_slot_value(handle.slot, handle.record, &mut read);
+        read.result()
     }
 
     /// Runs `f` with a mutable reference to the value in the slot that `handle` names.
@@ -298,41 +288,69 @@ impl Composer {
         handle: ValueSlotHandle<'pass, T>,
         f: impl FnOnce(&mut T) -> R,
     ) -> R {
-        read_once_mut(f, |read| {
-            self.update_slot_value(handle.slot, handle.record, read);
-        })
-        .1
+        let mut update = OnValue::new(f);
+        self.update_slot_value(handle.slot, handle.record, &mut update);
+        update.result()
     }
 }
 
-// What `find` returns and what `f` made of the `T` that `find` handed to its
-// reader. The typed part alone is copied for each value type.
-#[inline]
-fn read_once_mut<T: 'static, R, F>(
-    f: impl FnOnce(&mut T) -> R,
-    find: impl FnOnce(&mut dyn FnMut(&mut dyn Any)) -> F,
-) -> (F, R) {
-    let (mut f, mut result) = (Some(f), None);
-    let found = find(&mut |value| {
-        if let (Some(f), Some(value)) = (f.take(), value.downcast_mut::<T>()) {
-            result = Some(f(value));
+// What a slot's value is handed to. Neither is a `dyn FnMut`: the table of such
+// a closure names a second function, and a copy of it that nothing calls stays
+// in the app for every value type.
+trait ReadValue {
+    fn read(&mut self, value: &dyn Any);
+}
+
+trait UpdateValue {
+    fn update(&mut self, value: &mut dyn Any);
+}
+
+// Runs once on a slot's value of the type `T` and keeps what came out.
+struct OnValue<T, F, R> {
+    run: Option<F>,
+    result: Option<R>,
+    value: PhantomData<fn(T)>,
+}
+
+impl<T, F, R> OnValue<T, F, R> {
+    fn new(run: F) -> Self {
+        Self {
+            run: Some(run),
+            result: None,
+            value: PhantomData,
         }
-    });
-    match result {
-        Some(result) => (found, result),
-        None => fail_value_type(std::any::type_name::<T>()),
+    }
+
+    fn result(self) -> R {
+        self.result.unwrap_or_else(|| fail_value_type())
+    }
+}
+
+impl<T: 'static, R, F: FnOnce(&T) -> R> ReadValue for OnValue<T, F, R> {
+    fn read(&mut self, value: &dyn Any) {
+        if let (Some(run), Some(value)) = (self.run.take(), value.downcast_ref()) {
+            self.result = Some(run(value));
+        }
+    }
+}
+
+impl<T: 'static, R, F: FnOnce(&mut T) -> R> UpdateValue for OnValue<T, F, R> {
+    fn update(&mut self, value: &mut dyn Any) {
+        if let (Some(run), Some(value)) = (self.run.take(), value.downcast_mut()) {
+            self.result = Some(run(value));
+        }
     }
 }
 
 #[inline]
 fn typed_owned<T: 'static>(value: Rc<dyn Any>) -> Owned<T> {
-    Owned::from_any_rc(value).unwrap_or_else(|| fail_value_type(std::any::type_name::<Owned<T>>()))
+    Owned::from_any_rc(value).unwrap_or_else(|| fail_value_type())
 }
 
 #[cold]
 #[inline(never)]
-fn fail_value_type(expected: &'static str) -> ! {
-    panic!("a value slot holds another type than {expected}")
+fn fail_value_type() -> ! {
+    panic!("a value slot holds a value of another type")
 }
 
 pub(super) struct SlotHostStack {

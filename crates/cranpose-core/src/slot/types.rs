@@ -232,7 +232,10 @@ const _: () = assert!(
 
 pub(crate) struct PayloadType {
     pub(super) type_id: TypeId,
-    pub(super) type_name: fn() -> &'static str,
+    // For messages and dumps in a debug build. The names of the types that a
+    // large app remembers take 100 KB, so a release leaves them out.
+    #[cfg(debug_assertions)]
+    type_name: fn() -> &'static str,
     pub(super) fresh: Option<fn() -> std::rc::Rc<dyn Any>>,
 }
 
@@ -241,6 +244,7 @@ struct PlainPayloadType<T>(PhantomData<T>);
 impl<T: 'static> PlainPayloadType<T> {
     const TYPE: PayloadType = PayloadType {
         type_id: TypeId::of::<T>(),
+        #[cfg(debug_assertions)]
         type_name: std::any::type_name::<T>,
         fresh: None,
     };
@@ -251,6 +255,7 @@ struct EffectPayloadType<T>(PhantomData<T>);
 impl<T: Default + 'static> EffectPayloadType<T> {
     const TYPE: PayloadType = PayloadType {
         type_id: TypeId::of::<crate::Owned<T>>(),
+        #[cfg(debug_assertions)]
         type_name: std::any::type_name::<crate::Owned<T>>,
         fresh: Some(fresh_effect_value::<T>),
     };
@@ -272,11 +277,21 @@ impl Eq for PayloadType {}
 
 impl std::fmt::Debug for PayloadType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str((self.type_name)())
+        f.write_str(self.type_name())
     }
 }
 
 impl PayloadType {
+    #[cfg(debug_assertions)]
+    pub(super) fn type_name(&self) -> &'static str {
+        (self.type_name)()
+    }
+
+    #[cfg(not(debug_assertions))]
+    pub(super) fn type_name(&self) -> &'static str {
+        "unnamed in a release build"
+    }
+
     pub(super) fn of<T: 'static>() -> &'static Self {
         &PlainPayloadType::<T>::TYPE
     }
