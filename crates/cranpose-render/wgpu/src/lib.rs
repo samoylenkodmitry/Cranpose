@@ -196,6 +196,7 @@ pub use {
 #[cfg(not(target_arch = "wasm32"))]
 pub use {
     next_backend::{InlineAdoption, NextBackend},
+    pipeline_compiler::set_heap_release,
     present_observer::PresentObserver,
     present_thread::{PresentThread, SurfaceHeld},
 };

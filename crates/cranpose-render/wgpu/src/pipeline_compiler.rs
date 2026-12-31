@@ -5,6 +5,8 @@ use std::sync::{Arc, atomic::Ordering};
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 mod compile_hold;
 #[cfg(not(target_arch = "wasm32"))]
+mod heap_release;
+#[cfg(not(target_arch = "wasm32"))]
 mod landing;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 mod spawn_failure;
@@ -13,6 +15,8 @@ mod worker_pool;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use compile_hold::{CompileHoldGuard, CompileHoldPoint};
+#[cfg(not(target_arch = "wasm32"))]
+pub use heap_release::set_heap_release;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use landing::Landing;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
@@ -260,7 +264,18 @@ struct Queues {
     // Asked by frames with no compile or by the app's rest: the idle threads
     // let go once no job is left (`worker_pool::RELEASE_AFTER_IDLE_FRAMES`).
     #[cfg(not(target_arch = "wasm32"))]
-    release: bool,
+    release: Release,
+}
+
+// How far the idle compiler threads are with letting go.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Release {
+    #[default]
+    Unasked,
+    Asked,
+    // No warm-up thread is left and the heap's free pages went back.
+    HeapReleased,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,7 +294,7 @@ impl Queues {
     fn push(&mut self, lane: CompileLane, job: Job) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.release = false;
+            self.release = Release::Unasked;
         }
         match lane {
             #[cfg(not(target_arch = "wasm32"))]
@@ -324,6 +339,17 @@ impl Queues {
                 .pop_front()
                 .or_else(|| self.warm_up.pop_front()),
         }
+    }
+
+    // Whether the thread that let go under this lock is the one that releases
+    // the heap: the free pages of a warm-up thread come with its end.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn takes_heap_release(&mut self) -> bool {
+        let takes = self.release == Release::Asked && self.warm_up_alive == 0;
+        if takes {
+            self.release = Release::HeapReleased;
+        }
+        takes
     }
 
     #[cfg(not(target_arch = "wasm32"))]

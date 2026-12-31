@@ -1037,6 +1037,37 @@ fn a_resting_renderer_lets_its_idle_compiler_go() {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
+fn the_heap_goes_back_once_after_each_batch_of_compiles() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RELEASES: AtomicUsize = AtomicUsize::new(0);
+
+    let _lock = support::gpu_test_lock();
+    let _cache = support::TempCacheToggle::new("heap-release.bin");
+    cranpose_render_wgpu::set_heap_release(|| {
+        RELEASES.fetch_add(1, Ordering::SeqCst);
+    });
+    let mut batches = Vec::new();
+    for (tag, releases) in [("heap-release-1", 1), ("heap-release-2", 2)] {
+        let mut renderer = compiled_in_background(tag);
+        assert_eq!(RELEASES.load(Ordering::SeqCst), releases - 1);
+        // The second rest finds nothing new to give back.
+        for _ in 0..2 {
+            renderer.trim();
+            assert!(
+                support::compiler_lets_go_within(std::time::Duration::from_millis(500), |left| {
+                    // Each renderer keeps one thread.
+                    left <= releases && RELEASES.load(Ordering::SeqCst) == releases
+                }),
+                "a rest after the compiles gives the heap back once"
+            );
+            support::pause(std::time::Duration::from_millis(50));
+        }
+        batches.push(renderer);
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
 fn a_rest_during_a_compile_lets_the_compiler_go_once_the_compile_lands() {
     let _lock = support::gpu_test_lock();
     let _cache = support::TempCacheToggle::new("idle-rest-busy.bin");

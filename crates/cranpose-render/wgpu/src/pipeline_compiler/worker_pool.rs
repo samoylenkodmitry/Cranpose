@@ -4,8 +4,8 @@ use std::sync::{
 };
 
 use super::{
-    CompileLane, FinishInFlight, Job, Landing, QueueState, Queues, WorkerRole, note_jobs_queued,
-    note_jobs_skipped,
+    CompileLane, FinishInFlight, Job, Landing, QueueState, Queues, Release, WorkerRole,
+    heap_release::release_heap, note_jobs_queued, note_jobs_skipped,
 };
 use crate::{
     fast_cores::{FramePriority, JobPriority},
@@ -312,10 +312,10 @@ impl Pool {
     #[cold]
     pub(super) fn release_when_idle(&self) {
         let mut queues = self.queues();
-        if queues.closed || queues.release {
+        if queues.closed || queues.release != Release::Unasked {
             return;
         }
-        queues.release = true;
+        queues.release = Release::Asked;
         drop(queues);
         self.queued.notify_all();
     }
@@ -499,22 +499,32 @@ impl Pool {
                     return NextStep::Run(job, FramePriority::Behind);
                 }
             }
-            if queues.release {
+            if queues.release != Release::Unasked {
                 // A primary that never ran a demanded job goes once every
                 // warm-up thread waits idle or went.
                 if role == WorkerRole::WarmUp
                     || (!queues.ran_demanded && queues.idle_warm_ups == queues.warm_up_alive)
                 {
                     self.mark_worker_exited(&mut queues, role);
+                    let releases_heap = queues.takes_heap_release();
                     drop(queues);
                     self.queued.notify_all();
                     clear_parsed_shaders_if_all_idle();
+                    if releases_heap {
+                        release_heap();
+                    }
                     return NextStep::Exit;
                 }
                 if !cleared && crate::shared_shader::has_parsed_cache() {
                     cleared = true;
                     drop(queues);
                     clear_parsed_shaders_if_all_idle();
+                    queues = self.queues();
+                    continue;
+                }
+                if queues.takes_heap_release() {
+                    drop(queues);
+                    release_heap();
                     queues = self.queues();
                     continue;
                 }
@@ -771,7 +781,7 @@ impl Pool {
             let mut later = std::mem::take(&mut queues.later);
             queues.warm_up.extend(later.drain(..));
             queues.later = later;
-            queues.release = false;
+            queues.release = Release::Unasked;
             self.has_later.store(false, Ordering::Release);
             queues.spawn_dirty = true;
             let wake = self.decide_wake(&mut queues, context);
