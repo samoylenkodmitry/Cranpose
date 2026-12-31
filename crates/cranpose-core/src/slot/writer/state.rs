@@ -241,9 +241,16 @@ impl SlotWriteSessionState {
 
     #[inline]
     pub(in crate::slot) fn branch_fold(&self) -> crate::Key {
-        self.folds
-            .cached_fold()
-            .unwrap_or_else(|| self.folds.fold(self.fold_watermark()))
+        if let Some(fold) = self.folds.cached_fold() {
+            return fold;
+        }
+        self.branch_fold_slow()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn branch_fold_slow(&self) -> crate::Key {
+        self.folds.fold(self.fold_watermark())
     }
 
     #[inline]

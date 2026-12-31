@@ -394,8 +394,14 @@ impl StableIndex {
             self.live += 1;
             return;
         }
+        self.insert_fresh_slow(id, slot);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn insert_fresh_slow(&mut self, id: NodeId, slot: DenseSlot) {
         if let Some(rel) = id.0.checked_sub(self.low_base)
-            && rel < len
+            && rel < self.low.len()
         {
             let entry = &mut self.low[rel];
             let was_vacant = entry.is_vacant();
@@ -409,12 +415,6 @@ impl StableIndex {
             }
             return;
         }
-        self.insert_fresh_grow(id, slot);
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn insert_fresh_grow(&mut self, id: NodeId, slot: DenseSlot) {
         self.update(id, |entry| {
             entry.slot = slot;
             entry.meta = 0;

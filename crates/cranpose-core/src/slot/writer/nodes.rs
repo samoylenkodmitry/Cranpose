@@ -248,13 +248,16 @@ impl SlotWriteSession<'_> {
         Some((group_index, frame.node_cursor))
     }
 
-    pub(crate) fn record_node_with_parent(
+    // Records a newly emitted node at the end of the open group, returning
+    // `None` when inserted (8 B register return with no `sret`) and `Some`
+    // only on rare replacement or reuse.
+    pub(crate) fn record_new_node_with_parent(
         &mut self,
         id: NodeId,
         generation: u32,
         parent_id: Option<NodeId>,
         source: crate::Key,
-    ) -> NodeSlotUpdate {
+    ) -> Option<Box<NodeSlotUpdate>> {
         let source = self.state.mix_branch_fold(source);
         if let Some(frame) = self.state.group_stack.last_mut()
             && let group_index = frame.group_index
@@ -286,10 +289,48 @@ impl SlotWriteSession<'_> {
                 frame.advance_node_cursor();
                 frame.pending_ancestor_nodes = frame.pending_ancestor_nodes.saturating_add(1);
                 self.state.has_pending_ancestor_spans = true;
-                return NodeSlotUpdate::Inserted { id, generation };
+                return None;
             }
         }
-        self.record_node_with_parent_slow(id, generation, parent_id, source)
+        self.record_new_node_with_parent_slow(id, generation, parent_id, source)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_new_node_with_parent_slow(
+        &mut self,
+        id: NodeId,
+        generation: u32,
+        parent_id: Option<NodeId>,
+        source: crate::Key,
+    ) -> Option<Box<NodeSlotUpdate>> {
+        match self.record_node_with_parent_slow(id, generation, parent_id, source) {
+            NodeSlotUpdate::Inserted {
+                id: recorded_id,
+                generation: recorded_generation,
+            } => {
+                debug_assert_eq!(recorded_id, id, "inserted slot must record emitted node id");
+                debug_assert_eq!(
+                    recorded_generation, generation,
+                    "inserted slot must record emitted generation"
+                );
+                None
+            }
+            other => Some(Box::new(other)),
+        }
+    }
+
+    pub(crate) fn record_node_with_parent(
+        &mut self,
+        id: NodeId,
+        generation: u32,
+        parent_id: Option<NodeId>,
+        source: crate::Key,
+    ) -> NodeSlotUpdate {
+        match self.record_new_node_with_parent(id, generation, parent_id, source) {
+            None => NodeSlotUpdate::Inserted { id, generation },
+            Some(other) => *other,
+        }
     }
 
     #[cold]

@@ -518,19 +518,10 @@ impl Composer {
         } else {
             self.finish_unmounted_new_node(emitted, type_name)
         };
-        let recorded = self.record_node_with_parent_in_slots(id, generation, parent_id, source);
-        match recorded {
-            NodeSlotUpdate::Inserted {
-                id: recorded_id,
-                generation: recorded_generation,
-            } => {
-                debug_assert_eq!(recorded_id, id, "inserted slot must record emitted node id");
-                debug_assert_eq!(
-                    recorded_generation, generation,
-                    "inserted slot must record emitted generation"
-                );
-            }
-            other => self.finish_non_inserted_slot_record(id, generation, other),
+        if let Some(other) =
+            self.record_new_node_with_parent_in_slots(id, generation, parent_id, source)
+        {
+            self.finish_non_inserted_slot_record(id, generation, *other);
         }
         id
     }
