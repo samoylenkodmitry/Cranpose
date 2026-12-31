@@ -21,7 +21,7 @@ use crate::{
     widgets::nodes::{HoldDemand, LayoutParts, MeasuredHold},
 };
 
-#[inline]
+#[inline(never)]
 pub(super) fn run_direct_flex_measure(
     pass: &Rc<LayoutBuilderState>,
     (node_id, parts): (NodeId, &Rc<LayoutParts>),
