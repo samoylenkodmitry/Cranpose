@@ -199,10 +199,29 @@ impl LayoutNode {
         let _ = handle;
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(crate) fn fill_fresh_empty(&mut self) {
+        if self.id.get().is_some()
+            || cranpose_core::Node::is_virtual(self)
+            || self.is_window_root()
+            || !self.modifier_chain.chain().is_empty()
+            || self.modifier_chain.chain().is_attached()
+        {
+            return;
+        }
+        let revision = self.modifier_chain.ensure_fresh_revision();
+        let density_id = self.density_id;
+        Self::sync_parts_fresh(&mut self.parts, |state| {
+            state.sync_fresh_empty(revision, density_id)
+        });
+    }
+
     // Eagerly syncs a freshly filled node's coordinator chain while its
     // modifier chain and parts are already in L1, letting fresh leaves take
     // the direct-`LayoutParts` path on their first measure pass.
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[cold]
+    #[inline(never)]
     pub(crate) fn sync_fresh_coordinator_chain(&mut self) {
         if !self.parts.cache().modifier_dirty()
             || self.is_window_root()

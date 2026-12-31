@@ -376,6 +376,8 @@ impl NodeModifier for Modifier {
 
     fn fill_modifier(&mut self, node: &mut LayoutNode) {
         if self.is_empty() {
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+            node.fill_fresh_empty();
             return;
         }
         if let Some(packed) = self.as_packed()
@@ -383,7 +385,7 @@ impl NodeModifier for Modifier {
         {
             return;
         }
-        node.apply_modifier(self, None, ModifierApply::Fill);
+        apply_modifier_fill_slow(self, node);
     }
 
     fn set_on(&mut self, node: &mut LayoutNode) {
@@ -405,6 +407,22 @@ enum Emitted {
     MadeReadingLocals,
 }
 
+#[cold]
+#[inline(never)]
+fn apply_modifier_fill_slow(modifier: &Modifier, node: &mut LayoutNode) {
+    node.apply_modifier(modifier, None, ModifierApply::Fill);
+}
+
+#[cold]
+#[inline(never)]
+fn fill_pooled_node(
+    node: &mut LayoutNode,
+    policy: &dyn PolicyUpdate,
+    environment: &LayoutEnvironment,
+) {
+    node.fill_pooled(policy.held(), *environment);
+}
+
 // Fills the shell that an emit made into its layout node. Out of line, so the
 // update of a node that is there already stays in line where an emit runs it.
 #[inline(never)]
@@ -416,7 +434,7 @@ fn fill_layout_node(
     environment: &LayoutEnvironment,
 ) -> Emitted {
     if shell == cranpose_core::RecyclableShell::Pooled {
-        node.fill_pooled(policy.held(), *environment);
+        fill_pooled_node(node, policy, environment);
     }
     modifier.fill_modifier(node);
     if node
