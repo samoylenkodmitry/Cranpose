@@ -1,5 +1,7 @@
 use std::ops::AddAssign;
 
+use super::{Rect, Size};
+
 /// Padding values for each edge of a rectangle.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EdgeInsets {
