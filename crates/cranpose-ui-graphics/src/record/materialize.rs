@@ -5,7 +5,7 @@ use std::{ops::Range, slice};
 use super::{
     BRUSH_KIND_RADIAL, BRUSH_KIND_SWEEP, BlendMode, Brush, Color, CornerRadii, DrawPrimitive,
     GradientLists, GroupMarker, Point, RECORD_KIND_ARC, RECORD_KIND_LINE, RECORD_KIND_ROUND_RECT,
-    RecordLane, RecordSegment, RecordingContent, ShapeRecord, ShapeRecorder, TILE_MODES, row_rect,
+    RecordLane, RecordSegment, RecordingContent, ShapeRecord, ShapeRecorder, TILE_MODES,
 };
 use crate::Trapezoid;
 
@@ -138,11 +138,7 @@ pub(super) fn materialize_shape(
     let brush = brush_of(shapes, &record);
     let stroke = record.stroke();
     let primitive = match (record.kind(), slice) {
-        (_, Some(&trapezoid)) => DrawPrimitive::Trapezoid {
-            rect: row_rect(record.radii),
-            brush,
-            trapezoid,
-        },
+        (_, Some(&trapezoid)) => DrawPrimitive::Trapezoid { brush, trapezoid },
         (RECORD_KIND_ROUND_RECT, _) => DrawPrimitive::RoundRect {
             rect,
             brush,
@@ -188,8 +184,8 @@ pub(super) fn materialize_shape(
     }
 }
 
-// The brush of a record of `shapes`: its solid colour, or the gradient
-// rebuilt from the tables exactly as the app gave it.
+// The brush of a record of `shapes`: its solid colour, or the gradient as the
+// app gave it, with the scope's edges in place of infinite coordinates.
 pub(super) fn brush_of(shapes: &ShapeRecorder, record: &ShapeRecord) -> Brush {
     if record.brush == 0 {
         return Brush::Solid(Color(

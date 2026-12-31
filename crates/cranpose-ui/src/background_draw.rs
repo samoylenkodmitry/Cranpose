@@ -198,10 +198,16 @@ impl BackgroundDraw {
         let brush = Brush::solid(color);
         match shape {
             (rect, Some(radii)) => {
-                recorder.push_round_rect(rect, &brush, radii, None, BlendMode::SrcOver);
+                recorder.push_round_rect(
+                    rect,
+                    brush.in_scope(rect),
+                    radii,
+                    None,
+                    BlendMode::SrcOver,
+                );
             }
             (rect, None) => {
-                recorder.push_rect(rect, &brush, None, BlendMode::SrcOver);
+                recorder.push_rect(rect, brush.in_scope(rect), None, BlendMode::SrcOver);
             }
         }
     }

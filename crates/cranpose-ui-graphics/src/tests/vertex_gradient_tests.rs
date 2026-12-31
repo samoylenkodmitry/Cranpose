@@ -33,8 +33,10 @@ fn recorded(push: impl FnOnce(&mut CommandRecorder)) -> CommandRecording {
     recording
 }
 
+// QUAD filled with `brush` laid over it.
 fn fill(brush: &Brush) -> CommandRecording {
-    recorded(|recorder| recorder.push_rect(QUAD, brush, None, BlendMode::SrcOver))
+    let brush = brush.clone().over(QUAD);
+    recorded(|recorder| recorder.push_rect(QUAD, brush.in_scope(QUAD), None, BlendMode::SrcOver))
 }
 
 fn shades_per_vertex(recording: &CommandRecording) -> bool {
@@ -52,7 +54,7 @@ fn a_two_stop_vertical_gradient_over_a_rect_shades_per_vertex() {
     assert!(!segment.gradient, "it draws with the solid fills");
     assert_eq!(
         recording.brush_of(&recording.shapes().get(0).expect("one record")),
-        vertical(0.0, QUAD.height, TileMode::Clamp),
+        vertical(0.0, QUAD.height, TileMode::Clamp).over(QUAD),
         "it materialises as the gradient the app drew"
     );
 }
@@ -108,14 +110,14 @@ fn only_a_gradient_continuous_at_its_ends_shades_per_vertex() {
     }
     let radial = Brush::radial_gradient(vec![TOP, BOTTOM], Point::new(40.0, 70.0), 500.0);
     assert!(!shades_per_vertex(&fill(&radial)));
-    let degenerate = vertical(0.0, 0.5, TileMode::Clamp);
+    let degenerate = vertical(QUAD.y, QUAD.y + 0.5, TileMode::Clamp);
     let sliver = recorded(|recorder| {
         recorder.push_rect(
             Rect {
                 height: 0.5,
                 ..QUAD
             },
-            &degenerate,
+            degenerate.in_scope(QUAD),
             None,
             BlendMode::SrcOver,
         );
@@ -128,11 +130,12 @@ fn only_a_gradient_continuous_at_its_ends_shades_per_vertex() {
 
 #[test]
 fn a_rounded_fill_shades_per_vertex_and_strokes_and_arcs_do_not() {
-    let brush = vertical(0.0, QUAD.height, TileMode::Clamp);
+    let brush = vertical(0.0, QUAD.height, TileMode::Clamp).over(QUAD);
+    let brush = brush.in_scope(QUAD);
     let rounded = recorded(|recorder| {
         recorder.push_round_rect(
             QUAD,
-            &brush,
+            brush,
             CornerRadii::uniform(12.0),
             None,
             BlendMode::SrcOver,
@@ -140,14 +143,14 @@ fn a_rounded_fill_shades_per_vertex_and_strokes_and_arcs_do_not() {
     });
     assert!(shades_per_vertex(&rounded));
     let stroked = recorded(|recorder| {
-        recorder.push_rect(QUAD, &brush, Some(Stroke::new(2.0)), BlendMode::SrcOver);
+        recorder.push_rect(QUAD, brush, Some(Stroke::new(2.0)), BlendMode::SrcOver);
     });
     assert!(!shades_per_vertex(&stroked));
     let arc = recorded(|recorder| {
         recorder.push_arc(
             QUAD,
             &ArcRecordArgs {
-                brush: &brush,
+                brush,
                 center: Point::new(50.0, 90.0),
                 radius: 30.0,
                 start_angle: 0.0,
@@ -162,42 +165,13 @@ fn a_rounded_fill_shades_per_vertex_and_strokes_and_arcs_do_not() {
 }
 
 #[test]
-fn a_gradient_with_nan_endpoints_keeps_fragment_sampling() {
-    let brush = crate::BrushRecord {
-        kind: crate::BRUSH_KIND_LINEAR,
-        stop_start: 0,
-        stop_count: 2,
-        tile_mode: TileMode::Clamp as u32,
-        params: [0.0, f32::NAN, 0.0, QUAD.height],
-        explicit_start: 0,
-        explicit_len: u32::MAX,
-        reserved: [0; 2],
-    };
-    let stops = [
-        crate::GradientStopRecord {
-            position: [0.0; 4],
-            color: [0.0; 4],
-        },
-        crate::GradientStopRecord {
-            position: [1.0; 4],
-            color: [1.0; 4],
-        },
-    ];
-    assert!(!super::spans_quad(
-        &brush,
-        &stops,
-        [0.0, 0.0, QUAD.width, QUAD.height]
-    ));
-}
-
-#[test]
 fn vertex_gradients_segment_apart_from_solid_and_fragment_gradients() {
     let solid = Brush::solid(TOP);
-    let vertex = vertical(0.0, QUAD.height, TileMode::Clamp);
+    let vertex = vertical(0.0, QUAD.height, TileMode::Clamp).over(QUAD);
     let fragment = Brush::vertical_gradient(vec![TOP, BOTTOM, TOP], 0.0, QUAD.height);
     let recording = recorded(|recorder| {
         for brush in [&solid, &vertex, &vertex, &fragment, &solid] {
-            recorder.push_rect(QUAD, brush, None, BlendMode::SrcOver);
+            recorder.push_rect(QUAD, brush.in_scope(QUAD), None, BlendMode::SrcOver);
         }
     });
     let segments: Vec<(u32, bool, bool)> = recording

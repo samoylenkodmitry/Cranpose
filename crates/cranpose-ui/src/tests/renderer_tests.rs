@@ -136,52 +136,9 @@ fn renderer_translates_draw_commands() {
 
     let behind: Vec<_> = scene.primitives_for(PaintLayer::Behind).collect();
     assert_eq!(behind.len(), 3);
-    let mut saw_translated = false;
-    for primitive in behind {
-        match primitive {
-            DrawPrimitive::Rect { rect, .. } => {
-                if rect.x >= 10.0 && rect.y >= 10.0 {
-                    saw_translated = true;
-                }
-            }
-            DrawPrimitive::RoundRect { rect, .. } => {
-                if rect.x >= 10.0 && rect.y >= 10.0 {
-                    saw_translated = true;
-                }
-            }
-            DrawPrimitive::Image { rect, .. }
-            | DrawPrimitive::Arc { rect, .. }
-            | DrawPrimitive::Line { rect, .. }
-            | DrawPrimitive::Trapezoid { rect, .. } => {
-                if rect.x >= 10.0 && rect.y >= 10.0 {
-                    saw_translated = true;
-                }
-            }
-            DrawPrimitive::Text(text) => {
-                if text.rect.x >= 10.0 && text.rect.y >= 10.0 {
-                    saw_translated = true;
-                }
-            }
-            DrawPrimitive::Blend { primitive, .. } => match primitive.as_ref() {
-                DrawPrimitive::Rect { rect, .. }
-                | DrawPrimitive::RoundRect { rect, .. }
-                | DrawPrimitive::Image { rect, .. }
-                | DrawPrimitive::Arc { rect, .. }
-                | DrawPrimitive::Line { rect, .. }
-                | DrawPrimitive::Trapezoid { rect, .. } => {
-                    if rect.x >= 10.0 && rect.y >= 10.0 {
-                        saw_translated = true;
-                    }
-                }
-                DrawPrimitive::Content | DrawPrimitive::Blend { .. } | DrawPrimitive::Group(_) => {}
-                DrawPrimitive::Text(_) | DrawPrimitive::Shadow(_) => {}
-            },
-            DrawPrimitive::Content | DrawPrimitive::Group(_) => {}
-            DrawPrimitive::Shadow(_) => {}
-        }
-    }
+    let translated = |primitive: &DrawPrimitive| matches!(primitive, DrawPrimitive::Rect { rect, .. } if rect.x >= 10.0 && rect.y >= 10.0);
     assert!(
-        saw_translated,
+        behind.into_iter().any(translated),
         "expected a translated primitive for padded text"
     );
 
@@ -200,36 +157,7 @@ fn renderer_translates_draw_commands() {
         .collect();
     assert_eq!(overlay_ops.len(), 1);
     if let RenderOp::Primitive { primitive, .. } = overlay_ops[0] {
-        match primitive {
-            DrawPrimitive::Rect { rect, .. }
-            | DrawPrimitive::RoundRect { rect, .. }
-            | DrawPrimitive::Image { rect, .. }
-            | DrawPrimitive::Arc { rect, .. }
-            | DrawPrimitive::Line { rect, .. }
-            | DrawPrimitive::Trapezoid { rect, .. } => {
-                assert!(rect.x >= 10.0);
-                assert!(rect.y >= 10.0);
-            }
-            DrawPrimitive::Text(text) => {
-                assert!(text.rect.x >= 10.0);
-                assert!(text.rect.y >= 10.0);
-            }
-            DrawPrimitive::Blend { primitive, .. } => match primitive.as_ref() {
-                DrawPrimitive::Rect { rect, .. }
-                | DrawPrimitive::RoundRect { rect, .. }
-                | DrawPrimitive::Image { rect, .. }
-                | DrawPrimitive::Arc { rect, .. }
-                | DrawPrimitive::Line { rect, .. }
-                | DrawPrimitive::Trapezoid { rect, .. } => {
-                    assert!(rect.x >= 10.0);
-                    assert!(rect.y >= 10.0);
-                }
-                DrawPrimitive::Content | DrawPrimitive::Blend { .. } | DrawPrimitive::Group(_) => {}
-                DrawPrimitive::Text(_) | DrawPrimitive::Shadow(_) => {}
-            },
-            DrawPrimitive::Content | DrawPrimitive::Group(_) => {}
-            DrawPrimitive::Shadow(_) => {}
-        }
+        assert!(translated(primitive));
     }
 }
 

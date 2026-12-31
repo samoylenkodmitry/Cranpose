@@ -72,7 +72,6 @@ fn runs() -> Vec<DrawPrimitive> {
 // One slice of a path fill.
 fn slice(x: f32, brush: Brush) -> DrawPrimitive {
     DrawPrimitive::Trapezoid {
-        rect: rect(x),
         brush,
         trapezoid: Trapezoid {
             left: x,

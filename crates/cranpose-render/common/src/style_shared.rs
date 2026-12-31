@@ -2,7 +2,7 @@ use std::{ops::Range, rc::Rc};
 
 use cranpose_ui::{Brush, DrawCommand};
 use cranpose_ui_graphics::{
-    Color, ColorFilter, CommandRecording, CornerRadii, DrawPlacement, GraphicsLayer, Size,
+    Color, ColorFilter, CommandRecording, CornerRadii, DrawPlacement, GraphicsLayer, Point, Size,
 };
 
 pub use crate::graph::quad_bounds;
@@ -72,60 +72,10 @@ fn scale_brush_geometry(brush: Brush, layer: &GraphicsLayer) -> Brush {
     let scale_x = layer_scale_x(layer);
     let scale_y = layer_scale_y(layer);
     let uniform_scale = layer_uniform_scale(layer);
-
-    match brush {
-        Brush::Solid(color) => Brush::Solid(color),
-        Brush::LinearGradient {
-            colors,
-            stops,
-            mut start,
-            mut end,
-            tile_mode,
-        } => {
-            start.x *= scale_x;
-            start.y *= scale_y;
-            end.x *= scale_x;
-            end.y *= scale_y;
-            Brush::LinearGradient {
-                colors,
-                stops,
-                start,
-                end,
-                tile_mode,
-            }
-        }
-        Brush::RadialGradient {
-            colors,
-            stops,
-            mut center,
-            mut radius,
-            tile_mode,
-        } => {
-            center.x *= scale_x;
-            center.y *= scale_y;
-            radius *= uniform_scale;
-            Brush::RadialGradient {
-                colors,
-                stops,
-                center,
-                radius,
-                tile_mode,
-            }
-        }
-        Brush::SweepGradient {
-            colors,
-            stops,
-            mut center,
-        } => {
-            center.x *= scale_x;
-            center.y *= scale_y;
-            Brush::SweepGradient {
-                colors,
-                stops,
-                center,
-            }
-        }
-    }
+    brush.map_geometry(
+        |point| Point::new(point.x * scale_x, point.y * scale_y),
+        |radius| radius * uniform_scale,
+    )
 }
 
 /// A layer-resolved brush, split at the solid/gradient boundary.

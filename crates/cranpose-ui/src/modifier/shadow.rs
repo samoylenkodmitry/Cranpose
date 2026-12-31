@@ -274,6 +274,7 @@ fn primitive_for_shape(shape: LayerShape, rect: Rect, brush: Brush) -> Option<Dr
         return None;
     }
 
+    let brush = brush.over(rect);
     Some(match shape {
         LayerShape::Rectangle => DrawPrimitive::Rect {
             rect,

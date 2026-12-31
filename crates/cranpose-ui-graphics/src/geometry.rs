@@ -4,7 +4,8 @@ use std::{ops::AddAssign, rc::Rc};
 
 use crate::{
     ArcRecordArgs, Brush, Color, ColorFilter, CommandRecorder, CommandRecording, DrawGroup,
-    DrawTransform, GroupMarker, ImageBitmap, ImageSampling, PathFillRule, Point, Trapezoid,
+    DrawTransform, GroupMarker, ImageBitmap, ImageSampling, PathFillRule, Point, ScopeBrush,
+    Trapezoid,
     mask_tiles::MaskTiles,
     normalized_band,
     path::Path,
@@ -584,9 +585,6 @@ pub enum DrawPrimitive {
     /// One slice of a filled path, which the draw scope cuts a fill into
     /// so the GPU draws it: see [`Trapezoid`].
     Trapezoid {
-        /// The rect `brush` resolves against: the draw scope's own, as a
-        /// path's brush resolves in Compose.
-        rect: Rect,
         /// Paint for the slice.
         brush: Brush,
         /// The slice to fill.
@@ -620,8 +618,7 @@ pub enum DrawPrimitive {
 }
 
 impl DrawPrimitive {
-    /// The primitive moved by `dx`, `dy`. Brush geometry is relative to the
-    /// primitive's rect, so it moves along.
+    /// The primitive moved by `dx`, `dy`, its brush with it.
     pub fn translate(self, dx: f32, dy: f32) -> Self {
         match self {
             Self::Content => Self::Content,
@@ -638,7 +635,7 @@ impl DrawPrimitive {
                 stroke,
             } => Self::Rect {
                 rect: rect.translate(dx, dy),
-                brush,
+                brush: brush.translate(dx, dy),
                 stroke,
             },
             Self::RoundRect {
@@ -648,7 +645,7 @@ impl DrawPrimitive {
                 stroke,
             } => Self::RoundRect {
                 rect: rect.translate(dx, dy),
-                brush,
+                brush: brush.translate(dx, dy),
                 radii,
                 stroke,
             },
@@ -663,7 +660,7 @@ impl DrawPrimitive {
                 inner_radius,
             } => Self::Arc {
                 rect: rect.translate(dx, dy),
-                brush,
+                brush: brush.translate(dx, dy),
                 center: Point::new(center.x + dx, center.y + dy),
                 radius,
                 start_angle,
@@ -679,18 +676,13 @@ impl DrawPrimitive {
                 stroke,
             } => Self::Line {
                 rect: rect.translate(dx, dy),
-                brush,
+                brush: brush.translate(dx, dy),
                 start: Point::new(start.x + dx, start.y + dy),
                 end: Point::new(end.x + dx, end.y + dy),
                 stroke,
             },
-            Self::Trapezoid {
-                rect,
-                brush,
-                trapezoid,
-            } => Self::Trapezoid {
-                rect: rect.translate(dx, dy),
-                brush,
+            Self::Trapezoid { brush, trapezoid } => Self::Trapezoid {
+                brush: brush.translate(dx, dy),
                 trapezoid: trapezoid.translate(dx, dy),
             },
             Self::Image {
@@ -1197,6 +1189,13 @@ impl<'a> DrawScopeDefault<'a> {
         self.recording.finish();
     }
 
+    // `brush` for a draw of this scope: its infinite coordinates mean the
+    // scope's edges.
+    #[inline]
+    fn scoped<'b>(&self, brush: &'b Brush) -> ScopeBrush<'b> {
+        brush.in_scope(Rect::from_size(self.size))
+    }
+
     fn push_blended_primitive(&mut self, primitive: DrawPrimitive, blend_mode: BlendMode) {
         if blend_mode != BlendMode::SrcOver {
             self.recording.push_other(DrawPrimitive::Blend {
@@ -1229,11 +1228,12 @@ impl<'a> DrawScopeDefault<'a> {
         self.recording
             .push_group_start(DrawGroup::masked(tiles.rect()));
         self.with_transform(rest, block);
+        let black = Brush::solid(Color::BLACK);
+        let paint = (self.scoped(&black), BlendMode::DstOut);
         record_vector_path(
             &mut self.recording,
             (mask, PathSide::Outside),
-            (&Brush::solid(Color::BLACK), BlendMode::DstOut),
-            self.size,
+            paint,
             &tiles,
         );
         self.recording.push_group_end();
@@ -1305,8 +1305,12 @@ impl DrawScope for DrawScopeDefault<'_> {
     }
 
     fn draw_rect_blend(&mut self, brush: Brush, blend_mode: BlendMode) {
-        self.recording
-            .push_rect(Rect::from_size(self.size), &brush, None, blend_mode);
+        self.recording.push_rect(
+            Rect::from_size(self.size),
+            self.scoped(&brush),
+            None,
+            blend_mode,
+        );
     }
 
     fn draw_rect_at(&mut self, rect: Rect, brush: Brush) {
@@ -1314,7 +1318,8 @@ impl DrawScope for DrawScopeDefault<'_> {
     }
 
     fn draw_rect_at_blend(&mut self, rect: Rect, brush: Brush, blend_mode: BlendMode) {
-        self.recording.push_rect(rect, &brush, None, blend_mode);
+        self.recording
+            .push_rect(rect, self.scoped(&brush), None, blend_mode);
     }
 
     fn draw_round_rect(&mut self, brush: Brush, radii: CornerRadii) {
@@ -1322,13 +1327,18 @@ impl DrawScope for DrawScopeDefault<'_> {
     }
 
     fn draw_round_rect_blend(&mut self, brush: Brush, radii: CornerRadii, blend_mode: BlendMode) {
-        self.recording
-            .push_round_rect(Rect::from_size(self.size), &brush, radii, None, blend_mode);
+        self.recording.push_round_rect(
+            Rect::from_size(self.size),
+            self.scoped(&brush),
+            radii,
+            None,
+            blend_mode,
+        );
     }
 
     fn draw_round_rect_at(&mut self, rect: Rect, brush: Brush, radii: CornerRadii) {
         self.recording
-            .push_round_rect(rect, &brush, radii, None, BlendMode::SrcOver);
+            .push_round_rect(rect, self.scoped(&brush), radii, None, BlendMode::SrcOver);
     }
 
     fn draw_rect_stroked(&mut self, brush: Brush, stroke: Stroke) {
@@ -1354,7 +1364,7 @@ impl DrawScope for DrawScopeDefault<'_> {
             return;
         }
         self.recording
-            .push_rect(rect, &brush, Some(stroke), blend_mode);
+            .push_rect(rect, self.scoped(&brush), Some(stroke), blend_mode);
     }
 
     fn draw_round_rect_stroked(&mut self, brush: Brush, radii: CornerRadii, stroke: Stroke) {
@@ -1399,7 +1409,7 @@ impl DrawScope for DrawScopeDefault<'_> {
             return;
         }
         self.recording
-            .push_round_rect(rect, &brush, radii, Some(stroke), blend_mode);
+            .push_round_rect(rect, self.scoped(&brush), radii, Some(stroke), blend_mode);
     }
 
     fn draw_circle_stroked(&mut self, brush: Brush, center: Point, radius: f32, stroke: Stroke) {
@@ -1467,7 +1477,7 @@ impl DrawScope for DrawScopeDefault<'_> {
             return;
         }
         self.push_arc(&ArcRecordArgs {
-            brush: &brush,
+            brush: self.scoped(&brush),
             center,
             radius,
             start_angle,
@@ -1491,7 +1501,7 @@ impl DrawScope for DrawScopeDefault<'_> {
         blend_mode: BlendMode,
     ) {
         self.recording
-            .line_run(&brush, stroke, blend_mode)
+            .line_run(self.scoped(&brush), stroke, blend_mode)
             .push(start, end, stroke.cap);
     }
 
@@ -1526,7 +1536,7 @@ impl DrawScope for DrawScopeDefault<'_> {
         blend_mode: BlendMode,
     ) {
         self.push_arc(&ArcRecordArgs {
-            brush: &brush,
+            brush: self.scoped(&brush),
             center,
             radius: outer_radius,
             start_angle,
@@ -1557,7 +1567,7 @@ impl DrawScope for DrawScopeDefault<'_> {
                 width: diameter,
                 height: diameter,
             },
-            &brush,
+            self.scoped(&brush),
             CornerRadii::uniform(radius),
             None,
             blend_mode,

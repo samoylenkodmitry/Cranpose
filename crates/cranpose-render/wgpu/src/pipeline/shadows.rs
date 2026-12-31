@@ -133,8 +133,7 @@ fn filled_box(primitive: &DrawPrimitive) -> Option<(Rect, &Brush, CornerRadii)> 
     }
 }
 
-// A fill of `rect` and of `reach` around it, its brush laid out in `rect`
-// alone. The blur of an inner shadow then finds the fill whole wherever the
+// A fill of `rect` and of `reach` around it, painted as `rect` alone is. The blur of an inner shadow then finds the fill whole wherever the
 // shadow shows, and only the cut-out's edge ramps.
 fn fill_around(rect: Rect, brush: &Brush, reach: f32) -> DrawPrimitive {
     let around = Rect {
@@ -143,17 +142,15 @@ fn fill_around(rect: Rect, brush: &Brush, reach: f32) -> DrawPrimitive {
         width: rect.width + 2.0 * reach,
         height: rect.height + 2.0 * reach,
     };
-    let brush = brush.clone();
     if matches!(brush, Brush::Solid(_)) {
         return DrawPrimitive::Rect {
             rect: around,
-            brush,
+            brush: brush.clone(),
             stroke: None,
         };
     }
     DrawPrimitive::Trapezoid {
-        rect,
-        brush,
+        brush: brush.in_scope(rect).resolved(),
         trapezoid: Trapezoid {
             left: around.x,
             right: around.x + around.width,
