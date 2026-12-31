@@ -1,6 +1,9 @@
 use std::{ops::Range, sync::Arc};
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[cfg(all(
+    feature = "whole-advances",
+    not(any(target_arch = "wasm32", target_os = "espidf"))
+))]
 use crate::shaped_glyphs::BreakBefore;
 use crate::{
     glyph_id::GlyphId,
@@ -114,18 +117,30 @@ impl CompactGlyph {
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     #[inline]
+    pub(crate) const fn advance_overflow_bits(advance: i32) -> u32 {
+        advance.cast_unsigned().wrapping_add(1 << 14)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn pack_plain_bits(id: u16, advance: i32, unsafe_flag: u32) -> Self {
+        Self(u32::from(id) | unsafe_flag | ((advance.cast_unsigned() << 16) & Self::ADVANCE_BITS))
+    }
+
+    #[cfg(all(
+        feature = "whole-advances",
+        not(any(target_arch = "wasm32", target_os = "espidf"))
+    ))]
+    #[inline]
     pub(crate) fn try_pack_plain(id: u16, advance: i32, before: BreakBefore) -> Option<Self> {
-        if advance.cast_unsigned().wrapping_add(1 << 14) >> 15 != 0 {
+        if Self::advance_overflow_bits(advance) >> 15 != 0 {
             return None;
         }
         let flag = match before {
             BreakBefore::Safe => 0,
             BreakBefore::Unsafe => 1 << 31,
         };
-        let id_bits = u32::from(id) | flag;
-        Some(Self(
-            id_bits | (advance.cast_unsigned() << 16) & Self::ADVANCE_BITS,
-        ))
+        Some(Self::pack_plain_bits(id, advance, flag))
     }
 
     #[inline]

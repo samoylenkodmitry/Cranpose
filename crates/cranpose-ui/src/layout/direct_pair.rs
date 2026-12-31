@@ -354,6 +354,37 @@ impl DirectPair {
         })
     }
 
+    #[inline]
+    pub(in crate::layout) fn try_from_fixed_size_and_padding(
+        padding_index: u8,
+        (width, height): (f32, f32),
+        (pad_h, pad_v): (f32, f32),
+    ) -> Option<Self> {
+        let w_q16 = encode_inset_q16(width)?;
+        let h_q16 = if height.to_bits() == width.to_bits() {
+            w_q16
+        } else {
+            encode_inset_q16(height)?
+        };
+        let p0 = u32::from(w_q16) | (u32::from(h_q16) << 16);
+        let ph_q16 = encode_inset_q16(pad_h)?;
+        let (p1, meta1) = if pad_h.to_bits() == pad_v.to_bits() {
+            (u32::from(ph_q16), KIND_UNIFORM_PADDING | (1 << FLAG_SHIFT))
+        } else {
+            let pv_q16 = encode_inset_q16(pad_v)?;
+            (
+                u32::from(ph_q16) | (u32::from(pv_q16) << 16),
+                KIND_SYMMETRIC_PADDING | (1 << FLAG_SHIFT),
+            )
+        };
+        Some(Self {
+            inner_measured_size: Cell::new(Size::default()),
+            values: [p0, p1],
+            indices: [0, padding_index],
+            meta: [KIND_FIXED_SIZE | MODE_Q16_BIT, meta1],
+        })
+    }
+
     pub(in crate::layout) fn try_from_prepared(
         first: (usize, DirectLayoutKind, &[u32; PLAIN_WORDS_MAX]),
         second: (usize, DirectLayoutKind, &[u32; PLAIN_WORDS_MAX]),
@@ -416,6 +447,52 @@ impl DirectPair {
     #[inline]
     pub(in crate::layout) fn inner_measured_size(&self) -> &Cell<Size> {
         &self.inner_measured_size
+    }
+
+    // Decodes a `(FixedSize, UniformPadding)` pair directly without unpacking
+    // full `PLAIN_WORDS_MAX` element arrays.
+    #[inline]
+    pub(in crate::layout) fn fixed_size_and_uniform_padding(&self) -> Option<(Size, f32)> {
+        if (self.meta[0] & KIND_MASK) != KIND_FIXED_SIZE
+            || (self.meta[1] & KIND_MASK) != KIND_UNIFORM_PADDING
+        {
+            return None;
+        }
+        let h0 = self.half(0);
+        let h1 = self.half(1);
+        Some((
+            Size {
+                width: f32::from_bits(h0.words[0]),
+                height: f32::from_bits(h0.words[1]),
+            },
+            f32::from_bits(h1.words[0]),
+        ))
+    }
+
+    // Whether coordinator 0 adds zero padding offset and coordinator 1's offset
+    // is finite, so `accumulated_offset(0) - accumulated_offset(1) == (0, 0)`.
+    #[inline]
+    pub(in crate::layout) fn has_zero_outer_offset(&self) -> bool {
+        if matches!(
+            self.meta[0] & KIND_MASK,
+            KIND_UNIFORM_PADDING | KIND_SYMMETRIC_PADDING
+        ) {
+            return false;
+        }
+        if (self.meta[0] & MODE_Q16_BIT) != 0 {
+            return true;
+        }
+        if (self.meta[1] & KIND_MASK) == KIND_UNIFORM_PADDING {
+            return f32::from_bits(self.half(1).words[0]).is_finite();
+        }
+        self.has_finite_inner_padding()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn has_finite_inner_padding(&self) -> bool {
+        let inner = self.half(1).padding_offset();
+        inner.x.is_finite() && inner.y.is_finite()
     }
 
     // Accumulated offset of coordinator `slot`: inner coordinator's offset is

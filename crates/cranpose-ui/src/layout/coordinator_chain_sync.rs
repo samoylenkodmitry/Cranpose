@@ -10,7 +10,8 @@ use crate::{
     layout::{
         ModifierChainInputs,
         chain_state::{
-            CHAIN_ALL_DIRECT_BIT, CHAIN_HAS_OFFSET_BIT, CHAIN_MOVED_BIT, REVISION_OVERFLOW,
+            CHAIN_ALL_DIRECT_BIT, CHAIN_HAS_OFFSET_BIT, CHAIN_MOVED_BIT, CHAIN_USES_CHAIN_BIT,
+            REVISION_OVERFLOW,
         },
         coordinator_node::{
             CoordinatorNodes, Found, collect_packed_layouts, sync_single_slab,
@@ -29,39 +30,16 @@ use crate::{
 impl CoordinatorChain {
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     #[inline]
-    fn finish_fresh_sync(
-        &mut self,
-        revision: u32,
-        density_id: u16,
-        offset: Point,
-        uses_chain: bool,
-    ) {
-        self.state.trailing_pass_through = 0;
-        self.state.set_synced(
-            revision,
-            density_id,
-            ModifierChainInputs {
-                density: crate::density::Density::DEFAULT,
-                window_root: false,
-                offset,
-                uses_chain,
-            },
-        );
-        self.state.enable_flag(CHAIN_MOVED_BIT);
-    }
-
-    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     pub(in crate::layout) fn sync_fresh_empty(&mut self, revision: u32, density_id: u16) -> bool {
         if !self.nodes.is_empty() {
             return false;
         }
-        self.state.clear_flag(CHAIN_ALL_DIRECT_BIT);
-        self.state.clear_flag(CHAIN_HAS_OFFSET_BIT);
-        self.finish_fresh_sync(revision, density_id, Point::default(), false);
+        self.state.set_fresh_synced(revision, density_id, 0);
         true
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
     pub(in crate::layout) fn sync_fresh_text_slab(
         &mut self,
         handle: crate::text_modifier_node::TextSlabHandle,
@@ -73,16 +51,16 @@ impl CoordinatorChain {
         }
         self.nodes
             .replace_empty(CoordinatorNodes::OneTextSlab(handle));
-        self.state.clear_flag(CHAIN_ALL_DIRECT_BIT);
-        self.state.clear_flag(CHAIN_HAS_OFFSET_BIT);
-        self.finish_fresh_sync(revision, density_id, Point::default(), true);
+        self.state
+            .set_fresh_synced(revision, density_id, CHAIN_USES_CHAIN_BIT);
         true
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
     pub(in crate::layout) fn sync_fresh_packed(
         &mut self,
-        packed: crate::modifier::packed::Packed,
+        packed: &crate::modifier::packed::Packed,
         direction: crate::LayoutDirection,
         revision: u32,
         density_id: u16,
@@ -94,13 +72,12 @@ impl CoordinatorChain {
             density: crate::density::density_by_id(density_id).density(),
             direction,
         };
-        let Some((nodes, offset)) = try_build_packed_nodes(packed, at) else {
+        let Some((extra_flags, _offset)) = try_build_packed_nodes(&mut self.nodes, packed, at)
+        else {
             return false;
         };
-        let uses_chain = !nodes.is_empty();
-        self.nodes.replace_empty(nodes);
-        self.sync_node_flags();
-        self.finish_fresh_sync(revision, density_id, offset, uses_chain);
+        self.state
+            .set_fresh_synced(revision, density_id, extra_flags);
         true
     }
 
@@ -255,13 +232,13 @@ impl CoordinatorChain {
                 density: crate::density::density_by_id(density_id).density(),
                 direction: chain_handle.layout_direction(),
             };
-            let Some((nodes, offset)) = try_build_packed_nodes(packed, at) else {
+            let Some((extra_flags, offset)) = try_build_packed_nodes(&mut self.nodes, &packed, at)
+            else {
                 return false;
             };
-            self.nodes.replace_empty(nodes);
             self.state.trailing_pass_through = 0;
             inputs.offset = offset;
-            inputs.uses_chain = !self.nodes.is_empty();
+            inputs.uses_chain = (extra_flags & CHAIN_USES_CHAIN_BIT) != 0;
             self.sync_node_flags();
             return true;
         }
@@ -341,7 +318,7 @@ impl CoordinatorChain {
         // which a rebuild reads again: a chain holds a few.
         let mut layouts: SmallVec<[(usize, Found<'_>); 8]> = SmallVec::new();
         if let Some(packed) = packed {
-            collect_packed_layouts(packed, at, &mut layouts, &mut inputs.offset);
+            collect_packed_layouts(&packed, at, &mut layouts, &mut inputs.offset);
         } else {
             chain.for_each_forward_matching(NodeCapabilities::LAYOUT, |node_ref| {
                 let Some(index) = node_ref.entry_index() else {

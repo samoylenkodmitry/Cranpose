@@ -2,15 +2,19 @@ use cranpose_ui_layout::{Constraints, MeasurePolicy, MeasureResult, MeasureScope
 
 use crate::layout::core::Measurables;
 
-/// What a layout with nothing in it holds for: it takes its min
-/// constraints, so any constraints with the same mins and a max that allows
-/// them size it the same.
-pub(super) fn empty_layout_hold(
+// What a layout with nothing in it holds for: it takes its min
+// constraints, so any constraints with the same mins and a max that allows
+// them size it the same.
+pub(in crate::layout) fn empty_layout_hold(
     constraints: Constraints,
     size: crate::modifier::Size,
 ) -> Option<cranpose_ui_layout::ConstraintsHold> {
-    (size.width == constraints.min_width && size.height == constraints.min_height)
-        .then(|| cranpose_ui_layout::ConstraintsHold::at_min(size.width, size.height))
+    (size
+        == crate::modifier::Size {
+            width: constraints.min_width,
+            height: constraints.min_height,
+        })
+    .then(|| cranpose_ui_layout::ConstraintsHold::at_min(size.width, size.height))
 }
 
 /// EmptyMeasurePolicy that delegates all measurement to modifier nodes.

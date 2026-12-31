@@ -86,19 +86,33 @@ impl<'a> ChildMeasurableList<'a> {
         record
     }
 
+    #[cfg(not(target_os = "espidf"))]
+    #[inline]
+    pub(in crate::layout) fn has_no_flex_parent_data(child: &LayoutParts) -> bool {
+        (child.record().flags_word() & (FLAG_HAS_FLEX_DATA | FLAG_PARENT_DATA_DIRTY)) == 0
+    }
+
+    #[inline]
+    pub(in crate::layout) fn flex_parent_data_if_present_of(
+        pass: &Rc<LayoutBuilderState>,
+        child: &LayoutParts,
+    ) -> Option<FlexParentData> {
+        let bits = child.record().flags_word();
+        if (bits & (FLAG_HAS_FLEX_DATA | FLAG_PARENT_DATA_DIRTY)) == 0 {
+            return None;
+        }
+        if (bits & (FLAG_PARENT_DATA_DIRTY | FLAG_UNIT_WEIGHT)) == FLAG_UNIT_WEIGHT {
+            return Some(UNIT_WEIGHT);
+        }
+        Some(Self::flex_parent_data_slow_of(pass, child))
+    }
+
     #[inline]
     pub(in crate::layout) fn flex_parent_data_of(
         pass: &Rc<LayoutBuilderState>,
         child: &LayoutParts,
     ) -> FlexParentData {
-        let bits = child.record().flags_word();
-        if (bits & (FLAG_HAS_FLEX_DATA | FLAG_PARENT_DATA_DIRTY)) == 0 {
-            return FlexParentData::default();
-        }
-        if (bits & (FLAG_PARENT_DATA_DIRTY | FLAG_UNIT_WEIGHT)) == FLAG_UNIT_WEIGHT {
-            return UNIT_WEIGHT;
-        }
-        Self::flex_parent_data_slow_of(pass, child)
+        Self::flex_parent_data_if_present_of(pass, child).unwrap_or_default()
     }
 
     #[cold]
@@ -236,11 +250,7 @@ impl MeasurableList for ChildMeasurableList<'_> {
         let Some(size) = parts.measure_cached(self.pass, self.pass_kind, constraints) else {
             return Self::unmeasured_child(self.pass, parts, self.pass_kind);
         };
-        let record = parts.record();
-        if self.pass_kind == ChildPass::Measure {
-            record.set_measured_this_pass(true);
-        }
-        Placeable::value(size.width, size.height, record.child_id())
+        Placeable::value(size.width, size.height, parts.record().child_id())
             .with_alignment_lines_from(lines_of_node)
     }
 

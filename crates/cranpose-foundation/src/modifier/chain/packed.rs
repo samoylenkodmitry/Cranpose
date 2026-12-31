@@ -811,9 +811,10 @@ fn replace_empty_with_packed(
     header.set_codec(codec_id);
     header.set_capabilities(capabilities);
     let old = std::mem::replace(entries, ChainEntries::Packed { header, words });
-    match old {
-        ChainEntries::Empty(_) => {}
-        other => drop(other),
+    if matches!(old, ChainEntries::Empty(_)) {
+        std::mem::forget(old);
+    } else {
+        drop(old);
     }
 }
 

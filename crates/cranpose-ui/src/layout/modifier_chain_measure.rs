@@ -4,10 +4,13 @@
 use std::{rc::Rc, sync::OnceLock};
 
 use cranpose_core::{Applier, NodeError, NodeId};
-use cranpose_foundation::ModifierNode;
-use cranpose_ui_layout::{
-    AlignmentLines, Constraints, ConstraintsHold, MeasurableList, Measurables, Placement,
-};
+use cranpose_ui_layout::{AlignmentLines, Constraints, MeasurableList, Measurables, Placement};
+
+#[path = "direct_flex_measure.rs"]
+mod direct_flex_measure;
+#[path = "leaf_measure.rs"]
+mod leaf_measure;
+pub(crate) use leaf_measure::{LeafHoldRequest, LeafMeasure, register_one_leaf_measure};
 
 use super::{
     CacheQuery, LayoutBuilderState, LayoutNodeContext, LayoutNodeVisit, LayoutRuntimeState,
@@ -25,50 +28,35 @@ use super::{
 };
 use crate::{
     modifier::{Point, Size},
-    widgets::nodes::{HoldDemand, LayoutNode, LayoutParts, MeasuredHold},
+    widgets::nodes::{
+        HoldDemand, LayoutNode, LayoutParts, MeasuredHold, layout_cells::MeasuredGeometryCommit,
+    },
 };
 
-// How much work a registered single-node leaf measure performs to build a
-// `ConstraintsHold`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LeafHoldRequest {
-    Skip,
-    IfUnchanged,
-    Compute,
-}
+pub(crate) type DirectFlexMeasureFn = fn(
+    &FlexMeasurePolicy,
+    &DirectFlexParent<'_>,
+    Constraints,
+    AskHold,
+    &mut MeasuredHold,
+) -> DirectFlexMeasurement;
 
-// Output of a self-contained single-node leaf measure that replaces policy +
-// coordinator traversal when registered.
-pub(crate) struct LeafMeasure {
-    pub(crate) size: Size,
-    pub(crate) alignment_lines: AlignmentLines,
-    pub(crate) hold: Option<ConstraintsHold>,
-}
+// Populated once a `FlexMeasurePolicy` is constructed, keeping a static link
+// edge to direct flex layout out of binaries (such as one-text web pages) that
+// construct none.
+static DIRECT_FLEX_MEASURE: OnceLock<DirectFlexMeasureFn> = OnceLock::new();
 
-type OneLeafMeasureFn = fn(&dyn ModifierNode, Constraints, LeafHoldRequest) -> Option<LeafMeasure>;
-
-// Populated once a leaf provider (such as `TextModifierNode`) is instantiated,
-// keeping a static link edge out of binaries that construct none.
-static ONE_LEAF_MEASURE: OnceLock<OneLeafMeasureFn> = OnceLock::new();
-
-pub(crate) fn register_one_leaf_measure(measure: OneLeafMeasureFn) {
-    if ONE_LEAF_MEASURE.get().is_none() {
-        ONE_LEAF_MEASURE.get_or_init(|| measure);
+#[inline]
+pub(in crate::layout) fn register_direct_flex_measure(measure: DirectFlexMeasureFn) {
+    if DIRECT_FLEX_MEASURE.get().is_none() {
+        init_direct_flex_measure(measure);
     }
 }
 
-pub(crate) type DirectFlexMeasureFn =
-    fn(&FlexMeasurePolicy, &DirectFlexParent<'_>, Constraints, AskHold) -> DirectFlexMeasurement;
-
-// Populated once a `FlexMeasurePolicy` is constructed on the UI thread,
-// keeping a static link edge to direct flex layout out of binaries (such as
-// one-text web pages) that construct none.
-pub(in crate::layout) fn register_direct_flex_measure(measure: DirectFlexMeasureFn) {
-    crate::thread_state::cells(|cells| {
-        if cells.direct_flex_measure.get().is_none() {
-            cells.direct_flex_measure.set(Some(measure));
-        }
-    });
+#[cold]
+#[inline(never)]
+fn init_direct_flex_measure(measure: DirectFlexMeasureFn) {
+    let _existing = DIRECT_FLEX_MEASURE.get_or_init(|| measure);
 }
 
 // A node as its measure reaches it.
@@ -81,7 +69,6 @@ struct MeasuredParent<'a> {
     // The revision of the node's cache as the measure started. `None` for a
     // node with no children.
     start_revision: Option<u32>,
-    direct_flex: Option<DirectFlexMeasureFn>,
 }
 
 // Whether a measure stands, with its children settled.
@@ -101,7 +88,6 @@ struct ModifierChainMeasurement {
     content_offset: Point,
     offset: Point,
     own_size: OwnSize,
-    hold: MeasuredHold,
     ignores_child_sizes: bool,
     invalidations: u8,
     outcome: Outcome,
@@ -121,13 +107,37 @@ impl ModifierChainMeasurement {
     // Puts the node on the size that its parent sees. Under other constraints
     // it stands elsewhere, so it holds for none.
     #[cold]
-    fn center(&mut self, centered: Centered) {
+    fn center(&mut self, centered: Centered, out_hold: &mut MeasuredHold) {
         let node = self.measured_node().centered(centered);
         self.seen_size = node.size;
         self.offset = node.offset;
         self.alignment_lines = node.alignment_lines;
         self.own_size = node.own_size;
-        self.hold = MeasuredHold::default();
+        *out_hold = MeasuredHold::default();
+    }
+
+    #[inline]
+    fn from_direct_measure(
+        measure: &DirectMeasure<'_>,
+        inner_size: Size,
+        chain_offset: Point,
+        outcome: Outcome,
+    ) -> Self {
+        Self {
+            size: measure.size,
+            seen_size: measure.size,
+            inner_size: Some(inner_size),
+            alignment_lines: measure.alignment_lines,
+            content_offset: Point {
+                x: measure.content_offset.x - chain_offset.x,
+                y: measure.content_offset.y - chain_offset.y,
+            },
+            offset: chain_offset,
+            own_size: OwnSize::AsSeen,
+            ignores_child_sizes: false,
+            invalidations: 0,
+            outcome,
+        }
     }
 }
 
@@ -144,7 +154,7 @@ impl Drop for RetryInvalidatedGuard {
 }
 
 #[inline]
-fn direct_flex_measure(
+fn direct_flex_measure_fn(
     runtime_state: &LayoutRuntimeState,
     chain: &ModifierChainInputs,
 ) -> Option<DirectFlexMeasureFn> {
@@ -152,7 +162,7 @@ fn direct_flex_measure(
         return None;
     }
     runtime_state.flex_measure_policy()?;
-    crate::thread_state::cells(|cells| cells.direct_flex_measure.get())
+    DIRECT_FLEX_MEASURE.get().copied()
 }
 
 // Clears per-pass flags on children if a child measure panics and unwinds
@@ -173,8 +183,8 @@ fn policy_ignores_child_sizes(
 
 impl PassCleanup<'_> {
     #[inline]
-    fn disarm(mut self) {
-        self.0 = ChildStates::EMPTY;
+    fn disarm(self) {
+        std::mem::forget(self);
     }
 }
 
@@ -234,8 +244,26 @@ impl LayoutBuilderState {
             }
         };
         dropped_parent_data.finish();
-        self.measure_changed_layout_parts(node_id, &parts, constraints)
+        self.measure_changed_layout_parts_node(node_id, &parts, constraints)
             .map(Some)
+    }
+
+    #[inline]
+    pub(super) fn measure_changed_layout_parts_node(
+        self: &Rc<Self>,
+        node_id: NodeId,
+        parts: &Rc<LayoutParts>,
+        constraints: Constraints,
+    ) -> Result<MeasuredNode, NodeError> {
+        let size = self
+            .measure_changed_layout_parts(node_id, parts, constraints)
+            .map_err(|err| *err)?;
+        Ok(parts.held_measurement().unwrap_or_else(|| MeasuredNode {
+            size,
+            offset: Point::default(),
+            alignment_lines: AlignmentLines::default(),
+            own_size: OwnSize::AsSeen,
+        }))
     }
 
     // Measures a layout node that was found changed, again when the measure
@@ -247,10 +275,47 @@ impl LayoutBuilderState {
         node_id: NodeId,
         parts: &Rc<LayoutParts>,
         constraints: Constraints,
-    ) -> Result<MeasuredNode, NodeError> {
-        match self.run_layout_parts_measure(node_id, parts, constraints)? {
-            Some(measured) => Ok(measured),
+    ) -> Result<Size, Box<NodeError>> {
+        let runtime_state = parts.runtime_state();
+        match self.measure_borrowed_parts(node_id, parts, runtime_state.borrow(), constraints)? {
+            Some(size) => Ok(size),
             None => self.retry_invalidated_layout_node(node_id, constraints, Rc::clone(parts)),
+        }
+    }
+
+    // `None` when the node was invalidated in its own measure. The borrow of
+    // its state has ended by then.
+    #[inline]
+    fn measure_borrowed_parts(
+        self: &Rc<Self>,
+        node_id: NodeId,
+        parts: &Rc<LayoutParts>,
+        runtime_state: std::cell::Ref<'_, LayoutRuntimeState>,
+        constraints: Constraints,
+    ) -> Result<Option<Size>, Box<NodeError>> {
+        let layout_state = parts.layout_state();
+        let prev_geometry = (layout_state.size(), layout_state.content_offset());
+        let general =
+            runtime_state.has_children() || runtime_state.coordinator_chain.is_window_root();
+        let measured = if general {
+            Err(runtime_state)
+        } else {
+            leaf_measure::try_measure_leaf(
+                self,
+                (node_id, parts),
+                runtime_state,
+                prev_geometry,
+                constraints,
+            )
+        };
+        match measured {
+            Ok(size) => Ok(Some(size)),
+            Err(runtime_state) => self.run_layout_parts_measure(
+                (node_id, parts),
+                runtime_state,
+                prev_geometry,
+                constraints,
+            ),
         }
     }
 
@@ -261,213 +326,159 @@ impl LayoutBuilderState {
         node_id: NodeId,
         constraints: Constraints,
         parts: Rc<LayoutParts>,
-    ) -> Result<MeasuredNode, NodeError> {
+    ) -> Result<Size, Box<NodeError>> {
         let Some(prev) = crate::thread_state::cells(|cells| {
             if cells.retrying_invalidated_layout.get() == Some(node_id) {
                 return None;
             }
             Some(cells.retrying_invalidated_layout.replace(Some(node_id)))
         }) else {
-            return Ok(parts.held_measurement().unwrap_or_else(|| {
-                parts
-                    .layout_state()
-                    .set_size(Some(node_id), Size::default(), &self.context);
-                MeasuredNode::default()
-            }));
+            return Ok(parts.held_measurement().map_or_else(
+                || {
+                    parts
+                        .layout_state()
+                        .set_size(Some(node_id), Size::default(), &self.context);
+                    Size::default()
+                },
+                |measured| measured.size,
+            ));
         };
         drop(parts);
         let _guard = RetryInvalidatedGuard { prev };
         self.measure_node(node_id, constraints, CacheQuery::Reuse)
+            .map(|measured| measured.size)
+            .map_err(Box::new)
     }
 
-    // Measures the node through its modifier chain and measure policy with one
-    // borrow of `parts.runtime_state()` and stores the measurement in `parts`.
-    // `None` when the measure of a child invalidated the node.
-    #[inline]
+    // Measures a non-leaf or non-fast-path node with one borrow of
+    // `parts.runtime_state()` and stores the measurement in `parts`.
+    // Out of line so fast-path leaf nodes avoid this stack frame.
+    #[inline(never)]
     fn run_layout_parts_measure(
         self: &Rc<Self>,
-        node_id: NodeId,
-        parts: &Rc<LayoutParts>,
+        (node_id, parts): (NodeId, &Rc<LayoutParts>),
+        runtime_state: std::cell::Ref<'_, LayoutRuntimeState>,
+        prev_geometry: (Size, Point),
         constraints: Constraints,
-    ) -> Result<Option<MeasuredNode>, NodeError> {
-        let runtime_state = parts.runtime_state().borrow();
+    ) -> Result<Option<Size>, Box<NodeError>> {
         let has_children = runtime_state.has_children();
-        let layout_state = parts.layout_state();
-        let prev_geometry = (layout_state.size(), layout_state.content_offset());
-        let runtime_state = if !has_children
-            && !runtime_state.coordinator_chain.is_window_root()
-            && runtime_state
-                .coordinator_chain
-                .single_leaf_layout_node()
-                .is_some()
-        {
-            match self.try_measure_single_leaf(
+        let chain = runtime_state.coordinator_chain.cached_inputs();
+        if has_children && let Some(measure_flex) = direct_flex_measure_fn(&runtime_state, &chain) {
+            return direct_flex_measure::run_direct_flex_measure(
+                self,
                 (node_id, parts),
                 runtime_state,
+                measure_flex,
+                chain,
                 prev_geometry,
                 constraints,
-            ) {
-                Ok(measured) => return Ok(Some(measured)),
-                Err(runtime_state) => runtime_state,
-            }
-        } else {
-            runtime_state
-        };
-        let chain = runtime_state.coordinator_chain.cached_inputs();
-        let child_states = if has_children {
-            runtime_state.child_states()
-        } else {
-            ChildStates::EMPTY
-        };
-        let cleanup = PassCleanup(child_states);
-        let direct_flex = has_children
-            .then(|| direct_flex_measure(&runtime_state, &chain))
-            .flatten();
-        let mut pools =
-            (has_children && direct_flex.is_none()).then(|| VecPools::acquire(&self.frame_arena));
-        let _child_errors = has_children.then(|| self.child_error.enter());
-
-        let start_revision = has_children.then(|| parts.cache().revision());
-        let mut empty_placements = Vec::new();
-        let placements = match pools.as_mut() {
-            Some(pools) => &mut pools.placements,
-            None => &mut empty_placements,
-        };
-        let measurement = self.measure_through_modifier_chain(
-            MeasuredParent {
-                node_id,
-                parts,
-                runtime_state: &runtime_state,
-                child_states,
-                start_revision,
-                direct_flex,
-            },
-            prev_geometry,
+            );
+        }
+        self.run_general_layout_parts_measure(
+            (node_id, parts),
+            runtime_state,
             chain,
+            prev_geometry,
             constraints,
-            placements,
-        );
+        )
+    }
+
+    #[inline(never)]
+    fn run_general_layout_parts_measure(
+        self: &Rc<Self>,
+        (node_id, parts): (NodeId, &Rc<LayoutParts>),
+        runtime_state: std::cell::Ref<'_, LayoutRuntimeState>,
+        chain: ModifierChainInputs,
+        prev_geometry: (Size, Point),
+        constraints: Constraints,
+    ) -> Result<Option<Size>, Box<NodeError>> {
+        let has_children = runtime_state.has_children();
+        let _child_errors = has_children.then(|| self.child_error.enter());
+        let mut hold = MeasuredHold::None;
+        let measurement = {
+            let child_states = if has_children {
+                runtime_state.child_states()
+            } else {
+                ChildStates::EMPTY
+            };
+            let cleanup = PassCleanup(child_states);
+            let mut pools = has_children.then(|| VecPools::acquire(&self.frame_arena));
+            let start_revision = has_children.then(|| parts.cache().revision());
+            let m = self.measure_through_modifier_chain(
+                MeasuredParent {
+                    node_id,
+                    parts,
+                    runtime_state: &runtime_state,
+                    child_states,
+                    start_revision,
+                },
+                prev_geometry,
+                chain,
+                constraints,
+                pools.as_mut().map(|pools| &mut pools.placements),
+                &mut hold,
+            );
+            cleanup.disarm();
+            m
+        };
+        self.finish_layout_parts_measure(
+            (node_id, parts),
+            runtime_state,
+            prev_geometry,
+            constraints,
+            &measurement,
+            &hold,
+        )
+    }
+
+    #[inline]
+    fn finish_layout_parts_measure(
+        &self,
+        (node_id, parts): (NodeId, &Rc<LayoutParts>),
+        runtime_state: std::cell::Ref<'_, LayoutRuntimeState>,
+        prev_geometry: (Size, Point),
+        constraints: Constraints,
+        measurement: &ModifierChainMeasurement,
+        hold: &MeasuredHold,
+    ) -> Result<Option<Size>, Box<NodeError>> {
         if measurement.outcome == Outcome::Discarded {
-            self.discard_layout_measure(
-                (node_id, parts, &runtime_state),
-                child_states,
+            return self.finish_discarded_measure(
+                (node_id, parts),
+                &runtime_state,
                 prev_geometry,
                 measurement.inner_size,
             );
-            cleanup.disarm();
-            return match self.child_error.take() {
-                Some(err) => Err(err),
-                None => Ok(None),
-            };
         }
-        cleanup.disarm();
-        runtime_state.coordinator_chain.note_measured_geometry(
+        let geometry = runtime_state.coordinator_chain.finish_measured_geometry(
             prev_geometry,
             (measurement.size, measurement.content_offset),
             measurement.inner_size,
         );
-        let moved_coordinators = runtime_state.take_moved_coordinators();
         drop(runtime_state);
-        if moved_coordinators && prev_geometry.0 == measurement.size {
-            layout_state.note_geometry_change(node_id, &self.context);
-        }
         Ok(Some(self.store_measurement(
             (node_id, parts),
+            prev_geometry,
+            geometry,
             constraints,
-            &measurement,
+            measurement,
+            hold,
         )))
-    }
-
-    fn try_measure_single_leaf<'a>(
-        &self,
-        (node_id, parts): (NodeId, &LayoutParts),
-        runtime_state: std::cell::Ref<'a, LayoutRuntimeState>,
-        prev_geometry: (Size, Point),
-        constraints: Constraints,
-    ) -> Result<MeasuredNode, std::cell::Ref<'a, LayoutRuntimeState>> {
-        let Some(measure_leaf) = ONE_LEAF_MEASURE.get().copied() else {
-            return Err(runtime_state);
-        };
-        let Some(leaf_node) = runtime_state.coordinator_chain.single_leaf_layout_node() else {
-            return Err(runtime_state);
-        };
-        let Ok(borrowed) = leaf_node.try_borrow() else {
-            return Err(runtime_state);
-        };
-        let hold_request = match parts.cache().hold_demand(constraints) {
-            HoldDemand::Skip => LeafHoldRequest::Skip,
-            HoldDemand::Once => LeafHoldRequest::IfUnchanged,
-            HoldDemand::Retry => LeafHoldRequest::Compute,
-        };
-        let leaf = {
-            let _reading = self.context.measure_reads.reading(node_id);
-            measure_leaf(&*borrowed, constraints, hold_request)
-        };
-        drop(borrowed);
-        let Some(leaf) = leaf else {
-            return Err(runtime_state);
-        };
-        let moved_coordinators = runtime_state
-            .coordinator_chain
-            .note_single_leaf_geometry(prev_geometry, leaf.size);
-        drop(runtime_state);
-        let layout_state = parts.layout_state();
-        layout_state.set_places_children_with_z_index(false);
-        if moved_coordinators && prev_geometry.0 == leaf.size {
-            layout_state.note_geometry_change(node_id, &self.context);
-        }
-        layout_state.set_size(Some(node_id), leaf.size, &self.context);
-        layout_state.set_content_offset(Some(node_id), Point::default());
-        let mut measured = MeasuredNode {
-            size: leaf.size,
-            offset: Point::default(),
-            alignment_lines: leaf.alignment_lines,
-            own_size: OwnSize::AsSeen,
-        };
-        self.complete_lines(node_id, parts, &mut measured);
-        parts.cache().store_held_measurement(
-            constraints,
-            &measured,
-            MeasuredHold {
-                hold: leaf.hold,
-                alone: false,
-            },
-            false,
-        );
-        Ok(measured)
-    }
-
-    #[inline]
-    fn store_measurement(
-        &self,
-        (node_id, parts): (NodeId, &LayoutParts),
-        constraints: Constraints,
-        measurement: &ModifierChainMeasurement,
-    ) -> MeasuredNode {
-        let (layout_state, cache) = (parts.layout_state(), parts.cache());
-        layout_state.set_size(Some(node_id), measurement.size, &self.context);
-        layout_state.set_content_offset(Some(node_id), measurement.content_offset);
-        let mut measured = measurement.measured_node();
-        self.complete_lines(node_id, parts, &mut measured);
-        cache.store_held_measurement(
-            constraints,
-            &measured,
-            measurement.hold,
-            measurement.ignores_child_sizes,
-        );
-        self.mark_invalidations(node_id, measurement.invalidations);
-        measured
     }
 
     #[cold]
     #[inline(never)]
-    fn discard_layout_measure(
+    fn finish_discarded_measure(
         &self,
-        (node_id, parts, runtime_state): (NodeId, &LayoutParts, &LayoutRuntimeState),
-        child_states: ChildStates<'_>,
+        (node_id, parts): (NodeId, &LayoutParts),
+        runtime_state: &LayoutRuntimeState,
         prev_geometry: (Size, Point),
         inner_size: Option<Size>,
-    ) {
+    ) -> Result<Option<Size>, Box<NodeError>> {
+        let child_states = if runtime_state.has_children() {
+            runtime_state.child_states()
+        } else {
+            ChildStates::EMPTY
+        };
         runtime_state.coordinator_chain.note_measured_geometry(
             prev_geometry,
             prev_geometry,
@@ -476,11 +487,71 @@ impl LayoutBuilderState {
         child_states.for_each(|child| {
             child.record().clear_pass_flags();
         });
+        parts.layout_state().clear_ordinal_one_fills_node();
         if runtime_state.take_moved_coordinators() {
             parts
                 .layout_state()
                 .note_geometry_change(node_id, &self.context);
         }
+        match self.child_error.take() {
+            Some(err) => Err(Box::new(err)),
+            None => Ok(None),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_changed_content_offset(
+        layout_state: &crate::widgets::nodes::LayoutCells,
+        node_id: NodeId,
+        next_offset: Point,
+    ) {
+        layout_state.set_content_offset(Some(node_id), next_offset);
+    }
+
+    #[inline]
+    fn store_measurement(
+        &self,
+        (node_id, parts): (NodeId, &LayoutParts),
+        prev_geometry: (Size, Point),
+        geometry: super::coordinator_chain::MeasuredGeometry,
+        constraints: Constraints,
+        measurement: &ModifierChainMeasurement,
+        hold: &MeasuredHold,
+    ) -> Size {
+        let (layout_state, cache) = (parts.layout_state(), parts.cache());
+        let prev_offset = prev_geometry.1;
+        let next_offset = measurement.content_offset;
+        if (prev_offset.x.to_bits()
+            | prev_offset.y.to_bits()
+            | next_offset.x.to_bits()
+            | next_offset.y.to_bits())
+            != 0
+            && prev_offset != next_offset
+        {
+            Self::set_changed_content_offset(layout_state, node_id, next_offset);
+        }
+        layout_state.commit_measured_geometry(
+            node_id,
+            prev_geometry.0,
+            measurement.size,
+            MeasuredGeometryCommit {
+                moved: geometry.moved,
+                ordinal_one_fills: geometry.ordinal_one_fills,
+                clear_z_placer: false,
+            },
+            &self.context,
+        );
+        let mut measured = measurement.measured_node();
+        self.complete_lines(node_id, parts, &mut measured);
+        cache.store_held_measurement(
+            constraints,
+            &measured,
+            hold,
+            measurement.ignores_child_sizes,
+        );
+        self.mark_invalidations(node_id, measurement.invalidations);
+        measured.size
     }
 
     fn measure_through_modifier_chain(
@@ -489,7 +560,8 @@ impl LayoutBuilderState {
         prev_geometry: (Size, Point),
         chain: ModifierChainInputs,
         constraints: Constraints,
-        placements: &mut Vec<Placement>,
+        placements: Option<&mut Vec<Placement>>,
+        out_hold: &mut MeasuredHold,
     ) -> ModifierChainMeasurement {
         let MeasuredParent {
             node_id,
@@ -498,18 +570,14 @@ impl LayoutBuilderState {
             ..
         } = parent;
         let _reading = self.context.measure_reads.reading(node_id);
-        let scope = crate::density::DensityMeasureScope::new(chain.density);
-        let child_list = ChildMeasurableList::new(child_states, self, ChildPass::Measure);
-        let children = child_list.measurables(&chain);
         let hold_demand = parent.parts.cache().hold_demand(constraints);
 
         if !chain.uses_chain {
             let mut measurement = self.measure_without_modifier_chain(
                 parent,
-                &scope,
-                children,
                 (chain, constraints, hold_demand),
                 placements,
+                out_hold,
             );
             if runtime_state.answered_sizes() == AnsweredSizes::MayBreakThem
                 && let Some(centered) = self.center_node(
@@ -519,7 +587,7 @@ impl LayoutBuilderState {
                     chain.density.density(),
                 )
             {
-                measurement.center(centered);
+                measurement.center(centered, out_hold);
             }
             return measurement;
         }
@@ -527,12 +595,17 @@ impl LayoutBuilderState {
         if runtime_state.coordinator_chain.is_direct() {
             return self.measure_through_direct_chain(
                 parent,
-                children,
-                &scope,
                 (chain, constraints, hold_demand),
                 placements,
+                out_hold,
             );
         }
+
+        let scope = crate::density::DensityMeasureScope::new(chain.density);
+        let child_list = ChildMeasurableList::new(child_states, self, ChildPass::Measure);
+        let children = child_list.measurables(&chain);
+        let mut fallback = Vec::new();
+        let placements = placements.unwrap_or(&mut fallback);
 
         self.measure_through_non_direct_chain(
             parent,
@@ -540,7 +613,7 @@ impl LayoutBuilderState {
             &scope,
             prev_geometry,
             (chain, constraints, hold_demand),
-            placements,
+            (placements, out_hold),
         )
     }
 
@@ -554,7 +627,7 @@ impl LayoutBuilderState {
         scope: &crate::density::DensityMeasureScope,
         prev_geometry: (Size, Point),
         (chain, constraints, hold_demand): (ModifierChainInputs, Constraints, HoldDemand),
-        placements: &mut Vec<Placement>,
+        (placements, out_hold): (&mut Vec<Placement>, &mut MeasuredHold),
     ) -> ModifierChainMeasurement {
         let mut measurement = measure_through_general_chain(
             (self, parent),
@@ -563,6 +636,7 @@ impl LayoutBuilderState {
             (chain, constraints, hold_demand),
             prev_geometry,
             &mut *placements,
+            out_hold,
         );
         // The window root node is a layout modifier that no direct chain
         // holds, so a window root measures here.
@@ -579,7 +653,7 @@ impl LayoutBuilderState {
             constraints,
             chain.density.density(),
         ) {
-            measurement.center(centered);
+            measurement.center(centered, out_hold);
         }
         let placements = ChildPlacements::new(placements);
         measurement.outcome = self.settle_children(parent, placements, ReadIntrinsicsCarry::Fresh);
@@ -615,166 +689,116 @@ impl LayoutBuilderState {
         Outcome::Stands
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
-    fn try_measure_direct_flex(
+    #[inline(never)]
+    fn measure_policy_fallback(
         self: &Rc<Self>,
         parent: MeasuredParent<'_>,
-        constraints: Constraints,
-        ask_hold: AskHold,
-        carry: ReadIntrinsicsCarry,
-    ) -> Option<DirectFlexMeasurement> {
-        let measure_flex = parent.direct_flex?;
-        let flex = parent.runtime_state.flex_measure_policy()?;
-        let start_revision = parent.start_revision?;
-        let direct = DirectFlexParent {
-            parent_id: parent.node_id,
-            parent_parts: parent.parts,
-            children: parent.child_states,
-            pass: self,
-            start_revision,
-            read_mask: carry.flag_mask(),
+        (chain, constraints): (ModifierChainInputs, Constraints),
+        (ask_hold, carry): (AskHold, ReadIntrinsicsCarry),
+        placements: Option<&mut Vec<Placement>>,
+        out_hold: &mut MeasuredHold,
+    ) -> (Size, AlignmentLines, bool, Outcome) {
+        let scope = crate::density::DensityMeasureScope::new(chain.density);
+        let child_list = ChildMeasurableList::new(parent.child_states, self, ChildPass::Measure);
+        let children = child_list.measurables(&chain);
+        let mut fallback = Vec::new();
+        let placements = placements.unwrap_or(&mut fallback);
+        let runtime_state = parent.runtime_state;
+        let policy = runtime_state.measure_policy();
+        let mut policy_hold = None;
+        let measurement = if ask_hold == AskHold::Compute {
+            policy.measure_into_with_hold(
+                &scope,
+                children,
+                constraints,
+                placements,
+                &mut policy_hold,
+            )
+        } else {
+            policy.measure_into(&scope, children, constraints, placements)
         };
-        Some(measure_flex(flex, &direct, constraints, ask_hold))
+        let ignores_child_sizes =
+            policy_ignores_child_sizes(runtime_state, policy, children, constraints);
+        let outcome = self.settle_children(parent, ChildPlacements::new(placements), carry);
+        *out_hold = MeasuredHold::from_option(policy_hold);
+        (
+            measurement.size,
+            measurement.alignment_lines,
+            ignores_child_sizes,
+            outcome,
+        )
     }
 
     fn measure_through_direct_chain(
         self: &Rc<Self>,
         parent: MeasuredParent<'_>,
-        children: Measurables<'_>,
-        scope: &crate::density::DensityMeasureScope,
         (chain, constraints, hold_demand): (ModifierChainInputs, Constraints, HoldDemand),
-        placements: &mut Vec<Placement>,
+        placements: Option<&mut Vec<Placement>>,
+        out_hold: &mut MeasuredHold,
     ) -> ModifierChainMeasurement {
         let runtime_state = parent.runtime_state;
         let coordinators = &runtime_state.coordinator_chain;
         let policy = runtime_state.measure_policy();
-        let density = cranpose_ui_layout::MeasureScope::density(scope);
+        let density = chain.density.density();
         let initial_held = if hold_demand == HoldDemand::Skip {
             HeldLinks::None
         } else {
             HeldLinks::AllAndPolicy
         };
         let leaf = DirectIntrinsicLeaf::Policy {
+            node_id: parent.node_id,
             policy,
-            measurables: children,
+            child_states: &parent.child_states,
+            chain_inputs: &chain,
             cache: parent.parts.cache(),
             pass: self,
         };
         let entry = coordinators.enter_direct(constraints, density, initial_held, &leaf);
-        let (inner_size, alignment_lines, hold, ignores_child_sizes, outcome) = if let Some(
-            measured,
-        ) = self
-            .try_measure_direct_flex(
+        let (inner_size, alignment_lines, ignores_child_sizes, outcome) = self
+            .measure_policy_fallback(
                 parent,
-                entry.inner,
-                entry.asks_policy_hold(),
-                entry.read_intrinsics_carry(),
-            ) {
-            (
-                measured.size,
-                AlignmentLines::default(),
-                measured.hold,
-                false,
-                measured.outcome,
-            )
-        } else {
-            let mut hold = None;
-            // Asked once: only the node of a text answers with no hold at first,
-            // and a direct chain has none.
-            let inner = if entry.asks_policy_hold() == AskHold::Compute {
-                policy.measure_into_with_hold(scope, children, entry.inner, placements, &mut hold)
-            } else {
-                policy.measure_into(scope, children, entry.inner, placements)
-            };
-            let ignores_child_sizes =
-                policy_ignores_child_sizes(runtime_state, policy, children, entry.inner);
-            let outcome = self.settle_children(
-                parent,
-                ChildPlacements::new(placements),
-                entry.read_intrinsics_carry(),
+                (chain, entry.inner),
+                (entry.asks_policy_hold(), entry.read_intrinsics_carry()),
+                placements,
+                out_hold,
             );
-            (
-                inner.size,
-                inner.alignment_lines,
-                hold,
-                ignores_child_sizes,
-                outcome,
-            )
-        };
-        let mut measure = DirectMeasure::of_policy(inner_size, alignment_lines, hold);
+        let mut measure = DirectMeasure::of_policy(inner_size, alignment_lines, out_hold);
         if runtime_state.answered_sizes() == AnsweredSizes::MayBreakThem {
             measure.center_on(entry.inner, density);
         }
         coordinators.exit_direct(&entry, &mut measure);
-        ModifierChainMeasurement {
-            size: measure.size,
-            seen_size: measure.size,
-            inner_size: Some(inner_size),
-            alignment_lines: measure.alignment_lines,
-            content_offset: Point {
-                x: measure.content_offset.x - chain.offset.x,
-                y: measure.content_offset.y - chain.offset.y,
-            },
-            offset: chain.offset,
-            own_size: OwnSize::AsSeen,
-            hold: MeasuredHold {
-                hold: measure.hold,
-                alone: entry.is_alone(),
-            },
-            ignores_child_sizes,
-            invalidations: 0,
-            outcome,
+        if entry.is_alone() {
+            measure.hold.mark_alone();
         }
+        let mut result = ModifierChainMeasurement::from_direct_measure(
+            &measure,
+            inner_size,
+            chain.offset,
+            outcome,
+        );
+        result.ignores_child_sizes = ignores_child_sizes;
+        result
     }
 
     fn measure_without_modifier_chain(
         self: &Rc<Self>,
         parent: MeasuredParent<'_>,
-        scope: &crate::density::DensityMeasureScope,
-        children: Measurables<'_>,
         (chain, constraints, hold_demand): (ModifierChainInputs, Constraints, HoldDemand),
-        placements: &mut Vec<Placement>,
+        placements: Option<&mut Vec<Placement>>,
+        out_hold: &mut MeasuredHold,
     ) -> ModifierChainMeasurement {
         let ask_hold = if hold_demand == HoldDemand::Skip {
             AskHold::Skip
         } else {
             AskHold::Compute
         };
-        let (size, alignment_lines, hold, ignores_child_sizes, outcome) = if let Some(measured) =
-            self.try_measure_direct_flex(parent, constraints, ask_hold, ReadIntrinsicsCarry::Fresh)
-        {
-            (
-                measured.size,
-                AlignmentLines::default(),
-                measured.hold,
-                false,
-                measured.outcome,
-            )
-        } else {
-            let runtime_state = parent.runtime_state;
-            let policy = runtime_state.measure_policy();
-            let mut hold = None;
-            let measurement = if ask_hold == AskHold::Skip {
-                policy.measure_into(scope, children, constraints, placements)
-            } else {
-                policy.measure_into_with_hold(scope, children, constraints, placements, &mut hold)
-            };
-            let ignores_child_sizes =
-                policy_ignores_child_sizes(runtime_state, policy, children, constraints);
-            let outcome = self.settle_children(
-                parent,
-                ChildPlacements::new(placements),
-                ReadIntrinsicsCarry::Fresh,
-            );
-            (
-                measurement.size,
-                measurement.alignment_lines,
-                hold,
-                ignores_child_sizes,
-                outcome,
-            )
-        };
+        let (size, alignment_lines, ignores_child_sizes, outcome) = self.measure_policy_fallback(
+            parent,
+            (chain, constraints),
+            (ask_hold, ReadIntrinsicsCarry::Fresh),
+            placements,
+            out_hold,
+        );
         ModifierChainMeasurement {
             size,
             seen_size: size,
@@ -783,7 +807,6 @@ impl LayoutBuilderState {
             content_offset: Point::default(),
             offset: chain.offset,
             own_size: OwnSize::AsSeen,
-            hold: MeasuredHold { hold, alone: false },
             ignores_child_sizes,
             invalidations: 0,
             outcome,
@@ -911,6 +934,7 @@ fn measure_through_general_chain(
     (chain, constraints, hold_demand): (ModifierChainInputs, Constraints, HoldDemand),
     prev_geometry: (Size, Point),
     placements: &mut Vec<Placement>,
+    out_hold: &mut MeasuredHold,
 ) -> ModifierChainMeasurement {
     let coordinators = &parent.runtime_state.coordinator_chain;
     let policy = parent.runtime_state.measure_policy();
@@ -918,7 +942,7 @@ fn measure_through_general_chain(
     let local_leaf = !chain.window_root
         && children.is_empty()
         && parent.runtime_state.has_empty_measure_policy()
-        && coordinators.single_leaf_layout_node().is_some();
+        && coordinators.single_leaf().is_some();
     let mut frame = if local_leaf {
         CoordinatorFrame::new_local(policy, scope, children)
     } else {
@@ -936,6 +960,26 @@ fn measure_through_general_chain(
     let invalidations = frame.take_invalidations();
     let size = measured.size;
     let density = cranpose_ui_layout::MeasureScope::density(scope);
+    *out_hold = if chain.window_root || hold_demand == HoldDemand::Skip {
+        MeasuredHold::default()
+    } else {
+        // A changed text answers the first question with no hold, to
+        // save the work. The second answer is its hold.
+        let mut first = true;
+        loop {
+            let held = coordinators.measured_hold(
+                density,
+                policy,
+                children,
+                (constraints, &trace),
+                size,
+                prev_geometry,
+            );
+            if held.is_some() || !std::mem::take(&mut first) || hold_demand != HoldDemand::Retry {
+                break held;
+            }
+        }
+    };
     ModifierChainMeasurement {
         size,
         seen_size: size,
@@ -947,29 +991,6 @@ fn measure_through_general_chain(
         },
         offset: chain.offset,
         own_size: OwnSize::AsSeen,
-        hold: if chain.window_root || hold_demand == HoldDemand::Skip {
-            MeasuredHold::default()
-        } else {
-            // A changed text answers the first question with no hold, to
-            // save the work. The second answer is its hold.
-            let mut first = true;
-            loop {
-                let held = coordinators.measured_hold(
-                    density,
-                    policy,
-                    children,
-                    (constraints, &trace),
-                    size,
-                    prev_geometry,
-                );
-                if held.hold.is_some()
-                    || !std::mem::take(&mut first)
-                    || hold_demand != HoldDemand::Retry
-                {
-                    break held;
-                }
-            }
-        },
         ignores_child_sizes: !chain.window_root
             && !children.is_empty()
             && coordinators.ignores_child_sizes(parent.runtime_state, policy, children, &trace),

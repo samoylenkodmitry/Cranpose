@@ -129,6 +129,8 @@ impl BranchFolds {
     }
 
     /// The fold of the live entries from `watermark`, the current watermark.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn fold(&self, watermark: usize) -> Key {
         if let Some(fold) = self.fold.get() {
             return fold;

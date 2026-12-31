@@ -16,19 +16,26 @@ impl Modifier {
     /// Matches Kotlin: `Modifier.size(size: Dp)`
     ///
     /// Example: `Modifier::empty().size(Size { width: 100.0, height: 200.0 })`
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn size(self, size: Size) -> Self {
         let width = size.width;
         let height = size.height;
         if super::inspector_metadata_enabled() {
-            return self.push_plain_with_metadata(
-                &Plain::Size(SizeSpec::Exact(width, height)),
-                inspector_metadata("size", move |info| {
-                    info.add_dimension("width", DimensionConstraint::Points(width));
-                    info.add_dimension("height", DimensionConstraint::Points(height));
-                }),
-            );
+            return self.size_inspected(width, height);
         }
         self.push_raw_2(Packed::CODE_SIZE_EXACT, width.to_bits(), height.to_bits())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn size_inspected(self, width: f32, height: f32) -> Self {
+        self.push_plain_with_metadata(
+            &Plain::Size(SizeSpec::Exact(width, height)),
+            inspector_metadata("size", move |info| {
+                info.add_dimension("width", DimensionConstraint::Points(width));
+                info.add_dimension("height", DimensionConstraint::Points(height));
+            }),
+        )
     }
 
     /// Declare the preferred size of the content to be exactly `width`dp by `height`dp.
@@ -36,6 +43,7 @@ impl Modifier {
     /// Convenience method for `size(Size { width, height })`.
     ///
     /// Example: `Modifier::empty().size_points(100.0, 200.0)`
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn size_points(self, width: f32, height: f32) -> Self {
         self.size(Size { width, height })
     }

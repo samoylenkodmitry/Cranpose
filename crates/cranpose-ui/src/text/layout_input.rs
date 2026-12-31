@@ -20,6 +20,7 @@ pub(crate) struct TextUnits {
 
 impl TextUnits {
     // A size in sp, in pixels.
+    #[inline]
     pub(crate) fn sp(self, sp: f32) -> f32 {
         self.density.font_scale_curve().sp_to_dp(sp) * self.factor
     }

@@ -54,7 +54,7 @@ fn symmetric_inner_size(outer: Size, content_offset: Point) -> Size {
 }
 
 #[inline]
-fn same_size_bits(a: Size, b: Size) -> bool {
+pub(super) fn same_size_bits(a: Size, b: Size) -> bool {
     a.width.to_bits() == b.width.to_bits() && a.height.to_bits() == b.height.to_bits()
 }
 
@@ -128,7 +128,34 @@ impl ChainState {
             flags &= !CHAIN_INNER_ZERO_BIT;
         }
         self.flags.set(flags);
-        if !inputs.uses_chain {
+        if !inputs.uses_chain && (flags & CHAIN_INNER_RARE_BIT) != 0 {
+            self.clear_rare_inner_size();
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(super) fn set_fresh_synced(&mut self, revision: u32, density_id: u16, extra_flags: u8) {
+        self.revision = if revision == 0 || revision == REVISION_OVERFLOW {
+            REVISION_OVERFLOW
+        } else {
+            revision
+        };
+        self.density_id = density_id;
+        self.trailing_pass_through = 0;
+        let prev = self.flags.get();
+        let clear = CHAIN_WINDOW_ROOT_BIT
+            | CHAIN_USES_CHAIN_BIT
+            | CHAIN_ALL_DIRECT_BIT
+            | CHAIN_HAS_OFFSET_BIT
+            | if (extra_flags & CHAIN_USES_CHAIN_BIT) == 0 {
+                CHAIN_INNER_ZERO_BIT
+            } else {
+                0
+            };
+        let next = (prev & !clear) | extra_flags | CHAIN_MOVED_BIT;
+        self.flags.set(next);
+        if (extra_flags & CHAIN_USES_CHAIN_BIT) == 0 && (next & CHAIN_INNER_RARE_BIT) != 0 {
             self.clear_rare_inner_size();
         }
     }
@@ -178,6 +205,52 @@ impl ChainState {
                 .copied()
                 .unwrap_or_default()
         })
+    }
+
+    #[inline]
+    pub(super) fn note_zero_inner_placed(&self) -> bool {
+        let flags = self.flags.get();
+        if (flags & CHAIN_INNER_RARE_BIT) != 0 {
+            self.clear_rare_inner_size();
+        }
+        self.flags.set(
+            (flags & !(CHAIN_INNER_RARE_BIT | CHAIN_MOVED_BIT))
+                | CHAIN_INNER_ZERO_BIT
+                | CHAIN_PLACED_BIT,
+        );
+        (flags & CHAIN_MOVED_BIT) != 0
+    }
+
+    #[inline]
+    pub(super) fn store_inner_size_placed(
+        &self,
+        flags: u8,
+        outer: Size,
+        content_offset: Point,
+        inner: Size,
+    ) {
+        if (inner.width.to_bits() | inner.height.to_bits()) == 0 {
+            if (flags & CHAIN_INNER_RARE_BIT) != 0 {
+                self.clear_rare_inner_size();
+            }
+            self.flags.set(
+                (flags & !(CHAIN_INNER_RARE_BIT | CHAIN_MOVED_BIT))
+                    | CHAIN_INNER_ZERO_BIT
+                    | CHAIN_PLACED_BIT,
+            );
+        } else if same_size_bits(symmetric_inner_size(outer, content_offset), inner) {
+            if (flags & CHAIN_INNER_RARE_BIT) != 0 {
+                self.clear_rare_inner_size();
+            }
+            self.flags.set(
+                (flags & !(CHAIN_INNER_RARE_BIT | CHAIN_INNER_ZERO_BIT | CHAIN_MOVED_BIT))
+                    | CHAIN_PLACED_BIT,
+            );
+        } else {
+            self.flags
+                .set((flags & !(CHAIN_INNER_ZERO_BIT | CHAIN_MOVED_BIT)) | CHAIN_PLACED_BIT);
+            self.set_rare_inner_size(inner);
+        }
     }
 
     #[inline]

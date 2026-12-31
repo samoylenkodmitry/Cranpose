@@ -1,5 +1,11 @@
 use std::num::NonZeroU64;
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+use crate::{
+    laid_glyphs::INLINE_GLYPHS,
+    shaper::{ShortAsciiPacker, ShortPackedAscii},
+};
+
 // What a plan found for the characters it met, so plain text reads each
 // character with one load and each pair of characters with another, for any
 // script: per character its glyph, its advance and whether it is plain, direct
@@ -18,6 +24,15 @@ pub(crate) struct PlainChars {
     // Whether a character given since `take_inked` has a glyph whose ink
     // leaves its advance or the band of its typeface's ASCII ink.
     inked: bool,
+}
+
+// Result of attempting to shape and pack a short ASCII run using only already
+// cached `PlainChars` entries without constructing `PlainLookup`.
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+pub(crate) enum CachedShortAscii {
+    Packed(ShortPackedAscii),
+    Joins,
+    Miss,
 }
 
 // A plain character as its slot holds it: its glyph, its advance and whether
@@ -130,11 +145,94 @@ impl PlainChars {
     ) -> Option<PlainChar> {
         let code = u64::from(u32::from(ch));
         let packed = self.slots[slot_of(code)];
-        let known = (FILLED >> 32) | code;
-        if (packed >> 32) & !(PAIRS >> 32) == known | (PLAIN >> 32) {
+        if (packed & !(PAIRS | 0xFFFF_FFFF)) == (FILLED | PLAIN | (code << 32)) {
             return NonZeroU64::new(packed).map(PlainChar);
         }
+        let known = (FILLED >> 32) | code;
         self.uncommon_char((packed, known), ch, read)
+    }
+
+    // Shapes and packs a short (1..=6 byte) printable ASCII run purely from
+    // cached `slots` and `rows` with no `&mut` aliasing or `PlainLookup` setup.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn shape_short_ascii_cached(&self, bytes: &[u8], scale: f32) -> CachedShortAscii {
+        const TAG_MASK: u64 = !((PAIRS | INKS_OUT) >> 32);
+        const TAG_BASE: u64 = (FILLED | PLAIN) >> 32;
+        let Some((&first, rest)) = bytes.split_first() else {
+            return CachedShortAscii::Miss;
+        };
+        if rest.len() >= INLINE_GLYPHS {
+            return CachedShortAscii::Miss;
+        }
+        let Ok(len) = u8::try_from(rest.len() + 1) else {
+            return CachedShortAscii::Miss;
+        };
+        let slots = &*self.slots;
+        let mut prev_slot = usize::from(first & 0x7F);
+        let mut prev_packed = slots[prev_slot];
+        if ((prev_packed >> 32) & TAG_MASK) != (TAG_BASE | u64::from(first)) {
+            return CachedShortAscii::Miss;
+        }
+        let mut inked_bits = prev_packed & INKS_OUT;
+        let mut prev_adv = i32::from(low_bits(prev_packed).cast_signed());
+        let mut prev_unsafe = 0u32;
+        let mut packer = ShortAsciiPacker::new(scale);
+        for (index, &byte) in rest.iter().enumerate() {
+            let cur_slot = usize::from(byte & 0x7F);
+            let packed = slots[cur_slot];
+            if ((packed >> 32) & TAG_MASK) != (TAG_BASE | u64::from(byte)) {
+                return CachedShortAscii::Miss;
+            }
+            inked_bits |= packed & INKS_OUT;
+            let mut next_unsafe = 0u32;
+            if (prev_packed & PAIRS) != 0 {
+                match self.pair_slots(prev_slot, cur_slot) {
+                    Some(PairFit::Kern(0)) => {}
+                    Some(PairFit::Kern(kern)) => {
+                        prev_adv += kern;
+                        next_unsafe = 1 << 31;
+                    }
+                    Some(PairFit::Joins) => return CachedShortAscii::Joins,
+                    None => return CachedShortAscii::Miss,
+                }
+            }
+            packer.push(index, low_bits(prev_packed >> 16), prev_adv, prev_unsafe);
+            prev_slot = cur_slot;
+            prev_packed = packed;
+            prev_adv = i32::from(low_bits(packed).cast_signed());
+            prev_unsafe = next_unsafe;
+        }
+        packer.push(
+            rest.len(),
+            low_bits(prev_packed >> 16),
+            prev_adv,
+            prev_unsafe,
+        );
+        match packer.finish(len) {
+            Some(mut packed) => {
+                packed.inks_out = inked_bits != 0;
+                CachedShortAscii::Packed(packed)
+            }
+            None => CachedShortAscii::Joins,
+        }
+    }
+
+    // Fast path of [`Self::char`] for a byte known to be ASCII (`byte < 128`).
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn ascii_byte(
+        &mut self,
+        byte: u8,
+        read: &impl Fn(char) -> Option<CharGlyph>,
+    ) -> Option<PlainChar> {
+        let code = u64::from(byte);
+        let packed = self.slots[usize::from(byte & 0x7F)];
+        if (packed & !(PAIRS | 0xFFFF_FFFF)) == (FILLED | PLAIN | (code << 32)) {
+            return NonZeroU64::new(packed).map(PlainChar);
+        }
+        let known = (FILLED >> 32) | code;
+        self.uncommon_char((packed, known), char::from(byte), read)
     }
 
     // Whether a character given since the last call has a glyph whose ink
@@ -183,8 +281,13 @@ impl PlainChars {
     // the pair before.
     #[inline]
     pub(crate) fn pair(&self, first: PlainChar, second: PlainChar) -> Option<PairFit> {
-        let row = usize::from(self.row_of[first.slot()]).checked_sub(1)?;
-        match self.rows.get(row)?[second.slot()] {
+        self.pair_slots(first.slot(), second.slot())
+    }
+
+    #[inline]
+    fn pair_slots(&self, first_slot: usize, second_slot: usize) -> Option<PairFit> {
+        let row = usize::from(self.row_of[first_slot]).checked_sub(1)?;
+        match self.rows.get(row)?[second_slot] {
             UNREAD => None,
             JOINS => Some(PairFit::Joins),
             UNKERNED => Some(PairFit::Kern(0)),

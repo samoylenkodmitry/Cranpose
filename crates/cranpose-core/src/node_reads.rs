@@ -154,6 +154,15 @@ impl NodeReads {
         }
     }
 
+    /// Notes that `node` ran work that cannot read snapshot state, retiring
+    /// any reads from an earlier run without pushing a `ReaderGuard`.
+    #[inline]
+    pub fn note_non_reading(&self, node: NodeId) {
+        if self.holders.get() != 0 {
+            self.note_run(node);
+        }
+    }
+
     /// Keeps no reads until the guard drops, as while a node's work composes
     /// content of its own.
     #[inline]

@@ -134,6 +134,57 @@ impl ParentStack {
         self.frames.last()
     }
 
+    // The frame on top, the children its node held when it opened and those the
+    // pass composed under it since.
+    #[inline]
+    pub(crate) fn top_with_children(&self) -> Option<(&ParentFrame, &[NodeId], &[NodeId])> {
+        let frame = self.frames.last()?;
+        let (held, composed) =
+            self.children[frame.held_start..].split_at(frame.composed_start - frame.held_start);
+        Some((frame, held, composed))
+    }
+
+    #[inline]
+    pub(crate) fn top_made_parent(&self) -> Option<NodeId> {
+        self.frames
+            .last()
+            .filter(|frame| frame.attach_mode == ParentAttachMode::Made)
+            .map(|frame| frame.id)
+    }
+
+    #[inline]
+    pub(crate) fn record_made_child(&mut self, parent: NodeId, id: NodeId) -> bool {
+        if let Some(frame) = self.frames.last_mut()
+            && frame.id == parent
+            && frame.attach_mode == ParentAttachMode::Made
+        {
+            frame.last_made = Some(id);
+            self.children.push(id);
+            return true;
+        }
+        false
+    }
+
+    #[inline]
+    pub(crate) fn try_push_made(&mut self, id: NodeId) -> bool {
+        let made = self
+            .frames
+            .last_mut()
+            .is_some_and(|frame| frame.last_made.take() == Some(id));
+        if made {
+            let composed_start = self.children.len();
+            self.frames.push(ParentFrame {
+                id,
+                held_start: composed_start,
+                composed_start,
+                attach_mode: ParentAttachMode::Made,
+                synthetic_root: false,
+                last_made: None,
+            });
+        }
+        made
+    }
+
     pub(crate) fn top_mut(&mut self) -> Option<TopFrame<'_>> {
         let frame = self.frames.last_mut()?;
         Some(TopFrame {
@@ -177,12 +228,12 @@ pub(crate) struct TopFrame<'a> {
 
 impl TopFrame<'_> {
     // The children the frame's node held when the frame opened.
-    pub(crate) fn held(&self) -> &[NodeId] {
+    fn held(&self) -> &[NodeId] {
         &self.children[self.frame.held_start..self.frame.composed_start]
     }
 
     // The children the pass composed under the frame so far.
-    pub(crate) fn composed(&self) -> &[NodeId] {
+    fn composed(&self) -> &[NodeId] {
         &self.children[self.frame.composed_start..]
     }
 

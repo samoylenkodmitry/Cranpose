@@ -26,6 +26,16 @@ pub(super) enum CachedEntry {
     Prepared(Rc<PreparedTextLayout>),
 }
 
+impl CachedEntry {
+    #[inline]
+    pub(super) fn into_prepared_layout(self) -> super::layout_source::PreparedLayout {
+        match self {
+            Self::Compact { body, .. } => super::layout_source::PreparedLayout::Compact(body),
+            Self::Prepared(prepared) => super::layout_source::PreparedLayout::Prepared(prepared),
+        }
+    }
+}
+
 // One layout entry retained inside `LayoutCache` with RAII cache-ref tracking.
 #[derive(Clone)]
 enum StoredEntry {
@@ -69,7 +79,6 @@ impl StoredEntry {
         }
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn matches(&self, frame: TextFrame) -> bool {
         match self {
             Self::Compact { wrap, body } => {
@@ -83,15 +92,17 @@ impl StoredEntry {
     }
 
     #[inline]
-    fn to_entry(&self) -> CachedEntry {
+    fn as_found(&self) -> FoundEntry<'_> {
         match self {
-            Self::Compact { wrap, body } => CachedEntry::Compact {
-                wrap: *wrap,
-                body: body.body().clone(),
-            },
-            Self::Prepared(prepared) => CachedEntry::Prepared(Rc::clone(prepared)),
+            Self::Compact { body, .. } => FoundEntry::Compact(body.body()),
+            Self::Prepared(prepared) => FoundEntry::Prepared(prepared),
         }
     }
+}
+
+enum FoundEntry<'a> {
+    Compact(&'a TextLayoutBody),
+    Prepared(&'a Rc<PreparedTextLayout>),
 }
 
 // Up to two cached layouts of one text at different widths, newest first.
@@ -109,9 +120,23 @@ const _: () = assert!(size_of::<Widths>() <= 24, "Widths stays at most 24 B");
 
 impl Widths {
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    fn find(&self, frame: TextFrame) -> Option<CachedEntry> {
+    fn find_ref(&self, frame: TextFrame) -> Option<FoundEntry<'_>> {
         match self {
-            Self::One(entry) => entry.matches(frame).then(|| entry.to_entry()),
+            Self::One(StoredEntry::Compact { wrap, body }) => (frame.max_height.to_bits()
+                == f32::INFINITY.to_bits()
+                && body
+                    .body()
+                    .holds_wrap(*wrap, (frame.min_width, frame.max_width)))
+            .then(|| FoundEntry::Compact(body.body())),
+            _ => self.find_ref_slow(frame),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn find_ref_slow(&self, frame: TextFrame) -> Option<FoundEntry<'_>> {
+        match self {
+            Self::One(entry) => entry.matches(frame).then(|| entry.as_found()),
             Self::TwoHeldCompact(pair) => {
                 if frame.max_height.to_bits() != f32::INFINITY.to_bits() {
                     return None;
@@ -119,19 +144,16 @@ impl Widths {
                 let target = (frame.min_width, frame.max_width);
                 pair.iter()
                     .find(|body| body.body().holds_wrap(f32::NAN, target))
-                    .map(|body| CachedEntry::Compact {
-                        wrap: f32::NAN,
-                        body: body.body().clone(),
-                    })
+                    .map(|body| FoundEntry::Compact(body.body()))
             }
             Self::TwoPrepared(pair) => pair
                 .iter()
                 .find(|prepared| prepared.holds(frame))
-                .map(|prepared| CachedEntry::Prepared(Rc::clone(prepared))),
+                .map(FoundEntry::Prepared),
             Self::Two(pair) => pair
                 .iter()
                 .find(|entry| entry.matches(frame))
-                .map(StoredEntry::to_entry),
+                .map(StoredEntry::as_found),
         }
     }
 
@@ -213,16 +235,20 @@ pub(super) enum Cached {
     Compact(TextLayoutBody),
     // A full prepared layout that breaks into the same lines, aligned to the frame.
     Held(Rc<PreparedTextLayout>),
-    Missed(Miss),
+    // No matching layout was held; `Some(miss)` indicates that `keep` should
+    // store the newly built layout, while `None` skips the second cache borrow.
+    Missed(Option<Miss>),
 }
 
-// What the cache holds of a text it holds no layout of for a frame, along with
-// `kept`'s hash of the key so inserting after a miss hashes once.
+// How `keep` should store a layout built after a cache miss.
 #[derive(Clone, Copy)]
 pub(super) enum Miss {
     // Layouts at other widths, which a new one joins.
     OtherWidths(KeyHash),
-    Absent(KeyHash),
+    // Insert as the first layout for this key in `kept`.
+    InsertAbsent(KeyHash),
+    // Draw-scope text not yet seen again: keep only in `drawn`.
+    DrawnUnreturned,
 }
 
 // How the cache keeps a layout it missed.
@@ -285,80 +311,132 @@ impl LayoutCache {
     // or layouts at other widths only, or nothing.
     pub(super) fn cached(
         &mut self,
-        key: TextKey,
+        key: &TextKey,
         frame: TextFrame,
         (style, admission): (&TextStyle, CacheAdmission),
     ) -> Cached {
         let align = style.paragraph_style.text_align;
         if admission == CacheAdmission::Drawn
-            && let Some(drawn) = self.drawn.get(key, frame, align)
+            && let Some(drawn) = self.cached_drawn(key, frame, align)
         {
             return Cached::Held(drawn);
         }
-        let hash = self.kept.hash_key(&key);
-        let Some(widths) = self.kept.find_mut_hashed(hash, &key) else {
-            return Cached::Missed(Miss::Absent(hash));
+        let hash = self.kept.hash_key(key);
+        let Some(widths) = self.kept.find_mut_hashed(hash, key) else {
+            return Cached::Missed(self.plan_absent_miss(hash, key, admission));
         };
-        let target = (frame.min_width, frame.max_width);
-        match widths.find(frame) {
-            None => Cached::Missed(Miss::OtherWidths(hash)),
-            Some(CachedEntry::Compact { body, .. }) => {
-                let aligned = body.aligned_at(target, align);
-                if !aligned.ptr_eq(&body) {
-                    let wrap = aligned.wrap_width(target.0, target.1);
-                    widths.push_front(StoredEntry::Compact {
-                        wrap,
-                        body: CachedBody::new(aligned.clone()),
-                    });
+        match widths.find_ref(frame) {
+            None => Cached::Missed(Some(Miss::OtherWidths(hash))),
+            Some(FoundEntry::Compact(body)) => {
+                if body.keeps_aligned_at_indent(align) {
+                    return Cached::Compact(body.clone());
                 }
-                Cached::Compact(aligned)
+                Self::align_compact_hit(widths, frame, align)
             }
-            Some(CachedEntry::Prepared(held)) => {
-                let aligned = held.at_widths(target, align, None);
-                if !Rc::ptr_eq(&aligned, &held) {
-                    widths.push_front(StoredEntry::Prepared(Rc::clone(&aligned)));
+            Some(FoundEntry::Prepared(_)) => Self::align_prepared_hit(widths, frame, align),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn cached_drawn(
+        &mut self,
+        key: &TextKey,
+        frame: TextFrame,
+        align: TextAlign,
+    ) -> Option<Rc<PreparedTextLayout>> {
+        self.drawn.get(key, frame, align)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn align_compact_hit(widths: &mut Widths, frame: TextFrame, align: TextAlign) -> Cached {
+        let target = (frame.min_width, frame.max_width);
+        let (aligned, changed) = match widths.find_ref(frame) {
+            Some(FoundEntry::Compact(body)) => {
+                let aligned = body.aligned_at(target, align);
+                let changed = !aligned.ptr_eq(body);
+                (aligned, changed)
+            }
+            _ => unreachable!("align_compact_hit called for a matched compact entry"),
+        };
+        if changed {
+            let wrap = aligned.wrap_width(target.0, target.1);
+            widths.push_front(StoredEntry::Compact {
+                wrap,
+                body: CachedBody::new(aligned.clone()),
+            });
+        }
+        Cached::Compact(aligned)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn align_prepared_hit(widths: &mut Widths, frame: TextFrame, align: TextAlign) -> Cached {
+        let target = (frame.min_width, frame.max_width);
+        let Some(FoundEntry::Prepared(held)) = widths.find_ref(frame) else {
+            unreachable!("align_prepared_hit called for a matched prepared entry");
+        };
+        let aligned = held.at_widths(target, align, None);
+        if !Rc::ptr_eq(&aligned, held) {
+            widths.push_front(StoredEntry::Prepared(Rc::clone(&aligned)));
+        }
+        Cached::Held(aligned)
+    }
+
+    // Decides during the initial `cached` borrow whether an absent key will be
+    // retained after layout, updating `returning` immediately so one-shot
+    // misses skip the second `LayoutCache` borrow altogether.
+    #[inline]
+    fn plan_absent_miss(
+        &mut self,
+        hash: KeyHash,
+        key: &TextKey,
+        admission: CacheAdmission,
+    ) -> Option<Miss> {
+        match admission {
+            CacheAdmission::First if self.kept.len() < self.kept.capacity() => {
+                Some(Miss::InsertAbsent(hash))
+            }
+            _ if self.headroom == MemoryHeadroom::Tight => None,
+            CacheAdmission::First | CacheAdmission::Changed => self
+                .returning
+                .seen_or_put(key.mixed_hash())
+                .then_some(Miss::InsertAbsent(hash)),
+            CacheAdmission::Drawn => {
+                if self.returning.seen_or_put(key.mixed_hash()) {
+                    Some(Miss::InsertAbsent(hash))
+                } else {
+                    Some(Miss::DrawnUnreturned)
                 }
-                Cached::Held(aligned)
             }
         }
     }
 
-    // Puts `entry`, laid out for `key` after `miss`, beside the layouts
-    // of `key` at other widths, or keeps it as `admission` says when the
-    // cache held none. Returns any layout a full cache let go for it when
-    // the cache alone held that layout.
+    // Puts `entry`, laid out for `key` after `miss`, into the slot planned by
+    // `cached`. Returns any layout a full cache let go for it when the cache
+    // alone held that layout.
     pub(super) fn keep(
         &mut self,
-        key: TextKey,
+        key: &TextKey,
         entry: &CachedEntry,
-        (miss, admission): (Miss, CacheAdmission),
+        miss: Miss,
     ) -> Option<CachedEntry> {
-        let hash = match miss {
+        match miss {
             Miss::OtherWidths(hash) => {
-                if let Some(widths) = self.kept.find_mut_hashed(hash, &key) {
+                if let Some(widths) = self.kept.find_mut_hashed(hash, key) {
                     widths.push_front(StoredEntry::from_entry(entry));
                 }
-                return None;
+                None
             }
-            Miss::Absent(hash) => hash,
-        };
-        match admission {
-            CacheAdmission::First if self.kept.len() < self.kept.capacity() => {}
-            _ if self.headroom == MemoryHeadroom::Tight => return None,
-            CacheAdmission::First | CacheAdmission::Changed | CacheAdmission::Drawn => {
-                let recent_hash = key.mixed_hash();
-                if !self.returning.contains(recent_hash) {
-                    self.returning.put(recent_hash);
-                    if admission == CacheAdmission::Drawn
-                        && let CachedEntry::Prepared(prepared) = entry
-                    {
-                        self.drawn.push(key, Rc::clone(prepared));
-                    }
-                    return None;
+            Miss::InsertAbsent(hash) => self.keep_first(hash, *key, entry),
+            Miss::DrawnUnreturned => {
+                if let CachedEntry::Prepared(prepared) = entry {
+                    self.drawn.push(*key, Rc::clone(prepared));
                 }
+                None
             }
         }
-        self.keep_first(hash, key, entry)
     }
 
     // Keeps `entry` as the one layout of `key`; returns the layout a full
@@ -422,11 +500,11 @@ impl DrawnLayouts {
     // `None`, leaving no layout of `key`, when it breaks into other lines.
     fn get(
         &mut self,
-        key: TextKey,
+        key: &TextKey,
         frame: TextFrame,
         align: TextAlign,
     ) -> Option<Rc<PreparedTextLayout>> {
-        let index = self.slots.iter().position(|slot| slot.key == key)?;
+        let index = self.slots.iter().position(|slot| slot.key == *key)?;
         let pass = self.pass;
         let slot = self.slots.get_mut(index)?;
         if !slot.prepared.holds(frame) {

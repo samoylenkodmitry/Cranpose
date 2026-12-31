@@ -44,6 +44,12 @@ impl<T> Retired<T> {
         }
     }
 
+    /// Whether the pool holds no retired items.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     /// Keeps `item` for a later take.
     pub fn retire(&mut self, item: T) {
         if self.items.len() == self.bound {

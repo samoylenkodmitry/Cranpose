@@ -5,7 +5,7 @@ use crate::Node;
 pub(super) const BOXED_SLAB: u8 = u8::MAX - 2;
 const LENT_SLAB: u8 = u8::MAX - 1;
 const EMPTY_SLAB: u8 = u8::MAX;
-const MAX_SLAB_INDEX: u32 = (1 << 24) - 1;
+pub(super) const MAX_SLAB_INDEX: u32 = (1 << 24) - 1;
 
 // One 4-byte location stored directly in `StableIndex`: top 8 bits hold the
 // slab id (`0..BOXED_SLAB`), `BOXED_SLAB`, `LENT_SLAB`, or `EMPTY_SLAB`; low
@@ -37,6 +37,13 @@ impl DenseSlot {
     pub(crate) const fn slab(slab: u8, index: u32) -> Self {
         debug_assert!(slab < BOXED_SLAB, "slab id collides with sentinel");
         assert!(index <= MAX_SLAB_INDEX, "slab slot index overflow");
+        Self(((slab as u32) << 24) | index)
+    }
+
+    #[inline]
+    pub(super) const fn slab_in_bounds(slab: u8, index: u32) -> Self {
+        debug_assert!(slab < BOXED_SLAB, "slab id collides with sentinel");
+        debug_assert!(index <= MAX_SLAB_INDEX, "slab slot index overflow");
         Self(((slab as u32) << 24) | index)
     }
 

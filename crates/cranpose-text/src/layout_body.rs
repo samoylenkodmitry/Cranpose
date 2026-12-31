@@ -16,6 +16,9 @@ use crate::{
     typeface::Typeface,
 };
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+pub(crate) mod short_ascii;
+
 const FLAG_DID_OVERFLOW_HEIGHT: u8 = 1 << 0;
 const FLAG_RTL: u8 = 1 << 1;
 const FLAG_OFF_INDENT: u8 = 1 << 2;
@@ -297,6 +300,13 @@ impl LayoutBody {
     }
 
     #[inline]
+    pub(crate) fn holds_all_finite_wrap(&self, min_width: f32) -> bool {
+        (self.flags() & (HOLD_MASK | FLAG_FOLLOWS_MAX)) == (HOLD_ALL << HOLD_SHIFT)
+            && min_width.is_finite()
+            && self.content_width.is_finite()
+    }
+
+    #[inline]
     pub(crate) fn line_width(&self) -> f32 {
         self.lines
             .extras()
@@ -566,8 +576,58 @@ impl LayoutBody {
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     #[inline]
-    pub(crate) fn set_single_face(&mut self, face: Typeface) {
-        self.first_face = Some(face);
+    pub(crate) fn new_short_ascii(
+        face: Typeface,
+        glyphs: LaidGlyphs,
+        single: crate::single_line_run::SingleLineRun,
+        meta: u16,
+        metrics: short_ascii::ShortAsciiMetrics,
+    ) -> Self {
+        Self {
+            first_face: Some(face),
+            glyphs,
+            lines: BodyLines::from_single(single, meta, crate::text_layout::next_id()),
+            glyph_reach: metrics.glyph_reach,
+            widest: metrics.widest,
+            height: metrics.height,
+            advance: metrics.advance,
+            content_width: metrics.content_width,
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn refill(&mut self, mut made: Self) {
+        let mut lines = std::mem::take(&mut self.lines);
+        lines.refill(std::mem::take(&mut made.lines), made.line_context());
+        made.lines = lines;
+        *self = made;
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn finish_short_ascii_rare(&mut self, rare: short_ascii::ShortAsciiRare) {
+        if let Some(hold) = rare.hold {
+            self.lines.extras_mut().hold = Some(hold);
+        }
+        if let Some(bold_size) = rare.synthesized_bold {
+            self.lines.extras_mut().synthesized_bold = Some(bold_size);
+        }
+        let aligned = !matches!(
+            rare.align,
+            TextAlign::Start | TextAlign::Left | TextAlign::Unspecified
+        );
+        if aligned {
+            self.align_lines(rare.wrap, rare.align);
+        }
+        if rare.ink_reach == InkReach::Glyphs {
+            crate::text_layout::update_glyph_reach(self, InkReach::Glyphs);
+        } else if aligned {
+            let (left, right) = self.lines_reach();
+            self.glyph_reach.x = left;
+            self.glyph_reach.width = right - left;
+        }
     }
 
     pub(crate) fn set_faces(&mut self, faces: SmallOneWord<Typeface>) {
@@ -697,6 +757,17 @@ impl LayoutBody {
     #[inline(never)]
     fn give_back_spilled_room(&mut self) {
         self.lines.give_back_room();
+    }
+
+    // Whether `align` places every line at its indent and the lines are
+    // already positioned at their indent, so aligning at any width is a no-op.
+    #[inline]
+    pub(crate) fn keeps_aligned_at_indent(&self, align: TextAlign) -> bool {
+        self.flags() & (FLAG_RTL | FLAG_LINES_ALIGN_APART | FLAG_OFF_INDENT) == 0
+            && matches!(
+                align,
+                TextAlign::Start | TextAlign::Left | TextAlign::Unspecified
+            )
     }
 
     // Whether `align` places every line at its indent whatever the width:

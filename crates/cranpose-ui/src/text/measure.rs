@@ -20,6 +20,7 @@ use super::{
     layout_input::{ParagraphSpans, SharedLengths, TextUnits},
     layout_options::{TextLayoutOptions, TextOverflow},
     layout_source::LayoutSource,
+    retired_strings::RetiredStrings,
     scaled_drawing::scaled_drawing,
     short_plain_interner::{SHORT_PLAIN_MAX_BYTES, ShortPlainInterner},
     style::TextStyle,
@@ -38,6 +39,7 @@ pub use super::{
         offset_for_position_wrapped, text_line_box, wrapped_line_ranges,
     },
     prepared_text_layout::PreparedTextLayout,
+    text_metrics::TextMetrics,
 };
 use crate::{density::Density, font_scale::FontScaleCurve};
 
@@ -49,19 +51,6 @@ const TEXT_INTRINSICS_CACHE_CAPACITY: usize = 1024;
 const RETIRED_LAYOUTS: usize = 4096;
 const RETIRED_STRINGS: usize = 4096;
 const SCALE_DOWN_SEARCH_STEPS: usize = 14;
-
-/// Size of a laid-out text. Distances are in logical pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TextMetrics {
-    /// The paragraph's width, within the widths it was laid out between.
-    pub width: f32,
-    /// Height of all lines together.
-    pub height: f32,
-    /// The distance from the first line's baseline down to the next line's.
-    pub line_height: f32,
-    /// Number of lines, at least the minimum the options ask for.
-    pub line_count: usize,
-}
 
 enum SingleLayoutOp<'a> {
     New(Option<&'a TextLayout>),
@@ -89,7 +78,8 @@ pub(crate) struct TextService {
     // The layout bodies of texts that changed: a body whose lines no scene or
     // packet holds any more takes a new text in its storage.
     retired: RefCell<Retired<CachedBody>>,
-    retired_strings: RefCell<Retired<Arc<RenderString>>>,
+    has_retired_bodies: Cell<bool>,
+    retired_strings: RetiredStrings,
     // Short plain strings seen during initial node creation, shared across
     // repeated sibling texts without pinning steady-state dynamic updates.
     plain_strings: RefCell<ShortPlainInterner>,
@@ -107,7 +97,8 @@ impl TextService {
                 TEXT_INTRINSICS_CACHE_CAPACITY,
             )),
             retired: RefCell::new(Retired::new(RETIRED_LAYOUTS)),
-            retired_strings: RefCell::new(Retired::new(RETIRED_STRINGS)),
+            has_retired_bodies: Cell::new(false),
+            retired_strings: RetiredStrings::new(RETIRED_STRINGS),
             plain_strings: RefCell::new(ShortPlainInterner::new()),
         }
     }
@@ -170,26 +161,33 @@ impl TextService {
         form: LayoutForm,
     ) -> PreparedLayout {
         let style = source.style();
-        let key = TextKey::of_render_string(
+        let key = TextKey::of_normalized_render_string(
             source.render_string(),
             source.style_hash(),
             frame.options,
             units,
         );
-        let cached = key.map(|key| {
-            let cached = self
+        let missed = if let Some(key) = key.as_ref() {
+            match self
                 .layouts
                 .borrow_mut()
-                .cached(key, frame, (style, admission));
-            (key, cached)
-        });
-        let missed = match cached {
-            Some((_, Cached::Compact(body))) => return PreparedLayout::Compact(body),
-            Some((_, Cached::Held(prepared))) => return PreparedLayout::Prepared(prepared),
-            Some((key, Cached::Missed(miss))) => Some((key, miss)),
-            None => None,
+                .cached(key, frame, (style, admission))
+            {
+                Cached::Compact(body) => return PreparedLayout::Compact(body),
+                Cached::Held(prepared) => return PreparedLayout::Prepared(prepared),
+                Cached::Missed(Some(miss)) => Some((key, miss)),
+                Cached::Missed(None) => None,
+            }
+        } else {
+            None
         };
         self.prepare_missed(source, frame, (units, admission), missed, form)
+    }
+
+    fn is_compact_frame(form: LayoutForm, admission: CacheAdmission, frame: TextFrame) -> bool {
+        form == LayoutForm::Compact
+            && admission != CacheAdmission::Drawn
+            && frame.max_height.to_bits() == f32::INFINITY.to_bits()
     }
 
     // Lays out `source` the cache did not hold and keeps it as `missed`
@@ -201,75 +199,133 @@ impl TextService {
         source: LayoutSource<'_>,
         frame: TextFrame,
         (units, admission): (TextUnits, CacheAdmission),
-        missed: Option<(TextKey, Miss)>,
+        missed: Option<(&TextKey, Miss)>,
         form: LayoutForm,
     ) -> PreparedLayout {
         let render = source.render_string();
-        let entry = if let Some(min_font_size_sp) =
-            frame.options.overflow.scale_down_min_font_size_sp()
+        if Self::is_compact_frame(form, admission, frame)
+            && !matches!(frame.options.overflow, TextOverflow::ScaleDown { .. })
+            && (render.is_plain_text()
+                || (render.paragraph_styles().is_empty() && render.placeholders().is_empty()))
         {
-            let annotated = source.annotated();
-            CachedEntry::Prepared(Rc::new(self.lay_out_scaled_down(
-                &annotated,
-                source.shared_style(),
+            let (wrap, body) = self.layout_single_compact_or_retired(
+                render,
+                source.style(),
                 frame,
                 (units, source.shaped()),
-                min_font_size_sp,
-            )))
-        } else {
-            let is_multi_paragraph =
-                !render.paragraph_styles().is_empty() || !render.placeholders().is_empty();
-            let layout = if is_multi_paragraph {
-                let annotated = source.annotated();
-                self.layout(&annotated, source.style(), frame, (units, source.shaped()))
+            );
+            let Some((key, miss)) = missed else {
+                return PreparedLayout::Compact(body);
+            };
+            let entry = CachedEntry::Compact { wrap, body };
+            self.keep_missed_entry(key, miss, &entry);
+            return entry.into_prepared_layout();
+        }
+        self.prepare_missed_general(source, frame, (units, admission), missed, form)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn prepare_missed_general(
+        &self,
+        source: LayoutSource<'_>,
+        frame: TextFrame,
+        (units, admission): (TextUnits, CacheAdmission),
+        missed: Option<(&TextKey, Miss)>,
+        form: LayoutForm,
+    ) -> PreparedLayout {
+        let render = source.render_string();
+        let entry =
+            if let Some(min_font_size_sp) = frame.options.overflow.scale_down_min_font_size_sp() {
+                CachedEntry::Prepared(Rc::new(self.lay_out_scaled_down(
+                    &source.annotated(),
+                    source.shared_style(),
+                    frame,
+                    (units, source.shaped()),
+                    min_font_size_sp,
+                )))
             } else {
-                self.lay_out_retired_body(render, source.style(), frame, (units, source.shaped()))
-                    .unwrap_or_else(|| {
-                        self.layout_single_paragraph(
+                let layout =
+                    if !render.paragraph_styles().is_empty() || !render.placeholders().is_empty() {
+                        self.layout(
+                            &source.annotated(),
+                            source.style(),
+                            frame,
+                            (units, source.shaped()),
+                        )
+                    } else if source.shaped().is_none()
+                        && self.has_retired_bodies.get()
+                        && let Some(layout) =
+                            self.lay_out_retired_body(render, source.style(), frame, units)
+                    {
+                        layout
+                    } else {
+                        self.layout_single_paragraph_new(
                             render,
                             source.style(),
                             frame,
                             units,
-                            SingleLayoutOp::New(source.shaped()),
+                            source.shaped(),
                         )
-                        .expect("SingleLayoutOp::New returns a layout")
-                    })
+                    };
+                if Self::is_compact_frame(form, admission, frame) {
+                    let (wrap, body) = layout.into_body_with_wrap();
+                    CachedEntry::Compact { wrap, body }
+                } else {
+                    CachedEntry::Prepared(Rc::new(PreparedTextLayout::new(
+                        source.shared_render_string(),
+                        source.shared_style(),
+                        layout,
+                        frame,
+                    )))
+                }
             };
-            if form == LayoutForm::Compact
-                && admission != CacheAdmission::Drawn
-                && frame.max_height.to_bits() == f32::INFINITY.to_bits()
-            {
-                let (wrap, body) = layout.into_body_with_wrap();
-                CachedEntry::Compact { wrap, body }
-            } else {
-                CachedEntry::Prepared(Rc::new(PreparedTextLayout::new(
-                    source.shared_render_string(),
-                    source.shared_style(),
-                    layout,
-                    frame,
-                )))
-            }
-        };
-        self.keep_missed_entry(missed, &entry, admission);
-        match entry {
-            CachedEntry::Compact { body, .. } => PreparedLayout::Compact(body),
-            CachedEntry::Prepared(prepared) => PreparedLayout::Prepared(prepared),
+        if let Some((key, miss)) = missed {
+            self.keep_missed_entry(key, miss, &entry);
         }
+        entry.into_prepared_layout()
     }
 
-    fn keep_missed_entry(
+    #[inline]
+    fn layout_single_compact_or_retired(
         &self,
-        missed: Option<(TextKey, Miss)>,
-        entry: &CachedEntry,
-        admission: CacheAdmission,
-    ) {
-        let Some((key, miss)) = missed else {
-            return;
-        };
-        let evicted = self
-            .layouts
-            .borrow_mut()
-            .keep(key, entry, (miss, admission));
+        render: &RenderString,
+        style: &TextStyle,
+        frame: TextFrame,
+        (units, shaped): (TextUnits, Option<&TextLayout>),
+    ) -> (f32, TextLayoutBody) {
+        if shaped.is_none()
+            && self.has_retired_bodies.get()
+            && let Some(layout) = self.lay_out_retired_body(render, style, frame, units)
+        {
+            return layout.into_body_with_wrap();
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        if shaped.is_none()
+            && let Some(compact) = super::short_ascii::try_layout_compact(
+                &self.layouter,
+                &self.fonts,
+                (render, style),
+                frame,
+                (units, self.static_advances.get()),
+            )
+        {
+            return compact;
+        }
+        self.layout_single_paragraph_general(
+            render,
+            style,
+            frame,
+            units,
+            SingleLayoutOp::New(shaped),
+        )
+        .expect("SingleLayoutOp::New returns a layout")
+        .into_body_with_wrap()
+    }
+
+    #[inline(never)]
+    fn keep_missed_entry(&self, key: &TextKey, miss: Miss, entry: &CachedEntry) {
+        let evicted = self.layouts.borrow_mut().keep(key, entry, miss);
         if let Some(evicted) = evicted {
             self.retire_evicted(evicted);
         }
@@ -277,12 +333,14 @@ impl TextService {
 
     // Retires only the replaced string when the cache held no layout.
     pub(crate) fn retire_render(&self, text: Arc<RenderString>) {
-        self.retired_strings.borrow_mut().retire_render_string(text);
+        self.retired_strings.retire(text);
     }
 
     // Retires an uncached compact `TextLayoutBody` without retiring its text.
     pub(crate) fn retire_body_only(&self, body: TextLayoutBody) {
-        self.retired.borrow_mut().retire_layout(body);
+        let mut retired = self.retired.borrow_mut();
+        retired.retire_layout(body);
+        self.has_retired_bodies.set(!retired.is_empty());
     }
 
     // Retires an uncached compact `TextLayoutBody` and its replaced string for
@@ -295,9 +353,7 @@ impl TextService {
     // Retires a plain string from a dropped `TextModifierNode` whose layout
     // lives in `LayoutCache` (without panicking if already borrowed on teardown).
     pub(crate) fn try_retire_render(&self, text: Arc<RenderString>) {
-        if let Ok(mut strings) = self.retired_strings.try_borrow_mut() {
-            strings.retire_render_string(text);
-        }
+        self.retired_strings.try_retire(text);
     }
 
     // Retires one `Rc<PreparedTextLayout>` from a node's multi-width cache,
@@ -310,9 +366,7 @@ impl TextService {
         match Rc::try_unwrap(layout) {
             Ok(mut free) => {
                 free.take_text();
-                self.retired
-                    .borrow_mut()
-                    .retire_layout(free.layout.into_body());
+                self.retire_body_only(free.layout.into_body());
                 false
             }
             Err(shared) => text.is_some_and(|text| Arc::ptr_eq(&shared.text, text)),
@@ -328,7 +382,7 @@ impl TextService {
         match entry {
             CachedEntry::Compact { body, .. } => {
                 if !body.shares_lines() {
-                    self.retired.borrow_mut().retire_layout(body);
+                    self.retire_body_only(body);
                 }
             }
             CachedEntry::Prepared(layout) => {
@@ -337,12 +391,10 @@ impl TextService {
                 };
                 let mut text = free.take_text();
                 if Arc::get_mut(&mut text).is_some() {
-                    self.retired_strings.borrow_mut().retire_render_string(text);
+                    self.retire_render(text);
                 }
                 if !free.layout.shares_lines() {
-                    self.retired
-                        .borrow_mut()
-                        .retire_layout(free.layout.into_body());
+                    self.retire_body_only(free.layout.into_body());
                 }
             }
         }
@@ -350,17 +402,18 @@ impl TextService {
 
     // A plain string of `text`, in the room of a retired one nothing holds.
     pub(crate) fn plain_text(&self, text: &str) -> AnnotatedString {
-        self.retired_strings.borrow_mut().plain(text)
+        self.retired_strings.plain(text)
     }
 
+    #[inline]
     fn plain_hashed(&self, text: HashedPlainStr<'_>) -> AnnotatedString {
-        self.retired_strings.borrow_mut().plain_hashed(text)
+        self.retired_strings.plain_hashed(text)
     }
 
     // `plain_text` of a string the caller gives up, which keeps its own room
     // when no retired one is free.
     pub(crate) fn plain_string(&self, text: String) -> AnnotatedString {
-        self.retired_strings.borrow_mut().plain_owned(text)
+        self.retired_strings.plain_owned(text)
     }
 
     // Shares short plain strings across initial text nodes that show equal text.
@@ -370,32 +423,58 @@ impl TextService {
             .intern(text, |hashed| self.plain_hashed(hashed))
     }
 
-    pub(crate) fn plain_string_initial(&self, text: String) -> AnnotatedString {
-        if !text.is_empty()
-            && text.len() <= SHORT_PLAIN_MAX_BYTES
-            && text.is_ascii()
-            && !text.as_bytes().contains(&0)
+    pub(crate) fn plain_string_initial(&self, mut text: String) -> AnnotatedString {
+        let bytes = text.as_bytes();
+        if !bytes.is_empty()
+            && bytes.len() <= SHORT_PLAIN_MAX_BYTES
+            && bytes.iter().all(|&b| b.wrapping_sub(1) < 0x7F)
         {
             return self.plain_text_initial(&text);
+        }
+        if text.capacity() - text.len() > crate::widgets::text::SPARE_ROOM_KEPT {
+            text.shrink_to_fit();
         }
         self.plain_string(text)
     }
 
     // Reuses a retired unshared `TextLayoutBody` in place for a changed text,
     // with zero `Rc<PreparedTextLayout>` or line/glyph buffer allocation.
+    #[cold]
+    #[inline(never)]
     fn lay_out_retired_body(
         &self,
         text: &RenderString,
         style: &TextStyle,
         frame: TextFrame,
-        (units, shaped): (TextUnits, Option<&TextLayout>),
+        units: TextUnits,
     ) -> Option<TextLayout> {
-        if shaped.is_some() {
-            return None;
-        }
-        let spare = self.retired.borrow_mut().free_layout()?;
+        let spare = {
+            let mut retired = self.retired.borrow_mut();
+            let spare = retired.free_layout();
+            self.has_retired_bodies.set(!retired.is_empty());
+            spare?
+        };
         let mut layout = TextLayout::from_owned_body(spare);
-        self.layout_single_paragraph(text, style, frame, units, SingleLayoutOp::Into(&mut layout));
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        let hit_short = super::short_ascii::try_layout_into(
+            &self.layouter,
+            &self.fonts,
+            (text, style),
+            frame,
+            (units, self.static_advances.get()),
+            &mut layout,
+        );
+        #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
+        let hit_short = false;
+        if !hit_short {
+            let _: Option<TextLayout> = self.layout_single_paragraph_general(
+                text,
+                style,
+                frame,
+                units,
+                SingleLayoutOp::Into(&mut layout),
+            );
+        }
         Some(layout)
     }
 
@@ -473,17 +552,36 @@ impl TextService {
                 paragraphs.layout(input, layouter, fonts)
             });
         }
-        self.layout_single_paragraph(
-            text.render_string(),
-            style,
-            frame,
-            units,
-            SingleLayoutOp::New(shaped),
-        )
-        .expect("SingleLayoutOp::New returns a layout")
+        self.layout_single_paragraph_new(text.render_string(), style, frame, units, shaped)
     }
 
-    fn layout_single_paragraph(
+    #[inline]
+    fn layout_single_paragraph_new(
+        &self,
+        text: &RenderString,
+        style: &TextStyle,
+        frame: TextFrame,
+        units: TextUnits,
+        shaped: Option<&TextLayout>,
+    ) -> TextLayout {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        if shaped.is_none()
+            && let Some(layout) = super::short_ascii::try_layout_new(
+                &self.layouter,
+                &self.fonts,
+                (text, style),
+                frame,
+                (units, self.static_advances.get()),
+            )
+        {
+            return layout;
+        }
+        self.layout_single_paragraph_general(text, style, frame, units, SingleLayoutOp::New(shaped))
+            .expect("SingleLayoutOp::New returns a layout")
+    }
+
+    #[inline(never)]
+    fn layout_single_paragraph_general(
         &self,
         text: &RenderString,
         style: &TextStyle,
@@ -491,48 +589,6 @@ impl TextService {
         units: TextUnits,
         op: SingleLayoutOp<'_>,
     ) -> Option<TextLayout> {
-        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-        let op = match op {
-            SingleLayoutOp::New(None) => {
-                if let Some(req) = super::short_ascii::try_request(
-                    text,
-                    style,
-                    frame,
-                    units,
-                    self.static_advances.get(),
-                ) {
-                    let fonts = self.fonts.borrow();
-                    if let Some(layout) = self
-                        .layouter
-                        .borrow_mut()
-                        .try_layout_short_plain_ascii(&req, &fonts)
-                    {
-                        return Some(layout);
-                    }
-                }
-                SingleLayoutOp::New(None)
-            }
-            SingleLayoutOp::Into(layout) => {
-                if let Some(req) = super::short_ascii::try_request(
-                    text,
-                    style,
-                    frame,
-                    units,
-                    self.static_advances.get(),
-                ) {
-                    let fonts = self.fonts.borrow();
-                    if self
-                        .layouter
-                        .borrow_mut()
-                        .try_layout_short_plain_ascii_into(&req, &fonts, layout)
-                    {
-                        return None;
-                    }
-                }
-                SingleLayoutOp::Into(layout)
-            }
-            SingleLayoutOp::New(Some(shaped)) => SingleLayoutOp::New(Some(shaped)),
-        };
         self.with_input(
             text,
             style,
@@ -718,8 +774,12 @@ impl TextService {
         }
         self.layouts.borrow_mut().give_back(aged);
         self.intrinsics.borrow_mut().begin_pass(idle_passes, drop);
-        self.retired.borrow_mut().begin_pass(idle_passes);
-        self.retired_strings.borrow_mut().begin_pass(idle_passes);
+        {
+            let mut retired = self.retired.borrow_mut();
+            retired.begin_pass(idle_passes);
+            self.has_retired_bodies.set(!retired.is_empty());
+        }
+        self.retired_strings.begin_pass(idle_passes);
         self.plain_strings.borrow_mut().begin_pass();
         self.layouter.borrow_mut().begin_pass(headroom);
     }
@@ -729,7 +789,8 @@ impl TextService {
     // rest.
     pub(crate) fn trim(&self) {
         self.retired.borrow_mut().clear();
-        self.retired_strings.borrow_mut().clear();
+        self.has_retired_bodies.set(false);
+        self.retired_strings.clear();
         self.plain_strings.borrow_mut().clear();
         self.layouts.borrow_mut().rest();
         let mut layouter = self.layouter.borrow_mut();
@@ -887,24 +948,26 @@ pub(crate) fn prepare_shared(
 }
 
 // Like `prepare_shared`, returning a compact `TextLayoutBody` whenever the
-// frame needs no `PreparedTextLayout` wrapper allocation.
-pub(crate) fn prepare_shared_compact(
+// frame needs no `PreparedTextLayout` wrapper allocation, using an already
+// borrowed `AppContext`.
+pub(crate) fn prepare_shared_compact_in(
+    context: &crate::render_state::AppContext,
     text: &SharedText<'_>,
     frame: TextFrame,
     admission: CacheAdmission,
 ) -> PreparedLayout {
-    crate::render_state::with_text_service_and_host_density(|service, (scale, curve)| {
-        let units = TextUnits {
-            density: Density::with_curve(scale, curve),
-            factor: 1.0,
-        };
-        service.prepare_layout(
-            LayoutSource::Shared { text, shaped: None },
-            frame,
-            (units, admission),
-            LayoutForm::Compact,
-        )
-    })
+    context.text.pay_owed_pass();
+    let (scale, curve) = context.host_density_and_curve();
+    let units = TextUnits {
+        density: Density::with_curve(scale, curve),
+        factor: 1.0,
+    };
+    context.text.prepare_layout(
+        LayoutSource::Shared { text, shaped: None },
+        frame,
+        (units, admission),
+        LayoutForm::Compact,
+    )
 }
 
 /// The byte offset of the caret nearest to the point (`x`, `y`) of `text`

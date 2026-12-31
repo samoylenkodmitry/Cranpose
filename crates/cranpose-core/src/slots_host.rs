@@ -655,6 +655,19 @@ impl SlotsHost {
     }
 
     #[inline]
+    pub(crate) fn record_new_node_with_parent(
+        &self,
+        id: crate::NodeId,
+        generation: u32,
+        parent_id: Option<crate::NodeId>,
+        source: crate::Key,
+    ) -> Option<Box<slot::NodeSlotUpdate>> {
+        let mut inner = self.inner.borrow_mut();
+        let mut session = inner.write_session();
+        session.record_new_node_with_parent(id, generation, parent_id, source)
+    }
+
+    #[inline]
     pub(crate) fn with_write_session<R>(
         &self,
         f: impl FnOnce(&mut slot::SlotWriteSession<'_>) -> R,

@@ -80,6 +80,25 @@ impl SlotTable {
         nodes_delta: u32,
     ) {
         let group = &mut self.groups[group_index];
+        if let Some(next_len) = group.subtree_len.checked_add(groups_delta)
+            && let Some(next_nodes) = group.subtree_node_count.checked_add(nodes_delta)
+        {
+            group.subtree_len = next_len;
+            group.subtree_node_count = next_nodes;
+            return;
+        }
+        self.add_group_span_deltas_overflow(group_index, groups_delta, nodes_delta);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn add_group_span_deltas_overflow(
+        &mut self,
+        group_index: usize,
+        groups_delta: u32,
+        nodes_delta: u32,
+    ) {
+        let group = &mut self.groups[group_index];
         if groups_delta != 0 {
             group.subtree_len = super::super::checked_u32_delta(
                 group.subtree_len,
@@ -461,6 +480,17 @@ impl SlotWriteSession<'_> {
         {
             return started;
         }
+        self.begin_group_slow(key, restored, parent_node)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn begin_group_slow(
+        &mut self,
+        key: GroupKey,
+        restored: Option<Box<DetachedSubtree>>,
+        parent_node: Option<NodeId>,
+    ) -> GroupStart<ActiveGroupId> {
         self.discard_stale_group_frames();
         let cursor = ChildCursor::new(
             self.state.current_parent_anchor(),
@@ -518,7 +548,8 @@ impl SlotWriteSession<'_> {
             return None;
         }
         let groups_len = self.table.groups.len();
-        let (parent_index, parent_anchor, cursor) = match self.state.group_stack.last() {
+        let (parent_index, parent_anchor, cursor, next_depth) = match self.state.group_stack.last()
+        {
             Some(frame) => {
                 let parent = self.table.groups.get(frame.group_index)?;
                 if parent.anchor != frame.group_anchor {
@@ -529,9 +560,19 @@ impl SlotWriteSession<'_> {
                 if cursor > parent_end {
                     return None;
                 }
-                (Some(frame.group_index), frame.group_anchor, cursor)
+                (
+                    Some(frame.group_index),
+                    frame.group_anchor,
+                    cursor,
+                    parent.checked_next_depth(),
+                )
             }
-            None => (None, AnchorId::INVALID, self.state.root.next_child_index),
+            None => (
+                None,
+                AnchorId::INVALID,
+                self.state.root.next_child_index,
+                Some(0),
+            ),
         };
         let (anchor, group_index, generation, payload_len, node_len, scope, kind) = if cursor
             == groups_len
@@ -539,10 +580,7 @@ impl SlotWriteSession<'_> {
             if !self.table.anchors.can_allocate() {
                 return None;
             }
-            let depth = match parent_index {
-                Some(idx) => self.table.groups[idx].checked_next_depth()?,
-                None => 0,
-            };
+            let depth = next_depth?;
             self.state.consume_group_key(&key);
             let (anchor, insert_index, generation) =
                 self.table
@@ -604,8 +642,18 @@ impl SlotWriteSession<'_> {
             log::error!("slot writer end_group ignored stale group frame anchor {group_anchor:?}");
             return;
         };
-        if (pending_groups | pending_nodes) != 0 {
-            if let Some(parent) = self.state.group_stack.last_mut() {
+        let group = &self.table.groups[group_index];
+        let subtree_len = group.subtree_len as usize;
+        let parent_anchor = group.parent_anchor;
+        let subtree_end = match group_index
+            .checked_add(subtree_len)
+            .filter(|&end| end <= self.table.groups.len())
+        {
+            Some(end) => end,
+            None => self.group_subtree_end(group_index, "group end cursor advance"),
+        };
+        if let Some(parent) = self.state.group_stack.last_mut() {
+            if (pending_groups | pending_nodes) != 0 {
                 if let Some(parent_index) = self
                     .table
                     .open_group_index(parent.group_anchor, parent.group_index)
@@ -618,27 +666,26 @@ impl SlotWriteSession<'_> {
                     parent.pending_ancestor_nodes =
                         parent.pending_ancestor_nodes.saturating_add(pending_nodes);
                 } else {
-                    let parent_anchor = self.table.groups[group_index].parent_anchor;
                     self.table.adjust_ancestor_group_spans(
                         parent_anchor,
                         i64::from(pending_groups),
                         i64::from(pending_nodes),
                     );
                 }
-            } else {
-                let parent_anchor = self.table.groups[group_index].parent_anchor;
+            }
+            parent.next_child_index = subtree_end;
+            parent.ended_children = parent.ended_children.saturating_add(1);
+        } else {
+            if (pending_groups | pending_nodes) != 0 {
                 self.table.adjust_ancestor_group_spans(
                     parent_anchor,
                     i64::from(pending_groups),
                     i64::from(pending_nodes),
                 );
-                self.state.has_pending_ancestor_spans = false;
             }
-        } else if self.state.group_stack.is_empty() {
             self.state.has_pending_ancestor_spans = false;
+            self.state.root.next_child_index = subtree_end;
         }
-        let subtree_end = self.group_subtree_end(group_index, "group end cursor advance");
-        self.state.advance_parent_after_child(subtree_end);
     }
 
     pub(crate) fn skip_group(&mut self) {

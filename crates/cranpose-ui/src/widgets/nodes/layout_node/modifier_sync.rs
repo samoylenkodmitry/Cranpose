@@ -131,13 +131,10 @@ impl LayoutNode {
         parts: &mut Rc<crate::widgets::nodes::LayoutParts>,
         sync: impl FnOnce(&mut crate::layout::LayoutRuntimeState) -> bool,
     ) {
-        let synced = if let Some(unique) = Rc::get_mut(parts) {
-            sync(unique.runtime_state_mut())
-        } else {
-            sync(&mut parts.runtime_state().borrow_mut())
-        };
-        if synced {
-            parts.cache().clear_modifier_dirty();
+        if let Some(unique) = Rc::get_mut(parts)
+            && sync(unique.runtime_state_mut())
+        {
+            unique.cache().clear_modifier_dirty();
         }
     }
 
@@ -164,7 +161,7 @@ impl LayoutNode {
                 if !caps.contains(NodeCapabilities::LAYOUT) {
                     state.sync_fresh_empty(revision, density_id)
                 } else {
-                    state.sync_fresh_packed(packed, direction, revision, density_id)
+                    state.sync_fresh_packed(&packed, direction, revision, density_id)
                 }
             });
         }
@@ -179,22 +176,18 @@ impl LayoutNode {
 
     pub(crate) fn fill_fresh_text_node(
         &mut self,
-        text: crate::text::AnnotatedString,
+        text: crate::widgets::StaticText,
         style: crate::text::SharedTextStyle,
         options: crate::text::TextLayoutOptions,
-        density: crate::density::Density,
     ) {
         let density_id = self.density_id;
         let handle = self
             .modifier_chain
-            .init_fresh_text_node(text, style, options, density, density_id);
+            .init_fresh_text_node(text, style, options, density_id);
         self.mark_modifier_slices_dirty();
         #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
         if let Some(handle) = handle {
-            let revision = self
-                .modifier_chain
-                .revision()
-                .map_or(0, std::num::NonZeroU32::get);
+            let revision = std::num::NonZeroU32::MIN.get();
             Self::sync_parts_fresh(&mut self.parts, |state| {
                 state.sync_fresh_text_slab(handle, revision, density_id)
             });
@@ -203,10 +196,29 @@ impl LayoutNode {
         let _ = handle;
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(crate) fn fill_fresh_empty(&mut self) {
+        if self.id.get().is_some()
+            || cranpose_core::Node::is_virtual(self)
+            || self.is_window_root()
+            || !self.modifier_chain.chain().is_empty()
+            || self.modifier_chain.chain().is_attached()
+        {
+            return;
+        }
+        let revision = self.modifier_chain.ensure_fresh_revision();
+        let density_id = self.density_id;
+        Self::sync_parts_fresh(&mut self.parts, |state| {
+            state.sync_fresh_empty(revision, density_id)
+        });
+    }
+
     // Eagerly syncs a freshly filled node's coordinator chain while its
     // modifier chain and parts are already in L1, letting fresh leaves take
     // the direct-`LayoutParts` path on their first measure pass.
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[cold]
+    #[inline(never)]
     pub(crate) fn sync_fresh_coordinator_chain(&mut self) {
         if !self.parts.cache().modifier_dirty()
             || self.is_window_root()

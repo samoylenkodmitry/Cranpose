@@ -19,7 +19,7 @@ impl TextFrame {
             min_width: 0.0,
             max_width: f32::INFINITY,
             max_height: f32::INFINITY,
-            options,
+            options: options.normalized(),
         }
     }
 
@@ -50,6 +50,7 @@ impl TextFrame {
     // draws its text at, and its height for a text that scales down. A node
     // not laid out yet has no width, and no limit.
     pub(crate) fn drawn(size: Size, options: TextLayoutOptions) -> Self {
+        let options = options.normalized();
         if is_finite_positive(size.width) {
             Self {
                 min_width: size.width,

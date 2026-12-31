@@ -303,6 +303,17 @@ fn can_pair_lines_and_runs(lines: &[LayoutLine], runs: &[LineRun]) -> bool {
 }
 
 impl BodyLines {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn from_single(single: SingleLineRun, meta: u16, id: u32) -> Self {
+        Self::Single {
+            cache_refs: AtomicU8::new(0),
+            meta,
+            id,
+            single,
+        }
+    }
+
     #[inline]
     pub(crate) fn increment_cache_refs(&self) {
         body_cache_refs!(self).fetch_add(1, Ordering::Relaxed);
@@ -486,8 +497,24 @@ impl BodyLines {
     pub(crate) fn baselines(&self) -> (f32, f32) {
         match self {
             Self::Single { single, .. } => (single.baseline, single.baseline),
-            _ => (self.baseline(0), self.baseline(self.len() - 1)),
+            _ => self.baselines_non_single(),
         }
+    }
+
+    // Whether this holds an inline `Single` line together with its first and
+    // last baselines in one discriminant match.
+    #[inline]
+    pub(crate) fn single_and_baselines(&self) -> (bool, (f32, f32)) {
+        match self {
+            Self::Single { single, .. } => (true, (single.baseline, single.baseline)),
+            _ => (false, self.baselines_non_single()),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn baselines_non_single(&self) -> (f32, f32) {
+        (self.baseline(0), self.baseline(self.len() - 1))
     }
 
     #[inline]
@@ -653,6 +680,30 @@ impl BodyLines {
             id,
             single,
         };
+    }
+
+    // Takes the lines of a body made anew. One line goes into the box that a
+    // used body holds for a few, so texts that change between one line and more
+    // allocate no box again.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn refill(&mut self, made: Self, ctx: SingleLineContext) {
+        self.assert_unshared_cache_refs();
+        if let (
+            Self::Small { small, .. },
+            Self::Single {
+                meta, id, single, ..
+            },
+        ) = (&mut *self, &made)
+        {
+            store_single_small(small, *single, ctx);
+            small.extras = LayoutBodyExtras::default();
+            let (meta, id) = (*meta, *id);
+            self.set_meta(meta);
+            self.set_id(id);
+        } else {
+            *self = made;
+        }
     }
 
     pub(crate) fn store(&mut self, lines: &[LayoutLine], runs: &[LineRun], ctx: SingleLineContext) {

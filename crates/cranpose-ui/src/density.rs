@@ -153,7 +153,7 @@ impl Density {
 
 impl Default for Density {
     fn default() -> Self {
-        Self::new(1.0, 1.0)
+        Self::DEFAULT
     }
 }
 

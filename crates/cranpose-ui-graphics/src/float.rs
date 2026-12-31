@@ -26,7 +26,7 @@ pub fn at_most(value: f32, ceiling: f32) -> f32 {
 /// `value.clamp(low, high)` for bounds that are not NaN with
 /// `low <= high`: a NaN `value` stays NaN, as `f32::clamp` keeps it.
 #[inline(always)]
-pub(crate) fn within(value: f32, low: f32, high: f32) -> f32 {
+pub fn within(value: f32, low: f32, high: f32) -> f32 {
     if value < low {
         low
     } else if value > high {
@@ -46,11 +46,11 @@ pub fn all_finite<const N: usize>(values: [f32; N]) -> bool {
 /// Whether `value` is more than zero and finite, as a scale, a density or a
 /// text size has to be. False for NaN.
 ///
-/// The compiler turns `value.is_finite() && value > 0.0` into a test of the
-/// float's class: 20 instructions on AArch64, where these two compares take 6.
+/// Uses one unsigned range test on the IEEE-754 bit pattern (`0x0000_0001..=
+/// 0x7F7F_FFFF`), avoiding float comparisons and FPSCR stalls on every target.
 #[inline]
 pub const fn is_finite_positive(value: f32) -> bool {
-    value > 0.0 && value <= f32::MAX
+    value.to_bits().wrapping_sub(1) < 0x7F7F_FFFF
 }
 
 // Whether every coordinate is finite, as `all_finite` tells.

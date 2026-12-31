@@ -184,7 +184,7 @@ impl LayoutBuilderState {
                 }
             }
         }
-        self.measure_changed_layout_parts(node_id, parts, constraints)
+        self.measure_changed_layout_parts_node(node_id, parts, constraints)
     }
 
     pub(super) fn read_child_parent_data(

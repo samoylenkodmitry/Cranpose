@@ -162,6 +162,14 @@ pub trait ApplierHost {
 
     /// Compacts internal storage after commands have been applied.
     fn compact(&self) {}
+
+    /// Returns the shared concrete [`MemoryApplier`](crate::MemoryApplier) host
+    /// when this host owns one directly.
+    fn memory_applier_host(
+        self: Rc<Self>,
+    ) -> Option<Rc<ConcreteApplierHost<crate::MemoryApplier>>> {
+        None
+    }
 }
 
 /// An [`ApplierHost`] that stores one applier of the concrete type `A`.
@@ -266,6 +274,14 @@ impl<A: Applier + 'static> ApplierHost for ConcreteApplierHost<A> {
 
     fn compact(&self) {
         self.borrow_typed().compact();
+    }
+
+    fn memory_applier_host(
+        self: Rc<Self>,
+    ) -> Option<Rc<ConcreteApplierHost<crate::MemoryApplier>>> {
+        let any: Rc<dyn std::any::Any> = self;
+        any.downcast::<ConcreteApplierHost<crate::MemoryApplier>>()
+            .ok()
     }
 }
 
@@ -395,6 +411,13 @@ impl<A: Applier + 'static> ApplierHost for ApplierHandle<A> {
     #[inline]
     fn compact(&self) {
         self.host.compact();
+    }
+
+    #[inline]
+    fn memory_applier_host(
+        self: Rc<Self>,
+    ) -> Option<Rc<ConcreteApplierHost<crate::MemoryApplier>>> {
+        Rc::clone(&self.host).memory_applier_host()
     }
 }
 

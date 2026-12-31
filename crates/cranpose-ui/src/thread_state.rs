@@ -28,6 +28,7 @@ type IconPaths = Vec<(&'static str, Option<Rc<VectorPath>>)>;
 
 pub(crate) struct ThreadCells {
     pub(crate) current_draw_node: Cell<Option<NodeId>>,
+    pub(crate) has_selection_registrar: Cell<bool>,
     pub(crate) retrying_invalidated_layout: Cell<Option<NodeId>>,
     pub(crate) next_app_context_id: Cell<NonZeroU16>,
     pub(crate) keyboard_focus_visible: Cell<bool>,
@@ -55,12 +56,10 @@ pub(crate) struct ThreadCells {
     pub(crate) active_text_stamp: Cell<u32>,
     pub(crate) last_text_stamp: Cell<u32>,
     pub(crate) active_host_scale_epoch: Cell<u64>,
+    pub(crate) active_default_layout_env: Cell<crate::widgets::layout::LayoutEnvironment>,
     pub(crate) cached_layout_env_stack_id: Cell<u64>,
     pub(crate) cached_layout_env_static_epoch: Cell<u64>,
-    pub(crate) cached_layout_env_host_epoch: Cell<u64>,
     pub(crate) cached_layout_env: Cell<crate::widgets::layout::LayoutEnvironment>,
-    pub(crate) direct_flex_measure:
-        Cell<Option<crate::layout::modifier_chain_measure::DirectFlexMeasureFn>>,
 }
 
 const _: () = assert!(!std::mem::needs_drop::<ThreadCells>());
@@ -69,6 +68,7 @@ impl ThreadCells {
     const fn new() -> Self {
         Self {
             current_draw_node: Cell::new(None),
+            has_selection_registrar: Cell::new(false),
             retrying_invalidated_layout: Cell::new(None),
             next_app_context_id: Cell::new(NonZeroU16::MIN),
             keyboard_focus_visible: Cell::new(false),
@@ -90,11 +90,12 @@ impl ThreadCells {
             active_text_stamp: Cell::new(0),
             last_text_stamp: Cell::new(0),
             active_host_scale_epoch: Cell::new(1),
+            active_default_layout_env: Cell::new(
+                crate::widgets::layout::LayoutEnvironment::DEFAULT,
+            ),
             cached_layout_env_stack_id: Cell::new(u64::MAX),
             cached_layout_env_static_epoch: Cell::new(0),
-            cached_layout_env_host_epoch: Cell::new(0),
             cached_layout_env: Cell::new(crate::widgets::layout::LayoutEnvironment::DEFAULT),
-            direct_flex_measure: Cell::new(None),
         }
     }
 }
@@ -105,7 +106,7 @@ pub(crate) struct UiThreadState {
     /// target; `None` outside a move.
     pub(crate) left_in_focus_move:
         RefCell<Option<Vec<Rc<crate::focus_within::FocusWithinObserver>>>>,
-    pub(crate) app_context_stack: RefCell<Vec<Weak<AppContext>>>,
+    pub(crate) app_context_stack: RefCell<Vec<Rc<AppContext>>>,
     pub(crate) app_contexts: RefCell<FixedHashMap<AppContextId, Weak<AppContext>>>,
     pub(crate) active_selection: RefCell<Weak<RegistrarInner>>,
     // The press that runs belongs to the selected text, a handle or the menu.
@@ -209,6 +210,7 @@ pub(crate) fn with<R>(f: impl FnOnce(&UiThreadState) -> R) -> R {
     cranpose_core::with_or_fresh(&STATE, UiThreadState::new, f)
 }
 
+#[inline]
 pub(crate) fn try_with<R>(f: impl FnOnce(&UiThreadState) -> R) -> Option<R> {
     STATE.try_with(f).ok()
 }

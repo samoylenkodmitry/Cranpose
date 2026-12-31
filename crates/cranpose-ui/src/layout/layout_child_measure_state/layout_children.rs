@@ -2,10 +2,13 @@
 
 use std::{ops::Index, rc::Rc};
 
-use cranpose_core::NodeId;
+use cranpose_core::{NodeId, TypedNodes};
 
 use super::{DeferredParentDataDrop, LayoutChildBinding};
-use crate::{modifier::SharedParentData, widgets::nodes::LayoutParts};
+use crate::{
+    modifier::SharedParentData,
+    widgets::nodes::{LayoutNode, LayoutParts},
+};
 
 // What a node binds its children for.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -248,6 +251,67 @@ impl LayoutChildren {
         self.storage = Storage::EmptyOrMany(Some(Box::new(list)));
     }
 
+    #[inline]
+    fn write_inline_into_empty(&mut self, first: Rc<LayoutParts>, second: Option<Rc<LayoutParts>>) {
+        let prev = std::mem::replace(&mut self.storage, Storage::Inline { first, second });
+        if matches!(prev, Storage::EmptyOrMany(None)) {
+            std::mem::forget(prev);
+        }
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn fill_fresh_made(
+        &mut self,
+        parent_id: NodeId,
+        children: &[NodeId],
+        nodes: &mut TypedNodes<'_, LayoutNode>,
+    ) -> bool {
+        match *children {
+            [c0] => {
+                let Some(n0) = nodes.get(c0) else {
+                    return false;
+                };
+                if !is_fresh_plain_child(n0) {
+                    return false;
+                }
+                let first = bind_fresh_child_node(parent_id, c0, n0);
+                self.write_inline_into_empty(first, None);
+                true
+            }
+            [c0, c1] => {
+                if c0 == c1 {
+                    return false;
+                }
+                let (Some(n0), Some(n1)) = (nodes.get(c0), nodes.get(c1)) else {
+                    return false;
+                };
+                if !is_fresh_plain_child(n0) || !is_fresh_plain_child(n1) {
+                    return false;
+                }
+                let first = bind_fresh_child_node(parent_id, c0, n0);
+                let second = bind_fresh_child_node(parent_id, c1, n1);
+                self.write_inline_into_empty(first, Some(second));
+                true
+            }
+            _ => self.fill_fresh_made_many(parent_id, children, nodes),
+        }
+    }
+
+    #[inline(never)]
+    fn fill_fresh_made_many(
+        &mut self,
+        parent_id: NodeId,
+        children: &[NodeId],
+        nodes: &mut TypedNodes<'_, LayoutNode>,
+    ) -> bool {
+        let mut list = Vec::new();
+        if !fill_fresh_made_vec(parent_id, children, nodes, &mut list) {
+            return false;
+        }
+        self.storage = Storage::EmptyOrMany(Some(Box::new(list)));
+        true
+    }
+
     // Whether the child at `position` is still bound to `child_id` under
     // `parent_id` with up-to-date parent data.
     #[inline]
@@ -451,6 +515,15 @@ impl LayoutChildren {
         }
     }
 
+    fn fill_fresh_made(
+        &mut self,
+        parent_id: NodeId,
+        children: &[NodeId],
+        nodes: &mut TypedNodes<'_, LayoutNode>,
+    ) -> bool {
+        fill_fresh_made_vec(parent_id, children, nodes, &mut self.list)
+    }
+
     #[inline]
     pub(super) fn is_still_bound(
         &self,
@@ -537,6 +610,83 @@ impl LayoutChildren {
             }
         }
     }
+}
+
+#[inline]
+fn is_fresh_plain_child(node: &LayoutNode) -> bool {
+    !node.has_rare_modifier_state() && node.layout_parts().record().is_unbound_fresh()
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+#[cfg_attr(target_arch = "wasm32", inline)]
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    expect(
+        clippy::inline_always,
+        reason = "inlines 4-line child bind into two-child fill_fresh_made hot path"
+    )
+)]
+fn bind_fresh_child_node(
+    parent_id: NodeId,
+    child_id: NodeId,
+    node: &LayoutNode,
+) -> Rc<LayoutParts> {
+    let parts = node.layout_parts();
+    parts.bind_fresh_layout_child(child_id, parent_id);
+    Rc::clone(parts)
+}
+
+#[cold]
+#[inline(never)]
+fn rollback_fresh_made(out: &mut Vec<Rc<LayoutParts>>) {
+    for parts in out.iter() {
+        parts.reset_fresh_unbound();
+    }
+    out.clear();
+}
+
+fn fill_fresh_made_vec(
+    parent_id: NodeId,
+    children: &[NodeId],
+    nodes: &mut TypedNodes<'_, LayoutNode>,
+    out: &mut Vec<Rc<LayoutParts>>,
+) -> bool {
+    let all_fresh = children
+        .iter()
+        .all(|&child_id| nodes.get(child_id).is_some_and(is_fresh_plain_child));
+    if !all_fresh {
+        return false;
+    }
+    out.reserve_exact(children.len());
+    // A child that stands twice in the list is no longer fresh at its second
+    // place.
+    for &child_id in children {
+        let Some(node) = nodes.get(child_id) else {
+            rollback_fresh_made(out);
+            return false;
+        };
+        if !is_fresh_plain_child(node) {
+            rollback_fresh_made(out);
+            return false;
+        }
+        out.push(bind_fresh_child_node(parent_id, child_id, node));
+    }
+    true
+}
+
+// Binds freshly mounted child `LayoutParts` directly into an empty child list
+// during `join_made_children`, avoiding the layout-time applier sync walk.
+#[inline]
+pub(in crate::layout) fn bind_fresh_made_children_in(
+    slot: &mut LayoutChildren,
+    parent_id: NodeId,
+    children: &[NodeId],
+    nodes: &mut TypedNodes<'_, LayoutNode>,
+) -> bool {
+    if !slot.is_empty() || children.is_empty() {
+        return false;
+    }
+    slot.fill_fresh_made(parent_id, children, nodes)
 }
 
 // Puts `parts`, a child's, at `position`: from further on, where the child

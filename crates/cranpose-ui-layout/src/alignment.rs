@@ -13,7 +13,10 @@ pub fn bias_offset(bias: f32, available: f32, child: f32, density: f32) -> f32 {
     if !is_finite_positive(density) {
         return (available - child) / 2.0 * (1.0 + bias);
     }
-    if bias.to_bits() == (-1.0_f32).to_bits() && available.is_finite() && child.is_finite() {
+    if available.is_finite()
+        && ((bias.to_bits() == (-1.0_f32).to_bits() && child.is_finite())
+            || (available.to_bits() == child.to_bits() && bias.is_finite()))
+    {
         return 0.0;
     }
     // Snap both extents to whole device pixels before subtracting so an odd

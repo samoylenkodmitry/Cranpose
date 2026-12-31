@@ -190,7 +190,8 @@ impl LayoutNode {
 
     // Allocates fresh layout parts out of line so `LayoutNode::fresh` stays
     // small enough to construct directly in its slab slot with no stack copy.
-    #[inline(never)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn new_parts(
         measure_policy: crate::widgets::held_policy::StoredMeasurePolicy,
     ) -> Rc<LayoutParts> {
@@ -497,7 +498,7 @@ impl LayoutNode {
     // Takes the grid and the layout direction that the composition provides, and
     // measures again if one of them changed.
     #[inline]
-    pub(crate) fn set_environment(&mut self, environment: &LayoutEnvironment) {
+    pub(crate) fn set_environment(&mut self, environment: LayoutEnvironment) {
         self.take_environment(environment.density_id, environment.direction);
     }
 
@@ -726,6 +727,11 @@ impl LayoutNode {
         self.modifier_chain.parent_data()
     }
 
+    #[inline]
+    pub(crate) fn has_rare_modifier_state(&self) -> bool {
+        self.modifier_chain.has_rare_state()
+    }
+
     /// Returns the union of the capabilities of all nodes in the modifier chain.
     pub fn modifier_capabilities(&self) -> NodeCapabilities {
         self.modifier_chain.capabilities()
@@ -839,6 +845,7 @@ impl LayoutNode {
             .set_content_offset(self.id.get(), offset);
     }
 
+    #[inline]
     fn note_semantics_layout_change(&self) {
         self.parts
             .layout_state()

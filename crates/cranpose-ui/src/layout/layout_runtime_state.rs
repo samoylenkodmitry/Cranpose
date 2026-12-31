@@ -209,6 +209,21 @@ impl LayoutRuntimeState {
         NextLayoutChild::End
     }
 
+    #[inline]
+    pub(crate) fn bind_fresh_made_children_in(
+        &mut self,
+        parent_id: cranpose_core::NodeId,
+        children: &[cranpose_core::NodeId],
+        nodes: &mut cranpose_core::TypedNodes<'_, LayoutNode>,
+    ) -> bool {
+        super::layout_child_measure_state::bind_fresh_made_children_in(
+            &mut self.children,
+            parent_id,
+            children,
+            nodes,
+        )
+    }
+
     pub(super) fn sync_node(&mut self, node: &LayoutNode) {
         self.coordinator_chain.sync(node);
     }
@@ -233,7 +248,7 @@ impl LayoutRuntimeState {
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     pub(crate) fn sync_fresh_packed(
         &mut self,
-        packed: crate::modifier::packed::Packed,
+        packed: &crate::modifier::packed::Packed,
         direction: crate::LayoutDirection,
         revision: u32,
         density_id: u16,

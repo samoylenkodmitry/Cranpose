@@ -52,13 +52,12 @@ mod native {
         sync::Arc,
     };
 
-    use cranpose_foundation::{DelegatableNode, ModifierNode, SlabChunk, SlabNode, WeakNodeHandle};
+    use cranpose_foundation::{
+        DelegatableNode, ModifierNode, NodeCapabilities, SlabChunk, SlabNode, WeakNodeHandle,
+    };
 
     use super::TextModifierNode;
-    use crate::{
-        density::Density,
-        text::{AnnotatedString, RenderString, SharedTextStyle, TextLayoutOptions},
-    };
+    use crate::text::{AnnotatedString, RenderString, SharedTextStyle, TextLayoutOptions};
 
     #[cfg(target_pointer_width = "64")]
     const CHUNK_LEN: usize = 256;
@@ -116,12 +115,13 @@ mod native {
     impl TextChunk {
         fn new(empty_text: &Arc<RenderString>, empty_style: &SharedTextStyle) -> Rc<Self> {
             TextModifierNode::register_leaf_measure();
+            let caps =
+                NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS;
             let mut slots = Vec::with_capacity(CHUNK_LEN);
             for _ in 0..CHUNK_LEN {
-                slots.push(RefCell::new(TextModifierNode::empty_slot(
-                    empty_text,
-                    empty_style,
-                )));
+                let node = TextModifierNode::empty_slot(empty_text, empty_style);
+                node.node_state().set_capabilities(caps);
+                slots.push(RefCell::new(node));
             }
             let Ok(slots): Result<Box<[RefCell<TextModifierNode>; CHUNK_LEN]>, _> =
                 slots.into_boxed_slice().try_into()
@@ -142,7 +142,7 @@ mod native {
         }
 
         #[inline]
-        fn borrow_from_slab(slab: &SlabNode) -> Option<&Self> {
+        pub(crate) fn borrow_from_slab(slab: &SlabNode) -> Option<&Self> {
             let any: &dyn Any = &**slab.chunk();
             any.downcast_ref::<Self>()
         }
@@ -155,11 +155,6 @@ mod native {
         #[inline]
         fn from_slab_node(slab: &SlabNode) -> Option<Rc<Self>> {
             Self::borrow_from_slab(slab)?.upgrade_rc()
-        }
-
-        #[inline]
-        pub(crate) fn borrow_slot_from_slab(slab: &SlabNode) -> Option<Ref<'_, TextModifierNode>> {
-            Some(Self::borrow_from_slab(slab)?.borrow_slot(slab.slot()))
         }
 
         #[inline]
@@ -191,8 +186,16 @@ mod native {
         }
 
         #[inline]
-        fn borrow_slot(&self, slot: u8) -> Ref<'_, TextModifierNode> {
+        pub(crate) fn borrow_slot(&self, slot: u8) -> Ref<'_, TextModifierNode> {
             self.slots[usize::from(slot)].borrow()
+        }
+
+        #[inline]
+        fn try_borrow_slot(
+            &self,
+            slot: u8,
+        ) -> Result<Ref<'_, TextModifierNode>, std::cell::BorrowError> {
+            self.slots[usize::from(slot)].try_borrow()
         }
 
         #[inline]
@@ -202,17 +205,25 @@ mod native {
             text: AnnotatedString,
             style: SharedTextStyle,
             options: TextLayoutOptions,
-            density: Density,
             density_id: u16,
         ) -> (SlabNode, TextSlabHandle) {
             let idx = usize::from(slot);
             self.live.set(self.live.get() + 1);
             self.refs[idx].set(2);
-            self.slots[idx]
-                .borrow_mut()
-                .init_in_empty_slot(text, style, options, density, density_id);
+            {
+                let mut node = self.slots[idx].borrow_mut();
+                node.init_in_empty_slot(text, style, options, density_id);
+            }
             let slab = SlabNode::new(Rc::clone(&self) as Rc<dyn SlabChunk>, slot);
             (slab, TextSlabHandle { chunk: self, slot })
+        }
+
+        fn reset_slot(&self, slot: u8) {
+            let mut node = self.slots[usize::from(slot)].borrow_mut();
+            node.reset_to_empty(&self.empty_text, &self.empty_style);
+            node.node_state().set_capabilities(
+                NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS,
+            );
         }
 
         #[inline(never)]
@@ -227,15 +238,11 @@ mod native {
                 if self.self_weak.strong_count() <= 1 {
                     return;
                 }
-                self.slots[usize::from(slot)]
-                    .borrow_mut()
-                    .reset_to_empty(&self.empty_text, &self.empty_style);
+                self.reset_slot(slot);
                 self.free_slots.clear();
                 return;
             }
-            self.slots[usize::from(slot)]
-                .borrow_mut()
-                .reset_to_empty(&self.empty_text, &self.empty_style);
+            self.reset_slot(slot);
             self.free_slots.put(slot);
             if !self.in_partial.get() {
                 let weak = Weak::clone(&self.self_weak);
@@ -275,6 +282,20 @@ mod native {
                 return false;
             }
             visit(self.slots[usize::from(slot)].borrow().node_state());
+            true
+        }
+
+        #[inline]
+        fn attach_node_state(
+            &self,
+            slot: u8,
+            node_type: std::any::TypeId,
+            token: cranpose_foundation::SlabAttachToken,
+        ) -> bool {
+            if node_type != std::any::TypeId::of::<TextModifierNode>() {
+                return false;
+            }
+            token.attach(self.slots[usize::from(slot)].borrow().node_state());
             true
         }
 
@@ -337,14 +358,16 @@ mod native {
         }
 
         #[inline]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "CHUNK_LEN is asserted <= 256 so idx < CHUNK_LEN fits u8"
+        )]
         fn reserve_slot(&mut self) -> (Rc<TextChunk>, u8) {
             if let Some(active) = &self.active {
                 let idx = active.cursor.get();
-                if usize::from(idx) < CHUNK_LEN
-                    && let Ok(slot) = u8::try_from(idx)
-                {
+                if usize::from(idx) < CHUNK_LEN {
                     active.cursor.set(idx + 1);
-                    return (Rc::clone(active), slot);
+                    return (Rc::clone(active), idx as u8);
                 }
             }
             self.reserve_slot_slow()
@@ -389,15 +412,20 @@ mod native {
 
     #[inline]
     pub(crate) fn alloc_slab_text_node_with_handle(
-        text: AnnotatedString,
+        text: crate::widgets::StaticText,
         style: SharedTextStyle,
         options: TextLayoutOptions,
-        density: Density,
         density_id: u16,
     ) -> (SlabNode, TextSlabHandle) {
-        let (chunk, slot) =
-            crate::thread_state::with(|state| state.text_node_slab.borrow_mut().reserve_slot());
-        chunk.init_slot_with_handle(slot, text, style, options, density, density_id)
+        let (text, chunk, slot) = crate::thread_state::with(|state| {
+            let text = {
+                let stack = state.app_context_stack.borrow();
+                text.into_annotated_in_initial(stack.last().map(Rc::as_ref))
+            };
+            let (chunk, slot) = state.text_node_slab.borrow_mut().reserve_slot();
+            (text, chunk, slot)
+        });
+        chunk.init_slot_with_handle(slot, text, style, options, density_id)
     }
 
     pub(crate) struct TextSlabHandle {
@@ -433,6 +461,13 @@ mod native {
         #[inline]
         pub(crate) fn borrow_node(&self) -> Ref<'_, TextModifierNode> {
             self.chunk.borrow_slot(self.slot)
+        }
+
+        #[inline]
+        pub(crate) fn try_borrow_node(
+            &self,
+        ) -> Result<Ref<'_, TextModifierNode>, std::cell::BorrowError> {
+            self.chunk.try_borrow_slot(self.slot)
         }
     }
 
@@ -481,8 +516,13 @@ mod without_slab {
 
     impl TextChunk {
         #[inline]
-        pub(crate) fn borrow_slot_from_slab(_slab: &SlabNode) -> Option<Ref<'_, TextModifierNode>> {
+        pub(crate) fn borrow_from_slab(_slab: &SlabNode) -> Option<&Self> {
             None
+        }
+
+        #[inline]
+        pub(crate) fn borrow_slot(&self, _slot: u8) -> Ref<'_, TextModifierNode> {
+            match self.0 {}
         }
     }
 
@@ -506,6 +546,13 @@ mod without_slab {
 
         #[inline]
         pub(crate) fn borrow_node(&self) -> Ref<'_, TextModifierNode> {
+            match self.0 {}
+        }
+
+        #[inline]
+        pub(crate) fn try_borrow_node(
+            &self,
+        ) -> Result<Ref<'_, TextModifierNode>, std::cell::BorrowError> {
             match self.0 {}
         }
     }
