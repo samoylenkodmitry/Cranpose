@@ -494,7 +494,7 @@ impl<'a> DirectMeasure<'a> {
         slice: &[super::coordinator_node::CoordinatorNode],
         entry: &DirectEntry,
     ) {
-        let between = match &entry.links {
+        let between: &[Constraints] = match &entry.links {
             DirectLinks::Many(between) => between,
             _ => &[],
         };
