@@ -1764,14 +1764,13 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu"
-version = "31.0.7"
+version = "31.0.8"
 dependencies = [
  "arrayvec",
  "bitflags",
  "bytemuck",
  "cfg-if",
  "cfg_aliases",
- "concurrent-queue",
  "cranpose-naga",
  "cranpose-wgpu-core",
  "cranpose-wgpu-hal",

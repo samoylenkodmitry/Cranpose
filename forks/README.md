@@ -36,6 +36,11 @@ to justify the fork; each one is offered upstream.
 
 ## wgpu 31.0.1
 
+The staging belt in `cranpose-wgpu` collects mapped chunks in a reusable
+vector. The old queue allocated a block every 31 returns even when each
+frame needed a single chunk. The callbacks hold the lock only for a push.
+The belt takes the batch before it calls the device.
+
 Upstream: <https://github.com/gfx-rs/wgpu>, commit
 `c1581b33f57e9fa48a2fa9dcaa2f7d367abd4951` (`wgpu` 31.0.1). The forked
 crates start at 31.0.1. `cranpose-wgpu-hal` carries the catch-up barrier,

@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.87.0"
 name = "cranpose-wgpu"
-version = "31.0.7"
+version = "31.0.8"
 build = "build.rs"
 exclude = ["Cargo.lock"]
 autolib = false
@@ -98,7 +98,6 @@ spirv = [
 ]
 static-dxc = ["wgpu-core?/static-dxc"]
 std = [
-    "concurrent-queue/std",
     "raw-window-handle/std",
     "wgpu-sync/std",
     "wgpu-types/std",
@@ -190,10 +189,6 @@ features = [
 
 [dependencies.cfg-if]
 version = "1"
-
-[dependencies.concurrent-queue]
-version = "2.5.0"
-default-features = false
 
 [dependencies.document-features]
 version = "0.2.10"
