@@ -312,6 +312,24 @@ fn include_font_padding(paragraph: &ParagraphStyle) -> bool {
         .unwrap_or(false)
 }
 
+// Per-byte classification for short printable ASCII validation:
+// bit 0 = ASCII letter (A-Z, a-z); bit 1 = invalid (outside ' '..='~').
+const ASCII_CLASS_LETTER: u8 = 1;
+const ASCII_CLASS_INVALID: u8 = 2;
+const ASCII_CLASS: [u8; 256] = {
+    let mut table = [ASCII_CLASS_INVALID; 256];
+    let mut b = b' ';
+    while b <= b'~' {
+        table[b as usize] = if (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') {
+            ASCII_CLASS_LETTER
+        } else {
+            0
+        };
+        b += 1;
+    }
+    table
+};
+
 #[inline]
 fn validate_short_ascii(req: &ShortPlainAsciiRequest<'_>) -> Option<Script> {
     let bytes = req.text.as_bytes();
@@ -325,15 +343,14 @@ fn validate_short_ascii(req: &ShortPlainAsciiRequest<'_>) -> Option<Script> {
     {
         return None;
     }
-    let mut has_letter = false;
-    let mut invalid = false;
+    let mut class = 0u8;
     for &byte in bytes {
-        invalid |= byte.wrapping_sub(b' ') > (b'~' - b' ');
-        has_letter |= (byte | 0x20).wrapping_sub(b'a') < 26;
+        class |= ASCII_CLASS[usize::from(byte)];
     }
-    if invalid {
+    if (class & ASCII_CLASS_INVALID) != 0 {
         return None;
     }
+    let has_letter = (class & ASCII_CLASS_LETTER) != 0;
     if req.paragraph.text_direction == TextDirection::ContentOrRtl && !has_letter {
         return None;
     }
@@ -547,11 +564,12 @@ fn short_ascii_wrap_and_hold(
 }
 
 #[inline]
-fn build_short_ascii_body(
+fn build_short_ascii_with<R>(
     req: &ShortPlainAsciiRequest<'_>,
     entry: &ShortAsciiEntry,
     packed: ShortPackedAscii,
-) -> Option<BuiltShortAscii> {
+    finish: impl FnOnce(LayoutBody, f32, f32, Option<ShortAsciiRare>) -> R,
+) -> Option<R> {
     let widest = packed.widest;
     let adjusted = entry.fit_slack.map_or(widest, |slack| widest - slack);
     let content_width = if entry.unit_grid {
@@ -561,7 +579,6 @@ fn build_short_ascii_body(
     };
     let (wrap, hold_bits, hold_extra, follows_max) =
         short_ascii_wrap_and_hold(req, entry, widest, content_width)?;
-    let did_overflow_width = widest > wrap || wrap > req.max_width;
     let flags = entry.base_flags
         | hold_bits
         | if follows_max {
@@ -575,7 +592,23 @@ fn build_short_ascii_body(
         (entry.line_ink_reach, entry.base_high)
     };
     let meta = u16::from_le_bytes([flags, high]);
-    let mut body = LayoutBody::new_short_ascii(
+    let align = req.paragraph.text_align;
+    let aligned = !matches!(
+        align,
+        TextAlign::Start | TextAlign::Left | TextAlign::Unspecified
+    );
+    let rare = (hold_extra.is_some()
+        || entry.synthesized_bold.is_some()
+        || aligned
+        || ink_reach == InkReach::Glyphs)
+        .then_some(ShortAsciiRare {
+            hold: hold_extra,
+            synthesized_bold: entry.synthesized_bold,
+            align,
+            wrap,
+            ink_reach,
+        });
+    let body = LayoutBody::new_short_ascii(
         entry.typeface.clone(),
         packed.glyphs,
         SingleLineRun::new(
@@ -598,29 +631,34 @@ fn build_short_ascii_body(
             },
         },
     );
-    let align = req.paragraph.text_align;
-    let aligned = !matches!(
-        align,
-        TextAlign::Start | TextAlign::Left | TextAlign::Unspecified
-    );
-    if hold_extra.is_some()
-        || entry.synthesized_bold.is_some()
-        || aligned
-        || ink_reach == InkReach::Glyphs
-    {
-        body.finish_short_ascii_rare(ShortAsciiRare {
-            hold: hold_extra,
-            synthesized_bold: entry.synthesized_bold,
-            align,
-            wrap,
-            ink_reach,
-        });
+    Some(finish(body, widest, wrap, rare))
+}
+
+#[cold]
+#[inline(never)]
+fn finish_short_ascii_rare_arc(body: &mut Arc<LayoutBody>, rare: ShortAsciiRare) {
+    if let Some(inner) = Arc::get_mut(body) {
+        inner.finish_short_ascii_rare(rare);
     }
-    Some(BuiltShortAscii {
-        body,
-        wrap,
-        did_overflow_width,
-        synthesizes: entry.synthesizes,
+}
+
+#[inline]
+fn build_short_ascii_body(
+    req: &ShortPlainAsciiRequest<'_>,
+    entry: &ShortAsciiEntry,
+    packed: ShortPackedAscii,
+) -> Option<BuiltShortAscii> {
+    build_short_ascii_with(req, entry, packed, |mut body, widest, wrap, rare| {
+        let did_overflow_width = widest > wrap || wrap > req.max_width;
+        if let Some(rare) = rare {
+            body.finish_short_ascii_rare(rare);
+        }
+        BuiltShortAscii {
+            body,
+            wrap,
+            did_overflow_width,
+            synthesizes: entry.synthesizes,
+        }
     })
 }
 
@@ -705,8 +743,13 @@ impl TextLayouter {
         resolver: &FontFamilyResolver,
     ) -> Option<(f32, TextLayoutBody)> {
         let (entry, packed) = self.shape_short_plain_ascii(req, resolver)?;
-        let built = build_short_ascii_body(req, entry, packed)?;
-        Some((built.wrap, TextLayoutBody::from_arc(Arc::new(built.body))))
+        build_short_ascii_with(req, entry, packed, |body, _, wrap, rare| {
+            let mut body = Arc::new(body);
+            if let Some(rare) = rare {
+                finish_short_ascii_rare_arc(&mut body, rare);
+            }
+            (wrap, TextLayoutBody::from_arc(body))
+        })
     }
 
     /// Lays out a short (1..=6 byte) plain printable ASCII paragraph that fits

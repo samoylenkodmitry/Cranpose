@@ -162,10 +162,10 @@ impl PlainChars {
         let Some((&first, rest)) = bytes.split_first() else {
             return CachedShortAscii::Miss;
         };
-        if bytes.len() > INLINE_GLYPHS {
+        if rest.len() >= INLINE_GLYPHS {
             return CachedShortAscii::Miss;
         }
-        let Ok(len) = u8::try_from(bytes.len()) else {
+        let Ok(len) = u8::try_from(rest.len() + 1) else {
             return CachedShortAscii::Miss;
         };
         let slots = &*self.slots;

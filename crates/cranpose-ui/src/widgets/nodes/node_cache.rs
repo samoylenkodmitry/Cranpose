@@ -624,11 +624,9 @@ impl NodeCache {
     // Writes `measured`, made under `constraints`, over the measurement
     // before.
     fn write(&self, constraints: Constraints, measured: &MeasuredNode, hold: &MeasuredHold) {
-        if let (Some(words), _) =
-            MeasurementWords::of_measured_with_alone(constraints, measured, hold, 0)
+        if MeasurementWords::try_store_with_alone(&self.words, constraints, measured, hold, 0)
+            .is_none()
         {
-            self.words.set(words);
-        } else {
             self.write_measured_cold(constraints, measured, hold);
         }
     }
@@ -893,6 +891,7 @@ impl NodeCache {
 
     // Stores `measured` for `constraints` and the other constraints that
     // `hold` names.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn store_held_measurement(
         &self,
         constraints: Constraints,
@@ -901,15 +900,24 @@ impl NodeCache {
         ignores_child_sizes: bool,
     ) {
         let bits = self.revision_and_flags.get();
-        let (words, mut hold_bits) =
-            MeasurementWords::of_measured_with_alone(constraints, measured, hold, HOLDS_ALONE_BIT);
-        if (bits & EMPTY_BIT_SHIFTED) == 0 {
-            hold_bits |= self.non_empty_hold_bits(bits, constraints, measured.size, hold);
-        }
-        let (current_bits, offset_bit) = if let Some(words) = words {
-            self.words.set(words);
+        let mut hold_bits = if (bits & EMPTY_BIT_SHIFTED) == 0 {
+            self.non_empty_hold_bits(bits, constraints, measured.size, hold)
+        } else {
+            0
+        };
+        let (current_bits, offset_bit) = if let Some(alone) = MeasurementWords::try_store_with_alone(
+            &self.words,
+            constraints,
+            measured,
+            hold,
+            HOLDS_ALONE_BIT,
+        ) {
+            hold_bits |= alone;
             (bits, 0)
         } else {
+            if hold.alone() {
+                hold_bits |= HOLDS_ALONE_BIT;
+            }
             self.write_held_measurement_cold(constraints, measured, hold)
         };
         self.apply_stored_bits(

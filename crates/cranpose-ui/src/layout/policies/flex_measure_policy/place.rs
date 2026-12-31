@@ -16,13 +16,10 @@ use crate::layout::{
 #[derive(Clone, Copy)]
 enum CrossOrigin {
     Direct,
-    Centered {
+    Snapped {
         container_cross: f32,
         container_cross_px: f32,
-    },
-    End {
-        container_cross: f32,
-        container_cross_px: f32,
+        scale: f32,
     },
     Aligned((f32, f32, f32)),
 }
@@ -34,32 +31,18 @@ pub(super) enum CrossPlacementHint {
 }
 
 #[inline]
-pub(super) fn snapped_cross_offset(
-    alignment: CrossAxisAlignment,
+pub(super) fn snapped_cross_offset_scaled(
     child_cross: f32,
     (container_cross, container_cross_px): (f32, f32),
     grid: PixelGrid,
+    scale: f32,
 ) -> f32 {
-    match alignment {
-        CrossAxisAlignment::Start => 0.0,
-        CrossAxisAlignment::Center => {
-            if child_cross.to_bits() == container_cross.to_bits() {
-                0.0
-            } else {
-                grid.px_to_dp_snapped(whole::floor(
-                    (container_cross_px - grid.to_px_snapped(child_cross)) * 0.5 + 0.5,
-                ))
-            }
-        }
-        CrossAxisAlignment::End => {
-            if child_cross.to_bits() == container_cross.to_bits() {
-                0.0
-            } else {
-                grid.px_to_dp_snapped(whole::floor(
-                    (container_cross_px - grid.to_px_snapped(child_cross)) + 0.5,
-                ))
-            }
-        }
+    if child_cross.to_bits() == container_cross.to_bits() {
+        0.0
+    } else {
+        grid.px_to_dp_snapped(whole::floor(
+            (container_cross_px - grid.to_px_snapped(child_cross)) * scale + 0.5,
+        ))
     }
 }
 
@@ -113,23 +96,15 @@ impl FlexMeasurePolicy {
     ) {
         let cross_pos = match cross_origin {
             CrossOrigin::Direct => 0.0,
-            CrossOrigin::Centered {
+            CrossOrigin::Snapped {
                 container_cross,
                 container_cross_px,
-            } => snapped_cross_offset(
-                CrossAxisAlignment::Center,
+                scale,
+            } => snapped_cross_offset_scaled(
                 child.cross,
                 (container_cross, container_cross_px),
                 grid,
-            ),
-            CrossOrigin::End {
-                container_cross,
-                container_cross_px,
-            } => snapped_cross_offset(
-                CrossAxisAlignment::End,
-                child.cross,
-                (container_cross, container_cross_px),
-                grid,
+                scale,
             ),
             CrossOrigin::Aligned(cross_bounds) => {
                 self.push_child_placement((index, child), main_pos, cross_bounds, sink);
@@ -161,13 +136,15 @@ impl FlexMeasurePolicy {
         {
             match alignment {
                 CrossAxisAlignment::Start => CrossOrigin::Direct,
-                CrossAxisAlignment::Center => CrossOrigin::Centered {
+                CrossAxisAlignment::Center => CrossOrigin::Snapped {
                     container_cross,
                     container_cross_px: grid.to_px_snapped(container_cross),
+                    scale: 0.5,
                 },
-                CrossAxisAlignment::End => CrossOrigin::End {
+                CrossAxisAlignment::End => CrossOrigin::Snapped {
                     container_cross,
                     container_cross_px: grid.to_px_snapped(container_cross),
+                    scale: 1.0,
                 },
             }
         } else {

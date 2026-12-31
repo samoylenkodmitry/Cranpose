@@ -1,5 +1,7 @@
 //! A measurement in the words that a node's cache keeps in place.
 
+use std::cell::Cell;
+
 use cranpose_ui_layout::{AlignmentLines, AxisHold, BoundRange, Constraints, ConstraintsHold};
 
 use crate::{
@@ -521,24 +523,24 @@ impl MeasurementWords {
         }
     }
 
-    // The words of `measured`, made under `constraints`, that holds for the
-    // constraints of `hold` too, alongside `alone_bit` when `hold` comes from
-    // the node alone: `None` when a part of it has no form here.
+    // Writes the words of `measured`, made under `constraints`, that holds for
+    // the constraints of `hold` too directly into `slot`, returning `alone_bit`
+    // when `hold` comes from the node alone, or `None` without modifying `slot`
+    // when a part of it has no inline form.
     #[inline]
-    pub(super) fn of_measured_with_alone(
+    pub(super) fn try_store_with_alone(
+        slot: &Cell<Self>,
         constraints: Constraints,
         measured: &MeasuredNode,
         hold: &MeasuredHold,
         alone_bit: u32,
-    ) -> (Option<Self>, u32) {
-        let mut alone = 0;
-        let Some(key) = Key::of(constraints) else {
-            return (None, if hold.alone() { alone_bit } else { 0 });
-        };
+    ) -> Option<u32> {
+        let key = Key::of(constraints)?;
         let mut words = Self::of_key(key);
         if !words.see(measured) {
-            return (None, if hold.alone() { alone_bit } else { 0 });
+            return None;
         }
+        let mut alone = 0;
         match hold {
             MeasuredHold::None => {}
             MeasuredHold::Sized => {
@@ -559,11 +561,12 @@ impl MeasurementWords {
                     alone = alone_bit;
                 }
                 if !words.hold_for_general(constraints, hold, measured.size) {
-                    return (None, alone);
+                    return None;
                 }
             }
         }
-        (Some(words), alone)
+        slot.set(words);
+        Some(alone)
     }
 
     #[cold]

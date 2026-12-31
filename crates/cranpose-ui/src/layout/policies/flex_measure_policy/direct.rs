@@ -11,7 +11,7 @@ use cranpose_ui_layout::{
 
 use super::{
     CrossAxisAlignment, FlexMeasurePolicy,
-    place::{snapped_cross_offset, unsnapped_cross_offset},
+    place::{snapped_cross_offset_scaled, unsnapped_cross_offset},
 };
 use crate::{
     layout::{
@@ -537,18 +537,23 @@ impl FlexMeasurePolicy {
             (0.0, 0.0)
         } else if container_cross.is_finite() && (cr0 * 0.0 + cr1 * 0.0) == 0.0 {
             let container_cross_px = grid.to_px_snapped(container_cross);
+            let scale = if self.cross_axis_alignment == CrossAxisAlignment::Center {
+                0.5
+            } else {
+                1.0
+            };
             (
-                snapped_cross_offset(
-                    self.cross_axis_alignment,
+                snapped_cross_offset_scaled(
                     cr0,
                     (container_cross, container_cross_px),
                     grid,
+                    scale,
                 ),
-                snapped_cross_offset(
-                    self.cross_axis_alignment,
+                snapped_cross_offset_scaled(
                     cr1,
                     (container_cross, container_cross_px),
                     grid,
+                    scale,
                 ),
             )
         } else {
