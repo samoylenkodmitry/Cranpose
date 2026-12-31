@@ -133,6 +133,12 @@ impl InlineBackground<'_> {
 }
 
 #[derive(Clone, Copy)]
+enum InlineTextRef<'a> {
+    Slab { chunk: &'a TextChunk, slot: u8 },
+    Rc(&'a Rc<RefCell<dyn ModifierNode>>),
+}
+
+#[derive(Clone, Copy)]
 enum Slices<'a, S> {
     Empty,
     SingleBackground {
@@ -140,7 +146,7 @@ enum Slices<'a, S> {
         parts: &'a LayoutParts,
     },
     SingleText {
-        node: SingleNodeRef<'a>,
+        node: InlineTextRef<'a>,
     },
     PlacedText {
         node: &'a Rc<RefCell<dyn ModifierNode>>,
@@ -211,7 +217,7 @@ impl<'a> NodeSlices<'a> {
     }
 
     #[inline]
-    const fn from_single_text(node: SingleNodeRef<'a>) -> Self {
+    const fn from_single_text(node: InlineTextRef<'a>) -> Self {
         Self(Slices::SingleText { node })
     }
 
@@ -355,8 +361,10 @@ impl<'a> NodeSlices<'a> {
         match self.0 {
             Slices::Empty | Slices::SingleBackground { .. } => None,
             Slices::SingleText {
-                node: SingleNodeRef::Slab(slab),
-            } => TextChunk::borrow_slot_from_slab(slab)?.drawn_text(Rect::from_size(node_size)),
+                node: InlineTextRef::Slab { chunk, slot },
+            } => chunk
+                .borrow_slot(slot)
+                .drawn_text(Rect::from_size(node_size)),
             _ => self.drawn_text_non_slab(node_size),
         }
     }
@@ -366,7 +374,7 @@ impl<'a> NodeSlices<'a> {
     fn drawn_text_non_slab(&self, node_size: Size) -> Option<DrawnText> {
         let (node_ref, rect): (Ref<'_, TextModifierNode>, Rect) = match self.0 {
             Slices::SingleText {
-                node: SingleNodeRef::Rc(node),
+                node: InlineTextRef::Rc(node),
             } => (borrow_text_from_rc(node)?, Rect::from_size(node_size)),
             Slices::PlacedText {
                 node,
@@ -382,7 +390,7 @@ impl<'a> NodeSlices<'a> {
             Slices::Empty
             | Slices::SingleBackground { .. }
             | Slices::SingleText {
-                node: SingleNodeRef::Slab(_),
+                node: InlineTextRef::Slab { .. },
             } => return None,
         };
         node_ref.drawn_text(rect)
@@ -495,8 +503,25 @@ fn inline_slices_of_non_empty_chain<'a>(
         return has_single_background(words)
             .then(|| NodeSlices::from_single_background(words, parts));
     }
+    if let Some(slab) = chain.single_slab_node()
+        && let Some(chunk) = TextChunk::borrow_from_slab(slab)
+    {
+        return Some(NodeSlices::from_single_text(InlineTextRef::Slab {
+            chunk,
+            slot: slab.slot(),
+        }));
+    }
     match find_inline_text_node(chain)? {
-        SoleChainNode::Single(node) => Some(NodeSlices::from_single_text(node)),
+        SoleChainNode::Single(SingleNodeRef::Rc(node)) => {
+            Some(NodeSlices::from_single_text(InlineTextRef::Rc(node)))
+        }
+        SoleChainNode::Single(SingleNodeRef::Slab(slab)) => {
+            let chunk = TextChunk::borrow_from_slab(slab)?;
+            Some(NodeSlices::from_single_text(InlineTextRef::Slab {
+                chunk,
+                slot: slab.slot(),
+            }))
+        }
         SoleChainNode::Placed { node, ordinal } => {
             Some(NodeSlices::from_placed_text(node, ordinal, parts))
         }

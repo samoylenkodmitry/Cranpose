@@ -41,14 +41,24 @@ pub fn local_selection_registrar() -> CompositionLocal<Option<SelectionRegistrar
 }
 
 fn new_selection_registrar_local() -> CompositionLocal<Option<SelectionRegistrar>> {
+    crate::thread_state::cells(|cells| cells.has_selection_registrar.set(true));
     cranpose_core::compositionLocalOf(|| None)
+}
+
+#[inline]
+pub(crate) fn current_selection_registrar() -> Option<SelectionRegistrar> {
+    if !crate::thread_state::cells(|cells| cells.has_selection_registrar.get()) {
+        return None;
+    }
+    current_selection_registrar_slow()
 }
 
 // The container a text composed here selects in. Out of line: the read of a
 // composition local is 3 KB of wasm, and each text function that asked took a
 // copy of it.
+#[cold]
 #[inline(never)]
-pub(crate) fn current_selection_registrar() -> Option<SelectionRegistrar> {
+fn current_selection_registrar_slow() -> Option<SelectionRegistrar> {
     crate::environment_locals::current_optional_local(|locals| &locals.selection_registrar)
 }
 

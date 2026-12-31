@@ -28,6 +28,7 @@ type IconPaths = Vec<(&'static str, Option<Rc<VectorPath>>)>;
 
 pub(crate) struct ThreadCells {
     pub(crate) current_draw_node: Cell<Option<NodeId>>,
+    pub(crate) has_selection_registrar: Cell<bool>,
     pub(crate) retrying_invalidated_layout: Cell<Option<NodeId>>,
     pub(crate) next_app_context_id: Cell<NonZeroU16>,
     pub(crate) keyboard_focus_visible: Cell<bool>,
@@ -66,6 +67,7 @@ impl ThreadCells {
     const fn new() -> Self {
         Self {
             current_draw_node: Cell::new(None),
+            has_selection_registrar: Cell::new(false),
             retrying_invalidated_layout: Cell::new(None),
             next_app_context_id: Cell::new(NonZeroU16::MIN),
             keyboard_focus_visible: Cell::new(false),

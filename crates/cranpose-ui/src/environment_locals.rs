@@ -95,11 +95,12 @@ pub(crate) fn cached_local<T: Clone>(
 pub(crate) fn current_optional_local<T: Clone + 'static>(
     cell: impl FnOnce(&EnvironmentLocals) -> &OnceCell<CompositionLocal<Option<T>>>,
 ) -> Option<T> {
-    crate::thread_state::with_environment(|locals| {
-        let local = cell(locals).get()?;
+    crate::thread_state::try_with(|state| {
+        let local = cell(&state.environment).get()?;
         if matches!(cranpose_core::current_local_stack_stamp(), Some((0, _))) {
             return None;
         }
         local.current()
     })
+    .flatten()
 }
