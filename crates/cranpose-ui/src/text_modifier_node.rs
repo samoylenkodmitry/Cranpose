@@ -178,6 +178,9 @@ impl TextModifierNode {
 
     #[inline]
     fn overflow_from_flags(flags: u8, rare: Option<&RareTextOptions>) -> crate::text::TextOverflow {
+        if (flags & FLAG_OVERFLOW_MASK) == 0 {
+            return crate::text::TextOverflow::Clip;
+        }
         match (flags & FLAG_OVERFLOW_MASK) >> FLAG_OVERFLOW_SHIFT {
             OVERFLOW_CLIP => crate::text::TextOverflow::Clip,
             OVERFLOW_ELLIPSIS => crate::text::TextOverflow::Ellipsis,

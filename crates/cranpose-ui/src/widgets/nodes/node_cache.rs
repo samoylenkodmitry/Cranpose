@@ -108,6 +108,14 @@ pub(crate) enum KeptOrLeaf {
     Leaf(MeasuredNode),
 }
 
+// Cache state for a child measure lookup in one load of `revision_and_flags`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MeasureCacheState {
+    Clean,
+    DirectPlainEmpty,
+    Dirty,
+}
+
 // How the measurement of a cache serves the constraints it is asked for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Answer {
@@ -311,24 +319,26 @@ impl NodeCache {
     }
 
     #[inline]
+    pub(crate) fn measure_cache_state(&self, cache_floor: u32) -> MeasureCacheState {
+        let bits = self.revision_and_flags.get();
+        if (bits & MEASURE_UNCLEAN_MASK_SHIFTED) == 0 {
+            if cache_floor == 0 || !self.is_epoch_stale(cache_floor) {
+                return MeasureCacheState::Clean;
+            }
+        } else if (bits & (DIRECT_SYNC_MASK | PLAIN_EMPTY_MASK_SHIFTED)) == EMPTY_BIT_SHIFTED {
+            return MeasureCacheState::DirectPlainEmpty;
+        }
+        MeasureCacheState::Dirty
+    }
+
+    #[inline]
     pub(crate) fn is_clean_for_pass(&self, cache_floor: u32) -> bool {
-        if (self.revision_and_flags.get() & MEASURE_UNCLEAN_MASK_SHIFTED) != 0 {
-            return false;
-        }
-        if cache_floor == 0 {
-            return true;
-        }
-        let child_epoch = self.epoch.get();
-        child_epoch != 0 && child_epoch.wrapping_sub(cache_floor) < (1u32 << 31)
+        self.measure_cache_state(cache_floor) == MeasureCacheState::Clean
     }
 
     #[inline]
     pub(crate) fn is_stale_for_pass(&self, cache_floor: u32) -> bool {
-        self.has_self_dirt()
-            || (cache_floor != 0 && {
-                let child_epoch = self.epoch.get();
-                child_epoch == 0 || child_epoch.wrapping_sub(cache_floor) >= (1u32 << 31)
-            })
+        self.has_self_dirt() || (cache_floor != 0 && self.is_epoch_stale(cache_floor))
     }
 
     #[inline]

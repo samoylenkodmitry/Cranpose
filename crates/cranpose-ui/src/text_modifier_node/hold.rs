@@ -151,30 +151,32 @@ pub(super) fn finish_text_measure(
         density_px,
     );
     let size = Size { width, height };
-    *out_hold = match measured.kept {
-        KeptMeasure::None => MeasuredHold::None,
+    match measured.kept {
+        KeptMeasure::None => *out_hold = MeasuredHold::None,
         KeptMeasure::ExactFromSelf => {
-            if own_w && own_h && measured.size.width <= size.width {
+            *out_hold = if own_w && own_h && measured.size.width <= size.width {
                 MeasuredHold::WidthAtKeyHeightSized
             } else {
                 MeasuredHold::None
-            }
+            };
         }
         KeptMeasure::SameSize(max_widths) => {
-            if !own_w || !own_h {
+            *out_hold = if !own_w || !own_h {
                 MeasuredHold::None
             } else {
                 finish_same_size_hold(constraints, bounds, size, max_widths)
-            }
+            };
         }
-        KeptMeasure::DifferentSize(text_size, max_widths) => text_measured_hold_general(
-            constraints,
-            bounds,
-            size,
-            (text_size, max_widths),
-            density_px,
-        ),
-    };
+        KeptMeasure::DifferentSize(text_size, max_widths) => {
+            *out_hold = text_measured_hold_general(
+                constraints,
+                bounds,
+                size,
+                (text_size, max_widths),
+                density_px,
+            );
+        }
+    }
     LeafMeasure {
         size,
         alignment_lines: measured.alignment_lines,

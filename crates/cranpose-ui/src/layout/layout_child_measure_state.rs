@@ -617,18 +617,36 @@ impl LayoutParts {
         pass_kind: ChildPass,
         constraints: Constraints,
     ) -> Option<Size> {
-        if self.cache().is_clean_for_pass(pass.cache_floor) {
-            if pass_kind == ChildPass::Measure {
-                if self.reuse_measurement(constraints) {
-                    self.record().mark_measured_this_pass();
-                    return Some(self.seen_size());
+        match self.cache().measure_cache_state(pass.cache_floor) {
+            crate::widgets::nodes::MeasureCacheState::Clean => {
+                if pass_kind == ChildPass::Measure {
+                    if self.reuse_measurement(constraints) {
+                        self.record().mark_measured_this_pass();
+                        return Some(self.seen_size());
+                    }
+                } else if let Some(cached) = self.cached_measurement(constraints) {
+                    return Some(cached.size);
                 }
-            } else if let Some(cached) = self.cached_measurement(constraints) {
-                return Some(cached.size);
+                self.measure_cached_miss(pass, pass_kind, constraints, ChildMiss::Clean)
             }
-            return self.measure_cached_miss(pass, pass_kind, constraints, ChildMiss::Clean);
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::widgets::nodes::MeasureCacheState::DirectPlainEmpty
+                if pass_kind == ChildPass::Measure
+                    && self.record().is_layout_node()
+                    && pass.measure_telemetry.is_none() =>
+            {
+                let record = self.record();
+                self.cache().set_epoch(pass.cache_epoch);
+                match pass.measure_changed_layout_parts(record.child_id(), self, constraints) {
+                    Ok(size) => {
+                        record.mark_measured_this_pass();
+                        Some(size)
+                    }
+                    Err(err) => self.record_measure_miss_error(pass, ChildPass::Measure, err),
+                }
+            }
+            _ => self.measure_cached_miss(pass, pass_kind, constraints, ChildMiss::Dirty),
         }
-        self.measure_cached_miss(pass, pass_kind, constraints, ChildMiss::Dirty)
     }
 
     #[inline(never)]
