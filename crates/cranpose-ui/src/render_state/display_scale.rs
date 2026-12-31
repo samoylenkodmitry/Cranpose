@@ -78,8 +78,10 @@ pub(super) fn push_active_app_context(context: &Rc<AppContext>) {
 }
 
 pub(super) fn pop_active_app_context(state: &crate::thread_state::UiThreadState) {
-    state.app_context_stack.borrow_mut().pop();
+    // The last owner of a context clears it on drop, which reads the stack.
+    let left = state.app_context_stack.borrow_mut().pop();
     sync_active_app_context(state);
+    drop(left);
 }
 
 pub(super) fn clear_active_app_context_if(

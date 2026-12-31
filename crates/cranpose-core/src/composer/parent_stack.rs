@@ -134,6 +134,16 @@ impl ParentStack {
         self.frames.last()
     }
 
+    // The frame on top, the children its node held when it opened and those the
+    // pass composed under it since.
+    #[inline]
+    pub(crate) fn top_with_children(&self) -> Option<(&ParentFrame, &[NodeId], &[NodeId])> {
+        let frame = self.frames.last()?;
+        let (held, composed) =
+            self.children[frame.held_start..].split_at(frame.composed_start - frame.held_start);
+        Some((frame, held, composed))
+    }
+
     #[inline]
     pub(crate) fn top_made_parent(&self) -> Option<NodeId> {
         self.frames
@@ -218,12 +228,12 @@ pub(crate) struct TopFrame<'a> {
 
 impl TopFrame<'_> {
     // The children the frame's node held when the frame opened.
-    pub(crate) fn held(&self) -> &[NodeId] {
+    fn held(&self) -> &[NodeId] {
         &self.children[self.frame.held_start..self.frame.composed_start]
     }
 
     // The children the pass composed under the frame so far.
-    pub(crate) fn composed(&self) -> &[NodeId] {
+    fn composed(&self) -> &[NodeId] {
         &self.children[self.frame.composed_start..]
     }
 

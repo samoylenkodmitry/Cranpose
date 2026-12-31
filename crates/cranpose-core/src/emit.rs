@@ -3,7 +3,7 @@ use crate::recycled_node::take_once;
 use crate::{
     Applier, ApplierGuard, ChildPlace, Command, Composer, DirtyBubble, MemoryApplier, MutableState,
     Node, NodeError, NodeId, OwnedMutableState, ParentAttachMode, PassCommands, RecyclableShell,
-    debug_scope_label, join_made_children, memory_applier::EmittedNode,
+    composer::ParentStack, debug_scope_label, join_made_children, memory_applier::EmittedNode,
     recycled_node::emit_recyclable_into_applier, slot::NodeSlotUpdate,
 };
 
@@ -23,7 +23,7 @@ fn noop_on_reuse<N>(_: (), _: &mut N) {}
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl Composer {
     #[inline]
-    pub(crate) fn parent_stack(&self) -> std::cell::RefMut<'_, crate::composer::ParentStack> {
+    pub(crate) fn parent_stack(&self) -> std::cell::RefMut<'_, ParentStack> {
         self.core.parent_stack.borrow_mut()
     }
 
@@ -848,50 +848,58 @@ impl Composer {
     /// Closes the parent opened by the matching `push_parent` and sets that node's children to the
     /// nodes emitted since.
     pub fn pop_parent(&self) {
-        self.pop_parent_with(|memory, id, composed| {
-            memory.join_made_children(id, composed);
-        });
+        let parents = self.parent_stack();
+        if let Some((id, composed)) = self.settle_top_parent(&parents) {
+            match self.core.memory_applier.as_deref() {
+                Some(memory) => {
+                    memory.borrow_typed().join_made_children(id, composed);
+                }
+                None => self.join_children_untyped(id, composed),
+            }
+        }
+        self.leave_top_parent(parents);
     }
 
     /// Closes the parent opened by the matching `push_parent` for a known node
     /// type `N`, joining freshly made children directly into its typed slab.
     pub fn pop_parent_typed<N: Node + 'static>(&self) {
-        self.pop_parent_with(|memory, id, composed| {
-            memory.join_made_children_typed::<N>(id, composed);
-        });
+        let Some(memory) = self.core.memory_applier.as_deref() else {
+            return self.pop_parent();
+        };
+        let parents = self.parent_stack();
+        if let Some((id, composed)) = self.settle_top_parent(&parents) {
+            memory
+                .borrow_typed()
+                .join_made_children_typed::<N>(id, composed);
+        }
+        self.leave_top_parent(parents);
+    }
+
+    // A made parent on top comes back with the children it has yet to join.
+    #[inline]
+    fn settle_top_parent<'a>(&self, parents: &'a ParentStack) -> Option<(NodeId, &'a [NodeId])> {
+        let (top, held, composed) = parents.top_with_children()?;
+        let id = top.id;
+        if log::log_enabled!(target: "cranpose::compose::parent", log::Level::Trace) {
+            self.trace_pop_parent(id, held, composed);
+        }
+        match top.attach_mode {
+            ParentAttachMode::Made if !composed.is_empty() => return Some((id, composed)),
+            ParentAttachMode::DeferredSync => self.pop_deferred_parent(id, held, composed),
+            ParentAttachMode::Made | ParentAttachMode::ImmediateAppend => {}
+        }
+        None
     }
 
     #[inline]
-    fn pop_parent_with(&self, join_made: impl FnOnce(&mut MemoryApplier, NodeId, &[NodeId])) {
-        let mut parent_stack = self.parent_stack();
-        let Some(top) = parent_stack.top_mut() else {
-            return;
-        };
-        let id = top.frame.id;
-        let composed = top.composed();
-        if log::log_enabled!(target: "cranpose::compose::parent", log::Level::Trace) {
-            self.trace_pop_parent(id, top.held(), composed);
-        }
-        match top.frame.attach_mode {
-            ParentAttachMode::Made if !composed.is_empty() => {
-                if let Some(memory_host) = self.core.memory_applier.as_deref() {
-                    join_made(&mut memory_host.borrow_typed(), id, composed);
-                } else {
-                    self.pop_parent_untyped(id, composed);
-                }
-            }
-            ParentAttachMode::DeferredSync => {
-                self.pop_deferred_parent(id, top.held(), composed);
-            }
-            ParentAttachMode::Made | ParentAttachMode::ImmediateAppend => {}
-        }
-        parent_stack.pop();
-        self.core.made_parent.set(parent_stack.top_made_parent());
+    fn leave_top_parent(&self, mut parents: std::cell::RefMut<'_, ParentStack>) {
+        parents.pop();
+        self.core.made_parent.set(parents.top_made_parent());
     }
 
     #[cold]
     #[inline(never)]
-    fn pop_parent_untyped(&self, id: NodeId, composed: &[NodeId]) {
+    fn join_children_untyped(&self, id: NodeId, composed: &[NodeId]) {
         join_made_children(&mut *self.borrow_applier(), id, composed);
     }
 

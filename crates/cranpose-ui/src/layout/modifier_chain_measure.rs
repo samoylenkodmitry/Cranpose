@@ -276,34 +276,46 @@ impl LayoutBuilderState {
         parts: &Rc<LayoutParts>,
         constraints: Constraints,
     ) -> Result<Size, Box<NodeError>> {
-        let runtime_state = parts.runtime_state().borrow();
-        let prev_geometry = {
-            let layout_state = parts.layout_state();
-            (layout_state.size(), layout_state.content_offset())
-        };
-        let runtime_state =
-            if !runtime_state.has_children() && !runtime_state.coordinator_chain.is_window_root() {
-                match leaf_measure::try_measure_leaf(
-                    self,
-                    (node_id, parts),
-                    runtime_state,
-                    prev_geometry,
-                    constraints,
-                ) {
-                    Ok(size) => return Ok(size),
-                    Err(runtime_state) => runtime_state,
-                }
-            } else {
-                runtime_state
-            };
-        match self.run_layout_parts_measure(
-            (node_id, parts),
-            runtime_state,
-            prev_geometry,
-            constraints,
-        )? {
+        let runtime_state = parts.runtime_state();
+        match self.measure_borrowed_parts(node_id, parts, runtime_state.borrow(), constraints)? {
             Some(size) => Ok(size),
             None => self.retry_invalidated_layout_node(node_id, constraints, Rc::clone(parts)),
+        }
+    }
+
+    // `None` when the node was invalidated in its own measure. The borrow of
+    // its state has ended by then.
+    #[inline]
+    fn measure_borrowed_parts(
+        self: &Rc<Self>,
+        node_id: NodeId,
+        parts: &Rc<LayoutParts>,
+        runtime_state: std::cell::Ref<'_, LayoutRuntimeState>,
+        constraints: Constraints,
+    ) -> Result<Option<Size>, Box<NodeError>> {
+        let layout_state = parts.layout_state();
+        let prev_geometry = (layout_state.size(), layout_state.content_offset());
+        let general =
+            runtime_state.has_children() || runtime_state.coordinator_chain.is_window_root();
+        let measured = if general {
+            Err(runtime_state)
+        } else {
+            leaf_measure::try_measure_leaf(
+                self,
+                (node_id, parts),
+                runtime_state,
+                prev_geometry,
+                constraints,
+            )
+        };
+        match measured {
+            Ok(size) => Ok(Some(size)),
+            Err(runtime_state) => self.run_layout_parts_measure(
+                (node_id, parts),
+                runtime_state,
+                prev_geometry,
+                constraints,
+            ),
         }
     }
 
