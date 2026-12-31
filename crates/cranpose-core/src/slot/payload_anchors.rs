@@ -96,25 +96,52 @@ impl PayloadAnchorRegistry {
         self.try_allocate().unwrap_or(PayloadAnchor::INVALID)
     }
 
+    #[inline]
+    pub(super) fn can_allocate(&self) -> bool {
+        !self.free_ids.is_empty() || self.next_id <= u32::MAX as usize
+    }
+
+    #[inline]
+    fn allocate_anchor_id(&mut self) -> Option<PayloadAnchor> {
+        if let Some((id, generation)) = self.pop_free_id() {
+            return Some(PayloadAnchor::new(id as usize, generation));
+        }
+        if self.next_id > u32::MAX as usize {
+            log::error!(
+                "slot table rejected payload anchor allocation because id counter {} exceeds u32 storage",
+                self.next_id
+            );
+            return None;
+        }
+        let anchor = PayloadAnchor::new(self.next_id, 1);
+        self.next_id = self.next_id.saturating_add(1);
+        Some(anchor)
+    }
+
     pub(super) fn try_allocate(&mut self) -> Option<PayloadAnchor> {
-        let anchor = if let Some((id, generation)) = self.pop_free_id() {
-            PayloadAnchor::new(id as usize, generation)
-        } else {
-            if self.next_id > u32::MAX as usize {
-                log::error!(
-                    "slot table rejected payload anchor allocation because id counter {} exceeds u32 storage",
-                    self.next_id
-                );
-                return None;
-            }
-            let anchor = PayloadAnchor::new(self.next_id, 1);
-            self.next_id = self.next_id.saturating_add(1);
-            anchor
-        };
+        let anchor = self.allocate_anchor_id()?;
         let replaced = self.set_state(anchor, PayloadAnchorState::Detached);
         debug_assert!(
             replaced.is_none(),
             "payload anchors must not keep slots while reusable"
+        );
+        Some(anchor)
+    }
+
+    #[inline]
+    pub(super) fn try_allocate_active(
+        &mut self,
+        owner: AnchorId,
+        index: usize,
+    ) -> Option<PayloadAnchor> {
+        let anchor = self.allocate_anchor_id()?;
+        self.storage.insert_fresh_active(
+            anchor.id(),
+            anchor.generation(),
+            PayloadAnchorState::Active {
+                owner,
+                index: checked_usize_to_u32(index, "payload index"),
+            },
         );
         Some(anchor)
     }

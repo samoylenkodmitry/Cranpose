@@ -48,6 +48,17 @@ impl PayloadStore {
         self.names.end()
     }
 
+    #[inline]
+    pub(in crate::slot) fn raw_len(&self) -> usize {
+        self.names.raw_len()
+    }
+
+    #[inline]
+    pub(in crate::slot) fn push_at_end(&mut self, payload: PayloadRecord) {
+        let slot = Self::occupy(&mut self.slots, &mut self.free, payload);
+        self.names.push_at_end(slot);
+    }
+
     pub(in crate::slot) fn get(&self, place: usize) -> Option<&PayloadRecord> {
         let slot = *self.names.get(place)?;
         self.slots.slot(slot as usize)?.as_ref()

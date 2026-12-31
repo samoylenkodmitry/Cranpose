@@ -5,8 +5,8 @@ use super::{
 use crate::{AnchorId, retention::RetentionManager};
 
 pub(crate) struct PayloadInit<'a> {
-    payload_type: &'static PayloadType,
-    source: crate::Key,
+    pub(in crate::slot) payload_type: &'static PayloadType,
+    pub(in crate::slot) source: crate::Key,
     make: &'a mut dyn FnMut(&mut PayloadSlabs) -> PayloadValue,
 }
 
@@ -233,13 +233,19 @@ impl SlotTable {
         init: &mut PayloadInit<'_>,
         refresh_index: bool,
     ) -> Option<PayloadAnchor> {
-        let Some(anchor) = self.allocate_payload_anchor() else {
+        if !self.payload_anchors.can_allocate() {
             log::error!(
                 "slot table rejected value payload insertion because payload anchor ids are exhausted"
             );
             return None;
-        };
+        }
         let value = init.make_value(self.payloads.slabs_mut());
+        let anchor = if refresh_index {
+            self.allocate_payload_anchor()?
+        } else {
+            self.payload_anchors
+                .try_allocate_active(owner, insert_index)?
+        };
         self.insert_group_payload(
             owner_index,
             insert_index,
@@ -247,8 +253,6 @@ impl SlotTable {
         );
         if refresh_index {
             self.refresh_group_payload_anchor_locations(owner, insert_index);
-        } else {
-            self.payload_anchors.set_active(anchor, owner, insert_index);
         }
         Some(anchor)
     }

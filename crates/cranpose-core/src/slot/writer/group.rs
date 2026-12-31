@@ -623,8 +623,18 @@ impl SlotWriteSession<'_> {
             log::error!("slot writer end_group ignored stale group frame anchor {group_anchor:?}");
             return;
         };
-        if (pending_groups | pending_nodes) != 0 {
-            if let Some(parent) = self.state.group_stack.last_mut() {
+        let group = &self.table.groups[group_index];
+        let subtree_len = group.subtree_len as usize;
+        let parent_anchor = group.parent_anchor;
+        let subtree_end = match group_index
+            .checked_add(subtree_len)
+            .filter(|&end| end <= self.table.groups.len())
+        {
+            Some(end) => end,
+            None => self.group_subtree_end(group_index, "group end cursor advance"),
+        };
+        if let Some(parent) = self.state.group_stack.last_mut() {
+            if (pending_groups | pending_nodes) != 0 {
                 if let Some(parent_index) = self
                     .table
                     .open_group_index(parent.group_anchor, parent.group_index)
@@ -637,33 +647,26 @@ impl SlotWriteSession<'_> {
                     parent.pending_ancestor_nodes =
                         parent.pending_ancestor_nodes.saturating_add(pending_nodes);
                 } else {
-                    let parent_anchor = self.table.groups[group_index].parent_anchor;
                     self.table.adjust_ancestor_group_spans(
                         parent_anchor,
                         i64::from(pending_groups),
                         i64::from(pending_nodes),
                     );
                 }
-            } else {
-                let parent_anchor = self.table.groups[group_index].parent_anchor;
+            }
+            parent.next_child_index = subtree_end;
+            parent.ended_children = parent.ended_children.saturating_add(1);
+        } else {
+            if (pending_groups | pending_nodes) != 0 {
                 self.table.adjust_ancestor_group_spans(
                     parent_anchor,
                     i64::from(pending_groups),
                     i64::from(pending_nodes),
                 );
-                self.state.has_pending_ancestor_spans = false;
             }
-        } else if self.state.group_stack.is_empty() {
             self.state.has_pending_ancestor_spans = false;
+            self.state.root.next_child_index = subtree_end;
         }
-        let subtree_end = match group_index
-            .checked_add(self.table.groups[group_index].subtree_len as usize)
-            .filter(|&end| end <= self.table.groups.len())
-        {
-            Some(end) => end,
-            None => self.group_subtree_end(group_index, "group end cursor advance"),
-        };
-        self.state.advance_parent_after_child(subtree_end);
     }
 
     pub(crate) fn skip_group(&mut self) {
