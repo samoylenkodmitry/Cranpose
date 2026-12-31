@@ -1345,6 +1345,11 @@ path = "examples/localization.rs"
 required-features = ["desktop", "renderer-wgpu", "localization"]
 
 [[example]]
+name = "clip_preview"
+path = "examples/clip_preview/main.rs"
+required-features = ["desktop", "renderer-wgpu", "video"]
+
+[[example]]
 name = "screenshot_overlay"
 path = "examples/screenshot_overlay.rs"
 required-features = ["desktop", "renderer-wgpu", "global-shortcuts", "screen-capture-desktop"]
