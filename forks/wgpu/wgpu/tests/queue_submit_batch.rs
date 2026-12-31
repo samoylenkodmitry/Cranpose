@@ -107,6 +107,7 @@ fn contents(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
 fn repeated_uploads_preserve_every_byte_across_both_recall_paths() {
     let (device, queue, lost) = noop_device();
     let target = patterned(&device);
+    let idle = patterned(&device);
     let mut belt = wgpu::util::StagingBelt::new(device.clone(), 16);
     for frame in 0..4_u8 {
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -124,12 +125,23 @@ fn repeated_uploads_preserve_every_byte_across_both_recall_paths() {
         if frame % 2 == 0 {
             belt.finish();
             queue.submit([encoder.finish()]);
+            // This read is ready before any of the pending writes return.
+            idle.slice(..).map_async(wgpu::MapMode::Read, |mapped| {
+                mapped.expect("the unsubmitted buffer maps")
+            });
             belt.recall();
         } else {
             belt.finish_and_recall_on_submit(&encoder);
             queue.submit([encoder.finish()]);
         }
         assert_eq!(contents(&device, &target), expected);
+        if frame % 2 == 0 {
+            assert_eq!(
+                &*idle.slice(..).get_mapped_range().expect("the read completes"),
+                &[PATTERN; SIZE as usize]
+            );
+            idle.unmap();
+        }
         belt.discard_free_chunks();
     }
     assert!(!lost.load(Ordering::SeqCst));
