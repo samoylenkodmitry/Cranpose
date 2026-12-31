@@ -822,7 +822,7 @@ impl LineRun<'_, '_> {
         let line = LineGeometry::new(start, end, Stroke { cap, ..self.stroke });
         let frame = line.frame();
         if frame.is_far() {
-            self.push_far(&line);
+            self.push_far(start, end, cap);
             return;
         }
         let ends = line.end_bounds();
@@ -841,14 +841,11 @@ impl LineRun<'_, '_> {
     // run of rows: the next segment starts another.
     #[cold]
     #[inline(never)]
-    fn push_far(&mut self, line: &LineGeometry) {
+    fn push_far(&mut self, start: Point, end: Point, cap: StrokeCap) {
         self.close_run();
+        let stroke = Stroke { cap, ..self.stroke };
         let scope = self.recorder.in_open_group(self.recorder.scope());
-        if let Some(near) = line.near_part(scope) {
-            let stroke = Stroke {
-                cap: line.cap,
-                ..self.stroke
-            };
+        if let Some(near) = LineGeometry::new(start, end, stroke).near_part(scope) {
             self.recorder
                 .shapes
                 .push_line(&near, self.brush, stroke, self.blend);
