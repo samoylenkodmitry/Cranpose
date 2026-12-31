@@ -310,13 +310,43 @@ impl LayoutBuilderState {
         };
         match measured {
             Ok(size) => Ok(Some(size)),
-            Err(runtime_state) => self.run_layout_parts_measure(
+            Err(runtime_state) => {
+                self.measure_non_leaf((node_id, parts), runtime_state, prev_geometry, constraints)
+            }
+        }
+    }
+
+    // Neither measure runs inside the frame of the other: a tree keeps the
+    // frames of all its nested measures on the stack at once.
+    #[inline]
+    fn measure_non_leaf(
+        self: &Rc<Self>,
+        (node_id, parts): (NodeId, &Rc<LayoutParts>),
+        runtime_state: std::cell::Ref<'_, LayoutRuntimeState>,
+        prev_geometry: (Size, Point),
+        constraints: Constraints,
+    ) -> Result<Option<Size>, Box<NodeError>> {
+        let chain = runtime_state.coordinator_chain.cached_inputs();
+        if runtime_state.has_children()
+            && let Some(measure_flex) = direct_flex_measure_fn(&runtime_state, &chain)
+        {
+            return direct_flex_measure::run_direct_flex_measure(
+                self,
                 (node_id, parts),
                 runtime_state,
+                measure_flex,
+                chain,
                 prev_geometry,
                 constraints,
-            ),
+            );
         }
+        self.run_layout_parts_measure(
+            (node_id, parts),
+            runtime_state,
+            chain,
+            prev_geometry,
+            constraints,
+        )
     }
 
     #[cold]
@@ -350,41 +380,10 @@ impl LayoutBuilderState {
             .map_err(Box::new)
     }
 
-    // Measures a non-leaf or non-fast-path node with one borrow of
-    // `parts.runtime_state()` and stores the measurement in `parts`.
-    // Out of line so fast-path leaf nodes avoid this stack frame.
+    // Measures a node that is neither a fast-path leaf nor a direct flex with
+    // one borrow of its state and stores the measurement in `parts`.
     #[inline(never)]
     fn run_layout_parts_measure(
-        self: &Rc<Self>,
-        (node_id, parts): (NodeId, &Rc<LayoutParts>),
-        runtime_state: std::cell::Ref<'_, LayoutRuntimeState>,
-        prev_geometry: (Size, Point),
-        constraints: Constraints,
-    ) -> Result<Option<Size>, Box<NodeError>> {
-        let has_children = runtime_state.has_children();
-        let chain = runtime_state.coordinator_chain.cached_inputs();
-        if has_children && let Some(measure_flex) = direct_flex_measure_fn(&runtime_state, &chain) {
-            return direct_flex_measure::run_direct_flex_measure(
-                self,
-                (node_id, parts),
-                runtime_state,
-                measure_flex,
-                chain,
-                prev_geometry,
-                constraints,
-            );
-        }
-        self.run_general_layout_parts_measure(
-            (node_id, parts),
-            runtime_state,
-            chain,
-            prev_geometry,
-            constraints,
-        )
-    }
-
-    #[inline(never)]
-    fn run_general_layout_parts_measure(
         self: &Rc<Self>,
         (node_id, parts): (NodeId, &Rc<LayoutParts>),
         runtime_state: std::cell::Ref<'_, LayoutRuntimeState>,
