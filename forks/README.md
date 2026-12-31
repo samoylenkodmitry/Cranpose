@@ -45,6 +45,10 @@ The queue in `cranpose-wgpu-core` lends its empty list of ready buffers
 to a pending submission. The completed submission returns that list.
 An earlier read keeps its place when the ready list has entries.
 
+The encoder retains one reference for consecutive bindings of the same
+group. Each binding still validates its dynamic offsets. Submission checks
+every distinct group, including a group that a later binding replaced.
+
 Upstream: <https://github.com/gfx-rs/wgpu>, commit
 `c1581b33f57e9fa48a2fa9dcaa2f7d367abd4951` (`wgpu` 31.0.1). The forked
 crates start at 31.0.1. `cranpose-wgpu-hal` carries the catch-up barrier,

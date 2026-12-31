@@ -262,6 +262,72 @@ const DESTROYED: &str = "has been destroyed";
 const FAILED_ENCODER: &str = "Copy size 3 does not respect `COPY_BUFFER_ALIGNMENT`";
 
 #[test]
+fn submission_validates_replaced_bind_groups_after_repeated_bindings() {
+    let noop = noop_device();
+    let device = &noop.0;
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let group = |uniform: &wgpu::Buffer| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: uniform,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(16),
+                }),
+            }],
+        })
+    };
+    let repeated = group(&device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: SIZE * 2,
+        usage: wgpu::BufferUsages::UNIFORM,
+        mapped_at_creation: false,
+    }));
+    let replaced = buffer(device, wgpu::BufferUsages::UNIFORM);
+    let once = group(&replaced);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        for _ in 0..12 {
+            pass.set_bind_group(0, &repeated, &[0]);
+            pass.set_bind_group(0, &repeated, &[SIZE as u32]);
+        }
+        pass.set_bind_group(0, &once, &[0]);
+        pass.set_bind_group(0, &repeated, &[0]);
+    }
+    let commands = encoder.finish();
+    replaced.destroy();
+    let target = patterned(device);
+    assert_fails_without_running(&noop, &target, [clearing(device, &target), commands], DESTROYED);
+    assert_the_queue_goes_on(&noop, &target);
+
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_bind_group(0, &repeated, &[0]);
+        pass.set_bind_group(0, &repeated, &[1]);
+    }
+    drop(encoder.finish());
+    assert!(ready(scope.pop()).is_some(), "the repeated offset is misaligned");
+}
+
+#[test]
 fn the_same_buffer_twice_in_a_batch_fails_the_batch_whole() {
     let noop = noop_device();
     let target = patterned(&noop.0);

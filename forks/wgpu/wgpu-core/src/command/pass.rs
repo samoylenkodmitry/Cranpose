@@ -171,7 +171,7 @@ where
         // render passes, and is used to fail submission of the command buffer if
         // any resource in any of the bind groups has been destroyed, whether or
         // not the bind group is actually used by the pipeline.
-        let bind_group = state.base.tracker.bind_groups.insert_single(bind_group);
+        let bind_group = state.base.tracker.bind_groups.insert_unless_last(bind_group);
 
         bind_group.same_device(device)?;
 
