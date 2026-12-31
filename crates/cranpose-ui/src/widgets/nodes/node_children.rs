@@ -318,8 +318,22 @@ impl NodeChildren {
                 &[a] => Self::One(pack_child(a)),
                 &[a, b] => Self::Two([pack_child(a), pack_child(b)]),
                 &[a, b, c] => Self::Three([pack_child(a), pack_child(b), pack_child(c)]),
-                many => Self::Many(Box::new(many.iter().copied().map(pack_child).collect())),
+                _ => {
+                    self.set_fresh_from_slice_slow(children);
+                    return;
+                }
             };
+            std::mem::forget(std::mem::replace(self, next));
+            return;
+        }
+        self.set_fresh_from_slice_slow(children);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_fresh_from_slice_slow(&mut self, children: &[NodeId]) {
+        if matches!(self, Self::Empty) {
+            let next = Self::Many(Box::new(children.iter().copied().map(pack_child).collect()));
             std::mem::forget(std::mem::replace(self, next));
             return;
         }

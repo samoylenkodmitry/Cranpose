@@ -742,12 +742,10 @@ impl Packed {
         let Some((slot, used)) = Self::next_slot_and_words(meta) else {
             return false;
         };
-        if used + N > PACKED_WORDS {
+        let Some(dst) = self.words.get_mut(used..used + N) else {
             return false;
-        }
-        for (offset, word) in small.into_iter().enumerate() {
-            self.words[used + offset] = word;
-        }
+        };
+        dst.copy_from_slice(&small);
         self.set_meta(meta | (code << (slot * OP_BITS)));
         true
     }

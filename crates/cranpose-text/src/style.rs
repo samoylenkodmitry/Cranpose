@@ -468,15 +468,64 @@ pub struct PlainTextStyleKey {
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline]
+fn same_non_nan(a: f32, b: f32) -> bool {
+    a.to_bits() == b.to_bits() || ((a.to_bits() | b.to_bits()) & 0x7fff_ffff) == 0
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline]
+fn same_opt_color_non_nan(a: Option<Color>, b: Option<Color>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            let diff = (a.0.to_bits() ^ b.0.to_bits())
+                | (a.1.to_bits() ^ b.1.to_bits())
+                | (a.2.to_bits() ^ b.2.to_bits())
+                | (a.3.to_bits() ^ b.3.to_bits());
+            diff == 0 || (diff == 0x8000_0000 && a == b)
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline]
+fn same_text_unit_non_nan(a: TextUnit, b: TextUnit) -> bool {
+    match (a, b) {
+        (TextUnit::Unspecified, TextUnit::Unspecified) => true,
+        (TextUnit::Sp(x), TextUnit::Sp(y)) | (TextUnit::Em(x), TextUnit::Em(y)) => {
+            same_non_nan(x, y)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline]
+fn color_has_nan(color: Option<Color>) -> bool {
+    color.is_some_and(|c| c.0.is_nan() || c.1.is_nan() || c.2.is_nan() || c.3.is_nan())
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline]
+fn text_unit_has_nan(unit: TextUnit) -> bool {
+    match unit {
+        TextUnit::Sp(v) | TextUnit::Em(v) => v.is_nan(),
+        TextUnit::Unspecified => false,
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 impl PlainTextStyleKey {
     /// Whether `style` is a plain style with the exact fields of `self`.
     #[inline]
     pub fn matches_style(&self, style: &TextStyle) -> bool {
-        style.span_style.color == self.color
-            && style.span_style.font_size == self.font_size
+        same_opt_color_non_nan(self.color, style.span_style.color)
+            && same_text_unit_non_nan(self.font_size, style.span_style.font_size)
             && style.span_style.font_weight == self.font_weight
             && style.span_style.font_style == self.font_style
-            && style.paragraph_style.line_height == self.line_height
+            && same_text_unit_non_nan(self.line_height, style.paragraph_style.line_height)
             && style.paragraph_style.text_align == self.text_align
             && span_is_plain_for_key(&style.span_style)
             && paragraph_is_plain_for_key(&style.paragraph_style)
@@ -552,7 +601,10 @@ impl TextStyle {
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     #[inline]
     pub fn plain_key(&self) -> Option<PlainTextStyleKey> {
-        let is_plain = span_is_plain_for_key(&self.span_style)
+        let is_plain = !color_has_nan(self.span_style.color)
+            && !text_unit_has_nan(self.span_style.font_size)
+            && !text_unit_has_nan(self.paragraph_style.line_height)
+            && span_is_plain_for_key(&self.span_style)
             && paragraph_is_plain_for_key(&self.paragraph_style);
         is_plain.then_some(PlainTextStyleKey {
             color: self.span_style.color,

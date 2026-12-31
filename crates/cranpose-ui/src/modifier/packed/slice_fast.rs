@@ -93,10 +93,17 @@ fn fast_single_bg_tag(words: &[u32; 7], ops_bits: u32) -> Option<u8> {
 }
 
 // Precomputes byte 3 of `words[7]` once when a packed chain is stored.
-pub(super) fn single_bg_tag_for_packed(words: &[u32; 7], mut ops_bits: u32) -> u8 {
+#[inline]
+pub(super) fn single_bg_tag_for_packed(words: &[u32; 7], ops_bits: u32) -> u8 {
     if let Some(tag) = fast_single_bg_tag(words, ops_bits) {
         return tag;
     }
+    single_bg_tag_for_packed_slow(words, ops_bits)
+}
+
+#[cold]
+#[inline(never)]
+fn single_bg_tag_for_packed_slow(words: &[u32; 7], mut ops_bits: u32) -> u8 {
     if ops_bits <= OP_MASK || !has_background_op(ops_bits) {
         return 0;
     }

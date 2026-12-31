@@ -175,7 +175,8 @@ impl Modifier {
         matches!(self.kind, ModifierKind::Empty | ModifierKind::Packed(_))
     }
 
-    #[inline(never)]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn push_raw_words<const N: usize>(self, code: u32, words: [u32; N]) -> Self {
         match self.kind {
             ModifierKind::Empty => Self {

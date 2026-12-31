@@ -354,28 +354,35 @@ impl DirectPair {
         })
     }
 
+    #[inline]
     pub(in crate::layout) fn try_from_fixed_size_and_padding(
         padding_index: u8,
         (width, height): (f32, f32),
         (pad_h, pad_v): (f32, f32),
     ) -> Option<Self> {
-        let half0 = PackedHalf {
-            meta: KIND_FIXED_SIZE,
-            words: [width.to_bits(), height.to_bits()],
-        };
-        let (h_bits, v_bits) = (pad_h.to_bits(), pad_v.to_bits());
-        let half1 = if h_bits == v_bits {
-            PackedHalf {
-                meta: KIND_UNIFORM_PADDING | (1 << FLAG_SHIFT),
-                words: [h_bits, 0],
-            }
+        let w_q16 = encode_inset_q16(width)?;
+        let h_q16 = if height.to_bits() == width.to_bits() {
+            w_q16
         } else {
-            PackedHalf {
-                meta: KIND_SYMMETRIC_PADDING | (1 << FLAG_SHIFT),
-                words: [h_bits, v_bits],
-            }
+            encode_inset_q16(height)?
         };
-        Self::from_halves(0, usize::from(padding_index), half0, half1)
+        let p0 = u32::from(w_q16) | (u32::from(h_q16) << 16);
+        let ph_q16 = encode_inset_q16(pad_h)?;
+        let (p1, meta1) = if pad_h.to_bits() == pad_v.to_bits() {
+            (u32::from(ph_q16), KIND_UNIFORM_PADDING | (1 << FLAG_SHIFT))
+        } else {
+            let pv_q16 = encode_inset_q16(pad_v)?;
+            (
+                u32::from(ph_q16) | (u32::from(pv_q16) << 16),
+                KIND_SYMMETRIC_PADDING | (1 << FLAG_SHIFT),
+            )
+        };
+        Some(Self {
+            inner_measured_size: Cell::new(Size::default()),
+            values: [p0, p1],
+            indices: [0, padding_index],
+            meta: [KIND_FIXED_SIZE | MODE_Q16_BIT, meta1],
+        })
     }
 
     pub(in crate::layout) fn try_from_prepared(

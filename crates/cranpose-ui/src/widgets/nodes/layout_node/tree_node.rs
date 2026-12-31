@@ -228,6 +228,7 @@ impl Node for LayoutNode {
         self.note_children_changed();
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn join_made_children(&mut self, children: &[NodeId]) -> bool {
         self.children.set_fresh_from_slice(children);
         let cache = self.parts.cache();
