@@ -29,7 +29,7 @@ fn platform_browser<T>(
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn spawn_detached(command: &mut std::process::Command) -> Result<(), UriHandlerError> {
-    let _ = command
+    let _child: std::process::Child = command
         .spawn()
         .map_err(|err| UriHandlerError::OpenFailed(err.to_string()))?;
     Ok(())
@@ -180,7 +180,10 @@ pub(crate) fn expand_linux_exec_tokens(exec_line: &str, uri: &str) -> Vec<String
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use std::{path::PathBuf, process::Command};
+    use std::{
+        path::{Path, PathBuf},
+        process::Command,
+    };
 
     use cranpose_services::UriHandlerError;
 
@@ -215,12 +218,16 @@ mod platform {
         roots
     }
 
-    pub(super) fn discover_entries() -> Vec<PlatformBrowser<&'static str>> {
+    pub(super) fn discover_entries() -> Vec<PlatformBrowser<String>> {
         let roots = app_roots();
         let mut out = Vec::new();
         for &(bundle_id, display_name, app_bundle) in &KNOWN_BROWSERS {
             if roots.iter().any(|root| root.join(app_bundle).exists()) {
-                out.push(platform_browser(bundle_id, display_name, bundle_id));
+                out.push(platform_browser(
+                    bundle_id,
+                    display_name,
+                    bundle_id.to_owned(),
+                ));
             }
         }
         out
@@ -318,7 +325,7 @@ mod platform {
             .collect()
     }
 
-    pub(super) fn launch(spec: LinuxLaunchSpec, uri: &str) -> Result<(), UriHandlerError> {
+    pub(super) fn launch(spec: &LinuxLaunchSpec, uri: &str) -> Result<(), UriHandlerError> {
         if Command::new("gio")
             .arg("launch")
             .arg(&spec.desktop_path)
@@ -342,7 +349,10 @@ mod platform {
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use std::{path::PathBuf, process::Command};
+    use std::{
+        path::{Path, PathBuf},
+        process::Command,
+    };
 
     use cranpose_services::UriHandlerError;
 
@@ -401,8 +411,8 @@ mod platform {
         out
     }
 
-    pub(super) fn launch(exe_path: PathBuf, uri: &str) -> Result<(), UriHandlerError> {
-        spawn_detached(Command::new(&exe_path).arg(uri))
+    pub(super) fn launch(exe_path: &Path, uri: &str) -> Result<(), UriHandlerError> {
+        spawn_detached(Command::new(exe_path).arg(uri))
     }
 }
 
@@ -436,7 +446,7 @@ impl UriHandler for DesktopUriHandler {
                 .into_iter()
                 .find(|item| item.info.id == id)
                 .ok_or_else(|| UriHandlerError::UnknownBrowser(id.to_owned()))?;
-            platform::launch(entry.launch, uri)
+            platform::launch(&entry.launch, uri)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
