@@ -124,15 +124,19 @@ fn Cards(shown: [bool; CARDS], label: MutableState<u32>) {
                             BoxSpec::default(),
                             || {},
                         );
-                        Text(
-                            format!("{}{}", index, label.get()),
-                            Modifier::empty().offset(4.0, 5.0),
-                            TextStyle::from_span_style(SpanStyle {
-                                color: Some(Color(0.05, 0.05, 0.1, 1.0)),
-                                font_size: TextUnit::Sp(11.0),
-                                ..Default::default()
-                            }),
-                        );
+                        // The last label crosses the edge of its atlas slot.
+                        // A shared draw must preserve that label's clip.
+                        for x in [4.0, 28.0] {
+                            Text(
+                                format!("{}{}", index, label.get()),
+                                Modifier::empty().offset(x, 5.0),
+                                TextStyle::from_span_style(SpanStyle {
+                                    color: Some(Color(0.05, 0.05, 0.1, 1.0)),
+                                    font_size: TextUnit::Sp(11.0),
+                                    ..Default::default()
+                                }),
+                            );
+                        }
                     },
                 );
             }
