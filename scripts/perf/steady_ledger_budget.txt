@@ -337,6 +337,8 @@
 # on main abf563984; its live spread follows article-present.
 # The atlas-labels-present limits come from the shared and exclusive counts
 # of the 49 by 32 grid on samarch-1. Its short tail must never regrow commands.
+# The 95 by 40 grid fills many atlas shelves. The range covers the shared
+# and exclusive runs on samarch-1 with the same changing labels.
 wall-t20         malloc                       2.00       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -693,6 +695,12 @@ atlas-labels-present live                     0.67       0.10
 atlas-labels-present copied                3815731          0
 atlas-labels-present realloc_bytes               0          0
 atlas-labels-present peak_malloc           1664.00       0.00
+atlas-dense-present malloc                6330.20       0.03
+atlas-dense-present realloc                  1.03       0.00
+atlas-dense-present live                    -0.22       0.00
+atlas-dense-present copied                9237946          0
+atlas-dense-present realloc_bytes            6859          0
+atlas-dense-present peak_malloc           6337.00       1.00
 dashboard        malloc                      22.29       0.05
 dashboard        realloc                      0.30       0.20
 dashboard        live                         0.00       0.00
