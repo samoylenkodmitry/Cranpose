@@ -36,6 +36,7 @@ mod robot_pixels;
 mod robot_shot;
 mod robot_tab_fixture;
 mod scroll_stability_external_helpers;
+#[cfg_attr(target_os = "linux", path = "x11_pointer.rs")]
 #[cfg_attr(target_os = "windows", path = "windows_pointer.rs")]
 mod system_pointer;
 mod text_fixture_style;
