@@ -115,6 +115,28 @@ fn a_family_without_the_style_still_draws() {
 }
 
 #[test]
+fn a_character_that_the_bold_lacks_comes_from_the_regular_of_its_family() {
+    let family = FontFamily::Named("Custom".into());
+    let face = |weight, font| {
+        let weight = FontWeight::new(weight);
+        Typeface::from_registered(&family, weight, FontStyle::Normal, bytes(font), &[])
+            .expect("the font reads")
+    };
+    let resolver = FontFamilyResolver::new([
+        typeface(DEJAVU),
+        face(700, NOTO_SANS_LATIN),
+        face(400, DEVANAGARI),
+    ]);
+    let mut weights = Vec::new();
+    let bold = request(&family, 700, FontStyle::Normal);
+    resolver.runs("a\u{915}", bold, None, |range, typeface| {
+        weights.push((range, typeface.weight().value()));
+    });
+
+    assert_eq!(weights, [(0..1, 700), (1..4, 400)]);
+}
+
+#[test]
 fn a_variable_font_matches_every_weight_on_its_axis() {
     let fixed = typeface(DEVANAGARI);
     let variable = typeface(DEVANAGARI_VF);

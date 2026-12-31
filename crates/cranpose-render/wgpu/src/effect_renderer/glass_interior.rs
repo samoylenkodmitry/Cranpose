@@ -3,9 +3,9 @@
 // full runtime shader.
 
 use cranpose_ui_graphics::{
-    GLASS_DROP_UNIFORM, GLASS_INNER_RIM_UNIFORM, GLASS_OPTICAL_PROJECTION_UNIFORM,
-    GLASS_PANE_BLEND_UNIFORM, GLASS_RIPPLE_UNIFORM, LIQUID_GLASS_SPECIALIZATIONS, RuntimeShader,
-    is_liquid_glass_shader, liquid_glass_flags,
+    GLASS_DROP_UNIFORM, GLASS_OPTICAL_PROJECTION_UNIFORM, GLASS_PANE_BLEND_UNIFORM,
+    GLASS_RIPPLE_UNIFORM, LIQUID_GLASS_SPECIALIZATIONS, RuntimeShader, is_liquid_glass_shader,
+    liquid_glass_flags,
 };
 
 use super::{BlurPipelines, ShaderEntry, fullscreen_pipeline_job};
@@ -36,12 +36,12 @@ const CORNER_PULL: f32 = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
 // lobes of a wobble at their peak, and a bulge less its mean.
 const WOBBLE_PULL: f32 = 0.5 * (1.0 + 0.6 + 0.35);
 const BULGE_PULL: f32 = 1.0 - 0.212_206_6;
-// How deep the light of the inner rim reaches, in depths of its line, as in the shader.
-const INNER_RIM_REACH: f32 = 3.2;
 
 const REQUIRED_INACTIVE_FLAGS: &[&str] = &[
     "GLASS_LOUPE_OFF",
     "GLASS_FOLD_OFF",
+    // The face of a drop is a lens too.
+    "GLASS_LENS_OFF",
     "GLASS_SCENE_SHAPES_OFF",
     "GLASS_STRAIN_OFF",
     "GLASS_TOUCH_OFF",
@@ -519,7 +519,6 @@ fn edge_reach(
     if specular_height > 0.0 {
         reach = reach.max((specular_height + 0.5).max(u[210] * optical_scale));
     }
-    reach = reach.max(u[GLASS_INNER_RIM_UNIFORM] * INNER_RIM_REACH * optical_scale);
     if u[147].to_bits() != THREE_BITS && !is_zero(u[142]) {
         let start = u[143] * density;
         let end = u[144] * density;

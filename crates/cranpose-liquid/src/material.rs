@@ -26,8 +26,8 @@ use cranpose_ui_graphics::{
 
 use crate::{
     appearance::GlassTintAmount,
-    glass_inner_rim::GlassInnerRim,
-    glass_morph::{GlassMorph, glass_morphs_match, morph_output_support, set_morph_uniforms},
+    glass_lens::{GlassLean, GlassLens},
+    glass_morph::{GlassMorph, glass_morphs_match, set_morph_uniforms},
     glass_ripple::GlassRipple,
     glass_touch::{GlassTouch, rememberTouchedGlass},
     theme::LiquidColors,
@@ -225,6 +225,8 @@ pub struct GlassDynamics {
     pub press_depth: Option<f32>,
     /// Waves on the outline.
     pub ripple: Option<GlassRipple>,
+    /// A finger in the window that a glass with a lens leans to.
+    pub lean: Option<GlassLean>,
 }
 
 impl GlassDynamics {
@@ -455,8 +457,8 @@ pub struct Glass {
     pub contour_highlight: Option<GlassContourHighlight>,
     /// Directional rim reflection applied above the transmitted and tinted surface.
     pub specular_highlight: Option<GlassSpecularHighlight>,
-    /// The second line of light inside the rim, as in a drop of water.
-    pub inner_rim: Option<GlassInnerRim>,
+    /// The optics of a drop of water in place of the material's own.
+    pub lens: Option<GlassLens>,
     /// Attenuation and illumination applied around the edge-light pass.
     pub face_response: Option<GlassFaceResponse>,
     /// Inset shadow on the transmitted face, covered by the chromatic foreground.
@@ -554,7 +556,7 @@ impl Glass {
             key_fill: None,
             contour_highlight: None,
             specular_highlight: None,
-            inner_rim: None,
+            lens: None,
             face_response: None,
             inner_shadow: None,
             lift: None,
@@ -989,7 +991,7 @@ impl Glass {
             key_fill: self.key_fill,
             contour_highlight: self.contour_highlight,
             specular_highlight: self.specular_highlight,
-            inner_rim: self.inner_rim,
+            lens: self.lens,
             face_response: self.face_response,
             inner_shadow: self.inner_shadow,
             lift,
@@ -1027,7 +1029,7 @@ impl Default for Glass {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ResolvedGlass {
     specular_highlight: Option<GlassSpecularHighlight>,
-    inner_rim: Option<GlassInnerRim>,
+    lens: Option<GlassLens>,
     face_tone: Option<GlassFaceTone>,
     resting_edge_sharpness: f32,
     pub shape: LiquidShape,
@@ -1135,7 +1137,7 @@ impl ResolvedGlass {
         self.face_tone = None;
         self.contour_highlight = None;
         self.specular_highlight = None;
-        self.inner_rim = None;
+        self.lens = None;
         self.adaptive_tone = false;
         self.blur_radius_dp = 0.0;
         self.saturation = 1.0;
@@ -1359,6 +1361,9 @@ impl ResolvedGlass {
         if let Some(ripple) = dynamics.ripple {
             ripple.set_uniforms(shader);
         }
+        if let Some(lean) = dynamics.lean {
+            lean.set_uniforms(shader);
+        }
     }
 
     fn runtime_effect_with_content(
@@ -1440,7 +1445,6 @@ impl ResolvedGlass {
         shader.set_float(18, 1.0 + (saturation - 1.0) * activity);
         shader.set_float(20, self.lift * activity);
         shader.set_float(21, 0.5 * activity);
-        shader.set_float2(22, 0.0, 1.0);
         shader.set_float(24, 1.0 + (self.contrast - 1.0) * activity);
         shader.set_float(28, self.rim_style * activity);
         let (wcksrd_blur_radius, gaussian_blur_radius) =
@@ -1474,6 +1478,7 @@ impl ResolvedGlass {
             self.set_shadow_uniforms(&mut shader, dynamics, density, activity)
         };
         let morph_pad = dynamics.morph.as_ref().map_or(0.0, GlassMorph::field_reach);
+        let slosh_pad = dynamics.ripple.map_or(0.0, GlassRipple::reach);
         if content_mask {
             shader.set_input_padding(0.0);
         } else {
@@ -1485,28 +1490,16 @@ impl ResolvedGlass {
                     refraction: (refraction_mode, refraction_reach, spectrum_reach),
                     fold_depth: self.fold_depth,
                     optical_zoom: self.optical_zoom,
-                    extra_pad: morph_pad + wcksrd_blur_radius / density,
+                    extra_pad: morph_pad + slosh_pad + wcksrd_blur_radius / density,
                 },
             );
         }
+        if slosh_pad > 0.0 && !content_mask {
+            shader.set_output_padding(shadow_reach + slosh_pad);
+        }
         if let Some(morph) = dynamics.morph.as_ref() {
-            let support =
-                morph_output_support(morph, activity, morph_pad, shadow_reach, shadow_offset);
-            let (cx, cy, _, _, _) = morph.primary;
-            let support = Rect {
-                x: cx + (support.x - cx) * projection.0,
-                y: cy + (support.y - cy) * projection.1,
-                width: support.width * projection.0,
-                height: support.height * projection.1,
-            };
-            let (node_w, node_h) = morph.node_size;
-            let overhang = (-support.x)
-                .max(-support.y)
-                .max(support.x + support.width - node_w)
-                .max(support.y + support.height - node_h)
-                .max(0.0);
-            shader.set_output_padding((morph_pad + shadow_reach + 4.0).max(overhang));
-            shader.set_output_support(Some(support));
+            let shadow = (shadow_reach, shadow_offset);
+            morph.set_output(&mut shader, activity, shadow, projection);
         }
 
         shader.set_placeholder(Some(liquid_glass_placeholder(
@@ -1568,8 +1561,8 @@ impl ResolvedGlass {
         {
             set_shader_floats(shader, GLASS_SPECULAR_HIGHLIGHT_UNIFORM, &values);
         }
-        if let Some(inner_rim) = self.inner_rim {
-            inner_rim.set_uniforms(shader);
+        if let Some(lens) = self.lens {
+            lens.set_uniforms(shader);
         }
         shader.set_float(
             cranpose_ui_graphics::GLASS_CONTACT_LIGHT_UNIFORM,
@@ -1812,11 +1805,13 @@ fn glass_dynamics_match(a: &GlassDynamics, b: &GlassDynamics) -> bool {
             touch_radius_dp,
             press_depth,
             ripple,
+            lean,
         } = d;
         (
             (
                 contact_light.to_bits(),
                 ripple.map(GlassRipple::to_bits),
+                lean.map(GlassLean::to_bits),
                 ring_shadow.map(|(ring, width)| (shadow_bits(ring), width.to_bits())),
                 tint_crossfade.map(|(Color(r, g, b, a), p)| [r, g, b, a, p].map(f32::to_bits)),
             ),

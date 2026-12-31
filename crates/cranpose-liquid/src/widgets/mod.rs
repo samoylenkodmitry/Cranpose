@@ -81,7 +81,7 @@ mod wheel_picker;
 
 pub use activity_indicator::{LiquidActivityIndicator, LiquidActivityIndicatorSize};
 pub use alert_dialog::{LiquidAlertDialog, LiquidAlertRole, LiquidAlertScope};
-pub use bottom_sheet::LiquidModalBottomSheet;
+pub use bottom_sheet::{LiquidModalBottomSheet, LiquidModalBottomSheetWithSurface};
 pub use button::{
     GlassButton, GlassButtonLabel, GlassButtonSize, GlassButtonSpec, GlassButtonStyle,
     GlassIconButton,
