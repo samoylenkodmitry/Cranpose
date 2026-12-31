@@ -1,7 +1,7 @@
 name: heavy (self-hosted)
 
 # Main and opt-in fleet board: Mac tests and clippy, iOS, watchOS, Android,
-# the ESP32-S3 image's size, the Linux robot suite and architecture budgets.
+# the ESP32 firmware, the Linux robot suite and architecture budgets.
 #
 # Normal pull requests do not run any job here so they never starve the Mac
 # runners or occupy the Linux GPU slots before review. Every job runs:
@@ -379,10 +379,10 @@ jobs:
             target/watchos/evidence/
           if-no-files-found: error
 
-  # Any change of a framework crate can take the board's image past its
-  # ceiling. The nightly boots the same firmware in QEMU, once a day.
-  esp32-size:
-    name: ESP32-S3 image size (mac)
+  # Any change of a framework crate can take a board's image past its ceiling
+  # or its deepest call past the stack. No other job builds for the boards.
+  esp32:
+    name: ESP32 firmware in QEMU (macOS)
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     # macm3's runners hold ESP-IDF, as the nightly's board job needs it too.
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac, recent-repo]
@@ -409,11 +409,9 @@ jobs:
           scripts/ci/provision_toolchain.sh
           just esp32-setup
 
-      - name: Build the firmware and check its size
+      - name: Lint the firmware, boot it and check its stack and size
         if: steps.memo.outputs.passed != 'true'
-        run: |
-          just esp32-build
-          just esp32-size-budget
+        run: just esp32-check
 
       - name: Remember that this tree passed
         if: ${{ success() && steps.memo.outputs.passed != 'true' }}
