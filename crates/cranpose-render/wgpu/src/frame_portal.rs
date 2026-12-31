@@ -53,6 +53,7 @@ struct PreparedWindow {
     scissor: (u32, u32, u32, u32),
 }
 
+#[expect(clippy::multiple_inherent_impl, reason = "doorways in their file")]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     /// The doorways of the spaces `draws` lie behind, and of the spaces
     /// those are seen through, in the order the eye sees them.

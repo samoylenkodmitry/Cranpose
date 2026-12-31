@@ -28,6 +28,9 @@ trap cleanup EXIT
 # The tests run git, which inherits a hook's GIT_DIR/GIT_INDEX_FILE when this
 # runs from a pre-commit hook and would then act on the real repository.
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
+# Nor does the host's own git configuration reach it: with `core.fsmonitor` on,
+# git on a busy machine can miss a file that changed a moment before.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 origin="$root/origin.git"
 git init -q --bare "$origin"

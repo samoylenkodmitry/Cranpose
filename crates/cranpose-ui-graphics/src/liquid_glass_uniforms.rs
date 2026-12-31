@@ -68,10 +68,21 @@ pub const GLASS_RIPPLE_UNIFORM: usize = 12;
 pub const GLASS_RIPPLE_PHASE_UNIFORM: usize = 10;
 /// How much a glass with waves takes the shape of a drop, from zero to one.
 pub const GLASS_DROP_UNIFORM: usize = 87;
-/// The second line inside the rim: its depth in dp and its opacity.
-pub const GLASS_INNER_RIM_UNIFORM: usize = 34;
-/// The direction of the light on the second line in radians and the gain of its glints.
-pub const GLASS_INNER_RIM_GLINT_UNIFORM: usize = 74;
+/// The number that gives a drop an outline of its own.
+pub const GLASS_DROP_SEED_UNIFORM: usize = 217;
+/// The water that runs inside a drop: how far it ran from the middle along x and y, then how fast
+/// it runs along both.
+pub const GLASS_SLOSH_UNIFORMS: [usize; 4] = [19, 25, 29, 92];
+/// The curved edge of a drop: its width and its thickness, both in dp.
+pub const GLASS_LENS_UNIFORM: usize = 34;
+/// The curve of the face of a drop and the strength of the lamps on it.
+pub const GLASS_LENS_FACE_UNIFORM: usize = 74;
+/// How much the face of a drop dims what is bright behind it.
+pub const GLASS_LENS_CALM_UNIFORM: usize = 218;
+/// The place of a finger in the window, in dp.
+pub const GLASS_LEAN_PLACE_UNIFORM: usize = 22;
+/// How much a drop feels the finger and how hard it presses, from zero to one.
+pub const GLASS_LEAN_UNIFORM: usize = 7;
 /// Edge-lens image stage: zero requests the complete chain, one renders the outer warp,
 /// two renders the inner warp, and three filters the resulting image and lights it.
 pub const GLASS_OPTICAL_STAGE_UNIFORM: usize = 147;

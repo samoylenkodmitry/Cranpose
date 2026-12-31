@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::{cmp::Ordering, ops::Range};
 
 use cranpose_ui_graphics::shared_sort;
+use smallvec::SmallVec;
 
 use crate::{
     font::{FontFamily, FontStyle, FontWeight},
@@ -260,8 +261,8 @@ impl FontFamilyResolver {
         })
     }
 
-    // The closest typefaces of each family in fallback order, the requested
-    // families first.
+    // The typefaces of each family in fallback order, the closest first and the
+    // requested families before the others.
     fn fallback_chain(
         &self,
         request: FontRequest<'_>,
@@ -289,7 +290,7 @@ impl FontFamilyResolver {
                         .map(move |family| (requested, family))
                 })
                 .flat_map(move |(requested, family)| {
-                    self.closest(family, request).map(move |index| {
+                    self.by_closeness(family, request).map(move |index| {
                         let typeface = &self.typefaces[index];
                         ChainFace {
                             index,
@@ -302,21 +303,24 @@ impl FontFamilyResolver {
         )
     }
 
-    // The typefaces of `family` that Compose's `FontMatcher` picks, in the
-    // order given: the requested style first, then the requested weight, else
+    // The typefaces of `family`, first the ones that Compose's `FontMatcher`
+    // picks, in the order given: the requested style first, then the requested weight, else
     // lighter ones below 400, heavier ones above 500, and up to 500 before
     // lighter, then heavier ones between. Several typefaces tie when they
     // split one weight and style between them by the characters they cover,
-    // as CSS faces with a `unicode-range` do.
-    fn closest(&self, family: &Family, request: FontRequest<'_>) -> impl Iterator<Item = usize> {
+    // as CSS faces with a `unicode-range` do. The others follow: a character
+    // that the bold of a family lacks comes from its regular.
+    fn by_closeness(
+        &self,
+        family: &Family,
+        request: FontRequest<'_>,
+    ) -> impl Iterator<Item = usize> {
         let requested = f32::from(request.weight.value());
         let score =
             move |index: usize| MatchScore::of(&self.typefaces[index], requested, request.style);
-        let best = family.typefaces.clone().map(score).min_by(|a, b| a.cmp(*b));
-        family
-            .typefaces
-            .clone()
-            .filter(move |&index| best.is_some_and(|best| score(index).cmp(best).is_eq()))
+        let mut faces: SmallVec<[usize; 4]> = family.typefaces.clone().collect();
+        shared_sort::sort_by(&mut faces, |&a, &b| score(a).cmp(score(b)));
+        faces.into_iter()
     }
 }
 
