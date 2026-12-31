@@ -92,9 +92,26 @@ impl Retired<CachedBody> {
     /// laid out later. Equal texts share one layout and each gives it up:
     /// the pool holds it once, as a layout held twice is never free.
     pub fn retire_layout(&mut self, body: TextLayoutBody) {
-        if !body.is_in_shared_cache() && body.strong_count() <= PASSING_HOLDERS {
-            self.retire(CachedBody::new(body));
+        if body.is_in_shared_cache() {
+            return;
         }
+        let holders = body.strong_count();
+        if holders > PASSING_HOLDERS {
+            return;
+        }
+        // The previous scene still holds the layouts at the back. When
+        // they occupy half a full pool, keep the free front for this pass.
+        if self.items.len() == self.bound
+            && holders > 1
+            && self
+                .items
+                .front()
+                .is_some_and(|old| !old.body().shares_lines())
+            && self.items[self.bound / 2].body().shares_lines()
+        {
+            return;
+        }
+        self.retire(CachedBody::new(body));
     }
 
     /// A kept layout that nothing else holds any more.
