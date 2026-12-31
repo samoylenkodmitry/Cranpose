@@ -55,6 +55,7 @@ LATENCY_LOG=/data/local/tmp/perf_window_latency.$$
 STOP=/data/local/tmp/perf_window_stop.$$
 POLL=/data/local/tmp/perf_window_poll.$$
 CPU_LOG=/data/local/tmp/perf_window_cpu.$$
+PIDS_LOG=/data/local/tmp/perf_window_pids.$$
 CPU=
 MALI=
 POLLER=
@@ -76,7 +77,7 @@ clean_up() {
     wait "$POLLER" 2>/dev/null
   fi
   stop_mali
-  rm -f "$CPU_LOG" "$LATENCY_LOG" "$STOP" "$POLL" "$MALI_LOG"
+  rm -f "$PIDS_LOG" "$CPU_LOG" "$LATENCY_LOG" "$STOP" "$POLL" "$MALI_LOG"
 }
 # An adb that drops the script closes its output, so the next line it prints
 # ends it (PIPE). The samplers write to files: nothing else would end them.
@@ -98,6 +99,18 @@ fi
 clocks() { echo "CLOCKS $(dumpsys gfxinfo com.android.systemui | grep '^Uptime: ')"; }
 CLOCKS=$(clocks)
 
+process_cpu() {
+  read -r stat 2>/dev/null < /proc/$pid/stat || return
+  echo "STAT $stat"
+  cat /proc/$pid/task/*/time_in_state 2>/dev/null | awk -v pid="$pid" '
+    /^cpu/ { cores = $1; next }
+    { ticks[cores] += $2; at_khz[cores] += $1 * $2 }
+    END { printf "SPEED %s", pid; for (cores in ticks) printf " %s %.0f %.0f", cores, ticks[cores], at_khz[cores]; print "" }'
+  for task in /proc/$pid/task/*; do
+    if read -r stat 2>/dev/null < "$task/stat"; then echo "TASK $stat"; fi
+  done
+}
+
 # A clock or thermal query can outlast the measurement. Read CPU ticks
 # on a separate timer so they cover the same span as the presents.
 cpu_window() {
@@ -106,20 +119,19 @@ cpu_window() {
   trap 'kill "$timer" 2>/dev/null; exit 1' HUP INT TERM
   wait "$timer" || exit 1
   trap - HUP INT TERM
-  pids=$(ps -A -o PID,NAME | awk -v package="$PKG" '$2 == package || index($2, package ":") == 1 { print $1 }')
+  read -r known 2>/dev/null < "$PIDS_LOG" || known=
   read -r up idle < /proc/uptime
   echo "T1 $up"
   echo WHOLE
+  # The list of running processes can take over 100 ms on a TV. Read
+  # the app first, then look for children that started after launch.
+  for pid in $known; do process_cpu; done
+  pids=$(ps -A -o PID,NAME | awk -v package="$PKG" '$2 == package || index($2, package ":") == 1 { print $1 }')
   for pid in $pids; do
-    read -r stat 2>/dev/null < /proc/$pid/stat || continue
-    echo "STAT $stat"
-    cat /proc/$pid/task/*/time_in_state 2>/dev/null | awk -v pid="$pid" '
-      /^cpu/ { cores = $1; next }
-      { ticks[cores] += $2; at_khz[cores] += $1 * $2 }
-      END { printf "SPEED %s", pid; for (cores in ticks) printf " %s %.0f %.0f", cores, ticks[cores], at_khz[cores]; print "" }'
-    for task in /proc/$pid/task/*; do
-      if read -r stat 2>/dev/null < "$task/stat"; then echo "TASK $stat"; fi
-    done
+    case " $known " in
+      *" $pid "*) continue ;;
+    esac
+    process_cpu
   done
   echo WHOLE_END
 }
@@ -160,7 +172,10 @@ found_by=$(awk -v now="$(cut -d' ' -f1 /proc/uptime)" -v wait="$FIND_S" 'BEGIN {
 PIDS=
 LAYERS=
 while :; do
-  [ -n "$PIDS" ] || PIDS=$(app_pids)
+  if [ -z "$PIDS" ]; then
+    PIDS=$(app_pids)
+    if [ -n "$PIDS" ]; then echo "$PIDS" > "$PIDS_LOG"; fi
+  fi
   [ -n "$LAYERS" ] || LAYERS=$(app_layers)
   if [ -n "$PIDS" ] && [ -n "$LAYERS" ]; then break; fi
   # Android still shows the system splash when the app has drawn no buffer by

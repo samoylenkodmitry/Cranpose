@@ -80,7 +80,11 @@ elif command[:2] == ['SurfaceFlinger', '--latency']:
 PIDOF = '#!/bin/sh\necho "$FIXTURE_PID"\n'
 # A Mali reader that only a signal ends.
 READER = '#!/bin/sh\nwhile :; do echo "M 1.0 1"; sleep 0.1; done\n'
-PS = '#!/bin/sh\necho "PID NAME"\necho "$FIXTURE_PID $FIXTURE_PACKAGE"\n'
+PS = '''#!/bin/sh
+if [ -n "$FIXTURE_PS_S" ]; then sleep "$FIXTURE_PS_S"; fi
+echo "PID NAME"
+echo "$FIXTURE_PID $FIXTURE_PACKAGE"
+'''
 
 
 def stand_in_tools(scratch):
@@ -191,8 +195,8 @@ class WholeSpanTest(unittest.TestCase):
         self.assertLessEqual(max(run['frame_ms']), run_s * 1000)
         self.assert_counts_every_present(run, run_s)
 
-    @patch.dict(os.environ, FIXTURE_THERMAL_S='1.6')
-    def test_a_slow_temperature_read_cannot_extend_the_cpu_window(self):
+    @patch.dict(os.environ, FIXTURE_THERMAL_S='1.6', FIXTURE_PS_S='0.7')
+    def test_slow_device_queries_cannot_extend_the_cpu_window(self):
         run, output = measured(1.0, 0.25, app=('sh', '-c', 'while :; do :; done'))
         self.assert_counts_every_present(run, 1.0)
         self.assertAlmostEqual(measure.measured_span_s(output), 1.0, delta=0.15)
