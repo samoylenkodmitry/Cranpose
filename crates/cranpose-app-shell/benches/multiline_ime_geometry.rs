@@ -34,6 +34,8 @@ struct BenchArgs {
     warmup: usize,
     frames: usize,
     mode: BenchMode,
+    // Whether the text is one line and not many.
+    one_line: bool,
     steady_ledger: bool,
 }
 
@@ -43,6 +45,7 @@ impl BenchArgs {
             warmup: 16,
             frames: 60,
             mode: BenchMode::Redraw,
+            one_line: false,
             steady_ledger: false,
         };
         for arg in std::env::args().skip(1) {
@@ -50,6 +53,8 @@ impl BenchArgs {
                 out.steady_ledger = true;
             } else if arg == "--case=edit" {
                 out.mode = BenchMode::Edit;
+            } else if arg == "--one-line" {
+                out.one_line = true;
             } else if let Some(n) = arg.strip_prefix("--warmup=") {
                 out.warmup = n.parse().expect("valid --warmup");
             } else if let Some(n) = arg.strip_prefix("--frames=") {
@@ -60,20 +65,21 @@ impl BenchArgs {
     }
 }
 
-fn note_body() -> String {
+fn note_body(one_line: bool) -> String {
     (0..LINE_COUNT)
         .map(|i| format!("line {i:03}: alpha beta gamma delta"))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join(if one_line { " " } else { "\n" })
 }
 
 fn compose_multiline_note(
     focus: &FocusRequester,
     tick_slot: &Rc<Cell<Option<MutableState<usize>>>>,
     state_slot: &Rc<Cell<Option<TextFieldState>>>,
+    one_line: bool,
 ) {
     let tick = rememberMutableStateOf(|| 0usize);
-    let field = remember(|| TextFieldState::new(note_body())).with(|s| *s);
+    let field = remember(|| TextFieldState::new(note_body(one_line))).with(|s| *s);
     tick_slot.set(Some(tick));
     state_slot.set(Some(field));
     let focus = focus.clone();
@@ -97,9 +103,13 @@ fn compose_multiline_note(
                     .size(Size::new(440.0, 580.0))
                     .focus_requester(&focus),
                 BasicTextFieldOptions {
-                    line_limits: TextFieldLineLimits::MultiLine {
-                        min_lines: 1,
-                        max_lines: LINE_COUNT + 32,
+                    line_limits: if one_line {
+                        TextFieldLineLimits::SingleLine
+                    } else {
+                        TextFieldLineLimits::MultiLine {
+                            min_lines: 1,
+                            max_lines: LINE_COUNT + 32,
+                        }
                     },
                     ..BasicTextFieldOptions::default()
                 },
@@ -132,7 +142,7 @@ fn step_once(
     shell.update();
     let geom = shell
         .ime_caret_geometry()
-        .expect("focused 300-line field exposes caret geometry");
+        .expect("focused field exposes caret geometry");
     black_box(geom);
 }
 
@@ -160,7 +170,7 @@ fn main() {
     let mut shell = AppShell::new_with_size(
         GraphRenderer::default(),
         location_key(file!(), line!(), column!()),
-        move || compose_multiline_note(&focus_in, &tick_in, &state_in),
+        move || compose_multiline_note(&focus_in, &tick_in, &state_in, args.one_line),
         VIEWPORT,
         (VIEWPORT.0 as f32, VIEWPORT.1 as f32),
     );
@@ -214,7 +224,8 @@ fn main() {
             BenchMode::Edit => "edit",
         };
         println!(
-            "{{\"benchmark\":\"multiline_ime_geometry\",\"case\":\"{mode}\",\"lines\":{LINE_COUNT},\"frames\":{},\"allocations\":{},\"reallocations\":{},\"deallocations\":{},\"elapsed_ns\":{elapsed},\"ns_per_frame\":{}}}",
+            "{{\"benchmark\":\"multiline_ime_geometry\",\"case\":\"{mode}\",\"lines\":{},\"frames\":{},\"allocations\":{},\"reallocations\":{},\"deallocations\":{},\"elapsed_ns\":{elapsed},\"ns_per_frame\":{}}}",
+            if args.one_line { 1 } else { LINE_COUNT },
             args.frames,
             steady.allocations,
             steady.reallocations,
