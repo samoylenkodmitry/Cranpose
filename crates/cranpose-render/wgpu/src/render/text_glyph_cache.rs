@@ -165,6 +165,7 @@ pub(super) enum CachedEmit {
 pub(crate) struct GlyphCmdSink<'a> {
     pub(crate) cmds: &'a mut Vec<GlyphDrawCmd>,
     pub(crate) merge_from: usize,
+    pub(crate) slot: Option<&'a TargetRect>,
     merged: bool,
     merged_xy: u64,
     merged_wh: u64,
@@ -174,13 +175,7 @@ impl<'a> GlyphCmdSink<'a> {
     #[inline]
     pub(crate) fn new(cmds: &'a mut Vec<GlyphDrawCmd>) -> Self {
         let merge_from = cmds.len();
-        Self {
-            cmds,
-            merge_from,
-            merged: false,
-            merged_xy: 0,
-            merged_wh: 0,
-        }
+        Self::with_merge_from(cmds, merge_from)
     }
 
     #[inline]
@@ -188,6 +183,7 @@ impl<'a> GlyphCmdSink<'a> {
         Self {
             cmds,
             merge_from,
+            slot: None,
             merged: false,
             merged_xy: 0,
             merged_wh: 0,
@@ -366,6 +362,8 @@ pub(super) fn push_shared_glyph_cmd(
     // bounds when upright and turned cells interleave in one held run.
     if kind != GlyphQuads::Turned
         && out.cmds.len() > out.merge_from
+        // A command that needs its own slot scissor must reach place_glyphs.
+        && out.slot.is_none_or(|slot| crate::scissor::target_rect_within(bounds, *slot))
         && let Some(last) = out.cmds.last_mut()
         && last.try_merge_shared_range((range.clone(), kind), scissor, bounds, atlas_ref)
     {

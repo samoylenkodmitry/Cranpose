@@ -589,7 +589,7 @@ impl ComputePass {
         cmd_buf_data.unlock_encoder()?;
 
         #[cfg(webgl)]
-        by_use::link_encoder();
+        encode_compute_pass::link();
 
         let base = self.base.take();
 
@@ -626,50 +626,15 @@ impl ComputePass {
     }
 }
 
-#[cfg(not(webgl))]
-pub(super) use encode_compute_pass as encode_recorded_pass;
-#[cfg(webgl)]
-pub(super) use by_use::encode_recorded_pass;
-
-/// A command encoder encodes every kind of pass that its commands can hold, so
-/// a page would carry the encoder of compute passes for no use. The end of a
-/// compute pass hands that encoder over here.
-#[cfg(webgl)]
-mod by_use {
-    use super::*;
-
-    type EncodeComputePass = fn(
-        &mut EncodingState<InnerCommandEncoder>,
-        BasePass<ArcComputeCommand, Infallible>,
-        Option<PassTimestampWrites>,
-    ) -> Result<(), ComputePassError>;
-
-    static ENCODER: wgpu_sync::OnceRef<'static, EncodeComputePass> = wgpu_sync::OnceRef::new();
-
-    pub(super) fn link_encoder() {
-        static ENCODE_COMPUTE_PASS: EncodeComputePass = encode_compute_pass;
-        // A slot that is already full holds the same function.
-        let _ = ENCODER.set(&ENCODE_COMPUTE_PASS);
-    }
-
-    pub(crate) fn encode_recorded_pass(
-        state: &mut EncodingState<InnerCommandEncoder>,
-        pass: BasePass<ArcComputeCommand, Infallible>,
-        timestamp_writes: Option<PassTimestampWrites>,
-    ) -> Result<(), ComputePassError> {
-        match ENCODER.get() {
-            Some(encode) => encode(state, pass, timestamp_writes),
-            None => unreachable!("`ComputePass::end` records the pass and links its encoder"),
-        }
-    }
-}
-
+#[cfg_attr(webgl, macro_rules_attribute::apply(link_on_record!))]
 #[inline(never)]
 pub(super) fn encode_compute_pass(
     parent_state: &mut EncodingState<InnerCommandEncoder>,
-    mut base: BasePass<ArcComputeCommand, Infallible>,
-    mut timestamp_writes: Option<PassTimestampWrites>,
+    base: BasePass<ArcComputeCommand, Infallible>,
+    timestamp_writes: Option<PassTimestampWrites>,
 ) -> Result<(), ComputePassError> {
+    let mut base = base;
+    let mut timestamp_writes = timestamp_writes;
     let pass_scope = PassErrorScope::Pass;
 
     let device = parent_state.device;

@@ -54,6 +54,9 @@ MALI_LOG=/data/local/tmp/perf_window_mali.$$
 LATENCY_LOG=/data/local/tmp/perf_window_latency.$$
 STOP=/data/local/tmp/perf_window_stop.$$
 POLL=/data/local/tmp/perf_window_poll.$$
+CPU_LOG=/data/local/tmp/perf_window_cpu.$$
+PIDS_LOG=/data/local/tmp/perf_window_pids.$$
+CPU=
 MALI=
 POLLER=
 stop_mali() {
@@ -65,12 +68,16 @@ stop_mali() {
 }
 # Ends what samples beside the run and removes its files.
 clean_up() {
+  if [ -n "$CPU" ]; then
+    kill "$CPU" 2>/dev/null
+    wait "$CPU" 2>/dev/null
+  fi
   if [ -n "$POLLER" ]; then
     kill "$POLLER" 2>/dev/null
     wait "$POLLER" 2>/dev/null
   fi
   stop_mali
-  rm -f "$LATENCY_LOG" "$STOP" "$POLL" "$MALI_LOG"
+  rm -f "$PIDS_LOG" "$CPU_LOG" "$LATENCY_LOG" "$STOP" "$POLL" "$MALI_LOG"
 }
 # An adb that drops the script closes its output, so the next line it prints
 # ends it (PIPE). The samplers write to files: nothing else would end them.
@@ -92,7 +99,46 @@ fi
 clocks() { echo "CLOCKS $(dumpsys gfxinfo com.android.systemui | grep '^Uptime: ')"; }
 CLOCKS=$(clocks)
 
+process_cpu() {
+  read -r stat 2>/dev/null < /proc/$pid/stat || return
+  echo "STAT $stat"
+  cat /proc/$pid/task/*/time_in_state 2>/dev/null | awk -v pid="$pid" '
+    /^cpu/ { cores = $1; next }
+    { ticks[cores] += $2; at_khz[cores] += $1 * $2 }
+    END { printf "SPEED %s", pid; for (cores in ticks) printf " %s %.0f %.0f", cores, ticks[cores], at_khz[cores]; print "" }'
+  for task in /proc/$pid/task/*; do
+    if read -r stat 2>/dev/null < "$task/stat"; then echo "TASK $stat"; fi
+  done
+}
+
+# A clock or thermal query can outlast the measurement. Read CPU ticks
+# on a separate timer so they cover the same span as the presents.
+cpu_window() {
+  sleep "$RUN_S" &
+  timer=$!
+  trap 'kill "$timer" 2>/dev/null; exit 1' HUP INT TERM
+  wait "$timer" || exit 1
+  trap - HUP INT TERM
+  read -r known 2>/dev/null < "$PIDS_LOG" || known=
+  read -r up idle < /proc/uptime
+  echo "T1 $up"
+  echo WHOLE
+  # The list of running processes can take over 100 ms on a TV. Read
+  # the app first, then look for children that started after launch.
+  for pid in $known; do process_cpu; done
+  pids=$(ps -A -o PID,NAME | awk -v package="$PKG" '$2 == package || index($2, package ":") == 1 { print $1 }')
+  for pid in $pids; do
+    case " $known " in
+      *" $pid "*) continue ;;
+    esac
+    process_cpu
+  done
+  echo WHOLE_END
+}
+
 read -r LAUNCHED idle < /proc/uptime
+cpu_window > "$CPU_LOG" &
+CPU=$!
 echo "LAUNCH $LAUNCHED"
 started=$(am start -W "$@" 2>&1)
 echo "$started"
@@ -126,7 +172,10 @@ found_by=$(awk -v now="$(cut -d' ' -f1 /proc/uptime)" -v wait="$FIND_S" 'BEGIN {
 PIDS=
 LAYERS=
 while :; do
-  [ -n "$PIDS" ] || PIDS=$(app_pids)
+  if [ -z "$PIDS" ]; then
+    PIDS=$(app_pids)
+    if [ -n "$PIDS" ]; then echo "$PIDS" > "$PIDS_LOG"; fi
+  fi
   [ -n "$LAYERS" ] || LAYERS=$(app_layers)
   if [ -n "$PIDS" ] && [ -n "$LAYERS" ]; then break; fi
   # Android still shows the system splash when the app has drawn no buffer by
@@ -151,17 +200,6 @@ LAYER=$(echo "$LAYERS" | head -n 1)
 # The Mali GPU clock where the kernel exposes it (kHz on the Pixel 9 Pro);
 # the Kirin 980 reports its clocks on the F line instead.
 MALI_CLOCK=/sys/class/misc/mali0/device/cur_freq
-
-snap() {
-  for pid in $PIDS; do
-    # A process that ended shows as an empty STAT line. The host checks after
-    # the run that the app's own process still runs.
-    echo "STAT $(cat /proc/$pid/stat 2>/dev/null)"
-    for task in /proc/$pid/task/*; do
-      echo "TASK $(cat $task/stat 2>/dev/null)"
-    done
-  done
-}
 
 thermal() {
   echo "THERMAL_BEGIN $(cat /proc/uptime)"
@@ -197,8 +235,7 @@ if [ "$GFX" = 1 ]; then dumpsys gfxinfo $PKG reset > /dev/null; fi
 thermal
 i=0
 read_node() { cat "$1" 2>/dev/null || echo -; }
-# The last read lands on the run's end, however long a read takes: every
-# leg spans RUN_S seconds from its start command.
+# The last interval can be shorter than the others.
 until_end() {
   awk -v now="$(cut -d' ' -f1 /proc/uptime)" -v end="$END" -v step="$INTERVAL" \
     'BEGIN { left = end - now; if (left > step) left = step; if (left < 0) left = 0; printf "%.2f", left }'
@@ -222,21 +259,15 @@ while before "$END"; do
   i=$((i+1))
   if [ $((i % 4)) = 0 ]; then thermal; fi
 done
-echo "T1 $(cat /proc/uptime)"
+if ! wait "$CPU"; then
+  CPU=
+  clean_up
+  echo "CPU sampler failed" >&2
+  exit 1
+fi
+CPU=
 stop_mali
-snap
-echo WHOLE
-for pid in $(ps -A -o PID,NAME | awk -v package="$PKG" '$2 == package || index($2, package ":") == 1 { print $1 }'); do
-  echo "STAT $(cat /proc/$pid/stat 2>/dev/null)"
-  cat /proc/$pid/task/*/time_in_state 2>/dev/null | awk -v pid="$pid" '
-    /^cpu/ { cores = $1; next }
-    { ticks[cores] += $2; at_khz[cores] += $1 * $2 }
-    END { printf "SPEED %s", pid; for (cores in ticks) printf " %s %.0f %.0f", cores, ticks[cores], at_khz[cores]; print "" }'
-  for task in /proc/$pid/task/*; do
-    echo "TASK $(cat $task/stat 2>/dev/null)"
-  done
-done
-echo WHOLE_END
+cat "$CPU_LOG"
 clocks
 touch "$STOP"
 wait "$POLLER"

@@ -10,7 +10,7 @@ const DIGITS: &[u8; 10] = b"0123456789";
 // change on every frame, amplifying the short-label `write_glyphs` path hit by
 // the gauntlet's tickers and progress labels.
 #[composable]
-pub fn LabelsScreen(rows: usize, columns: usize) {
+pub fn LabelsScreen(rows: usize, columns: usize, cell: Modifier) {
     let frame = rememberMutableStateOf(|| 0u32);
     LaunchedEffect((), async move |scope| {
         let clock = scope.runtime().frame_clock();
@@ -29,6 +29,7 @@ pub fn LabelsScreen(rows: usize, columns: usize) {
         move || {
             let current = frame.get() as usize;
             for row in 0..rows {
+                let cell = cell.clone();
                 Row(
                     Modifier::empty().fill_max_width().weight(1.0),
                     RowSpec::default(),
@@ -44,7 +45,7 @@ pub fn LabelsScreen(rows: usize, columns: usize) {
                             };
                             Text(
                                 label_text(value),
-                                Modifier::empty().weight(1.0),
+                                cell.clone(),
                                 text_style(8.5, color, false),
                             );
                         }

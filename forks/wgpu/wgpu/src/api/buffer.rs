@@ -636,24 +636,31 @@ impl<'a> BufferSlice<'a> {
         mode: MapMode,
         callback: impl FnOnce(Result<(), BufferAsyncError>) + WasmNotSend + 'static,
     ) {
-        let mut mc = self.buffer.map_context.lock();
-        if mc.mapped.is_some() {
-            // Buffer is already mapped; fail
-            drop(mc);
+        let Some(range) = self.begin_mapping(mode) else {
             callback(Err(BufferAsyncError));
             return;
+        };
+        // Core can box the callback and the status conversion together.
+        #[cfg(wgpu_core)]
+        if let Some(core) = self.buffer.inner.as_core_opt() {
+            return core.map_with(mode, range, callback);
         }
+        self.buffer.inner.map_async(mode, range, Box::new(callback));
+    }
 
-        let end = self.offset + self.size;
+    // Release the lock before the callback can map the buffer again.
+    #[inline(never)]
+    fn begin_mapping(&self, mode: MapMode) -> Option<Range<BufferAddress>> {
+        let mut mc = self.buffer.map_context.lock();
+        if mc.mapped.is_some() {
+            return None;
+        }
+        let range = self.offset..self.offset + self.size;
         mc.mapped = Some(MappingInfo {
-            range: self.offset..end,
+            range: range.clone(),
             kind: mode,
         });
-        drop(mc); // release the lock of map_context as callback can call lock it again
-
-        self.buffer
-            .inner
-            .map_async(mode, self.offset..end, Box::new(callback));
+        Some(range)
     }
 
     /// Gain read-only access to the bytes of a [mapped] [`Buffer`].

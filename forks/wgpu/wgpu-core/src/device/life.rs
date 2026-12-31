@@ -205,6 +205,11 @@ impl LifetimeTracker {
         let maybe_submission_index = submission.as_ref().map(|s| s.index);
 
         if let Some(a) = submission {
+            // An empty ready list can carry the next submission's mappings.
+            // A pending read must stay ready even if a submission is in flight.
+            if a.mapped.is_empty() && self.ready_to_map.is_empty() {
+                a.mapped = core::mem::take(&mut self.ready_to_map);
+            }
             a.mapped.push(buffer.clone());
         } else {
             if self.ready_to_map.capacity() == 0 {
@@ -303,10 +308,11 @@ impl LifetimeTracker {
 
         let mut work_done_closures: SmallVec<_> = self.work_done_closures.drain(..).collect();
         for a in self.active.drain(..done_count) {
-            if !a.mapped.is_empty() && self.ready_to_map.capacity() == 0 {
-                self.ready_to_map.reserve_exact(a.mapped.len().max(16));
+            if self.ready_to_map.is_empty() && a.mapped.capacity() > self.ready_to_map.capacity() {
+                self.ready_to_map = a.mapped;
+            } else {
+                self.ready_to_map.extend(a.mapped);
             }
-            self.ready_to_map.extend(a.mapped);
             self.ready_to_compact.extend(a.compact_read_back);
             {
                 // This involves actually decrementing the ref count of all command buffer
