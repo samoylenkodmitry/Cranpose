@@ -657,6 +657,11 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             let taken =
                 self.span_append_into_chunk(renderer, open, from..total, segment_clip, reach);
             if taken.records == 0 {
+                if !self.retry_or_reject(renderer, open, from) {
+                    // The pass already failed. Demotion must skip this op.
+                    compiler.rejected = true;
+                    return true;
+                }
                 self.span_close_chunk(renderer, run.binding, compiler, scratch);
                 if stops(compiler) && from == 0 {
                     return false;
