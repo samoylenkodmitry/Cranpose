@@ -211,9 +211,10 @@ impl Integration {
         &mut self,
         app: &mut AppShell<WgpuRenderer>,
         proxy: &EventLoopProxy,
+        _scale_factor: f64,
     ) {
         #[cfg(feature = "video")]
-        self.player_display.about_to_wait();
+        self.player_display.about_to_wait(_scale_factor);
         #[cfg(all(
             feature = "media-backend",
             any(target_os = "linux", target_os = "macos", target_os = "windows")

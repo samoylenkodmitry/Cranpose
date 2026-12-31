@@ -62,6 +62,16 @@ pub const GLASS_TAIL_TIP_UNIFORM: usize = 76;
 /// Three uniform slots for a popover tail in dp: its height past the primary edge (zero for
 /// no tail), its tip radius and the distance over which it curves into the edge.
 pub const GLASS_TAIL_UNIFORM: usize = 84;
+/// The waves on the outline: their height in dp and the radians of one dp.
+pub const GLASS_RIPPLE_UNIFORM: usize = 12;
+/// The phase of the waves on the outline, in radians.
+pub const GLASS_RIPPLE_PHASE_UNIFORM: usize = 10;
+/// How much a glass with waves takes the shape of a drop, from zero to one.
+pub const GLASS_DROP_UNIFORM: usize = 87;
+/// The second line inside the rim: its depth in dp and its opacity.
+pub const GLASS_INNER_RIM_UNIFORM: usize = 34;
+/// The direction of the light on the second line in radians and the gain of its glints.
+pub const GLASS_INNER_RIM_GLINT_UNIFORM: usize = 74;
 /// Edge-lens image stage: zero requests the complete chain, one renders the outer warp,
 /// two renders the inner warp, and three filters the resulting image and lights it.
 pub const GLASS_OPTICAL_STAGE_UNIFORM: usize = 147;

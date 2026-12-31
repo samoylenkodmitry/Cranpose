@@ -100,8 +100,10 @@ fn main() -> Result<(), ApplicationError> {
                     frame: Cell::new(FrameIndex::new(load.freeze)),
                     clock,
                 }
-                .build(cx, |_| {});
+                .build(cx, |_| {})
+                .size(Stretch(1.0));
             })
+            .size(Stretch(1.0))
             .background_color(Color::rgb(background[0], background[1], background[2]));
         })
         .title(title)

@@ -27,9 +27,11 @@ use winit::{
 ))]
 use super::x11_window_client::{X11WindowClient, native_window_x11_id};
 use super::{
+    accessibility_options::OptionsSource,
     frame_wake::{FrameWakes, window_frame_waker},
     input::dispatch_keyboard_input,
     native_window_show::{WINIT_SHOWS_NEW_WINDOWS, show_again, show_created},
+    requested_size::requested_size,
     x11_window_client::NativeWindowPlatformProbe,
 };
 use crate::{
@@ -170,6 +172,8 @@ mod primary_pointer_poll;
 mod primary_present;
 #[path = "primary_surface.rs"]
 mod primary_surface;
+#[path = "primary_wrap.rs"]
+mod primary_wrap;
 #[path = "release_elsewhere.rs"]
 mod release_elsewhere;
 #[cfg(feature = "robot")]
@@ -197,6 +201,9 @@ use pointer_looks::PointerLooks;
 use primary_surface::{
     PrimarySurface, ResizeReason, headless_requested_viewport, primary_viewport_for_surface_size,
     surface_logical_viewport_size,
+};
+use primary_wrap::{
+    wrap_primary_window_for_frame, wrap_primary_window_to_content, wrapped_content,
 };
 use release_elsewhere::ReleaseElsewhere;
 #[cfg(feature = "robot")]
@@ -483,6 +490,15 @@ impl NativeWindowSurface {
         RootId::Window(self.key.node())
     }
 
+    fn size_in_points(&self, width: f32, height: f32) -> winit::dpi::Size {
+        let scale = self.platform.scale_factor();
+        requested_size(self.window.as_ref(), width.max(1.0), height.max(1.0), scale)
+    }
+
+    fn surface_origin(&self, probe: &NativeWindowPlatformProbe) -> Option<cranpose_ui::Point> {
+        native_window_surface_origin(probe, &self.window, self.platform.scale_factor())
+    }
+
     fn holds_press(&self) -> bool {
         self.held_press.is_some() || self.active_drag.is_some()
     }
@@ -569,6 +585,7 @@ struct App {
     /// The primary window's GPU, opening while the platform starts.
     gpu_start: GpuStart,
     options_probe: Option<super::accessibility_options::OptionsProbe>,
+    desktop_options: OptionsSource,
     vsync_interval: Duration,
     exiting: bool,
     drag_and_drop: super::drag_and_drop::DesktopDragAndDrop,
@@ -582,6 +599,7 @@ impl App {
         launch_error: Rc<RefCell<Option<LaunchError>>>,
         event_proxy: EventLoopProxy,
         gpu_start: GpuStart,
+        desktop_options: OptionsSource,
     ) -> Self {
         let recorder = settings
             .record_to
@@ -590,7 +608,7 @@ impl App {
         let robot = RobotSeat::new(&mut settings, &event_proxy);
         let options_probe = Some(super::accessibility::start_options_probe(
             &event_proxy,
-            Self::options_source(&robot),
+            Self::options_source(&robot, desktop_options),
         ));
         let integration = super::integration::Integration::new(settings.desktop_integration.take());
         let applied_frame_pacing_mode = settings.frame_pacing_mode;
@@ -670,22 +688,23 @@ impl App {
             primary_staged: false,
             gpu_start,
             options_probe,
+            desktop_options,
             vsync_interval: default_vsync_interval(),
             exiting: false,
             drag_and_drop: super::drag_and_drop::DesktopDragAndDrop::new(event_proxy),
         }
     }
 
-    fn options_source(robot: &RobotSeat) -> super::accessibility_options::OptionsSource {
+    fn options_source(robot: &RobotSeat, desktop: OptionsSource) -> OptionsSource {
         if robot.drives() {
-            super::accessibility_options::OptionsSource::EnvironmentOnly
+            OptionsSource::EnvironmentOnly
         } else {
-            super::accessibility_options::OptionsSource::System
+            desktop
         }
     }
 
     fn take_options_probe(&mut self) -> super::accessibility_options::OptionsProbe {
-        let source = Self::options_source(&self.robot);
+        let source = Self::options_source(&self.robot, self.desktop_options);
         super::accessibility::take_options_probe(&mut self.options_probe, &self.event_proxy, source)
     }
 
@@ -824,7 +843,7 @@ impl App {
         let Some(mut surface) = native_surface(app, native) else {
             return false;
         };
-        surface.set_screen_origin(native_window_surface_origin(platform_probe, &native.window));
+        surface.set_screen_origin(native.surface_origin(platform_probe));
         surface.set_cursor(logical.x, logical.y)
     }
 
@@ -861,16 +880,19 @@ impl App {
         let Some(app) = self.app.as_mut() else {
             return;
         };
-        if let Some(window) = self.window.as_ref()
+        if let (Some(window), Some(platform)) = (&self.window, &self.platform)
             && let Some(icon) = app.take_pointer_icon_change()
         {
-            self.cursors.apply(event_loop, window, &icon);
+            self.cursors
+                .apply(event_loop, window, platform.scale_factor(), &icon);
         }
         for native in self.native_windows.values() {
             if let Some(icon) =
                 native_surface(app, native).and_then(|surface| surface.take_pointer_icon_change())
             {
-                self.cursors.apply(event_loop, &native.window, &icon);
+                let scale_factor = native.platform.scale_factor();
+                self.cursors
+                    .apply(event_loop, &native.window, scale_factor, &icon);
             }
         }
         self.cursors.keep_held();
@@ -1049,8 +1071,10 @@ impl App {
             )
         ))]
         let menu_bar_due = self.application_menu_installed();
-        if let Some(app) = self.app.as_mut() {
-            self.integration.about_to_wait(app, &self.event_proxy);
+        if let (Some(app), Some(platform)) = (self.app.as_mut(), &self.platform) {
+            let scale_factor = platform.scale_factor();
+            self.integration
+                .about_to_wait(app, &self.event_proxy, scale_factor);
             #[cfg(all(
                 feature = "desktop-menus",
                 any(
@@ -1332,10 +1356,11 @@ impl App {
     /// which run now rather than at the next frame.
     fn serve_app_requests(&mut self) {
         if let Some((width, height)) = super::host_surface::take_requested_size()
-            && let Some(window) = self.window.as_ref()
+            && let (Some(window), Some(platform)) = (&self.window, &self.platform)
         {
-            let _ =
-                window.request_surface_size(LogicalSize::new(width as f64, height as f64).into());
+            let scale = platform.scale_factor();
+            let size = requested_size(window.as_ref(), width, height, scale);
+            let _ = window.request_surface_size(size);
         }
         if let Some(protected) = super::screen_privacy::take_pending_protection() {
             if let Some(window) = self.window.as_ref() {
@@ -1389,13 +1414,15 @@ impl App {
         if self.primary_visible() {
             return;
         }
-        let (Some(window), Some(app)) = (self.window.clone(), self.app.as_mut()) else {
+        let (Some(window), Some(platform), Some(app)) =
+            (&self.window, &self.platform, self.app.as_mut())
+        else {
             return;
         };
         if let Some(size) = wrap_primary_window_to_content(
             window.as_ref(),
-            app,
-            self.settings.primary_wraps_content,
+            platform.scale_factor(),
+            wrapped_content(&self.settings, app),
             self.primary_wrap_size,
         ) {
             self.primary_wrap_size = Some(size);
@@ -1536,12 +1563,13 @@ impl App {
     }
 
     fn host_window_position(&self) -> Option<(f32, f32)> {
-        let window = self.window.as_ref()?;
-        logical_outer_position(window)
+        let position = self.window.as_ref()?.outer_position().ok()?;
+        let logical = position.to_logical::<f32>(self.platform.as_ref()?.scale_factor());
+        Some((logical.x, logical.y))
     }
 
     fn remember_native_window_position(&mut self, native: &NativeWindowSurface) {
-        tell_the_application_the_window_frame(native.state, &native.window);
+        tell_the_application_the_window_frame(native);
         if let Some((x, y)) = Self::initial_native_window_position(
             &native.options,
             current_native_window_position(&self.native_window_platform_probe, native),
@@ -1750,9 +1778,7 @@ impl App {
             native
                 .window
                 .set_min_surface_size(match (options.min_width, options.min_height) {
-                    (Some(width), Some(height)) => {
-                        Some(LogicalSize::new(width.max(1.0) as f64, height.max(1.0) as f64).into())
-                    }
+                    (Some(width), Some(height)) => Some(native.size_in_points(width, height)),
                     _ => None,
                 });
         }
@@ -1762,9 +1788,7 @@ impl App {
             native
                 .window
                 .set_max_surface_size(match (options.max_width, options.max_height) {
-                    (Some(width), Some(height)) => {
-                        Some(LogicalSize::new(width.max(1.0) as f64, height.max(1.0) as f64).into())
-                    }
+                    (Some(width), Some(height)) => Some(native.size_in_points(width, height)),
                     _ => None,
                 });
         }
@@ -1781,20 +1805,16 @@ impl App {
         {
             native.pending_outer_positions.push((x, y));
             let logical = LogicalPosition::new(x as f64, y as f64);
-            let physical = logical.to_physical::<i32>(native.window.scale_factor());
+            let physical = logical.to_physical::<i32>(native.platform.scale_factor());
             if !native_window_set_outer_position_physical(platform_probe, &native.window, physical)
             {
                 native.window.set_outer_position(Position::Logical(logical));
             }
         }
         if (native.options.width != options.width || native.options.height != options.height)
-            && let Some(size) = native.window.request_surface_size(
-                LogicalSize::new(
-                    options.width.max(1.0) as f64,
-                    options.height.max(1.0) as f64,
-                )
-                .into(),
-            )
+            && let Some(size) = native
+                .window
+                .request_surface_size(native.size_in_points(options.width, options.height))
         {
             Self::resize_native_surface(app, native, size.width, size.height);
             resized = true;
@@ -1811,7 +1831,7 @@ impl App {
         if width == 0 || height == 0 {
             return;
         }
-        let viewport = surface_logical_viewport_size(width, height, native.window.scale_factor());
+        let viewport = surface_logical_viewport_size(width, height, native.platform.scale_factor());
         let Some(mut surface) = native_surface(app, native) else {
             return;
         };
@@ -1840,13 +1860,14 @@ impl App {
             return;
         }
         let previous_state_size = native.state.map(WindowState::size_non_reactive);
-        update_native_options_size(&mut native.options, &native.window, width, height);
-        tell_the_application_the_window_frame(native.state, &native.window);
-        notify_native_window_resized(&native.events, &native.window, width, height);
+        let scale_factor = native.platform.scale_factor() as f32;
+        update_native_options_size(&mut native.options, scale_factor, width, height);
+        tell_the_application_the_window_frame(native);
+        notify_native_window_resized(native, width, height);
         sync_native_window_state_size(
             native.state,
             previous_state_size,
-            &native.window,
+            scale_factor,
             width,
             height,
         );
@@ -1902,7 +1923,7 @@ impl App {
 
         native.pending_outer_positions.push(logical_position);
         let logical = LogicalPosition::new(position.x as f64, position.y as f64);
-        let physical = logical.to_physical::<i32>(native.window.scale_factor());
+        let physical = logical.to_physical::<i32>(native.platform.scale_factor());
         update_native_options_position(&mut native.options, position.x, position.y);
         let previous_state_position = native.state.and_then(WindowState::position_non_reactive);
         tell_the_application_the_window_moved(&native.events, native.state, position.x, position.y);
@@ -1984,7 +2005,7 @@ impl App {
                 log::debug!("native window resize request failed: {error}");
             }
         });
-        surface.set_screen_origin(native_window_surface_origin(platform_probe, &native.window));
+        surface.set_screen_origin(native.surface_origin(platform_probe));
         let handled =
             native_window::with_native_window_drag_handler(drag_handler, resize_handler, || {
                 surface.pointer_pressed()
@@ -2261,7 +2282,7 @@ impl App {
         native.last_cursor_position = Some((logical.x, logical.y));
         native.last_cursor_physical_position = Some(local);
         if let Some(mut surface) = native_surface(app, native) {
-            surface.set_screen_origin(native_window_surface_origin(platform_probe, &native.window));
+            surface.set_screen_origin(native.surface_origin(platform_probe));
             surface.set_cursor(logical.x, logical.y);
         }
     }
@@ -2281,7 +2302,7 @@ impl App {
             trace_native_window!("drag finish key={:?} reason={reason}", native.key);
         }
         let handled = native_surface(app, native).is_some_and(|mut surface| {
-            surface.set_screen_origin(native_window_surface_origin(platform_probe, &native.window));
+            surface.set_screen_origin(native.surface_origin(platform_probe));
             release(&mut surface)
         });
         app.sync_selection_to_primary();
@@ -2367,7 +2388,7 @@ impl App {
             let Some(mut surface) = native_surface(app, native) else {
                 continue;
             };
-            surface.set_screen_origin(native_window_surface_origin(platform_probe, &native.window));
+            surface.set_screen_origin(native.surface_origin(platform_probe));
             let handled = surface.pointer_released();
             app.sync_selection_to_primary();
             if handled {
@@ -2559,7 +2580,7 @@ impl App {
             return None;
         }
         active_drag.last_target_outer = target;
-        let logical = target.to_logical::<f64>(native.window.scale_factor());
+        let logical = target.to_logical::<f64>(native.platform.scale_factor());
         trace_native_window!(
             "drag target key={:?} logical=({:.1},{:.1}) physical=({},{})",
             native.key,
@@ -2613,10 +2634,13 @@ impl App {
         let Some(mut surface) = native_surface(app, native) else {
             return Some(event);
         };
-        if self
-            .drag_and_drop
-            .handle(event_loop, native.window.as_ref(), &event, &mut surface)
-        {
+        if self.drag_and_drop.handle(
+            event_loop,
+            native.window.as_ref(),
+            native.platform.scale_factor(),
+            &event,
+            &mut surface,
+        ) {
             return None;
         }
         match event {
@@ -2662,7 +2686,7 @@ impl App {
         focused: bool,
     ) {
         if focused {
-            self.sync_native_window_density(app, native.window.scale_factor());
+            self.sync_native_window_density(app, native.platform.scale_factor());
         }
         on_native_focus(app, native, focused);
     }
@@ -2716,7 +2740,7 @@ impl App {
                 let platform_probe = &self.native_window_platform_probe;
                 let position = current_native_window_position(platform_probe, native)
                     .unwrap_or_else(|| {
-                        let logical = position.to_logical::<f64>(native.window.scale_factor());
+                        let logical = position.to_logical::<f64>(native.platform.scale_factor());
                         (logical.x as f32, logical.y as f32)
                     });
                 let position_observation = native
@@ -2782,10 +2806,7 @@ impl App {
                     .or(event_pointer);
                 let handled = native_surface(app, native).is_some_and(|mut surface| {
                     surface.set_pointer_source(pointer_source_from_winit(&source));
-                    surface.set_screen_origin(native_window_surface_origin(
-                        platform_probe,
-                        &native.window,
-                    ));
+                    surface.set_screen_origin(native.surface_origin(platform_probe));
                     surface.set_cursor(logical.x, logical.y)
                 });
                 if let Some(pointer) = pointer_position
@@ -2837,10 +2858,7 @@ impl App {
                 if let Some(mut surface) = native_surface(app, native) {
                     surface.set_pointer_source(source);
                     let platform_probe = &self.native_window_platform_probe;
-                    surface.set_screen_origin(native_window_surface_origin(
-                        platform_probe,
-                        &native.window,
-                    ));
+                    surface.set_screen_origin(native.surface_origin(platform_probe));
                     surface.set_cursor(logical.x, logical.y);
                 }
                 match state {
@@ -3091,57 +3109,6 @@ fn frame_cap_interval(
 ) -> Option<Duration> {
     frame_interval_for_mode(mode, vsync_interval)
         .or_else(|| last_redraw_empty.then_some(vsync_interval))
-}
-
-fn primary_wrap_request(
-    content: Option<cranpose_ui::Size>,
-    last: Option<(u32, u32)>,
-) -> Option<(u32, u32)> {
-    let content = content.filter(|size| size.width > 0.0 && size.height > 0.0)?;
-    let wanted = (content.width.ceil() as u32, content.height.ceil() as u32);
-    (last != Some(wanted)).then_some(wanted)
-}
-
-fn wrap_primary_window_to_content(
-    window: &dyn Window,
-    app: &mut AppShell<WgpuRenderer>,
-    wraps_content: bool,
-    last: Option<(u32, u32)>,
-) -> Option<(u32, u32)> {
-    let content = wraps_content.then(|| app.primary_content_size()).flatten();
-    let (width, height) = primary_wrap_request(content, last)?;
-    trace_native_window!("primary window wraps {width}x{height}");
-    let origin = window.outer_position().ok();
-    let _ = window.request_surface_size(LogicalSize::new(width as f64, height as f64).into());
-    if let Some(origin) = origin {
-        window.set_outer_position(Position::Physical(origin));
-    }
-    Some((width, height))
-}
-
-fn wrap_primary_window_for_frame(
-    app: &mut AppShell<WgpuRenderer>,
-    primary: &mut PrimarySurface<'_>,
-    registry: &Rc<native_window::NativeWindowRegistry>,
-    wraps_content: bool,
-    last: &mut Option<(u32, u32)>,
-) {
-    let window = primary.window;
-    let content = wraps_content.then(|| app.primary_content_size()).flatten();
-    let Some((width, height)) = primary_wrap_request(content, *last) else {
-        return;
-    };
-    trace_native_window!("primary window wraps {width}x{height} with the frame it drew");
-    let origin = window.outer_position().ok();
-    let applied = window.request_surface_size(LogicalSize::new(width as f64, height as f64).into());
-    if let Some(origin) = origin {
-        window.set_outer_position(Position::Physical(origin));
-    }
-    *last = Some((width, height));
-    if let Some(size) = applied {
-        primary.configure(app, size.width, size.height);
-        update_app_with_native_window_registry(app, registry);
-    }
 }
 
 fn note_native_window_presented(state: Option<WindowState>, presented: bool) {
@@ -3506,7 +3473,7 @@ fn current_native_window_position(
     native: &NativeWindowSurface,
 ) -> Option<(f32, f32)> {
     current_native_window_physical_position(platform_probe, &native.window).map(|position| {
-        let logical = position.to_logical::<f64>(native.window.scale_factor());
+        let logical = position.to_logical::<f64>(native.platform.scale_factor());
         (logical.x as f32, logical.y as f32)
     })
 }
@@ -3518,9 +3485,9 @@ fn native_window_positions_close(a: (f32, f32), b: (f32, f32)) -> bool {
 fn native_window_surface_origin(
     platform_probe: &NativeWindowPlatformProbe,
     window: &Arc<dyn Window>,
+    scale_factor: f64,
 ) -> Option<cranpose_ui::Point> {
     let physical = current_native_window_surface_physical_position(platform_probe, window)?;
-    let scale_factor = window.scale_factor();
     let logical = physical.to_logical::<f64>(scale_factor);
     Some(cranpose_ui::Point::new(logical.x as f32, logical.y as f32))
 }
@@ -4123,28 +4090,21 @@ fn cancel_surface_input(surface: &mut SurfaceMut<'_, WgpuRenderer>) {
     surface.on_ime_preedit("", None);
 }
 
-fn logical_outer_position(window: &Arc<dyn Window>) -> Option<(f32, f32)> {
-    window.outer_position().ok().map(|position| {
-        let logical = position.to_logical::<f64>(window.scale_factor());
-        (logical.x as f32, logical.y as f32)
-    })
-}
-
 fn notify_native_window_moved(events: &NativeWindowEvents, x: f32, y: f32) {
     if let Some(on_moved) = &events.on_moved {
         on_moved(x, y);
     }
 }
 
-fn tell_the_application_the_window_frame(state: Option<WindowState>, window: &Arc<dyn Window>) {
-    let Some(state) = state else {
+fn tell_the_application_the_window_frame(native: &NativeWindowSurface) {
+    let Some(state) = native.state else {
         return;
     };
-    let scale = window.scale_factor() as f32;
+    let scale = native.platform.scale_factor() as f32;
     if scale <= 0.0 {
         return;
     }
-    let outer = window.outer_size();
+    let outer = native.window.outer_size();
     state.set_frame_size(cranpose_ui::Size::new(
         outer.width as f32 / scale,
         outer.height as f32 / scale,
@@ -4166,14 +4126,9 @@ fn tell_the_application_the_window_moved(
     notify_native_window_moved(events, x, y);
 }
 
-fn notify_native_window_resized(
-    events: &NativeWindowEvents,
-    window: &Arc<dyn Window>,
-    width: u32,
-    height: u32,
-) {
-    if let Some(on_resized) = &events.on_resized {
-        let scale_factor = window.scale_factor() as f32;
+fn notify_native_window_resized(native: &NativeWindowSurface, width: u32, height: u32) {
+    if let Some(on_resized) = &native.events.on_resized {
+        let scale_factor = native.platform.scale_factor() as f32;
         if scale_factor > 0.0 {
             on_resized(width as f32 / scale_factor, height as f32 / scale_factor);
         }
@@ -4322,10 +4277,10 @@ impl ApplicationHandler for App {
                 .set_system_theme(system_theme_from_winit(theme));
         }
 
-        let initial_scale = window.scale_factor();
+        let scale = window.scale_factor();
         let renderer = post_frame0::wgpu_renderer(
             text_system.clone(),
-            initial_scale,
+            scale,
             self.device_loss.handler(&self.event_proxy),
             GpuTarget::on_adapter(
                 &adapter,
@@ -4336,12 +4291,8 @@ impl ApplicationHandler for App {
             post_frame0::BudgetInit::Default,
         );
 
-        let viewport = primary_viewport_for_surface_size(
-            &self.settings,
-            size.width,
-            size.height,
-            initial_scale,
-        );
+        let viewport =
+            primary_viewport_for_surface_size(&self.settings, size.width, size.height, scale);
 
         let Some(content) = self.content.take() else {
             self.abort_launch(event_loop, LaunchError::ContentUnavailable);
@@ -4372,14 +4323,15 @@ impl ApplicationHandler for App {
             content,
             (size.width, size.height),
             viewport,
-            probe.initial_display_scale(initial_scale as f32),
+            probe.initial_display_scale(scale as f32),
         );
         self.settings.developer_tools.install(&mut app);
-        let accessibility = self.init_primary_accessibility(window.as_ref(), &mut app, probe);
+        let accessibility =
+            self.init_primary_accessibility(window.as_ref(), scale, &mut app, probe);
         self.primary_wrap_size = wrap_primary_window_to_content(
             window.as_ref(),
-            &mut app,
-            self.settings.primary_wraps_content,
+            scale,
+            wrapped_content(&self.settings, &mut app),
             self.primary_wrap_size,
         )
         .or(self.primary_wrap_size);
@@ -4393,7 +4345,7 @@ impl ApplicationHandler for App {
         self.install_primary_frame_waker(&mut app, &window);
 
         let mut platform = DesktopWinitPlatform::default();
-        platform.set_scale_factor(initial_scale);
+        platform.set_scale_factor(scale);
         let request_initial_redraw =
             primary_launch_requires_initial_redraw(self.primary_visible(), self.settings.headless);
 
@@ -4464,13 +4416,7 @@ impl ApplicationHandler for App {
         let registry = Rc::clone(&self.native_window_registry);
         let Some(app) = &mut self.app else { return };
         if let Some(accessibility) = &mut self.accessibility {
-            for (node_id, canvas_key) in accessibility.drain_clicks() {
-                app.accessibility_activate(node_id, canvas_key);
-            }
-            accessibility.run_custom_actions(app);
-            accessibility.run_value_requests(app);
-            accessibility.run_scroll_requests(app);
-            accessibility.run_focus_requests(app);
+            accessibility.run_requests(app);
         }
         let Some(platform) = &mut self.platform else {
             return;
@@ -4479,8 +4425,10 @@ impl ApplicationHandler for App {
         else {
             return;
         };
+        let scale = platform.scale_factor();
         let mut primary = PrimarySurface {
             window,
+            scale_factor: scale,
             surface,
             config: surface_config,
             viewport_override: primary_viewport_override,
@@ -4489,7 +4437,7 @@ impl ApplicationHandler for App {
         let mut sync_native_windows_after_event = false;
         self.frame_inputs.note(&event);
         let dnd = &mut self.drag_and_drop;
-        if dnd.handle(event_loop, &**window, &event, &mut app.primary()) {
+        if dnd.handle(event_loop, &**window, scale, &event, &mut app.primary()) {
             return;
         }
         match event {
@@ -4506,6 +4454,7 @@ impl ApplicationHandler for App {
                 mut surface_size_writer,
             } => {
                 update_app_scale_factor(app, platform, scale_factor);
+                primary.scale_factor = scale_factor;
                 let s = window.surface_size();
                 let _ = surface_size_writer.request_surface_size(s);
                 primary.apply_resize(
@@ -4521,6 +4470,7 @@ impl ApplicationHandler for App {
                 app.set_screen_origin(native_window_surface_origin(
                     &self.native_window_platform_probe,
                     window,
+                    scale,
                 ));
             }
             WindowEvent::ThemeChanged(theme)
@@ -4671,13 +4621,14 @@ impl ApplicationHandler for App {
                 let frame_started_at = self.frame_inputs.begin_frame();
                 let robot_surface_dirty_before_update = self.robot.visible_surface_dirty();
                 let primary_surface_dirty_before_update = self.primary_surface_dirty;
-                app.set_density(window.scale_factor() as f32);
+                app.set_density(platform.scale_factor() as f32);
                 let update_result = update_primary_app(app, &registry, primary_update_mode);
+                let content = wrapped_content(&self.settings, app);
                 wrap_primary_window_for_frame(
                     app,
                     &mut primary,
                     &registry,
-                    self.settings.primary_wraps_content,
+                    content,
                     &mut self.primary_wrap_size,
                 );
                 if let Some(accessibility) = &mut self.accessibility {
@@ -4930,6 +4881,7 @@ fn try_run_boxed(mut settings: AppSettings, content: Box<dyn FnMut()>) -> Result
         Rc::clone(&launch_error),
         event_proxy,
         gpu_start,
+        super::event_loop_builder::options_source(&event_loop),
     );
 
     crate::app_launcher::run_winit_app(event_loop, app, &launch_error)

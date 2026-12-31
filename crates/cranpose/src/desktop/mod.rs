@@ -57,6 +57,7 @@ mod platform_services;
 #[cfg(feature = "video")]
 mod player_display;
 pub(crate) mod power;
+mod requested_size;
 pub(crate) mod screen_privacy;
 mod screens;
 mod text_input;

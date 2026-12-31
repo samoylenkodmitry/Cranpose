@@ -9,6 +9,9 @@
 #[path = "support/display_test.rs"]
 mod display_test;
 #[cfg(target_os = "linux")]
+#[path = "support/x11_picture.rs"]
+mod x11_picture;
+#[cfg(target_os = "linux")]
 #[path = "support/x11_probe.rs"]
 mod x11_probe;
 
@@ -24,56 +27,26 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::{
-        sync::mpsc,
-        thread,
-        time::{Duration, Instant},
-    };
+    use std::{sync::mpsc, thread, time::Duration};
 
     use cranpose::{
         AppLauncher, Box as ComposeBox, BoxSpec, Color, Modifier, WindowConfig, WindowModifierExt,
     };
     use x11rb::{
         connection::Connection,
-        protocol::xproto::{ConnectionExt as _, CreateWindowAux, ImageFormat, Window, WindowClass},
+        protocol::xproto::{ConnectionExt as _, CreateWindowAux, Window, WindowClass},
         rust_connection::RustConnection,
     };
 
-    use super::x11_probe::{self, CloseOnDrop, POLL_STEP, TIMEOUT};
+    use super::{
+        x11_picture::wait_for,
+        x11_probe::{self, CloseOnDrop},
+    };
 
     const FIRST: &str = "x11-uncovered-first";
     const SECOND: &str = "x11-uncovered-second";
     const COVER_RED: u32 = 0x00ff_0000;
     const NO_WINDOW_YET: u32 = 0;
-
-    fn pixel(conn: &RustConnection, root: Window, (x, y): (i16, i16)) -> Result<u32, String> {
-        let image = conn
-            .get_image(ImageFormat::Z_PIXMAP, root, x, y, 1, 1, !0)
-            .map_err(|e| format!("get_image: {e}"))?
-            .reply()
-            .map_err(|e| format!("get_image reply: {e}"))?;
-        let bytes = image.data.first_chunk::<4>().ok_or("a pixel of 32 bits")?;
-        Ok(u32::from_ne_bytes(*bytes) & 0x00ff_ffff)
-    }
-
-    fn wait_for(
-        conn: &RustConnection,
-        (root, at): (Window, (i16, i16)),
-        what: &str,
-        wanted: impl Fn(u32) -> bool,
-    ) -> Result<u32, String> {
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
-            let shown = pixel(conn, root, at)?;
-            if wanted(shown) {
-                return Ok(shown);
-            }
-            if Instant::now() >= deadline {
-                return Err(format!("{what}: the screen shows {shown:06x} at {at:?}"));
-            }
-            x11_probe::pause(POLL_STEP);
-        }
-    }
 
     // Puts a red window on the screen at `(x, y)`.
     fn cover(

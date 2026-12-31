@@ -1119,27 +1119,27 @@ fn visible_primary_viewport_uses_actual_surface_size() {
 fn a_primary_that_wraps_its_content_asks_for_each_new_content_size_once() {
     let content = |width, height| Some(cranpose_ui::Size::new(width, height));
     assert_eq!(
-        super::primary_wrap_request(None, None),
+        super::primary_wrap::primary_wrap_request(None, None),
         None,
         "nothing laid out, nothing asked"
     );
     assert_eq!(
-        super::primary_wrap_request(content(0.0, 40.0), None),
+        super::primary_wrap::primary_wrap_request(content(0.0, 40.0), None),
         None,
         "content without area is nothing to wrap"
     );
     assert_eq!(
-        super::primary_wrap_request(content(275.0, 463.5), None),
+        super::primary_wrap::primary_wrap_request(content(275.0, 463.5), None),
         Some((275, 464)),
         "the window is whole pixels around the content"
     );
     assert_eq!(
-        super::primary_wrap_request(content(275.0, 463.5), Some((275, 464))),
+        super::primary_wrap::primary_wrap_request(content(275.0, 463.5), Some((275, 464))),
         None,
         "the size already asked for is not asked for again"
     );
     assert_eq!(
-        super::primary_wrap_request(content(275.0, 348.0), Some((275, 464))),
+        super::primary_wrap::primary_wrap_request(content(275.0, 348.0), Some((275, 464))),
         Some((275, 348)),
         "a pane gone shrinks the window"
     );

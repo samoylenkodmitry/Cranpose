@@ -89,9 +89,10 @@ impl ApplicationHandler for HoverBack {
         probe.flush().expect("flush");
 
         let mut cursors = DesktopCursors::new(CustomCursorSize::AsDrawn);
-        cursors.apply(event_loop, window, &solid(RED));
-        cursors.apply(event_loop, window, &solid(BLUE));
-        cursors.apply(event_loop, window, &solid(RED));
+        let scale = window.scale_factor();
+        cursors.apply(event_loop, window, scale, &solid(RED));
+        cursors.apply(event_loop, window, scale, &solid(BLUE));
+        cursors.apply(event_loop, window, scale, &solid(RED));
         self.shown = Some(shown_cursor(&probe, RED));
         event_loop.exit();
     }
