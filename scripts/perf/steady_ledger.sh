@@ -134,6 +134,14 @@ readonly LAYOUTS=(
     "paragraphs-present steady_frames steady_frames::steady_frames --scenario=article --glyphs=200 --rows=60 --present-images=3"
     "paragraph-present steady_frames steady_frames::steady_frames --scenario=paragraph --words=1800 --present-images=3"
     "labels-present steady_frames steady_frames::steady_frames --scenario=labels --rows=60 --cols=20 --present-images=3"
+    # The same dense text changes without offscreen layers isolate layout work.
+    "labels-dense-present steady_frames steady_frames::steady_frames --scenario=labels --rows=95 --cols=40 --present-images=3"
+    # Six full batches and a short tail expose growth hidden by the last batch.
+    "atlas-labels-present steady_frames steady_frames::steady_frames --scenario=atlas-labels --rows=49 --cols=32 --present-images=3"
+    # Dense rows force each new cell past shelves that no longer have room.
+    "atlas-dense-present steady_frames steady_frames::steady_frames --scenario=atlas-labels --rows=95 --cols=40 --present-images=3"
+    # More than twice the layout pool, with a final row after two full pools.
+    "atlas-pressure-present steady_frames steady_frames::steady_frames --scenario=atlas-labels --rows=129 --cols=64 --present-images=3"
     "movable-lazy movable_content movable_content::steady_frames --steady-ledger --case=lazy_movable_scroll"
     "movable-heavy movable_content movable_content::steady_frames --steady-ledger --case=lazy_movable_heavy"
     "movable-context-menu movable_content movable_content::steady_frames --steady-ledger --case=lazy_context_menu_scroll"
@@ -171,13 +179,13 @@ readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills wall)
 readonly START_ROWS="wall-t20 wall-t20-a11y wall-t20-present wall-large-text-present"
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the starts of START_ROWS and the framebuffer rows.
-readonly INSTRUCTION_ROWS=" wall-t20-a11y wall-t20-present wall-large-text-present gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present patchwork-t17 patchwork-t11-present feed counters-present charts article-present paragraphs-present paragraph-present labels-present movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle wrapped-texts-resize scene-lower-fresh stand-ins scene-meshes idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures observer-many-states "
+readonly INSTRUCTION_ROWS=" wall-t20-a11y wall-t20-present wall-large-text-present gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present patchwork-t17 patchwork-t11-present feed counters-present charts article-present paragraphs-present paragraph-present labels-present labels-dense-present atlas-labels-present atlas-dense-present atlas-pressure-present movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle wrapped-texts-resize scene-lower-fresh stand-ins scene-meshes idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures observer-many-states "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
 # one commit), so the comparison prints that count and leaves it out of the
 # verdict. Every other row must leave nothing live.
-readonly PHASED_ROWS=" wall-t20-present wall-large-text-present patchwork-t17 patchwork-t11-present gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present feed ticker ticker-present counters-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present borders-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present sparklines-present article-present paragraphs-present paragraph-present labels-present "
+readonly PHASED_ROWS=" wall-t20-present wall-large-text-present patchwork-t17 patchwork-t11-present gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present feed ticker ticker-present counters-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present borders-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present sparklines-present article-present paragraphs-present paragraph-present labels-present labels-dense-present atlas-labels-present atlas-dense-present atlas-pressure-present "
 
 # What the A/Bs of all lanes on a host share: the lock that lets one fat LTO
 # build run at a time, and the measured bases. STEADY_LEDGER_SHARED moves
@@ -189,7 +197,7 @@ readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
 # The bytes --heap-spread moves the heap by: a page, a few pages, and past
 # the bits a hash of a small block's address mixes first.
 readonly HEAP_SHIFTS="0 4096 12288 65536 1048576"
-readonly FORMAT=18
+readonly FORMAT=20
 # BUILD names how this script builds a base; a kept base of another is
 # built again.
 readonly BUILD=3
@@ -324,7 +332,7 @@ needed() {
 # The job lines of one run of SIDE's binaries into runs/RUN; with a third
 # argument, `instructions`, the callgrind runs of an A/B too.
 jobs_of() {
-    local run=$1 side=$2 instructions=${3:-} layout row bin _ kind case_name
+    local run=$1 side=$2 instructions=${3:-} layout row bin _ kind
     mkdir -p "$dir/runs/$run"
     : > "$dir/runs/$run/order"
     for layout in "${LAYOUTS[@]}"; do
@@ -334,10 +342,9 @@ jobs_of() {
         if [[ " $layout " == *" --present-images="* ]] && ! grep -q "present-images" "$dir/bin/$side-$bin" 2>/dev/null; then
             continue
         fi
-        if [[ " $layout " == *" --case="* ]]; then
-            case_name=${layout#* --case=}
-            case_name=${case_name%% *}
-            grep -q "$case_name" "$dir/bin/$side-$bin" 2>/dev/null || continue
+        # An older app runs the feed for an unknown scenario.
+        if [[ $layout =~ [[:space:]]--(scenario|case)=([^[:space:]]+) ]]; then
+            LC_ALL=C grep -Fq -- "${BASH_REMATCH[2]}" "$dir/bin/$side-$bin" 2>/dev/null || continue
         fi
         echo "$row" >> "$dir/runs/$run/order"
         # The longest jobs first, so that they do not end the run alone.

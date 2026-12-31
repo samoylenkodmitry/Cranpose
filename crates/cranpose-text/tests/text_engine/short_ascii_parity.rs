@@ -364,6 +364,36 @@ fn short_plain_ascii_rejects_ineligible_inputs_and_preserves_target_on_into() {
 }
 
 #[test]
+fn a_scene_in_flight_leaves_a_layout_for_the_next_label() {
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
+    let paragraph = ParagraphStyle::default();
+    let mut layouter = TextLayouter::default();
+    let mut retired = cranpose_text::Retired::new(2);
+    let [old, first, second] = ["0", "11", "22"].map(|label| {
+        full_layout(
+            &mut layouter,
+            &resolver,
+            &default_request(label, &paragraph),
+        )
+    });
+    retired.retire_layout(old.into_body());
+    // The scene still displays both labels while the next frame lays out.
+    for label in [&first, &second] {
+        retired.retire_layout(label.clone().into_body());
+    }
+    let spare = retired
+        .free_layout()
+        .expect("the next frame can reuse a layout");
+    let mut next = TextLayout::from_owned_body(spare);
+    let request = default_request("333", &paragraph);
+    assert!(layouter.try_layout_short_plain_ascii_into(&request, &resolver, &mut next));
+    for (layout, text) in [(&first, "11"), (&second, "22"), (&next, "333")] {
+        let expected = full_layout(&mut layouter, &resolver, &default_request(text, &paragraph));
+        assert_layouts_identical(text, layout, &expected);
+    }
+}
+
+#[test]
 fn short_plain_ascii_into_reuses_body_and_handles_resolver_switches() {
     let resolver_a = FontFamilyResolver::new([typeface(ROBOTO)]);
     let resolver_b = FontFamilyResolver::new([typeface(TEST_MONO)]);

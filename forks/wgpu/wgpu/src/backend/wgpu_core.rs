@@ -351,6 +351,37 @@ pub struct CoreBuffer {
 }
 
 impl CoreBuffer {
+    pub(crate) fn map_with(
+        &self,
+        mode: crate::MapMode,
+        range: Range<crate::BufferAddress>,
+        callback: impl FnOnce(Result<(), crate::BufferAsyncError>) + wgt::WasmNotSend + 'static,
+    ) {
+        self.map_boxed(
+            mode,
+            range,
+            Box::new(move |status| {
+                callback(status.map(|_| ()).map_err(|_| crate::BufferAsyncError));
+            }),
+        );
+    }
+
+    // Share the submission path across callback types.
+    #[inline(never)]
+    fn map_boxed(
+        &self,
+        mode: crate::MapMode,
+        range: Range<crate::BufferAddress>,
+        callback: wgc::resource::BufferMapCallback,
+    ) {
+        self.wgpu_buffer.map_async(
+            mode,
+            range.start,
+            Some(range.end - range.start),
+            Some(callback),
+        );
+    }
+
     pub unsafe fn as_hal<A: hal::Api>(&self) -> Option<impl Deref<Target = A::Buffer>> {
         unsafe { self.wgpu_buffer.clone().as_hal::<A>() }
     }
@@ -2015,15 +2046,7 @@ impl dispatch::BufferInterface for CoreBuffer {
         range: Range<crate::BufferAddress>,
         callback: dispatch::BufferMapCallback,
     ) {
-        self.wgpu_buffer.map_async(
-            mode,
-            range.start,
-            Some(range.end - range.start),
-            Some(Box::new(|status| {
-                let res = status.map(|_| ()).map_err(|_| crate::BufferAsyncError);
-                callback(res);
-            })),
-        );
+        self.map_with(mode, range, callback);
     }
 
     fn get_mapped_range(

@@ -3667,6 +3667,7 @@ fn multi_draw_indirect_count(
     Ok(())
 }
 
+#[cfg_attr(webgl, macro_rules_attribute::apply(link_on_record!))]
 fn execute_bundle(
     state: &mut State,
     indirect_draw_validation_batcher: &mut crate::indirect_validation::DrawBatcher,
@@ -4679,6 +4680,9 @@ impl RenderPass {
     ) -> Result<(), PassStateError> {
         let scope = PassErrorScope::ExecuteBundle;
         let base = pass_base!(self, scope);
+
+        #[cfg(webgl)]
+        execute_bundle::link();
 
         for bundle in render_bundles {
             pass_try!(base, scope, bundle.check_is_valid());

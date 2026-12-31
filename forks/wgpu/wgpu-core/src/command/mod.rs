@@ -8,6 +8,36 @@
 //! should be nested within some other container that provides additional
 //! state tracking, like [`InnerCommandEncoder`].
 
+// The command loop mentions every encoder. On WebGL a page should link
+// one of these only when it records the command. Trace replay can supply
+// any command without recording it first.
+#[cfg(webgl)]
+macro_rules! link_on_record {
+    ($(#[$attr:meta])* $vis:vis fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $result:ty $body:block) => {
+        $vis fn $name($($arg: $ty),*) -> $result {
+            $name::encoder()($($arg),*)
+        }
+
+        pub(super) mod $name {
+            use super::*;
+
+            type Encode = fn($($ty),*) -> $result;
+            static ENCODER: wgpu_sync::OnceRef<'static, Encode> = wgpu_sync::OnceRef::new();
+
+            pub(in crate::command) fn link() {
+                $(#[$attr])*
+                fn encode($($arg: $ty),*) -> $result $body
+                static FUNCTION: Encode = encode;
+                ENCODER.get_or_init(|| &FUNCTION);
+            }
+
+            pub(super) fn encoder() -> Encode {
+                *ENCODER.get().expect("recording links the encoder")
+            }
+        }
+    };
+}
+
 mod allocator;
 mod bind;
 mod bundle;
@@ -1436,7 +1466,7 @@ impl CommandEncoder {
                             "Begin encoding compute pass with '{}' label",
                             pass.label.as_deref().unwrap_or("")
                         );
-                        let res = compute::encode_recorded_pass(&mut state, pass, timestamp_writes);
+                        let res = compute::encode_compute_pass(&mut state, pass, timestamp_writes);
                         match res.as_ref() {
                             Err(err) => {
                                 api_log!("Finished encoding compute pass ({err:?})")
@@ -1695,6 +1725,16 @@ impl CommandBuffer {
     /// entrypoints provide.
     #[doc(hidden)]
     pub fn from_trace(device: &Arc<Device>, commands: Vec<Command<ArcReferences>>) -> Arc<Self> {
+        #[cfg(webgl)]
+        {
+            clear::clear_buffer::link();
+            clear::clear_texture_cmd::link();
+            compute::encode_compute_pass::link();
+            query::resolve_query_set::link();
+            render::execute_bundle::link();
+            transfer::copy_buffer_to_texture::link();
+            transition_resources::transition_resources::link();
+        }
         let encoder = device.create_command_encoder(&wgt::CommandEncoderDescriptor { label: None });
         let mut cmd_enc_status = encoder.data.lock();
         cmd_enc_status.replay(commands);

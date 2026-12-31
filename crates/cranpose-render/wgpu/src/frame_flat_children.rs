@@ -146,6 +146,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         surfaces: &mut Vec<(usize, SurfaceRender)>,
         blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
+        surfaces.reserve(batch.len());
         let mut standalone_len = 0;
         for i in 0..batch.len() {
             if batch[i].storage == SurfaceStorage::Standalone {

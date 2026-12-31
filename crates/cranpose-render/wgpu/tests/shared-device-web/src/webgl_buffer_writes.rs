@@ -58,19 +58,59 @@ impl BufferWrites {
         self.pictures.push(picture);
     }
 
-    // Submits one draw into a texture.
-    fn draw(&self, pipeline: &wgpu::RenderPipeline) {
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+    fn texture(&self, usage: wgpu::TextureUsages) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
-            size: Default::default(),
+            size: wgpu::Extent3d {
+                width: WORDS as u32,
+                ..Default::default()
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
             texture_binding_view_dimension: None,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage,
             view_formats: &[],
-        });
+        })
+    }
+
+    fn through_texture(&mut self) {
+        let from = self.buffer(false);
+        let to = self.buffer(false);
+        self.write(&from, 0, &[31, 32, 33, 34]);
+        let texture = self.texture(wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.clear_buffer(&from, 4, Some(8));
+        encoder.transition_resources(
+            std::iter::once(wgpu::BufferTransition {
+                buffer: &from,
+                state: wgpu::BufferUses::COPY_SRC,
+            }),
+            std::iter::empty(),
+        );
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &from,
+                layout: Default::default(),
+            },
+            texture.as_image_copy(),
+            texture.size(),
+        );
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &to,
+                layout: Default::default(),
+            },
+            texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        self.keep(&to);
+    }
+
+    fn draw(&self, draw: impl FnOnce(&mut wgpu::RenderPass<'_>)) {
+        let texture = self.texture(wgpu::TextureUsages::RENDER_ATTACHMENT);
         let view = texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -82,8 +122,7 @@ impl BufferWrites {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(pipeline);
-        pass.draw(0..3, 0..1);
+        draw(&mut pass);
         drop(pass);
         self.queue.submit([encoder.finish()]);
     }
@@ -105,6 +144,32 @@ impl BufferWrites {
     fn refuse(&mut self, buffer: &wgpu::Buffer, word: u64, words: &[u32]) {
         let errors = errors_while(&self.device, || self.write(buffer, word, words));
         self.refused.push(text(&errors));
+    }
+
+    fn reject_command(&mut self, record: impl FnOnce(&mut wgpu::CommandEncoder)) {
+        let errors = errors_while(&self.device, || {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            record(&mut encoder);
+            encoder.finish()
+        });
+        self.refused.push(text(&errors));
+    }
+
+    fn reject_clear_and_resolve(&mut self) {
+        let texture = self.texture(wgpu::TextureUsages::COPY_DST);
+        self.reject_command(|encoder| encoder.clear_texture(&texture, &Default::default()));
+        let queries = self.device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: None,
+            ty: wgpu::QueryType::Occlusion,
+            count: 1,
+        });
+        let destination = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: BYTES,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE,
+            mapped_at_creation: false,
+        });
+        self.reject_command(|encoder| encoder.resolve_query_set(&queries, 0..1, &destination, 4));
     }
 }
 
@@ -195,17 +260,33 @@ pub async fn webgl_buffer_writes(
     });
     writes.write(&indices, 0, &[15; WORDS]);
 
+    writes.through_texture();
     let drawn = writes.buffer(false);
     wgpu::enable_wgsl_on_gl();
     let pipeline = create_wgsl_pipeline(&writes.device, "a draw");
+    let mut bundle =
+        writes
+            .device
+            .create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
+                color_formats: &[Some(wgpu::TextureFormat::Rgba8Unorm)],
+                sample_count: 1,
+                ..Default::default()
+            });
+    bundle.set_pipeline(&pipeline);
+    bundle.draw(0..3, 0..1);
+    let bundle = bundle.finish(&Default::default());
     for round in 0..10 {
         writes.write(&drawn, u64::from(round % 4), &[16 + round]);
         writes.write(&indices, u64::from(round % 4), &[16 + round]);
-        writes.draw(&pipeline);
+        writes.draw(|pass| {
+            pass.set_pipeline(&pipeline);
+            pass.draw(0..3, 0..1);
+        });
         if round == 0 {
-            writes.draw(&pipeline);
+            writes.draw(|pass| pass.execute_bundles([&bundle]));
         }
     }
     writes.keep(&drawn);
+    writes.reject_clear_and_resolve();
     Ok(writes)
 }

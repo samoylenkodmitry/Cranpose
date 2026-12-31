@@ -973,7 +973,7 @@ fn set_bind_group<'offsets>(
         bind_group.validate_dynamic_bindings(index, offsets)?;
 
         unsafe { state.trackers.merge_bind_group(&bind_group.used)? };
-        let bind_group = state.trackers.bind_groups.insert_single(bind_group);
+        let bind_group = state.trackers.bind_groups.insert_unless_last(bind_group);
 
         state
             .binder
