@@ -641,59 +641,76 @@ impl LayoutParts {
     ) -> Option<Size> {
         let record = self.record();
         let cache = self.cache();
-        let measures = pass_kind == ChildPass::Measure;
-        let child_id = record.child_id();
-        let mut stored_direct = false;
-        let result = if record.is_layout_node()
-            && cache.is_direct_ready()
-            && pass.measure_telemetry.is_none()
+        if !record.is_layout_node() || !cache.is_direct_ready() || pass.measure_telemetry.is_some()
         {
-            match miss {
-                ChildMiss::Clean => {
-                    cache.prepare_measure(
-                        pass.cache_epoch,
-                        crate::widgets::nodes::IntrinsicCache::Keep,
-                    );
-                    stored_direct = true;
-                    pass.measure_changed_layout_parts(child_id, self, constraints)
-                }
-                ChildMiss::Dirty if cache.is_plain_empty() => {
-                    cache.set_epoch(pass.cache_epoch);
-                    stored_direct = true;
-                    pass.measure_changed_layout_parts(child_id, self, constraints)
-                }
-                ChildMiss::Dirty if cache.is_stale_for_pass(pass.cache_floor) => {
-                    cache.prepare_measure(
-                        pass.cache_epoch,
-                        crate::widgets::nodes::IntrinsicCache::Drop,
-                    );
-                    stored_direct = true;
-                    pass.measure_changed_layout_parts(child_id, self, constraints)
-                }
-                ChildMiss::Dirty => pass
-                    .measure_layout_parts(child_id, self, constraints, CacheQuery::Ask)
-                    .map(|measured| measured.size)
-                    .map_err(Box::new),
+            return self.measure_cached_miss_slow(pass, pass_kind, constraints, miss);
+        }
+        match miss {
+            ChildMiss::Dirty if cache.is_plain_empty() => {
+                cache.set_epoch(pass.cache_epoch);
             }
-        } else {
-            if miss == ChildMiss::Dirty {
-                self.activate_if_stale(pass);
+            ChildMiss::Clean => {
+                cache.prepare_measure(
+                    pass.cache_epoch,
+                    crate::widgets::nodes::IntrinsicCache::Keep,
+                );
             }
-            // The child's own measure does not ask the cache again after this ask
-            // missed.
-            let query = if miss == ChildMiss::Clean {
-                CacheQuery::Missed
-            } else {
-                CacheQuery::Ask
-            };
-            pass.measure_node(child_id, constraints, query)
-                .map(|measured| measured.size)
-                .map_err(Box::new)
-        };
+            ChildMiss::Dirty if cache.is_stale_for_pass(pass.cache_floor) => {
+                cache.prepare_measure(
+                    pass.cache_epoch,
+                    crate::widgets::nodes::IntrinsicCache::Drop,
+                );
+            }
+            ChildMiss::Dirty => {
+                return self.measure_cached_miss_kept_dirty(pass, pass_kind, constraints);
+            }
+        }
+        match pass.measure_changed_layout_parts(record.child_id(), self, constraints) {
+            Ok(size) => {
+                if pass_kind == ChildPass::Measure {
+                    record.mark_measured_this_pass();
+                } else {
+                    record.set_has_measured_constraints(false);
+                }
+                Some(size)
+            }
+            Err(err) => self.record_measure_miss_error(pass, pass_kind, err),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[expect(
+        clippy::boxed_local,
+        reason = "keeps Box<NodeError> unboxing out of the hot measure_cached_miss frame"
+    )]
+    fn record_measure_miss_error(
+        &self,
+        pass: &LayoutBuilderState,
+        pass_kind: ChildPass,
+        err: Box<cranpose_core::NodeError>,
+    ) -> Option<Size> {
+        if pass_kind == ChildPass::Measure {
+            self.record().set_has_measured_constraints(false);
+        }
+        pass.child_error.record(*err);
+        None
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_measure_miss_indirect(
+        &self,
+        pass: &LayoutBuilderState,
+        pass_kind: ChildPass,
+        constraints: Constraints,
+        result: Result<Size, cranpose_core::NodeError>,
+    ) -> Option<Size> {
+        let record = self.record();
         match result {
             Ok(size) => {
-                if measures {
-                    if !stored_direct && !cache.has_measurement() {
+                if pass_kind == ChildPass::Measure {
+                    if !self.cache().has_measurement() {
                         self.store_kept_measurement(constraints);
                     }
                     record.mark_measured_this_pass();
@@ -703,13 +720,52 @@ impl LayoutParts {
                 Some(size)
             }
             Err(err) => {
-                if measures {
+                if pass_kind == ChildPass::Measure {
                     record.set_has_measured_constraints(false);
                 }
-                pass.child_error.record(*err);
+                pass.child_error.record(err);
                 None
             }
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn measure_cached_miss_kept_dirty(
+        self: &Rc<Self>,
+        pass: &Rc<LayoutBuilderState>,
+        pass_kind: ChildPass,
+        constraints: Constraints,
+    ) -> Option<Size> {
+        let result = pass
+            .measure_layout_parts(self.record().child_id(), self, constraints, CacheQuery::Ask)
+            .map(|measured| measured.size);
+        self.finish_measure_miss_indirect(pass, pass_kind, constraints, result)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn measure_cached_miss_slow(
+        self: &Rc<Self>,
+        pass: &Rc<LayoutBuilderState>,
+        pass_kind: ChildPass,
+        constraints: Constraints,
+        miss: ChildMiss,
+    ) -> Option<Size> {
+        if miss == ChildMiss::Dirty {
+            self.activate_if_stale(pass);
+        }
+        // The child's own measure does not ask the cache again after this ask
+        // missed.
+        let query = if miss == ChildMiss::Clean {
+            CacheQuery::Missed
+        } else {
+            CacheQuery::Ask
+        };
+        let result = pass
+            .measure_node(self.record().child_id(), constraints, query)
+            .map(|measured| measured.size);
+        self.finish_measure_miss_indirect(pass, pass_kind, constraints, result)
     }
 }
 

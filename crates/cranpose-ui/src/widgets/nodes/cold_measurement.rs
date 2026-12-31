@@ -8,7 +8,9 @@ use cranpose_ui_layout::{BoundRange, Constraints, ConstraintsHold, HeldIntrinsic
 
 use super::{
     measurement_words::{Contents, MeasuredHold, MeasurementWords},
-    node_cache::{HAS_INNER_INTRINSICS_BIT, INTRINSICS_READ_BIT_SHIFTED, NodeCache},
+    node_cache::{
+        HAS_INNER_INTRINSICS_BIT, HAS_NONZERO_OFFSET_BIT, INTRINSICS_READ_BIT_SHIFTED, NodeCache,
+    },
 };
 use crate::{layout::MeasuredNode, modifier::Size};
 
@@ -292,6 +294,23 @@ impl NodeCache {
             measured,
             hold.to_constraints_hold(constraints, measured.size),
         );
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn write_held_measurement_cold(
+        &self,
+        constraints: Constraints,
+        measured: &MeasuredNode,
+        hold: &MeasuredHold,
+    ) -> (u32, u32) {
+        self.write_measured_cold(constraints, measured, hold);
+        let offset_bit = if (measured.offset.x.to_bits() | measured.offset.y.to_bits()) != 0 {
+            HAS_NONZERO_OFFSET_BIT
+        } else {
+            0
+        };
+        (self.revision_and_flags.get(), offset_bit)
     }
 
     #[cold]

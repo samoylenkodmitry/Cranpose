@@ -86,7 +86,8 @@ impl LayoutCells {
         (self.state.get() & STATE_RARE_CELLS_BIT) != 0
     }
 
-    #[inline]
+    #[cold]
+    #[inline(never)]
     fn rare_values(&self) -> (Point, f32) {
         let key = self.table_key();
         thread_state::with(|state| {
@@ -349,13 +350,14 @@ impl LayoutCells {
     }
 
     #[inline]
-    fn place_core(
+    fn place_fast_or(
         &self,
         node_id: Option<NodeId>,
         position: Point,
         placer: Option<NodeId>,
         context: &AppContext,
-    ) -> bool {
+        existing: fn(&Self, u32, Option<NodeId>, Point, Option<NodeId>, &AppContext),
+    ) {
         let current = self.state.get();
         if (current & !STATE_ORDINAL1_FILLS_NODE_BIT) == 0 {
             self.position.set(position);
@@ -364,10 +366,9 @@ impl LayoutCells {
                 context.semantics_layout.record(id);
                 self.note_geometry_change(id, context);
             }
-            return true;
+            return;
         }
-        self.place_existing(current, node_id, position, placer, context);
-        false
+        existing(self, current, node_id, position, placer, context);
     }
 
     // Writes the placed position of node `node_id` and marks it placed,
@@ -385,7 +386,7 @@ impl LayoutCells {
         placer: Option<NodeId>,
         context: &AppContext,
     ) {
-        let _: bool = self.place_core(node_id, position, placer, context);
+        self.place_fast_or(node_id, position, placer, context, Self::place_existing);
     }
 
     // Places `node_id` at `position` with z-index 0, skipping the rare-table
@@ -398,7 +399,27 @@ impl LayoutCells {
         placer: Option<NodeId>,
         context: &AppContext,
     ) {
-        if !self.place_core(node_id, position, placer, context) && self.has_rare() {
+        self.place_fast_or(
+            node_id,
+            position,
+            placer,
+            context,
+            Self::place_existing_zero_z,
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn place_existing_zero_z(
+        &self,
+        current: u32,
+        node_id: Option<NodeId>,
+        position: Point,
+        placer: Option<NodeId>,
+        context: &AppContext,
+    ) {
+        self.place_existing(current, node_id, position, placer, context);
+        if self.has_rare() {
             self.set_z_index(node_id, 0.0);
         }
     }

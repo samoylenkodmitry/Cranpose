@@ -696,6 +696,8 @@ impl CoordinatorChain {
         Some(self.measure_zero_size_element(words, constraints, ask_hold, out_hold))
     }
 
+    #[cold]
+    #[inline(never)]
     fn measure_zero_size_element(
         &self,
         words: &[u32],
@@ -751,6 +753,18 @@ impl CoordinatorChain {
     // updating coordinator geometry and returning whether any coordinator moved.
     #[inline]
     pub(super) fn note_single_leaf_geometry(&self, prev: (Size, Point), size: Size) -> bool {
+        if !matches!(self.nodes, CoordinatorNodes::Many(_))
+            && (prev.1.x.to_bits() | prev.1.y.to_bits()) == 0
+            && self.state.flag(CHAIN_USES_CHAIN_BIT)
+        {
+            return self.state.note_zero_inner_placed();
+        }
+        self.note_single_leaf_geometry_slow(prev, size)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn note_single_leaf_geometry_slow(&self, prev: (Size, Point), size: Size) -> bool {
         if let CoordinatorNodes::Many(nodes) = &self.nodes {
             if let Some((first, rest)) = nodes.split_first() {
                 self.state
@@ -761,9 +775,6 @@ impl CoordinatorChain {
                 }
             }
             return self.take_moved();
-        }
-        if (prev.1.x.to_bits() | prev.1.y.to_bits()) == 0 && self.state.flag(CHAIN_USES_CHAIN_BIT) {
-            return self.state.note_zero_inner_placed();
         }
         self.note_measured_geometry(prev, (size, Point::default()), None);
         self.take_moved()

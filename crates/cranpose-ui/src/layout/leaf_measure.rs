@@ -60,6 +60,12 @@ fn measure_single_leaf_node(
     measure_leaf(&*borrowed, constraints, hold_request, out_hold)
 }
 
+#[cold]
+#[inline(never)]
+fn reset_leaf_content_offset(layout_state: &crate::widgets::nodes::LayoutCells, node_id: NodeId) {
+    layout_state.set_content_offset(Some(node_id), Point::default());
+}
+
 #[inline]
 pub(super) fn try_measure_leaf<'a>(
     pass: &LayoutBuilderState,
@@ -134,7 +140,7 @@ pub(super) fn try_measure_leaf<'a>(
         };
     let layout_state = parts.layout_state();
     if (prev_geometry.1.x.to_bits() | prev_geometry.1.y.to_bits()) != 0 {
-        layout_state.set_content_offset(Some(node_id), Point::default());
+        reset_leaf_content_offset(layout_state, node_id);
     }
     layout_state.commit_measured_geometry(
         node_id,

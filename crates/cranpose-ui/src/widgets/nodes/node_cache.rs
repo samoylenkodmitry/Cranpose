@@ -61,7 +61,7 @@ const CONSTRAINTS_MOVE_BIT: u32 = 1 << 19;
 const HOLDS_ALONE_BIT: u32 = 1 << 20;
 // Set by `watch_hold` and cleared by a store of another hold.
 const HOLD_STAYS_BIT: u32 = 1 << 21;
-const HAS_NONZERO_OFFSET_BIT: u32 = 1 << 22;
+pub(super) const HAS_NONZERO_OFFSET_BIT: u32 = 1 << 22;
 // Set from the first read of the node's baselines on: the measurement then
 // holds those of the children too.
 const HOLDS_ALL_LINES_BIT: u32 = 1 << 23;
@@ -193,9 +193,8 @@ impl NodeCache {
     fn apply_stored_bits(
         &self,
         current_bits: u32,
-        offset_nonzero: bool,
         ignores_child_sizes: bool,
-        hold_bits: u32,
+        set_bits: u32,
         extra_clear: u32,
     ) {
         let clear = CONSTRAINTS_MOVE_BIT
@@ -210,14 +209,8 @@ impl NodeCache {
             } else {
                 0
             };
-        let offset_bit = if offset_nonzero {
-            HAS_NONZERO_OFFSET_BIT
-        } else {
-            0
-        };
-        self.revision_and_flags.set(
-            (current_bits & !clear) | (u32::from(flags) << FLAGS_SHIFT) | hold_bits | offset_bit,
-        );
+        self.revision_and_flags
+            .set((current_bits & !clear) | (u32::from(flags) << FLAGS_SHIFT) | set_bits);
     }
 
     #[inline]
@@ -877,8 +870,12 @@ impl NodeCache {
             return;
         }
         self.write(constraints, &measured, &MeasuredHold::None);
-        let offset_nonzero = (measured.offset.x.to_bits() | measured.offset.y.to_bits()) != 0;
-        self.apply_stored_bits(self.revision_and_flags.get(), offset_nonzero, false, 0, 0);
+        let offset_bit = if (measured.offset.x.to_bits() | measured.offset.y.to_bits()) != 0 {
+            HAS_NONZERO_OFFSET_BIT
+        } else {
+            0
+        };
+        self.apply_stored_bits(self.revision_and_flags.get(), false, offset_bit, 0);
     }
 
     // Keeps the measurement the cache holds, with its hold, for
@@ -906,22 +903,19 @@ impl NodeCache {
         let bits = self.revision_and_flags.get();
         let (words, mut hold_bits) =
             MeasurementWords::of_measured_with_alone(constraints, measured, hold, HOLDS_ALONE_BIT);
-        if bits & (u32::from(EMPTY_BIT) << FLAGS_SHIFT) == 0 {
+        if (bits & EMPTY_BIT_SHIFTED) == 0 {
             hold_bits |= self.non_empty_hold_bits(bits, constraints, measured.size, hold);
         }
-        let (current_bits, offset_nonzero) = if let Some(words) = words {
+        let (current_bits, offset_bit) = if let Some(words) = words {
             self.words.set(words);
-            (bits, false)
+            (bits, 0)
         } else {
-            self.write_measured_cold(constraints, measured, hold);
-            let offset_nonzero = (measured.offset.x.to_bits() | measured.offset.y.to_bits()) != 0;
-            (self.revision_and_flags.get(), offset_nonzero)
+            self.write_held_measurement_cold(constraints, measured, hold)
         };
         self.apply_stored_bits(
             current_bits,
-            offset_nonzero,
             ignores_child_sizes,
-            hold_bits,
+            hold_bits | offset_bit,
             ANY_DIRT_BITS_SHIFTED,
         );
     }

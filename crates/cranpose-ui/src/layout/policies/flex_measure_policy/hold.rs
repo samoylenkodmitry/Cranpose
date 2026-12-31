@@ -153,7 +153,8 @@ impl HoldAccum {
     reason = "flex measurement hold lives in hold.rs"
 )]
 impl FlexMeasurePolicy {
-    #[inline]
+    #[cold]
+    #[inline(never)]
     pub(super) fn measure_hold_for_two(
         &self,
         ranges: [(BoundRange, BoundRange); 2],
@@ -182,6 +183,52 @@ impl FlexMeasurePolicy {
     }
 
     pub(super) fn measure_hold_for_unweighted<S: FlexSource>(
+        &self,
+        measurables: S,
+        children: &[FlexMeasuredChild],
+        max_main: f32,
+        spacing: f32,
+        size: crate::modifier::Size,
+    ) -> MeasuredHold {
+        let size_main = self.get_main_axis_size(size.width, size.height);
+        let size_cross = self.get_cross_axis_size(size.width, size.height);
+        if max_main.is_finite() && max_main >= 0.0 && spacing >= 0.0 && size_main.is_finite() {
+            let last = children.len().saturating_sub(1);
+            let mut fixed_space = 0.0_f32;
+            let mut all_sized = true;
+            for (index, child) in children.iter().enumerate() {
+                if !measurables.has_sized_hold(index)
+                    || !(child.main >= 0.0 && child.main.is_finite())
+                    || !(child.cross >= 0.0 && child.cross <= size_cross)
+                {
+                    all_sized = false;
+                    break;
+                }
+                let spacing_after = if index < last { spacing } else { 0.0 };
+                if at_least(max_main - fixed_space, 0.0) - child.main < spacing_after {
+                    return MeasuredHold::None;
+                }
+                let child_end = fixed_space + child.main;
+                if (child.main > 0.0 && fixed_space > 0.0 && (child_end - fixed_space) < child.main)
+                    || child_end + spacing_after > size_main
+                {
+                    all_sized = false;
+                    break;
+                }
+                if index < last {
+                    fixed_space += child.main + spacing;
+                }
+            }
+            if all_sized {
+                return MeasuredHold::Sized;
+            }
+        }
+        self.measure_hold_for_unweighted_general(measurables, children, max_main, spacing, size)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn measure_hold_for_unweighted_general<S: FlexSource>(
         &self,
         measurables: S,
         children: &[FlexMeasuredChild],

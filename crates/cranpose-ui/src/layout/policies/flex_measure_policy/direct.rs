@@ -105,6 +105,11 @@ impl DirectFlexParent<'_> {
     }
 
     #[inline]
+    fn has_sized_hold_of(&self, parts: &LayoutParts) -> bool {
+        parts.record().measured_this_pass() && parts.cache().has_sized_hold()
+    }
+
+    #[inline]
     fn is_discarded(&self) -> bool {
         self.pass.has_child_error() || self.parent_parts.cache().revision() != self.start_revision
     }
@@ -249,6 +254,10 @@ pub(super) trait FlexSource: Copy {
         self.measured_hold(index)
             .map(|(_, hold)| (hold.width.max, hold.height.max))
     }
+    #[inline]
+    fn has_sized_hold(self, _index: usize) -> bool {
+        false
+    }
 }
 
 impl FlexSource for Measurables<'_> {
@@ -311,6 +320,11 @@ impl<'a, C: DirectFlexChildren<'a>> FlexSource for DirectFlexCursor<'a, C> {
     fn measured_max_ranges(self, index: usize) -> Option<(BoundRange, BoundRange)> {
         self.direct
             .measured_max_ranges_of(self.children.child(index))
+    }
+
+    #[inline]
+    fn has_sized_hold(self, index: usize) -> bool {
+        self.direct.has_sized_hold_of(self.children.child(index))
     }
 }
 
@@ -572,44 +586,16 @@ impl FlexMeasurePolicy {
         grid.is_snapped().then_some(grid)
     }
 
-    pub(in crate::layout) fn measure_and_settle(
+    #[cfg(not(target_os = "espidf"))]
+    #[inline(never)]
+    fn measure_and_settle_general(
         &self,
         direct: &DirectFlexParent<'_>,
         constraints: Constraints,
         ask_hold: AskHold,
         out_hold: &mut MeasuredHold,
     ) -> DirectFlexMeasurement {
-        #[cfg(not(target_os = "espidf"))]
-        {
-            let pair = match direct.children {
-                ChildStates::Slice([first, second]) => Some([first, second]),
-                #[cfg(not(target_arch = "wasm32"))]
-                ChildStates::Two(first, second) => Some([first, second]),
-                _ => None,
-            };
-            if let Some([first, second]) = pair
-                && let Some(grid) = self.two_plain_grid(first, second)
-            {
-                return self.measure_two_plain(
-                    direct,
-                    [first, second],
-                    grid,
-                    constraints,
-                    ask_hold,
-                    out_hold,
-                );
-            }
-        }
         let hold_slot = (ask_hold == AskHold::Compute).then_some(out_hold);
-        #[cfg(target_os = "espidf")]
-        let (measurement, outcome) = {
-            let mut cursor = DirectFlexCursor {
-                direct,
-                children: direct.children,
-            };
-            self.measure_flex_core(cursor, constraints, &mut cursor, hold_slot)
-        };
-        #[cfg(not(target_os = "espidf"))]
         let (measurement, outcome) = match direct.children {
             ChildStates::Slice(children) => {
                 let mut cursor = DirectFlexCursor { direct, children };
@@ -627,6 +613,51 @@ impl FlexMeasurePolicy {
         DirectFlexMeasurement {
             size: measurement.size,
             outcome,
+        }
+    }
+
+    pub(in crate::layout) fn measure_and_settle(
+        &self,
+        direct: &DirectFlexParent<'_>,
+        constraints: Constraints,
+        ask_hold: AskHold,
+        out_hold: &mut MeasuredHold,
+    ) -> DirectFlexMeasurement {
+        #[cfg(not(target_os = "espidf"))]
+        {
+            let pair = match direct.children {
+                #[cfg(not(target_arch = "wasm32"))]
+                ChildStates::Two(first, second) => Some([first, second]),
+                ChildStates::Slice([first, second]) => Some([first, second]),
+                _ => None,
+            };
+            if let Some([first, second]) = pair
+                && let Some(grid) = self.two_plain_grid(first, second)
+            {
+                return self.measure_two_plain(
+                    direct,
+                    [first, second],
+                    grid,
+                    constraints,
+                    ask_hold,
+                    out_hold,
+                );
+            }
+            self.measure_and_settle_general(direct, constraints, ask_hold, out_hold)
+        }
+        #[cfg(target_os = "espidf")]
+        {
+            let hold_slot = (ask_hold == AskHold::Compute).then_some(out_hold);
+            let mut cursor = DirectFlexCursor {
+                direct,
+                children: direct.children,
+            };
+            let (measurement, outcome) =
+                self.measure_flex_core(cursor, constraints, &mut cursor, hold_slot);
+            DirectFlexMeasurement {
+                size: measurement.size,
+                outcome,
+            }
         }
     }
 }
