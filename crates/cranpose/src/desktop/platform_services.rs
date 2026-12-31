@@ -29,6 +29,8 @@ pub(super) fn register(capabilities: &AppCapabilities) {
 
     #[cfg(target_os = "macos")]
     super::macos_badge::register();
+    #[cfg(all(target_os = "macos", feature = "renderer-wgpu"))]
+    crate::apple::app_icon::register();
 
     super::bundled_assets::register();
     super::clipboard::register();

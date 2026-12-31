@@ -7,6 +7,7 @@ use cranpose_core::{Composition, MemoryApplier, location_key};
 pub mod accessibility_options;
 pub mod accessibility_state;
 pub mod app_badge;
+pub mod app_icon;
 pub mod app_info;
 pub mod app_update;
 pub mod async_io;
@@ -115,6 +116,12 @@ pub use accessibility_state::{
 pub use app_badge::{
     AppBadgeBackend, AppBadgeBackendRef, AppBadgeCount, app_badge_count, app_badge_supported,
     clear_app_badge, clear_platform_app_badge, set_app_badge_count, set_platform_app_badge,
+};
+pub use app_icon::{
+    AppIconBackend, AppIconBackendRef, AppIconError, AppIconObserver, AppIconOutcome, AppIconState,
+    active_app_icon, app_icon_state, app_icon_supported, available_app_icons,
+    clear_platform_app_icon, observe_app_icon, publish_app_icon_state, rememberAppIconState,
+    reset_app_icon, set_app_icon, set_platform_app_icon,
 };
 pub use app_info::{
     AppInfo, AppInfoRef, app_info, build_version, clear_platform_app_info, set_platform_app_info,

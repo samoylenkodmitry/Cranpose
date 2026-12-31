@@ -12,6 +12,10 @@ mod activity_window_layout;
 #[cfg(all(target_os = "android", target_arch = "arm"))]
 mod aeabi_memory;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod app_icon;
+#[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
+pub(crate) mod app_icon_wire;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod app_info;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod app_update;
