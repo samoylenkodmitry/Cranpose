@@ -642,7 +642,7 @@ impl TextLayoutCache {
     // which nothing else holds, realigned in place where it breaks into the
     // same lines there, as a width that animates asks for each frame, or one
     // that stands for the bounds as it is. `None` when none does.
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[inline(never)]
     pub(super) fn measure_in_cached(
         &mut self,
         bounds: TextBounds,
@@ -664,20 +664,7 @@ impl TextLayoutCache {
                 }
                 measure_one_body_cached((flags, max_width, body), bounds, align, lookup)
             }
-            Self::Many(kept_layouts) => {
-                let layout = kept_layouts.measure_in(bounds, now)?;
-                let (size, alignment_lines) = (layout.size(), layout.alignment_lines());
-                let kept = if lookup == HoldLookup::Find {
-                    kept_from_found(size, kept_layouts.find_kept(bounds, now))
-                } else {
-                    KeptMeasure::None
-                };
-                Some(CachedTextMeasure {
-                    size,
-                    alignment_lines,
-                    kept,
-                })
-            }
+            Self::Many(kept_layouts) => measure_many_cached(kept_layouts, bounds, now, lookup),
             _ => None,
         }
     }
@@ -796,12 +783,8 @@ impl TextLayoutCache {
             (slot.flags | exact_bit | measured_bit, size, kept)
         } else {
             let flags = slot.flags | measured_bit;
-            let size = compact_size(&body, compact_widths(flags, max_width));
-            (
-                flags,
-                size,
-                kept_if_requested(&body, flags, max_width, bounds, lookup, size),
-            )
+            let (size, kept) = set_one_body_inexact(&body, flags, max_width, bounds, lookup);
+            (flags, size, kept)
         };
         let next = Self::OneBody {
             flags,
@@ -812,6 +795,8 @@ impl TextLayoutCache {
         let prev = std::mem::replace(self.cache_part_mut(), next);
         if matches!(prev, Self::Empty | Self::Unlaid { .. }) {
             std::mem::forget(prev);
+        } else {
+            drop_replaced_cache(prev);
         }
         CachedTextMeasure {
             size,
@@ -937,6 +922,48 @@ impl TextLayoutCache {
             _ => unreachable!("a Many layout is held before measure_latest runs"),
         }
     }
+}
+
+#[cold]
+#[inline(never)]
+fn measure_many_cached(
+    kept_layouts: &mut KeptLayouts,
+    bounds: TextBounds,
+    now: LayoutStamp,
+    lookup: HoldLookup,
+) -> Option<CachedTextMeasure> {
+    let layout = kept_layouts.measure_in(bounds, now)?;
+    let (size, alignment_lines) = (layout.size(), layout.alignment_lines());
+    let kept = if lookup == HoldLookup::Find {
+        kept_from_found(size, kept_layouts.find_kept(bounds, now))
+    } else {
+        KeptMeasure::None
+    };
+    Some(CachedTextMeasure {
+        size,
+        alignment_lines,
+        kept,
+    })
+}
+
+#[cold]
+#[inline(never)]
+fn set_one_body_inexact(
+    body: &TextLayoutBody,
+    flags: u8,
+    max_width: f32,
+    bounds: TextBounds,
+    lookup: HoldLookup,
+) -> (Size, KeptMeasure) {
+    let size = compact_size(body, compact_widths(flags, max_width));
+    let kept = kept_if_requested(body, flags, max_width, bounds, lookup, size);
+    (size, kept)
+}
+
+#[cold]
+#[inline(never)]
+fn drop_replaced_cache(prev: TextLayoutCache) {
+    drop(prev);
 }
 
 // Realigns `layout` in place when nothing else holds it and it breaks into

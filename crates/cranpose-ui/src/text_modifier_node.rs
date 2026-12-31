@@ -319,18 +319,28 @@ impl TextModifierNode {
     }
 
     #[inline]
-    fn shared_text<'a>(
+    fn shared_text_with_rare<'a>(
         &'a self,
-        cache: &'a TextLayoutCache,
+        rare: Option<&'a RareTextOptions>,
     ) -> crate::text::measure::SharedText<'a> {
-        let content = cache.handled_text().map_or(
-            crate::text::measure::SharedTextContent::Render(&self.text),
-            crate::text::measure::SharedTextContent::Annotated,
-        );
+        let content = rare
+            .and_then(|rare| rare.annotated_with_handlers.as_ref())
+            .map_or(
+                crate::text::measure::SharedTextContent::Render(&self.text),
+                crate::text::measure::SharedTextContent::Annotated,
+            );
         crate::text::measure::SharedText {
             text: content,
             style: &self.style,
         }
+    }
+
+    #[inline]
+    fn shared_text<'a>(
+        &'a self,
+        cache: &'a TextLayoutCache,
+    ) -> crate::text::measure::SharedText<'a> {
+        self.shared_text_with_rare(cache.rare())
     }
 
     // Lays the text out in `bounds`, returning its size, alignment lines, and
@@ -348,7 +358,7 @@ impl TextModifierNode {
     ) -> CachedTextMeasure {
         if let Some(slot) = cache.inline_slot(bounds, now) {
             let rare = cache.rare();
-            let text = self.shared_text(cache);
+            let text = self.shared_text_with_rare(rare);
             let frame = crate::text::text_frame::TextFrame {
                 min_width: bounds.widths.0,
                 max_width: bounds.widths.1,
@@ -356,15 +366,13 @@ impl TextModifierNode {
                 options: self.options_from_flags(flags, rare),
             };
             let admission = decode_admission(flags);
-            let owned;
-            let ctx = match context {
-                Some(ctx) => ctx,
-                None => {
-                    owned = crate::render_state::require_current_app_context("text service access");
-                    &owned
+            let prepared = match context {
+                Some(ctx) => {
+                    crate::text::measure::prepare_shared_compact_in(ctx, &text, frame, admission)
                 }
+                None => prepare_shared_compact_current(&text, frame, admission),
             };
-            match crate::text::measure::prepare_shared_compact_in(ctx, &text, frame, admission) {
+            match prepared {
                 crate::text::measure::PreparedLayout::Compact(body) => {
                     return cache.set_one_body(slot, bounds, body, mode);
                 }
@@ -449,30 +457,29 @@ impl TextModifierNode {
     ) -> CachedTextMeasure {
         let now = context.map_or_else(LayoutStamp::now, LayoutStamp::of_context);
         self.with_cache_mut(|cache| {
-            if matches!(*cache, TextLayoutCache::Empty) {
-                return self.lay_out(
-                    context,
-                    cache,
-                    flags,
-                    bounds,
-                    now,
-                    StoreMode::Measured(lookup),
-                );
+            if !matches!(
+                *cache,
+                TextLayoutCache::Empty | TextLayoutCache::Unlaid { .. }
+            ) && let Some(measured) =
+                cache.measure_in_cached(bounds, now, self.style.paragraph_style.text_align, lookup)
+            {
+                return measured;
             }
-            let align = self.style.paragraph_style.text_align;
-            if let Some(measured) = cache.measure_in_cached(bounds, now, align, lookup) {
-                measured
-            } else {
-                self.lay_out(
-                    context,
-                    cache,
-                    flags,
-                    bounds,
-                    now,
-                    StoreMode::Measured(lookup),
-                )
-            }
+            self.lay_out(
+                context,
+                cache,
+                flags,
+                bounds,
+                now,
+                StoreMode::Measured(lookup),
+            )
         })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn density_px_rare(&self) -> f32 {
+        self.density_px()
     }
 
     pub(crate) fn measure_text_node(
@@ -511,7 +518,7 @@ impl TextModifierNode {
         let bounds = hold::bounds_from_flags(flags, constraints);
         let measured = self.measure_cached_layout(context, flags, bounds, lookup);
         let density_px = if density_id == DENSITY_ID_RARE {
-            self.density_px()
+            self.density_px_rare()
         } else {
             density_by_id(u16::from(density_id)).density()
         };
@@ -930,6 +937,17 @@ impl LayoutModifierNode for TextModifierNode {
     ) -> cranpose_ui_layout::HeldIntrinsic {
         self.intrinsic_size_range(kind)
     }
+}
+
+#[cold]
+#[inline(never)]
+fn prepare_shared_compact_current(
+    text: &crate::text::measure::SharedText<'_>,
+    frame: crate::text::text_frame::TextFrame,
+    admission: CacheAdmission,
+) -> crate::text::measure::PreparedLayout {
+    let context = crate::render_state::require_current_app_context("text service access");
+    crate::text::measure::prepare_shared_compact_in(&context, text, frame, admission)
 }
 
 fn measure_text_node_leaf(

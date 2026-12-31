@@ -313,7 +313,7 @@ impl LayoutCache {
     ) -> Cached {
         let align = style.paragraph_style.text_align;
         if admission == CacheAdmission::Drawn
-            && let Some(drawn) = self.drawn.get(key, frame, align)
+            && let Some(drawn) = self.cached_drawn(key, frame, align)
         {
             return Cached::Held(drawn);
         }
@@ -321,31 +321,63 @@ impl LayoutCache {
         let Some(widths) = self.kept.find_mut_hashed(hash, key) else {
             return Cached::Missed(self.plan_absent_miss(hash, key, admission));
         };
-        let target = (frame.min_width, frame.max_width);
         match widths.find_ref(frame) {
             None => Cached::Missed(Some(Miss::OtherWidths(hash))),
             Some(FoundEntry::Compact(body)) => {
                 if body.keeps_aligned_at_indent(align) {
                     return Cached::Compact(body.clone());
                 }
-                let aligned = body.aligned_at(target, align);
-                if !aligned.ptr_eq(body) {
-                    let wrap = aligned.wrap_width(target.0, target.1);
-                    widths.push_front(StoredEntry::Compact {
-                        wrap,
-                        body: CachedBody::new(aligned.clone()),
-                    });
-                }
-                Cached::Compact(aligned)
+                Self::align_compact_hit(widths, frame, align)
             }
-            Some(FoundEntry::Prepared(held)) => {
-                let aligned = held.at_widths(target, align, None);
-                if !Rc::ptr_eq(&aligned, held) {
-                    widths.push_front(StoredEntry::Prepared(Rc::clone(&aligned)));
-                }
-                Cached::Held(aligned)
-            }
+            Some(FoundEntry::Prepared(_)) => Self::align_prepared_hit(widths, frame, align),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn cached_drawn(
+        &mut self,
+        key: &TextKey,
+        frame: TextFrame,
+        align: TextAlign,
+    ) -> Option<Rc<PreparedTextLayout>> {
+        self.drawn.get(key, frame, align)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn align_compact_hit(widths: &mut Widths, frame: TextFrame, align: TextAlign) -> Cached {
+        let target = (frame.min_width, frame.max_width);
+        let (aligned, changed) = match widths.find_ref(frame) {
+            Some(FoundEntry::Compact(body)) => {
+                let aligned = body.aligned_at(target, align);
+                let changed = !aligned.ptr_eq(body);
+                (aligned, changed)
+            }
+            _ => unreachable!("align_compact_hit called for a matched compact entry"),
+        };
+        if changed {
+            let wrap = aligned.wrap_width(target.0, target.1);
+            widths.push_front(StoredEntry::Compact {
+                wrap,
+                body: CachedBody::new(aligned.clone()),
+            });
+        }
+        Cached::Compact(aligned)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn align_prepared_hit(widths: &mut Widths, frame: TextFrame, align: TextAlign) -> Cached {
+        let target = (frame.min_width, frame.max_width);
+        let Some(FoundEntry::Prepared(held)) = widths.find_ref(frame) else {
+            unreachable!("align_prepared_hit called for a matched prepared entry");
+        };
+        let aligned = held.at_widths(target, align, None);
+        if !Rc::ptr_eq(&aligned, held) {
+            widths.push_front(StoredEntry::Prepared(Rc::clone(&aligned)));
+        }
+        Cached::Held(aligned)
     }
 
     // Decides during the initial `cached` borrow whether an absent key will be

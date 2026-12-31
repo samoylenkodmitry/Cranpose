@@ -163,13 +163,8 @@ pub(super) fn finish_text_measure(
         KeptMeasure::SameSize(max_widths) => {
             if !own_w || !own_h {
                 MeasuredHold::None
-            } else if !bounds.max_height.is_finite()
-                && max_widths.low <= size.width
-                && max_widths.high.to_bits() == f32::INFINITY.to_bits()
-            {
-                MeasuredHold::WidthAtKeyHeightSized
             } else {
-                build_general_hold(constraints, bounds, size, max_widths)
+                finish_same_size_hold(constraints, bounds, size, max_widths)
             }
         }
         KeptMeasure::DifferentSize(text_size, max_widths) => text_measured_hold_general(
@@ -183,6 +178,24 @@ pub(super) fn finish_text_measure(
     LeafMeasure {
         size,
         alignment_lines: measured.alignment_lines,
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn finish_same_size_hold(
+    constraints: Constraints,
+    bounds: TextBounds,
+    size: Size,
+    max_widths: BoundRange,
+) -> MeasuredHold {
+    if !bounds.max_height.is_finite()
+        && max_widths.low <= size.width
+        && max_widths.high.to_bits() == f32::INFINITY.to_bits()
+    {
+        MeasuredHold::WidthAtKeyHeightSized
+    } else {
+        build_general_hold(constraints, bounds, size, max_widths)
     }
 }
 
