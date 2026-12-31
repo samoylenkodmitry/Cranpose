@@ -586,6 +586,11 @@ impl NodeCache {
     }
 
     #[inline]
+    pub(crate) fn has_plain_zero_offset(&self) -> bool {
+        (self.revision_and_flags.get() & (EMPTY_BIT_SHIFTED | HAS_NONZERO_OFFSET_BIT)) == 0
+    }
+
+    #[inline]
     pub(crate) fn holds_all_lines(&self) -> bool {
         (self.revision_and_flags.get() & HOLDS_ALL_LINES_BIT) != 0
     }
@@ -633,21 +638,6 @@ impl NodeCache {
         } else {
             self.write_measured_cold(constraints, measured, hold);
         }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn write_measured_cold(
-        &self,
-        constraints: Constraints,
-        measured: &MeasuredNode,
-        hold: &MeasuredHold,
-    ) {
-        self.write_cold(
-            constraints,
-            measured,
-            hold.to_constraints_hold(constraints, measured.size),
-        );
     }
 
     #[inline]
@@ -839,6 +829,20 @@ impl NodeCache {
         Some((self.seen_size(size), self.hold(size)?))
     }
 
+    // Whether the cache holds a sized inline hold whose max bounds are simply
+    // `[size.width, inf)` and `[size.height, inf)`.
+    #[inline]
+    pub(crate) fn has_sized_hold(&self) -> bool {
+        if !self.flag(HAS_MEASUREMENT_BIT) {
+            return false;
+        }
+        let words = self.words.get();
+        let contents = words.contents();
+        contents.has(Contents::ANY_HOLD)
+            && !contents.has(Contents::COLD_MAX_RANGE)
+            && words.are_sized_forms()
+    }
+
     // The max-bound hold ranges of the last measurement, without building
     // the min-bound ranges when a parent only intersects max bounds.
     #[inline]
@@ -855,25 +859,6 @@ impl NodeCache {
             return Some((BoundRange::from(size.width), BoundRange::from(size.height)));
         }
         self.held_max_ranges_cold(words, size)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn held_max_ranges_cold(
-        &self,
-        words: MeasurementWords,
-        size: Size,
-    ) -> Option<(BoundRange, BoundRange)> {
-        if words.contents().has(Contents::COLD_HOLD) {
-            let hold = self.cold_asked()?.hold?;
-            return Some((hold.width.max, hold.height.max));
-        }
-        let seen = if words.contents().has(Contents::COLD_SEEN) {
-            self.cold_seen().size
-        } else {
-            size
-        };
-        words.max_ranges(seen)
     }
 
     // Stores `measured` for `constraints`. When the cache holds the same

@@ -7,10 +7,10 @@ use std::{cell::Cell, num::NonZeroU32};
 use cranpose_ui_layout::{BoundRange, Constraints, ConstraintsHold, HeldIntrinsic, IntrinsicKind};
 
 use super::{
-    measurement_words::{Contents, MeasurementWords},
+    measurement_words::{Contents, MeasuredHold, MeasurementWords},
     node_cache::{HAS_INNER_INTRINSICS_BIT, INTRINSICS_READ_BIT_SHIFTED, NodeCache},
 };
-use crate::layout::MeasuredNode;
+use crate::{layout::MeasuredNode, modifier::Size};
 
 const MAX_INTRINSICS: usize = 8;
 
@@ -277,6 +277,40 @@ impl NodeCache {
                 }
             }
         });
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn write_measured_cold(
+        &self,
+        constraints: Constraints,
+        measured: &MeasuredNode,
+        hold: &MeasuredHold,
+    ) {
+        self.write_cold(
+            constraints,
+            measured,
+            hold.to_constraints_hold(constraints, measured.size),
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn held_max_ranges_cold(
+        &self,
+        words: MeasurementWords,
+        size: Size,
+    ) -> Option<(BoundRange, BoundRange)> {
+        if words.contents().has(Contents::COLD_HOLD) {
+            let hold = self.cold_asked()?.hold?;
+            return Some((hold.width.max, hold.height.max));
+        }
+        let seen = if words.contents().has(Contents::COLD_SEEN) {
+            self.cold_seen().size
+        } else {
+            size
+        };
+        words.max_ranges(seen)
     }
 
     #[cold]

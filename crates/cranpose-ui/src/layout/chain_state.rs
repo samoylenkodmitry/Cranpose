@@ -54,7 +54,7 @@ fn symmetric_inner_size(outer: Size, content_offset: Point) -> Size {
 }
 
 #[inline]
-fn same_size_bits(a: Size, b: Size) -> bool {
+pub(super) fn same_size_bits(a: Size, b: Size) -> bool {
     a.width.to_bits() == b.width.to_bits() && a.height.to_bits() == b.height.to_bits()
 }
 
@@ -195,8 +195,13 @@ impl ChainState {
     }
 
     #[inline]
-    pub(super) fn store_inner_size_placed(&self, outer: Size, content_offset: Point, inner: Size) {
-        let flags = self.flags.get();
+    pub(super) fn store_inner_size_placed(
+        &self,
+        flags: u8,
+        outer: Size,
+        content_offset: Point,
+        inner: Size,
+    ) {
         if (inner.width.to_bits() | inner.height.to_bits()) == 0 {
             if (flags & CHAIN_INNER_RARE_BIT) != 0 {
                 self.clear_rare_inner_size();

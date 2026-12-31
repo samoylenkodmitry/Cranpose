@@ -16,7 +16,7 @@ use super::{
     apparent_size::Centered,
     chain_state::{
         CHAIN_ALL_DIRECT_BIT, CHAIN_HAS_OFFSET_BIT, CHAIN_MOVED_BIT, CHAIN_PLACED_BIT,
-        CHAIN_USES_CHAIN_BIT, CHAIN_WINDOW_ROOT_BIT, ChainState,
+        CHAIN_USES_CHAIN_BIT, CHAIN_WINDOW_ROOT_BIT, ChainState, same_size_bits,
     },
     coordinator_node::{CoordinatorNodes, LinkNodes, LinkSource},
     core::{Measurable, Placeable},
@@ -409,6 +409,13 @@ enum RootKind {
     Window,
 }
 
+// Coordinator geometry outcome of a completed measure pass.
+#[derive(Clone, Copy)]
+pub(super) struct MeasuredGeometry {
+    pub(super) moved: bool,
+    pub(super) ordinal_one_fills: bool,
+}
+
 // A node's coordinators, beside what the chain's last sync and measure
 // left.
 #[derive(Default)]
@@ -763,32 +770,83 @@ impl CoordinatorChain {
     }
 
     // Notes the outer size, content offset and measured leaf size of a pass,
-    // returning whether any coordinator moved (only needed when outer size stayed
-    // unchanged, since an outer size change already reports geometry change).
+    // returning whether any coordinator moved and whether coordinator ordinal 1
+    // fills the node's own stored size.
     #[inline]
-    pub(super) fn note_measured_geometry_and_take_moved(
+    pub(super) fn finish_measured_geometry(
         &self,
         prev: (Size, Point),
         next: (Size, Point),
         inner_size: Option<Size>,
-    ) -> bool {
-        if !self.state.flag(CHAIN_USES_CHAIN_BIT) {
-            return self.take_moved();
+    ) -> MeasuredGeometry {
+        let flags = self.state.flags.get();
+        if (flags & CHAIN_USES_CHAIN_BIT) == 0 {
+            let moved = (flags & CHAIN_MOVED_BIT) != 0;
+            self.state
+                .flags
+                .set((flags | CHAIN_PLACED_BIT) & !CHAIN_MOVED_BIT);
+            let ordinal_one_fills = self.state.revision != 0
+                && (flags & CHAIN_HAS_OFFSET_BIT) == 0
+                && self.state.trailing_pass_through >= 1;
+            return MeasuredGeometry {
+                moved,
+                ordinal_one_fills,
+            };
         }
         if let CoordinatorNodes::Many(nodes) = &self.nodes {
             if let (Some(outermost), Some(inner)) = (nodes.first(), inner_size) {
                 self.state.place(&outermost.measured_size, inner);
             }
-            return self.take_moved();
+            return MeasuredGeometry {
+                moved: self.take_moved(),
+                ordinal_one_fills: false,
+            };
         }
         if let Some(inner) = inner_size
             && prev.0 != next.0
         {
-            self.state.store_inner_size_placed(next.0, next.1, inner);
-            return false;
+            self.state
+                .store_inner_size_placed(flags, next.0, next.1, inner);
+            let ordinal_one_fills = self.state.revision != 0
+                && (flags & CHAIN_HAS_OFFSET_BIT) == 0
+                && match &self.nodes {
+                    CoordinatorNodes::OneDirect { .. }
+                    | CoordinatorNodes::OneNode { .. }
+                    | CoordinatorNodes::OneTextSlab(_)
+                    | CoordinatorNodes::OnePlainSmall { .. }
+                    | CoordinatorNodes::OnePlainLarge { .. }
+                    | CoordinatorNodes::OnePassThrough(_) => {
+                        (next.1.x.to_bits() | next.1.y.to_bits()) == 0
+                            && same_size_bits(inner, next.0)
+                    }
+                    CoordinatorNodes::TwoDirect(pair) => {
+                        let inner_size = pair.inner_measured_size().get();
+                        same_size_bits(inner_size, next.0) && pair.has_zero_outer_offset()
+                    }
+                    _ => false,
+                };
+            return MeasuredGeometry {
+                moved: false,
+                ordinal_one_fills,
+            };
         }
+        self.finish_measured_geometry_slow(prev, next, inner_size)
+    }
+
+    #[inline(never)]
+    fn finish_measured_geometry_slow(
+        &self,
+        prev: (Size, Point),
+        next: (Size, Point),
+        inner_size: Option<Size>,
+    ) -> MeasuredGeometry {
         self.note_measured_geometry(prev, next, inner_size);
-        self.take_moved()
+        let moved = self.take_moved();
+        let ordinal_one_fills = self.ordinal_one_fills_node(next.0, next.1);
+        MeasuredGeometry {
+            moved,
+            ordinal_one_fills,
+        }
     }
 
     // Notes the outer size, content offset and measured leaf size of a pass,
@@ -846,7 +904,7 @@ impl CoordinatorChain {
     // Whether `placed_rect(1, node_size, || content_offset)` is guaranteed to
     // return `Some(Rect::from_size(node_size))`.
     #[inline]
-    pub(super) fn ordinal_one_fills_node(&self, node_size: Size, content_offset: Point) -> bool {
+    fn ordinal_one_fills_node(&self, node_size: Size, content_offset: Point) -> bool {
         if self.state.revision == 0
             || !self.state.flag(CHAIN_PLACED_BIT)
             || self.state.flag(CHAIN_HAS_OFFSET_BIT)

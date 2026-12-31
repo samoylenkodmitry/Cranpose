@@ -314,6 +314,28 @@ impl LayoutCells {
         }
     }
 
+    #[inline]
+    fn place_core(
+        &self,
+        node_id: Option<NodeId>,
+        position: Point,
+        placer: Option<NodeId>,
+        context: &AppContext,
+    ) -> bool {
+        let current = self.state.get();
+        if (current & !STATE_ORDINAL1_FILLS_NODE_BIT) == 0 {
+            self.position.set(position);
+            self.state.set(current | STATE_PLACED_BIT);
+            if let Some(id) = node_id {
+                context.semantics_layout.record(id);
+                self.note_geometry_change(id, context);
+            }
+            return true;
+        }
+        self.place_existing(current, node_id, position, placer, context);
+        false
+    }
+
     // Writes the placed position of node `node_id` and marks it placed,
     // self-reporting to the scene phase of `context`, the node's app
     // context, an actual move, and a placement of a node the scene does not
@@ -329,17 +351,22 @@ impl LayoutCells {
         placer: Option<NodeId>,
         context: &AppContext,
     ) {
-        let current = self.state.get();
-        if (current & !STATE_ORDINAL1_FILLS_NODE_BIT) == 0 {
-            self.position.set(position);
-            self.state.set(current | STATE_PLACED_BIT);
-            if let Some(id) = node_id {
-                context.semantics_layout.record(id);
-                self.note_geometry_change(id, context);
-            }
-            return;
+        let _: bool = self.place_core(node_id, position, placer, context);
+    }
+
+    // Places `node_id` at `position` with z-index 0, skipping the rare-table
+    // check when the state word already shows no rare cells.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn place_zero_z(
+        &self,
+        node_id: Option<NodeId>,
+        position: Point,
+        placer: Option<NodeId>,
+        context: &AppContext,
+    ) {
+        if !self.place_core(node_id, position, placer, context) && self.has_rare() {
+            self.set_z_index(node_id, 0.0);
         }
-        self.place_existing(current, node_id, position, placer, context);
     }
 
     #[cold]

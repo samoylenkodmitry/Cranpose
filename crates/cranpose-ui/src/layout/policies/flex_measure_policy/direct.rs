@@ -112,6 +112,25 @@ impl DirectFlexParent<'_> {
     #[inline]
     fn place_child_parts(&self, child: &LayoutParts, x: f32, y: f32) {
         let record = child.record();
+        if let Some(bits) = record.measured_flags_word()
+            && child.cache().has_plain_zero_offset()
+        {
+            child.place_at_zero_z(
+                self.parent_id,
+                record.child_id(),
+                Point { x, y },
+                self.pass.context(),
+            );
+            record.settle_placed_from(bits, self.read_mask);
+            return;
+        }
+        self.place_child_parts_slow(child, x, y);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn place_child_parts_slow(&self, child: &LayoutParts, x: f32, y: f32) {
+        let record = child.record();
         let Some(offset) = record
             .measured_this_pass()
             .then(|| child.cache().held_offset())
@@ -370,12 +389,12 @@ impl FlexMeasurePolicy {
         &self,
         direct: &DirectFlexParent<'_>,
         [first, second]: [&Rc<LayoutParts>; 2],
+        grid: PixelGrid,
         constraints: Constraints,
         ask_hold: AskHold,
         out_hold: &mut MeasuredHold,
     ) -> DirectFlexMeasurement {
         let bounds = self.get_axis_constraints(constraints);
-        let grid = PixelGrid::new(self.density);
         let (spacing_px, spacing) = self.resolve_spacing(grid);
         let main_bounded = bounds.1.is_finite();
         let avail0 = if main_bounded {
@@ -425,12 +444,28 @@ impl FlexMeasurePolicy {
                 width: total_main,
                 height: max_cross_size,
             };
-            *out_hold = if actual == natural
-                && let (Some(r0), Some(r1)) = (
+            *out_hold = if actual == natural {
+                if main_bounded
+                    && bounds.1 >= 0.0
+                    && m0 >= 0.0
+                    && m1 >= 0.0
+                    && cr0 >= 0.0
+                    && cr1 >= 0.0
+                    && bounds.1 - m0 >= spacing
+                    && bounds.1 - fixed_space >= m1
+                    && fixed_space + m1 <= total_main
+                    && first.cache().has_sized_hold()
+                    && second.cache().has_sized_hold()
+                {
+                    MeasuredHold::Sized
+                } else if let (Some(r0), Some(r1)) = (
                     direct.measured_max_ranges_of(first),
                     direct.measured_max_ranges_of(second),
                 ) {
-                self.measure_hold_for_two([r0, r1], [m0, m1], (bounds.1, spacing), size)
+                    self.measure_hold_for_two([r0, r1], [m0, m1], (bounds.1, spacing), size)
+                } else {
+                    MeasuredHold::None
+                }
             } else {
                 MeasuredHold::None
             };
@@ -522,15 +557,19 @@ impl FlexMeasurePolicy {
 
     #[cfg(not(target_os = "espidf"))]
     #[inline]
-    fn can_measure_two_plain(&self, first: &LayoutParts, second: &LayoutParts) -> bool {
-        !self.layout_direction.is_rtl()
-            && matches!(
+    fn two_plain_grid(&self, first: &LayoutParts, second: &LayoutParts) -> Option<PixelGrid> {
+        if self.layout_direction.is_rtl()
+            || !matches!(
                 self.main_axis_arrangement,
                 LinearArrangement::Start | LinearArrangement::SpacedBy(_)
             )
-            && PixelGrid::new(self.density).is_snapped()
-            && ChildMeasurableList::has_no_flex_parent_data(first)
-            && ChildMeasurableList::has_no_flex_parent_data(second)
+            || !ChildMeasurableList::has_no_flex_parent_data(first)
+            || !ChildMeasurableList::has_no_flex_parent_data(second)
+        {
+            return None;
+        }
+        let grid = PixelGrid::new(self.density);
+        grid.is_snapped().then_some(grid)
     }
 
     pub(in crate::layout) fn measure_and_settle(
@@ -541,27 +580,25 @@ impl FlexMeasurePolicy {
         out_hold: &mut MeasuredHold,
     ) -> DirectFlexMeasurement {
         #[cfg(not(target_os = "espidf"))]
-        match direct.children {
-            ChildStates::Slice([first, second]) if self.can_measure_two_plain(first, second) => {
+        {
+            let pair = match direct.children {
+                ChildStates::Slice([first, second]) => Some([first, second]),
+                #[cfg(not(target_arch = "wasm32"))]
+                ChildStates::Two(first, second) => Some([first, second]),
+                _ => None,
+            };
+            if let Some([first, second]) = pair
+                && let Some(grid) = self.two_plain_grid(first, second)
+            {
                 return self.measure_two_plain(
                     direct,
                     [first, second],
+                    grid,
                     constraints,
                     ask_hold,
                     out_hold,
                 );
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            ChildStates::Two(first, second) if self.can_measure_two_plain(first, second) => {
-                return self.measure_two_plain(
-                    direct,
-                    [first, second],
-                    constraints,
-                    ask_hold,
-                    out_hold,
-                );
-            }
-            _ => {}
         }
         let hold_slot = (ask_hold == AskHold::Compute).then_some(out_hold);
         #[cfg(target_os = "espidf")]

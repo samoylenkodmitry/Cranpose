@@ -117,18 +117,18 @@ pub(super) fn try_measure_leaf<'a>(
             else {
                 return Err(runtime_state);
             };
-            let moved = runtime_state
-                .coordinator_chain
-                .note_measured_geometry_and_take_moved(
-                    prev_geometry,
-                    (size, Point::default()),
-                    inner_size,
-                );
-            let ordinal_one_fills = runtime_state
-                .coordinator_chain
-                .ordinal_one_fills_node(size, Point::default());
+            let geometry = runtime_state.coordinator_chain.finish_measured_geometry(
+                prev_geometry,
+                (size, Point::default()),
+                inner_size,
+            );
             drop(runtime_state);
-            (size, AlignmentLines::default(), moved, ordinal_one_fills)
+            (
+                size,
+                AlignmentLines::default(),
+                geometry.moved,
+                geometry.ordinal_one_fills,
+            )
         } else {
             return Err(runtime_state);
         };
@@ -143,7 +143,7 @@ pub(super) fn try_measure_leaf<'a>(
     }
     if ordinal_one_fills {
         layout_state.mark_ordinal_one_fills_node();
-    } else {
+    } else if prev_geometry.0 == size {
         layout_state.clear_ordinal_one_fills_node();
     }
     let mut measured = MeasuredNode {

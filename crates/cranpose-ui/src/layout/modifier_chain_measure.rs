@@ -369,18 +369,13 @@ impl LayoutBuilderState {
             };
         }
         cleanup.disarm();
-        let moved_coordinators = runtime_state
-            .coordinator_chain
-            .note_measured_geometry_and_take_moved(
-                prev_geometry,
-                (measurement.size, measurement.content_offset),
-                measurement.inner_size,
-            );
-        let ordinal_one_fills = runtime_state
-            .coordinator_chain
-            .ordinal_one_fills_node(measurement.size, measurement.content_offset);
+        let geometry = runtime_state.coordinator_chain.finish_measured_geometry(
+            prev_geometry,
+            (measurement.size, measurement.content_offset),
+            measurement.inner_size,
+        );
         drop(runtime_state);
-        if moved_coordinators && prev_geometry.0 == measurement.size {
+        if geometry.moved && prev_geometry.0 == measurement.size {
             layout_state.note_geometry_change(node_id, &self.context);
         }
         let size = self.store_measurement(
@@ -390,9 +385,9 @@ impl LayoutBuilderState {
             &measurement,
             &hold,
         );
-        if ordinal_one_fills {
+        if geometry.ordinal_one_fills {
             layout_state.mark_ordinal_one_fills_node();
-        } else {
+        } else if prev_geometry.0 == measurement.size {
             layout_state.clear_ordinal_one_fills_node();
         }
         Ok(Some(size))

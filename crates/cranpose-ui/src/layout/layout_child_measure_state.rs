@@ -213,6 +213,28 @@ impl LayoutChildMeasureState {
     }
 
     #[inline]
+    pub(in crate::layout) fn measured_flags_word(&self) -> Option<u32> {
+        let bits = self.revision_and_flags.get();
+        ((bits & FLAG_MEASURED_THIS_PASS) != 0).then_some(bits)
+    }
+
+    #[inline]
+    pub(in crate::layout) fn settle_placed_from(&self, current: u32, read_mask: u32) {
+        let read_intrinsics = if (current & read_mask) != 0 {
+            FLAG_READ_INTRINSICS
+        } else {
+            0
+        };
+        let kept = current
+            & !(FLAG_MEASURED_THIS_PASS
+                | FLAG_READ_INTRINSICS_THIS_PASS
+                | FLAG_READ_INTRINSICS
+                | FLAG_IN_PARENT_ZERO);
+        self.revision_and_flags
+            .set(kept | FLAG_HAS_IN_PARENT | read_intrinsics);
+    }
+
+    #[inline]
     pub(in crate::layout) fn set_measured_this_pass(&self, value: bool) {
         self.set_flag(FLAG_MEASURED_THIS_PASS, value);
     }
@@ -535,11 +557,8 @@ impl LayoutParts {
         position: Point,
         context: &AppContext,
     ) {
-        let layout_state = self.layout_state();
-        layout_state.place(Some(child_id), position, Some(parent_id), context);
-        if layout_state.has_rare() {
-            layout_state.set_z_index(Some(child_id), 0.0);
-        }
+        self.layout_state()
+            .place_zero_z(Some(child_id), position, Some(parent_id), context);
     }
 
     // Counts the child unplaced in this pass: its parent's last measure
