@@ -92,6 +92,7 @@ pub(crate) fn register(app: android_activity::AndroidApp, capabilities: &AppCapa
     super::clipboard::register(app.clone());
     super::drag_and_drop::register(app.clone());
     super::app_icon::register(app.clone());
+    super::external_browsers::register(app.clone());
     super::home_shortcut::register(app.clone());
     super::media_route::register(app.clone());
     set_platform_share_sheet(Rc::new(AndroidShareSheet { app: app.clone() }));

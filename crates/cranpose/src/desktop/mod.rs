@@ -16,6 +16,7 @@ mod display_mode;
 pub(crate) mod drag_and_drop;
 pub(crate) mod event_loop;
 mod event_loop_builder;
+pub(crate) mod external_browsers;
 mod frame_wake;
 pub(crate) mod home_shortcut;
 pub(crate) mod host_surface;

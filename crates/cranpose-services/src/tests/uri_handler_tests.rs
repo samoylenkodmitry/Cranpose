@@ -120,3 +120,87 @@ fn disallowed_uri_schemes_are_rejected() {
         validate_external_uri(good).unwrap_or_else(|err| panic!("{good} failed: {err}"));
     }
 }
+
+struct MultiBrowserHandler {
+    opened: RefCell<Vec<(String, String)>>,
+}
+
+impl UriHandler for MultiBrowserHandler {
+    fn open_uri(&self, uri: &str) -> Result<(), UriHandlerError> {
+        validate_external_uri(uri)?;
+        self.opened
+            .borrow_mut()
+            .push(("default".to_owned(), uri.to_owned()));
+        Ok(())
+    }
+
+    fn available_browsers(&self) -> Vec<ExternalBrowser> {
+        vec![
+            ExternalBrowser {
+                id: "com.apple.Safari".into(),
+                display_name: "Safari".into(),
+                is_default: true,
+            },
+            ExternalBrowser {
+                id: "org.mozilla.firefox".into(),
+                display_name: "Firefox".into(),
+                is_default: false,
+            },
+        ]
+    }
+
+    fn open_uri_in_browser(&self, uri: &str, browser_id: &str) -> Result<(), UriHandlerError> {
+        validate_web_uri(uri)?;
+        let id = validate_browser_id(browser_id)?;
+        if !self.available_browsers().iter().any(|b| b.id == id) {
+            return Err(UriHandlerError::UnknownBrowser(id.to_owned()));
+        }
+        self.opened
+            .borrow_mut()
+            .push((id.to_owned(), uri.to_owned()));
+        Ok(())
+    }
+}
+
+#[test]
+fn external_browser_discovery_and_launch_validate_inputs_and_delegate() {
+    clear_platform_uri_handler();
+    assert!(available_external_browsers().is_empty());
+    assert!(matches!(
+        open_uri_in_browser("https://example.com", "firefox"),
+        Err(UriHandlerError::UnsupportedPlatform(_))
+    ));
+    assert!(matches!(
+        open_uri_in_browser("mailto:user@example.com", "firefox"),
+        Err(UriHandlerError::UnsupportedScheme(_))
+    ));
+    assert!(matches!(
+        open_uri_in_browser("https://example.com", "   "),
+        Err(UriHandlerError::UnknownBrowser(_))
+    ));
+
+    let handler = Rc::new(MultiBrowserHandler {
+        opened: RefCell::new(Vec::new()),
+    });
+    set_platform_uri_handler(Rc::clone(&handler) as _);
+
+    let browsers = available_external_browsers();
+    assert_eq!(browsers.len(), 2);
+    assert_eq!(browsers[1].display_name, "Firefox");
+
+    open_uri_in_browser("https://cranpose.dev/docs", "org.mozilla.firefox")
+        .expect("open in firefox");
+    assert_eq!(
+        *handler.opened.borrow(),
+        vec![(
+            "org.mozilla.firefox".to_owned(),
+            "https://cranpose.dev/docs".to_owned()
+        )]
+    );
+    assert!(matches!(
+        open_uri_in_browser("https://cranpose.dev/docs", "missing.browser"),
+        Err(UriHandlerError::UnknownBrowser(_))
+    ));
+
+    clear_platform_uri_handler();
+}
