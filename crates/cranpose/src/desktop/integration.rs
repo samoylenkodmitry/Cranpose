@@ -131,6 +131,8 @@ pub trait DesktopIntegration: 'static {
 #[derive(Default)]
 pub(crate) struct Integration {
     app: Option<Box<dyn DesktopIntegration>>,
+    #[cfg(feature = "video")]
+    player_display: super::player_display::DesktopPlayerDisplay,
     #[cfg(all(
         feature = "media-backend",
         any(target_os = "linux", target_os = "macos", target_os = "windows")
@@ -142,6 +144,8 @@ impl Integration {
     pub(crate) fn new(integration: Option<Box<dyn DesktopIntegration>>) -> Self {
         Self {
             app: integration,
+            #[cfg(feature = "video")]
+            player_display: super::player_display::DesktopPlayerDisplay::default(),
             #[cfg(all(
                 feature = "media-backend",
                 any(target_os = "linux", target_os = "macos", target_os = "windows")
@@ -161,6 +165,9 @@ impl Integration {
         // long as the app.
         if id == DesktopWindowId::Primary {
             super::screens::register(Arc::clone(window));
+            #[cfg(feature = "video")]
+            self.player_display
+                .register(Arc::clone(window), proxy.clone());
         }
         let window = window.as_ref();
         #[cfg(all(
@@ -186,6 +193,10 @@ impl Integration {
         app: &mut AppShell<WgpuRenderer>,
         proxy: &EventLoopProxy,
     ) {
+        #[cfg(feature = "video")]
+        if id == DesktopWindowId::Primary {
+            self.player_display.unregister();
+        }
         #[cfg(all(
             feature = "media-backend",
             any(target_os = "linux", target_os = "macos", target_os = "windows")
@@ -201,6 +212,8 @@ impl Integration {
         app: &mut AppShell<WgpuRenderer>,
         proxy: &EventLoopProxy,
     ) {
+        #[cfg(feature = "video")]
+        self.player_display.about_to_wait();
         #[cfg(all(
             feature = "media-backend",
             any(target_os = "linux", target_os = "macos", target_os = "windows")

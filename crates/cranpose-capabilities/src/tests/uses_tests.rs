@@ -333,3 +333,86 @@ fn an_application_that_declares_no_controller_models_names_no_render_model_featu
     let manifest = android_manifest(&NONE);
     assert!(!manifest.contains("RENDER_MODEL"), "{manifest}");
 }
+
+const PIP: [Use; 1] = [Use::picture_in_picture()];
+
+#[test]
+fn picture_in_picture_needs_no_permissions_and_emits_service_entry() {
+    let pip = Capabilities {
+        uses: &PIP,
+        demands: &[],
+        opens: &[],
+        links: &[],
+    };
+    assert!(android_permissions(&pip).is_empty());
+    assert!(Service::PictureInPicture.apple_key().is_none());
+    assert!(json(&pip).contains("{ \"name\": \"picture-in-picture\", \"reason\": null }"));
+    assert!(rust_source(&pip).contains("Use::picture_in_picture(),"));
+}
+
+const PASSKEYS: [Use; 1] = [Use::passkeys()];
+
+#[test]
+fn passkeys_needs_no_permissions_and_emits_service_entry() {
+    let pk = Capabilities {
+        uses: &PASSKEYS,
+        demands: &[],
+        opens: &[],
+        links: &[],
+    };
+    assert!(android_permissions(&pk).is_empty());
+    assert!(Service::Passkeys.apple_key().is_none());
+    assert!(json(&pk).contains("{ \"name\": \"passkeys\", \"reason\": null }"));
+    assert!(rust_source(&pk).contains("Use::passkeys(),"));
+}
+
+const CALL_UI: [Use; 1] = [Use::call_ui()];
+
+#[test]
+fn call_ui_declares_manage_own_calls_and_emits_service_entry() {
+    let call_ui = Capabilities {
+        uses: &CALL_UI,
+        demands: &[],
+        opens: &[],
+        links: &[],
+    };
+    assert_eq!(
+        android_permissions(&call_ui),
+        vec!["android.permission.MANAGE_OWN_CALLS"]
+    );
+    assert!(Service::CallUi.apple_key().is_none());
+    assert!(json(&call_ui).contains("{ \"name\": \"call-ui\", \"reason\": null }"));
+    assert!(rust_source(&call_ui).contains("Use::call_ui(),"));
+}
+
+const SPEECH: [Use; 1] = [Use::speech_recognition(
+    "Dictates search queries and messages.",
+)];
+
+#[test]
+fn speech_recognition_declares_record_audio_and_apple_usage_description() {
+    let speech = Capabilities {
+        uses: &SPEECH,
+        demands: &[],
+        opens: &[],
+        links: &[],
+    };
+    assert_eq!(
+        android_permissions(&speech),
+        vec!["android.permission.RECORD_AUDIO"]
+    );
+    assert_eq!(
+        Service::SpeechRecognition.apple_key(),
+        Some("NSSpeechRecognitionUsageDescription")
+    );
+    let usage = apple_usage(&speech);
+    assert!(
+        usage.contains(
+            "\t<key>NSSpeechRecognitionUsageDescription</key>\n\t<string>Dictates search queries and messages.</string>"
+        ),
+        "{usage}"
+    );
+    assert!(json(&speech).contains("\"speech-recognition\""));
+    assert!(rust_source(&speech).contains("Use::speech_recognition(\"Dictates search"));
+    assert!(!apple_usage(&NONE).contains("NSSpeechRecognitionUsageDescription"));
+}

@@ -1,8 +1,29 @@
 #[cfg(any(
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+    all(
+        feature = "desktop-shell",
+        feature = "renderer-wgpu",
+        target_os = "macos"
+    )
+))]
+pub(crate) mod app_icon;
+#[cfg(any(
+    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(feature = "watchos", target_os = "watchos")
 ))]
 pub(crate) mod audio_session;
+#[cfg(all(
+    feature = "call-ui",
+    any(
+        all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+        all(
+            feature = "desktop-shell",
+            feature = "renderer-wgpu",
+            target_os = "macos"
+        )
+    )
+))]
+pub(crate) mod call_ui;
 #[cfg(any(
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(
@@ -13,6 +34,8 @@ pub(crate) mod audio_session;
     )
 ))]
 pub(crate) mod camera;
+#[cfg(feature = "contacts")]
+pub(crate) mod contacts;
 #[cfg(all(
     feature = "device-auth",
     feature = "ios",
@@ -38,6 +61,10 @@ pub(crate) mod device_auth_codes;
     )
 ))]
 pub(crate) mod device_motion;
+#[cfg(feature = "location")]
+pub(crate) mod location;
+#[cfg(all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"))]
+pub(crate) mod media_route;
 #[cfg(any(
     all(
         feature = "media-backend",
@@ -83,6 +110,18 @@ pub(crate) mod now_playing;
     any(target_os = "macos", target_os = "ios")
 ))]
 pub(crate) mod nv12_converter;
+#[cfg(all(
+    feature = "passkeys",
+    any(
+        all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+        all(
+            feature = "desktop-shell",
+            feature = "renderer-wgpu",
+            target_os = "macos"
+        )
+    )
+))]
+pub(crate) mod passkeys;
 #[cfg(all(feature = "video", any(target_os = "macos", target_os = "ios")))]
 pub(crate) mod player;
 #[cfg(all(feature = "video", any(target_os = "macos", target_os = "ios")))]
@@ -98,6 +137,18 @@ mod player_source;
     target_os = "macos"
 ))]
 pub(crate) mod screen_capture;
+#[cfg(all(
+    feature = "speech",
+    any(
+        all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+        all(
+            feature = "desktop-shell",
+            feature = "renderer-wgpu",
+            target_os = "macos"
+        )
+    )
+))]
+pub(crate) mod speech;
 #[cfg(any(
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(

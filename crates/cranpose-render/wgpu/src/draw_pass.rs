@@ -80,6 +80,8 @@ struct PassPrep<'a, 's, C> {
     /// The arena chunk shapes are being appended to, kept open across held
     /// draws.
     chunk: Option<usize>,
+    // Held draws can fail during the final flush of the pass.
+    oversized_record: Option<u32>,
     held: HeldDraws,
     // The runs held behind the held glyphs and images, drawn after them.
     held_runs: Vec<HeldRun<'s>>,
@@ -132,6 +134,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             load_op,
             batches: std::mem::take(&mut scratch.batches),
             chunk: None,
+            oversized_record: None,
             held: std::mem::take(&mut scratch.held),
             held_runs: Vec::new(),
             depth,
@@ -863,6 +866,16 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         });
     }
 
+    fn retry_or_reject(&mut self, renderer: &mut GpuRenderer, open: usize, record: u32) -> bool {
+        if renderer.open_arena_records() != 0 {
+            return true;
+        }
+        renderer.run_store.discard_open_arena(open);
+        self.chunk = None;
+        self.oversized_record.get_or_insert(record);
+        false
+    }
+
     // Appends the records of `draw` in `window` to the open chunk, opening
     // and closing chunks as its clip and the chunk's room ask.
     fn append_run(
@@ -935,6 +948,9 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 ),
             };
             if taken.records == 0 {
+                if !self.retry_or_reject(renderer, open, from) {
+                    return;
+                }
                 self.close_chunk(renderer, run.binding);
                 continue;
             }

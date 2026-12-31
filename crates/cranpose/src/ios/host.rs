@@ -195,6 +195,26 @@ impl AppBadgeBackend for IosAppBadge {
     }
 }
 
+#[cfg(feature = "video")]
+struct IosPlayerDisplayController;
+
+#[cfg(feature = "video")]
+impl crate::PlayerDisplayController for IosPlayerDisplayController {
+    fn capabilities(&self) -> crate::PlayerDisplayCapabilities {
+        crate::PlayerDisplayCapabilities {
+            fullscreen: true,
+            picture_in_picture: false,
+        }
+    }
+
+    fn request_mode(&self, mode: crate::PlayerDisplayMode) -> Result<(), crate::DisplayModeError> {
+        match mode {
+            crate::PlayerDisplayMode::Normal | crate::PlayerDisplayMode::Fullscreen => Ok(()),
+            crate::PlayerDisplayMode::PictureInPicture => Err(crate::DisplayModeError::Unsupported),
+        }
+    }
+}
+
 pub(crate) fn register() {
     if let Some(identifier) = bundle_identifier()
         && let Err(error) = set_application_id(&identifier)
@@ -204,6 +224,10 @@ pub(crate) fn register() {
     set_host_controller(Arc::new(IosHost));
     set_platform_screen_privacy(Arc::new(IosScreenPrivacy));
     set_platform_app_badge(Arc::new(IosAppBadge));
+    #[cfg(feature = "renderer-wgpu")]
+    crate::apple::media_route::register();
+    #[cfg(feature = "video")]
+    crate::set_platform_player_display_controller(Arc::new(IosPlayerDisplayController));
     register_memory_warning_observer();
     crate::pipeline_cache_file::publish();
     #[cfg(feature = "video")]

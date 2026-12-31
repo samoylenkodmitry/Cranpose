@@ -86,11 +86,25 @@ pub mod backend {
     pub use super::without_code::*;
     #[cfg(all(feature = "android", feature = "renderer-wgpu", target_os = "android"))]
     pub use crate::android::{
-        app_update::UPDATE, camera::CAMERA, device_auth::DEVICE_AUTH, device_motion::DEVICE_MOTION,
-        heart_rate::HEART_RATE, media_captures::MEDIA_CAPTURES, microphone::MICROPHONE,
+        app_update::UPDATE, call_ui::CALL_UI, camera::CAMERA, contacts::CONTACTS,
+        device_auth::DEVICE_AUTH, device_motion::DEVICE_MOTION, heart_rate::HEART_RATE,
+        location::LOCATION, media_captures::MEDIA_CAPTURES, microphone::MICROPHONE,
         microphone_standby::MICROPHONE_STANDBY, network_request::NETWORK_REQUEST,
-        screen_capture::SCREEN_CAPTURE, wearable::WEARABLE,
+        passkeys::PASSKEYS, screen_capture::SCREEN_CAPTURE, speech::SPEECH_RECOGNITION,
+        wearable::WEARABLE,
     };
+    #[cfg(all(
+        feature = "call-ui",
+        any(
+            all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+            all(
+                feature = "desktop-shell",
+                feature = "renderer-wgpu",
+                target_os = "macos"
+            )
+        )
+    ))]
+    pub use crate::apple::call_ui::CALL_UI;
     #[cfg(any(
         all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
         all(
@@ -101,6 +115,8 @@ pub mod backend {
         )
     ))]
     pub use crate::apple::camera::CAMERA;
+    #[cfg(all(feature = "contacts", target_vendor = "apple"))]
+    pub use crate::apple::contacts::CONTACTS;
     #[cfg(all(
         feature = "device-auth",
         feature = "ios",
@@ -116,11 +132,25 @@ pub mod backend {
         )
     ))]
     pub use crate::apple::device_motion::DEVICE_MOTION;
+    #[cfg(all(feature = "location", target_vendor = "apple"))]
+    pub use crate::apple::location::LOCATION;
     #[cfg(any(
         all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
         all(feature = "watchos", target_os = "watchos")
     ))]
     pub use crate::apple::microphone::MICROPHONE;
+    #[cfg(all(
+        feature = "passkeys",
+        any(
+            all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+            all(
+                feature = "desktop-shell",
+                feature = "renderer-wgpu",
+                target_os = "macos"
+            )
+        )
+    ))]
+    pub use crate::apple::passkeys::PASSKEYS;
     #[cfg(all(
         feature = "screen-capture-desktop",
         feature = "desktop-shell",
@@ -128,6 +158,18 @@ pub mod backend {
         target_os = "macos"
     ))]
     pub use crate::apple::screen_capture::SCREEN_CAPTURE;
+    #[cfg(all(
+        feature = "speech",
+        any(
+            all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+            all(
+                feature = "desktop-shell",
+                feature = "renderer-wgpu",
+                target_os = "macos"
+            )
+        )
+    ))]
+    pub use crate::apple::speech::SPEECH_RECOGNITION;
     #[cfg(all(
         feature = "wearable",
         any(
@@ -162,7 +204,9 @@ mod without_code {
         BACKGROUND,
         BILLING,
         BODY_TRACKING,
+        CALL_UI,
         CAMERA,
+        CONTACTS,
         CONTROLLER_MODELS,
         DEVICE_AUTH,
         DEVICE_MOTION,
@@ -180,10 +224,13 @@ mod without_code {
         NETWORK_REQUEST,
         NOTIFICATIONS,
         OVERLAY,
+        PASSKEYS,
         PHOTO_LIBRARY,
         PHOTO_LIBRARY_ADD,
+        PICTURE_IN_PICTURE,
         PLANE_TRACKING,
         SCREEN_CAPTURE,
+        SPEECH_RECOGNITION,
         UPDATE,
         WEARABLE,
     );

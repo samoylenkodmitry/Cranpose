@@ -743,3 +743,34 @@ fn an_opaque_card_after_a_cleared_background_in_its_segment_still_lays_its_inter
     assert!(with.interior_draws > 0);
     assert_same_pixels(&with.pixels, &without.pixels);
 }
+
+#[test]
+fn a_pass_of_more_fills_than_the_depth_buffer_has_levels_draws_them_all() {
+    // Sixteen bits tell 65,535 levels apart, and a fill past them would lie
+    // outside the depth range.
+    for (fills, depth_passes) in [(65_000u32, 1), (66_000, 0)] {
+        let Some((with, without)) = capture_both_ways(|| {
+            cleared_page(|scope, size| {
+                scope.draw_rect_at(
+                    rect(0.0, 0.0, size, size * 0.5),
+                    Brush::solid(Color::from_rgb_u8(40, 90, 160)),
+                );
+                for fill in 0..fills {
+                    let (column, row) = (fill % 50, fill / 50 % 50);
+                    scope.draw_rect_at(
+                        rect(column as f32 * 4.0, row as f32 * 4.0, 3.0, 3.0),
+                        Brush::solid(Color::from_rgb_u8(200, (fill % 251) as u8, 60)),
+                    );
+                }
+                scope.draw_rect_at(
+                    rect(size * 0.25, size * 0.25, size * 0.5, size * 0.5),
+                    Brush::solid(Color::from_rgb_u8(240, 240, 90)),
+                );
+            })
+        }) else {
+            return;
+        };
+        assert_eq!(with.depth_passes, depth_passes, "{fills} fills");
+        assert_same_pixels(&with.pixels, &without.pixels);
+    }
+}

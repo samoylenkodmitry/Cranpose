@@ -103,11 +103,15 @@ impl FilePicker for IosFilePicker {
     /// The export chooser takes the file itself, so nothing is copied before
     /// it: a hard link under the requested name stands in for the file when
     /// the names differ.
-    fn export_file(
+    fn export_file_if(
         &self,
         path: PathBuf,
         request: SaveDocumentRequest,
+        check: cranpose_services::ExportCheck,
     ) -> PickerFuture<Result<bool, FilePickerError>> {
+        if !check.allows() {
+            return Box::pin(async { Ok(false) });
+        }
         let link = exported_link(&path, &request.file_name);
         let exported = link.as_deref().unwrap_or(&path).to_path_buf();
         let presented = present(move |mtm| export_picker(mtm, &exported));

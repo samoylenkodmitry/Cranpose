@@ -7,6 +7,7 @@ use cranpose_core::{Composition, MemoryApplier, location_key};
 pub mod accessibility_options;
 pub mod accessibility_state;
 pub mod app_badge;
+pub mod app_icon;
 pub mod app_info;
 pub mod app_update;
 pub mod async_io;
@@ -15,10 +16,12 @@ pub mod background;
 pub mod blob_store;
 pub mod browser_history;
 pub mod bundled_assets;
+pub mod call_ui;
 pub mod camera;
 pub mod clipboard;
 pub mod clock;
 mod composition_locals;
+pub mod contacts;
 pub mod content;
 mod webdav;
 pub use webdav::WebDavFolder;
@@ -36,6 +39,7 @@ pub mod haptics;
 pub mod heart_rate;
 #[cfg(not(target_arch = "wasm32"))]
 mod helper_process;
+pub mod home_shortcut;
 pub mod host;
 pub mod host_messages;
 mod host_source;
@@ -50,8 +54,10 @@ mod inbox;
 pub mod incoming_share;
 pub mod launch_args;
 pub mod launcher;
+pub mod location;
 pub mod media;
 pub mod media_captures;
+pub mod media_route;
 mod media_source;
 mod media_uri;
 pub mod memory_pressure;
@@ -64,6 +70,8 @@ pub mod network_request;
 pub mod network_status;
 pub mod notifier;
 pub mod opened_links;
+pub mod passkeys;
+mod passkeys_wire;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod peer;
 pub mod player;
@@ -80,6 +88,7 @@ pub mod screen_privacy;
 pub mod screens;
 pub mod share_sheet;
 pub mod sockets;
+pub mod speech;
 #[cfg(feature = "storage-space")]
 pub mod storage;
 pub mod system_bars;
@@ -108,6 +117,12 @@ pub use accessibility_state::{
 pub use app_badge::{
     AppBadgeBackend, AppBadgeBackendRef, AppBadgeCount, app_badge_count, app_badge_supported,
     clear_app_badge, clear_platform_app_badge, set_app_badge_count, set_platform_app_badge,
+};
+pub use app_icon::{
+    AppIconBackend, AppIconBackendRef, AppIconError, AppIconObserver, AppIconOutcome, AppIconState,
+    active_app_icon, app_icon_state, app_icon_supported, available_app_icons,
+    clear_platform_app_icon, observe_app_icon, publish_app_icon_state, rememberAppIconState,
+    reset_app_icon, set_app_icon, set_platform_app_icon,
 };
 pub use app_info::{
     AppInfo, AppInfoRef, app_info, build_version, clear_platform_app_info, set_platform_app_info,
@@ -159,6 +174,13 @@ pub use bundled_assets::{
     BundledAssetError, BundledAssetReader, BundledAssets, BundledAssetsRef, StreamingAssetReader,
     bundled_assets, clear_platform_bundled_assets, set_platform_bundled_assets,
 };
+pub use call_ui::{
+    CallMuteState, CallUiBackend, CallUiBackendRef, CallUiDescriptor, CallUiEndReason, CallUiError,
+    CallUiEvent, CallUiMedia, CallUiObserver, call_ui_supported, drain_call_ui_events,
+    observe_call_ui_events, publish_call_ui_event, rememberCallUiEvents, report_call_connected,
+    report_call_ended, report_incoming_call, report_outgoing_call, set_call_ui_muted,
+    set_platform_call_ui,
+};
 pub use camera::{
     Camera, CameraError, CameraFrame, CameraLens, CameraLenses, CameraObserver, CameraRef,
     CameraState, CameraStill, FlashMode, FrameFormat, LensFacing, UprightRgba, camera,
@@ -180,6 +202,13 @@ pub use clock::{
     ClockProvider, ClockProviderRef, LocalTimeResolution, clear_platform_clock, format_utc_offset,
     local_utc_offset_secs, local_utc_offset_secs_now, monotonic_nanos, resolve_local_time,
     set_platform_clock, unix_time_ms, unix_time_secs, utc_to_local_secs,
+};
+pub use contacts::{
+    ContactsError, ContactsPermission, ContactsProvider, ContactsProviderRef, ContactsReader,
+    ContactsSnapshot, ContactsStatus, ContactsWatch, DeviceContact, clear_platform_contacts,
+    contacts_available, contacts_permission, contacts_snapshot, observe_contacts, publish_contacts,
+    publish_contacts_permission, refresh_contacts, rememberDeviceContacts,
+    request_contacts_permission, set_platform_contacts,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use content::{
@@ -231,9 +260,9 @@ pub use entropy::{
 };
 pub use external_surface::ExternalSurface;
 pub use file_picker::{
-    FileFilter, FilePicker, FilePickerError, FilePickerOptions, FilePickerRef, PickerFuture,
-    ProvideFilePicker, RecoveredPick, SaveDocumentRequest, clear_platform_file_picker,
-    default_file_picker, local_file_picker, set_platform_file_picker,
+    ExportCheck, FileFilter, FilePicker, FilePickerError, FilePickerOptions, FilePickerRef,
+    PickerFuture, ProvideFilePicker, RecoveredPick, SaveDocumentRequest,
+    clear_platform_file_picker, default_file_picker, local_file_picker, set_platform_file_picker,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use github_release_updater::GitHubAppUpdater;
@@ -249,6 +278,11 @@ pub use heart_rate::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use helper_process::windowless_command;
+pub use home_shortcut::{
+    HomeShortcutBackend, HomeShortcutBackendRef, HomeShortcutError, HomeShortcutOutcome,
+    HomeShortcutRequest, clear_platform_home_shortcut, home_shortcut_supported, pin_home_shortcut,
+    set_platform_home_shortcut,
+};
 pub use host::{
     DEFAULT_DURABLE_SAVE_DEADLINE, DurableSaveEffect, DurableSaveError, DurableSaveOutcome,
     DurableSaveRegistration, HostController, HostControllerRef, LifecycleEvent, LifecycleObserver,
@@ -305,6 +339,13 @@ pub use launcher::{
     rememberOpenFileLauncher, rememberOpenFilesLauncher, rememberOpenFolderLauncher,
     rememberSaveDocumentLauncher, rememberWritableFolderLauncher,
 };
+pub use location::{
+    LocationAccuracy, LocationError, LocationFix, LocationPermission, LocationProvider,
+    LocationProviderRef, LocationReader, LocationReading, LocationStatus, clear_platform_location,
+    location, location_available, location_permission, observe_location, publish_location,
+    publish_location_permission, rememberLocation, request_location_permission,
+    set_platform_location,
+};
 pub use media::{
     AudioFocus, ClippingConfiguration, DUCKED_GAIN, EqualizerBand, EqualizerSettings, MediaArtwork,
     MediaByteSource, MediaByteSourceRef, MediaCapabilities, MediaCommand, MediaError, MediaItem,
@@ -331,6 +372,12 @@ pub use media_captures::{
     media_captures_permission, media_captures_permission_changes, open_media_captures_settings,
     publish_media_captures_permission, read_media_capture_chunk, request_media_captures_permission,
     set_platform_media_captures,
+};
+pub use media_route::{
+    MediaRoute, MediaRouteBackend, MediaRouteBackendRef, MediaRouteError, MediaRouteKind,
+    MediaRouteObserver, MediaRouteState, clear_platform_media_route, media_route_picker_supported,
+    media_route_state, observe_media_routes, publish_media_route_state, rememberMediaRouteState,
+    select_media_route, set_platform_media_route, show_media_route_picker,
 };
 pub use memory_pressure::{
     MemoryPressure, MemoryPressureObserver, observe_memory_pressure, publish_memory_pressure,
@@ -371,6 +418,15 @@ pub use notifier::{
 };
 pub use opened_links::{
     clear_opened_links, observe_opened_links, publish_opened_link, rememberOpenedLinks,
+};
+pub use passkeys::{
+    ParsedAssertionOptions, ParsedRegistrationOptions, PasskeyAssertionFuture,
+    PasskeyAssertionResponse, PasskeyAvailability, PasskeyError, PasskeyProvider,
+    PasskeyRegistrationFuture, PasskeyRegistrationResponse, PasskeyRequest, authenticate_passkey,
+    base64url_decode, base64url_encode, finish_passkey_assertion, finish_passkey_registration,
+    parse_assertion_options, parse_assertion_response_json, parse_registration_options,
+    parse_registration_response_json, passkey_availability, register_passkey,
+    rememberPasskeyAvailability, set_platform_passkey_provider,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use peer::{
@@ -427,11 +483,13 @@ pub use qr::{
 pub use retain::retain;
 pub use screen_capture::{
     ScreenCapture, ScreenCaptureConfig, ScreenCaptureError, ScreenCaptureEvent, ScreenCaptureKind,
-    ScreenCaptureRef, ScreenCaptureState, clear_platform_screen_capture,
-    drain_screen_capture_events, publish_screen_capture_event, rememberScreenCaptureEvents,
-    screen_capture_changes, screen_capture_state, screen_capture_supported,
-    set_platform_screen_capture, start_screen_capture_recording, stop_screen_capture_recording,
-    take_screen_capture_screenshot,
+    ScreenCaptureRef, ScreenCaptureState, ScreenFrame, clear_platform_screen_capture,
+    clear_screen_frame, drain_screen_capture_events, latest_screen_frame,
+    publish_screen_capture_event, publish_screen_frame, rememberScreenCaptureEvents,
+    rememberScreenFrames, screen_capture_changes, screen_capture_state,
+    screen_capture_stream_supported, screen_capture_supported, set_platform_screen_capture,
+    start_screen_capture_recording, start_screen_capture_stream, stop_screen_capture_recording,
+    stop_screen_capture_stream, take_screen_capture_screenshot,
 };
 pub use screen_privacy::{
     ProtectScreenCapture, ScreenPrivacyBackend, ScreenPrivacyBackendRef, ScreenProtectionLease,
@@ -454,6 +512,13 @@ pub use sockets::{
     TcpStreamHandle, UdpSocket, UdpSocketHandle, clear_platform_sockets, set_platform_sockets,
     sockets,
 };
+pub use speech::{
+    SpeechAvailability, SpeechBackend, SpeechBackendRef, SpeechError, SpeechEvent, SpeechObserver,
+    SpeechOnDevicePreference, SpeechPartialMode, SpeechRequest, cancel_speech_recognition,
+    clear_platform_speech, drain_speech_events, observe_speech_events, publish_speech_event,
+    rememberSpeechEvents, set_platform_speech, speech_availability, speech_supported,
+    start_speech_recognition, stop_speech_recognition,
+};
 #[cfg(feature = "storage-space")]
 pub use storage::{StorageSpace, StorageSpaceRef, available_storage, set_platform_storage_space};
 pub use system_bars::{
@@ -464,8 +529,10 @@ pub use theme::{
     isSystemInDarkTheme, known_system_theme, local_system_theme, set_platform_system_theme,
 };
 pub use uri_handler::{
-    ProvideUriHandler, UriHandler, UriHandlerError, UriHandlerRef, clear_platform_uri_handler,
-    default_uri_handler, local_uri_handler, set_platform_uri_handler, validate_external_uri,
+    ExternalBrowser, ProvideUriHandler, UriHandler, UriHandlerError, UriHandlerRef,
+    available_external_browsers, clear_platform_uri_handler, default_uri_handler,
+    local_uri_handler, open_system_default_uri, open_uri_in_browser, set_platform_uri_handler,
+    validate_browser_id, validate_external_uri, validate_web_uri,
 };
 #[cfg(all(feature = "video-web", target_arch = "wasm32", target_os = "unknown"))]
 pub use video_decoder::WebVideoSource;

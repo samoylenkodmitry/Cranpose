@@ -7,12 +7,17 @@ use std::cell::RefCell;
 
 use crate::thread_state::LazySlot;
 
+pub(crate) mod app_icon;
 pub(crate) mod device_motion;
 pub(crate) mod haptics;
+pub(crate) mod location;
 pub(crate) mod media;
 pub mod media_element;
+pub(crate) mod media_route;
 pub(crate) mod notifier;
+pub(crate) mod passkeys;
 pub(crate) mod share_sheet;
+pub(crate) mod speech;
 
 // What these parts keep between two calls, on the page's one thread.
 pub(crate) struct PageState {
@@ -20,6 +25,7 @@ pub(crate) struct PageState {
     // `notifier::ActiveNotifications`
     pub(crate) active_notifications: LazySlot,
     pub(crate) device_motion: RefCell<Option<device_motion::Listener>>,
+    pub(crate) location: RefCell<Option<location::Watcher>>,
 }
 
 impl PageState {
@@ -28,6 +34,7 @@ impl PageState {
             media_browser: RefCell::new(None),
             active_notifications: LazySlot::new(),
             device_motion: RefCell::new(None),
+            location: RefCell::new(None),
         }
     }
 }

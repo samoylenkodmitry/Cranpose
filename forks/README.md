@@ -178,12 +178,11 @@ allocator's peak. wgpu 31 also gives resources flagged
 `MemoryFlags::TRANSIENT` a second allocator with blocks of its own.
 
 `vulkan/memory.rs` sends every resource to one allocator. Resources share blocks
-that start at the smallest configured size, 1 MiB at the least, or at half of it
-for memory that the CPU sees. The blocks grow to a sixteenth of what the memory
-type already holds, and never past an eighth of its heap. A resource from half
-of the first such block on gets a dedicated allocation
-(`VkMemoryDedicatedAllocateInfo`, core since Vulkan 1.1; a Vulkan 1.0 device
-shares its blocks). One empty block of each type stays for buffers that come and
+that start at the smallest configured size, 512 KiB at the least, in every
+memory type. The blocks grow to a sixteenth of what the memory type already
+holds, and never past an eighth of its heap. A resource from half of the first
+block on gets a dedicated allocation (`VkMemoryDedicatedAllocateInfo`, core
+since Vulkan 1.1; a Vulkan 1.0 device shares its blocks). One empty block of each type stays for buffers that come and
 go. An image in a shared block takes whole pages of `bufferImageGranularity`.
 
 A resource that finds no memory in one type tries each other type that fits it.
@@ -1122,6 +1121,10 @@ keeps these lists in place, with room for what a frame holds:
   list of commands
 
 `DynCommandEncoder::reset_all` takes an iterator in place of a `Vec`.
+
+A `RenderPass` keeps its colour targets in the list of the finished command,
+which holds one in place. An array for eight targets took 584 of the 928 bytes
+that each step from `RenderPass::new` to the caller copies.
 
 ### A frame of several command buffers is one submission
 

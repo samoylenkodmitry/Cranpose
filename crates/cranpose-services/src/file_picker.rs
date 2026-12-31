@@ -135,6 +135,21 @@ impl SaveDocumentRequest {
     }
 }
 
+/// A one-shot permission check for a pending file export.
+pub struct ExportCheck(Box<dyn FnOnce() -> bool>);
+
+impl ExportCheck {
+    /// Reads current access when the picker is ready to release the source.
+    pub fn new(check: impl FnOnce() -> bool + 'static) -> Self {
+        Self(Box::new(check))
+    }
+
+    /// Runs the check immediately before the source leaves the application.
+    pub fn allows(self) -> bool {
+        (self.0)()
+    }
+}
+
 #[doc(hidden)]
 pub enum RecoveredPick {
     File(ContentHandle),
@@ -185,12 +200,24 @@ pub trait FilePicker {
     /// puts a copy of it there. Resolves to `false` if cancelled.
     ///
     /// The default streams the file into [`save_document`](Self::save_document)
-    /// with the reads and writes off the UI thread; a backend whose chooser
-    /// takes the file itself overrides it and skips that copy.
+    /// with the reads and writes off the UI thread. A chooser that accepts
+    /// the source directly can override [`export_file_if`](Self::export_file_if).
     fn export_file(
         &self,
         path: std::path::PathBuf,
         request: SaveDocumentRequest,
+    ) -> PickerFuture<Result<bool, FilePickerError>> {
+        self.export_file_if(path, request, ExportCheck::new(|| true))
+    }
+
+    /// Checks permission after destination selection and before opening the
+    /// source. A chooser that takes the file itself must check permission
+    /// before handing the source to the OS. Denial resolves to `Ok(false)`.
+    fn export_file_if(
+        &self,
+        path: std::path::PathBuf,
+        request: SaveDocumentRequest,
+        check: ExportCheck,
     ) -> PickerFuture<Result<bool, FilePickerError>> {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -199,6 +226,9 @@ pub trait FilePicker {
                 let Some(sink) = saving.await? else {
                     return Ok(false);
                 };
+                if !check.allows() {
+                    return Ok(false);
+                }
                 let file = crate::content::file_content(path);
                 crate::content::copy_content(&*file, &sink, |_| {}).await?;
                 Ok(true)
@@ -206,7 +236,7 @@ pub trait FilePicker {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (path, request);
+            let _ = (path, request, check);
             Box::pin(async { Err(FilePickerError::UnsupportedPlatform) })
         }
     }

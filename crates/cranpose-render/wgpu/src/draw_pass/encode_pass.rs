@@ -165,6 +165,12 @@ impl GpuRenderer {
             return Ok(false);
         }
         prep.finish(self, scratch);
+        let prepared = match (prepared, prep.oversized_record) {
+            (Ok(()), Some(record)) => Err(format!(
+                "shape record {record} does not fit in an empty arena chunk"
+            )),
+            (result, _) => result,
+        };
         #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
         scratch
             .glyph_instances

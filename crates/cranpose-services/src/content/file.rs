@@ -219,7 +219,7 @@ pub fn file_folder(path: impl Into<PathBuf>) -> ContentFolderRef {
 /// thread of its own.
 pub struct FileSink {
     destination: PathBuf,
-    staging: PathBuf,
+    staging: Option<PathBuf>,
     file: Option<File>,
 }
 
@@ -230,11 +230,10 @@ impl FileSink {
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         }
-        let staging = staging_path(&destination);
-        let file = File::create(&staging).map_err(|error| io_error(&staging, error))?;
+        let (staging, file) = create_staging(&destination)?;
         Ok(Self {
             destination,
-            staging,
+            staging: Some(staging),
             file: Some(file),
         })
     }
@@ -250,13 +249,26 @@ impl FileSink {
     }
 }
 
-fn staging_path(destination: &Path) -> PathBuf {
-    let mut name = destination.file_name().map_or_else(
-        || "content".to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    name.push_str(".partial");
-    destination.with_file_name(name)
+// Each sink owns its sibling until commit. A cancelled writer can drop
+// after the next picker closes, including in another process.
+fn create_staging(destination: &Path) -> Result<(PathBuf, File), ContentError> {
+    use portable_atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = destination.with_file_name(format!(".cranpose-{id:x}.partial"));
+        if path
+            .as_os_str()
+            .eq_ignore_ascii_case(destination.as_os_str())
+        {
+            continue;
+        }
+        match File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(io_error(&path, error)),
+        }
+    }
 }
 
 impl BlockingSink for FileSink {
@@ -266,27 +278,32 @@ impl BlockingSink for FileSink {
             .as_mut()
             .ok_or_else(|| ContentError::Io("sink is already finished".into()))?;
         file.write_all(bytes)
-            .map_err(|error| io_error(&self.staging, error))
+            .map_err(|error| io_error(&self.destination, error))
     }
 
     fn finish(&mut self) -> Result<(), ContentError> {
-        let Some(mut file) = self.file.take() else {
+        let Some(path) = &self.staging else {
             return Ok(());
         };
-        file.flush()
-            .map_err(|error| io_error(&self.staging, error))?;
-        file.sync_all()
-            .map_err(|error| io_error(&self.staging, error))?;
+        let mut file = self
+            .file
+            .take()
+            .ok_or_else(|| ContentError::Io("sink failed to commit".into()))?;
+        file.flush().map_err(|error| io_error(path, error))?;
+        file.sync_all().map_err(|error| io_error(path, error))?;
         drop(file);
-        std::fs::rename(&self.staging, &self.destination)
-            .map_err(|error| io_error(&self.destination, error))
+        std::fs::rename(path, &self.destination)
+            .map_err(|error| io_error(&self.destination, error))?;
+        self.staging = None;
+        Ok(())
     }
 }
 
 impl Drop for FileSink {
     fn drop(&mut self) {
-        if self.file.is_some() {
-            let _ = std::fs::remove_file(&self.staging);
+        if let Some(path) = &self.staging {
+            drop(self.file.take());
+            let _ = std::fs::remove_file(path);
         }
     }
 }

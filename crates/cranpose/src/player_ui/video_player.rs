@@ -20,6 +20,7 @@ use super::{
     frame::ContentFrame,
     lifecycle::KeepScreenOnWhilePlaying,
     playback::{ONE_LINE, PlaybackNotice, rememberPlaybackStatus},
+    scrub_preview::ScrubPreview,
     timeline::{PlaybackTimeline, ProgressSlider, ProgressSliderColors, rememberPlaybackTimeline},
 };
 
@@ -43,6 +44,8 @@ pub struct VideoPlayerSpec {
     pub seek_step: Option<Duration>,
     /// Whether pinch-to-zoom and pan are enabled on the picture. Defaults to `true`.
     pub zoomable: bool,
+    /// Shows the frame under the finger during a seek. Off by default.
+    pub scrub_preview: bool,
 }
 
 impl VideoPlayerSpec {
@@ -54,12 +57,21 @@ impl VideoPlayerSpec {
             stated_duration: None,
             seek_step: Some(DEFAULT_SEEK_STEP),
             zoomable: true,
+            scrub_preview: false,
         }
     }
 
     /// Sets how far an edge double-tap or arrow key jumps. `None` disables jump-seeking.
     pub fn with_seek_step(mut self, seek_step: Option<Duration>) -> Self {
         self.seek_step = seek_step.filter(|step| !step.is_zero());
+        self
+    }
+
+    /// Enables a thumbnail while the user holds the slider. The platform opens a
+    /// second, silent decoder for the same item for the duration of the gesture.
+    /// A remote URI can incur additional network traffic.
+    pub fn with_scrub_preview(mut self, enabled: bool) -> Self {
+        self.scrub_preview = enabled;
         self
     }
 
@@ -134,6 +146,7 @@ pub fn VideoPlayer(
                     player.clone(),
                     Modifier::empty().fill_max_width().weight(1.0),
                     interaction,
+                    spec.scrub_preview.then(|| timeline.clone()),
                     move || shutter(),
                 );
                 Transport(player.clone(), timeline.clone());
@@ -230,6 +243,7 @@ fn Picture(
     player: Player,
     modifier: Modifier,
     interaction: PictureInteraction,
+    preview: Option<PlaybackTimeline>,
     shutter: impl Fn() + 'static,
 ) {
     let status = rememberPlaybackStatus(&player);
@@ -257,12 +271,14 @@ fn Picture(
             };
             let shutter = Rc::clone(&shutter);
             let player = player.clone();
+            let preview = preview.clone();
+            let height = constraints.max_height;
             Box(
                 Modifier::empty().fill_max_size(),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
                     let shutter = Rc::clone(&shutter);
-                    let player = player.clone();
+                    let film = player.clone();
                     let content_modifier = content_modifier.clone();
                     Box(
                         picture_modifier.clone(),
@@ -270,7 +286,7 @@ fn Picture(
                         move || {
                             let shutter = Rc::clone(&shutter);
                             ContentFrame(
-                                player.clone(),
+                                film.clone(),
                                 content_modifier.clone(),
                                 interaction.content_scale,
                                 move || shutter(),
@@ -278,6 +294,12 @@ fn Picture(
                         },
                     );
                     PlaybackNotice(status);
+                    if let Some(timeline) = &preview
+                        && timeline.is_held()
+                        && timeline.is_seekable()
+                    {
+                        ScrubPreview(&player, timeline, Size { width, height });
+                    }
                     if let Some(badge) = interaction.seek_feedback.value() {
                         SeekBadge(badge);
                     }

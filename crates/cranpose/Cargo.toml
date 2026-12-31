@@ -309,12 +309,65 @@ heart-rate = ["dep:objc2-health-kit"]
 # `NSFaceIDUsageDescription`. Android needs only that declaration, and
 # elsewhere it compiles away.
 device-auth = ["dep:objc2-local-authentication"]
+# Platform WebAuthn passkeys on iOS and macOS through AuthenticationServices,
+# behind `cranpose_services::passkeys`. Off by default because it links
+# AuthenticationServices. Android uses `Use::passkeys()`, web uses
+# `navigator.credentials`, and elsewhere it compiles away.
+passkeys = [
+    "dep:objc2-authentication-services",
+    "dep:objc2",
+    "dep:objc2-foundation",
+    "dep:dispatch2",
+]
+# Native incoming and active VoIP call UI on iOS and macOS through CallKit,
+# behind `cranpose_services::call_ui`. Off by default because it links CallKit.
+# Android uses `Use::call_ui()`, and elsewhere it compiles away.
+call-ui = [
+    "dep:objc2-call-kit",
+    "dep:objc2",
+    "dep:objc2-foundation",
+    "dep:block2",
+    "dep:dispatch2",
+]
+# Speech-to-text dictation via Apple's Speech framework on iOS/macOS and WinRT
+# SpeechRecognizer on Windows, behind `cranpose_services::speech`. Off by
+# default because Apple builds link Speech.framework and AVFAudio. Android uses
+# `Use::speech_recognition(...)`, web uses the browser Web Speech API lazily,
+# and elsewhere it compiles away.
+speech = [
+    "dep:objc2-speech",
+    "dep:objc2-avf-audio",
+    "dep:objc2",
+    "dep:objc2-foundation",
+    "dep:block2",
+    "dep:dispatch2",
+    "windows?/Media_SpeechRecognition",
+    "windows?/Globalization",
+]
 # The rotation of an iPhone from Core Motion, behind
 # `cranpose_services::device_motion`. Off by default because it links
 # CoreMotion. Reading device motion asks the person for nothing and needs no
 # Info.plist entry. Android needs only `cranpose_capabilities::Use::device_motion`
 # in the build script, and elsewhere it compiles away.
 device-motion = ["dep:objc2-core-motion"]
+# Device address-book reading on iOS, macOS and watchOS through Contacts, behind
+# `cranpose_services::contacts`. Off by default because it links Contacts.
+# Android reads the declared `Use::contacts` service without it, and elsewhere
+# it compiles away.
+contacts = [
+    "dep:objc2-contacts",
+    "dep:objc2",
+    "objc2-foundation/NSNotification",
+    "objc2-foundation/NSOperation",
+    "objc2-foundation/block2",
+    "dep:block2",
+    "dep:dispatch2",
+]
+# Geographic location on iOS, macOS and watchOS through Core Location, behind
+# `cranpose_services::location`. Off by default because it links CoreLocation.
+# Android reads the declared `Use::location` service without it, web uses
+# `navigator.geolocation`, and elsewhere it compiles away.
+location = ["dep:objc2-core-location", "dep:objc2", "dep:objc2-foundation", "dep:dispatch2"]
 # Messages and streams between an iPhone app and the same app on its Apple
 # Watch through WatchConnectivity, behind `cranpose_services::wearable`. On
 # Android the Gradle service "wearable" brings the Wear OS link instead.
@@ -544,6 +597,9 @@ wgpu = { workspace = true, optional = true, features = [
     "vulkan",
 ] }
 
+[target.'cfg(target_os = "android")'.dev-dependencies]
+coroflow.workspace = true
+
 [target.'cfg(all(target_os = "linux", not(target_arch = "wasm32")))'.dependencies]
 cranpose-render-wgpu = { workspace = true, optional = true, features = ["font-hinting"] }
 # What the nodes of a window are to AT-SPI (`desktop::atspi`).
@@ -600,8 +656,79 @@ wgpu = { workspace = true, optional = true, features = [
 # Raw Mach task-info bindings used by `process_info.rs` for resident memory
 # and process memory limits because Darwin has no `/proc`.
 mach2 = "0.8.1"
+# Device address book (`apple::contacts`), under `contacts`.
+objc2-contacts = { version = "0.3.2", default-features = false, optional = true, features = [
+    "std",
+    "block2",
+    "CNContact",
+    "CNContactFetchRequest",
+    "CNContactStore",
+    "CNFetchRequest",
+    "CNLabeledValue",
+    "CNPhoneNumber",
+] }
+# Geographic location (`apple::location`), under `location`.
+objc2-core-location = { version = "0.3.2", default-features = false, optional = true, features = [
+    "std",
+    "CLLocation",
+    "CLLocationManager",
+    "CLLocationManagerDelegate",
+] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+# WebAuthn passkeys (`apple::passkeys`), under `passkeys`.
+objc2-authentication-services = { version = "0.3.2", default-features = false, optional = true, features = [
+    "std",
+    "ASAuthorization",
+    "ASAuthorizationController",
+    "ASAuthorizationCredential",
+    "ASAuthorizationError",
+    "ASAuthorizationPlatformPublicKeyCredentialAssertion",
+    "ASAuthorizationPlatformPublicKeyCredentialAssertionRequest",
+    "ASAuthorizationPlatformPublicKeyCredentialDescriptor",
+    "ASAuthorizationPlatformPublicKeyCredentialProvider",
+    "ASAuthorizationPlatformPublicKeyCredentialRegistration",
+    "ASAuthorizationPlatformPublicKeyCredentialRegistrationRequest",
+    "ASAuthorizationProvider",
+    "ASAuthorizationPublicKeyCredentialAssertion",
+    "ASAuthorizationPublicKeyCredentialDescriptor",
+    "ASAuthorizationPublicKeyCredentialRegistration",
+    "ASAuthorizationRequest",
+    "ASFoundation",
+    "ASPublicKeyCredential",
+] }
+# Native VoIP call UI (`apple::call_ui`), under `call-ui`.
+objc2-call-kit = { version = "0.3.2", default-features = false, optional = true, features = [
+    "std",
+    "CXAction",
+    "CXAnswerCallAction",
+    "CXBase",
+    "CXCallAction",
+    "CXCallController",
+    "CXCallUpdate",
+    "CXEndCallAction",
+    "CXHandle",
+    "CXProvider",
+    "CXProviderConfiguration",
+    "CXSetHeldCallAction",
+    "CXSetMutedCallAction",
+    "CXStartCallAction",
+    "CXTransaction",
+    "block2",
+    "dispatch2",
+] }
+# Speech recognition (`apple::speech`), under `speech`.
+objc2-speech = { version = "0.3.2", default-features = false, optional = true, features = [
+    "std",
+    "block2",
+    "objc2-avf-audio",
+    "SFSpeechRecognizer",
+    "SFSpeechRecognitionRequest",
+    "SFSpeechRecognitionResult",
+    "SFSpeechRecognitionTask",
+    "SFSpeechRecognitionTaskHint",
+    "SFTranscription",
+] }
 # The decoded pictures that `PlayerSurface` draws (`apple::nv12_converter`): the IOSurface
 # of a picture's planes becomes Metal textures that wgpu samples. The versions wgpu-hal
 # already resolves.
@@ -631,7 +758,7 @@ accesskit_macos = "0.27.3"
 # The collection types below that are the camera's (`camera-desktop`): this
 # entry is not optional, so the classes it names are listed here rather than
 # added by the feature.
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSAttributedString", "NSBundle", "NSDictionary", "NSEnumerator", "NSError", "NSLocale", "NSNotification", "NSObject", "NSGeometry", "NSProcessInfo", "NSString", "NSURL", "NSUserDefaults", "NSValue", "NSData"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSAttributedString", "NSBundle", "NSDate", "NSDictionary", "NSEnumerator", "NSError", "NSLocale", "NSNotification", "NSObject", "NSGeometry", "NSProcessInfo", "NSString", "NSURL", "NSUserDefaults", "NSValue", "NSData"] }
 # The Mac's battery from IOKit's power sources (`macos_power`).
 objc2-io-kit = { version = "0.3", default-features = false, optional = true, features = [
     "std",
@@ -692,6 +819,17 @@ objc2-quartz-core = { version = "0.3", default-features = false, optional = true
 objc2 = { version = "0.6", optional = true }
 block2 = { version = "0.6", optional = true }
 dispatch2 = { version = "0.3", optional = true }
+objc2-avf-audio = { version = "0.3.2", default-features = false, optional = true, features = [
+    "std",
+    "block2",
+    "AVAudioBuffer",
+    "AVAudioEngine",
+    "AVAudioFormat",
+    "AVAudioIONode",
+    "AVAudioNode",
+    "AVAudioTime",
+    "AVAudioTypes",
+] }
 objc2-av-foundation = { version = "0.3", default-features = false, optional = true, features = [
     "dispatch2",
     "std",
@@ -756,6 +894,7 @@ objc2-foundation = { version = "0.3", default-features = false, optional = true,
     "NSArray",
     "NSAttributedString",
     "NSData",
+    "NSDate",
     "NSDictionary",
     "NSEnumerator",
     "NSError",
@@ -925,9 +1064,16 @@ objc2-user-notifications = { version = "0.3", default-features = false, optional
 objc2-avf-audio = { version = "0.3.2", default-features = false, optional = true, features = [
     "std",
     "block2",
+    "AVAudioBuffer",
+    "AVAudioEngine",
+    "AVAudioFormat",
+    "AVAudioIONode",
+    "AVAudioNode",
     "AVAudioSession",
     "AVAudioSessionRoute",
     "AVAudioSessionTypes",
+    "AVAudioTime",
+    "AVAudioTypes",
 ] }
 # The unified system log, which `log` records go to (`apple_mobile`).
 oslog = { version = "0.2", default-features = false, optional = true }

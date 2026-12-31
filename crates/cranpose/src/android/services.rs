@@ -91,12 +91,18 @@ pub(crate) fn register(app: android_activity::AndroidApp, capabilities: &AppCapa
     }));
     super::clipboard::register(app.clone());
     super::drag_and_drop::register(app.clone());
+    super::app_icon::register(app.clone());
+    super::external_browsers::register(app.clone());
+    super::home_shortcut::register(app.clone());
+    super::media_route::register(app.clone());
     set_platform_share_sheet(Rc::new(AndroidShareSheet { app: app.clone() }));
     super::notifier::install_activity(app.clone());
     set_platform_network_monitor(Arc::new(AndroidNetworkMonitor { app: app.clone() }));
     set_platform_power_monitor(Arc::new(AndroidPowerMonitor { app: app.clone() }));
     set_platform_background_activity(Arc::new(AndroidBackgroundActivity { app: app.clone() }));
     set_platform_bundled_assets(Arc::new(AndroidBundledAssets { app: app.clone() }));
+    #[cfg(feature = "video")]
+    super::player_display::register(app.clone());
     capabilities.start(super::process::Moment::Activity(&app));
     #[cfg(feature = "media-backend")]
     super::media::register(app.clone());

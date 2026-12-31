@@ -13,7 +13,7 @@ use cranpose_ui::EdgeInsets;
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalPosition,
-    event::{ButtonSource, ElementState, WindowEvent},
+    event::{ButtonSource, ElementState, StartCause, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     window::{Window, WindowAttributes, WindowId},
 };
@@ -639,8 +639,8 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
         self.recover_lost_device(event_loop);
     }
 
-    fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, cause: winit::event::StartCause) {
-        if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. }) {
+    fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
             self.publish_held_accessibility();
             // A timed event came due: the next redraw updates the shell or
             // draws what the renderer held back.
@@ -651,6 +651,9 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
                 }
             }
             self.pump_off_screen(event_loop);
+        } else if matches!(cause, StartCause::Init) {
+            // Winit sends Init once UIKit has created the application whose icon we read.
+            crate::apple::app_icon::register();
         }
     }
 
