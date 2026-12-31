@@ -191,6 +191,56 @@ fn a_gpu_line_covers_each_pixel_as_its_geometry_says() {
 }
 
 #[test]
+fn a_line_to_a_far_end_covers_the_pixels_of_its_near_part() {
+    let mut renderer = match support::headless_renderer_unencoded() {
+        Ok(renderer) => renderer,
+        Err(err) => {
+            eprintln!("skipping line coverage: headless WGPU init failed: {err}");
+            return;
+        }
+    };
+    let near = 4.0 * FRAME as f32;
+    for far in [1.0e6, 1.0e9, 1.0e18, 1.0e38] {
+        for (case, start, end, shown) in [
+            (
+                "down from inside",
+                Point::new(24.25, 6.5),
+                Point::new(24.25, far),
+                [Point::new(24.25, 6.5), Point::new(24.25, near)],
+            ),
+            (
+                "up into the frame",
+                Point::new(9.5, -far),
+                Point::new(9.5, 30.0),
+                [Point::new(9.5, -near), Point::new(9.5, 30.0)],
+            ),
+            (
+                "across from side to side",
+                Point::new(-far, 12.5),
+                Point::new(far, 12.5),
+                [Point::new(-near, 12.5), Point::new(near, 12.5)],
+            ),
+            (
+                "along the diagonal",
+                Point::new(8.0, 8.0),
+                Point::new(far, far),
+                [Point::new(8.0, 8.0), Point::new(near, near)],
+            ),
+        ] {
+            let stroke = stroke(3.0, StrokeCap::Square);
+            let line = LineGeometry::new(shown[0], shown[1], stroke);
+            let case = format!("{case} by {far:e}");
+            for (path, graph) in [
+                ("recorded", recorded(start, end, stroke)),
+                ("loose", loose(start, end, stroke)),
+            ] {
+                check(&mut renderer, path, &graph, &case, line);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_butt_capped_segment_of_no_length_draws_nothing() {
     let mut renderer = match support::headless_renderer_unencoded() {
         Ok(renderer) => renderer,

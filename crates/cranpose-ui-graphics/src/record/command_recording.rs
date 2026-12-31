@@ -471,9 +471,13 @@ impl<'a> CommandRecorder<'a> {
         Self { scope, ..self }
     }
 
+    fn scope(&self) -> Rect {
+        Rect::from_size(self.scope)
+    }
+
     // The scope, and a screen's width around it.
     pub(crate) fn around_scope(&self) -> Rect {
-        inflate_rect(Rect::from_size(self.scope), 1024.0)
+        inflate_rect(self.scope(), 1024.0)
     }
 
     // The groups open now, outermost first.
@@ -497,12 +501,18 @@ impl<'a> CommandRecorder<'a> {
         Size::new(shown(Point::new(1.0, 0.0)), shown(Point::new(0.0, 1.0)))
     }
 
-    // Where a far coordinate still counts: `around_scope`, out to whole pixels
-    // of the group opened last. Empty where the groups scale all to nothing.
+    // Where a far coordinate still counts: `around_scope`, as the group opened
+    // last has it.
     pub(crate) fn near(&self) -> Rect {
-        let near = self.open_groups().fold(self.around_scope(), |near, group| {
-            group.rect_from_parent(near)
-        });
+        self.in_open_group(self.around_scope())
+    }
+
+    // `rect` of the scope, in the coordinates of the group opened last and
+    // out to its whole pixels. Empty where the groups scale all to nothing.
+    fn in_open_group(&self, rect: Rect) -> Rect {
+        let near = self
+            .open_groups()
+            .fold(rect, |near, group| group.rect_from_parent(near));
         let (x, y) = (near.x.floor(), near.y.floor());
         let width = (near.x + near.width).ceil() - x;
         let height = (near.y + near.height).ceil() - y;
@@ -809,16 +819,26 @@ impl LineRun<'_, '_> {
         let brush = *brush;
         // The segment's own values come after the first row's interning,
         // so they are not held across its calls.
-        let line = LineGeometry::new(start, end, Stroke { cap, ..self.stroke });
+        let mut line = LineGeometry::new(start, end, Stroke { cap, ..self.stroke });
+        // The brush keeps the box of the whole segment.
+        let whole = line.end_bounds();
+        let mut ends = whole;
+        if line.is_far() {
+            let Some(near) = line.near_part(self.recorder.in_open_group(self.recorder.scope()))
+            else {
+                return;
+            };
+            line = near;
+            ends = line.end_bounds();
+        }
         let frame = line.frame();
-        let ends = line.end_bounds();
         let flags = self.flags | ((cap as u32) << CAP_SHIFT);
         let width = self.stroke.width;
         let shapes = &mut *self.recorder.shapes;
         shapes.include_bounds(line.bounds_around(ends, &frame));
         run.push(
             shapes,
-            || line_body(&line, ends, brush, width, flags),
+            || line_body(&line, whole, brush, width, flags),
             || line_curve(&frame),
         );
     }
