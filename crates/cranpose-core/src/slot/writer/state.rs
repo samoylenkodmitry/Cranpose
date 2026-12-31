@@ -4,14 +4,13 @@ use super::{
     super::{BranchFolds, DetachedSubtree, SlotPassMode, SlotTable, branch_folds::mix_fold},
     frames::{GroupFrameStack, RootFrame},
 };
-use crate::{AnchorId, collections::map::HashMap};
+use crate::AnchorId;
 
 pub(crate) struct SlotWriteSessionState {
     pub(in crate::slot) root: RootFrame,
     pub(in crate::slot) group_stack: GroupFrameStack,
     pub(in crate::slot) has_pending_ancestor_spans: bool,
     slow_begin_mask: u8,
-    payload_location_refreshes: HashMap<AnchorId, usize>,
     rejected_restore_subtrees: Option<Vec<DetachedSubtree>>,
     /// The composer's open branch guards; the pass's root-level groups fold
     /// the entries from `root_fold_watermark`.
@@ -45,7 +44,6 @@ impl SlotWriteSessionState {
             group_stack: GroupFrameStack::default(),
             has_pending_ancestor_spans: false,
             slow_begin_mask: 0,
-            payload_location_refreshes: HashMap::default(),
             rejected_restore_subtrees: None,
             folds,
             root_fold_watermark: 0,
@@ -81,7 +79,6 @@ impl SlotWriteSessionState {
         self.group_stack.clear();
         self.has_pending_ancestor_spans = false;
         self.slow_begin_mask = 0;
-        self.payload_location_refreshes.clear();
         if self.rejected_restore_subtrees.is_some() {
             self.discard_rejected_restores_on_reset();
         }
@@ -106,8 +103,14 @@ impl SlotWriteSessionState {
         self.update_compaction_hint();
     }
 
-    const SLOW_PAYLOAD_REFRESH: u8 = 1;
     const SLOW_INSERT_RUN: u8 = 2;
+
+    #[inline]
+    pub(crate) fn top_group_has_old_nodes(&self) -> bool {
+        self.group_stack
+            .last()
+            .is_some_and(|frame| frame.old_node_len != 0)
+    }
 
     #[inline]
     pub(in crate::slot) fn needs_slow_begin_group(&self) -> bool {
@@ -127,55 +130,6 @@ impl SlotWriteSessionState {
     #[inline]
     pub(crate) fn clear_insert_run(&mut self) {
         self.slow_begin_mask &= !Self::SLOW_INSERT_RUN;
-    }
-
-    pub(in crate::slot) fn note_payload_location_refresh(&mut self, owner: AnchorId, start: usize) {
-        self.slow_begin_mask |= Self::SLOW_PAYLOAD_REFRESH;
-        self.payload_location_refreshes
-            .entry(owner)
-            .and_modify(|current| *current = (*current).min(start))
-            .or_insert(start);
-    }
-
-    pub(in crate::slot) fn has_pending_payload_location_refreshes(&self) -> bool {
-        !self.payload_location_refreshes.is_empty()
-    }
-
-    #[cfg(any(test, debug_assertions))]
-    pub(in crate::slot) fn pending_payload_location_refresh_count(&self) -> usize {
-        self.payload_location_refreshes.len()
-    }
-
-    pub(crate) fn flush_payload_location_refreshes(&mut self, table: &mut SlotTable) {
-        table.flush_payload_location_refreshes(self);
-        #[cfg(any(test, debug_assertions))]
-        self.debug_assert_no_pending_payload_location_refreshes("writer payload refresh flush");
-    }
-
-    #[cfg(test)]
-    pub(in crate::slot) fn pending_payload_location_refresh_start(
-        &self,
-        owner: AnchorId,
-    ) -> Option<usize> {
-        self.payload_location_refreshes.get(&owner).copied()
-    }
-
-    #[cfg(any(test, debug_assertions))]
-    pub(in crate::slot) fn debug_assert_no_pending_payload_location_refreshes(
-        &self,
-        operation: &'static str,
-    ) {
-        debug_assert!(
-            !self.has_pending_payload_location_refreshes(),
-            "payload location refreshes must be flushed after {operation}"
-        );
-    }
-
-    pub(in crate::slot) fn drain_payload_location_refreshes(
-        &mut self,
-    ) -> impl Iterator<Item = (AnchorId, usize)> + '_ {
-        self.slow_begin_mask &= !Self::SLOW_PAYLOAD_REFRESH;
-        self.payload_location_refreshes.drain()
     }
 
     pub(in crate::slot) fn note_removed_nodes(&mut self, count: usize) {
@@ -292,6 +246,7 @@ impl SlotWriteSessionState {
             .unwrap_or_else(|| self.folds.fold(self.fold_watermark()))
     }
 
+    #[inline]
     pub(in crate::slot) fn mix_branch_fold(&self, key: crate::Key) -> crate::Key {
         let fold = self.branch_fold();
         if fold == super::super::BRANCH_PATH_ROOT {

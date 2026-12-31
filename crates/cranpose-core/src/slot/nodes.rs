@@ -1,7 +1,6 @@
 use super::{
-    CheckedU32Delta, DetachedGroup, FoundNodeRecord, GroupRecord, NodeRecord, NodeSlotUpdate,
-    SlotTable, checked_u32_delta, checked_usize_to_i64, checked_usize_to_u32,
-    table::mutation::AncestorSpans,
+    DetachedGroup, FoundNodeRecord, GroupRecord, NodeRecord, NodeSlotUpdate, SlotTable,
+    checked_usize_to_i64, checked_usize_to_u32, table::mutation::AncestorSpans,
 };
 use crate::AnchorId;
 #[cfg(test)]
@@ -120,11 +119,12 @@ impl SlotTable {
         let (id, generation) = (record.id(), record.generation);
         let group = &mut self.groups[group_index];
         let node_len = self.group_side.node_len(group);
-        if let Some(existing) = self
-            .nodes
-            .run_mut(group.node_start, node_len)
-            .and_then(|records| records.get_mut(node_index))
-            .filter(|existing| existing.id() == id)
+        if node_index < node_len as usize
+            && let Some(existing) = self
+                .nodes
+                .run_mut(group.node_start, node_len)
+                .and_then(|records| records.get_mut(node_index))
+                .filter(|existing| existing.id() == id)
         {
             self.group_side.remove_node_side(existing);
             self.group_side
@@ -144,20 +144,22 @@ impl SlotTable {
         }
         self.group_side
             .set_node_side(&mut record, source, child_groups_before);
-        let offset = u32::try_from(node_index).map_or(node_len, |index| index.min(node_len));
-        let group = &mut self.groups[group_index];
+        let offset = if node_index >= node_len as usize {
+            node_len
+        } else {
+            u32::try_from(node_index).map_or(node_len, |index| index.min(node_len))
+        };
         group.node_start = self
             .nodes
             .insert(group.node_start, node_len, offset, record);
         self.group_side.set_node_len(group, node_len + 1);
         let deferred = ancestor_spans == AncestorSpans::DeferToFrame;
         if deferred {
-            group.subtree_node_count = checked_u32_delta(
-                group.subtree_node_count,
-                CheckedU32Delta::from_i64(1, "active group subtree node count"),
-                0,
-                "active group subtree node count",
-            );
+            if let Some(next) = group.subtree_node_count.checked_add(1) {
+                group.subtree_node_count = next;
+            } else {
+                self.add_group_span_deltas(group_index, 0, 1);
+            }
         } else {
             let owner = group.anchor;
             self.adjust_ancestor_group_spans(owner, 0, 1);

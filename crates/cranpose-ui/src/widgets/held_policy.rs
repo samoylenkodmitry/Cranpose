@@ -124,7 +124,8 @@ impl StoredMeasurePolicy {
 // The policies of rows, columns and boxes recently made on a thread, which
 // later nodes with an equal one share.
 pub(crate) struct RecentPolicies {
-    flex: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
+    flex_horizontal: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
+    flex_vertical: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
     boxes: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
     flow: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
     leaf: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
@@ -134,7 +135,8 @@ pub(crate) struct RecentPolicies {
 impl RecentPolicies {
     pub(crate) const fn new() -> Self {
         Self {
-            flex: RefCell::new(RecentValues::new()),
+            flex_horizontal: RefCell::new(RecentValues::new()),
+            flex_vertical: RefCell::new(RecentValues::new()),
             boxes: RefCell::new(RecentValues::new()),
             flow: RefCell::new(RecentValues::new()),
             leaf: RefCell::new(RecentValues::new()),
@@ -197,8 +199,12 @@ fn share_recent(
 #[inline(never)]
 fn shared_flex(policy: &FlexMeasurePolicy) -> StoredMeasurePolicy {
     crate::thread_state::with(|state| {
+        let recent = match policy.axis {
+            cranpose_ui_layout::Axis::Horizontal => &state.recent_policies.flex_horizontal,
+            cranpose_ui_layout::Axis::Vertical => &state.recent_policies.flex_vertical,
+        };
         share_recent(
-            &state.recent_policies.flex,
+            recent,
             |slot| matches!(slot, PolicySlot::Flex(f) if f == policy),
             || PolicySlot::Flex(policy.clone()),
         )

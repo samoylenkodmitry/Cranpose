@@ -72,9 +72,68 @@ impl PooledNode {
 #[derive(Default)]
 pub(crate) struct RecyclePools {
     entries: Vec<(std::any::TypeId, RecyclePool)>,
+    // Pending fresh-creation count for one type while no pool holds a shell,
+    // avoiding per-node pool lookup on initial composition without altering
+    // demand accounting.
+    pending_fresh: Option<(std::any::TypeId, u32)>,
+    may_have_pooled: bool,
 }
 
 impl RecyclePools {
+    #[inline]
+    fn entry_mut_raw(&mut self, key: std::any::TypeId) -> &mut RecyclePool {
+        if let Some(index) = self.entries.iter().position(|(known, _)| *known == key) {
+            return &mut self.entries[index].1;
+        }
+        self.push_pool(key)
+    }
+
+    #[inline]
+    fn flush_pending_fresh(&mut self) {
+        if let Some((key, count)) = self.pending_fresh.take() {
+            self.flush_pending_fresh_entry(key, count);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn flush_pending_fresh_entry(&mut self, key: std::any::TypeId, count: u32) {
+        self.entry_mut_raw(key).add_fresh_creations(count);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn note_pending_fresh_slow(&mut self, key: std::any::TypeId) {
+        self.flush_pending_fresh();
+        self.pending_fresh = Some((key, 1));
+    }
+
+    #[inline]
+    pub(crate) fn take_or_note_fresh(&mut self, key: std::any::TypeId) -> Option<PooledNode> {
+        if !self.may_have_pooled {
+            if let Some((saved, count)) = &mut self.pending_fresh
+                && *saved == key
+            {
+                *count = count.saturating_add(1);
+                return None;
+            }
+            self.note_pending_fresh_slow(key);
+            return None;
+        }
+        self.take_or_note_fresh_pooled(key)
+    }
+
+    fn take_or_note_fresh_pooled(&mut self, key: std::any::TypeId) -> Option<PooledNode> {
+        let pool = self.pool_mut(key);
+        match pool.take() {
+            Some(pooled) => Some(pooled),
+            None => {
+                pool.note_fresh_creation();
+                None
+            }
+        }
+    }
+
     #[inline]
     pub(crate) fn find(&self, key: &std::any::TypeId) -> Option<&RecyclePool> {
         self.entries
@@ -84,6 +143,8 @@ impl RecyclePools {
 
     #[inline]
     pub(crate) fn find_mut(&mut self, key: &std::any::TypeId) -> Option<&mut RecyclePool> {
+        self.flush_pending_fresh();
+        self.may_have_pooled = true;
         self.entries
             .iter_mut()
             .find_map(|(known, pool)| (known == key).then_some(pool))
@@ -91,10 +152,9 @@ impl RecyclePools {
 
     #[inline]
     pub(crate) fn pool_mut(&mut self, key: std::any::TypeId) -> &mut RecyclePool {
-        if let Some(index) = self.entries.iter().position(|(known, _)| *known == key) {
-            return &mut self.entries[index].1;
-        }
-        self.push_pool(key)
+        self.flush_pending_fresh();
+        self.may_have_pooled = true;
+        self.entry_mut_raw(key)
     }
 
     #[cold]
@@ -111,6 +171,8 @@ impl RecyclePools {
 
     #[inline]
     pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut RecyclePool> {
+        self.flush_pending_fresh();
+        self.may_have_pooled = true;
         self.entries.iter_mut().map(|(_, pool)| pool)
     }
 
@@ -121,15 +183,21 @@ impl RecyclePools {
 
     // A frame ends for every pool.
     pub(crate) fn end_frame(&mut self, slabs: &mut NodeSlabs) -> bool {
+        self.flush_pending_fresh();
         let mut released = false;
+        let mut any_pooled = false;
         for (_, pool) in &mut self.entries {
             released |= pool.end_frame(slabs);
+            any_pooled |= pool.len() != 0;
         }
+        self.may_have_pooled = any_pooled;
         released
     }
 
     // The tree rests: every pool lets its shells go.
     pub(crate) fn rest(&mut self, slabs: &mut NodeSlabs) {
+        self.pending_fresh = None;
+        self.may_have_pooled = false;
         for (_, pool) in &mut self.entries {
             pool.rest(slabs);
         }
@@ -233,6 +301,11 @@ impl RecyclePool {
     pub(crate) fn note_fresh_creation(&mut self) {
         self.fresh_creations += 1;
         self.demand.frame += 1;
+    }
+
+    pub(crate) fn add_fresh_creations(&mut self, count: u32) {
+        self.fresh_creations += count as usize;
+        self.demand.frame = self.demand.frame.saturating_add(count);
     }
 
     pub(crate) fn made_ahead_limit(limit: Option<usize>) -> usize {

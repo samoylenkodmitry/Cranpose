@@ -801,6 +801,43 @@ const _: () = assert!(
     "ModifierNodeChain stays at most 40 B"
 );
 
+fn replace_empty_with_packed(
+    entries: &mut ChainEntries,
+    codec_id: PackedCodecId,
+    words: [u32; PACKED_CHAIN_WORDS],
+    capabilities: NodeCapabilities,
+) {
+    let mut header = entries.header().clone_meta();
+    header.set_codec(codec_id);
+    header.set_capabilities(capabilities);
+    let old = std::mem::replace(entries, ChainEntries::Packed { header, words });
+    match old {
+        ChainEntries::Empty(_) => {}
+        other => drop(other),
+    }
+}
+
+pub(super) fn init_fresh_packed(
+    chain: &mut super::ModifierNodeChain,
+    codec: &'static PackedChainCodec,
+    words: [u32; PACKED_CHAIN_WORDS],
+) -> bool {
+    let ChainEntries::Empty(header) = &chain.entries else {
+        return false;
+    };
+    if header.attached() {
+        return false;
+    }
+    let capabilities = (codec.capabilities)(&words);
+    replace_empty_with_packed(
+        &mut chain.entries,
+        PackedCodecId::register(codec),
+        words,
+        capabilities,
+    );
+    true
+}
+
 pub(super) fn update_from_packed(
     chain: &mut super::ModifierNodeChain,
     codec: &'static PackedChainCodec,
@@ -810,11 +847,8 @@ pub(super) fn update_from_packed(
     let new_caps = (codec.capabilities)(&words);
     let codec_id = PackedCodecId::register(codec);
     match &mut chain.entries {
-        ChainEntries::Empty(header) => {
-            let mut header = header.clone_meta();
-            header.set_codec(codec_id);
-            header.set_capabilities(new_caps);
-            chain.entries = ChainEntries::Packed { header, words };
+        ChainEntries::Empty(_) => {
+            replace_empty_with_packed(&mut chain.entries, codec_id, words, new_caps);
             super::request_auto_invalidations(context, new_caps);
         }
         ChainEntries::Packed {

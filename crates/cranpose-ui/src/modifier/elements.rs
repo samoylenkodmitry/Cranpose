@@ -312,13 +312,17 @@ impl Modifier {
     }
 
     #[inline]
-    pub(crate) fn provided_composition_locals(&self) -> Vec<ProvidedValue> {
-        let provides = match &self.kind {
+    fn has_provided_composition_locals(&self) -> bool {
+        match &self.kind {
             ModifierKind::Empty | ModifierKind::Packed(_) => false,
             ModifierKind::Shared(shared) => shared.provides_composition_locals(),
             ModifierKind::Many(chain) => chain.provides_composition_locals,
-        };
-        if !provides {
+        }
+    }
+
+    #[inline]
+    pub(crate) fn provided_composition_locals(&self) -> Vec<ProvidedValue> {
+        if !self.has_provided_composition_locals() {
             return Vec::new();
         }
         self.collect_provided_composition_locals()

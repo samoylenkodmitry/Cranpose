@@ -221,17 +221,7 @@ impl MemoryApplier {
         mount_parent: Option<NodeId>,
     ) -> (EmittedNode, R) {
         let key = TypeId::of::<N>();
-        let taken = {
-            let pool = self.state.recycle_pools.pool_mut(key);
-            match pool.take() {
-                Some(pooled) => Some(pooled),
-                None => {
-                    pool.note_fresh_creation();
-                    None
-                }
-            }
-        };
-        if let Some(pooled) = taken {
+        if let Some(pooled) = self.state.recycle_pools.take_or_note_fresh(key) {
             let mut pooled_state = Some(state);
             let mut pooled_on_new = Some(on_new);
             let mut outcome = None;

@@ -94,6 +94,25 @@ pub(crate) struct RecentTextStyle {
     style: SharedTextStyle,
 }
 
+#[inline(never)]
+fn styles_equal(a: &TextStyle, b: &TextStyle) -> bool {
+    a == b
+}
+
+impl RecentTextStyle {
+    #[inline]
+    fn matches(&self, settings: u32, style: &TextStyle) -> bool {
+        if self.settings != settings {
+            return false;
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        if let Some(plain) = self.plain {
+            return plain.matches_style(style);
+        }
+        styles_equal(&self.style, style)
+    }
+}
+
 // The size, color and weight of `style` folded in one word.
 #[inline]
 fn common_settings(style: &SpanStyle) -> u32 {
@@ -112,8 +131,58 @@ fn common_settings(style: &SpanStyle) -> u32 {
     size ^ color.rotate_left(4) ^ weight
 }
 
-// The text styles recently composed, which [`shared_text_style`] shares.
-pub(crate) type RecentTextStyles = RecentValues<RecentTextStyle, SHARED_TEXT_STYLES>;
+// The text styles recently composed, which [`shared_text_style`] shares, with
+// a direct-mapped slot hint so alternating styles hit on the first probe
+// without swapping `RecentValues::order`.
+pub(crate) struct RecentTextStyles {
+    recent: RecentValues<RecentTextStyle, SHARED_TEXT_STYLES>,
+    hint: [u8; 8],
+}
+
+impl RecentTextStyles {
+    pub(crate) const fn new() -> Self {
+        Self {
+            recent: RecentValues::new(),
+            hint: [u8::MAX; 8],
+        }
+    }
+
+    #[inline]
+    fn bucket(settings: u32) -> usize {
+        ((settings ^ (settings >> 16)) & 7) as usize
+    }
+
+    fn lookup_or_insert(&mut self, settings: u32, style: &TextStyle) -> SharedTextStyle {
+        let bucket = Self::bucket(settings);
+        let slot = self.hint[bucket];
+        if let Some(kept) = self.recent.get(slot)
+            && kept.matches(settings, style)
+        {
+            return kept.style.clone();
+        }
+        if let Some(slot) = self.recent.find_slot(|kept| kept.matches(settings, style)) {
+            self.hint[bucket] = slot;
+            if let Some(kept) = self.recent.get(slot) {
+                return kept.style.clone();
+            }
+        }
+        self.insert_slow(bucket, settings, style)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn insert_slow(&mut self, bucket: usize, settings: u32, style: &TextStyle) -> SharedTextStyle {
+        let shared = SharedTextStyle::new(style.clone());
+        let slot = self.recent.keep_slot(RecentTextStyle {
+            settings,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+            plain: style.plain_key(),
+            style: shared.clone(),
+        });
+        self.hint[bucket] = slot;
+        shared
+    }
+}
 
 // `style` shared with the texts recently composed with an equal one, so a
 // screen of texts in a few styles keeps a few copies, not one a text, and
@@ -123,36 +192,11 @@ pub(crate) type RecentTextStyles = RecentValues<RecentTextStyle, SHARED_TEXT_STY
 // some 300 bytes, which a move would copy at each text composed.
 pub(crate) fn shared_text_style(style: &TextStyle) -> SharedTextStyle {
     let settings = common_settings(&style.span_style);
-    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-    let plain = style.plain_key();
     crate::thread_state::with(|state| {
-        let mut recent = state.recent_text_styles.borrow_mut();
-        if let Some(kept) = recent.find(|kept| {
-            if kept.settings != settings {
-                return false;
-            }
-            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-            if let (Some(a), Some(b)) = (plain, kept.plain) {
-                return a == b;
-            }
-            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-            if plain.is_some() != kept.plain.is_some() {
-                return false;
-            }
-            *kept.style == *style
-        }) {
-            return kept.style.clone();
-        }
-        let style = SharedTextStyle::new(style.clone());
-        recent
-            .keep(RecentTextStyle {
-                settings,
-                #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
-                plain,
-                style,
-            })
-            .style
-            .clone()
+        state
+            .recent_text_styles
+            .borrow_mut()
+            .lookup_or_insert(settings, style)
     })
 }
 

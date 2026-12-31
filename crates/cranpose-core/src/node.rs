@@ -64,6 +64,19 @@ pub trait Node: Any {
             self.insert_child(child);
         }
     }
+    /// Sets `children` on a freshly created parent node whose children were
+    /// created and mounted under it during the same composition pass. Returns
+    /// `true` when the node accepted the children (and `false` when it keeps
+    /// its own children, as a subcompose host does).
+    fn join_made_children(&mut self, children: &[NodeId]) -> bool {
+        if self.keeps_own_children() {
+            return false;
+        }
+        self.update_children(children);
+        self.mark_needs_layout();
+        self.mark_needs_measure();
+        true
+    }
     /// Whether the node adds and drops its children itself, as a
     /// subcomposition host does with its slot hosts: the child sync a
     /// composition pass ends with then leaves its list alone. The default
