@@ -283,8 +283,8 @@ output=$(env CRANPOSE_HOST_LOCK_HELD=shared PATH="$work_dir/fake-bin:$PATH" STEA
     bash "$HERE/steady_ledger.sh" --dir "$work_dir/jobs-run" --base-tar "$work_dir/none.tar" cafe 2>&1) ||
     actual=$?
 check "valgrind jobs run inside a caller's shared hold" 3 "RUN_JOBS mode=--shared held=shared" "$output" "$actual"
-check "an app with atlas labels measures both grid sizes" 3 \
-    "^screen atlas-dense-present screen atlas-labels-present$" \
+check "an app with atlas labels measures every grid size" 3 \
+    "^screen atlas-dense-present screen atlas-labels-present screen atlas-pressure-present$" \
     "$(grep '^screen atlas-' <<< "$output" | sort | xargs)" "$actual"
 
 # Two lanes measure one base at the same time: one of them runs its jobs, the

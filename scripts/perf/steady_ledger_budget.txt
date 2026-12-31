@@ -339,6 +339,8 @@
 # of the 49 by 32 grid on samarch-1. Its short tail must never regrow commands.
 # The 95 by 40 grids fill the retired layout pool. The lower peak saves
 # 964 calls without the offscreen layers and 965 with them on samarch-1.
+# The 129 by 64 grid returns enough buffers to grow the mapping list twice
+# per frame. Both runs on samarch-1 peaked at 24,463 calls after reuse.
 wall-t20         malloc                       2.00       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -707,6 +709,12 @@ atlas-dense-present live                    -0.22       0.00
 atlas-dense-present copied                9237946          0
 atlas-dense-present realloc_bytes            6859          0
 atlas-dense-present peak_malloc           5373.00       6.00
+atlas-pressure-present malloc            24447.75       0.00
+atlas-pressure-present realloc               3.03       0.00
+atlas-pressure-present live                 -0.28       0.00
+atlas-pressure-present copied            24199069          0
+atlas-pressure-present realloc_bytes         9835          0
+atlas-pressure-present peak_malloc       24463.00       0.00
 dashboard        malloc                      22.29       0.05
 dashboard        realloc                      0.30       0.20
 dashboard        live                         0.00       0.00
