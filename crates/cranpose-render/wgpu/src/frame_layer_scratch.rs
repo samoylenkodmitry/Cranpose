@@ -293,14 +293,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .layer_scratch
             .pop()
             .unwrap_or_default();
-        if expected > scratch.drawn.capacity() {
-            scratch.drawn.reserve(expected);
-        }
         if expected > scratch.pending.capacity() {
+            // A full flush moves the pending vector through release_composites
+            // into drawn. Reuse it when the next layer needs the same space.
+            if scratch.drawn.capacity() >= expected {
+                std::mem::swap(&mut scratch.drawn, &mut scratch.pending);
+            }
             scratch.pending.reserve(expected);
-        }
-        if expected > scratch.flush.release_composites.capacity() {
-            scratch.flush.release_composites.reserve(expected);
         }
         scratch
     }

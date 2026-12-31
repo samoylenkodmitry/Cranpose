@@ -36,6 +36,22 @@ to justify the fork; each one is offered upstream.
 
 ## wgpu 31.0.1
 
+The staging belt in `cranpose-wgpu` collects mapped chunks in a reusable
+vector. The old queue allocated a block every 31 returns even when each
+frame needed a single chunk. The callbacks hold the lock only for a push.
+The belt takes the batch before it calls the device.
+
+Core buffers put the mapping callback and its status conversion in one
+box. WebGPU and custom backends use their own callback interfaces.
+
+The queue in `cranpose-wgpu-core` lends its empty list of ready buffers
+to a pending submission. The completed submission returns that list.
+An earlier read keeps its place when the ready list has entries.
+
+The encoder retains one reference for consecutive bindings of the same
+group. Each binding still validates its dynamic offsets. Submission checks
+every distinct group, including a group that a later binding replaced.
+
 Upstream: <https://github.com/gfx-rs/wgpu>, commit
 `c1581b33f57e9fa48a2fa9dcaa2f7d367abd4951` (`wgpu` 31.0.1). The forked
 crates start at 31.0.1. `cranpose-wgpu-hal` carries the catch-up barrier,
@@ -312,9 +328,13 @@ reached two parts that no WebGL page uses.
   of what no WebGL 2 device has (`device/webgl_lacks.rs`): compute shaders,
   indirect draws, timestamps, pipeline statistics, external textures and mesh
   shaders. The compiler decides these checks and drops the code behind them.
-- A command encoder encodes every kind of pass. The end of a compute pass now
-  hands its encoder over, so a page links it when it ends one. An empty
-  compute pass is still no error, and a compute pipeline still is one.
+- The command loop processes every kind of command. A WebGL page links
+  playback of a render bundle when it records one. The same rule covers
+  compute passes, buffer and texture clears, copies from buffers to textures,
+  explicit resource transitions and query results. Each recording entry
+  point supplies its encoder through a typed slot. Trace replay supplies
+  every encoder because it takes commands directly. An empty compute pass
+  remains valid. A compute pipeline still raises an error.
 
 ### GL programs read their shader status only when they fail to link
 

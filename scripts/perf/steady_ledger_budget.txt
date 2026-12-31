@@ -335,6 +335,12 @@
 # article-present.
 # The labels-present rows come from three runs (--repeats 3) on samarch-1
 # on main abf563984; its live spread follows article-present.
+# The atlas-labels-present limits come from the shared and exclusive counts
+# of the 49 by 32 grid on samarch-1. Its short tail must never regrow commands.
+# The 95 by 40 grids fill the retired layout pool. Only the text cache
+# resizes twice in 60 frames. Repeated bindings must not grow a tracker.
+# The 129 by 64 grid returns enough buffers to grow the mapping list twice
+# per frame. The mean includes the layer sort's temporary buffer.
 wall-t20         malloc                       2.00       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -685,6 +691,30 @@ labels-present   live                         0.00       1.20
 labels-present   copied                     178064          7
 labels-present   realloc_bytes                   0          0
 labels-present   peak_malloc               1242.00       1.00
+labels-dense-present malloc               5349.37       0.00
+labels-dense-present realloc                 0.03       0.00
+labels-dense-present live                    0.00       0.00
+labels-dense-present copied                518799          0
+labels-dense-present realloc_bytes           6827          0
+labels-dense-present peak_malloc          5357.00       0.00
+atlas-labels-present malloc                1621.62       0.10
+atlas-labels-present realloc                  0.00       0.00
+atlas-labels-present live                     0.67       0.10
+atlas-labels-present copied                3815731          0
+atlas-labels-present realloc_bytes               0          0
+atlas-labels-present peak_malloc           1664.00       0.00
+atlas-dense-present malloc                5359.55       0.03
+atlas-dense-present realloc                  0.03       0.00
+atlas-dense-present live                    -0.22       0.00
+atlas-dense-present copied                9237946          0
+atlas-dense-present realloc_bytes            6827          0
+atlas-dense-present peak_malloc           5373.00       6.00
+atlas-pressure-present malloc            24448.75       0.00
+atlas-pressure-present realloc               3.03       0.00
+atlas-pressure-present live                 -0.28       0.00
+atlas-pressure-present copied            24199069          0
+atlas-pressure-present realloc_bytes         9835          0
+atlas-pressure-present peak_malloc       24463.00       0.00
 dashboard        malloc                      22.29       0.05
 dashboard        realloc                      0.30       0.20
 dashboard        live                         0.00       0.00

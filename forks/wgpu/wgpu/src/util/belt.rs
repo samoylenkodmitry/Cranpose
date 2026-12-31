@@ -4,10 +4,10 @@ use crate::{
 };
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use concurrent_queue::ConcurrentQueue;
 use core::fmt;
 use wgt::Features;
 
+use super::Mutex;
 use crate::COPY_BUFFER_ALIGNMENT;
 
 #[cfg(send_sync)]
@@ -48,9 +48,8 @@ pub struct StagingBelt {
     /// Chunks that are back from the GPU and ready to be mapped for write and put
     /// into `active_chunks`.
     free_chunks: Vec<Chunk>,
-    /// When closed chunks are mapped again, the map callback sends them here.
-    /// Free chunks are retrieved from this to be put on `self.free_chunks`.
-    queue: Arc<ConcurrentQueue<Chunk>>,
+    // Callbacks can run on other threads. Keep their storage across batches.
+    returned: Arc<Mutex<Vec<Chunk>>>,
     /// Whether the belt has grown since last recall.
     grew_since_recall: bool,
 }
@@ -117,7 +116,7 @@ impl StagingBelt {
             active_chunks: Vec::new(),
             closed_chunks: Vec::new(),
             free_chunks: Vec::new(),
-            queue: Arc::new(ConcurrentQueue::unbounded()),
+            returned: Arc::new(Mutex::new(Vec::new())),
             grew_since_recall: false,
         }
     }
@@ -252,8 +251,9 @@ impl StagingBelt {
     /// further writes) until after [`StagingBelt::recall()`] is called *and* the GPU is done
     /// copying the data from them.
     pub fn finish(&mut self) {
-        for chunk in self.active_chunks.drain(..) {
+        for mut chunk in self.active_chunks.drain(..) {
             chunk.buffer.unmap();
+            chunk.offset = 0;
             self.closed_chunks.push(chunk);
         }
     }
@@ -267,13 +267,13 @@ impl StagingBelt {
         self.receive_chunks();
 
         for chunk in self.closed_chunks.drain(..) {
-            let queue = self.queue.clone();
+            let returned = self.returned.clone();
             chunk
                 .buffer
                 .clone()
                 .slice(..)
                 .map_async(MapMode::Write, move |_| {
-                    let _ = queue.push(chunk);
+                    returned.lock().push(chunk);
                 });
         }
     }
@@ -303,21 +303,16 @@ impl StagingBelt {
         self.receive_chunks();
 
         for chunk in self.closed_chunks.drain(..) {
-            let queue = self.queue.clone();
+            let returned = self.returned.clone();
             let buffer = chunk.buffer.clone();
             encoder.map_buffer_on_submit(&buffer, MapMode::Write, .., move |_| {
-                let _ = queue.push(chunk);
+                returned.lock().push(chunk);
             });
         }
     }
 
-    /// Move all chunks that the GPU is done with (and are now mapped again)
-    /// from `self.queue` to `self.free_chunks`.
     fn receive_chunks(&mut self) {
-        while let Ok(mut chunk) = self.queue.pop() {
-            chunk.offset = 0;
-            self.free_chunks.push(chunk);
-        }
+        self.free_chunks.append(&mut self.returned.lock());
     }
 
     /// Discard all free chunks that have not been used since the last
@@ -346,7 +341,7 @@ impl fmt::Debug for StagingBelt {
             active_chunks,
             closed_chunks,
             free_chunks,
-            queue: _,
+            returned: _,
             grew_since_recall: _,
         } = self;
         f.debug_struct("StagingBelt")

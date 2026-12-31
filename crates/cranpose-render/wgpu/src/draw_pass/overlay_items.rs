@@ -248,15 +248,16 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let glyph_start = scratch.glyph_cmds.len();
         let instance_start = scratch.glyph_instances.plain.len();
         let viewport = &run.viewport;
-        let merge_from = if run.slot.is_none() && viewport.transform.is_identity() {
+        let merge_from = if viewport.transform.is_identity() {
             self.held
-                .front_merge_start(glyph_start)
+                .front_merge_start(glyph_start, run.slot.as_ref())
                 .unwrap_or(glyph_start)
         } else {
             glyph_start
         };
         let mut parts = renderer.draw_parts();
         let mut sink = GlyphCmdSink::with_merge_from(&mut scratch.glyph_cmds, merge_from);
+        sink.slot = run.slot.as_ref();
         let drew_glyphs = parts.text.append_text_glyph_draws(
             (text, geometry),
             (viewport, self.depth),
@@ -265,11 +266,12 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             &mut sink,
             &mut parts.upload,
         );
-        if let Some((xy, wh)) = sink.merged_packed() {
+        let merged = sink.merged_packed();
+        scratch.place_glyphs((instance_start, glyph_start), run);
+        if let Some((xy, wh)) = merged {
             self.held.hold_merged_front_packed(xy, wh);
             return Ok(());
         }
-        scratch.place_glyphs((instance_start, glyph_start), run);
         if drew_glyphs {
             let glyph_end = scratch.glyph_cmds.len();
             if glyph_start < glyph_end {
