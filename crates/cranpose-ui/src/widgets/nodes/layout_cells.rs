@@ -321,6 +321,7 @@ impl LayoutCells {
     // apart, with `placer`, the node whose placement put the node there, so
     // the scene can keep what it drew for the node. Both changes go to the
     // semantics log of `context` too.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn place(
         &self,
         node_id: Option<NodeId>,
@@ -338,6 +339,19 @@ impl LayoutCells {
             }
             return;
         }
+        self.place_existing(current, node_id, position, placer, context);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn place_existing(
+        &self,
+        current: u32,
+        node_id: Option<NodeId>,
+        position: Point,
+        placer: Option<NodeId>,
+        context: &AppContext,
+    ) {
         let was_placed = (current & STATE_PLACED_BIT) != 0;
         // A node the running pass cleared while it was placed changes
         // nothing the scene draws by being placed again, and its clear

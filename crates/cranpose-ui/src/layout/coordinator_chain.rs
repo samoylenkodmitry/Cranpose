@@ -763,6 +763,35 @@ impl CoordinatorChain {
     }
 
     // Notes the outer size, content offset and measured leaf size of a pass,
+    // returning whether any coordinator moved (only needed when outer size stayed
+    // unchanged, since an outer size change already reports geometry change).
+    #[inline]
+    pub(super) fn note_measured_geometry_and_take_moved(
+        &self,
+        prev: (Size, Point),
+        next: (Size, Point),
+        inner_size: Option<Size>,
+    ) -> bool {
+        if !self.state.flag(CHAIN_USES_CHAIN_BIT) {
+            return self.take_moved();
+        }
+        if let CoordinatorNodes::Many(nodes) = &self.nodes {
+            if let (Some(outermost), Some(inner)) = (nodes.first(), inner_size) {
+                self.state.place(&outermost.measured_size, inner);
+            }
+            return self.take_moved();
+        }
+        if let Some(inner) = inner_size
+            && prev.0 != next.0
+        {
+            self.state.store_inner_size_placed(next.0, next.1, inner);
+            return false;
+        }
+        self.note_measured_geometry(prev, next, inner_size);
+        self.take_moved()
+    }
+
+    // Notes the outer size, content offset and measured leaf size of a pass,
     // flagging coordinator movement and spilling asymmetric inner sizes.
     #[inline]
     pub(super) fn note_measured_geometry(

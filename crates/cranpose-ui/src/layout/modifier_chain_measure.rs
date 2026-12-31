@@ -65,7 +65,7 @@ struct MeasuredParent<'a> {
     // The revision of the node's cache as the measure started. `None` for a
     // node with no children.
     start_revision: Option<u32>,
-    direct_flex: Option<DirectFlexMeasureFn>,
+    direct_flex: Option<(DirectFlexMeasureFn, &'a FlexMeasurePolicy)>,
 }
 
 // Whether a measure stands, with its children settled.
@@ -127,15 +127,15 @@ impl Drop for RetryInvalidatedGuard {
 }
 
 #[inline]
-fn direct_flex_measure(
-    runtime_state: &LayoutRuntimeState,
+fn direct_flex_measure<'a>(
+    runtime_state: &'a LayoutRuntimeState,
     chain: &ModifierChainInputs,
-) -> Option<DirectFlexMeasureFn> {
+) -> Option<(DirectFlexMeasureFn, &'a FlexMeasurePolicy)> {
     if chain.window_root || (chain.uses_chain && !runtime_state.coordinator_chain.is_direct()) {
         return None;
     }
-    runtime_state.flex_measure_policy()?;
-    DIRECT_FLEX_MEASURE.get().copied()
+    let flex = runtime_state.flex_measure_policy()?;
+    Some((DIRECT_FLEX_MEASURE.get().copied()?, flex))
 }
 
 // Clears per-pass flags on children if a child measure panics and unwinds
@@ -156,8 +156,8 @@ fn policy_ignores_child_sizes(
 
 impl PassCleanup<'_> {
     #[inline]
-    fn disarm(mut self) {
-        self.0 = ChildStates::EMPTY;
+    fn disarm(self) {
+        std::mem::forget(self);
     }
 }
 
@@ -369,12 +369,13 @@ impl LayoutBuilderState {
             };
         }
         cleanup.disarm();
-        runtime_state.coordinator_chain.note_measured_geometry(
-            prev_geometry,
-            (measurement.size, measurement.content_offset),
-            measurement.inner_size,
-        );
-        let moved_coordinators = runtime_state.take_moved_coordinators();
+        let moved_coordinators = runtime_state
+            .coordinator_chain
+            .note_measured_geometry_and_take_moved(
+                prev_geometry,
+                (measurement.size, measurement.content_offset),
+                measurement.inner_size,
+            );
         let ordinal_one_fills = runtime_state
             .coordinator_chain
             .ordinal_one_fills_node(measurement.size, measurement.content_offset);
@@ -600,8 +601,7 @@ impl LayoutBuilderState {
         carry: ReadIntrinsicsCarry,
         out_hold: &mut MeasuredHold,
     ) -> Option<DirectFlexMeasurement> {
-        let measure_flex = parent.direct_flex?;
-        let flex = parent.runtime_state.flex_measure_policy()?;
+        let (measure_flex, flex) = parent.direct_flex?;
         let start_revision = parent.start_revision?;
         let direct = DirectFlexParent {
             parent_id: parent.node_id,
@@ -672,8 +672,8 @@ impl LayoutBuilderState {
         };
         let leaf = DirectIntrinsicLeaf::Policy {
             policy,
-            child_states: parent.child_states,
-            chain_inputs: chain,
+            child_states: &parent.child_states,
+            chain_inputs: &chain,
             cache: parent.parts.cache(),
             pass: self,
         };

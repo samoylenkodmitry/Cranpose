@@ -626,7 +626,9 @@ impl NodeCache {
     // Writes `measured`, made under `constraints`, over the measurement
     // before.
     fn write(&self, constraints: Constraints, measured: &MeasuredNode, hold: &MeasuredHold) {
-        if let Some(words) = MeasurementWords::of_measured(constraints, measured, hold) {
+        if let (Some(words), _) =
+            MeasurementWords::of_measured_with_alone(constraints, measured, hold, 0)
+        {
             self.words.set(words);
         } else {
             self.write_measured_cold(constraints, measured, hold);
@@ -917,21 +919,19 @@ impl NodeCache {
         ignores_child_sizes: bool,
     ) {
         let bits = self.revision_and_flags.get();
-        let mut hold_bits = if hold.alone() { HOLDS_ALONE_BIT } else { 0 };
+        let (words, mut hold_bits) =
+            MeasurementWords::of_measured_with_alone(constraints, measured, hold, HOLDS_ALONE_BIT);
         if bits & (u32::from(EMPTY_BIT) << FLAGS_SHIFT) == 0 {
             hold_bits |= self.non_empty_hold_bits(bits, constraints, measured.size, hold);
         }
-        let (current_bits, offset_nonzero) =
-            if let Some(words) = MeasurementWords::of_measured(constraints, measured, hold) {
-                self.words.set(words);
-                (bits, false)
-            } else {
-                self.write_measured_cold(constraints, measured, hold);
-                (
-                    self.revision_and_flags.get(),
-                    (measured.offset.x.to_bits() | measured.offset.y.to_bits()) != 0,
-                )
-            };
+        let (current_bits, offset_nonzero) = if let Some(words) = words {
+            self.words.set(words);
+            (bits, false)
+        } else {
+            self.write_measured_cold(constraints, measured, hold);
+            let offset_nonzero = (measured.offset.x.to_bits() | measured.offset.y.to_bits()) != 0;
+            (self.revision_and_flags.get(), offset_nonzero)
+        };
         self.apply_stored_bits(
             current_bits,
             offset_nonzero,

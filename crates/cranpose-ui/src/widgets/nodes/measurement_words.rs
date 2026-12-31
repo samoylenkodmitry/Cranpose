@@ -522,33 +522,48 @@ impl MeasurementWords {
     }
 
     // The words of `measured`, made under `constraints`, that holds for the
-    // constraints of `hold` too: `None` when a part of it has no form here.
+    // constraints of `hold` too, alongside `alone_bit` when `hold` comes from
+    // the node alone: `None` when a part of it has no form here.
     #[inline]
-    pub(super) fn of_measured(
+    pub(super) fn of_measured_with_alone(
         constraints: Constraints,
         measured: &MeasuredNode,
         hold: &MeasuredHold,
-    ) -> Option<Self> {
-        let key = Key::of(constraints)?;
+        alone_bit: u32,
+    ) -> (Option<Self>, u32) {
+        let mut alone = 0;
+        let Some(key) = Key::of(constraints) else {
+            return (None, if hold.alone() { alone_bit } else { 0 });
+        };
         let mut words = Self::of_key(key);
         if !words.see(measured) {
-            return None;
+            return (None, if hold.alone() { alone_bit } else { 0 });
         }
         match hold {
             MeasuredHold::None => {}
-            MeasuredHold::Sized | MeasuredHold::SizedAlone => {
+            MeasuredHold::Sized => {
                 words.contents.insert(Contents::HOLD);
+            }
+            MeasuredHold::SizedAlone => {
+                words.contents.insert(Contents::HOLD);
+                alone = alone_bit;
             }
             MeasuredHold::WidthAtKeyHeightSized => {
                 words.set_hold(AxisForm::SIZED_AT_KEY, AxisForm::SIZED);
             }
-            MeasuredHold::General { hold, .. } => {
+            MeasuredHold::General {
+                hold,
+                alone: is_alone,
+            } => {
+                if *is_alone {
+                    alone = alone_bit;
+                }
                 if !words.hold_for_general(constraints, hold, measured.size) {
-                    return None;
+                    return (None, alone);
                 }
             }
         }
-        Some(words)
+        (Some(words), alone)
     }
 
     #[cold]

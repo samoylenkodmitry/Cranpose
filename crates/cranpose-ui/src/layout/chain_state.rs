@@ -195,6 +195,33 @@ impl ChainState {
     }
 
     #[inline]
+    pub(super) fn store_inner_size_placed(&self, outer: Size, content_offset: Point, inner: Size) {
+        let flags = self.flags.get();
+        if (inner.width.to_bits() | inner.height.to_bits()) == 0 {
+            if (flags & CHAIN_INNER_RARE_BIT) != 0 {
+                self.clear_rare_inner_size();
+            }
+            self.flags.set(
+                (flags & !(CHAIN_INNER_RARE_BIT | CHAIN_MOVED_BIT))
+                    | CHAIN_INNER_ZERO_BIT
+                    | CHAIN_PLACED_BIT,
+            );
+        } else if same_size_bits(symmetric_inner_size(outer, content_offset), inner) {
+            if (flags & CHAIN_INNER_RARE_BIT) != 0 {
+                self.clear_rare_inner_size();
+            }
+            self.flags.set(
+                (flags & !(CHAIN_INNER_RARE_BIT | CHAIN_INNER_ZERO_BIT | CHAIN_MOVED_BIT))
+                    | CHAIN_PLACED_BIT,
+            );
+        } else {
+            self.flags
+                .set((flags & !(CHAIN_INNER_ZERO_BIT | CHAIN_MOVED_BIT)) | CHAIN_PLACED_BIT);
+            self.set_rare_inner_size(inner);
+        }
+    }
+
+    #[inline]
     pub(super) fn store_inner_size(&self, outer: Size, content_offset: Point, inner: Size) {
         if same_size_bits(inner, Size::default()) {
             if self.flag(CHAIN_INNER_RARE_BIT) {

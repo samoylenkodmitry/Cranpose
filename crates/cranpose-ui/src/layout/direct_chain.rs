@@ -90,8 +90,8 @@ impl HeldLinks {
 pub(super) enum DirectIntrinsicLeaf<'a> {
     Policy {
         policy: &'a dyn MeasurePolicy,
-        child_states: ChildStates<'a>,
-        chain_inputs: ModifierChainInputs,
+        child_states: &'a ChildStates<'a>,
+        chain_inputs: &'a ModifierChainInputs,
         cache: &'a NodeCache,
         pass: &'a Rc<LayoutBuilderState>,
     },
@@ -141,8 +141,8 @@ fn enter_intrinsic_link(
                 *carry = ReadIntrinsicsCarry::KeepPrevious;
                 return hit.size;
             }
-            let child_list = ChildMeasurableList::new(child_states, pass, ChildPass::Measure);
-            let measurables = child_list.measurables(&chain_inputs);
+            let child_list = ChildMeasurableList::new(*child_states, pass, ChildPass::Measure);
+            let measurables = child_list.measurables(chain_inputs);
             let resolved = ResolvedIntrinsicLeaf::Policy {
                 policy,
                 measurables,

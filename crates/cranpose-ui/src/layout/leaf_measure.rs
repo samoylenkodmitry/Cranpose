@@ -106,11 +106,9 @@ pub(super) fn try_measure_leaf<'a>(
             let moved = runtime_state
                 .coordinator_chain
                 .note_single_leaf_geometry(prev_geometry, leaf.size);
-            let ordinal_one_fills = runtime_state
-                .coordinator_chain
-                .ordinal_one_fills_node(leaf.size, Point::default());
             drop(runtime_state);
-            (leaf.size, leaf.alignment_lines, moved, ordinal_one_fills)
+            // A single-leaf chain has only ordinal 0, never an ordinal-1 coordinator.
+            (leaf.size, leaf.alignment_lines, moved, false)
         } else if runtime_state.measure_policy.is_zero_when_childless() {
             let hold_demand = parts.cache().hold_demand(constraints);
             let Some((size, inner_size)) = runtime_state
@@ -119,12 +117,13 @@ pub(super) fn try_measure_leaf<'a>(
             else {
                 return Err(runtime_state);
             };
-            runtime_state.coordinator_chain.note_measured_geometry(
-                prev_geometry,
-                (size, Point::default()),
-                inner_size,
-            );
-            let moved = runtime_state.take_moved_coordinators();
+            let moved = runtime_state
+                .coordinator_chain
+                .note_measured_geometry_and_take_moved(
+                    prev_geometry,
+                    (size, Point::default()),
+                    inner_size,
+                );
             let ordinal_one_fills = runtime_state
                 .coordinator_chain
                 .ordinal_one_fills_node(size, Point::default());
