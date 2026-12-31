@@ -42,8 +42,52 @@ impl Composer {
         source: Key,
         skip: usize,
     ) -> Option<crate::slot::FoundNodeRecord> {
+        if !self.core.slot_hosts.has_stacked() {
+            return self.core.slots.peek_node_for_emit(source, skip);
+        }
+        self.peek_node_for_emit_stacked(source, skip)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn peek_node_for_emit_stacked(
+        &self,
+        source: Key,
+        skip: usize,
+    ) -> Option<crate::slot::FoundNodeRecord> {
         self.core.slot_hosts.with_active(&self.core.slots, |host| {
             host.peek_node_for_emit(source, skip)
+        })
+    }
+
+    #[inline]
+    pub(crate) fn record_node_with_parent_in_slots(
+        &self,
+        id: crate::NodeId,
+        generation: u32,
+        parent_id: Option<crate::NodeId>,
+        source: Key,
+    ) -> crate::slot::NodeSlotUpdate {
+        if !self.core.slot_hosts.has_stacked() {
+            return self
+                .core
+                .slots
+                .record_node_with_parent(id, generation, parent_id, source);
+        }
+        self.record_node_with_parent_stacked(id, generation, parent_id, source)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_node_with_parent_stacked(
+        &self,
+        id: crate::NodeId,
+        generation: u32,
+        parent_id: Option<crate::NodeId>,
+        source: Key,
+    ) -> crate::slot::NodeSlotUpdate {
+        self.core.slot_hosts.with_active(&self.core.slots, |host| {
+            host.record_node_with_parent(id, generation, parent_id, source)
         })
     }
 
@@ -213,17 +257,29 @@ impl Composer {
 }
 
 pub(super) struct SlotHostStack {
-    active: std::cell::Cell<bool>,
+    // True only when the top stacked host differs from `ComposerCore::slots`,
+    // so root-host passes avoid borrowing `stack` on every node and group op.
+    active_non_default: std::cell::Cell<bool>,
     stack: std::cell::RefCell<Vec<std::rc::Rc<crate::SlotsHost>>>,
 }
 
 impl SlotHostStack {
-    pub(super) fn new(stack: Vec<std::rc::Rc<crate::SlotsHost>>) -> Self {
-        let active = !stack.is_empty();
+    pub(super) fn new(
+        stack: Vec<std::rc::Rc<crate::SlotsHost>>,
+        default: &std::rc::Rc<crate::SlotsHost>,
+    ) -> Self {
+        let active_non_default = stack
+            .last()
+            .is_some_and(|top| !std::rc::Rc::ptr_eq(top, default));
         Self {
-            active: std::cell::Cell::new(active),
+            active_non_default: std::cell::Cell::new(active_non_default),
             stack: std::cell::RefCell::new(stack),
         }
+    }
+
+    #[inline]
+    pub(super) fn has_stacked(&self) -> bool {
+        self.active_non_default.get()
     }
 
     #[inline]
@@ -233,7 +289,7 @@ impl SlotHostStack {
         f: impl FnOnce(&crate::SlotsHost) -> R,
     ) -> R {
         let hosts;
-        let host: &crate::SlotsHost = if !self.active.get() {
+        let host: &crate::SlotsHost = if !self.active_non_default.get() {
             default
         } else {
             hosts = self.stack.borrow();
@@ -246,7 +302,7 @@ impl SlotHostStack {
         &self,
         default: &std::rc::Rc<crate::SlotsHost>,
     ) -> std::rc::Rc<crate::SlotsHost> {
-        if !self.active.get() {
+        if !self.active_non_default.get() {
             return std::rc::Rc::clone(default);
         }
         self.stack
@@ -259,9 +315,6 @@ impl SlotHostStack {
     #[cold]
     #[inline(never)]
     pub(super) fn find_weak_by_key(&self, key: usize) -> Option<std::rc::Weak<crate::SlotsHost>> {
-        if !self.active.get() {
-            return None;
-        }
         self.stack
             .borrow()
             .iter()
@@ -270,31 +323,43 @@ impl SlotHostStack {
             .map(std::rc::Rc::downgrade)
     }
 
-    pub(super) fn push(&self, host: std::rc::Rc<crate::SlotsHost>) {
+    pub(super) fn push(
+        &self,
+        host: std::rc::Rc<crate::SlotsHost>,
+        default: &std::rc::Rc<crate::SlotsHost>,
+    ) {
         let mut stack = self.stack.borrow_mut();
         if let Some(parent) = stack.last()
             && !std::rc::Rc::ptr_eq(parent, &host)
         {
             parent.note_nested_host(&host);
         }
+        self.active_non_default
+            .set(!std::rc::Rc::ptr_eq(&host, default));
         stack.push(host);
-        self.active.set(true);
     }
 
-    pub(super) fn pop(&self) -> Option<std::rc::Rc<crate::SlotsHost>> {
+    pub(super) fn pop(
+        &self,
+        default: &std::rc::Rc<crate::SlotsHost>,
+    ) -> Option<std::rc::Rc<crate::SlotsHost>> {
         let mut stack = self.stack.borrow_mut();
         let popped = stack.pop();
-        self.active.set(!stack.is_empty());
+        self.active_non_default.set(
+            stack
+                .last()
+                .is_some_and(|top| !std::rc::Rc::ptr_eq(top, default)),
+        );
         popped
     }
 
     pub(super) fn clear_mut(&mut self) {
         self.stack.get_mut().clear();
-        self.active.set(false);
+        self.active_non_default.set(false);
     }
 
     pub(super) fn take_mut(&mut self) -> Vec<std::rc::Rc<crate::SlotsHost>> {
-        self.active.set(false);
+        self.active_non_default.set(false);
         std::mem::take(self.stack.get_mut())
     }
 }

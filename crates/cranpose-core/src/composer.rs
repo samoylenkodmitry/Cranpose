@@ -270,11 +270,12 @@ impl ComposerCore {
         } = spare_composer_stacks();
         parent_stack.restart(root, initial_parent_frame);
         let memory_applier = Rc::clone(&applier).memory_applier_host();
+        let slot_hosts = value_slots::SlotHostStack::new(slot_hosts, &slots);
         Self {
             branch_folds: Rc::clone(&shared_state.branch_folds),
             shared_state,
             slots,
-            slot_hosts: value_slots::SlotHostStack::new(slot_hosts),
+            slot_hosts,
             applier,
             memory_applier,
             runtime,

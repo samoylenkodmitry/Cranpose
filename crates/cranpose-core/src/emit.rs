@@ -483,9 +483,7 @@ impl Composer {
         } else {
             self.finish_unmounted_new_node(emitted, type_name)
         };
-        let recorded = self.with_slot_session_mut(|slots| {
-            slots.record_node_with_parent(id, generation, parent_id, source)
-        });
+        let recorded = self.record_node_with_parent_in_slots(id, generation, parent_id, source);
         match recorded {
             NodeSlotUpdate::Inserted {
                 id: recorded_id,

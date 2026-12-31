@@ -480,6 +480,17 @@ impl SlotWriteSession<'_> {
         {
             return started;
         }
+        self.begin_group_slow(key, restored, parent_node)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn begin_group_slow(
+        &mut self,
+        key: GroupKey,
+        restored: Option<Box<DetachedSubtree>>,
+        parent_node: Option<NodeId>,
+    ) -> GroupStart<ActiveGroupId> {
         self.discard_stale_group_frames();
         let cursor = ChildCursor::new(
             self.state.current_parent_anchor(),
@@ -537,7 +548,8 @@ impl SlotWriteSession<'_> {
             return None;
         }
         let groups_len = self.table.groups.len();
-        let (parent_index, parent_anchor, cursor) = match self.state.group_stack.last() {
+        let (parent_index, parent_anchor, cursor, next_depth) = match self.state.group_stack.last()
+        {
             Some(frame) => {
                 let parent = self.table.groups.get(frame.group_index)?;
                 if parent.anchor != frame.group_anchor {
@@ -548,9 +560,19 @@ impl SlotWriteSession<'_> {
                 if cursor > parent_end {
                     return None;
                 }
-                (Some(frame.group_index), frame.group_anchor, cursor)
+                (
+                    Some(frame.group_index),
+                    frame.group_anchor,
+                    cursor,
+                    parent.checked_next_depth(),
+                )
             }
-            None => (None, AnchorId::INVALID, self.state.root.next_child_index),
+            None => (
+                None,
+                AnchorId::INVALID,
+                self.state.root.next_child_index,
+                Some(0),
+            ),
         };
         let (anchor, group_index, generation, payload_len, node_len, scope, kind) = if cursor
             == groups_len
@@ -558,10 +580,7 @@ impl SlotWriteSession<'_> {
             if !self.table.anchors.can_allocate() {
                 return None;
             }
-            let depth = match parent_index {
-                Some(idx) => self.table.groups[idx].checked_next_depth()?,
-                None => 0,
-            };
+            let depth = next_depth?;
             self.state.consume_group_key(&key);
             let (anchor, insert_index, generation) =
                 self.table
