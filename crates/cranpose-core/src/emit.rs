@@ -1,9 +1,9 @@
 #[cfg(target_arch = "wasm32")]
 use crate::recycled_node::take_once;
 use crate::{
-    Applier, ApplierGuard, ChildPlace, Command, Composer, DirtyBubble, LentChildren, MemoryApplier,
-    MutableState, Node, NodeError, NodeId, OwnedMutableState, ParentAttachMode, PassCommands,
-    RecyclableShell, debug_scope_label, join_made_children, memory_applier::EmittedNode,
+    Applier, ApplierGuard, ChildPlace, Command, Composer, DirtyBubble, MemoryApplier, MutableState,
+    Node, NodeError, NodeId, OwnedMutableState, ParentAttachMode, PassCommands, RecyclableShell,
+    debug_scope_label, join_made_children, memory_applier::EmittedNode,
     recycled_node::emit_recyclable_into_applier, slot::NodeSlotUpdate,
 };
 
@@ -456,12 +456,10 @@ impl Composer {
         source: crate::Key,
         insert_node: impl FnOnce(EmitApplier<'_>, Option<NodeId>) -> (EmittedNode, R),
     ) -> (NodeId, R) {
-        let trace_enabled = log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace);
-        let made_parent = if trace_enabled {
-            None
-        } else {
-            self.core.made_parent.get()
-        };
+        let made_parent =
+            (!log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace))
+                .then(|| self.core.made_parent.get())
+                .flatten();
         let (emitted, result) = {
             let mut applier = self.borrow_applier_fast();
             insert_node(applier.as_emit_applier(), made_parent)
@@ -822,30 +820,26 @@ impl Composer {
     /// Makes the node `id` the parent of the nodes emitted next. Each call needs a matching
     /// `pop_parent`.
     pub fn push_parent(&self, id: NodeId) {
-        let mut parent_stack = self.parent_stack();
-        if parent_stack.try_push_made(id) {
+        if self.parent_stack().try_push_made(id) {
             self.core.made_parent.set(Some(id));
             return;
         }
-        let mut lent = parent_stack.lend_children();
-        drop(parent_stack);
-        self.list_held_children(id, &mut lent);
-        let in_subcompose = !self.core.subcompose_stack.borrow().is_empty();
-        let attach_mode = if in_subcompose || lent.holds_any() {
+        self.push_parent_slow(id);
+    }
+
+    #[inline(never)]
+    fn push_parent_slow(&self, id: NodeId) {
+        let mut lent = self.parent_stack().lend_children();
+        if let Ok(node) = self.borrow_applier().get_ref(id) {
+            node.for_each_child(&mut |child| lent.hold(child));
+        }
+        let attach_mode = if !self.core.subcompose_stack.borrow().is_empty() || lent.holds_any() {
             ParentAttachMode::DeferredSync
         } else {
             ParentAttachMode::ImmediateAppend
         };
         self.parent_stack().push_holding(id, attach_mode, lent);
         self.core.made_parent.set(None);
-    }
-
-    fn list_held_children(&self, id: NodeId, lent: &mut LentChildren) {
-        let applier = self.borrow_applier();
-        let Ok(node) = applier.get_ref(id) else {
-            return;
-        };
-        node.for_each_child(&mut |child| lent.hold(child));
     }
 
     /// Composes nothing under node `id`, which holds children when

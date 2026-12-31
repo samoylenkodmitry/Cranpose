@@ -32,8 +32,14 @@ impl ModalNodes {
     #[inline]
     pub(crate) fn note_mounted(&self, node: NodeId) {
         if self.counting.get() {
-            self.changed.borrow_mut().push(node);
+            self.note_mounted_counting(node);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn note_mounted_counting(&self, node: NodeId) {
+        self.changed.borrow_mut().push(node);
     }
 
     /// [`crate::render_state::AppContext::modal_node_may_be_live`] of the

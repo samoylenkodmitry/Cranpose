@@ -569,7 +569,7 @@ impl ModifierChainHandle {
 
     pub(crate) fn init_fresh_text_node(
         &mut self,
-        text: crate::text::AnnotatedString,
+        text: crate::widgets::StaticText,
         style: crate::text::SharedTextStyle,
         options: crate::text::TextLayoutOptions,
         density_id: u16,
@@ -595,6 +595,7 @@ impl ModifierChainHandle {
         }
         #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
         {
+            let text = text.into_annotated_initial();
             let density = crate::density::density_by_id(density_id);
             if self
                 .chain

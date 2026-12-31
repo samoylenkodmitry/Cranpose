@@ -19,10 +19,12 @@ fn encode_words<E: PlainElement>(element: &E, dst: &mut [u32; PLAIN_WORDS_MAX]) 
     element.to_words(&mut dst[..E::WORDS]);
 }
 
+#[inline]
 fn try_build_fixed_size_nodes(fast: FixedSizeLayout, density: f32) -> Option<CoordinatorNodes> {
+    use cranpose_ui_graphics::float::{at_least, is_finite_positive};
     use cranpose_ui_layout::round_to_grid;
 
-    if !cranpose_ui_graphics::float::is_finite_positive(density) {
+    if !is_finite_positive(density) {
         return None;
     }
     let w_px = round_to_grid(fast.width, density);
@@ -34,7 +36,7 @@ fn try_build_fixed_size_nodes(fast: FixedSizeLayout, density: f32) -> Option<Coo
     if !w_px.is_finite() || !h_px.is_finite() {
         return None;
     }
-    let (w_px, h_px) = (w_px.max(0.0), h_px.max(0.0));
+    let (w_px, h_px) = (at_least(w_px, 0.0), at_least(h_px, 0.0));
     match fast.padding {
         None => {
             // Bounds (0b1111) | ENFORCE_INCOMING (1<<4) | PREPARED (1<<5) |
@@ -66,7 +68,7 @@ fn try_build_fixed_size_nodes(fast: FixedSizeLayout, density: f32) -> Option<Coo
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(in crate::layout) fn try_build_packed_nodes(
-    packed: Packed,
+    packed: &Packed,
     at: PrepareAt,
 ) -> Option<(CoordinatorNodes, Point)> {
     if let Some(fast) = packed.fixed_size_or_padding_layout()
@@ -74,6 +76,14 @@ pub(in crate::layout) fn try_build_packed_nodes(
     {
         return Some((nodes, Point::default()));
     }
+    try_build_packed_nodes_general(packed, at)
+}
+
+#[inline(never)]
+fn try_build_packed_nodes_general(
+    packed: &Packed,
+    at: PrepareAt,
+) -> Option<(CoordinatorNodes, Point)> {
     let mut slots: [(u16, DirectLayoutKind, [u32; PLAIN_WORDS_MAX]); 2] = [
         (0, DirectLayoutKind::Unsupported, [0; PLAIN_WORDS_MAX]),
         (0, DirectLayoutKind::Unsupported, [0; PLAIN_WORDS_MAX]),
@@ -158,7 +168,7 @@ pub(in crate::layout) fn try_build_packed_nodes(
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(in crate::layout) fn collect_packed_layouts(
-    packed: Packed,
+    packed: &Packed,
     at: PrepareAt,
     layouts: &mut SmallVec<[(usize, Found<'_>); 8]>,
     offset_total: &mut Point,

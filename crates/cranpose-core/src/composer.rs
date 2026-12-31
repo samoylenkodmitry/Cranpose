@@ -37,7 +37,7 @@ use movable::GroupEntry;
 pub(crate) use movable::{MovableLookup, PendingMovable, enable_movable_hooks, movable_retain_key};
 use movable_owners::{DroppedMovable, MovableOwners};
 use parent_stack::InitialParentFrame;
-pub(crate) use parent_stack::{LentChildren, ParentAttachMode, ParentStack};
+pub(crate) use parent_stack::{ParentAttachMode, ParentStack};
 use pass::SlotHostPassGuard;
 pub(crate) use runtime_state::ComposerRuntimeState;
 pub(crate) use scope_frame::ScopeFrame;

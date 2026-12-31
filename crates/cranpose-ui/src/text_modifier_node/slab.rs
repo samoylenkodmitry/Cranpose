@@ -115,12 +115,13 @@ mod native {
     impl TextChunk {
         fn new(empty_text: &Arc<RenderString>, empty_style: &SharedTextStyle) -> Rc<Self> {
             TextModifierNode::register_leaf_measure();
+            let caps =
+                NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS;
             let mut slots = Vec::with_capacity(CHUNK_LEN);
             for _ in 0..CHUNK_LEN {
-                slots.push(RefCell::new(TextModifierNode::empty_slot(
-                    empty_text,
-                    empty_style,
-                )));
+                let node = TextModifierNode::empty_slot(empty_text, empty_style);
+                node.node_state().set_capabilities(caps);
+                slots.push(RefCell::new(node));
             }
             let Ok(slots): Result<Box<[RefCell<TextModifierNode>; CHUNK_LEN]>, _> =
                 slots.into_boxed_slice().try_into()
@@ -209,12 +210,17 @@ mod native {
             {
                 let mut node = self.slots[idx].borrow_mut();
                 node.init_in_empty_slot(text, style, options, density_id);
-                node.node_state().set_capabilities(
-                    NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS,
-                );
             }
             let slab = SlabNode::new(Rc::clone(&self) as Rc<dyn SlabChunk>, slot);
             (slab, TextSlabHandle { chunk: self, slot })
+        }
+
+        fn reset_slot(&self, slot: u8) {
+            let mut node = self.slots[usize::from(slot)].borrow_mut();
+            node.reset_to_empty(&self.empty_text, &self.empty_style);
+            node.node_state().set_capabilities(
+                NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS,
+            );
         }
 
         #[inline(never)]
@@ -229,15 +235,11 @@ mod native {
                 if self.self_weak.strong_count() <= 1 {
                     return;
                 }
-                self.slots[usize::from(slot)]
-                    .borrow_mut()
-                    .reset_to_empty(&self.empty_text, &self.empty_style);
+                self.reset_slot(slot);
                 self.free_slots.clear();
                 return;
             }
-            self.slots[usize::from(slot)]
-                .borrow_mut()
-                .reset_to_empty(&self.empty_text, &self.empty_style);
+            self.reset_slot(slot);
             self.free_slots.put(slot);
             if !self.in_partial.get() {
                 let weak = Weak::clone(&self.self_weak);
@@ -393,13 +395,19 @@ mod native {
 
     #[inline]
     pub(crate) fn alloc_slab_text_node_with_handle(
-        text: AnnotatedString,
+        text: crate::widgets::StaticText,
         style: SharedTextStyle,
         options: TextLayoutOptions,
         density_id: u16,
     ) -> (SlabNode, TextSlabHandle) {
-        let (chunk, slot) =
-            crate::thread_state::with(|state| state.text_node_slab.borrow_mut().reserve_slot());
+        let (text, chunk, slot) = crate::thread_state::with(|state| {
+            let text = {
+                let stack = state.app_context_stack.borrow();
+                text.into_annotated_in_initial(stack.last().map(Rc::as_ref))
+            };
+            let (chunk, slot) = state.text_node_slab.borrow_mut().reserve_slot();
+            (text, chunk, slot)
+        });
         chunk.init_slot_with_handle(slot, text, style, options, density_id)
     }
 

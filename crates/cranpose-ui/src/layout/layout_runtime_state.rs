@@ -248,7 +248,7 @@ impl LayoutRuntimeState {
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     pub(crate) fn sync_fresh_packed(
         &mut self,
-        packed: crate::modifier::packed::Packed,
+        packed: &crate::modifier::packed::Packed,
         direction: crate::LayoutDirection,
         revision: u32,
         density_id: u16,

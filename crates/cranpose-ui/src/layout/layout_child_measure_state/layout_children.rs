@@ -292,15 +292,23 @@ impl LayoutChildren {
                 self.write_inline_into_empty(first, Some(second));
                 true
             }
-            _ => {
-                let mut list = Vec::new();
-                if !fill_fresh_made_vec(parent_id, children, nodes, &mut list) {
-                    return false;
-                }
-                self.storage = Storage::EmptyOrMany(Some(Box::new(list)));
-                true
-            }
+            _ => self.fill_fresh_made_many(parent_id, children, nodes),
         }
+    }
+
+    #[inline(never)]
+    fn fill_fresh_made_many(
+        &mut self,
+        parent_id: NodeId,
+        children: &[NodeId],
+        nodes: &mut TypedNodes<'_, LayoutNode>,
+    ) -> bool {
+        let mut list = Vec::new();
+        if !fill_fresh_made_vec(parent_id, children, nodes, &mut list) {
+            return false;
+        }
+        self.storage = Storage::EmptyOrMany(Some(Box::new(list)));
+        true
     }
 
     // Whether the child at `position` is still bound to `child_id` under

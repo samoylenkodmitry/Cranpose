@@ -164,7 +164,7 @@ impl LayoutNode {
                 if !caps.contains(NodeCapabilities::LAYOUT) {
                     state.sync_fresh_empty(revision, density_id)
                 } else {
-                    state.sync_fresh_packed(packed, direction, revision, density_id)
+                    state.sync_fresh_packed(&packed, direction, revision, density_id)
                 }
             });
         }
@@ -179,7 +179,7 @@ impl LayoutNode {
 
     pub(crate) fn fill_fresh_text_node(
         &mut self,
-        text: crate::text::AnnotatedString,
+        text: crate::widgets::StaticText,
         style: crate::text::SharedTextStyle,
         options: crate::text::TextLayoutOptions,
     ) {
@@ -190,10 +190,7 @@ impl LayoutNode {
         self.mark_modifier_slices_dirty();
         #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
         if let Some(handle) = handle {
-            let revision = self
-                .modifier_chain
-                .revision()
-                .map_or(0, std::num::NonZeroU32::get);
+            let revision = std::num::NonZeroU32::MIN.get();
             Self::sync_parts_fresh(&mut self.parts, |state| {
                 state.sync_fresh_text_slab(handle, revision, density_id)
             });

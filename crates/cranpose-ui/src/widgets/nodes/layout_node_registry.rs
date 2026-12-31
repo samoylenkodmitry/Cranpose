@@ -177,11 +177,17 @@ impl LayoutNodeRegistryState {
         {
             self.parents.borrow_mut().insert_held(id.0, encoded);
         } else {
-            self.store_parent(id, Some(parent));
+            self.register_made_plain_overflow(id, parent);
         }
         if self.has_locals.get() {
             self.keep_locals(id, NodeCapabilities::empty(), None);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn register_made_plain_overflow(&self, id: NodeId, parent: NodeId) {
+        self.store_parent(id, Some(parent));
     }
 
     fn unregister(&self, id: NodeId) {
@@ -202,6 +208,8 @@ impl LayoutNodeRegistryState {
     }
 
     // Keeps the modifier locals of node `id` while its chain holds some.
+    #[cold]
+    #[inline(never)]
     fn keep_locals(
         &self,
         id: NodeId,

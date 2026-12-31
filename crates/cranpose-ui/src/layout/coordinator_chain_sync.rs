@@ -82,7 +82,7 @@ impl CoordinatorChain {
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     pub(in crate::layout) fn sync_fresh_packed(
         &mut self,
-        packed: crate::modifier::packed::Packed,
+        packed: &crate::modifier::packed::Packed,
         direction: crate::LayoutDirection,
         revision: u32,
         density_id: u16,
@@ -255,7 +255,7 @@ impl CoordinatorChain {
                 density: crate::density::density_by_id(density_id).density(),
                 direction: chain_handle.layout_direction(),
             };
-            let Some((nodes, offset)) = try_build_packed_nodes(packed, at) else {
+            let Some((nodes, offset)) = try_build_packed_nodes(&packed, at) else {
                 return false;
             };
             self.nodes.replace_empty(nodes);
@@ -341,7 +341,7 @@ impl CoordinatorChain {
         // which a rebuild reads again: a chain holds a few.
         let mut layouts: SmallVec<[(usize, Found<'_>); 8]> = SmallVec::new();
         if let Some(packed) = packed {
-            collect_packed_layouts(packed, at, &mut layouts, &mut inputs.offset);
+            collect_packed_layouts(&packed, at, &mut layouts, &mut inputs.offset);
         } else {
             chain.for_each_forward_matching(NodeCapabilities::LAYOUT, |node_ref| {
                 let Some(index) = node_ref.entry_index() else {

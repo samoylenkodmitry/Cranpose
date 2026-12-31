@@ -131,6 +131,7 @@ fn box_rare_text_options(
     })
 }
 
+#[inline]
 #[expect(
     clippy::cast_possible_truncation,
     reason = "inline max_lines and min_lines are bounds-checked below u8 rare sentinels"

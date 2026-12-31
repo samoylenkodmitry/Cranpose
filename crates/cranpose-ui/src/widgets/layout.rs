@@ -200,21 +200,15 @@ fn compose_layout_node(
     environment: LayoutEnvironment,
     content: &mut dyn FnMut(),
 ) -> NodeId {
+    if modifier.has_provided_locals() {
+        return compose_layout_node_with_locals(modifier, policy, environment, content);
+    }
     // One composer lookup for the node and its children's bracket: each
     // lookup reads a thread-local.
     let id = cranpose_core::with_current_composer(|composer| {
-        let provided = if modifier.has_provided_locals() {
-            modifier.provided_composition_locals()
-        } else {
-            Vec::new()
-        };
         let (id, _) = emit_layout_node(composer, &mut modifier, policy, environment);
         composer.push_parent(id);
-        if provided.is_empty() {
-            content();
-        } else {
-            compose_children_under_locals(composer, id, provided, content);
-        }
+        content();
         composer.pop_parent_typed::<LayoutNode>();
         id
     });
@@ -224,18 +218,66 @@ fn compose_layout_node(
     id
 }
 
+#[cold]
+#[inline(never)]
+fn compose_layout_node_with_locals(
+    mut modifier: Modifier,
+    policy: &dyn PolicyUpdate,
+    environment: LayoutEnvironment,
+    content: &mut dyn FnMut(),
+) -> NodeId {
+    let provided = modifier.provided_composition_locals();
+    cranpose_core::with_current_composer(|composer| {
+        let (id, _) = emit_layout_node(composer, &mut modifier, policy, environment);
+        composer.push_parent(id);
+        if provided.is_empty() {
+            content();
+        } else {
+            compose_children_under_locals(composer, id, provided, content);
+        }
+        composer.pop_parent_typed::<LayoutNode>();
+        id
+    })
+}
+
 // A layout node with no children, compiled once for each kind of modifier.
 #[inline(never)]
 pub(crate) fn compose_empty_layout(
     mut modifier: impl NodeModifier,
     environment: LayoutEnvironment,
 ) -> NodeId {
+    if modifier.has_provided_locals() {
+        return compose_empty_layout_with_locals(modifier, environment);
+    }
     let id = cranpose_core::with_current_composer(|composer| {
-        let provided = if modifier.has_provided_locals() {
-            modifier.provided_locals()
-        } else {
-            Vec::new()
-        };
+        let (id, held) = emit_layout_node(
+            composer,
+            &mut modifier,
+            &crate::layout::policies::EmptyMeasurePolicy,
+            environment,
+        );
+        // A made node has no children to sync. Inside a subcomposition
+        // its empty sync would settle its layout dirt, which its parent's
+        // sync of its new child carries up already.
+        if held != HeldChildren::Made {
+            composer.compose_no_children(id, held == HeldChildren::Some);
+        }
+        id
+    });
+    if modifier.is_trivial_to_drop() {
+        std::mem::forget(modifier);
+    }
+    id
+}
+
+#[cold]
+#[inline(never)]
+fn compose_empty_layout_with_locals(
+    mut modifier: impl NodeModifier,
+    environment: LayoutEnvironment,
+) -> NodeId {
+    let provided = modifier.provided_locals();
+    cranpose_core::with_current_composer(|composer| {
         let (id, held) = emit_layout_node(
             composer,
             &mut modifier,
@@ -243,9 +285,6 @@ pub(crate) fn compose_empty_layout(
             environment,
         );
         if provided.is_empty() {
-            // A made node has no children to sync. Inside a subcomposition
-            // its empty sync would settle its layout dirt, which its parent's
-            // sync of its new child carries up already.
             if held != HeldChildren::Made {
                 composer.compose_no_children(id, held == HeldChildren::Some);
             }
@@ -255,11 +294,7 @@ pub(crate) fn compose_empty_layout(
             composer.pop_parent();
         }
         id
-    });
-    if modifier.is_trivial_to_drop() {
-        std::mem::forget(modifier);
-    }
-    id
+    })
 }
 
 // The steps of emitting a layout node that know its policy's type;
@@ -431,17 +466,29 @@ fn emit_layout_node(
         Emitted::KeptEmpty => HeldChildren::None,
         Emitted::Made => HeldChildren::Made,
         Emitted::MadeReadingLocals => {
-            if let Err(err) = composer.with_node_mut(id, |node: &mut LayoutNode| {
-                modifier.set_on(node);
-                policy.update(node);
-                node.set_environment(&environment);
-            }) {
-                debug_assert!(false, "failed to update Layout node: {err}");
-            }
+            finish_made_reading_locals(composer, id, modifier, policy, environment);
             HeldChildren::Made
         }
     };
     (id, held)
+}
+
+#[cold]
+#[inline(never)]
+fn finish_made_reading_locals(
+    composer: &cranpose_core::Composer,
+    id: NodeId,
+    modifier: &mut dyn NodeModifier,
+    policy: &dyn PolicyUpdate,
+    environment: LayoutEnvironment,
+) {
+    if let Err(err) = composer.with_node_mut(id, |node: &mut LayoutNode| {
+        modifier.set_on(node);
+        policy.update(node);
+        node.set_environment(&environment);
+    }) {
+        debug_assert!(false, "failed to update Layout node: {err}");
+    }
 }
 
 // The children a node holds when its emit returns.
