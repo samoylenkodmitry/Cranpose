@@ -24,6 +24,7 @@ mod short_plain_interner;
 mod test_fonts;
 pub(crate) mod text_frame;
 mod text_key;
+mod text_metrics;
 
 pub use annotated_string::{
     AnnotatedString, LinkAnnotation, LinkKey, RangeStyle, RenderString, SpanBoundaries,
