@@ -104,6 +104,23 @@ fn contents(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
 }
 
 #[test]
+fn canceled_read_reports_an_error_and_allows_the_next_read() {
+    let (device, _queue, lost) = noop_device();
+    let target = patterned(&device);
+    let (sender, result) = std::sync::mpsc::channel();
+    target.slice(..).map_async(wgpu::MapMode::Read, move |mapped| {
+        sender.send(mapped).unwrap();
+    });
+    target.unmap();
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the noop queue finishes");
+    assert!(result.try_recv().expect("canceled read must finish").is_err());
+    assert_eq!(contents(&device, &target), [PATTERN; SIZE as usize]);
+    assert!(!lost.load(Ordering::SeqCst));
+}
+
+#[test]
 fn repeated_uploads_preserve_every_byte_across_both_recall_paths() {
     let (device, queue, lost) = noop_device();
     let target = patterned(&device);
