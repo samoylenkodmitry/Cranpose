@@ -152,6 +152,7 @@ impl FontScaleCurve {
 
     /// A cheap identity for cache keys: two curves that convert identically
     /// share it, and one that does not is overwhelmingly unlikely to.
+    #[inline]
     pub fn fingerprint(self) -> u32 {
         self.fingerprint ^ self.scale.to_bits()
     }
@@ -162,11 +163,12 @@ impl FontScaleCurve {
     /// separately, an exact hit on a knot returns that knot, a size outside the
     /// table scales by the ratio of the nearest end, and everything between two
     /// knots is interpolated.
+    #[inline]
     pub fn sp_to_dp(self, sp: f32) -> f32 {
         if !sp.is_finite() {
             return sp;
         }
-        if self.knots.is_empty() {
+        if std::ptr::eq(self.knots, &NO_KNOTS) || self.knots.is_empty() {
             return sp * self.scale;
         }
         self.sp_to_dp_on_knots(sp)

@@ -18,13 +18,15 @@ impl AlignmentLines {
     }
 
     /// The first drawn text baseline, when this layout provides one.
+    #[inline]
     pub fn first_baseline(self) -> Option<f32> {
-        self.first.is_finite().then_some(self.first)
+        ((self.first.to_bits() << 1) < 0xFF00_0000).then_some(self.first)
     }
 
     /// The last drawn text baseline, when this layout provides one.
+    #[inline]
     pub fn last_baseline(self) -> Option<f32> {
-        self.last.is_finite().then_some(self.last)
+        ((self.last.to_bits() << 1) < 0xFF00_0000).then_some(self.last)
     }
 
     /// Translates specified lines by a child's vertical placement.

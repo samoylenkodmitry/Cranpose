@@ -56,6 +56,7 @@ pub fn ceil_to_px(value: f32, density: f32) -> f32 {
 }
 
 /// [`ceil_to_px`] at a density known to be finite and positive.
+#[inline]
 pub fn ceil_to_grid(value: f32, density: f32) -> f32 {
     if density.to_bits() == UNIT_DENSITY_BITS {
         return whole::ceil(value);
@@ -66,6 +67,11 @@ pub fn ceil_to_grid(value: f32, density: f32) -> f32 {
     // infinite one is; a NaN stays NaN below.
     if scaled >= pixels {
         return value;
+    }
+    // A finite positive power-of-two density scales by an exact exponent shift,
+    // so `(pixels - 1) / density` is strictly below `value`.
+    if (density.to_bits() & 0x007F_FFFF) == 0 {
+        return pixels / density;
     }
     // A length on the grid, `n / density`, scales back to a hair over `n` at
     // most fractional densities; the pixel below still covers it.

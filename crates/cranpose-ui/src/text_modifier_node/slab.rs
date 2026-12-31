@@ -142,7 +142,7 @@ mod native {
         }
 
         #[inline]
-        fn borrow_from_slab(slab: &SlabNode) -> Option<&Self> {
+        pub(crate) fn borrow_from_slab(slab: &SlabNode) -> Option<&Self> {
             let any: &dyn Any = &**slab.chunk();
             any.downcast_ref::<Self>()
         }
@@ -155,11 +155,6 @@ mod native {
         #[inline]
         fn from_slab_node(slab: &SlabNode) -> Option<Rc<Self>> {
             Self::borrow_from_slab(slab)?.upgrade_rc()
-        }
-
-        #[inline]
-        pub(crate) fn borrow_slot_from_slab(slab: &SlabNode) -> Option<Ref<'_, TextModifierNode>> {
-            Some(Self::borrow_from_slab(slab)?.borrow_slot(slab.slot()))
         }
 
         #[inline]
@@ -191,8 +186,16 @@ mod native {
         }
 
         #[inline]
-        fn borrow_slot(&self, slot: u8) -> Ref<'_, TextModifierNode> {
+        pub(crate) fn borrow_slot(&self, slot: u8) -> Ref<'_, TextModifierNode> {
             self.slots[usize::from(slot)].borrow()
+        }
+
+        #[inline]
+        fn try_borrow_slot(
+            &self,
+            slot: u8,
+        ) -> Result<Ref<'_, TextModifierNode>, std::cell::BorrowError> {
+            self.slots[usize::from(slot)].try_borrow()
         }
 
         #[inline]
@@ -459,6 +462,13 @@ mod native {
         pub(crate) fn borrow_node(&self) -> Ref<'_, TextModifierNode> {
             self.chunk.borrow_slot(self.slot)
         }
+
+        #[inline]
+        pub(crate) fn try_borrow_node(
+            &self,
+        ) -> Result<Ref<'_, TextModifierNode>, std::cell::BorrowError> {
+            self.chunk.try_borrow_slot(self.slot)
+        }
     }
 
     impl Clone for TextSlabHandle {
@@ -506,8 +516,13 @@ mod without_slab {
 
     impl TextChunk {
         #[inline]
-        pub(crate) fn borrow_slot_from_slab(_slab: &SlabNode) -> Option<Ref<'_, TextModifierNode>> {
+        pub(crate) fn borrow_from_slab(_slab: &SlabNode) -> Option<&Self> {
             None
+        }
+
+        #[inline]
+        pub(crate) fn borrow_slot(&self, _slot: u8) -> Ref<'_, TextModifierNode> {
+            match self.0 {}
         }
     }
 
@@ -531,6 +546,13 @@ mod without_slab {
 
         #[inline]
         pub(crate) fn borrow_node(&self) -> Ref<'_, TextModifierNode> {
+            match self.0 {}
+        }
+
+        #[inline]
+        pub(crate) fn try_borrow_node(
+            &self,
+        ) -> Result<Ref<'_, TextModifierNode>, std::cell::BorrowError> {
             match self.0 {}
         }
     }

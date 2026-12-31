@@ -119,12 +119,14 @@ impl LayoutParts {
     pub(crate) fn mark_modifier_and_parent_data_dirty(&self) {
         self.cache.mark_modifier_dirty();
         self.record.mark_parent_data_dirty();
+        self.layout_state.clear_ordinal_one_fills_node();
     }
 
     #[inline]
     pub(crate) fn mark_all_sync_dirty(&self) {
         self.cache.mark_all_sync_dirty();
         self.record.mark_parent_data_dirty();
+        self.layout_state.clear_ordinal_one_fills_node();
     }
 
     #[inline]
@@ -172,6 +174,16 @@ impl LayoutParts {
     #[inline]
     pub(crate) fn held_size_and_hold(&self) -> Option<(Size, ConstraintsHold)> {
         self.cache.held_size_and_hold(self.layout_state.size())
+    }
+
+    #[inline]
+    pub(crate) fn held_max_ranges(
+        &self,
+    ) -> Option<(
+        cranpose_ui_layout::BoundRange,
+        cranpose_ui_layout::BoundRange,
+    )> {
+        self.cache.held_max_ranges(self.layout_state.size())
     }
 
     pub(crate) fn forget_held_constraints(&self) -> bool {
@@ -223,7 +235,16 @@ impl LayoutParts {
     // Where the last measure placed the coordinator `ordinal` of a node of
     // `node_size`, as `CoordinatorRect` names it; `None` before layout placed
     // it.
+    #[inline]
     pub(crate) fn placed_coordinator_rect(&self, ordinal: usize, node_size: Size) -> Option<Rect> {
+        if ordinal == 1 && self.layout_state.ordinal_one_fills_size(node_size) {
+            return Some(Rect::from_size(node_size));
+        }
+        self.placed_coordinator_rect_slow(ordinal, node_size)
+    }
+
+    #[inline(never)]
+    fn placed_coordinator_rect_slow(&self, ordinal: usize, node_size: Size) -> Option<Rect> {
         self.runtime_state
             .borrow()
             .placed_coordinator_rect(ordinal, node_size, || self.layout_state.content_offset())

@@ -180,6 +180,19 @@ impl AppContext {
         self.state.layout_invalidated.set(true);
         self.state.render_invalidated.set(true);
     }
+
+    #[inline]
+    pub(crate) fn text_layout_stamp(&self) -> u32 {
+        self.state.text_stamp.get()
+    }
+
+    #[inline]
+    pub(crate) fn host_density_and_curve(&self) -> (f32, crate::font_scale::FontScaleCurve) {
+        (
+            f32::from_bits(self.state.density_bits.get()),
+            self.state.font_scale.get(),
+        )
+    }
 }
 
 pub(super) fn normalize_density(density: f32) -> f32 {
@@ -312,10 +325,14 @@ pub(crate) fn text_layout_stamp() -> u32 {
     crate::thread_state::cells(|cells| {
         (cells.active_app_context_id.get() != 0).then(|| cells.active_text_stamp.get())
     })
-    .unwrap_or_else(|| {
-        let context = require_current_app_context("text layout stamp access");
-        context.state.text_stamp.get()
-    })
+    .unwrap_or_else(text_layout_stamp_slow)
+}
+
+#[cold]
+#[inline(never)]
+fn text_layout_stamp_slow() -> u32 {
+    let context = require_current_app_context("text layout stamp access");
+    context.state.text_stamp.get()
 }
 
 pub(crate) fn with_text_service_and_host_density<R>(
@@ -323,11 +340,7 @@ pub(crate) fn with_text_service_and_host_density<R>(
 ) -> R {
     let context = require_current_app_context("text service access");
     context.text.pay_owed_pass();
-    let density = (
-        f32::from_bits(context.state.density_bits.get()),
-        context.state.font_scale.get(),
-    );
-    f(&context.text, density)
+    f(&context.text, context.host_density_and_curve())
 }
 
 /// A size in scale-independent pixels, in dp, through the running app's curve.

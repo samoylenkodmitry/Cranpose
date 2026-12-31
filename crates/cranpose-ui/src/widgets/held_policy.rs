@@ -114,6 +114,14 @@ impl StoredMeasurePolicy {
     }
 
     #[inline]
+    pub(crate) fn is_zero_when_childless(&self) -> bool {
+        matches!(
+            self.0.as_deref(),
+            None | Some(PolicySlot::Box(_) | PolicySlot::Flex(_))
+        )
+    }
+
+    #[inline]
     pub(crate) fn as_flex(&self) -> Option<&FlexMeasurePolicy> {
         match self.0.as_deref() {
             Some(PolicySlot::Flex(policy)) => Some(policy),

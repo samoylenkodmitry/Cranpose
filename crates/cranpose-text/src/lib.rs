@@ -152,7 +152,7 @@ pub use style::{
 };
 pub use synthesized_style::SynthesizedStyle;
 pub use text_layout::{CaretDirection, GlyphRun, PlainGlyphRun, PositionedGlyph, TextLayout};
-pub use text_layout_body::{CachedBody, TextLayoutBody};
+pub use text_layout_body::{CachedBody, CompactLayoutSummary, TextLayoutBody};
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub use text_layouter::ShortPlainAsciiRequest;
 pub use text_layouter::TextLayouter;

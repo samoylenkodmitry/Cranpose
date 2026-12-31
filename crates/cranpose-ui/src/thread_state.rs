@@ -28,6 +28,7 @@ type IconPaths = Vec<(&'static str, Option<Rc<VectorPath>>)>;
 
 pub(crate) struct ThreadCells {
     pub(crate) current_draw_node: Cell<Option<NodeId>>,
+    pub(crate) has_selection_registrar: Cell<bool>,
     pub(crate) retrying_invalidated_layout: Cell<Option<NodeId>>,
     pub(crate) next_app_context_id: Cell<NonZeroU16>,
     pub(crate) keyboard_focus_visible: Cell<bool>,
@@ -59,8 +60,6 @@ pub(crate) struct ThreadCells {
     pub(crate) cached_layout_env_stack_id: Cell<u64>,
     pub(crate) cached_layout_env_static_epoch: Cell<u64>,
     pub(crate) cached_layout_env: Cell<crate::widgets::layout::LayoutEnvironment>,
-    pub(crate) direct_flex_measure:
-        Cell<Option<crate::layout::modifier_chain_measure::DirectFlexMeasureFn>>,
 }
 
 const _: () = assert!(!std::mem::needs_drop::<ThreadCells>());
@@ -69,6 +68,7 @@ impl ThreadCells {
     const fn new() -> Self {
         Self {
             current_draw_node: Cell::new(None),
+            has_selection_registrar: Cell::new(false),
             retrying_invalidated_layout: Cell::new(None),
             next_app_context_id: Cell::new(NonZeroU16::MIN),
             keyboard_focus_visible: Cell::new(false),
@@ -96,7 +96,6 @@ impl ThreadCells {
             cached_layout_env_stack_id: Cell::new(u64::MAX),
             cached_layout_env_static_epoch: Cell::new(0),
             cached_layout_env: Cell::new(crate::widgets::layout::LayoutEnvironment::DEFAULT),
-            direct_flex_measure: Cell::new(None),
         }
     }
 }

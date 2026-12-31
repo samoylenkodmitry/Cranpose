@@ -5,6 +5,7 @@ use cranpose_foundation::{
     Constraints, Measurable, ModifierNodeContext, NodeCapabilities, PlainElement, PlainIntrinsic,
     PlainLayout, PlainLayoutFns, PrepareAt, Size,
 };
+use cranpose_ui_graphics::float::at_least;
 
 use crate::modifier::EdgeInsets;
 
@@ -48,10 +49,10 @@ impl PaddingElement {
         let horizontal_padding = padding.horizontal_sum();
         let vertical_padding = padding.vertical_sum();
         Constraints {
-            min_width: (constraints.min_width - horizontal_padding).max(0.0),
-            max_width: (constraints.max_width - horizontal_padding).max(0.0),
-            min_height: (constraints.min_height - vertical_padding).max(0.0),
-            max_height: (constraints.max_height - vertical_padding).max(0.0),
+            min_width: at_least(constraints.min_width - horizontal_padding, 0.0),
+            max_width: at_least(constraints.max_width - horizontal_padding, 0.0),
+            min_height: at_least(constraints.min_height - vertical_padding, 0.0),
+            max_height: at_least(constraints.max_height - vertical_padding, 0.0),
         }
     }
 
