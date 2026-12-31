@@ -10,7 +10,8 @@ use crate::{
     layout::{
         ModifierChainInputs,
         chain_state::{
-            CHAIN_ALL_DIRECT_BIT, CHAIN_HAS_OFFSET_BIT, CHAIN_MOVED_BIT, REVISION_OVERFLOW,
+            CHAIN_ALL_DIRECT_BIT, CHAIN_HAS_OFFSET_BIT, CHAIN_MOVED_BIT, CHAIN_USES_CHAIN_BIT,
+            REVISION_OVERFLOW,
         },
         coordinator_node::{
             CoordinatorNodes, Found, collect_packed_layouts, sync_single_slab,
@@ -50,11 +51,8 @@ impl CoordinatorChain {
         }
         self.nodes
             .replace_empty(CoordinatorNodes::OneTextSlab(handle));
-        self.state.set_fresh_synced(
-            revision,
-            density_id,
-            crate::layout::chain_state::CHAIN_USES_CHAIN_BIT,
-        );
+        self.state
+            .set_fresh_synced(revision, density_id, CHAIN_USES_CHAIN_BIT);
         true
     }
 
@@ -74,20 +72,10 @@ impl CoordinatorChain {
             density: crate::density::density_by_id(density_id).density(),
             direction,
         };
-        let Some((nodes, _offset)) = try_build_packed_nodes(packed, at) else {
+        let Some((extra_flags, _offset)) = try_build_packed_nodes(&mut self.nodes, packed, at)
+        else {
             return false;
         };
-        let mut extra_flags = 0u8;
-        if !nodes.is_empty() {
-            extra_flags |= crate::layout::chain_state::CHAIN_USES_CHAIN_BIT;
-        }
-        if nodes.all_direct() {
-            extra_flags |= CHAIN_ALL_DIRECT_BIT;
-        }
-        if nodes.has_offset() {
-            extra_flags |= CHAIN_HAS_OFFSET_BIT;
-        }
-        self.nodes.replace_empty(nodes);
         self.state
             .set_fresh_synced(revision, density_id, extra_flags);
         true
@@ -244,13 +232,13 @@ impl CoordinatorChain {
                 density: crate::density::density_by_id(density_id).density(),
                 direction: chain_handle.layout_direction(),
             };
-            let Some((nodes, offset)) = try_build_packed_nodes(&packed, at) else {
+            let Some((extra_flags, offset)) = try_build_packed_nodes(&mut self.nodes, &packed, at)
+            else {
                 return false;
             };
-            self.nodes.replace_empty(nodes);
             self.state.trailing_pass_through = 0;
             inputs.offset = offset;
-            inputs.uses_chain = !self.nodes.is_empty();
+            inputs.uses_chain = (extra_flags & CHAIN_USES_CHAIN_BIT) != 0;
             self.sync_node_flags();
             return true;
         }

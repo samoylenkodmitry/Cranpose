@@ -844,6 +844,7 @@ impl LayoutNode {
             .set_content_offset(self.id.get(), offset);
     }
 
+    #[inline]
     fn note_semantics_layout_change(&self) {
         self.parts
             .layout_state()

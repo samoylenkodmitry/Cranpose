@@ -617,7 +617,15 @@ fn is_fresh_plain_child(node: &LayoutNode) -> bool {
     !node.has_rare_modifier_state() && node.layout_parts().record().is_unbound_fresh()
 }
 
-#[inline]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+#[cfg_attr(target_arch = "wasm32", inline)]
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    expect(
+        clippy::inline_always,
+        reason = "inlines 4-line child bind into two-child fill_fresh_made hot path"
+    )
+)]
 fn bind_fresh_child_node(
     parent_id: NodeId,
     child_id: NodeId,

@@ -452,18 +452,26 @@ impl LayoutChildMeasureState {
 impl LayoutParts {
     // Binds a freshly created, unbound layout child with no parent data
     // directly under `holder` during `join_made_children`.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[cfg_attr(target_arch = "wasm32", inline)]
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        expect(
+            clippy::inline_always,
+            reason = "inlines 3-write child record bind into bind_fresh_child_node"
+        )
+    )]
     pub(super) fn bind_fresh_layout_child(&self, child_id: NodeId, holder: NodeId) {
         let record = self.record();
         debug_assert!(
             record.is_unbound_fresh(),
             "bind_fresh_layout_child requires an unbound fresh child record"
         );
-        record.holder.set(Some(holder));
-        record.node_id.set(Some(child_id));
+        record.holder.set_some(holder);
+        record.node_id.set_some(child_id);
         record
             .revision_and_flags
-            .set(FLAG_LAYOUT_NODE | (self.cache().revision() & REVISION_MASK));
+            .set(FLAG_LAYOUT_NODE | self.cache().revision());
     }
 
     #[inline]

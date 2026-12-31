@@ -532,24 +532,21 @@ impl MemoryApplier {
 
     /// Mutably borrows the live node `id` directly as `N`, skipping trait-object downcasting when
     /// `N` is stored in a typed slab.
-    #[inline(never)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn typed_mut<N: Node + 'static>(&mut self, id: NodeId) -> Option<&mut N> {
-        if let Some(slot) = self.state.stable_index.low_slot(id) {
-            if let Some(index) = slot.primary_index() {
-                return self
-                    .state
-                    .slabs
-                    .primary_any_mut()
-                    .downcast_mut::<TypedSlab<N>>()?
-                    .slot_mut(index);
-            }
-            if self.state.slabs.has_slab(slot.slab_byte()) {
-                return self
-                    .state
-                    .slabs
-                    .slab_mut::<N>(slot.slab_byte())?
-                    .slot_mut(slot.index());
-            }
+        if let Some(index) = self
+            .state
+            .stable_index
+            .low_slot(id)
+            .and_then(DenseSlot::primary_index)
+        {
+            return self
+                .state
+                .slabs
+                .primary_any_mut()
+                .downcast_mut::<TypedSlab<N>>()?
+                .slot_mut(index);
         }
         self.typed_mut_slow::<N>(id)
     }
