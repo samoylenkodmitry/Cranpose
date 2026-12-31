@@ -7,6 +7,9 @@
 #[path = "support/display_test.rs"]
 mod display_test;
 #[cfg(target_os = "linux")]
+#[path = "support/x11_pointer.rs"]
+mod x11_pointer;
+#[cfg(target_os = "linux")]
 #[path = "support/x11_probe.rs"]
 mod x11_probe;
 
@@ -23,7 +26,7 @@ mod linux {
         fmt::Display,
         sync::atomic::{AtomicU32, Ordering},
         thread,
-        time::{Duration, Instant},
+        time::Duration,
     };
 
     use cranpose::{
@@ -38,12 +41,14 @@ mod linux {
                 BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, MOTION_NOTIFY_EVENT,
                 QUERY_POINTER_REQUEST, Window,
             },
-            xtest::ConnectionExt as _,
         },
         rust_connection::RustConnection,
     };
 
-    use super::x11_probe::{self, CloseOnDrop, POLL_STEP, TIMEOUT};
+    use super::{
+        x11_pointer::{failed, fake, wait_until},
+        x11_probe::{self, CloseOnDrop},
+    };
 
     const TITLE: &str = "x11-held-button";
     const QUERY_POINTER_BYTES: usize = 8;
@@ -54,28 +59,6 @@ mod linux {
 
     static FRAMES: AtomicU32 = AtomicU32::new(0);
     static CLICKS: AtomicU32 = AtomicU32::new(0);
-
-    fn failed(what: &str) -> impl Fn(&dyn Display) -> String {
-        move |error| format!("{what}: {error}")
-    }
-
-    fn wait_until(what: &str, holds: impl Fn() -> bool) -> Result<(), String> {
-        let deadline = Instant::now() + TIMEOUT;
-        while !holds() {
-            if Instant::now() >= deadline {
-                return Err(format!("timed out: {what}"));
-            }
-            x11_probe::pause(POLL_STEP);
-        }
-        Ok(())
-    }
-
-    fn fake(conn: &RustConnection, root: Window, event: u8, at: (i16, i16)) -> Result<(), String> {
-        let button = u8::from(event != MOTION_NOTIFY_EVENT);
-        conn.xtest_fake_input(event, button, x11rb::CURRENT_TIME, root, at.0, at.1, 0)
-            .map_err(|e| failed("xtest")(&e))?;
-        conn.flush().map_err(|e| failed("flush")(&e))
-    }
 
     // How often the clients of the X server ask for the pointer in `WATCHED`.
     fn pointer_questions(conn: &RustConnection) -> Result<usize, String> {

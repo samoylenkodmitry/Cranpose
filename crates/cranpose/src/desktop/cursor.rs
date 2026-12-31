@@ -76,7 +76,7 @@ fn reuse_under(_window: &dyn Window) -> Reuse {
 }
 
 /// What the platform under `window` does to a custom cursor image by itself.
-fn cursor_surface(window: &dyn Window) -> crate::cursor_scale::CursorSurface {
+fn cursor_surface(density: f64) -> crate::cursor_scale::CursorSurface {
     #[cfg(target_os = "macos")]
     let (pointer_scale, image_in_points) = (super::macos_cursor::pointer_scale(), true);
     #[cfg(target_os = "windows")]
@@ -88,7 +88,7 @@ fn cursor_surface(window: &dyn Window) -> crate::cursor_scale::CursorSurface {
     );
     crate::cursor_scale::CursorSurface {
         pointer_scale,
-        density: window.scale_factor(),
+        density,
         image_in_points,
         // Only macOS enlarges an app's own cursor images; the others show
         // them pixel for pixel.
@@ -133,12 +133,13 @@ impl DesktopCursors {
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         window: &Arc<dyn Window>,
+        scale_factor: f64,
         icon: &PointerIcon,
     ) {
         let id = window.id();
         let factor = match icon {
             PointerIcon::Custom(_) => {
-                crate::cursor_scale::image_scale(self.size, cursor_surface(window.as_ref()))
+                crate::cursor_scale::image_scale(self.size, cursor_surface(scale_factor))
             }
             PointerIcon::System(_) => 1.0,
         };

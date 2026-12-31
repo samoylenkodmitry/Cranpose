@@ -115,7 +115,7 @@ pub(super) fn seed_theme_from_probe_with(
     {
         return;
     }
-    if probe.source() == OptionsSource::System
+    if probe.source() != OptionsSource::EnvironmentOnly
         && let Some(outcome) = probe.wait_ready(THEME_PROBE_WAIT)
     {
         if let Some(theme) = outcome.theme {
@@ -187,6 +187,7 @@ impl App {
     pub(super) fn init_primary_accessibility(
         &mut self,
         _window: &dyn Window,
+        _scale_factor: f64,
         app: &mut AppShell<WgpuRenderer>,
         probe: OptionsProbe,
     ) -> Option<DesktopAccessibilityBridge> {
@@ -200,8 +201,12 @@ impl App {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let mut accessibility =
-                DesktopAccessibilityBridge::new(_window, self.event_proxy.clone(), probe);
+            let mut accessibility = DesktopAccessibilityBridge::new(
+                _window,
+                _scale_factor,
+                self.event_proxy.clone(),
+                probe,
+            );
             accessibility.sync(app);
             Some(accessibility)
         }
@@ -218,19 +223,24 @@ impl App {
         if self.post_frame0 == PostFrame0::Done {
             return;
         }
-        let (Some(window), Some(app)) = (self.window.as_ref(), self.app.as_mut()) else {
+        let (Some(window), Some(platform), Some(app)) = (
+            self.window.as_ref(),
+            self.platform.as_ref(),
+            self.app.as_mut(),
+        ) else {
             return;
         };
         self.post_frame0 = PostFrame0::Done;
         app.set_screen_origin(native_window_surface_origin(
             &self.native_window_platform_probe,
             window,
+            platform.scale_factor(),
         ));
         crate::gpu_memory_budget::refresh(app.renderer());
         #[cfg(target_os = "linux")]
         {
             if self.accessibility.is_none() {
-                let source = Self::options_source(&self.robot);
+                let source = Self::options_source(&self.robot, self.desktop_options);
                 let probe = crate::desktop::accessibility::take_options_probe(
                     &mut self.options_probe,
                     &self.event_proxy,
@@ -238,6 +248,7 @@ impl App {
                 );
                 let mut bridge = DesktopAccessibilityBridge::new(
                     window.as_ref(),
+                    platform.scale_factor(),
                     self.event_proxy.clone(),
                     probe,
                 );
@@ -260,11 +271,12 @@ impl App {
         app: &mut AppShell<WgpuRenderer>,
     ) {
         if self.post_frame0 == PostFrame0::Pending
-            && let Some(window) = self.window.as_ref()
+            && let (Some(window), Some(platform)) = (&self.window, &self.platform)
         {
             app.set_screen_origin(native_window_surface_origin(
                 &self.native_window_platform_probe,
                 window,
+                platform.scale_factor(),
             ));
         }
     }

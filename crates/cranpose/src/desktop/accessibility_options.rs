@@ -36,6 +36,12 @@ const SWITCH_VARS: [(&str, SwitchField); 4] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OptionsSource {
     System,
+    // The window's scale holds the desktop's text scale.
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "desktop-x11")),
+        allow(dead_code, reason = "only an X11 window's scale holds the text scale")
+    )]
+    SystemWithoutTextScale,
     EnvironmentOnly,
 }
 
@@ -80,6 +86,9 @@ impl OptionsProbe {
             .name("cranpose-accessibility-options".to_string())
             .spawn(move || {
                 let mut outcome = system_probe();
+                if source == OptionsSource::SystemWithoutTextScale {
+                    outcome.options.font_scale = AccessibilityOptions::default().font_scale;
+                }
                 outcome.options = with_environment(outcome.options);
                 let (lock, ready_cv) = &*filled;
                 if let Ok(mut guard) = lock.lock() {
