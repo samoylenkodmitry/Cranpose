@@ -11,16 +11,10 @@ use cranpose_services::{
 };
 use dispatch2::DispatchQueue;
 use objc2::runtime::Bool;
-#[cfg(target_os = "ios")]
-use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject};
 use objc2_avf_audio::{
     AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayAndRecord,
     AVAudioSessionModeDefault, AVAudioSessionRecordPermission,
 };
-#[cfg(target_os = "ios")]
-use objc2_foundation::{NSDictionary, NSString, NSURL};
-#[cfg(target_os = "ios")]
-use objc2_ui_kit::{UIApplication, UIApplicationOpenSettingsURLString};
 
 use super::audio_session;
 use crate::capabilities::Backend;
@@ -64,28 +58,10 @@ impl MicrophoneAccess for AppleMicrophone {
     /// that an app can open.
     fn open_settings(&self) {
         #[cfg(target_os = "ios")]
-        let open = || {
-            let Some(mtm) = MainThreadMarker::new() else {
-                return;
-            };
-            // SAFETY: the constant is UIKit's own string for this app's settings.
-            let Some(url) = NSURL::URLWithString(unsafe { UIApplicationOpenSettingsURLString })
-            else {
-                return;
-            };
-            let options: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
-            // SAFETY: opening a URL on the main thread with no completion handler.
-            unsafe {
-                UIApplication::sharedApplication(mtm)
-                    .openURL_options_completionHandler(&url, &options, None);
-            }
-        };
-        #[cfg(target_os = "ios")]
-        if MainThreadMarker::new().is_some() {
-            open();
-        } else {
-            DispatchQueue::main().exec_async(open);
-        }
+        crate::ios::uri_handler::open_settings(|| {
+            // SAFETY: UIKit supplies this constant for the life of the process.
+            unsafe { objc2_ui_kit::UIApplicationOpenSettingsURLString }
+        });
     }
 
     fn prepare_recording(&self) -> Result<(), String> {

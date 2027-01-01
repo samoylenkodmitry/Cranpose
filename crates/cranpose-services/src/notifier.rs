@@ -97,6 +97,16 @@ pub trait Notifier: Send + Sync {
     /// than once). Android asks only while the app has an activity: a process
     /// that the system started for a service posts, and cannot ask.
     fn request_permission(&self);
+    /// Whether the host offers a shortcut to this app's notification preferences.
+    fn supports_settings(&self) -> bool {
+        false
+    }
+    /// Opens system notification preferences after a user action. A successful
+    /// handoff does not grant permission. Observe [`rememberNotificationsAllowed`]
+    /// for the decision when the app resumes.
+    fn open_settings(&self) -> bool {
+        false
+    }
     /// Whether a notification posted now may reach the person: `false` until
     /// they allow it where the system asks them, and where the platform has no
     /// notifications. A desktop system asks nobody, so the answer there is
@@ -185,6 +195,14 @@ impl Notifier for PlatformNotifier {
 
     fn request_permission(&self) {
         registered_notifier().request_permission();
+    }
+
+    fn supports_settings(&self) -> bool {
+        registered_notifier().supports_settings()
+    }
+
+    fn open_settings(&self) -> bool {
+        registered_notifier().open_settings()
     }
 
     fn allowed(&self) -> bool {

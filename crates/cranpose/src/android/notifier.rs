@@ -1,6 +1,6 @@
 //! Notifications on Android, through `CranposeNotifications`. They work from
 //! the application context, so a process that the system started for a service
-//! posts them too. Only the question for the permission needs an activity.
+//! posts them too. Permission prompts and settings shortcuts require an activity.
 
 use std::sync::Arc;
 
@@ -10,7 +10,9 @@ use cranpose_services::{
 };
 use jni::{jni_sig, jni_str, objects::JValue};
 
-use super::jni::{AndroidContext, CachedClass, map_jni_error, with_android_activity_env};
+use super::jni::{
+    AndroidContext, CachedClass, call_cranpose_class, map_jni_error, with_android_activity_env,
+};
 
 static NOTIFICATIONS_CLASS: CachedClass =
     CachedClass::new("dev/cranpose/android/CranposeNotifications");
@@ -59,6 +61,29 @@ impl Notifier for AndroidNotifier {
         if let Err(error) = asked {
             log::warn!("the notification permission was not asked for: {error}");
         }
+    }
+
+    fn supports_settings(&self) -> bool {
+        self.activity.is_some()
+    }
+
+    fn open_settings(&self) -> bool {
+        let Some(app) = &self.activity else {
+            return false;
+        };
+        call_cranpose_class(app, &NOTIFICATIONS_CLASS, |env, activity, class| {
+            env.call_static_method(
+                class,
+                jni_str!("openSettings"),
+                jni_sig!("(Landroid/app/Activity;)Z"),
+                &[JValue::Object(activity)],
+            )?
+            .z()
+        })
+        .unwrap_or_else(|error| {
+            log::warn!("notification settings unavailable: {error}");
+            false
+        })
     }
 
     fn allowed(&self) -> bool {
