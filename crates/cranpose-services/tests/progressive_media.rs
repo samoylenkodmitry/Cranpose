@@ -473,3 +473,38 @@ fn a_cache_that_is_cleared_while_parts_arrive_gives_no_wrong_bytes() {
         cache.clear();
     }
 }
+
+#[test]
+fn an_outstanding_save_cannot_keep_a_closed_player_requesting_parts() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let cache = cache(directory.path());
+    let size = 128 * PART;
+    let player = cache.open_media(FILM, size, PART);
+    let other = cache.open_media(FILM, size, PART);
+    let mut network = Network::of(&player);
+    assert!(other.take_demand().is_none());
+    let download = player.download();
+    drop(player);
+    assert!(is_missing(&other, 110 * PART));
+    drop(other);
+    assert!(network.demand.is_open());
+    for part in 0..64 {
+        network.bring(part);
+    }
+    drop(download);
+    assert!(!network.demand.is_open());
+    assert_eq!(network.demand.next_part(|_| false), None);
+    assert_eq!(network.demand.size(), None);
+
+    let reopened = cache.open_media(FILM, size, PART);
+    let fresh = reopened
+        .take_demand()
+        .expect("new player owns the requests");
+    assert_eq!(fresh.next_part(|_| false), None);
+    network.demand.fail("old connection closed");
+    drop(network);
+    assert!(fresh.is_open());
+    assert!(reopened.take_demand().is_none());
+    assert!(is_missing(&reopened, 90 * PART));
+    assert_eq!(fresh.next_part(|_| false), Some(90));
+}

@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use super::ProgressiveMedia;
 
 /// A request for the whole of a [`ProgressiveMedia`]. Dropping it pauses the work.
@@ -8,7 +6,7 @@ pub struct MediaDownload(ProgressiveMedia);
 
 impl MediaDownload {
     pub(super) fn start(media: ProgressiveMedia) -> Self {
-        let shared = Arc::clone(&media.0);
+        let shared = media.shared();
         let mut state = shared.lock();
         state.downloads += 1;
         // The parts that a full cache refused get their place now.
@@ -19,7 +17,7 @@ impl MediaDownload {
         };
         drop(state);
         for part in refused {
-            shared.cache.save(&shared, part);
+            shared.cache.save(shared, part);
         }
         Self(media)
     }
@@ -33,6 +31,6 @@ impl MediaDownload {
 
 impl Drop for MediaDownload {
     fn drop(&mut self) {
-        self.0.0.lock().downloads -= 1;
+        self.0.shared().lock().downloads -= 1;
     }
 }

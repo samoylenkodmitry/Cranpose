@@ -7,7 +7,7 @@ mod download;
 use std::{
     collections::BTreeMap,
     fmt, io,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak},
     time::Duration,
 };
 
@@ -28,7 +28,13 @@ use crate::media::MediaByteSource;
 ///
 /// A player reads the file through [`MediaItem::from_source`](crate::MediaItem::from_source).
 #[derive(Clone)]
-pub struct ProgressiveMedia(Arc<Shared>);
+pub struct ProgressiveMedia(Arc<Readers>);
+
+// Cache jobs own the bytes until pending saves finish. Only players and downloads
+// own this group, so a queued write cannot extend a network request.
+struct Readers {
+    media: Arc<Shared>,
+}
 
 pub(super) struct Shared {
     key: String,
@@ -49,6 +55,7 @@ struct State {
     // How often the stored parts went away.
     losses: u64,
     whole: bool,
+    readers: Weak<Readers>,
     demanded: bool,
     failure: Option<String>,
 }
@@ -83,7 +90,7 @@ impl ProgressiveMedia {
         (file, stored): (PartFile, PartSet),
     ) -> Self {
         let whole = stored.is_full();
-        Self(Arc::new(Shared {
+        Self::from_shared(Arc::new(Shared {
             key,
             grid: stored.grid(),
             cache,
@@ -96,6 +103,7 @@ impl ProgressiveMedia {
                 saving: true,
                 losses: 0,
                 whole,
+                readers: Weak::new(),
                 demanded: false,
                 failure: None,
             }),
@@ -104,27 +112,39 @@ impl ProgressiveMedia {
     }
 
     pub(super) fn from_shared(shared: Arc<Shared>) -> Self {
-        Self(shared)
+        let mut state = shared.lock();
+        if let Some(readers) = state.readers.upgrade() {
+            return Self(readers);
+        }
+        let readers = Arc::new(Readers {
+            media: Arc::clone(&shared),
+        });
+        state.readers = Arc::downgrade(&readers);
+        state.cursors = Cursors::default();
+        state.demanded = false;
+        state.failure = None;
+        drop(state);
+        Self(readers)
     }
 
     pub(super) fn shared(&self) -> &Arc<Shared> {
-        &self.0
+        &self.0.media
     }
 
     /// The bytes of the whole file.
     #[must_use]
     pub fn size(&self) -> u64 {
-        self.0.grid.size
+        self.shared().grid.size
     }
 
     /// The bytes that are here.
     #[must_use]
     pub fn loaded_bytes(&self) -> u64 {
-        let state = self.0.lock();
+        let state = self.shared().lock();
         let fresh: u64 = state
             .fresh
             .keys()
-            .map(|part| self.0.grid.len_of(*part))
+            .map(|part| self.shared().grid.len_of(*part))
             .sum();
         state.stored.bytes() + fresh
     }
@@ -132,7 +152,7 @@ impl ProgressiveMedia {
     /// Whether the whole file is in the cache.
     #[must_use]
     pub fn is_whole(&self) -> bool {
-        self.0.lock().whole
+        self.shared().lock().whole
     }
 
     /// The whole file on the disk, or `None` while parts are missing. The file stays there at
@@ -140,13 +160,13 @@ impl ProgressiveMedia {
     #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn path(&self) -> Option<&std::path::Path> {
-        self.is_whole().then(|| self.0.file.path())
+        self.is_whole().then(|| self.shared().file.path())
     }
 
     /// Why the missing parts do not come.
     #[must_use]
     pub fn failure(&self) -> Option<String> {
-        self.0.lock().failure.clone()
+        self.shared().lock().failure.clone()
     }
 
     /// The side of the network, or `None` while another owner has it.
@@ -154,7 +174,7 @@ impl ProgressiveMedia {
     /// Taking it forgets an earlier failure.
     #[must_use]
     pub fn take_demand(&self) -> Option<MediaDemand> {
-        let mut state = self.0.lock();
+        let mut state = self.shared().lock();
         if std::mem::replace(&mut state.demanded, true) {
             return None;
         }
@@ -179,7 +199,7 @@ impl MediaByteSource for ProgressiveMedia {
     }
 
     fn read_at(&self, offset: u64, out: &mut [u8], patience: Duration) -> io::Result<usize> {
-        self.0.read_at(offset, out, patience)
+        self.shared().read_at(offset, out, patience)
     }
 }
 

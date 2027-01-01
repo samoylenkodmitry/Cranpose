@@ -189,6 +189,7 @@ impl MediaCache {
             .get(&key)
             .and_then(|entry| entry.live.upgrade());
         if let Some(live) = live.filter(|live| live.grid() == grid) {
+            drop(state);
             return ProgressiveMedia::from_shared(live);
         }
         // An item that nobody reads and that got no part leaves no trace.
