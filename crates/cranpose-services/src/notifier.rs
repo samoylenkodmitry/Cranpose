@@ -31,9 +31,27 @@ pub struct NotifyRequest {
     /// it arrives through [`crate::rememberOpenedLinks`]. Without a link a tap
     /// only opens the app.
     pub deeplink: Option<String>,
+    /// Registered action category for this notification.
+    pub category: Option<String>,
+    /// Sound requested from the system.
+    pub sound: crate::NotificationSound,
 }
 
 impl NotifyRequest {
+    /// Attaches the buttons of a registered notification category.
+    #[must_use]
+    pub fn with_category(mut self, id: impl Into<String>) -> Self {
+        self.category = Some(id.into());
+        self
+    }
+
+    /// Selects the alert sound. System and user settings have the final say.
+    #[must_use]
+    pub fn with_sound(mut self, sound: crate::NotificationSound) -> Self {
+        self.sound = sound;
+        self
+    }
+
     /// Creates a request that posts a normal notification with the given `id`, `title` and `body`.
     pub fn new(id: impl Into<String>, title: impl Into<String>, body: impl Into<String>) -> Self {
         Self {
@@ -42,6 +60,8 @@ impl NotifyRequest {
             body: body.into(),
             ongoing: false,
             deeplink: None,
+            category: None,
+            sound: crate::NotificationSound::Default,
         }
     }
 
@@ -61,6 +81,9 @@ impl NotifyRequest {
 /// Posts local notifications. Installed by the platform backend; the default is
 /// a no-op.
 pub trait Notifier: Send + Sync {
+    /// Installs the complete set of native categories on hosts that need advance registration.
+    fn set_categories(&self, _groups: &[crate::NotificationCategory]) {}
+
     /// Whether the host provides local notifications. A host may support
     /// alerts before the person grants permission to show them.
     fn supported(&self) -> bool {
@@ -145,6 +168,10 @@ fn registered_notifier() -> NotifierRef {
 }
 
 impl Notifier for PlatformNotifier {
+    fn set_categories(&self, groups: &[crate::NotificationCategory]) {
+        registered_notifier().set_categories(groups);
+    }
+
     fn supported(&self) -> bool {
         registered_notifier().supported()
     }
@@ -169,6 +196,9 @@ impl Notifier for PlatformNotifier {
 /// Installs a platform notifier, replacing any previous one.
 pub fn set_platform_notifier(notifier: NotifierRef) {
     PLATFORM_NOTIFIER.set(notifier);
+    if let Some(groups) = crate::notification_categories() {
+        registered_notifier().set_categories(&groups);
+    }
     publish_notification_permission();
 }
 
@@ -194,6 +224,7 @@ mod desktop {
     use std::process::{Command, Stdio};
 
     use super::{Notifier, NotifyRequest};
+    use crate::NotificationSound;
 
     pub(super) struct DesktopNotifier;
 
@@ -223,25 +254,43 @@ mod desktop {
                 .arg("--replace-id")
                 .arg(numeric_id(&request.id).to_string())
                 .arg("--app-name")
-                .arg("cranpose")
-                .arg("--")
-                .arg(&request.title)
-                .arg(&request.body);
+                .arg("cranpose");
+            match &request.sound {
+                NotificationSound::Silent => {
+                    command.arg("--hint=boolean:suppress-sound:true");
+                }
+                NotificationSound::Named(name) if !name.is_empty() => {
+                    command.arg(format!("--hint=string:sound-name:{name}"));
+                }
+                _ => {}
+            }
+            command.arg("--").arg(&request.title).arg(&request.body);
             command
         }
         #[cfg(target_os = "macos")]
         {
             let mut command = crate::windowless_command("osascript");
+            let sound = match &request.sound {
+                NotificationSound::Named(name) if !name.is_empty() => Some(name),
+                _ => None,
+            };
             command
                 .arg("-e")
                 .arg("on run argv")
                 .arg("-e")
-                .arg("display notification (item 2 of argv) with title (item 1 of argv)")
+                .arg(if sound.is_some() {
+                    "display notification (item 2 of argv) with title (item 1 of argv) sound name (item 3 of argv)"
+                } else {
+                    "display notification (item 2 of argv) with title (item 1 of argv)"
+                })
                 .arg("-e")
                 .arg("end run")
                 .arg("--")
                 .arg(&request.title)
                 .arg(&request.body);
+            if let Some(name) = sound {
+                command.arg(name);
+            }
             command
         }
         #[cfg(target_os = "windows")]
@@ -252,6 +301,11 @@ $t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Wi
 $n = $t.GetElementsByTagName('text'); \
 $n.Item(0).AppendChild($t.CreateTextNode([string]$env:TOAST_TITLE)) > $null; \
 $n.Item(1).AppendChild($t.CreateTextNode([string]$env:TOAST_BODY)) > $null; \
+if ($env:TOAST_SILENT -eq '1') { \
+$a = $t.CreateElement('audio'); \
+$a.SetAttribute('silent', 'true'); \
+$t.DocumentElement.AppendChild($a) > $null; \
+} \
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('cranpose').Show([Windows.UI.Notifications.ToastNotification]::new($t))";
             let mut command = crate::windowless_command("powershell");
             command
@@ -259,7 +313,15 @@ $n.Item(1).AppendChild($t.CreateTextNode([string]$env:TOAST_BODY)) > $null; \
                 .arg("-Command")
                 .arg(SCRIPT)
                 .env("TOAST_TITLE", &request.title)
-                .env("TOAST_BODY", &request.body);
+                .env("TOAST_BODY", &request.body)
+                .env(
+                    "TOAST_SILENT",
+                    if request.sound == NotificationSound::Silent {
+                        "1"
+                    } else {
+                        "0"
+                    },
+                );
             command
         }
     }

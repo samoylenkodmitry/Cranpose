@@ -4,7 +4,10 @@
 
 use std::sync::Arc;
 
-use cranpose_services::{Notifier, NotifyRequest, set_platform_notifier};
+use cranpose_services::{
+    NotificationInput, NotificationSound, Notifier, NotifyRequest, notification_categories,
+    set_platform_notifier,
+};
 use jni::{jni_sig, jni_str, objects::JValue};
 
 use super::jni::{AndroidContext, CachedClass, map_jni_error, with_android_activity_env};
@@ -79,11 +82,12 @@ impl Notifier for AndroidNotifier {
                 let title = env.new_string(&request.title)?;
                 let body = env.new_string(&request.body)?;
                 let deeplink = env.new_string(request.deeplink.as_deref().unwrap_or(""))?;
+                let options = env.new_string(options(&request))?;
                 env.call_static_method(
                     class,
                     jni_str!("post"),
                     jni_sig!(
-                        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)V"
+                        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;)V"
                     ),
                     &[
                         JValue::Object(context),
@@ -92,6 +96,7 @@ impl Notifier for AndroidNotifier {
                         JValue::Object(body.as_ref()),
                         JValue::Bool(request.ongoing),
                         JValue::Object(deeplink.as_ref()),
+                        JValue::Object(options.as_ref()),
                     ],
                 )
                 .map(|_| ())
@@ -118,4 +123,34 @@ impl Notifier for AndroidNotifier {
             log::warn!("the notification was not removed: {error}");
         }
     }
+}
+
+fn options(request: &NotifyRequest) -> String {
+    use serde_json::json;
+    let categories = notification_categories();
+    let group = request
+        .category
+        .as_ref()
+        .and_then(|id| categories.as_ref()?.iter().find(|group| group.id == *id));
+    let mut options = json!({});
+    if let Some(group) = group {
+        let actions: Vec<_> = group
+            .actions
+            .iter()
+            .map(|action| {
+                let mut option = json!({"id": action.id, "title": action.title});
+                if let NotificationInput::Text { placeholder, .. } = &action.input {
+                    option["placeholder"] = json!(placeholder);
+                }
+                option
+            })
+            .collect();
+        options["actions"] = actions.into();
+    }
+    match &request.sound {
+        NotificationSound::Default => {}
+        NotificationSound::Silent => options["silent"] = json!(true),
+        NotificationSound::Named(name) => options["sound"] = json!(name),
+    }
+    options.to_string()
 }
