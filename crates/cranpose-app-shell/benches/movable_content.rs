@@ -108,6 +108,7 @@ enum BenchCase {
     FrontPart,
     FrontEightParts,
     ReversedChildren,
+    RecycledParents,
     EqualClosures,
     ChangedClosures,
     ObserverManyStates,
@@ -115,7 +116,7 @@ enum BenchCase {
 }
 
 impl BenchCase {
-    const NAMED: [(Self, &'static str); 20] = [
+    const NAMED: [(Self, &'static str); 21] = [
         (Self::LazyMovableScroll, "lazy_movable_scroll"),
         (Self::LazyMovableHeavy, "lazy_movable_heavy"),
         (Self::LazyContextMenuScroll, "lazy_context_menu_scroll"),
@@ -132,6 +133,7 @@ impl BenchCase {
         (Self::FrontPart, "front_part"),
         (Self::FrontEightParts, "front_eight_parts"),
         (Self::ReversedChildren, "reversed_children"),
+        (Self::RecycledParents, "recycled_parents"),
         (Self::EqualClosures, "equal_closures"),
         (Self::ChangedClosures, "changed_closures"),
         (Self::ObserverManyStates, "observer_many_states"),
@@ -581,6 +583,21 @@ fn ChurnPage(nodes: usize) {
     }
 }
 
+// Four children need a list. Each change replaces every parent so the next
+// page draws its parents from the recycle pool.
+#[composable]
+fn RecycledParentsRoot(handle: Rc<StepHandle>) {
+    let page = rememberMutableStateOf(|| 0usize);
+    handle.set(Some(page));
+    Box(Modifier::empty(), BoxSpec::default(), move || {
+        with_key(&page.get(), || {
+            for _ in 0..256 {
+                Box(Modifier::empty(), BoxSpec::default(), || ChurnPage(4));
+            }
+        });
+    });
+}
+
 // Keeps the root live while opening `SPILL_PAGES` pages of `SPILL_PAGE_NODES`
 // spacers, mounts `SourceRow`s above those ids, then closes the churn pages so
 // compaction drops below a quarter occupancy before steady `node-sources` runs.
@@ -781,6 +798,7 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::FrontPart
         | BenchCase::FrontEightParts
         | BenchCase::ReversedChildren
+        | BenchCase::RecycledParents
         | BenchCase::EqualClosures
         | BenchCase::ChangedClosures => start_stepped_shell(case, key, (width, height)),
         BenchCase::ObserverManyStates => start_driver_shell(
@@ -830,6 +848,7 @@ fn compose_stepped_case(case: BenchCase, step: &Rc<StepHandle>, nested: &Rc<Step
         BenchCase::FrontPart => FrontPartsRoot(Rc::clone(step), 1),
         BenchCase::FrontEightParts => FrontPartsRoot(Rc::clone(step), 8),
         BenchCase::ReversedChildren => ReversedChildrenRoot(Rc::clone(step)),
+        BenchCase::RecycledParents => RecycledParentsRoot(Rc::clone(step)),
         BenchCase::EqualClosures => ClosuresRoot(Rc::clone(step), Captures::Equal),
         BenchCase::ChangedClosures => ClosuresRoot(Rc::clone(step), Captures::Changed),
         _ => MovableUnorderedRoot(Rc::clone(step)),

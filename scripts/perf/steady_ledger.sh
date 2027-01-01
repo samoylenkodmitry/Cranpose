@@ -107,6 +107,7 @@ readonly LAYOUTS=(
     "gauntlet-t12-a11y steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=12 --semantics-every=60"
     "gauntlet-t12-present steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=12 --present-images=3"
     "feed steady_frames steady_frames::steady_frames --scenario=feed --speed=12000 --fcols=4 --ui=0.3"
+    "feed-dense-present steady_frames steady_frames::steady_frames --scenario=feed --speed=16000 --fcols=8 --ui=0.15 --present-images=3"
     "ticker steady_frames steady_frames::steady_frames --scenario=ticker --quotes=72"
     "ticker-present steady_frames steady_frames::steady_frames --scenario=ticker --quotes=72 --present-images=3"
     "particles steady_frames steady_frames::steady_frames --scenario=particles --particles=20000"
@@ -158,11 +159,13 @@ readonly LAYOUTS=(
     "front-part movable_content movable_content::steady_frames --steady-ledger --case=front_part"
     "front-eight-parts movable_content movable_content::steady_frames --steady-ledger --case=front_eight_parts"
     "reversed-children movable_content movable_content::steady_frames --steady-ledger --case=reversed_children"
+    "recycled-parents movable_content movable_content::steady_frames --steady-ledger --case=recycled_parents"
     "equal-closures movable_content movable_content::steady_frames --steady-ledger --case=equal_closures"
     "changed-closures movable_content movable_content::steady_frames --steady-ledger --case=changed_closures"
     "observer-many-states movable_content movable_content::steady_frames --steady-ledger --case=observer_many_states"
     "wrapped-texts-resize movable_content movable_content::steady_frames --steady-ledger --case=wrapped_texts_resize"
     "subcompose-modifiers subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_modifiers"
+    "subcompose-modifiers-1k subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_modifiers --children=1024"
     "subcompose-lazy-rows subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=lazy_rows_bounded"
     "subcompose-wear-scaling-scroll subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=wear_scaling_list_scroll"
     "layout-modifier-chain subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=layout_modifier_chain"
@@ -180,13 +183,13 @@ readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills disc_edges wall)
 readonly START_ROWS="wall-t20 wall-t20-a11y wall-t20-present wall-large-text-present"
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the starts of START_ROWS and the framebuffer rows.
-readonly INSTRUCTION_ROWS=" wall-t20-a11y wall-t20-present wall-large-text-present gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present patchwork-t17 patchwork-t11-present feed counters-present charts article-present paragraphs-present paragraph-present labels-present labels-dense-present atlas-labels-present atlas-dense-present atlas-pressure-present movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle wrapped-texts-resize scene-lower-fresh stand-ins scene-meshes idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts reversed-children equal-closures changed-closures observer-many-states "
+readonly INSTRUCTION_ROWS=" wall-t20-a11y wall-t20-present wall-large-text-present gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present patchwork-t17 patchwork-t11-present feed feed-dense-present counters-present charts article-present paragraphs-present paragraph-present labels-present labels-dense-present atlas-labels-present atlas-dense-present atlas-pressure-present movable-heavy movable-unordered subcompose-modifiers subcompose-modifiers-1k subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle wrapped-texts-resize scene-lower-fresh stand-ins scene-meshes idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts reversed-children recycled-parents equal-closures changed-closures observer-many-states "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
 # one commit), so the comparison prints that count and leaves it out of the
 # verdict. Every other row must leave nothing live.
-readonly PHASED_ROWS=" wall-t20-present wall-large-text-present patchwork-t17 patchwork-t11-present gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present feed ticker ticker-present counters-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present borders-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present sparklines-present article-present paragraphs-present paragraph-present labels-present labels-dense-present atlas-labels-present atlas-dense-present atlas-pressure-present "
+readonly PHASED_ROWS=" wall-t20-present wall-large-text-present patchwork-t17 patchwork-t11-present gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present feed feed-dense-present ticker ticker-present counters-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present borders-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present sparklines-present article-present paragraphs-present paragraph-present labels-present labels-dense-present atlas-labels-present atlas-dense-present atlas-pressure-present "
 
 # What the A/Bs of all lanes on a host share: the lock that lets one fat LTO
 # build run at a time, and the measured bases. STEADY_LEDGER_SHARED moves

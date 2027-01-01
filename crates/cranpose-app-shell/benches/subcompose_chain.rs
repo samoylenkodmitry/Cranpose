@@ -588,7 +588,9 @@ fn render_case_scene(
     count_sink: &Rc<Cell<Option<MutableState<usize>>>>,
 ) {
     match case {
-        Case::SubcomposeModifiers => SubcomposeModifiersScene(SUBCOMPOSE_COUNT),
+        Case::SubcomposeModifiers => {
+            SubcomposeModifiersScene(config.children.unwrap_or(SUBCOMPOSE_COUNT));
+        }
         Case::LazyRowsBounded => {
             LazyRowsBoundedScene(LAZY_ROW_COUNT, LAZY_ITEMS_PER_ROW, Rc::clone(lazy_sink));
         }
