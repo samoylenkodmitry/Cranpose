@@ -11,14 +11,14 @@ use windows::{
     core::{HSTRING, Interface, Result},
 };
 
-const INPUT: &str = "reply";
+pub(super) const INPUT: &str = "reply";
 const MAX_ACTIONS: usize = 5;
 
 pub(super) struct Actions {
-    notification: String,
-    link: Option<String>,
-    category: Option<String>,
-    items: Vec<NotificationAction>,
+    pub(super) notification: String,
+    pub(super) link: Option<String>,
+    pub(super) category: Option<String>,
+    pub(super) items: Vec<NotificationAction>,
 }
 
 impl Actions {
@@ -48,7 +48,18 @@ impl Actions {
         }
     }
 
-    pub(super) fn activate(&self, event: &ToastActivatedEventArgs) -> Result<()> {
+    pub(super) fn activate(
+        &self,
+        event: &ToastActivatedEventArgs,
+        route: Option<&str>,
+    ) -> Result<()> {
+        if let Some(route) = route {
+            let args = event.Arguments()?.to_string();
+            if args.split(':').next() == Some(route) {
+                super::routes::activate(&args, reply(event).ok());
+            }
+            return Ok(());
+        }
         let argument = event.Arguments()?.to_string();
         if argument.is_empty() {
             if let Some(link) = &self.link {
@@ -70,12 +81,7 @@ impl Actions {
         let text = match action.input {
             NotificationInput::Button => None,
             NotificationInput::Text { .. } => {
-                let value = event
-                    .UserInput()?
-                    .Lookup(&HSTRING::from(INPUT))?
-                    .cast::<IPropertyValue>()?
-                    .GetString()?
-                    .to_string();
+                let value = reply(event)?;
                 if value.trim().is_empty() {
                     return Ok(());
                 }
@@ -90,16 +96,7 @@ impl Actions {
         Ok(())
     }
 
-    pub(super) fn document(
-        &self,
-        request: &NotifyRequest,
-        sounds: Option<&std::path::Path>,
-    ) -> Result<XmlDocument> {
-        let mut xml = format!(
-            r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual>"#,
-            escape(&request.title),
-            escape(&request.body)
-        );
+    fn buttons(&self, xml: &mut String, route: Option<&str>) {
         if !self.items.is_empty() {
             xml.push_str("<actions>");
             for item in &self.items {
@@ -112,8 +109,8 @@ impl Actions {
                     .expect("write to String");
                 }
             }
-            for item in &self.items {
-                let id = escape(&item.id);
+            for (index, item) in self.items.iter().enumerate() {
+                let id = route.map_or_else(|| escape(&item.id), |id| format!("{id}:{index}"));
                 match &item.input {
                     NotificationInput::Button => write!(
                         xml,
@@ -130,6 +127,21 @@ impl Actions {
             }
             xml.push_str("</actions>");
         }
+    }
+
+    pub(super) fn document(
+        &self,
+        request: &NotifyRequest,
+        sounds: Option<&std::path::Path>,
+        route: Option<&str>,
+    ) -> Result<XmlDocument> {
+        let launch = route.map_or_else(String::new, |id| format!(r#" launch="{id}""#));
+        let mut xml = format!(
+            r#"<toast{launch}><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual>"#,
+            escape(&request.title),
+            escape(&request.body)
+        );
+        self.buttons(&mut xml, route);
         match &request.sound {
             NotificationSound::Silent => xml.push_str(r#"<audio silent="true"/>"#),
             NotificationSound::Installed(clip) if sounds.is_some() => {
@@ -155,6 +167,15 @@ impl Actions {
         document.LoadXml(&HSTRING::from(xml.as_str()))?;
         Ok(document)
     }
+}
+
+fn reply(event: &ToastActivatedEventArgs) -> Result<String> {
+    Ok(event
+        .UserInput()?
+        .Lookup(&HSTRING::from(INPUT))?
+        .cast::<IPropertyValue>()?
+        .GetString()?
+        .to_string())
 }
 
 fn escape(text: &str) -> String {

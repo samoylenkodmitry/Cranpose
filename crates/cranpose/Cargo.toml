@@ -112,6 +112,9 @@ desktop-shell = [
     "dep:windows-sys",
     "dep:windows",
     "dep:windows-registry",
+    "dep:windows-core",
+    "dep:serde",
+    "dep:serde_json",
     "dep:accesskit_atspi_common",
     "dep:atspi-common",
     "cranpose-platform-desktop-winit",
@@ -634,6 +637,8 @@ windows = { version = "0.62", optional = true, features = [
     "Foundation_Collections",
     "Data_Xml_Dom",
     "UI_Notifications",
+    "ApplicationModel",
+    "Win32_UI_Notifications",
     # ApplicationData::LocalFolder returns StorageFolder under this feature.
     "Storage_Search",
     "System_Power",
