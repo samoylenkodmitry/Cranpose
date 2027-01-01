@@ -124,6 +124,60 @@ impl CameraFrame {
         }
     }
 
+    /// Center-crops the sensor image to a square and samples it upright. The
+    /// result is at most `max_edge` pixels wide. Smaller images keep their
+    /// native resolution. Only the output buffer is allocated.
+    ///
+    /// Returns `None` for an empty crop or inconsistent frame metadata.
+    #[must_use]
+    pub fn square_rgba8(&self, max_edge: u32) -> Option<UprightRgba> {
+        let side = self.width.min(self.height);
+        let edge = side.min(max_edge);
+        if edge == 0 || self.format.byte_len(self.width, self.height)? != self.bytes.len() {
+            return None;
+        }
+        let mut rgba = vec![0; FrameFormat::Rgba8.byte_len(edge, edge)?];
+        let width = self.width as usize;
+        let height = self.height as usize;
+        let side = side as usize;
+        let size = edge as usize;
+        // Sample pixel centers. The checked source byte length bounds side squared.
+        let sample = |at: usize| (at * side + side / 2) / size;
+        let left = (width - side) / 2;
+        let top = (height - side) / 2;
+        for y in 0..size {
+            let row = top + sample(y);
+            for x in 0..size {
+                let column = left + sample(x);
+                let source = row * width + column;
+                let dst = turned_index(self.rotation_degrees, size, size, x, y) * 4;
+                let pixel = &mut rgba[dst..dst + 4];
+                match self.format {
+                    FrameFormat::Rgba8 => {
+                        pixel.copy_from_slice(&self.bytes[source * 4..source * 4 + 4])
+                    }
+                    FrameFormat::Rgb8 => {
+                        pixel[..3].copy_from_slice(&self.bytes[source * 3..source * 3 + 3]);
+                        pixel[3] = 255;
+                    }
+                    FrameFormat::Nv12 => {
+                        let uv = width * height + row / 2 * width + (column & !1);
+                        pixel.copy_from_slice(&nv12_pixel(
+                            self.bytes[source],
+                            self.bytes[uv],
+                            self.bytes[uv + 1],
+                        ));
+                    }
+                }
+            }
+        }
+        Some(UprightRgba {
+            width: edge,
+            height: edge,
+            rgba,
+        })
+    }
+
     /// The frame as tightly packed RGBA8 with
     /// [`rotation_degrees`](Self::rotation_degrees) applied, so the pixels are
     /// the right way up whatever the sensor's mounting was.
@@ -183,16 +237,12 @@ impl CameraFrame {
                     let luma_row = &luma[y * width..(y + 1) * width];
                     let chroma_row = &chroma[(y / 2) * width..(y / 2 + 1) * width];
                     for x in 0..width {
-                        let luminance = luma_row[x] as i32;
-                        let blue_difference = chroma_row[x & !1] as i32 - 128;
-                        let red_difference = chroma_row[(x & !1) + 1] as i32 - 128;
                         let dst = turned_index(rotation, width, height, x, y) * 4;
-                        rgba[dst] = clamp_byte(luminance + ((91881 * red_difference) >> 16));
-                        rgba[dst + 1] = clamp_byte(
-                            luminance - ((22554 * blue_difference + 46802 * red_difference) >> 16),
-                        );
-                        rgba[dst + 2] = clamp_byte(luminance + ((116130 * blue_difference) >> 16));
-                        rgba[dst + 3] = 255;
+                        rgba[dst..dst + 4].copy_from_slice(&nv12_pixel(
+                            luma_row[x],
+                            chroma_row[x & !1],
+                            chroma_row[(x & !1) + 1],
+                        ));
                     }
                 }
             }
@@ -251,18 +301,27 @@ pub(crate) fn nv12_to_rgba8(width: u32, height: u32, bytes: &[u8]) -> Vec<u8> {
         let chroma_row = &chroma[(y / 2) * width..(y / 2 + 1) * width];
         let out_row = &mut rgba[y * width * 4..(y + 1) * width * 4];
         for x in 0..width {
-            let luminance = luma_row[x] as i32;
-            let blue_difference = chroma_row[x & !1] as i32 - 128;
-            let red_difference = chroma_row[(x & !1) + 1] as i32 - 128;
-            let out = &mut out_row[x * 4..x * 4 + 4];
-            out[0] = clamp_byte(luminance + ((91881 * red_difference) >> 16));
-            out[1] =
-                clamp_byte(luminance - ((22554 * blue_difference + 46802 * red_difference) >> 16));
-            out[2] = clamp_byte(luminance + ((116130 * blue_difference) >> 16));
-            out[3] = 255;
+            out_row[x * 4..x * 4 + 4].copy_from_slice(&nv12_pixel(
+                luma_row[x],
+                chroma_row[x & !1],
+                chroma_row[(x & !1) + 1],
+            ));
         }
     }
     rgba
+}
+
+#[inline]
+fn nv12_pixel(y: u8, u: u8, v: u8) -> [u8; 4] {
+    let luminance = i32::from(y);
+    let blue_difference = i32::from(u) - 128;
+    let red_difference = i32::from(v) - 128;
+    [
+        clamp_byte(luminance + ((91881 * red_difference) >> 16)),
+        clamp_byte(luminance - ((22554 * blue_difference + 46802 * red_difference) >> 16)),
+        clamp_byte(luminance + ((116130 * blue_difference) >> 16)),
+        255,
+    ]
 }
 
 fn clamp_byte(value: i32) -> u8 {
