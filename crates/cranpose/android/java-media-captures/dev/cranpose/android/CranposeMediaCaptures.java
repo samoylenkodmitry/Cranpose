@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -44,30 +43,20 @@ public final class CranposeMediaCaptures {
         if (activity == null) {
             return 0;
         }
-        String[] perms = requiredPermissions();
-        boolean allGranted = true;
-        boolean anyRefused = false;
-        boolean anyCanAskAgain = false;
-        android.content.SharedPreferences refused =
-                activity.getSharedPreferences(CranposeActivity.REFUSED_PERMISSIONS, Context.MODE_PRIVATE);
-        for (String perm : perms) {
-            if (activity.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
-                allGranted = false;
-                if (refused.getBoolean(perm, false)) {
-                    anyRefused = true;
-                }
-                if (activity.shouldShowRequestPermissionRationale(perm)) {
-                    anyCanAskAgain = true;
-                }
+        boolean unasked = false;
+        boolean denied = false;
+        for (String permission : requiredPermissions()) {
+            int state = CranposePermissionHistory.state(activity, permission);
+            if (state == CranposePermissionHistory.BLOCKED) {
+                return state;
             }
+            unasked |= state == CranposePermissionHistory.NOT_ASKED;
+            denied |= state == CranposePermissionHistory.DENIED;
         }
-        if (allGranted) {
-            return 1;
+        if (denied) {
+            return CranposePermissionHistory.DENIED;
         }
-        if (!anyRefused) {
-            return 0;
-        }
-        return anyCanAskAgain ? 2 : 3;
+        return unasked ? CranposePermissionHistory.NOT_ASKED : CranposePermissionHistory.GRANTED;
     }
 
     public static void cranposeMediaCapturesRequestPermission(Activity activity) {
