@@ -20,15 +20,12 @@ use crate::{
 pub(crate) const COMMAND_FLUSH_THRESHOLD: usize = 4096;
 // What `Node::collect_children_into` fills.
 pub(crate) type ChildList = SmallVec<[NodeId; 8]>;
-pub(crate) const SMALL_CHILD_SYNC_LINEAR_THRESHOLD: usize = 8;
 
 #[derive(Copy, Clone)]
 pub(crate) enum CommandTag {
     BubbleDirty,
     RemoveNode,
     AttachChild,
-    InsertChild,
-    MoveChild,
     RemoveChild,
     DetachChild,
     SyncChildren,
@@ -41,8 +38,6 @@ impl CommandTag {
             Self::BubbleDirty => "BubbleDirty",
             Self::RemoveNode => "RemoveNode",
             Self::AttachChild => "AttachChild",
-            Self::InsertChild => "InsertChild",
-            Self::MoveChild => "MoveChild",
             Self::RemoveChild => "RemoveChild",
             Self::DetachChild => "DetachChild",
             Self::SyncChildren => "SyncChildren",
@@ -62,23 +57,6 @@ pub(crate) struct AttachChildCommand {
     pub(crate) parent_id: NodeId,
     pub(crate) child_id: NodeId,
     pub(crate) place: ChildPlace,
-    pub(crate) bubble: DirtyBubble,
-}
-
-#[derive(Copy, Clone)]
-pub(crate) struct InsertChildCommand {
-    pub(crate) parent_id: NodeId,
-    pub(crate) child_id: NodeId,
-    pub(crate) appended_index: usize,
-    pub(crate) insert_index: usize,
-    pub(crate) bubble: DirtyBubble,
-}
-
-#[derive(Copy, Clone)]
-pub(crate) struct MoveChildCommand {
-    pub(crate) parent_id: NodeId,
-    pub(crate) from_index: usize,
-    pub(crate) to_index: usize,
     pub(crate) bubble: DirtyBubble,
 }
 
@@ -111,8 +89,6 @@ pub(crate) struct CommandQueue {
     pub(crate) bubble_dirty: Vec<BubbleDirtyCommand>,
     pub(crate) remove_nodes: Vec<NodeId>,
     pub(crate) attach_children: Vec<AttachChildCommand>,
-    pub(crate) insert_children: Vec<InsertChildCommand>,
-    pub(crate) move_children: Vec<MoveChildCommand>,
     pub(crate) remove_children: Vec<RemoveChildCommand>,
     pub(crate) detach_children: Vec<DetachChildCommand>,
     pub(crate) sync_children: Vec<SyncChildrenCommand>,
@@ -167,36 +143,6 @@ impl CommandQueue {
                     bubble,
                 });
                 self.push_tag(CommandTag::AttachChild);
-            }
-            Command::InsertChild {
-                parent_id,
-                child_id,
-                appended_index,
-                insert_index,
-                bubble,
-            } => {
-                self.insert_children.push(InsertChildCommand {
-                    parent_id,
-                    child_id,
-                    appended_index,
-                    insert_index,
-                    bubble,
-                });
-                self.push_tag(CommandTag::InsertChild);
-            }
-            Command::MoveChild {
-                parent_id,
-                from_index,
-                to_index,
-                bubble,
-            } => {
-                self.move_children.push(MoveChildCommand {
-                    parent_id,
-                    from_index,
-                    to_index,
-                    bubble,
-                });
-                self.push_tag(CommandTag::MoveChild);
             }
             Command::RemoveChild {
                 parent_id,
@@ -257,16 +203,6 @@ impl CommandQueue {
                     .saturating_mul(size_of::<AttachChildCommand>()),
             )
             .saturating_add(
-                self.insert_children
-                    .len()
-                    .saturating_mul(size_of::<InsertChildCommand>()),
-            )
-            .saturating_add(
-                self.move_children
-                    .len()
-                    .saturating_mul(size_of::<MoveChildCommand>()),
-            )
-            .saturating_add(
                 self.remove_children
                     .len()
                     .saturating_mul(size_of::<RemoveChildCommand>()),
@@ -307,16 +243,6 @@ impl CommandQueue {
                 self.attach_children
                     .capacity()
                     .saturating_mul(size_of::<AttachChildCommand>()),
-            )
-            .saturating_add(
-                self.insert_children
-                    .capacity()
-                    .saturating_mul(size_of::<InsertChildCommand>()),
-            )
-            .saturating_add(
-                self.move_children
-                    .capacity()
-                    .saturating_mul(size_of::<MoveChildCommand>()),
             )
             .saturating_add(
                 self.remove_children
@@ -377,8 +303,6 @@ impl CommandQueue {
             bubble_dirty,
             remove_nodes,
             attach_children,
-            insert_children,
-            move_children,
             remove_children,
             detach_children,
             sync_children,
@@ -390,8 +314,6 @@ impl CommandQueue {
         bubble_dirty.clear();
         remove_nodes.clear();
         attach_children.clear();
-        insert_children.clear();
-        move_children.clear();
         remove_children.clear();
         detach_children.clear();
         sync_children.clear();
@@ -408,8 +330,6 @@ impl CommandQueue {
             bubble_dirty: self.bubble_dirty.drain(..),
             remove_nodes: self.remove_nodes.drain(..),
             attach_children: self.attach_children.drain(..),
-            insert_children: self.insert_children.drain(..),
-            move_children: self.move_children.drain(..),
             remove_children: self.remove_children.drain(..),
             detach_children: self.detach_children.drain(..),
             sync_children: self.sync_children.drain(..),
@@ -430,8 +350,6 @@ struct CommandPayloads<'a> {
     bubble_dirty: std::vec::Drain<'a, BubbleDirtyCommand>,
     remove_nodes: std::vec::Drain<'a, NodeId>,
     attach_children: std::vec::Drain<'a, AttachChildCommand>,
-    insert_children: std::vec::Drain<'a, InsertChildCommand>,
-    move_children: std::vec::Drain<'a, MoveChildCommand>,
     remove_children: std::vec::Drain<'a, RemoveChildCommand>,
     detach_children: std::vec::Drain<'a, DetachChildCommand>,
     sync_children: std::vec::Drain<'a, SyncChildrenCommand>,
@@ -451,8 +369,6 @@ impl CommandPayloads<'_> {
                 self.apply_node_command(tag, applier, cleanup)
             }
             CommandTag::AttachChild
-            | CommandTag::InsertChild
-            | CommandTag::MoveChild
             | CommandTag::RemoveChild
             | CommandTag::DetachChild
             | CommandTag::SyncChildren => self.apply_child_command(tag, applier, cleanup),
@@ -481,8 +397,6 @@ impl CommandPayloads<'_> {
                 applier.forget_bubble_passes();
             }
             CommandTag::AttachChild
-            | CommandTag::InsertChild
-            | CommandTag::MoveChild
             | CommandTag::RemoveChild
             | CommandTag::DetachChild
             | CommandTag::SyncChildren => return Err(command_payload_error(tag)),
@@ -508,38 +422,6 @@ impl CommandPayloads<'_> {
                     parent_id,
                     child_id,
                     place,
-                    bubble,
-                }
-                .apply_with_cleanup(applier, cleanup)?;
-            }
-            CommandTag::InsertChild => {
-                let InsertChildCommand {
-                    parent_id,
-                    child_id,
-                    appended_index,
-                    insert_index,
-                    bubble,
-                } = next_command_payload(&mut self.insert_children, tag)?;
-                Command::InsertChild {
-                    parent_id,
-                    child_id,
-                    appended_index,
-                    insert_index,
-                    bubble,
-                }
-                .apply_with_cleanup(applier, cleanup)?;
-            }
-            CommandTag::MoveChild => {
-                let MoveChildCommand {
-                    parent_id,
-                    from_index,
-                    to_index,
-                    bubble,
-                } = next_command_payload(&mut self.move_children, tag)?;
-                Command::MoveChild {
-                    parent_id,
-                    from_index,
-                    to_index,
                     bubble,
                 }
                 .apply_with_cleanup(applier, cleanup)?;
@@ -609,8 +491,6 @@ impl CommandPayloads<'_> {
         debug_assert!(self.bubble_dirty.next().is_none());
         debug_assert!(self.remove_nodes.next().is_none());
         debug_assert!(self.attach_children.next().is_none());
-        debug_assert!(self.insert_children.next().is_none());
-        debug_assert!(self.move_children.next().is_none());
         debug_assert!(self.remove_children.next().is_none());
         debug_assert!(self.detach_children.next().is_none());
         debug_assert!(self.sync_children.next().is_none());

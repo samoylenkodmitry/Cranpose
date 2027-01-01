@@ -30,11 +30,14 @@ mod ledger_alloc;
 mod observer_many_states;
 #[path = "support/recomposed_closures.rs"]
 mod recomposed_closures;
+#[path = "support/reversed_children.rs"]
+mod reversed_children;
 #[path = "support/wrapped_texts_resize.rs"]
 mod wrapped_texts_resize;
 use ledger_alloc::{LEDGER, LedgerRegion, PhaseCalls};
 use observer_many_states::ObserverManyStates;
 use recomposed_closures::{Captures, ClosuresRoot};
+use reversed_children::ReversedChildrenRoot;
 use wrapped_texts_resize::WrappedTextsResize;
 
 const DEFAULT_WARMUP: usize = 32;
@@ -104,6 +107,7 @@ enum BenchCase {
     SingleInsertKeptTail,
     FrontPart,
     FrontEightParts,
+    ReversedChildren,
     EqualClosures,
     ChangedClosures,
     ObserverManyStates,
@@ -111,54 +115,37 @@ enum BenchCase {
 }
 
 impl BenchCase {
-    const ALL: [Self; 19] = [
-        Self::LazyMovableScroll,
-        Self::LazyMovableHeavy,
-        Self::LazyContextMenuScroll,
-        Self::MovableParentFlip,
-        Self::MovableUnorderedDispose,
-        Self::ParkedRunOnce,
-        Self::IdleRecycleFrames,
-        Self::NodeSources,
-        Self::NodeSourcesWide,
-        Self::NodeSourcesAfterSpill,
-        Self::BlockChurn2k,
-        Self::InterleavedKeys,
-        Self::SingleInsertKeptTail,
-        Self::FrontPart,
-        Self::FrontEightParts,
-        Self::EqualClosures,
-        Self::ChangedClosures,
-        Self::ObserverManyStates,
-        Self::WrappedTextsResize,
+    const NAMED: [(Self, &'static str); 20] = [
+        (Self::LazyMovableScroll, "lazy_movable_scroll"),
+        (Self::LazyMovableHeavy, "lazy_movable_heavy"),
+        (Self::LazyContextMenuScroll, "lazy_context_menu_scroll"),
+        (Self::MovableParentFlip, "movable_parent_flip"),
+        (Self::MovableUnorderedDispose, "movable_unordered_dispose"),
+        (Self::ParkedRunOnce, "parked_run_once"),
+        (Self::IdleRecycleFrames, "idle_recycle_frames"),
+        (Self::NodeSources, "node_sources"),
+        (Self::NodeSourcesWide, "node_sources_wide"),
+        (Self::NodeSourcesAfterSpill, "node_sources_after_spill"),
+        (Self::BlockChurn2k, "block_churn_2k"),
+        (Self::InterleavedKeys, "interleaved_keys"),
+        (Self::SingleInsertKeptTail, "single_insert_kept_tail"),
+        (Self::FrontPart, "front_part"),
+        (Self::FrontEightParts, "front_eight_parts"),
+        (Self::ReversedChildren, "reversed_children"),
+        (Self::EqualClosures, "equal_closures"),
+        (Self::ChangedClosures, "changed_closures"),
+        (Self::ObserverManyStates, "observer_many_states"),
+        (Self::WrappedTextsResize, "wrapped_texts_resize"),
     ];
 
-    fn name(self) -> &'static str {
-        match self {
-            Self::LazyMovableScroll => "lazy_movable_scroll",
-            Self::LazyMovableHeavy => "lazy_movable_heavy",
-            Self::LazyContextMenuScroll => "lazy_context_menu_scroll",
-            Self::MovableParentFlip => "movable_parent_flip",
-            Self::MovableUnorderedDispose => "movable_unordered_dispose",
-            Self::ParkedRunOnce => "parked_run_once",
-            Self::IdleRecycleFrames => "idle_recycle_frames",
-            Self::NodeSources => "node_sources",
-            Self::NodeSourcesWide => "node_sources_wide",
-            Self::NodeSourcesAfterSpill => "node_sources_after_spill",
-            Self::BlockChurn2k => "block_churn_2k",
-            Self::InterleavedKeys => "interleaved_keys",
-            Self::SingleInsertKeptTail => "single_insert_kept_tail",
-            Self::FrontPart => "front_part",
-            Self::FrontEightParts => "front_eight_parts",
-            Self::EqualClosures => "equal_closures",
-            Self::ChangedClosures => "changed_closures",
-            Self::ObserverManyStates => "observer_many_states",
-            Self::WrappedTextsResize => "wrapped_texts_resize",
-        }
+    fn parse(raw: &str) -> Option<Self> {
+        let found = Self::NAMED.into_iter().find(|(_, name)| *name == raw);
+        found.map(|(case, _)| case)
     }
 
-    fn parse(raw: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|case| case.name() == raw)
+    fn name(self) -> &'static str {
+        let named = Self::NAMED.into_iter().find(|(case, _)| *case == self);
+        named.expect("each case has a name").1
     }
 }
 
@@ -793,6 +780,7 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::SingleInsertKeptTail
         | BenchCase::FrontPart
         | BenchCase::FrontEightParts
+        | BenchCase::ReversedChildren
         | BenchCase::EqualClosures
         | BenchCase::ChangedClosures => start_stepped_shell(case, key, (width, height)),
         BenchCase::ObserverManyStates => start_driver_shell(
@@ -824,6 +812,30 @@ fn start_driver_shell(
     (shell, driver)
 }
 
+fn compose_stepped_case(case: BenchCase, step: &Rc<StepHandle>, nested: &Rc<StepHandle>) {
+    match case {
+        BenchCase::ParkedRunOnce => ParkedRunRoot(Rc::clone(step)),
+        BenchCase::IdleRecycleFrames => {
+            MovableUnorderedRoot(Rc::clone(step));
+            NestedShortRuns(Rc::clone(nested));
+        }
+        BenchCase::NodeSources => SourceRowsRoot(Rc::clone(step), false),
+        BenchCase::NodeSourcesWide => SourceRowsRoot(Rc::clone(step), true),
+        BenchCase::NodeSourcesAfterSpill => {
+            SourceRowsAfterSpillRoot(Rc::clone(step), Rc::clone(nested));
+        }
+        BenchCase::BlockChurn2k => BlockChurn2kRoot(Rc::clone(step)),
+        BenchCase::InterleavedKeys => InterleavedKeysRoot(Rc::clone(step)),
+        BenchCase::SingleInsertKeptTail => SingleInsertKeptTailRoot(Rc::clone(step)),
+        BenchCase::FrontPart => FrontPartsRoot(Rc::clone(step), 1),
+        BenchCase::FrontEightParts => FrontPartsRoot(Rc::clone(step), 8),
+        BenchCase::ReversedChildren => ReversedChildrenRoot(Rc::clone(step)),
+        BenchCase::EqualClosures => ClosuresRoot(Rc::clone(step), Captures::Equal),
+        BenchCase::ChangedClosures => ClosuresRoot(Rc::clone(step), Captures::Changed),
+        _ => MovableUnorderedRoot(Rc::clone(step)),
+    }
+}
+
 // The shell of a case whose frames step a state of its root: the unordered
 // scene, the run parked once, the idle frames after both kinds of runs and
 // the node source rows.
@@ -840,26 +852,7 @@ fn start_stepped_shell(
     let mut shell = AppShell::new_with_size(
         GraphRenderer::default(),
         key,
-        move || match case {
-            BenchCase::ParkedRunOnce => ParkedRunRoot(Rc::clone(&captured)),
-            BenchCase::IdleRecycleFrames => {
-                MovableUnorderedRoot(Rc::clone(&captured));
-                NestedShortRuns(Rc::clone(&nested_captured));
-            }
-            BenchCase::NodeSources => SourceRowsRoot(Rc::clone(&captured), false),
-            BenchCase::NodeSourcesWide => SourceRowsRoot(Rc::clone(&captured), true),
-            BenchCase::NodeSourcesAfterSpill => {
-                SourceRowsAfterSpillRoot(Rc::clone(&captured), Rc::clone(&nested_captured));
-            }
-            BenchCase::BlockChurn2k => BlockChurn2kRoot(Rc::clone(&captured)),
-            BenchCase::InterleavedKeys => InterleavedKeysRoot(Rc::clone(&captured)),
-            BenchCase::SingleInsertKeptTail => SingleInsertKeptTailRoot(Rc::clone(&captured)),
-            BenchCase::FrontPart => FrontPartsRoot(Rc::clone(&captured), 1),
-            BenchCase::FrontEightParts => FrontPartsRoot(Rc::clone(&captured), 8),
-            BenchCase::EqualClosures => ClosuresRoot(Rc::clone(&captured), Captures::Equal),
-            BenchCase::ChangedClosures => ClosuresRoot(Rc::clone(&captured), Captures::Changed),
-            _ => MovableUnorderedRoot(Rc::clone(&captured)),
-        },
+        move || compose_stepped_case(case, &captured, &nested_captured),
         (width, height),
         (width as f32, height as f32),
     );
@@ -975,7 +968,7 @@ fn main() {
     match config.case {
         Some(case) => run_case(case, &config),
         None => {
-            for case in BenchCase::ALL {
+            for (case, _) in BenchCase::NAMED {
                 run_case(case, &config);
             }
         }
