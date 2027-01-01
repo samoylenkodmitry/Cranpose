@@ -546,3 +546,23 @@ jobs:
             ${{ env.PERF_OUTPUT }}/**/*.json
             ${{ env.PERF_OUTPUT }}/**/capture.log
           retention-days: 30
+
+  # Main against its own best nights, on each device that published tonight.
+  # perf-linux.yml publishes before these jobs end.
+  drift:
+    name: main against its best nights
+    needs: [decide, desktop, esp32, cranpose-apks, mate, mitv]
+    if: ${{ !cancelled() && needs.decide.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Report the metrics that fell behind
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/perf/drift.py
