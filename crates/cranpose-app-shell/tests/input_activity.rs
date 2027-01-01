@@ -22,18 +22,18 @@ fn activity_stays_in_the_app_and_ends_with_the_subscription() {
         .app_context()
         .enter(|| observe_input_activity(move || seen.set(seen.get() + 1)));
     shell.update();
-    let _ = shell.set_cursor(5.0, 6.0);
-    let _ = other.on_paste("other app");
+    let _: bool = shell.set_cursor(5.0, 6.0);
+    let _: bool = other.on_paste("other app");
     assert_eq!(samples.get(), 0);
 
-    let _ = shell.pointer_pressed();
-    let _ = shell.set_cursor(7.0, 8.0);
-    let _ = shell.pointer_released();
-    let _ = shell.on_ime_preedit("a", None);
-    let _ = shell.pointer_scrolled(0.0, 1.0);
+    let _: bool = shell.pointer_pressed();
+    let _: bool = shell.set_cursor(7.0, 8.0);
+    let _: bool = shell.pointer_released();
+    let _: bool = shell.on_ime_preedit("a", None);
+    let _: bool = shell.pointer_scrolled(0.0, 1.0);
     assert_eq!(samples.get(), 5);
 
     drop(observer);
-    let _ = shell.on_paste("after drop");
+    let _: bool = shell.on_paste("after drop");
     assert_eq!(samples.get(), 5);
 }

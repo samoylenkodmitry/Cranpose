@@ -434,7 +434,7 @@ where
         let previous = std::mem::replace(&mut state.at, at);
         let buttons = state.buttons;
         if buttons != PointerButtons::NONE {
-            if previous.x != at.x || previous.y != at.y {
+            if previous != at {
                 self.shell.app.app_context.notify_input_activity();
             }
             let targets = self.resolve_gesture_targets(pointer);
