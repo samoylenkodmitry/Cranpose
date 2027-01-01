@@ -8,12 +8,12 @@ use super::{VideoCodec, annex_b::AccessUnitNals};
 ///
 /// An access unit begins at an access unit delimiter, at a parameter set that follows a slice,
 /// and at a picture's first slice that follows another slice, so a stream with no delimiters
-/// splits as well. Bytes before the first start code belong to no unit. A stream of AV1 has no
-/// start codes, and comes back as one unit.
+/// splits as well. Bytes before the first start code belong to no unit. AV1, VP8 and VP9 require an already
+/// framed input. This function preserves that input as one access unit.
 ///
 /// [`AccessUnit::data`]: crate::AccessUnit::data
 pub fn split_access_units(codec: VideoCodec, stream: &[u8]) -> Vec<&[u8]> {
-    if matches!(codec, VideoCodec::Av1 | VideoCodec::Vp9) {
+    if !codec.uses_annex_b() {
         return vec![stream];
     }
     let mut nals = AccessUnitNals::default();

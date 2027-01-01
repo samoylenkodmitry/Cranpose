@@ -854,6 +854,7 @@ fn video_codec_from_mime(mime: &str) -> Option<VideoCodec> {
     match mime {
         "video/avc" => Some(VideoCodec::H264),
         "video/hevc" => Some(VideoCodec::Hevc),
+        "video/x-vnd.on2.vp8" => Some(VideoCodec::Vp8),
         "video/x-vnd.on2.vp9" => Some(VideoCodec::Vp9),
         "video/av01" => Some(VideoCodec::Av1),
         _ => None,

@@ -25,6 +25,7 @@ impl DecoderCapabilitySource for Limits {
         let name = match codec {
             VideoCodec::H264 => "webcodecs/h264",
             VideoCodec::Hevc => "webcodecs/hevc",
+            VideoCodec::Vp8 => "webcodecs/vp8",
             VideoCodec::Vp9 => "webcodecs/vp9",
             VideoCodec::Av1 => "webcodecs/av1",
         };
@@ -36,7 +37,10 @@ impl DecoderCapabilitySource for Limits {
             max_height: None,
             max_bitrate: None,
             b_frame_reordering: true,
-            hdr_10bit: Some(codec != VideoCodec::H264),
+            hdr_10bit: Some(matches!(
+                codec,
+                VideoCodec::Hevc | VideoCodec::Vp9 | VideoCodec::Av1
+            )),
             zero_copy_gpu: true,
         })
     }

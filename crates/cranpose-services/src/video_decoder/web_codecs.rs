@@ -142,7 +142,7 @@ impl Backend {
             admission: Admission::new((width as usize) * (height as usize), order),
             configured_codec: None,
         };
-        if matches!(codec, VideoCodec::Av1 | VideoCodec::Vp9) {
+        if !codec.uses_annex_b() {
             backend.configure_decoder(None)?;
         }
         Ok(backend)
@@ -157,7 +157,10 @@ impl Backend {
             self.shared.queue.stats.refused();
             return Err(DecoderError::Full);
         }
-        let is_key = if matches!(self.codec, VideoCodec::Av1 | VideoCodec::Vp9) {
+        let is_key = if self.codec == VideoCodec::Vp8 {
+            // RFC 6386 section 9.1 stores the frame type in the low bit.
+            unit.data.first().is_some_and(|tag| tag & 1 == 0)
+        } else if !self.codec.uses_annex_b() {
             self.configured_codec.is_none()
         } else {
             self.nals.parse(self.codec, unit.data);
@@ -220,7 +223,7 @@ impl Backend {
         self.shared.pending.lock().clear();
         self.shared.queue.frames.lock().clear();
         self.admission.reset();
-        if matches!(self.codec, VideoCodec::Av1 | VideoCodec::Vp9) {
+        if !self.codec.uses_annex_b() {
             self.configure_decoder(None)?;
         }
         Ok(())
