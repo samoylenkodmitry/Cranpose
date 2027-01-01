@@ -15,13 +15,23 @@ use cranpose_core::{
     CompositionLocal, MutableState, OwnedMutableState, compositionLocalOf, try_mutableStateOf,
 };
 
+use crate::composable;
+
 struct ModalEntry {
     id: u64,
     on_back: Rc<dyn Fn()>,
 }
 
+// Content of the modal surface at `depth` that follows its back gesture.
+struct BackFollower {
+    id: u64,
+    depth: usize,
+    on_progress: Rc<dyn Fn(Option<f32>)>,
+}
+
 pub(crate) struct ModalState {
     entries: RefCell<Vec<ModalEntry>>,
+    followers: RefCell<Vec<BackFollower>>,
     next_id: Cell<u64>,
     depth: RefCell<Option<OwnedMutableState<usize>>>,
 }
@@ -30,9 +40,16 @@ impl ModalState {
     pub(crate) fn new() -> Self {
         Self {
             entries: RefCell::new(Vec::new()),
+            followers: RefCell::new(Vec::new()),
             next_id: Cell::new(1),
             depth: RefCell::new(None),
         }
+    }
+
+    fn take_id(&self) -> u64 {
+        let id = self.next_id.get();
+        self.next_id.set(id + 1);
+        id
     }
 
     fn depth_state(&self) -> Option<MutableState<usize>> {
@@ -83,8 +100,7 @@ impl Drop for ModalRegistration {
 pub fn register_modal(on_back: Rc<dyn Fn()>) -> ModalRegistration {
     let app_context = crate::render_state::current_app_context_id();
     crate::render_state::with_modal_state(|state| {
-        let id = state.next_id.get();
-        state.next_id.set(id + 1);
+        let id = state.take_id();
         state.entries.borrow_mut().push(ModalEntry { id, on_back });
         let depth = state.entries.borrow().len();
         state.publish_depth();
@@ -158,10 +174,64 @@ pub fn dispatch_modal_back() -> bool {
     }
 }
 
+/// Follows an interactive back gesture over the modal surface this content is
+/// in, such as the edge swipe of iOS: Compose's `PredictiveBackHandler` in a
+/// dialog. `on_progress` receives how far the gesture went, from 0 to 1, and
+/// `None` once the user let go without going back. A gesture that goes back
+/// ends in the surface's own dismissal. Content outside a modal surface
+/// receives nothing.
+#[composable]
+pub fn ModalBackProgress(on_progress: impl Fn(Option<f32>) + 'static) {
+    let depth = local_modal_depth().current();
+    let on_progress =
+        cranpose_core::rememberUpdatedState::<Rc<dyn Fn(Option<f32>)>>(Rc::new(on_progress));
+    cranpose_core::DisposableEffect(depth, move |scope| {
+        let app_context = crate::render_state::current_app_context_id();
+        let id = crate::render_state::with_modal_state(|state| {
+            let id = state.take_id();
+            state.followers.borrow_mut().push(BackFollower {
+                id,
+                depth,
+                on_progress: Rc::new(move |progress| (on_progress.value())(progress)),
+            });
+            id
+        });
+        scope.on_dispose(move || {
+            crate::render_state::enter_app_context_by_id(app_context, || {
+                crate::render_state::with_modal_state(|state| {
+                    state
+                        .followers
+                        .borrow_mut()
+                        .retain(|follower| follower.id != id);
+                });
+            });
+        })
+    });
+}
+
+/// Hands the progress of a back gesture to what follows it in the innermost
+/// modal surface, and `None` when the gesture ended without going back.
+pub fn dispatch_modal_back_progress(progress: Option<f32>) {
+    let following: Vec<_> = crate::render_state::with_modal_state(|state| {
+        let innermost = state.entries.borrow().len();
+        state
+            .followers
+            .borrow()
+            .iter()
+            .filter(|follower| follower.depth == innermost && innermost > 0)
+            .map(|follower| Rc::clone(&follower.on_progress))
+            .collect()
+    });
+    for on_progress in following {
+        on_progress(progress);
+    }
+}
+
 /// Clears every registration in the current [`crate::AppContext`].
 pub fn clear_modals() {
     crate::render_state::with_modal_state(|state| {
         state.entries.borrow_mut().clear();
+        state.followers.borrow_mut().clear();
         state.publish_depth();
     });
 }

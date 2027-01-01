@@ -161,3 +161,9 @@ pub fn NestedScroll(connection: Rc<dyn NestedScrollConnection>, content: impl Fn
     };
     CompositionLocalProvider(vec![local.provides(Some(parent))], content);
 }
+
+/// Composes `content` outside every container around this call: a popup lies
+/// over the page that opened it, and its scrollers leave the page alone.
+pub(crate) fn without_nested_scroll(content: impl FnOnce()) {
+    CompositionLocalProvider([local_nested_scroll().provides(None)], content);
+}
