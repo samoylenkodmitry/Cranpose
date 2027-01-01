@@ -420,6 +420,13 @@ pub use notification_actions::{
     set_notification_categories,
 };
 pub use notification_clip::NotificationClip;
+#[cfg(all(
+    feature = "notifier-native",
+    not(target_arch = "wasm32"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
+pub use notifier::desktop_notifier;
 pub use notifier::{
     Notifier, NotifierRef, NotifyRequest, ProvideNotifier, clear_platform_notifier,
     default_notifier, local_notifier, publish_notification_permission,

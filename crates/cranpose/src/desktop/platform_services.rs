@@ -19,6 +19,9 @@ pub(super) fn register(capabilities: &AppCapabilities) {
     #[cfg(all(feature = "speech", target_os = "windows"))]
     super::windows_speech::register();
 
+    #[cfg(target_os = "linux")]
+    super::linux_notifications::register();
+
     super::power::register();
 
     #[cfg(target_os = "macos")]
