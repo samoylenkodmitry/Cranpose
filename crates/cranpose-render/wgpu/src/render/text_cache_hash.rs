@@ -29,8 +29,8 @@ pub(crate) fn hash_text_draw_for_cache<H: Hasher>(
     text_draw.style_hash.hash(state);
     text_draw.hash_glyph_paint(state);
     hash_text_gradient_phase_for_cache(text_draw, raster_rect, state);
-    text_draw.font_size.to_bits().hash(state);
-    text_scale.to_bits().hash(state);
+    let size = u64::from(text_draw.font_size.to_bits());
+    state.write_u64(size | (u64::from(text_scale.to_bits()) << 32));
     let paint = state.finish();
     text_draw.text_render_hash().hash(state);
     text_draw.layout.id().hash(state);

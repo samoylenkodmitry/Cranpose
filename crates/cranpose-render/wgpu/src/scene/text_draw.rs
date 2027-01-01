@@ -422,21 +422,16 @@ impl TextDraw {
     #[inline]
     pub(crate) fn hash_glyph_paint<H: Hasher>(&self, state: &mut H) {
         // The two bits above RGBA mark the extra fields that follow it.
-        let packed = u64::from(self.color_rgba8_bits());
-        let Some(extra) = &self.extra else {
-            state.write_u64(packed);
-            return;
-        };
-        let painted = extra.layer_paint.paints();
-        let tag = u64::from(painted) << 32;
-        if let Some(exact) = extra.exact_color {
-            state.write_u64(tag | (1 << 33));
-            exact.render_hash().hash(state);
-        } else {
-            state.write_u64(tag | packed);
+        let extra = self.extra.as_deref();
+        let exact = extra.and_then(|e| e.exact_color.as_ref());
+        let layer = extra.map(|e| &e.layer_paint).filter(|paint| paint.paints());
+        let tag = (u64::from(exact.is_some()) << 33) | (u64::from(layer.is_some()) << 32);
+        state.write_u64(tag | u64::from(self.color_rgba8_bits()));
+        if let Some(color) = exact {
+            color.render_hash().hash(state);
         }
-        if painted {
-            extra.layer_paint.hash(state);
+        if let Some(paint) = layer {
+            paint.hash(state);
         }
     }
 
