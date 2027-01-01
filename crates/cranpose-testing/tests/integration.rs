@@ -65,6 +65,7 @@ mod render_invalidation_test;
 mod robot_input;
 mod scene_facing;
 mod scope_reads_test;
+mod scroll_direction_test;
 mod scroll_gesture_order_test;
 mod scroll_in_progress_test;
 mod scroll_under_half_a_pixel_test;
