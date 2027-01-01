@@ -7,8 +7,9 @@ use smallvec::SmallVec;
 
 use crate::{
     font::{FontFamily, FontStyle, FontWeight},
-    font_fallback::{ChainFace, FallbackChain, draws_plainly},
-    han_forms::{HanForms, may_write_han, takes_han_forms},
+    font_fallback::{ChainFace, FallbackChain, MissingGlyph, draws_plainly},
+    han_forms::{HanForms, takes_han_forms},
+    han_region::may_write_han,
     typeface::{FontFamilyKey, Typeface},
 };
 
@@ -50,7 +51,7 @@ pub struct FontFamilyResolver {
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     id: usize,
     // Optional callback invoked when no typeface covers a non-ignorable character.
-    missing_glyph: Option<fn(char)>,
+    missing_glyph: Option<fn(char, Option<&str>)>,
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
@@ -140,11 +141,12 @@ impl FontFamilyResolver {
     }
 
     /// Registers a callback invoked whenever fallback resolution encounters a
-    /// non-ignorable character that none of the loaded typefaces cover.
+    /// non-ignorable character that none of the loaded typefaces cover, with
+    /// the character and the BCP 47 tag of the text's language, when it has one.
     ///
     /// Hosts can use this hook to lazily install platform fallback fonts on
     /// demand without loading unused scripts at startup.
-    pub fn with_missing_glyph_handler(mut self, handler: fn(char)) -> Self {
+    pub fn with_missing_glyph_handler(mut self, handler: fn(char, Option<&str>)) -> Self {
         self.missing_glyph = Some(handler);
         self
     }
@@ -263,11 +265,11 @@ impl FontFamilyResolver {
 
     // The typefaces of each family in fallback order, the closest first and the
     // requested families before the others.
-    fn fallback_chain(
-        &self,
+    fn fallback_chain<'a>(
+        &'a self,
         request: FontRequest<'_>,
-        language: Option<&str>,
-    ) -> FallbackChain<'_> {
+        language: Option<&'a str>,
+    ) -> FallbackChain<'a> {
         const REQUESTED: u8 = 3;
         let wanted = Wanted::of(request.family);
         let han = language.map_or(HanForms::NONE, HanForms::of_language);
@@ -299,7 +301,8 @@ impl FontFamilyResolver {
                         }
                     })
                 }),
-            self.missing_glyph,
+            self.missing_glyph
+                .map(|handler| MissingGlyph { handler, language }),
         )
     }
 

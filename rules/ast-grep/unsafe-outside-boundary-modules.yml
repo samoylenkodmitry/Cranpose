@@ -34,6 +34,10 @@ ignores:
   - crates/cranpose-platform/esp-idf/src/small_alloc.rs
   - crates/cranpose-platform/esp-idf/src/touch.rs
   - crates/cranpose-render/common/src/mapped_file.rs
+  - crates/cranpose-render/common/src/system_fallback/system_library.rs
+  - crates/cranpose-render/common/src/system_fallback/fontconfig.rs
+  - crates/cranpose-render/common/src/system_fallback/apple.rs
+  - crates/cranpose-render/common/src/system_fallback/android.rs
   - crates/cranpose-render/wgpu/src/anv_hal.rs
   - crates/cranpose-render/wgpu/src/host_gl.rs
   - crates/cranpose-render/wgpu/tests/host_gl_context.rs

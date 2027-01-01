@@ -103,7 +103,7 @@ clippy: _disk-guard
 # `cranpose` alone.
 clippy-linux: _disk-guard
     python3 scripts/ci/clippy_budget.py
-    cargo clippy -p cranpose --all-targets -- -D warnings
+    cargo clippy -p cranpose --all-targets --features installed-fonts -- -D warnings
 
 # Write the lint counts that fell below their budget, for the commit that
 # removed the sites.
@@ -180,7 +180,7 @@ test-emscripten: check-emscripten
 # Lint the iOS simulator binary.
 clippy-ios:
     cargo clippy -p desktop-app --bin cranpose-ios --bin cranpose-liquid-reference --target aarch64-apple-ios-sim --no-default-features --features ios -- -D warnings
-    cargo clippy -p cranpose --target aarch64-apple-ios-sim --no-default-features --features ios,renderer-wgpu,storage-space,device-auth,device-motion,video -- -D warnings
+    cargo clippy -p cranpose --target aarch64-apple-ios-sim --no-default-features --features ios,renderer-wgpu,storage-space,device-auth,device-motion,video,installed-fonts -- -D warnings
 
 # The feature set `clippy-optional-backends` and `clippy-release` both lint.
 optional_backend_features := "desktop,renderer-wgpu,camera-desktop,robot,audio-desktop,media,storekit,playbilling,embed,video,global-shortcuts,screen-capture-desktop"
@@ -420,7 +420,7 @@ clippy-android:
     python3 scripts/ci/check_android_call_ui.py
     cargo ndk --platform 24 -t arm64-v8a -t armeabi-v7a clippy -p desktop-app-platform --lib --no-default-features --features android,renderer-wgpu -- -D warnings -A clippy::missing_const_for_thread_local
     cargo clippy --target aarch64-linux-android -p cranpose --no-default-features --features android -- -D warnings -A clippy::missing_const_for_thread_local
-    cargo ndk --platform 24 -t arm64-v8a clippy -p cranpose --no-default-features --features android,renderer-wgpu,media,video -- -D warnings -A clippy::missing_const_for_thread_local
+    cargo ndk --platform 24 -t arm64-v8a clippy -p cranpose --no-default-features --features android,renderer-wgpu,media,video,installed-fonts -- -D warnings -A clippy::missing_const_for_thread_local
 
 # --- code quality gates -----------------------------------------------------
 #
@@ -1007,7 +1007,7 @@ test: _disk-guard
         cargo nextest run --cargo-profile release-tests -p cranpose-core --no-fail-fast -- \
         just _test-workspace
 
-workspace-tests := "--workspace --features effect-layers-bench/renderer-wgpu"
+workspace-tests := "--workspace --features effect-layers-bench/renderer-wgpu,cranpose-render-pixels/installed-fonts,cranpose-app-shell/installed-fonts"
 
 _test-workspace:
     cargo nextest run --cargo-profile ci {{workspace-tests}} --no-run
@@ -1052,7 +1052,7 @@ test-features-platform:
     cargo test --profile ci -p cranpose-render-common --features font-hinting --test integration font_hinting
     cargo test --profile ci -p cranpose-render-wgpu --features font-hinting --test integration font_hinting
     cargo clippy -p cranpose-text -p cranpose-render-common -p cranpose-render-wgpu --all-targets --features cranpose-text/font-hinting,cranpose-render-common/font-hinting,cranpose-render-wgpu/font-hinting -- -D warnings
-    cargo test --profile ci -p cranpose-render-pixels --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts --test system_fallback
+    cargo test --profile ci -p cranpose-render-pixels --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts --test system_fallback -- --test-threads=1
     cargo test --profile ci -p cranpose-render-wgpu --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
     cargo clippy -p cranpose-render-pixels -p cranpose-render-wgpu --all-targets --features cranpose-render-pixels/installed-fonts,cranpose-render-wgpu/installed-fonts,cranpose-app-shell/installed-fonts -- -D warnings
     cargo clippy -p cranpose --features installed-fonts -- -D warnings
@@ -1587,7 +1587,7 @@ build-accessibility-desktop: _disk-guard
     cargo build --profile ci -p desktop-app --bin desktop-app
 
 clippy-windows: _disk-guard
-    python3 scripts/ci/with_github_curl_auth.py -- cargo xwin clippy --locked --target x86_64-pc-windows-msvc -p desktop-app --bin desktop-app -- -D warnings
+    python3 scripts/ci/with_github_curl_auth.py -- cargo xwin clippy --locked --target x86_64-pc-windows-msvc -p desktop-app --bin desktop-app --features cranpose/installed-fonts -- -D warnings
 
 robot-accessibility-macos binary output:
     python3 -m venv target/a11y-python
@@ -1649,6 +1649,9 @@ test-windows-delays:
 
 test-windows-video:
     python scripts/ci/with_github_curl_auth.py -- cargo test --locked --profile ci -p cranpose-services --test integration video_encoder -- --nocapture
+
+test-windows-fonts:
+    python scripts/ci/with_github_curl_auth.py -- cargo test --locked --profile ci -p cranpose-render-pixels --features installed-fonts,cranpose-app-shell/installed-fonts --test system_fallback -- --test-threads=1
 
 # `--no-daemon` keeps a shared Gradle daemon on the self-hosted boxes from
 # serving a foreign project's build.

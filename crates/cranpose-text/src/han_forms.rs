@@ -1,33 +1,11 @@
 use read_fonts::{TableProvider, model::Font};
 
+use crate::han_region::HanRegion;
+
 // The forms Han characters take in the regions that write them, a bit each:
 // one character has other strokes in a Japanese font than in a Chinese one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HanForms(u8);
-
-// What a subtag of a language tag says of the Han characters of its text, a
-// bit each.
-const JAPANESE: u8 = 1;
-const KOREAN: u8 = 1 << 1;
-const HANS: u8 = 1 << 2;
-const HANT: u8 = 1 << 3;
-const CHINESE: u8 = 1 << 4;
-const HONG_KONG: u8 = 1 << 5;
-const TAIWAN: u8 = 1 << 6;
-
-const SUBTAGS: [(&str, u8); 11] = [
-    ("ja", JAPANESE),
-    ("Jpan", JAPANESE),
-    ("ko", KOREAN),
-    ("Kore", KOREAN),
-    ("zh", CHINESE),
-    ("yue", CHINESE | HONG_KONG),
-    ("Hans", HANS),
-    ("Hant", HANT),
-    ("HK", HONG_KONG),
-    ("MO", HONG_KONG),
-    ("TW", TAIWAN),
-];
 
 impl HanForms {
     pub(crate) const NONE: Self = Self(0);
@@ -40,31 +18,13 @@ impl HanForms {
     // The forms text in the language of the BCP 47 tag `tag` takes, none for
     // a language that writes no Han characters.
     pub(crate) fn of_language(tag: &str) -> Self {
-        if !may_write_han(tag) {
-            return Self::NONE;
-        }
-        let mut said = 0;
-        for subtag in tag.split(['-', '_']) {
-            for (name, says) in SUBTAGS {
-                if subtag.eq_ignore_ascii_case(name) {
-                    said |= says;
-                }
-            }
-        }
-        if said & JAPANESE != 0 {
-            Self::JAPANESE
-        } else if said & KOREAN != 0 {
-            Self::KOREAN
-        } else if said & HANS != 0 {
-            Self::SIMPLIFIED
-        } else if said & (CHINESE | HANT) == 0 {
-            Self::NONE
-        } else if said & HONG_KONG != 0 {
-            Self::HONG_KONG
-        } else if said & (HANT | TAIWAN) != 0 {
-            Self::TRADITIONAL
-        } else {
-            Self::SIMPLIFIED
+        match HanRegion::of_language(tag) {
+            None => Self::NONE,
+            Some(HanRegion::MainlandChina) => Self::SIMPLIFIED,
+            Some(HanRegion::Taiwan) => Self::TRADITIONAL,
+            Some(HanRegion::HongKong) => Self::HONG_KONG,
+            Some(HanRegion::Japan) => Self::JAPANESE,
+            Some(HanRegion::Korea) => Self::KOREAN,
         }
     }
 
@@ -147,19 +107,6 @@ impl HanForms {
             _ => Self::NONE,
         }
     }
-}
-
-// Whether text in the language of the BCP 47 tag `tag` may hold Han
-// characters: of the languages with a code of two letters, only Japanese,
-// Korean and Chinese do. Most text has such a code of another language.
-#[inline]
-pub(crate) fn may_write_han(tag: &str) -> bool {
-    let [first, second, rest @ ..] = tag.as_bytes() else {
-        return true;
-    };
-    // Bit 5 tells a small letter from a capital.
-    matches!(&[first | 1 << 5, second | 1 << 5], b"ja" | b"ko" | b"zh")
-        || !matches!(rest, [] | [b'-' | b'_', ..])
 }
 
 // The design languages the `meta` table `meta` states: language tags with

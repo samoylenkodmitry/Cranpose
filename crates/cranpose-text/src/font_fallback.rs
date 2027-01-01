@@ -22,7 +22,14 @@ pub(crate) struct FallbackChain<'a> {
     // text's language.
     ranks_han: bool,
     // Called when no link maps a non-ignorable character.
-    missing_glyph: Option<fn(char)>,
+    missing_glyph: Option<MissingGlyph<'a>>,
+}
+
+// Who hears of a character that no typeface has, and the language of its text.
+#[derive(Clone, Copy)]
+pub(crate) struct MissingGlyph<'a> {
+    pub(crate) handler: fn(char, Option<&str>),
+    pub(crate) language: Option<&'a str>,
 }
 
 // A typeface of a chain, and how early Han characters go to it: the highest
@@ -45,7 +52,7 @@ struct Link<'a> {
 impl<'a> FallbackChain<'a> {
     pub(crate) fn new(
         faces: impl Iterator<Item = ChainFace<'a>>,
-        missing_glyph: Option<fn(char)>,
+        missing_glyph: Option<MissingGlyph<'a>>,
     ) -> Self {
         let links: SmallVec<[Link<'a>; 8]> = faces
             .map(|face| Link {
@@ -205,7 +212,9 @@ impl Split<'_, '_> {
         if picked.is_none() && !ignorable {
             report_missing(self.chain.missing_glyph, ch);
         }
-        let link = picked.or_else(|| run.map(|run| run.link)).unwrap_or(0);
+        // A character of no typeface shows the box of the text's own. The box of
+        // another typeface can have no outline.
+        let link = picked.unwrap_or(0);
         if run.is_none_or(|run| run.link != link) {
             if let Some(run) = run {
                 visit(run.start..at, self.chain.links[run.link].typeface);
@@ -216,9 +225,9 @@ impl Split<'_, '_> {
 }
 
 #[inline(never)]
-fn report_missing(handler: Option<fn(char)>, ch: char) {
-    if let Some(handler) = handler {
-        handler(ch);
+fn report_missing(missing: Option<MissingGlyph<'_>>, ch: char) {
+    if let Some(MissingGlyph { handler, language }) = missing {
+        handler(ch, language);
     }
 }
 

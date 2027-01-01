@@ -1477,10 +1477,14 @@ dependencies = [
  "cranpose-ui",
  "cranpose-ui-graphics",
  "cranpose-ui-layout",
+ "libc",
  "memmap2",
+ "objc2-core-foundation",
+ "objc2-core-text",
  "read-fonts",
  "smallvec",
  "stats_alloc",
+ "sys-locale",
  "thiserror 2.0.27",
  "web-time",
 ]
@@ -4660,6 +4664,16 @@ dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-core-text"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0cde0dfb48d25d2b4862161a4d5fcc0e3c24367869ad306b0c9ec0073bfed92d"
+dependencies = [
+ "bitflags",
+ "objc2-core-foundation",
 ]
 
 [[package]]
