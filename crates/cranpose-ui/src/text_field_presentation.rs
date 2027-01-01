@@ -23,12 +23,15 @@ impl FieldPresentation {
         self.shown.text()
     }
 
-    /// Where an offset of the text is shown.
+    // Where an offset of the text is shown. An offset of another text, such as
+    // the one a host has after a key and before the next frame, gives the
+    // nearest place at a character.
     pub(crate) fn to_shown(&self, offset: usize) -> usize {
-        self.mapping
+        let shown = self
+            .mapping
             .as_ref()
-            .map_or(offset, |mapping| mapping.to_shown(offset))
-            .min(self.shown.text().len())
+            .map_or(offset, |mapping| mapping.to_shown(offset));
+        self.text().floor_char_boundary(shown)
     }
 
     /// The offset of the text a shown offset stands for.
@@ -48,7 +51,6 @@ impl FieldPresentation {
 /// changes, so a frame reads the shown text without copying it.
 pub(crate) struct PresentationCache {
     transformation: RefCell<Option<OutputTransformation>>,
-    generation: Cell<u64>,
     entry: RefCell<Option<CachedPresentation>>,
     _window_sink_lease: crate::modifier_nodes::WindowGeometrySinkLease,
 }
@@ -57,7 +59,6 @@ impl Default for PresentationCache {
     fn default() -> Self {
         Self {
             transformation: RefCell::new(None),
-            generation: Cell::new(0),
             entry: RefCell::new(None),
             _window_sink_lease: crate::modifier_nodes::WindowGeometrySinkLease::acquire(),
         }
@@ -78,13 +79,8 @@ impl PresentationCache {
             return false;
         }
         *self.transformation.borrow_mut() = transformation;
-        self.generation.set(self.generation.get().wrapping_add(1));
         self.entry.borrow_mut().take();
         true
-    }
-
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation.get()
     }
 
     pub(crate) fn get(&self, state: TextFieldState) -> Rc<FieldPresentation> {

@@ -15,6 +15,7 @@ use std::{
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::collections::map::HashMap;
+use cranpose_foundation::text::TextRange;
 use cranpose_ui::{
     ContentType, ImeAction, KeyboardCapitalization, KeyboardOptions, KeyboardType,
     text_field_focus::{self, ImeEditorState},
@@ -703,11 +704,13 @@ impl WebTextInput {
         &self,
         editor: &HtmlElement,
         shell: &mut AppShell<WebRenderer>,
-        state: Option<&ImeEditorState>,
+        state: &ImeEditorState,
     ) -> Result<(), JsValue> {
-        let geometry = shell.ime_caret_geometry();
-        let field_bounds = shell.ime_field_bounds();
-        let Some(logical) = active_editor_rect(geometry.as_ref(), state, field_bounds) else {
+        let selection = TextRange::new(state.selection_start, state.selection_end);
+        let selected = shell
+            .ime_caret_geometry()
+            .map(|geometry| geometry.range_rect(selection));
+        let Some(logical) = active_editor_rect(selected, shell.ime_field_bounds()) else {
             return Ok(());
         };
         let placement = Placement::of(&self.canvas, shell.viewport_size());
@@ -771,7 +774,7 @@ impl WebTextInput {
             apply_editor_text(&editor, &state.text, anchor, focus)?;
             *self.shown.borrow_mut() = Some(state.clone());
         }
-        self.sync_placement(&editor, shell, Some(&state))
+        self.sync_placement(&editor, shell, &state)
     }
 
     /// Opens the focused field in the hidden editor of its kind: placed
@@ -794,7 +797,7 @@ impl WebTextInput {
         let _ = editor.remove_attribute("data-cranpose-composition");
         self.editor_kind.set(Some(kind));
         self.placed.set(None);
-        self.sync_placement(&editor, shell, Some(&state))?;
+        self.sync_placement(&editor, shell, &state)?;
         apply_keyboard(&editor, &state.keyboard_options, state.single_line)?;
         let (anchor, focus) = selection_ends(&editor, &state);
         apply_editor_text(&editor, &state.text, anchor, focus)?;

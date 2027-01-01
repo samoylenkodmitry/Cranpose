@@ -164,6 +164,9 @@ pub(crate) struct IosThreadState {
     pub(crate) winit_window: RefCell<Option<std::sync::Arc<dyn winit::window::Window>>>,
     pub(crate) key_input_view:
         RefCell<Option<objc2::rc::Retained<crate::ios::keyboard::KeyInputView>>>,
+    // The focused field's carets: the event loop writes them, `UITextInput`
+    // reads them, both on the main thread.
+    pub(crate) caret_geometry: RefCell<Option<cranpose_ui::ImeCaretGeometry>>,
     // The system keyboard's controller on screen, in a keyboard extension.
     pub(crate) keyboard_session: RefCell<Option<crate::ios::input_method::KeyboardSession>>,
 }
@@ -180,6 +183,7 @@ impl IosThreadState {
             window: RefCell::new(None),
             winit_window: RefCell::new(None),
             key_input_view: RefCell::new(None),
+            caret_geometry: RefCell::new(None),
             keyboard_session: RefCell::new(None),
         }
     }

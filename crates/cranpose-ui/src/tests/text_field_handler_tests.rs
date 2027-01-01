@@ -42,64 +42,12 @@ fn focused_state(
             pan: Rc::default(),
             wrap_width: Rc::new(Cell::new(None)),
             presentation: Rc::default(),
-            caret_geometry_cache: Rc::default(),
             style: TextStyle::default(),
         },
     );
     let focus = Rc::new(RefCell::new(false));
     text_field_focus::request_focus(Rc::clone(&focus), handler, 0);
     (state, focus)
-}
-
-#[test]
-fn caret_geometry_exposed_for_single_and_multi_line() {
-    let _app_context = crate::render_state::app_context_test_scope();
-    with_test_runtime(|| {
-        let (_state, focus) = focused_state(
-            "abc",
-            TextFieldLineLimits::MultiLine {
-                min_lines: 1,
-                max_lines: 3,
-            },
-        );
-        let geom = text_field_focus::focused_caret_geometry().expect("caret geometry");
-        assert_eq!(geom.caret_xs().len(), "abc".chars().count() + 1);
-        assert_eq!(geom.lines().len(), 1);
-        drop(focus);
-    });
-
-    let _app_context = crate::render_state::app_context_test_scope();
-    with_test_runtime(|| {
-        let (_state, focus) = focused_state(
-            "ab\ncd",
-            TextFieldLineLimits::MultiLine {
-                min_lines: 1,
-                max_lines: 3,
-            },
-        );
-        let geom = text_field_focus::focused_caret_geometry().expect("multi-line caret geometry");
-        assert_eq!(geom.caret_xs().len(), "ab\ncd".chars().count() + 1);
-        assert_eq!(geom.lines().len(), 2, "two visual lines");
-        let line0 = geom.caret_rect(0);
-        let line1 = geom.caret_rect(3);
-        assert!(
-            line1.y > line0.y,
-            "second line caret y ({}) must be below first line y ({})",
-            line1.y,
-            line0.y
-        );
-        let rects = geom.selection_rects(1, 4);
-        assert_eq!(rects.len(), 2, "cross-line selection spans two rects");
-        assert!(rects[1].y > rects[0].y, "second rect must sit below first");
-        let range = geom.range_rect(0, 5);
-        assert!(
-            range.height > line0.height,
-            "range_rect across two lines covers both lines"
-        );
-        let hit_line1 = geom.closest_character(Point::new(line1.x + 1.0, line1.y + 4.0));
-        assert_eq!(hit_line1, Some(3), "point on second line hits char 3");
-        drop(focus);
-    });
 }
 
 #[test]

@@ -12,7 +12,7 @@ use crate::{
     bidi_level::BidiLevel,
     glyph_id::GlyphId,
     glyph_ink::{InkReach, find_ink_past_lines, may_ink_past_lines, outline_box_cached},
-    index_range::{IndexRange, narrow, widen},
+    index_range::{IndexRange, widen},
     laid_glyphs::RunGlyphs,
     layout_body::LayoutBody,
     line_flags::LineFlags,
@@ -705,7 +705,7 @@ impl TextLayout {
 
     // The run that a caret at `offset` stands in or beside; `None` on a line
     // with no run there.
-    pub(crate) fn run_at_caret(
+    fn run_at_caret(
         &self,
         line_index: usize,
         offset: usize,
@@ -730,17 +730,6 @@ impl TextLayout {
             (_, Some(run)) | (Some(run), None) => Some(*run),
             (None, None) => None,
         }
-    }
-
-    // Where the text of each cluster of `run` starts and its width, left to
-    // right.
-    pub(crate) fn cluster_widths<'a>(
-        &'a self,
-        run: &'a LineRun,
-    ) -> impl Iterator<Item = (u32, f32)> + 'a {
-        let (glyphs, face) = self.body.run_glyphs(run);
-        run.clusters(glyphs, face)
-            .map(|cluster| (narrow(cluster.offset), cluster.width))
     }
 
     /// The offset of the caret nearest to the point `x`, `y`.

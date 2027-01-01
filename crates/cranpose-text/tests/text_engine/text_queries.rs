@@ -1,6 +1,6 @@
 use cranpose_text::{
-    CaretDirection, CaretReader, FontFamily, FontFamilyResolver, LayoutInput, ParagraphLengths,
-    ParagraphStyle, ShapingSpan, TextAlign, TextLayout, TextLayoutOptions, TextLayouter,
+    CaretDirection, FontFamily, FontFamilyResolver, LayoutInput, ParagraphLengths, ParagraphStyle,
+    ShapingSpan, TextAlign, TextLayout, TextLayoutOptions, TextLayouter,
 };
 use cranpose_ui_graphics::Rect;
 
@@ -171,41 +171,6 @@ fn a_character_box_and_a_caret_sit_between_its_caret_positions() {
         close(laid.bounding_box(3).width, 0.0),
         "the end has no character"
     );
-}
-
-#[test]
-fn a_caret_reader_gives_the_carets_of_the_layout() {
-    let resolver = FontFamilyResolver::new([typeface(ROBOTO), typeface(ARABIC_VF)]);
-    for (text, align, width) in [
-        (TEXT, TextAlign::Start, 150.0),
-        (TEXT, TextAlign::Justify, 150.0),
-        ("abc مرحبا def مرحبا", TextAlign::Start, f32::INFINITY),
-        ("مرحبا abc مرحبا بالعالم 123", TextAlign::End, 90.0),
-        ("one\n\ntwo ", TextAlign::Center, 80.0),
-        ("", TextAlign::Start, f32::INFINITY),
-    ] {
-        let laid = plain(&resolver, text, align, width);
-        let offsets = || text.char_indices().map(|(at, _)| at).chain([text.len()]);
-        let mut carets = CaretReader::new(&laid);
-        let mut check = |line: usize, offset: usize| {
-            let read = carets.horizontal_position_on_line(line, offset);
-            let asked = laid.horizontal_position_on_line(line, offset);
-            assert!(
-                (read - asked).abs() < 0.001,
-                "{read} against {asked} at {offset} on line {line} of {text:?}"
-            );
-        };
-
-        for offset in offsets() {
-            check(laid.line_for_offset(offset), offset);
-        }
-        // Lines and offsets in any order, also those that no line holds.
-        for line in (0..laid.line_count()).rev() {
-            for offset in offsets().rev() {
-                check(line, offset);
-            }
-        }
-    }
 }
 
 #[test]

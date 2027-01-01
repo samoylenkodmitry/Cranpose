@@ -3,11 +3,13 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
-use cranpose_foundation::text::previous_grapheme_boundary;
+use cranpose_foundation::text::{TextRange, previous_grapheme_boundary};
 use cranpose_ui::{
-    ImeAction, ImeEditorState, KeyEvent, KeyboardOptions, Point, Rect, TextMenuAction,
-    TextMenuRequest, text_field_focus::ImeCaretGeometry,
+    ImeAction, ImeCaretGeometry, ImeEditorState, KeyEvent, KeyboardOptions, Point, Rect,
+    TextMenuAction, TextMenuRequest,
 };
+
+use crate::thread_state;
 
 pub(crate) enum ImeOp {
     Replace(usize, usize, String),
@@ -227,24 +229,19 @@ pub(crate) fn mutate_mirror<R>(f: impl FnOnce(&mut ImeMirrorState) -> R) -> Opti
     mirror().lock().ok().map(|mut m| f(&mut m))
 }
 
-fn caret_geom() -> &'static Mutex<Option<ImeCaretGeometry>> {
-    static G: OnceLock<Mutex<Option<ImeCaretGeometry>>> = OnceLock::new();
-    G.get_or_init(|| Mutex::new(None))
-}
-
 fn field_bounds_slot() -> &'static Mutex<Option<Rect>> {
     static B: OnceLock<Mutex<Option<Rect>>> = OnceLock::new();
     B.get_or_init(|| Mutex::new(None))
 }
 
 pub(crate) fn set_caret_geometry(geometry: Option<ImeCaretGeometry>) {
-    if let Ok(mut g) = caret_geom().lock() {
-        *g = geometry;
-    }
+    drop(thread_state::with(|state| {
+        state.ios.caret_geometry.replace(geometry)
+    }));
 }
 
-pub(crate) fn read_caret_geom() -> Option<ImeCaretGeometry> {
-    caret_geom().lock().ok().and_then(|g| g.clone())
+fn caret_geometry() -> Option<ImeCaretGeometry> {
+    thread_state::with(|state| state.ios.caret_geometry.borrow().clone())
 }
 
 pub(crate) fn set_field_bounds(bounds: Option<Rect>) {
@@ -253,58 +250,30 @@ pub(crate) fn set_field_bounds(bounds: Option<Rect>) {
     }
 }
 
-pub(crate) fn read_field_bounds() -> Option<Rect> {
+fn read_field_bounds() -> Option<Rect> {
     field_bounds_slot().lock().ok().and_then(|b| *b)
 }
 
-pub(crate) fn character_for_byte(text: &str, byte: usize) -> usize {
-    text.char_indices()
-        .take_while(|(offset, _)| *offset < byte)
-        .count()
+// The offset in `text` nearest to `point` of the window. The geometry may be
+// of a text before the last key.
+pub(crate) fn byte_for_point(text: &str, point: Point) -> Option<usize> {
+    let offset = caret_geometry()?.closest_offset(point);
+    Some(offset.map_or(text.len(), |offset| text.floor_char_boundary(offset)))
 }
 
-pub(crate) fn byte_for_point(geom: &ImeCaretGeometry, text: &str, point: (f32, f32)) -> usize {
-    let position = Point::new(point.0, point.1);
-    geom.closest_character(position)
-        .and_then(|character| text.char_indices().nth(character))
-        .map_or(text.len(), |(byte, _)| byte)
+pub(crate) fn range_window_rect(start: usize, end: usize) -> Option<Rect> {
+    caret_geometry()
+        .map(|geometry| geometry.range_rect(TextRange::new(start, end)))
+        .or_else(read_field_bounds)
 }
 
-pub(crate) fn range_window_rect(
-    geom: Option<&ImeCaretGeometry>,
-    field_bounds: Option<Rect>,
-    text: &str,
-    start_byte: usize,
-    end_byte: usize,
-) -> Option<Rect> {
-    if let Some(geom) = geom.filter(|g| !g.caret_xs().is_empty()) {
-        let s = character_for_byte(text, start_byte);
-        let e = character_for_byte(text, end_byte);
-        return Some(geom.range_rect(s, e));
+pub(crate) fn selection_window_rects(start: usize, end: usize) -> Vec<Rect> {
+    let rects = caret_geometry()
+        .map_or_default(|geometry| geometry.selection_rects(TextRange::new(start, end)));
+    if rects.is_empty() {
+        return range_window_rect(start, end).into_iter().collect();
     }
-    field_bounds
-}
-
-pub(crate) fn selection_window_rects(
-    geom: Option<&ImeCaretGeometry>,
-    field_bounds: Option<Rect>,
-    text: &str,
-    start_byte: usize,
-    end_byte: usize,
-) -> Vec<Rect> {
-    if start_byte >= end_byte {
-        return Vec::new();
-    }
-    if let Some(geom) = geom.filter(|g| !g.caret_xs().is_empty()) {
-        let s = character_for_byte(text, start_byte);
-        let e = character_for_byte(text, end_byte);
-        let rects = geom.selection_rects(s, e);
-        if !rects.is_empty() {
-            return rects;
-        }
-        return vec![geom.range_rect(s, e)];
-    }
-    field_bounds.into_iter().collect()
+    rects
 }
 
 pub(crate) fn edit_menu_anchor_point(request: TextMenuRequest) -> Point {
@@ -314,15 +283,6 @@ pub(crate) fn edit_menu_anchor_point(request: TextMenuRequest) -> Point {
             request.anchor_rect.y + request.anchor_rect.height * 0.5,
         )
     })
-}
-
-pub(crate) fn caret_window_rect(
-    geom: Option<&ImeCaretGeometry>,
-    field_bounds: Option<Rect>,
-    text: &str,
-    byte: usize,
-) -> Option<Rect> {
-    range_window_rect(geom, field_bounds, text, byte, byte)
 }
 
 pub(crate) fn shift_utf16(text: &str, from: usize, count: isize) -> usize {

@@ -15,10 +15,7 @@ use cranpose_app_shell::{
 use cranpose_core::collections::map::HashMap;
 use cranpose_platform_android::AndroidPlatform;
 use cranpose_render_wgpu::WgpuRenderer;
-use cranpose_ui::{
-    PlatformTextMenuHandler, Rect, TextMenuAction, TextMenuRequest,
-    text_field_focus::ImeCaretGeometry,
-};
+use cranpose_ui::{PlatformTextMenuHandler, Rect, TextMenuAction, TextMenuRequest};
 
 use super::{
     event_loop::set_android_ime_bottom_px,
@@ -29,9 +26,8 @@ use super::{
         update_android_text_input_state,
     },
     text_input_wire::{
-        AndroidActionMenuOptions, CursorAnchorSnapshot, commit_cursor_byte_offset,
-        cursor_anchor_from_geometry, delete_surrounding_code_points_bytes,
-        resolve_composing_cursor_bytes, utf16_offset,
+        AndroidActionMenuOptions, CursorAnchorSnapshot, commit_cursor_byte_offset, cursor_anchor,
+        delete_surrounding_code_points_bytes, resolve_composing_cursor_bytes, utf16_offset,
     },
 };
 
@@ -146,12 +142,13 @@ impl AndroidImeSession {
         let field_bounds = shell.ime_field_bounds();
         self.sync_field_bounds(field_bounds.map(|bounds| android_platform.physical_rect(bounds)));
         if let Some(state) = &editor_state {
-            self.sync_cursor_anchor(
-                state,
-                shell.ime_caret_geometry().as_ref(),
-                field_bounds,
-                android_platform,
-            );
+            let caret = shell
+                .ime_caret_geometry()
+                .map(|geometry| geometry.caret_rect(state.selection_end))
+                .or(field_bounds);
+            if let Some(caret) = caret {
+                self.sync_cursor_anchor(state, caret, android_platform);
+            }
         }
     }
 
@@ -160,14 +157,12 @@ impl AndroidImeSession {
     fn sync_cursor_anchor(
         &self,
         state: &ImeEditorState,
-        geometry: Option<&ImeCaretGeometry>,
-        field_bounds: Option<Rect>,
+        caret: Rect,
         android_platform: &AndroidPlatform,
     ) {
-        let Some(snapshot) = cursor_anchor_from_geometry(
+        let Some(snapshot) = cursor_anchor(
             state,
-            geometry,
-            field_bounds,
+            caret,
             android_platform.scale_factor(),
             android_platform.input_surface_offset_px(),
         ) else {

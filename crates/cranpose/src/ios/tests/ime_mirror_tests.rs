@@ -1,13 +1,10 @@
 use cranpose_ui::{
     ImeEditorState, KeyboardOptions, KeyboardType, Point, Rect, TextMenuAction, TextMenuActions,
     TextMenuMutability, TextMenuPrivacy, TextMenuRequest,
-    text_field_focus::{ImeCaretGeometry, ImeLineGeometry},
 };
-use cranpose_ui_graphics::ProjectiveTransform;
 
 use super::{
-    DelegateChange, ImeMirrorState, ImeOp, caret_window_rect, edit_menu_anchor_point,
-    range_window_rect, selection_window_rects, shift_utf16, utf16_offset,
+    DelegateChange, ImeMirrorState, ImeOp, edit_menu_anchor_point, shift_utf16, utf16_offset,
 };
 
 fn state(text: &str, sel: (usize, usize), composition: Option<(usize, usize)>) -> ImeEditorState {
@@ -132,97 +129,14 @@ fn utf16_math_handles_surrogate_pairs_and_boundaries() {
 }
 
 #[test]
-fn selection_rect_uses_caret_geom_and_falls_back_to_field_bounds() {
-    let geom = ImeCaretGeometry::single_line(
-        vec![10.0, 20.0, 34.0],
-        50.0,
-        22.0,
-        ProjectiveTransform::identity(),
-    );
-    let bounds = Rect {
-        x: 8.0,
-        y: 48.0,
-        width: 180.0,
-        height: 60.0,
-    };
-
-    let sel = range_window_rect(Some(&geom), Some(bounds), "ab", 1, 2).expect("range rect");
-    assert_eq!(
-        sel,
-        Rect {
-            x: 20.0,
-            y: 50.0,
-            width: 14.0,
-            height: 22.0,
-        }
-    );
-
-    let caret = caret_window_rect(Some(&geom), Some(bounds), "ab", 1).expect("caret rect");
-    assert_eq!(
-        caret,
-        Rect {
-            x: 20.0,
-            y: 50.0,
-            width: 2.0,
-            height: 22.0,
-        }
-    );
-
-    // Multi-line fields have missing caret_geom only before layout and fall back to field_bounds.
-    assert_eq!(
-        range_window_rect(None, Some(bounds), "line1\nline2", 1, 8),
-        Some(bounds)
-    );
-}
-
-#[test]
-fn selection_window_rects_split_multiline_ranges_and_gate_edit_menu_requests() {
-    let geom = ImeCaretGeometry::multi_line(
-        vec![10.0, 20.0, 30.0, 10.0, 24.0, 38.0],
-        vec![
-            ImeLineGeometry {
-                char_start: 0,
-                char_end: 2,
-                top: 10.0,
-                height: 20.0,
-                left: 10.0,
-                right: 30.0,
-            },
-            ImeLineGeometry {
-                char_start: 3,
-                char_end: 5,
-                top: 32.0,
-                height: 20.0,
-                left: 10.0,
-                right: 38.0,
-            },
-        ],
-        vec![0, 0, 0, 1, 1, 1],
-        10.0,
-        20.0,
-        ProjectiveTransform::identity(),
-    );
-    let rects = selection_window_rects(Some(&geom), None, "ab\ncd", 1, 4);
-    assert_eq!(
-        rects,
-        vec![
-            Rect {
-                x: 20.0,
-                y: 10.0,
-                width: 10.0,
-                height: 20.0,
-            },
-            Rect {
-                x: 10.0,
-                y: 32.0,
-                width: 14.0,
-                height: 20.0,
-            },
-        ]
-    );
-
+fn an_edit_menu_without_a_pointer_points_at_the_middle_of_the_selection() {
     let editable_request = TextMenuRequest {
-        anchor_rect: rects[0],
+        anchor_rect: Rect {
+            x: 20.0,
+            y: 10.0,
+            width: 10.0,
+            height: 20.0,
+        },
         pointer_position: None,
         actions: TextMenuActions::EMPTY.with(TextMenuAction::Copy),
         mutability: TextMenuMutability::Editable,

@@ -1099,3 +1099,15 @@ selected-texts   live                         0.00       0.00
 selected-texts   copied                       7586          0
 selected-texts   realloc_bytes                   0          0
 selected-texts   instructions           3427327.00       0.00
+field-typing     malloc                      28.58       0.00
+field-typing     realloc                      1.02       0.00
+field-typing     live                         0.48       0.00
+field-typing     copied                          0          0
+field-typing     realloc_bytes                   42          0
+field-typing     instructions            125506.00       0.00
+field-pan        malloc                      14.12       0.00
+field-pan        realloc                      0.02       0.00
+field-pan        live                        -0.02       0.00
+field-pan        copied                          0          0
+field-pan        realloc_bytes                    0          0
+field-pan        instructions             34899.00       0.00

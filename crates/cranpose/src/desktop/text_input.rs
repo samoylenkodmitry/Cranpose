@@ -1,9 +1,10 @@
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use cranpose_app_shell::{ImeEditorState, SurfaceMut};
+use cranpose_foundation::text::TextRange;
 use cranpose_render_common::RenderScene;
 use cranpose_render_wgpu::WgpuRenderer;
-use cranpose_ui::{KeyboardCapitalization, KeyboardType, Rect, text_field_focus::ImeCaretGeometry};
+use cranpose_ui::{KeyboardCapitalization, KeyboardType, Rect, text_field_focus};
 use winit::{
     dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size},
     window::{
@@ -157,8 +158,8 @@ impl FieldSensitivity {
 
 pub(super) struct ImeFieldSnapshot<'a> {
     pub(super) editor: &'a ImeEditorState,
-    pub(super) caret_geometry: Option<&'a ImeCaretGeometry>,
-    pub(super) field_bounds: Option<Rect>,
+    // The edited text, or the field where it has no text input of its own.
+    pub(super) area: Option<Rect>,
     pub(super) sensitivity: FieldSensitivity,
     pub(super) scale: WindowScale,
 }
@@ -212,30 +213,20 @@ pub(super) fn ime_hint(editor: &ImeEditorState, sensitivity: FieldSensitivity) -
     hint
 }
 
+// The composed text, which the input method's window keeps clear of, or the
+// selection where nothing is composed.
+pub(super) fn edited_range(editor: &ImeEditorState) -> TextRange {
+    let (start, end) = editor
+        .composition
+        .unwrap_or((editor.selection_start, editor.selection_end));
+    TextRange::new(start, end)
+}
+
 pub(super) fn ime_cursor_area(snapshot: &ImeFieldSnapshot<'_>) -> DesktopImeRect {
-    if let Some(geometry) = snapshot.caret_geometry {
-        let (byte_start, byte_end) = snapshot.editor.composition.unwrap_or((
-            snapshot.editor.selection_start,
-            snapshot.editor.selection_end,
-        ));
-        let text = snapshot.editor.text.as_str();
-        let clamped_start = text.floor_char_boundary(byte_start.min(text.len()));
-        let clamped_end = text.floor_char_boundary(byte_end.min(text.len()));
-        let char_start = text
-            .get(..clamped_start)
-            .map_or(0, |prefix| prefix.chars().count());
-        let char_end = text
-            .get(..clamped_end)
-            .map_or(char_start, |prefix| prefix.chars().count());
-        let rect = geometry.range_rect(char_start, char_end);
-        if let Some(area) = DesktopImeRect::from_rect(rect) {
-            return area;
-        }
-    }
-    if let Some(bounds) = snapshot.field_bounds.and_then(DesktopImeRect::from_rect) {
-        return bounds;
-    }
-    DesktopImeRect::default_fallback()
+    snapshot
+        .area
+        .and_then(DesktopImeRect::from_rect)
+        .unwrap_or_else(DesktopImeRect::default_fallback)
 }
 
 pub(super) fn compute_ime_state(snapshot: &ImeFieldSnapshot<'_>) -> DesktopImeState {
@@ -362,17 +353,14 @@ pub(super) fn sync_surface_ime(
         tracker.mark_clean(edit_count, layer_moves);
         return;
     };
-    let caret_geometry = surface.ime_caret_geometry();
-    let field_bounds = if caret_geometry.is_none() {
-        surface.ime_field_bounds()
-    } else {
-        None
-    };
+    let area = surface
+        .ime_caret_geometry()
+        .map(|geometry| geometry.range_rect(edited_range(&editor)))
+        .or_else(|| surface.ime_field_bounds());
     let sensitivity = FieldSensitivity::from_password_flag(surface.ime_field_is_password());
     let next = compute_ime_state(&ImeFieldSnapshot {
         editor: &editor,
-        caret_geometry: caret_geometry.as_ref(),
-        field_bounds,
+        area,
         sensitivity,
         scale,
     });
@@ -414,22 +402,18 @@ impl DesktopTextInput {
 
     fn initial_state_from_focus() -> DesktopImeState {
         let scale = WindowScale::new(f64::from(cranpose_ui::current_density()));
-        let Some(editor) = cranpose_ui::text_field_focus::focused_editor_state() else {
+        let Some(editor) = text_field_focus::focused_editor_state() else {
             return DesktopImeState::fallback(scale);
         };
-        let caret_geometry = cranpose_ui::text_field_focus::focused_caret_geometry();
-        let field_bounds = if caret_geometry.is_none() {
-            cranpose_ui::text_field_focus::focused_field_bounds()
-        } else {
-            None
-        };
+        let area = text_field_focus::focused_caret_geometry()
+            .map(|geometry| geometry.range_rect(edited_range(&editor)))
+            .or_else(text_field_focus::focused_field_bounds);
         let sensitivity = FieldSensitivity::from_password_flag(
             editor.keyboard_options.keyboard_type.is_password(),
         );
         compute_ime_state(&ImeFieldSnapshot {
             editor: &editor,
-            caret_geometry: caret_geometry.as_ref(),
-            field_bounds,
+            area,
             sensitivity,
             scale,
         })

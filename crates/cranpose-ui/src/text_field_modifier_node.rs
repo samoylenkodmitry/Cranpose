@@ -160,8 +160,6 @@ pub(crate) struct TextFieldRefs {
     /// The field's text as shown, shared by its layout, drawing, pointer
     /// input, handles and platform caret geometry.
     pub(crate) presentation: Rc<PresentationCache>,
-    pub(crate) caret_geometry_cache:
-        Rc<RefCell<Option<crate::text_field_handler::CachedCaretGeometry>>>,
 }
 
 impl TextFieldRefs {
@@ -188,7 +186,6 @@ impl TextFieldRefs {
             keyboard_action: Rc::default(),
             input_transformation: Rc::default(),
             presentation: Rc::default(),
-            caret_geometry_cache: Rc::default(),
         }
     }
 

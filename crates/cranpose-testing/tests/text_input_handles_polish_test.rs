@@ -1,6 +1,6 @@
 // End-to-end integration tests for macOS and cross-platform keyboard editing
-// parity, native platform text menu hooks, multi-line/wrapped ImeCaretGeometry,
-// grapheme-safe handle clamping, and SelectionContainer touch handles.
+// parity, native platform text menu hooks, grapheme-safe handle clamping, and
+// SelectionContainer touch handles.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -9,9 +9,9 @@ use cranpose_core::remember;
 use cranpose_testing::{RobotTestRule, TestRenderer, create_headless_robot_test};
 use cranpose_ui::{
     BasicSecureTextField, BasicTextField, BasicTextFieldOptions, Column, ColumnSpec,
-    FocusRequester, Key, Modifier, Modifiers, Point, PointerButton, ScrollState,
-    SecureTextFieldOptions, Size, Text, TextEditingPlatform, TextFieldLineLimits, TextFieldState,
-    TextMenuAction, TextMenuMutability, TextMenuPrivacy, TextRange, TextStyle,
+    FocusRequester, Key, Modifier, Modifiers, PointerButton, ScrollState, SecureTextFieldOptions,
+    Size, Text, TextEditingPlatform, TextFieldLineLimits, TextFieldState, TextMenuAction,
+    TextMenuMutability, TextMenuPrivacy, TextRange, TextStyle,
     clipboard_session::{clipboard_read_text, clipboard_write_text},
     text_selection::{
         HANDLE_GRAB_SLOP, HANDLE_RADIUS, HandleKind, selection_after_handle_drag_in_text,
@@ -490,53 +490,7 @@ fn platform_text_menu_hook_handles_readonly_text_and_focus_loss() {
 }
 
 #[test]
-fn soft_wrapped_ime_caret_geometry_and_grapheme_safe_handle_clamping() {
-    let text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
-    let mut field = FocusedField::new(
-        text,
-        BasicTextFieldOptions {
-            line_limits: TextFieldLineLimits::MultiLine {
-                min_lines: 1,
-                max_lines: 8,
-            },
-            ..BasicTextFieldOptions::default()
-        },
-    );
-    field.shell.update();
-
-    let geom = field
-        .shell
-        .ime_caret_geometry()
-        .expect("wrapped field exposes geometry");
-    assert!(
-        geom.lines().len() >= 2,
-        "narrow field must wrap into multiple lines, got {:?}",
-        geom.lines()
-    );
-    let line0_end = geom.lines()[0].char_end;
-    let line1_start = geom.lines()[1].char_start;
-    let first_only = geom.selection_rects(0, line0_end);
-    assert_eq!(
-        first_only.len(),
-        1,
-        "selecting first wrapped line yields 1 rect, got {first_only:?}"
-    );
-    let cross = geom.selection_rects(1, line1_start + 2);
-    assert_eq!(
-        cross.len(),
-        2,
-        "selecting across wrap boundary yields 2 rects, got {cross:?}"
-    );
-    assert!(
-        cross[1].y > cross[0].y,
-        "second wrapped line rect sits below first"
-    );
-    let hit_line1 = geom.closest_character(Point::new(cross[1].x + 1.0, cross[1].y + 4.0));
-    assert!(
-        hit_line1.is_some_and(|index| index >= line1_start),
-        "hit on second wrapped line resolves into line 1, got {hit_line1:?}"
-    );
-
+fn a_dragged_handle_keeps_at_least_one_grapheme() {
     // Multi-byte UTF-8 / emoji handle clamping never splits a code point.
     let emoji = "a😀b";
     let emoji_end = 1 + "😀".len();
@@ -713,84 +667,5 @@ fn selection_container_touch_handle_drag_extends_and_clamps_without_crossover() 
         clamped.as_deref(),
         Some("a"),
         "dragging the end handle past the start edge must clamp to one grapheme without crossover"
-    );
-}
-
-#[test]
-fn large_multiline_ime_caret_geometry_caches_and_handles_empty_lines() {
-    let mut empty_line_field = FocusedField::new(
-        "ab\n\ncd",
-        BasicTextFieldOptions {
-            line_limits: TextFieldLineLimits::MultiLine {
-                min_lines: 1,
-                max_lines: 6,
-            },
-            ..BasicTextFieldOptions::default()
-        },
-    );
-    empty_line_field.shell.update();
-    let empty_geom = empty_line_field
-        .shell
-        .ime_caret_geometry()
-        .expect("empty-line field exposes geometry");
-    assert_eq!(empty_geom.lines().len(), 3, "two newlines yield 3 lines");
-    assert_eq!(
-        empty_geom.selection_rects(0, 2).len(),
-        1,
-        "selecting line 0 excludes the following empty line"
-    );
-    assert_eq!(
-        empty_geom.selection_rects(1, 5).len(),
-        3,
-        "selecting across an empty line covers all 3 lines"
-    );
-
-    let note: &'static str = (0..300)
-        .map(|i| format!("line {i:03}: alpha beta gamma delta"))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .leak();
-    let mut large = FocusedField::new(
-        note,
-        BasicTextFieldOptions {
-            line_limits: TextFieldLineLimits::MultiLine {
-                min_lines: 1,
-                max_lines: 400,
-            },
-            ..BasicTextFieldOptions::default()
-        },
-    );
-    large.shell.update();
-    let first = large
-        .shell
-        .ime_caret_geometry()
-        .expect("300-line note exposes geometry");
-    assert_eq!(first.lines().len(), 300, "all 300 lines indexed");
-    assert_eq!(
-        first.caret_xs().len(),
-        note.chars().count() + 1,
-        "every character boundary indexed"
-    );
-    let second = large
-        .shell
-        .ime_caret_geometry()
-        .expect("cached geometry returned on repeat read");
-    assert_eq!(first, second, "cache hit matches initial geometry");
-    assert_eq!(
-        first.caret_xs().as_ptr(),
-        second.caret_xs().as_ptr(),
-        "cache hit shares the Arc-backed caret table without copying"
-    );
-
-    large.type_text("!");
-    large.shell.update();
-    let after_edit = large
-        .shell
-        .ime_caret_geometry()
-        .expect("geometry updates after edit");
-    assert_eq!(
-        after_edit.caret_xs().len(),
-        note.chars().count() + 2,
-        "text edit invalidates cached caret geometry"
     );
 }

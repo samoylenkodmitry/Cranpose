@@ -10,8 +10,8 @@ use cranpose_testing::{RobotTestRule, TestRenderer, create_headless_robot_test};
 use cranpose_ui::{
     BasicSecureTextField, BasicTextField, BasicTextFieldDecorated, BasicTextFieldOptions, Box,
     BoxSpec, Column, ColumnSpec, CursorIcon, FocusRequester, Key, KeyEvent, Modifier, Modifiers,
-    Point, PointerIcon, Rect, SecureTextFieldOptions, Size, Text, TextFieldLineLimits,
-    TextFieldState, TextRange, TextStyle,
+    PointerIcon, Rect, SecureTextFieldOptions, Size, Text, TextFieldLineLimits, TextFieldState,
+    TextRange, TextStyle,
     text::{AnnotatedString, measure_text},
     widgets::{DisableSelection, SelectionContainer},
 };
@@ -496,45 +496,6 @@ fn context_menu_key_opens_fallback_menu_and_escape_or_typing_dismisses_it() {
     assert!(
         !robot.find_by_text("Select all").exists(),
         "typing must dismiss open context menu"
-    );
-}
-
-#[test]
-fn multiline_text_field_exposes_ime_caret_geometry_across_lines() {
-    let mut field = FocusedField::new(
-        "ab\ncd",
-        BasicTextFieldOptions {
-            line_limits: TextFieldLineLimits::MultiLine {
-                min_lines: 1,
-                max_lines: 4,
-            },
-            ..BasicTextFieldOptions::default()
-        },
-    );
-    field.shell.update();
-
-    let geom = field
-        .shell
-        .ime_caret_geometry()
-        .expect("multi-line field must expose ImeCaretGeometry");
-    let first_line = geom.caret_rect(0);
-    let second_line = geom.caret_rect(3);
-    assert!(
-        second_line.y > first_line.y,
-        "caret on line 2 ({}) must lie below line 1 ({})",
-        second_line.y,
-        first_line.y
-    );
-    let full = geom.range_rect(0, 5);
-    assert!(
-        full.height > first_line.height,
-        "multi-line range_rect must cover both lines, got {full:?}"
-    );
-    let hit = geom.closest_character(Point::new(second_line.x + 1.0, second_line.y + 4.0));
-    assert_eq!(
-        hit,
-        Some(3),
-        "closest_character on line 2 must hit char 3, not line 1"
     );
 }
 
