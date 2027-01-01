@@ -1236,15 +1236,15 @@ def main():
     args.scenario, args.tier = args.screens[0]
     if args.browser:
         built = [name for name in versions.BROWSER_APPS if (args.browser / name / 'index.html').exists()]
-        apps = args.apps.split(',') if args.apps else built
+        apps = args.apps.split(',') if args.apps else versions.in_turn(built)
         print('not built:', ', '.join(name for name in versions.BROWSER_APPS if name not in built) or 'none',
               flush=True)
     elif args.apps:
         apps = args.apps.split(',')
     else:
-        apps = [name for name in APPS
-                if (name != 'cranpose-release' or args.release)
-                and (name == 'web' or Path(APPS[name][0]).exists())]
+        apps = versions.in_turn(name for name in APPS
+                                if (name != 'cranpose-release' or args.release)
+                                and (name == 'web' or Path(APPS[name][0]).exists()))
         print('not built:', ', '.join(name for name in APPS if name not in apps) or 'none', flush=True)
     args.output.mkdir(parents=True, exist_ok=True)
     owned_executables = [str(command[0]) for name, command in APPS.items() if name != 'web']

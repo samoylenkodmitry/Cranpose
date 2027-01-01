@@ -1879,7 +1879,7 @@ def main():
     built = [name for name in APPS
              if (name != 'cranpose-release' or args.release)
              and (Path(APPS[name][0]).exists() or shutil.which(str(APPS[name][0])))]
-    apps = args.apps.split(',') if args.apps else built
+    apps = args.apps.split(',') if args.apps else versions.in_turn(built)
     missing = {**{name: 'not built' for name in versions.PLATFORM_APPS['linux'] if name not in built}, **unbuilt()}
     print('not built:', ', '.join(missing) or 'none', flush=True)
     args.output.mkdir(parents=True, exist_ok=True)
