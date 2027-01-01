@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from cranpose_build_stub import CARGO_INSTALL
+
 BENCHMARK = Path(__file__).resolve().parents[1]
 APP = 'benchmarks/compose-vs-cranpose'
 sys.path.insert(0, str(BENCHMARK))
@@ -67,7 +69,7 @@ class ReleaseTreeTest(unittest.TestCase):
     def test_a_release_draws_every_desktop_screen_that_its_app_names(self):
         cargo = self.root / 'home/.cargo/bin/cargo'
         cargo.parent.mkdir(parents=True)
-        cargo.write_text('#!/bin/sh\n')
+        cargo.write_text('#!/bin/sh\n' + CARGO_INSTALL)
         cargo.chmod(0o755)
         self.env.update(HOME=str(self.root / 'home'), PATH=f'{cargo.parent}:{self.env["PATH"]}')
         runner = self.root / 'runner-screens'

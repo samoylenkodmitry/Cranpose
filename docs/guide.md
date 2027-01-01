@@ -532,6 +532,7 @@ Cranpose Build runs these steps:
 | --- | --- |
 | Web | A release build records the pipelines of the first screen in headless Chrome and embeds them. It writes the exact GLSL of the first screen's WebGL stages beside the module. |
 | iOS | A package whose `Info.plist` lacks `CADisableMinimumFrameDurationOnPhone` gets the key set to true. |
+| Linux x64 | `cranpose-build build --platform linux --release` links without unwind tables, keeps one copy of equal functions and packs the relocations. The benchmark app takes 15.3 MB in place of 17.6. The release profile needs `panic = "abort"` and `strip = true`. |
 
 Build settings are the app's choice. Cranpose never sets them. The table lists
 the settings of Cranpose's measured apps as recommendations:
@@ -539,7 +540,7 @@ the settings of Cranpose's measured apps as recommendations:
 | Setting | Cranpose's apps with it | Template |
 | --- | --- | --- |
 | `lto = true` and `codegen-units = 1` in `[profile.release]` | Benchmark app, desktop demo | Set |
-| `panic = "abort"` in `[profile.release]` | Benchmark app, desktop demo | Not set |
+| `panic = "abort"` and `strip = true` in `[profile.release]` | Benchmark app, desktop demo | Set |
 | wasm-opt `-ocimfs=100` with the features of [Run in a browser](#run-in-a-browser) | Benchmark app, desktop demo, isolated demo | Set |
 | The `release-log-info` feature of `cranpose` for Android | Benchmark app | Set |
 | R8 (`isMinifyEnabled = true`) in the Android release build type | Benchmark app | Not set |
