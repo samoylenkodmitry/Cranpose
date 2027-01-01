@@ -1584,6 +1584,7 @@ dependencies = [
  "directories",
  "futures-util",
  "getrandom 0.4.4",
+ "gif",
  "image",
  "js-sys",
  "libc",
