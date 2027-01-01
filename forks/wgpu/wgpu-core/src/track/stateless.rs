@@ -35,6 +35,7 @@ impl<T, const ROOM: usize> StatelessTracker<T, ROOM> {
 
     // Shadow passes cycle through eight groups. A bounded search keeps
     // the cost linear even if every draw introduces a different group.
+    #[inline(never)]
     pub(crate) fn track_recent(&mut self, resource: &Arc<T>) {
         if self
             .resources
