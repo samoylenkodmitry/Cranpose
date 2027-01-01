@@ -1185,6 +1185,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/perf/nightly_test.py
     python3 scripts/perf/adreno_start_test.py
     python3 scripts/perf/report_test.py
+    python3 scripts/perf/drift_test.py
     python3 scripts/perf/propose_versions_test.py
     COMMANDS
 
