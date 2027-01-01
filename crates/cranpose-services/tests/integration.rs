@@ -38,6 +38,7 @@ mod progressive_media;
 mod push_registration;
 mod saver_forms;
 mod screen_capture_integration;
+mod speech_session;
 mod split_access_units_integration;
 mod theme_integration;
 #[cfg(target_vendor = "apple")]
