@@ -130,7 +130,7 @@ fn step_once(
     step: usize,
 ) {
     if mode == BenchMode::Pan {
-        let lines = if step % 32 < 16 { -24.0 } else { 24.0 };
+        let lines = if step % 32 < 16 { 24.0 } else { -24.0 };
         assert!(
             shell.pointer_scrolled(0.0, lines),
             "the field takes the wheel"
