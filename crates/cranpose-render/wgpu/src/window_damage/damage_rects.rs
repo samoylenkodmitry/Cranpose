@@ -607,6 +607,13 @@ enum OverlapStep {
     Continue(DeviceRect),
 }
 
+enum Placement {
+    Overlap(u8),
+    Join(u8),
+    Append,
+    Full(Partner),
+}
+
 impl Merge<'_> {
     // Adds `rect`, grown out to whole pixels. A rect that one held rect
     // holds changes nothing. Overlapping rects merge when their union adds
@@ -620,80 +627,80 @@ impl Merge<'_> {
         let mut pending = PendingRects::default();
         let mut next = Some(rect.snap_out());
         while let Some(piece) = next {
-            if !self.held.holds(piece) {
-                self.place(piece, &mut pending);
-            }
+            self.place(piece, &mut pending);
             next = pending.pieces.pop();
         }
     }
 
-    // Merges `rect`, which no held rect holds, into the held rects. The pieces
-    // an overlap cuts off wait in `pending`.
+    // The pieces an overlap cuts off wait in `pending`.
     fn place(&mut self, mut rect: DeviceRect, pending: &mut PendingRects) {
-        // The pixels `rect` adds to the bounds of each held rect, by index.
         let mut added = [0.0; MAX_DAMAGE_RECTS];
+        let mut placement = self.search(rect, &mut added);
+        // The held rects share no pixels. Only the first hit can contain
+        // the incoming piece. Bounds and strips keep their merge order.
+        if let Placement::Overlap(at) = placement
+            && holds(self.held.rects[usize::from(at)], rect)
+        {
+            return;
+        }
         loop {
-            // A list with room takes a rect that is close to none of its
-            // rects as it is. Only a full one needs the pixels that the
-            // rect adds to each of them.
-            let full = self.partners.is_some() || usize::from(self.held.len) == MAX_DAMAGE_RECTS;
-            let reach = MergeReach::of(rect);
-            let mut nearest: Option<(u8, f32)> = None;
-            let mut close: Option<(u8, f32)> = None;
-            let mut shared = None;
-            for (at, part) in (0u8..).zip(self.held.as_slice()) {
-                if !full && !reach.meets(*part) {
-                    continue;
-                }
-                if shares_pixels(*part, rect) {
-                    shared = Some(at);
-                    break;
-                }
-                let more = added_pixels(*part, rect);
-                added[usize::from(at)] = more;
-                if nearest.is_none_or(|(_, least)| more < least) {
-                    nearest = Some((at, more));
-                }
-                if more < RECT_COST
-                    && reach.meets(*part)
-                    && close.is_none_or(|(_, least)| more < least)
-                    && !self.union_overlaps_other(at, part.union(rect))
+            rect = match placement {
+                Placement::Overlap(at) => match self.resolve_overlap(at, rect, &mut added, pending)
                 {
-                    close = Some((at, more));
-                }
-            }
-            if let Some(at) = shared {
-                match self.resolve_overlap(at, rect, &mut added, pending) {
                     OverlapStep::Covered => return,
-                    OverlapStep::Continue(next) => {
-                        rect = next;
-                        continue;
+                    OverlapStep::Continue(next) => next,
+                },
+                Placement::Join(at) => rect.union(self.take(at, &mut added)),
+                Placement::Append => return self.push(rect, &added),
+                Placement::Full(near) => {
+                    let (first, second, pair_added) = self.cheapest_pair();
+                    if near.added <= pair_added {
+                        rect.union(self.take(near.at, &mut added))
+                    } else {
+                        let merged = self.held.rects[usize::from(first)]
+                            .union(self.held.rects[usize::from(second)]);
+                        self.take(first.max(second), &mut added);
+                        self.take(first.min(second), &mut added);
+                        self.push(rect, &added);
+                        merged
                     }
                 }
-            }
-            if let Some((near, _)) = close {
-                rect = rect.union(self.take(near, &mut added));
-                continue;
-            }
-            let Some((near, near_added)) = nearest else {
-                self.push(rect, &added);
-                return;
             };
-            if usize::from(self.held.len) < MAX_DAMAGE_RECTS {
-                self.push(rect, &added);
-                return;
-            }
-            let (first, second, pair_added) = self.cheapest_pair();
-            if near_added <= pair_added {
-                rect = rect.union(self.take(near, &mut added));
+            placement = self.search(rect, &mut added);
+        }
+    }
+
+    fn search(&self, rect: DeviceRect, added: &mut [f32; MAX_DAMAGE_RECTS]) -> Placement {
+        // Only a full list or a live partner table needs the cost of distant pairs.
+        let full = usize::from(self.held.len) == MAX_DAMAGE_RECTS;
+        let all = self.partners.is_some() || full;
+        let reach = MergeReach::of(rect);
+        let mut nearest: Option<Partner> = None;
+        let mut close: Option<Partner> = None;
+        for (at, part) in (0u8..).zip(self.held.as_slice()) {
+            if !all && !reach.meets(*part) {
                 continue;
             }
-            let merged =
-                self.held.rects[usize::from(first)].union(self.held.rects[usize::from(second)]);
-            self.take(first.max(second), &mut added);
-            self.take(first.min(second), &mut added);
-            self.push(rect, &added);
-            rect = merged;
+            if shares_pixels(*part, rect) {
+                return Placement::Overlap(at);
+            }
+            let more = added_pixels(*part, rect);
+            added[usize::from(at)] = more;
+            if nearest.is_none_or(|near| more < near.added) {
+                nearest = Some(Partner { at, added: more });
+            }
+            if more < RECT_COST
+                && reach.meets(*part)
+                && close.is_none_or(|near| more < near.added)
+                && !self.union_overlaps_other(at, part.union(rect))
+            {
+                close = Some(Partner { at, added: more });
+            }
+        }
+        match (close, nearest) {
+            (Some(near), _) => Placement::Join(near.at),
+            (None, Some(near)) if full => Placement::Full(near),
+            _ => Placement::Append,
         }
     }
 
