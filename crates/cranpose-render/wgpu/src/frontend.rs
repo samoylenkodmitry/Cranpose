@@ -902,13 +902,16 @@ impl RendererFrontend {
         if returns.needs_background_start {
             self.pending_background_work.set(true);
         }
-        if returns.outcome == PresentOutcome::Cancelled(CancelReason::NeedsWhole) {
-            self.uncull_next = true;
-        }
+        let retry = returns.outcome == PresentOutcome::Cancelled(CancelReason::NeedsWhole);
+        self.uncull_next |= retry;
         if let Some(mut scenes) = returns.scene
             && self.spare_scenes.len() < MAX_FRAMES_IN_FLIGHT
         {
-            scenes.clear();
+            if retry {
+                scenes.discard_for_retry();
+            } else {
+                scenes.clear();
+            }
             self.spare_scenes.push(scenes);
         }
     }

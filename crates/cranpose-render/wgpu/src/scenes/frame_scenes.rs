@@ -100,6 +100,14 @@ impl FrameScenes {
         });
     }
 
+    // A refused packet precedes another walk of the same frame. Only the
+    // final walk tells the banks how much room the frame used.
+    pub(crate) fn discard_for_retry(&mut self) {
+        self.layers.clear();
+        self.banks
+            .for_each_depth(|_, bank| bank.truncate(&ListMarks::default()));
+    }
+
     // Drops every layer, keeping the room of the layer table and the banks
     // for the next frame, after each gives back what a burst left past what
     // recent frames take.
