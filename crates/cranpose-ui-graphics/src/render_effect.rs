@@ -79,6 +79,7 @@ pub struct RuntimeShader {
     pub(crate) specialization: Option<Arc<ShaderSpecialization>>,
     pub(crate) padding: crate::effect_capture_rect::ShaderPadding,
     pub(crate) output_padding: f32,
+    pub(crate) output_fringe: f32,
     pub(crate) batched_source: bool,
     pub(crate) position_independent: bool,
     pub(crate) preserves_transparency: bool,
@@ -304,6 +305,7 @@ impl RuntimeShader {
             specialization: None,
             padding: crate::effect_capture_rect::ShaderPadding::default(),
             output_padding: 0.0,
+            output_fringe: 0.0,
             batched_source: false,
             position_independent: false,
             preserves_transparency: false,
@@ -433,6 +435,19 @@ impl RuntimeShader {
     /// Returns the declared output padding in logical pixels.
     pub fn output_padding(&self) -> f32 {
         self.output_padding
+    }
+
+    /// Declares how much of the output padding, from its outer side, holds only a faint fringe
+    /// such as a cast shadow, in logical pixels. An effect beside this one may read the page
+    /// without the fringe, so a row of them needs one capture. A fringe wider than the output
+    /// padding counts as all of it.
+    pub fn set_output_fringe(&mut self, fringe: f32) {
+        self.output_fringe = crate::effect_capture_rect::nonnegative_finite(fringe);
+    }
+
+    /// Returns the declared width of the fringe in logical pixels.
+    pub fn output_fringe(&self) -> f32 {
+        self.output_fringe.min(self.output_padding)
     }
 
     /// Declares the rect outside which the shader writes nothing: every
@@ -858,6 +873,16 @@ impl RenderEffect {
             Self::Blur { .. } | Self::Offset { .. } => None,
             Self::Shader { shader } => shader.output_support(),
             Self::Chain { second, .. } => second.output_support(),
+        }
+    }
+
+    /// How much of [`Self::output_padding`], from its outer side, holds only a faint fringe, in
+    /// logical pixels: what the stage that produces the output declared.
+    pub fn output_fringe(&self) -> f32 {
+        match self {
+            Self::Blur { .. } | Self::Offset { .. } => 0.0,
+            Self::Shader { shader } => shader.output_fringe(),
+            Self::Chain { second, .. } => second.output_fringe(),
         }
     }
 

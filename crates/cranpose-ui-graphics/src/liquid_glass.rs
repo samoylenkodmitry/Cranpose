@@ -324,6 +324,31 @@ const MASK_READS: u64 = LENS
         "GLASS_SEPARATE_CORNERS_OFF",
     ]);
 
+const DROP: u64 = liquid_glass_flags(&["GLASS_LENS_OFF"]);
+
+// What a drop of water reads: its outline, its shade and the colours of what it shows.
+const DROP_READS: u64 = DROP
+    | liquid_glass_flags(&[
+        "GLASS_SCENE_SHAPES_OFF",
+        "GLASS_WOBBLE_OFF",
+        "GLASS_ELLIPSE_BLEND_OFF",
+        "GLASS_STRAIN_OFF",
+        "GLASS_OPTICAL_BLUR_OFF",
+        "GLASS_SHADOW_OFF",
+        "GLASS_TONE_CURVE_OFF",
+        "GLASS_FACE_TONE_OFF",
+        "GLASS_PARTIAL_ACTIVITY_OFF",
+        "GLASS_CAPSULE_SMOOTHING_OFF",
+        "GLASS_TINT_TRANSMISSION_OFF",
+        "GLASS_TAIL_OFF",
+        "GLASS_RIPPLE_OFF",
+        "GLASS_SEPARATE_CORNERS_OFF",
+    ]);
+
+// A touch stretches a glass. A drop keeps the program that can do so, or its first touch would wait
+// for another one.
+const DROP_KEEPS: u64 = liquid_glass_flags(&["GLASS_STRAIN_OFF"]);
+
 /// The inset shadow's presence, the last of its eight slots.
 const GLASS_INNER_SHADOW_PRESENCE_UNIFORM: usize = GLASS_INNER_SHADOW_UNIFORM + 7;
 
@@ -391,6 +416,16 @@ impl GlassSpecializationKey {
         }
     }
 
+    // The optics of other glass leave a drop alone.
+    fn of_drop(self) -> Self {
+        Self {
+            flags: (self.flags | !DROP_READS) & !DROP_KEEPS,
+            refraction_mode: Some(0),
+            key_fill: Some(false),
+            ..self
+        }
+    }
+
     fn for_uniforms(uniforms: &[f32]) -> Self {
         let content_mask = slot(uniforms, 112) > 0.5;
         let substrate_radius =
@@ -421,6 +456,8 @@ impl GlassSpecializationKey {
         };
         if content_mask {
             own.of_content_mask()
+        } else if own.flags & DROP == 0 {
+            own.of_drop()
         } else {
             own
         }
@@ -452,6 +489,7 @@ impl GlassSpecializationKey {
         let flag = |on: bool| f64::from(u8::from(on));
         shader.set_override(GLASS_CONTENT_MASK_OVERRIDE, flag(content_mask));
         shader.set_override("GLASS_FACE_TONE_MODE", flag(face_tone));
+        shader.set_override("GLASS_LENS_MODE", flag(flags & DROP == 0));
         for (name, value) in [
             ("GLASS_REFRACTION_MODE", refraction_mode.map(f64::from)),
             ("GLASS_KEY_FILL_MODE", key_fill.map(flag)),
@@ -580,6 +618,7 @@ pub fn liquid_glass_runtime_effect(shader: RuntimeShader) -> RenderEffect {
             if index < 3 {
                 pass.set_output_support(None);
                 pass.set_output_padding(0.0);
+                pass.set_output_fringe(0.0);
             }
             glass_shader_effect(pass)
         };

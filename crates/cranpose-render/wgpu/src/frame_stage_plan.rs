@@ -99,12 +99,13 @@ impl<'a> ResolveStages<'a> {
     }
 }
 
+// Whether `later` reads what `earlier` draws. A faint fringe around the earlier one does not count,
+// or a column of glass would need a capture for every item.
 fn backdrop_precedes(earlier: &PendingBackdrop<'_>, later: &PendingBackdrop<'_>) -> bool {
     earlier.z < later.z
         && earlier
-            .support
-            .unwrap_or(earlier.visible)
-            .intersect(later.capture_rect)
+            .body
+            .and_then(|body| body.intersect(later.reads))
             .is_some()
 }
 

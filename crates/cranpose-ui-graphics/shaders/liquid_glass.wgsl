@@ -135,6 +135,8 @@ override GLASS_REFRACTION_MODE: i32 = -1;
 override GLASS_CONTENT_MASK_MODE: i32 = -1;
 override GLASS_KEY_FILL_MODE: i32 = -1;
 override GLASS_FACE_TONE_MODE: i32 = -1;
+// Whether the glass is a drop of water, which takes a path of its own.
+override GLASS_LENS_MODE: i32 = -1;
 
 fn glass_refraction_mode() -> f32 {
     return select(select(get_float(130u), 0.0, GLASS_DIRECTIONAL_REFRACTION_OFF), f32(GLASS_REFRACTION_MODE), GLASS_REFRACTION_MODE >= 0);
@@ -159,10 +161,14 @@ fn sd_drop(p: vec2<f32>, half_size: vec2<f32>, radius: f32, long: f32) -> f32 {
     let long_drop = max(half_size.x, half_size.y) / max(min(half_size.x, half_size.y), 1.0) - 1.0;
     let sharp = 1.0 - radius / min(half_size.x, half_size.y);
     let power = 2.0 + 0.5 * max(smoothstep(0.2, 0.8, long_drop), smoothstep(0.0, 0.3, sharp));
-    let unit = away / max(away.x, away.y);
-    let reach = max(away.x, away.y) * pow(pow(unit.x, power) + pow(unit.y, power), 1.0 / power);
-    let slope = length(pow(away / reach, vec2<f32>(power - 1.0)) * vec2<f32>(radius / max(long, 0.001), 1.0));
-    return max(sides, (reach - radius) / max(slope, 0.0001));
+    // The longer of the two ways stands for one, so each power is taken once.
+    let most = max(away.x, away.y);
+    let share = min(away.x, away.y) / most;
+    let less = pow(share, power);
+    let root = pow(1.0 + less, 1.0 / power);
+    let steep = vec2<f32>(1.0, less / max(share, 0.0001)) * (root / (1.0 + less));
+    let slope = length(select(steep.yx, steep, away.x >= away.y) * vec2<f32>(radius / max(long, 0.001), 1.0));
+    return max(sides, (most * root - radius) / max(slope, 0.0001));
 }
 
 fn sd_ellipse_approx(p: vec2<f32>, half_size: vec2<f32>) -> f32 {
@@ -733,6 +739,8 @@ struct GlassRipple {
     more: vec4<f32>,
     // Where the water in the glass ran to, from its middle, and how fast it runs. Zero at rest.
     slosh: vec4<f32>,
+    // How far inside the outline the waves are felt, in pixels.
+    reach: f32,
     lean: GlassLean,
 }
 
@@ -829,13 +837,16 @@ fn drop_corner(ripple: GlassRipple, half_size: vec2<f32>, position: vec2<f32>, r
 // multiple of the phase, so a turn of the phase closes the loop. A pressed glass adds rings around
 // the finger.
 fn ripple_pull(ripple: GlassRipple, half_size: vec2<f32>, position: vec2<f32>) -> f32 {
+    let swell = lean_at(ripple.lean, position) * (0.6 + 0.4 * ripple.lean.press);
+    if ripple.drop >= 1.0 {
+        return ripple.height * slosh_pull(ripple, half_size, position, drop_pull(ripple, half_size, position)) * (1.0 - swell);
+    }
     let at = (position + half_size) * ripple.turn;
     let phase = ripple.phase;
     let along = sin(at.x + phase) + 0.6 * sin(1.7 * at.x - 2.0 * phase);
     let down = sin(1.2 * at.y - phase + 2.0) + 0.6 * sin(2.1 * at.y + 2.0 * phase);
     let rings = ripple.press * cos(2.0 * length(position - ripple.finger) * ripple.turn - 4.0 * phase);
     let waves = 0.5 + (along + down + 2.0 * rings) / (6.4 + 4.0 * ripple.press);
-    let swell = lean_at(ripple.lean, position) * (0.6 + 0.4 * ripple.lean.press);
     let drop = slosh_pull(ripple, half_size, position, drop_pull(ripple, half_size, position));
     return ripple.height * mix(waves, drop, ripple.drop) * (1.0 - swell);
 }
@@ -963,7 +974,8 @@ fn scene_sdf(scene: GlassScene, p_a: vec2<f32>) -> f32 {
         let volume_neutral_lobe = align * align * align - 0.21220659;
         d = d - bulge_amp * volume_neutral_lobe;
     }
-    if !GLASS_RIPPLE_OFF & (scene.ripple.height > 0.0) {
+    // A drop has nothing to draw deep inside that the exact distance to its edge would change.
+    if !GLASS_RIPPLE_OFF & (scene.ripple.height > 0.0) & (GLASS_LENS_OFF | (d > -scene.ripple.reach)) {
         d = d + ripple_pull(scene.ripple, half_a, p_a);
     }
     return d;
@@ -1236,6 +1248,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         drop_lots(get_float(217u), vec4<f32>(0.13, 0.37, 0.61, 0.89)), drop_lots(get_float(217u), vec4<f32>(0.71, 0.29, 0.97, 0.43)),
         // Slosh (uniforms 19 and 25 where the water ran, 29 and 92 its speed).
         vec4<f32>(get_float(19u), get_float(25u), get_float(29u), get_float(92u)),
+        wave_reach(half_size, optical_scale),
         // Lean (uniforms 22-23 the finger on the surface in dp, 7 its strength, 8 its press).
         GlassLean(get_vec2(22u) * optical_scale - (input.position.xy - p),
             1.0 / (LEAN_REACH * LEAN_REACH * optical_scale * optical_scale), get_float(7u), get_float(8u)));
@@ -1243,6 +1256,13 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         glue, wobble_amp, wobble_phase, bulge_amp, bulge_dir, strain_axis, strain_along, strain_across,
         get_vec2(76u) * dp_scale, get_vec2(78u), vec2<f32>(foot_across, foot_back), tail_reach, tail_radius, ripple);
     let d = scene_sdf(scene, p);
+    let content_mask = (GLASS_CONTENT_MASK_MODE == 1) | ((GLASS_CONTENT_MASK_MODE < 0) & (select(get_float(112u), 0.0, GLASS_CONTENT_MASK_OFF) > 0.5));
+    if !GLASS_LENS_OFF & ((GLASS_LENS_MODE == 1) | ((GLASS_LENS_MODE < 0) & (get_float(34u) > 0.0))) & !content_mask {
+        // Read before any fragment leaves, or the quad has no slope.
+        let slope = vec2<f32>(dpdx(d), dpdy(d));
+        let place = DropPlace(map, uv, tex_size, p, d, slope / max(length(slope), 0.001), optical_scale);
+        return drop_body(place, scene, tint_color, vec3<f32>(saturation, contrast, lift), material_activity, s);
+    }
     let key_fill_height = select(get_float(135u), 0.0, GLASS_KEY_FILL_OFF) * select(max(get_float(99u), 1.0), optical_scale, get_float(141u) > 0.5);
     let key_fill = (GLASS_KEY_FILL_MODE == 1)
         | ((GLASS_KEY_FILL_MODE < 0) & !GLASS_KEY_FILL_OFF & (key_fill_height > 0.0));
@@ -1311,7 +1331,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // A morphing glass node uses this same scene SDF as the alpha mask for
     // its foreground content. Keeping the mask in this shader guarantees
     // that blurred children and the refracted backdrop share one silhouette.
-    if (GLASS_CONTENT_MASK_MODE == 1) | ((GLASS_CONTENT_MASK_MODE < 0) & (select(get_float(112u), 0.0, GLASS_CONTENT_MASK_OFF) > 0.5)) {
+    if content_mask {
         return textureSampleLevel(input_texture, input_sampler, map_uv(map, uv), 0.0)
             * coverage
             * material_activity;
@@ -1354,15 +1374,6 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     }
     let surface_shadow = vec4<f32>(ring_color.rgb * ring_alpha, ring_alpha)
         + vec4<f32>(shadow_color * shadow_alpha, shadow_alpha) * (1.0 - ring_alpha);
-    if !GLASS_LENS_OFF & (get_float(34u) > 0.0) {
-        let edge = select(clamp(0.5 - d, 0.0, 1.0), 1.0, layer_clipped) * material_activity;
-        let shore = drop_shore(surface_shadow, d / optical_scale);
-        if edge <= 0.0 {
-            return shore;
-        }
-        let face = drop_face(DropPlace(map, uv, tex_size, p, d, optical_scale), scene, tint_color, vec3<f32>(saturation, contrast, lift));
-        return face * edge + shore * (1.0 - edge);
-    }
     if material_activity <= 0.0 {
         let resting = select(resting_output, resting_frost * coverage, layered_surface);
         return select(resting, plain_path, intermediate_stage)
@@ -2062,6 +2073,9 @@ fn material_tint(rgb: vec3<f32>, tint: vec4<f32>, opacity: f32) -> vec3<f32> {
     return tinted;
 }
 
+// The widest half of a drop that still bulges as a whole, dp.
+const DROP_ROUND: f32 = 150.0;
+
 // The light that a surface facing `normal` returns from two opposed lights on
 // `axis`, each `spread` radians wide: cos(min(angle / spread, 1) * pi / 2). A
 // parabola in the cosine of the angle takes its place, with the same value at
@@ -2079,6 +2093,8 @@ fn light_lobe(normal: vec2<f32>, axis: vec2<f32>, spread: f32) -> f32 {
 // How far the finger is felt, in dp.
 const LEAN_REACH: f32 = 142.0;
 const WATER_INDEX: f32 = 1.49;
+// The light on the edge of a drop ends this many widths of the edge inside the outline.
+const EDGE_LIGHT_REACH: f32 = 2.2;
 
 struct DropPlace {
     map: RegionMap,
@@ -2087,6 +2103,8 @@ struct DropPlace {
     // From the center of the glass, in pixels.
     at: vec2<f32>,
     distance: f32,
+    // The unit way out of the glass.
+    axis: vec2<f32>,
     density: f32,
 }
 
@@ -2097,11 +2115,6 @@ fn drop_tap(place: DropPlace, ray: vec2<f32>) -> vec4<f32> {
         return sample_wcksrd_path(place.map, place.uv, place.size, ray, blur, false);
     }
     return textureSampleLevel(input_texture, input_sampler, map_uv(place.map, uv), 0.0);
-}
-
-// How much a lamp to the side `side` lights an edge that faces `axis`.
-fn lamp(axis: vec2<f32>, side: vec2<f32>, lean: vec2<f32>) -> f32 {
-    return max(dot(axis, normalize(side + lean)), 0.0);
 }
 
 // The light on the edge of a drop, `depth` dp inside its outline. It lies on two thin lines: the
@@ -2117,21 +2130,21 @@ fn drop_edge(under: vec3<f32>, axis: vec2<f32>, depth: f32, width: f32, run: vec
         + 0.2 * sin(0.117 * run.x - 3.1 * axis.x + 4.3 * axis.y + 6.2831853 * ripple.more.x);
     let corner = smoothstep(0.08, 0.85, 2.0 * abs(axis.x * axis.y));
     // The lamps swing towards the finger, never as far as to meet.
-    let finger = ripple.lean.finger - run * density;
+    let finger = ripple.lean.finger;
     let lean = 0.42 * ripple.lean.strength * finger / (length(finger) + 110.0 * density);
-    let lamps = vec4<f32>(
-        lamp(axis, vec2<f32>(-0.72, -0.69), lean),
-        lamp(axis, vec2<f32>(-0.78, 0.62), lean),
-        lamp(axis, vec2<f32>(0.62, -0.78), lean),
-        lamp(axis, vec2<f32>(0.70, 0.71), lean),
-    );
+    let lamps = max(vec4<f32>(
+        dot(axis, normalize(vec2<f32>(-0.72, -0.69) + lean)),
+        dot(axis, normalize(vec2<f32>(-0.78, 0.62) + lean)),
+        dot(axis, normalize(vec2<f32>(0.62, -0.78) + lean)),
+        dot(axis, normalize(vec2<f32>(0.70, 0.71) + lean)),
+    ), vec4<f32>(0.0));
     let near_lamps = lamps * lamps * lamps * lamps;
     let long = near_lamps * vec4<f32>(0.84, 1.25, 1.08, 0.92) * smoothstep(0.12, 0.95, crumbs) * (0.35 + 0.65 * smoothstep(0.0, 0.5, abs(axis.x)));
     let flare = pow(lamps, vec4<f32>(90.0)) * vec4<f32>(0.78, 0.78, 0.66 * flow, 0.66 * crumbs);
     let light = (long + flare) * (1.0 + 0.6 * near);
     let flares = dot(flare, vec4<f32>(1.0));
 
-    let sky = vec3<f32>(0.10, 0.21, 0.26) * exp(-max(depth, 0.0) / (0.62 * width));
+    let sky = vec3<f32>(0.10, 0.21, 0.26) * max(exp(-max(depth, 0.0) / (0.62 * width)) - 0.029, 0.0);
     var rgb = under + sky * (1.0 - under);
     let from_line = depth - width * (0.36 + 0.16 * corner + 0.08 * flow + 0.10 * near);
     let thick = 0.44 + 0.46 * max(max(long.x, long.y), max(long.z, long.w)) + 0.55 * flares;
@@ -2140,12 +2153,39 @@ fn drop_edge(under: vec3<f32>, axis: vec2<f32>, depth: f32, width: f32, run: vec
     let amount = max(dot(light, vec4<f32>(1.0)), 0.001);
     // Over bright water the light is white.
     let day = smoothstep(0.45, 0.75, dot(under, vec3<f32>(0.2126, 0.7152, 0.0722)));
-    let hue = (light.x * vec3<f32>(1.0, 0.95, 0.85) + light.y * vec3<f32>(1.0, 0.80, 0.44)
-        + light.z * vec3<f32>(1.0, 0.84, 0.54) + light.w * vec3<f32>(1.0, 0.86, 0.56)) / amount;
+    let hue = mix(vec3<f32>(1.0, 0.83, 0.51), vec3<f32>(1.0, 0.95, 0.85), light.x / amount);
     rgb = mix(rgb, mix(hue, vec3<f32>(1.0), day), min(amount * (line + glow), 0.94));
     let from_rim = (depth - 0.75) / 0.62;
     let rim = exp(-from_rim * from_rim) * (0.42 + 0.46 * corner * (0.45 + 0.55 * flow));
     return mix(rgb, mix(vec3<f32>(0.60, 0.74, 0.75), mix(vec3<f32>(1.0, 0.93, 0.79), vec3<f32>(1.0), day), corner), rim);
+}
+
+// The width of the edge that curves away, in pixels.
+fn drop_width(half_size: vec2<f32>, density: f32) -> f32 {
+    return max(min(min(half_size.x, half_size.y) * 0.36, select(get_float(34u), 0.0, GLASS_LENS_OFF) * density), 1.0);
+}
+
+// The light of the edge and the deepest wave fit in this many pixels. A glass without a lens has no
+// such end.
+fn wave_reach(half_size: vec2<f32>, density: f32) -> f32 {
+    return select(1.0e6, EDGE_LIGHT_REACH * drop_width(half_size, density) + 2.4 * select(get_float(12u), 0.0, GLASS_RIPPLE_OFF) * density, select(get_float(34u), 0.0, GLASS_LENS_OFF) > 0.0);
+}
+
+// A drop and its shadow. The shadow falls a little below the drop, and its distance follows from the
+// one to the drop.
+fn drop_body(place: DropPlace, scene: GlassScene, tint: vec4<f32>, tone: vec3<f32>, activity: f32, scale: f32) -> vec4<f32> {
+    let edge = select(clamp(0.5 - place.distance, 0.0, 1.0), 1.0, get_float(134u) > 0.5) * activity;
+    if edge >= 1.0 {
+        return drop_face(place, scene, tint, tone);
+    }
+    let strength = clamp(select(get_float(102u), 0.0, GLASS_SHADOW_OFF), 0.0, 1.0);
+    let below = place.distance - (place.axis.y * get_float(104u) + get_float(105u)) * scale;
+    let shadow = (1.0 - smoothstep(-0.75, max(get_float(103u) * scale, 1.0), below)) * strength;
+    let shore = drop_shore(vec4<f32>(vec3<f32>(get_float(183u), get_float(184u), get_float(185u)) * shadow, shadow), place.distance / place.density);
+    if edge <= 0.0 {
+        return shore;
+    }
+    return drop_face(place, scene, tint, tone) * edge + shore * (1.0 - edge);
 }
 
 // The water right outside a drop lies in its shade, `distance` dp from it.
@@ -2154,20 +2194,22 @@ fn drop_shore(shadow: vec4<f32>, distance: f32) -> vec4<f32> {
     return vec4<f32>(shadow.rgb * (1.0 - shade), shadow.a + shade * (1.0 - shadow.a));
 }
 
+// How much of its lens the face of a drop keeps on each axis. A wide drop lies flat as a puddle
+// does, or its edge would show a second copy of what passes under it.
+fn drop_bulk(half_size: vec2<f32>, density: f32) -> vec2<f32> {
+    let round = min(vec2<f32>(1.0), DROP_ROUND * density / max(half_size, vec2<f32>(1.0)));
+    return round * round;
+}
+
 // A drop of water. Its edge curves away over the width of the lens (uniform 34, dp) and bends the
 // backdrop through its thickness (35, dp). Its face is a weak lens too (74). It mirrors what lies
 // under its other side the more, the further it turns away. It dims what is bright behind it (218).
 // Lamps shine on its edge (75). Under a finger the face tilts and the lamps move.
 fn drop_face(place: DropPlace, scene: GlassScene, tint: vec4<f32>, tone: vec3<f32>) -> vec4<f32> {
     let half_a = scene.half_a;
-    let thin = min(half_a.x, half_a.y);
     let bulge = get_float(74u);
-    let slope = vec2<f32>(
-        scene_sdf(scene, place.at + vec2<f32>(0.5, 0.0)),
-        scene_sdf(scene, place.at + vec2<f32>(0.0, 0.5)),
-    ) - place.distance;
-    let axis = slope / max(length(slope), 0.001);
-    let width = max(min(thin * 0.36, select(get_float(34u), 0.0, GLASS_LENS_OFF) * place.density), 1.0);
+    let axis = place.axis;
+    let width = drop_width(half_a, place.density);
     let rise = clamp(1.0 + place.distance / width, 0.0, 1.0);
     let near = lean_at(scene.ripple.lean, place.at);
     let press = scene.ripple.lean.press;
@@ -2182,7 +2224,7 @@ fn drop_face(place: DropPlace, scene: GlassScene, tint: vec4<f32>, tone: vec3<f3
     let bent = refract(into, normal, 1.0 / WATER_INDEX);
     let thickness = min(half_a.y * 1.5, get_float(35u) * place.density);
     let ray = thickness * bent.xy / max(-bent.z, 0.001)
-        - (place.at * (0.041 + 0.06 * bulge) + scene.ripple.slosh.xy * 7.0 * place.density) * (1.0 - rise * rise);
+        - (place.at * (0.041 + 0.06 * bulge) * drop_bulk(half_a, place.density) + scene.ripple.slosh.xy * 7.0 * place.density) * (1.0 - rise * rise);
     let through = drop_tap(place, ray);
     var rgb = through.rgb;
     if rise > 0.0 {
@@ -2197,7 +2239,7 @@ fn drop_face(place: DropPlace, scene: GlassScene, tint: vec4<f32>, tone: vec3<f3
     rgb = material_tint(rgb, tint, tint.a);
     let depth = -place.distance / place.density;
     let edge_width = width / place.density;
-    if depth < 3.0 * edge_width {
+    if depth < EDGE_LIGHT_REACH * edge_width {
         let lit = drop_edge(rgb, axis, depth, edge_width, place.at / place.density, place.density, scene.ripple, near);
         rgb = mix(rgb, lit, get_float(75u));
     }
