@@ -154,37 +154,26 @@ fn the_system_has_a_font_for_each_script() {
     assert!(missing.is_empty(), "no font for {missing:?}");
 }
 
-// A system whose only file is a collection with a Latin font and a Han font.
-// fontconfig reads its settings once, so a process of its own runs the test.
+// Runs the test `name` again in a process for which the system has only the
+// font files `files`, and is true in that process. fontconfig reads its
+// settings once in a process.
 #[cfg(target_os = "linux")]
-#[test]
 #[expect(
     clippy::disallowed_methods,
     reason = "the child process tells itself from its parent by the system's fonts"
 )]
-fn linux_finds_a_font_inside_a_collection() {
+fn is_alone_with_fonts(name: &str, files: &[(&str, Vec<u8>)]) -> bool {
     const SETTINGS: &str = "FONTCONFIG_FILE";
-    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("fonts_of_a_collection");
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let settings = folder.join("fonts.conf");
     if std::env::var_os(SETTINGS).is_some_and(|file| file == settings) {
-        // The last character is one that no font has.
-        let (boxes, drawn) = sizes_without_and_with_the_system(&["直骨", "\u{0378}"]);
-        assert_ne!(drawn[0], boxes[0], "the Han font draws its line");
-        assert_eq!(drawn[1], boxes[1], "nothing else took the box's place");
-        return;
+        return true;
     }
 
-    let fonts = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../cranpose-text/tests/fonts/CranposeTest"
-    );
-    let font = |name: &str| std::fs::read(format!("{fonts}{name}.ttf")).expect(name);
     std::fs::create_dir_all(&folder).expect("a folder for the fonts");
-    std::fs::write(
-        folder.join("two.ttc"),
-        collection::collection(vec![font("Kerns"), font("HanSC")]),
-    )
-    .expect("the collection is written");
+    for (file, bytes) in files {
+        std::fs::write(folder.join(file), bytes).expect("the font is written");
+    }
     let path = folder.display();
     std::fs::write(
         &settings,
@@ -192,11 +181,7 @@ fn linux_finds_a_font_inside_a_collection() {
     )
     .expect("the settings are written");
     let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args([
-            "--exact",
-            "linux_finds_a_font_inside_a_collection",
-            "--nocapture",
-        ])
+        .args(["--exact", name, "--nocapture"])
         .env(SETTINGS, &settings)
         .output()
         .expect("the child runs");
@@ -206,4 +191,37 @@ fn linux_finds_a_font_inside_a_collection() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    false
+}
+
+// A system whose only file is a collection with a Latin font and a Han font.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_finds_a_font_inside_a_collection() {
+    let font = |name: &str| {
+        let fonts = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../cranpose-text/tests/fonts/CranposeTest"
+        );
+        std::fs::read(format!("{fonts}{name}.ttf")).expect(name)
+    };
+    let both = collection::collection(vec![font("Kerns"), font("HanSC")]);
+    if is_alone_with_fonts(
+        "linux_finds_a_font_inside_a_collection",
+        &[("two.ttc", both)],
+    ) {
+        // The last character is one that no font has.
+        let (boxes, drawn) = sizes_without_and_with_the_system(&["直骨", "\u{0378}"]);
+        assert_ne!(drawn[0], boxes[0], "the Han font draws its line");
+        assert_eq!(drawn[1], boxes[1], "nothing else took the box's place");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_without_fonts_keeps_the_boxes() {
+    if is_alone_with_fonts("linux_without_fonts_keeps_the_boxes", &[]) {
+        let (boxes, drawn) = sizes_without_and_with_the_system(&["直骨"]);
+        assert_eq!(drawn, boxes);
+    }
 }

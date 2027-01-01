@@ -6,7 +6,6 @@ use cranpose_text::Typeface;
 
 use crate::font_file::font_file;
 
-#[derive(Clone, Debug)]
 pub(super) struct NumberedFont {
     pub(super) path: PathBuf,
     // Which font of its file it is: 0 in a file with one.
