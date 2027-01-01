@@ -210,7 +210,7 @@ impl Rest {
     }
 
     // A step of `length` into the content.
-    fn into_content(&self, length: f32) -> Point {
+    fn content_point(&self, length: f32) -> Point {
         let along = if self.far { length } else { -length };
         if self.is_vertical() {
             Point::new(0.0, along)
@@ -257,7 +257,7 @@ fn the_content_follows_the_finger() {
         for length in [80.0, -80.0] {
             let mut robot = rest.screen();
             let before = rest.start(&mut robot);
-            let by = rest.into_content(length);
+            let by = rest.content_point(length);
             drag(&mut robot, MIDDLE, by);
             let moved = rest.start(&mut robot) - before;
             let finger = by.x + by.y;
@@ -281,7 +281,7 @@ fn the_content_follows_the_wheel() {
     for rest in RESTS {
         let mut robot = rest.screen();
         let before = rest.start(&mut robot);
-        let by = rest.into_content(40.0);
+        let by = rest.content_point(40.0);
         let wheel = WheelScroll::new(by, 100);
         assert!(
             robot
