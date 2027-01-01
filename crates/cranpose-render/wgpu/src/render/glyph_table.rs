@@ -229,22 +229,21 @@ impl GlyphTable {
         }
     }
 
-    // Emits a plain horizontal run directly from the borrowed slot table,
-    // keeping bounds in registers across the run. Truncates `quads` and
-    // returns `false` on any table miss or slow x.
+    // Emits the cached prefix and returns the first glyph that needs the
+    // atlas or a slow coordinate conversion. The pen already points past it.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    pub(super) fn try_write_plain_run(
+    pub(super) fn write_cached_prefix(
         &self,
         (style, color): (GlyphStyle, GlyphColor),
-        (glyphs, scale, fixed_y): (PlainRunGlyphs<'_>, f32, i32),
+        (glyphs, scale, fixed_y): (&mut PlainRunGlyphs<'_>, f32, i32),
         origin: [f32; 2],
         (quads, bounds): (&mut Vec<GlyphInstance>, &mut GlyphRunBounds),
         mut on_slot: impl FnMut(usize),
-    ) -> bool {
+    ) -> Option<(GlyphId, f32)> {
         let Some(slots) = self.slots.as_deref() else {
-            return false;
+            return glyphs.next();
         };
-        let run_start = quads.len();
+        let mut missing = None;
         let style_base = style.0.wrapping_mul(97);
         let mut min_x = i32::MAX;
         let mut max_x = i32::MIN;
@@ -254,15 +253,15 @@ impl GlyphTable {
             let index = style_base.wrapping_add(glyph.0) as usize & (SLOTS - 1);
             let slot = &slots[index];
             if slot.style != style || slot.glyph != glyph {
-                quads.truncate(run_start);
-                return false;
+                missing = Some((glyph, x_px));
+                break;
             }
             on_slot(index);
             let place = &slot.place;
             if !place.is_empty() {
                 let Some(x) = whole::try_round_to_i32_fast(x_px * scale) else {
-                    quads.truncate(run_start);
-                    return false;
+                    missing = Some((glyph, x_px));
+                    break;
                 };
                 min_x = min_x.min(x + i32::from(place.ink_left));
                 max_x = max_x.max(x + i32::from(place.ink_right));
@@ -274,7 +273,7 @@ impl GlyphTable {
         if min_x <= max_x {
             bounds.add_box([min_x, fixed_y + min_ink_y], [max_x, fixed_y + max_ink_y]);
         }
-        true
+        missing
     }
 
     // Forgets every style, and with it the places of its glyphs.

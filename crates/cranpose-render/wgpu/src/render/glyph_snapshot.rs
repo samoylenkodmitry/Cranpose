@@ -105,7 +105,7 @@ impl DrawAtlasGlyphs for SnapshotGlyphWriter<'_> {
         &mut self,
         style: &SnapshotStyle,
         _typeface: &Typeface,
-        glyphs: PlainRunGlyphs<'_>,
+        mut glyphs: PlainRunGlyphs<'_>,
         scale: f32,
         y: i32,
     ) -> bool {
@@ -116,15 +116,18 @@ impl DrawAtlasGlyphs for SnapshotGlyphWriter<'_> {
             self.missed = true;
             return true;
         };
-        if !self.table.try_write_plain_run(
-            (number, style.color),
-            (glyphs, scale, y),
-            self.origin,
-            (self.quads, &mut self.bounds),
-            |index| self.used_slots[index >> 6] |= 1u64 << (index & 63),
-        ) {
-            self.missed = true;
-        }
+        // A snapshot cannot fill the atlas. The caller discards the
+        // entire text if any glyph is missing.
+        self.missed = self
+            .table
+            .write_cached_prefix(
+                (number, style.color),
+                (&mut glyphs, scale, y),
+                self.origin,
+                (self.quads, &mut self.bounds),
+                |index| self.used_slots[index >> 6] |= 1u64 << (index & 63),
+            )
+            .is_some();
         true
     }
 }

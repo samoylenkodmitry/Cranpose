@@ -4,7 +4,7 @@ use cranpose_render_common::{
     text_mask_gamma::TextLuminance,
 };
 use cranpose_text::{GlyphId, PlainRunGlyphs, Typeface};
-use cranpose_ui_graphics::Color;
+use cranpose_ui_graphics::{Color, whole};
 
 use super::{
     GlyphInstance, GlyphRunBounds,
@@ -102,20 +102,23 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
     fn draw_plain_run(
         &mut self,
         style: &WrittenStyle,
-        _typeface: &Typeface,
-        glyphs: PlainRunGlyphs<'_>,
+        typeface: &Typeface,
+        mut glyphs: PlainRunGlyphs<'_>,
         scale: f32,
         y: i32,
     ) -> bool {
         if style.color.is_transparent() {
             return true;
         }
-        self.atlas.table().try_write_plain_run(
+        while let Some((glyph, x)) = self.atlas.table().write_cached_prefix(
             (style.number, style.color),
-            (glyphs, scale, y),
+            (&mut glyphs, scale, y),
             self.origin,
             (self.quads, &mut self.bounds),
             |_| {},
-        )
+        ) {
+            self.draw(style, typeface, glyph, (whole::round_to_i32(x * scale), y));
+        }
+        true
     }
 }
