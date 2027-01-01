@@ -60,7 +60,7 @@ pub(crate) fn start(
     let decoder = open_decoder(codec)?;
     let frames = decoder.frames();
     let feed = FeedThread::spawn("clip-feed", move |stop| {
-        play(codec, clip, rate, decoder, stop)
+        play(codec, clip, rate, decoder, stop);
     });
     Ok((feed, frames))
 }
