@@ -211,6 +211,9 @@ jobs:
       - name: Delays shorter than a tick of the clock
         if: ${{ !cancelled() }}
         run: just test-windows-delays
+      - name: A font of the system for each script
+        if: ${{ !cancelled() }}
+        run: just test-windows-fonts
       - name: A video stream encoded by Media Foundation
         if: ${{ !cancelled() }}
         run: just test-windows-video

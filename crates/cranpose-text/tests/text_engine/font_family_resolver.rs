@@ -375,9 +375,10 @@ fn text_of_the_default_family_leaves_a_first_font_with_the_forms_of_another_lang
 fn missing_glyph_handler_runs_only_for_unmapped_characters() {
     use std::sync::Mutex;
 
-    static SEEN: Mutex<Vec<char>> = Mutex::new(Vec::new());
-    fn record(ch: char) {
-        SEEN.lock().expect("lock").push(ch);
+    static SEEN: Mutex<Vec<(char, Option<String>)>> = Mutex::new(Vec::new());
+    fn record(ch: char, language: Option<&str>) {
+        let language = language.map(str::to_owned);
+        SEEN.lock().expect("lock").push((ch, language));
     }
 
     SEEN.lock().expect("lock").clear();
@@ -389,6 +390,15 @@ fn missing_glyph_handler_runs_only_for_unmapped_characters() {
         "covered Latin text must not invoke missing_glyph_handler"
     );
 
-    assert!(!runs(&resolver, "A\u{1D400}B", plain(&FontFamily::Default)).is_empty());
-    assert_eq!(SEEN.lock().expect("lock").as_slice(), &['\u{1D400}']);
+    let missing = "A\u{1D400}B";
+    for language in [None, Some("zh-Hant")] {
+        assert!(!runs_in(&resolver, missing, plain(&FontFamily::Default), language).is_empty());
+    }
+    assert_eq!(
+        SEEN.lock().expect("lock").as_slice(),
+        [
+            ('\u{1D400}', None),
+            ('\u{1D400}', Some("zh-Hant".to_owned()))
+        ]
+    );
 }

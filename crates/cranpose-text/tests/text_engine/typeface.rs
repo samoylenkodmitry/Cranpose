@@ -4,10 +4,13 @@ use cranpose_text::{
     TypefaceError,
 };
 
-use crate::fonts::{
-    ARABIC, CAPRASIMO, DEJAVU, DEVANAGARI, DEVANAGARI_VF, MONASPACE_VF, NOTO_SANS_LATIN,
-    NOTO_SANS_MERGED, ROBOTO, ROBOTO_BOLD, TEST_SPACE_KERNS, TEST_SUBSTITUTIONS, TWEMOJI, bytes,
-    collection, lay_out, typeface,
+use crate::{
+    collection,
+    fonts::{
+        ARABIC, CAPRASIMO, DEJAVU, DEVANAGARI, DEVANAGARI_VF, MONASPACE_VF, NOTO_SANS_LATIN,
+        NOTO_SANS_MERGED, ROBOTO, ROBOTO_BOLD, TEST_SPACE_KERNS, TEST_SUBSTITUTIONS, TWEMOJI,
+        bytes, lay_out, typeface,
+    },
 };
 
 fn registered(weight: FontWeight, variations: &[([u8; 4], f32)]) -> Typeface {
@@ -48,7 +51,7 @@ fn a_font_of_a_collection_draws_as_it_does_alone() {
         (DEVANAGARI, "क्षत्रिय"),
         (TWEMOJI, "🙂"),
     ];
-    let file = collection(&FONTS.map(|(path, _)| path));
+    let file = collection::collection(FONTS.iter().map(|(path, _)| bytes(path)).collect());
     let in_collection = |index| Typeface::from_collection(file.clone(), index);
     let width = |face: &Typeface, text| {
         lay_out(
@@ -82,6 +85,7 @@ fn a_font_of_a_collection_draws_as_it_does_alone() {
     };
 
     let mut faces: Vec<Typeface> = Vec::new();
+    let mut with_outlines = Vec::new();
     for (index, (path, text)) in (0..).zip(FONTS) {
         let (face, alone) = (in_collection(index).expect(path), typeface(path));
         assert_eq!(face.family_names(), alone.family_names(), "{path}");
@@ -92,11 +96,15 @@ fn a_font_of_a_collection_draws_as_it_does_alone() {
             "{path}"
         );
         let drawn = outlines(&face, text);
-        assert!(!drawn.is_empty(), "{path} has outlines");
         assert_eq!(drawn, outlines(&alone, text), "{path}");
+        if !drawn.is_empty() {
+            with_outlines.push(path);
+        }
         assert!(!faces.contains(&face), "{path} is a font of its own");
         faces.push(face);
     }
+    // The glyphs of the kerning font are blank, and an emoji is made of layers.
+    assert_eq!(with_outlines, [ROBOTO, DEVANAGARI]);
     assert_eq!(Typeface::from_bytes(file.clone()).as_ref(), Ok(&faces[0]));
     assert_eq!(in_collection(4).err(), Some(TypefaceError::InvalidFont));
 }

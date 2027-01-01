@@ -64,7 +64,7 @@ pub mod space;
 /// Colors, brushes and corner radii resolved against the properties of a graphics layer.
 pub mod style_shared;
 #[cfg(feature = "installed-fonts")]
-pub mod system_fallback;
+mod system_fallback;
 /// A laid-out text's glyphs placed for a renderer that draws from an atlas.
 pub mod text_atlas;
 /// The pixels a text's glyph masks are painted into.

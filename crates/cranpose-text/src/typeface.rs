@@ -154,19 +154,36 @@ impl Typeface {
     /// Reads `bytes` as a typeface no family was declared for: its weight,
     /// style and family names come from the font.
     pub fn from_bytes(bytes: impl Into<FontBytes>) -> Result<Self, TypefaceError> {
-        Self::undeclared(bytes.into(), 0)
+        Self::from_collection(bytes, 0)
     }
 
     /// Reads the font `index` of a collection, a file with several fonts such
     /// as the system's `.ttc` files, as [`Typeface::from_bytes`] reads a file
     /// with one. A file with one font holds it at 0.
     pub fn from_collection(bytes: impl Into<FontBytes>, index: u32) -> Result<Self, TypefaceError> {
-        Self::undeclared(bytes.into(), index)
+        let bytes = bytes.into();
+        Self::undeclared(bytes_hash(&bytes), blob(bytes), index)
     }
 
-    fn undeclared(bytes: FontBytes, index: u32) -> Result<Self, TypefaceError> {
-        let content_hash = content_hash(bytes_hash(&bytes), index, &[]);
-        let font = Font::new(blob(bytes), index).ok_or(TypefaceError::InvalidFont)?;
+    /// Reads the font of a collection that has the PostScript name `name`, by
+    /// which CoreText tells its fonts apart.
+    pub fn from_collection_by_name(
+        bytes: impl Into<FontBytes>,
+        name: &str,
+    ) -> Result<Self, TypefaceError> {
+        let bytes = bytes.into();
+        let (bytes_hash, blob) = (bytes_hash(&bytes), blob(bytes));
+        let index = (0..)
+            .map_while(|index| Font::new(blob.clone(), index))
+            .position(|font| has_postscript_name(&font, name))
+            .and_then(|index| u32::try_from(index).ok())
+            .ok_or(TypefaceError::InvalidFont)?;
+        Self::undeclared(bytes_hash, blob, index)
+    }
+
+    fn undeclared(bytes_hash: u64, blob: Blob, index: u32) -> Result<Self, TypefaceError> {
+        let content_hash = content_hash(bytes_hash, index, &[]);
+        let font = Font::new(blob, index).ok_or(TypefaceError::InvalidFont)?;
         let weight = (&font.tables())
             .os2()
             .ok()
@@ -283,6 +300,23 @@ impl Typeface {
     /// first.
     pub fn family_names(&self) -> &[String] {
         &self.0.families
+    }
+
+    /// Whether the text engine reads the glyphs of the font: the outlines of a
+    /// `glyf`, `CFF` or `CFF2` table or, with the `color-glyphs` feature, the
+    /// pictures of a `CBDT` or `sbix` table. Another font, such as Apple's
+    /// PingFang with its `hvgl` table, draws nothing.
+    pub fn is_drawable(&self) -> bool {
+        let pictures = font_tables(&self.0.font, self.0.index).is_some_and(|font| {
+            [*b"CBDT", *b"sbix"]
+                .iter()
+                .any(|tag| font.table_data(Tag::new(tag)).is_some())
+        });
+        if pictures {
+            cfg!(feature = "color-glyphs")
+        } else {
+            self.0.font.outline_glyphs().source().is_some()
+        }
     }
 
     /// The family the typeface was registered under, `None` for one read
@@ -620,13 +654,19 @@ fn normal_track(font: &Font) -> Box<[(f32, f32)]> {
     read().unwrap_or_default()
 }
 
+// The tables of `font`, the font `index` of its file, by tag. `None` for a font
+// read table by table.
+fn font_tables(font: &Font, index: u32) -> Option<FontRef<'_>> {
+    let Source::Blob(bytes) = font.source() else {
+        return None;
+    };
+    FontRef::from_index(bytes.as_ref(), index).ok()
+}
+
 // The model's tables expose no color tables, so this reads the table
 // directory of the bytes.
 fn is_color(font: &Font, index: u32) -> bool {
-    let Source::Blob(bytes) = font.source() else {
-        return false;
-    };
-    FontRef::from_index(bytes.as_ref(), index).is_ok_and(|font| {
+    font_tables(font, index).is_some_and(|font| {
         [*b"COLR", *b"CBDT", *b"sbix", *b"SVG "]
             .iter()
             .any(|tag| font.table_data(Tag::new(tag)).is_some())
@@ -685,6 +725,13 @@ fn content_hash(bytes_hash: u64, index: u32, variations: &[([u8; 4], f32)]) -> u
         value.to_bits().hash(&mut state);
     }
     state.finish()
+}
+
+fn has_postscript_name(font: &Font, name: &str) -> bool {
+    font.names()
+        .get(NameId::POSTSCRIPT_NAME)
+        .and_then(|found| found.iter().next())
+        .is_some_and(|found| found.name().chars().eq(name.chars()))
 }
 
 fn family_names(font: &Font) -> Box<[String]> {
