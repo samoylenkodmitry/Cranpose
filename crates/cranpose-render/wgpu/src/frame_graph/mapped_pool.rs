@@ -14,6 +14,16 @@ struct MapProgress {
     failed: AtomicBool,
 }
 
+impl wgpu::BufferMapObserver for MapProgress {
+    fn mapped(&self) {
+        self.remaining.fetch_sub(1, Ordering::Release);
+    }
+
+    fn failed(&self) {
+        self.failed.store(true, Ordering::Release);
+    }
+}
+
 /// Map requests of buffers a frame unmapped, sent once the frame is
 /// submitted: a map completes when the GPU is done with every submit that
 /// read the buffer.
@@ -31,12 +41,9 @@ impl MapRequests {
 
     fn recall_pending(&mut self) {
         while let Some((buffer, progress, _)) = self.0.pop() {
-            buffer.map_async(wgpu::MapMode::Write, .., move |result| match result {
-                Ok(()) => {
-                    progress.remaining.fetch_sub(1, Ordering::Release);
-                }
-                Err(_) => progress.failed.store(true, Ordering::Release),
-            });
+            buffer
+                .slice(..)
+                .map_async_shared(wgpu::MapMode::Write, progress);
         }
     }
 }

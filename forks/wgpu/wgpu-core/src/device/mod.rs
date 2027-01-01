@@ -5,7 +5,7 @@ use crate::{
     binding_model,
     ray_tracing::BlasCompactReadyPendingClosure,
     resource::{
-        Buffer, BufferAccessError, BufferAccessResult, BufferMapCallback, Labeled,
+        Buffer, BufferAccessError, BufferAccessResult, Labeled,
         RawResourceAccess, ResourceErrorIdent,
     },
     snatch::SnatchGuard,
@@ -23,6 +23,9 @@ use wgt::{
 pub(crate) mod bgl;
 mod encoders_in_flight;
 mod life;
+mod map_callback;
+pub use map_callback::BufferMapObserver;
+pub(crate) use map_callback::MapCallback;
 pub mod queue;
 pub mod ray_tracing;
 pub mod resource;
@@ -172,12 +175,12 @@ impl RenderPassContext {
     }
 }
 
-pub type BufferMapPendingClosure = (Option<BufferMapCallback>, BufferAccessResult);
+pub(crate) type BufferMapPendingClosure = (Option<MapCallback>, BufferAccessResult);
 
 #[must_use]
 #[derive(Default)]
 pub struct UserClosures {
-    pub mappings: Vec<BufferMapPendingClosure>,
+    pub(crate) mappings: Vec<BufferMapPendingClosure>,
     pub blas_compact_ready: Vec<BlasCompactReadyPendingClosure>,
     pub submissions: SmallVec<[queue::SubmittedWorkDoneClosure; 1]>,
     pub device_lost_invocations: SmallVec<[DeviceLostInvocation; 1]>,
@@ -198,9 +201,9 @@ impl UserClosures {
 
         // Mappings _must_ be fired before submissions, as the spec requires all mapping callbacks that are registered before
         // a on_submitted_work_done callback to be fired before the on_submitted_work_done callback.
-        for (mut callback, status) in self.mappings {
-            if let Some(callback) = callback.take() {
-                callback(status);
+        for (callback, status) in self.mappings {
+            if let Some(callback) = callback {
+                callback.fire(status);
             }
         }
         for (mut operation, status) in self.blas_compact_ready {

@@ -121,6 +121,38 @@ fn canceled_read_reports_an_error_and_allows_the_next_read() {
 }
 
 #[test]
+fn shared_maps_report_success_and_cancellation_once_each() {
+    struct Observer(std::sync::mpsc::Sender<Result<(), ()>>);
+
+    impl wgpu::BufferMapObserver for Observer {
+        fn mapped(&self) {
+            self.0.send(Ok(())).unwrap();
+        }
+
+        fn failed(&self) {
+            self.0.send(Err(())).unwrap();
+        }
+    }
+
+    let (device, _queue, lost) = noop_device();
+    let first = patterned(&device);
+    let second = patterned(&device);
+    let (sender, results) = std::sync::mpsc::channel();
+    let observer = Arc::new(Observer(sender));
+    for target in [&first, &second] {
+        target.slice(..).map_async_shared(wgpu::MapMode::Read, observer.clone());
+    }
+    first.unmap();
+    second.slice(..).map_async_shared(wgpu::MapMode::Read, observer);
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert_eq!(results.try_iter().collect::<Vec<_>>(), [Err(()), Err(()), Ok(())]);
+    assert_eq!(&*second.slice(..).get_mapped_range().unwrap(), &[PATTERN; SIZE as usize]);
+    second.unmap();
+    assert_eq!(contents(&device, &first), [PATTERN; SIZE as usize]);
+    assert!(!lost.load(Ordering::SeqCst));
+}
+
+#[test]
 fn interleaved_reads_keep_the_bytes_of_each_submission_and_idle_buffer() {
     let (device, queue, lost) = noop_device();
     let targets: Vec<_> = (0..24).map(|_| patterned(&device)).collect();

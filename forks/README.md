@@ -41,8 +41,10 @@ vector. The old queue allocated a block every 31 returns even when each
 frame needed a single chunk. The callbacks hold the lock only for a push.
 The belt takes the batch before it calls the device.
 
-Core buffers put the mapping callback and its status conversion in one
-box. WebGPU and custom backends use their own callback interfaces.
+Core buffers put a one-shot mapping callback and its status conversion
+in one box. The renderer shares one observer across the upload buffers
+of a frame. Core keeps its reference until each request completes.
+WebGPU and custom backends pass the observer through their callbacks.
 
 The queue in `cranpose-wgpu-core` keeps pending buffer maps in submission
 order. Ready requests occupy the front of the queue. Each submission

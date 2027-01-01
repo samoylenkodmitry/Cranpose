@@ -27,7 +27,8 @@ use crate::{
     api_log,
     binding_model::{BindGroup, BindingError},
     device::{
-        queue, resource::DeferredDestroy, BufferMapPendingClosure, Device, DeviceError,
+        queue, resource::DeferredDestroy, BufferMapObserver, BufferMapPendingClosure, Device,
+        DeviceError, MapCallback,
         DeviceMismatch, MissingDownlevelFlags, MissingFeatures,
     },
     hal_label,
@@ -539,10 +540,8 @@ pub type BufferAccessResult = Result<MapMode, BufferAccessError>;
 
 pub(crate) struct BufferPendingMapping {
     pub(crate) range: Range<wgt::BufferAddress>,
-    pub(crate) callback: Option<BufferMapCallback>,
+    pub(crate) callback: Option<MapCallback>,
     pub(crate) mode: MapMode,
-    // hold the parent alive while the mapping is active
-    pub(crate) _parent_buffer: Arc<Buffer>,
 }
 
 impl fmt::Debug for BufferPendingMapping {
@@ -551,7 +550,6 @@ impl fmt::Debug for BufferPendingMapping {
             .field("range", &self.range)
             .field("callback", &self.callback.as_ref().map(|_| "?"))
             .field("mode", &self.mode)
-            .field("_parent_buffer", &self._parent_buffer)
             .finish()
     }
 }
@@ -814,13 +812,40 @@ impl Buffer {
 
     /// Schedule buffer mapping.
     ///
-    /// `op.callback` is guaranteed to be called, regardless of the outcome.
+    /// The callback receives the result even when the request fails.
     pub fn map_async<M>(
         self: &Arc<Self>,
         mode: M,
         offset: wgt::BufferAddress,
         size: Option<wgt::BufferAddress>,
         callback: Option<BufferMapCallback>,
+    ) -> Option<SubmissionIndex>
+    where
+        M: fmt::Debug + TryInto<MapMode> + Copy,
+        M::Error: Into<BadMapMode>,
+    {
+        self.schedule_map(mode, offset, size, callback.map(MapCallback::Once))
+    }
+
+    /// Schedule a map with an observer shared by several requests.
+    pub fn map_async_shared(
+        self: &Arc<Self>,
+        mode: MapMode,
+        offset: wgt::BufferAddress,
+        size: wgt::BufferAddress,
+        observer: Arc<dyn BufferMapObserver>,
+    ) -> Option<SubmissionIndex> {
+        self.schedule_map(mode, offset, Some(size), Some(MapCallback::Shared(observer)))
+    }
+
+    // Both callback kinds use the same validation and queue path.
+    #[inline(never)]
+    fn schedule_map<M>(
+        self: &Arc<Self>,
+        mode: M,
+        offset: wgt::BufferAddress,
+        size: Option<wgt::BufferAddress>,
+        callback: Option<MapCallback>,
     ) -> Option<SubmissionIndex>
     where
         M: fmt::Debug + TryInto<MapMode> + Copy,
@@ -833,11 +858,11 @@ impl Buffer {
         );
 
         self.try_map_async(mode, offset, size, callback)
-            .map_err(|(mut callback, err)| {
+            .map_err(|(callback, err)| {
                 self.device
                     .handle_error(err.clone(), Some(&self.label), "Buffer::map_async");
-                if let Some(callback) = callback.take() {
-                    callback(Err(err));
+                if let Some(callback) = callback {
+                    callback.fire(Err(err));
                 }
             })
             .ok()
@@ -870,8 +895,8 @@ impl Buffer {
         mode: M,
         offset: wgt::BufferAddress,
         size: Option<wgt::BufferAddress>,
-        callback: Option<BufferMapCallback>,
-    ) -> Result<SubmissionIndex, (Option<BufferMapCallback>, BufferAccessError)>
+        callback: Option<MapCallback>,
+    ) -> Result<SubmissionIndex, (Option<MapCallback>, BufferAccessError)>
     where
         M: fmt::Debug + TryInto<MapMode> + Copy,
         M::Error: Into<BadMapMode>,
@@ -958,11 +983,12 @@ impl Buffer {
                     BufferMapState::Waiting(_) => {
                         return Err((callback, BufferAccessError::MapAlreadyPending));
                     }
+                    // The caller owns the buffer until the queue takes its reference.
+                    // A request without a queue completes before this method returns.
                     BufferMapState::Idle => BufferMapState::Waiting(BufferPendingMapping {
                         range: offset..end_offset,
                         mode,
                         callback,
-                        _parent_buffer: self.clone(),
                     }),
                 };
             }
@@ -1013,9 +1039,9 @@ impl Buffer {
         } else {
             // We don't have a queue, so go ahead and map the buffer.
             // We can safely unwrap below since we just set the `map_state` to `BufferMapState::Waiting`.
-            let (mut callback, status) = self.map(&device.snatchable_lock.read()).unwrap();
-            if let Some(callback) = callback.take() {
-                callback(status);
+            let (callback, status) = self.map(&device.snatchable_lock.read()).unwrap();
+            if let Some(callback) = callback {
+                callback.fire(status);
             }
             Ok(0)
         }
@@ -1184,10 +1210,8 @@ impl Buffer {
     pub fn unmap(self: &Arc<Self>) {
         profiling::scope!("unmap", "Buffer");
         api_log!("Buffer::unmap {:?}", Arc::as_ptr(self));
-        if let Some((mut callback, status)) = self.unmap_inner() {
-            if let Some(callback) = callback.take() {
-                callback(status);
-            }
+        if let Some((Some(callback), status)) = self.unmap_inner() {
+            callback.fire(status);
         }
     }
 

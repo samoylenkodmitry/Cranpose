@@ -15,6 +15,19 @@ use hashbrown::HashSet;
 use crate::util::Mutex;
 use crate::*;
 
+#[cfg(wgpu_core)]
+pub use wgc::device::BufferMapObserver;
+
+/// Receives the results of one or more buffer map requests.
+#[cfg(not(wgpu_core))]
+pub trait BufferMapObserver: Send + Sync {
+    /// The buffer now permits mapped access.
+    fn mapped(&self);
+
+    /// The request failed or the application canceled it.
+    fn failed(&self);
+}
+
 /// Handle to a GPU-accessible buffer.
 ///
 /// A `Buffer` is a memory allocation for use by the GPU, somewhat analogous to
@@ -646,6 +659,28 @@ impl<'a> BufferSlice<'a> {
             return core.map_with(mode, range, callback);
         }
         self.buffer.inner.map_async(mode, range, Box::new(callback));
+    }
+
+    /// Requests the same mapping as [`Self::map_async`] with a shared observer.
+    /// Each request delivers one result, including a canceled request.
+    pub fn map_async_shared(&self, mode: MapMode, observer: Arc<dyn BufferMapObserver>) {
+        let Some(range) = self.begin_mapping(mode) else {
+            observer.failed();
+            return;
+        };
+        #[cfg(wgpu_core)]
+        if let Some(core) = self.buffer.inner.as_core_opt() {
+            core.wgpu_buffer.map_async_shared(mode, range.start, self.size, observer);
+            return;
+        }
+        self.buffer.inner.map_async(
+            mode,
+            range,
+            Box::new(move |result| match result {
+                Ok(()) => observer.mapped(),
+                Err(_) => observer.failed(),
+            }),
+        );
     }
 
     // Release the lock before the callback can map the buffer again.
