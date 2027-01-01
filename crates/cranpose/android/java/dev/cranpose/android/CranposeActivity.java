@@ -98,6 +98,7 @@ public class CranposeActivity extends NativeActivity {
 
     /** A step of a predictive back gesture; {@code edge} is a {@link BackEvent} edge. */
     private static native void nativeOnBackGesture(int kind, float progress, int edge);
+    private static native void nativeOnIncomingText(String text);
     private static native void nativeOnIncomingContent(String name, String mimeType, String uri);
     private static native void nativeOnDragHover(int kind, float xPx, float yPx, int kindMask);
     private static native void nativeOnDrop(
@@ -2937,10 +2938,45 @@ public class CranposeActivity extends NativeActivity {
         nativeOnLaunchArguments(cranposeEncodeLaunchArguments());
     }
 
-    /**
-     * Publishes the files a share sent to the application, and the file it was
-     * asked to open ("Open with", ACTION_VIEW), as incoming content.
-     */
+    // Android may mirror both extras in ClipData. Read each representation once.
+    private static void readShareItems(Intent intent, ArrayList<Uri> uris) {
+        boolean multiple = Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction());
+        ArrayList<CharSequence> texts = new ArrayList<>();
+        ArrayList<?> values = multiple
+                ? intent.getCharSequenceArrayListExtra(Intent.EXTRA_TEXT) : null;
+        if (values != null) {
+            for (Object value : values) {
+                if (value instanceof CharSequence) {
+                    texts.add((CharSequence) value);
+                }
+            }
+        } else {
+            CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            if (text != null) {
+                texts.add(text);
+            }
+        }
+        ClipData clip = intent.getClipData();
+        if (clip != null) {
+            boolean readText = texts.isEmpty();
+            boolean readUris = uris.isEmpty();
+            for (int index = 0; index < clip.getItemCount(); index++) {
+                ClipData.Item item = clip.getItemAt(index);
+                if (readText && item.getText() != null) {
+                    texts.add(item.getText());
+                }
+                if (readUris && item.getUri() != null) {
+                    uris.add(item.getUri());
+                }
+            }
+        }
+        for (CharSequence text : texts) {
+            if (text.length() != 0) {
+                nativeOnIncomingText(text.toString());
+            }
+        }
+    }
+
     private void dispatchIncomingShares(Intent intent) {
         String action = intent == null ? null : intent.getAction();
         if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)
@@ -2968,37 +3004,37 @@ public class CranposeActivity extends NativeActivity {
             }
             uris.add(data);
         }
+        if (!Intent.ACTION_VIEW.equals(action)) {
+            readShareItems(intent, uris);
+        }
+        if (uris.isEmpty()) {
+            return;
+        }
         String declaredType = intent.getType() == null ? "" : intent.getType();
-        android.util.Log.i("cranpose", "incoming share: " + uris.size()
-                + " uri(s), type " + declaredType);
         // The URI is published, not the bytes: the framework opens it through the
         // content resolver when the application actually reads it, so sharing a
         // multi-gigabyte video costs nothing until it is used.
         new Thread(() -> {
             for (Uri uri : uris) {
-                if (!"content".equalsIgnoreCase(uri.getScheme())) {
-                    android.util.Log.i("cranpose",
-                            "incoming share: skipped, scheme " + uri.getScheme());
+                if (uri == null || !"content".equalsIgnoreCase(uri.getScheme())) {
                     continue;
                 }
                 try {
                     android.content.pm.ProviderInfo provider =
                             getPackageManager().resolveContentProvider(uri.getAuthority(), 0);
                     if (provider != null && getPackageName().equals(provider.packageName)) {
-                        android.util.Log.i("cranpose",
-                                "incoming share: skipped, own provider " + uri.getAuthority());
                         continue;
                     }
-                    android.util.Log.i("cranpose", "incoming share: to native, " + uri);
                     String mimeType = declaredType;
-                    if (mimeType.isEmpty()) {
+                    if (mimeType.isEmpty() || mimeType.endsWith("/*")) {
                         String resolved = getContentResolver().getType(uri);
                         mimeType = resolved == null ? "" : resolved;
                     }
                     nativeOnIncomingContent(
                             sanitize(displayName(uri, "shared")), mimeType, uri.toString());
                 } catch (Exception error) {
-                    android.util.Log.w("cranpose", "incoming share failed", error);
+                    android.util.Log.w("cranpose", "incoming share failed: "
+                            + error.getClass().getSimpleName());
                 }
             }
         }, "cranpose-incoming-share").start();
