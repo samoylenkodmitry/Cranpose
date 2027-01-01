@@ -20,6 +20,7 @@ mod one_line;
 mod paragraph_lengths;
 mod paragraph_width;
 mod plain_words;
+mod retired_strings;
 mod shaper;
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 mod short_ascii_parity;

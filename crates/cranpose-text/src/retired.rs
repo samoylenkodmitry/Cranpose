@@ -173,17 +173,20 @@ impl Retired<Arc<RenderString>> {
     // A plain string of `text`, in a retired string nothing holds any more
     // when one is kept. Empty text takes none. One body for both kinds of
     // text, so a build holds one copy of the search.
-    fn plain_of(&mut self, text: Plain<'_>) -> AnnotatedString {
+    fn plain_of(&mut self, mut text: Plain<'_>) -> AnnotatedString {
         if text.as_str().is_empty() {
             return AnnotatedString::default();
         }
-        if let Some(mut content) = self.take(|content| Arc::get_mut(content).is_some())
-            && let Some(render) = Arc::get_mut(&mut content)
-        {
-            match text {
-                Plain::Hashed(text) => render.refill_hashed_plain(text),
-                Plain::Owned(text) => render.replace_plain(text),
+        if let Some(content) = self.take(|content| {
+            let Some(render) = Arc::get_mut(content) else {
+                return false;
+            };
+            match &mut text {
+                Plain::Hashed(text) => render.refill_hashed_plain(*text),
+                Plain::Owned(text) => render.replace_plain(std::mem::take(text)),
             }
+            true
+        }) {
             return AnnotatedString::from(content);
         }
         match text {
