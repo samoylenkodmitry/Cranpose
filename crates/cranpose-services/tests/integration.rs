@@ -1,6 +1,7 @@
 mod app_info_integration;
 mod app_services_integration;
 mod audio_haptics_integration;
+mod camera_crop;
 mod capability_state_integration;
 mod clipboard_service;
 mod composition_support;
