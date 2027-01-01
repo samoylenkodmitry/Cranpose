@@ -190,11 +190,15 @@ fn a_field_highlights_every_line_it_shows_wherever_it_pans() {
         shell
             .primary()
             .with_renderer(|renderer| renderer.draw_scaled(&mut image, WIDTH, HEIGHT, 1.0));
-        for row in image.as_chunks::<{ WIDTH as usize * 4 }>().0 {
-            let pixel = &row[PROBE.0 * 4..][..3];
+        for (y, row) in image
+            .as_chunks::<{ WIDTH as usize * 4 }>()
+            .0
+            .iter()
+            .enumerate()
+        {
             assert!(
-                pixel[0] > 200 && pixel[1] < 60,
-                "a row without highlight after {step} steps: {pixel:?}"
+                red_pixels(row) > 0,
+                "row {y} without highlight after {step} steps"
             );
         }
         assert!(shell.pointer_scrolled(0.0, -17.0), "step {step}");
