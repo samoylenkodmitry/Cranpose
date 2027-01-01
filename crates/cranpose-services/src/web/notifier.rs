@@ -46,6 +46,9 @@ impl Notifier for WebNotifier {
         let options = web_sys::NotificationOptions::new();
         options.set_body(&request.body);
         options.set_tag(&request.id);
+        if request.sound == crate::NotificationSound::Silent {
+            options.set_silent(Some(true));
+        }
         options.set_require_interaction(request.ongoing);
         let Ok(notification) = web_sys::Notification::new_with_options(&request.title, &options)
         else {
