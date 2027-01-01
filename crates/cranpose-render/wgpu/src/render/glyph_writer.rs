@@ -37,26 +37,38 @@ pub(super) struct WrittenStyle {
 impl GlyphWriter<'_> {
     #[cold]
     #[inline(never)]
-    fn find_place(
+    fn draw_missing(
         &mut self,
         style: WrittenStyle,
         typeface: &Typeface,
         glyph: GlyphId,
-    ) -> GlyphPlace {
+        at: [i32; 2],
+    ) {
         if self.full {
-            return GlyphPlace::default();
+            return;
         }
         let Some(key) = self.atlas.table().style_key(style.number) else {
-            return GlyphPlace::default();
+            return;
         };
-        let found = self.atlas.find_place(
+        let Some(place) = self.atlas.find_place(
             (style.number, &key),
             (typeface, glyph),
             self.masks,
             self.stats,
-        );
-        self.full = found.is_none();
-        found.unwrap_or_default()
+        ) else {
+            self.full = true;
+            return;
+        };
+        self.write(place, at, style.color);
+    }
+
+    fn write(&mut self, place: GlyphPlace, at: [i32; 2], color: GlyphColor) {
+        if place.is_empty() {
+            return;
+        }
+        let (min, max) = place.ink_box(at);
+        self.bounds.add_box(min, max);
+        self.quads.push(place.instance(at, self.origin, color));
     }
 }
 
@@ -85,17 +97,11 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
         if style.color.is_transparent() {
             return;
         }
-        let place = match self.atlas.recent_place(style.number, glyph) {
-            Some(place) => place,
-            None => self.find_place(*style, typeface, glyph),
-        };
-        if place.is_empty() {
-            return;
+        let at = [at.0, at.1];
+        match self.atlas.recent_place(style.number, glyph) {
+            Some(place) => self.write(place, at, style.color),
+            None => self.draw_missing(*style, typeface, glyph, at),
         }
-        let (min, max) = place.ink_box([at.0, at.1]);
-        self.bounds.add_box(min, max);
-        self.quads
-            .push(place.instance([at.0, at.1], self.origin, style.color));
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
@@ -117,7 +123,7 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
             (self.quads, &mut self.bounds),
             |_| {},
         ) {
-            self.draw(style, typeface, glyph, (whole::round_to_i32(x * scale), y));
+            self.draw_missing(*style, typeface, glyph, [whole::round_to_i32(x * scale), y]);
             glyphs = rest;
         }
         true

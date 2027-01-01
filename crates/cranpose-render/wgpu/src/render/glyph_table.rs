@@ -228,7 +228,8 @@ impl GlyphTable {
         }
     }
 
-    // Only a miss needs to pass the pen back to the writer.
+    // Return the pen only for an absent glyph. A coordinate that needs
+    // software rounding still uses the cached placement.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(super) fn write_cached_prefix<'a>(
         &self,
@@ -256,10 +257,7 @@ impl GlyphTable {
             on_slot(index);
             let place = &slot.place;
             if !place.is_empty() {
-                let Some(x) = whole::try_round_to_i32_fast(x_px * scale) else {
-                    missing = Some((glyph, x_px));
-                    break;
-                };
+                let x = whole::round_to_i32(x_px * scale);
                 min_x = min_x.min(x + i32::from(place.ink_left));
                 max_x = max_x.max(x + i32::from(place.ink_right));
                 min_ink_y = min_ink_y.min(i32::from(place.ink_top));
