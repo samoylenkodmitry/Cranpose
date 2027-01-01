@@ -317,8 +317,8 @@ pub use http::{PlatformDownloader, downloaded_length, set_platform_downloader};
 pub use http_registry::{clear_platform_http_client, set_platform_http_client};
 #[cfg(feature = "image-loading")]
 pub use image_loading::{
-    ImageCacheLimits, ImageLoadError, ImageLoadState, ImageLoader, ImageRequest, image_loader,
-    rememberAsyncImage,
+    GifPlayback, ImageCacheLimits, ImageLoadError, ImageLoadState, ImageLoader, ImageRequest,
+    image_loader, rememberAsyncImage, rememberGifImage,
 };
 pub use image_picker::{
     IMAGE_EXTENSIONS, ImagePicker, ImagePickerError, ImagePickerRef, ImageSource,

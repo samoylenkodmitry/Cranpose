@@ -38,6 +38,7 @@ image = { version = "0.25.10", optional = true, default-features = false, featur
 roxmltree = "0.21"
 url = "2.5"
 rqrr = { version = "0.11.0", default-features = false, optional = true }
+gif = { version = "0.14.2", optional = true }
 
 [features]
 localization = []
@@ -50,7 +51,7 @@ http-native = [
 ]
 # `rememberAsyncImage`: images from URLs, files and bytes, decoded off the UI
 # thread and cached in memory and on disk (`image_loading`).
-image-loading = ["dep:image", "dep:futures-util"]
+image-loading = ["dep:image", "dep:gif", "dep:futures-util"]
 web-http = [
     "dep:futures-util",
     "dep:js-sys",
