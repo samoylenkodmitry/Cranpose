@@ -13,7 +13,7 @@ use cranpose_ui_graphics::{Point, Rect, WindowCoordinates};
 use crate::{
     clipboard_session::clipboard_can_paste,
     text::{AnnotatedString, TextStyle, measure_text},
-    text_field_focus::{ImeCaretGeometry, ImeLineGeometry},
+    text_field_focus::{FieldTextStamp, ImeCaretGeometry, ImeLineGeometry},
     text_field_input::{KeyInput, handle_key_event_impl, is_context_menu_key},
     text_field_lines::FieldLines,
     text_field_modifier_node::TextFieldRefs,
@@ -362,6 +362,22 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
         dismiss_text_menu();
         self.on_text_mutated();
         true
+    }
+
+    fn text_stamp(&self) -> Option<FieldTextStamp> {
+        Some(FieldTextStamp {
+            field: self.target_node(),
+            text_revision: self.state.text_revision(),
+            selection: self.state.selection(),
+        })
+    }
+
+    fn can_undo(&self) -> bool {
+        self.state.can_undo()
+    }
+
+    fn can_redo(&self) -> bool {
+        self.state.can_redo()
     }
 
     fn undo(&self) -> bool {

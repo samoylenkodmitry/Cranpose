@@ -73,7 +73,7 @@ pub use shell_debug::RuntimeLeakDebugStats;
 use shell_frame::Composed;
 #[cfg(test)]
 use shell_frame::build_draw_refresh_scope;
-pub use surface::{RootId, RootSurface, SurfaceMut};
+pub use surface::{RootId, RootSurface, SurfaceMut, TextSelectionStamp};
 pub use touch_router::{TouchRouter, TouchSample};
 use web_time::Instant;
 pub use wheel::WheelScroll;
