@@ -58,22 +58,6 @@ impl GlyphWriter<'_> {
         self.full = found.is_none();
         found.unwrap_or_default()
     }
-
-    // A cached label needs neither the typeface lookup nor a second glyph loop.
-    #[cold]
-    fn draw_tail(
-        &mut self,
-        style: &WrittenStyle,
-        typeface: &Typeface,
-        first: (GlyphId, f32),
-        rest: PlainRunGlyphs<'_>,
-        scale: f32,
-        y: i32,
-    ) {
-        for (glyph, x) in std::iter::once(first).chain(rest) {
-            self.draw(style, typeface, glyph, (whole::round_to_i32(x * scale), y));
-        }
-    }
 }
 
 impl DrawAtlasGlyphs for GlyphWriter<'_> {
@@ -119,21 +103,22 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
         &mut self,
         style: &WrittenStyle,
         typeface: &Typeface,
-        glyphs: PlainRunGlyphs<'_>,
+        mut glyphs: PlainRunGlyphs<'_>,
         scale: f32,
         y: i32,
     ) -> bool {
         if style.color.is_transparent() {
             return true;
         }
-        if let Some((first, rest)) = self.atlas.table().write_cached_prefix(
+        while let Some(((glyph, x), rest)) = self.atlas.table().write_cached_prefix(
             (style.number, style.color),
             (glyphs, scale, y),
             self.origin,
             (self.quads, &mut self.bounds),
             |_| {},
         ) {
-            self.draw_tail(style, typeface, first, rest, scale, y);
+            self.draw(style, typeface, glyph, (whole::round_to_i32(x * scale), y));
+            glyphs = rest;
         }
         true
     }
