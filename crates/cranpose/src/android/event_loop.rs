@@ -1051,7 +1051,7 @@ pub fn run(
             reader_requests.take_and_perform(shell, reader_tree.published());
             ime_event_queue.take_into(&mut ime_events);
             for event in ime_events.drain(..) {
-                dispatch_android_ime_event(&app, shell, event);
+                dispatch_android_ime_event(shell, event);
             }
         }
 

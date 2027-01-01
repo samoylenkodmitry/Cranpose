@@ -10,7 +10,7 @@ pub use surface_border::SurfaceBorder;
 ///
 /// This type manages platform-specific conversions (e.g., density, pointer coordinates)
 /// and provides a bridge between Android's event system and Compose's logical coordinate space.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct AndroidPlatform {
     scale_factor: f64,
     input_surface_offset_x_px: f64,

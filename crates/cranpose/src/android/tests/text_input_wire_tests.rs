@@ -6,10 +6,10 @@ use cranpose_ui::{
 use cranpose_ui_graphics::ProjectiveTransform;
 
 use super::{
-    AndroidActionMenuOptions, AndroidTextAction, CursorAnchorSnapshot, TEXT_ACTION_COPY,
-    TEXT_ACTION_CUT, TEXT_ACTION_PASTE, TEXT_ACTION_SELECT_ALL, commit_cursor_byte_offset,
-    cursor_anchor_from_geometry, delete_surrounding_code_points_bytes, physical_ltrb_rect,
-    resolve_composing_cursor_bytes, utf16_offset,
+    AndroidActionMenuOptions, CursorAnchorSnapshot, TEXT_ACTION_COPY, TEXT_ACTION_CUT,
+    TEXT_ACTION_PASTE, TEXT_ACTION_SELECT_ALL, commit_cursor_byte_offset,
+    cursor_anchor_from_geometry, delete_surrounding_code_points_bytes,
+    resolve_composing_cursor_bytes, text_action_from_wire, utf16_offset,
 };
 
 fn editor_state(
@@ -141,22 +141,22 @@ fn composing_cursor_resolution_handles_all_positions() {
 #[test]
 fn action_wire_codes_decode_known_actions() {
     assert_eq!(
-        AndroidTextAction::from_wire(TEXT_ACTION_CUT),
-        Some(AndroidTextAction::Cut)
+        text_action_from_wire(TEXT_ACTION_CUT),
+        Some(TextMenuAction::Cut)
     );
     assert_eq!(
-        AndroidTextAction::from_wire(TEXT_ACTION_COPY),
-        Some(AndroidTextAction::Copy)
+        text_action_from_wire(TEXT_ACTION_COPY),
+        Some(TextMenuAction::Copy)
     );
     assert_eq!(
-        AndroidTextAction::from_wire(TEXT_ACTION_PASTE),
-        Some(AndroidTextAction::Paste)
+        text_action_from_wire(TEXT_ACTION_PASTE),
+        Some(TextMenuAction::Paste)
     );
     assert_eq!(
-        AndroidTextAction::from_wire(TEXT_ACTION_SELECT_ALL),
-        Some(AndroidTextAction::SelectAll)
+        text_action_from_wire(TEXT_ACTION_SELECT_ALL),
+        Some(TextMenuAction::SelectAll)
     );
-    assert_eq!(AndroidTextAction::from_wire(99), None);
+    assert_eq!(text_action_from_wire(99), None);
 }
 
 #[test]
@@ -177,8 +177,7 @@ fn action_menu_options_gate_password_readonly_and_unsupported_actions() {
         mutability: TextMenuMutability::Editable,
         privacy: TextMenuPrivacy::Plain,
     };
-    let bounds = physical_ltrb_rect(base.anchor_rect, 2.0, (4.0, 8.0)).expect("physical bounds");
-    assert_eq!(bounds, [16, 32, 77, 57]);
+    let bounds = [16, 32, 61, 25];
     assert_eq!(
         AndroidActionMenuOptions::from_request(bounds, &base),
         Some(AndroidActionMenuOptions {

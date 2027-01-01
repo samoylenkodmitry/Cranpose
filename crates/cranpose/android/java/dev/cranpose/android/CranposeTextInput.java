@@ -2,8 +2,6 @@ package dev.cranpose.android;
 
 import android.annotation.TargetApi;
 import android.app.Activity;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -11,7 +9,6 @@ import android.content.pm.ResolveInfo;
 import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.os.Build;
-import android.os.Looper;
 import android.text.Editable;
 import android.text.Selection;
 import android.text.SpannableStringBuilder;
@@ -31,12 +28,9 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 
-import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
 
 /**
  * Invisible editor view giving cranpose text fields a real {@link InputConnection}.
@@ -266,12 +260,8 @@ public final class CranposeTextInput {
         }
     }
 
-    @TargetApi(Build.VERSION_CODES.LOLLIPOP)
     private static void dispatchCursorAnchorInfo(Context context, SessionState state) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP
-                || state.disposed
-                || state.view == null
-                || !state.hasCursorAnchor) {
+        if (state.disposed || state.view == null || !state.hasCursorAnchor) {
             return;
         }
         InputMethodManager imm = inputMethodManager(context);
@@ -312,7 +302,7 @@ public final class CranposeTextInput {
 
     /**
      * Shows a native Android floating {@link ActionMode} menu anchored to
-     * {@code [left, top, right, bottom]} in window-frame physical pixels,
+     * {@code [left, top, width, height]} in window-frame physical pixels,
      * populated with standard Cut/Copy/Paste/Select All actions and any
      * matching {@link Intent#ACTION_PROCESS_TEXT} helpers when non-secure text
      * is selected.
@@ -321,8 +311,8 @@ public final class CranposeTextInput {
             Activity activity,
             int left,
             int top,
-            int right,
-            int bottom,
+            int width,
+            int height,
             boolean canCut,
             boolean canCopy,
             boolean canPaste,
@@ -331,56 +321,23 @@ public final class CranposeTextInput {
         try {
             activity.runOnUiThread(() -> {
                 SessionState state = current;
-                View anchorView = (state != null && !state.disposed && state.view != null)
-                        ? state.view
-                        : activity.findViewById(android.R.id.content);
-                if (anchorView == null) {
+                if (state == null || state.disposed || state.view == null) {
                     return;
                 }
-                if (state != null) {
-                    dismissActionMode(state);
+                dismissActionMode(state);
+                FloatingMenu menu = new FloatingMenu(
+                        activity, state, new Rect(left, top, left + width, top + height));
+                menu.canCut = canCut;
+                menu.canCopy = canCopy;
+                menu.canPaste = canPaste;
+                menu.canSelectAll = canSelectAll;
+                if (canCopy) {
+                    menu.takeTextHelpers();
                 }
-                long queueHandle = (state != null && !state.disposed) ? state.queueHandle : 0L;
-                String selectedText = selectedTextForProcessText(state, canCopy);
-                List<ResolveInfo> processTextTargets = (canCopy && !selectedText.isEmpty()
-                        && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
-                        ? queryProcessTextActivities(activity.getPackageManager())
-                        : new ArrayList<>();
-
-                ActionMode mode;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    FloatingMenuCallback callback = new FloatingMenuCallback(
-                            activity,
-                            state,
-                            queueHandle,
-                            left,
-                            top,
-                            right,
-                            bottom,
-                            canCut,
-                            canCopy,
-                            canPaste,
-                            canSelectAll,
-                            selectedText,
-                            processTextTargets
-                    );
-                    mode = anchorView.startActionMode(callback, ActionMode.TYPE_FLOATING);
-                } else {
-                    LegacyMenuCallback callback = new LegacyMenuCallback(
-                            queueHandle,
-                            canCut,
-                            canCopy,
-                            canPaste,
-                            canSelectAll
-                    );
-                    mode = anchorView.startActionMode(callback);
-                }
-                if (state != null && !state.disposed) {
-                    state.actionMode = mode;
-                }
+                state.actionMode = state.view.startActionMode(menu, ActionMode.TYPE_FLOATING);
             });
         } catch (RuntimeException error) {
-            Log.w(TAG, "Failed to show floating text ActionMode", error);
+            Log.w(TAG, "Failed to show the text menu", error);
         }
     }
 
@@ -399,87 +356,6 @@ public final class CranposeTextInput {
             state.actionMode = null;
             mode.finish();
         }
-    }
-
-    private static String selectedTextForProcessText(SessionState state, boolean canCopy) {
-        if (!canCopy || state == null || state.disposed || state.editable == null) {
-            return "";
-        }
-        int selStart = Selection.getSelectionStart(state.editable);
-        int selEnd = Selection.getSelectionEnd(state.editable);
-        if (selStart < 0 || selEnd < 0) {
-            return "";
-        }
-        int length = state.editable.length();
-        int start = Math.max(0, Math.min(Math.min(selStart, selEnd), length));
-        int end = Math.max(0, Math.min(Math.max(selStart, selEnd), length));
-        return start < end ? state.editable.subSequence(start, end).toString() : "";
-    }
-
-    @TargetApi(Build.VERSION_CODES.M)
-    @SuppressWarnings("deprecation")
-    private static List<ResolveInfo> queryProcessTextActivities(PackageManager pm) {
-        Intent probe = new Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain");
-        List<ResolveInfo> found = pm.queryIntentActivities(probe, 0);
-        return found != null ? found : new ArrayList<>();
-    }
-
-    /** Writes {@code text} to the system clipboard on the UI thread. */
-    public static void setClipboardText(Activity activity, String text) {
-        try {
-            Runnable apply = () -> {
-                ClipboardManager clipboard =
-                        (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                if (clipboard != null) {
-                    clipboard.setPrimaryClip(ClipData.newPlainText("cranpose", text));
-                }
-            };
-            if (Looper.myLooper() == Looper.getMainLooper()) {
-                apply.run();
-            } else {
-                activity.runOnUiThread(apply);
-            }
-        } catch (RuntimeException error) {
-            Log.w(TAG, "Failed to write clipboard text", error);
-        }
-    }
-
-    /** Reads plain text from the system clipboard, hopping to the UI thread if needed. */
-    public static String clipboardText(Activity activity) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            return readClipboardOnMainThread(activity);
-        }
-        final String[] result = {""};
-        final CountDownLatch latch = new CountDownLatch(1);
-        try {
-            activity.runOnUiThread(() -> {
-                try {
-                    result[0] = readClipboardOnMainThread(activity);
-                } finally {
-                    latch.countDown();
-                }
-            });
-            latch.await();
-        } catch (InterruptedException ignored) {
-            Thread.currentThread().interrupt();
-        } catch (RuntimeException error) {
-            Log.w(TAG, "Failed to read clipboard text", error);
-        }
-        return result[0];
-    }
-
-    private static String readClipboardOnMainThread(Activity activity) {
-        ClipboardManager clipboard =
-                (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-        if (clipboard == null || !clipboard.hasPrimaryClip()) {
-            return "";
-        }
-        ClipData clip = clipboard.getPrimaryClip();
-        if (clip == null || clip.getItemCount() == 0) {
-            return "";
-        }
-        CharSequence text = clip.getItemAt(0).coerceToText(activity);
-        return text != null ? text.toString() : "";
     }
 
     private static AutofillManager autofillManager(Context context) {
@@ -609,177 +485,62 @@ public final class CranposeTextInput {
         return text.toString().getBytes(StandardCharsets.UTF_8).length;
     }
 
-    private static boolean populateStandardMenuItems(
-            Menu menu,
-            long queueHandle,
-            boolean canCut,
-            boolean canCopy,
-            boolean canPaste,
-            boolean canSelectAll
-    ) {
-        menu.clear();
-        if (queueHandle == 0L) {
-            return false;
-        }
-        if (canCut) {
-            menu.add(Menu.NONE, TEXT_ACTION_CUT, 0, android.R.string.cut)
-                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
-        }
-        if (canCopy) {
-            menu.add(Menu.NONE, TEXT_ACTION_COPY, 1, android.R.string.copy)
-                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
-        }
-        if (canPaste) {
-            menu.add(Menu.NONE, TEXT_ACTION_PASTE, 2, android.R.string.paste)
-                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
-        }
-        if (canSelectAll) {
-            menu.add(Menu.NONE, TEXT_ACTION_SELECT_ALL, 3, android.R.string.selectAll)
-                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
-        }
-        return menu.size() > 0;
-    }
-
-    @TargetApi(Build.VERSION_CODES.M)
-    private static void launchProcessText(
-            Activity activity,
-            SessionState state,
-            long queueHandle,
-            ResolveInfo info,
-            String selectedText,
-            boolean canCut
-    ) {
-        Intent intent = new Intent(Intent.ACTION_PROCESS_TEXT)
-                .setClassName(info.activityInfo.packageName, info.activityInfo.name)
-                .setType("text/plain")
-                .putExtra(Intent.EXTRA_PROCESS_TEXT, selectedText)
-                .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, !canCut);
-        if (canCut && queueHandle != 0L && tryLaunchProcessTextForResult(activity, state, intent)) {
-            return;
-        }
-        try {
-            activity.startActivity(intent);
-        } catch (RuntimeException error) {
-            Log.w(TAG, "Failed to launch ACTION_PROCESS_TEXT target", error);
-        }
-    }
-
-    @TargetApi(Build.VERSION_CODES.M)
-    private static boolean tryLaunchProcessTextForResult(
-            Activity activity,
-            SessionState state,
-            Intent intent
-    ) {
-        try {
-            Class<?> activityClass = Class.forName("dev.cranpose.android.CranposeActivity");
-            if (!activityClass.isInstance(activity)) {
-                return false;
-            }
-            Class<?> handlerClass = Class.forName(
-                    "dev.cranpose.android.CranposeActivity$ServiceActivityResultHandler");
-            Method register = activityClass.getMethod(
-                    "registerActivityResultHandler", int.class, handlerClass);
-            Object proxy = Proxy.newProxyInstance(
-                    handlerClass.getClassLoader(),
-                    new Class<?>[]{handlerClass},
-                    (p, method, args) -> {
-                        if ("onActivityResult".equals(method.getName())
-                                && args != null
-                                && args.length == 3
-                                && args[1] instanceof Integer) {
-                            int resultCode = (Integer) args[1];
-                            Intent data = args[2] instanceof Intent ? (Intent) args[2] : null;
-                            if (resultCode == Activity.RESULT_OK
-                                    && data != null
-                                    && state != null
-                                    && !state.disposed
-                                    && state.view != null) {
-                                CharSequence replacement =
-                                        data.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT);
-                                if (replacement != null) {
-                                    Connection connection = new Connection(state.view, state);
-                                    connection.commitText(replacement, 1);
-                                    InputMethodManager imm = inputMethodManager(activity);
-                                    if (imm != null) {
-                                        imm.restartInput(state.view);
-                                    }
-                                }
-                            }
-                            try {
-                                register.invoke(null, REQUEST_PROCESS_TEXT, null);
-                            } catch (Exception ignored) {
-                            }
-                        }
-                        return null;
-                    }
-            );
-            register.invoke(null, REQUEST_PROCESS_TEXT, proxy);
-            activity.startActivityForResult(intent, REQUEST_PROCESS_TEXT);
-            return true;
-        } catch (Exception error) {
-            return false;
-        }
-    }
-
-    @TargetApi(Build.VERSION_CODES.M)
-    private static final class FloatingMenuCallback extends ActionMode.Callback2 {
+    /**
+     * The system's floating menu over the selection of the focused field: the
+     * actions the field offers, then the apps that work on selected text, such
+     * as a translator.
+     */
+    private static final class FloatingMenu extends ActionMode.Callback2 {
         private final Activity activity;
         private final SessionState state;
-        private final long queueHandle;
-        private final int left;
-        private final int top;
-        private final int right;
-        private final int bottom;
-        private final boolean canCut;
-        private final boolean canCopy;
-        private final boolean canPaste;
-        private final boolean canSelectAll;
-        private final String selectedText;
-        private final List<ResolveInfo> processTextTargets;
+        private final Rect selection;
+        private boolean canCut;
+        private boolean canCopy;
+        private boolean canPaste;
+        private boolean canSelectAll;
+        private String selectedText = "";
+        private List<ResolveInfo> textHelpers = Collections.emptyList();
 
-        FloatingMenuCallback(
-                Activity activity,
-                SessionState state,
-                long queueHandle,
-                int left,
-                int top,
-                int right,
-                int bottom,
-                boolean canCut,
-                boolean canCopy,
-                boolean canPaste,
-                boolean canSelectAll,
-                String selectedText,
-                List<ResolveInfo> processTextTargets
-        ) {
+        FloatingMenu(Activity activity, SessionState state, Rect selection) {
             this.activity = activity;
             this.state = state;
-            this.queueHandle = queueHandle;
-            this.left = left;
-            this.top = top;
-            this.right = right;
-            this.bottom = bottom;
-            this.canCut = canCut;
-            this.canCopy = canCopy;
-            this.canPaste = canPaste;
-            this.canSelectAll = canSelectAll;
-            this.selectedText = selectedText;
-            this.processTextTargets = processTextTargets;
+            this.selection = selection;
+        }
+
+        void takeTextHelpers() {
+            int length = state.editable.length();
+            int start = Math.min(Math.max(0, Selection.getSelectionStart(state.editable)), length);
+            int end = Math.min(Math.max(0, Selection.getSelectionEnd(state.editable)), length);
+            if (start == end) {
+                return;
+            }
+            selectedText = state.editable
+                    .subSequence(Math.min(start, end), Math.max(start, end))
+                    .toString();
+            textHelpers = activity.getPackageManager().queryIntentActivities(
+                    new Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain"), 0);
         }
 
         @Override
         public boolean onCreateActionMode(ActionMode mode, Menu menu) {
-            boolean hasItems = populateStandardMenuItems(
-                    menu, queueHandle, canCut, canCopy, canPaste, canSelectAll);
-            PackageManager pm = activity.getPackageManager();
-            for (int i = 0; i < processTextTargets.size(); i++) {
-                ResolveInfo info = processTextTargets.get(i);
-                CharSequence label = info.loadLabel(pm);
-                menu.add(Menu.NONE, ACTION_PROCESS_TEXT_BASE + i, 100 + i, label)
+            add(menu, canCut, TEXT_ACTION_CUT, android.R.string.cut);
+            add(menu, canCopy, TEXT_ACTION_COPY, android.R.string.copy);
+            add(menu, canPaste, TEXT_ACTION_PASTE, android.R.string.paste);
+            add(menu, canSelectAll, TEXT_ACTION_SELECT_ALL, android.R.string.selectAll);
+            PackageManager packages = activity.getPackageManager();
+            for (int index = 0; index < textHelpers.size(); index++) {
+                int id = ACTION_PROCESS_TEXT_BASE + index;
+                menu.add(Menu.NONE, id, id, textHelpers.get(index).loadLabel(packages))
                         .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
-                hasItems = true;
             }
-            return hasItems;
+            return menu.size() > 0;
+        }
+
+        private static void add(Menu menu, boolean offered, int action, int label) {
+            if (offered) {
+                menu.add(Menu.NONE, action, action, label)
+                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+            }
         }
 
         @Override
@@ -790,98 +551,65 @@ public final class CranposeTextInput {
         @Override
         public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
             int id = item.getItemId();
-            if (id >= TEXT_ACTION_CUT && id <= TEXT_ACTION_SELECT_ALL) {
-                if (queueHandle != 0L && (state == null || !state.disposed)) {
-                    nativeImeTextAction(queueHandle, id);
+            if (id < ACTION_PROCESS_TEXT_BASE) {
+                if (!state.disposed) {
+                    nativeImeTextAction(state.queueHandle, id);
                 }
-                mode.finish();
-                return true;
+            } else {
+                openTextHelper(textHelpers.get(id - ACTION_PROCESS_TEXT_BASE));
             }
-            int processIndex = id - ACTION_PROCESS_TEXT_BASE;
-            if (processIndex >= 0 && processIndex < processTextTargets.size()) {
-                launchProcessText(
-                        activity,
-                        state,
-                        queueHandle,
-                        processTextTargets.get(processIndex),
-                        selectedText,
-                        canCut
-                );
-                mode.finish();
-                return true;
+            mode.finish();
+            return true;
+        }
+
+        /** Hands the selected text to another app, whose answer takes the text's place. */
+        private void openTextHelper(ResolveInfo helper) {
+            Intent intent = new Intent(Intent.ACTION_PROCESS_TEXT)
+                    .setClassName(helper.activityInfo.packageName, helper.activityInfo.name)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_PROCESS_TEXT, selectedText)
+                    .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, !canCut);
+            try {
+                if (canCut && activity instanceof CranposeActivity) {
+                    CranposeActivity.registerActivityResultHandler(
+                            REQUEST_PROCESS_TEXT, this::takeHelpersAnswer);
+                    activity.startActivityForResult(intent, REQUEST_PROCESS_TEXT);
+                } else {
+                    activity.startActivity(intent);
+                }
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Failed to open an app for the selected text", error);
             }
-            return false;
+        }
+
+        private void takeHelpersAnswer(Activity owner, int resultCode, Intent data) {
+            CranposeActivity.registerActivityResultHandler(REQUEST_PROCESS_TEXT, null);
+            CharSequence answer = resultCode == Activity.RESULT_OK && data != null
+                    ? data.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
+                    : null;
+            if (answer == null || state.disposed || state.view == null) {
+                return;
+            }
+            new Connection(state.view, state).commitText(answer, 1);
+            InputMethodManager imm = inputMethodManager(owner);
+            if (imm != null) {
+                imm.restartInput(state.view);
+            }
         }
 
         @Override
         public void onGetContentRect(ActionMode mode, View view, Rect outRect) {
-            int[] viewLocation = new int[2];
-            view.getLocationInWindow(viewLocation);
-            int clampedRight = Math.max(left + 1, right);
-            int clampedBottom = Math.max(top + 1, bottom);
-            outRect.set(
-                    left - viewLocation[0],
-                    top - viewLocation[1],
-                    clampedRight - viewLocation[0],
-                    clampedBottom - viewLocation[1]
-            );
+            int[] origin = new int[2];
+            view.getLocationInWindow(origin);
+            outRect.set(selection);
+            outRect.offset(-origin[0], -origin[1]);
         }
 
         @Override
         public void onDestroyActionMode(ActionMode mode) {
-            if (state != null && state.actionMode == mode) {
+            if (state.actionMode == mode) {
                 state.actionMode = null;
             }
-        }
-    }
-
-    private static final class LegacyMenuCallback implements ActionMode.Callback {
-        private final long queueHandle;
-        private final boolean canCut;
-        private final boolean canCopy;
-        private final boolean canPaste;
-        private final boolean canSelectAll;
-
-        LegacyMenuCallback(
-                long queueHandle,
-                boolean canCut,
-                boolean canCopy,
-                boolean canPaste,
-                boolean canSelectAll
-        ) {
-            this.queueHandle = queueHandle;
-            this.canCut = canCut;
-            this.canCopy = canCopy;
-            this.canPaste = canPaste;
-            this.canSelectAll = canSelectAll;
-        }
-
-        @Override
-        public boolean onCreateActionMode(ActionMode mode, Menu menu) {
-            return populateStandardMenuItems(
-                    menu, queueHandle, canCut, canCopy, canPaste, canSelectAll);
-        }
-
-        @Override
-        public boolean onPrepareActionMode(ActionMode mode, Menu menu) {
-            return false;
-        }
-
-        @Override
-        public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
-            int id = item.getItemId();
-            if (id >= TEXT_ACTION_CUT && id <= TEXT_ACTION_SELECT_ALL) {
-                if (queueHandle != 0L) {
-                    nativeImeTextAction(queueHandle, id);
-                }
-                mode.finish();
-                return true;
-            }
-            return false;
-        }
-
-        @Override
-        public void onDestroyActionMode(ActionMode mode) {
         }
     }
 
@@ -914,9 +642,7 @@ public final class CranposeTextInput {
         int cursorCompStart = -1;
         int cursorCompEnd = -1;
         final CursorAnchorInfo.Builder cursorAnchorBuilder =
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP
-                        ? new CursorAnchorInfo.Builder()
-                        : null;
+                new CursorAnchorInfo.Builder();
         ActionMode actionMode;
 
         SessionState(long queueHandle) {
@@ -1088,7 +814,7 @@ public final class CranposeTextInput {
 
         @Override
         public boolean requestCursorUpdates(int cursorUpdateMode) {
-            if (state.disposed || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            if (state.disposed) {
                 return false;
             }
             boolean immediate = (cursorUpdateMode & InputConnection.CURSOR_UPDATE_IMMEDIATE) != 0;

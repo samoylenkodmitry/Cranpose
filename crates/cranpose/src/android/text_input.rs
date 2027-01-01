@@ -4,7 +4,9 @@ use std::sync::{Arc, OnceLock};
 
 use android_activity::AndroidAppWaker;
 use cranpose_app_shell::ImeEditorState;
-use cranpose_ui::{ContentType, ImeAction, KeyboardCapitalization, KeyboardOptions, KeyboardType};
+use cranpose_ui::{
+    ContentType, ImeAction, KeyboardCapitalization, KeyboardOptions, KeyboardType, TextMenuAction,
+};
 use jni::{
     EnvUnowned, Outcome, jni_sig, jni_str,
     objects::{JClass, JObject, JString, JValue},
@@ -15,7 +17,7 @@ use super::{
     jni::{CachedClass, clear_pending_android_jni_exception, with_android_activity_env},
     pending::Pending,
     text_input_wire::{
-        AndroidActionMenuOptions, AndroidTextAction, CursorAnchorSnapshot, utf16_offset,
+        AndroidActionMenuOptions, CursorAnchorSnapshot, text_action_from_wire, utf16_offset,
     },
 };
 
@@ -58,7 +60,7 @@ pub(crate) enum AndroidImeEvent {
         action: i32,
     },
     TextAction {
-        action: AndroidTextAction,
+        action: TextMenuAction,
     },
     ImeInsetsChanged {
         bottom_px: i32,
@@ -487,58 +489,6 @@ pub(crate) fn hide_android_text_action_menu(
     })
 }
 
-pub(crate) fn write_android_clipboard_text(app: &android_activity::AndroidApp, text: &str) {
-    let result = with_android_activity_env(app, |env, activity| {
-        let class = TEXT_INPUT_CLASS.resolve(env, &activity)?;
-        let value = env.new_string(text).map_err(|error| {
-            clear_pending_android_jni_exception(env);
-            error.to_string()
-        })?;
-        let value_obj: &JObject = value.as_ref();
-        env.call_static_method(
-            class,
-            jni_str!("setClipboardText"),
-            jni_sig!("(Landroid/app/Activity;Ljava/lang/String;)V"),
-            &[JValue::Object(&activity), JValue::Object(value_obj)],
-        )
-        .map_err(|error| {
-            clear_pending_android_jni_exception(env);
-            error.to_string()
-        })?;
-        Ok(())
-    });
-    if let Err(error) = result {
-        log::warn!("Android text clipboard write failed: {error}");
-    }
-}
-
-pub(crate) fn read_android_clipboard_text(app: &android_activity::AndroidApp) -> Option<String> {
-    with_android_activity_env(app, |env, activity| {
-        let class = TEXT_INPUT_CLASS.resolve(env, &activity)?;
-        let value = env
-            .call_static_method(
-                class,
-                jni_str!("clipboardText"),
-                jni_sig!("(Landroid/app/Activity;)Ljava/lang/String;"),
-                &[JValue::Object(&activity)],
-            )
-            .and_then(jni::JValueOwned::l)
-            .map_err(|error| {
-                clear_pending_android_jni_exception(env);
-                error.to_string()
-            })?;
-        if value.is_null() {
-            return Ok(String::new());
-        }
-        let value = env
-            .cast_local::<JString>(value)
-            .map_err(|error| error.to_string())?;
-        value.try_to_string(env).map_err(|error| error.to_string())
-    })
-    .ok()
-    .filter(|text| !text.is_empty())
-}
-
 fn jstring_to_string(env: &mut EnvUnowned<'_>, text: JString<'_>) -> Option<String> {
     match env
         .with_env(|env| -> jni::errors::Result<String> { text.try_to_string(env) })
@@ -725,7 +675,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeTextInput_native
     queue_handle: jlong,
     action_code: jint,
 ) {
-    if let Some(action) = AndroidTextAction::from_wire(action_code) {
+    if let Some(action) = text_action_from_wire(action_code) {
         push_ime_event_for_handle(queue_handle, AndroidImeEvent::TextAction { action });
     }
 }

@@ -9,32 +9,14 @@ pub(crate) const TEXT_ACTION_COPY: i32 = 2;
 pub(crate) const TEXT_ACTION_PASTE: i32 = 3;
 pub(crate) const TEXT_ACTION_SELECT_ALL: i32 = 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AndroidTextAction {
-    Cut,
-    Copy,
-    Paste,
-    SelectAll,
-}
-
-impl AndroidTextAction {
-    pub(crate) fn from_wire(code: i32) -> Option<Self> {
-        match code {
-            TEXT_ACTION_CUT => Some(Self::Cut),
-            TEXT_ACTION_COPY => Some(Self::Copy),
-            TEXT_ACTION_PASTE => Some(Self::Paste),
-            TEXT_ACTION_SELECT_ALL => Some(Self::SelectAll),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn into_menu_action(self) -> TextMenuAction {
-        match self {
-            Self::Cut => TextMenuAction::Cut,
-            Self::Copy => TextMenuAction::Copy,
-            Self::Paste => TextMenuAction::Paste,
-            Self::SelectAll => TextMenuAction::SelectAll,
-        }
+// The edit that an item of the system's text menu asks for.
+pub(crate) fn text_action_from_wire(code: i32) -> Option<TextMenuAction> {
+    match code {
+        TEXT_ACTION_CUT => Some(TextMenuAction::Cut),
+        TEXT_ACTION_COPY => Some(TextMenuAction::Copy),
+        TEXT_ACTION_PASTE => Some(TextMenuAction::Paste),
+        TEXT_ACTION_SELECT_ALL => Some(TextMenuAction::SelectAll),
+        _ => None,
     }
 }
 
@@ -73,37 +55,6 @@ impl AndroidActionMenuOptions {
         (options.can_cut || options.can_copy || options.can_paste || options.can_select_all)
             .then_some(options)
     }
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "Android view and ActionMode content bounds use 32-bit pixel coordinates"
-)]
-fn to_i32(value: f64) -> i32 {
-    value.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
-}
-
-pub(crate) fn physical_ltrb_rect(
-    rect: Rect,
-    scale: f32,
-    offset_px: (f64, f64),
-) -> Option<[i32; 4]> {
-    if !scale.is_finite()
-        || scale <= 0.0
-        || !offset_px.0.is_finite()
-        || !offset_px.1.is_finite()
-        || ![rect.x, rect.y, rect.width, rect.height]
-            .into_iter()
-            .all(f32::is_finite)
-    {
-        return None;
-    }
-    let scale = f64::from(scale);
-    let left = to_i32((f64::from(rect.x) * scale - offset_px.0).floor());
-    let top = to_i32((f64::from(rect.y) * scale - offset_px.1).floor());
-    let right = to_i32((f64::from(rect.x + rect.width.max(0.0)) * scale - offset_px.0).ceil());
-    let bottom = to_i32((f64::from(rect.y + rect.height.max(0.0)) * scale - offset_px.1).ceil());
-    Some([left, top, right.max(left + 1), bottom.max(top + 1)])
 }
 
 pub(crate) fn utf16_offset(text: &str, byte_offset: usize) -> i32 {

@@ -13,9 +13,11 @@ use cranpose_app_shell::{
     AppShell, ImeEditorState, Key, KeyEvent, KeyEventType, Modifiers, PlatformTextInputHandler,
 };
 use cranpose_core::collections::map::HashMap;
+use cranpose_platform_android::AndroidPlatform;
 use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_ui::{
-    PlatformTextMenuHandler, Rect, TextMenuRequest, text_field_focus::ImeCaretGeometry,
+    PlatformTextMenuHandler, Rect, TextMenuAction, TextMenuRequest,
+    text_field_focus::ImeCaretGeometry,
 };
 
 use super::{
@@ -23,27 +25,22 @@ use super::{
     text_input::{
         AndroidImeEvent, AndroidImeEventQueue, hide_android_text_action_menu,
         hide_android_text_input, ime_action_from_android, place_android_text_input,
-        read_android_clipboard_text, show_android_text_action_menu, show_android_text_input,
-        update_android_cursor_anchor, update_android_text_input_state,
-        write_android_clipboard_text,
+        show_android_text_action_menu, show_android_text_input, update_android_cursor_anchor,
+        update_android_text_input_state,
     },
     text_input_wire::{
-        AndroidActionMenuOptions, AndroidTextAction, CursorAnchorSnapshot,
-        commit_cursor_byte_offset, cursor_anchor_from_geometry,
-        delete_surrounding_code_points_bytes, physical_ltrb_rect, resolve_composing_cursor_bytes,
-        utf16_offset,
+        AndroidActionMenuOptions, CursorAnchorSnapshot, commit_cursor_byte_offset,
+        cursor_anchor_from_geometry, delete_surrounding_code_points_bytes,
+        resolve_composing_cursor_bytes, utf16_offset,
     },
 };
 
 pub(super) fn install_text_hooks(
     shell: &mut AppShell<WgpuRenderer>,
     session: &Rc<AndroidImeSession>,
-    android_platform: &cranpose_platform_android::AndroidPlatform,
+    android_platform: &AndroidPlatform,
 ) {
-    session.surface_transform.set((
-        android_platform.scale_factor(),
-        android_platform.input_surface_offset_px(),
-    ));
+    session.platform.set(*android_platform);
     shell.set_platform_text_input(Rc::new(AndroidSoftKeyboard::new(Rc::clone(session))));
     shell.set_platform_text_menu(AndroidTextMenu {
         session: Rc::clone(session),
@@ -65,7 +62,8 @@ pub(crate) struct AndroidImeSession {
     // The cursor anchor snapshot last pushed to Java; deduplicated so
     // unchanged frames cost zero JNI calls.
     last_cursor_anchor: Cell<Option<CursorAnchorSnapshot>>,
-    pub(super) surface_transform: Cell<(f32, (f64, f64))>,
+    // How the focused field's window lies in the activity's.
+    platform: Cell<AndroidPlatform>,
     menu_visible: Cell<bool>,
 }
 
@@ -79,27 +77,23 @@ impl AndroidImeSession {
             last_synced: RefCell::new(None),
             last_placed: Cell::new(None),
             last_cursor_anchor: Cell::new(None),
-            surface_transform: Cell::new((1.0, (0.0, 0.0))),
+            platform: Cell::default(),
             menu_visible: Cell::new(false),
         })
-    }
-
-    pub(crate) fn app(&self) -> &AndroidApp {
-        &self.app
     }
 
     pub(crate) fn is_active(&self) -> bool {
         self.active.get() && !self.bridge_failed.get()
     }
 
-    pub(crate) fn sync_editor_state(&self, state: Option<ImeEditorState>) {
+    pub(crate) fn sync_editor_state(&self, state: Option<&ImeEditorState>) {
         if !self.is_active() {
             return;
         }
         let Some(state) = state else {
             return;
         };
-        if self.last_synced.borrow().as_ref() == Some(&state) {
+        if self.last_synced.borrow().as_ref() == Some(state) {
             return;
         }
         // The keyboard reads its options when its session starts, so a
@@ -110,13 +104,13 @@ impl AndroidImeSession {
         let synced = if keyboard_changed {
             self.last_placed.set(None);
             self.last_cursor_anchor.set(None);
-            show_android_text_input(&self.app, &self.queue, &state)
+            show_android_text_input(&self.app, &self.queue, state)
         } else {
-            update_android_text_input_state(&self.app, &state)
+            update_android_text_input_state(&self.app, state)
         };
         match synced {
             Ok(()) => {
-                *self.last_synced.borrow_mut() = Some(state);
+                *self.last_synced.borrow_mut() = Some(state.clone());
             }
             Err(error) => {
                 log::warn!("Android IME state sync failed: {error}");
@@ -143,44 +137,40 @@ impl AndroidImeSession {
     pub(crate) fn sync_with_shell(
         &self,
         shell: &mut AppShell<WgpuRenderer>,
-        android_platform: &cranpose_platform_android::AndroidPlatform,
+        android_platform: &AndroidPlatform,
     ) {
-        let scale = android_platform.scale_factor();
-        let offset_px = android_platform.input_surface_offset_px();
-        self.surface_transform.set((scale, offset_px));
+        self.platform.set(*android_platform);
         let editor_state = shell.ime_editor_state();
-        self.sync_editor_state(editor_state.clone());
+        self.sync_editor_state(editor_state.as_ref());
         let field_bounds = shell.ime_field_bounds();
         self.sync_field_bounds(field_bounds.map(|bounds| android_platform.physical_rect(bounds)));
-        let geometry = shell.ime_caret_geometry();
-        self.sync_cursor_anchor(
-            editor_state.as_ref(),
-            geometry.as_ref(),
-            field_bounds,
-            scale,
-            offset_px,
-        );
+        if let Some(state) = &editor_state {
+            self.sync_cursor_anchor(
+                state,
+                shell.ime_caret_geometry().as_ref(),
+                field_bounds,
+                android_platform,
+            );
+        }
     }
 
     // Pushes live caret and composing-region geometry for `CursorAnchorInfo`
     // only when it changed since the last frame.
-    pub(crate) fn sync_cursor_anchor(
+    fn sync_cursor_anchor(
         &self,
-        state: Option<&ImeEditorState>,
+        state: &ImeEditorState,
         geometry: Option<&ImeCaretGeometry>,
         field_bounds: Option<Rect>,
-        scale: f32,
-        offset_px: (f64, f64),
+        android_platform: &AndroidPlatform,
     ) {
-        if !self.is_active() {
-            return;
-        }
-        let Some(state) = state else {
-            return;
-        };
-        let Some(snapshot) =
-            cursor_anchor_from_geometry(state, geometry, field_bounds, scale, offset_px)
-        else {
+        let Some(snapshot) = cursor_anchor_from_geometry(
+            state,
+            geometry,
+            field_bounds,
+            android_platform.scale_factor(),
+            android_platform.input_surface_offset_px(),
+        )
+        .filter(|_| self.is_active()) else {
             return;
         };
         if self.last_cursor_anchor.get() == Some(snapshot) {
@@ -286,14 +276,15 @@ impl PlatformTextMenuHandler for AndroidTextMenu {
         if !self.session.is_active() {
             return false;
         }
-        let (scale, offset_px) = self.session.surface_transform.get();
-        let Some(bounds) = physical_ltrb_rect(request.anchor_rect, scale, offset_px) else {
-            return false;
-        };
+        let bounds = self
+            .session
+            .platform
+            .get()
+            .physical_rect(request.anchor_rect);
         let Some(options) = AndroidActionMenuOptions::from_request(bounds, &request) else {
             return false;
         };
-        match show_android_text_action_menu(self.session.app(), &options) {
+        match show_android_text_action_menu(&self.session.app, &options) {
             Ok(()) => {
                 self.session.menu_visible.set(true);
                 true
@@ -309,7 +300,7 @@ impl PlatformTextMenuHandler for AndroidTextMenu {
         if !self.session.menu_visible.replace(false) {
             return;
         }
-        if let Err(error) = hide_android_text_action_menu(self.session.app()) {
+        if let Err(error) = hide_android_text_action_menu(&self.session.app) {
             log::warn!("Android floating ActionMode dismiss failed: {error}");
         }
     }
@@ -642,46 +633,14 @@ fn dispatch_delete_surrounding_code_points(
     let _ = shell.on_ime_delete_surrounding(before_bytes, after_bytes);
 }
 
-fn dispatch_text_action(
-    app: &AndroidApp,
-    shell: &mut AppShell<WgpuRenderer>,
-    action: AndroidTextAction,
-) {
-    if matches!(
-        action,
-        AndroidTextAction::Cut | AndroidTextAction::Paste | AndroidTextAction::SelectAll
-    ) {
+fn dispatch_text_action(shell: &mut AppShell<WgpuRenderer>, action: TextMenuAction) {
+    if action != TextMenuAction::Copy {
         let _ = shell.on_ime_finish_composing();
     }
-    let has_clipboard = shell
-        .app_context()
-        .enter(cranpose_ui::clipboard_session::has_platform_clipboard);
-    if has_clipboard || action == AndroidTextAction::SelectAll {
-        let _ = shell.on_text_menu_action(action.into_menu_action());
-        return;
-    }
-    match action {
-        AndroidTextAction::Cut => {
-            if let Some(text) = shell.on_cut() {
-                write_android_clipboard_text(app, &text);
-            }
-        }
-        AndroidTextAction::Copy => {
-            if let Some(text) = shell.on_copy() {
-                write_android_clipboard_text(app, &text);
-            }
-        }
-        AndroidTextAction::Paste => {
-            if let Some(text) = read_android_clipboard_text(app) {
-                let _ = shell.on_paste(&text);
-            }
-        }
-        AndroidTextAction::SelectAll => {}
-    }
+    let _ = shell.on_text_menu_action(action);
 }
 
 pub(super) fn dispatch_android_ime_event(
-    app: &AndroidApp,
     shell: &mut AppShell<WgpuRenderer>,
     event: AndroidImeEvent,
 ) {
@@ -732,7 +691,7 @@ pub(super) fn dispatch_android_ime_event(
         AndroidImeEvent::EditorAction { action } => {
             let _ = shell.on_ime_action(ime_action_from_android(action));
         }
-        AndroidImeEvent::TextAction { action } => dispatch_text_action(app, shell, action),
+        AndroidImeEvent::TextAction { action } => dispatch_text_action(shell, action),
         AndroidImeEvent::ImeInsetsChanged { bottom_px } => set_android_ime_bottom_px(bottom_px),
     }
 }
