@@ -319,6 +319,18 @@ fn vertical_distance(y: f32, top: f32, bottom: f32) -> f32 {
     }
 }
 
+/// Names the text and the selection that a field holds, without the text: two
+/// equal stamps mean that neither changed in between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldTextStamp {
+    /// The field, as [`FocusedTextFieldHandler::target_node`] names it.
+    pub field: Option<cranpose_core::NodeId>,
+    /// Grows with each change of the field's text.
+    pub text_revision: u64,
+    /// The selected bytes of the text, or the caret.
+    pub selection: cranpose_foundation::text::TextRange,
+}
+
 /// Handler trait for focused text field operations.
 /// Stored in focus module for O(1) key/clipboard dispatch.
 pub trait FocusedTextFieldHandler {
@@ -355,6 +367,18 @@ pub trait FocusedTextFieldHandler {
     /// Deletes the current selection without copying it. Returns whether a
     /// non-empty selection was deleted.
     fn delete_selection(&self) -> bool {
+        false
+    }
+    /// Which text and selection this field holds.
+    fn text_stamp(&self) -> Option<FieldTextStamp> {
+        None
+    }
+    /// Whether an undo step is available in this field.
+    fn can_undo(&self) -> bool {
+        false
+    }
+    /// Whether a redo step is available in this field.
+    fn can_redo(&self) -> bool {
         false
     }
     /// Undoes the last edit. Returns whether an edit was undone.
@@ -591,6 +615,16 @@ impl TextFieldFocusState {
         self.editing_handler().is_some_and(|handler| handler.redo())
     }
 
+    fn focused_can_undo(&self) -> bool {
+        self.focused_handler()
+            .is_some_and(|handler| handler.can_undo())
+    }
+
+    fn focused_can_redo(&self) -> bool {
+        self.focused_handler()
+            .is_some_and(|handler| handler.can_redo())
+    }
+
     fn dispatch_ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) -> bool {
         if let Some(handler) = self.editing_handler() {
             handler.set_composition(text, cursor);
@@ -825,6 +859,26 @@ pub fn dispatch_undo() -> bool {
 /// Returns true if an edit was redone.
 pub fn dispatch_redo() -> bool {
     crate::render_state::with_text_field_focus(TextFieldFocusState::dispatch_redo)
+}
+
+/// Which text and selection the focused field holds, or `None` when no field
+/// is focused.
+pub fn focused_text_stamp() -> Option<FieldTextStamp> {
+    crate::render_state::with_text_field_focus(|state| {
+        state
+            .focused_handler()
+            .and_then(|handler| handler.text_stamp())
+    })
+}
+
+/// Whether the focused text field currently has an undo step available.
+pub fn focused_can_undo() -> bool {
+    crate::render_state::with_text_field_focus(TextFieldFocusState::focused_can_undo)
+}
+
+/// Whether the focused text field currently has a redo step available.
+pub fn focused_can_redo() -> bool {
+    crate::render_state::with_text_field_focus(TextFieldFocusState::focused_can_redo)
 }
 
 /// Dispatches IME preedit (composition) state to the focused text field.

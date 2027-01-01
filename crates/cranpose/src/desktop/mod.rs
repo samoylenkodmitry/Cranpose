@@ -26,6 +26,8 @@ pub(crate) mod integration;
 pub(crate) mod lifecycle;
 #[cfg(all(feature = "screen-capture-desktop", target_os = "linux"))]
 mod linux_screen_capture;
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+pub(crate) mod linux_text_menu;
 #[cfg(target_os = "macos")]
 mod macos_badge;
 #[cfg(target_os = "macos")]
@@ -40,6 +42,8 @@ pub(crate) mod macos_open;
 pub(crate) mod macos_power;
 #[cfg(target_os = "macos")]
 mod macos_presence;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_text_menu;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_window;
 pub(crate) mod media_route;
@@ -60,6 +64,7 @@ pub(crate) mod power;
 mod requested_size;
 pub(crate) mod screen_privacy;
 mod screens;
+pub(crate) mod text_edit_menu;
 mod text_input;
 #[cfg(all(
     feature = "screen-capture-desktop",
@@ -77,6 +82,8 @@ pub(crate) mod windows_network;
 mod windows_screen_capture;
 #[cfg(all(feature = "speech", target_os = "windows"))]
 mod windows_speech;
+#[cfg(target_os = "windows")]
+pub(crate) mod windows_text_menu;
 #[cfg(all(target_os = "linux", feature = "desktop-x11"))]
 mod x11_compose_table;
 mod x11_window_client;

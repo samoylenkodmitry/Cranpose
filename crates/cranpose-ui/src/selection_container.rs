@@ -710,6 +710,12 @@ impl SelectionRegistrar {
             .join("\n")
     }
 
+    fn covers_text(&self, selection: TextSelection) -> bool {
+        self.reading_order()
+            .into_iter()
+            .any(|key| self.covered(selection, key).is_some())
+    }
+
     /// Selects every registered text from the first to the last.
     pub(crate) fn select_all(&self) {
         if let Some(everything) = self.everything() {
@@ -832,6 +838,41 @@ impl Unit {
             },
         }
     }
+}
+
+/// What an edit menu can do with the
+/// [`SelectionContainer`](crate::widgets::SelectionContainer) in use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveSelectionState {
+    /// Whether any of its text is selected.
+    pub has_selection: bool,
+    /// Whether some of its text is not selected.
+    pub can_select_all: bool,
+}
+
+/// What an edit menu can do with the container in use, or `None` when the
+/// window has none.
+pub fn active_selection_state() -> Option<ActiveSelectionState> {
+    let inner = crate::thread_state::with(|state| state.active_selection.borrow().upgrade())?;
+    let selection = inner.selection.try_get_non_reactive()?;
+    let registrar = SelectionRegistrar { inner };
+    Some(ActiveSelectionState {
+        has_selection: selection.is_some_and(|selection| registrar.covers_text(selection)),
+        can_select_all: registrar.leaves_out(),
+    })
+}
+
+/// The selection of the container in use, or `None` when nothing is selected.
+/// It costs no walk over the texts, so a caller can ask after each event.
+pub fn active_text_selection() -> Option<TextSelection> {
+    active_selection().map(|(_, selection)| selection)
+}
+
+/// The selected text of the container in use, or `None` when it is empty.
+pub fn copy_active_selection() -> Option<String> {
+    let (inner, _) = active_selection()?;
+    let text = SelectionRegistrar { inner }.selected_text();
+    (!text.is_empty()).then_some(text)
 }
 
 pub(crate) fn dispatch_active_selection_action(action: TextMenuAction) -> bool {
