@@ -211,13 +211,12 @@ impl DesktopAccessibilityBridge {
             return;
         }
         let mut changed = std::mem::take(&mut self.geometry_changed) || tree_owed;
-        let elements = self.watch.elements_due(
-            shell,
-            &mut self.policy,
-            Instant::now(),
-            tree_owed,
-            &mut self.previous,
-        );
+        if tree_owed {
+            self.watch.look_at_once();
+        }
+        let elements =
+            self.watch
+                .elements_due(shell, &mut self.policy, Instant::now(), &mut self.previous);
         let mut replaced = None;
         if let Some(elements) = elements.and_then(|elements| self.previous.changed(elements, false))
         {

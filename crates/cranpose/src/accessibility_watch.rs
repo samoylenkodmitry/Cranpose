@@ -15,6 +15,7 @@ pub(crate) struct TreeWatch {
     revision: Option<u64>,
     focus: Option<NodeId>,
     edits: u64,
+    at_once: bool,
 }
 
 impl TreeWatch {
@@ -22,12 +23,16 @@ impl TreeWatch {
         self.revision = None;
     }
 
+    // The next look waits for no interval: what changed has to go out now.
+    pub(crate) fn look_at_once(&mut self) {
+        self.at_once = true;
+    }
+
     pub(crate) fn elements_due<R>(
         &mut self,
         shell: &mut AppShell<R>,
         policy: &mut AccessibilityPublishPolicy,
         now: Instant,
-        at_once: bool,
         published: &mut AccessibilitySnapshot,
     ) -> Option<Vec<AccessibilityElement>>
     where
@@ -35,7 +40,7 @@ impl TreeWatch {
         R::Error: Debug,
     {
         let revision = shell.semantics_snapshot_revision();
-        if !self.due(shell, policy, now, at_once, revision) {
+        if !self.due(shell, policy, now, revision) {
             return None;
         }
         snapshot_if_changed(shell, &mut self.revision, published)
@@ -48,14 +53,13 @@ impl TreeWatch {
         shell: &mut AppShell<R>,
         policy: &mut AccessibilityPublishPolicy,
         now: Instant,
-        at_once: bool,
     ) -> Option<Vec<AccessibilityElement>>
     where
         R: Renderer,
         R::Error: Debug,
     {
         let revision = shell.unread_semantics_revision();
-        if !self.due(shell, policy, now, at_once, revision) {
+        if !self.due(shell, policy, now, revision) {
             return None;
         }
         self.revision = Some(revision);
@@ -67,7 +71,6 @@ impl TreeWatch {
         shell: &AppShell<R>,
         policy: &mut AccessibilityPublishPolicy,
         now: Instant,
-        at_once: bool,
         revision: u64,
     ) -> bool
     where
@@ -80,7 +83,8 @@ impl TreeWatch {
                 cranpose_ui::text_field_focus::edit_count(),
             )
         });
-        let at_once = at_once || focus != self.focus || edits != self.edits;
+        let at_once =
+            std::mem::take(&mut self.at_once) || focus != self.focus || edits != self.edits;
         let changed = self.revision != Some(revision);
         if !policy.try_publish_change(now, changed, at_once) {
             return false;

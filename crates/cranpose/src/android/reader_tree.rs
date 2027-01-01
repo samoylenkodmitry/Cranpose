@@ -125,7 +125,17 @@ impl ReaderTree {
             self.reach = Reach::Whole;
             self.watch.forget();
         }
-        let Some(elements) = self.elements(shell, now, hands_over || news.lost) else {
+        let sends_all = hands_over || news.lost;
+        if sends_all {
+            self.watch.look_at_once();
+        }
+        // The change alone is news to a service that holds no tree, whatever
+        // the focused control says.
+        let sends_same = sends_all || self.reach == Reach::Focused;
+        let Some(elements) = self
+            .elements(shell, now)
+            .and_then(|elements| self.published.changed(elements, sends_same))
+        else {
             return Ok(Due::default());
         };
         // The first whole tree is all news, as a first snapshot is: nothing of
@@ -156,27 +166,16 @@ impl ReaderTree {
         &mut self,
         shell: &mut AppShell<R>,
         now: Instant,
-        at_once: bool,
     ) -> Option<Vec<AccessibilityElement>>
     where
         R: Renderer,
         R::Error: Debug,
     {
         match self.reach {
-            // The change alone is news to a service, whatever the focused
-            // control says.
-            Reach::Focused => self
-                .watch
-                .focused_due(shell, &mut self.policy, now, at_once),
+            Reach::Focused => self.watch.focused_due(shell, &mut self.policy, now),
             Reach::Whole => {
-                let elements = self.watch.elements_due(
-                    shell,
-                    &mut self.policy,
-                    now,
-                    at_once,
-                    &mut self.published,
-                )?;
-                self.published.changed(elements, at_once)
+                self.watch
+                    .elements_due(shell, &mut self.policy, now, &mut self.published)
             }
         }
     }
