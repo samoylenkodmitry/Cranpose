@@ -49,9 +49,10 @@ order. Ready requests occupy the front of the queue. Each submission
 holds a count. Completion advances the boundary by that count. A read
 of an idle buffer joins the ready requests even during a submission.
 
-The encoder retains one reference for consecutive bindings of the same
-group. Each binding still validates its dynamic offsets. Submission checks
-every distinct group, including a group that a later binding replaced.
+The binder takes ownership of the recorded group. The encoder keeps a
+reference for submission unless its last eight entries already include
+that group. Each binding still validates its dynamic offsets. Submission
+checks every distinct group, including groups replaced before a draw.
 
 Upstream: <https://github.com/gfx-rs/wgpu>, commit
 `c1581b33f57e9fa48a2fa9dcaa2f7d367abd4951` (`wgpu` 31.0.1). The forked

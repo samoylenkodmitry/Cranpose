@@ -257,11 +257,11 @@ impl<'offsets> Binder<'offsets> {
     pub(super) fn assign_group(
         &mut self,
         index: usize,
-        bind_group: &Arc<BindGroup>,
+        bind_group: Arc<BindGroup>,
         dynamic_offsets: &'offsets [wgt::DynamicOffset],
     ) {
         self.payloads[index] = EntryPayload {
-            group: Some(bind_group.clone()),
+            group: Some(bind_group),
             dynamic_offsets,
         };
 

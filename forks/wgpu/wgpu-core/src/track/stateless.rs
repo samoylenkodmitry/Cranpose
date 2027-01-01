@@ -33,17 +33,19 @@ impl<T, const ROOM: usize> StatelessTracker<T, ROOM> {
         unsafe { self.resources.last().unwrap_unchecked() }
     }
 
-    // Each draw validates its offsets. Submission checks resource lifetime
-    // once for consecutive uses of the same bind group.
-    pub(crate) fn insert_unless_last(&mut self, resource: Arc<T>) -> &Arc<T> {
+    // Shadow passes cycle through eight groups. A bounded search keeps
+    // the cost linear even if every draw introduces a different group.
+    pub(crate) fn track_recent(&mut self, resource: &Arc<T>) {
         if self
             .resources
-            .last()
-            .is_some_and(|last| Arc::ptr_eq(last, &resource))
+            .iter()
+            .rev()
+            .take(8)
+            .any(|kept| Arc::ptr_eq(kept, resource))
         {
-            return self.resources.last().expect("the last resource matched");
+            return;
         }
-        self.insert_single(resource)
+        self.insert_single(resource.clone());
     }
 
     #[cold]

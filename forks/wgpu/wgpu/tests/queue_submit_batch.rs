@@ -370,15 +370,19 @@ fn submission_validates_replaced_bind_groups_after_repeated_bindings() {
     assert_fails_without_running(&noop, &target, [clearing(device, &target), commands], DESTROYED);
     assert_the_queue_goes_on(&noop, &target);
 
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let mut encoder = device.create_command_encoder(&Default::default());
-    {
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_bind_group(0, &repeated, &[0]);
-        pass.set_bind_group(0, &repeated, &[1]);
+    let other = group(&buffer(device, wgpu::BufferUsages::UNIFORM));
+    for middle in [&repeated, &other] {
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &repeated, &[0]);
+            pass.set_bind_group(0, middle, &[0]);
+            pass.set_bind_group(0, &repeated, &[1]);
+        }
+        drop(encoder.finish());
+        assert!(ready(scope.pop()).is_some(), "the repeated offset is misaligned");
     }
-    drop(encoder.finish());
-    assert!(ready(scope.pop()).is_some(), "the repeated offset is misaligned");
 }
 
 #[test]
