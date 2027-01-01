@@ -213,8 +213,8 @@ const FIELD: f32 = 300.0;
 // at the end of right-to-left text stands at the line's left.
 #[test]
 fn a_long_line_scrolls_to_its_caret_in_both_directions() {
-    for word in ["word ", "\u{5E9}\u{5DC}\u{5D5}\u{5DD} "] {
-        let text: &'static str = Box::leak(word.repeat(60).into_boxed_str());
+    for word in ["word", "\u{5E9}\u{5DC}\u{5D5}\u{5DD}"] {
+        let text: &'static str = Box::leak([word; 60].join(" ").into_boxed_str());
         let mut field = FocusedField::new(
             text,
             BasicTextFieldOptions {
