@@ -133,8 +133,15 @@ fn step_once(
     mode: BenchMode,
     step: usize,
 ) {
-    if matches!(mode, BenchMode::Pan | BenchMode::PanSelected) {
-        let lines = if step % 32 < 16 { 24.0 } else { -24.0 };
+    // The caret shows before the first step: at the end of the text, and at its
+    // start once all of it is selected.
+    let away = match mode {
+        BenchMode::Pan => 24.0,
+        BenchMode::PanSelected => -24.0,
+        BenchMode::Redraw | BenchMode::Edit => 0.0,
+    };
+    if away != 0.0 {
+        let lines = if step % 32 < 16 { away } else { -away };
         assert!(
             shell.pointer_scrolled(0.0, lines),
             "the field takes the wheel"
