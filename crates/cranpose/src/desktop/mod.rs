@@ -94,6 +94,9 @@ mod x11_window_client;
 
 pub use event_loop::*;
 
+#[cfg(target_os = "macos")]
+pub use crate::apple::notifier::{notification_link, notification_request};
+
 #[cfg(feature = "media-backend")]
 mod media;
 #[cfg(all(
