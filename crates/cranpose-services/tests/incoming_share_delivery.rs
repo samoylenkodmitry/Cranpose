@@ -117,3 +117,31 @@ fn a_share_published_during_first_render_before_effects_is_imported() {
     );
     assert_eq!(*seen.borrow(), vec!["mid-render.png".to_string()]);
 }
+
+#[test]
+fn share_inbox_distinguishes_android_text_extras_from_text_documents() {
+    let _guard = serial();
+    clear_incoming_content();
+    let text = "Привет 👋\nhttps://example.org/notes";
+    publish_incoming_content(IncomingContent::from_text(text));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let _subscription = cranpose_services::observe_incoming_content(move |item| {
+        sender.send(item).expect("inbox observer");
+    });
+    let cold = receiver.try_recv().expect("first activity intent");
+    assert_eq!(cold.plain_text(), Some(text));
+    publish_incoming_content(
+        IncomingContent::from_bytes(b"note".to_vec()).with_mime_type("Text/Plain; charset=UTF-8"),
+    );
+    publish_incoming_content(IncomingContent::from_text("note").with_name("readme.txt"));
+    publish_incoming_content(
+        IncomingContent::from_uri("content://provider/note").with_mime_type("text/plain"),
+    );
+    let warm = receiver.try_recv().expect("new activity intent");
+    assert_eq!(warm.plain_text(), Some("note"));
+    let document = receiver.try_recv().expect("named file");
+    assert_eq!(document.plain_text(), None);
+    let uri = receiver.try_recv().expect("provider");
+    assert_eq!(uri.plain_text(), None);
+    assert!(receiver.try_recv().is_err());
+}

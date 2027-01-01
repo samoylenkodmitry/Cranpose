@@ -849,6 +849,23 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
 
 #[doc(hidden)]
 #[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeOnIncomingText<
+    'local,
+>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    text: JString<'local>,
+) {
+    if let Some(text) = super::jni::decode_jni_string(&mut env, text)
+        && !text.trim().is_empty()
+    {
+        publish_incoming_content(IncomingContent::from_text(text));
+        wake_native_loop();
+    }
+}
+
+#[doc(hidden)]
+#[unsafe(no_mangle)]
 pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeOnIncomingContent<
     'local,
 >(
